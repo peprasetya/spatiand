@@ -2137,10 +2137,13 @@ pub fn run(
                     // there is rather than presenting a spatial world nobody can see. Creating a
                     // stereo desktop for absent glasses is how you end up with windows scattered
                     // across a display you cannot look at.
+                    // With the battery as the status line last read it: glasses that went
+                    // while it was low are told so (`crate::low_battery`).
                     crate::waiting::message(
                         missing.unwrap_or(crate::waiting::Missing::Headset),
                         had_headset,
                         crate::waiting::exit_hint(controller.is_some(), had_headset),
+                        crate::low_battery::last(),
                     )
                 }
                 Some(c) => {
@@ -2199,11 +2202,17 @@ pub fn run(
             }
             // Once a second is plenty: the clock changes once a minute and the battery
             // slower still, while rebuilding rasterises and uploads a texture.
+            // The same reading is watched for a low battery, which the card says once at each
+            // mark on the way down (`crate::low_battery`).
             if last_status_update.elapsed() >= Duration::from_secs(1) || status_text.is_empty() {
-                status_text = crate::status::line();
+                status_text = crate::status::line_with(crate::low_battery::look());
                 last_status_update = std::time::Instant::now();
             }
-            scene.sync_status(&mut renderer, &mut text, &status_text, ppd)?;
+            let low = crate::low_battery::is_low(crate::low_battery::last());
+            scene.sync_status(&mut renderer, &mut text, &status_text, low, ppd)?;
+            // The volume, while a change of it is on show (`crate::volume_shown`): told by the
+            // mixer's thread.
+            scene.sync_volume(&mut renderer, &mut text, crate::volume_shown::shown(), ppd)?;
             // Dictation's card comes first (a terminal's text waiting to be typed, or that the
             // room is listening); then an application dropped into the room, offered for
             // installing; then a notification of this Deck's own applications
@@ -3806,6 +3815,12 @@ pub fn run(
                         }
                         scene.draw_menu(gl, &eye, &shell, (stereo.h_fov_deg, stereo.v_fov_deg()));
                         scene.draw_radial(gl, &eye, orientation);
+                        // The volume, for a moment after it changes. Over a menu too -- it answers a
+                        // button just pressed, whatever is open -- but not on the waiting screen, which
+                        // is not the room.
+                        if !waiting {
+                            scene.draw_volume(gl, &eye, orientation);
+                        }
                         // While a resize is running the cursor keeps the edge's shape even
                         // once the ray has left the window -- which it does immediately, since
                         // dragging an edge outward means aiming past where the window was.

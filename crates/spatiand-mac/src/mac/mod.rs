@@ -42,6 +42,7 @@ pub mod record_codec;
 #[path = "../../../spatiand-android/src/android/mkv.rs"]
 pub mod mkv;
 pub mod remote_video;
+pub mod volume;
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -720,6 +721,14 @@ pub fn own_notice(key: &str, words: String) {
     NOTICE.lock().unwrap().post(key, words, crate::notices::GLANCE, Instant::now());
 }
 
+/// The room's own word (`crate::notices::post_room`), on the same card: shown again when said
+/// again, though the words are the same.
+pub fn room_notice(key: &str, words: String) {
+    let mut card = NOTICE.lock().unwrap();
+    card.remove(key);
+    card.post(key, words, crate::notices::GLANCE, Instant::now());
+}
+
 /// The notification to show under the status bar: who it is from, then what it says.
 pub fn notice() -> String {
     NOTICE.lock().map(|mut card| card.text(Instant::now())).unwrap_or_default()
@@ -739,9 +748,9 @@ pub fn remind(text: String) {
 /// opens what its reminder is about (told "reminder").
 pub fn notice_pressed() {
     let key = NOTICE.lock().unwrap().press(Instant::now());
-    // One of the room's own applications' notices (`own_notice`) has no banner behind it to
-    // press: pressed, it only goes.
-    if key.as_deref().is_some_and(|k| k.starts_with("own:")) {
+    // One of the room's own applications' notices (`own_notice`), or the room's own word
+    // (`room_notice`), has no banner behind it to press: pressed, it only goes.
+    if key.as_deref().is_some_and(crate::notices::only_goes) {
         return;
     }
     let reminder = key.as_deref() == Some(REMINDER);

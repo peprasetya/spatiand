@@ -41,6 +41,36 @@ pub fn post_own(app: &str, summary: &str, body: &str) {
     crate::notifications::post_own(&key, words(app, summary, body));
     log::info!("a notice from {app} on the card");
 }
+
+/// What a key of the room's own word starts with, as an application's starts with "own:": no
+/// application can be named into it.
+pub const ROOM: &str = "room:";
+
+/// Whether the notice of this key has nothing behind it to press -- one of the room's own
+/// applications', or the room's own word: pressed, it only goes.
+#[allow(dead_code)] // the Mac's
+pub fn only_goes(key: &str) -> bool {
+    key.starts_with("own:") || key.starts_with(ROOM)
+}
+
+/// The room's own word on the card -- that the battery is low (`crate::low_battery`) -- shown as
+/// a notification is, for a glance, on every platform: `first` is what it is about, `second` what
+/// there is to say. `what` names it among the room's words: a second of the same takes the
+/// first's place. Unlike a notification posted again unchanged, the same words said again are
+/// shown again: the room says a thing when it is so, not once.
+pub fn post_room(what: &str, first: &str, second: &str) {
+    let key = format!("{ROOM}{what}");
+    #[cfg(target_os = "android")]
+    {
+        crate::android::notices::removed(&key);
+        crate::android::notices::posted(&key, "", first, second);
+    }
+    #[cfg(target_os = "macos")]
+    crate::mac::room_notice(&key, words("", first, second));
+    #[cfg(all(target_os = "linux", not(target_os = "android")))]
+    crate::notifications::post_own(&key, words("", first, second));
+    log::info!("the room's word on the card: {first}");
+}
 /// Characters on a line of the card, before it is cut short.
 pub const LINE: usize = 120;
 /// How many notifications are remembered as seen.
@@ -387,5 +417,26 @@ mod tests {
         assert_eq!(card.post("78", "Other".into(), GLANCE, t + 21 * T).displaced, Some("77".into()));
         card.forget("77");
         assert!(card.post("77", "Build finished".into(), GLANCE, t + 22 * T).shown);
+    }
+
+    #[test]
+    fn the_rooms_own_word_is_no_applications_and_is_shown_each_time_it_is_said() {
+        // An application's notice is keyed by its name after "own:"; nothing an application
+        // can be called puts it under the room's.
+        assert!(only_goes("room:battery") && only_goes("own:SpatiReel"));
+        assert!(!only_goes("banner") && !only_goes("reminder") && !only_goes("77"));
+        assert!(!format!("own:{}", "room:battery").starts_with(ROOM));
+        // The Mac's and the Beam Pro's cards do not forget a notice when its time is over (a
+        // banner is still there behind it), so the room's word is taken away before it is
+        // said again: "Battery 10%" after the charger has been in and out is shown.
+        let mut card = Card::new();
+        let t = Instant::now();
+        let said = words("", "Battery 10%", "The glasses can lose power when low.");
+        assert_eq!(said, "Battery 10%\nThe glasses can lose power when low.");
+        assert!(card.post("room:battery", said.clone(), GLANCE, t).shown);
+        assert_eq!(card.expire(t + GLANCE), Some("room:battery".into()));
+        assert!(!card.post("room:battery", said.clone(), GLANCE, t + 600 * T).shown);
+        card.remove("room:battery");
+        assert!(card.post("room:battery", said, GLANCE, t + 600 * T).shown);
     }
 }

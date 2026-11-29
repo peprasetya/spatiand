@@ -40,8 +40,18 @@ pub struct Battery {
 impl Battery {
     /// How it should read. A separate symbol for charging rather than a colour change, because
     /// this is rendered at a couple of degrees across and hue is the first thing to go.
+    ///
+    /// A low battery ([`crate::low_battery::LOW`] and under, going down) is marked the same
+    /// way, with one character after the number: "6%!". The pill is also drawn warm then
+    /// (`Scene::sync_status`), for whoever can make the colour out.
     pub fn label(&self) -> String {
-        let mark = if self.charging { "\u{26a1}" } else { "" };
+        let mark = if self.charging {
+            "\u{26a1}"
+        } else if self.percent <= crate::low_battery::LOW {
+            "!"
+        } else {
+            ""
+        };
         format!("{}%{mark}", self.percent)
     }
 }
@@ -222,12 +232,10 @@ fn read_trimmed(path: &Path) -> Option<String> {
 /// there are, so every extra word is more of the view covered. The environment's name and the
 /// number of windows were here once; the first lives in the HUD next to the control that changes
 /// it, and the second was never something to look up mid-task.
-pub fn line() -> String {
-    line_with(battery())
-}
-
-/// The line with this battery, or none: what [`line`] draws, and what the snapshot room draws
-/// with a battery of its own choosing (`SPATIAND_SNAPSHOT_BATTERY`).
+///
+/// With this battery, or none: the machine's as the frame loop has just read it
+/// (`crate::low_battery::look`, which watches the same reading for a low charge), or in the
+/// snapshot room one of its own choosing (`SPATIAND_SNAPSHOT_BATTERY`).
 pub fn line_with(battery: Option<Battery>) -> String {
     let mut parts = vec![clock()];
     if let Some(b) = battery {
@@ -265,6 +273,20 @@ mod tests {
     }
 
     #[test]
+    fn a_low_battery_is_marked_without_relying_on_colour_and_stays_short() {
+        let label = |percent, charging| Battery { percent, charging }.label();
+        assert_eq!(label(10, false), "10%!");
+        assert_eq!(label(6, false), "6%!");
+        assert_eq!(label(11, false), "11%");
+        // On the charger it is going up: the bolt, and no alarm.
+        assert_eq!(label(6, true), "6%\u{26a1}");
+        // No longer than the longest line there already was ("100%" and the bolt).
+        let low = line_with(Some(Battery { percent: 10, charging: false }));
+        let full = line_with(Some(Battery { percent: 100, charging: true }));
+        assert!(low.chars().count() <= full.chars().count(), "{low:?}");
+    }
+
+    #[test]
     fn a_full_battery_on_mains_counts_as_charging() {
         // The question the wearer is asking is "is this going to run out", and a Deck sitting
         // at 100% on the dock reports Full rather than Charging.
@@ -283,7 +305,7 @@ mod tests {
         // pass or fail on the battery: the lightning bolt is three bytes, so a machine at
         // 100% was two over a limit that a machine at 97% met, and neither line was any wider
         // on the glasses than the other.
-        let text = line();
+        let text = line_with(battery());
         assert!(
             text.chars().count() <= 14,
             "status line is {text:?} ({} characters)",
@@ -328,7 +350,7 @@ mod tests {
     fn the_line_survives_a_machine_with_no_battery() {
         // Desktops, and any Deck whose sysfs layout has moved. Omitting it beats showing 0%,
         // which reads as an emergency.
-        let text = line();
+        let text = line_with(battery());
         assert!(text.contains(&clock()));
         assert!(!text.contains("0%") || battery().is_some());
     }

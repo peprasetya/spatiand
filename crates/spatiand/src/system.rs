@@ -525,6 +525,16 @@ pub fn volume() -> Option<f32> {
     parse_volume(&String::from_utf8_lossy(&out.stdout))
 }
 
+/// The output volume and whether it is muted, from the same one call: what the room shows
+/// when either changes (`crate::volume_shown`).
+pub fn volume_state() -> Option<(f32, bool)> {
+    let out = std::process::Command::new("wpctl")
+        .args(["get-volume", "@DEFAULT_AUDIO_SINK@"])
+        .output()
+        .ok()?;
+    parse_volume_state(&String::from_utf8_lossy(&out.stdout))
+}
+
 /// Set the output volume, as a fraction.
 ///
 /// Capped at 1.0 rather than passing the slider's value straight through. `wpctl` will happily
@@ -561,6 +571,13 @@ fn wpctl_mute(how: &str) {
         Err(e) => log::warn!("could not run wpctl: {e}"),
         _ => {}
     }
+}
+
+/// `wpctl` prints `Volume: 0.45` or `Volume: 0.45 [MUTED]`: the level, and whether the mark is
+/// there.
+pub fn parse_volume_state(text: &str) -> Option<(f32, bool)> {
+    let muted = text.split_whitespace().nth(2).is_some_and(|mark| mark == "[MUTED]");
+    parse_volume(text).map(|level| (level, muted))
 }
 
 /// `wpctl` prints `Volume: 0.45` or `Volume: 0.45 [MUTED]`.
@@ -610,6 +627,10 @@ mod tests {
         assert_eq!(parse_volume("Volume: 0.45\n"), Some(0.45));
         assert_eq!(parse_volume("Volume: 0.45 [MUTED]\n"), Some(0.45));
         assert_eq!(parse_volume("nonsense"), None);
+        assert_eq!(parse_volume_state("Volume: 0.45\n"), Some((0.45, false)));
+        assert_eq!(parse_volume_state("Volume: 0.45 [MUTED]\n"), Some((0.45, true)));
+        assert_eq!(parse_volume_state("Volume: 1.20\n"), Some((1.2, false)));
+        assert_eq!(parse_volume_state(""), None);
     }
 
     /// `/proc/net/dev` as a Deck on Wi-Fi with Tailscale up prints it, including a receive

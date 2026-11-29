@@ -108,7 +108,8 @@ final class Native {
     /**
      * What the phone's screen says while there are no glasses: the Deck's waiting screen in a
      * phone's words, with the glasses this build knows (crates/spatiand/src/waiting.rs);
-     * {@code had} once glasses have been in this session.
+     * {@code had} once glasses have been in this session. Glasses that went while the battery
+     * was low and going down are told so, from the battery last handed over ({@link #battery}).
      */
     static native String waiting(boolean had);
 
@@ -117,6 +118,13 @@ final class Native {
      * EXTRA_LEVEL, EXTRA_SCALE, EXTRA_STATUS and EXTRA_PLUGGED; a scale of 0 for none.
      */
     static native void battery(int level, int scale, int status, int plugged);
+
+    /**
+     * The phone's media volume for the room to show when it changes (Volume.java): the stream's
+     * level out of {@code max}, both counted from the stream's lowest, and whether it is muted.
+     * A max of 0 is no volume to read.
+     */
+    static native void volume(int level, int max, boolean muted);
 
     /**
      * The phone's apps, for the room's launcher (Shell.listApps): a JSON list of objects with

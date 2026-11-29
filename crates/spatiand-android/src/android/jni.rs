@@ -289,6 +289,23 @@ pub extern "system" fn Java_id_prasetya_spatiand_Native_battery(
     crate::status::set_android_battery(crate::status::Battery::from_android(level, scale, status, plugged));
 }
 
+/// `Native.volume(level, max, muted)`: the phone's media volume, as it is at the start and at
+/// each change (`Volume.java`), for the room to show when it changes ([`crate::volume_shown`]).
+/// A max of 0 or less is no volume to read.
+#[no_mangle]
+pub extern "system" fn Java_id_prasetya_spatiand_Native_volume(
+    _env: *mut JNIEnv,
+    _class: jclass,
+    level: jint,
+    max: jint,
+    muted: jboolean,
+) {
+    if max <= 0 {
+        return crate::volume_shown::forget();
+    }
+    crate::volume_shown::tell(level.max(0) as f32 / max as f32, muted == JNI_TRUE);
+}
+
 /// `Native.padButton(device, code, down)`: a gamepad's button. Returns whether it was one.
 #[no_mangle]
 pub extern "system" fn Java_id_prasetya_spatiand_Native_padButton(
@@ -424,10 +441,11 @@ pub extern "system" fn Java_id_prasetya_spatiand_Native_status(env: *mut JNIEnv,
 
 /// `Native.waiting(had)`: what the phone's screen says while there are no glasses -- the Deck's
 /// waiting screen in a phone's words (`crate::waiting::phone_message`), with the glasses this
-/// build knows from the same device table; `had` once glasses have been in this session.
+/// build knows from the same device table; `had` once glasses have been in this session. With
+/// the battery as the app last handed it over: glasses that went while it was low are told so.
 #[no_mangle]
 pub extern "system" fn Java_id_prasetya_spatiand_Native_waiting(env: *mut JNIEnv, _class: jclass, had: jboolean) -> jstring {
-    unsafe { new_string(env, &crate::waiting::phone_message(had == JNI_TRUE)) }
+    unsafe { new_string(env, &crate::waiting::phone_message(had == JNI_TRUE, crate::status::battery())) }
 }
 
 /// Hosts paired before the session read its preferences, in the `hosts.toml` the first Android

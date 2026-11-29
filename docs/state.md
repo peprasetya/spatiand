@@ -167,6 +167,30 @@ the Beam Pro's are, and pressing it is its default action. The name is asked for
 `ALLOW_REPLACEMENT | DO_NOT_QUEUE`, so Plasma's shell, where it runs, keeps it; in the room's own
 session it is free. `SPATIAND_NOTIFICATIONS=seconds` in the snapshot waits for one to arrive.
 
+**The volume, shown when it changes (2026-11-29, all three).** One place every platform tells
+"the output's volume is now this, muted or not" (`crates/spatiand/src/volume_shown.rs`), and the
+room shows a change of it for a second and a half: a speaker (crossed when muted), a bar and the
+percent, head-locked at the top of the view in the middle, on the status bar's glass
+(`Scene::draw_volume`). The first telling and one that says nothing new show nothing; it is drawn
+over a menu, not on the waiting screen, and nothing points at it. Told by the Deck's mixer thread
+after each change it makes and at each reading (so the rocker, a keyboard's keys, the sidecar's
+slider, and within two seconds a change by anything else; the volume is now read every two
+seconds with or without a sidecar), by the Mac's CoreAudio listeners on the default output
+(`crates/spatiand-mac/src/mac/volume.rs`; nothing on the Mac's desktop, where macOS shows its
+own), and by the Beam Pro's app hearing the media stream change (`Volume.java`,
+`Native.volume`). `SPATIAND_SNAPSHOT_VOLUME=45[,muted]` photographs it.
+
+**A low battery, said (2026-11-29, all three).** From the battery the status line already reads
+(`crates/spatiand/src/low_battery.rs`): going down, the card says "Battery 20%" / 10% / 5% as the
+charge first reaches each (once; again after the charger, or after rising three points clear),
+with "The glasses can lose power when low."; at 10% and under the status pill reads "6%!" on
+warm glass; and glasses lost then get one sentence on the waiting screen, under its heading:
+"Battery 6%. The glasses may have lost power: plug in the charger." (the Deck's panel, the Beam
+Pro's phone screen, and the Mac's and the Beam Pro's glasses where their picture stays while
+their USB goes). How the waiting screen is left is unchanged. `SPATIAND_SNAPSHOT_BATTERY=6`
+photographs the pill and the card, with `SPATIAND_VIEW=waiting SPATIAND_VIEW_MISSING=lost` the
+screen.
+
 **Tooling.** `SPATIAND_BACKEND=snapshot` renders a frame to a PNG from a render node, with no
 display, session or headset, and can host a real Wayland client while doing it. Almost every
 layout bug in this project was found by looking at its output. `tools/probe-*.py` established

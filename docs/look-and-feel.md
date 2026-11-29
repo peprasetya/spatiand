@@ -228,6 +228,15 @@ Every colour is a function of `ui::theme`, which answers for dark or light:
 - In a card a destructive row is pressed twice ("A again to forget", `room/menu.rs:314`):
   cards have no question pane. In an app's window it is a question (rule 12).
 - A card's footer names pad buttons: "A choose   B back" (`room/menu.rs:134`). See Decisions 4.
+- The room's own word on the notice card (`notices::post_room`: a low battery) has what it is
+  about on its first line and one whole sentence under it: "Battery 10%" / "The glasses can lose
+  power when low." It is keyed `room:`, where an app's notice is `own:`.
+- What is head-locked and only looked at is on the status bar's glass, on its line at the top of
+  the view: the status bar at the right, and the volume in the middle for 1.5 seconds after it
+  changes (`room/volume_shown.rs`, `Scene::draw_volume`): the drawn speaker, a bar 4 degrees
+  wide in `theme::mark()`'s blue (no colour when muted), the percent at the notice card's size.
+  The status bar is warm (`look::trouble()`'s colour) and its charge marked "6%!" while the
+  battery is low and going down.
 
 ### 15. Keyboard
 

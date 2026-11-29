@@ -50,7 +50,20 @@ pub fn exit_hint(has_controller: bool, had_headset: bool) -> &'static str {
 }
 
 /// What to say, given which half is missing and whether there is anything open to lose.
-pub fn message(missing: Missing, had_headset: bool, exit_hint: &str) -> String {
+///
+/// `battery` is the machine's, as last read (`crate::low_battery::last`): glasses that were
+/// there and went while it was low and going down have most likely lost their power -- a port
+/// stops feeding what is plugged into it before the machine itself gives up -- and plugging
+/// them in again, which is all this screen otherwise says, would not bring them back. Said in
+/// one sentence under the heading, where it is read first (the owner's Deck, 2026-11-29: at 6%
+/// the glasses dropped as a game started, and nothing named the battery).
+pub fn message(
+    missing: Missing,
+    had_headset: bool,
+    exit_hint: &str,
+    battery: Option<crate::status::Battery>,
+) -> String {
+    let low = lost_power(battery);
     match missing {
         // The half-connected case, and the one that needs the most explaining: by every sign
         // the wearer can check, the glasses *are* plugged in. The head tracking even works.
@@ -71,7 +84,7 @@ pub fn message(missing: Missing, had_headset: bool, exit_hint: &str) -> String {
         ),
         Missing::Headset if had_headset => format!(
             "Glasses disconnected\n\n\
-             Your windows are still open.\n\n\
+             {low}Your windows are still open.\n\n\
              Spatiand is waiting for the\n\
              glasses to come back — plug\n\
              them in again and this screen\n\
@@ -94,17 +107,19 @@ pub fn message(missing: Missing, had_headset: bool, exit_hint: &str) -> String {
 /// there. The phone's screen does not hand over to the glasses -- it stays the controller --
 /// so Spatiand "opens on them"; and nothing is held to leave, the phone has its own way out.
 /// There is no half-connected case to word: Android gives the app the glasses' display and
-/// their USB together or not at all.
+/// their USB together or not at all. A low battery is named as [`message`] names it.
 #[cfg_attr(not(any(test, target_os = "android")), allow(dead_code))]
-pub fn phone_message(had_headset: bool) -> String {
+pub fn phone_message(had_headset: bool, battery: Option<crate::status::Battery>) -> String {
     if had_headset {
-        "Glasses disconnected\n\n\
-         Your windows are still open.\n\n\
-         Spatiand is waiting for the\n\
-         glasses to come back — plug\n\
-         them in again and Spatiand\n\
-         will open on them."
-            .to_string()
+        format!(
+            "Glasses disconnected\n\n\
+             {}Your windows are still open.\n\n\
+             Spatiand is waiting for the\n\
+             glasses to come back — plug\n\
+             them in again and Spatiand\n\
+             will open on them.",
+            lost_power(battery)
+        )
     } else {
         format!(
             "Plug in your XR glasses\n\n\
@@ -115,6 +130,11 @@ pub fn phone_message(had_headset: bool) -> String {
             known_glasses()
         )
     }
+}
+
+/// The paragraph about a low battery for a screen that says the glasses went, or nothing.
+fn lost_power(battery: Option<crate::status::Battery>) -> String {
+    crate::low_battery::lost_line(battery).map(|line| format!("{line}\n\n")).unwrap_or_default()
 }
 
 /// The glasses this build knows, by the device table's names (spatiand-hmd's devices.toml), a
@@ -138,6 +158,12 @@ mod tests {
     /// Every screen the wearer can actually be shown, hints included. The hints are part of
     /// this because they are text on the same panel, and a line that overruns is a line that
     /// overruns whichever function wrote it.
+    /// A battery at which lost glasses are taken to have lost their power, with the most
+    /// digits such a charge has.
+    fn low() -> Option<crate::status::Battery> {
+        Some(crate::status::Battery { percent: 10, charging: false })
+    }
+
     fn every_message() -> Vec<String> {
         let mut out = Vec::new();
         for controller in [true, false] {
@@ -146,12 +172,16 @@ mod tests {
                 (Missing::Headset, true),
                 (Missing::Headset, false),
             ] {
-                out.push(message(missing, had, exit_hint(controller, had)));
+                for battery in [None, low()] {
+                    out.push(message(missing, had, exit_hint(controller, had), battery));
+                }
             }
         }
         // The phone's two, which are the same words on a narrower screen still.
-        out.push(phone_message(true));
-        out.push(phone_message(false));
+        for battery in [None, low()] {
+            out.push(phone_message(true, battery));
+            out.push(phone_message(false, battery));
+        }
         out
     }
 
@@ -160,11 +190,11 @@ mod tests {
         // The Beam Pro's screen had "Connect XREAL Air glasses" written into it long after the
         // Deck's listed what the build knows. Same heading, same list, from the same table.
         for had in [true, false] {
-            let (deck, phone) = (message(Missing::Headset, had, ""), phone_message(had));
+            let (deck, phone) = (message(Missing::Headset, had, "", None), phone_message(had, None));
             assert_eq!(deck.lines().next(), phone.lines().next());
             assert!(phone.contains("will open on them") && !phone.contains("hand over"), "{phone}");
         }
-        let (deck, phone) = (message(Missing::Headset, false, ""), phone_message(false));
+        let (deck, phone) = (message(Missing::Headset, false, "", None), phone_message(false, None));
         let list = |text: &str| text[text.find("Known glasses:").expect("no list")..].to_string();
         assert_eq!(list(&deck), list(&phone));
         // Every pair in the table is named, not the one that happened to be written down.
@@ -212,7 +242,7 @@ mod tests {
     fn the_half_connected_case_does_not_tell_you_to_do_what_you_have_done() {
         // The specific way this message can go wrong. The glasses are plugged in; being told to
         // plug them in is what makes a wearer conclude the software cannot see them at all.
-        let text = message(Missing::Picture, true, "");
+        let text = message(Missing::Picture, true, "", None);
         assert!(
             !text.contains("Plug in") && !text.contains("Known glasses"),
             "the half-connected message tells the wearer to connect glasses that are connected"
@@ -247,7 +277,7 @@ mod tests {
             (Missing::Headset, true, "disconnected"),
             (Missing::Headset, false, "Plug in"),
         ] {
-            let text = message(missing, had, "");
+            let text = message(missing, had, "", None);
             let heading = text.lines().next().unwrap();
             assert!(heading.contains(want), "{heading:?} does not say {want:?}");
         }
@@ -257,9 +287,49 @@ mod tests {
     fn an_exit_offer_is_appended_rather_than_replacing_anything() {
         let hint = "\n\nHold any button.";
         for (missing, had) in [(Missing::Picture, true), (Missing::Headset, true)] {
-            let plain = message(missing, had, "");
-            let with = message(missing, had, hint);
+            let plain = message(missing, had, "", None);
+            let with = message(missing, had, hint, None);
             assert_eq!(with, format!("{plain}{hint}"));
+        }
+    }
+
+    #[test]
+    fn glasses_lost_on_a_low_battery_are_told_it_was_probably_the_power() {
+        // The owner's Deck, 2026-11-29: 6%, going down, and the glasses' USB dropped as a game
+        // started. "Plug them in again" alone sends the wearer to the cable.
+        let six = Some(crate::status::Battery { percent: 6, charging: false });
+        for text in [message(Missing::Headset, true, "", six), phone_message(true, six)] {
+            let mut paragraphs = text.split("\n\n");
+            assert_eq!(paragraphs.next(), Some("Glasses disconnected"));
+            // Straight under the heading, one sentence over two lines.
+            assert_eq!(
+                paragraphs.next(),
+                Some("Battery 6%. The glasses may have\nlost power: plug in the charger.")
+            );
+            assert!(text.contains("Your windows are still open."), "{text}");
+        }
+        // Not when the battery is fine, on the charger, or absent; and not on the screens of
+        // glasses that were never there or are there but dark, which a charger does not fix.
+        let fine = Some(crate::status::Battery { percent: 60, charging: false });
+        let charging = Some(crate::status::Battery { percent: 6, charging: true });
+        for battery in [None, fine, charging] {
+            assert!(!message(Missing::Headset, true, "", battery).contains("Battery"));
+            assert!(!phone_message(true, battery).contains("Battery"));
+        }
+        assert!(!message(Missing::Headset, false, "", six).contains("Battery"));
+        assert!(!message(Missing::Picture, true, "", six).contains("Battery"));
+        assert!(!phone_message(false, six).contains("Battery"));
+    }
+
+    #[test]
+    fn how_the_waiting_screen_is_left_is_as_it_was() {
+        // The owner, 2026-11-29: no change to leaving it. A low battery adds a sentence and
+        // takes nothing away.
+        let six = Some(crate::status::Battery { percent: 6, charging: false });
+        for had in [true, false] {
+            let hint = exit_hint(true, had);
+            assert!(hint.contains("Hold any button for 2s"), "{hint}");
+            assert!(message(Missing::Headset, had, hint, six).ends_with(hint));
         }
     }
 }

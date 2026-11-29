@@ -325,6 +325,29 @@ impl MenuTextures {
     }
 }
 
+/// The volume indicator's two pieces of text and what they say (`Scene::sync_volume`).
+struct VolumePill {
+    percent: u8,
+    muted: bool,
+    /// The speaker, or the crossed one, and its size in degrees.
+    symbol: Texture,
+    symbol_deg: (f32, f32),
+    /// "45%", and its size in degrees.
+    number: Texture,
+    number_deg: (f32, f32),
+}
+
+/// The em of the volume indicator's number, in degrees: the notice card's, which is read at a
+/// glance as this is. The status bar's is smaller, being there all the time.
+const VOLUME_EM_DEG: f32 = 0.62;
+/// The indicator's bar: how wide and how tall, in degrees.
+const VOLUME_BAR_DEG: (f32, f32) = (4.0, 0.24);
+/// Between the speaker, the bar and the number, in degrees.
+const VOLUME_GAP_DEG: f32 = 0.42;
+/// The room kept for the number, in degrees: "100%" at [`VOLUME_EM_DEG`], so the indicator is
+/// one width whatever it says.
+const VOLUME_NUMBER_DEG: f32 = 1.75;
+
 /// The menu card's colours.
 ///
 /// The same language as the sidecar: a near-black ground, one accent, and text in two weights.
@@ -493,6 +516,12 @@ pub struct Scene {
     /// The status bar, rebuilt when its text changes.
     status: Option<Texture>,
     status_text: String,
+    /// Whether the bar is drawn warm: the battery is low and going down.
+    status_low: bool,
+    /// The volume as it was last shown, kept to be drawn while it is on show.
+    volume: Option<VolumePill>,
+    /// How much of the volume indicator is there this frame; 0 when it is not shown.
+    volume_alpha: f32,
     /// A notification, shown under the status bar: its texture and its size in degrees.
     notice: Option<(Texture, f32, f32)>,
     notice_text: String,
@@ -691,6 +720,9 @@ impl Scene {
             keys_built: false,
             status: None,
             status_text: String::new(),
+            status_low: false,
+            volume: None,
+            volume_alpha: 0.0,
             notice: None,
             notice_text: String::new(),
             menu: None,
@@ -1619,13 +1651,19 @@ impl Scene {
     ///
     /// Called every frame, but the text only changes once a minute or when a window opens, so
     /// this is a string comparison almost always.
+    ///
+    /// `low` is whether the battery in it is low and going down (`crate::low_battery::is_low`):
+    /// the bar is then drawn warm, in the colour of what went wrong, as well as marked in its
+    /// text.
     pub fn sync_status(
         &mut self,
         renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
         text: &mut TextRenderer,
         wanted: &str,
+        low: bool,
         px_per_degree: f32,
     ) -> Result<(), String> {
+        self.status_low = low;
         if wanted == self.status_text && self.status.is_some() {
             return Ok(());
         }
@@ -1688,17 +1726,49 @@ impl Scene {
         // view is seen at a slant, and its line of text runs uphill.
         let direction = head;
 
-        // A capsule of glass behind it, or the text is unreadable over a bright environment.
-        // Built up the way a glass bead is lit: a bright rim, a dark body, light caught along
-        // the top and a little thrown back up from the bottom.
         let (plate_w, plate_h) = (width + height * 1.6, height * 1.8);
+        self.draw_capsule(gl, eye, centre, direction, plate_w, plate_h, self.status_low, 1.0);
+        let model = self.panel_model(centre, direction, width, height);
+        // Warm when the battery is low: `look::trouble()`'s colour, which the text's own
+        // near-white takes on.
+        // Only a little: at this size the letters have to stay bright to be read at all.
+        let ink = if self.status_low { [1.0, 0.86, 0.80, 1.0] } else { [1.0, 1.0, 1.0, 0.95] };
+        self.quads.draw(gl, bar.id, &(eye.view_projection() * model), ink, (0.0, 1.0));
+    }
+
+    /// A capsule of glass, behind something head-locked that is only looked at: the status bar
+    /// and the volume. Without it the text is unreadable over a bright environment.
+    ///
+    /// Built up the way a glass bead is lit: a bright rim, a dark body, light caught along the
+    /// top and a little thrown back up from the bottom. `warm` makes the glass the colour of
+    /// what went wrong; `alpha` is how much of it is there, for one that fades.
+    ///
+    /// # Safety
+    /// Context must be current.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn draw_capsule(
+        &self,
+        gl: &ffi::Gles2,
+        eye: &Eye,
+        centre: Vec3,
+        direction: Quat,
+        plate_w: f32,
+        plate_h: f32,
+        warm: bool,
+        alpha: f32,
+    ) {
         let px = 64.0 / plate_h;
         let up = direction * Vec3::Z;
+        let (rim, body, inner) = if warm {
+            ([1.0, 0.55, 0.48, 0.85], [0.16, 0.04, 0.04, 0.70], [0.34, 0.10, 0.09, 0.40])
+        } else {
+            ([0.80, 0.90, 1.0, 0.30], [0.03, 0.05, 0.10, 0.62], [0.10, 0.16, 0.28, 0.35])
+        };
         // (wider by, taller by, lifted by, tint) -- all in plate heights.
         let layers: [(f32, f32, f32, [f32; 4]); 5] = [
-            (0.12, 1.12, 0.0, [0.80, 0.90, 1.0, 0.30]),
-            (0.0, 1.0, 0.0, [0.03, 0.05, 0.10, 0.62]),
-            (-0.10, 0.86, -0.03, [0.10, 0.16, 0.28, 0.35]),
+            (0.12, 1.12, 0.0, rim),
+            (0.0, 1.0, 0.0, body),
+            (-0.10, 0.86, -0.03, inner),
             (-0.30, 0.30, 0.27, [1.0, 1.0, 1.0, 0.10]),
             (-0.42, 0.14, -0.37, [0.55, 0.75, 1.0, 0.09]),
         ];
@@ -1708,19 +1778,161 @@ impl Scene {
             self.rounded.draw(
                 gl,
                 &(eye.view_projection() * self.panel_model(at, direction, w, h)),
-                tint,
+                [tint[0], tint[1], tint[2], tint[3] * alpha],
                 (w * px, h * px),
                 h * px * 0.5,
             );
         }
-        let model = self.panel_model(centre, direction, width, height);
-        self.quads.draw(
-            gl,
-            bar.id,
-            &(eye.view_projection() * model),
-            [1.0, 1.0, 1.0, 0.95],
-            (0.0, 1.0),
+    }
+
+    /// Rebuild the volume indicator for what is to be shown; `None` is not shown.
+    ///
+    /// Called every frame. Its two pieces of text -- the speaker and the number -- are
+    /// rasterised only when the number or the mute changes, which is once a step of the
+    /// volume; how much of it is there (its fading) costs nothing.
+    pub fn sync_volume(
+        &mut self,
+        renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
+        text: &mut TextRenderer,
+        wanted: Option<crate::volume_shown::Shown>,
+        px_per_degree: f32,
+    ) -> Result<(), String> {
+        let Some(wanted) = wanted else {
+            self.volume_alpha = 0.0;
+            return Ok(());
+        };
+        self.volume_alpha = wanted.alpha.clamp(0.0, 1.0);
+        if self.volume.as_ref().is_some_and(|v| v.percent == wanted.percent && v.muted == wanted.muted) {
+            return Ok(());
+        }
+        // The room's own drawn symbols, which the text renderer paints for these characters on
+        // every platform (`spatiand_render::symbols`).
+        let symbol = if wanted.muted {
+            spatiand_render::symbols::Symbol::Silenced
+        } else {
+            spatiand_render::symbols::Symbol::Speaker
+        };
+        let em = px_per_degree * VOLUME_EM_DEG;
+        let widest = (px_per_degree * 6.0) as u32;
+        let ink = [232, 238, 255, 255];
+        let symbol = text.render(&symbol.char().to_string(), em * 1.25, widest, ink);
+        let number = text.render(&format!("{}%", wanted.percent), em, widest, ink);
+        let old = self.volume.take();
+        self.volume = Some(
+            renderer
+                .with_context(|gl| unsafe {
+                    if let Some(old) = old {
+                        gl.DeleteTextures(1, &old.symbol.id);
+                        gl.DeleteTextures(1, &old.number.id);
+                    }
+                    let upload = |image: &spatiand_render::TextImage| {
+                        (
+                            Texture {
+                                id: upload_rgba(gl, image),
+                                aspect: image.width as f32 / image.height.max(1) as f32,
+                            },
+                            (image.width as f32 / px_per_degree, image.height as f32 / px_per_degree),
+                        )
+                    };
+                    let (symbol, symbol_deg) = upload(&symbol);
+                    let (number, number_deg) = upload(&number);
+                    VolumePill { percent: wanted.percent, muted: wanted.muted, symbol, symbol_deg, number, number_deg }
+                })
+                .map_err(|e| format!("no GL context: {e}"))?,
         );
+        Ok(())
+    }
+
+    /// Draw the volume indicator at the top of the view, in the middle, locked to the head: a
+    /// speaker (crossed when muted), a bar and the percent, on the status bar's glass and on
+    /// its line. Drawn only while [`Self::sync_volume`] was last given something to show.
+    ///
+    /// In the middle and not in the status bar's corner, because it answers something the
+    /// wearer has just done and should be seen without being looked for; on the status bar's
+    /// line, because that strip is the one the room keeps for what is head-locked -- a centred
+    /// window ends under it, and the notice card hangs from the status bar's end of it, well
+    /// to the right. Nothing points at it: it is not in the scene the pointer is cast into.
+    ///
+    /// # Safety
+    /// Context must be current.
+    pub unsafe fn draw_volume(&self, gl: &ffi::Gles2, eye: &Eye, orientation: glam::DQuat) {
+        let (Some(pill), alpha) = (self.volume.as_ref(), self.volume_alpha) else {
+            return;
+        };
+        if alpha <= 0.0 {
+            return;
+        }
+        let distance = 1.5f32;
+        // A length that is this many degrees across, seen from the head.
+        let m = |deg: f32| 2.0 * distance * (deg / 2.0).to_radians().tan();
+        // The status bar's height in the view (see `draw_status`).
+        let pitch = 10.2f32.to_radians();
+        let head = Quat::from_xyzw(
+            orientation.x as f32,
+            orientation.y as f32,
+            orientation.z as f32,
+            orientation.w as f32,
+        );
+        let toward = head * Quat::from_rotation_y(-pitch);
+        let cfg = spatiand_render::StereoConfig::default();
+        let centre = head * Vec3::new(cfg.neck_forward_m as f32, 0.0, cfg.neck_up_m as f32)
+            + toward * Vec3::X * distance;
+        // Flat to the view, as the status bar is.
+        let direction = head;
+        let right = direction * Vec3::NEG_Y;
+
+        let content_deg = pill.symbol_deg.0 + VOLUME_GAP_DEG + VOLUME_BAR_DEG.0 + VOLUME_GAP_DEG + VOLUME_NUMBER_DEG;
+        let tall_deg = pill.symbol_deg.1.max(pill.number_deg.1);
+        let (plate_w, plate_h) = (m(content_deg) + m(tall_deg) * 1.1, m(tall_deg) * 1.45);
+        self.draw_capsule(gl, eye, centre, direction, plate_w, plate_h, false, alpha);
+
+        // Left to right from the content's left edge, each placed by its middle.
+        let left = -m(content_deg) / 2.0;
+        let place = |from_left_deg: f32, wide_deg: f32| centre + right * (left + m(from_left_deg) + m(wide_deg) / 2.0);
+        // Muted, the picture says so twice -- the crossed speaker, and a bar with no colour in
+        // it -- while the level it will come back at stays readable.
+        let text_tint = [1.0, 1.0, 1.0, if pill.muted { 0.60 } else { 0.97 } * alpha];
+
+        let at = place(0.0, pill.symbol_deg.0);
+        let model = self.panel_model(at, direction, m(pill.symbol_deg.0), m(pill.symbol_deg.1));
+        self.quads.draw(gl, pill.symbol.id, &(eye.view_projection() * model), text_tint, (0.0, 1.0));
+
+        let bar_from = pill.symbol_deg.0 + VOLUME_GAP_DEG;
+        let (bar_w, bar_h) = (m(VOLUME_BAR_DEG.0), m(VOLUME_BAR_DEG.1));
+        let px = 64.0 / bar_h;
+        let track = [SEPARATOR[0], SEPARATOR[1], SEPARATOR[2], 0.18 * alpha];
+        self.rounded.draw(
+            gl,
+            &(eye.view_projection() * self.panel_model(place(bar_from, VOLUME_BAR_DEG.0), direction, bar_w, bar_h)),
+            track,
+            (bar_w * px, bar_h * px),
+            bar_h * px * 0.5,
+        );
+        if pill.percent > 0 {
+            // Never narrower than it is tall: under that a rounded end is no shape at all, and
+            // 1% should still be seen to be something.
+            let filled_deg = (VOLUME_BAR_DEG.0 * pill.percent as f32 / 100.0).max(VOLUME_BAR_DEG.1);
+            let filled = m(filled_deg);
+            let fill = if pill.muted {
+                [INK_HINT[0], INK_HINT[1], INK_HINT[2], 0.85 * alpha]
+            } else {
+                [ROW_MARK[0], ROW_MARK[1], ROW_MARK[2], alpha]
+            };
+            self.rounded.draw(
+                gl,
+                &(eye.view_projection() * self.panel_model(place(bar_from, filled_deg), direction, filled, bar_h)),
+                fill,
+                (filled * px, bar_h * px),
+                bar_h * px * 0.5,
+            );
+        }
+
+        // The number ends where the content ends, so that its last digit and the bar do not
+        // move as it goes from 9% to 10% to 100%.
+        let number_from = content_deg - pill.number_deg.0;
+        let at = place(number_from, pill.number_deg.0);
+        let model = self.panel_model(at, direction, m(pill.number_deg.0), m(pill.number_deg.1));
+        self.quads.draw(gl, pill.number.id, &(eye.view_projection() * model), text_tint, (0.0, 1.0));
     }
 
     /// Rebuild the notification card if what it says changed. Nothing to say takes it away.

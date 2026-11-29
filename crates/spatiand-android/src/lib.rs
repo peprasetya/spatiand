@@ -78,6 +78,9 @@ mod input_map;
 mod keyboard_face;
 #[path = "../../spatiand/src/listen.rs"]
 mod listen;
+/// A low battery, said on the card, in the pill and on the waiting screen: the Deck's file.
+#[path = "../../spatiand/src/low_battery.rs"]
+mod low_battery;
 #[path = "../../spatiand/src/menu.rs"]
 mod menu;
 #[path = "../../spatiand/src/install.rs"]
@@ -117,6 +120,10 @@ mod system;
 mod media_keys;
 #[path = "../../spatiand/src/volume_keys.rs"]
 mod volume_keys;
+/// The volume, shown in the room when it changes: the Deck's file, told here by this
+/// platform's own listener.
+#[path = "../../spatiand/src/volume_shown.rs"]
+mod volume_shown;
 #[path = "../../spatiand/src/waiting.rs"]
 mod waiting;
 #[path = "../../spatiand/src/window.rs"]

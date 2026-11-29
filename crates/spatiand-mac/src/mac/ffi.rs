@@ -173,6 +173,8 @@ pub extern "C" fn sp_begin(callback: Option<Callback>, user: *mut c_void) {
         return;
     }
     ALIVE.store(true, Ordering::SeqCst);
+    // The Mac's volume, told to the room from here on (`crate::volume_shown`).
+    super::volume::start();
     // ANGLE loaded here, on the main thread, not by the session's thread while AppKit makes
     // the glasses' window (see egl::load_early).
     super::egl::load_early();

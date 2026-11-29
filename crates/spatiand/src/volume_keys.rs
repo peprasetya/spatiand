@@ -42,6 +42,14 @@
 //! land just after its report, and the slider would show the old level for the next two
 //! seconds. On one thread a reading and a change cannot overlap, and a reading that something
 //! was asked for during is thrown away -- see [`publish`].
+//!
+//! ## Shown in the room
+//!
+//! The same thread tells the room what the volume is, each time it sets it and each time it
+//! reads it, and the room shows it when that is a change ([`crate::volume_shown`]): the rocker, a
+//! keyboard's keys, the sidecar's slider, and -- by the reading every [`POLL_EVERY`] -- a change
+//! made by anything else, within that long. The reading of the volume is therefore taken
+//! whether or not a sidecar is up; only the device lists wait for one.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -78,6 +86,21 @@ const POLL_EVERY: Duration = Duration::from_secs(2);
 const KEY_MUTE: u32 = 113;
 const KEY_VOLUMEDOWN: u32 = 114;
 const KEY_VOLUMEUP: u32 = 115;
+
+/// Whether the output was muted when this thread last read it or set it: what a change of
+/// level alone is shown with, the level being all that it touched.
+static MUTED: AtomicBool = AtomicBool::new(false);
+
+/// Tell the room the volume as just read, or that there is none to read.
+fn show(state: Option<(f32, bool)>) {
+    match state {
+        Some((level, muted)) => {
+            MUTED.store(muted, Ordering::Relaxed);
+            crate::volume_shown::tell(level, muted);
+        }
+        None => crate::volume_shown::forget(),
+    }
+}
 
 /// What a volume key asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -301,8 +324,9 @@ impl Mixer {
     ///
     /// Also what keeps them being read. The sidecar calls this every frame it is up; with no
     /// sidecar nothing does, and the worker stops asking the sound server for lists nobody
-    /// will see -- otherwise a session without a second screen would run `wpctl` twice every
-    /// two seconds for as long as it lasted.
+    /// will see -- otherwise a session without a second screen would run `wpctl` twice more
+    /// every two seconds for as long as it lasted. (The volume it reads regardless: the room
+    /// shows a change of it, sidecar or none.)
     pub fn take_devices(&self) -> Option<crate::sidecar::Audio> {
         self.shared.watching.store(true, Ordering::Relaxed);
         self.shared.devices.lock().ok()?.take()
@@ -320,9 +344,8 @@ fn work(from: &mpsc::Receiver<Job>, shared: &Shared) {
             match from.recv_timeout(next_poll.saturating_duration_since(Instant::now())) {
                 Ok(job) => backlog.push(job),
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if shared.watching.swap(false, Ordering::Relaxed) {
-                        poll(from, shared, &mut backlog);
-                    }
+                    let lists = shared.watching.swap(false, Ordering::Relaxed);
+                    poll(from, shared, &mut backlog, lists);
                     next_poll = Instant::now() + POLL_EVERY;
                     continue;
                 }
@@ -345,9 +368,9 @@ fn work(from: &mpsc::Receiver<Job>, shared: &Shared) {
             match backlog.remove(0) {
                 Job::Default(id) => {
                     crate::system::set_default_device(id);
-                    poll(from, shared, &mut backlog);
+                    poll(from, shared, &mut backlog, true);
                 }
-                Job::Look => poll(from, shared, &mut backlog),
+                Job::Look => poll(from, shared, &mut backlog, true),
                 Job::Volume(_) => {}
             }
         } else {
@@ -366,14 +389,21 @@ fn work(from: &mpsc::Receiver<Job>, shared: &Shared) {
     }
 }
 
-/// Read the volume and both device lists, and hand them over.
+/// Read the volume and, with `lists`, both device lists, and hand them over.
 ///
 /// The volume first, because it is what a device switch is waiting on. Abandoned as soon as
 /// anything is asked for: a button pressed mid-poll should not wait another 30 ms behind a
 /// list, and whatever was read next would be out of date before it was handed over.
-fn poll(from: &mpsc::Receiver<Job>, shared: &Shared, backlog: &mut Vec<Job>) {
-    publish(&shared.level, crate::system::volume(), from, backlog);
-    if !backlog.is_empty() {
+///
+/// The room is told the volume by the same rule as the sidecar: a reading that something was
+/// asked for during is of a volume about to be replaced, and showing it would flash the old
+/// number before the new.
+fn poll(from: &mpsc::Receiver<Job>, shared: &Shared, backlog: &mut Vec<Job>, lists: bool) {
+    let state = crate::system::volume_state();
+    if publish(&shared.level, state.map(|(level, _)| level), from, backlog) {
+        show(state);
+    }
+    if !lists || !backlog.is_empty() {
         return;
     }
     publish(&shared.devices, crate::system::audio_devices(), from, backlog);
@@ -392,18 +422,22 @@ fn poll(from: &mpsc::Receiver<Job>, shared: &Shared, backlog: &mut Vec<Job>) {
 /// Checked with the slot locked, and [`Mixer::ask`] empties the slot after sending, so a
 /// stale value cannot slip past on either side: if the job was sent before this looks it is
 /// seen here, and if after, the frame loop throws the value away itself.
+///
+/// True when it was handed over.
 fn publish<T>(
     slot: &Mutex<Option<T>>,
     value: T,
     from: &mpsc::Receiver<Job>,
     backlog: &mut Vec<Job>,
-) {
+) -> bool {
     if let Ok(mut slot) = slot.lock() {
         backlog.extend(from.try_iter());
         if backlog.is_empty() {
             *slot = Some(value);
+            return true;
         }
     }
+    false
 }
 
 /// Make a batch of changes against the real audio server, and return the level to show if a
@@ -441,6 +475,15 @@ fn apply(changes: &[Change]) -> Option<f32> {
         crate::system::set_muted(false);
     } else if toggle {
         crate::system::toggle_mute();
+    }
+    // For the room to show (`crate::volume_shown`): every change made here, a slider's
+    // included -- the sidecar is in the wearer's hands, and the glasses are where they look.
+    // A flipped mute is read back, since which way it now is was the sound server's to say;
+    // a level is told as it was set, with the mute as last known, at no further call.
+    if toggle && !unmute {
+        show(crate::system::volume_state());
+    } else if let Some(level) = level {
+        show(Some((level, !unmute && MUTED.load(Ordering::Relaxed))));
     }
     report
 }
@@ -610,7 +653,7 @@ mod tests {
         let (_mixer, from) = idle_mixer();
         let slot = Mutex::new(None);
         let mut backlog = Vec::new();
-        publish(&slot, Some(0.4), &from, &mut backlog);
+        assert!(publish(&slot, Some(0.4), &from, &mut backlog));
         assert_eq!(slot.lock().unwrap().take(), Some(Some(0.4)));
     }
 
@@ -621,7 +664,8 @@ mod tests {
         mixer.choose_device(7);
         let slot = Mutex::new(None);
         let mut backlog = Vec::new();
-        publish(&slot, Some(0.4), &from, &mut backlog);
+        // Not handed over, and so not told to the room either: see `poll`.
+        assert!(!publish(&slot, Some(0.4), &from, &mut backlog));
         assert_eq!(*slot.lock().unwrap(), None, "the old output's volume was handed over");
         assert_eq!(backlog, vec![Job::Default(7)], "the switch has to be kept to be done next");
     }

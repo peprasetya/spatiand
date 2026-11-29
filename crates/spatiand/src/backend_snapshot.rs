@@ -86,6 +86,15 @@
 //!
 //! `SPATIAND_SNAPSHOT_BATTERY=<percent>[,charging]` draws the status pill with that battery
 //! instead of the machine's own, which a desktop does not have; `none` draws it with none.
+//! A low one going down (`10`, `6`) is watched as a session's is (`crate::low_battery`): the
+//! pill is marked and the card says "Battery 10%". With `SPATIAND_VIEW=waiting
+//! SPATIAND_VIEW_MISSING=lost` -- glasses that were there and went -- the waiting screen names
+//! it too.
+//!
+//! `SPATIAND_SNAPSHOT_VOLUME=<percent>[,muted]` draws the volume indicator as it is just after
+//! the volume changed to that (`crate::volume_shown`), which otherwise takes a sound server and
+//! a button; `SPATIAND_SNAPSHOT_VOLUME_AGE=<seconds>` draws it that long after the change, for
+//! its fading and its going.
 
 use std::path::PathBuf;
 
@@ -98,6 +107,23 @@ fn snapshot_battery() -> Option<crate::status::Battery> {
     let percent = parts.next()?.trim().parse::<u8>().ok()?;
     let charging = parts.next().map(str::trim) == Some("charging");
     Some(crate::status::Battery { percent: percent.min(100), charging })
+}
+
+/// The volume indicator to draw: `SPATIAND_SNAPSHOT_VOLUME`, told to an indicator of this
+/// function's own as a platform tells the room's -- the volume as it was, then the change -- and
+/// asked what it shows `SPATIAND_SNAPSHOT_VOLUME_AGE` seconds later.
+fn snapshot_volume() -> Option<crate::volume_shown::Shown> {
+    let wanted = std::env::var("SPATIAND_SNAPSHOT_VOLUME").ok()?;
+    let mut parts = wanted.split(',');
+    let percent = parts.next()?.trim().parse::<f32>().ok()?;
+    let muted = parts.next().map(str::trim) == Some("muted");
+    let age = std::env::var("SPATIAND_SNAPSHOT_VOLUME_AGE").ok().and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.0);
+    let mut indicator = crate::volume_shown::Indicator::new();
+    let changed = std::time::Instant::now();
+    // What it was before: anything else, so that what is wanted is a change.
+    indicator.tell(if percent >= 50.0 { 0.0 } else { 1.0 }, false, changed);
+    indicator.tell(percent / 100.0, muted, changed);
+    indicator.shown(changed + std::time::Duration::from_secs_f32(age.max(0.0)))
 }
 
 use glam::{DQuat, DVec3};
@@ -1205,12 +1231,16 @@ pub fn run(
     if keyboard.open {
         scene.sync_keyboard(&mut renderer, &mut text, &keyboard, ppd)?;
     }
+    // Watched as a session watches it: a low one is said on the card below.
+    let battery = crate::low_battery::look_with(snapshot_battery());
     scene.sync_status(
         &mut renderer,
         &mut text,
-        &crate::status::line_with(snapshot_battery()),
+        &crate::status::line_with(battery),
+        crate::low_battery::is_low(battery),
         ppd,
     )?;
+    scene.sync_volume(&mut renderer, &mut text, snapshot_volume(), ppd)?;
     // The card, chosen as a session chooses it: SpatiKey's while a finger is wanted on the Mac,
     // else dictation's as the steps left it, the assistant's, or what a drop into the room
     // offered for installing (or what became of it).
@@ -1275,14 +1305,16 @@ pub fn run(
         View::Waiting => {
             // The same words the DRM backend shows, from the same place, so that looking at
             // this is actually looking at what the wearer gets.
-            let missing = match std::env::var("SPATIAND_VIEW_MISSING").as_deref() {
+            let wanted = std::env::var("SPATIAND_VIEW_MISSING");
+            let missing = match wanted.as_deref() {
                 Ok("picture") => crate::waiting::Missing::Picture,
                 _ => crate::waiting::Missing::Headset,
             };
             // `had_headset` follows the case: the half-connected one has, by definition, just
-            // opened a headset, while "not plugged in" is the first-run screen.
-            let had = missing == crate::waiting::Missing::Picture;
-            crate::waiting::message(missing, had, crate::waiting::exit_hint(true, had))
+            // opened a headset, while "not plugged in" is the first-run screen; "lost" is
+            // glasses that were there and went.
+            let had = missing == crate::waiting::Missing::Picture || wanted.as_deref() == Ok("lost");
+            crate::waiting::message(missing, had, crate::waiting::exit_hint(true, had), crate::low_battery::last())
         }
         // Nothing in the middle of the view: that space belongs to the windows, and the
         // readout that used to live there is in the corner status bar now.
@@ -1452,6 +1484,10 @@ pub fn run(
             );
         }
         scene_ref.draw_menu(gl, &eye, shell_ref, (stereo.h_fov_deg, stereo.v_fov_deg()));
+        // As a session draws it: over a menu, not on the waiting screen.
+        if view != View::Waiting {
+            scene_ref.draw_volume(gl, &eye, orientation);
+        }
         if let Some(picture) = dragged {
             let ray = spatiand_render::Ray { origin: eye.position, direction: (orientation * DVec3::X).normalize() };
             scene_ref.draw_dragged(gl, &eye, &ray, Some(1.6), picture);
