@@ -68,7 +68,8 @@ pub fn whisper_prompt(focus: &Description, own_words: &[String], recent: &[Strin
         let last: Vec<&str> = focus.commands.iter().rev().take(6).rev().map(String::as_str).collect();
         parts.push(last.join("; "));
     } else if !focus.text.is_empty() {
-        parts.push(tail_words(&focus.text, 50));
+        // Without the sounds Whisper once wrote there: it would read them back (`without_sounds`).
+        parts.push(tail_words(&crate::phrases::without_sounds(&focus.text), 50));
     }
     let mut names: Vec<&str> = Vec::new();
     for w in focus.vocabulary.iter().chain(own_words) {
@@ -80,7 +81,7 @@ pub fn whisper_prompt(focus: &Description, own_words: &[String], recent: &[Strin
         parts.push(names.iter().take(40).copied().collect::<Vec<_>>().join(", "));
     }
     if !recent.is_empty() {
-        parts.push(recent.iter().rev().take(4).rev().cloned().collect::<Vec<_>>().join(" "));
+        parts.push(crate::phrases::without_sounds(&recent.iter().rev().take(4).rev().cloned().collect::<Vec<_>>().join(" ")));
     } else if !primer.is_empty() {
         parts.push(primer.to_string());
     }

@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use crate::context::{tail_words, whisper_prompt, Description};
 use crate::hemera::{Hemera, Message};
-use crate::phrases::{is_hallucination, Phrases};
+use crate::phrases::{is_hallucination, without_sounds, Phrases};
 use crate::settings::VoiceSettings;
 use crate::{spoken, words, RATE};
 
@@ -185,6 +185,8 @@ fn write(hemera: &Hemera, settings: &VoiceSettings, focus: &Description, recent:
         log::info!("dictation: {heard:?} is in the prompt already; heard without it, {again:?}");
         heard = again;
     }
+    // A cough or a noise written down as a word ("*ahem*", "[music]") is not typed, nor kept.
+    let heard = without_sounds(&heard);
     if is_hallucination(&heard) {
         return Ok(None);
     }

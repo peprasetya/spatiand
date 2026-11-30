@@ -285,11 +285,69 @@ pub fn is_hallucination(text: &str) -> bool {
     t.is_empty() || SAID_OF_NOTHING.contains(&t.as_str())
 }
 
+/// `text` without the sounds Whisper writes down as if they were said: "*ahem*", "* Ahem *",
+/// "[coughs]", "(music)", a note sign, ":D". The owner, 2026-11-30: "it keep adding '* Ahem *'
+/// as it may part of my cough some time ago, but then every time I dictate, it add in front and
+/// sometimes at the back" -- a cough written once went into the last phrases and onto the page,
+/// both of which are in the prompt, and Whisper read it back around every phrase after. So such
+/// a thing is neither typed nor put in a prompt.
+///
+/// Anything short between two asterisks is one (nobody says an asterisk). Between square or
+/// round brackets only when it is a sound's name, since brackets can be dictated text.
+pub fn without_sounds(text: &str) -> String {
+    const SOUNDS: &[&str] = &[
+        "ahem", "cough", "throat", "music", "musik", "laugh", "tertawa", "ketawa", "applause", "tepuk",
+        "sigh", "silence", "noise", "blank", "inaudible", "breath", "sniff", "batuk", "hening", "sound", "suara",
+    ];
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let close = match chars[i] {
+            '*' => Some('*'),
+            '[' => Some(']'),
+            '(' => Some(')'),
+            _ => None,
+        };
+        if let Some(close) = close {
+            let end = chars[i + 1..].iter().take(32).position(|&c| c == close || c == '\n');
+            if let Some(n) = end.filter(|&n| chars[i + 1 + n] == close) {
+                let inner: String = chars[i + 1..i + 1 + n].iter().collect::<String>().to_lowercase();
+                let named = SOUNDS.iter().any(|s| inner.contains(s));
+                let short = !inner.trim().is_empty() && inner.split_whitespace().count() <= 3;
+                if (chars[i] == '*' && short) || named {
+                    i += n + 2;
+                    continue;
+                }
+            }
+        }
+        if matches!(chars[i], '♪' | '♫' | '🎵' | '🎶') {
+            i += 1;
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    // An emoticon standing as a word of its own.
+    let words: Vec<&str> = out.split_whitespace().filter(|w| !matches!(*w, ":D" | ":)" | ":-)" | ":(" | ";)" | "xD" | "XD")).collect();
+    words.join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const RATE: u32 = 16_000;
+
+    #[test]
+    fn sounds_written_as_words_are_left_out() {
+        assert_eq!(without_sounds("*Ahem* Coba buka halaman itu. * Ahem *"), "Coba buka halaman itu.");
+        assert_eq!(without_sounds("*ahem*"), "");
+        assert_eq!(without_sounds("[coughs] Open the (second) file [1]. (music) ♪"), "Open the (second) file [1].");
+        assert_eq!(without_sounds("Thank you. :D"), "Thank you.");
+        assert_eq!(without_sounds("2 * 3 is six, and a*b"), "2 * 3 is six, and a*b");
+        assert_eq!(without_sounds("Kamar 701, lantai tujuh."), "Kamar 701, lantai tujuh.");
+    }
 
     /// Noise at about `db` dBFS, `ms` long: a simple generator, the same every run.
     fn noise(ms: u32, db: f32, seed: &mut u32) -> Vec<i16> {
