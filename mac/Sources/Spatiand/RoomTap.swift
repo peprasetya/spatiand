@@ -251,6 +251,7 @@ final class RoomTap {
         let d = hypot(pts[0].0 - pts[1].0, pts[0].1 - pts[1].1)
         guard var t = two else {
             two = (cx, cy, d, 0, 0, 0, cx, cy, d)
+            owed = (0, 0)
             stopGlide()
             return
         }
@@ -260,20 +261,39 @@ final class RoomTap {
             // fingers adds up to a good deal of path and to nothing of travel.
             t.gone = hypot(cx - t.sx, cy - t.sy)
             t.spread = abs(d - t.sd)
-            // A scroll is the likelier: two fingers moving together always spread a little, and a
-            // pinch had to beat that to be taken, which made a scroll a pinch (the chat would not
-            // scroll, and the window went further).
-            // Decided after 12 points (about 4 mm), not 5: at under 2 mm the fingers' wobble was
-            // all there was, and a scroll came out a pinch that moved the window nearer or
-            // further. A pinch has to be twice the travel, and a spread of 9 points.
-            if t.gone + t.spread > 12 { t.mode = t.spread > max(t.gone * 2, 9) ? 2 : 1; gestureLog("two fingers, %@ (travel %.1f, spread %.1f)", t.mode == 2 ? "pinch" : "scroll", t.gone, t.spread) }
-            // The way gone while it was being decided is scrolled too: a short swipe lost a good part of itself.
-            if t.mode == 1 { mx = cx - t.sx; my = cy - t.sy }
+            // **A scroll is taken as soon as it is plainly one**: both fingers gone the same way
+            // `scrollSure` points (under 1.5 mm) with their spread changed by less than half of
+            // that. The owner, 2026-11-30: "scroll work after how far I scroll, but just too far
+            // ... and the scroll is jump" -- everything waited for 12 points (about 4 mm), which
+            // only telling a pinch from a scroll needs, and the page then leapt that far at once.
+            if t.gone >= Self.scrollSure, t.spread <= t.gone * 0.5 {
+                t.mode = 1
+                gestureLog("two fingers, scroll at once (travel %.1f, spread %.1f)", t.gone, t.spread)
+            }
+            // Otherwise it is decided as before. A scroll is the likelier: two fingers moving
+            // together always spread a little, and a pinch had to beat that to be taken, which
+            // made a scroll a pinch (the chat would not scroll, and the window went further).
+            // Decided after 12 points, not 5: at under 2 mm the fingers' wobble was all there
+            // was, and a scroll came out a pinch that moved the window nearer or further. A
+            // pinch has to be twice the travel, and a spread of 9 points.
+            else if t.gone + t.spread > 12 { t.mode = t.spread > max(t.gone * 2, 9) ? 2 : 1; gestureLog("two fingers, %@ (travel %.1f, spread %.1f)", t.mode == 2 ? "pinch" : "scroll", t.gone, t.spread) }
+            // The way gone while it was being decided is scrolled too (a short swipe lost a good
+            // part of itself), but **not in one leap**: it is owed, and paid over the next steps.
+            if t.mode == 1 { owed = (cx - t.sx, cy - t.sy); mx = 0; my = 0 }
         } else if t.mode == 2, pinchingApp != true {
             // A pinch of the room's that turns out to be fingers moving together is a scroll after all.
             t.gone = hypot(cx - t.sx, cy - t.sy)
             t.spread = abs(d - t.sd)
             if t.gone > max(t.spread * 2, 20) { t.mode = 1; pinchingApp = nil; gestureLog("two fingers, a scroll after all (travel %.1f, spread %.1f)", t.gone, t.spread) }
+        } else if t.mode == 1, scrolled.x + scrolled.y < Self.scrollYoung {
+            // And a scroll taken early that turns out, while it has hardly moved anything, to be
+            // fingers parting or closing is a pinch after all.
+            t.gone = hypot(cx - t.sx, cy - t.sy)
+            t.spread = abs(d - t.sd)
+            if t.spread > max(t.gone * 2, 12) {
+                t.mode = 2; scrollingApp = nil; appScrollBegan = false; owed = (0, 0); lastScroll = (0, 0, 0)
+                gestureLog("two fingers, a pinch after all (travel %.1f, spread %.1f)", t.gone, t.spread)
+            }
         }
         if t.mode == 1 {
             // **Over what a Mac window shows, the scroll is the application's**: made as the
@@ -286,10 +306,17 @@ final class RoomTap {
             }
             // The same for the room's own windows as for the Mac's: theirs went a third as far.
             let g = Self.appScrollGain
-            if scrollingApp == true { scrollApp(mx * g, my * g, phase: 0); appScrollBegan = true } else { scroll(mx * g, my * g) }
-            scrolled.x += abs(mx * g); scrolled.y += abs(my * g); scrolled.n += 1
+            // The speed the scroll glides on with is the fingers' own, without what is being paid.
             let dt = max(now - lastScroll.at, 0.004)
             lastScroll = (lastScroll.vx * 0.5 + mx * g / dt * 0.5, lastScroll.vy * 0.5 + my * g / dt * 0.5, now)
+            // A third of what is owed with each step, and the last of it when little is left.
+            if owed.x != 0 || owed.y != 0 {
+                let part = hypot(owed.x, owed.y) < 0.75 ? 1.0 : 0.34
+                mx += owed.x * part; my += owed.y * part
+                owed = part == 1 ? (0, 0) : (owed.x * (1 - part), owed.y * (1 - part))
+            }
+            if scrollingApp == true { scrollApp(mx * g, my * g, phase: 0); appScrollBegan = true } else { scroll(mx * g, my * g) }
+            scrolled.x += abs(mx * g); scrolled.y += abs(my * g); scrolled.n += 1
         } else if t.mode == 2, t.d > 1 {
             // **Over what a Mac window shows, the pinch is the application's**, as macOS's own
             // would be: a page zoomed in Safari, a picture in Preview. On its bar, or anywhere
@@ -317,6 +344,12 @@ final class RoomTap {
     /// How far the scroll going on has moved, and in how many steps: for the gesture log.
     private var scrolled = (x: 0.0, y: 0.0, n: 0)
     private static let appScrollGain = 2.2
+    /// How far two fingers go together, in points of the pad, before they are plainly scrolling.
+    private static let scrollSure = 4.0
+    /// How much a scroll has moved (as scrolled, both ways added) while it may still turn out a pinch.
+    private static let scrollYoung = 60.0
+    /// The fingers' way before the scroll was decided, not yet scrolled: paid over the next steps.
+    private var owed = (x: 0.0, y: 0.0)
 
     /// A scroll as the trackpad's own reaches an application, in points: `phase` 1 began, 4 changed,
     /// 8 ended; `momentum` 1 began, 2 carries on, 3 ended (the glide after the fingers lift).
