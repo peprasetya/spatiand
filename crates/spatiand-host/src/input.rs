@@ -93,6 +93,32 @@ pub fn focus(host: &mut Host, window: Option<WindowId>) {
     }
 }
 
+/// The surface at a point of a window, and where that surface's corner is: an X11 menu on it
+/// first, then the window's own surfaces and Wayland popups.
+fn under(
+    host: &Host,
+    window: WindowId,
+    target: &smithay::desktop::Window,
+    location: Point<f64, smithay::utils::Logical>,
+) -> Option<(
+    smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+    Point<f64, smithay::utils::Logical>,
+)> {
+    host.x11_menus_on(window)
+        .iter()
+        .rev()
+        .find_map(|(menu, at)| {
+            smithay::desktop::utils::under_from_surface_tree(
+                menu,
+                location,
+                *at,
+                smithay::desktop::WindowSurfaceType::ALL,
+            )
+        })
+        .or_else(|| target.surface_under(location, smithay::desktop::WindowSurfaceType::ALL))
+        .map(|(s, at)| (s, at.to_f64()))
+}
+
 /// Point the pointer at whatever is now under it, before a press or a scroll is passed on.
 ///
 /// The pointer's surface is chosen when it moves, and a pointer held still goes on naming the
@@ -104,6 +130,7 @@ pub fn focus(host: &mut Host, window: Option<WindowId>) {
 /// the surfaces change; here it is looked at when it matters.
 fn under_the_pointer_again(
     host: &mut Host,
+    window: WindowId,
     target: &smithay::desktop::Window,
     surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
     time_ms: u32,
@@ -124,7 +151,8 @@ fn under_the_pointer_again(
         }
         let in_this_window = &root == surface
             || smithay::desktop::PopupManager::popups_for_surface(surface)
-                .any(|(popup, _)| popup.wl_surface() == &root);
+                .any(|(popup, _)| popup.wl_surface() == &root)
+            || host.x11_menu_owner(&root).as_ref() == Some(surface);
         let locked = smithay::wayland::pointer_constraints::with_pointer_constraint(&held, &pointer, |constraint| {
             constraint.is_some_and(|c| c.is_active())
         });
@@ -132,9 +160,7 @@ fn under_the_pointer_again(
             return;
         }
     }
-    let focus = target
-        .surface_under(location, smithay::desktop::WindowSurfaceType::ALL)
-        .map(|(s, at)| (s, at.to_f64()))
+    let focus = under(host, window, target, location)
         .unwrap_or((surface.clone(), (0.0, 0.0).into()));
     if pointer.current_focus().as_ref() == Some(&focus.0) {
         return;
@@ -189,11 +215,10 @@ pub fn apply(host: &mut Host, window: WindowId, input: Input, time_ms: u32) {
             let origin = target.geometry().loc;
             let location =
                 Point::<f64, smithay::utils::Logical>::from((x + origin.x as f64, y + origin.y as f64));
+            host.pointer_window = Some(window);
             // Whatever is under the point, menus first: a click on an open context menu is
             // for the menu, not for the page underneath it.
-            let focus = target
-                .surface_under(location, smithay::desktop::WindowSurfaceType::ALL)
-                .map(|(s, at)| (s, at.to_f64()))
+            let focus = under(host, window, &target, location)
                 .unwrap_or((surface, (0.0, 0.0).into()));
             // How far it moved, for relative motion: the whole of what a locked pointer is
             // told, and alongside every absolute move otherwise, as a real mouse gives both.
@@ -300,7 +325,7 @@ pub fn apply(host: &mut Host, window: WindowId, input: Input, time_ms: u32) {
             let Some(pointer) = host.seat.get_pointer() else {
                 return;
             };
-            under_the_pointer_again(host, &target, &surface, time_ms);
+            under_the_pointer_again(host, window, &target, &surface, time_ms);
             // A press anywhere but on a menu closes the menus, as it does on a desktop. The
             // host takes no popup grabs, so nothing else would ever tell the client its menu
             // is over.
@@ -361,7 +386,7 @@ pub fn apply(host: &mut Host, window: WindowId, input: Input, time_ms: u32) {
             let Some(pointer) = host.seat.get_pointer() else {
                 return;
             };
-            under_the_pointer_again(host, &target, &surface, time_ms);
+            under_the_pointer_again(host, window, &target, &surface, time_ms);
             let mut frame = AxisFrame::new(time_ms).source(AxisSource::Wheel);
             if horizontal != 0.0 {
                 frame = frame.value(Axis::Horizontal, horizontal);
@@ -380,7 +405,7 @@ pub fn apply(host: &mut Host, window: WindowId, input: Input, time_ms: u32) {
             let Some(pointer) = host.seat.get_pointer() else {
                 return;
             };
-            under_the_pointer_again(host, &target, &surface, time_ms);
+            under_the_pointer_again(host, window, &target, &surface, time_ms);
             let mut frame = AxisFrame::new(time_ms).source(AxisSource::Finger);
             if horizontal != 0.0 {
                 frame = frame.value(Axis::Horizontal, horizontal);

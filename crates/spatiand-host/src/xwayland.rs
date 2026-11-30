@@ -9,8 +9,8 @@
 //! This is Spatiand's own `xwayland.rs`, cut down to what a headless host needs: there is no
 //! room to place windows in, so X11's requests for a size are granted, requests for a position
 //! are answered at the origin, and everything else — the lessons in `docs/x11.md` — applies
-//! unchanged. Override-redirect windows (X11's menus and tooltips) are not drawn yet; an
-//! application that draws its own interface, as a game or a viewer does, never uses them.
+//! unchanged. Override-redirect windows (X11's menus, dropdowns and tooltips) are drawn into
+//! the window they belong to; see [`crate::menus`].
 
 use smithay::wayland::selection::SelectionTarget;
 use smithay::utils::{Logical, Rectangle};
@@ -180,7 +180,7 @@ impl XwmHandler for Host {
     }
 
     fn mapped_override_redirect_window(&mut self, _xwm: XwmId, window: X11Surface) {
-        log::debug!("an X11 menu or tooltip {:?}, not drawn yet", window.title());
+        self.adopt_x11_menu(window);
     }
 
     fn unmapped_window(&mut self, _xwm: XwmId, window: X11Surface) {
@@ -215,13 +215,15 @@ impl XwmHandler for Host {
         }
     }
 
+    /// A menu that moved is part of its window's picture, which has therefore changed.
     fn configure_notify(
         &mut self,
         _xwm: XwmId,
-        _window: X11Surface,
+        window: X11Surface,
         _geometry: Rectangle<i32, Logical>,
         _above: Option<u32>,
     ) {
+        self.x11_menu_moved(&window);
     }
 
     fn fullscreen_request(&mut self, _xwm: XwmId, window: X11Surface) {

@@ -31,6 +31,7 @@ mod compose;
 mod control;
 mod encode;
 mod input;
+mod menus;
 mod microphone;
 mod voice;
 mod xr;
@@ -1042,6 +1043,16 @@ fn run_host(
                     .send_frame(&output, now, Some(Duration::ZERO), |_, _| {
                         Some(output.clone())
                     });
+                // A menu draws its next picture only once told to, as its window does.
+                for (menu, _) in host.x11_menus_on(tracked.id) {
+                    smithay::desktop::utils::send_frames_surface_tree(
+                        &menu,
+                        &output,
+                        now,
+                        Some(Duration::ZERO),
+                        |_, _| Some(output.clone()),
+                    );
+                }
             }
         }
 
@@ -1168,6 +1179,7 @@ fn run_host(
                     &node,
                     id,
                     &window,
+                    &host.x11_menus_on(WindowId(id)),
                     size,
                     now.as_millis() as i64,
                     (pacer.rates().refresh_mhz / 1000).max(1),
@@ -1792,6 +1804,10 @@ fn encode_window(
     node: &str,
     id: u32,
     window: &smithay::desktop::Window,
+    menus: &[(
+        smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+        smithay::utils::Point<i32, smithay::utils::Logical>,
+    )],
     size: (u32, u32),
     pts_ms: i64,
     fps: u32,
@@ -1839,7 +1855,7 @@ fn encode_window(
     }
     let stream = streams.get_mut(&id).expect("just made one");
     let drawing = Instant::now();
-    composer.compose_into(renderer, window, stream.encoder.canvas(), size)?;
+    composer.compose_into(renderer, window, menus, stream.encoder.canvas(), size)?;
     compose_ms.push(drawing.elapsed().as_secs_f32() * 1000.0);
     let key = std::mem::take(&mut stream.wants_keyframe);
     stream

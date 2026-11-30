@@ -104,6 +104,10 @@ pub struct Host {
 
     pub space: Space<Window>,
     pub popups: PopupManager,
+    /// X11's menus, dropdowns and tooltips, oldest first. See `crate::menus`.
+    pub x11_menus: Vec<crate::menus::Menu>,
+    /// The window the session's pointer was last in, which is whose a new menu most likely is.
+    pub pointer_window: Option<WindowId>,
     /// Windows in the order they were mapped, by the id the wire uses.
     pub windows: Vec<Tracked>,
     next_window_id: u32,
@@ -263,6 +267,8 @@ impl Host {
             output,
             space,
             popups: PopupManager::default(),
+            x11_menus: Vec::new(),
+            pointer_window: None,
             _decorations: xdg_decoration_state,
             windows: Vec::new(),
             next_window_id: 1,
@@ -401,6 +407,7 @@ impl Host {
     }
 
     pub fn forget_x11(&mut self, surface: &smithay::xwayland::X11Surface) {
+        self.forget_x11_menu(surface);
         let gone: Vec<WindowId> = self
             .windows
             .iter()
@@ -417,6 +424,7 @@ impl Host {
             self.space.unmap_elem(&window);
         }
         self.windows.retain(|t| !gone.contains(&t.id));
+        self.x11_menus.retain(|m| !gone.contains(&m.owner));
         for id in gone {
             log::info!("window {} closed", id.0);
             self.departed.push(id);
@@ -439,7 +447,7 @@ impl Host {
     }
 
     /// Which catalogue entry a process belongs to, looking up through its parents.
-    fn app_of_process(&self, pid: i32) -> String {
+    pub(crate) fn app_of_process(&self, pid: i32) -> String {
         let mut pid = pid;
         // Up to a few generations: a game is often a launcher that started a script that
         // started the binary, and the window belongs to the application either way.
@@ -594,6 +602,10 @@ impl CompositorHandler for Host {
             if let Ok(owner) = smithay::desktop::find_popup_root_surface(&popup) {
                 root = owner;
             }
+        }
+        // Nor is an X11 menu, which is a window of its own to the X server.
+        if let Some(owner) = self.x11_menu_owner(&root) {
+            root = owner;
         }
         smithay::backend::renderer::utils::on_commit_buffer_handler::<Self>(surface);
         if let Some(window) = self

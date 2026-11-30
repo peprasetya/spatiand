@@ -1,0 +1,207 @@
+//! X11's menus, dropdowns and tooltips.
+//!
+//! To the X server each is a window of its own, marked "override-redirect": the window manager
+//! is to leave it alone. A desktop shows it where it asks to be, over whatever is there. The
+//! host streams windows one by one and has no desktop, so a menu is drawn into the picture of
+//! the window it belongs to, and a press on it goes to it. Without this a JavaFX dropdown
+//! opened and nothing was seen (SL Support Copilot's model list, 2026-11-30).
+//!
+//! Which window that is, X11 often does not say. Where it names one (`WM_TRANSIENT_FOR`) that
+//! is the answer; otherwise it is the window of the same application the pointer is in, or the
+//! one with the keyboard, or the newest.
+
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::utils::{Logical, Point, Rectangle, Size};
+use smithay::xwayland::X11Surface;
+use spatiand_stream::WindowId;
+
+use crate::state::Host;
+
+/// One menu, and the window it is drawn in.
+pub struct Menu {
+    pub surface: X11Surface,
+    pub owner: WindowId,
+}
+
+/// A window a menu could belong to.
+struct Candidate<'a> {
+    id: WindowId,
+    app: &'a str,
+}
+
+/// The window a menu of `app` belongs to, where X11 named none. `windows` are the X11 windows
+/// there are, oldest first. An application not recognised may own a menu of any of them.
+fn choose(
+    windows: &[Candidate],
+    app: &str,
+    pointer: Option<WindowId>,
+    keyboard: Option<WindowId>,
+) -> Option<WindowId> {
+    let may = |c: &&Candidate| app == "unknown" || c.app == app;
+    [pointer, keyboard]
+        .into_iter()
+        .flatten()
+        .find(|id| windows.iter().filter(may).any(|c| c.id == *id))
+        .or_else(|| windows.iter().filter(may).last().map(|c| c.id))
+}
+
+/// Where in its window's picture a menu is drawn, or `None` for one not to be shown.
+///
+/// Where the X server has it, as seen from the window's corner -- and moved inside the picture
+/// where it would hang off it, since there is nowhere outside to draw. A press on it is told in
+/// the menu's own coordinates, so being moved here does not move what is pressed.
+fn place(
+    menu: Rectangle<i32, Logical>,
+    window: Rectangle<i32, Logical>,
+) -> Option<Point<i32, Logical>> {
+    // Some toolkits keep windows of one pixel, or wholly off the screen, for their own use.
+    if menu.size.w <= 1 || menu.size.h <= 1 {
+        return None;
+    }
+    if menu.loc.x + menu.size.w <= 0 || menu.loc.y + menu.size.h <= 0 {
+        return None;
+    }
+    let room: Size<i32, Logical> = window.size;
+    let at = menu.loc - window.loc;
+    Some(
+        (
+            at.x.min(room.w - menu.size.w).max(0),
+            at.y.min(room.h - menu.size.h).max(0),
+        )
+            .into(),
+    )
+}
+
+impl Host {
+    /// A menu has appeared.
+    pub fn adopt_x11_menu(&mut self, surface: X11Surface) {
+        self.x11_menus.retain(|m| m.surface != surface);
+        // The window X11 says it is for: a window, or a menu it is a submenu of.
+        let named = surface.is_transient_for().and_then(|parent| {
+            self.windows
+                .iter()
+                .find(|t| t.window.x11_surface().is_some_and(|x| x.window_id() == parent))
+                .map(|t| t.id)
+                .or_else(|| {
+                    self.x11_menus
+                        .iter()
+                        .find(|m| m.surface.window_id() == parent)
+                        .map(|m| m.owner)
+                })
+        });
+        let owner = named.or_else(|| {
+            let app = surface
+                .pid()
+                .map(|pid| self.app_of_process(pid as i32))
+                .unwrap_or_else(|| "unknown".into());
+            let windows: Vec<Candidate> = self
+                .windows
+                .iter()
+                .filter(|t| t.window.x11_surface().is_some())
+                .map(|t| Candidate { id: t.id, app: &t.app })
+                .collect();
+            choose(&windows, &app, self.pointer_window, self.session_focus)
+        });
+        let Some(owner) = owner else {
+            log::debug!("an X11 menu {:?} with no window to draw it in", surface.title());
+            return;
+        };
+        log::debug!("an X11 menu on window {} at {:?}", owner.0, surface.geometry());
+        self.x11_menus.push(Menu { surface, owner });
+        self.redraw(owner);
+    }
+
+    pub fn forget_x11_menu(&mut self, surface: &X11Surface) {
+        let Some(index) = self.x11_menus.iter().position(|m| &m.surface == surface) else {
+            return;
+        };
+        let owner = self.x11_menus.remove(index).owner;
+        self.redraw(owner);
+    }
+
+    pub fn x11_menu_moved(&mut self, surface: &X11Surface) {
+        if let Some(owner) = self.x11_menus.iter().find(|m| &m.surface == surface).map(|m| m.owner) {
+            self.redraw(owner);
+        }
+    }
+
+    /// The menus shown on a window, oldest first, each with its place in the window's picture.
+    pub fn x11_menus_on(&self, window: WindowId) -> Vec<(WlSurface, Point<i32, Logical>)> {
+        let Some(rect) = self
+            .windows
+            .iter()
+            .find(|t| t.id == window)
+            .and_then(|t| t.window.x11_surface())
+            .map(|x| x.geometry())
+        else {
+            return Vec::new();
+        };
+        self.x11_menus
+            .iter()
+            .filter(|m| m.owner == window)
+            .filter_map(|m| Some((m.surface.wl_surface()?, place(m.surface.geometry(), rect)?)))
+            .collect()
+    }
+
+    /// The surface of the window a menu's surface is drawn in.
+    pub fn x11_menu_owner(&self, surface: &WlSurface) -> Option<WlSurface> {
+        let menu = self
+            .x11_menus
+            .iter()
+            .find(|m| m.surface.wl_surface().as_ref() == Some(surface))?;
+        let owner = self.windows.iter().find(|t| t.id == menu.owner)?;
+        crate::state::surface_of(&owner.window)
+    }
+
+    /// Count a window as changed, so that its picture is sent again.
+    fn redraw(&mut self, window: WindowId) {
+        if let Some(tracked) = self.windows.iter_mut().find(|t| t.id == window) {
+            tracked.commits += 1;
+            tracked.last_commit = Some(std::time::Instant::now());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Logical> {
+        Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    #[test]
+    fn a_menu_is_drawn_where_it_is_and_kept_inside_its_window() {
+        let window = rect(0, 0, 1280, 800);
+        assert_eq!(place(rect(100, 200, 150, 300), window), Some((100, 200).into()));
+        // Hanging off the right and bottom, and off the top left.
+        assert_eq!(place(rect(1200, 700, 150, 300), window), Some((1130, 500).into()));
+        assert_eq!(place(rect(-20, -10, 150, 300), window), Some((0, 0).into()));
+        // Taller than the window: its top is shown.
+        assert_eq!(place(rect(10, 50, 150, 900), window), Some((10, 0).into()));
+    }
+
+    #[test]
+    fn a_window_a_toolkit_parks_out_of_sight_is_not_shown() {
+        let window = rect(0, 0, 1280, 800);
+        assert_eq!(place(rect(10, 10, 1, 1), window), None);
+        assert_eq!(place(rect(-1000, -1000, 200, 200), window), None);
+    }
+
+    #[test]
+    fn a_menu_goes_to_its_own_applications_window_in_use() {
+        let windows = [
+            Candidate { id: WindowId(1), app: "viewer" },
+            Candidate { id: WindowId(2), app: "support" },
+            Candidate { id: WindowId(3), app: "support" },
+        ];
+        let id = |n| Some(WindowId(n));
+        assert_eq!(choose(&windows, "support", id(2), id(3)), id(2));
+        // The pointer in another application's window: the keyboard's.
+        assert_eq!(choose(&windows, "support", id(1), id(2)), id(2));
+        // Neither: the newest.
+        assert_eq!(choose(&windows, "support", id(1), None), id(3));
+        assert_eq!(choose(&windows, "unknown", id(1), None), id(1));
+        assert_eq!(choose(&windows, "other", id(1), id(2)), None);
+    }
+}

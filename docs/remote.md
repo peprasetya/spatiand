@@ -581,7 +581,10 @@ host now runs its own XWayland and window manager (`crates/spatiand-host/src/xwa
 down from Spatiand's), gives launched applications `DISPLAY` with Wayland still preferred by Qt
 and GTK, and leaves SDL to choose. An X11 window is tracked, encoded, titled, closed and focused
 like any other — focus as the X11 window itself, per `docs/x11.md`. Override-redirect windows
-(X11 menus, tooltips) are not drawn yet. Checked: Firestorm reaches its login screen and streams
+(X11 menus, dropdowns, tooltips) are drawn into the window they belong to, kept inside its
+picture, and pressed there (`menus.rs`, since 2026-11-30; before that they were not drawn, so a
+JavaFX dropdown opened and nothing was seen). X11 often does not say whose a menu is: it goes
+to the window of the same application under the pointer, else the one with the keyboard. Checked: Firestorm reaches its login screen and streams
 at ~50 fps.
 
 The first deploy crash-looped: XWayland is a client smithay inserts with its own client data,

@@ -14,12 +14,15 @@
 //! [`crate::encode`].
 
 use smithay::backend::allocator::dmabuf::Dmabuf;
-use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
-use smithay::backend::renderer::element::{Element, RenderElement};
+use smithay::backend::renderer::element::surface::{
+    render_elements_from_surface_tree, WaylandSurfaceRenderElement,
+};
+use smithay::backend::renderer::element::{Element, Kind, RenderElement};
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::backend::renderer::utils::import_surface_tree;
 use smithay::backend::renderer::{Bind, Color32F, Frame, Renderer};
-use smithay::utils::{Physical, Rectangle, Size, Transform};
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::utils::{Logical, Physical, Point, Rectangle, Size, Transform};
 
 /// Draws a window's surface tree into a buffer somebody else owns.
 ///
@@ -38,6 +41,7 @@ impl Composer {
     }
 
     /// Draw a window — its surface tree and any menus open on it — into `target`, at `size`.
+    /// `x11_menus` are X11's menus on it, oldest first, each at its place in the picture.
     ///
     /// **Drawn from the window's geometry, not its surface.** A client that draws its own
     /// shadow (Chrome does) has a surface larger than the window, and says where the window
@@ -47,6 +51,7 @@ impl Composer {
         &mut self,
         renderer: &mut GlesRenderer,
         window: &smithay::desktop::Window,
+        x11_menus: &[(WlSurface, Point<i32, Logical>)],
         target: &mut Dmabuf,
         size: (u32, u32),
     ) -> Result<(), String> {
@@ -61,7 +66,11 @@ impl Composer {
         // has not been imported draws as nothing at all, silently, which is worth failing on
         // rather than sending a black rectangle.
         import_surface_tree(renderer, &surface).map_err(|e| format!("could not import the window's buffers: {e}"))?;
-        let mut menus = 0;
+        let mut menus = x11_menus.len();
+        for (menu, _) in x11_menus {
+            import_surface_tree(renderer, menu)
+                .map_err(|e| format!("could not import a menu's buffers: {e}"))?;
+        }
         for (popup, _) in smithay::desktop::PopupManager::popups_for_surface(&surface) {
             menus += 1;
             import_surface_tree(renderer, popup.wl_surface())
@@ -73,12 +82,25 @@ impl Composer {
         }
 
         let origin = window.geometry().loc;
-        let elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> = window.render_elements(
+        // Front first, as `render_elements` gives them: the newest menu, the older ones, then
+        // the window.
+        let mut elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> = Vec::new();
+        for (menu, at) in x11_menus.iter().rev() {
+            elements.extend(render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
+                renderer,
+                menu,
+                (at.x, at.y),
+                1.0,
+                1.0,
+                Kind::Unspecified,
+            ));
+        }
+        elements.extend(window.render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
             renderer,
             (-origin.x, -origin.y).into(),
             1.0.into(),
             1.0,
-        );
+        ));
 
         let physical: Size<i32, Physical> = (size.0 as i32, size.1 as i32).into();
         let whole = Rectangle::from_size(physical);
