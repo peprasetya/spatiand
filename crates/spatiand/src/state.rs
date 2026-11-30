@@ -60,7 +60,19 @@ pub struct ClientState {
 
 impl ClientData for ClientState {
     fn initialized(&self, _id: ClientId) {}
-    fn disconnected(&self, _id: ClientId, _reason: DisconnectReason) {}
+    /// Why a client's connection ended is said: SpatiMesh went from the Mac's room on 2026-11-30
+    /// with "Broken pipe" on its side and no word on this one. A protocol error names what the
+    /// client did wrong; "closed" is the client gone itself, or the room unable to write to it
+    /// (a client that had stopped reading until what was sent to it filled the socket).
+    fn disconnected(&self, id: ClientId, reason: DisconnectReason) {
+        match reason {
+            DisconnectReason::ProtocolError(e) => log::warn!(
+                "client {id:?} was disconnected for a protocol error: {} on {}#{} (code {})",
+                e.message, e.object_interface, e.object_id, e.code
+            ),
+            DisconnectReason::ConnectionClosed => log::info!("client {id:?}: its connection closed"),
+        }
+    }
 }
 
 /// What is known of how an X11 window takes to being resized.
