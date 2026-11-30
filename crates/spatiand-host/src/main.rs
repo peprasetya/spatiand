@@ -951,6 +951,15 @@ fn run_host(
                     control::Asked::Clipboard { client } => {
                         read_clipboard(&mut host, control, client);
                     }
+                    control::Asked::Offer { client, text } => {
+                        let held = spatiand_stream::clipboard::Held {
+                            mime_types: vec!["text/plain;charset=utf-8".into(), "text/plain".into()],
+                            bytes: text.len() as u32,
+                            text: Some(text),
+                        };
+                        host.clipboard.session_offered(held, &host.display_handle, &host.seat, host.xwm.as_mut());
+                        control.tell(client, "done");
+                    }
                     control::Asked::Restart { client } => {
                         log::info!("asked to restart; exiting for the service manager");
                         control.tell(client, "restarting");

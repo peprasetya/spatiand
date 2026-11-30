@@ -45,6 +45,8 @@
 //! → clipboard                       paste here, as an application would, and say what came
 //! ← held <who holds it, as what>
 //! ← text <the bytes, escaped>       see spatiand_stream::keys::escape
+//! → offer some text                 hold this text as if a session had announced it
+//! ← done
 //! ```
 //!
 //! The last three exist for tests that copy in one application and paste in another across
@@ -82,6 +84,9 @@ pub enum Asked {
     Input { client: u64, window: u32, input: spatiand_stream::Input },
     /// Paste the clipboard into a pipe, as an application would, and say what came out.
     Clipboard { client: u64 },
+    /// Put this text on the clipboard as a session would by announcing it, with no session
+    /// needed: for trying a paste here by an application of either protocol.
+    Offer { client: u64, text: String },
 }
 
 /// Where the socket is.
@@ -181,6 +186,7 @@ fn accept(listener: UnixListener, tx: Sender<Asked>, clients: Arc<Mutex<HashMap<
                         "kill" if !rest.is_empty() => Asked::Kill { client, app: rest },
                         "restart" => Asked::Restart { client },
                         "clipboard" => Asked::Clipboard { client },
+                        "offer" if !rest.is_empty() => Asked::Offer { client, text: rest },
                         "input" => match parse_input(&rest) {
                             Ok((window, input)) => Asked::Input { client, window, input },
                             Err(why) => {

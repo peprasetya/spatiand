@@ -1,0 +1,65 @@
+--- a/src/xwayland/xwm/mod.rs
++++ b/src/xwayland/xwm/mod.rs
+@@ -1158,6 +1158,10 @@
+             self.conn
+                 .set_selection_owner(x11rb::NONE, selection.atom, selection.timestamp)?;
+         }
++        // Spatiand: sent now. Left in the connection's buffer it went only with the next X11
++        // event this window manager happened to handle, and until then the X server had no
++        // owner for the selection: an application pasting at once was refused by the server.
++        self.conn.flush()?;
+ 
+         Ok(())
+     }
+@@ -2044,7 +2048,12 @@
+                                     requestor = transfer.request.requestor,
+                                     "Destroying stale transfer",
+                                 );
+-                                send_selection_notify_resp(&transfer.conn, &transfer.request, false)?;
++                                // Spatiand: only a transfer still being read is refused. One
++                                // that has finished was answered already; refusing it again told
++                                // the requestor that the request it has just made had failed.
++                                if transfer.token.is_some() {
++                                    send_selection_notify_resp(&transfer.conn, &transfer.request, false)?;
++                                }
+                                 selection.outgoing.remove(i).destroy(loop_handle);
+                             } else {
+                                 i += 1;
+@@ -2062,22 +2071,32 @@
+                                     SelectionTarget::Primary => &mut xwm.primary,
+                                 };
+ 
+-                                if let Some(transfer) = selection
++                                if let Some(pos) = selection
+                                     .outgoing
+-                                    .iter_mut()
+-                                    .find(|t| t.request.requestor == requestor)
++                                    .iter()
++                                    .position(|t| t.request.requestor == requestor)
+                                 {
+-                                    match read_selection_callback(&xwm.conn, &xwm.atoms, fd.as_fd(), transfer)
++                                    let transfer = &mut selection.outgoing[pos];
++                                    // Spatiand: a transfer that is done, or has failed, is
++                                    // forgotten (as upstream's master does); kept, it was taken
++                                    // for a stale one at the requestor's next request. An
++                                    // incremental one stays until its last chunk is fetched.
++                                    let forget = match read_selection_callback(&xwm.conn, &xwm.atoms, fd.as_fd(), transfer)
+                                     {
+                                         Ok(OutgoingAction::WaitForReadable) => {
+                                             return Ok(PostAction::Continue);
+                                         } // transfer ongoing
+-                                        Ok(_) => {}
++                                        Ok(OutgoingAction::DoneReading) => false,
++                                        Ok(OutgoingAction::Done) => true,
+                                         Err(err) => {
+                                             warn!(?err, "Transfer aborted");
++                                            true
+                                         }
+                                     };
+                                     let _ = transfer.token.take();
++                                    if forget {
++                                        selection.outgoing.remove(pos);
++                                    }
+                                 }
+ 
+                                 Ok(PostAction::Remove)

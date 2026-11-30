@@ -142,7 +142,9 @@ impl XwmHandler for Host {
         if selection != SelectionTarget::Clipboard {
             return;
         }
-        let Some(out) = self.out.clone() else { return };
+        // With no session attached there is nobody to ask, but what another application here
+        // copied is still pasted: the sender then leads nowhere, and is only used for asking.
+        let out = self.out.clone().unwrap_or_else(|| tokio::sync::mpsc::unbounded_channel().0);
         self.clipboard.paste_here(
             mime_type,
             fd,

@@ -75,3 +75,6 @@ opt-level = 3
 # rsmpeg release supports FFmpeg 9.
 [patch.crates-io]
 rsmpeg = { path = "third_party/rsmpeg" }
+# smithay 0.7.0 with upstream's fix for an X11 application's second paste
+# (third_party/smithay/PATCHES.md); dropped when a smithay release has it.
+smithay = { path = "third_party/smithay" }
