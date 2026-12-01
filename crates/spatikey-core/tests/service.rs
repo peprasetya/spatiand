@@ -101,8 +101,8 @@ impl Guard for SoftGuard {
             return Err(Refusal::new(Code::Denied, "the person said no"));
         }
         *self.key.lock().unwrap() = Some(key.clone());
-        let secret = p256::SecretKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
-        let public = p256::elliptic_curve::sec1::ToEncodedPoint::to_encoded_point(&secret.public_key(), false).as_bytes().to_vec();
+        let secret = random_key();
+        let public = p256::elliptic_curve::sec1::ToSec1Point::to_sec1_point(&secret.public_key(), false).as_bytes().to_vec();
         *self.secret.lock().unwrap() = Some(secret);
         Ok(TouchId {
             vault: String::new(),
@@ -1180,4 +1180,15 @@ fn two_factor_codes_in_a_session_and_alone() {
     let revealed: RevealAnswer =
         answer(ask(&service, conn, Request::Reveal { session: Some(session), id, fields: vec![Field::Totp] }));
     assert!(revealed.values[0].len() == 6 && revealed.values[0].bytes().all(|b| b.is_ascii_digit()));
+}
+
+/// A P-256 key from random bytes (all but a few in 2^32 are one).
+fn random_key() -> p256::SecretKey {
+    loop {
+        let mut bytes = [0u8; 32];
+        ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes).expect("random bytes");
+        if let Ok(secret) = p256::SecretKey::from_slice(&bytes) {
+            return secret;
+        }
+    }
 }

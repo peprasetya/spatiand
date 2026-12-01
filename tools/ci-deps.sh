@@ -119,7 +119,7 @@ boringssl() {
 ffmpeg() {
     apt_update_once
     $SUDO apt-get install -y -qq --no-install-recommends build-essential pkg-config nasm curl xz-utils \
-        git cmake ninja-build libopus-dev libva-dev libdrm-dev zlib1g-dev libbz2-dev
+        git cmake ninja-build libopus-dev libva-dev libdrm-dev zlib1g-dev
     boringssl
     third_party/ffmpeg/build.sh linux
     prefix="$(pwd)/third_party/ffmpeg/out/linux"

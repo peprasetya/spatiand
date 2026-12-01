@@ -35,12 +35,23 @@ fetch() { # name url
     [ -d "$src/$1" ] || mv "$part/$1" "$src/$1"
     rm -rf "$part"
 }
+# bzip2's source, checked against versions.sh's checksum.
+fetch_bzip2() {
+    [ -d "$src/bzip2-$BZIP2_VERSION" ] && return
+    part=$(mktemp -d "$src/.fetch.XXXXXX")
+    curl -fsSL --speed-limit 1024 --speed-time 60 -o "$part/bzip2.tar.gz" "$BZIP2_URL"
+    echo "$BZIP2_SHA  $part/bzip2.tar.gz" | shasum -a 256 -c - >/dev/null || { echo "bzip2: checksum mismatch" >&2; rm -rf "$part"; exit 1; }
+    tar -xzf "$part/bzip2.tar.gz" -C "$part"
+    [ -d "$src/bzip2-$BZIP2_VERSION" ] || mv "$part/bzip2-$BZIP2_VERSION" "$src/bzip2-$BZIP2_VERSION"
+    rm -rf "$part"
+}
 # `build.sh fetch`: the source alone, for a build that cannot reach the network itself --
 # third_party/chromium/build.sh builds this inside a root with no name lookup, so it fetches first,
 # on the machine.
 if [ "${1:-}" = fetch ]; then
     mkdir -p "$src"
     fetch "ffmpeg-$FFMPEG_VERSION" "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz"
+    fetch_bzip2
     exit 0
 fi
 platform=${1:?mac, android, linux or fetch}
@@ -55,7 +66,7 @@ fi
 boringssl=$(git -C "$BORINGSSL_SRC" rev-parse HEAD)
 [ -z "$(git -C "$BORINGSSL_SRC" status --porcelain --untracked-files=no)" ] ||
     boringssl="$boringssl+$(git -C "$BORINGSSL_SRC" diff HEAD | cksum | cut -d' ' -f1)"
-stamp="ffmpeg $FFMPEG_VERSION boringssl $boringssl"
+stamp="ffmpeg $FFMPEG_VERSION boringssl $boringssl bzip2 $BZIP2_VERSION"
 # For Android, also the NDK it is built with (android/ndk.sh): another one is a rebuild.
 if [ "$platform" = android ]; then
     . "$here/../../android/ndk.sh"
@@ -69,6 +80,7 @@ mkdir -p "$src"
 jobs=$( (sysctl -n hw.ncpu || nproc) 2>/dev/null )
 
 fetch "ffmpeg-$FFMPEG_VERSION" "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz"
+fetch_bzip2
 
 rm -rf "$out"
 mkdir -p "$out"
@@ -111,6 +123,21 @@ Libs: -L$build/boringssl -lssl -lcrypto $*
 EOF
 }
 
+# bzip2's library alone, static and position-independent, its names hidden, to go inside
+# libavformat as BoringSSL does: its seven files, by the platform's own compiler. Where a system
+# has a libbz2 of its own, FFmpeg's configure finds this one first by its folder.
+build_bzip2() { # compiler, archiver, [flags]
+    cc=$1; ar=$2; shift 2
+    mkdir -p "$build/bzip2"
+    for f in blocksort huffman crctable randtable compress decompress bzlib; do
+        $cc -O2 -fPIC -fvisibility=hidden -D_FILE_OFFSET_BITS=64 "$@" -c "$src/bzip2-$BZIP2_VERSION/$f.c" -o "$build/bzip2/$f.o"
+    done
+    rm -f "$build/bzip2/libbz2.a"
+    $ar rcs "$build/bzip2/libbz2.a" "$build/bzip2"/*.o
+    cp "$src/bzip2-$BZIP2_VERSION/bzlib.h" "$build/bzip2/"
+}
+bzip2="--enable-bzlib --extra-cflags=-I$build/bzip2 --extra-ldflags=-L$build/bzip2"
+
 case $platform in
 mac)
     min=14.0
@@ -118,9 +145,10 @@ mac)
     # BoringSSL for this Mac's processor and macOS 14 on; for its C++, the system's libc++.
     build_boringssl -DCMAKE_OSX_DEPLOYMENT_TARGET=$min -DCMAKE_OSX_ARCHITECTURES="$(uname -m)"
     openssl_pc -lc++
+    build_bzip2 cc ar $flags
     (cd "$src/ffmpeg-$FFMPEG_VERSION" && make distclean >/dev/null 2>&1 || true)
     (cd "$build" && PKG_CONFIG_PATH="$build/pkgconfig" "$src/ffmpeg-$FFMPEG_VERSION/configure" $common \
-        --enable-videotoolbox --enable-audiotoolbox --enable-bzlib --enable-iconv \
+        --enable-videotoolbox --enable-audiotoolbox $bzip2 --enable-iconv \
         --install-name-dir=@rpath \
         --extra-cflags="$flags" --extra-ldflags="$flags -Wl,-rpath,@loader_path" --extra-libs=-liconv)
     ;;
@@ -135,12 +163,13 @@ android)
     build_boringssl -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
         -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-$API
     openssl_pc -lc++_static -lc++abi
+    build_bzip2 "$TOOLS/aarch64-linux-android$API-clang" "$TOOLS/llvm-ar"
     (cd "$build" && PKG_CONFIG_PATH="$build/pkgconfig" PKG_CONFIG_LIBDIR="$build/pkgconfig" "$src/ffmpeg-$FFMPEG_VERSION/configure" $common \
         --target-os=android --arch=aarch64 --cpu=armv8-a --enable-cross-compile \
         --cc="$TOOLS/aarch64-linux-android$API-clang" --cxx="$TOOLS/aarch64-linux-android$API-clang++" \
         --ar="$TOOLS/llvm-ar" --nm="$TOOLS/llvm-nm" --ranlib="$TOOLS/llvm-ranlib" --strip="$TOOLS/llvm-strip" \
         --sysroot="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/sysroot" --pkg-config=pkg-config \
-        --enable-jni --enable-mediacodec \
+        --enable-jni --enable-mediacodec $bzip2 \
         --extra-ldflags="-Wl,-z,max-page-size=16384 -Wl,--exclude-libs,ALL")
     ;;
 linux)
@@ -156,8 +185,9 @@ linux)
     # (BoringSSL: its copy there, versions.sh).
     build_boringssl
     openssl_pc -lstdc++
+    build_bzip2 "${CC:-cc}" ar
     (cd "$build" && PKG_CONFIG_PATH="$build/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" "$src/ffmpeg-$FFMPEG_VERSION/configure" $common \
-        --enable-vaapi --enable-libdrm --enable-bzlib --enable-libopus \
+        --enable-vaapi --enable-libdrm $bzip2 --enable-libopus \
         --extra-ldflags=-Wl,--exclude-libs,ALL)
     # No search path in the libraries themselves ($ORIGIN does not survive configure and make
     # alike on every shell): a program finds them by its own, set as DT_RPATH, which -- unlike
@@ -173,6 +203,8 @@ grep -q '^#define CONFIG_GPL 0' "$build/config.h" && grep -q '^#define CONFIG_NO
     || { echo "FFmpeg was configured GPL or nonfree; refusing" >&2; exit 1; }
 grep -qF -- "-L$build/boringssl " "$build/ffbuild/config.mak" \
     || { echo "FFmpeg was configured with an OpenSSL of the system's, not the BoringSSL built here; refusing" >&2; exit 1; }
+grep -qF -- "-L$build/bzip2" "$build/ffbuild/config.mak" && grep -q '^#define CONFIG_BZLIB 1' "$build/config.h" \
+    || { echo "FFmpeg was configured without the bzip2 built here; refusing" >&2; exit 1; }
 make -C "$build" -j"$jobs"
 make -C "$build" install
 # And if a name of BoringSSL's is ever exported from FFmpeg's libraries, where it could meet
@@ -188,5 +220,7 @@ if exported | grep -E ' _?(SSL|BIO|EVP|X509|PEM|ASN1|RAND|ERR|BN|EC|RSA|CRYPTO|O
 fi
 mkdir -p "$out/share/boringssl"
 cp "$BORINGSSL_SRC/LICENSE" "$out/share/boringssl/LICENSE"
+mkdir -p "$out/share/bzip2"
+cp "$src/bzip2-$BZIP2_VERSION/LICENSE" "$out/share/bzip2/LICENSE"
 echo "$stamp" > "$out/.version"
 echo "$stamp for $platform in $out"

@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::sec1::ToSec1Point;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use spatiand_stream::Identity;
@@ -105,8 +105,8 @@ impl Guard for SoftHolder {
     }
 
     fn make(&self) -> Result<TouchId, Refusal> {
-        let secret = p256::SecretKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
-        let public = secret.public_key().to_encoded_point(false).as_bytes().to_vec();
+        let secret = random_key();
+        let public = secret.public_key().to_sec1_point(false).as_bytes().to_vec();
         Ok(TouchId { vault: String::new(), public: b64::encode(&public), blob: b64::encode(&secret.to_bytes()), wrapped: String::new() })
     }
 
@@ -717,5 +717,16 @@ fn a_vault_from_before_keeps_its_recovery_code_if_typed_and_is_given_a_new_one_i
         answer::<Value>(ask(&mac.service, next_conn(), Request::RecoverySaved { code: done.recovery_code.to_lowercase() }));
         assert!(!kept.exists());
         assert!(open(&mac.service, next_conn()).recovery_code.is_empty());
+    }
+}
+
+/// A P-256 key from random bytes (all but a few in 2^32 are one).
+fn random_key() -> p256::SecretKey {
+    loop {
+        let mut bytes = [0u8; 32];
+        ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes).expect("random bytes");
+        if let Ok(secret) = p256::SecretKey::from_slice(&bytes) {
+            return secret;
+        }
     }
 }

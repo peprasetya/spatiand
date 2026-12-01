@@ -171,8 +171,8 @@ mod tests {
 
     /// A holder in software: a P-256 key, and the ECDH a Secure Enclave or Keystore would do.
     fn holder() -> (p256::SecretKey, Vec<u8>) {
-        let secret = p256::SecretKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
-        let public = p256::elliptic_curve::sec1::ToEncodedPoint::to_encoded_point(&secret.public_key(), false).as_bytes().to_vec();
+        let secret = crate::recovery::random_key();
+        let public = p256::elliptic_curve::sec1::ToSec1Point::to_sec1_point(&secret.public_key(), false).as_bytes().to_vec();
         (secret, public)
     }
 

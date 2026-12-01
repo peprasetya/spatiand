@@ -4,5 +4,5 @@
 # target comes with it; a Mac's own is its host's. `rust-version` in Cargo.toml is the oldest
 # Rust that still builds it (what the dependencies ask), not this.
 [toolchain]
-channel = "1.100.0"
+channel = "1.100.1"
 targets = ["aarch64-linux-android"]

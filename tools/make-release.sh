@@ -177,6 +177,7 @@ cp LICENSE "$P/licences/LICENSE"
 cp third_party/NOTICES.md "$P/licences/NOTICES.md"
 cp "$FFMPEG_SOURCE/COPYING.LGPLv3" "$P/licences/FFmpeg-COPYING.LGPLv3"
 cp "$FFMPEG/share/boringssl/LICENSE" "$P/licences/BoringSSL-LICENSE.txt"
+cp "$FFMPEG/share/bzip2/LICENSE" "$P/licences/bzip2-LICENSE.txt"
 cp third_party/chromium/patches/base/COPYING "$P/licences/COPYING.GPLv3"
 "$CARGO" metadata --format-version 1 --locked --filter-platform x86_64-unknown-linux-gnu >"$TARGET/metadata.json"
 python3 -I tools/release-licences.py rust "$TARGET/metadata.json" $PACKAGES \
@@ -206,8 +207,11 @@ FFmpeg $FFMPEG_VERSION -- spatiand/lib/libav*.so.*, libsw*.so.*
     configured as:
         $FFMPEG_CONFIGURATION
     without --enable-gpl or --enable-nonfree; --enable-version3 because the BoringSSL built into
-    it is under the Apache licence, which is compatible with LGPL 3, not 2.1. Its zlib, bzip2,
-    Opus, libva, libdrm and C++ runtime are SteamOS's own, not carried here.
+    it is under the Apache licence, which is compatible with LGPL 3, not 2.1. Its zlib, Opus,
+    libva, libdrm and C++ runtime are SteamOS's own, not carried here.
+
+bzip2 $BZIP2_VERSION -- inside libavformat.so.*, for Matroska tracks packed with it
+    bzip2's own licence, BSD-like (licences/bzip2-LICENSE.txt). $BZIP2_URL
 
 BoringSSL -- inside FFmpeg's libraries (libavformat.so.*, libavutil.so.*), for its https
     Apache 2.0 (licences/BoringSSL-LICENSE.txt). SpatiMesh's own, built from commit

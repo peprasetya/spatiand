@@ -79,7 +79,7 @@ impl Config {
         // Readable through the glasses: a window of 1280x800 fills about 40 degrees, and
         // egui's default 14-pixel text is too small to read at that size.
         ctx.set_zoom_factor(1.6);
-        ctx.style_mut(|style| {
+        ctx.all_styles_mut(|style| {
             style.spacing.item_spacing = egui::vec2(10.0, 10.0);
             style.spacing.button_padding = egui::vec2(12.0, 6.0);
             style.spacing.interact_size.y = 30.0;
@@ -201,7 +201,8 @@ fn send_to_host(line: &str) -> Result<String, String> {
 }
 
 impl eframe::App for Config {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = &ui.ctx().clone();
         if self.keys.begin(ctx) {
             self.back();
         }
@@ -214,10 +215,10 @@ impl eframe::App for Config {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
 
-        egui::SidePanel::left("pages")
+        egui::Panel::left("pages")
             .resizable(false)
-            .exact_width(170.0)
-            .show(ctx, |ui| {
+            .exact_size(170.0)
+            .show(ui, |ui| {
                 ui.add_space(8.0);
                 ui.heading("Host");
                 ui.add_space(8.0);
@@ -250,14 +251,14 @@ impl eframe::App for Config {
                 }
             });
 
-        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+        egui::Panel::bottom("status").show(ui, |ui| {
             if let Some(trouble) = &self.trouble {
                 ui.colored_label(egui::Color32::from_rgb(230, 120, 90), trouble);
             }
             ui.label(if self.status.is_empty() { " " } else { &self.status });
         });
 
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
             if self.editing.is_some() {
                 edit::show(self, ui);
                 return;

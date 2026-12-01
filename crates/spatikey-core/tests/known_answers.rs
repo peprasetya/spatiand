@@ -136,13 +136,13 @@ fn both_base64s_are_what_they_were() {
 /// a vector made by `holders::wrap` for the same key: one format on the Mac, Android and here.
 #[test]
 fn a_holders_wrap_made_by_cryptokit_opens_here() {
-    use p256::elliptic_curve::sec1::ToEncodedPoint;
+    use p256::elliptic_curve::sec1::ToSec1Point;
     use spatikey_core::holders;
     fn hex(text: &str) -> Vec<u8> {
         (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect()
     }
     let secret = p256::SecretKey::from_slice(&hex("ccb1abda769f2420e22d6a274c5546e8f63d8eeac8f6a02d8e7d3d248ba590ba")).unwrap();
-    let public = secret.public_key().to_encoded_point(false).as_bytes().to_vec();
+    let public = secret.public_key().to_sec1_point(false).as_bytes().to_vec();
     assert_eq!(
         public,
         hex("040bb173288790078287b1a8a643b906333ebfe5839ef706ab39c99ca342cc492f9f4e2278e5ccae421f707bae9adf2f33534c216ece96fd2bf3fa91f48393cb30")

@@ -37,7 +37,7 @@ gltf = { version = "1.4", default-features = false, features = ["import", "utils
 glam = "0.34"
 # The folder on show listed again when it changes, as SpatiShelf's are: inotify on Linux and
 # Android, FSEvents on the Mac.
-notify = "8.2"
+notify = "9"
 
 [dev-dependencies]
 png = "0.18"

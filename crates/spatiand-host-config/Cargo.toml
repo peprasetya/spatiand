@@ -19,5 +19,6 @@ spatiand-platform = { path = "../spatiand-platform" }
 log.workspace = true
 env_logger.workspace = true
 image = { version = "0.25", default-features = false, features = ["png"] }
-# Pinned: its API moves between minor versions, and this is written against 0.31.
-eframe = { version = "=0.31.1", default-features = false, features = ["glow", "wayland", "x11", "default_fonts"] }
+# Pinned: its API moves between minor versions, and this is written against 0.37 (0.31 until
+# 2026-12-01: panels are shown in a Ui, and the app is given one).
+eframe = { version = "=0.37.0", default-features = false, features = ["glow", "wayland", "x11", "default_fonts"] }

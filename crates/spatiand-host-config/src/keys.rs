@@ -115,7 +115,7 @@ impl Keys {
         // visible of the widget, so a half-scrolled one is not ringed outside its list.
         let painter = ctx.layer_painter(egui::LayerId::new(
             egui::Order::Foreground,
-            egui::Id::new("keyboard focus"),
+            egui::Id::unique("keyboard focus"),
         ));
         painter.rect_stroke(
             response.interact_rect.expand(2.0),
@@ -149,9 +149,10 @@ mod tests {
         };
         let mut back = false;
         let mut ids = [egui::Id::NULL; 3];
-        let _ = ctx.run(input, |ctx| {
+        let mut drawn = ctx.run_ui(input, |ui| {
+            let ctx = &ui.ctx().clone();
             back = keys.begin(ctx);
-            egui::CentralPanel::default().show(ctx, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
                 for (i, label) in ["Applications", "Network"].into_iter().enumerate() {
                     let response = ui.button(label);
                     keys.page_buttons.push(response.id);
@@ -165,6 +166,8 @@ mod tests {
             });
             keys.end(ctx);
         });
+        // Nothing draws a test's frame: its textures are let go by name, as egui asks.
+        drawn.textures_delta.clear();
         (back, ids)
     }
 
@@ -221,9 +224,10 @@ mod tests {
                 })
                 .collect();
             let mut back = false;
-            let _ = ctx.run(egui::RawInput { events, ..Default::default() }, |ctx| {
+            let mut drawn = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                let ctx = &ui.ctx().clone();
                 back = keys.begin(ctx);
-                egui::CentralPanel::default().show(ctx, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
                     let r = ui.text_edit_singleline(&mut text);
                     if focus {
                         r.request_focus();
@@ -231,6 +235,8 @@ mod tests {
                 });
                 keys.end(ctx);
             });
+            // Nothing draws a test's frame: its textures are let go by name, as egui asks.
+            drawn.textures_delta.clear();
             back
         };
         run(&mut keys, &[], true);

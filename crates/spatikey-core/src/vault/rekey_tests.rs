@@ -16,8 +16,8 @@ struct Soft {
 
 impl Soft {
     fn new(n: u8) -> Soft {
-        let secret = p256::SecretKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
-        let public = p256::elliptic_curve::sec1::ToEncodedPoint::to_encoded_point(&secret.public_key(), false).as_bytes().to_vec();
+        let secret = crate::recovery::random_key();
+        let public = p256::elliptic_curve::sec1::ToSec1Point::to_sec1_point(&secret.public_key(), false).as_bytes().to_vec();
         Soft { fp: format!("{n:02x}").repeat(32), secret, public: b64::encode(&public) }
     }
 

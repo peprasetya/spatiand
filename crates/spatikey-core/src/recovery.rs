@@ -128,7 +128,7 @@ pub fn wrap_to_code(key: &VaultKey, code: &str, vault_id: &str, generation: &str
     let mut salt = [0u8; 16];
     fill_random(&mut salt);
     let secret = code_key(&code, &salt, cost)?;
-    let public = p256::elliptic_curve::sec1::ToEncodedPoint::to_encoded_point(&secret.public_key(), false).as_bytes().to_vec();
+    let public = p256::elliptic_curve::sec1::ToSec1Point::to_sec1_point(&secret.public_key(), false).as_bytes().to_vec();
     let wrapped = crate::holders::wrap_as(key, &public, aad2(vault_id).as_bytes())?;
     let (m, t, p) = cost;
     Ok(RecoveryRecord {
@@ -199,7 +199,7 @@ pub fn unwrap(record: &RecoveryRecord, code: &str, vault_id: &str) -> Result<Vau
     let salt = b64::decode(&record.salt)?;
     if record.v == 2 {
         let secret = code_key(&code, &salt, (record.m, record.t, record.p))?;
-        let public = p256::elliptic_curve::sec1::ToEncodedPoint::to_encoded_point(&secret.public_key(), false).as_bytes().to_vec();
+        let public = p256::elliptic_curve::sec1::ToSec1Point::to_sec1_point(&secret.public_key(), false).as_bytes().to_vec();
         // The code makes the key the record names, or it is another code (or another record's salt).
         if b64::decode(&record.public)? != public {
             return Err(WRONG_CODE.into());
@@ -246,6 +246,19 @@ fn stretched(code: &str, salt: &[u8], (m, t, p): (u32, u32, u32)) -> Result<Zero
 /// (Version 2) The code's own P-256 key: SHA-256 of `spatikey recovery key v2`, a count and
 /// Argon2id's output, the first count (from 0) that gives a number a P-256 key can be -- all but
 /// one in four thousand million do at once.
+/// A P-256 key of the tests' own, standing for a holder's: random bytes until they are a key
+/// (all but a few in 2^32 are), by the vault's own random source rather than a second one.
+#[cfg(test)]
+pub(crate) fn random_key() -> p256::SecretKey {
+    loop {
+        let mut bytes = [0u8; 32];
+        crate::vault::fill_random(&mut bytes);
+        if let Ok(secret) = p256::SecretKey::from_slice(&bytes) {
+            return secret;
+        }
+    }
+}
+
 fn code_key(code: &str, salt: &[u8], cost: (u32, u32, u32)) -> Result<p256::SecretKey, String> {
     let seed = stretched(code, salt, cost)?;
     for count in 0u8..=255 {

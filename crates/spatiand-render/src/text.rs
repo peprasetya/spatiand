@@ -165,7 +165,34 @@ impl TextImage {
 /// letter (SpatiQuill on the Beam Pro, "no default font found", 2026-11-14).
 #[cfg(not(target_os = "android"))]
 pub fn font_system() -> FontSystem {
-    FontSystem::new()
+    let mut fonts = FontSystem::new();
+    settle_families(fonts.db_mut());
+    fonts
+}
+
+/// A monospaced face where the machine has none under cosmic-text's own name for one.
+///
+/// cosmic-text names one family, "Noto Sans Mono", and a machine without that very family has
+/// no monospaced face at all: asked for one it sets the sans serif. So it was on GitHub's
+/// runner, which has DejaVu alone (a test here failed on every push for weeks, 2026-11), and so
+/// it is on any Linux without Noto's fonts. Where the named family is there nothing is changed;
+/// where it is not, the first of these that is, and failing them all, any face that says it is
+/// monospaced. The sans serif and the serif are left to cosmic-text's own fallback, which is
+/// the look the room has had.
+#[cfg(not(target_os = "android"))]
+fn settle_families(db: &mut cosmic_text::fontdb::Database) {
+    use cosmic_text::fontdb::Family;
+    let has = |db: &cosmic_text::fontdb::Database, name: &str| db.faces().any(|f| f.families.iter().any(|(n, _)| n == name));
+    let first = |db: &cosmic_text::fontdb::Database, names: &[&str]| names.iter().find(|n| has(db, n)).map(|n| n.to_string());
+
+    if !has(db, &db.family_name(&Family::Monospace).to_string()) {
+        let found = first(db, &["DejaVu Sans Mono", "Liberation Mono", "Menlo", "SF Mono", "Courier New"]).or_else(|| {
+            db.faces().find(|f| f.monospaced).and_then(|f| f.families.first().map(|(n, _)| n.clone()))
+        });
+        if let Some(name) = found {
+            db.set_monospace_family(name);
+        }
+    }
 }
 
 /// Android's fonts, which fontdb does not look for by itself: they are all in `/system/fonts`,

@@ -86,6 +86,7 @@ mkdir -p $OUT/assets/licences
 cp ../third_party/NOTICES.md $OUT/assets/licences/
 cp "../third_party/ffmpeg/src/ffmpeg-$FFMPEG_VERSION/COPYING.LGPLv3" $OUT/assets/licences/
 cp "$FF/share/boringssl/LICENSE" $OUT/assets/licences/BoringSSL-LICENSE.txt
+cp "$FF/share/bzip2/LICENSE" $OUT/assets/licences/bzip2-LICENSE.txt
 # SpatiMesh as on the Deck: Chromium's Linux browser built for Android's libc (third_party/chromium,
 # CHROMIUM_TARGET=android, its package step: spatimesh-android.tar.gz, unpacked), when it has been.
 # Its resources and launcher go in the assets, for the app to unpack (MainActivity.unpackSpatiMesh);

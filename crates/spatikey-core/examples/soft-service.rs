@@ -19,7 +19,7 @@
 
 use std::sync::Arc;
 
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::sec1::ToSec1Point;
 use spatikey_core::service::{Guard, Me, Mode, Service};
 use spatikey_core::vault::{TouchId, VaultKey};
 use spatikey_core::wire::{Code, Envelope, Refusal, Request, Who};
@@ -52,8 +52,8 @@ impl Guard for Yes {
     }
 
     fn make(&self) -> Result<TouchId, Refusal> {
-        let secret = p256::SecretKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
-        let public = secret.public_key().to_encoded_point(false).as_bytes().to_vec();
+        let secret = random_key();
+        let public = secret.public_key().to_sec1_point(false).as_bytes().to_vec();
         Ok(TouchId { vault: String::new(), public: b64::encode(&public), blob: b64::encode(&secret.to_bytes()), wrapped: String::new() })
     }
 
@@ -113,5 +113,16 @@ fn main() {
     println!("serving at {socket} as {name} ({})", &fp[..8]);
     loop {
         std::thread::park();
+    }
+}
+
+/// A P-256 key from random bytes (all but a few in 2^32 are one).
+fn random_key() -> p256::SecretKey {
+    loop {
+        let mut bytes = [0u8; 32];
+        ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes).expect("random bytes");
+        if let Ok(secret) = p256::SecretKey::from_slice(&bytes) {
+            return secret;
+        }
     }
 }

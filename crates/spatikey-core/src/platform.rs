@@ -359,8 +359,8 @@ mod tests {
     }
 
     fn point() -> Vec<u8> {
-        let secret = p256::SecretKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
-        p256::elliptic_curve::sec1::ToEncodedPoint::to_encoded_point(&secret.public_key(), false).as_bytes().to_vec()
+        let secret = crate::recovery::random_key();
+        p256::elliptic_curve::sec1::ToSec1Point::to_sec1_point(&secret.public_key(), false).as_bytes().to_vec()
     }
 
     #[test]

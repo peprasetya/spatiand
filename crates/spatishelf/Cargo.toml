@@ -23,7 +23,7 @@ libc = "0.2"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "tiff"] }
 # Folders on show listed again when anything changes them: inotify on Linux and Android,
 # FSEvents on the Mac, behind one interface.
-notify = "8.2"
+notify = "9"
 # Applications' icons, which are SVG as often as not on Linux.
 resvg = "0.50"
 
