@@ -1,0 +1,10 @@
+--- a/src/xwayland/xwm/mod.rs
++++ b/src/xwayland/xwm/mod.rs
+@@ -1309,6 +1309,7 @@
+             self.conn
+                 .set_selection_owner(x11rb::NONE, selection.atom, selection.timestamp)?;
+         }
++        self.conn.flush()?;
+ 
+         Ok(())
+     }
