@@ -146,6 +146,38 @@ pub fn offered(mime_types: impl IntoIterator<Item = String>) -> Vec<String> {
     seen
 }
 
+/// Hand `bytes` to whoever is reading the other end of `fd`, on a thread of its own.
+///
+/// A pipe holds 64 KB. Writing more blocks until the application has read what is there, and
+/// doing that on a compositor's thread stops the world until an application that may not be
+/// in a hurry catches up.
+///
+/// The writing end is first told to wait for room. A Wayland application pasting hands over a
+/// pipe of its own, which waits; the pipe of an X11 paste is made by the X11 window manager,
+/// which reads it from the event loop and so opens both ends non-blocking: the first 64 KB go
+/// in, the next write is refused, `write_all` gives up, and the X11 application is handed
+/// text or a picture cut off at the size of a pipe. The flag belongs to the writing end alone;
+/// the window manager's reading end stays as it made it.
+pub fn write_away(fd: OwnedFd, bytes: Vec<u8>) {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    std::thread::Builder::new()
+        .name("clipboard-write".into())
+        .spawn(move || {
+            // SAFETY: `fd` is open and ours; these two calls only read and set its status flags.
+            unsafe {
+                let flags = libc::fcntl(fd.as_raw_fd(), libc::F_GETFL);
+                if flags >= 0 && flags & libc::O_NONBLOCK != 0 {
+                    libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK);
+                }
+            }
+            let mut file = std::fs::File::from(fd);
+            // EPIPE here means the application abandoned the paste. Not worth a word.
+            let _ = file.write_all(&bytes);
+        })
+        .ok();
+}
+
 /// Everything a source writes into a pipe, up to `cap`.
 ///
 /// Reading is the caller's thread's business and never the compositor's: the far end of this

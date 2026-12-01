@@ -661,41 +661,7 @@ fn untell_x11(xwm: Option<&mut smithay::xwayland::X11Wm>) {
     }
 }
 
-/// Hand `bytes` to whoever is reading the other end, on a thread.
-///
-/// A pipe holds 64 KB. Writing a picture into one blocks until the application has read what
-/// is already there, and doing that on the compositor's thread stops the world.
-fn write_away(fd: OwnedFd, bytes: Vec<u8>) {
-    std::thread::Builder::new()
-        .name("clipboard-write".into())
-        .spawn(move || {
-            wait_for_the_reader(&fd);
-            let mut file = std::fs::File::from(fd);
-            // EPIPE here means the application abandoned the paste. Not worth a word.
-            let _ = file.write_all(&bytes);
-        })
-        .ok();
-}
-
-/// Make writes to `fd` wait for room instead of failing when the pipe is full.
-///
-/// A Wayland application pasting hands over a pipe of its own, which waits. The pipe an X11
-/// paste arrives with is made by the X11 window manager, which reads it from the event loop
-/// and so opens both ends non-blocking: the first 64 KB go in, the next write is refused,
-/// `write_all` gives up, and the X11 application is handed a picture cut off at the size of a
-/// pipe. This thread has nothing to do but wait, so it is told to. The flag belongs to the
-/// writing end alone; the window manager's reading end stays as it made it.
-fn wait_for_the_reader(fd: &OwnedFd) {
-    use std::os::fd::AsRawFd;
-    // SAFETY: `fd` is open for as long as the borrow, and these two calls only read and set
-    // its status flags.
-    unsafe {
-        let flags = libc::fcntl(fd.as_raw_fd(), libc::F_GETFL);
-        if flags >= 0 && flags & libc::O_NONBLOCK != 0 {
-            libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK);
-        }
-    }
-}
+use spatiand_stream::clipboard::write_away;
 
 fn read_from_wayland(
     seat: &Seat<Spatiand>,

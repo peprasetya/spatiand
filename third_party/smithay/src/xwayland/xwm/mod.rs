@@ -1192,31 +1192,16 @@ impl X11Wm {
         let atom = match &*mime_type {
             "text/plain;charset=utf-8" => self.atoms.UTF8_STRING,
             "text/plain" => self.atoms.TEXT,
+            // Spatiand: the atom of the same name, as an X11 application names a form it
+            // offers. 0.7.0 looked it up in a TARGETS property on the selection's window that
+            // nothing writes (the targets arrive in _WL_SELECTION and are deleted when read),
+            // so anything but text copied by an X11 application could not be pasted.
             x => {
-                let prop = self
-                    .conn
-                    .get_property(true, selection.window, self.atoms.TARGETS, AtomEnum::ANY, 0, 4096)?
-                    .reply_unchecked()?
-                    .ok_or(SelectionError::UnableToDetermineAtom)?;
-                if prop.type_ != AtomEnum::ATOM.into() {
-                    return Err(SelectionError::UnableToDetermineAtom);
+                let atom = self.conn.intern_atom(false, x.as_bytes())?.reply_unchecked()?.map(|r| r.atom);
+                match atom {
+                    Some(atom) if atom != x11rb::NONE => atom,
+                    _ => return Err(SelectionError::UnableToDetermineAtom),
                 }
-                let values = prop.value32().ok_or(SelectionError::UnableToDetermineAtom)?;
-
-                let Some(atom) = values
-                    .filter_map(|atom| {
-                        let cookie = self.conn.get_atom_name(atom).ok()?;
-                        let reply = cookie.reply_unchecked().ok()?;
-                        std::str::from_utf8(&reply?.name)
-                            .ok()
-                            .map(|name| (atom, name.to_string()))
-                    })
-                    .find_map(|(atom, name)| if name == x { Some(atom) } else { None })
-                else {
-                    return Err(SelectionError::UnableToDetermineAtom);
-                };
-
-                atom
             }
         };
 
@@ -1243,6 +1228,8 @@ impl X11Wm {
             self.atoms._WL_SELECTION,
             x11rb::CURRENT_TIME,
         )?;
+        // Spatiand: sent now, not with the next X11 event handled.
+        self.conn.flush()?;
 
         if let Err(err) = rustix::fs::fcntl_setfl(&fd, OFlags::WRONLY | OFlags::NONBLOCK) {
             warn!(?err, "Failed to restrict wl file descriptor");

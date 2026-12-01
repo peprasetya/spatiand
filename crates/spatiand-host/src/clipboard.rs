@@ -425,22 +425,7 @@ fn tell_x11(xwm: Option<&mut X11Wm>, mime_types: &[String]) {
     }
 }
 
-/// Hand `bytes` to whoever is reading the other end of `fd`, on a thread.
-///
-/// A pipe holds only 64 KB, so a picture cannot be written in one go: the write blocks until
-/// the application has read what is already there, and doing that on the compositor's thread
-/// stops the world until an application that may not be in a hurry catches up.
-fn write_away(fd: OwnedFd, bytes: Vec<u8>) {
-    std::thread::Builder::new()
-        .name("clipboard-write".into())
-        .spawn(move || {
-            let mut file = std::fs::File::from(fd);
-            // A paste the application abandons closes the pipe, and writing to it raises
-            // EPIPE. Not worth a word: it means somebody pressed escape.
-            let _ = file.write_all(&bytes);
-        })
-        .ok();
-}
+use spatiand_stream::clipboard::write_away;
 
 /// Ask the application that owns the selection for one form, and read it on a thread.
 fn read_from_wayland(
