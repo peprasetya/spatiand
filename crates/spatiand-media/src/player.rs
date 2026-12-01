@@ -1271,6 +1271,70 @@ fn stay(shared: &Shared) {
     *shared.target.lock().unwrap() = (0.0, false);
 }
 
+/// Where a seek by time landed, judged by the picture packets that come after it.
+///
+/// A file with an index (Matroska, MP4) is taken to the key frame at or before the time asked
+/// for, and the pictures from there to the time are decoded and not shown. A transport stream or
+/// a DVD's program stream has no index: FFmpeg finds the place by the times of whatever packets
+/// are there, and lands between two key frames. The decoder can begin only at the next one, so
+/// the film went on from there -- up to a whole group of pictures later than asked (a film taken
+/// up where it was left began again later; a step back went back less), with a decoder's
+/// complaint for every picture passed over on the way.
+///
+/// So the first key frame after a seek is looked at. At or before the time: that is the place.
+/// After it: the seek is made again from further back -- one second, then two, four, eight,
+/// sixteen before the time -- until a key frame at or before the time comes first, or the
+/// beginning has been tried. The pictures between two key frames, before the first key frame
+/// read, are not given to the decoder, which could do nothing with them.
+struct Landed {
+    /// The time asked for, in the film's seconds.
+    target: f64,
+    /// How far before it the next try is.
+    back: f64,
+    /// Picture packets passed over with no key frame among them.
+    passed: u32,
+}
+
+/// What [`Landed::judge`] makes of a picture packet.
+#[derive(Debug, PartialEq)]
+enum Judged {
+    /// The film is where it was asked to be (or as near as it can be): play from this packet.
+    Here,
+    /// Between key frames: not for the decoder.
+    Between,
+    /// A key frame after the time asked for: seek again to this time, and judge again.
+    Earlier(f64),
+}
+
+impl Landed {
+    /// A key frame this much after the time asked for is still the one asked for: a time
+    /// asked for is a float of seconds and a packet's a count of ticks.
+    const NEAR: f64 = 0.06;
+    /// How far back the last try is.
+    const FURTHEST: f64 = 16.0;
+    /// Picture packets with no key frame among them after which the file is taken not to mark
+    /// its key frames, and is played as it comes.
+    const UNMARKED: u32 = 600;
+
+    /// `key`: the packet is a key frame; `time`: when it is shown, where the file says.
+    fn judge(&mut self, key: bool, time: Option<f64>) -> Judged {
+        if !key {
+            self.passed += 1;
+            return if self.passed > Self::UNMARKED { Judged::Here } else { Judged::Between };
+        }
+        match time {
+            Some(time) if time > self.target + Self::NEAR && self.back <= Self::FURTHEST => {
+                let to = (self.target - self.back).max(0.0);
+                // The beginning tried, there is no further back.
+                self.back = if to == 0.0 { f64::INFINITY } else { self.back * 2.0 };
+                self.passed = 0;
+                Judged::Earlier(to)
+            }
+            _ => Judged::Here,
+        }
+    }
+}
+
 /// The reader: the file's packets, sorted into the two queues, and seeks.
 fn read(source: Source, shared: Arc<Shared>) {
     let Source { mut format, video_stream, start, io, _interrupt } = source;
@@ -1281,6 +1345,8 @@ fn read(source: Source, shared: Arc<Shared>) {
         let mut first_picture = true;
         // A seek in such a file that waits until enough has been read to judge where to go.
         let mut waiting: Option<f64> = None;
+        // A seek by time just made, until it is seen where it landed: see `Landing`.
+        let mut landing: Option<Landed> = None;
         let flags = if (*format).iformat.is_null() { 0 } else { (*(*format).iformat).flags };
         while !shared.stop.load(Ordering::Relaxed) {
             let (asked, number) = {
@@ -1318,8 +1384,10 @@ fn read(source: Source, shared: Arc<Shared>) {
                             // next. Thrown away, as it was, the decoders lost their place for
                             // nothing.
                             stay(&shared);
+                            landing = None;
                         } else {
                             start_afresh(&shared, video_stream.is_some());
+                            landing = video_stream.is_some().then_some(Landed { target: seconds.max(0.0), back: 1.0, passed: 0 });
                         }
                     }
                     Some(film) => match film.index.seek(seconds) {
@@ -1377,6 +1445,20 @@ fn read(source: Source, shared: Arc<Shared>) {
                 std::thread::sleep(Duration::from_millis(8));
                 continue;
             }
+            if got == ffi::AVERROR_EOF && counted.is_none() {
+                // The end, with no key frame since a seek: the time asked for is after the film's
+                // last key frame, and the seek landed after that too. From further back, as for
+                // a key frame that came too late; without this nothing more was shown at all.
+                if let Some(Judged::Earlier(to)) = landing.as_mut().map(|landed| landed.judge(true, Some(f64::INFINITY))) {
+                    let to = if to == 0.0 { -1.0 } else { to };
+                    let sought = ffi::av_seek_frame(format, -1, ((to + start) * ffi::AV_TIME_BASE as f64) as i64, ffi::AVSEEK_FLAG_BACKWARD as c_int);
+                    if sought >= 0 {
+                        start_afresh(&shared, true);
+                        continue;
+                    }
+                }
+                landing = None;
+            }
             if got < 0 {
                 // The end, or the file could not be read further: either way the decoders are let
                 // run dry. A failure is kept to be told apart from the end: taken for it, the film
@@ -1405,6 +1487,33 @@ fn read(source: Source, shared: Arc<Shared>) {
             let stream = (*packet).stream_index as usize;
             let base = (**(*format).streams.add(stream)).time_base;
             let unit = base.num as f64 / base.den.max(1) as f64;
+            if let (Some(landed), true, true) = (landing.as_mut(), Some(stream) == video_stream, counted.is_none()) {
+                let stamp = if (*packet).pts != ffi::AV_NOPTS_VALUE { (*packet).pts } else { (*packet).dts };
+                let key = (*packet).flags & ffi::AV_PKT_FLAG_KEY as c_int != 0;
+                let time = (stamp != ffi::AV_NOPTS_VALUE).then(|| stamp as f64 * unit - start);
+                match landed.judge(key, time) {
+                    Judged::Here => landing = None,
+                    Judged::Between => {
+                        ffi::av_packet_unref(packet);
+                        continue;
+                    }
+                    Judged::Earlier(to) => {
+                        // The beginning is asked for as a time before it: asked for by its own
+                        // time, a stream whose pictures are stored out of order is entered just
+                        // after its first key frame, whose place in the file is before its time.
+                        let to = if to == 0.0 { -1.0 } else { to };
+                        let sought = ffi::av_seek_frame(format, -1, ((to + start) * ffi::AV_TIME_BASE as f64) as i64, ffi::AVSEEK_FLAG_BACKWARD as c_int);
+                        if sought < 0 {
+                            // What was read is played from, as it was before this was looked at.
+                            landing = None;
+                        } else {
+                            start_afresh(&shared, true);
+                            ffi::av_packet_unref(packet);
+                            continue;
+                        }
+                    }
+                }
+            }
             if Some(stream) == video_stream {
                 let unstamped = (*packet).pts == ffi::AV_NOPTS_VALUE && (*packet).dts == ffi::AV_NOPTS_VALUE;
                 if std::mem::take(&mut first_picture) && unstamped && (flags & ffi::AVFMT_NOTIMESTAMPS as c_int != 0 || (*format).nb_streams == 1) {
@@ -2072,5 +2181,88 @@ fn decode_words(streams: Vec<SendPointer<ffi::AVStream>>, start: f64, frame: (u3
 impl Player {
     pub fn backlog(&self) -> (usize, usize) {
         (self.shared.video.len(), self.shared.audio.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn landed(target: f64) -> Landed {
+        Landed { target, back: 1.0, passed: 0 }
+    }
+
+    #[test]
+    fn a_seek_that_lands_on_the_key_frame_before_is_left_alone() {
+        // A file with an index: the first packet is the key frame at or before the time.
+        assert_eq!(landed(5.0).judge(true, Some(3.2)), Judged::Here);
+        assert_eq!(landed(5.0).judge(true, Some(5.0)), Judged::Here);
+        // Ticks against a float of seconds.
+        assert_eq!(landed(5.0).judge(true, Some(5.04)), Judged::Here);
+    }
+
+    #[test]
+    fn a_seek_that_lands_between_key_frames_is_made_again_from_further_back() {
+        // A transport stream with a key frame every ten seconds, asked for 25 s: FFmpeg lands
+        // a little before 25 s, and the first key frame from there is the one at 30 s.
+        let mut seek = landed(25.0);
+        assert_eq!(seek.judge(false, Some(24.9)), Judged::Between);
+        assert_eq!(seek.judge(false, Some(24.94)), Judged::Between);
+        assert_eq!(seek.judge(true, Some(30.0)), Judged::Earlier(24.0));
+        assert_eq!(seek.judge(true, Some(30.0)), Judged::Earlier(23.0));
+        assert_eq!(seek.judge(true, Some(30.0)), Judged::Earlier(21.0));
+        assert_eq!(seek.judge(true, Some(30.0)), Judged::Earlier(17.0));
+        // From 17 s the key frame at 20 s comes first: that is the place.
+        assert_eq!(seek.judge(false, Some(17.0)), Judged::Between);
+        assert_eq!(seek.judge(true, Some(20.0)), Judged::Here);
+    }
+
+    #[test]
+    fn it_is_not_tried_for_ever() {
+        // Key frames a minute apart: after sixteen seconds back the film plays from where it is.
+        let mut seek = landed(100.0);
+        let mut tries = Vec::new();
+        loop {
+            match seek.judge(true, Some(120.0)) {
+                Judged::Earlier(to) => tries.push(to),
+                other => {
+                    assert_eq!(other, Judged::Here);
+                    break;
+                }
+            }
+        }
+        assert_eq!(tries, [99.0, 98.0, 96.0, 92.0, 84.0]);
+        // Near the beginning the beginning is tried once, and that is all.
+        let mut seek = landed(1.5);
+        assert_eq!(seek.judge(true, Some(4.0)), Judged::Earlier(0.5));
+        assert_eq!(seek.judge(true, Some(4.0)), Judged::Earlier(0.0));
+        assert_eq!(seek.judge(true, Some(4.0)), Judged::Here);
+        // Asked for the beginning itself, and entered after its first key frame.
+        let mut seek = landed(0.0);
+        assert_eq!(seek.judge(true, Some(10.0)), Judged::Earlier(0.0));
+        assert_eq!(seek.judge(true, Some(0.0)), Judged::Here);
+    }
+
+    #[test]
+    fn a_file_that_marks_no_key_frames_or_keeps_no_times_is_played_as_it_comes() {
+        let mut seek = landed(5.0);
+        for _ in 0..Landed::UNMARKED {
+            assert_eq!(seek.judge(false, Some(6.0)), Judged::Between);
+        }
+        assert_eq!(seek.judge(false, Some(6.0)), Judged::Here);
+        // A key frame with no time cannot be judged.
+        assert_eq!(landed(5.0).judge(true, None), Judged::Here);
+    }
+
+    #[test]
+    fn a_seek_past_the_last_key_frame_goes_back_to_it() {
+        // Key frames at 0 and 10 s of a film of twelve, asked for 11 s: the end is reached with
+        // no key frame, which the reader judges as one that came too late.
+        let mut seek = landed(11.0);
+        assert_eq!(seek.judge(false, Some(11.0)), Judged::Between);
+        assert_eq!(seek.judge(true, Some(f64::INFINITY)), Judged::Earlier(10.0));
+        assert_eq!(seek.judge(false, Some(10.04)), Judged::Between);
+        assert_eq!(seek.judge(true, Some(f64::INFINITY)), Judged::Earlier(9.0));
+        assert_eq!(seek.judge(true, Some(10.0)), Judged::Here);
     }
 }

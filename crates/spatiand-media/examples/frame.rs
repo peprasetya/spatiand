@@ -63,5 +63,31 @@ fn main() -> Result<(), String> {
     let mean = pixels.chunks_exact(4).map(|p| p[0] as f64).sum::<f64>() / (w * h) as f64;
     let spread = (pixels.chunks_exact(4).map(|p| (p[0] as f64 - mean).powi(2)).sum::<f64>() / (w * h) as f64).sqrt();
     println!("wrote {out}: red is {mean:.0} on average and varies by {spread:.0}");
+    // The file's sound and its own subtitles: which there are, and what the first subtitle
+    // track says at this place (a text's words, a picture's size).
+    let tracks = |tracks: &[spatiand_media::player::Track]| tracks.iter().map(|t| t.codec.clone()).collect::<Vec<_>>().join(", ");
+    println!("sound: [{}], playing {:?}; subtitles: [{}]", tracks(&player.info().audio), player.info().audio_playing, tracks(&player.info().subtitles));
+    if !player.info().subtitles.is_empty() {
+        player.set_subtitle(Some(0));
+        let asked = std::time::Instant::now();
+        let said = loop {
+            let on = player.subtitles();
+            // Pictures are taken so that the film goes on and reaches the subtitle.
+            let _ = player.picture();
+            if !on.is_empty() || asked.elapsed().as_secs() > 8 {
+                break on;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        for cue in &said {
+            match &cue.words {
+                spatiand_media::subs::Words::Text(text) => println!("subtitle {:.1}-{:.1}s: {text:?}", cue.start, cue.end),
+                spatiand_media::subs::Words::Picture { width, height, .. } => println!("subtitle {:.1}-{:.1}s: a picture, {width}x{height}", cue.start, cue.end),
+            }
+        }
+        if said.is_empty() {
+            println!("subtitle: none came at {:.1}s", player.position());
+        }
+    }
     Ok(())
 }
