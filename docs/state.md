@@ -157,7 +157,8 @@ brightness bars are touchable (below).
 **Sound devices in the glasses.** The settings' *Sound devices* row, which the Mac has had, is
 the Deck's too (2026-11-17): where sound comes out and which microphone listens, from PipeWire
 through the mixer's thread (`volume_keys::Mixer`, `wpctl`, the sidecar picker's lists), chosen
-with A; the tick moves at once and the list is read again every two seconds while it is open.
+with A; the tick moves at once and the list is read again when PipeWire says something changed
+(`volume_keys::watch`; every two seconds where there is no `pw-mon`).
 Offered where there is a `wpctl`. `SPATIAND_VIEW=audio` photographs it.
 
 **Notifications.** The room answers `org.freedesktop.Notifications` on the session bus
@@ -174,8 +175,9 @@ percent, head-locked at the top of the view in the middle, on the status bar's g
 (`Scene::draw_volume`). The first telling and one that says nothing new show nothing; it is drawn
 over a menu, not on the waiting screen, and nothing points at it. Told by the Deck's mixer thread
 after each change it makes and at each reading (so the rocker, a keyboard's keys, the sidecar's
-slider, and within two seconds a change by anything else; the volume is now read every two
-seconds with or without a sidecar), by the Mac's CoreAudio listeners on the default output
+slider, and a change by anything else as PipeWire reports it: since 2026-12-01 the thread reads
+when `pw-mon` prints a node or device added, changed or removed, not every two seconds, which
+it falls back to where there is no `pw-mon`), by the Mac's CoreAudio listeners on the default output
 (`crates/spatiand-mac/src/mac/volume.rs`; nothing on the Mac's desktop, where macOS shows its
 own), and by the Beam Pro's app hearing the media stream change (`Volume.java`,
 `Native.volume`). `SPATIAND_SNAPSHOT_VOLUME=45[,muted]` photographs it.

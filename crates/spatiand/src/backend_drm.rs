@@ -2233,7 +2233,7 @@ pub fn run(
                 crate::own::adopt(&mut shell);
             }
             // The settings' list of sound devices, kept up to date while it is open: the mixer
-            // reads PipeWire every two seconds for as long as someone takes the lists, so a
+            // reads PipeWire when it says something changed, for as long as someone takes the lists, so a
             // headset plugged in turns up without a press. The sidecar takes them as well when
             // there is one; whichever took them, `audio` has them.
             if shell.mode() == Mode::Audio {

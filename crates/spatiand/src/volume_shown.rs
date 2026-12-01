@@ -15,7 +15,8 @@
 //! Who tells:
 //!
 //! * the Deck and other Linux: the volume thread (`crate::volume_keys`), after each change it
-//!   makes and at each reading it takes, so a change by anything else shows too;
+//!   makes and at each reading it takes -- which is when PipeWire says something changed -- so
+//!   a change by anything else shows too;
 //! * the Mac: listeners on the default output device (`mac::volume`);
 //! * the Beam Pro: the app's Java side, hearing the media stream change (`Volume.java`,
 //!   `Native.volume`).
@@ -133,7 +134,7 @@ mod tests {
 
     #[test]
     fn an_unchanged_reading_shows_nothing() {
-        // The Deck reads the volume every two seconds for as long as the session lasts.
+        // The Deck reads the volume again whenever the sound server reports a change of anything.
         let mut it = Indicator::new();
         let t = Instant::now();
         it.tell(0.45, false, t);

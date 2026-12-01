@@ -47,9 +47,22 @@
 //!
 //! The same thread tells the room what the volume is, each time it sets it and each time it
 //! reads it, and the room shows it when that is a change ([`crate::volume_shown`]): the rocker, a
-//! keyboard's keys, the sidecar's slider, and -- by the reading every [`POLL_EVERY`] -- a change
-//! made by anything else, within that long. The reading of the volume is therefore taken
-//! whether or not a sidecar is up; only the device lists wait for one.
+//! keyboard's keys, the sidecar's slider, and a change made by anything else. The reading of
+//! the volume is therefore taken whether or not a sidecar is up; only the device lists wait
+//! for one.
+//!
+//! ## When it is read
+//!
+//! When the sound server says something changed ([`watch`]): `pw-mon`, PipeWire's own tool and
+//! of the daemon's package, prints each node and device as it is added, changed or removed, and
+//! a volume or a mute set by anything is a node changed. So another program's change shows
+//! within [`SETTLE`], a headset plugged in is in the lists as soon, and nothing is read while
+//! nothing changes -- on the Deck `pw-mon` says nothing for as long as nothing does. Until
+//! 2026-12-01 the volume was read every two seconds for as long as the session lasted, changed
+//! or not; that clock is still the way where there is no `pw-mon` or it has stopped
+//! ([`POLL_EVERY`]), and a slow one ([`POLL_WATCHED`]) is kept behind the watch for what
+//! `pw-mon` does not print: which output is the default, changed by another program with no
+//! node coming or going.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -81,6 +94,29 @@ const REPEAT_EVERY: Duration = Duration::from_millis(80);
 /// a clock, so nothing is read back in the middle of a slider drag: the finger is ahead of
 /// the sound server there, and a reading would drag the handle back to where it had been.
 const POLL_EVERY: Duration = Duration::from_secs(2);
+
+/// The same wait while the sound server is being watched ([`watch`]) and so says when to read.
+const POLL_WATCHED: Duration = Duration::from_secs(30);
+
+/// How long after the sound server says something changed the reading is taken: its changes
+/// come several at once (a device plugged in is a dozen), and one reading does for all.
+const SETTLE: Duration = Duration::from_millis(150);
+
+/// How long after a change made here the sound server's word of a change is taken for that
+/// change's own echo. The reading waits this long, for the reason [`POLL_EVERY`] gives: in
+/// the middle of a slider drag the finger is ahead of the sound server.
+const OWN_ECHO: Duration = Duration::from_millis(300);
+
+/// Whether [`watch`] has a `pw-mon` running.
+static WATCHED: AtomicBool = AtomicBool::new(false);
+
+fn poll_wait() -> Duration {
+    if WATCHED.load(Ordering::Relaxed) {
+        POLL_WATCHED
+    } else {
+        POLL_EVERY
+    }
+}
 
 /// Evdev codes, from `linux/input-event-codes.h`.
 const KEY_MUTE: u32 = 113;
@@ -238,6 +274,8 @@ enum Job {
     /// Read the volume and the lists now rather than at the next poll: the room's list of
     /// sound devices has just opened.
     Look,
+    /// The sound server says something changed ([`watch`]).
+    Changed,
 }
 
 /// What the worker hands back, each piece taken once by the frame loop.
@@ -272,6 +310,13 @@ impl Mixer {
         let spawned = std::thread::Builder::new()
             .name("volume".into())
             .spawn(move || work(&from, &worker));
+        let changed = to.clone();
+        let watching = std::thread::Builder::new()
+            .name("volume-watch".into())
+            .spawn(move || watch(&changed));
+        if let Err(e) = watching {
+            log::warn!("no thread to watch the sound server ({e}); the volume is read every {POLL_EVERY:?}");
+        }
         if let Err(e) = spawned {
             log::warn!(
                 "no volume thread ({e}); volume keys will do nothing and the sidecar will \
@@ -339,6 +384,8 @@ fn work(from: &mpsc::Receiver<Job>, shared: &Shared) {
     // Due straight away, so the sidecar has a volume and its lists before its first frame
     // rather than two seconds into the session.
     let mut next_poll = Instant::now();
+    // When a change was last made here: the sound server's word of it follows.
+    let mut own_change: Option<Instant> = None;
     loop {
         if backlog.is_empty() {
             match from.recv_timeout(next_poll.saturating_duration_since(Instant::now())) {
@@ -346,11 +393,18 @@ fn work(from: &mpsc::Receiver<Job>, shared: &Shared) {
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     let lists = shared.watching.swap(false, Ordering::Relaxed);
                     poll(from, shared, &mut backlog, lists);
-                    next_poll = Instant::now() + POLL_EVERY;
+                    next_poll = Instant::now() + poll_wait();
                     continue;
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
             }
+        }
+        // The sound server's word that something changed: read soon, not now -- and no sooner
+        // than a change of our own has had its echo. It moves the reading up, never back.
+        if backlog.first() == Some(&Job::Changed) {
+            backlog.remove(0);
+            next_poll = next_poll.min(read_after(Instant::now(), own_change));
+            continue;
         }
         // Everything that queued up while the last job was being done, in one go. A held
         // button sends faster than two calls to the audio server finish, and working through
@@ -371,21 +425,153 @@ fn work(from: &mpsc::Receiver<Job>, shared: &Shared) {
                     poll(from, shared, &mut backlog, true);
                 }
                 Job::Look => poll(from, shared, &mut backlog, true),
-                Job::Volume(_) => {}
+                Job::Volume(_) | Job::Changed => {}
             }
+            own_change = Some(Instant::now());
         } else {
             let changes: Vec<Change> = backlog
                 .drain(..run)
                 .filter_map(|job| match job {
                     Job::Volume(change) => Some(change),
-                    Job::Default(_) | Job::Look => None,
+                    Job::Default(_) | Job::Look | Job::Changed => None,
                 })
                 .collect();
             if let Some(level) = apply(&changes) {
                 publish(&shared.level, Some(level), from, &mut backlog);
             }
+            own_change = Some(Instant::now());
         }
-        next_poll = Instant::now() + POLL_EVERY;
+        next_poll = Instant::now() + poll_wait();
+    }
+}
+
+/// When to read after the sound server said, at `now`, that something changed.
+fn read_after(now: Instant, own_change: Option<Instant>) -> Instant {
+    let settled = now + SETTLE;
+    match own_change {
+        Some(own) if own + OWN_ECHO > settled => own + OWN_ECHO,
+        _ => settled,
+    }
+}
+
+/// What `pw-mon` prints is an event's first line (`added:`, `changed:`, `removed:`), then
+/// tab-indented lines of which one is `id:` and, but for a removal, one `type:`. Which events
+/// are worth a reading: a node or a device (an output, an input, a stream) added, changed or
+/// removed. Not the rest -- every program that asks the sound server anything is a client
+/// added and removed, which on a busy machine is several a second.
+#[derive(Default)]
+struct Events {
+    /// The event being read: its first line, and its id once seen.
+    event: Option<(Kind, Option<u32>)>,
+    /// The ids that are nodes or devices, to know a removal by.
+    ours: std::collections::HashSet<u32>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Added,
+    Changed,
+    Removed,
+}
+
+impl Events {
+    /// One line of `pw-mon`; true when it completes an event worth a reading.
+    fn line(&mut self, line: &str) -> bool {
+        if !line.starts_with(['\t', ' ']) {
+            self.event = match line.trim_end().trim_end_matches(':') {
+                "added" => Some((Kind::Added, None)),
+                "changed" => Some((Kind::Changed, None)),
+                "removed" => Some((Kind::Removed, None)),
+                _ => None,
+            };
+            return false;
+        }
+        let Some((kind, id)) = self.event.as_mut() else { return false };
+        let field = line.trim();
+        if let Some(value) = field.strip_prefix("id:") {
+            *id = value.trim().parse().ok();
+            // A removal says no more than which.
+            if *kind == Kind::Removed {
+                let gone = id.is_some_and(|id| self.ours.remove(&id));
+                self.event = None;
+                return gone;
+            }
+        } else if let Some(value) = field.strip_prefix("type:") {
+            let ours = value.contains("Interface:Node") || value.contains("Interface:Device");
+            if let (true, Some(id)) = (ours, *id) {
+                self.ours.insert(id);
+            }
+            self.event = None;
+            return ours;
+        }
+        false
+    }
+}
+
+/// Watch the sound server for as long as the session lasts, and say when something changed.
+///
+/// `pw-mon` is run, and run again when it ends (the sound server restarted); what it prints
+/// when it starts -- everything there is, as added -- is one change like any other. Told at
+/// most once in half of [`SETTLE`]: the volume thread reads once, that long after the first.
+fn watch(to: &mpsc::Sender<Job>) {
+    use std::io::BufRead;
+    let mut said_why = false;
+    loop {
+        let mut command = std::process::Command::new("pw-mon");
+        command
+            .args(["--no-colors", "--hide-props", "--hide-params"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        // It goes when the session does. Left to itself it would only go at its next line
+        // (nobody reading), and where nothing changes it prints none.
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::process::CommandExt;
+            // SAFETY: prctl is async-signal-safe and touches only the child being made.
+            unsafe {
+                command.pre_exec(|| {
+                    libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                    Ok(())
+                });
+            }
+        }
+        let child = command.spawn();
+        match child {
+            Ok(mut child) => {
+                WATCHED.store(true, Ordering::Relaxed);
+                log::info!("watching the sound server for changes (pw-mon)");
+                let mut events = Events::default();
+                let mut told: Option<Instant> = None;
+                if let Some(out) = child.stdout.take() {
+                    for line in std::io::BufReader::new(out).lines() {
+                        let Ok(line) = line else { break };
+                        if events.line(&line) && told.is_none_or(|at| at.elapsed() >= SETTLE / 2) {
+                            told = Some(Instant::now());
+                            if to.send(Job::Changed).is_err() {
+                                let _ = child.kill();
+                                let _ = child.wait();
+                                return;
+                            }
+                        }
+                    }
+                }
+                WATCHED.store(false, Ordering::Relaxed);
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            Err(e) => {
+                if !said_why {
+                    log::warn!("the sound server is not watched (pw-mon: {e}); the volume is read every {POLL_EVERY:?}");
+                    said_why = true;
+                }
+            }
+        }
+        // The session over: nobody to tell.
+        if to.send(Job::Changed).is_err() {
+            return;
+        }
+        std::thread::sleep(POLL_EVERY);
     }
 }
 
@@ -494,6 +680,73 @@ mod tests {
 
     fn approx(a: f32, b: f32) -> bool {
         (a - b).abs() < 1e-5
+    }
+
+    #[test]
+    fn the_sound_servers_events_worth_a_reading_are_nodes_and_devices() {
+        // As pw-mon 1.6 prints them with properties and parameters hidden.
+        let mut events = Events::default();
+        let mut worth = |text: &str| text.lines().filter(|l| events.line(l)).count();
+        assert_eq!(worth("added:\n\tid: 63\n\tpermissions: rwxm-\n\ttype: PipeWire:Interface:Node (version 3)\n*\tinput ports: 2/65\n"), 1);
+        // A volume or a mute set by anything.
+        assert_eq!(worth("changed:\n\tid: 63\n\tpermissions: rwxm-\n\ttype: PipeWire:Interface:Node (version 3)\n"), 1);
+        // Something asking the sound server a question, and done: not worth one.
+        assert_eq!(worth("added:\n\tid: 90\n\tpermissions: rwxm-\n\ttype: PipeWire:Interface:Client (version 3)\n"), 0);
+        assert_eq!(worth("removed:\n\tid: 90\n"), 0);
+        assert_eq!(worth("added:\n\tid: 70\n\ttype: PipeWire:Interface:Link (version 3)\nremoved:\n\tid: 70\n"), 0);
+        // An output unplugged, known by its id; and only once.
+        assert_eq!(worth("added:\n\tid: 44\n\ttype: PipeWire:Interface:Device (version 3)\n"), 1);
+        assert_eq!(worth("removed:\n\tid: 44\n"), 1);
+        assert_eq!(worth("removed:\n\tid: 44\n"), 0);
+        assert_eq!(worth("removed:\n\tid: 63\n"), 1);
+    }
+
+    /// With a real PipeWire: `cargo test -p spatiand the_watch_hears -- --ignored`. Plays
+    /// silence as a stream of its own and changes that stream's volume, so nothing anybody is
+    /// listening to is touched.
+    #[test]
+    #[ignore = "needs a running PipeWire with pw-mon, pw-cat, pw-dump and wpctl"]
+    fn the_watch_hears_a_volume_changed_by_something_else() {
+        use std::process::{Command, Stdio};
+        let (to, from) = mpsc::channel::<Job>();
+        std::thread::spawn(move || watch(&to));
+        let mut stream = Command::new("pw-cat")
+            .args(["-p", "--raw", "--format", "s16", "--rate", "48000", "--channels", "2", "-P", "{ node.name = spatiand-watch-test }", "/dev/zero"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("pw-cat");
+        std::thread::sleep(Duration::from_millis(1500));
+        let dump = Command::new("pw-dump").output().expect("pw-dump");
+        let dump = String::from_utf8_lossy(&dump.stdout).into_owned();
+        // The object's "id" is the last one before its name.
+        let at = dump.find("spatiand-watch-test").expect("the test stream is not in the graph");
+        let before = &dump[..at];
+        let id_at = before.rfind("\"id\": ").expect("no id") + 6;
+        let id: String = before[id_at..].chars().take_while(|c| c.is_ascii_digit()).collect();
+        // What it said while everything was starting.
+        while from.recv_timeout(Duration::from_millis(600)).is_ok() {}
+        let quiet = from.recv_timeout(Duration::from_millis(1500)).is_err();
+        let began = Instant::now();
+        Command::new("wpctl").args(["set-volume", &id, "0.37"]).status().expect("wpctl");
+        let heard = from.recv_timeout(Duration::from_secs(2));
+        let took = began.elapsed();
+        let _ = stream.kill();
+        let _ = stream.wait();
+        assert_eq!(heard, Ok(Job::Changed), "nothing heard of the change");
+        eprintln!("heard {took:?} after the change; quiet before it: {quiet}");
+        assert!(took < Duration::from_millis(500), "{took:?}");
+    }
+
+    #[test]
+    fn a_reading_after_the_sound_servers_word_waits_out_our_own_echo() {
+        let now = Instant::now();
+        // Somebody else's change: read once it has settled.
+        assert_eq!(read_after(now, None), now + SETTLE);
+        assert_eq!(read_after(now, Some(now - Duration::from_secs(5))), now + SETTLE);
+        // Ours of a moment ago -- a slider being dragged: not before the echo is over.
+        let own = now - Duration::from_millis(20);
+        assert_eq!(read_after(now, Some(own)), own + OWN_ECHO);
     }
 
     #[test]
