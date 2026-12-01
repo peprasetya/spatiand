@@ -56,6 +56,8 @@ jobs:
       # The host for another Linux computer, by itself (see the top), its Wayland its own; and
       # the scripts its release is installed by, read by the plainest shell.
       - name: spatiand-host
+        # Whether or not the workspace's tests passed: it is a build of its own.
+        if: ${{ !cancelled() }}
         run: |
           . ~/.spatiand-ci-env; . "$HOME/.cargo/env" 2>/dev/null
           cargo test -p spatiand-host --locked
