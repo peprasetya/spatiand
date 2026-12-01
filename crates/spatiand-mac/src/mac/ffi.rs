@@ -121,6 +121,12 @@ pub enum Asked {
     /// there, in that Mac window, rather than as a Mac window of its own. Said again when the
     /// rectangle changes; `DeskPicture` and `DeskClose` are as for any window.
     DeskEmbed = 47,
+    /// A window of the room's is to be shown on a screen of this Mac's that is not the glasses
+    /// ("Show this window on the screen"): make a window on it and hand its layer over with
+    /// `sp_screen`.
+    ScreenShow = 48,
+    /// It is no longer to be shown: `sp_screen_gone`, and the window closed.
+    ScreenHide = 49,
 }
 
 pub type Callback =
@@ -255,6 +261,33 @@ pub unsafe extern "C" fn sp_glasses(layer: *mut c_void, width: i32, height: i32,
 #[no_mangle]
 pub extern "C" fn sp_glasses_gone() {
     let slot = &shared().glasses;
+    let generation = slot.set(None);
+    slot.wait_released(generation);
+}
+
+/// Whether this Mac has a screen beside the glasses that a window of the room's could be shown
+/// on (a monitor; not the glasses, not the virtual screen): the room's settings offer it then.
+#[no_mangle]
+pub extern "C" fn sp_screen_available(there: bool) {
+    super::SCREEN_THERE.store(there, Ordering::SeqCst);
+}
+
+/// The layer on that screen to draw the shown window into, and its size in pixels: asked for
+/// with `ScreenShow`.
+///
+/// # Safety
+/// `layer` must be a live `CALayer`.
+#[no_mangle]
+pub unsafe extern "C" fn sp_screen(layer: *mut c_void, width: i32, height: i32) {
+    if !layer.is_null() {
+        shared().phone.set(Some(NativeWindow::new(layer, (width, height))));
+    }
+}
+
+/// That layer is going. Returns once nothing is drawing into it.
+#[no_mangle]
+pub extern "C" fn sp_screen_gone() {
+    let slot = &shared().phone;
     let generation = slot.set(None);
     slot.wait_released(generation);
 }

@@ -90,6 +90,7 @@ final class Room {
         sp_begin({ _, what, id, a, b, c, text in
             Room.shared.asked(what, id: id, a: a, b: b, c: c, text: text.map { String(cString: $0) } ?? "")
         }, nil)
+        OwnScreen.shared.watch()
         pasteboard.send = { said in
             guard let data = try? JSONSerialization.data(withJSONObject: said),
                   let json = String(data: data, encoding: .utf8) else { return }
@@ -232,6 +233,7 @@ final class Room {
         DeskWindows.shared.closeAll()
         desk = false
         screen.stop()
+        OwnScreen.shared.hide()
         sp_end()
         // A moment for the session to put the glasses back in 2D before the process goes.
         let deadline = Date().addingTimeInterval(0.6)
@@ -253,6 +255,10 @@ final class Room {
             RoomWindows.shared.askedFiles(what, id: id, a: a, b: b, text: text)
         case SP_RETURN_TO_DESKTOP:
             DispatchQueue.main.async { RoomTap.shared.hold(false) }
+        case SP_SCREEN_SHOW:
+            DispatchQueue.main.async { OwnScreen.shared.show() }
+        case SP_SCREEN_HIDE:
+            DispatchQueue.main.async { OwnScreen.shared.hide() }
         case SP_LAUNCH:
             DispatchQueue.main.async { self.launch(path: text) }
         case SP_SYSTEM_SETTINGS:

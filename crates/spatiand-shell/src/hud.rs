@@ -65,6 +65,9 @@ pub enum HudAction {
     Calibrate,
     /// Save what the wearer is looking at, so a problem can be shown rather than described.
     Screenshot,
+    /// Show the window in front of the wearer on the device's own screen, or stop showing it:
+    /// see [`Hud::offer_screen`].
+    ShowOnScreen,
     /// Start recording a video of the session, or stop the one going. The row says which.
     Record,
     /// Open the list of open windows.
@@ -193,6 +196,26 @@ fn keep(text: String) -> &'static str {
     kept.insert(leaked);
     leaked
 }
+
+/// The row that puts a window on the device's own screen, while none is there.
+///
+/// The owner, 2026-12-01: "allow a window to display on the physical screen. I have trouble with
+/// WhatsApp desktop, can't login, because can't scan qr. Also this can useful, when I am in
+/// glass, and want to show a window to my friend". What is in the glasses can be seen by nobody
+/// else and by no camera; the device's own screen can.
+const SHOW_ON_SCREEN: HudItem = HudItem {
+    label: "Show this window on the screen",
+    detail: "The window you are using, on this device's own screen as well: for someone without \
+             the glasses, or a phone's camera. Choose again to stop",
+    action: HudAction::ShowOnScreen,
+};
+
+/// The same row while a window is on the screen.
+const STOP_ON_SCREEN: HudItem = HudItem {
+    label: "Stop showing on the screen",
+    detail: "Takes the window off this device's own screen. It stays where it is in the room",
+    action: HudAction::ShowOnScreen,
+};
 
 /// The recording row while nothing is being recorded.
 const RECORD: HudItem = HudItem {
@@ -413,6 +436,32 @@ impl Hud {
         for item in &mut self.items {
             if item.action == HudAction::Record {
                 *item = if recording { STOP_RECORDING } else { RECORD };
+            }
+        }
+    }
+
+    /// Offer to show a window on the device's own screen, after the recording's row. For a
+    /// device that has a screen the wearer is not looking through: the Deck's panel, the Beam
+    /// Pro's, a monitor on a Mac beside the glasses. Asked again, nothing more happens.
+    pub fn offer_screen(&mut self) {
+        if self.items.iter().any(|i| i.action == HudAction::ShowOnScreen) {
+            return;
+        }
+        let at = self.items.iter().position(|i| i.action == HudAction::Record).map_or(self.items.len(), |i| i + 1);
+        self.items.insert(at, SHOW_ON_SCREEN);
+    }
+
+    /// Take the offer back: the screen has gone (a monitor unplugged).
+    pub fn withdraw_screen(&mut self) {
+        self.items.retain(|i| i.action != HudAction::ShowOnScreen);
+        self.cursor = self.cursor.min(self.items.len().saturating_sub(1));
+    }
+
+    /// Say whether a window is on the screen, so the row offers the right thing.
+    pub fn set_on_screen(&mut self, showing: bool) {
+        for item in &mut self.items {
+            if item.action == HudAction::ShowOnScreen {
+                *item = if showing { STOP_ON_SCREEN } else { SHOW_ON_SCREEN };
             }
         }
     }
@@ -707,6 +756,28 @@ mod tests {
                 item.label
             );
         }
+    }
+
+    #[test]
+    fn the_screen_row_is_offered_once_after_the_recording_and_says_what_choosing_it_will_do() {
+        let mut hud = Hud::default();
+        assert!(hud.items().iter().all(|i| i.action != HudAction::ShowOnScreen), "offered with no screen to show on");
+        hud.offer_screen();
+        hud.offer_screen();
+        let rows: Vec<usize> = hud.items().iter().enumerate().filter(|(_, i)| i.action == HudAction::ShowOnScreen).map(|(n, _)| n).collect();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(hud.items()[rows[0] - 1].action, HudAction::Record);
+        let row = |hud: &Hud| hud.items().iter().find(|i| i.action == HudAction::ShowOnScreen).unwrap().label;
+        assert_eq!(row(&hud), "Show this window on the screen");
+        hud.set_on_screen(true);
+        assert_eq!(row(&hud), "Stop showing on the screen");
+        hud.set_on_screen(false);
+        assert_eq!(row(&hud), "Show this window on the screen");
+        // The screen gone (a monitor unplugged): the row with it, and the cursor still on a row.
+        while hud.step(Direction::Down) {}
+        hud.withdraw_screen();
+        assert!(hud.items().iter().all(|i| i.action != HudAction::ShowOnScreen));
+        assert!(hud.cursor() < hud.items().len());
     }
 
     #[test]

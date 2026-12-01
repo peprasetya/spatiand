@@ -484,6 +484,29 @@ impl Layout {
     }
 }
 
+/// One of the room's windows, shown on the panel in place of everything else it shows.
+///
+/// The owner, 2026-12-01: "allow a window to display on the physical screen" -- to scan a QR code
+/// that is in the glasses with a phone, and to show a window to somebody who is not wearing them.
+/// Chosen in the room's settings (`HudAction::ShowOnScreen`), and stopped there. While it is on
+/// the panel a touch does nothing: the dashboard's sliders and its exit button are not there to
+/// be seen, and must not be there to be hit by whoever is being shown the window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shown {
+    /// The window's texture, in the renderer the panel is drawn with.
+    pub texture: u32,
+    /// The window's size, which is its shape.
+    pub pixels: (u32, u32),
+    /// Which part of the texture is the window, as `(u0, u1, v0, v1)`.
+    pub crop: [f32; 4],
+}
+
+impl Shown {
+    pub fn of(window: &crate::scene::WindowQuad) -> Shown {
+        Shown { texture: window.texture, pixels: window.pixels, crop: window.crop }
+    }
+}
+
 /// The sidecar's own textures.
 pub struct Sidecar {
     /// One texture per label, rebuilt only when the text changes, as
@@ -1536,6 +1559,35 @@ impl Sidecar {
         candidate
     }
 
+    /// Where a window shown on the panel goes: as large as fits, in its own shape, in the middle.
+    pub fn shown_rect(&self, pixels: (u32, u32)) -> Rect {
+        let (w, h) = self.size;
+        let aspect = pixels.0.max(1) as f32 / pixels.1.max(1) as f32;
+        let (pw, ph) = if w / h > aspect { (h * aspect, h) } else { (w, w / aspect) };
+        Rect { x: (w - pw) * 0.5, y: (h - ph) * 0.5, w: pw, h: ph }
+    }
+
+    /// The panel as one window of the room's, and nothing else: see [`Shown`].
+    ///
+    /// # Safety
+    /// Must be called with the GL context current, the panel's framebuffer bound.
+    pub unsafe fn draw_shown(&self, gl: &ffi::Gles2, quads: &QuadPipeline, shown: Shown) {
+        let layout = Layout { width: self.size.0, height: self.size.1 };
+        let projection = self.projection();
+        let (w, h) = self.size;
+        // Black around it, not the dashboard's ground: what is beside a picture being shown to
+        // somebody, or to a camera, should be nothing.
+        quads.draw(gl, self.white, &(projection * layout.of(Rect { x: 0.0, y: 0.0, w, h })), [0.0, 0.0, 0.0, 1.0], (0.0, 1.0));
+        // As the room sets a window's texture before drawing it: a client's texture arrives
+        // asking for mipmaps it does not have, and sampled so it is black.
+        gl.BindTexture(ffi::TEXTURE_2D, shown.texture);
+        gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MIN_FILTER, ffi::LINEAR as i32);
+        gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MAG_FILTER, ffi::LINEAR as i32);
+        gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE as i32);
+        gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE as i32);
+        quads.draw_opaque_rect(gl, shown.texture, &(projection * layout.of(self.shown_rect(shown.pixels))), [1.0, 1.0, 1.0, 1.0], shown.crop);
+    }
+
     /// Work out the text to draw and make sure every label exists.
     ///
     /// Split from [`Sidecar::draw`] because building a texture needs `&mut renderer` while
@@ -1981,6 +2033,22 @@ mod tests {
 
     fn centre(r: Rect) -> (f32, f32) {
         (r.x + r.w * 0.5, r.y + r.h * 0.5)
+    }
+
+    #[test]
+    fn a_shown_window_keeps_its_shape_and_is_as_large_as_fits() {
+        let s = sidecar((800, 1280));
+        // Wider than the panel (laid out 1280x800): the full width, in the middle.
+        let wide = s.shown_rect((1920, 1080));
+        assert!((wide.w - 1280.0).abs() < 0.01 && (wide.h - 720.0).abs() < 0.01, "{wide:?}");
+        assert!((wide.x).abs() < 0.01 && (wide.y - 40.0).abs() < 0.01, "{wide:?}");
+        // Taller: the full height.
+        let tall = s.shown_rect((600, 900));
+        assert!((tall.h - 800.0).abs() < 0.01 && (tall.w - 800.0 * 600.0 / 900.0).abs() < 0.01, "{tall:?}");
+        assert!((tall.x + tall.w * 0.5 - 640.0).abs() < 0.01, "{tall:?}");
+        // A window with no size yet does not divide by nothing.
+        let none = s.shown_rect((0, 0));
+        assert!(none.w.is_finite() && none.h.is_finite());
     }
 
     #[test]

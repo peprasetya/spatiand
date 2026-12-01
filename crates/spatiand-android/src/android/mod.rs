@@ -174,6 +174,18 @@ pub fn return_to_desktop() {
     });
 }
 
+/// Whether there is a screen of the device's own to show a window on: the phone's touch area,
+/// which is the second window.
+pub fn screen_there(second_window: bool) -> bool {
+    second_window
+}
+
+/// A picture was drawn for it. Nothing more to do here.
+pub fn screen_drawn() {}
+
+/// A window is to be shown on it, or no longer. Nothing to make ready: it is always there.
+pub fn screen_show(_on: bool) {}
+
 /// One of Android's own settings pages as a window in the room, as the Deck opens its desktop's:
 /// "wifi" and "bluetooth".
 pub fn system_settings(panel: &str) {

@@ -62,6 +62,8 @@ enum {
     SP_MAC_DRAG_IN_ROOM = 45, // the drag begun in window id is offered to an application of the room's; the Mac's own waits
     SP_MAC_DRAG_END = 46,     // that drag was let go of in the room: call the Mac's own off
     SP_DESK_EMBED = 47,       // 2D: window id is the inside of a place in window a, at text's "x,y,w,h"
+    SP_SCREEN_SHOW = 48,      // a window of the room's is to be shown on a monitor beside the glasses: sp_screen
+    SP_SCREEN_HIDE = 49,      // no longer: sp_screen_gone, and the window closed
 };
 
 typedef void (*sp_asked_fn)(void *user, int32_t what, uint32_t id, double a, double b, double c,
@@ -80,6 +82,13 @@ bool sp_recordings_finished(double seconds);
 void sp_glasses(void *layer, int32_t width, int32_t height, uint32_t display);
 // The glasses' screen has gone. Returns once nothing is drawing into its layer.
 void sp_glasses_gone(void);
+// "Show this window on the screen": whether this Mac has a monitor beside the glasses (not the
+// glasses, not the virtual screen), so that the room's settings offer it; the CALayer in a window
+// on that monitor to draw the shown window into, with its size in pixels, when SP_SCREEN_SHOW asks
+// (the layer is retained); and that the layer is going, which returns once nothing draws into it.
+void sp_screen_available(bool there);
+void sp_screen(void *layer, int32_t width, int32_t height);
+void sp_screen_gone(void);
 // Whether the glasses' sensors are to be held at all.
 void sp_hold_glasses(bool hold);
 

@@ -168,6 +168,21 @@ the Beam Pro's are, and pressing it is its default action. The name is asked for
 `ALLOW_REPLACEMENT | DO_NOT_QUEUE`, so Plasma's shell, where it runs, keeps it; in the room's own
 session it is free. `SPATIAND_NOTIFICATIONS=seconds` in the snapshot waits for one to arrive.
 
+**A window on the device's own screen (2026-12-01, all three; seen only in the Deck's rig).** The
+settings' *Show this window on the screen* (`HudAction::ShowOnScreen`, after the recording's row,
+offered where there is such a screen) puts the window in use on the screen the wearer is not
+looking through, as large as fits and in its own shape, on black, live; chosen again
+(*Stop showing on the screen*), or the window closed, the screen is its own again. For a QR code
+in the glasses that a phone must scan, and for somebody without the glasses. One drawing for all
+three (`sidecar::Shown`, `Sidecar::draw_shown`): the Deck's panel in place of its dashboard, whose
+touches do nothing meanwhile (`backend_drm`); the Beam Pro's touch area, still the pad, thirty
+times a second (`draw_phone`); on a Mac a monitor beside the glasses -- neither the glasses nor
+the virtual screen -- in a window the app makes when asked and closes after
+(`OwnScreen.swift`, `sp_screen`, `SP_SCREEN_SHOW`/`HIDE`). `SPATIAND_VIEW=sidecar
+SPATIAND_ON_SCREEN=1` with `SPATIAND_CLIENT` photographs the Deck's. Not in it: a window's menus
+and pop-ups (they are surfaces of their own), touches on the screen reaching the window, more
+than one window.
+
 **The volume, shown when it changes (2026-11-29, all three).** One place every platform tells
 "the output's volume is now this, muted or not" (`crates/spatiand/src/volume_shown.rs`), and the
 room shows a change of it for a second and a half: a speaker (crossed when muted), a bar and the

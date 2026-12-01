@@ -119,7 +119,8 @@ impl Slot {
 pub struct Shared {
     /// The glasses' screen.
     pub glasses: Slot,
-    /// Android's second window, the phone's touch area. The Mac has none: never set.
+    /// Android's second window, the phone's touch area. On the Mac, a window on a monitor
+    /// beside the glasses, there only while a window of the room's is shown on it (`sp_screen`).
     pub phone: Slot,
     /// Set when the glasses are to be let go of, so an open handle is closed.
     pub usb_gone: AtomicBool,
@@ -222,6 +223,28 @@ pub fn return_to_desktop() {
 
 pub fn system_settings(panel: &str) {
     ffi::tell(ffi::Asked::SystemSettings, panel);
+}
+
+/// Whether this Mac has a monitor beside the glasses, as the app last said (`sp_screen_available`).
+pub static SCREEN_THERE: AtomicBool = AtomicBool::new(false);
+
+/// Whether there is a screen of the device's own to show a window on. The Mac's is a monitor,
+/// and its window is made only when one is shown, so the second window says nothing here.
+pub fn screen_there(_second_window: bool) -> bool {
+    SCREEN_THERE.load(Ordering::SeqCst)
+}
+
+/// A picture was drawn for that screen. ANGLE puts its Metal layer into the window's when it
+/// first presents, from the compositor's thread, which has no run loop to commit that: it is
+/// committed here, as the glasses' is in `egl::pace` -- but that one's turn comes only every
+/// 120 frames once the glasses' window is old, and this window is new each time.
+pub fn screen_drawn() {
+    egl::flush_layers();
+}
+
+/// A window is to be shown on that screen, or no longer: the app makes or closes its window.
+pub fn screen_show(on: bool) {
+    ffi::tell(if on { ffi::Asked::ScreenShow } else { ffi::Asked::ScreenHide }, "");
 }
 
 /// Computers the app says this Mac has paired with: (address, fingerprint).

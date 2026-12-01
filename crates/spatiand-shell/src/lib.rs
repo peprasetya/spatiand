@@ -231,6 +231,21 @@ impl Shell {
         self.hud.set_recording(recording);
     }
 
+    /// Offer to show a window on the device's own screen; see [`Hud::offer_screen`].
+    pub fn offer_screen(&mut self) {
+        self.hud.offer_screen();
+    }
+
+    /// The device's screen has gone; see [`Hud::withdraw_screen`].
+    pub fn withdraw_screen(&mut self) {
+        self.hud.withdraw_screen();
+    }
+
+    /// Say whether a window is on the device's own screen, so the HUD's row offers the right thing.
+    pub fn set_on_screen(&mut self, showing: bool) {
+        self.hud.set_on_screen(showing);
+    }
+
     /// Say which look is chosen, 0 to 2 (as the system, light, dark), for the look and feel
     /// card's row.
     pub fn set_look(&mut self, look: usize) {

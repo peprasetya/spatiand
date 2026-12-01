@@ -66,6 +66,8 @@ const IMU_SILENCE_TIMEOUT: Duration = Duration::from_secs(3);
 const POLL_STALL_FORGIVENESS: Duration = Duration::from_millis(500);
 /// How often the phone's touch area is redrawn: it only needs to be there.
 const PANEL_EVERY: Duration = Duration::from_secs(1);
+/// How often it is redrawn while it shows a window: thirty times a second.
+const SHOWN_EVERY: Duration = Duration::from_millis(33);
 /// What the display the glasses are on is refreshed at. The Beam Pro draws every display at the
 /// phone's 60 Hz.
 const REFRESH_MHZ: i32 = super::REFRESH_MHZ;
@@ -156,6 +158,10 @@ pub fn run(
     let mut had_headset = false;
     let mut text = TextRenderer::new();
     let mut panel: Option<(u32, f32)> = None;
+    // The window shown on the device's own screen (the phone's touch area; on a Mac, a monitor
+    // beside the glasses), if one is: see `crate::sidecar::Shown`.
+    let mut on_screen: Option<smithay::desktop::Window> = None;
+    let mut shown: Option<crate::sidecar::Shown> = None;
     let mut last_prompt = String::new();
     let mut last_status_update = Instant::now();
     let mut last_poll_attempt = Instant::now();
@@ -415,7 +421,7 @@ pub fn run(
             // Nowhere to draw the world. Keep the clients answered and the panel drawn -- and on
             // a Mac in 2D mode, the windows shown on its desktop (`super::desk_tick`).
             if let Some(p) = phone.as_mut() {
-                draw_phone(&mut renderer, p);
+                draw_phone(&mut renderer, p, None);
             }
             let desk = super::desk_tick(&mut runtime.state);
             if desk {
@@ -512,6 +518,8 @@ pub fn run(
             let mut screenshot = super::screenshot_requested().swap(false, std::sync::atomic::Ordering::SeqCst);
             // The settings' Record row below, or a platform's own asking (the Mac's `sp_record`).
             let mut record_toggle = super::record::toggle_asked().swap(false, std::sync::atomic::Ordering::SeqCst);
+            // "Show this window on the screen", chosen or chosen again.
+            let mut screen_toggle = false;
 
             // --- input ---
             controller.poll(tracker.orientation());
@@ -1010,6 +1018,7 @@ pub fn run(
                         }
                         HudAction::Screenshot => screenshot = true,
                         HudAction::Record => record_toggle = true,
+                        HudAction::ShowOnScreen => screen_toggle = true,
                         HudAction::PipCorner => {
                             crate::pip::next_corner(&mut runtime.state, &mut prefs, &mut shell)
                         }
@@ -2148,6 +2157,29 @@ pub fn run(
                 shell.set_recording(false);
                 crate::remote::room_word(format!("The recording stopped: {why}. What was recorded until then is kept."));
             }
+            if screen_toggle {
+                on_screen = match on_screen.take() {
+                    Some(_) => None,
+                    // The window being used; with none in use, the one in front.
+                    None => windows.iter().find(|w| w.focused).or(windows.first()).map(|w| w.window.clone()),
+                };
+                if on_screen.is_none() && windows.is_empty() {
+                    crate::remote::room_word("There is no window to show on the screen.".to_string());
+                }
+                shell.set_on_screen(on_screen.is_some());
+                super::screen_show(on_screen.is_some());
+            }
+            // What the screen shows of it this frame. A window that has gone (closed, or
+            // hidden) is no longer shown, and the screen is its own again.
+            shown = on_screen
+                .as_ref()
+                .and_then(|window| windows.iter().find(|w| &w.window == window))
+                .map(crate::sidecar::Shown::of);
+            if on_screen.is_some() && shown.is_none() {
+                on_screen = None;
+                shell.set_on_screen(false);
+                super::screen_show(false);
+            }
             if record_toggle {
                 match recorder.take() {
                     Some(r) => {
@@ -2331,12 +2363,28 @@ pub fn run(
             }
             remote_video::end_frame(&mut renderer);
 
-            // The phone's touch area, a few times a second.
-            if panel_drawn.elapsed() >= PANEL_EVERY {
+            // The phone's touch area, now and then; with a window shown on it, as a picture
+            // that moves is.
+            if panel_drawn.elapsed() >= if shown.is_some() { SHOWN_EVERY } else { PANEL_EVERY } {
                 panel_drawn = Instant::now();
                 phone = output_for(&shared.phone, &egl_display, renderer.egl_context(), phone.take());
+                // Offered where there is such a screen, and not where there is none.
+                match (super::screen_there(phone.is_some()), on_screen.is_some()) {
+                    (true, _) => shell.offer_screen(),
+                    (false, showing) => {
+                        shell.withdraw_screen();
+                        if showing {
+                            on_screen = None;
+                            shown = None;
+                            super::screen_show(false);
+                        }
+                    }
+                }
                 if let Some(p) = phone.as_mut() {
-                    draw_phone(&mut renderer, p);
+                    draw_phone(&mut renderer, p, shown.map(|shown| (shown, scene.white_texture(), scene.quads())));
+                    if shown.is_some() {
+                        super::screen_drawn();
+                    }
                 }
             }
 
@@ -2395,8 +2443,10 @@ pub fn run(
     Ok(())
 }
 
-/// Draw the phone's touch area.
-fn draw_phone(renderer: &mut GlesRenderer, output: &mut Output) {
+/// Draw the phone's touch area: its ground, or the window being shown on it, as large as fits
+/// and turned to the screen's longer side as the Deck's panel is (`Sidecar::draw_shown`). It
+/// is still the pad under the thumb either way.
+fn draw_phone(renderer: &mut GlesRenderer, output: &mut Output, shown: Option<(crate::sidecar::Shown, u32, &crate::gl::QuadPipeline)>) {
     let size = output.size;
     let drawn = (|| -> Result<(), Box<dyn std::error::Error>> {
         let mut target = renderer.bind(&mut output.surface)?;
@@ -2405,6 +2455,9 @@ fn draw_phone(renderer: &mut GlesRenderer, output: &mut Output) {
             gl.BindFramebuffer(ffi::FRAMEBUFFER, 0);
             gl.Disable(ffi::SCISSOR_TEST);
             super::panel::draw(gl, (size.0 as u32, size.1 as u32));
+            if let Some((shown, white, quads)) = shown {
+                crate::sidecar::Sidecar::new(white, (size.0 as u32, size.1 as u32)).draw_shown(gl, quads, shown);
+            }
         })?;
         let _ = frame.finish()?;
         Ok(())

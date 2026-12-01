@@ -1343,7 +1343,10 @@ pub fn run(
     // The panel is a different surface with a different size and its own 2D projection, so it
     // short-circuits the whole stereo path rather than being drawn into it.
     if view == View::Sidecar {
-        return draw_sidecar(&mut renderer, &mut text, &mut scene, &keyboard, &out);
+        // `SPATIAND_ON_SCREEN=1`: the panel showing a window, as "Show this window on the
+        // screen" has it (the first window: `SPATIAND_CLIENT`'s).
+        let shown = std::env::var_os("SPATIAND_ON_SCREEN").and_then(|_| windows.first().map(crate::sidecar::Shown::of));
+        return draw_sidecar(&mut renderer, &mut text, &mut scene, &keyboard, &out, shown);
     }
 
     // --- draw ---
@@ -1545,6 +1548,7 @@ fn draw_sidecar(
     scene: &mut Scene,
     keyboard: &spatiand_shell::Keyboard,
     out: &std::path::Path,
+    shown: Option<crate::sidecar::Shown>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // The Deck's panel, as it actually reports itself.
     let panel = (800u32, 1280u32);
@@ -1650,8 +1654,9 @@ fn draw_sidecar(
         gl.Viewport(0, 0, panel.0 as i32, panel.1 as i32);
         gl.ClearColor(0.02, 0.03, 0.05, 1.0);
         gl.Clear(ffi::COLOR_BUFFER_BIT);
-        match &startup {
-            Some((stage, label)) => ui.draw_startup(
+        match (&startup, shown) {
+            (_, Some(shown)) => ui.draw_shown(gl, quads, shown),
+            (Some((stage, label)), None) => ui.draw_startup(
                 gl,
                 quads,
                 rounded,
@@ -1659,7 +1664,7 @@ fn draw_sidecar(
                 stage.step(),
                 crate::startup::STAGES.len(),
             ),
-            None => ui.draw(
+            (None, None) => ui.draw(
                 gl, quads, rounded, &monitors, levels, &audio, keyboard, &prepared,
             ),
         }

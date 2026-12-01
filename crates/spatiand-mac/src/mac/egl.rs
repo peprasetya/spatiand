@@ -357,7 +357,7 @@ fn pace() {
 }
 
 /// Commit this thread's pending Core Animation changes: `[CATransaction flush]`.
-fn flush_layers() {
+pub fn flush_layers() {
     #[link(name = "QuartzCore", kind = "framework")]
     extern "C" {}
     #[link(name = "objc")]

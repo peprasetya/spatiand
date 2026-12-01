@@ -463,7 +463,8 @@ pub fn run(
                         | HudAction::ReturnToDesktop
                         | HudAction::ControllerLayout
                         | HudAction::Screenshot
-                        | HudAction::Record => {
+                        | HudAction::Record
+                        | HudAction::ShowOnScreen => {
                             log::info!("{action:?} does nothing in the nested backend");
                         }
                         HudAction::Dismiss => {}

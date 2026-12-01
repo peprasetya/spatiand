@@ -749,6 +749,15 @@ pub fn run(
         let mut sidecar_ui = sidecar_surface
             .as_ref()
             .map(|s| crate::sidecar::Sidecar::new(scene.white_texture(), s.size));
+        // The window shown on the panel in place of the dashboard, if one is
+        // (`crate::sidecar::Shown`); offered where there is a panel to show it on.
+        let mut on_screen: Option<smithay::desktop::Window> = None;
+        shell.set_on_screen(false);
+        if sidecar_ui.is_some() {
+            shell.offer_screen();
+        } else {
+            shell.withdraw_screen();
+        }
         // Whether the panel is asleep. Made here, inside the rebuild loop, so a panel that is
         // rebuilt -- which lights it -- is never one this still believes is dark.
         let mut screen_sleep = crate::screen_sleep::ScreenSleep::new();
@@ -1124,6 +1133,8 @@ pub fn run(
             let mut screenshot = crate::shutdown::picture_requested();
             // Likewise for starting or stopping a recording.
             let mut record_toggle = crate::shutdown::record_requested();
+            // "Show this window on the screen", chosen or chosen again.
+            let mut screen_toggle = false;
             if let Some(c) = controller.as_mut() {
                 c.poll();
                 // A button that was already down when this screen appeared does not count.
@@ -1738,6 +1749,7 @@ pub fn run(
                         }
                         HudAction::Screenshot => screenshot = true,
                         HudAction::Record => record_toggle = true,
+                        HudAction::ShowOnScreen => screen_toggle = true,
                         HudAction::PipCorner => {
                             crate::pip::next_corner(&mut runtime.state, &mut prefs, &mut shell)
                         }
@@ -3951,6 +3963,30 @@ pub fn run(
                     },
                 }
             }
+            if screen_toggle {
+                on_screen = match on_screen.take() {
+                    Some(_) => None,
+                    // The window being used; with none in use, the one in front.
+                    None => windows.iter().find(|w| w.focused).or(windows.first()).map(|w| w.window.clone()),
+                };
+                match on_screen {
+                    // A panel put to sleep is lit for it: it was asked for to be seen.
+                    Some(_) => screen_sleep.cancel(),
+                    None if windows.is_empty() => crate::remote::room_word("There is no window to show on the screen.".to_string()),
+                    None => {}
+                }
+                shell.set_on_screen(on_screen.is_some());
+            }
+            // What the panel shows of it this frame. A window that has gone (closed, or hidden)
+            // is no longer shown, and the panel is its own again.
+            let shown = on_screen
+                .as_ref()
+                .and_then(|window| windows.iter().find(|w| &w.window == window))
+                .map(crate::sidecar::Shown::of);
+            if on_screen.is_some() && shown.is_none() {
+                on_screen = None;
+                shell.set_on_screen(false);
+            }
             // A frame drawn this turn, offered to it. After the scene and before the sidecar,
             // which is the Deck's own screen and not in the glasses.
             if !flip_waiting {
@@ -4009,7 +4045,9 @@ pub fn run(
                     // What comes out is nothing while it sleeps, and nothing for the finger
                     // that woke it.
                     let events = screen_sleep.touches(touch.poll(), std::time::Instant::now());
-                    if !events.is_empty() {
+                    // While a window is shown the dashboard is not there to be touched: its
+                    // sliders and its exit button are not to be hit unseen.
+                    if !events.is_empty() && shown.is_none() {
                         for action in ui.touch(&events, levels, &audio) {
                             let knob = match action {
                                 crate::sidecar::Action::Moved(knob) => knob,
@@ -4165,16 +4203,19 @@ pub fn run(
                         gl.Viewport(0, 0, sw, sh);
                         gl.ClearColor(0.02, 0.03, 0.05, 1.0);
                         gl.Clear(ffi::COLOR_BUFFER_BIT);
-                        ui.draw(
-                            gl,
-                            quads,
-                            rounded,
-                            &monitors,
-                            levels,
-                            &audio,
-                            keyboard_for_panel,
-                            &prepared,
-                        );
+                        match shown {
+                            Some(shown) => ui.draw_shown(gl, quads, shown),
+                            None => ui.draw(
+                                gl,
+                                quads,
+                                rounded,
+                                &monitors,
+                                levels,
+                                &audio,
+                                keyboard_for_panel,
+                                &prepared,
+                            ),
+                        }
                         gl.BindFramebuffer(ffi::FRAMEBUFFER, 0);
                     })?;
 
