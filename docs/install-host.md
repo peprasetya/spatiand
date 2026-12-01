@@ -1,0 +1,102 @@
+spatiand-host — a Linux computer as one of your Spatiand machines
+=================================================================
+
+Spatiand is a 3D spatial desktop for XR glasses, on a Steam Deck, an XREAL Beam
+Pro or a Mac. `spatiand-host` runs on another Linux computer of yours and makes
+it part of that:
+
+  * **Its applications open in the glasses**, each as a window of its own, not
+    as a remote desktop: a browser, an editor, a game, with sound, keys, the
+    pointer, the microphone and the controller.
+  * **Your settings are the same everywhere.** The settings of Spatiand's
+    applications and the list of your devices are kept in step between every
+    machine that is paired, so a computer that is always on carries them from
+    one to the next.
+
+This file comes with the host's release (tools/make-host-release.sh makes it).
+
+What you need
+-------------
+
+  * A 64-bit Intel or AMD computer (x86-64) with Linux and **glibc 2.35 or
+    later**: Ubuntu 22.04, Debian 12, Fedora 36, any current Arch or openSUSE,
+    SteamOS 3. Not Alpine (musl).
+  * Your own account on it. The host runs as you, never as root.
+
+That is all it takes to install, and to keep settings in step. **To show
+applications** it also needs:
+
+  * A GPU whose driver encodes HEVC through VA-API: Intel and AMD with Mesa's
+    drivers do. Some distributions leave the encoder out of Mesa for patent
+    reasons (Fedora: install `mesa-va-drivers-freeworld` from RPM Fusion). An
+    NVIDIA card on NVIDIA's own driver has no VA-API encoder, so such a
+    computer keeps settings in step and shows no applications.
+  * PipeWire and its tools (`pw-record`, `pw-cat`, `pw-dump`), for sound.
+  * Xwayland, for applications that speak only X11.
+  * Write access to `/dev/uinput`, for the controller to be a gamepad there.
+
+The installer says which of these this computer has. A computer with none of
+them — a server with no GPU — installs and runs the same.
+
+Installing
+----------
+
+Unpack the folder anywhere and, in a terminal, as yourself:
+
+    ./install.sh
+
+It asks for no password. It copies the programs to
+`~/.local/share/spatiand-host`, links `~/.local/bin/spatiand-host` to them,
+says what this computer can do, and — where your account has systemd — starts
+the host now and at every login. Then pair your device with it, once:
+
+    spatiand-host --pair
+
+It shows a code. In the glasses: the room's settings, "Remote computers", "Add
+a computer", this computer's name or address, and the code. If a firewall is
+on, let UDP port 47600 in.
+
+On a computer that shows applications, "Host settings" is the first of them in
+the glasses: add the programs installed there to its list with "Add installed".
+
+To keep the host running when nobody is logged in to the computer — a server, a
+machine in another room — once, with your password:
+
+    sudo loginctl enable-linger $USER
+
+What is in the folder
+---------------------
+
+    install.sh, uninstall.sh   install or update it; remove it
+    spatiand-host/             the two programs (bin), FFmpeg (lib), and copies
+                               of the system libraries the host loads, used
+                               only on a computer that has not got its own
+                               (lib/fallback)
+    README.txt                 this
+    LICENSE                    Spatiand's own licence (MIT)
+    THIRD-PARTY.txt            what else is inside, and under which licence
+    SOURCE.txt                 where every part's source is, and how it was built
+
+Updating and removing
+---------------------
+
+To update, unpack a newer release and run its `install.sh`. A host that is
+running is left running, because restarting it closes the applications it has
+open; the installer says how to restart it when you are ready.
+
+To remove it: `~/.local/share/spatiand-host/uninstall.sh`. Your paired devices
+and the host's list of applications (`~/.config/spatiand-host`) and the shared
+settings (`~/.config/spatiand`) stay; delete them yourself if you want them
+gone.
+
+Its commands
+------------
+
+    spatiand-host --check        what this computer can do as a host
+    spatiand-host --pair         pair a device: shows the code to type on it
+    spatiand-host --paired       which devices are paired
+    spatiand-host --forget NAME  remove a device, on every machine of yours
+    spatiand-host --list         the applications it offers
+
+    systemctl --user status spatiand-host     whether it is running
+    journalctl --user -u spatiand-host        what it has said

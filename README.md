@@ -269,6 +269,17 @@ Download the newest release from the
     open it. It is not notarised, so macOS refuses the first time: then open
     System Settings → Privacy & Security, and choose **Open Anyway** beside
     Spatiand's name. (Before macOS 15, right-click → Open does the same.)
+  * **Another Linux computer, as a host** (x86-64, glibc 2.35 or later — Ubuntu
+    22.04, Debian 12, Fedora 36, Arch and newer): the `-host-linux-x86_64.tar.gz`.
+    Unpack it and run `./install.sh`, as yourself; or let one line fetch, check
+    and install the newest:
+
+        curl -fsSL https://raw.githubusercontent.com/peprasetya/spatiand/master/tools/get-spatiand-host.sh | sh
+
+    Its applications then open as windows in the glasses, where its GPU encodes
+    HEVC through VA-API; on any other computer — a server with no GPU — it still
+    keeps your settings in step between your machines
+    ([docs/install-host.md](docs/install-host.md)).
 
 See [docs/install.md](docs/install.md) for what each does and what to check
 when something is wrong. When it is still wrong,
@@ -311,6 +322,11 @@ atomic `/usr` is no place to put one.
     tools/setup-buildbox.sh          # once: an Arch distrobox with the deps
     sh tools/deck-build.sh           # inside it
     tools/make-release.sh            # a folder somebody can click
+
+**A host.** `cargo build --release -p spatiand-host` and `-p spatiand-host-config`
+on the computer it is for, against its own FFmpeg 8 or later with VA-API; the
+release's is built by `tools/make-host-release.sh` inside an Ubuntu 22.04 root,
+against Spatiand's FFmpeg, so that one package starts on any Linux from there on.
 
 Not `cargo build --release` of the whole workspace: built in one go, the room and
 the applications are given the system's libwayland in place of their own code
@@ -439,6 +455,7 @@ The SDK and the applications:
 | [docs/openxr.md](docs/openxr.md) | The OpenXR runtime: how it works, how to run a game with it (native, Proton, remote), what is missing |
 | [docs/remote.md](docs/remote.md) | Applications on another computer: what was measured, and what each measurement decided |
 | [docs/install.md](docs/install.md) | Installing a release, and what to check when it goes wrong |
+| [docs/install-host.md](docs/install-host.md) | Installing `spatiand-host` on another Linux computer |
 | [docs/xreal-air.md](docs/xreal-air.md) | The glasses' protocol, verified against hardware. Probably the most reusable thing here |
 | [docs/remove-a-device.md](docs/remove-a-device.md) | Removing a device from the shared list of paired devices |
 | [docs/steam-deck-controller.md](docs/steam-deck-controller.md) | The controller's HID reports |

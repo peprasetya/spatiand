@@ -1124,3 +1124,56 @@ a build on littleotter, **none was run between two real machines**.
 * **A `.spatiapp`** cannot reach outside its own folder, nor fill the disk before anyone has said
   yes to it: the program and icon must be plain files inside the application's folder, unpacking
   is entry by entry and stops past 100 000 entries or 8 GB (c4eda3b).
+
+## A package anybody can install, and a host with no GPU -- 2026-12-01
+
+The owner, 2026-12-01: "make it portable, and part of redistributable in github. and let it install
+on any machine, at least without hardware encoder, it still can be synch point for config and data".
+Until now the host existed only as a build on the machine it ran on, against that machine's FFmpeg.
+
+**The package** is `spatiand-<date>-host-linux-x86_64.tar.gz`, made by `tools/make-host-release.sh`
+on deepmagpie: the host and its settings window built inside the Ubuntu 22.04 root (so they ask for
+glibc 2.35, where a build on deepmagpie itself asks for 2.43), against Spatiand's own FFmpeg, which
+goes in `lib/`. `install.sh` (`tools/install-host.sh`) copies it to `~/.local/share/spatiand-host`,
+links `~/.local/bin/spatiand-host`, and enables the user service; it asks for no password, and it
+never restarts a host that is running. `tools/get-spatiand-host.sh` is the one line that fetches
+the newest from GitHub, checks it against its checksum and runs that installer.
+[install-host.md](install-host.md) is what the person installing reads.
+
+**The system's libraries stay the system's, where it has them.** libva loads the GPU's driver, and
+a driver is loaded only by a libva at least as new as the one it was built for, so the package
+must not bring its own in front of the system's. But a server has none of libgbm, libva, libdrm,
+xkbcommon or Opus, and the loader would refuse the program outright. So the root's copies of each
+are in `lib/fallback/<name>/`, and the launcher (`dist/spatiand-host.sh`) asks the loader what is
+missing and adds only those folders to the search path; the host takes them out again for the
+applications it starts. The same answered Fedora, which has no file named `libbz2.so.1.0`.
+
+**A machine that cannot send pictures is still a host.** `open_renderer` wants a render node, GLES
+on it, and an HEVC encoder by VA-API that really opens; without them (no GPU; an NVIDIA card on its
+own driver; Fedora's Mesa, which leaves the encoder out) the host says why, starts no X server, pad
+or microphone, offers an empty catalogue, and does everything else: pairing, the list of devices,
+and the applications' settings kept in step (`spatiand_sync`). `spatiand-host --check` says which
+kind a machine is before anything is started. Two things a bare machine lacked took the host down
+before it got that far and no longer do: no keyboard layouts (xkbcommon then crashes when asked for
+a keyboard: none is made) and no `XDG_RUNTIME_DIR` (the host makes `/tmp/spatiand-host-<uid>`,
+this account's alone, and `--pair` finds the running host there).
+
+**[verified]** on deepmagpie, with the package built from this tree against FFmpeg 9.1:
+
+- In bare containers of Ubuntu 22.04 and 24.04, Debian 13, Fedora 43 and Arch, as a made-up user:
+  installed, `--check` said settings only, the host ran until stopped, the uninstaller left
+  nothing but the settings.
+- The same with an ordinary desktop's GPU libraries and deepmagpie's GPU handed in: Ubuntu 24.04,
+  Debian 13 and Arch opened the encoder through their own libva and took nothing from
+  `lib/fallback`; Fedora 43 had no encoder and ran as a settings-only host.
+- A host with no GPU, sealed off, paired by `--pair` and a typed code with a made-up device, sent
+  it an empty catalogue, and the two folders of settings ended the same, a file having gone each way.
+- With the GPU, sealed off, the settings window was started by `--run`, encoded and looked at.
+- The installer against a user systemd of its own (in a sandbox): started and enabled it; run
+  again over the running host, left the same process running and said how to restart; uninstalled.
+- `get-spatiand-host.sh` against a stand-in for GitHub's answer: installed; with a wrong checksum,
+  refused.
+
+Not tried: from a headset; a real NVIDIA machine; ARM (there is no package for it); the service on
+a system without systemd beyond being told how to start it. Not in it: a software encoder (Spatiand's
+FFmpeg is LGPL and has none for H.264 or HEVC), and NVIDIA's own encoder.

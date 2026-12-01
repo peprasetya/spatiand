@@ -245,5 +245,10 @@ the source by the one who installs them:
     it the app is installed with no browser). The permissions macOS asks for and
     its notifications switch are in docs/mac.md.
 
+  * Another Linux computer whose applications are to open in the glasses, or
+    which is to keep your settings in step between your machines: the
+    `-host-linux-x86_64.tar.gz`, `spatiand-host`. Unpack it there and run
+    `./install.sh`; its own README.txt (docs/install-host.md) says the rest.
+
 `prefs.toml`, described above, is the same file on all three, in each system's
 own settings folder.

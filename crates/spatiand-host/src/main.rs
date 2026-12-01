@@ -74,8 +74,23 @@ use spatiand_stream::{Catalog, Codec, HostMessage, Identity, WindowId, WindowInf
 
 
 fn main() {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    // An installed release's launcher (dist/spatiand-host.sh) may have put libraries this system
+    // lacks on the search path. This program has them loaded by now; the applications it starts
+    // are the system's own and get the path as it was.
+    if let Some(was) = std::env::var_os("SPATIAND_HOST_LIBRARY_PATH_WAS") {
+        if was.is_empty() {
+            std::env::remove_var("LD_LIBRARY_PATH");
+        } else {
+            std::env::set_var("LD_LIBRARY_PATH", was);
+        }
+        std::env::remove_var("SPATIAND_HOST_LIBRARY_PATH_WAS");
+    }
+    own_runtime_folder();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // `--check` answers a person at a terminal: only what went wrong, not the renderer's account
+    // of itself.
+    let said = if args.iter().any(|a| a == "--check") { "error" } else { "info" };
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(said)).init();
     let value = |name: &str| {
         args.iter()
             .position(|a| a == name)
@@ -159,6 +174,11 @@ fn main() {
         return;
     }
 
+    if flag("--check") {
+        check();
+        return;
+    }
+
     let library = Library::load();
     if flag("--list") {
         println!("{}", library.catalog_path.display());
@@ -216,6 +236,9 @@ struct Library {
     served: Catalog,
     settings: spatiand_host_catalog::Settings,
     seen: (Option<std::time::SystemTime>, Option<std::time::SystemTime>),
+    /// Set on a machine that cannot send pictures (see [`open_renderer`]): nothing is offered,
+    /// the settings application included, since nothing here could be shown.
+    no_applications: bool,
 }
 
 impl Library {
@@ -226,14 +249,24 @@ impl Library {
             served: Catalog::default(),
             settings: Default::default(),
             seen: (None, None),
+            no_applications: false,
         };
         library.read_catalog();
         library.read_settings();
         library
     }
 
+    /// This machine keeps settings in step and offers no applications. See [`open_renderer`].
+    fn offer_no_applications(&mut self) {
+        self.no_applications = true;
+        self.served = Catalog::default();
+    }
+
     fn read_catalog(&mut self) {
         self.seen.0 = spatiand_host_catalog::modified(&self.catalog_path);
+        if self.no_applications {
+            return;
+        }
         let catalog = match spatiand_host_catalog::load_catalog(&self.catalog_path) {
             Ok(catalog) => catalog,
             Err(e) => {
@@ -345,25 +378,40 @@ fn run_host(
     let mut event_loop: EventLoop<state::Host> = EventLoop::try_new()?;
     let mut display: Display<state::Host> = Display::new()?;
     let mut host = state::Host::new(&mut display, &event_loop.handle());
-    // An X server for applications that only speak X11 — Firestorm, and most games.
-    host.x11_display = xwayland::start(&display.handle(), &event_loop.handle());
 
     // A render node is all this needs. Scanout is what requires a DRM master, and there is
     // nothing to scan out to: the pictures leave over the network. That is also what lets the
     // host run on a machine whose desktop is in use, or on one with no desktop at all.
-    let node =
-        std::env::var("SPATIAND_RENDER_NODE").unwrap_or_else(|_| "/dev/dri/renderD128".into());
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&node)?;
-    let gbm = GbmDevice::new(DeviceFd::from(std::os::fd::OwnedFd::from(file)))?;
-    let egl_display = unsafe { EGLDisplay::new(gbm)? };
-    let egl_context = EGLContext::new(&egl_display)?;
-    let mut renderer = unsafe { GlesRenderer::new(egl_context)? };
+    //
+    // **And a machine that cannot send pictures is still a host.** One with no GPU, or whose
+    // GPU's driver has no HEVC encoder by VA-API, runs no applications and offers none; it is
+    // still one of the owner's machines -- paired, on the list of their devices, and keeping
+    // the applications' settings in step with every other (`spatiand_sync`), which is worth
+    // having on a machine that is always on.
+    let node = render_node();
+    let mut renderer = match open_renderer(&node) {
+        Ok(renderer) => {
+            log::info!("host renderer ready on {node}");
+            host.advertise_dmabuf(&renderer);
+            Some(renderer)
+        }
+        Err(why) => {
+            if options.run.is_some() {
+                return Err(format!("this machine cannot show applications: {why}").into());
+            }
+            log::warn!(
+                "this machine cannot show applications: {why}. It keeps settings and the list of \
+                 devices in step with the owner's other machines, and offers no applications"
+            );
+            library.offer_no_applications();
+            None
+        }
+    };
+    // An X server for applications that only speak X11 — Firestorm, and most games.
+    if renderer.is_some() {
+        host.x11_display = xwayland::start(&display.handle(), &event_loop.handle());
+    }
     let mut composer = Composer::new();
-    log::info!("host renderer ready on {node}");
-    host.advertise_dmabuf(&renderer);
 
     let this_host = identity.fingerprint();
     let gate = std::sync::Arc::new(Gate::new(paired.fingerprints()));
@@ -469,11 +517,14 @@ fn run_host(
     // application picked its own device, and notices when one of them wants a microphone.
     let router = route::Router::start();
     // Created before any application is, because a program reads the list of joysticks once.
-    let mut pads = pad::Pads::start();
+    // Neither on a machine that shows no applications: a gamepad and a microphone nothing uses.
+    let mut pads = if renderer.is_some() { pad::Pads::start() } else { pad::Pads::none() };
     // And the recording device, for the same reason: a program reads the list of microphones
     // once too, and one that appears when the wearer first speaks appears too late to be
     // chosen. It is quiet until there is something to put in it.
-    microphone::start();
+    if renderer.is_some() {
+        microphone::start();
+    }
     let mut wiring = route::Wiring::default();
     let mut recording = false;
     // When the paired list was last read. `--trust` and `--forget` edit the file from another
@@ -1111,7 +1162,7 @@ fn run_host(
         }
 
         // --- encode whatever is new, for whoever is listening ---
-        if net.is_some() && attached || encoded_file.is_some() {
+        if let (Some(renderer), true) = (renderer.as_mut(), net.is_some() && attached || encoded_file.is_some()) {
             let work: Vec<(u32, smithay::desktop::Window, (u32, u32), u64)> = host
                 .windows
                 .iter()
@@ -1184,7 +1235,7 @@ fn run_host(
                     &mut streams,
                     &mut compose_ms,
                     &mut composer,
-                    &mut renderer,
+                    renderer,
                     &node,
                     id,
                     &window,
@@ -1316,6 +1367,101 @@ fn kill_app(host: &mut state::Host, app: &str) -> usize {
         unsafe { libc::kill(-pid, libc::SIGKILL) };
     }
     groups.len()
+}
+
+/// Where the host's sockets go -- the one applications draw to, the one `--pair` asks a running
+/// host through -- is the account's runtime folder, which a login gives it (`XDG_RUNTIME_DIR`).
+/// Started with none -- from `su`, from cron, on a system without logind -- the host makes its
+/// own: `/tmp/spatiand-host-<uid>`, this account's alone. The same name every time, so that
+/// `--pair` from another such shell finds the host that is running.
+fn own_runtime_folder() {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    if std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|d| !d.is_empty()) {
+        return;
+    }
+    // SAFETY: getuid cannot fail.
+    let me = unsafe { libc::getuid() };
+    let folder = std::path::PathBuf::from(format!("/tmp/spatiand-host-{me}"));
+    let _ = std::fs::DirBuilder::new().mode(0o700).create(&folder);
+    // Somebody else's folder of that name, or a link to elsewhere, is not used.
+    match std::fs::symlink_metadata(&folder) {
+        Ok(m) if m.is_dir() && m.uid() == me && m.mode() & 0o077 == 0 => {
+            std::env::set_var("XDG_RUNTIME_DIR", &folder);
+        }
+        _ => {
+            eprintln!(
+                "spatiand-host: XDG_RUNTIME_DIR is not set, and {} is not a folder of this account's alone to use instead",
+                folder.display()
+            );
+            std::process::exit(1);
+        }
+    }
+}
+
+/// The GPU's render node: the first, unless another is named.
+fn render_node() -> String {
+    std::env::var("SPATIAND_RENDER_NODE").unwrap_or_else(|_| "/dev/dri/renderD128".into())
+}
+
+/// What draws the windows, on a machine that can also send what is drawn: a GLES renderer on the
+/// render node, and proof that the node's driver opens an HEVC encoder by VA-API. Otherwise why
+/// not, in words for the person whose machine it is. An NVIDIA card on its own driver draws and
+/// has no VA-API encoder; a server may have no GPU at all.
+fn open_renderer(node: &str) -> Result<GlesRenderer, String> {
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(node)
+        .map_err(|e| format!("no GPU to draw with ({node}: {e})"))?;
+    let gbm = GbmDevice::new(DeviceFd::from(std::os::fd::OwnedFd::from(file)))
+        .map_err(|e| format!("{node} could not be used to draw with ({e})"))?;
+    let egl_display =
+        unsafe { EGLDisplay::new(gbm) }.map_err(|e| format!("{node} could not be used to draw with ({e})"))?;
+    let egl_context =
+        EGLContext::new(&egl_display).map_err(|e| format!("{node} could not be used to draw with ({e})"))?;
+    let renderer = unsafe { GlesRenderer::new(egl_context) }
+        .map_err(|e| format!("{node} could not be used to draw with ({e})"))?;
+    // A window is sent as HEVC, encoded by the GPU. Opened once here, at an ordinary size, and
+    // let go: a window's own is opened when it has a size.
+    Encoder::new(node, Codec::H265, 1280, 720, 4000, 60)
+        .map_err(|e| format!("its GPU's driver has no HEVC encoder by VA-API ({e})"))?;
+    Ok(renderer)
+}
+
+/// `--check`: what this machine can do as a host, said to the person installing it. Nothing is
+/// started, and a running host is not disturbed.
+fn check() {
+    let found = |program: &str| {
+        std::env::var_os("PATH")
+            .map(|path| std::env::split_paths(&path).any(|folder| folder.join(program).is_file()))
+            .unwrap_or(false)
+    };
+    println!("spatiand-host {}", env!("CARGO_PKG_VERSION"));
+    println!("  settings and devices kept in step:  yes");
+    let pictures = open_renderer(&render_node());
+    match &pictures {
+        Ok(_) => println!("  applications shown in the glasses:  yes (HEVC by VA-API on {})", render_node()),
+        Err(why) => println!("  applications shown in the glasses:  no -- {why}"),
+    }
+    if pictures.is_ok() {
+        println!(
+            "  X11 applications:                   {}",
+            if found("Xwayland") { "yes" } else { "no -- Xwayland is not installed" }
+        );
+        println!(
+            "  their sound, and the microphone:    {}",
+            if found("pw-record") && found("pw-cat") && found("pw-dump") {
+                "yes"
+            } else {
+                "no -- PipeWire's pw-record, pw-cat and pw-dump are not all installed"
+            }
+        );
+        let uinput = std::fs::OpenOptions::new().write(true).open("/dev/uinput").is_ok();
+        println!(
+            "  the controller, as a gamepad here:  {}",
+            if uinput { "yes" } else { "no -- /dev/uinput cannot be written to by this account" }
+        );
+    }
 }
 
 /// Start a catalogue entry — unless it is already running.

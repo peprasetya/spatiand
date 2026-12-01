@@ -191,6 +191,24 @@ pub struct Host {
     pub departed: Vec<WindowId>,
 }
 
+/// Whether xkbcommon would find any layouts: the folders it looks in, by its own rules.
+fn keyboard_layouts_here() -> bool {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| home.as_ref().map(|h| h.join(".config")));
+    let mut places = vec![
+        std::path::PathBuf::from("/usr/share/X11/xkb"),
+        "/usr/share/xkeyboard-config-2".into(),
+        "/etc/xkb".into(),
+    ];
+    places.extend(std::env::var_os("XKB_CONFIG_ROOT").map(std::path::PathBuf::from));
+    places.extend(std::env::var_os("XKB_CONFIG_EXTRA_PATH").map(std::path::PathBuf::from));
+    places.extend(config.map(|c| c.join("xkb")));
+    places.extend(home.map(|h| h.join(".xkb")));
+    places.iter().any(|place| place.is_dir())
+}
+
 impl Host {
     pub fn new(
         display: &mut Display<Self>,
@@ -221,8 +239,20 @@ impl Host {
 
         // One seat, fed entirely from the network. Nothing local ever types here.
         let mut seat = seat_state.new_wl_seat(&dh, "spatiand-host");
-        seat.add_keyboard(Default::default(), 200, 25)
-            .expect("could not create a keyboard");
+        // A machine with no desktop may have no keyboard layouts at all (xkeyboard-config), and
+        // xkbcommon asked for one then takes the program down with it, where the machine is
+        // still a host that keeps settings in step. No keyboard there; everything that types
+        // asks the seat for one first.
+        if keyboard_layouts_here() {
+            if let Err(e) = seat.add_keyboard(Default::default(), 200, 25) {
+                log::warn!("no keyboard ({e}); nothing can be typed into applications here");
+            }
+        } else {
+            log::warn!(
+                "no keyboard layouts on this machine (xkeyboard-config's, in /usr/share/X11/xkb); \
+                 nothing can be typed into applications here"
+            );
+        }
         seat.add_pointer();
 
         // Clients need an output to be told about; frame callbacks reference one. Its refresh

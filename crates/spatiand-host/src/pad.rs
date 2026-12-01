@@ -76,6 +76,16 @@ impl Pads {
         }
     }
 
+    /// No pad, and nothing said of it: a machine that shows no applications has nothing to play.
+    pub fn none() -> Pads {
+        Pads {
+            pad: None,
+            last: None,
+            complained: true,
+            played: false,
+        }
+    }
+
     /// What the session says the wearer is holding.
     pub fn apply(&mut self, state: &Pad) {
         let report = report_of(state);

@@ -9,7 +9,11 @@
 # and those want the user's own home, keyring, fonts, PipeWire and GPU access. A system service
 # would have none of that and would need half of it handed back one directive at a time.
 #
-#   install:  cp spatiand-host ~/.local/bin/
+# A release's install.sh puts this in place and starts it (tools/install-host.sh;
+# ~/.local/bin/spatiand-host is its link to the release's launcher, spatiand-host.sh). By hand,
+# from a build of one's own:
+#
+#   install:  cp spatiand-host spatiand-host-config ~/.local/bin/
 #             cp spatiand-host.service ~/.config/systemd/user/
 #             systemctl --user daemon-reload
 #             systemctl --user enable --now spatiand-host
