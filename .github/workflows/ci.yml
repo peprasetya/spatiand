@@ -8,9 +8,11 @@
 # None of this runs on glasses or a device: it says the code compiles and its tests pass, not that
 # it works. What a Deck, a Beam Pro and a pair of glasses do is still looked at by hand.
 #
-# `spatiand-host` is not built here: it links FFmpeg 9 with VA-API, which Ubuntu does not have; it is built on
-# deepmagpie (docs/remote.md). The media crates bind the FFmpeg Spatiand ships (third_party/ffmpeg),
-# which Ubuntu has not got either: the linux job builds it once (tools/ci-deps.sh ffmpeg) and keeps it. The Mac's ANGLE comes from
+# `spatiand-host` is built and tested in a step of its own, never with the workspace: built in one
+# go with it, the room would be given what the host's settings window asks for
+# (tools/check-own-wayland.sh). Its release is made on deepmagpie (tools/make-host-release.sh).
+# It and the media crates bind the FFmpeg Spatiand ships (third_party/ffmpeg), which Ubuntu has
+# not got: the linux job builds it once (tools/ci-deps.sh ffmpeg) and keeps it. The Mac's ANGLE comes from
 # an installed Electron app and is not in the repository, so the Mac job builds the app but does
 # not package or run it. SpatiMesh is Chromium (third_party/chromium, docs/spatimesh.md), built on
 # deepmagpie and the Mac mini, not here.
@@ -51,6 +53,18 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: . ~/.spatiand-ci-env; . "$HOME/.cargo/env" 2>/dev/null; cargo check --workspace --exclude spatiand-host --exclude spatiand-android --locked
       - run: . ~/.spatiand-ci-env; . "$HOME/.cargo/env" 2>/dev/null; cargo test --workspace --exclude spatiand-host --exclude spatiand-android --locked
+      # The host for another Linux computer, by itself (see the top), its Wayland its own; and
+      # the scripts its release is installed by, read by the plainest shell.
+      - name: spatiand-host
+        run: |
+          . ~/.spatiand-ci-env; . "$HOME/.cargo/env" 2>/dev/null
+          cargo test -p spatiand-host --locked
+          sh tools/check-own-wayland.sh target/debug/spatiand-host
+          cargo check -p spatiand-host-config --locked
+          for script in tools/install-host.sh tools/uninstall-host.sh tools/get-spatiand-host.sh crates/spatiand-host/dist/spatiand-host.sh; do
+            sh -n "$script"
+          done
+          bash -n tools/make-host-release.sh
       # Dragging between windows, in the compositor drawing in software: SpatiShelf to SpatiShelf,
       # the button held from one window to the next; the dragged thing's card in the room.
       # Photographed after each step and the photographs checked. Onto SpatiMesh's tabs too where
