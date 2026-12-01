@@ -314,6 +314,7 @@ impl Host {
         let name = source.socket_name().to_string_lossy().into_owned();
         loop_handle
             .insert_source(source, |stream, _, host| {
+                spatiand_proto::connection::roomy(&stream);
                 if let Err(e) = host
                     .display_handle
                     .insert_client(stream, Arc::new(ClientState::default()))

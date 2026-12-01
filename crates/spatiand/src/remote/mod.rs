@@ -490,6 +490,7 @@ impl Remote {
     pub fn start(display: &mut DisplayHandle, config: Config) -> Result<Remote, String> {
         let (server, client) = std::os::unix::net::UnixStream::pair()
             .map_err(|e| format!("could not make a socket pair: {e}"))?;
+        spatiand_proto::connection::roomy(&server);
         display
             .insert_client(server, Arc::new(ClientState::default()))
             .map_err(|e| format!("could not attach the remote client: {e}"))?;

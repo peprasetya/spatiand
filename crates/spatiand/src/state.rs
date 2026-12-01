@@ -452,6 +452,7 @@ impl Spatiand {
         let name = source.socket_name().to_string_lossy().into_owned();
         loop_handle
             .insert_source(source, |client_stream, _, runtime| {
+                spatiand_proto::connection::roomy(&client_stream);
                 if let Err(e) = runtime
                     .display_handle
                     .insert_client(client_stream, std::sync::Arc::new(ClientState::default()))

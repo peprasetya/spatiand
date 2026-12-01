@@ -477,3 +477,145 @@ pub mod handover {
     /// -- and lets go of the one before. "SPSF".
     pub const MAC_SURFACE_MAGIC: u32 = 0x4653_5053;
 }
+
+/// A client's connection, as the room (or the host) holds its end.
+pub mod connection {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::net::UnixStream;
+
+    /// What the room asks the system to hold for a client that is not reading: 4 MiB.
+    pub const HELD: libc::c_int = 4 << 20;
+
+    /// Makes the room's end of a client's connection hold far more unread events, and returns
+    /// what the system granted. To be called on every stream before `insert_client`.
+    ///
+    /// wayland-backend keeps 4096 bytes of events for a client and no more; past that it relies
+    /// on the socket, and when the socket is full too the client is disconnected (reported as
+    /// "its connection closed", the client's side as "Broken pipe"). A socket holds little: on
+    /// macOS 8192 bytes, so a program busy for two or three seconds under a moving pointer was
+    /// dropped (SpatiMesh, 2026-11-30); on Linux 208 KiB by the kernel's count, which charges
+    /// some 768 bytes for every separate write however small, so about 280 flushes -- five
+    /// seconds at one a frame. Asking for more is granted in full on macOS (up to
+    /// kern.ipc.maxsockbuf, 8 MiB) and up to net.core.wmem_max on Linux and Android (twice
+    /// 208 KiB by default: some ten thousand flushes, minutes).
+    ///
+    /// Still a limit, not its end: a client that never reads again is dropped later, as with
+    /// libwayland. The other way is a buffer of the library's own that grows, which wayland-rs
+    /// does not have.
+    pub fn roomy(stream: &UnixStream) -> libc::c_int {
+        let size = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+        let mut granted: libc::c_int = 0;
+        let mut len = size;
+        // SAFETY: the descriptor is the stream's and open; the values are c_ints of the size given.
+        unsafe {
+            libc::setsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_SNDBUF, &HELD as *const _ as *const libc::c_void, size);
+            libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_SNDBUF, &mut granted as *mut _ as *mut libc::c_void, &mut len);
+        }
+        granted
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::io::Write;
+
+        /// How many small writes (an event or two each, as a flush a frame is) fit before the
+        /// socket refuses, with nobody reading.
+        fn fits(roomy_first: bool) -> usize {
+            let (ours, _theirs) = UnixStream::pair().unwrap();
+            if roomy_first {
+                roomy(&ours);
+            }
+            ours.set_nonblocking(true).unwrap();
+            let mut ours = &ours;
+            let mut writes = 0;
+            while writes < 1_000_000 && ours.write(&[0u8; 32]).is_ok() {
+                writes += 1;
+            }
+            writes
+        }
+
+        #[test]
+        fn a_client_not_reading_is_held_far_longer() {
+            let before = fits(false);
+            let after = fits(true);
+            // Before: 256 on macOS, 278 on Linux -- seconds of a moving pointer.
+            assert!(before < 2_000, "a plain socket held {before} writes");
+            assert!(after >= 10_000, "a roomy socket held only {after} writes");
+        }
+
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        use wayland_server::protocol::wl_output::WlOutput;
+        use wayland_server::{backend::ClientData, Display, GlobalDispatch, Dispatch};
+
+        struct Room {
+            output: Option<WlOutput>,
+        }
+        impl GlobalDispatch<WlOutput, ()> for Room {
+            fn bind(room: &mut Self, _: &wayland_server::DisplayHandle, _: &wayland_server::Client, new: wayland_server::New<WlOutput>, _: &(), init: &mut wayland_server::DataInit<'_, Self>) {
+                room.output = Some(init.init(new, ()));
+            }
+        }
+        impl Dispatch<WlOutput, ()> for Room {
+            fn request(_: &mut Self, _: &wayland_server::Client, _: &WlOutput, _: wayland_server::protocol::wl_output::Request, _: &(), _: &wayland_server::DisplayHandle, _: &mut wayland_server::DataInit<'_, Self>) {}
+        }
+        struct Gone(Arc<AtomicBool>);
+        impl ClientData for Gone {
+            fn initialized(&self, _: wayland_server::backend::ClientId) {}
+            fn disconnected(&self, _: wayland_server::backend::ClientId, _: wayland_server::backend::DisconnectReason) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        /// The library itself, with a client that binds an output and then reads nothing: how
+        /// many frames, each one small event and a flush, until the client is disconnected.
+        fn frames_until_dropped(roomy_first: bool, most: usize) -> Option<usize> {
+            let mut display = Display::<Room>::new().unwrap();
+            let mut handle = display.handle();
+            handle.create_global::<Room, WlOutput, ()>(4, ());
+            let (server, client) = UnixStream::pair().unwrap();
+            if roomy_first {
+                roomy(&server);
+            }
+            let gone = Arc::new(AtomicBool::new(false));
+            handle.insert_client(server, Arc::new(Gone(gone.clone()))).unwrap();
+            // The client, by hand: wl_display.get_registry(2), wl_registry.bind(1, "wl_output", 4, 3).
+            let word = |w: u32| w.to_ne_bytes();
+            let mut wire = Vec::new();
+            for w in [1, (12 << 16) | 1, 2] {
+                wire.extend(word(w));
+            }
+            for w in [2, (36 << 16), 1, 10] {
+                wire.extend(word(w));
+            }
+            wire.extend(b"wl_output\0\0\0");
+            for w in [4, 3] {
+                wire.extend(word(w));
+            }
+            (&client).write_all(&wire).unwrap();
+            let mut room = Room { output: None };
+            display.dispatch_clients(&mut room).unwrap();
+            let output = room.output.take().expect("the client's output was not bound");
+            for frame in 0..most {
+                output.done();
+                let _ = display.flush_clients();
+                if gone.load(Ordering::SeqCst) {
+                    return Some(frame);
+                }
+            }
+            None
+        }
+
+        #[test]
+        fn the_library_drops_a_client_that_does_not_read_and_later_when_roomy() {
+            // A plain socket: gone within seconds of frames (about 1,300 on macOS, 800 on Linux).
+            let plain = frames_until_dropped(false, 20_000).expect("a plain socket never dropped the client");
+            assert!(plain < 5_000, "dropped only at frame {plain}");
+            // Ten minutes of frames at 72 a second is 43,200.
+            let roomy = frames_until_dropped(true, 43_200);
+            assert!(roomy.map_or(true, |at| at > plain * 10), "a roomy socket: dropped at frame {roomy:?}, a plain one at {plain}");
+            eprintln!("plain: dropped at frame {plain}; roomy: {roomy:?}");
+        }
+    }
+}
