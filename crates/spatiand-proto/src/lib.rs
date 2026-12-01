@@ -499,6 +499,13 @@ pub mod connection {
     /// kern.ipc.maxsockbuf, 8 MiB) and up to net.core.wmem_max on Linux and Android (twice
     /// 208 KiB by default: some ten thousand flushes, minutes).
     ///
+    /// The stream is also made non-blocking. A client that connects to the room's socket is
+    /// already (the listener makes it so), but one end of a socket pair is not, and on macOS
+    /// wayland-backend's write then waits for room where on Linux it never does (there it asks
+    /// each write not to wait): the room would have stood still for a part of itself that had
+    /// stopped reading -- the Mac's windows, the link to a host -- where on Linux that part is
+    /// dropped. Found 2026-12-01 by this module's test hanging on littleotter.
+    ///
     /// Still a limit, not its end: a client that never reads again is dropped later, as with
     /// libwayland. The other way is a buffer of the library's own that grows, which wayland-rs
     /// does not have.
@@ -506,6 +513,7 @@ pub mod connection {
         let size = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
         let mut granted: libc::c_int = 0;
         let mut len = size;
+        let _ = stream.set_nonblocking(true);
         // SAFETY: the descriptor is the stream's and open; the values are c_ints of the size given.
         unsafe {
             libc::setsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_SNDBUF, &HELD as *const _ as *const libc::c_void, size);
@@ -539,7 +547,7 @@ pub mod connection {
         fn a_client_not_reading_is_held_far_longer() {
             let before = fits(false);
             let after = fits(true);
-            // Before: 256 on macOS, 278 on Linux -- seconds of a moving pointer.
+            // Before: 278 on Linux -- seconds of a moving pointer.
             assert!(before < 2_000, "a plain socket held {before} writes");
             assert!(after >= 10_000, "a roomy socket held only {after} writes");
         }
@@ -577,6 +585,9 @@ pub mod connection {
             let (server, client) = UnixStream::pair().unwrap();
             if roomy_first {
                 roomy(&server);
+            } else {
+                // As the room's listener makes a client's connection.
+                server.set_nonblocking(true).unwrap();
             }
             let gone = Arc::new(AtomicBool::new(false));
             handle.insert_client(server, Arc::new(Gone(gone.clone()))).unwrap();
@@ -609,7 +620,7 @@ pub mod connection {
 
         #[test]
         fn the_library_drops_a_client_that_does_not_read_and_later_when_roomy() {
-            // A plain socket: gone within seconds of frames (about 1,300 on macOS, 800 on Linux).
+            // A plain socket: gone within seconds of frames (790 on Linux).
             let plain = frames_until_dropped(false, 20_000).expect("a plain socket never dropped the client");
             assert!(plain < 5_000, "dropped only at frame {plain}");
             // Ten minutes of frames at 72 a second is 43,200.
