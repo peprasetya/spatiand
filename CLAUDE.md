@@ -57,6 +57,15 @@ checkout lacked the sources only because Chromium's DEPS marks them Linux-only; 
 tree of the same version). Chromium cannot use the Rust crate: its Ozone/Wayland is C++ against
 libwayland's C API. Both speak the same protocol, `spatiand_xr_v1` included, on the same socket.
 
+Found 2026-12-01: that check was `ldd`, which does not show a library loaded by name. The Deck's
+builds and the Linux release in fact loaded the system's libwayland-client in every app, and the
+room the system's libwayland-server again after a whole-workspace build on 11-30: cargo gives one
+set of features to everything built in one go, and the host (`use_system_lib`), the room's nested
+development backend (winit) and the host's settings window (eframe) asked for them. Now the host
+and the room ask for neither, the Deck builds with `tools/deck-build.sh` (never a bare
+`cargo build --release` of the workspace), and `tools/check-own-wayland.sh` fails a build that
+would load them.
+
 This table says how it was built on 2026-11-10; a session wrote it, and it is **not a rule of the
 owner's**. The owner, 2026-11-26: **"i do not put that rule. if can be unify, why not"** -- a library
 that SpatiMesh, the other apps and the room can share is to be one. For Wayland itself he decided

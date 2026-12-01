@@ -125,6 +125,8 @@ for p in $PROGRAMS; do
     rpath=$(readelf -d "$P/bin/$p" | sed -n 's/.*(RPATH).*\[\(.*\)\]/\1/p')
     [ "$rpath" = '$ORIGIN/../lib' ] || die "$p looks for its libraries in '$rpath', not \$ORIGIN/../lib"
 done
+# Their own Wayland code, not the system's libwayland: see the script.
+( cd "$P/bin" && sh "$OLDPWD/tools/check-own-wayland.sh" $PROGRAMS ) || die "a program would load the system's libwayland"
 install -m 755 "$STORAGE" "$P/bin/spatiand-storage"
 
 # SpatiMesh as third_party/chromium/build.sh packages it, with this tree's launcher, less what it

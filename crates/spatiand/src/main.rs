@@ -8,8 +8,10 @@
 //! * **drm** — the real session: owns the glasses in side-by-side stereo and the Deck's
 //!   panel as a sidecar.
 //!
-//! Select with `SPATIAND_BACKEND=winit|drm`; winit is the default while the DRM path is
-//! still being built.
+//! Select with `SPATIAND_BACKEND=winit|drm|headless|snapshot`. winit is in a build only when
+//! asked for (`--features nested`; see Cargo.toml for why), and is what an unset
+//! `SPATIAND_BACKEND` means, so a build without it says so and stops: the session's script sets
+//! `drm`.
 
 use smithay::reexports::calloop::EventLoop;
 use smithay::reexports::wayland_server::{Display, DisplayHandle};
@@ -23,6 +25,7 @@ mod cadence;
 mod backend_drm;
 mod backend_headless;
 mod backend_snapshot;
+#[cfg(feature = "nested")]
 mod backend_winit;
 mod bluetooth;
 mod calib;
@@ -187,11 +190,20 @@ fn main() {
     };
 
     match backend.as_str() {
+        #[cfg(feature = "nested")]
         "winit" => {
             if let Err(e) = backend_winit::run(&mut event_loop, &mut display, &mut runtime) {
                 log::error!("winit backend failed: {e}");
                 std::process::exit(1);
             }
+        }
+        #[cfg(not(feature = "nested"))]
+        "winit" => {
+            log::error!(
+                "this build has no nested (winit) backend: set SPATIAND_BACKEND=drm, headless or snapshot, \
+                 or build with `cargo build -p spatiand --features nested`"
+            );
+            std::process::exit(1);
         }
         "drm" => {
             let ran = backend_drm::run(&mut event_loop, &mut display, &mut runtime);
@@ -229,6 +241,7 @@ fn main() {
 
 /// Input is routed by `spatiand-input` once it exists; until then the nested backend needs
 /// somewhere to send winit events so the window is not inert.
+#[cfg(feature = "nested")]
 pub fn input_stub(
     _state: &mut Spatiand,
     _event: smithay::backend::input::InputEvent<smithay::backend::winit::WinitInput>,

@@ -59,6 +59,7 @@ jobs:
         run: |
           . ~/.spatiand-ci-env; . "$HOME/.cargo/env" 2>/dev/null
           cargo build -p spatiand -p spatishelf --locked
+          sh tools/check-own-wayland.sh target/debug/spatiand target/debug/spatishelf
           python3 -I tools/spatiand-dnd-e2e.py target/debug target/spatimesh-e2e/dnd
       - uses: actions/upload-artifact@v7
         if: always()

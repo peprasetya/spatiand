@@ -42,6 +42,8 @@ features = [
     "renderer_gl",
     "wayland_frontend",
     "desktop",
-    "use_system_lib",
+    # No "use_system_lib", as the room has none since 2026-11-27: the host's Wayland server is
+    # smithay's own Rust code, not the system's libwayland-server. It also kept the room from
+    # being so: built in one go with the host, the room was given the host's feature.
     "xwayland",
 ]

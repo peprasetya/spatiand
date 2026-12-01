@@ -60,7 +60,7 @@ tiny-skia = "0.12"
 version = "0.7"
 default-features = false
 features = [
-    "backend_winit",   # nested development backend: runs as a window under KDE
+    # "backend_winit" is the `nested` feature below, off unless asked for.
     "backend_drm",     # the real thing: owns the glasses and the Deck panel
     "backend_gbm",
     "backend_egl",
@@ -78,3 +78,13 @@ features = [
     # they do not start at all. See `crate::xwayland`.
     "xwayland",
 ]
+
+[features]
+# The nested development backend: the room as a window under a desktop (`SPATIAND_BACKEND=winit`).
+# Off unless asked for (`cargo build -p spatiand --features nested`), because of what it brings:
+# winit and wayland-egl turn on wayland-backend's `client_system`, and cargo gives one set of
+# features to everything built in one go -- so the room and every application built beside it
+# (the Deck's build, the Linux release) were made to load the system's libwayland-client, where
+# the Mac's and the Beam Pro's use wayland-rs's own code (found 2026-12-01 with `strings`; `ldd`
+# does not show a library that is loaded by name).
+nested = ["smithay/backend_winit"]
