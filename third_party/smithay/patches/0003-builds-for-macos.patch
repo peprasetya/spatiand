@@ -1,0 +1,146 @@
+diff -ruN a/src/backend/egl/ffi.rs b/src/backend/egl/ffi.rs
+--- a/src/backend/egl/ffi.rs	2026-12-01 10:39:18.356848007 +0700
++++ b/src/backend/egl/ffi.rs	2026-12-01 10:39:18.387367196 +0700
+@@ -145,7 +145,16 @@
+     use std::sync::{LazyLock, Once};
+ 
+     pub static LIB: LazyLock<Library> =
+-        LazyLock::new(|| unsafe { Library::new("libEGL.so.1") }.expect("Failed to load LibEGL"));
++        LazyLock::new(|| unsafe { Library::new(name()) }.expect("Failed to load LibEGL"));
++
++    /// spatiand/mac: macOS has no EGL of its own. The app carries ANGLE's and says where it is
++    /// in `SPATIAND_EGL`.
++    fn name() -> std::ffi::OsString {
++        #[cfg(target_vendor = "apple")]
++        return std::env::var_os("SPATIAND_EGL").unwrap_or_else(|| "libEGL.dylib".into());
++        #[cfg(not(target_vendor = "apple"))]
++        return "libEGL.so.1".into();
++    }
+ 
+     pub static LOAD: Once = Once::new();
+     pub static DEBUG: Once = Once::new();
+diff -ruN a/src/backend/renderer/gles/shaders/mod.rs b/src/backend/renderer/gles/shaders/mod.rs
+--- a/src/backend/renderer/gles/shaders/mod.rs	2026-12-01 10:39:18.357604646 +0700
++++ b/src/backend/renderer/gles/shaders/mod.rs	2026-12-01 10:39:18.388024652 +0700
+@@ -214,6 +214,11 @@
+         variants: [
+             create_variant(&[])?,
+             create_variant(&[shaders::NO_ALPHA])?,
++            // spatiand/mac: ANGLE on Metal has no external images, and nothing on a Mac arrives
++            // as one. The slot holds the ordinary program, which is never asked for.
++            #[cfg(target_vendor = "apple")]
++            create_variant(&[])?,
++            #[cfg(not(target_vendor = "apple"))]
+             create_variant(&[shaders::EXTERNAL])?,
+         ],
+         destruction_callback_sender,
+diff -ruN a/src/utils/sealed_file.rs b/src/utils/sealed_file.rs
+--- a/src/utils/sealed_file.rs	2026-12-01 10:39:18.359257962 +0700
++++ b/src/utils/sealed_file.rs	2026-12-01 10:39:18.389873740 +0700
+@@ -51,7 +51,28 @@
+     }
+ 
+     /// Create a `[SealedFile]` with the given binary data.
+-    #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "android")))]
++    /// spatiand/mac: macOS's shared memory cannot be written with `write`, only mapped, so the
++    /// upstream fallback below fails there. An ordinary file with its name taken away does.
++    #[cfg(target_vendor = "apple")]
++    pub fn with_data(name: &CStr, data: &[u8]) -> Result<Self, std::io::Error> {
++        use rand::{distr::Alphanumeric, Rng};
++        let mut rng = rand::rng();
++        let suffix: String = (0..10).map(|_| rng.sample(Alphanumeric) as char).collect();
++        let path = std::env::temp_dir().join(format!("{}-{suffix}", name.to_string_lossy()));
++        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
++        let file_rdonly = File::open(&path);
++        let _ = std::fs::remove_file(&path);
++        let file_rdonly = file_rdonly?;
++        file.write_all(data)?;
++        file.flush()?;
++        Ok(Self {
++            file: file_rdonly,
++            size: data.len(),
++        })
++    }
++
++    /// Create a `[SealedFile]` with the given binary data.
++    #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "android", target_vendor = "apple")))]
+     pub fn with_data(name: &CStr, data: &[u8]) -> Result<Self, std::io::Error> {
+         use rand::{distr::Alphanumeric, Rng};
+         use rustix::{
+diff -ruN a/src/wayland/drm_syncobj/sync_point.rs b/src/wayland/drm_syncobj/sync_point.rs
+--- a/src/wayland/drm_syncobj/sync_point.rs	2026-12-01 10:39:18.360567222 +0700
++++ b/src/wayland/drm_syncobj/sync_point.rs	2026-12-01 10:39:18.391326986 +0700
+@@ -115,6 +115,10 @@
+ impl DrmSyncPoint {
+     /// Create an eventfd that will be signaled by the syncpoint
+     pub fn eventfd(&self) -> io::Result<Arc<OwnedFd>> {
++        // spatiand/mac: there is no eventfd on macOS, and no DRM to signal one.
++        #[cfg(target_vendor = "apple")]
++        let fd: OwnedFd = return Err(io::ErrorKind::Unsupported.into());
++        #[cfg(not(target_vendor = "apple"))]
+         let fd = rustix::event::eventfd(
+             0,
+             rustix::event::EventfdFlags::CLOEXEC | rustix::event::EventfdFlags::NONBLOCK,
+diff -ruN a/src/xwayland/mod.rs b/src/xwayland/mod.rs
+--- a/src/xwayland/mod.rs	2026-12-01 10:39:18.361412044 +0700
++++ b/src/xwayland/mod.rs	2026-12-01 10:39:18.392132576 +0700
+@@ -17,3 +17,18 @@
+ 
+ pub use self::xserver::{XWayland, XWaylandClientData, XWaylandEvent};
+ pub use self::xwm::{X11Surface, X11Wm, XwmHandler};
++
++/// spatiand/mac: a non-blocking, close-on-exec pipe. macOS has no `pipe2`.
++pub(crate) fn pipe_nonblocking() -> rustix::io::Result<(std::os::fd::OwnedFd, std::os::fd::OwnedFd)> {
++    #[cfg(not(target_vendor = "apple"))]
++    return rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC | rustix::pipe::PipeFlags::NONBLOCK);
++    #[cfg(target_vendor = "apple")]
++    {
++        let (r, w) = rustix::pipe::pipe()?;
++        for fd in [&r, &w] {
++            rustix::io::fcntl_setfd(fd, rustix::io::FdFlags::CLOEXEC)?;
++            rustix::fs::fcntl_setfl(fd, rustix::fs::OFlags::NONBLOCK)?;
++        }
++        Ok((r, w))
++    }
++}
+diff -ruN a/src/xwayland/x11_sockets.rs b/src/xwayland/x11_sockets.rs
+--- a/src/xwayland/x11_sockets.rs	2026-12-01 10:39:18.361428004 +0700
++++ b/src/xwayland/x11_sockets.rs	2026-12-01 10:39:18.392393258 +0700
+@@ -174,7 +174,11 @@
+     let fd = rustix::net::socket_with(
+         rustix::net::AddressFamily::UNIX,
+         rustix::net::SocketType::STREAM,
++        // spatiand/mac: macOS has no SOCK_CLOEXEC. X11 never runs there; this only has to build.
++        #[cfg(not(target_vendor = "apple"))]
+         rustix::net::SocketFlags::CLOEXEC,
++        #[cfg(target_vendor = "apple")]
++        rustix::net::SocketFlags::empty(),
+         None,
+     )?;
+     // bind it to requested address
+diff -ruN a/src/xwayland/xserver.rs b/src/xwayland/xserver.rs
+--- a/src/xwayland/xserver.rs	2026-12-01 10:39:18.361445346 +0700
++++ b/src/xwayland/xserver.rs	2026-12-01 10:39:18.392621870 +0700
+@@ -132,7 +132,7 @@
+ 
+         // XWayland writes the the display number and a newline to this pipe when it's ready.
+         let (displayfd_recv, displayfd_send) =
+-            rustix::pipe::pipe_with(rustix::pipe::PipeFlags::NONBLOCK | rustix::pipe::PipeFlags::CLOEXEC)?;
++            crate::xwayland::pipe_nonblocking()?;
+ 
+         let mut command = Command::new("Xwayland");
+ 
+diff -ruN a/src/xwayland/xwm/mod.rs b/src/xwayland/xwm/mod.rs
+--- a/src/xwayland/xwm/mod.rs	2026-12-01 10:39:18.361461175 +0700
++++ b/src/xwayland/xwm/mod.rs	2026-12-01 10:39:18.392635265 +0700
+@@ -2016,9 +2016,7 @@
+                             }
+                         };
+ 
+-                        let (recv_fd, send_fd) = rustix::pipe::pipe_with(
+-                            rustix::pipe::PipeFlags::CLOEXEC | rustix::pipe::PipeFlags::NONBLOCK,
+-                        )
++                        let (recv_fd, send_fd) = crate::xwayland::pipe_nonblocking()
+                         .map_err(|err| ConnectionError::IoError(std::io::Error::from(err)))?;
+ 
+                         // It seems that if we ever try to reply to a selection request after

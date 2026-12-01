@@ -2016,9 +2016,7 @@ where
                             }
                         };
 
-                        let (recv_fd, send_fd) = rustix::pipe::pipe_with(
-                            rustix::pipe::PipeFlags::CLOEXEC | rustix::pipe::PipeFlags::NONBLOCK,
-                        )
+                        let (recv_fd, send_fd) = crate::xwayland::pipe_nonblocking()
                         .map_err(|err| ConnectionError::IoError(std::io::Error::from(err)))?;
 
                         // It seems that if we ever try to reply to a selection request after

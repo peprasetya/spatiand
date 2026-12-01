@@ -115,6 +115,10 @@ pub struct DrmSyncPoint {
 impl DrmSyncPoint {
     /// Create an eventfd that will be signaled by the syncpoint
     pub fn eventfd(&self) -> io::Result<Arc<OwnedFd>> {
+        // spatiand/mac: there is no eventfd on macOS, and no DRM to signal one.
+        #[cfg(target_vendor = "apple")]
+        let fd: OwnedFd = return Err(io::ErrorKind::Unsupported.into());
+        #[cfg(not(target_vendor = "apple"))]
         let fd = rustix::event::eventfd(
             0,
             rustix::event::EventfdFlags::CLOEXEC | rustix::event::EventfdFlags::NONBLOCK,

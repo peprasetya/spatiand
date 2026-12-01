@@ -174,7 +174,11 @@ fn open_socket(addr: SocketAddrUnix) -> rustix::io::Result<UnixStream> {
     let fd = rustix::net::socket_with(
         rustix::net::AddressFamily::UNIX,
         rustix::net::SocketType::STREAM,
+        // spatiand/mac: macOS has no SOCK_CLOEXEC. X11 never runs there; this only has to build.
+        #[cfg(not(target_vendor = "apple"))]
         rustix::net::SocketFlags::CLOEXEC,
+        #[cfg(target_vendor = "apple")]
+        rustix::net::SocketFlags::empty(),
         None,
     )?;
     // bind it to requested address

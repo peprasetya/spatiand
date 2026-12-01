@@ -214,6 +214,11 @@ pub(super) unsafe fn texture_program(
         variants: [
             create_variant(&[])?,
             create_variant(&[shaders::NO_ALPHA])?,
+            // spatiand/mac: ANGLE on Metal has no external images, and nothing on a Mac arrives
+            // as one. The slot holds the ordinary program, which is never asked for.
+            #[cfg(target_vendor = "apple")]
+            create_variant(&[])?,
+            #[cfg(not(target_vendor = "apple"))]
             create_variant(&[shaders::EXTERNAL])?,
         ],
         destruction_callback_sender,

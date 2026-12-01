@@ -51,7 +51,28 @@ impl SealedFile {
     }
 
     /// Create a `[SealedFile]` with the given binary data.
-    #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "android")))]
+    /// spatiand/mac: macOS's shared memory cannot be written with `write`, only mapped, so the
+    /// upstream fallback below fails there. An ordinary file with its name taken away does.
+    #[cfg(target_vendor = "apple")]
+    pub fn with_data(name: &CStr, data: &[u8]) -> Result<Self, std::io::Error> {
+        use rand::{distr::Alphanumeric, Rng};
+        let mut rng = rand::rng();
+        let suffix: String = (0..10).map(|_| rng.sample(Alphanumeric) as char).collect();
+        let path = std::env::temp_dir().join(format!("{}-{suffix}", name.to_string_lossy()));
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+        let file_rdonly = File::open(&path);
+        let _ = std::fs::remove_file(&path);
+        let file_rdonly = file_rdonly?;
+        file.write_all(data)?;
+        file.flush()?;
+        Ok(Self {
+            file: file_rdonly,
+            size: data.len(),
+        })
+    }
+
+    /// Create a `[SealedFile]` with the given binary data.
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "android", target_vendor = "apple")))]
     pub fn with_data(name: &CStr, data: &[u8]) -> Result<Self, std::io::Error> {
         use rand::{distr::Alphanumeric, Rng};
         use rustix::{

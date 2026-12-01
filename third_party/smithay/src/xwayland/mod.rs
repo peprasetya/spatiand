@@ -17,3 +17,18 @@ pub mod xwm;
 
 pub use self::xserver::{XWayland, XWaylandClientData, XWaylandEvent};
 pub use self::xwm::{X11Surface, X11Wm, XwmHandler};
+
+/// spatiand/mac: a non-blocking, close-on-exec pipe. macOS has no `pipe2`.
+pub(crate) fn pipe_nonblocking() -> rustix::io::Result<(std::os::fd::OwnedFd, std::os::fd::OwnedFd)> {
+    #[cfg(not(target_vendor = "apple"))]
+    return rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC | rustix::pipe::PipeFlags::NONBLOCK);
+    #[cfg(target_vendor = "apple")]
+    {
+        let (r, w) = rustix::pipe::pipe()?;
+        for fd in [&r, &w] {
+            rustix::io::fcntl_setfd(fd, rustix::io::FdFlags::CLOEXEC)?;
+            rustix::fs::fcntl_setfl(fd, rustix::fs::OFlags::NONBLOCK)?;
+        }
+        Ok((r, w))
+    }
+}

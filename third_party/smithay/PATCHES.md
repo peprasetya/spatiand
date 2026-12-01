@@ -1,8 +1,8 @@
 # smithay, as Spatiand builds it
 
-The compositor library of the room (`crates/spatiand`) and of the host (`crates/spatiand-host`).
+The compositor library of the room on every platform (`crates/spatiand`, `crates/spatiand-mac`, `crates/spatiand-android`) and of the host (`crates/spatiand-host`).
 This is smithay **0.7.0** from crates.io, unchanged except for the patches below, used in place of
-the crates.io release by `[patch.crates-io]` in the workspace's Cargo.toml.
+the crates.io release by `[patch.crates-io]` in the workspace's Cargo.toml and in `crates/spatiand-mac/Cargo.toml` (a workspace of its own).
 
 **Why:** in 0.7.0 an X11 application can paste what a Wayland client (or the session, through the
 host) holds only once. A finished transfer was kept in the selection's list, and at the same
@@ -16,9 +16,9 @@ still being read is refused); no release has it: 0.7.0 is the newest.
 |---|---|
 | `patches/0001-x11-paste.patch` | `src/xwayland/xwm/mod.rs`, two things. A transfer that is done or has failed is removed from `outgoing`, and a stale transfer is refused only while it is still being read (upstream's master does both). And `new_selection` flushes the connection: the claim on the X11 selection was left in the buffer until this window manager next handled an X11 event, and an application pasting before that was refused by the X server, which knew no owner (found with `tools/xpaste-probe.c`; not looked for upstream). |
 | `patches/0002-x11-copy-of-a-picture.patch` | `src/xwayland/xwm/mod.rs`, `send_selection` (reading what an X11 application copied). For any form but text the atom is now the one of the form's own name (`intern_atom`), as upstream's master does (`atom_from_mime`); 0.7.0 looked for it in a `TARGETS` property on the selection's window that nothing writes, so a picture copied by an X11 application could be pasted by nothing but another X11 application ("Unable to determine ATOM matching mime-type"). And the request is flushed at once, as upstream's does. Found with `tools/host-clipboard-matrix.py`. |
+| `patches/0003-builds-for-macos.patch` | Seven files, each change for `target_vendor = "apple"` only, so that the Mac's room (`crates/spatiand-mac`, the same compositor) builds: EGL loaded from ANGLE's library named in `SPATIAND_EGL`; no external-image shader (ANGLE on Metal has none); a sealed file as an unlinked ordinary file; no eventfd for DRM sync points; pipes made non-blocking without `pipe2` (`xwayland::pipe_nonblocking`, which Linux uses too, as `pipe_with` as before); no `SOCK_CLOEXEC`. This was a second copy of smithay in `mac/vendor/smithay` until 2026-12-01; there is now one. |
 
 **To move to a new smithay:** if its `src/xwayland/xwm` removes a finished outgoing transfer
-(`selection.outgoing.remove` where `OutgoingAction::Done` is handled), delete this folder and the
-`[patch.crates-io]` entry. Otherwise replace everything here but `PATCHES.md` and `patches/` with
+(`selection.outgoing.remove` where `OutgoingAction::Done` is handled), patch 0001 is not needed; the folder and the `[patch.crates-io]` entries go only when 0002 and 0003 are not needed either. Otherwise replace everything here but `PATCHES.md` and `patches/` with
 the release's (`~/.cargo/registry/src/*/smithay-<version>/`, without `.github`, `Cargo.lock` and
 `Cargo.toml.orig`) and apply the patches in order with `patch -p1 < patches/000N-*.patch` from this folder. Of 0001 the second part (the flush in `new_selection`) is kept unless the release flushes there; 0002 is dropped when `send_selection` finds the atom by `intern_atom`.

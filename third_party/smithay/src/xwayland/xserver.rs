@@ -132,7 +132,7 @@ impl XWayland {
 
         // XWayland writes the the display number and a newline to this pipe when it's ready.
         let (displayfd_recv, displayfd_send) =
-            rustix::pipe::pipe_with(rustix::pipe::PipeFlags::NONBLOCK | rustix::pipe::PipeFlags::CLOEXEC)?;
+            crate::xwayland::pipe_nonblocking()?;
 
         let mut command = Command::new("Xwayland");
 

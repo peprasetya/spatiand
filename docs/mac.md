@@ -38,8 +38,8 @@ the Deck's code, not a likeness of it.
   `crates/spatiand-mac/src/mac/mod.rs`.
 * **Smithay** builds for macOS with a handful of Linux-only calls patched in corners a Mac never
   runs (X11 sockets, DRM sync files, a sealed keymap file, the external-image shader):
-  `mac/vendor/smithay`, used only by `crates/spatiand-mac`, which is a workspace of its own so
-  that the Deck and the Beam Pro go on building crates.io's.
+  patch 0003 of `third_party/smithay`, the one Smithay every platform builds
+  (`third_party/smithay/PATCHES.md`); until 2026-12-01 the Mac had a copy of its own.
 * **ANGLE** is the GLES driver. `mac/fetch-angle.sh` copies a universal (Intel + Apple Silicon)
   build from an installed Electron application into `mac/vendor/angle` (not committed).
   `mac/xkbcommon/build.sh` builds libxkbcommon for both architectures.

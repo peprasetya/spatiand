@@ -6,11 +6,11 @@ edition = "2021"
 rust-version = "1.89"
 license = "MIT"
 
-# A workspace of its own, for one reason: the compositor is built on Smithay, which has a
-# handful of Linux-only calls in corners the Mac never runs (X11's sockets, DRM's sync files).
-# `mac/vendor/smithay` is Smithay 0.7.0 with those made to build, and a `[patch]` can only be
-# said at a workspace's root -- saying it at the repository's would change what the Deck and
-# the Beam Pro are built from, and they are built from crates.io's.
+# A workspace of its own (the Mac's dependencies and lock file are its own). The compositor is
+# built on Smithay, which has a handful of Linux-only calls in corners the Mac never runs (X11's
+# sockets, DRM's sync files); `third_party/smithay` is the one Smithay of every platform, with
+# those made to build for macOS (its patch 0003) beside the fixes the Deck and the host need.
+# A `[patch]` can only be said at a workspace's root, so it is said again here.
 [workspace]
 
 [lib]
@@ -25,7 +25,7 @@ name = "spatiand-mac"
 path = "src/bin/spatiand-mac.rs"
 
 [patch.crates-io]
-smithay = { path = "../../mac/vendor/smithay" }
+smithay = { path = "../../third_party/smithay" }
 
 # The first half is `crates/spatiand`'s own list, because its modules are compiled here by path
 # (see `src/lib.rs`), exactly as `spatiand-android` does; keep the three in step.

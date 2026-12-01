@@ -145,7 +145,16 @@ pub mod egl {
     use std::sync::{LazyLock, Once};
 
     pub static LIB: LazyLock<Library> =
-        LazyLock::new(|| unsafe { Library::new("libEGL.so.1") }.expect("Failed to load LibEGL"));
+        LazyLock::new(|| unsafe { Library::new(name()) }.expect("Failed to load LibEGL"));
+
+    /// spatiand/mac: macOS has no EGL of its own. The app carries ANGLE's and says where it is
+    /// in `SPATIAND_EGL`.
+    fn name() -> std::ffi::OsString {
+        #[cfg(target_vendor = "apple")]
+        return std::env::var_os("SPATIAND_EGL").unwrap_or_else(|| "libEGL.dylib".into());
+        #[cfg(not(target_vendor = "apple"))]
+        return "libEGL.so.1".into();
+    }
 
     pub static LOAD: Once = Once::new();
     pub static DEBUG: Once = Once::new();
