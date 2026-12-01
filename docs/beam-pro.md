@@ -92,9 +92,10 @@ app may ask for them.
      Spatiand" (`AdbStarter.askToTakeGlasses`), which says what it will do and then runs the
      same `pm disable-user` through Spatiand's own pairing with Wireless debugging, and step 3
      with it where the glasses are plugged in; step 3 is also run whenever the helper starts.
-     Android's Settings (Apps, Nebula, Enable) gives the glasses back. It compiled and was
-     installed on the owner's phone; the button was **not pressed** there (the phone was locked
-     and Nebula is off on it already), so the path from the button to Nebula being off is untried.
+     Android's Settings (Apps, Nebula, Enable) gives the glasses back. Pressed on the owner's phone on 2026-12-01, with Nebula switched on for it and no glasses
+     plugged in: the button was there, its dialog said the above, and "Switch Nebula off" left
+     Nebula disabled and the button gone. Not tried: with the glasses plugged in (the lasting USB
+     permission by this way), and from a phone not yet paired.
 2. **"Display over other apps"** for Spatiand (`appops set … SYSTEM_ALERT_WINDOW allow`).
    - Its picture is a `TYPE_APPLICATION_OVERLAY` window on the glasses' display, which sits
      above the NebulaOS placeholder, so the placeholder needs no shell to dismiss.

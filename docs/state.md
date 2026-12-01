@@ -31,7 +31,7 @@ What it found, and what became of each:
   README and docs/install.md say so; the release's notes on GitHub still say the old way.
 - **Beam Pro: the package alone never gets the glasses**, which the phone hands to XREAL's Nebula
   until it is switched off, and only `android/setup.sh` from a computer did that. The app now
-  offers it itself ("Give the glasses to Spatiand", docs/beam-pro.md); not pressed on a phone.
+  offers it itself ("Give the glasses to Spatiand", docs/beam-pro.md); pressed on the owner's phone, with no glasses in it.
   The APK also had no version; it carries the day and the commit now.
 - **Other Linux:** the room of 11-20 dies with `NoWaylandLib` where the system has no
   libwayland (fixed since by 4cde3db) and its FFmpeg wants the system's OpenSSL 3, which Arch has
