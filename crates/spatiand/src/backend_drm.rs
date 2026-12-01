@@ -2237,6 +2237,8 @@ pub fn run(
             let notice = if notice.is_empty() { crate::assist::notice() } else { notice };
             let notice = if notice.is_empty() { crate::window::opened_notice() } else { notice };
             let notice = if notice.is_empty() { crate::install::notice() } else { notice };
+            // An application that stopped as it started: said, since nothing else of it is seen.
+            let notice = if notice.is_empty() { spatiand_platform::ended_at_once() } else { notice };
             let notice = if notice.is_empty() { crate::notifications::notice() } else { notice };
             let notice = if notice.is_empty() { crate::remote::host_notice() } else { notice };
             scene.sync_notice(&mut renderer, &mut text, &notice, ppd)?;

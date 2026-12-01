@@ -87,6 +87,14 @@ app may ask for them.
 
 1. **Nebula disabled** (`pm disable-user`). While it is enabled, the fixed handler gives it
    the glasses on every plug-in. `android/setup.sh nebula` gives them back.
+   - Since 2026-12-01 the app does this itself for a phone set up with the package alone and
+     no computer: while Nebula is enabled its screen has a button, "Give the glasses to
+     Spatiand" (`AdbStarter.askToTakeGlasses`), which says what it will do and then runs the
+     same `pm disable-user` through Spatiand's own pairing with Wireless debugging, and step 3
+     with it where the glasses are plugged in; step 3 is also run whenever the helper starts.
+     Android's Settings (Apps, Nebula, Enable) gives the glasses back. It compiled and was
+     installed on the owner's phone; the button was **not pressed** there (the phone was locked
+     and Nebula is off on it already), so the path from the button to Nebula being off is untried.
 2. **"Display over other apps"** for Spatiand (`appops set … SYSTEM_ALERT_WINDOW allow`).
    - Its picture is a `TYPE_APPLICATION_OVERLAY` window on the glasses' display, which sits
      above the NebulaOS placeholder, so the placeholder needs no shell to dismiss.

@@ -112,7 +112,13 @@ else
     echo "warning: no SpatiMesh Chromium for Android at $CR; the APK is made without a web browser"
 fi
 $BT/aapt2 compile --dir res -o $OUT/res.zip
-$BT/aapt2 link -I $JAR --manifest AndroidManifest.xml -A $OUT/assets -o $OUT/base.apk $OUT/res.zip
+# Which build this is, where Android's Settings shows an app's version (and a report of a fault
+# can say it): the day, as a release is named, and the commit. SPATIAND_VERSION names another day
+# (a release made from an earlier commit). The number only ever has to not go down.
+VERSION_DAY="${SPATIAND_VERSION:-$(date +%Y-%m-%d)}"
+VERSION_COMMIT="$(git -C .. rev-parse --short HEAD 2>/dev/null || true)"
+$BT/aapt2 link -I $JAR --manifest AndroidManifest.xml -A $OUT/assets -o $OUT/base.apk \
+    --version-code "$(echo "$VERSION_DAY" | tr -d -)" --version-name "$VERSION_DAY${VERSION_COMMIT:+ ($VERSION_COMMIT)}" $OUT/res.zip
 javac --release 17 -Xlint:-options -classpath "$JAR:$CLASSPATH" -d $OUT/classes $(find src -name '*.java')
 $BT/d8 --release --min-api 34 --lib $JAR --output $OUT/dex $(find $OUT/classes -name '*.class')
 

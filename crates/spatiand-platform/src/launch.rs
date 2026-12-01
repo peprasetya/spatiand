@@ -13,6 +13,46 @@
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+/// How soon after its start a program's failing end is one the wearer never saw begin.
+const AT_ONCE: Duration = Duration::from_secs(5);
+/// How long the room says that a program stopped as it started.
+const SAID_FOR: Duration = Duration::from_secs(12);
+
+/// The last program that stopped as it started, and when: [`ended_at_once`].
+static ENDED: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+
+/// Whether a program's end is to be told: it failed, and so soon that no window of its came.
+fn stopped_as_it_started(succeeded: bool, ran_for: Duration) -> bool {
+    !succeeded && ran_for < AT_ONCE
+}
+
+/// What the room's card says of a program that stopped as it started, or nothing.
+///
+/// From the launcher such a program looks exactly like one that was never pressed: nothing
+/// comes, and the reason is a line in a log the wearer has no way to read with the glasses on.
+/// Found by starting a release as a stranger would (2026-12-01): on Ubuntu, SpatiMesh's sandbox
+/// is refused and it ends within a second, and the room showed nothing at all.
+pub fn ended_at_once() -> String {
+    let mut ended = ENDED.lock().unwrap();
+    match &*ended {
+        Some((name, at)) if at.elapsed() < SAID_FOR => {
+            // On Android the log is in the app's own files, which nobody can open.
+            if cfg!(target_os = "android") {
+                format!("{name} stopped as it started.")
+            } else {
+                format!("{name} stopped as it started. Why is in\n~/.local/share/spatiand-apps.log")
+            }
+        }
+        Some(_) => {
+            *ended = None;
+            String::new()
+        }
+        None => String::new(),
+    }
+}
 
 /// The most this file is allowed to grow to before it is started again, in bytes.
 ///
@@ -273,6 +313,17 @@ pub fn launch(
     wayland_display: &str,
     extra: &[(String, String)],
 ) -> Result<u32, String> {
+    launch_named(None, exec, wayland_display, extra)
+}
+
+/// [`launch`], with the name the wearer knows the application by: what the room says stopped,
+/// where it stops as it starts ([`ended_at_once`]). Without one, the program's file name.
+pub fn launch_named(
+    name: Option<&str>,
+    exec: &str,
+    wayland_display: &str,
+    extra: &[(String, String)],
+) -> Result<u32, String> {
     let parts = split_command(exec);
     let (program, args) = parts
         .split_first()
@@ -323,7 +374,13 @@ pub fn launch(
     log::info!("launched {program} (pid {pid})");
     // After the OOM adjustment, not before: once reaped the pid is free to be reused, and the
     // write would land on whatever took it.
-    reap_when_it_exits(child, program);
+    let known_as = name.map(str::to_string).unwrap_or_else(|| {
+        std::path::Path::new(program)
+            .file_name()
+            .map(|f| f.to_string_lossy().into_owned())
+            .unwrap_or_else(|| program.clone())
+    });
+    reap_when_it_exits(child, program, known_as);
     Ok(pid)
 }
 
@@ -346,14 +403,20 @@ pub fn launch(
 /// Its one other job is saying how the application ended. An application that starts and
 /// dies straight away looks, from the launcher, exactly like one that never started; the exit
 /// status is the line in the log that tells them apart.
-fn reap_when_it_exits(mut child: Child, program: &str) {
+fn reap_when_it_exits(mut child: Child, program: &str, known_as: String) {
     let pid = child.id();
     let name = program.to_string();
+    let started = Instant::now();
     let watcher = std::thread::Builder::new()
         .name(format!("reap {pid}"))
         .spawn(move || match child.wait() {
             Ok(status) if status.success() => log::info!("{name} (pid {pid}) exited"),
-            Ok(status) => log::warn!("{name} (pid {pid}) exited: {status}"),
+            Ok(status) => {
+                log::warn!("{name} (pid {pid}) exited: {status}");
+                if stopped_as_it_started(false, started.elapsed()) {
+                    *ENDED.lock().unwrap() = Some((known_as, Instant::now()));
+                }
+            }
             Err(e) => log::warn!("could not wait for {name} (pid {pid}): {e}"),
         });
     // Failing leaves the application running and exactly as it was before this existed: a
@@ -399,6 +462,31 @@ fn prefer_as_oom_victim(pid: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_that_fails_within_seconds_is_told_and_no_other() {
+        assert!(stopped_as_it_started(false, Duration::from_millis(300)));
+        // One that ran a while and then failed was seen, and its end is its own affair.
+        assert!(!stopped_as_it_started(false, Duration::from_secs(30)));
+        // One that ends well at once has handed on to another process: a launcher's script.
+        assert!(!stopped_as_it_started(true, Duration::from_millis(300)));
+    }
+
+    #[test]
+    fn the_room_names_the_program_that_stopped_as_it_started() {
+        let display = "wayland-none";
+        // Again until it is the one named: the other tests here start programs that fail too.
+        let mut said = String::new();
+        for _ in 0..50 {
+            launch_named(Some("Falsehood"), "false", display, &[]).unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+            said = ended_at_once();
+            if said.starts_with("Falsehood") {
+                break;
+            }
+        }
+        assert!(said.starts_with("Falsehood stopped as it started."), "{said:?}");
+    }
 
     fn flatpak_line(exec: &str, extra: &[(&str, &str)]) -> Vec<String> {
         let parts = split_command(exec);

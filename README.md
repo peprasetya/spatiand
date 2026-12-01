@@ -263,8 +263,12 @@ Download the newest release from the
   * **Steam Deck**: the `.tar.gz`. Unpack it in Desktop Mode and double-click
     **Install Spatiand**.
   * **XREAL Beam Pro**: the `.apk`. Open it on the phone and allow the install.
+    XREAL's own Nebula takes the glasses at every plug-in until it is switched
+    off, which needs a computer with adb, once ([docs/install.md](docs/install.md)).
   * **Mac** (Apple Silicon): the `.zip`. Move Spatiand.app to Applications and
-    open it the first time with right-click → Open (it is not notarised).
+    open it. It is not notarised, so macOS refuses the first time: then open
+    System Settings → Privacy & Security, and choose **Open Anyway** beside
+    Spatiand's name. (Before macOS 15, right-click → Open does the same.)
 
 See [docs/install.md](docs/install.md) for what each does and what to check
 when something is wrong. When it is still wrong,
@@ -301,12 +305,24 @@ charges perfectly well will leave the display black.
 
 ## Building it
 
-**Deck and other Linux.** Built in an Arch container, because SteamOS has no
-toolchain and an atomic `/usr` is no place to put one.
+**Deck.** Built in an Arch container, because SteamOS has no toolchain and an
+atomic `/usr` is no place to put one.
 
     tools/setup-buildbox.sh          # once: an Arch distrobox with the deps
-    cargo build --release            # inside it
+    sh tools/deck-build.sh           # inside it
     tools/make-release.sh            # a folder somebody can click
+
+Not `cargo build --release` of the whole workspace: built in one go, the room and
+the applications are given the system's libwayland in place of their own code
+(`tools/deck-build.sh` says why, and `tools/check-own-wayland.sh` refuses such a
+build).
+
+**Other Linux** (Debian and Ubuntu, as CI builds it on every push; other
+distributions need the same packages under their own names):
+
+    tools/ci-deps.sh linux ffmpeg    # the packages, Rust, and Spatiand's FFmpeg
+    . ~/.spatiand-ci-env
+    sh tools/deck-build.sh
 
 **Beam Pro** (SDK build-tools and cargo-ndk, no Gradle; [docs/beam-pro.md](docs/beam-pro.md)):
 

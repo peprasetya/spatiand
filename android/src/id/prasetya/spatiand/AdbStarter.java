@@ -338,6 +338,116 @@ final class AdbStarter {
         startNow(c, false);
     }
 
+    // --- the glasses, from XREAL's Nebula ---
+
+    /**
+     * XREAL's own glasses app. The Beam Pro's framework hands it the glasses at every plug-in, as a
+     * fixed handler: Android never asks which app should have them (docs/beam-pro.md). Switching it
+     * off is the shell's to do -- what android/setup.sh does from a computer, done here through the
+     * phone's own Wireless debugging so that the app alone is enough.
+     */
+    static final String NEBULA = "com.xreal.evapro.nebula";
+
+    /** Nebula is on this phone and switched on: plugging the glasses in opens it, not Spatiand. */
+    static boolean nebulaTakes(Context c) {
+        try {
+            int state = c.getPackageManager().getApplicationEnabledSetting(NEBULA);
+            return state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+                    || state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED;
+        } catch (IllegalArgumentException none) {
+            // No such app: not a Beam Pro, or a build of it without Nebula.
+            return false;
+        }
+    }
+
+    /** MainActivity's button, shown while Nebula takes the glasses: what it does, then doing it. */
+    static void askToTakeGlasses(Activity a) {
+        if (!paired(a)) {
+            new android.app.AlertDialog.Builder(a)
+                    .setTitle("Pair Spatiand first")
+                    .setMessage("The Beam Pro hands the glasses to XREAL's Nebula whenever they are plugged in. "
+                            + "Spatiand switches Nebula off through the phone's Wireless debugging, which it "
+                            + "has to be paired with once: tap \"Let Spatiand open the phone's apps in the "
+                            + "room\", and when that is done, this again.")
+                    .setPositiveButton("OK", null)
+                    .show();
+            return;
+        }
+        new android.app.AlertDialog.Builder(a)
+                .setTitle("Give the glasses to Spatiand")
+                .setMessage("The Beam Pro hands the glasses to XREAL's Nebula whenever they are plugged in, and "
+                        + "Android has no question that lets you choose another app for them. Spatiand can "
+                        + "switch Nebula off -- it stays installed -- after which plugging the glasses in opens "
+                        + "Spatiand.\n\nTo give them back: Android's Settings, Apps, Nebula (among all apps, "
+                        + "with system apps shown), Enable.")
+                .setPositiveButton("Switch Nebula off", (d, w) -> new Thread(() -> takeGlasses(a), "take-glasses").start())
+                .setNegativeButton("Not now", null)
+                .show();
+    }
+
+    /** Nebula off, and the glasses plugged in made Spatiand's for good; said in a dialog. */
+    static void takeGlasses(Activity a) {
+        int port = connectPort(a);
+        String said;
+        if (port < 0) {
+            said = "Wireless debugging is off. Turn it on in Developer options, or with its quick settings "
+                    + "tile, then tap \"Give the glasses to Spatiand\" again.";
+        } else {
+            String out;
+            try {
+                out = Native.adbRun("127.0.0.1", port, keyPath(a), "pm disable-user --user 0 " + NEBULA + " 2>&1");
+            } catch (Exception e) {
+                out = "error: " + e;
+            }
+            Log.i(TAG, "nebula: " + out.trim());
+            if (nebulaTakes(a)) {
+                said = "Nebula could not be switched off: " + out.trim().replaceFirst("^error: ", "")
+                        + (out.contains("has the phone paired with Spatiand?")
+                                ? "\n\nAndroid has forgotten Spatiand's pairing with Wireless debugging: pair it again."
+                                : "");
+                if (out.contains("has the phone paired with Spatiand?")) {
+                    prefs(a).edit().putBoolean("paired", false).apply();
+                }
+            } else {
+                said = "Nebula is switched off. "
+                        + (grantGlasses(a, port)
+                                ? "The glasses are Spatiand's now."
+                                : "Plug the glasses in, and Spatiand opens; Android asks once whether it may use them.");
+            }
+        }
+        String text = said;
+        a.runOnUiThread(() -> {
+            if (a.isFinishing() || a.isDestroyed()) return;
+            new android.app.AlertDialog.Builder(a)
+                    .setTitle("The glasses")
+                    .setMessage(text)
+                    .setPositiveButton("OK", null)
+                    .show();
+            if (a instanceof MainActivity) {
+                ((MainActivity) a).askForAccess();
+                ((MainActivity) a).takeGlasses(false);
+            }
+        });
+    }
+
+    /**
+     * A lasting USB permission for the glasses plugged in, as the shell alone may give
+     * ({@link Setup}): no question on plugging in from then on, and Spatiand opens by itself.
+     * False where there are none plugged in, or it could not be given.
+     */
+    static boolean grantGlasses(Context c, int port) {
+        String command = "CLASSPATH=" + c.getApplicationInfo().sourceDir + " app_process / "
+                + Setup.class.getName() + " usb " + c.getApplicationInfo().uid + " 2>&1";
+        String out;
+        try {
+            out = Native.adbRun("127.0.0.1", port, keyPath(c), command);
+        } catch (Exception e) {
+            out = "error: " + e;
+        }
+        Log.i(TAG, "glasses' USB: " + out.trim());
+        return out.contains("granted ");
+    }
+
     // --- starting the helper ---
 
     /** Start the helper if it is not there; {@code quiet}: no notification if it cannot be. */
@@ -367,6 +477,17 @@ final class AdbStarter {
                         == PackageManager.PERMISSION_GRANTED;
     }
 
+    /** Wireless debugging's port on this phone, turned on first where Spatiand may; -1 when off. */
+    static int connectPort(Context c) {
+        int port = findPort(c, CONNECT, 3000);
+        if (port < 0 && mayTurnOn(c)) {
+            Log.i(TAG, "turning Wireless debugging on");
+            Settings.Global.putInt(c.getContentResolver(), "adb_wifi_enabled", 1);
+            port = findPort(c, CONNECT, 8000);
+        }
+        return port;
+    }
+
     static void startNow(Context c, boolean quiet) {
         if (Shell.ready()) return;
         if (!paired(c)) {
@@ -374,12 +495,7 @@ final class AdbStarter {
                     + "the phone and tap \"Let Spatiand open the phone's apps\".");
             return;
         }
-        int port = findPort(c, CONNECT, 3000);
-        if (port < 0 && mayTurnOn(c)) {
-            Log.i(TAG, "turning Wireless debugging on");
-            Settings.Global.putInt(c.getContentResolver(), "adb_wifi_enabled", 1);
-            port = findPort(c, CONNECT, 8000);
-        }
+        int port = connectPort(c);
         if (port < 0) {
             cannot(c, quiet, "Wireless debugging is off, so Spatiand's helper cannot start. Turn it on in "
                     + "Developer options, or with its quick settings tile.");
@@ -420,6 +536,8 @@ final class AdbStarter {
             return;
         }
         Log.i(TAG, "shell helper started");
+        // Glasses plugged into a phone whose Nebula is off, not yet Spatiand's for good.
+        if (!nebulaTakes(c)) grantGlasses(c, port);
         if (!quiet && !prefs(c).getBoolean("auto", false)) {
             PendingIntent yes = PendingIntent.getBroadcast(c, 1, new Intent(ACTION_AUTO).setClass(c, Typed.class),
                     PendingIntent.FLAG_IMMUTABLE);

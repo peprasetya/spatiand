@@ -1248,6 +1248,7 @@ pub fn run(
     let card = if card.is_empty() { dictation_card } else { card };
     let card = if card.is_empty() { crate::assist::notice() } else { card };
     let card = if card.is_empty() { crate::install::notice() } else { card };
+    let card = if card.is_empty() { spatiand_platform::ended_at_once() } else { card };
     // An application's notification, as the Deck's session shows it: waited for, up to
     // `SPATIAND_NOTIFICATIONS` seconds.
     #[cfg(target_os = "linux")]

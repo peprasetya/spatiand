@@ -159,7 +159,7 @@ for l in "$P"/lib/lib*.so.*; do ln -s "../../$(basename "$l")" "$P/lib/spatimesh
 # which know the release's layout (bin, lib, tools and assets side by side).
 install -m 644 assets/apps/*.svg "$P/assets/apps/"
 install -m 644 assets/icons/spatiand.svg "$P/assets/icons/"
-for t in install-desktop-apps.sh install-desktop-link.sh install-session.sh install-udev-rules.sh go-to-spatiand.sh; do
+for t in install-desktop-apps.sh install-desktop-link.sh install-session.sh install-udev-rules.sh install-apparmor.sh go-to-spatiand.sh; do
     install -m 755 "tools/$t" "$P/tools/$t"
 done
 install -m 755 tools/uninstall-release.sh "$P/uninstall.sh"

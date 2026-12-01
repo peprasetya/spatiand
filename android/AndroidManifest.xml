@@ -51,6 +51,8 @@
         <intent>
             <action android:name="android.settings.BLUETOOTH_SETTINGS" />
         </intent>
+        <!-- XREAL's Nebula: whether it is switched on, and so takes the glasses (AdbStarter). -->
+        <package android:name="com.xreal.evapro.nebula" />
     </queries>
     <application
         android:label="Spatiand"

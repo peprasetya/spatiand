@@ -2963,6 +2963,7 @@ dependencies = [
 name = "spatiand-stream"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "log",
  "postcard",
  "quinn",

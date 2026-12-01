@@ -154,7 +154,7 @@ final class RoomTap {
         let now = frame.at
         var best: (Fingers.Finger, Double, Double)?
         for t in live {
-            let x = t.x * size.width, y = (1 - t.y) * size.height
+            let x = t.x * Double(size.width), y = (1 - t.y) * Double(size.height)
             if steering?.id == t.id { return moved(t.id, x, y, now) }
             if best == nil { best = (t, x, y) }
         }
@@ -246,7 +246,9 @@ final class RoomTap {
     }
 
     private func twoFingers(_ live: [Fingers.Finger], size: CGSize, at now: Double) {
-        let pts = live.map { ($0.x * size.width, (1 - $0.y) * size.height) }
+        // Double by name: an older Swift (CI's) makes these CGFloat, and the tuples below are Double.
+        let (w, h) = (Double(size.width), Double(size.height))
+        let pts: [(Double, Double)] = live.map { ($0.x * w, (1 - $0.y) * h) }
         let cx = (pts[0].0 + pts[1].0) / 2, cy = (pts[0].1 + pts[1].1) / 2
         let d = hypot(pts[0].0 - pts[1].0, pts[0].1 - pts[1].1)
         guard var t = two else {

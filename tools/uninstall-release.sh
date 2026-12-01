@@ -125,6 +125,12 @@ main() {
                 [ -n "$ROOT" ] || script+="udevadm control --reload-rules || true"$'\n'
             fi
         fi
+        local apparmor="$ROOT/etc/apparmor.d/spatiand-spatimesh"
+        if [ -f "$apparmor" ]; then
+            echo "SpatiMesh's AppArmor profile is installed ($apparmor)."
+            [ -n "$ROOT" ] || script+="apparmor_parser -R '$apparmor' 2>/dev/null || true"$'\n'
+            script+="rm -f '$apparmor'"$'\n'
+        fi
         if [ -n "$script" ] && [ -n "$ROOT" ]; then
             bash -c "set -e"$'\n'"$script"
         elif [ -n "$script" ]; then

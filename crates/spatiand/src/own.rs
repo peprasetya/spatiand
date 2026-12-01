@@ -388,7 +388,7 @@ pub fn launch(app: &AppEntry, wayland_display: &str, extra: &[(String, String)])
     if is_assistant(app) {
         extra.push(("SPATIAND_ASSIST_KEY".into(), crate::assist::key().to_string()));
     }
-    if let Err(e) = spatiand_platform::launch(&app.exec, wayland_display, &extra) {
+    if let Err(e) = spatiand_platform::launch_named(Some(&app.name), &app.exec, wayland_display, &extra) {
         log::warn!("could not start {}: {e}", app.name);
     }
 }

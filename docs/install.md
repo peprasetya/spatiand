@@ -61,12 +61,20 @@ What is installed:
 
     ~/.local/share/spatiand/release          the programs
     the application menu, under Spatiand     Spatiand's applications, to run on
-                                             the desktop without glasses
+                                             the desktop without glasses, and a
+                                             Dictation switch
+    ~/.config/autostart/spatikey-desktop.desktop
+                                             SpatiKey's service, started with the
+                                             desktop so that passwords are filled
+                                             there too; it holds nothing until a
+                                             vault is made
     "Go To Spatiand"                         on the desktop, and in the menu
                                              under System
     /usr/local/bin/spatiand-session          Spatial Mode, at the login screen
     /usr/share/wayland-sessions/spatiand.desktop
     /etc/udev/rules.d/99-spatiand.rules      only if you said yes to the rules
+    /etc/apparmor.d/spatiand-spatimesh       only on a system that needs it (Ubuntu,
+                                             below); never on SteamOS
 
 Nothing else outside your home folder. To update, unpack a newer release and
 double-click its "Install Spatiand": your settings stay as they are.
@@ -131,6 +139,36 @@ asks for your password and puts it back. Everything else survives an update.
 3.8; a much newer or older SteamOS may lack a library it was built against, and
 the installer says which before it changes anything.
 
+On another Linux
+----------------
+
+The package is the Deck's, and its installer runs elsewhere too: it says it is
+not on SteamOS, names what is missing before changing anything, and installs the
+programs and their menu entries into your home. Started so in clean containers
+on 2026-12-01 (the package of 2026-11-20, an ordinary desktop's libraries, no
+glasses):
+
+  * Ubuntu 24.04 and Debian 13: the room and six applications start and draw.
+  * Fedora 43: the installer stops, FFmpeg wanting `libbz2.so.1.0`, which Fedora
+    names `libbz2.so.1`.
+  * Arch, current: the installer stops, that package wanting OpenSSL 3. Packages
+    after it carry BoringSSL inside FFmpeg and want none.
+  * A system without libwayland-server and libwayland-client: that package's room
+    stops with `NoWaylandLib`, which the installer's check cannot see. Packages
+    after it carry their own Wayland code (tools/check-own-wayland.sh).
+
+**SpatiMesh on Ubuntu.** Since 23.10 Ubuntu lets only programs with an AppArmor
+profile make user namespaces, which Chromium's sandbox is built of: SpatiMesh
+stops as it starts, "No usable sandbox!" in ~/.local/share/spatiand-apps.log,
+and the room's card says it stopped. The installer offers the profile that
+allows them (the one Ubuntu ships for Chrome, for SpatiMesh's path) with the
+other steps that need your password; by hand it is
+
+    sudo ~/.local/share/spatiand/release/tools/install-apparmor.sh
+
+The profile is written and parses; loading it and seeing SpatiMesh start under
+it has not been done.
+
 Turning things off
 ------------------
 
@@ -176,23 +214,36 @@ machine whose only screen is the thing being debugged.
 On the Beam Pro and on a Mac
 ----------------------------
 
-Each has a package of its own, and each is also built from the source by the
-one who installs it:
+Each has a package of its own on the Releases page, and each is also built from
+the source by the one who installs them:
 
-  * XREAL Beam Pro (Android 14). `android/build.sh install` builds the APK and
-    installs it on the device adb is talking to; it needs the Android SDK's
-    build-tools and the NDK (no Gradle), and `SPATIAND_CHROMIUM_ANDROID` pointing
-    at a packaged SpatiMesh if the browser is to be inside. No root is needed or
-    used. What the phone must allow (display over other apps, notification
-    access, wireless debugging for the phone's own apps) and what does not work
-    there is in docs/beam-pro.md.
+  * XREAL Beam Pro (Android 14): the `.apk`. Open it on the phone and allow the
+    install, or `adb install` it. No root is needed or used. Spatiand asks for
+    what it needs on Android's own pages (display over other apps, all files
+    access, the limit on child processes). One thing Android has no page for:
+    the Beam Pro hands the glasses to XREAL's Nebula at every plug-in, until
+    Nebula is switched off. On the phone: "Let Spatiand open the phone's apps in
+    the room" (pairs Spatiand with Wireless debugging, by the six-digit code),
+    then "Give the glasses to Spatiand", which switches Nebula off through that
+    pairing and, with the glasses plugged in, makes them Spatiand's without a
+    question at each plug-in. The package of 2026-11-20 has no such button: there
+    it is `adb shell pm disable-user --user 0 com.xreal.evapro.nebula` from a
+    computer, once. To give the glasses back: Android's Settings, Apps, Nebula,
+    Enable (or `pm enable`). From the source: `android/build.sh install`, then
+    `android/setup.sh`, which does all of it from a computer; the build needs the
+    Android SDK's build-tools and the NDK (no Gradle), and
+    `SPATIAND_CHROMIUM_ANDROID` pointing at a packaged SpatiMesh if the browser is
+    to be inside. What does not work there is in docs/beam-pro.md.
 
-  * A Mac (Apple Silicon or Intel). `mac/make-app.sh` builds the release, signs
-    it and puts it at ~/Applications/Spatiand.app; `SPATIAND_APP_DEST` names
-    another place, and `SPATIAND_SPATIMESH_APP` the SpatiMesh to carry inside
-    (without it the app is installed with no browser). It is signed for the Mac
-    it was built on and is not notarised. The permissions macOS asks for and its
-    notifications switch are in docs/mac.md.
+  * A Mac: the `.zip` (Apple Silicon). Move Spatiand.app to Applications and open
+    it. It is not notarised, so macOS refuses the first time: open System
+    Settings, Privacy & Security, and choose "Open Anyway" beside its name
+    (before macOS 15, right-click and Open does the same). From the source, on
+    Apple Silicon or Intel: `mac/make-app.sh` builds the release, signs it and
+    puts it at ~/Applications/Spatiand.app; `SPATIAND_APP_DEST` names another
+    place, and `SPATIAND_SPATIMESH_APP` the SpatiMesh to carry inside (without
+    it the app is installed with no browser). The permissions macOS asks for and
+    its notifications switch are in docs/mac.md.
 
 `prefs.toml`, described above, is the same file on all three, in each system's
 own settings folder.

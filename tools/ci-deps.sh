@@ -36,7 +36,8 @@ linux() {
     apt_update_once
     # Smithay's backends (libseat, udev, libinput, GBM/DRM, EGL), the keyboard, Wayland,
     # PipeWire for sound capture, VA-API (spatiand-video links it), clang for bindgen, and Mesa's
-    # software GL and a font for the compositor to run its applications with no GPU.
+    # software GL and fonts for the compositor to run its applications with no GPU -- a monospaced
+    # one too, which spatiand-render's test of a face asks for by family (fonts-dejavu-core has none).
     $SUDO apt-get install -y -qq --no-install-recommends \
         build-essential pkg-config clang libclang-dev curl ca-certificates git \
         libseat-dev libudev-dev libinput-dev libgbm-dev libdrm-dev \
@@ -44,7 +45,7 @@ linux() {
         libpipewire-0.3-dev libspa-0.2-dev libasound2-dev libusb-1.0-0-dev libdisplay-info-dev libva-dev \
         libx11-dev libxcb1-dev libxcb-composite0-dev libxcb-xfixes0-dev libxcb-render0-dev \
         libxcb-shape0-dev libxcb-xkb-dev xwayland \
-        libgl1-mesa-dri fonts-dejavu-core
+        libgl1-mesa-dri fonts-dejavu-core fonts-dejavu-mono
     rust
 }
 

@@ -503,6 +503,14 @@ public class MainActivity extends Activity implements SensorEventListener {
         } else {
             AdbStarter.start(this, true);
         }
+        // A phone whose glasses still go to XREAL's Nebula at every plug-in: one set up with the
+        // app alone, not android/setup.sh from a computer.
+        if (AdbStarter.nebulaTakes(this)) {
+            Button take = new Button(this);
+            take.setText("Give the glasses to Spatiand");
+            take.setOnClickListener(v -> AdbStarter.askToTakeGlasses(this));
+            allows.addView(take, new LinearLayout.LayoutParams(-1, -2));
+        }
         if (ask == null || asking != null) return;
         Access a = ask;
         Log.i(TAG, "asking for " + a.name);

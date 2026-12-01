@@ -1245,6 +1245,8 @@ pub fn run(
             // An application dropped into the room, offered for installing, as on the Deck
             // (`crate::install`).
             let said = if said.is_empty() { crate::install::notice() } else { said };
+            // An application that stopped as it started, as on the Deck.
+            let said = if said.is_empty() { spatiand_platform::ended_at_once() } else { said };
             let said = if said.is_empty() { super::notice() } else { said };
             let said = if said.is_empty() { crate::remote::host_notice() } else { said };
             scene.sync_notice(&mut renderer, &mut text, &said, ppd)?;

@@ -137,11 +137,24 @@ if [ -x "$LAUNCHER" ] && grep -qF "\"$DEST/bin/spatiand\"" "$LAUNCHER" && [ "${h
     session=false
 fi
 udev=false
+# A system that keeps user namespaces from programs without an AppArmor profile (Ubuntu since
+# 23.10) stops SpatiMesh's sandbox, and so SpatiMesh, as it starts: tools/install-apparmor.sh.
+# SteamOS has no such switch.
+APPARMOR="$ROOT/etc/apparmor.d/spatiand-spatimesh"
+apparmor=false
+if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ] && [ ! -f "$APPARMOR" ] \
+    && [ -x "$DEST/lib/spatimesh/spatimesh" ]; then
+    apparmor=true
+fi
 
 if ! $system; then
     say "nothing outside your home (--no-system)"
     echo "Spatial Mode is not at the login screen until this is run again without --no-system,"
     echo "or \"Go To Spatiand\" is clicked (it asks for your password and registers it)."
+    if $apparmor; then
+        echo "SpatiMesh will not start here until its AppArmor profile is installed:"
+        echo "    sudo $DEST/tools/install-apparmor.sh"
+    fi
 else
     say "what needs your password"
     if $session; then
@@ -164,12 +177,21 @@ session -- when it is started over ssh, say. Spatial Mode works without them.
 EOF
         ask "Install the udev rules too?" && udev=true
     fi
-    if $session || $udev; then
-        # One script, so that one password does both.
+    if $apparmor; then
+        cat <<'EOF'
+
+This system lets only programs with an AppArmor profile make user namespaces, which SpatiMesh's
+sandbox is built of: without one SpatiMesh stops as it starts. A profile that allows them, as
+Ubuntu's own does for Chrome, is written to /etc/apparmor.d/spatiand-spatimesh.
+EOF
+    fi
+    if $session || $udev || $apparmor; then
+        # One script, so that one password does them all.
         me="${USER:-$(id -un)}"
         script="set -e"
         $session && script+=$'\n'"$(printf 'env SPATIAND_USER=%q SPATIAND_BIN=%q bash %q' "$me" "$DEST/bin/spatiand" "$DEST/tools/install-session.sh")"
         $udev && script+=$'\n'"$(printf 'env SPATIAND_USER=%q bash %q' "$me" "$DEST/tools/install-udev-rules.sh")"
+        $apparmor && script+=$'\n'"$(printf 'bash %q' "$DEST/tools/install-apparmor.sh")"
         if [ -n "$ROOT" ]; then
             echo "(under $ROOT, with no password: DESTDIR)"
             DESTDIR="$ROOT" bash -c "$script"

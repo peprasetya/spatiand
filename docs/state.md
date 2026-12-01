@@ -9,6 +9,45 @@ Last updated 2026-11-18 (the section below; the rest is as of the sidecar).
 
 ---
 
+## 2026-12-01: the release of 11-20, installed as a stranger would
+
+The three packages were downloaded from GitHub and tried with nothing of the owner's: the Deck's
+in an empty home on deepmagpie and in clean containers (Ubuntu 24.04, Debian 13, Fedora 43, Arch),
+the Mac's unpacked on littleotter and read (signature, architectures, libraries, Gatekeeper's
+verdict), the Beam Pro's read (manifest, signer) and its setup followed in the source. The Deck
+itself was asleep, so nothing was run on SteamOS, and no real session was started anywhere.
+
+What it found, and what became of each:
+
+- **The site's install page** said the newest release was September's and that the Beam Pro and
+  the Mac had no package. Rewritten for the three packages (`website/pages/install.html`; built,
+  not deployed).
+- **GitHub's checks were red on every push** since at least 11-15: a test of a monospaced face on
+  a runner with none (`tools/ci-deps.sh` now installs one), the Mac crate's lock file behind
+  (`libc` for spatiand-stream), and two Swift lines an older compiler reads as CGFloat
+  (`RoomTap.swift`). Whether they are green now is known only after a push.
+- **Mac: "right-click, Open"** in the README and the release's notes no longer opens an app that
+  is not notarised (macOS 15 and later): it is System Settings, Privacy & Security, Open Anyway.
+  README and docs/install.md say so; the release's notes on GitHub still say the old way.
+- **Beam Pro: the package alone never gets the glasses**, which the phone hands to XREAL's Nebula
+  until it is switched off, and only `android/setup.sh` from a computer did that. The app now
+  offers it itself ("Give the glasses to Spatiand", docs/beam-pro.md); not pressed on a phone.
+  The APK also had no version; it carries the day and the commit now.
+- **Other Linux:** the room of 11-20 dies with `NoWaylandLib` where the system has no
+  libwayland (fixed since by 4cde3db) and its FFmpeg wants the system's OpenSSL 3, which Arch has
+  left (fixed since by BoringSSL, e1b0945). Still so: FFmpeg wants `libbz2.so.1.0`, which Fedora
+  does not have under that name -- to be settled at the next FFmpeg build, on all three alike
+  (the Beam Pro's has no bzip2 at all).
+- **SpatiMesh on Ubuntu** stops as it starts, its sandbox refused by AppArmor.
+  `tools/install-apparmor.sh` writes the profile and the installer offers it; it parses, and was
+  not loaded (deepmagpie's own AppArmor was not to be changed from a session).
+- **An application that stops as it starts showed nothing in the room.** The card now says
+  "SpatiMesh stopped as it started" and where the reason is (`spatiand_platform::ended_at_once`,
+  on all three); seen in the snapshot rig with the SpatiMesh that fails on deepmagpie.
+
+Docs said `cargo build --release` for the Deck, which 4cde3db forbids; they say
+`tools/deck-build.sh` now.
+
 ## 2026-11-17 and 11-18: what changed, and what was not run on hardware
 
 Over two hundred commits in two days. **Almost all were verified by tests and by
