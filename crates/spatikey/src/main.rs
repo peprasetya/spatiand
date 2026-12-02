@@ -492,6 +492,13 @@ impl SpatiKey {
             }
             Err(Trouble::Refused(refusal)) => return self.refused(asked, refusal),
         };
+        // What a session that has since ended was asked (the window locked, or shut unused,
+        // while its answer was on its way): nothing of it is kept or shown -- the list and the
+        // devices were let go of with the session, and a "Deleted." would put the list back on
+        // a locked SpatiKey. Not a new recovery code: that is shown whatever has ended (below).
+        if self.session.is_none() && asked.in_session() && !matches!(asked, Asked::RecoveryNew | Asked::Forget) {
+            return;
+        }
         // What an answer leads to asking next, asked once the screen is let go of.
         let mut then: Vec<(Asked, Request)> = Vec::new();
         match asked {
@@ -704,6 +711,11 @@ impl SpatiKey {
         if refusal.code == Code::BadSession && matches!(self.screen, Screen::Code(_)) {
             self.forget_open();
             self.waiting = None;
+            return;
+        }
+        // The same refusal for whatever else that session was asked: already said, and said
+        // again it would take the place of what was said then (that an entry is kept).
+        if refusal.code == Code::BadSession && self.session.is_none() && asked.in_session() {
             return;
         }
         // A session that has ended -- unused too long, or the service started again -- ends
