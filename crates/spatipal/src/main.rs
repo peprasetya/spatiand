@@ -536,6 +536,15 @@ impl Pal {
             // By its id: the chat the wearer chose, wherever it is in the list now. Only it is
             // closed if it was the one open.
             Want::ForgetChat(id) => {
+                // The chat being answered in: its answer is stopped -- the brain before the
+                // voice -- and kept nowhere (it went on being said, and doing what it meant to
+                // in the room, for a chat that was no more).
+                if self.answering.as_ref().is_some_and(|a| a.chat == id) {
+                    self.brain.stop();
+                    self.answering = None;
+                    self.brain.let_go();
+                    self.voice.hush();
+                }
                 if let Some(i) = self.chats.iter().position(|c| c.id == id) {
                     self.chats.remove(i).forget();
                     if self.current.as_deref() == Some(id.as_str()) {

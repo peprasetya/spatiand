@@ -48,6 +48,15 @@ pub struct View<'a> {
     pub pals: &'a [String],
 }
 
+impl View<'_> {
+    /// The answer being given, if it is the open chat's: it is shown as it comes only in the
+    /// chat it was asked in, where it is kept when done.
+    fn coming(&self) -> Option<&Answering> {
+        let open = self.current.and_then(|i| self.chats.get(i)).map(|c| c.id.as_str());
+        self.answering.filter(|a| open == Some(a.chat.as_str()))
+    }
+}
+
 /// What the wearer asked for.
 pub enum Want {
     Ask(String),
@@ -267,7 +276,9 @@ impl Window {
         let width = (all.w - 40.0).min(1100.0);
         let said: Vec<Said> = view.current.and_then(|i| view.chats.get(i)).map(|c| c.said.clone()).unwrap_or_default();
         let mut blocks: Vec<Block> = said.iter().map(Block::of).collect();
-        if let Some(a) = view.answering {
+        // The answer coming, in the chat it was asked in: another chat opened meanwhile is shown
+        // as it is (Stop is still offered, whichever is open).
+        if let Some(a) = view.coming() {
             blocks.push(Block {
                 mine: false,
                 text: if a.text.is_empty() && a.thinking.is_empty() { "\u{2026}".into() } else { shown(&a.text) },
@@ -883,6 +894,26 @@ mod tests {
         assert!(w.input(delete(), &view).is_none());
         assert!(w.input(key(Key::Right), &view).is_none());
         assert!(matches!(w.input(key(Key::Enter), &view), Some(Want::ForgetChat(id)) if id == "b"));
+    }
+
+    #[test]
+    fn an_answer_is_shown_coming_only_in_the_chat_it_was_asked_in() {
+        let chats: Vec<Chat> = ["a", "b"].iter().map(|id| Chat { id: id.to_string(), ..Default::default() }).collect();
+        let settings = Settings::default();
+        let root = pals_root("coming");
+        let pixel = crate::pack::Pack::pixel_at(&root, &settings);
+        let answering = Answering { turn: 1, chat: "b".into(), text: "So far".into(), ..Default::default() };
+        let mut view = view(&settings, &pixel, &[], &[]);
+        view.chats = &chats;
+        view.answering = Some(&answering);
+        // Asked in b, and b is open: shown.
+        view.current = Some(1);
+        assert_eq!(view.coming().map(|a| a.text.as_str()), Some("So far"));
+        // Another chat opened while it comes, or none open: that chat as it is.
+        view.current = Some(0);
+        assert!(view.coming().is_none());
+        view.current = None;
+        assert!(view.coming().is_none());
     }
 
     #[test]
