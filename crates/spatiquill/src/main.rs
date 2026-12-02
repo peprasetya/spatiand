@@ -1351,22 +1351,28 @@ mod drag_tests {
     }
 }
 
-/// The word around a cell: the run of characters that are not spaces or brackets.
+/// The word around a cell: the run of characters that are not spaces or brackets. The second
+/// cell of a character two cells wide (CJK, an emoji) holds a space of its own: it goes with
+/// the character before it, and does not end the word.
 fn word_at(screen: &Screen, at: (u16, u16)) -> ((u16, u16), (u16, u16)) {
     let cols = screen.cols as usize;
     let row = at.1 as usize;
     // A cell the screen does not have (none come yet, or a screen smaller than the window's
     // cells, not yet resized): no word.
     let Some(line) = screen.cells.get(row * cols..(row + 1) * cols).filter(|_| (at.0 as usize) < cols) else { return (at, at) };
-    let is_word = |c: char| !c.is_whitespace() && !"()[]{}<>'\"`|;,".contains(c);
+    let is_word = |i: usize| {
+        let spacer = line[i].flags & wire::flags::SPACER != 0 && i > 0;
+        let c = line[if spacer { i - 1 } else { i }].c;
+        !c.is_whitespace() && !"()[]{}<>'\"`|;,".contains(c)
+    };
     let (mut a, mut b) = (at.0 as usize, at.0 as usize);
-    if !is_word(line[a].c) {
+    if !is_word(a) {
         return (at, at);
     }
-    while a > 0 && is_word(line[a - 1].c) {
+    while a > 0 && is_word(a - 1) {
         a -= 1;
     }
-    while b + 1 < cols && is_word(line[b + 1].c) {
+    while b + 1 < cols && is_word(b + 1) {
         b += 1;
     }
     ((a as u16, at.1), (b as u16, at.1))
@@ -1622,6 +1628,43 @@ mod word_tests {
     fn screen(text: &str, cols: u16) -> Screen {
         let cells = text.chars().map(|c| wire::Cell { c, fg: [0; 3], bg: [0; 3], flags: 0 }).collect();
         Screen { cols, rows: (text.chars().count() / cols as usize) as u16, cells, ..Screen::default() }
+    }
+
+    /// One row as a terminal holds it: a character two cells wide has a second cell after it,
+    /// a space marked as that character's.
+    fn wide_row(text: &str) -> Screen {
+        let mut cells = Vec::new();
+        for c in text.chars() {
+            let wide = matches!(c as u32, 0x1100..=0x115f | 0x2e80..=0xa4cf | 0xac00..=0xd7a3 | 0xf900..=0xfaff | 0xff00..=0xff60 | 0x1f300..=0x1faff);
+            cells.push(wire::Cell { c, fg: [0; 3], bg: [0; 3], flags: if wide { wire::flags::WIDE } else { 0 } });
+            if wide {
+                cells.push(wire::Cell { c: ' ', fg: [0; 3], bg: [0; 3], flags: wire::flags::SPACER });
+            }
+        }
+        Screen { cols: cells.len() as u16, rows: 1, cells, ..Screen::default() }
+    }
+
+    #[test]
+    fn a_word_of_wide_characters_is_one_word() {
+        // Cells: 0-1 the first character, 2-3 the second, 4-5 the third, 6 a space, 7.. "ok".
+        let s = wide_row("\u{65e5}\u{672c}\u{8a9e} ok");
+        for col in 0..6 {
+            assert_eq!(word_at(&s, (col, 0)), ((0, 0), (5, 0)), "at column {col}");
+        }
+        assert_eq!(word_at(&s, (6, 0)), ((6, 0), (6, 0)));
+        assert_eq!(word_at(&s, (7, 0)), ((7, 0), (8, 0)));
+        // An emoji in a name: the name whole, from either of its cells and from the letters.
+        let s = wide_row("ls \u{1f600}x.txt a");
+        for col in 3..10 {
+            assert_eq!(word_at(&s, (col, 0)), ((3, 0), (9, 0)), "at column {col}");
+        }
+        // A word that ends in a wide character ends on its second cell.
+        let s = wide_row("a\u{65e5} b");
+        assert_eq!(word_at(&s, (0, 0)), ((0, 0), (2, 0)));
+        // A spacer after a wide space is no word, and the wide space still parts words.
+        let s = wide_row("a\u{3000}b");
+        assert_eq!(word_at(&s, (2, 0)), ((2, 0), (2, 0)));
+        assert_eq!(word_at(&s, (0, 0)), ((0, 0), (0, 0)));
     }
 
     #[test]
