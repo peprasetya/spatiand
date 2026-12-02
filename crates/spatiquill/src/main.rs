@@ -655,9 +655,9 @@ impl Quill {
                 let description = self.description(w);
                 self.app.describe(id, &description);
             }
-            Event::Key { key, code, pressed: true, text, modifiers, .. } => {
+            Event::Key { key, code, pressed: true, repeat, text, modifiers, .. } => {
                 self.typed_at = Instant::now();
-                self.key(w, key, code, text.unwrap_or_default(), modifiers);
+                self.key(w, key, code, text.unwrap_or_default(), modifiers, repeat);
             }
             // Files dragged here from anywhere in the room: their paths typed at the prompt, as
             // a terminal does (a folder's too); text, as it is.
@@ -930,7 +930,8 @@ impl Quill {
         }
     }
 
-    fn key(&mut self, w: usize, key: Key, code: u32, text: String, m: Modifiers) {
+    /// A key pressed, or (`repeat`) still held and repeating.
+    fn key(&mut self, w: usize, key: Key, code: u32, text: String, m: Modifiers, repeat: bool) {
         // On a layout that is not Latin, the Latin letter in the key's place: Control-C, -V,
         // Command-T and the rest work there too.
         let letter = match key {
@@ -960,7 +961,10 @@ impl Quill {
         }
         // New tab and close tab: Command-T and -W, Control-Shift-T and -W, and the left
         // Control-T where no full-screen program has it. See `keys::tab_chord`.
+        // Once for each press: a chord held down opened a tab, or closed one, for every repeat
+        // of the key -- some twenty-five shells a second, or every idle tab and then SpatiQuill.
         match keys::tab_chord(letter, m, alternate) {
+            Some(_) if repeat => return,
             Some(keys::TabChord::New) => {
                 if let Some(tab) = self.new_tab() {
                     let win = &mut self.wins[w];
@@ -982,6 +986,8 @@ impl Quill {
         // SpatiQuill's own chords, on a Mac's Command, Control and Shift together, or the logo
         // key. See `keys::own`.
         match keys::own(key, code, m) {
+            // A window, and a tab's move to another, once for each press, as the tabs' chords.
+            Some(keys::Own::Window | keys::Own::Away) if repeat => return,
             Some(keys::Own::Window) => {
                 self.new_window();
                 return;
