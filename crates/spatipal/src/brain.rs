@@ -298,7 +298,7 @@ fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn
     // Asked again once, when hemera failed before a word: an answer it broke off as it began, or
     // a kept connection it had closed -- seen once in some sixty asks of a test (2026-11-20).
     let mut asked_again = false;
-    for _ in 0..ROUNDS {
+    'rounds: for _ in 0..ROUNDS {
         if stopped() {
             break;
         }
@@ -443,6 +443,11 @@ fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn
         messages.push(answer.message());
         let mut pictures = Vec::new();
         for call in &answer.calls {
+            // Stopped while it was doing what it meant to: the rest of that is not done in the
+            // room (a window closed, keys pressed, after the wearer said stop).
+            if stopped() {
+                break 'rounds;
+            }
             if call.name == "hand_over" {
                 messages.push(json!({"role": "tool", "tool_call_id": call.id, "content": "You are the larger model already: answer."}));
                 continue;
@@ -1562,5 +1567,139 @@ fn code_said(before: &str) -> &'static str {
         "Kodenya ada di obrolan."
     } else {
         "The code is in the chat."
+    }
+}
+
+/// A stand-in for the model's server, and turns asked of the brain against it.
+#[cfg(test)]
+pub(crate) mod turns {
+    use super::*;
+    use std::io::{Read, Write};
+
+    /// A server on this machine that answers every request as a chat's answer is written: the
+    /// pieces `script` gives for the request's body, each after its pause in milliseconds. Its
+    /// address.
+    pub(crate) fn stand_in(script: impl Fn(&str) -> Vec<(u64, String)> + Send + Sync + 'static) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let script = Arc::new(script);
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let script = script.clone();
+                std::thread::spawn(move || {
+                    let mut stream = stream;
+                    let mut request = Vec::new();
+                    let mut buffer = [0u8; 4096];
+                    let body = loop {
+                        let Ok(n) = stream.read(&mut buffer) else { return };
+                        if n == 0 {
+                            return;
+                        }
+                        request.extend_from_slice(&buffer[..n]);
+                        let text = String::from_utf8_lossy(&request).to_string();
+                        if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                            let length = head.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0);
+                            if body.len() >= length {
+                                break body.to_string();
+                            }
+                        }
+                    };
+                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n");
+                    for (pause, piece) in script(&body) {
+                        std::thread::sleep(Duration::from_millis(pause));
+                        let event = json!({"choices": [{"delta": {"content": piece}}]});
+                        if stream.write_all(format!("data: {event}\n\n").as_bytes()).and_then(|_| stream.flush()).is_err() {
+                            return;
+                        }
+                    }
+                    let _ = stream.write_all(b"data: [DONE]\n\n");
+                });
+            }
+        });
+        address
+    }
+
+    /// A room that answers nothing: the window has gone.
+    fn no_room() -> Room {
+        Room { ask: channel().0, wake: Arc::new(|| {}) }
+    }
+
+    /// A turn asked of the server at `server`, with no larger model to decide for.
+    fn turn(text: &str, server: &str) -> Turn {
+        let mut ai = AiSettings::default();
+        ai.hemera = server.into();
+        ai.models.everyday = "a-small-model".into();
+        ai.models.larger = String::new();
+        Turn { number: 0, text: text.into(), history: Vec::new(), look: false, settings: Settings::default(), ai, appearance: None, looks: String::new(), ended: None }
+    }
+
+    /// What the brain tells of the turns, until one is done: its number and its answer.
+    fn until_done(told: &Receiver<(u64, Told)>) -> (u64, String) {
+        loop {
+            match told.recv_timeout(Duration::from_secs(10)) {
+                Ok((number, Told::Done(said))) => return (number, said.text),
+                Ok((_, Told::Trouble(why))) => panic!("trouble: {why}"),
+                Ok(_) => {}
+                Err(_) => panic!("no answer came"),
+            }
+        }
+    }
+
+    /// Wait for the first words of turn `turn`.
+    fn until_begun(told: &Receiver<(u64, Told)>, turn: u64) {
+        loop {
+            match told.recv_timeout(Duration::from_secs(10)) {
+                Ok((number, Told::Text(_))) if number == turn => return,
+                Ok(_) => {}
+                Err(_) => panic!("the answer never began"),
+            }
+        }
+    }
+
+    #[test]
+    fn asked_over_an_answer_the_new_question_gets_its_own_answer() {
+        let server = stand_in(|body| if body.contains("the first question") { (0..60).map(|i| (25, format!("Old {i}. "))).collect() } else { vec![(0, "The new answer.".to_string())] });
+        let (tell, told) = channel();
+        let brain = Brain::start(no_room(), Voice::silent(), tell);
+        let first = brain.ask(turn("the first question", &server)).unwrap();
+        // The old answer is coming...
+        until_begun(&told, first);
+        // ...and the wearer asks something else: the window stops it and asks, one after the other.
+        brain.stop();
+        let second = brain.ask(turn("another question", &server)).unwrap();
+        assert_ne!(first, second);
+        // Whatever the brain still says of the first is marked as the first's, which the window
+        // has let go of; the second is done with its own answer.
+        let (number, answer) = loop {
+            let (number, answer) = until_done(&told);
+            if number != first {
+                break (number, answer);
+            }
+        };
+        assert_eq!((number, answer.as_str()), (second, "The new answer."));
+    }
+
+    #[test]
+    fn a_stopped_answer_says_nothing_more() {
+        // Half a sentence, and then the rest a while later.
+        let server = stand_in(|_| vec![(0, "The capital of".to_string()), (400, " France is Paris. And more.".to_string())]);
+        let (tell, told) = channel();
+        let voice = Voice::unheard(true);
+        let brain = Brain::start(no_room(), voice.clone(), tell);
+        let asked = brain.ask(turn("what is the capital of France?", &server)).unwrap();
+        until_begun(&told, asked);
+        // Stop, as the window does it: the brain before the voice.
+        brain.stop();
+        voice.hush();
+        std::thread::sleep(Duration::from_millis(800));
+        // Not the words that had come short of a sentence's end, nor the rest.
+        assert_eq!(voice.lately_said(), "");
+        // Not stopped, it says all of it.
+        let (tell, told) = channel();
+        let voice = Voice::unheard(true);
+        let brain = Brain::start(no_room(), voice.clone(), tell);
+        brain.ask(turn("what is the capital of France?", &server)).unwrap();
+        assert_eq!(until_done(&told).1, "The capital of France is Paris. And more.");
+        assert_eq!(voice.lately_said(), "The capital of France is Paris. And more.");
     }
 }

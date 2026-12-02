@@ -246,13 +246,20 @@ impl Voice {
     /// A voice that says nothing and plays nothing: for tests.
     #[cfg(test)]
     pub fn silent() -> Voice {
+        Voice::unheard(false)
+    }
+
+    /// A voice that plays nothing, for tests: with `spoken`, what it is asked to say is still
+    /// noted ([`Voice::lately_said`]).
+    #[cfg(test)]
+    pub fn unheard(spoken: bool) -> Voice {
         let (lines, _) = channel::<Line>();
         let (sounds, _) = channel::<Sound>();
         let shared = Arc::new(Shared {
             quiet_at: AtomicU64::new(0),
             epoch: Instant::now(),
             thinking: AtomicBool::new(false),
-            spoken: AtomicBool::new(false),
+            spoken: AtomicBool::new(spoken),
             waiting: AtomicU64::new(0),
             voice: Mutex::new(Spoken::default()),
             hemera: Mutex::new(Hemera::new("http://localhost:9")),
