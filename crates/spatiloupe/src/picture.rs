@@ -573,9 +573,50 @@ fn fonts() -> std::sync::Arc<resvg::usvg::fontdb::Database> {
             } else {
                 fonts.load_system_fonts();
             }
+            settle_families(&mut fonts);
             std::sync::Arc::new(fonts)
         })
         .clone()
+}
+
+/// A family the machine has for each kind a drawing may ask for by kind alone.
+///
+/// fontdb's names for them are Windows' -- "Times New Roman", "Arial", "Courier New", "Comic
+/// Sans MS", "Impact" -- and a drawing whose text names no family, or one the machine has not
+/// got, is set in the serif: on a machine without that very family its text was not drawn at all
+/// (GitHub's runner, 2026-12-02, and any Linux without Microsoft's fonts or an alias for them
+/// that fontdb reads). Where a kind's named family is there nothing is changed.
+fn settle_families(db: &mut resvg::usvg::fontdb::Database) {
+    use resvg::usvg::fontdb::{Database, Family};
+    let has = |db: &Database, name: &str| db.faces().any(|f| f.families.iter().any(|(n, _)| n == name));
+    let first = |db: &Database, names: &[&str]| names.iter().find(|n| has(db, n)).map(|n| n.to_string());
+    let any = |db: &Database, mono: bool| db.faces().find(|f| f.monospaced == mono).and_then(|f| f.families.first().map(|(n, _)| n.clone()));
+    const SERIF: &[&str] = &["Noto Serif", "DejaVu Serif", "Liberation Serif", "Times", "Roboto Serif"];
+    const SANS: &[&str] = &["Noto Sans", "Open Sans", "DejaVu Sans", "Liberation Sans", "Helvetica", "Roboto"];
+    const MONO: &[&str] = &["Noto Sans Mono", "DejaVu Sans Mono", "Liberation Mono", "Menlo", "SF Mono", "Roboto Mono"];
+    if !has(db, &db.family_name(&Family::SansSerif).to_string()) {
+        if let Some(name) = first(db, SANS).or_else(|| any(db, false)) {
+            db.set_sans_serif_family(name);
+        }
+    }
+    if !has(db, &db.family_name(&Family::Serif).to_string()) {
+        let sans = db.family_name(&Family::SansSerif).to_string();
+        db.set_serif_family(first(db, SERIF).unwrap_or(sans));
+    }
+    if !has(db, &db.family_name(&Family::Monospace).to_string()) {
+        if let Some(name) = first(db, MONO).or_else(|| any(db, true)) {
+            db.set_monospace_family(name);
+        }
+    }
+    for kind in [Family::Cursive, Family::Fantasy] {
+        if !has(db, &db.family_name(&kind).to_string()) {
+            let sans = db.family_name(&Family::SansSerif).to_string();
+            match kind {
+                Family::Cursive => db.set_cursive_family(sans),
+                _ => db.set_fantasy_family(sans),
+            }
+        }
+    }
 }
 
 /// How a drawing is read: with the machine's fonts, and the pictures it names from its own
@@ -838,6 +879,26 @@ mod tests {
     fn drawn_ink(svg: &str, folder: &Path) -> Option<[u8; 4]> {
         let picture = drawn(svg.as_bytes(), 64, Some(folder)).unwrap();
         picture.rgba.chunks_exact(4).find(|p| p[3] > 0).map(|p| [p[0], p[1], p[2], p[3]])
+    }
+
+    /// With only a family nobody's drawing names, every kind is still a family that is there.
+    #[test]
+    fn every_kind_of_family_is_one_the_machine_has() {
+        use resvg::usvg::fontdb::{Database, Family, Query};
+        let mut db = Database::new();
+        db.load_system_fonts();
+        // What a machine without Windows' fonts has: those taken out.
+        let theirs: Vec<_> = db.faces().filter(|f| f.families.iter().any(|(n, _)| ["Times New Roman", "Arial", "Courier New", "Comic Sans MS", "Impact"].contains(&n.as_str()))).map(|f| f.id).collect();
+        for id in theirs {
+            db.remove_face(id);
+        }
+        if db.is_empty() {
+            return;
+        }
+        settle_families(&mut db);
+        for kind in [Family::Serif, Family::SansSerif, Family::Monospace, Family::Cursive, Family::Fantasy] {
+            assert!(db.query(&Query { families: &[kind], ..Query::default() }).is_some(), "{kind:?}");
+        }
     }
 
     #[test]

@@ -534,8 +534,16 @@ mod tests {
             let mut width = |f: Face| measure(&mut fonts, "Illuminated minimum", 20.0, &f).0;
             (width(face(Typeface::SansSerif, false, false)), width(face(Typeface::Monospace, false, false)), width(face(Typeface::SansSerif, true, false)))
         };
-        // A monospaced font gives the narrow letters as much room as the wide; bold is wider.
-        assert!(mono > sans * 1.1, "{mono} {sans}");
+        // A monospaced font gives the narrow letters as much room as the wide (how much wider
+        // than the sans serif that makes a line depends on the two families a machine has);
+        // bold is wider.
+        assert_ne!(mono, sans);
+        let (narrow, wide) = {
+            let mut fonts = fonts();
+            let mut width = |words: &str| measure(&mut fonts, words, 20.0, &face(Typeface::Monospace, false, false)).0;
+            (width("iiiiiiiiiiiiiiii"), width("mmmmmmmmmmmmmmmm"))
+        };
+        assert!((narrow - wide).abs() * 8.0 < wide, "{narrow} {wide}");
         assert!(bold > sans * 1.02, "{bold} {sans}");
         // Italic is slanted: painted, it is not the upright letter.
         let (upright, _) = inked("l", 40.0, face(Typeface::SansSerif, false, false), (60, 60), 0);

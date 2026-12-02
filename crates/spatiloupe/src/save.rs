@@ -700,6 +700,36 @@ pub(crate) mod pictures {
         path
     }
 
+    /// Whether this build reads the fixture `name` at all: an AVIF or a JPEG XL is read only
+    /// where FFmpeg has a decoder for it. Spatiand's own FFmpeg has no AV1 decoder of its own
+    /// (the owner's choice, 2026-10-22: AV1 where the hardware decodes it) and is built without
+    /// libjxl, so with it an AVIF is read only where the GPU decodes AV1 and a JPEG XL nowhere
+    /// -- a gap in what SpatiLoupe opens, found 2026-12-02, not a fault of the tests; the
+    /// system's FFmpeg on a developer's machine has both. A test passes over such a fixture
+    /// where this says no, and says so; every other fixture is always tried.
+    pub fn read_here(name: &str) -> bool {
+        let probe = match name.rsplit_once('.').map(|(_, e)| e) {
+            Some("avif") => "pattern.avif",
+            Some("jxl") => "pattern.jxl",
+            _ => return true,
+        };
+        static HERE: std::sync::OnceLock<[bool; 2]> = std::sync::OnceLock::new();
+        let here = HERE.get_or_init(|| {
+            let dir = std::env::temp_dir().join(format!("spatiloupe-reads-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let read = ["pattern.avif", "pattern.jxl"].map(|n| {
+                let read = spatiand_media::still::whole_file(&put(&dir, n)).is_some();
+                if !read {
+                    eprintln!("this FFmpeg does not decode {n}: fixtures of its kind are passed over");
+                }
+                read
+            });
+            let _ = std::fs::remove_dir_all(&dir);
+            read
+        });
+        here[(probe == "pattern.jxl") as usize]
+    }
+
     pub fn near(a: [u8; 3], b: [u8; 3], by: i32) -> bool {
         (0..3).all(|c| (a[c] as i32 - b[c] as i32).abs() <= by)
     }
@@ -737,6 +767,9 @@ mod copies {
             ("pattern.jp2", (480, 360), Area::new(280.0, 190.0, 440.0, 290.0), upright),
         ];
         for (name, (w, h), area, was) in cases {
+            if !pictures::read_here(name) {
+                continue;
+            }
             // Each in a folder of its own: pattern.avif and pattern.jxl would both be "pattern (edited).jpg".
             let own = dir.join(name.replace('.', "-"));
             std::fs::create_dir_all(&own).unwrap();
