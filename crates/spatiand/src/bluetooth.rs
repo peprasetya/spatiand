@@ -445,7 +445,12 @@ mod tests {
     }
 
     /// A platform's Bluetooth that answers at once, as the Beam Pro's does through its app.
-    struct Phone;
+    /// `.0`: whether something was done. The word of what stands in the way of asking is said
+    /// only before that, as a platform's is no longer said once the wearer has let it ask: the
+    /// state read after an action would otherwise put "asked" over what the action came to, in
+    /// the same tick where the machine is slow (GitHub's runner, 2026-12-02).
+    #[derive(Default)]
+    struct Phone(bool);
 
     fn row(label: &str, address: &str, connected: bool) -> DeviceRow {
         DeviceRow { label: label.into(), address: address.into(), kind: String::new(), connected, battery: None }
@@ -454,10 +459,11 @@ mod tests {
     impl Adapter for Phone {
         fn read_state(&mut self) -> (Option<bool>, Vec<DeviceRow>, Option<String>) {
             let devices = vec![row("zed", "00:00:00:00:00:01", false), row("Keys", "00:00:00:00:00:02", true), row("amp", "00:00:00:00:00:03", false)];
-            (Some(true), devices, Some("asked".into()))
+            (Some(true), devices, (!self.0).then(|| "asked".into()))
         }
 
         fn perform(&mut self, action: &BluetoothAction, label: &str) -> String {
+            self.0 = true;
             format!("did {action:?} to {label}")
         }
     }
@@ -478,7 +484,7 @@ mod tests {
 
     #[test]
     fn a_platforms_bluetooth_fills_the_same_page_connected_first() {
-        let mut devices = Devices::start_with(Phone, || Added::Opened(String::new()));
+        let mut devices = Devices::start_with(Phone::default(), || Added::Opened(String::new()));
         let mut shell = Shell::new(Vec::new(), spatiand_shell::DesktopPanels::ALL, true);
         devices.refresh();
         settle(&mut devices, &mut shell, |v| !v.devices.is_empty());
@@ -494,13 +500,13 @@ mod tests {
     #[test]
     fn adding_a_device_is_the_platforms_own_page_or_its_word_why_not() {
         let mut shell = Shell::new(Vec::new(), spatiand_shell::DesktopPanels::ALL, true);
-        let mut opened = Devices::start_with(Phone, || Added::Opened(String::new()));
+        let mut opened = Devices::start_with(Phone::default(), || Added::Opened(String::new()));
         opened.act(BluetoothAction::Add);
         assert_eq!(opened.tick(&mut shell), None);
-        let mut wizard = Devices::start_with(Phone, || Added::Wizard("pair-wizard".into()));
+        let mut wizard = Devices::start_with(Phone::default(), || Added::Wizard("pair-wizard".into()));
         wizard.act(BluetoothAction::Add);
         assert_eq!(wizard.tick(&mut shell).as_deref(), Some("pair-wizard"));
-        let mut none = Devices::start_with(Phone, || Added::Not("No way to pair here.".into()));
+        let mut none = Devices::start_with(Phone::default(), || Added::Not("No way to pair here.".into()));
         none.act(BluetoothAction::Add);
         none.tick(&mut shell);
         assert_eq!(none.view.note, "No way to pair here.");
