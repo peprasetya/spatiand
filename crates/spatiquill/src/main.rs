@@ -329,7 +329,14 @@ impl Quill {
             let _ = tab.child.kill();
             let _ = tab.child.wait();
         }
+        // On its way to another window, or held by the pointer: it is going nowhere now.
+        if self.in_flight.is_some_and(|(t, ..)| t == id) {
+            self.in_flight = None;
+        }
         for win in &mut self.wins {
+            if win.drag.as_ref().is_some_and(|d| d.tab == id) {
+                win.drag = None;
+            }
             if let Some(at) = win.tabs.iter().position(|&t| t == id) {
                 win.tabs.remove(at);
                 if win.active > at || win.active >= win.tabs.len() {
@@ -415,7 +422,13 @@ impl Quill {
     }
 
     /// Move a tab from wherever it is to `to`, at `place` on its bar.
+    /// A tab that has gone meanwhile (its shell ended while it was on its way) is not moved:
+    /// a window holding a tab that is no more had nothing to show and fell over when clicked.
     fn move_tab(&mut self, tab: u64, to: WindowId, place: Option<usize>) {
+        if !self.tabs.contains_key(&tab) {
+            self.close_empty_windows();
+            return;
+        }
         // Not into a window asking whether to close: a yes would end what runs in a tab it
         // never named. The tab stays where it is.
         if self.win(to).is_some_and(|w| w.asking.is_some()) {
@@ -810,7 +823,7 @@ impl Quill {
                     // Not where the program has the mouse: the press is its own there.
                     self.wins[w].held = (!mouse).then(|| (Instant::now(), (x, y)));
                     let right = self.right_half(w, x);
-                    let t = self.tabs.get_mut(&tab).unwrap();
+                    let Some(t) = self.tabs.get_mut(&tab) else { return };
                     if mouse {
                         t.tell(&ToTab::Mouse { button: 0, pressed: true, motion: false, col: cell.0, row: cell.1 });
                         self.wins[w].mouse_cell = Some(cell);
@@ -844,8 +857,8 @@ impl Quill {
             let Some(tab) = self.active_tab(w) else { return };
             // Let go of off the terminal: where the drag last was, not its top left corner.
             let cell = self.cell_at(w, x, y).or(self.wins[w].mouse_cell).unwrap_or((0, 0));
-            let mouse = self.tabs.get(&tab).is_some_and(|t| t.screen.mouse);
-            let t = self.tabs.get_mut(&tab).unwrap();
+            let Some(t) = self.tabs.get_mut(&tab) else { return };
+            let mouse = t.screen.mouse;
             if mouse {
                 t.tell(&ToTab::Mouse { button: 0, pressed: false, motion: false, col: cell.0, row: cell.1 });
             } else if let Some((start, end)) = self.wins[w].selecting.take() {
@@ -1291,7 +1304,7 @@ impl Quill {
                 if at.elapsed() >= Duration::from_millis(600) {
                     self.in_flight = None;
                     let alone = self.win(from).is_some_and(|w| w.tabs.len() <= 1);
-                    if !alone {
+                    if !alone && self.tabs.contains_key(&tab) {
                         let new = self.open_window(Vec::new());
                         self.move_tab(tab, new, None);
                     }
