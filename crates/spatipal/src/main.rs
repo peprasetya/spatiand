@@ -209,10 +209,20 @@ impl Pal {
         self.window = Some(window);
         self.ready = false;
         self.dirty = true;
-        self.chats = store::chats_with(&self.settings.pal);
         // The chat that was open stays open, wherever the list now puts it.
-        let kept = self.current.take().filter(|id| self.chats.iter().any(|c| &c.id == id));
-        self.current = kept.or_else(|| self.chats.first().map(|c| c.id.clone()));
+        self.read_chats_again();
+        if self.current.is_none() {
+            self.current = self.chats.first().map(|c| c.id.clone());
+        }
+    }
+
+    /// The list of chats read again from the folder: what other machines began or went on in
+    /// since is in it. See [`chats_read_again`] for what becomes of the one open.
+    fn read_chats_again(&mut self) {
+        let read = store::chats_with(&self.settings.pal);
+        let (chats, current) = chats_read_again(std::mem::take(&mut self.chats), read, self.current.take());
+        self.chats = chats;
+        self.current = current;
     }
 
     fn close_window(&mut self) {
@@ -303,11 +313,16 @@ impl Pal {
     /// ago or less -- never, with Never -- and else in a new chat. With none open, the latest by
     /// when it was changed, if it is recent enough.
     fn chat_for_turn(&mut self, spoken: Option<bool>) -> usize {
+        // None open (a voice turn with no window since it started, the open chat deleted): the
+        // list is as it was read then, and the last chat may be another machine's since.
+        if self.current_index().is_none() {
+            self.read_chats_again();
+        }
         let i = match chat_to_go_on(&self.chats, self.current_index(), spoken, self.settings.continue_hours, store::now()) {
             Some(i) => i,
             None => {
-                self.chats.insert(0, Chat { pal: self.settings.pal.clone(), ..Chat::new() });
-                0
+                let id = begin_chat(&mut self.chats, &self.settings.pal);
+                self.chats.iter().position(|c| c.id == id).unwrap_or(0)
             }
         };
         self.current = Some(self.chats[i].id.clone());
@@ -380,14 +395,20 @@ impl Pal {
         }
         match self.chats.iter_mut().find(|c| c.id == chat) {
             Some(chat) => {
+                // Gone on in on another machine while this answer came: added to that, not
+                // saved over it.
+                if chat.take_newer(Chat::load(&chat.id)) {
+                    log::info!("chat {} changed elsewhere while its answer came: taken as its file has it", chat.id);
+                }
                 chat.said.push(said);
                 chat.updated = store::now();
                 if let Err(e) = chat.save() {
                     log::warn!("the chat could not be kept: {e}");
                 }
             }
-            None => log::info!("an answer for a chat since forgotten: not kept"),
+            None => return log::info!("an answer for a chat since forgotten: not kept"),
         }
+        to_top(&mut self.chats, chat);
     }
 
     /// Ask the brain. `spoken`: when the wearer stopped speaking, and whether it followed on in
@@ -407,9 +428,8 @@ impl Pal {
         let chat_id = self.chats[i].id.clone();
         // Gone on with on another machine meanwhile (the folder is synchronised): that is the
         // chat, not what this one remembers of it, which would be saved over it.
-        if let Some(disk) = Chat::load(&chat_id).filter(|disk| self.chats[i].older_than(disk)) {
+        if self.chats[i].take_newer(Chat::load(&chat_id)) {
             log::info!("chat {chat_id} changed elsewhere: taken as its file has it");
-            self.chats[i] = disk;
         }
         let history = self.chats[i].said.clone();
         let chat = &mut self.chats[i];
@@ -421,6 +441,8 @@ impl Pal {
         if let Err(e) = chat.save() {
             log::warn!("the chat could not be kept: {e}");
         }
+        // The chat just talked in is the most recent: at the top, as the list read again has it.
+        to_top(&mut self.chats, &chat_id);
         let looks = self.pack.note();
         let turn = Turn { number: 0, text, history, look: std::mem::take(&mut self.look), settings: self.settings.clone(), ai: self.pal_ai(), appearance: self.appearance(), looks, ended };
         self.answering = self.brain.ask(turn).map(|turn| Answering { turn, chat: chat_id, ..Default::default() });
@@ -523,11 +545,7 @@ impl Pal {
     fn want(&mut self, want: Want) {
         match want {
             Want::Ask(text) => self.ask(text, None),
-            Want::NewChat => {
-                let chat = Chat { pal: self.settings.pal.clone(), ..Chat::new() };
-                self.current = Some(chat.id.clone());
-                self.chats.insert(0, chat);
-            }
+            Want::NewChat => self.current = Some(begin_chat(&mut self.chats, &self.settings.pal)),
             Want::OpenChat(i) => {
                 if let Some(c) = self.chats.get(i) {
                     self.current = Some(c.id.clone());
@@ -1213,9 +1231,102 @@ fn chat_to_go_on(chats: &[Chat], open: Option<usize>, spoken: Option<bool>, cont
     }
 }
 
+/// The list of chats read again from the folder (`read`) in place of the one held, and the chat
+/// open after it. A chat begun here and not kept yet (nothing said in it) is not in the folder:
+/// it stays, at the top, if it is the open one. The open chat stays the open one if it is still
+/// there; one that has gone (deleted on another machine) leaves none open.
+fn chats_read_again(held: Vec<Chat>, mut read: Vec<Chat>, current: Option<String>) -> (Vec<Chat>, Option<String>) {
+    let Some(id) = current else { return (read, None) };
+    if read.iter().any(|c| c.id == id) {
+        return (read, Some(id));
+    }
+    match held.into_iter().find(|c| c.id == id) {
+        Some(unkept) if unkept.said.is_empty() => {
+            read.insert(0, unkept);
+            (read, Some(id))
+        }
+        _ => (read, None),
+    }
+}
+
+/// A new chat with the pal `pal`, at the top of `chats`: its id. One begun and never used is
+/// that chat, not one more -- "+" pressed twice was two rows of "New chat".
+fn begin_chat(chats: &mut Vec<Chat>, pal: &str) -> String {
+    if let Some(unused) = chats.iter().find(|c| c.said.is_empty()) {
+        return unused.id.clone();
+    }
+    let chat = Chat { pal: pal.to_string(), ..Chat::new() };
+    let id = chat.id.clone();
+    chats.insert(0, chat);
+    id
+}
+
+/// The chat `id` moved to the top of the list: it is the one changed last. Under a chat begun
+/// and not used yet, which stays first, as the list read again has it.
+fn to_top(chats: &mut Vec<Chat>, id: &str) {
+    let top = chats.iter().take_while(|c| c.said.is_empty() && c.id != id).count();
+    if let Some(i) = chats.iter().position(|c| c.id == id).filter(|&i| i > top) {
+        let chat = chats.remove(i);
+        chats.insert(top, chat);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_open_chat_is_the_same_chat_after_the_list_is_read_again() {
+        let said = |text: &str| store::Said { role: "user".into(), text: text.into(), ..Default::default() };
+        let kept = |id: &str| Chat { id: id.into(), title: id.to_uppercase(), said: vec![said(id)], ..Default::default() };
+        let ids = |chats: &[Chat]| chats.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
+        // Chats a and b kept; "+": a chat not kept yet, at the top; then a opened (the third row).
+        let mut held = vec![kept("b"), kept("a")];
+        let unkept = begin_chat(&mut held, "");
+        assert_eq!(ids(&held), [unkept.as_str(), "b", "a"]);
+        // The window closed and opened: the list is read again, without the chat never kept.
+        // The open chat is a still -- it was kept as a place in the list, the third of two.
+        let (chats, current) = chats_read_again(held.clone(), vec![kept("b"), kept("a")], Some("a".into()));
+        assert_eq!((ids(&chats), current.as_deref()), (vec!["b".to_string(), "a".to_string()], Some("a")));
+        // An unkept chat that is the open one is kept through it, at the top.
+        let (chats, current) = chats_read_again(held.clone(), vec![kept("b"), kept("a")], Some(unkept.clone()));
+        assert_eq!((ids(&chats), current), (vec![unkept.clone(), "b".into(), "a".into()], Some(unkept.clone())));
+        // "+" twice is one new chat, not two rows; with something said in it, the next is new.
+        let mut chats = chats;
+        assert_eq!(begin_chat(&mut chats, ""), unkept);
+        assert_eq!(chats.len(), 3);
+        chats[0].said.push(said("hello"));
+        assert_ne!(begin_chat(&mut chats, "mira"), unkept);
+        assert_eq!((chats.len(), chats[0].pal.as_str()), (4, "mira"));
+        // The open chat deleted on another machine: none is open. Another machine's new chat is
+        // in the list read again.
+        let (chats, current) = chats_read_again(held.clone(), vec![kept("c"), kept("b")], Some("a".into()));
+        assert_eq!((ids(&chats), current), (vec!["c".to_string(), "b".to_string()], None));
+        let (chats, current) = chats_read_again(held, vec![kept("c")], None);
+        assert_eq!((ids(&chats), current), (vec!["c".to_string()], None));
+    }
+
+    #[test]
+    fn a_chat_just_talked_in_is_at_the_top() {
+        let said = || vec![store::Said::default()];
+        let mut chats: Vec<Chat> = ["a", "b", "c"].iter().map(|id| Chat { id: id.to_string(), said: said(), ..Default::default() }).collect();
+        to_top(&mut chats, "c");
+        assert_eq!(chats.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["c", "a", "b"]);
+        to_top(&mut chats, "c");
+        to_top(&mut chats, "gone");
+        assert_eq!(chats.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["c", "a", "b"]);
+        // An answer that ends in another chat while a new one, not used yet, is open: the new
+        // one stays first (the list jumped under the pointer, and "+" made one more), and is
+        // still the chat "+" gives.
+        let mut chats = vec![Chat { id: "new".into(), ..Default::default() }, Chat { id: "x".into(), said: said(), ..Default::default() }, Chat { id: "y".into(), said: said(), ..Default::default() }];
+        to_top(&mut chats, "y");
+        assert_eq!(chats.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["new", "y", "x"]);
+        assert_eq!(begin_chat(&mut chats, ""), "new");
+        // Talked in, the new chat is a chat as any other.
+        chats[0].said = said();
+        to_top(&mut chats, "x");
+        assert_eq!(chats.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["x", "new", "y"]);
+    }
 
     #[test]
     fn a_conversation_goes_on_in_the_last_chat_only_while_it_is_recent() {

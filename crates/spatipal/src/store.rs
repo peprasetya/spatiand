@@ -196,6 +196,20 @@ impl Chat {
         other.said.len() > self.said.len() || other.updated > self.updated
     }
 
+    /// Taken as its file has it now (`disk`, from [`Chat::load`]) when that is newer -- another
+    /// machine went on in it since it was read or written here: to be done before anything is
+    /// added to it, a question or its answer, or the whole of it written from here would save
+    /// over what that machine added. Whether it was taken.
+    pub fn take_newer(&mut self, disk: Option<Chat>) -> bool {
+        match disk {
+            Some(disk) if self.older_than(&disk) => {
+                *self = disk;
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn forget(&self) {
         let _ = std::fs::remove_file(folder().join("chats").join(format!("{}.json", self.id)));
     }
@@ -297,6 +311,13 @@ mod tests {
         assert!(here.older_than(&Chat { said: said(4), updated: 90, ..here.clone() }));
         assert!(here.older_than(&Chat { updated: 101, ..here.clone() }));
         assert!(!here.older_than(&here.clone()));
+        // Before a turn is added -- the question, and the answer when it has come -- the newer
+        // one is the chat; the same, an older one or no file leave it as it is held.
+        let mut held = here.clone();
+        assert!(!held.take_newer(None) && !held.take_newer(Some(here.clone())));
+        assert!(!held.take_newer(Some(Chat { said: said(1), updated: 50, ..here.clone() })));
+        assert!(held.take_newer(Some(Chat { said: said(4), updated: 120, ..here.clone() })));
+        assert_eq!((held.said.len(), held.updated), (4, 120));
     }
 
     #[test]
