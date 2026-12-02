@@ -1,0 +1,256 @@
+---
+title: Install on a Steam Deck, an XREAL Beam Pro, a Mac or Linux
+description: Installing Spatiand on a Steam Deck, an XREAL Beam Pro and a Mac from the packages on GitHub, or from the source; setting up a host on another computer; building SpatiMesh; and hemera for the AI functions. Technical, and honest about what was tried.
+path: install/
+nav: install
+---
+<section class="page-head"><div class="wrap">
+  <span class="eyebrow">Install</span>
+  <h1>Getting it <span class="grad">onto your face.</span></h1>
+  <p class="lede">This is the technical part. Spatiand is early: each of the three systems has a package to download, made on its author's machines and tried on nobody else's. Read the first section before you begin.</p>
+</div></section>
+
+<div class="wrap doc">
+<aside aria-label="On this page">
+  <a href="#first">Before you begin</a><a href="#need">What you need</a><a href="#ai-help">Install with an AI</a><a href="#deck">Steam Deck</a><a href="#linux">Other Linux</a><a href="#beam">XREAL Beam Pro</a><a href="#mac">Mac</a><a href="#host">A host computer</a><a href="#spatimesh">SpatiMesh</a><a href="#openxr">OpenXR</a><a href="#worlds">SpatiWorld, SpatiQuake</a><a href="#hemera">hemera, for AI</a><a href="#wrong">When it goes wrong</a>
+</aside>
+<div>
+
+<section id="first">
+  <div class="honest">
+    <span class="eyebrow">Before you begin</span>
+    <h2>It works for me. It may not work for you.</h2>
+    <p>One person built Spatiand, on one set of hardware, and uses it daily. The project is large — a compositor, a head tracker, a spatial sound engine, a remote-application link, an OpenXR runtime, a Chromium build and seven applications — and a great deal of it has run only on that hardware or in headless tests.</p>
+    <ul class="ticks">
+      <li><b>Expect to fix things.</b> A different kernel, GPU, cable or pair of glasses may need a change that nobody has made yet.</li>
+      <li><b>Testers are wanted.</b> If you try it, <a href="/testers/">what you find is the most useful thing you could give</a>.</li>
+      <li><b>Use an AI coding assistant.</b> The whole project was written by one, under direction. Its documents and comments are written to be read by one. That is the suggested way to install and adapt it.</li>
+      <li><b>Nothing here is a product.</b> No warranty, no support desk. MIT licence for Spatiand's own code.</li>
+    </ul>
+  </div>
+</section>
+
+<section id="need">
+  <h2>What you need</h2><hr class="rule">
+  <div class="table-wrap glass"><table>
+    <tr><th>To</th><th>You need</th><th>State</th></tr>
+    <tr><td>See the room at all</td><td>XREAL Air glasses (first generation is the only one tested) and a USB-C cable <strong>that carries video</strong></td><td><span class="pill ok"><i></i>Required</span></td></tr>
+    <tr><td>Run it on a Steam Deck</td><td>A Deck (LCD tested), SteamOS 3.8, a password set for the user (<code>passwd</code> in Konsole)</td><td><span class="pill ok"><i></i>Packaged</span></td></tr>
+    <tr><td>Run it on a Beam Pro</td><td>XREAL Beam Pro (X4000, Android 14); a computer with adb, once, to switch XREAL's Nebula off</td><td><span class="pill ok"><i></i>Packaged</span></td></tr>
+    <tr><td>Run it on a Mac</td><td>Apple silicon, macOS 14 or newer (tested on 27). Intel: from the source, with Xcode's command-line tools and Rust</td><td><span class="pill ok"><i></i>Packaged</span></td></tr>
+    <tr><td>Use applications from another computer</td><td>A Linux machine with a GPU that encodes video (VA-API), or a Mac</td><td><span class="pill part"><i></i>Optional, from source</span></td></tr>
+    <tr><td>Dictation, SpatiPal, Live Text</td><td><a href="#hemera">hemera</a> on a machine of yours</td><td><span class="pill part"><i></i>Optional</span></td></tr>
+  </table></div>
+  <p class="small muted" style="margin-top:12px">The full list of hardware it was built and tested on is under <a href="/systems/#hardware">Systems</a>.</p>
+</section>
+
+<section id="ai-help">
+  <h2>Install with an AI beside you</h2><hr class="rule">
+  <p>Clone the source, open it in a coding assistant that can run commands (Claude Code is what built it), and tell it what you have. Something like this:</p>
+<pre><code>git clone https://github.com/peprasetya/spatiand
+cd spatiand</code></pre>
+<pre><code>Read README.md, CLAUDE.md, docs/install.md and docs/state.md.
+I have a [Steam Deck OLED / Beam Pro / Mac / PC with ...] and [XREAL Air 2] glasses.
+Tell me what is known to work on this hardware and what has never been tried,
+then build and install Spatiand here. Stop and ask before anything that
+needs my password or changes the system outside my home folder.</code></pre>
+  <p>The repository's <code>CLAUDE.md</code> holds the rules the project is built by, and <code>docs/</code> says what was measured, what was decided and why. An assistant that has read them will make changes that fit. When it fixes something for your hardware, <a href="/testers/">send the fix back</a>.</p>
+</section>
+
+<section id="deck">
+  <h2>Steam Deck</h2><hr class="rule">
+  <div class="note"><p><strong>A release is a snapshot.</strong> The <a href="https://github.com/peprasetya/spatiand/releases/latest">newest one on GitHub</a> is the project as it stood on its date, with packages for the Deck, the Beam Pro and the Mac. What this site describes may be newer than it: build from the source (below) for the current state.</p></div>
+  <h3>From a release</h3>
+  <ol class="steps">
+    <li>In desktop mode, download a release from <a href="https://github.com/peprasetya/spatiand/releases">GitHub</a> and unpack it anywhere (in Dolphin: right-click, Extract, Extract archive here).</li>
+    <li>Double-click <strong>Install Spatiand</strong>. KDE asks once whether to run it. A terminal window says what it does.</li>
+    <li>Type your password when asked. It is needed once, to add “Spatial Mode” to the sessions at the login screen.</li>
+    <li>Plug the glasses in <em>before</em> starting. Then double-click <strong>Go To Spatiand</strong> on the desktop, or log out and choose <strong>Spatial Mode</strong>.</li>
+  </ol>
+  <h3>What the installer does</h3>
+  <div class="table-wrap glass"><table>
+    <tr><td><code>~/.local/share/spatiand/release</code></td><td>The programs: the room, the seven applications, the file chooser, the storage service, and the libraries SteamOS lacks</td></tr>
+    <tr><td>The application menu, under Spatiand</td><td>The applications, to run on the desktop without glasses, and a Dictation switch</td></tr>
+    <tr><td><code>~/.config/autostart/spatikey-desktop.desktop</code></td><td>SpatiKey's service, started with the desktop, so that passwords can be filled there too. It holds nothing until you make a vault</td></tr>
+    <tr><td>“Go To Spatiand”</td><td>On the desktop and in the menu</td></tr>
+    <tr><td><code>/usr/local/bin/spatiand-session</code><br><code>/usr/share/wayland-sessions/spatiand.desktop</code></td><td>Spatial Mode at the login screen. The only things outside your home, and the reason for the password</td></tr>
+    <tr><td><code>/etc/udev/rules.d/99-spatiand.rules</code></td><td>Only if you say yes. Say no unless you start Spatiand over ssh</td></tr>
+  </table></div>
+  <p style="margin-top:14px"><strong>To leave the room:</strong> hold any button on the exit row of the Deck's own screen, or hold the power button for a second and a half. From a terminal: <code>steamosctl switch-to-desktop-mode plasma.desktop</code></p>
+  <p><strong>To update:</strong> unpack a newer release and double-click its Install Spatiand. Your settings stay.</p>
+  <p><strong>To remove it:</strong> double-click <strong>Uninstall Spatiand</strong>, or run <code>~/.local/share/spatiand/release/uninstall.sh</code>. Your settings, SpatiKey's vault and SpatiMesh's profiles are left where they are, in <code>~/.config/spatiand</code> and <code>~/.config/spatiand-chromium</code>.</p>
+  <p><strong>After a SteamOS update</strong> Spatial Mode is gone from the login screen, because updates replace <code>/usr</code>. Double-click Go To Spatiand: it notices and puts it back.</p>
+  <h3>From the source</h3>
+  <p>SteamOS has no compiler and its <code>/usr</code> is no place to put one, so the build happens in a container that matches SteamOS's libraries.</p>
+<pre><code>git clone https://github.com/peprasetya/spatiand &amp;&amp; cd spatiand
+tools/setup-buildbox.sh          <span class="c"># once: an Arch distrobox with what is needed</span>
+sh tools/deck-build.sh           <span class="c"># inside it</span>
+tools/make-release.sh            <span class="c"># a folder somebody can double-click, in dist/</span></code></pre>
+  <p>The release script refuses to go on if the container's C library is newer than the Deck's. That mismatch once looked like a black screen that never came back.</p>
+</section>
+
+<section id="linux">
+  <h2>Other Linux</h2><hr class="rule">
+  <p>The same code runs on other Linux machines, and nobody but its author has worn it on one. There is no package for them. The Deck's installer does run there: it says it is not on SteamOS, names any library the system lacks before it changes anything, and puts the programs and the applications' menu entries in your home.</p>
+  <p>The Deck package of 20 November 2026 was started in clean containers on 1 December, with an ordinary desktop's libraries and no glasses:</p>
+  <div class="table-wrap glass"><table>
+    <tr><th>System</th><th>What happened</th></tr>
+    <tr><td>Ubuntu 24.04, Debian 13</td><td>The room and six applications start and draw. SpatiMesh does not start on Ubuntu until AppArmor lets it make its sandbox (below)</td></tr>
+    <tr><td>Fedora 43</td><td>The installer stops: FFmpeg asks for <code>libbz2.so.1.0</code>, which Fedora names <code>libbz2.so.1</code></td></tr>
+    <tr><td>Arch, current</td><td>The installer stops: that package wants OpenSSL 3. Releases after it carry their own TLS and do not</td></tr>
+  </table></div>
+  <p style="margin-top:14px"><strong>Ubuntu and SpatiMesh.</strong> Since 23.10 Ubuntu lets only programs with an AppArmor profile make user namespaces, which Chromium's sandbox is built of; SpatiMesh then stops as it starts, with “No usable sandbox” in <code>~/.local/share/spatiand-apps.log</code>. The source has the profile, the same one Ubuntu ships for Chrome, and installers after 20 November offer it:</p>
+<pre><code>sudo tools/install-apparmor.sh</code></pre>
+  <p>To build on Debian or Ubuntu, as the project's own checks do on every change:</p>
+<pre><code>tools/ci-deps.sh linux ffmpeg    <span class="c"># the packages, Rust, and Spatiand's FFmpeg</span>
+. ~/.spatiand-ci-env
+sh tools/deck-build.sh</code></pre>
+  <p>Two things are safe to do on any Linux machine with a GPU, and are the best first steps. <code>spatiand</code> is <code>~/.local/share/spatiand/release/bin/spatiand</code> after the installer, or <code>target/release/spatiand</code> after a build:</p>
+<pre><code><span class="c"># one picture of the room, with no glasses, no session and no display</span>
+SPATIAND_BACKEND=snapshot SPATIAND_SNAPSHOT=/tmp/room.png SPATIAND_VIEW=launcher spatiand
+
+<span class="c"># the same, with a real application in it</span>
+SPATIAND_BACKEND=snapshot SPATIAND_CLIENT=foot SPATIAND_SNAPSHOT=/tmp/win.png spatiand</code></pre>
+  <p>The first picture shows two made-up computers beside your own, so that the launcher's row for other computers can be seen. Every picture of an application on this site was made the second way. Spatiand's own applications also run as plain windows on an ordinary Wayland desktop, in one picture rather than two.</p>
+</section>
+
+<section id="beam">
+  <h2>XREAL Beam Pro</h2><hr class="rule">
+  <p>An ordinary Android app. No root is needed or used.</p>
+  <h3>From a release</h3>
+  <ol class="steps">
+    <li>Download the <code>.apk</code> from <a href="https://github.com/peprasetya/spatiand/releases/latest">GitHub</a> on the phone and open it; Android asks once whether your browser or file manager may install apps. Or, from a computer: <code>adb install spatiand-…-beam-pro.apk</code>.</li>
+    <li>Open Spatiand. It asks for what it needs, each on Android's own page: <strong>Display over other apps</strong>, <strong>All files access</strong>, and the limit on child processes.</li>
+    <li><strong>Switch XREAL's Nebula off.</strong> The Beam Pro hands the glasses to Nebula at every plug-in, and Android has no question that lets you choose another app. With the package of 20 November 2026 this takes a computer with adb, once:
+<pre><code>adb shell pm disable-user --user 0 com.xreal.evapro.nebula</code></pre>
+    Packages after it have a button on the phone instead, “Give the glasses to Spatiand”, which does the same through the phone's own Wireless debugging once Spatiand is paired with it (next step). <code>adb shell pm enable com.xreal.evapro.nebula</code> gives the glasses back, or Android's Settings, Apps, Nebula, Enable.</li>
+    <li>For the phone's own Android apps in the room, tap <strong>Let Spatiand open the phone's apps in the room</strong> and pair it with Wireless debugging by the six-digit code.</li>
+    <li>Plug the glasses in. Spatiand asks once whether it may use them.</li>
+  </ol>
+  <h3>From the source</h3>
+<pre><code>android/build.sh                 <span class="c"># makes android/spatiand.apk</span>
+android/build.sh install         <span class="c"># ...and installs it on the phone adb talks to</span>
+android/setup.sh                 <span class="c"># once, with the glasses plugged in: Nebula off and the rest</span></code></pre>
+  <p>The build needs the Android SDK's build-tools and platform, the NDK, Rust with <code>cargo-ndk</code>, and Go for the storage service. There is no Gradle. Point <code>SPATIAND_CHROMIUM_ANDROID</code> at a packaged SpatiMesh if the browser is to be inside the app.</p>
+  <h3>What the phone must allow</h3>
+  <ul>
+    <li><strong>XREAL's own Nebula is switched off</strong> for your user, so the glasses' display is free. <code>android/setup.sh nebula</code> gives it back.</li>
+    <li><strong>Display over other apps</strong>, <strong>All files access</strong>, and a lasting permission for the glasses' USB.</li>
+    <li><strong>Android's limit on background processes is lifted</strong>, since every application is a process.</li>
+    <li><strong>For the phone's own Android apps in the room:</strong> pair Spatiand once with Wireless debugging, by the six-digit code. It has its own adb client. That helper stops at a reboot or when Wi-Fi drops, and is paired again.</li>
+  </ul>
+  <p>After that, plugging the glasses in opens Spatiand. Leave by the “Leave Spatiand” row in its settings. Details and what does not work there: <a href="https://github.com/peprasetya/spatiand/blob/master/docs/beam-pro.md">docs/beam-pro.md</a>.</p>
+</section>
+
+<section id="mac">
+  <h2>Mac</h2><hr class="rule">
+  <p>A menu-bar app.</p>
+  <h3>From a release</h3>
+  <ol class="steps">
+    <li>Download the <code>.zip</code> from <a href="https://github.com/peprasetya/spatiand/releases/latest">GitHub</a> (Apple silicon), unzip it and move <strong>Spatiand.app</strong> to Applications.</li>
+    <li>Open it. It is not notarised by Apple, so macOS refuses the first time. Open <strong>System Settings → Privacy &amp; Security</strong>, scroll to the line that names Spatiand, and choose <strong>Open Anyway</strong>. (Before macOS 15, right-click → Open does the same.)</li>
+    <li>Plug the glasses in. It has been run on its author's Mac alone: another Mac is one of the things <a href="/testers/">most worth trying</a>.</li>
+  </ol>
+  <h3>From the source</h3>
+  <p>Built on the Mac it will run on, Apple silicon or Intel.</p>
+<pre><code>mac/make-app.sh                  <span class="c"># builds, signs, installs ~/Applications/Spatiand.app</span></code></pre>
+  <p>It builds the Rust core, the Swift app, FFmpeg and the seven applications, and fetches ANGLE. <code>SPATIAND_APP_DEST</code> names another place to install; <code>SPATIAND_SPATIMESH_APP</code> names the SpatiMesh to carry inside. Without a SpatiMesh it stops rather than install an app with no browser.</p>
+  <h3>What macOS will ask</h3>
+  <ul>
+    <li><strong>Screen Recording</strong>, to bring the Mac's own windows into the room.</li>
+    <li><strong>Accessibility</strong>, to click and type into them.</li>
+    <li><strong>Bluetooth</strong> and, for recording, the <strong>Microphone</strong>.</li>
+    <li>For notifications in the room: System Settings → Notifications → “Allow notifications when mirroring or sharing the display”.</li>
+  </ul>
+  <p>Plug the glasses in and the Mac runs the room. Control-Option-G hands the mouse and keyboard back to the Mac; Control-Space opens the launcher. Without glasses, a paired host's applications open as ordinary Mac windows. The log is <code>~/Library/Logs/Spatiand/spatiand.log</code>. More: <a href="https://github.com/peprasetya/spatiand/blob/master/docs/mac.md">docs/mac.md</a>.</p>
+</section>
+
+<section id="host">
+  <h2>A host computer</h2><hr class="rule">
+  <p>To use <a href="/remote/">applications from another computer</a>, that computer runs <code>spatiand-host</code>. On Linux it needs FFmpeg, VA-API, PipeWire and their development packages to build; the tested host is Ubuntu 26.04 with an AMD GPU. There is no package: it is one program, copied into place.</p>
+<pre><code>cargo build -p spatiand-host --release
+cp target/release/spatiand-host ~/.local/bin/
+cp crates/spatiand-host/dist/spatiand-host.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now spatiand-host
+sudo loginctl enable-linger $USER   <span class="c"># so it outlives your logging out; the only step as root</span></code></pre>
+  <h3>Pairing</h3>
+  <ol class="steps">
+    <li>On the host: <code>spatiand-host --pair</code>. It shows six digits.</li>
+    <li>In the glasses, add the computer and type the digits. The code is proved by both sides and never sent.</li>
+    <li>From then on they know each other by certificate. <code>spatiand-host --paired</code> lists who is trusted; <code>--forget-device</code> removes one.</li>
+  </ol>
+  <p>The host's own settings arrive in the glasses as a window: which applications it offers, and how. <code>spatiand-host --list</code> shows them from a terminal.</p>
+  <p><strong>A Mac as a host:</strong> switch it on in Spatiand's settings, under Computers, then choose “Let a new device pair” from the menu-bar item.</p>
+</section>
+
+<section id="spatimesh">
+  <h2>SpatiMesh</h2><hr class="rule">
+  <p>SpatiMesh is Chromium, and Chromium is a long build: allow about 60 GB of disk for each system's tree and several hours. It builds on a Linux machine inside an Ubuntu 22.04 root that needs no root access; the Mac's is built on the Mac.</p>
+<pre><code>third_party/chromium/build.sh &lt;work folder&gt; all                       <span class="c"># Deck and Linux</span>
+CHROMIUM_TARGET=android third_party/chromium/build.sh &lt;work folder&gt; all
+CHROMIUM_TARGET=mac     third_party/chromium/build.sh &lt;work folder&gt; all   <span class="c"># on the Mac</span></code></pre>
+  <p>The steps are <code>fetch</code>, <code>patch</code>, <code>build</code> and <code>package</code>, and can be run one at a time. It is pinned to one Chromium version (157 as this is written) and moved to the newest stable every month. As built, SpatiMesh is distributed under the GPL-3.0.</p>
+</section>
+
+<section id="openxr">
+  <h2>OpenXR</h2><hr class="rule">
+<pre><code>cargo build --release -p spatiand-openxr
+tools/install-openxr.sh --default    <span class="c"># make it the system's OpenXR runtime</span></code></pre>
+  <p>Or leave the system's alone and name it for one program: <code>XR_RUNTIME_JSON=~/.local/share/spatiand-openxr/spatiand_openxr.json</code>. A Windows game under Proton needs one more step, once for each game; <a href="https://github.com/peprasetya/spatiand/blob/master/docs/openxr.md">docs/openxr.md</a> has it.</p>
+</section>
+
+<section id="worlds">
+  <h2>SpatiWorld and SpatiQuake</h2><hr class="rule">
+  <p>Both live in repositories of their own and run on a host or, for SpatiQuake, on the Deck.</p>
+  <ul>
+    <li><strong><a href="https://github.com/peprasetya/SpatiWorld">SpatiWorld</a></strong> is built in an Ubuntu 22.04 root so that it loads on SteamOS, and is added to a host's applications as one that is the room.</li>
+    <li><strong><a href="https://github.com/peprasetya/SpatiQuake">SpatiQuake</a></strong> is packaged as one <code>.spatiapp</code> file. Drag it into the room and press the card that asks, or run <code>spatiand --install SpatiQuake.spatiapp</code>. It has not yet been played in the glasses.</li>
+  </ul>
+</section>
+
+<section id="hemera">
+  <h2>hemera, for the AI functions</h2><hr class="rule">
+  <div class="note info"><p><strong>Optional.</strong> Skip this and everything but dictation, SpatiPal and Live Text works. <a href="/ai/#needs">What each function needs</a>, and why OpenAI's service cannot stand in directly, is on the AI page.</p></div>
+  <p><a href="https://aether.ing/hemera">hemera</a> is a separate project: a router that serves many model engines from one port. It runs on any machine your devices can reach; it need not be the one you wear.</p>
+  <ol class="steps">
+    <li><strong>Run hemera.</strong> It is one file and needs Java 21 or newer, on Linux.
+<pre><code>java -jar hemera.jar --port 12434</code></pre>
+    Open its page in a browser and install the engines you want. Its own documentation is at <a href="https://aether.ing/hemera">aether.ing/hemera</a>.</li>
+    <li><strong>Give it models</strong>, as far as you mean to go:
+      <ul>
+        <li><em>Dictation:</em> a Whisper model. About 1.2 GB; a modest machine will do.</li>
+        <li><em>Live Text:</em> hemera's text reader. It runs on the processor alone.</li>
+        <li><em>SpatiPal:</em> a small chat model that sees pictures, kept loaded; a larger one for harder questions; a speech model for its voice.</li>
+        <li><em>Moves and figures for pals:</em> the motion model (about 21 GB of GPU memory) and the picture and 3D models. This is the fully set-up hemera.</li>
+      </ul></li>
+    <li><strong>Tell Spatiand where it is.</strong> In the glasses: Settings → AI → hemera's address, for example <code>http://my-server:12434</code>. Then choose a model for each role from the lists hemera offers. The settings are kept in <code>~/.config/spatiand/apps/ai.json</code> and are the same on every machine you have paired.</li>
+    <li><strong>Turn on what you want.</strong> The microphone key on the room's keyboard dictates. SpatiPal is off until you open it.</li>
+  </ol>
+  <p class="small muted">The address is plain HTTP with no key: keep hemera on your own network or a private one such as Tailscale.</p>
+</section>
+
+<section id="wrong">
+  <h2>When it goes wrong</h2><hr class="rule">
+  <h3>The glasses stay black</h3>
+  <p>With everything else working, it is usually one of three things. Check them in this order.</p>
+  <ol class="steps">
+    <li><strong>The battery.</strong> Below about 15% the Deck stops giving the glasses enough power for their panel, while USB and video go on working.</li>
+    <li><strong>The cable.</strong> Reseat it, flip the plug, then try another. Many USB-C cables carry no video.</li>
+    <li><strong>The port has stopped offering video.</strong> <code>cat /sys/class/drm/card0-DP-1/status</code> says <code>disconnected</code>. Only a full shutdown clears this. A restart does not.</li>
+  </ol>
+  <h3>Where it writes what happened</h3>
+  <div class="table-wrap glass"><table>
+    <tr><td><code>~/.local/share/spatiand-session.log</code></td><td>This session</td></tr>
+    <tr><td><code>~/.local/share/spatiand-session.log.1</code></td><td>The one before. <strong>A crash is here</strong>, because a session that dies is restarted within seconds</td></tr>
+    <tr><td><code>~/.local/share/spatiand-apps.log</code></td><td>Spatiand's applications</td></tr>
+    <tr><td><code>~/.config/spatiand/session.env</code></td><td>Read into the session. <code>RUST_LOG=debug</code> there says more</td></tr>
+    <tr><td><code>~/.config/spatiand/prefs.toml</code></td><td>Preferences: steadiness, spatial sound, the look, pinned windows</td></tr>
+  </table></div>
+  <h3>A picture without wearing anything</h3>
+  <p>A running session photographs itself: <code>kill -USR1 $(pgrep -x spatiand)</code>. And <code>-USR2</code> starts and stops a recording.</p>
+  <h3>Then</h3>
+  <p>Give the log to your AI assistant along with the source. And <a href="/testers/">tell the project</a>: what you ran it on, what happened, and the fix if you found one.</p>
+</section>
+
+</div></div>

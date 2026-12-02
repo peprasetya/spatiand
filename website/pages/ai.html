@@ -1,0 +1,92 @@
+---
+title: Dictation, an AI assistant and Live Text on models you host yourself
+description: Spatiand's AI functions run on hemera, a model router you host yourself. What each function needs, and whether OpenAI's service can stand in for it.
+path: ai/
+nav: ai
+---
+<section class="page-head"><div class="wrap">
+  <span class="eyebrow">AI, on your own machine</span>
+  <h1>Speak to the room. <span class="grad">It answers from your own hardware.</span></h1>
+  <p class="lede">Dictation into any text field, an assistant with a figure and a voice, and text you can select inside pictures and paused films. All of it is optional, and all of it runs on models served by <a href="https://aether.ing/hemera">hemera</a>, a small open-source model router you run yourself.</p>
+  <div class="btns"><a class="btn primary" href="#needs">What needs what</a><a class="btn" href="https://aether.ing/hemera">hemera</a></div>
+</div></section>
+
+<section style="padding-top:0"><div class="wrap">
+  <div class="note info rv"><p><strong>Spatiand works without any of this.</strong> The room, the applications, remote windows and games need no model at all. hemera is needed only for the functions on this page.</p></div>
+  <div class="grid g3" data-stagger>
+    <div class="glass card rv"><h3>Dictation</h3>
+      <p>A microphone key on the room's keyboard types what you say into the focused window, as keystrokes, so it works in every program.</p>
+      <ul class="ticks"><li>Two languages in one sentence, with no switching</li><li>The focused window steers the spelling: a terminal's commands, a page's words, a folder's names</li><li>In a terminal, spoken symbols become symbols, and Enter is never pressed for you</li><li>Also from the Mac's menu bar and the Deck's desktop, with no glasses</li></ul></div>
+    <div class="glass card rv"><h3>SpatiPal</h3>
+      <p>An assistant in the room, off until you turn it on. It hears its name, answers aloud from where its figure stands, and can work your windows.</p>
+      <ul class="ticks"><li>A quick small model, which hands harder questions to a larger one by itself</li><li>Sees the window you are looking at</li><li>Reads, clicks, scrolls, drags and types, and asks before anything that cannot be undone</li><li>Pals of your own: figure, voice, personality, moves</li></ul>
+      <p><a href="/apps/spatipal/">More about SpatiPal →</a></p></div>
+    <div class="glass card rv"><h3>Live Text</h3>
+      <p>In SpatiLoupe, and on a paused frame in SpatiReel: the words in a picture become text you can select, copy and translate.</p>
+      <ul class="ticks"><li>Across lines, in right-to-left Arabic, vertical Japanese and skewed photographs</li><li>Words the reader is unsure of are underlined</li><li>Each character has its own place, which is what makes selecting possible</li><li>The assistant can answer from what was read</li></ul></div>
+  </div>
+</div></section>
+
+<section><div class="wrap split">
+  <figure class="rv" style="perspective:1400px"><div class="shot tilt"><img src="/assets/img/room/pixel.jpg" alt="Pixel listening" loading="lazy" width="1600" height="900"></div><figcaption>Pixel while it listens. Its face and hands say what it is doing: hearing, thinking, speaking, working a window.</figcaption></figure>
+  <div class="rv"><span class="eyebrow">Measured</span><h2>Quick enough to talk to.</h2>
+  <div class="grid g2" style="margin-top:20px">
+    <div class="stat"><div class="num grad" data-count="1.6">1.6<small>s</small></div><p>from the end of your sentence to the first sound of the answer</p></div>
+    <div class="stat"><div class="num grad" data-count="70">70<small>tokens/s, about</small></div><p>from the small model, after 0.17 s to its first word</p></div>
+    <div class="stat"><div class="num grad" data-count="0.6">0.6<small>s</small></div><p>to turn a spoken phrase into text</p></div>
+    <div class="stat"><div class="num grad" data-count="7">7<small>s</small></div><p>to make a move from words, once its model is loaded</p></div>
+  </div>
+  <p class="small muted" style="margin-top:18px">On one machine: an AMD Ryzen AI Max+ 395 with 128 GB of shared memory, serving every model at once. Yours will differ.</p></div>
+</div></section>
+
+<section id="needs" style="scroll-margin-top:90px"><div class="wrap">
+  <div class="sec-head rv"><span class="eyebrow">What needs what</span><h2>Can OpenAI's service stand in for hemera?</h2>
+  <p class="lede"><strong>Not directly, today.</strong> Spatiand speaks to one address, hemera's, and has nowhere to put an API key. So it cannot be pointed at <code>api.openai.com</code> without changes to its code. What is possible is a small hemera with little or no GPU, and for conversation only, hemera passing the question on to OpenAI.</p></div>
+  <div class="glass rv table-wrap"><table>
+    <tr><th>Function</th><th>OpenAI's API, directly</th><th>A small hemera<br>(a modest PC, no large GPU)</th><th>A fully set-up hemera</th></tr>
+    <tr><td>Dictation</td><td><span class="pill no"><i></i>No</span><br><span class="small">The request is OpenAI's shape, but there is no key to send.</span></td><td><span class="pill ok"><i></i>Yes</span><br><span class="small">Whisper runs locally in about 1.2 GB.</span></td><td><span class="pill ok"><i></i>Yes</span></td></tr>
+    <tr><td>SpatiPal, conversation<br><span class="small muted">with tools and seeing windows</span></td><td><span class="pill no"><i></i>No</span></td><td><span class="pill part"><i></i>Limited, untested</span><br><span class="small">hemera can present an OpenAI chat model under a local name. Spatiand has never been run this way, and was tuned on a small local model.</span></td><td><span class="pill ok"><i></i>Yes</span><br><span class="small">A 4B model always loaded, a 27B one for harder questions.</span></td></tr>
+    <tr><td>SpatiPal's voice</td><td><span class="pill no"><i></i>No</span><br><span class="small">Described and made voices are hemera's own.</span></td><td><span class="pill part"><i></i>With a local speech model</span><br><span class="small">Slower than speech without a GPU.</span></td><td><span class="pill ok"><i></i>Yes</span></td></tr>
+    <tr><td>Live Text<br><span class="small muted">SpatiLoupe, SpatiReel</span></td><td><span class="pill no"><i></i>No</span><br><span class="small">OpenAI has nothing that gives each character's place in the picture, which selecting text needs.</span></td><td><span class="pill ok"><i></i>Yes</span><br><span class="small">hemera's reader runs on the processor alone, in 0.6 to 3 GB.</span></td><td><span class="pill ok"><i></i>Yes</span></td></tr>
+    <tr><td>Translating what Live Text read</td><td><span class="pill no"><i></i>No</span></td><td><span class="pill part"><i></i>As conversation</span></td><td><span class="pill ok"><i></i>Yes</span></td></tr>
+    <tr><td>A pal's moves from words</td><td><span class="pill no"><i></i>No</span><br><span class="small">OpenAI makes no motion.</span></td><td><span class="pill no"><i></i>No</span></td><td><span class="pill ok"><i></i>Yes</span><br><span class="small">About 21 GB of GPU memory while loaded.</span></td></tr>
+    <tr><td>Making a pal's figure and clothes<br><span class="small muted">a picture, then a 3D model</span></td><td><span class="pill no"><i></i>No</span></td><td><span class="pill no"><i></i>No</span></td><td><span class="pill ok"><i></i>Yes</span><br><span class="small">hemera's picture and 3D models, by a written recipe.</span></td></tr>
+    <tr><td>Moves and clothes already made<br><span class="small muted">kept moves, BVH files, outfits in the figure</span></td><td colspan="3"><span class="pill ok"><i></i>Need no model</span> <span class="small">They are files. Only asking for them in words needs the conversation.</span></td></tr>
+  </table></div>
+  <div class="grid g2" style="margin-top:22px" data-stagger>
+    <div class="note rv"><p><strong>In short.</strong> For dictation and Live Text, a small hemera on an ordinary PC is enough. For a limited SpatiPal, hemera can lean on OpenAI for the thinking, though nobody has tried it with Spatiand. For a pal's generated moves, figure and clothes, you need hemera fully set up with a large GPU.</p></div>
+    <div class="note info rv"><p><strong>Why not just add a key field?</strong> It would be a modest change, and it may come. The project's owner hosts everything himself and has not needed one. If you want it, <a href="/testers/">say so</a>, or have an AI assistant make the change: the client is one small file, <code>crates/spatiand-voice/src/hemera.rs</code>.</p></div>
+  </div>
+</div></section>
+
+<section><div class="wrap split">
+  <div class="rv"><span class="eyebrow">hemera</span><h2>Every engine, every version, one endpoint.</h2>
+  <p class="lede">hemera is a separate project by the same author: a router for local AI, one small Java program that keeps many model engines side by side behind one port, and speaks the OpenAI, Ollama and Anthropic dialects.</p>
+  <ul class="ticks">
+    <li><b>Chat</b> with tools, reasoning and pictures, through llama.cpp</li>
+    <li><b>Speech to text</b> through whisper.cpp, and <b>text to speech</b> in a library of voices</li>
+    <li><b>Text in pictures</b>, with every line, word and character placed</li>
+    <li><b>Pictures, video and 3D models</b> from words; <b>motion</b> from words</li>
+    <li><b>It shares one machine's memory</b> between them, and unloads the longest idle</li>
+  </ul>
+  <div class="btns"><a class="btn primary" href="https://aether.ing/hemera">aether.ing/hemera</a><a class="btn" href="/install/#hemera">Setting it up for Spatiand</a></div></div>
+  <div class="glass card rv"><h3>What Spatiand asks of it</h3>
+    <div class="table-wrap"><table>
+      <tr><th>For</th><th>Model it was built with</th></tr>
+      <tr><td>Everyday answers, tidying dictation</td><td><code>neohorse-1:4b</code>, with vision</td></tr>
+      <tr><td>Harder questions</td><td><code>Qwen3.8:27b</code>, with vision</td></tr>
+      <tr><td>Hearing</td><td><code>whisper-large-v3-turbo</code></td></tr>
+      <tr><td>Speaking</td><td><code>voxcpm2</code></td></tr>
+      <tr><td>Reading pictures</td><td>hemera's reader (PaddleOCR's models)</td></tr>
+      <tr><td>Moves</td><td><code>hy-motion-1.0</code></td></tr>
+    </table></div>
+    <p class="small muted" style="margin-top:14px">Any chat model hemera serves can be chosen in the room's AI settings, for each role. The motion model's licence does not apply in the European Union, the United Kingdom or South Korea.</p></div>
+</div></section>
+
+<section><div class="wrap"><div class="honest rv"><span class="eyebrow">Said plainly</span><h2>What has not been tried</h2>
+  <ul class="ticks open">
+    <li>The assistant with a real voice and microphone in the glasses. Hearing itself and being spoken over were measured in a simulated room.</li>
+    <li>The assistant, Live Text and pals on a Deck, a Beam Pro and a Mac themselves, rather than in headless rooms.</li>
+    <li>Anything at all against OpenAI, or any server that is not hemera.</li>
+    <li>The assistant can still click into a window that holds a secret; a flag in the room's protocol is wanted for that.</li>
+  </ul></div></div></section>

@@ -1,0 +1,53 @@
+---
+title: Testers wanted: XREAL glasses, Steam Deck, Linux, Mac
+description: Spatiand was built by one person on one set of hardware. What works for him may not work for you. Testers are what would make it useful to more people, and here is what most needs trying.
+path: testers/
+nav: testers
+---
+<section class="page-head"><div class="wrap">
+  <span class="eyebrow">Testers wanted</span>
+  <h1>It works for me. <span class="grad">Help find out if it works for you.</span></h1>
+  <p class="lede">Spatiand is one person's project. It is large, it is used every day, and almost all of it has run on exactly one of each thing: one Steam Deck, one pair of glasses, one phone, one home network. The surest way to make it useful to more people is for more people to try it and say what happened.</p>
+</div></section>
+
+<section style="padding-top:0"><div class="wrap grid g3" data-stagger>
+  <div class="glass card rv"><h3>One builder</h3><p>There is no team and no company. One person decides what gets built, tries it in the glasses, and says what is wrong. That is also why some things are finished to the millimetre and others have never been touched.</p></div>
+  <div class="glass card rv"><h3>Written entirely by AI</h3><p>Every line was written by an AI coding assistant under that person's direction: about 240,000 lines of Rust, a Chromium patch set, a Swift app and an Android one, in a little over three months. It is the equal of years of work done the old way.</p></div>
+  <div class="glass card rv"><h3>Honest about itself</h3><p>The documents say, for each piece, whether it was worn, run on the device, or only checked in a headless room. This site repeats that. Where it says “not tried”, it means nobody has.</p></div>
+</div></section>
+
+<section><div class="wrap">
+  <div class="sec-head rv"><span class="eyebrow">What most needs trying</span><h2>Things nobody has done yet.</h2><p class="muted">If you have one of these, you would be the first.</p></div>
+  <div class="grid g2" data-stagger>
+    <div class="glass card rv"><h3>Other glasses</h3><p>XREAL Air 2, Air 2 Pro and Air 2 Ultra are in the device table and use the same protocol. Only the first Air has been seen working. Other makers' glasses would need a new row and perhaps a new reader.</p></div>
+    <div class="glass card rv"><h3>Other machines</h3><p>A Steam Deck OLED. Any Linux handheld or laptop with a USB-C port that carries video. A Mac that is not the two it was built on. A phone that is not a Beam Pro.</p></div>
+    <div class="glass card rv"><h3>Real media servers</h3><p>SpatiReel is used daily with Vibrefy. Jellyfin, Emby and DLNA were built against stand-ins: nobody has pointed it at a real one.</p></div>
+    <div class="glass card rv"><h3>Real cloud storage</h3><p>SpatiShelf reaches remote storage through rclone's every backend. No real cloud account has been tried.</p></div>
+    <div class="glass card rv"><h3>A finger on a sensor</h3><p>SpatiKey's vault opens to Touch ID or an Android fingerprint. The code is written and tested without one; a real touch, and a Deck asking a Mac over the air, are untried.</p></div>
+    <div class="glass card rv"><h3>SpatiQuake, worn</h3><p>It was written where there was no GPU. Nobody has played it in the glasses with a pad in hand.</p></div>
+    <div class="glass card rv"><h3>The assistant, spoken to</h3><p>SpatiPal with a real voice and microphone in the glasses; hearing itself and being spoken over were measured in a simulated room only.</p></div>
+    <div class="glass card rv"><h3>A different AI setup</h3><p>A small hemera on an ordinary PC, or hemera passing conversation on to OpenAI. <a href="/ai/#needs">What should work</a> is written down; none of it has been run.</p></div>
+  </div>
+</div></section>
+
+<section><div class="wrap split">
+  <div class="rv"><span class="eyebrow">How to help</span><h2>Try it, and say what happened.</h2>
+    <ol class="steps">
+      <li><strong>Install it</strong>, with an AI assistant beside you. <a href="/install/">How</a>.</li>
+      <li><strong>Write down what you ran it on</strong>: the machine, its system version, the glasses, the cable.</li>
+      <li><strong>Open an issue on GitHub</strong> with what worked and what did not, and the session's log. “It worked” is a report worth making too: it turns “never tried” into “works”.</li>
+      <li><strong>If your assistant fixed something</strong>, send the change as a pull request, with what it was fixed on.</li>
+    </ol>
+    <div class="btns"><a class="btn primary" href="https://github.com/peprasetya/spatiand/issues">Report on GitHub</a><a class="btn" href="https://github.com/peprasetya/spatiand">The source</a></div></div>
+  <div class="glass card rv"><h3>Build with an AI, as it was built</h3>
+    <p>Spatiand's repository is arranged for a coding assistant to work in. <code>CLAUDE.md</code> holds the rules. Each document under <code>docs/</code> records what was measured, what was decided and why. Comments explain reasons, not mechanics.</p>
+    <p>So the practical way to adapt it is the way it was made: describe what you want or what broke, in plain words, and let the assistant read, change, build and test.</p>
+    <ul class="ticks">
+      <li><b>A headless room</b> renders one frame to a picture with no glasses and no display, with real applications in it, and can click and type by script.</li>
+      <li><b>About 2,170 tests</b> run without hardware.</li>
+      <li><b>Other glasses are a table</b>: <code>crates/spatiand-hmd/src/devices.toml</code>.</li>
+    </ul>
+    <p class="small muted">It does not have to be the same assistant. It does have to be one that can run commands and read a large codebase.</p></div>
+</div></section>
+
+<section style="padding-top:0"><div class="wrap"><div class="note rv"><p><strong>A caution.</strong> This is a compositor that takes over a display, a program that reads your controller raw, and a password vault that is weeks old. Try it on a machine you can restart, and do not keep your only copy of anything in SpatiKey yet.</p></div></div></section>

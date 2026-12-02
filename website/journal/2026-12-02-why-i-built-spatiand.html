@@ -1,0 +1,54 @@
+---
+title: The glasses on my desk
+head: Why I built Spatiand, a 3D desktop for XREAL glasses
+date: 2026-12-02
+section: why
+author: Paulus
+image: /assets/img/room/launcher.jpg
+summary: How a pair of glasses I couldn't find a use for became the only screen on my desk.
+---
+<p>For almost three years, a pair of glasses lay on my desk at home. I saw them every day. They weren't broken, and I hadn't lost interest in them. I just didn't know what to do with them.</p>
+<p>They were XREAL glasses, or Nreal, strictly speaking. The seller had promised me the new XREAL Air, and what arrived was the same glasses under the company's old name. Inside they were identical, with a small screen for each eye so they could show real 3D, and sensors that knew which way my head was turned. I was sure those sensors could be used for something. I just didn't know how yet.</p>
+
+<hr>
+
+<p>The reason I bought them goes back to secondary school in the 1990s, and to Star Trek. Not the one with Mr. Spock. The one with the holodeck, the empty room that could become anywhere. Most people remember the adventures that happened in it. I'm not a sporty person, and the adventures never did much for me. What stayed with me was the idea of a room that arranged itself around the person in it.</p>
+<p>My version of that room had a chair in it. I would sit in one place and have everything within reach, every piece of information and every application, with as much screen as I wanted. A wall of monitors that only I could see. Years later the glass screens in <em>Avatar</em> gave it a look, but the picture itself never changed.</p>
+<p>In Indonesia, technology like that usually reaches you as somebody else's YouTube review. That's how I first saw these glasses, and I never expected to own a pair. Two things in those reviews stayed with me. The specifications said the glasses could show stereoscopic 3D, and the maker's website showed a Mac with three virtual screens floating in front of the wearer. When a pair finally turned up in a marketplace here, I bought it.</p>
+
+<hr>
+
+<p>The first thing I did was plug them into my MacBook Pro. XREAL's app for the Mac ran heavily on that old Intel machine, and it gave me three screens side by side, each about the size of an ordinary monitor.</p>
+<p>That sounds generous until you see what I do all day. I've written software since 1998, and much of the job is reading logs, long lines of text from servers and programs where the part that matters is often at the far end. I had always run my laptop at its full native resolution, with the scaling turned off, just so a log line would fit from left to right. Three ordinary screens couldn't give me that. The glasses were good. They just weren't good for me.</p>
+<p>So they went back on the desk, and over the next couple of years I kept trying to give them a reason to exist. I bought a Steam Deck, which surprised me, because I had never meant to own a games console and I don't play the big games it's made for. I bought it because it runs Linux and I could tinker with it. With a community plugin a game could become an enormous screen in front of me, and that was all. One game or one app at a time. Then XREAL released the Beam Pro, a small Android device made for the glasses, and for the first time I was inside something like a room. It held two windows, and in my hand it grew warm. It felt like it was working much harder than it should.</p>
+<p>I never considered a headset. I used to take public transportation to work, and I'd imagined using my computer on the way. Put on a VR headset in a bus and everyone looks at you. Glasses are different. Unless somebody notices the cable, you just look like someone in big sunglasses.</p>
+<p>By then I knew the room I wanted didn't exist and that I would have to build it myself. I also knew I couldn't. I had spent decades building web applications. I had never built anything in 3D.</p>
+
+<hr>
+
+<p>What changed was the AI.</p>
+<p>I had been coding with AI agents since the middle of 2025, and I didn't fully trust them. They drifted away from what I had designed, so I reviewed their changes. Then, in April this year, an accident put my right arm out of action and kept me in bed for about a month. I looked at the Apple Vision Pro, at its price and its bulk, and put the idea away. Instead I set up dictation on my own AI server, so I could answer messages and keep telling the AI what to code.</p>
+<p>In July the most advanced frontier model became available on the twenty-dollar plan, and it didn't take long to see it was different. I gave it a database tool I had first published in 2005 and asked for it to be rebuilt. It took two sittings. Almost everything I gave it came back better than I had asked for.</p>
+<p>I looked at the glasses on my desk again.</p>
+
+<hr>
+
+<p>At the time my MacBook Pro's own screen was partly broken, so the glasses had quietly become one of my options anyway. I asked the AI for one thing: a single virtual screen wide enough for any log line, fixed in the air so I could turn my head along it. It took about a week. I never learned how the glasses talk to a computer over USB. I didn't have to. The AI worked it out and debugged it while I tested. For the first time, the glasses did exactly what I wanted.</p>
+<p>It still wasn't the room. Before that screen was even finished I was thinking about sound. In my room every window would make its sound from where it hung. Put a film on my left and I'd hear it on my left. Turn my head and the sound would stay with the window, the way it does with a real radio on a real shelf.</p>
+<p>I had also been thinking about building a small computer to carry with the glasses. When I talked it through with a chat assistant, it pointed out that I already owned one. The Steam Deck, the console I had bought for its Linux, had a proper graphics chip in it.</p>
+<p>On 11 August 2026 I gave the AI the craziest idea I could ever think of: build a 3D desktop environment from scratch, with as few outside dependencies as possible, for SteamOS and the XREAL Air. I would love to say I had a grand plan. Mostly I wanted to see how far it would go. And I had a weekly quota I didn't want to waste.</p>
+
+<hr>
+
+<p>That became Spatiand, a name made of "Spatial" and "Wayland", the open protocol Linux programs use to show their windows. On the Deck it became a third mode beside Game Mode and Desktop Mode. Later it reached the Beam Pro and my Mac, the same core on each. It got its own browser, though not easily. The AI talked me out of Chromium, the alternative we tried brought nothing but trouble, and in the end I made it fork Chromium anyway. The dictation I had built in bed came back too, and it is far better than it was then.</p>
+<p>Every line of it was written by AI, and people ask whether that bothers me. Any system architect knows that writing code is only the second-hardest part of software. The hardest is keeping a system working for years, and that is settled by how it is designed, long before the first line is written. The AI took the second-hardest part. The hardest part, the design, is still mine, and it is the part I have spent more than twenty-five years learning. That is how someone who had never built anything in 3D ended up building a 3D room.</p>
+
+<hr>
+
+<p>There is no monitor on my desk now. The Mac mini that sits there has no screen except the glasses. When I put them on, my work hangs around me and each window sounds from where it is. I work in it at the office, at home and in bed. When I pick up the Steam Deck I don't go to Game Mode any more. I go to Spatiand.</p>
+<figure class="shot"><img src="/assets/img/room/launcher.jpg" alt="Spatiand's launcher, as the glasses show it" loading="lazy" width="1600" height="900"><figcaption>The launcher, as the glasses show it.</figcaption></figure>
+<p>At school I imagined a room with a chair in it, where I could sit in one place and reach everything I needed. Now I work in my own version of it every day. The glasses waited on my desk for almost three years. Making Spatiand what it is now took me less than four months.</p>
+
+<hr>
+
+<p><i>Spatiand is open source. I built it for one person, on the devices I own: a Steam Deck, a Beam Pro and my Macs, all with one pair of glasses. It works for me and may not work for you, which is exactly why I would welcome <a href="/testers/">testers</a>. And if you would rather build your own room, go ahead. The tools are ready now. Just make sure your idea is.</i></p>

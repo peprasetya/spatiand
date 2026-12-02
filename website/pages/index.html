@@ -1,0 +1,118 @@
+---
+title: Spatiand — a 3D spatial desktop for XREAL glasses on Steam Deck, Beam Pro and Mac
+description: An open-source 3D spatial desktop for XREAL glasses on the Steam Deck and other Linux, the XREAL Beam Pro and the Mac. Windows hang round you, stay where you left them, and sound from where they are. Step inside in your browser.
+path:
+home: 1
+class: home
+---
+<div class="stage" aria-hidden="true"><canvas></canvas><div class="lens"><span>What a pair of glasses shows at once: about 40° of the room</span></div></div>
+<nav class="compass" aria-label="Parts of the story"></nav>
+
+<div class="story">
+  <section class="chapter first" id="top" data-name="The room" data-yaw="-29" data-pitch="0" data-focus="spatimesh">
+    <div class="hero-say">
+      <span class="eyebrow">A 3D spatial desktop</span>
+      <h1>Your desktop<br>is <span class="grad">a room.</span></h1>
+      <p class="lede">Spatiand hangs your windows on a sphere round you, seen through a pair of glasses. They stay where you left them when you turn your head, and each one sounds from where it is. On the Steam Deck, the XREAL Beam Pro and the Mac.</p>
+      <div class="btns"><a class="btn primary touch" href="/room/#inside">Step inside</a><a class="btn touch" href="/install/">Install it</a></div>
+      <div class="hint"><i></i>This is a working room. Drag to look round, or scroll for the tour.</div>
+    </div>
+  </section>
+
+  <section class="chapter low" id="glasses" data-name="Through the glasses" data-yaw="14" data-pitch="0" data-lens="1">
+    <div class="say"><span class="eyebrow">Through the glasses</span>
+      <h2>A window onto a room much wider than it.</h2>
+      <p>The glasses show about forty degrees at a time. Spatiand tracks your head a thousand times a second, so what you see is a piece of something that stays put. Look left and the terminal is where you hung it this morning.</p>
+      <p class="small muted">Stereo at 3840×1080, 72 pictures a second on the Deck.</p></div>
+  </section>
+
+  <section class="chapter right" id="sound" data-name="Sound" data-yaw="60" data-pitch="0" data-focus="spatireel">
+    <div class="say"><span class="eyebrow">Spatial sound</span>
+      <h2>Sound comes from where the window is.</h2>
+      <p>Every window has its own sound, placed round you and rendered for two ears through a measured head-related transfer function. Turn towards the film and its score turns with you. Surround keeps its shape, up to 7.1.4.</p>
+      <p><button class="btn touch" data-act="sound" type="button">Turn the sound on</button></p>
+      <p class="small muted">With headphones, then drag the view from side to side.</p></div>
+  </section>
+
+  <section class="chapter" id="pictures" data-name="Its own applications" data-yaw="81" data-pitch="0" data-focus="spatiloupe">
+    <div class="say"><span class="eyebrow">Its own applications</span>
+      <h2>Made for a room, not ported to one.</h2>
+      <p>A browser, files, a terminal, films, pictures, an assistant and passwords. Each is the same program on all three systems, and each can ask the room for things no desktop offers: two eyes, a film as the surroundings, sound with a shape.</p>
+      <p><a class="touch" href="/apps/">See the applications →</a></p></div>
+  </section>
+
+  <section class="chapter right" id="keys" data-name="Yours" data-yaw="152" data-pitch="0" data-focus="spatikey">
+    <div class="say"><span class="eyebrow">Your devices, your data</span>
+      <h2>No account. No server of ours.</h2>
+      <p>Your settings, bookmarks and chats travel between your own paired devices, directly. Passwords sit in a vault that opens only to your fingerprint. The assistant runs on models you host.</p>
+      <p><a class="touch" href="/apps/spatikey/">SpatiKey →</a></p></div>
+  </section>
+
+  <section class="chapter right" id="pal" data-name="Pixel" data-yaw="226" data-pitch="-3" data-focus="spatipal" data-pixel="1">
+    <div class="say"><span class="eyebrow">SpatiPal</span>
+      <h2>Somebody in the room with you.</h2>
+      <p>This is Pixel. Say its name and it answers aloud from where it stands, sees the window you are looking at, and can work any window the way a hand would. You can make pals of your own, with their own figures, voices and moves.</p>
+      <p class="small muted" data-gl>Poke it.</p>
+      <p><a class="touch" href="/ai/">Dictation and the assistant →</a></p></div>
+  </section>
+
+  <section class="chapter" id="work" data-name="Work" data-yaw="281" data-pitch="0" data-focus="spatiquill">
+    <div class="say"><span class="eyebrow">A real desktop</span>
+      <h2>Real programs. Point, click, type.</h2>
+      <p>These are real Wayland clients, and X11 ones through XWayland. The Deck's two trackpads are two pointers with laser beams; a keyboard and a mouse just work; the phone is the pointer on the Beam Pro. Any window can be pinned to the corner of your eye.</p>
+      <p class="small muted">Try the round buttons on a window's bar, or drag a window by it.</p></div>
+  </section>
+
+  <section class="chapter right" id="remote" data-name="Other computers" data-yaw="372" data-pitch="25" data-show="remote" data-focus="remote">
+    <div class="say"><span class="eyebrow">Other computers</span>
+      <h2>Applications from another computer, as windows of their own.</h2>
+      <p>Not a remote desktop. Each application on a Linux machine or a Mac arrives as its own window beside the local ones, encoded on that machine's GPU and decoded on yours, with its sound at the window and your controller going the other way.</p>
+      <p class="small muted">A window that is not changing sends nothing.</p>
+      <p><a class="touch" href="/remote/">How it works →</a></p></div>
+  </section>
+  <div style="height:45vh"></div>
+</div>
+
+<div class="after-story">
+<section><div class="wrap">
+  <div class="honest rv">
+    <span class="eyebrow">Read this first</span>
+    <h2>One person built this. It works for me.<br>That does not mean it will work for you.</h2>
+    <div class="split" style="align-items:start;gap:clamp(20px,4vw,60px)">
+      <div><p>Spatiand is the work of one person over a few months, on one Steam Deck, one pair of XREAL Air glasses, one Beam Pro and two Macs. It is used every day, and a great deal of it has only ever run on that hardware, or in headless tests with no glasses at all.</p>
+      <p>It is also <strong>written entirely by AI</strong>, under one person's direction: about 240,000 lines of Rust and more than 1,100 commits, the equal of years of work done the old way.</p></div>
+      <div><p><strong>Testers are wanted.</strong> A different Deck, other glasses, a real Jellyfin server, a finger on a real sensor: each of those is something nobody has tried. That is what would make this useful to more people than one.</p>
+      <p><strong>Install it with an AI beside you.</strong> The project is built to be read and changed by a coding assistant, and that is the suggested way to install it, adapt it to your hardware, and fix what breaks.</p>
+      <div class="btns"><a class="btn primary" href="/testers/">Be a tester</a><a class="btn" href="/install/">How to install</a></div></div>
+    </div>
+  </div>
+</div></section>
+
+<section style="padding-top:0"><div class="wrap">
+  <div class="grid g4" data-stagger>
+    <div class="glass card stat rv"><div class="num grad" data-count="239454">239,454</div><p>lines of Rust, in 37 crates</p></div>
+    <div class="glass card stat rv"><div class="num grad" data-count="1154">1,154</div><p>commits since 11 August 2026</p></div>
+    <div class="glass card stat rv"><div class="num grad" data-count="2170">2,170</div><p>tests, about</p></div>
+    <div class="glass card stat rv"><div class="num grad" data-count="3">3</div><p>systems, one core</p></div>
+  </div>
+</div></section>
+
+<section><div class="wrap">
+  <div class="sec-head rv"><span class="eyebrow">What is in it</span><h2>A whole desktop, rebuilt for somewhere with no edges.</h2></div>
+  <div class="grid g3" data-stagger>
+    <a class="glass card rv" href="/room/" style="color:inherit"><h3>The room</h3><p>Windows on a sphere that curve the nearer they are, a view that holds still while your head sways, picture in picture, a 360° environment, recording in stereo with three sound tracks.</p></a>
+    <a class="glass card rv" href="/apps/" style="color:inherit"><h3>Nine applications</h3><p>SpatiMesh, SpatiShelf, SpatiQuill, SpatiReel, SpatiLoupe, SpatiPal and SpatiKey come with it. SpatiWorld and SpatiQuake are worlds to stand in.</p></a>
+    <a class="glass card rv" href="/remote/" style="color:inherit"><h3>Other computers</h3><p>A small host on a Linux machine or a Mac hands each application to the glasses as a window. An OpenXR runtime of its own runs games and viewers, here or from that host.</p></a>
+    <a class="glass card rv" href="/systems/" style="color:inherit"><h3>Three systems, one core</h3><p>The Steam Deck as a third mode beside Desktop and Game. The XREAL Beam Pro, with no root. The Mac, in the room or on its desktop. The same code on each.</p></a>
+    <a class="glass card rv" href="/ai/" style="color:inherit"><h3>Dictation and an assistant</h3><p>Speak into any text field, in two languages at once. An assistant that sees and works your windows. Live Text in pictures and paused films. On models you host.</p></a>
+    <a class="glass card rv" href="/journal/" style="color:inherit"><h3>The journal</h3><p>News of the project, how it came to be, and why things are the way they are.</p></a>
+  </div>
+</div></section>
+
+<section><div class="wrap split">
+  <figure class="rv" style="perspective:1400px"><div class="shot tilt"><img src="/assets/img/room/launcher.jpg" alt="The launcher: each application a glass bubble" loading="lazy" width="1920" height="1080"></div><figcaption>The launcher, as the glasses show it. Photographed in the headless room.</figcaption></figure>
+  <div class="rv"><span class="eyebrow">See for yourself</span><h2>The room on this page is not a film.</h2>
+  <p class="lede">It is a simulation you can use. Move a window by its bar, pin one to the corner of your eye, open the launcher, switch to the two pictures the glasses are really sent, and hear a film from your right.</p>
+  <div class="btns"><a class="btn primary" href="/room/#inside">Step inside</a><a class="btn" href="https://github.com/peprasetya/spatiand">Read the source</a></div></div>
+</div></section>
+</div>

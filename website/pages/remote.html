@@ -1,0 +1,76 @@
+---
+title: Applications from another computer, and OpenXR games, in XREAL glasses
+description: spatiand-host hands each application on a Linux machine or a Mac to the glasses as a window of its own, not a remote desktop. And an OpenXR runtime of its own for games and viewers.
+path: remote/
+nav: remote
+---
+<section class="page-head"><div class="wrap">
+  <span class="eyebrow">Other computers</span>
+  <h1>Not a remote desktop. <span class="grad">Remote windows.</span></h1>
+  <p class="lede">The machine on your face is small. The one under the desk is not. <code>spatiand-host</code> runs there and hands each of its applications to the glasses as a window of its own, hung beside the local ones, with its sound at the window and your controller in its hands.</p>
+</div></section>
+
+<section style="padding-top:0"><div class="wrap">
+  <div class="demo rv" data-demo="pacing"><canvas height="460"></canvas>
+    <div class="bar2"><span>Drag to turn the head. Click a window to make it change.</span><span style="margin-left:auto" data-out></span></div></div>
+  <p class="small muted" style="margin-top:14px">How the host paces itself: the window you are looking at is sent at the session's full rate, others in view at half, those behind you about once a second. A window that is not changing sends nothing at all.</p>
+</div></section>
+
+<section><div class="wrap">
+  <div class="sec-head rv"><span class="eyebrow">How it works</span><h2>A small compositor with no screen.</h2>
+  <p class="lede">The host is a headless Wayland compositor. Applications open on it as they would on a desktop; what it shows them to is a pair of glasses somewhere else.</p></div>
+  <div class="grid g3" data-stagger>
+    <div class="glass card rv"><h3>Encoded on its GPU, decoded on yours</h3><p>HEVC by default, AV1 where both ends have it, H.264 as the fallback. The host renders straight into the encoder's own surface, so nothing is copied.</p></div>
+    <div class="glass card rv"><h3>Sound from the window</h3><p>Each application has its own output on the host, carried raw and placed at its window like a local one's, up to 7.1.4.</p></div>
+    <div class="glass card rv"><h3>Everything goes the other way</h3><p>Keys, both pointers, the microphone, and the controller, as a gamepad of the host's own with rumble coming back.</p></div>
+    <div class="glass card rv"><h3>Paired by a code that is never sent</h3><p>The host shows six digits and the wearer types them. Both sides prove they know the code without sending it, and know each other by certificate from then on. Three wrong codes and the door shuts.</p></div>
+    <div class="glass card rv"><h3>Applications outlive the glasses</h3><p>Take the glasses off and the programs keep running. Put them on, anywhere, and the windows are handed back.</p></div>
+    <div class="glass card rv"><h3>One clipboard</h3><p>Copy on one machine, paste on another, in both directions. Notifications cross too, and a Mac application's menus arrive as a list in the room.</p></div>
+    <div class="glass card rv"><h3>An application can be the room</h3><p>A viewer on the host can draw the world round you and turn it with your head, while local windows float in front. <a href="/apps/spatiworld/">SpatiWorld</a> does.</p></div>
+    <div class="glass card rv"><h3>A Mac is a host too</h3><p>Its open windows and its screens appear in the list of windows on a Deck or a Beam Pro, and are used like a Linux host's.</p></div>
+    <div class="glass card rv"><h3>And a Mac is a client with no glasses</h3><p>On a Mac's ordinary desktop, a host's applications open as ordinary Mac windows, with mouse, keyboard, clipboard and sound.</p></div>
+  </div>
+</div></section>
+
+<section><div class="wrap">
+  <div class="sec-head rv"><span class="eyebrow">Measured</span><h2>Numbers, and what they were measured on.</h2><p class="muted">A Steam Deck as the client; a Linux machine with an AMD GPU as the host; home Wi-Fi, through Tailscale.</p></div>
+  <div class="grid g4" data-stagger>
+    <div class="glass card stat rv"><div class="num grad" data-count="1.2">1.2<small>ms</small></div><p>to compose and encode a 1280×800 frame on the host</p></div>
+    <div class="glass card stat rv"><div class="num grad" data-count="3.7">3.7<small>ms</small></div><p>to decode a frame on the Deck</p></div>
+    <div class="glass card stat rv"><div class="num grad" data-count="390">390<small>fps</small></div><p>of 1080p HEVC the Deck can decode in all: about five windows at 72</p></div>
+    <div class="glass card stat rv"><div class="num grad" data-count="1.5">1.5<small>Mbit/s</small></div><p>for a quiet page at about 57 pictures a second, none lost</p></div>
+  </div>
+  <div class="glass card rv" style="margin-top:22px"><h3>One evening, counted</h3><p>Seventy-six minutes in a Second Life viewer streamed from the host: 159,349 frames sent, 12 lost whole, a median round trip of 11.2 ms (18.5 ms at the ninetieth percentile), and no disconnection.</p>
+  <p class="small muted">Not measured yet: the delay from glass to glass, against Sunshine and Moonlight. There is no webcam, and a file copied between machines copies its path, which does not exist on the other one.</p></div>
+</div></section>
+
+<section><div class="narrow prose">
+  <span class="eyebrow">Found the hard way</span>
+  <h2 style="margin-top:0">Four bugs worth the telling.</h2>
+  <h3>Keys that stuck</h3>
+  <p>Every key press and release went on a stream of its own. Each arrived, reliably. Sometimes the release arrived first. “It was reliable. It was never ordered.” Now there is one ordered stream.</p>
+  <h3>Typing one key late</h3>
+  <p>Letters appeared a keystroke after they were typed. The encoder was holding a frame back to work on two at once.</p>
+  <h3>A smeared picture</h3>
+  <p>One field, the frame rate, was left at zero, and the encoder spread its bits over a second that never ended.</p>
+  <h3>A frozen window that was not the network's fault</h3>
+  <p>The lesson is on the wall of the document: “A remote window freezing is not evidence about the remote link.”</p>
+  <p><a href="https://github.com/peprasetya/spatiand/blob/master/docs/remote.md">The whole account, with every measurement →</a></p>
+</div></section>
+
+<section id="openxr" style="scroll-margin-top:90px"><div class="wrap split">
+  <div class="rv"><span class="eyebrow">OpenXR</span><h2>A runtime of its own.</h2>
+  <p class="lede">OpenXR is how games and viewers talk to headsets. Spatiand has its own runtime, so those programs run in the room: on the Deck, or on a host and streamed to a Deck, a Beam Pro or a Mac.</p>
+  <ul class="ticks">
+    <li><b>Vulkan and OpenGL</b> applications run. The runtime is itself an ordinary client of the room.</li>
+    <li><b>Windows games under Proton</b>: an Unreal Engine game has been run this way, after a one-off step.</li>
+    <li><b>Late reprojection</b>, for the turn of the head since the frame was drawn, even over the network.</li>
+    <li><b>A gamepad stands in for hands.</b> Your pointer aims them; the gyro can aim the right one.</li>
+  </ul>
+  <p><a href="/apps/spatiquake/">SpatiQuake</a> is a whole game built on it.</p></div>
+  <div class="honest rv"><span class="eyebrow">Said plainly</span><h3>It is partial, and not conformant.</h3>
+  <p>Of the Khronos conformance suite's non-interactive Vulkan tests, 64 pass and 39 are skipped; none fail. There is no hand tracking, no reprojection for movement, no haptics, and the glasses have about forty degrees of view where a headset has a hundred.</p>
+  <a class="btn" href="https://github.com/peprasetya/spatiand/blob/master/docs/openxr.md">What is and is not there</a></div>
+</div></section>
+
+<section style="padding-top:0"><div class="wrap"><div class="btns"><a class="btn primary" href="/install/#host">Set up a host</a><a class="btn" href="/systems/">The three systems</a></div></div></section>

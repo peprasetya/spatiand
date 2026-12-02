@@ -1,0 +1,64 @@
+---
+title: Steam Deck, XREAL Beam Pro and Mac: one core, and the hardware tested
+description: Spatiand on the Steam Deck, the XREAL Beam Pro and the Mac: the same code on each, with only what the system itself needs added. And the hardware it was built and tested on.
+path: systems/
+nav: systems
+---
+<section class="page-head"><div class="wrap">
+  <span class="eyebrow">Systems</span>
+  <h1>Three systems. <span class="grad">One core.</span></h1>
+  <p class="lede">The room began on the Steam Deck. It is the same code on the XREAL Beam Pro and on the Mac. A port adds only what the system itself needs — its C library, its windowing, its GPU buffers, its sound — and never another core, and never a system's own substitute.</p>
+</div></section>
+
+<section style="padding-top:0"><div class="wrap">
+  <div class="core rv">
+    <div class="row"><div class="cell"><b>SpatiMesh</b>Chromium's Linux browser</div><div class="cell"><b>Six more applications</b>one Rust SDK</div><div class="cell"><b>Anybody's</b>Wayland, X11, OpenXR</div></div>
+    <div class="one">Wayland + spatiand_xr_v1<small>every application is a client of the room, speaking the same protocol on the same kind of socket</small></div>
+    <div class="one" style="padding:34px 16px">The room<small>compositor · head tracking · renderer · spatial sound · input · remote link · sync — the same crates everywhere</small></div>
+    <div class="row"><div class="cell"><b>Steam Deck</b>DRM/KMS · VA-API · PipeWire</div><div class="cell"><b>Beam Pro</b>Android 14 · MediaCodec · hardware buffers</div><div class="cell"><b>Mac</b>ANGLE on Metal · VideoToolbox · IOSurface</div></div>
+  </div>
+</div></section>
+
+<section><div class="wrap">
+  <div class="grid g3" data-stagger>
+    <div class="glass card rv"><span class="pill ok"><i></i>Most worn-in</span><h3 style="margin-top:14px">Steam Deck</h3>
+      <p>A third mode beside Desktop and Game: “Spatial Mode”. It owns the GPU, with no desktop underneath.</p>
+      <ul class="ticks"><li>3840×1080 stereo, 72 pictures a second</li><li>Both trackpads as pointers, all controls remappable</li><li>The Deck's own screen becomes a touch panel: volume, brightness, a second keyboard, the way out</li><li>Steam and Proton games see one gamepad</li><li>The only system with a packaged release</li></ul></div>
+    <div class="glass card rv"><span class="pill part"><i></i>Newer</span><h3 style="margin-top:14px">XREAL Beam Pro</h3>
+      <p>The Deck's compositor as an ordinary Android app on the glasses' display. No root.</p>
+      <ul class="ticks"><li>3840×1080, measured at 59 to 60 pictures a second</li><li>The phone is the controller: its screen a pad, its tilt the pointer</li><li>The phone's own Android apps open as windows in the room</li><li>Zero-copy frames from the applications, measured on a stand-in display</li><li>Protected apps draw black: Android does not allow their capture</li></ul></div>
+    <div class="glass card rv"><span class="pill part"><i></i>Newer</span><h3 style="margin-top:14px">Mac</h3>
+      <p>A menu-bar app. With glasses it runs the room; without, your host's applications are Mac windows.</p>
+      <ul class="ticks"><li>The same compositor, drawn through ANGLE: the Deck's launcher, pointer and frames</li><li>The Mac's own applications come into the room, each with its sound placed</li><li>A whole screen can be a window: a real one, or a virtual one macOS takes for a monitor</li><li>60 pictures a second: macOS does not offer the two-eye mode at 72</li><li>Also a host for a Deck or a Beam Pro</li></ul></div>
+  </div>
+</div></section>
+
+<section><div class="wrap split">
+  <figure class="rv"><div class="shot" style="max-width:360px;margin:auto"><img src="/assets/img/room/panel.jpg" alt="The Deck's own screen as a control panel" loading="lazy" width="800" height="1280"></div><figcaption style="text-align:center">The Deck's screen while you wear the glasses.</figcaption></figure>
+  <div class="rv"><span class="eyebrow">The rule</span><h2>“All platform shall treated the same.”</h2>
+  <p class="lede">That is the rule as its owner first typed it, in a hurry and meaning it. It is why SpatiMesh on a Mac is Chromium's <em>Linux</em> browser and not the Cocoa one, and why the Beam Pro runs a seccomp sandbox that Android's own browsers do not need.</p>
+  <p>A feature is not done until it works the same on all three. A system left behind in the code is a bug. What a system lacks is added to the room's protocol for every client, and never worked round inside one application.</p>
+  <p class="muted">The three crates that know what a Steam Deck or a pair of XREAL glasses is are the only ones whose logic does. Everything else sees traits, so that other glasses are a row in a table rather than a rewrite. Nobody has tried one yet.</p></div>
+</div></section>
+
+<section id="hardware" style="scroll-margin-top:90px"><div class="wrap">
+  <div class="sec-head rv"><span class="eyebrow">Hardware</span><h2>What it was built and tested on.</h2>
+  <p class="lede">This is the whole list. If yours is not on it, nobody knows whether it works, and <a href="/testers/">you could be the one to find out</a>.</p></div>
+  <div class="glass rv table-wrap"><table>
+    <tr><th>Used as</th><th>Device</th><th>Details</th><th>How far tested</th></tr>
+    <tr><td>Glasses</td><td>XREAL Air, first generation</td><td>USB 3318:0424, 1080p for each eye</td><td><span class="pill ok"><i></i>Worn daily</span></td></tr>
+    <tr><td>Glasses</td><td>XREAL Air 2, Air 2 Pro, Air 2 Ultra</td><td>In the device table</td><td><span class="pill no"><i></i>Never tried</span></td></tr>
+    <tr><td>The room</td><td>Steam Deck LCD</td><td>AMD APU (Van Gogh), SteamOS 3.8, kernel 6.16, Mesa 25.3, PipeWire 1.6</td><td><span class="pill ok"><i></i>Worn in longest</span></td></tr>
+    <tr><td>The room</td><td>Steam Deck OLED</td><td>Expected to work</td><td><span class="pill no"><i></i>Never tried</span></td></tr>
+    <tr><td>The room</td><td>XREAL Beam Pro</td><td>Model X4000, Android 14, Snapdragon</td><td><span class="pill part"><i></i>In the glasses in September; since then on a stand-in display</span></td></tr>
+    <tr><td>The room, host, daily machine</td><td>Mac mini, Apple silicon</td><td>macOS 27</td><td><span class="pill ok"><i></i>The owner's daily machine in the glasses since November</span></td></tr>
+    <tr><td>The room</td><td>MacBook Pro, Intel</td><td>Where the Mac room was first worn</td><td><span class="pill ok"><i></i>Worn</span></td></tr>
+    <tr><td>Host, development, AI</td><td>A Linux machine with an AMD “Strix Halo” processor</td><td>Radeon 8060S, 124 GB of memory, Ubuntu 26.04. Runs <code>spatiand-host</code>, hemera and every build but the Mac's</td><td><span class="pill ok"><i></i>Daily</span></td></tr>
+    <tr><td>Controller</td><td>The Deck's own</td><td>Read raw: trackpads, paddles, gyro, haptics</td><td><span class="pill ok"><i></i>Daily</span></td></tr>
+    <tr><td>Controller</td><td>A DualShock 4 compatible pad</td><td>On the Mac, through the same mapper</td><td><span class="pill ok"><i></i>Used</span></td></tr>
+    <tr><td>Fingerprint</td><td>Touch ID on a Mac</td><td>For SpatiKey</td><td><span class="pill part"><i></i>Code written; a real touch not yet tried</span></td></tr>
+  </table></div>
+  <p class="small muted" style="margin-top:14px">The glasses need a USB-C cable that carries video. Many do not, and one that charges perfectly well will leave the display black.</p>
+</div></section>
+
+<section style="padding-top:0"><div class="wrap"><div class="btns"><a class="btn primary" href="/install/">Install on one of them</a><a class="btn" href="/testers/">Try it on something else</a></div></div></section>

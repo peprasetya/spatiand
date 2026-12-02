@@ -1,0 +1,93 @@
+---
+title: The room: a virtual desktop round you in XREAL glasses
+description: What Spatiand does. A Wayland compositor that hangs many windows on a sphere round you in XREAL glasses: a view that holds still, sound from where each window is, picture in picture, games, recording. With a room to walk about in.
+path: room/
+nav: room
+---
+<section class="page-head"><div class="wrap">
+  <span class="eyebrow">The room</span>
+  <h1>A desktop with <span class="grad">no edges.</span></h1>
+  <p class="lede">Spatiand is a Wayland compositor that draws its windows on a sphere round you, in stereo, through a pair of XREAL glasses. Everything below is what it does today. The room underneath is a simulation of it that you can use.</p>
+</div></section>
+
+<section id="inside" style="padding-top:0;scroll-margin-top:90px"><div class="wrap">
+  <div class="roombox rv">
+    <canvas aria-label="A simulation of the Spatiand room"></canvas>
+    <div class="lens"><span>What a pair of glasses shows at once: about 40° of the room</span></div>
+    <div class="tip"><b style="color:#fff">Drag</b> to turn your head. <b style="color:#fff">Drag a window by its bar</b> to hang it elsewhere; scroll over one to bring it nearer. The round buttons pin, hide and close. Double-click brings a window in front of you.</div>
+  </div>
+  <p class="small muted" style="margin-top:14px">A simulation in your browser, drawn with WebGL. The pictures inside the windows are the real applications, photographed in Spatiand's headless room; the frames, the launcher, the surroundings and Pixel are modelled on the real ones. Sound is placed with your browser's own HRTF.</p>
+</div></section>
+
+<section><div class="wrap">
+  <div class="sec-head rv"><span class="eyebrow">What it does</span><h2>The parts that make it a place.</h2></div>
+  <div class="grid g3" data-stagger>
+    <div class="glass card rv"><h3>Windows on a sphere</h3><p>Real Wayland clients, as windows you can point at, move, resize, hide and close. They curve round you, the nearer the more. A hidden window keeps running and comes back from the window list.</p></div>
+    <div class="glass card rv"><h3>Stereo, head-tracked</h3><p>3840×1080 for two eyes, 72 times a second on the Deck. The glasses' motion sensor is read about a thousand times a second, with no kernel driver and no root.</p></div>
+    <div class="glass card rv"><h3>The room holds still</h3><p>A head is never quite still. The view is held while yours only sways, and a press lands where the pointer rested before your thumb moved it. You choose how firmly: off, light, medium or strong.</p></div>
+    <div class="glass card rv"><h3>Sound from where the window is</h3><p>Each window has its own sound output. Its channels are placed round you and rendered for two ears through a measured head-related transfer function. Mono to 7.1.4 keeps its shape.</p></div>
+    <div class="glass card rv"><h3>Picture in picture</h3><p>Pin any window to the glass: it stays in a corner of your view, tilting with your head, and its sound goes with it. A browser's own picture-in-picture window is recognised and pinned for you.</p></div>
+    <div class="glass card rv"><h3>Surroundings</h3><p>A 360° environment behind the windows: a quiet studio, a night sky, or a panorama of your own.</p></div>
+    <div class="glass card rv"><h3>No fullscreen, and programs are told so</h3><p>A program sees one screen the size of its own window, so a player lays itself out for what it was really given rather than for a screen twice as wide as the world.</p></div>
+    <div class="glass card rv"><h3>Copy and paste, everywhere</h3><p>Between Wayland and X11 programs, and between the Deck and another computer in both directions. Tried across seven applications on two machines: every copy pasted into every other.</p></div>
+    <div class="glass card rv"><h3>Recording</h3><p>What the glasses show, both eyes, as a stereo film. Three sound tracks go with it: what you heard, a 7.1.4 mix made from where each window sat, and the microphone.</p></div>
+  </div>
+</div></section>
+
+<section><div class="wrap split">
+  <div class="rv"><span class="eyebrow">Steadiness</span><h2>A pointer you can hold on a button.</h2>
+    <p class="lede">You point with your thumbs, a mouse, or a phone in your hand, at things two metres away. Every tremor is magnified. Spatiand holds what should be still.</p>
+    <ul class="ticks">
+      <li><b>The view</b> is held inside a band (half a degree, 1.2 or 2.5) while the head only sways, and follows a real turn within a tenth of a second.</li>
+      <li><b>A press</b> looks back a moment to where the pointer rested, so the click that nods your head still lands.</li>
+      <li><b>The same on all three systems</b>, at a strength the wearer sets.</li>
+    </ul>
+    <p class="small muted">Under simulated sway, medium moves the view 0.006° a second at most, where the raw head moves 2° to 13°.</p></div>
+  <div class="demo rv" data-demo="steady"><canvas height="380"></canvas>
+    <div class="bar2"><span>Steadiness</span><div class="seg" role="group"><button aria-pressed="false" data-v="0">Off</button><button aria-pressed="false" data-v="1">Light</button><button aria-pressed="true" data-v="2">Medium</button><button aria-pressed="false" data-v="3">Strong</button></div><span style="margin-left:auto">Try to press the button.</span></div></div>
+</div></section>
+
+<section><div class="wrap split rev">
+  <div class="demo rv" data-demo="sound"><canvas height="420"></canvas>
+    <div class="bar2"><span>Drag the window round your head.</span><div class="seg" role="group" style="margin-left:auto"><button aria-pressed="false" data-v="on">Sound</button></div></div></div>
+  <div class="rv"><span class="eyebrow">Spatial sound</span><h2>Speakers that follow the window.</h2>
+    <p class="lede">A film's front channels sit on the edges of its window, wherever you hang it. The surrounds swing round behind you, the heights above. Turn your head and all of it stays where it is.</p>
+    <ul class="ticks">
+      <li><b>A sink for every window</b>, through PipeWire, so nothing has to be configured.</li>
+      <li><b>Mono through 7.1.4</b>, each channel a point in the room.</li>
+      <li><b>A measured HRTF</b>: a dummy head's ears, not a pan knob.</li>
+      <li><b>A speaker on the bar</b> of any window that is making a sound.</li>
+    </ul></div>
+</div></section>
+
+<section><div class="wrap">
+  <div class="sec-head rv"><span class="eyebrow">Hands</span><h2>Point with whatever is in them.</h2></div>
+  <div class="grid g2" data-stagger>
+    <figure class="rv"><div class="shot"><img src="/assets/img/room/controller.jpg" alt="The controller layout editor" loading="lazy" width="1600" height="900"></div><figcaption>The controller layout editor, one layout for each application.</figcaption></figure>
+    <div class="grid" style="align-content:start">
+      <div class="glass card rv"><h3>The Deck's trackpads are two pointers</h3><p>Each with a laser beam. The D-pad types arrow keys into the focused window, A is Enter, B is Escape. A keyboard types; a mouse is a third pointer that fades when idle.</p></div>
+      <div class="glass card rv"><h3>Every control can be remapped</h3><p>For each application: the four back paddles, action sets, layers, long and double presses, flick stick, gyro aiming. What a game sees is one gamepad wearing Steam's own identity, so Proton games pick it up.</p></div>
+      <div class="glass card rv"><h3>On the Beam Pro, the phone</h3><p>Its screen is a pad, its orientation the pointing ray. On the Mac, the mouse, trackpad and keyboard steer the room until Control-Option-G gives them back.</p></div>
+    </div>
+  </div>
+</div></section>
+
+<section><div class="wrap">
+  <div class="grid g3" data-stagger>
+    <figure class="rv"><div class="shot"><img src="/assets/img/room/settings.jpg" alt="The settings list in the room" loading="lazy" width="1600" height="900"></div><figcaption>Settings, worked with a pointer or with the D-pad.</figcaption></figure>
+    <figure class="rv"><div class="shot"><img src="/assets/img/room/keyboard.jpg" alt="The room's keyboard" loading="lazy" width="1600" height="900"></div><figcaption>The keyboard, with dictation on its top row.</figcaption></figure>
+    <figure class="rv"><div class="shot"><img src="/assets/img/room/film.jpg" alt="A film playing in the room" loading="lazy" width="1600" height="900"></div><figcaption>A film close enough to fill the view.</figcaption></figure>
+  </div>
+</div></section>
+
+<section><div class="wrap"><div class="honest rv"><span class="eyebrow">Said plainly</span><h2>What does not work yet</h2>
+  <ul class="ticks open">
+    <li><b>Two-handed gestures.</b> Moving and scaling a window with both thumbs is written and tested, and nothing uses it yet.</li>
+    <li><b>Games stutter while you point at them.</b> Resting a thumb on a trackpad over a game makes it stutter until a few seconds after the thumb lifts.</li>
+    <li><b>Object audio.</b> Atmos and DTS:X never reach Linux as objects, so what arrives is channels.</li>
+    <li><b>X11 programs run and are not supported.</b> Their menus and positions do not survive being put in a room, and each says so on its bar.</li>
+    <li><b>Other glasses.</b> The XREAL Air 2, 2 Pro and 2 Ultra are in the table of devices. Only the first Air has been seen working.</li>
+    <li><b>Drift.</b> Without a camera, the horizon is kept by the motion sensor alone. The magnetic anchor that would hold it for hours is not yet trusted, so now and then you recentre.</li>
+  </ul>
+  <div class="btns"><a class="btn primary" href="/install/">Install it</a><a class="btn" href="/apps/">The applications</a><a class="btn" href="https://github.com/peprasetya/spatiand/blob/master/docs/state.md">Where the project stands, in full</a></div>
+</div></div></section>
