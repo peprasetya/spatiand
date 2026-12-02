@@ -29,7 +29,7 @@
 //! when asked for.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -147,14 +147,19 @@ fn think(turns: Receiver<Turn>, room: Room, voice: Voice, told: Sender<(u64, Tol
         };
         let number = turn.number;
         // Stopped before it began: nothing of it is said or done.
-        let stopped = || stop.load(Ordering::Relaxed) >= number;
+        let stopped = {
+            let stop = stop.clone();
+            move || stop.load(Ordering::Relaxed) >= number
+        };
         if stopped() {
             continue;
         }
-        let wake = room.wake.clone();
-        let say = |t: Told| {
-            let _ = told.send((number, t));
-            wake();
+        let say = {
+            let (told, wake) = (told.clone(), room.wake.clone());
+            move |t: Told| {
+                let _ = told.send((number, t));
+                wake();
+            }
         };
         // No hemera, no model to answer with: that is the answer, in its chat -- the turn ends,
         // and nothing is asked anywhere (nor said aloud: its voice is hemera's too).
@@ -193,9 +198,57 @@ fn think(turns: Receiver<Turn>, room: Room, voice: Voice, told: Sender<(u64, Tol
                 None => {}
             }
         }
-        match answer(&turn, &hemera, &room, &voice, &say, &stopped, &mut held) {
-            Ok(said) => say(Told::Done(said)),
-            Err(why) => {
+        // **The answer is made on a thread of its own, and a turn that is stopped is left
+        // there.** The answer looks at whether its turn is stopped when a piece of it arrives; a
+        // server that has sent nothing (a model loading, a request wedged) gives it nothing to
+        // look at for as long as the request lasts -- ten minutes, spatiand-voice's converse --
+        // and the next thing asked waited behind it. Stopped, the turn is given up here at once
+        // and this thread is free for the next; the request ends by itself, at its next piece or
+        // when its time is up, and what it then has is dropped.
+        //
+        // A workaround, named as one: the request given up still holds a thread and a connection
+        // (and hemera's work on it) until the server answers or the ten minutes pass. The proper
+        // cancel is in spatiand-voice: converse given a way to be stopped between pieces, by
+        // shutting the request's connection.
+        let (finished, outcome) = channel();
+        let work = {
+            let (hemera, room, voice, say, stopped) = (hemera.clone(), room.clone(), voice.clone(), say.clone(), stopped.clone());
+            move || {
+                // Nothing is held when an answer begins: what was is taken above.
+                let mut held = None;
+                let answered = answer(&turn, &hemera, &room, &voice, &say, &stopped, &mut held);
+                let _ = finished.send((answered, held));
+            }
+        };
+        if let Err(e) = std::thread::Builder::new().name("answer".into()).spawn(work) {
+            say(Told::Trouble(format!("The answer could not be begun ({e}).")));
+            continue;
+        }
+        let outcome = loop {
+            match outcome.recv_timeout(Duration::from_millis(40)) {
+                Ok(outcome) => break Some(outcome),
+                Err(RecvTimeoutError::Timeout) if stopped() => break None,
+                Err(RecvTimeoutError::Timeout) => {}
+                // Its thread ended without an answer -- a fault in answering: this turn's trouble,
+                // said in the window, and the brain is there for the next.
+                Err(RecvTimeoutError::Disconnected) => break Some((Err(ANSWER_FAULT.to_string()), None)),
+            }
+        };
+        // A stopped turn's answer touches neither the voice's waiting for the model nor the
+        // thinking tone (it may end long after, in the next turn's time): ended here, given up
+        // or come to its own end, before the next turn begins.
+        if stopped() {
+            voice.set_generating(false);
+            voice.set_thinking(false);
+        }
+        match outcome {
+            // Given up: the window ended the turn itself when it stopped it.
+            None => log::info!("brain: turn {number} was stopped before the server's next piece; what is left of it ends by itself"),
+            Some((Ok(said), asked)) => {
+                held = asked;
+                say(Told::Done(said));
+            }
+            Some((Err(why), _)) => {
                 log::warn!("brain: {why}");
                 voice.set_thinking(false);
                 say(Told::Trouble(why));
@@ -209,6 +262,8 @@ fn not_set_answer() -> Said {
     Said { role: "assistant".into(), text: format!("I can't answer yet: {}.", spatiand_voice::hemera::NOT_SET), at: crate::store::now(), ..Default::default() }
 }
 
+/// The turn's trouble when its answering ended with a fault.
+const ANSWER_FAULT: &str = "Something went wrong while answering. Ask again.";
 /// How many times a turn may go back to the model with what its tools did.
 const ROUNDS: usize = 10;
 /// How much of the chat the model is given.
@@ -374,7 +429,11 @@ fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn
             }
             true
         });
-        voice.set_generating(false);
+        // (A turn that was stopped leaves the voice's waiting and the tone alone, here and at
+        // the end: given up by the brain, they may be the next turn's by now.)
+        if !stopped() {
+            voice.set_generating(false);
+        }
         let answer = match answer {
             Err(why) if !heard_any && !asked_again && !stopped() => {
                 log::warn!("brain: {model} failed before a word ({why}): asking again");
@@ -482,7 +541,9 @@ fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn
             ]}));
         }
     }
-    voice.set_thinking(false);
+    if !stopped() {
+        voice.set_thinking(false);
+    }
     said.at = crate::store::now();
     Ok(said)
 }
@@ -1701,5 +1762,31 @@ pub(crate) mod turns {
         brain.ask(turn("what is the capital of France?", &server)).unwrap();
         assert_eq!(until_done(&told).1, "The capital of France is Paris. And more.");
         assert_eq!(voice.lately_said(), "The capital of France is Paris. And more.");
+    }
+
+    #[test]
+    fn a_server_that_sends_nothing_does_not_hold_the_next_turn() {
+        // The connection made, and then not a word: a model loading, a server wedged.
+        let server = stand_in(|body| if body.contains("the wedged one") { vec![(120_000, "Too late.".to_string())] } else { vec![(0, "Here I am.".to_string())] });
+        let (tell, told) = channel();
+        let brain = Brain::start(no_room(), Voice::silent(), tell);
+        brain.ask(turn("the wedged one", &server)).unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        // Stop: the turn is given up, though its request has not answered and will not for a
+        // long while. The next thing asked is answered at once.
+        brain.stop();
+        let asked = Instant::now();
+        let next = brain.ask(turn("are you there?", &server)).unwrap();
+        loop {
+            match told.recv_timeout(Duration::from_secs(4)) {
+                Ok((number, Told::Done(said))) => {
+                    assert_eq!((number, said.text.as_str()), (next, "Here I am."));
+                    break;
+                }
+                Ok(_) => {}
+                Err(_) => panic!("the next turn waited behind the one that was stopped"),
+            }
+        }
+        assert!(asked.elapsed() < Duration::from_secs(2), "{:?}", asked.elapsed());
     }
 }
