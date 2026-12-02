@@ -40,7 +40,9 @@ fetch_bzip2() {
     [ -d "$src/bzip2-$BZIP2_VERSION" ] && return
     part=$(mktemp -d "$src/.fetch.XXXXXX")
     curl -fsSL --speed-limit 1024 --speed-time 60 -o "$part/bzip2.tar.gz" "$BZIP2_URL"
-    echo "$BZIP2_SHA  $part/bzip2.tar.gz" | shasum -a 256 -c - >/dev/null || { echo "bzip2: checksum mismatch" >&2; rm -rf "$part"; exit 1; }
+    # sha256sum where there is one (the Deck's build container has no shasum on its path), shasum on the Mac.
+    if command -v sha256sum >/dev/null 2>&1; then sum=$(sha256sum "$part/bzip2.tar.gz"); else sum=$(shasum -a 256 "$part/bzip2.tar.gz"); fi
+    [ "${sum%% *}" = "$BZIP2_SHA" ] || { echo "bzip2: checksum mismatch" >&2; rm -rf "$part"; exit 1; }
     tar -xzf "$part/bzip2.tar.gz" -C "$part"
     [ -d "$src/bzip2-$BZIP2_VERSION" ] || mv "$part/bzip2-$BZIP2_VERSION" "$src/bzip2-$BZIP2_VERSION"
     rm -rf "$part"
