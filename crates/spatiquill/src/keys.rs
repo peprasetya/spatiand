@@ -94,6 +94,64 @@ pub fn own_chord(m: Modifiers) -> bool {
     m.logo || m.command || (m.control && m.shift)
 }
 
+/// One of SpatiQuill's own chords besides the clipboard's and new tab and close tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Own {
+    /// A new window.
+    Window,
+    /// The text bigger, smaller, and the size it started at.
+    Bigger,
+    Smaller,
+    Size,
+    /// The tab at this place on the bar, counted from none; `usize::MAX` is the last.
+    Show(usize),
+    /// The tab moved one place along the bar.
+    Left,
+    Right,
+    /// The tab moved to the next SpatiQuill window, or to one of its own.
+    Away,
+}
+
+/// Which of SpatiQuill's own chords a key is, if any, with what [`own_chord`] says is held: N,
+/// + and - and 0, 1 to 9, M, and with Control and Shift Page Up and Page Down. The left
+/// Control's alone are the program's: Control-M is Return, Control-N readline's next line.
+///
+/// With Shift held a keyboard makes other characters of the digits and of - and = (`!`, `_`,
+/// `)`), and Control and Shift together are the only way to these chords off a Mac without the
+/// logo key: those keys are known by where they are (`code`, evdev) as well as by what they
+/// type. By place only where the key typed no letter of a chord's (a to z, read as every chord
+/// is by [`chord_char`]): a letter is a chord of its own wherever a layout has put it.
+pub fn own(key: Key, code: u32, m: Modifiers) -> Option<Own> {
+    if !own_chord(m) {
+        return None;
+    }
+    let typed = match key {
+        Key::PageUp if m.control && m.shift => return Some(Own::Left),
+        Key::PageDown if m.control && m.shift => return Some(Own::Right),
+        Key::Char(c) => Some(chord_char(c, code)),
+        _ => None,
+    };
+    match typed {
+        Some('n') => return Some(Own::Window),
+        Some('m') => return Some(Own::Away),
+        Some('=' | '+') => return Some(Own::Bigger),
+        Some('-' | '_') => return Some(Own::Smaller),
+        Some('0') => return Some(Own::Size),
+        Some('9') => return Some(Own::Show(usize::MAX)),
+        Some(d @ '1'..='8') => return Some(Own::Show(d as usize - '1' as usize)),
+        Some(c) if c.is_ascii_alphabetic() => return None,
+        _ => {}
+    }
+    match code {
+        2..=9 => Some(Own::Show(code as usize - 2)),
+        10 => Some(Own::Show(usize::MAX)),
+        11 => Some(Own::Size),
+        12 => Some(Own::Smaller),
+        13 => Some(Own::Bigger),
+        _ => None,
+    }
+}
+
 /// What a paste sends the program: lines ended as Return ends them, and, for a program that
 /// asked for bracketed paste (`TermMode::BRACKETED_PASTE`), between its brackets -- with any
 /// Escape taken out, so pasted text cannot end the bracket early and be run as typed.
@@ -333,6 +391,58 @@ mod tests {
         // The left Control alone is the program's: Control-N, Control-- go to it.
         assert!(!own_chord(held(false, true, false, false)));
         assert!(!own_chord(Modifiers::default()));
+    }
+
+    #[test]
+    fn spatiquills_own_chords_by_what_is_typed_and_by_the_keys_place() {
+        // Command-M ran the line typed at the prompt: it came as Control-M, which is Return.
+        let both = held(true, true, false, false);
+        let logo = held(false, false, false, true);
+        for m in [command(), both, logo] {
+            assert_eq!(own(Key::Char('m'), 50, m), Some(Own::Away));
+            assert_eq!(own(Key::Char('n'), 49, m), Some(Own::Window));
+            assert_eq!(own(Key::Char('N'), 49, m), Some(Own::Window));
+            assert_eq!(own(Key::Char('='), 13, m), Some(Own::Bigger));
+            assert_eq!(own(Key::Char('+'), 13, m), Some(Own::Bigger));
+            assert_eq!(own(Key::Char('-'), 12, m), Some(Own::Smaller));
+            assert_eq!(own(Key::Char('0'), 11, m), Some(Own::Size));
+            assert_eq!(own(Key::Char('1'), 2, m), Some(Own::Show(0)));
+            assert_eq!(own(Key::Char('8'), 9, m), Some(Own::Show(7)));
+            assert_eq!(own(Key::Char('9'), 10, m), Some(Own::Show(usize::MAX)));
+            assert_eq!(own(Key::Char('k'), 37, m), None);
+            assert_eq!(own(Key::Enter, 28, m), None);
+        }
+        // Shift makes other characters of the digit keys: they are known by their place
+        // (Control-Shift-1 typed '!' and did nothing).
+        assert_eq!(own(Key::Char('!'), 2, both), Some(Own::Show(0)));
+        assert_eq!(own(Key::Char('('), 10, both), Some(Own::Show(usize::MAX)));
+        assert_eq!(own(Key::Char(')'), 11, both), Some(Own::Size));
+        assert_eq!(own(Key::Char('_'), 12, both), Some(Own::Smaller));
+        assert_eq!(own(Key::Other, 3, both), Some(Own::Show(1)));
+        // A layout with letters of its own on the digits' keys (Czech's e with a caron on 2).
+        assert_eq!(own(Key::Char('\u{11b}'), 3, command()), Some(Own::Show(1)));
+        // A chord's letter on a digit's key (another layout's) is that letter's chord, not the
+        // digit's; and a layout that is not Latin has N where it always is.
+        assert_eq!(own(Key::Char('q'), 2, both), None);
+        assert_eq!(own(Key::Char('\u{442}'), 49, command()), Some(Own::Window));
+        // Along the bar: Control and Shift with Page Up and Page Down.
+        assert_eq!(own(Key::PageUp, 104, both), Some(Own::Left));
+        assert_eq!(own(Key::PageDown, 109, Modifiers { shift: true, ..command() }), Some(Own::Right));
+        assert_eq!(own(Key::PageUp, 104, command()), None);
+        assert_eq!(own(Key::PageUp, 104, Modifiers { shift: true, ..logo }), None);
+    }
+
+    #[test]
+    fn the_left_controls_own_are_the_programs() {
+        let ctrl = held(false, true, false, false);
+        for (c, code) in [('m', 50), ('n', 49), ('1', 2), ('-', 12), ('=', 13), ('0', 11)] {
+            assert_eq!(own(Key::Char(c), code, ctrl), None);
+            assert_eq!(own(Key::Char(c), code, Modifiers::default()), None);
+            assert_eq!(own(Key::Char(c), code, held(true, false, false, false)), None);
+        }
+        assert_eq!(own(Key::PageUp, 104, held(true, false, false, false)), None);
+        // Control-M is Return, as it has always been.
+        assert_eq!(bytes(15, 50, "m", false, true, false, false), [13]);
     }
 
     #[test]

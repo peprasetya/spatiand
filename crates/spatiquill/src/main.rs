@@ -931,8 +931,6 @@ impl Quill {
     }
 
     fn key(&mut self, w: usize, key: Key, code: u32, text: String, m: Modifiers) {
-        // SpatiQuill's own keys: the Command key on a Mac, Control and Shift together elsewhere.
-        let command = keys::own_chord(m);
         // On a layout that is not Latin, the Latin letter in the key's place: Control-C, -V,
         // Command-T and the rest work there too.
         let letter = match key {
@@ -981,45 +979,46 @@ impl Quill {
             }
             None => {}
         }
-        if command {
-            match (letter, key) {
-                (Some('n'), _) => {
-                    self.new_window();
-                    return;
-                }
-                (Some('=') | Some('+'), _) => return self.zoom(1.1),
-                (Some('-'), _) => return self.zoom(1.0 / 1.1),
-                (Some('0'), _) => return self.zoom(0.0),
-                (Some(d @ '1'..='9'), _) => {
-                    let win = &mut self.wins[w];
-                    let at = if d == '9' { win.tabs.len().saturating_sub(1) } else { (d as usize - '1' as usize).min(win.tabs.len().saturating_sub(1)) };
-                    win.active = at;
-                    return;
-                }
-                // Moved along the bar.
-                (_, Key::PageUp) | (_, Key::PageDown) if m.control && m.shift => {
-                    let win = &mut self.wins[w];
-                    let to = if key == Key::PageUp { win.active.saturating_sub(1) } else { (win.active + 1).min(win.tabs.len() - 1) };
+        // SpatiQuill's own chords, on a Mac's Command, Control and Shift together, or the logo
+        // key. See `keys::own`.
+        match keys::own(key, code, m) {
+            Some(keys::Own::Window) => {
+                self.new_window();
+                return;
+            }
+            Some(keys::Own::Bigger) => return self.zoom(1.1),
+            Some(keys::Own::Smaller) => return self.zoom(1.0 / 1.1),
+            Some(keys::Own::Size) => return self.zoom(0.0),
+            Some(keys::Own::Show(at)) => {
+                let win = &mut self.wins[w];
+                win.active = at.min(win.tabs.len().saturating_sub(1));
+                return;
+            }
+            // Moved along the bar.
+            Some(along @ (keys::Own::Left | keys::Own::Right)) => {
+                let win = &mut self.wins[w];
+                let to = if along == keys::Own::Left { win.active.saturating_sub(1) } else { (win.active + 1).min(win.tabs.len().saturating_sub(1)) };
+                if win.active < win.tabs.len() && to < win.tabs.len() {
                     win.tabs.swap(win.active, to);
                     win.active = to;
-                    return;
                 }
-                // To the next SpatiQuill window, or a new one.
-                (Some('m'), _) => {
-                    let Some(tab) = self.active_tab(w) else { return };
-                    let next = self.wins.get((w + 1) % self.wins.len()).map(|w| w.id).filter(|&n| n != id);
-                    match next {
-                        Some(next) => self.move_tab(tab, next, None),
-                        None if self.wins[w].tabs.len() > 1 => {
-                            let new = self.open_window(Vec::new());
-                            self.move_tab(tab, new, None);
-                        }
-                        None => {}
-                    }
-                    return;
-                }
-                _ => {}
+                return;
             }
+            // To the next SpatiQuill window, or a new one.
+            Some(keys::Own::Away) => {
+                let Some(tab) = self.active_tab(w) else { return };
+                let next = self.wins.get((w + 1) % self.wins.len()).map(|w| w.id).filter(|&n| n != id);
+                match next {
+                    Some(next) => self.move_tab(tab, next, None),
+                    None if self.wins[w].tabs.len() > 1 => {
+                        let new = self.open_window(Vec::new());
+                        self.move_tab(tab, new, None);
+                    }
+                    None => {}
+                }
+                return;
+            }
+            None => {}
         }
         if m.control && !m.shift && matches!(key, Key::PageUp | Key::PageDown) || m.control && key == Key::Tab {
             let win = &mut self.wins[w];
