@@ -49,6 +49,8 @@ const APP_ID: &str = "id.prasetya.spatiand.spatipal";
 const WINDOW: (u32, u32) = (1500, 1000);
 /// How long after the room's microphone failed it is asked for again.
 const LISTEN_AGAIN: Duration = Duration::from_secs(30);
+/// What follows "The settings in assistant.json could not be read."
+const UNREAD: &str = "The usual ones are used for now, and nothing is saved over them.";
 /// The trouble line when the brain's thread has gone.
 const BRAIN_GONE: &str = "Its answering stopped with a fault: quit SpatiPal and start it again.";
 
@@ -124,6 +126,10 @@ struct Pal {
     drawn_speaking: bool,
     /// When to ask the room for its microphone again, after it would not give it.
     listen_again: Option<Instant>,
+    /// The room would not give its microphone: not listening, whatever the setting says, until
+    /// it is asked for again (the microphone's button, the setting changed, opened again after
+    /// being dismissed). Kept apart from the setting, which is the wearer's and is what is saved.
+    deaf: bool,
     name: Arc<Mutex<String>>,
     waker: Waker,
     woken: std::fs::File,
@@ -162,7 +168,7 @@ macro_rules! view {
             settings: &$pal.settings,
             listening: $pal.ears.is_some(),
             look: $pal.look,
-            status: status($pal.state, &$pal.settings),
+            status: status($pal.state, $pal.settings.listening && !$pal.deaf),
             trouble: $pal.trouble.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(8)).map(|(t, _)| t.as_str()),
             voices: &$pal.voices,
             characters: &$pal.characters,
@@ -173,7 +179,7 @@ macro_rules! view {
 }
 
 /// What it is doing, beside its name: the figure's state in words.
-fn status(state: &str, settings: &Settings) -> &'static str {
+fn status(state: &str, listening: bool) -> &'static str {
     match state {
         "talking" => "speaking",
         "working" => "working in the room",
@@ -183,7 +189,7 @@ fn status(state: &str, settings: &Settings) -> &'static str {
         "hearing" => "listening to you",
         "attentive" => "listening \u{2014} no need to say its name",
         "listening" | "checking" => "listening for its name",
-        "idle" if !settings.listening => "not listening",
+        "idle" if !listening => "not listening",
         _ => "",
     }
 }
@@ -209,6 +215,8 @@ impl Pal {
         self.window = Some(window);
         self.ready = false;
         self.dirty = true;
+        // The settings as they are now: another machine may have changed them.
+        self.read_settings();
         // The chat that was open stays open, wherever the list now puts it.
         self.read_chats_again();
         if self.current.is_none() {
@@ -252,6 +260,7 @@ impl Pal {
     /// Opened again after being dismissed.
     fn come_back(&mut self) {
         if std::mem::take(&mut self.away) {
+            self.deaf = false;
             self.tend_ears();
             self.tell_figure();
         }
@@ -264,11 +273,13 @@ impl Pal {
         if self.away {
             return;
         }
-        match (self.settings.listening && self.ai.has_hemera(), self.ears.is_some()) {
+        // What the wearer chose stays what they chose: a room that will not give its microphone
+        // is this session's trouble (`deaf`), not a setting to be saved as "not listening".
+        match (self.settings.listening && !self.deaf && self.ai.has_hemera(), self.ears.is_some()) {
             (true, false) => {
                 let Some(microphone) = self.app.room_listen() else {
                     self.say_trouble("The room would not give its microphone.");
-                    self.settings.listening = false;
+                    self.deaf = true;
                     return;
                 };
                 let waker = self.waker.clone();
@@ -571,8 +582,13 @@ impl Pal {
                 }
             }
             Want::Listening => {
-                // The button listens to the next thing said, name or not, as well as for the name.
-                self.settings.listening = true;
+                // The button listens to the next thing said, name or not, as well as for the
+                // name: listening is switched on (and kept, as the settings' own line would), and
+                // a microphone the room refused before is asked for again.
+                self.deaf = false;
+                if !self.saved.listening {
+                    self.keep_saved(Settings { listening: true, ..self.saved.clone() }, false);
+                }
                 self.tend_ears();
                 if let Some(e) = &self.ears {
                     e.once.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -580,13 +596,8 @@ impl Pal {
                     self.say_trouble(spatiand_voice::hemera::NOT_SET);
                 }
             }
-            Want::Spoken => {
-                self.settings.spoken = !self.settings.spoken;
-                self.voice.set_spoken(self.settings.spoken);
-                // The wearer's own settings are what is kept, never a pal's over them.
-                self.saved.spoken = self.settings.spoken;
-                let _ = self.saved.save();
-            }
+            // The wearer's own settings are what is kept, never a pal's over them.
+            Want::Spoken => self.keep_saved(Settings { spoken: !self.settings.spoken, ..self.saved.clone() }, false),
             Want::Look => self.look = !self.look,
             Want::Stop => {
                 self.cut_answer();
@@ -595,6 +606,8 @@ impl Pal {
             }
             Want::Settings => {
                 self.ui.page = Page::Settings;
+                // As they are now: another machine may have changed them.
+                self.read_settings();
                 self.fetch_lists();
             }
             Want::Chat => {
@@ -622,9 +635,55 @@ impl Pal {
                 false
             }
         };
-        let saved = self.pack.under(&settings, &self.saved);
-        if let Err(e) = saved.save() {
-            self.say_trouble(&e);
+        if written {
+            log::info!("pal {}: its own lines written into its folder", self.pack.folder);
+        }
+        // The pal's own lines are in its folder, not in what is saved: it is read again when
+        // they were written, though nothing saved changed.
+        self.keep_saved(self.pack.under(&settings, &self.saved), written);
+    }
+
+    /// SpatiPal's own settings as the wearer has just made them, `after`: what they changed is
+    /// put into the file as it is now ([`Settings::keep`]), and the settings are then what the
+    /// file has -- their change, and whatever another machine changed meanwhile. A file that
+    /// cannot be read is not written over: said, and the change holds for this session only.
+    /// `again`: the pal's own files were written too.
+    fn keep_saved(&mut self, after: Settings, again: bool) {
+        let now = match Settings::keep(&self.saved, &after) {
+            Ok(now) => now,
+            Err(why) => {
+                self.say_trouble(&why);
+                after
+            }
+        };
+        self.use_saved(now, again);
+    }
+
+    /// The settings file read again -- the window or its settings opened: what another machine
+    /// changed since is taken up. A file that cannot be read is said, and what is held stays.
+    fn read_settings(&mut self) {
+        match Settings::read() {
+            (_, Some(why)) => self.say_trouble(&format!("{why} {UNREAD}")),
+            (now, None) => self.use_saved(now, false),
+        }
+    }
+
+    /// `saved` are SpatiPal's own settings from now on, and what follows from them is done:
+    /// only what changed (`again`: the pal's files were written, so it is read again whatever).
+    fn use_saved(&mut self, saved: Settings, again: bool) {
+        if saved == self.saved && !again {
+            return;
+        }
+        // Speak answers alone (its button): nothing to read again or make ready.
+        if !again && saved == (Settings { spoken: saved.spoken, ..self.saved.clone() }) {
+            self.voice.set_spoken(saved.spoken);
+            self.settings.spoken = saved.spoken;
+            // Switched on: hemera is asked to have its speech ready.
+            if saved.spoken {
+                self.warm_soon();
+            }
+            self.saved = saved;
+            return;
         }
         let pal_changed = saved.pal != self.saved.pal;
         self.saved = saved;
@@ -633,9 +692,6 @@ impl Pal {
         self.load_pack();
         if pal_changed {
             self.held_since_kept();
-        }
-        if written {
-            log::info!("pal {}: its own lines written into its folder", self.pack.folder);
         }
         let settings = self.settings.clone();
         self.settings = before;
@@ -654,6 +710,8 @@ impl Pal {
         let models_changed = wanted(&settings) != wanted(&self.settings);
         self.settings = settings;
         if listening_changed {
+            // Changed by the wearer: a microphone the room refused is asked for again.
+            self.deaf = false;
             self.tend_ears();
         }
         if pal_changed {
@@ -1392,7 +1450,7 @@ fn main() {
         if !app.assisting() {
             log::warn!("not started by the room as its assistant: the room will refuse what it is asked");
         }
-        let saved = Settings::load();
+        let (saved, unread) = Settings::read();
         let settings = saved.clone();
         // The room's AI settings: carried over from this app's older files the first time.
         let ai = spatiand_app::ai::settings();
@@ -1440,6 +1498,7 @@ fn main() {
             warm_due: None,
             drawn_speaking: false,
             listen_again: None,
+            deaf: false,
             name,
             waker,
             woken,
@@ -1456,6 +1515,11 @@ fn main() {
             stirred: None,
             interrupted: None,
         };
+        // A settings file that is there and does not read: said, in the log now and in the
+        // window when it opens (`read_settings`); the usual ones meanwhile, the file left alone.
+        if let Some(why) = unread {
+            pal.say_trouble(&format!("{why} {UNREAD}"));
+        }
         // The pal chosen, over the settings: its name, voice and chats from the start.
         pal.load_pack();
         pal.held_since_kept();

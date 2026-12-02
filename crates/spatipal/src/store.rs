@@ -120,13 +120,94 @@ impl Default for Settings {
 }
 
 impl Settings {
-    pub fn load() -> Settings {
-        std::fs::read(shared().join("assistant.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    fn path() -> PathBuf {
+        shared().join("assistant.json")
     }
 
-    pub fn save(&self) -> Result<(), String> {
-        write(&shared().join("assistant.json"), &serde_json::to_string_pretty(self).map_err(|e| e.to_string())?)
+    /// The settings as their file has them now, and what is wrong with the file if it could
+    /// not be read: then they are the usual ones, **and the file is left alone** ([`Self::keep`]
+    /// will not write over it).
+    pub fn read() -> (Settings, Option<String>) {
+        Settings::read_at(&Settings::path())
     }
+
+    /// **Keep what the wearer changed, and only that**: the settings were `before` and are
+    /// `after`; the fields that differ are put into the file as it is now, and the rest of the
+    /// file is left as it is -- what another machine changed since this one read it. The
+    /// settings as the file then has them.
+    ///
+    /// (Every save used to write every field as this process had read it when it started: the
+    /// mute button undid a change made on another machine since, and a file that did not read
+    /// was written over with the usual settings -- `on: false` among them.)
+    ///
+    /// A file that is there and cannot be read is never written over: an error, to be shown.
+    pub fn keep(before: &Settings, after: &Settings) -> Result<Settings, String> {
+        Settings::keep_at(&Settings::path(), before, after)
+    }
+
+    fn read_at(path: &Path) -> (Settings, Option<String>) {
+        match read_fields(path) {
+            Ok(Some(fields)) => (settings_of(&fields), None),
+            Ok(None) => (Settings::default(), None),
+            Err(why) => (Settings::default(), Some(why)),
+        }
+    }
+
+    fn keep_at(path: &Path, before: &Settings, after: &Settings) -> Result<Settings, String> {
+        let mut fields = read_fields(path).map_err(|why| format!("{why} Nothing was saved over them."))?.unwrap_or_default();
+        let (was, is) = (serde_json::to_value(before).map_err(|e| e.to_string())?, serde_json::to_value(after).map_err(|e| e.to_string())?);
+        let mut changed = false;
+        for (name, value) in is.as_object().into_iter().flatten() {
+            if was.get(name) != Some(value) {
+                changed |= fields.get(name) != Some(value);
+                fields.insert(name.clone(), value.clone());
+            }
+        }
+        if changed {
+            write(path, &serde_json::to_string_pretty(&fields).map_err(|e| e.to_string())?)?;
+        }
+        Ok(settings_of(&fields))
+    }
+}
+
+/// A settings file's fields: none when there is no file yet, and an error -- to be shown, the
+/// parser's reason in the log -- when there is one that does not read (half written, half
+/// synchronised, not a set of fields).
+fn read_fields(path: &Path) -> Result<Option<serde_json::Map<String, serde_json::Value>>, String> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            log::warn!("{}: {e}", path.display());
+            return Err(format!("The settings in {} could not be read.", name_of(path)));
+        }
+    };
+    match serde_json::from_slice::<serde_json::Value>(&bytes) {
+        Ok(serde_json::Value::Object(fields)) => Ok(Some(fields)),
+        other => {
+            log::warn!("{}: {}", path.display(), other.err().map(|e| e.to_string()).unwrap_or_else(|| "not a set of fields".into()));
+            Err(format!("The settings in {} could not be read.", name_of(path)))
+        }
+    }
+}
+
+fn name_of(path: &Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// Settings from a file's fields. One field of a kind this build cannot read (a newer build's
+/// idea of it) costs that field, which is then the usual one, not the file.
+fn settings_of(fields: &serde_json::Map<String, serde_json::Value>) -> Settings {
+    if let Ok(all) = serde_json::from_value(serde_json::Value::Object(fields.clone())) {
+        return all;
+    }
+    // Something in it does not read: each field by itself, leaving out the ones that do not.
+    let mut good = fields.clone();
+    good.retain(|name, value| {
+        let alone = serde_json::Map::from_iter([(name.clone(), value.clone())]);
+        serde_json::from_value::<Settings>(serde_json::Value::Object(alone)).is_ok()
+    });
+    serde_json::from_value(serde_json::Value::Object(good)).unwrap_or_default()
 }
 
 // --- chats ---
@@ -334,6 +415,68 @@ mod tests {
         assert_eq!(written["spoken"], true);
         let ai = spatiand_app::ai::AiSettings::from_older(None, Some(&written));
         assert_eq!((ai.models.everyday.as_str(), ai.models.larger.as_str()), ("gemma4:e4b", "Ornith-1.5:35b"));
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("spatipal-store-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn only_what_was_changed_is_kept_and_the_rest_of_the_file_is_left() {
+        let dir = scratch("settings");
+        let path = dir.join("assistant.json");
+        // No file: the usual settings, and nothing wrong.
+        let (held, wrong) = Settings::read_at(&path);
+        assert_eq!((held.clone(), wrong), (Settings::default(), None));
+        // Nothing changed: nothing is written.
+        assert_eq!(Settings::keep_at(&path, &held, &held).unwrap(), held);
+        assert!(!path.exists());
+        // Meanwhile another machine named it Nova and switched it on, and a newer build keeps a
+        // field of its own.
+        std::fs::write(&path, r#"{"on": true, "name": "Nova", "spoken": true, "newer": {"kept": [1, 2]}}"#).unwrap();
+        // The mute button, here, on the settings as they were read: only `spoken` goes in.
+        let muted = Settings { spoken: false, ..held.clone() };
+        let now = Settings::keep_at(&path, &held, &muted).unwrap();
+        assert_eq!((now.on, now.name.as_str(), now.spoken), (true, "Nova", false));
+        let file: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(file, serde_json::json!({"on": true, "name": "Nova", "spoken": false, "newer": {"kept": [1, 2]}}));
+        // And what is then held is what the file has: the next change undoes nothing of it.
+        let named = Settings { persona: "Dry.".into(), ..now.clone() };
+        let now = Settings::keep_at(&path, &now, &named).unwrap();
+        assert_eq!((now.on, now.name.as_str(), now.spoken, now.persona.as_str()), (true, "Nova", false, "Dry."));
+        assert_eq!(now.kept["newer"], serde_json::json!({"kept": [1, 2]}));
+        // A field of a kind this build cannot read costs that field alone, and stays in the file.
+        std::fs::write(&path, r#"{"on": true, "name": "Nova", "continue_hours": "four"}"#).unwrap();
+        let (read, wrong) = Settings::read_at(&path);
+        assert_eq!((read.on, read.name.as_str(), read.continue_hours, wrong), (true, "Nova", 4, None));
+        Settings::keep_at(&path, &read, &Settings { spoken: false, ..read.clone() }).unwrap();
+        let file: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(file, serde_json::json!({"on": true, "name": "Nova", "continue_hours": "four", "spoken": false}));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_settings_file_that_does_not_read_is_never_written_over() {
+        let dir = scratch("unreadable");
+        let path = dir.join("assistant.json");
+        let half = r#"{"on": true, "name": "No"#;
+        std::fs::write(&path, half).unwrap();
+        let (held, wrong) = Settings::read_at(&path);
+        assert_eq!(held, Settings::default());
+        assert_eq!(wrong.as_deref(), Some("The settings in assistant.json could not be read."));
+        let muted = Settings { spoken: false, ..held.clone() };
+        let refused = Settings::keep_at(&path, &held, &muted).unwrap_err();
+        assert_eq!(refused, "The settings in assistant.json could not be read. Nothing was saved over them.");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), half);
+        // Not a set of fields at all: the same.
+        std::fs::write(&path, "[1, 2]").unwrap();
+        assert!(Settings::read_at(&path).1.is_some());
+        assert!(Settings::keep_at(&path, &held, &muted).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[1, 2]");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
