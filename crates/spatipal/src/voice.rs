@@ -58,6 +58,8 @@ enum Sound {
     Cut(u64),
 }
 
+/// How long after a described voice could not be made it is tried again.
+const MAKE_AGAIN: Duration = Duration::from_secs(60);
 /// How long a sentence waits for a model that is writing to be done.
 const WAIT_FOR_MODEL: Duration = Duration::from_millis(600);
 /// At least this much is made before it is played, seconds.
@@ -98,6 +100,9 @@ struct Shared {
     played: Arc<Mutex<Played>>,
     /// The voice a description was made into, for the description and model it was made from.
     made: Mutex<Option<(String, String, String)>>,
+    /// The model and description a voice could not be made from, and when that was tried: not
+    /// tried again for [`MAKE_AGAIN`], or until the voice is chosen again.
+    unmade: Mutex<Option<(String, String, Instant)>>,
     /// What it said, or was about to, the last half minute: the ears check what they heard over
     /// it against this, in case it was its own voice after all.
     said: Mutex<std::collections::VecDeque<(Instant, String)>>,
@@ -121,6 +126,7 @@ impl Voice {
             cuts: AtomicU64::new(0),
             played: Arc::new(Mutex::new(Played::new(epoch))),
             made: Mutex::new(None),
+            unmade: Mutex::new(None),
             said: Mutex::new(std::collections::VecDeque::new()),
         });
         let s = shared.clone();
@@ -213,6 +219,8 @@ impl Voice {
     pub fn set_voice(&self, voice: Spoken, hemera: Hemera) {
         *self.shared.voice.lock().unwrap() = voice;
         *self.shared.hemera.lock().unwrap() = hemera;
+        // Chosen again: a voice that could not be made is tried again now.
+        *self.shared.unmade.lock().unwrap() = None;
         self.prepare();
     }
 
@@ -268,6 +276,7 @@ impl Voice {
             cuts: AtomicU64::new(0),
             played: Arc::new(Mutex::new(Played::new(Instant::now()))),
             made: Mutex::new(None),
+            unmade: Mutex::new(None),
             said: Mutex::new(std::collections::VecDeque::new()),
         });
         Voice { lines, sounds, shared }
@@ -352,7 +361,9 @@ fn speak(lines: Receiver<Line>, sounds: Sender<Sound>, shared: Arc<Shared>) {
 /// description was made into -- made the first time it is wanted, then kept. If it cannot be made
 /// (hemera unreachable, the library refusing it), the description is given with the sentence as
 /// before, and the log says the voice may change: **a workaround** until it can be made, which
-/// is tried again with the next sentence.
+/// is tried again a minute later ([`MAKE_AGAIN`]) or when the voice is chosen again -- not with
+/// every sentence: each try is a look in the library, some ten seconds of speech made and a
+/// recording sent, with every other sentence waiting behind it.
 fn one_voice(shared: &Shared, hemera: &Hemera) -> Spoken {
     let mut voice = shared.voice.lock().unwrap().clone();
     let Some(described) = voice.described.clone().filter(|d| !d.trim().is_empty() && voice.name.as_deref().unwrap_or("").is_empty()) else {
@@ -365,12 +376,20 @@ fn one_voice(shared: &Shared, hemera: &Hemera) -> Spoken {
             return voice;
         }
     }
+    let mut unmade = shared.unmade.lock().unwrap();
+    if unmade.as_ref().is_some_and(|(model, from, at)| *model == voice.model && *from == described && at.elapsed() < MAKE_AGAIN) {
+        return voice;
+    }
     match speech::made_voice(hemera, &voice.model, &described) {
         Ok(name) => {
             *made = Some((voice.model.clone(), described, name.clone()));
+            *unmade = None;
             voice.name = Some(name);
         }
-        Err(why) => log::warn!("voice: the voice described could not be made ({why}); this sentence gets a voice of its own, which may not be the last one's"),
+        Err(why) => {
+            log::warn!("voice: the voice described could not be made ({why}); until it can be (tried again in a minute), each sentence gets a voice of its own, which may not be the last one's");
+            *unmade = Some((voice.model.clone(), described, Instant::now()));
+        }
     }
     voice
 }
@@ -554,6 +573,30 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_voice_that_cannot_be_made_is_not_tried_with_every_sentence() {
+        // A server whose library has no such voice and whose speech comes out empty: counted.
+        let asked = Arc::new(AtomicU64::new(0));
+        let count = asked.clone();
+        let server = crate::brain::turns::stand_in(move |_| {
+            count.fetch_add(1, Ordering::SeqCst);
+            Vec::new()
+        });
+        let voice = Voice::unheard(false);
+        let described = Spoken { model: "a-speech-model".into(), name: None, described: Some("A calm voice.".into()) };
+        voice.set_voice(described.clone(), Hemera::new(&server));
+        let hemera = Hemera::new(&server);
+        for _ in 0..5 {
+            assert_eq!(one_voice(&voice.shared, &hemera).name, None);
+        }
+        // One try: a look in the library and the speech asked for. Not five of each.
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+        // Chosen again (the settings changed), it is tried again.
+        voice.set_voice(described, Hemera::new(&server));
+        assert_eq!(one_voice(&voice.shared, &hemera).name, None);
+        assert_eq!(asked.load(Ordering::SeqCst), 4);
+    }
 
     #[test]
     fn the_thinking_tone_is_quiet_and_starts_and_ends_at_rest() {
