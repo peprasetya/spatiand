@@ -530,8 +530,13 @@ mod face_tests {
         let sans = r.render(words, 40.0, 4000, [255; 4]);
         r.set_face(TextFace { family: FaceFamily::Monospace, ..TextFace::default() });
         let mono = r.render(words, 40.0, 4000, [255; 4]);
-        // A monospaced face gives the narrow letters as much room as the wide.
-        assert!(mono.width * 10 > sans.width * 11, "{} {}", mono.width, sans.width);
+        assert_ne!(mono, sans, "monospaced");
+        // A monospaced face gives the narrow letters as much room as the wide. (Not "wider than
+        // the room's own by so much": that depends on which two families a machine has --
+        // DejaVu's sans serif is nearly as wide as its monospaced, 421 to 452 on GitHub's runner.)
+        let narrow = r.render("iiiiiiiiiiiiiiii", 40.0, 4000, [255; 4]).width as i64;
+        let wide = r.render("mmmmmmmmmmmmmmmm", 40.0, 4000, [255; 4]).width as i64;
+        assert!((narrow - wide).abs() * 8 < wide, "{narrow} {wide}");
         r.set_face(TextFace { bold: true, ..TextFace::default() });
         assert_ne!(r.render(words, 40.0, 4000, [255; 4]), sans, "bold");
         r.set_face(TextFace::default());
