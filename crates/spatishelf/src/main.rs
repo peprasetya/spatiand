@@ -1828,9 +1828,13 @@ impl Shelf {
         self.win.filter_follows();
         // A tab let go of off another window, the pointer straight after come into this one: it
         // was dropped here, where the pointer came in.
-        if let Event::PointerMoved { x, .. } = event {
+        if let Event::PointerMoved { x, y, .. } = event {
             if let Some(flight) = self.in_flight.filter(|f| f.lands(window)) {
                 self.in_flight = None;
+                // The pointer is where it came in, first: a click before it moves again is there,
+                // not where it was last in this window -- over its files, which it chose.
+                self.win.pointer = (x, y);
+                setup::POINTER.with(|p| p.set((x, y)));
                 let place = self.win.bar.drop_place(x);
                 if !self.move_tab(flight.tab, window, place) {
                     self.stays(flight.tab);
@@ -3483,6 +3487,23 @@ mod window_tests {
         alone.tab_let_go();
         assert!(alone.in_flight.is_none());
         end(alone);
+    }
+
+    /// A tab dropped on a window is dropped by the pointer coming into it; a click there at once,
+    /// before the pointer moved again, was taken where the pointer was last in that window.
+    #[test]
+    fn the_pointer_is_where_a_tab_landed_for_a_click_straight_after() {
+        let mut shelf = shelf(vec![vec![tab(1, "/a"), tab(2, "/b")], vec![tab(3, "/c")]]);
+        // Last in the second window over its files.
+        assert!(shelf.handle(Event::PointerMoved { window: window(2), x: 700.0, y: 500.0 }));
+        shelf.bring(window(1));
+        shelf.win.bar.hold(2, (10.0, 10.0));
+        shelf.win.bar.drag(500.0, 500.0);
+        shelf.tab_let_go();
+        assert!(shelf.handle(Event::PointerMoved { window: window(2), x: 250.0, y: 30.0 }));
+        assert_eq!(tabs(&shelf, 2), (vec![3, 2], 2), "landed");
+        assert_eq!(win(&shelf, 2).pointer, (250.0, 30.0));
+        end(shelf);
     }
 
     #[test]

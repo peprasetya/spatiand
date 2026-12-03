@@ -669,7 +669,12 @@ impl Quill {
     }
 
     fn pointer(&mut self, w: usize, x: f32, y: f32) {
-        // A tab let go of over nothing, now over this window: it was dropped here.
+        let win = &mut self.wins[w];
+        win.pointer = (x, y);
+        win.bar.input(&Input::Pointer { x, y });
+        // A tab let go of over nothing, now over this window: it was dropped here -- the pointer
+        // where it came in, first, so that a click before it moves again is there, not where it
+        // was last in this window (in the terminal, where it began a selection).
         if let Some(flight) = self.in_flight.filter(|f| f.lands(self.wins[w].id)) {
             self.in_flight = None;
             let place = self.wins[w].bar.drop_place(x);
@@ -678,13 +683,11 @@ impl Quill {
             return;
         }
         let win = &mut self.wins[w];
-        win.pointer = (x, y);
         if let Some((_, from)) = win.held {
             if (x - from.0).powi(2) + (y - from.1).powi(2) > ui::DRAG_AFTER * ui::DRAG_AFTER {
                 win.held = None;
             }
         }
-        win.bar.input(&Input::Pointer { x, y });
         if win.bar.held().is_some() {
             // Along the bar: the tab goes where the pointer is.
             if let Some((tab, to)) = win.bar.drag(x, y) {
