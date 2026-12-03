@@ -2513,6 +2513,8 @@ fn main() {
         };
         let mut side = List::default();
         side.focused = false;
+        // Its cursor marks the place being looked at: the wheel turns the list, not the mark.
+        side.roams = true;
         let mut shelf = Shelf {
             app: Some(app),
             window,

@@ -70,6 +70,15 @@ pub struct List {
     pressed: Option<usize>,
     /// Wheel movement not yet enough to move a row.
     wheel: f32,
+    /// The pointer is somewhere in the list, on a row or not (a heading, the gap between two).
+    over: bool,
+    /// The cursor is a mark -- where one is, as in a side list of places -- and not what the
+    /// wheel moves: the wheel turns the list alone, and the list is brought back to the cursor
+    /// only when the cursor is put somewhere else. Without this the cursor comes with the list
+    /// as it turns, which is what a list chosen from by keys or a pad wants.
+    pub roams: bool,
+    /// With `roams`: the wheel has turned the list away from the cursor, which was this.
+    roamed: Option<usize>,
 }
 
 impl List {
@@ -95,7 +104,16 @@ impl List {
         self.settle(1);
         let per_row = theme::ROW_HEIGHT + theme::ROW_GAP;
         let visible = (((rect.h + theme::ROW_GAP) / per_row).floor() as usize).min(rows.len());
-        self.first = keep_in_view(self.first, self.cursor, visible, rows.len());
+        // Turned away from the cursor by the wheel, the list stays where it was turned to
+        // until the cursor is moved.
+        if self.roamed.is_some_and(|was| was != self.cursor) {
+            self.roamed = None;
+        }
+        if self.roamed.is_some() {
+            self.first = self.first.min(rows.len().saturating_sub(visible));
+        } else {
+            self.first = keep_in_view(self.first, self.cursor, visible, rows.len());
+        }
         self.placed.clear();
         let scrolls = rows.len() > visible;
         let width = rect.w - if scrolls { theme::SCROLL_WIDTH + 12.0 } else { 0.0 };
@@ -188,10 +206,14 @@ impl List {
     /// Returns the row chosen, if this chose one.
     pub fn input(&mut self, input: &Input) -> Option<usize> {
         match input {
-            Input::Pointer { x, y } => self.hover = self.row_at(*x, *y),
+            Input::Pointer { x, y } => {
+                self.hover = self.row_at(*x, *y);
+                self.over = self.area.contains(*x, *y);
+            }
             Input::PointerLeft => {
                 self.hover = None;
                 self.pressed = None;
+                self.over = false;
             }
             Input::Press { pressed: true, .. } => {
                 self.pressed = self.hover;
@@ -206,7 +228,9 @@ impl List {
                     return pressed;
                 }
             }
-            Input::Scroll { dy, .. } if self.hover.is_some() || self.focused => {
+            // Anywhere in the list: over a heading or between two rows it turns as well (it
+            // did not, which in a side list with headings was every few tries).
+            Input::Scroll { dy, .. } if self.over || self.hover.is_some() || self.focused => {
                 self.wheel += dy;
                 let per_row = theme::ROW_HEIGHT + theme::ROW_GAP;
                 let rows = (self.wheel / per_row).trunc();
@@ -214,9 +238,13 @@ impl List {
                     self.wheel -= rows * per_row;
                     let last = self.headings.len().saturating_sub(self.placed.len());
                     self.first = (self.first as isize + rows as isize).clamp(0, last as isize) as usize;
-                    // The cursor comes with the list rather than dragging it back.
-                    self.cursor = self.cursor.clamp(self.first, self.first + self.placed.len().saturating_sub(1));
-                    self.settle(rows.signum() as isize);
+                    if self.roams {
+                        self.roamed = Some(self.cursor);
+                    } else {
+                        // The cursor comes with the list rather than dragging it back.
+                        self.cursor = self.cursor.clamp(self.first, self.first + self.placed.len().saturating_sub(1));
+                        self.settle(rows.signum() as isize);
+                    }
                 }
             }
             Input::Key { key, .. } if self.focused => match key {
