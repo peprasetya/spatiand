@@ -64,6 +64,16 @@ pub use pose::{HeadPose, Poses};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct WindowId(pub(crate) u32);
 
+#[cfg(feature = "testing")]
+impl WindowId {
+    /// A window by a number of the test's own choosing, for an application's tests of how it
+    /// keeps its windows apart (the `testing` feature, which only tests ask for). The room is
+    /// never asked anything with one.
+    pub fn numbered(n: u32) -> WindowId {
+        WindowId(n)
+    }
+}
+
 /// A place in one of this application's windows for another application's window
 /// ([`App::embed`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

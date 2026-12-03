@@ -44,3 +44,8 @@ serde_json.workspace = true
 
 [dev-dependencies]
 env_logger.workspace = true
+
+[features]
+# `WindowId::numbered`, for applications' own tests of how they keep their windows apart: asked
+# for by their dev-dependencies alone, so never in a program.
+testing = []

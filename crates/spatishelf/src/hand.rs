@@ -13,7 +13,7 @@ use spatiand_app::Modifiers;
 
 use crate::proto::{Item, Kind, Op, Place, ToTab};
 use crate::openwith::Choice;
-use crate::{list_columns, list_layout, look, own_program, places, tree, Action, Overlay, Shelf, SideRow, SortBy, View, ROW, TILE};
+use crate::{list_columns, list_layout, look, own_program, places, tree, Action, Overlay, Shelf, SideRow, SortBy, View, Win, ROW, TILE};
 
 /// How far a press moves before it is a drag (or a band), in the window's pixels.
 use spatiand_app::ui::DRAG_AFTER;
@@ -218,7 +218,8 @@ pub struct Band {
 
 /// A name being typed over, in the folder's pane.
 pub struct Renaming {
-    pub tab: usize,
+    /// The tab it is in, by its number.
+    pub tab: u64,
     pub name: String,
     /// What it is the name of: in the list, it may be in an opened folder.
     pub place: Place,
@@ -239,8 +240,8 @@ fn stem_chars(name: &str, folder: bool) -> usize {
 impl Shelf {
     /// Where the thing at `at` (among those shown) is drawn: its whole cell, its face, its name.
     pub(crate) fn cell(&self, at: usize) -> (Rect, Rect, Rect) {
-        let tab = &self.tabs[self.active];
-        let c = self.content;
+        let tab = &self.win.tabs[self.win.active];
+        let c = self.win.content;
         match self.view {
             View::Grid => {
                 let columns = self.columns();
@@ -262,7 +263,7 @@ impl Shelf {
 
     /// The triangle of a folder's line of the list, which opens and closes it.
     fn disclosure(&self, at: usize) -> Option<Rect> {
-        let tab = &self.tabs[self.active];
+        let tab = &self.win.tabs[self.win.active];
         let index = *tab.shown.get(at)?;
         if self.view != View::List || tab.is_note(index) || tab.items[index].kind != Kind::Folder {
             return None;
@@ -283,7 +284,7 @@ impl Shelf {
     // --- pressing, dragging, letting go -------------------------------------------------
 
     pub(crate) fn content_press(&mut self, x: f32, y: f32) {
-        let m = self.modifiers;
+        let m = self.win.modifiers;
         // Control-click on a Mac is the right button, as everywhere on a Mac. Command is not
         // Control, though the Mac's room hands it over as the right Control: Command-click
         // chooses one more, or one fewer.
@@ -292,8 +293,8 @@ impl Shelf {
             return;
         }
         // The list's heads sort it.
-        if self.view == View::List && y < self.content.y + 44.0 {
-            let cols = list_columns(Rect::new(self.content.x, self.content.y, self.content.w, 44.0), self.tabs[self.active].place == Place::Trash);
+        if self.view == View::List && y < self.win.content.y + 44.0 {
+            let cols = list_columns(Rect::new(self.win.content.x, self.win.content.y, self.win.content.w, 44.0), self.win.tabs[self.win.active].place == Place::Trash);
             let by = [SortBy::Name, SortBy::Kind, SortBy::Size, SortBy::Modified];
             if let Some(i) = cols.iter().position(|c| c.contains(x, y)) {
                 self.act(Action::Sort(by[i]));
@@ -303,16 +304,16 @@ impl Shelf {
         let hit = self.hit(x, y);
         // A folder's triangle opens or closes it, and chooses nothing.
         if let Some(at) = hit.filter(|&at| self.disclosure(at).is_some_and(|r| r.contains(x, y))) {
-            let tab = &self.tabs[self.active];
+            let tab = &self.win.tabs[self.win.active];
             let index = tab.shown[at];
             let open = tab.place_of(index).is_some_and(|p| tab.tree.is_open(&p));
             self.disclose(index, !open);
-            self.last_click = None;
+            self.win.last_click = None;
             return;
         }
         let on_name = hit.is_some_and(|at| self.cell(at).2.inset(-4.0).contains(x, y));
-        let double = hit.is_some() && self.last_click.is_some_and(|(t, i)| t.elapsed() < spatiand_app::ui::DOUBLE_CLICK && Some(i) == hit);
-        let tab = &mut self.tabs[self.active];
+        let double = hit.is_some() && self.win.last_click.is_some_and(|(t, i)| t.elapsed() < spatiand_app::ui::DOUBLE_CLICK && Some(i) == hit);
+        let tab = &mut self.win.tabs[self.win.active];
         let mut press = Press { at: (x, y), on: hit, when: Instant::now(), choose_on_release: false, rename_on_release: false, moved: false };
         match hit {
             Some(at) => {
@@ -334,10 +335,10 @@ impl Shelf {
                     tab.anchor = at;
                 }
                 tab.cursor = at;
-                self.last_click = Some((Instant::now(), at));
+                self.win.last_click = Some((Instant::now(), at));
                 if double {
-                    self.last_click = None;
-                    self.rename_due = None;
+                    self.win.last_click = None;
+                    self.win.rename_due = None;
                     self.open(None);
                     return;
                 }
@@ -348,30 +349,30 @@ impl Shelf {
                 }
             }
         }
-        self.press = Some(press);
+        self.win.press = Some(press);
     }
 
     pub(crate) fn pointer_moved(&mut self, x: f32, y: f32) {
-        if let Some(press) = &mut self.press {
+        if let Some(press) = &mut self.win.press {
             let (dx, dy) = (x - press.at.0, y - press.at.1);
             if !press.moved && dx * dx + dy * dy > DRAG_AFTER * DRAG_AFTER {
                 press.moved = true;
                 match press.on {
                     Some(_) => self.start_drag(),
                     None => {
-                        let scroll = self.tabs[self.active].scroll;
-                        let before = if self.modifiers.control || self.modifiers.logo || self.modifiers.shift { self.tabs[self.active].selected.clone() } else { Default::default() };
-                        self.band = Some(Band { from: (press.at.0, press.at.1 + scroll), before });
+                        let scroll = self.win.tabs[self.win.active].scroll;
+                        let before = if self.win.modifiers.control || self.win.modifiers.logo || self.win.modifiers.shift { self.win.tabs[self.win.active].selected.clone() } else { Default::default() };
+                        self.win.band = Some(Band { from: (press.at.0, press.at.1 + scroll), before });
                     }
                 }
             }
         }
-        if self.drag.is_some() {
-            let items = self.drag.as_ref().map(|d| d.items.clone()).unwrap_or_default();
+        if self.win.drag.is_some() {
+            let items = self.win.drag.as_ref().map(|d| d.items.clone()).unwrap_or_default();
             let target = self.drop_target(x, y, &items);
             let now = Instant::now();
             let held = self.app().modifiers();
-            let drag = self.drag.as_mut().unwrap();
+            let drag = self.win.drag.as_mut().unwrap();
             drag.held = held;
             match target.as_ref().and_then(|t| t.tab) {
                 Some(t) if drag.over_tab.is_none_or(|(o, _)| o != t) => drag.over_tab = Some((t, now)),
@@ -381,13 +382,13 @@ impl Shelf {
             drag.spring.over(target.as_ref().filter(|t| t.closed && tree::allowed(&drag.items, &t.place)).map(|t| &t.place), now);
             drag.target = target;
         }
-        if self.band.is_some() {
+        if self.win.band.is_some() {
             self.band_choose(x, y);
         }
     }
 
     fn start_drag(&mut self) {
-        let tab = &self.tabs[self.active];
+        let tab = &self.win.tabs[self.win.active];
         let items = tab.chosen();
         // The first of them as shown: what the picture under the pointer is of.
         let Some(first) = tab.shown.iter().copied().find(|i| tab.selected.contains(i)).or_else(|| tab.item_at_cursor().map(|(i, _)| i)) else { return };
@@ -396,14 +397,14 @@ impl Shelf {
         let from = items.first().and_then(|i| i.parent()).unwrap_or_else(|| tab.place.clone());
         let storage = self.storage.clone();
         let forms = drag_forms(&items, |r, p| storage.as_ref().map(|s| s.url(r, p)));
-        self.drag = Some(Drag { items, from, spring: tree::Spring::default(), kind, picture: tab.pictures.get(&first).copied(), target: None, over_tab: None, held: self.modifiers, in_room: false });
-        self.rename_due = None;
+        self.win.drag = Some(Drag { items, from, spring: tree::Spring::default(), kind, picture: tab.pictures.get(&first).copied(), target: None, over_tab: None, held: self.win.modifiers, in_room: false });
+        self.win.rename_due = None;
         // Handed to the room, so that it can go to another window -- or to anything that takes
         // files -- as well as within this one.
-        let window = self.window;
+        let window = self.win.window;
         let picture = drag_picture(kind);
         let in_room = self.app().start_drag(window, forms, Some(picture), true);
-        if let Some(drag) = self.drag.as_mut() {
+        if let Some(drag) = self.win.drag.as_mut() {
             drag.in_room = in_room;
         }
     }
@@ -412,12 +413,12 @@ impl Shelf {
     /// or something from elsewhere.
     pub(crate) fn room_drag(&mut self, event: spatiand_app::Event) {
         use spatiand_app::Event;
-        self.dirty = true;
+        self.win.dirty = true;
         match event {
-            Event::DragEntered { x, y, own: true, .. } | Event::DragMoved { x, y, .. } if self.drag.is_some() => {
-                self.pointer = (x, y);
+            Event::DragEntered { x, y, own: true, .. } | Event::DragMoved { x, y, .. } if self.win.drag.is_some() => {
+                self.win.pointer = (x, y);
                 self.pointer_moved(x, y);
-                let answer = self.drag.as_ref().map(|d| (d.from.clone(), d.target.clone(), d.held, d.items.clone()));
+                let answer = self.win.drag.as_ref().map(|d| (d.from.clone(), d.target.clone(), d.held, d.items.clone()));
                 if let Some((from, target, held, items)) = answer {
                     match target.filter(|t| tree::allowed(&items, &t.place)) {
                         Some(t) => {
@@ -444,25 +445,25 @@ impl Shelf {
                         incoming.named = Some(name);
                     }
                 }
-                self.incoming = Some(incoming);
+                self.win.incoming = Some(incoming);
                 self.incoming_moved(x, y);
             }
             Event::DragMoved { x, y, .. } => self.incoming_moved(x, y),
             Event::DragLeft { .. } => {
-                if let Some(drag) = self.drag.as_mut() {
+                if let Some(drag) = self.win.drag.as_mut() {
                     drag.target = None;
                 }
-                self.incoming = None;
+                self.win.incoming = None;
             }
-            Event::Dropped { x, y, own: true, .. } if self.drag.is_some() => {
-                self.pointer = (x, y);
+            Event::Dropped { x, y, own: true, .. } if self.win.drag.is_some() => {
+                self.win.pointer = (x, y);
                 self.pointer_moved(x, y);
                 self.release();
                 self.app().finish_drop();
             }
             Event::Dropped { x, y, .. } => {
                 self.incoming_moved(x, y);
-                match self.incoming.take() {
+                match self.win.incoming.take() {
                     Some(Incoming { named: Some(name), target: Some(target), form, .. }) => self.save_dropped(&form, &name, target.place),
                     Some(Incoming { items, target: Some(target), .. }) => {
                         let from = items.first().and_then(|i| i.parent());
@@ -473,31 +474,22 @@ impl Shelf {
                 }
                 self.app().finish_drop();
             }
-            Event::DragEnded { taken, moved } => {
-                self.drag = None;
-                self.press = None;
-                // Moved by whichever window took it: what was here is listed again.
-                if taken && moved {
-                    for tab in &mut self.tabs {
-                        tab.tell(&ToTab::Refresh);
-                    }
-                }
-            }
+            // Its end, in whichever window: `Shelf::drag_ended`.
             _ => {}
         }
     }
 
     /// Something from elsewhere moved over this window: what it would go into, said to the room.
     fn incoming_moved(&mut self, x: f32, y: f32) {
-        self.pointer = (x, y);
-        let Some((items, form, named)) = self.incoming.as_ref().map(|i| (i.items.clone(), i.form.clone(), i.named.is_some())) else { return };
+        self.win.pointer = (x, y);
+        let Some((items, form, named)) = self.win.incoming.as_ref().map(|i| (i.items.clone(), i.form.clone(), i.named.is_some())) else { return };
         // A file that is nowhere yet goes into any folder but the trash, and is a copy.
         let target = self.drop_target(x, y, &items).filter(|t| if named { t.place != Place::Trash } else { tree::allowed(&items, &t.place) });
         let answer = target.as_ref().map(|t| {
             let from = items.first().and_then(|i| i.parent());
             from.as_ref().is_none_or(|f| Self::copying(self.app_modifiers(), f, &t.place))
         });
-        if let Some(incoming) = self.incoming.as_mut() {
+        if let Some(incoming) = self.win.incoming.as_mut() {
             incoming.target = target;
         }
         match answer {
@@ -535,17 +527,17 @@ impl Shelf {
     }
 
     pub(crate) fn release(&mut self) {
-        let press = self.press.take();
-        if let Some(drag) = self.drag.take() {
+        let press = self.win.press.take();
+        if let Some(drag) = self.win.drag.take() {
             self.drop(drag);
             return;
         }
-        if self.band.take().is_some() {
+        if self.win.band.take().is_some() {
             return;
         }
         let Some(press) = press.filter(|p| !p.moved) else { return };
         let Some(at) = press.on else { return };
-        let tab = &mut self.tabs[self.active];
+        let tab = &mut self.win.tabs[self.win.active];
         if press.choose_on_release {
             if let Some(&index) = tab.shown.get(at) {
                 tab.selected.clear();
@@ -554,19 +546,19 @@ impl Shelf {
         }
         if press.rename_on_release {
             if let Some(&index) = tab.shown.get(at) {
-                self.rename_due = Some((Instant::now() + RENAME_AFTER, index));
+                self.win.rename_due = Some((Instant::now() + RENAME_AFTER, index));
             }
         }
     }
 
     /// What is under the pointer that dragged things could go into.
     fn drop_target(&self, x: f32, y: f32, items: &[Place]) -> Option<Target> {
-        let tab = &self.tabs[self.active];
-        if self.content.contains(x, y) {
+        let tab = &self.win.tabs[self.win.active];
+        if self.win.content.contains(x, y) {
             if self.view == View::List {
                 // Onto a folder's line, into it; onto what an opened folder holds, into that
                 // folder; anywhere else, into the folder on show (see `tree::aim`).
-                let row = if y < self.content.y + 44.0 { None } else { self.line_at(y) };
+                let row = if y < self.win.content.y + 44.0 { None } else { self.line_at(y) };
                 let aim = tree::aim(&tab.entries, &tab.items, &tab.shown, row, &tab.place);
                 let (rect, closed) = match aim.line {
                     Some(line) if aim.within => {
@@ -575,7 +567,7 @@ impl Shelf {
                         (Rect { h: foot.bottom() - top.y, ..top }, false)
                     }
                     Some(line) => (self.cell(line).0, !tab.tree.is_open(&aim.place)),
-                    None => (self.content, false),
+                    None => (self.win.content, false),
                 };
                 return Some(Target { place: aim.place, rect, tab: None, closed });
             }
@@ -586,31 +578,31 @@ impl Shelf {
                     return Some(Target { place, rect: self.cell(at).1, tab: None, closed: false });
                 }
             }
-            return Some(Target { place: tab.place.clone(), rect: self.content, tab: None, closed: false });
+            return Some(Target { place: tab.place.clone(), rect: self.win.content, tab: None, closed: false });
         }
-        if let Some(&(i, face, _)) = self.bar.placed().iter().find(|(i, face, _)| face.contains(x, y) && *i < self.tabs.len()) {
-            return Some(Target { place: self.tabs[i].place.clone(), rect: face, tab: Some(i), closed: false });
+        if let Some(&(i, face, _)) = self.win.bar.placed().iter().find(|(i, face, _)| face.contains(x, y) && *i < self.win.tabs.len()) {
+            return Some(Target { place: self.win.tabs[i].place.clone(), rect: face, tab: Some(i), closed: false });
         }
-        if let Some((rect, place)) = self.trail.iter().find(|(r, _)| r.contains(x, y)) {
+        if let Some((rect, place)) = self.win.trail.iter().find(|(r, _)| r.contains(x, y)) {
             return Some(Target { place: place.clone(), rect: *rect, tab: None, closed: false });
         }
-        let row = crate::side_row_at(&self.side, x, y)?;
+        let row = crate::side_row_at(&self.win.side, x, y)?;
         match self.side_rows.get(row) {
-            Some(SideRow::Go(place)) => Some(Target { place: place.clone(), rect: self.side.row_rect(row).unwrap_or_default(), tab: None, closed: false }),
+            Some(SideRow::Go(place)) => Some(Target { place: place.clone(), rect: self.win.side.row_rect(row).unwrap_or_default(), tab: None, closed: false }),
             _ => None,
         }
     }
 
     /// A drag called off (Escape, the other button): let go of, nothing happens.
     pub(crate) fn cancel_drag(&mut self) {
-        self.press = None;
-        if let Some(drag) = self.drag.take() {
+        self.win.press = None;
+        if let Some(drag) = self.win.drag.take() {
             // The room's drag goes on to its end; this window takes nothing from it.
             if drag.in_room {
                 self.app().accept_drag(None, false);
             }
         }
-        self.dirty = true;
+        self.win.dirty = true;
     }
 
     /// Whether things going from `from` to `to` are copied rather than moved: when they go to
@@ -682,15 +674,15 @@ impl Shelf {
     }
 
     fn band_choose(&mut self, x: f32, y: f32) {
-        let Some(band) = &self.band else { return };
-        let scroll = self.tabs[self.active].scroll;
+        let Some(band) = &self.win.band else { return };
+        let scroll = self.win.tabs[self.win.active].scroll;
         let (x0, y0) = (band.from.0, band.from.1 - scroll);
         let rect = Rect::new(x0.min(x), y0.min(y), (x - x0).abs(), (y - y0).abs());
         let before = band.before.clone();
-        let count = self.tabs[self.active].shown.len();
-        let tab = &self.tabs[self.active];
+        let count = self.win.tabs[self.win.active].shown.len();
+        let tab = &self.win.tabs[self.win.active];
         let inside: Vec<usize> = (0..count).filter(|&at| !tab.is_note(tab.shown[at]) && (overlaps(self.cell(at).1, rect) || overlaps(self.cell(at).2, rect))).collect();
-        let tab = &mut self.tabs[self.active];
+        let tab = &mut self.win.tabs[self.win.active];
         tab.selected = before;
         for at in inside {
             tab.selected.insert(tab.shown[at]);
@@ -705,72 +697,78 @@ impl Shelf {
     /// What waits on time: a press held for the menu, a rename after a click, a tab coming
     /// forward under a drag, and the pane scrolling under a drag at its edge.
     pub(crate) fn tick(&mut self) {
-        if let Some(press) = &self.press {
+        if let Some(press) = &self.win.press {
             if !press.moved && press.on.is_some() && press.when.elapsed() >= HOLD_FOR_MENU {
                 let at = press.at;
-                self.press = None;
+                self.win.press = None;
                 self.context_menu(at.0, at.1);
-                self.dirty = true;
+                self.win.dirty = true;
             }
         }
-        if let Some((due, index)) = self.rename_due {
+        if let Some((due, index)) = self.win.rename_due {
             if Instant::now() >= due {
-                self.rename_due = None;
-                let tab = &self.tabs[self.active];
+                self.win.rename_due = None;
+                let tab = &self.win.tabs[self.win.active];
                 if tab.selected.len() == 1 && tab.selected.contains(&index) {
                     self.start_rename(index);
                 }
             }
         }
-        if let Some(drag) = &self.drag {
+        if let Some(drag) = &self.win.drag {
             if let Some((t, since)) = drag.over_tab {
-                if t != self.active && since.elapsed() >= SPRING_AFTER && t < self.tabs.len() {
-                    self.active = t;
-                    self.dirty = true;
+                if t != self.win.active && since.elapsed() >= SPRING_AFTER && t < self.win.tabs.len() {
+                    self.win.active = t;
+                    self.win.dirty = true;
                 }
             }
         }
         // A closed folder of the list held over springs open where it is.
-        if let Some(place) = self.drag.as_mut().and_then(|d| d.spring.due(Instant::now())) {
-            let tab = &self.tabs[self.active];
+        if let Some(place) = self.win.drag.as_mut().and_then(|d| d.spring.due(Instant::now())) {
+            let tab = &self.win.tabs[self.win.active];
             if let Some(index) = tab.shown.iter().copied().find(|&i| tab.place_of(i).as_ref() == Some(&place)) {
                 self.disclose(index, true);
-                let (x, y) = self.pointer;
+                let (x, y) = self.win.pointer;
                 self.pointer_moved(x, y);
-                self.dirty = true;
+                self.win.dirty = true;
             }
         }
         // A remote folder on show cannot be watched: it is listed again every little while
         // (and at once after anything SpatiShelf itself does to it), but not under a drag or a
         // name being typed.
-        let busy = self.drag.is_some() || self.renaming.is_some() || self.band.is_some();
-        let tab = &mut self.tabs[self.active];
+        let busy = self.win.drag.is_some() || self.win.renaming.is_some() || self.win.band.is_some();
+        let tab = &mut self.win.tabs[self.win.active];
         if matches!(tab.place, Place::Remote(..)) && matches!(tab.state, crate::State::Ready) && tab.doing.is_empty() && !busy && tab.polled.elapsed() >= crate::watch::REMOTE_EVERY {
             tab.polled = Instant::now();
             tab.tell(&ToTab::Refresh);
         }
-        if self.drag.is_some() || self.band.is_some() {
-            let (x, y) = self.pointer;
-            let c = self.content;
+        if self.win.drag.is_some() || self.win.band.is_some() {
+            let (x, y) = self.win.pointer;
+            let c = self.win.content;
             let by = tree::edge_scroll(y, c.y, c.bottom());
             if by != 0.0 && x > c.x && x < c.right() {
                 let tab = self.tab();
                 tab.scroll = (tab.scroll + by).max(0.0);
                 self.pointer_moved(x, y);
-                self.dirty = true;
+                self.win.dirty = true;
             }
         }
     }
 
-    /// Whether anything waits on time, for the window to wake for it.
+}
+
+impl Win {
+    /// Whether anything in the window waits on time, for SpatiShelf to wake for it.
     pub(crate) fn waiting(&self) -> bool {
         self.press.is_some() || self.rename_due.is_some() || self.drag.is_some() || self.band.is_some()
     }
+}
+
+impl Shelf {
 
     // --- renaming where the name is -----------------------------------------------------
 
     pub(crate) fn start_rename(&mut self, index: usize) {
-        let tab = &self.tabs[self.active];
+        let tab = &self.win.tabs[self.win.active];
         // What is in the trash keeps the name the trash knows it by.
         if tab.in_trash() {
             return;
@@ -788,15 +786,16 @@ impl Shelf {
         field.set(written.clone());
         field.select(0, stem_chars(&written, folder));
         if let Some(at) = at {
-            self.tabs[self.active].cursor = at;
+            self.win.tabs[self.win.active].cursor = at;
         }
-        self.renaming = Some(Renaming { tab: self.active, name, place, field });
-        self.dirty = true;
+        let tab = self.win.tabs[self.win.active].id;
+        self.win.renaming = Some(Renaming { tab, name, place, field });
+        self.win.dirty = true;
     }
 
     /// The name typed is the thing's new name.
     pub(crate) fn finish_rename(&mut self) {
-        let Some(r) = self.renaming.take() else { return };
+        let Some(r) = self.win.renaming.take() else { return };
         let name = r.field.text.trim().to_string();
         if name.is_empty() || name == crate::proto::shown(&r.name) {
             return;
@@ -805,30 +804,31 @@ impl Shelf {
             self.fail("A name may not have a / in it.");
             return;
         }
-        let Some(tab) = self.tabs.get_mut(r.tab) else { return };
+        let Some(tab) = self.win.tabs.iter_mut().find(|t| t.id == r.tab) else { return };
         let item = r.place;
         if item.parent().as_ref() == Some(&tab.place) {
             tab.land_on = Some(name.clone());
         }
         let id = self.next_op;
         self.next_op += 1;
-        self.tabs[r.tab].tell(&ToTab::Do { id, op: Op::Rename { item, name } });
+        tab.tell(&ToTab::Do { id, op: Op::Rename { item, name } });
     }
 
-    /// The folder was listed again: a name being renamed that is not in it any more is not.
-    pub(crate) fn relisted(&mut self, tab: usize) {
-        if let Some(r) = &self.renaming {
-            let t = &self.tabs[tab];
-            if r.tab == tab && !t.shown.iter().any(|&i| t.place_of(i).as_ref() == Some(&r.place)) {
-                self.renaming = None;
+    /// The folder of the tab numbered `tab` was listed again: a name being renamed that is not
+    /// in it any more is not.
+    pub(crate) fn relisted(&mut self, tab: u64) {
+        if let Some(r) = self.win.renaming.as_ref().filter(|r| r.tab == tab) {
+            let Some(t) = self.win.tabs.iter().find(|t| t.id == tab) else { return };
+            if !t.shown.iter().any(|&i| t.place_of(i).as_ref() == Some(&r.place)) {
+                self.win.renaming = None;
             }
         }
     }
 
     /// Where on show the name being renamed is, if it is on show in the tab in front.
     pub(crate) fn renaming_at(&self) -> Option<usize> {
-        let r = self.renaming.as_ref().filter(|r| r.tab == self.active)?;
-        let tab = &self.tabs[self.active];
+        let r = self.win.renaming.as_ref().filter(|r| r.tab == self.win.tabs[self.win.active].id)?;
+        let tab = &self.win.tabs[self.win.active];
         tab.shown.iter().position(|&i| tab.place_of(i).as_ref() == Some(&r.place))
     }
 
@@ -837,8 +837,8 @@ impl Shelf {
     /// The right button at a point of the window: the menu for what is there.
     pub(crate) fn context_menu(&mut self, x: f32, y: f32) {
         self.finish_rename();
-        self.press = None;
-        if self.content.contains(x, y) {
+        self.win.press = None;
+        if self.win.content.contains(x, y) {
             match self.hit(x, y) {
                 Some(at) => {
                     let tab = self.tab();
@@ -855,8 +855,8 @@ impl Shelf {
                     self.folder_menu((x, y));
                 }
             }
-        } else if self.side.contains(x, y) {
-            if let Some(row) = crate::side_row_at(&self.side, x, y) {
+        } else if self.win.side.contains(x, y) {
+            if let Some(row) = crate::side_row_at(&self.win.side, x, y) {
                 self.side_menu(row, (x, y));
             }
         }
@@ -864,9 +864,9 @@ impl Shelf {
 
     /// The menu key, or Shift-F10: the menu for the thing at the cursor, beside it.
     pub(crate) fn menu_at_cursor(&mut self) {
-        let tab = &self.tabs[self.active];
+        let tab = &self.win.tabs[self.win.active];
         if tab.shown.is_empty() {
-            let c = self.content;
+            let c = self.win.content;
             self.folder_menu((c.x + 40.0, c.y + 40.0));
             return;
         }
@@ -884,14 +884,14 @@ impl Shelf {
     }
 
     pub(crate) fn open_menu(&mut self, at: (f32, f32), entries: Vec<(Row, Action)>) {
-        self.menu_at = at;
+        self.win.menu_at = at;
         // A menu opened from another's entry acts on what that one was opened for.
         let chosen = self.chosen();
-        self.overlay = Overlay::Menu { menu: Menu::new(at), entries, chosen };
+        self.win.overlay = Overlay::Menu { menu: Menu::new(at), entries, chosen };
     }
 
     fn item_menu(&mut self, at: (f32, f32)) {
-        let tab = &self.tabs[self.active];
+        let tab = &self.win.tabs[self.win.active];
         let Some((index, item)) = tab.item_at_cursor() else { return };
         let item: Item = item.clone();
         let Some(place) = tab.place_of(index) else { return };
@@ -946,8 +946,8 @@ impl Shelf {
     }
 
     fn folder_menu(&mut self, at: (f32, f32)) {
-        let local = matches!(self.tabs[self.active].place, Place::Local(_));
-        let in_trash = self.tabs[self.active].in_trash();
+        let local = matches!(self.win.tabs[self.win.active].place, Place::Local(_));
+        let in_trash = self.win.tabs[self.win.active].in_trash();
         let mut entries: Vec<(Row, Action)> = if in_trash {
             vec![(Row::new("Empty the Trash\u{2026}").icon(Icon::Trash), Action::EmptyTrash)]
         } else {
@@ -963,7 +963,7 @@ impl Shelf {
         if local && own_program("spatiquill").is_some() {
             entries.push((Row::new("Open SpatiQuill here").icon(Icon::Terminal), Action::TerminalHere));
         }
-        entries.push((Row::new("Open in a new tab").icon(Icon::Plus), Action::OpenInTab(self.tabs[self.active].place.clone())));
+        entries.push((Row::new("Open in a new tab").icon(Icon::Plus), Action::OpenInTab(self.win.tabs[self.win.active].place.clone())));
         entries.push((Row::with("Refresh", room::chord("R")).icon(Icon::Refresh), Action::Refresh));
         entries.push((Row::new("Copy the path").icon(Icon::Link), Action::CopyPath));
         entries.push((Row::new("About SpatiShelf").icon(Icon::Info), Action::About));
@@ -987,9 +987,10 @@ impl Shelf {
     }
 
     /// Where chosen things can be sent: the places along the side, the folders open in other
-    /// tabs, and the folder above, but not where they are.
+    /// tabs -- of this window first, then of SpatiShelf's other windows -- and the folder above,
+    /// but not where they are.
     pub(crate) fn destinations_menu(&mut self, at: (f32, f32), copy: bool) {
-        let here = self.tabs[self.active].place.clone();
+        let here = self.win.tabs[self.win.active].place.clone();
         let mut seen = vec![here.clone()];
         let mut entries = Vec::new();
         let mut add = |name: String, place: Place, icon: Icon, entries: &mut Vec<(Row, Action)>| {
@@ -1004,7 +1005,7 @@ impl Shelf {
         if let Some(up) = here.parent() {
             add(up.name(), up, Icon::Up, &mut entries);
         }
-        for tab in &self.tabs {
+        for tab in self.wins().flat_map(|w| w.tabs.iter()) {
             add(tab.place.name(), tab.place.clone(), Icon::Grid, &mut entries);
         }
         for (name, place) in places() {
@@ -1031,46 +1032,46 @@ impl Shelf {
 
     /// The band, what a drag would go into, and what is dragged, under the pointer.
     pub(crate) fn paint_hand(&mut self, p: &mut Painter, gl: &spatiand_app::Gl) {
-        if let Some(band) = &self.band {
-            let scroll = self.tabs[self.active].scroll;
+        if let Some(band) = &self.win.band {
+            let scroll = self.win.tabs[self.win.active].scroll;
             let (x0, y0) = (band.from.0, band.from.1 - scroll);
-            let (x, y) = self.pointer;
+            let (x, y) = self.win.pointer;
             let rect = Rect::new(x0.min(x), y0.min(y), (x - x0).abs(), (y - y0).abs());
-            p.clip(gl, self.content);
+            p.clip(gl, self.win.content);
             p.fill(gl, rect, 4.0, theme::selected());
             for edge in [Rect { h: 1.5, ..rect }, Rect { y: rect.bottom() - 1.5, h: 1.5, ..rect }, Rect { w: 1.5, ..rect }, Rect { x: rect.right() - 1.5, w: 1.5, ..rect }] {
                 p.fill(gl, edge, 0.0, theme::mark());
             }
             p.unclip(gl);
         }
-        if let Some(target) = self.incoming.as_ref().and_then(|i| i.target.as_ref()) {
-            if target.rect != self.content {
+        if let Some(target) = self.win.incoming.as_ref().and_then(|i| i.target.as_ref()) {
+            if target.rect != self.win.content {
                 p.glow(gl, target.rect, 16.0, theme::glow(0.45), 18.0);
                 p.fill(gl, target.rect.inset(-3.0), 16.0, theme::selected());
             } else {
-                p.glow(gl, self.content.inset(4.0), 18.0, theme::glow(0.25), 18.0);
+                p.glow(gl, self.win.content.inset(4.0), 18.0, theme::glow(0.25), 18.0);
             }
         }
-        let Some(drag) = self.drag.as_ref() else { return };
+        let Some(drag) = self.win.drag.as_ref() else { return };
         let useful = drag.target.as_ref().filter(|t| tree::allowed(&drag.items, &t.place));
         let copy = useful.is_some_and(|t| Self::copying(drag.held, &drag.from, &t.place));
         if let Some(target) = useful {
-            if target.rect != self.content {
+            if target.rect != self.win.content {
                 // Within the pane: a folder's line, or it and what it holds.
-                let inside = target.tab.is_none() && overlaps(target.rect, self.content);
-                p.clip(gl, if inside { self.content } else { p.bounds() });
+                let inside = target.tab.is_none() && overlaps(target.rect, self.win.content);
+                p.clip(gl, if inside { self.win.content } else { p.bounds() });
                 p.glow(gl, target.rect, 16.0, theme::glow(0.45), 18.0);
                 p.fill(gl, target.rect.inset(-3.0), 16.0, theme::selected());
                 p.unclip(gl);
             } else {
                 // The folder on show, from inside an opened one: the pane is lit.
-                p.glow(gl, self.content.inset(4.0), 18.0, theme::glow(0.25), 18.0);
+                p.glow(gl, self.win.content.inset(4.0), 18.0, theme::glow(0.25), 18.0);
             }
         }
         // Where it would do nothing (onto itself, into its own folder or into itself), said so
         // under the pointer, in the list where such a place is under it.
-        let refused = drag.target.as_ref().filter(|t| !tree::allowed(&drag.items, &t.place) && t.rect != self.content);
-        let (x, y) = self.pointer;
+        let refused = drag.target.as_ref().filter(|t| !tree::allowed(&drag.items, &t.place) && t.rect != self.win.content);
+        let (x, y) = self.win.pointer;
         let ghost = Rect::new(x + 16.0, y + 12.0, 96.0, 96.0);
         // Handed to the room, the room shows it, over this window as over any.
         if !drag.in_room {

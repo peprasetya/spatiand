@@ -27,6 +27,10 @@ notify = "9"
 # Applications' icons, which are SVG as often as not on Linux.
 resvg = "0.50"
 
+# Windows made up for the tests of how tabs go between them (`WindowId::numbered`).
+[dev-dependencies]
+spatiand-app = { path = "../spatiand-app", features = ["testing"] }
+
 # Linux's "Open with": the room's own reading of an Exec line and of the icon theme.
 [target.'cfg(not(any(target_os = "macos", target_os = "android")))'.dependencies]
 spatiand-platform = { path = "../spatiand-platform" }

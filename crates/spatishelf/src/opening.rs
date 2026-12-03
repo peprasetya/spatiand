@@ -55,14 +55,12 @@ fn own_icon(program: &str) -> Icon {
     }
 }
 
-/// What "Open with" knows: the system's applications last found, their pictures, what is
-/// remembered, and what waits to be opened once it has been fetched from a remote.
+/// What "Open with" knows, for every window: the system's applications last found, their
+/// pictures, what is remembered, and what waits to be opened once it has been fetched from a
+/// remote. (What its menu is for, and whether the next choice is to open that always, is the
+/// window's: `Win::open_kind`, `Win::always_next`.)
 pub struct Opening {
     pub always: Always,
-    /// The next application chosen is to open this kind always.
-    pub always_next: bool,
-    /// The kind of thing the open menu is for, and how it is said.
-    pub kind: Option<(String, String)>,
     pub known: HashMap<String, openwith::App>,
     pub pictures: HashMap<String, Option<Texture>>,
     /// Pictures made on the worker, to be put on the GPU when next drawn.
@@ -72,8 +70,9 @@ pub struct Opening {
 }
 
 impl Opening {
-    pub fn new() -> Opening {
-        Opening { always: Always::load(), always_next: false, kind: None, known: HashMap::new(), pictures: HashMap::new(), arrived: Vec::new(), after: HashMap::new() }
+    /// With what is remembered (`Always::load`).
+    pub fn new(always: Always) -> Opening {
+        Opening { always, known: HashMap::new(), pictures: HashMap::new(), arrived: Vec::new(), after: HashMap::new() }
     }
 
     fn name_of(&self, choice: &Choice) -> String {
@@ -164,7 +163,7 @@ impl Shelf {
         if places.len() > OPEN_WITHOUT_ASKING {
             let name = self.opening.name_of(&choice);
             let text = format!("Open {} items with {name}? Each may open in a window of its own.", places.len());
-            self.overlay = crate::Overlay::Confirm { confirm: spatiand_app::ui::Confirm::new(text, "Open", "Cancel"), action: Action::OpenMany(choice, places) };
+            self.win.overlay = crate::Overlay::Confirm { confirm: spatiand_app::ui::Confirm::new(text, "Open", "Cancel"), action: Action::OpenMany(choice, places) };
             return;
         }
         self.open_now(choice, places);
@@ -301,12 +300,12 @@ impl Shelf {
             entries.push((Row::new("No application here opens it").icon(Icon::Info), Action::OtherAppsMenu));
         }
         entries.push((Row::new("Other\u{2026}").icon(Icon::Search), Action::OtherAppsMenu));
-        let on = if self.opening.always_next { "on" } else { "off" };
+        let on = if self.win.always_next { "on" } else { "off" };
         entries.push((Row::with(format!("Always open {words} with the one chosen"), on).icon(Icon::Pin), Action::ToggleAlways));
         if let Some(choice) = &always {
             entries.push((Row::new(format!("Forget {} for {words}", self.opening.name_of(choice))).icon(Icon::Close), Action::ForgetAlways));
         }
-        self.opening.kind = Some((kind, words));
+        self.win.open_kind = Some((kind, words));
         self.ask_pictures(&system);
         self.open_menu(at, entries);
     }
@@ -342,8 +341,8 @@ impl Shelf {
 
     /// An application chosen from "Open with": remembered for the kind if asked, then used.
     pub(crate) fn chose_app(&mut self, choice: Choice) {
-        if std::mem::take(&mut self.opening.always_next) {
-            if let Some((kind, words)) = self.opening.kind.clone() {
+        if std::mem::take(&mut self.win.always_next) {
+            if let Some((kind, words)) = self.win.open_kind.clone() {
                 self.opening.always.set(&kind, choice.clone());
                 self.opening.always.save();
                 let name = self.opening.name_of(&choice);
@@ -355,7 +354,7 @@ impl Shelf {
     }
 
     pub(crate) fn forget_always(&mut self) {
-        if let Some((kind, words)) = self.opening.kind.clone() {
+        if let Some((kind, words)) = self.win.open_kind.clone() {
             if self.opening.always.forget(&kind) {
                 self.opening.always.save();
                 self.say(format!("{} open as they did before.", crate::capitalised(&words)));
