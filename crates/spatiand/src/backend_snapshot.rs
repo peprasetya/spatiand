@@ -1991,7 +1991,7 @@ fn swipe_on_the_window(state: &mut Spatiand, windows: &[crate::scene::WindowQuad
 /// separated by `;`, each `what:arguments`, and each is given half a second to be answered.
 ///
 /// ```text
-/// click:u,v  rclick:u,v  back:u,v  forward:u,v  move:u,v  down:u,v  up:u,v  drag:u,v,u,v
+/// click:u,v  rclick:u,v  back:u,v  forward:u,v  move:u,v  down:u,v  up:u,v  press  release  drag:u,v,u,v
 /// scroll:dx,dy  thumbs:dy,seconds,hover[,stop]  axisstop  pinch:1.5  key:28  key:ctrl+shift+20  keydown:42  keyup:42  type:hello world  wait:2  pace:0.1  dump:/tmp/a.png  window:<title>
 /// roomup  notice  dictate:/tmp/said.wav  pad:3,1  clipboard  key:rctrl+46
 /// figure:-0.2,-0.4  figure:0.1,0.7,0.8,0.1  figureback  roommenu:1  roommenu:0  wheel:0,120
@@ -2030,6 +2030,11 @@ enum Scripted {
     Move(f64, f64),
     Down(f64, f64),
     Up(f64, f64),
+    /// `press` / `release`: the left button pressed or let go of where the pointer is, with no
+    /// motion before it -- every other pointer step moves to its place first, so a click straight
+    /// after something that changed a window's idea of where its pointer is (a tab dropped on
+    /// its bar, the pointer come into it) could not be made.
+    Button(bool),
     Drag(f64, f64, f64, f64),
     /// `shaky:u,v,degrees,clicks`: clicks as a wearer makes them, through the room's own
     /// pointer (a ray, [`crate::pointer::PointerState`]) rather than straight to the client:
@@ -2123,6 +2128,8 @@ fn scripted_steps() -> Vec<Scripted> {
                 ("move", [u, v]) => Scripted::Move(*u, *v),
                 ("down", [u, v]) => Scripted::Down(*u, *v),
                 ("up", [u, v]) => Scripted::Up(*u, *v),
+                ("press", []) => Scripted::Button(true),
+                ("release", []) => Scripted::Button(false),
                 ("drag", [a, b, c, d]) => Scripted::Drag(*a, *b, *c, *d),
                 ("shaky", [u, v, degrees]) => Scripted::Shaky(*u, *v, *degrees, 1),
                 ("shaky", [u, v, degrees, clicks]) => Scripted::Shaky(*u, *v, *degrees, *clicks as u32),
@@ -2712,6 +2719,14 @@ fn act_scripted(state: &mut Spatiand, windows: &[crate::scene::WindowQuad], step
         Scripted::Up(u, v) => {
             *at = (*u, *v);
             pointer_event(state, windows, *at, Some((crate::pointer::BTN_LEFT, false)));
+        }
+        Scripted::Button(pressed) => {
+            use smithay::input::pointer::ButtonEvent;
+            use smithay::utils::SERIAL_COUNTER;
+            let Some(pointer) = state.seat.get_pointer() else { return };
+            let button_state = if *pressed { smithay::backend::input::ButtonState::Pressed } else { smithay::backend::input::ButtonState::Released };
+            pointer.button(state, &ButtonEvent { button: crate::pointer::BTN_LEFT, state: button_state, serial: SERIAL_COUNTER.next_serial(), time: 110 });
+            pointer.frame(state);
         }
         Scripted::Drag(a, b, c, d) => {
             pointer_event(state, windows, (*a, *b), Some((crate::pointer::BTN_LEFT, true)));
