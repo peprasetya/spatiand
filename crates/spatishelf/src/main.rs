@@ -1358,6 +1358,11 @@ impl Shelf {
                 tab.crashed = Some(why);
                 // Whatever it was doing went with it.
                 tab.unfinished.clear();
+                // Nothing more comes from it: its end of the pipe, watched, woke SpatiShelf at once
+                // for ever after, and the loop spun a core for as long as the tab was there.
+                if let Some(app) = self.app.as_mut() {
+                    app.unwatch(tab.stdout.as_raw_fd());
+                }
             }
         }
         for t in listed {
