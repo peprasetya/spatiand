@@ -2212,18 +2212,18 @@ impl Shelf {
     }
 
     fn key(&mut self, key: Key, text: &str, m: Modifiers) {
+        // A held key repeats only what moves (`repeats`); anything else it does is done once for
+        // each press.
+        if self.win.repeat && !repeats(key, m) {
+            return;
+        }
         let command = m.logo || m.control;
         let letter = match key {
             Key::Char(c) => Some(c.to_ascii_lowercase()),
             _ => None,
         };
         if command {
-            // What opens or closes a tab or a window, once for each press: held, Command-T opened
-            // a tab -- a process -- for every repeat of the key, as SpatiQuill's did.
-            let repeat = self.win.repeat;
             match letter {
-                Some('t' | 'w' | 'm') if repeat => {}
-                Some('n') if repeat && !m.shift => {}
                 Some('t') => {
                     let place = self.tab().place.clone();
                     self.new_tab(place);
@@ -2937,6 +2937,26 @@ impl Shelf {
     }
 }
 
+/// Whether a key held down does again what it did, for each repeat: what moves -- the cursor
+/// (with Shift, what is chosen), the folder (up, back, forward), the tab in front -- and typing a
+/// name to go to it. Nothing else is: what opens or closes a tab or a window (held, Command-T
+/// opened a tab, a process, for every repeat, as SpatiQuill's did), what changes files (Delete
+/// held sent file after file to the Trash, as each went and the cursor came to the next;
+/// Command-D and -V made copy after copy), what opens them (an application started for every
+/// repeat of Enter), and what is switched (hidden files shown and hidden again).
+fn repeats(key: Key, m: Modifiers) -> bool {
+    let command = m.logo || m.control;
+    match key {
+        Key::Up | Key::Left | Key::Right | Key::PageUp | Key::PageDown | Key::Home | Key::End => true,
+        // With Command, Down opens and Backspace is to the Trash; alone, the cursor and up.
+        Key::Down | Key::Backspace => !command,
+        // The next tab, and back and forward.
+        Key::Tab | Key::Char('[' | ']') if command => true,
+        Key::Char(_) => !command && !m.alt,
+        _ => false,
+    }
+}
+
 fn side_row_at(list: &List, x: f32, y: f32) -> Option<usize> {
     // The list says which row it chose only on a click: for a right-click it is asked which
     // row it drew there. (This once worked the row out again from the list's top and a count
@@ -3457,6 +3477,62 @@ mod window_tests {
         assert!(win(&shelf, 2).note.as_ref().is_some_and(|(said, _)| said == "The Trash is empty."));
         assert!(win(&shelf, 1).note.is_none());
         end(shelf);
+    }
+
+    /// A key pressed in window `n`, or a repeat of it held down.
+    fn key_in(n: u32, key: Key, code: u32, repeat: bool, modifiers: Modifiers) -> Event {
+        Event::Key { window: window(n), key, code, pressed: true, repeat, text: None, modifiers }
+    }
+
+    /// The tab's folder listed with these files in it, the cursor on the first.
+    fn listed(tab: &mut ShelfTab, names: &[&str]) {
+        tab.top = names.iter().map(|n| Item { name: n.to_string(), kind: Kind::Document, size: 1, modified: Some(0), hidden: false, trashed: None }).collect();
+        tab.state = State::Ready;
+        tab.refilter(false, (SortBy::Name, false), false);
+    }
+
+    /// Delete held sent file after file to the Trash -- each went, the folder was listed again
+    /// and the cursor came to the next -- and Control-D, -V and -Backspace did theirs again for
+    /// every repeat. What moves still repeats.
+    #[test]
+    fn a_held_key_changes_files_once_for_each_press_and_moves_for_every_repeat() {
+        let mut shelf = shelf(vec![vec![tab(1, "/nowhere/spatishelf-test")]]);
+        listed(&mut shelf.win.tabs[0], &["a.txt", "b.txt", "c.txt", "d.txt"]);
+        shelf.clipboard = Some((vec![Place::Local("/nowhere/other/e.txt".into())], false));
+        let (none, control) = (Modifiers::default(), Modifiers { control: true, ..Modifiers::default() });
+        let asked = |shelf: &Shelf| shelf.win.tabs[0].unfinished.len();
+        for (key, code, held, what) in [(Key::Delete, 111, none, "Delete"), (Key::Backspace, 14, control, "Control-Backspace"), (Key::Char('d'), 32, control, "Control-D"), (Key::Char('v'), 47, control, "Control-V")] {
+            let before = asked(&shelf);
+            assert!(shelf.handle(key_in(1, key, code, false, held)));
+            for _ in 0..6 {
+                assert!(shelf.handle(key_in(1, key, code, true, held)));
+            }
+            assert_eq!(asked(&shelf), before + 1, "{what} held: done once");
+        }
+        // The cursor goes down for every repeat, and back up.
+        assert_eq!(shelf.win.tabs[0].cursor, 0);
+        assert!(shelf.handle(key_in(1, Key::Down, 108, false, none)));
+        assert!(shelf.handle(key_in(1, Key::Down, 108, true, none)));
+        assert!(shelf.handle(key_in(1, Key::Down, 108, true, none)));
+        assert_eq!(shelf.win.tabs[0].cursor, 3);
+        assert!(shelf.handle(key_in(1, Key::Up, 103, true, none)));
+        assert_eq!(shelf.win.tabs[0].cursor, 2);
+        end(shelf);
+    }
+
+    #[test]
+    fn what_a_held_key_does_again() {
+        let (none, control, shift, alt) = (Modifiers::default(), Modifiers { control: true, ..Modifiers::default() }, Modifiers { shift: true, ..Modifiers::default() }, Modifiers { alt: true, ..Modifiers::default() });
+        let logo = Modifiers { logo: true, ..Modifiers::default() };
+        for (key, m) in [(Key::Down, none), (Key::Up, shift), (Key::PageDown, none), (Key::End, shift), (Key::Left, alt), (Key::Up, logo), (Key::Backspace, none), (Key::Tab, control), (Key::Char('['), logo), (Key::Char('a'), none), (Key::Char('A'), shift)] {
+            assert!(repeats(key, m), "{key:?} {m:?} repeats");
+        }
+        for (key, m) in [(Key::Delete, none), (Key::Delete, shift), (Key::Backspace, control), (Key::Backspace, logo), (Key::Enter, none), (Key::Down, logo), (Key::Space, none), (Key::Tab, none), (Key::Escape, none)] {
+            assert!(!repeats(key, m), "{key:?} {m:?} once");
+        }
+        for letter in ['t', 'w', 'm', 'n', 'N', 'd', 'v', 'c', 'x', 'h', 'r', '1'] {
+            assert!(!repeats(Key::Char(letter), control), "Control-{letter} once");
+        }
     }
 
     #[test]
