@@ -972,11 +972,24 @@ fn memory(bytes: usize) -> Result<std::fs::File, String> {
     Ok(file)
 }
 
-/// Send what is pending, and wait up to `timeout` for the compositor to say something.
+/// Send what is pending: `Ok(true)` when all of it went, `Ok(false)` when the room is slow to read
+/// and its socket is full -- what was not sent stays queued and goes at the next flush. Only any
+/// other failure is the room lost. A full socket was taken for that, and every application quit
+/// the moment the room fell behind reading it (a SpatiShelf killed in a test, 2026-12-04).
+pub(crate) fn flush<T>(queue: &EventQueue<T>) -> Result<bool, wayland_client::backend::WaylandError> {
+    match queue.flush() {
+        Ok(()) => Ok(true),
+        Err(wayland_client::backend::WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Send what is pending, and wait up to `timeout` for the compositor to say something -- or,
+/// with what is pending not all sent, for its socket to take more.
 pub(crate) fn pump(wire: &mut Wire, queue: &mut EventQueue<Wire>, timeout: Option<Duration>, watched: &[i32]) -> Result<(), String> {
     let lost = |e: &dyn std::fmt::Display| format!("lost Spatiand: {e}");
     queue.dispatch_pending(wire).map_err(|e| lost(&e))?;
-    queue.flush().map_err(|e| lost(&e))?;
+    let sent = flush(queue).map_err(|e| lost(&e))?;
     if !wire.events.is_empty() {
         return Ok(());
     }
@@ -985,7 +998,7 @@ pub(crate) fn pump(wire: &mut Wire, queue: &mut EventQueue<Wire>, timeout: Optio
         return Ok(());
     };
     // The application's own files too -- a child's output -- so that it is woken for them.
-    let mut fds = vec![libc::pollfd { fd: guard.connection_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 }];
+    let mut fds = vec![libc::pollfd { fd: guard.connection_fd().as_raw_fd(), events: libc::POLLIN | if sent { 0 } else { libc::POLLOUT }, revents: 0 }];
     fds.extend(watched.iter().map(|&fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 }));
     let wait = timeout.map_or(-1, |t| t.as_millis().min(i32::MAX as u128) as i32);
     let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, wait) };
@@ -1597,5 +1610,64 @@ impl Dispatch<wl_data_source::WlDataSource, std::sync::Arc<String>> for Wire {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod flush_tests {
+    use super::*;
+
+    struct Nobody;
+    impl Dispatch<wayland_client::protocol::wl_callback::WlCallback, ()> for Nobody {
+        fn event(_: &mut Self, _: &wayland_client::protocol::wl_callback::WlCallback, _: wayland_client::protocol::wl_callback::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+    }
+
+    #[test]
+    fn a_room_slow_to_read_is_not_a_room_lost() {
+        // A connection whose other end reads nothing until asked: requests until the socket is
+        // full, as a room fallen behind leaves it.
+        let (ours, room) = UnixStream::pair().unwrap();
+        let connection = Connection::from_socket(ours).unwrap();
+        let queue = connection.new_event_queue::<Nobody>();
+        let handle = queue.handle();
+        let display = connection.display();
+        let mut asked = 0usize;
+        loop {
+            for _ in 0..256 {
+                display.sync(&handle, ());
+                asked += 1;
+            }
+            match flush(&queue) {
+                Ok(true) if asked < 4_000_000 => continue,
+                Ok(true) => panic!("the socket never filled"),
+                Ok(false) => {
+                    // What pump did with it before: the flush's own answer, an error -- "lost
+                    // Spatiand", and the application quit.
+                    assert!(matches!(queue.flush(), Err(wayland_client::backend::WaylandError::Io(ref e)) if e.kind() == std::io::ErrorKind::WouldBlock));
+                    break;
+                }
+                Err(e) => panic!("a full socket was taken for a lost room: {e}"),
+            }
+        }
+        // The room reads: what waited goes, every request whole (wl_display.sync is 12 bytes).
+        room.set_nonblocking(true).unwrap();
+        let mut got = 0usize;
+        let mut buffer = vec![0u8; 1 << 16];
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            use std::io::Read;
+            match (&room).read(&mut buffer) {
+                Ok(n) => got += n,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    if matches!(flush(&queue), Ok(true)) && got == asked * 12 {
+                        break;
+                    }
+                    assert!(Instant::now() < until, "{got} of {} bytes arrived", asked * 12);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => panic!("{e}"),
+            }
+        }
+        assert_eq!(got, asked * 12);
     }
 }
