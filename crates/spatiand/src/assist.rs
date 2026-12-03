@@ -432,6 +432,10 @@ pub fn serve(
                     asked.refuse("that window is not on show: show it first");
                     continue;
                 };
+                if is_own(&quad.window) {
+                    asked.refuse(OWN_WINDOW);
+                    continue;
+                }
                 let at = (asked.number("x").unwrap_or(0.5), asked.number("y").unwrap_or(0.5));
                 let (window, surface, size) = (quad.window.clone(), quad.surface.clone(), quad.pixels);
                 state.focus_window(&window);
@@ -467,12 +471,25 @@ pub fn serve(
                 asked.answer(json!({ "done": what, "window": id }));
             }
             "type" | "key" => {
-                if let Some(id) = window_of(state, &asked) {
-                    let window = state.space.elements().find(|w| state.layout.id_of(w) == Some(id)).cloned();
-                    if let Some(window) = window {
-                        state.focus_window(&window);
-                    }
+                // Into the window the request is about, as a click is -- never into whatever has
+                // the keyboard when there is none: with no window on show but the assistant's
+                // own, its own field was typed into (asked to count to 3000, the small model typed
+                // "12345678910" into the chat's field, where Send sent it as the next question;
+                // 2026-12-04), and a window number that is not there typed into the window
+                // focused. Refused, the model is told why and says so.
+                let window = window_of(state, &asked).and_then(|id| state.space.elements().find(|w| state.layout.id_of(w) == Some(id)).cloned());
+                let Some(window) = window else {
+                    let why = if asked.number("window").is_some() { "no such window" } else { "no window to type into: none is on show but the assistant's own" };
+                    asked.refuse(why);
+                    continue;
+                };
+                // Nor into the assistant's own, named: refused the window looked at, the model
+                // named its own chat window's number and typed there all the same (2026-12-04).
+                if is_own(&window) {
+                    asked.refuse(OWN_WINDOW);
+                    continue;
                 }
+                state.focus_window(&window);
                 if what == "type" {
                     let text = crate::dictate::typeable(asked.str("text"));
                     for c in text.chars() {
@@ -643,6 +660,11 @@ fn window_list(state: &Spatiand, windows: &[crate::scene::WindowQuad]) -> Vec<Va
         })
         .collect()
 }
+
+/// What the assistant is told when it would work its own chat window -- type, press keys, click,
+/// scroll or drag in it: its own field typed into is a question sent to itself. Read and looked
+/// at, it may be.
+const OWN_WINDOW: &str = "that is your own chat window: you do not type, press keys or click in it";
 
 /// The window a question is about: its `window`, else the one the wearer is working in -- the
 /// focused one, unless that is the assistant's own (they have just been typing to it) or hidden,
