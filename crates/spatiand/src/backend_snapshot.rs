@@ -1988,8 +1988,14 @@ fn swipe_on_the_window(state: &mut Spatiand, windows: &[crate::scene::WindowQuad
 /// click:u,v  rclick:u,v  back:u,v  forward:u,v  move:u,v  down:u,v  up:u,v  drag:u,v,u,v
 /// scroll:dx,dy  thumbs:dy,seconds,hover[,stop]  axisstop  pinch:1.5  key:28  key:ctrl+shift+20  keydown:42  keyup:42  type:hello world  wait:2  dump:/tmp/a.png  window:<title>
 /// roomup  notice  dictate:/tmp/said.wav  pad:3,1  clipboard  key:rctrl+46
-/// figure:-0.2,-0.4  figure:0.1,0.7,0.8,0.1  figureback
+/// figure:-0.2,-0.4  figure:0.1,0.7,0.8,0.1  figureback  roommenu:1  roommenu:0  wheel:0,120
 /// ```
+///
+/// `roommenu:1` puts the room's own pointer on the chosen window where the pointer last was (a
+/// ray, as a session's) and then opens a menu of the room's over it, as every room loop says it
+/// (`PointerState::menu`); `roommenu:0` closes it. `wheel:dx,dy` is a scroll as those loops send
+/// one, through the same pointer: to the window the pointer is on, and to none while the menu is
+/// open. Each logs what has the pointer (`roommenu: ...`, `wheel: ...`).
 ///
 /// `clipboard` reads the room's clipboard as a pasting window would and logs it
 /// (`clipboard: held ...`, then `clipboard: text ...`), as the control socket's `clipboard`
@@ -2069,6 +2075,11 @@ enum Scripted {
     Figure { from: Option<(f64, f64)>, by: (f64, f64) },
     /// `figureback`: a double press on the figure where it stands, which puts it back.
     FigureBack,
+    /// `roommenu:1` / `roommenu:0`: a menu of the room's own opened over the chosen window with
+    /// the room's pointer on it, or closed again. See [`room_menu`].
+    RoomMenu(bool),
+    /// `wheel:dx,dy`: a scroll through the room's pointer, as a session's loop sends it.
+    Wheel(f64, f64),
 }
 
 fn scripted_steps() -> Vec<Scripted> {
@@ -2133,6 +2144,8 @@ fn scripted_steps() -> Vec<Scripted> {
                 ("figure", [du, dv]) => Scripted::Figure { from: None, by: (*du, *dv) },
                 ("figure", [u0, v0, u1, v1]) => Scripted::Figure { from: Some((*u0, *v0)), by: (u1 - u0, v1 - v0) },
                 ("figureback", []) => Scripted::FigureBack,
+                ("roommenu", [open]) => Scripted::RoomMenu(*open != 0.0),
+                ("wheel", [dx, dy]) => Scripted::Wheel(*dx, *dy),
                 ("pad", [fingers, deep]) if (1.0..=5.0).contains(fingers) => Scripted::Pad(*fingers as u8, *deep != 0.0),
                 ("window", _) => Scripted::Window(rest.to_string()),
                 _ => {
@@ -2214,6 +2227,71 @@ fn standard_pinch(state: &mut Spatiand, scale: f64) {
         pointer.gesture_pinch_update(state, &update);
     }
     pointer.gesture_pinch_end(state, &GesturePinchEndEvent { serial: SERIAL_COUNTER.next_serial(), time: 260, cancelled: false });
+}
+
+thread_local! {
+    /// The room's pointer as a session keeps it, from one scripted step to the next: `roommenu`
+    /// and `wheel` go through it.
+    static SESSION_POINTER: std::cell::RefCell<crate::pointer::PointerState> = Default::default();
+}
+
+/// The title of the window the seat's pointer is on, if it is on one.
+fn pointer_is_on(state: &Spatiand) -> Option<String> {
+    use smithay::wayland::seat::WaylandFocus;
+    let surface = state.seat.get_pointer()?.current_focus()?;
+    let window = state.space.elements().find(|w| w.wl_surface().is_some_and(|s| *s == surface));
+    Some(window.and_then(|w| state.title_of(w)).unwrap_or_else(|| "a surface that is no window's own".into()))
+}
+
+/// `roommenu:1`: the room's pointer put on the chosen window at `at` by a ray, as a session
+/// aims it, and a menu of the room's own opened over it; `roommenu:0`: the menu closed. What a
+/// room loop does once a frame (`PointerState::menu`), here once a step, and what has the
+/// pointer before and after logged: the window must not have it while the menu is open, and
+/// must have it again after.
+fn room_menu(state: &mut Spatiand, windows: &[crate::scene::WindowQuad], at: (f64, f64), open: bool) {
+    use glam::DVec3;
+    SESSION_POINTER.with(|pointers| {
+        let pointers = &mut *pointers.borrow_mut();
+        if open {
+            let Some(window) = chosen_window(state, windows) else {
+                log::warn!("roommenu: no window to have the pointer on");
+                return;
+            };
+            // As `shaky_clicks` finds its ray: stepped towards the place, the window being curved.
+            let wanted = (at.0 * window.pixels.0 as f64 + window.origin.0 as f64, at.1 * window.pixels.1 as f64 + window.origin.1 as f64);
+            let ahead = window.placement.position().normalize();
+            let right = ahead.cross(DVec3::Z).normalize();
+            let up = right.cross(ahead);
+            let ray = |by: (f64, f64)| spatiand_render::Ray {
+                origin: DVec3::ZERO,
+                direction: (ahead + right * by.0.tan() - up * by.1.tan()).normalize(),
+            };
+            let per_pixel = window.placement.width / window.pixels.0.max(1) as f64 / window.placement.radius.max(0.1);
+            let mut by = (0.0, 0.0);
+            for _ in 0..12 {
+                let aim = crate::pointer::aim(ray(by), windows);
+                let now = aim.hit.and_then(|(index, hit)| {
+                    let quad = windows.get(index)?;
+                    let p = crate::pointer::surface_position(&hit, quad.pixels, &quad.placement)?;
+                    Some((p.x + quad.origin.0 as f64, p.y + quad.origin.1 as f64))
+                });
+                let Some(now) = now else { break };
+                by = (by.0 + (wanted.0 - now.0) * per_pixel, by.1 + (wanted.1 - now.1) * per_pixel);
+            }
+            let aim = crate::pointer::aim(ray(by), windows);
+            pointers.motion(state, &aim, windows, 100);
+        }
+        let before = pointer_is_on(state);
+        pointers.menu(state, open, windows, 120);
+        let after = pointer_is_on(state);
+        let name = |on: &Option<String>| on.as_ref().map(|t| format!("{t:?}")).unwrap_or_else(|| "no window".into());
+        log::info!(
+            "roommenu: {}; the pointer was on {}, and is on {}",
+            if open { "opened" } else { "closed" },
+            name(&before),
+            name(&after)
+        );
+    });
 }
 
 /// Clicks at `at` of the chosen window as a wearer's are: by a ray through the room's own
@@ -2557,6 +2635,20 @@ fn act_scripted(state: &mut Spatiand, windows: &[crate::scene::WindowQuad], step
             *at = (*u, *v);
             shaky_clicks(state, windows, *at, *degrees, *clicks);
         }
+        Scripted::RoomMenu(open) => room_menu(state, windows, *at, *open),
+        Scripted::Wheel(dx, dy) => SESSION_POINTER.with(|pointers| {
+            let pointers = &mut *pointers.borrow_mut();
+            let on = pointer_is_on(state);
+            pointers.scroll(state, *dx, *dy, 130);
+            log::info!(
+                "wheel: {dx},{dy} {}",
+                match (pointers.windows_hear(), on) {
+                    (false, _) => "to no window: a menu of the room's is open".to_string(),
+                    (true, Some(title)) => format!("to {title:?}"),
+                    (true, None) => "to nothing: the pointer is on no window".to_string(),
+                }
+            );
+        }),
         // Done frame by frame by the steps' loop, after the pointer is put there.
         Scripted::Thumbs(..) => pointer_event(state, windows, *at, None),
         Scripted::AxisStop => {

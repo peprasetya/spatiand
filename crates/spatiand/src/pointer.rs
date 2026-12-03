@@ -736,6 +736,10 @@ pub struct PointerState {
     told: std::collections::VecDeque<Told>,
     /// Whether what applications last heard of the pointer came from [`Self::motion`].
     told_last: bool,
+    /// A menu of the room's own is open, and has the pointer: see [`Self::menu`].
+    menu_open: bool,
+    /// The ray the pointer was on a window by when the menu took it, to be put back by.
+    before_menu: Option<Ray>,
 }
 
 /// One frame's motion as an application was told it. See [`PointerState::told`].
@@ -1079,6 +1083,62 @@ impl PointerState {
             }
     }
 
+    /// Whether windows hear the pointer at all: not while a menu of the room's own is open.
+    /// See [`Self::menu`].
+    pub fn windows_hear(&self) -> bool {
+        !self.menu_open
+    }
+
+    /// Say whether a menu of the room's own is open (the settings and their cards, the
+    /// launcher, the list of windows, an application's menus as a list): once a frame, by every
+    /// room loop, before anything of the pointer's is sent.
+    ///
+    /// **An open menu is modal: no window hears the pointer while it is up.** When it opens,
+    /// every button is let go and the pointer *leaves* the window it was on; until it closes
+    /// nothing said here of the pointer -- [`Self::motion`], [`Self::button`], [`Self::scroll`],
+    /// [`Self::pinch`], [`Self::nudge`] -- reaches a window; when it closes the pointer is back on
+    /// what the ray it was aimed by is on then (so a scroll after the menu still goes where it
+    /// went before it, without the hand having to move first).
+    ///
+    /// It used only to stop being moved. The window behind kept the pointer -- its hover, its
+    /// highlighted row -- and on the Mac that was more than a blemish: the app asks whether the
+    /// pointer is in one of the Mac's own windows (it is told `enter`, motion and `leave` like
+    /// any client) to decide whose a two-finger scroll is, and makes the scroll the
+    /// *application's* there, as a real trackpad event to the Mac, never coming to the room at
+    /// all. So with the launcher opened while the pointer was on a Mac window, the scroll moved
+    /// that window's page and not the menu -- and with the pointer on one of Spatiand's own
+    /// applications or on nothing, it turned the menu: "Sometimes, not always, I cannot scroll
+    /// the application menu ... I see the application in the background scrolling" (the owner,
+    /// 2026-12-03). Left, the Mac window says so to the app, and the scroll is the room's.
+    ///
+    /// `windows` are this frame's, for what the ray is on when the menu closes.
+    pub fn menu(&mut self, state: &mut Spatiand, open: bool, windows: &[WindowQuad], time_ms: u32) {
+        if open == self.menu_open {
+            return;
+        }
+        if open {
+            self.release_all(state, time_ms);
+            self.pinch_end(state, time_ms);
+            let on = state.seat.get_pointer().and_then(|p| p.current_focus());
+            // Only a pointer a ray put there is put back by one: a layout's mouse
+            // ([`Self::nudge`]) gives itself its window again at its next movement.
+            self.before_menu = on.as_ref().and(self.given).filter(|_| self.told_last);
+            self.withdraw(state, time_ms);
+            self.menu_open = true;
+            log::debug!(
+                "a menu has the pointer: it left {}",
+                if on.is_some() { "the window it was on" } else { "nothing, being on no window" }
+            );
+        } else {
+            self.menu_open = false;
+            if let Some(ray) = self.before_menu.take() {
+                let aim = self::aim(ray, windows);
+                self.motion(state, &aim, windows, time_ms);
+            }
+            log::debug!("the menu has closed: windows hear the pointer again");
+        }
+    }
+
     /// Send motion for wherever the pointer is now.
     pub fn motion(
         &mut self,
@@ -1087,6 +1147,9 @@ impl PointerState {
         windows: &[WindowQuad],
         time_ms: u32,
     ) {
+        if self.menu_open {
+            return;
+        }
         let Some(pointer) = state.seat.get_pointer() else {
             return;
         };
@@ -1247,7 +1310,6 @@ impl PointerState {
     /// Refused while a button is held, returning `false` so the caller moves the pointer as
     /// usual: a held button grabs the pointer to the window it went down on, and motion sent
     /// "nowhere" during that grab lands on the window at its top-left corner instead.
-    #[allow(dead_code)] // Kept for a per-layout "no hover" switch; see `backend_drm`.
     pub fn withdraw(&mut self, state: &mut Spatiand, time_ms: u32) -> bool {
         if !self.held.is_empty() {
             return false;
@@ -1311,6 +1373,11 @@ impl PointerState {
     /// Press or release a mouse button.
     pub fn button(&mut self, state: &mut Spatiand, button: u32, pressed: bool, time_ms: u32) {
         state.attention.stir();
+        // A menu of the room's own has the pointer ([`Self::menu`]); what was held was let go
+        // of when it opened.
+        if self.menu_open {
+            return;
+        }
         let Some(pointer) = state.seat.get_pointer() else {
             return;
         };
@@ -1412,6 +1479,9 @@ impl PointerState {
     /// a wheel scrolls in ugly steps.
     pub fn scroll(&mut self, state: &mut Spatiand, dx: f64, dy: f64, time_ms: u32) {
         state.attention.stir();
+        if self.menu_open {
+            return;
+        }
         // Over a window's speaker the scroll is that window's volume, and nothing's page.
         // The way the fingers go: down or left for softer, up or right for louder. (A page
         // goes the other way to the fingers, which is why these signs look backwards.)
@@ -1477,6 +1547,9 @@ impl PointerState {
     /// (`zwp_pointer_gestures_v1`), which Chromium answers by zooming the page about the pointer.
     pub fn pinch(&mut self, state: &mut Spatiand, scale: f64, time_ms: u32) {
         state.attention.stir();
+        if self.menu_open {
+            return;
+        }
         let Some(pointer) = state.seat.get_pointer() else {
             return;
         };
@@ -1561,6 +1634,9 @@ impl PointerState {
         dy: f64,
         time_ms: u32,
     ) {
+        if self.menu_open {
+            return;
+        }
         let Some(pointer) = state.seat.get_pointer() else {
             return;
         };

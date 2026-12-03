@@ -2572,6 +2572,11 @@ pub fn run(
             // rather than lagging a frame behind it.
             let time_ms = started.elapsed().as_millis() as u32;
             let origin = eye_centre(orientation, &stereo);
+            // **An open menu of the room's own is modal**: the pointer leaves the window it was
+            // on and no window hears it until the menu has closed, in every room loop alike
+            // (`PointerState::menu`). On the Mac that is also what makes a two-finger scroll the
+            // menu's and not the Mac window's behind it.
+            pointers.menu(&mut runtime.state, shell.menu_is_open(), &windows, time_ms);
             // A button that went down in the room keeps the pointer there: no window is aimed at
             // until it is let go. See `Pointers::held_by_room`.
             let past_windows = pointers.held_by_room();
