@@ -51,7 +51,7 @@ linux() {
 
 android() {
     apt_update_once
-    # CMake for the BoringSSL that android/build.sh builds into FFmpeg for Android.
+    # CMake for the BoringSSL and the libjxl that android/build.sh builds into FFmpeg for Android.
     $SUDO apt-get install -y -qq --no-install-recommends \
         build-essential pkg-config clang curl ca-certificates unzip git make cmake openjdk-17-jdk-headless
     boringssl

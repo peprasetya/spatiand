@@ -8,6 +8,28 @@ FFMPEG_VERSION=9.1
 BZIP2_VERSION=1.0.8
 BZIP2_SHA=ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269
 BZIP2_URL=https://sourceware.org/pub/bzip2/bzip2-$BZIP2_VERSION.tar.gz
+# JPEG XL pictures (SpatiLoupe; the owner, 2026-12-03): libjxl's decoder, built here from its own
+# release and put inside libavcodec, on every platform alike, with the two libraries it is made of
+# -- Highway (its vector code) and Brotli (compressed metadata boxes) -- at the versions that
+# release of libjxl pins (its deps.sh), each from its own release. libjxl is BSD 3-clause (with a
+# patent grant, PATENTS), Highway Apache 2.0 or BSD 3-clause at one's choice (taken as BSD
+# 3-clause), Brotli MIT. A new libjxl: its deps.sh says which of the others.
+JXL_VERSION=0.13.0
+JXL_SHA=24d18c9af2d1f5a17730b3f8d3f70a5c16e5ac303f5d9d5fe9dc00cf7ca82af2
+JXL_URL=https://github.com/libjxl/libjxl/archive/refs/tags/v$JXL_VERSION.tar.gz
+HIGHWAY_VERSION=1.2.0
+HIGHWAY_SHA=58e9d5d41d6573ad15245ad76aec53a69499ca7480c092d899c4424812ed906f
+HIGHWAY_URL=https://github.com/google/highway/releases/download/$HIGHWAY_VERSION/highway-$HIGHWAY_VERSION.tar.gz
+BROTLI_VERSION=1.2.1
+BROTLI_SHA=98d35d11a78dc453aebb7d10c3748f3f73ff78c8267c0dc697b8631f67bf7e8f
+BROTLI_URL=https://github.com/google/brotli/archive/refs/tags/v$BROTLI_VERSION.tar.gz
+# skcms, the colour management of libjxl's whole library: **not built and not in FFmpeg** -- the
+# decoder alone is built, which has none of it, and FFmpeg hands a picture's profile on as it is.
+# Its source is fetched only because libjxl's CMake stops without it (or lcms2) before it builds
+# anything; it has no releases, so the commit libjxl pins. BSD 3-clause.
+SKCMS_REVISION=96d9171c94b937a1b5f0293de7309ac16311b722
+SKCMS_SHA=9bb4b5bba0b7c04f6c2bce9ff713d61e23c9a20c4945161ae16290498ad74627
+SKCMS_URL=https://github.com/google/skcms/archive/$SKCMS_REVISION.tar.gz
 # TLS for FFmpeg's own https (streaming playlists): BoringSSL, the one SpatiMesh's Chromium carries,
 # read from that Chromium's own source so that Spatiand has one TLS library's source, at whatever
 # revision that Chromium pins (the month's: the build's stamp names it). Its checkout in the tree

@@ -37,6 +37,10 @@ cp ../third_party/NOTICES.md "$app/Contents/Resources/licences/"
 cp "../third_party/ffmpeg/src/ffmpeg-$FFMPEG_VERSION/COPYING.LGPLv3" "$app/Contents/Resources/licences/"
 cp "$FFMPEG/share/boringssl/LICENSE" "$app/Contents/Resources/licences/BoringSSL-LICENSE.txt"
 cp "$FFMPEG/share/bzip2/LICENSE" "$app/Contents/Resources/licences/bzip2-LICENSE.txt"
+cp "$FFMPEG/share/libjxl/LICENSE" "$app/Contents/Resources/licences/libjxl-LICENSE.txt"
+cp "$FFMPEG/share/libjxl/PATENTS" "$app/Contents/Resources/licences/libjxl-PATENTS.txt"
+cp "$FFMPEG/share/highway/LICENSE" "$app/Contents/Resources/licences/highway-LICENSE.txt"
+cp "$FFMPEG/share/brotli/LICENSE" "$app/Contents/Resources/licences/brotli-LICENSE.txt"
 cp Resources/hrtf/NOTICE.txt "$app/Contents/Resources/licences/mysofa-NOTICE.txt" 2>/dev/null || true
 OWN="spatireel spatiloupe spatiquill spatishelf spatipal spatikey spatiand-choose"
 for own in $OWN; do
