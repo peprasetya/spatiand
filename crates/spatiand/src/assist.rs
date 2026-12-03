@@ -118,6 +118,11 @@ fn secret(state: &Spatiand, window: &smithay::desktop::Window) -> bool {
 
 /// What the assistant is told instead of what it may not see.
 const NOT_SEEN: &str = "that window is SpatiKey's or asks for a profile's PIN or password: it is never shown to the assistant";
+
+/// What it is told when it would work such a window -- type, press keys, click, scroll or drag in
+/// it. Not seen, it was still worked: clicked blind, or typed into by a model a page's words had
+/// steered (a security review, 2026-12-04). The wearer works it themselves.
+const NOT_WORKED: &str = "that window is SpatiKey's or asks for a profile's PIN or password: the assistant does not type, press keys or click in it";
 const VIEW_NOT_SEEN: &str = "a password, a PIN or a code is on show in the view (SpatiKey, a locked profile, the Touch ID card or a pairing code): no picture of the view is taken while it is";
 
 /// Tell the assistant something (`happened`): the focus moved, it was asked for.
@@ -436,6 +441,10 @@ pub fn serve(
                     asked.refuse(OWN_WINDOW);
                     continue;
                 }
+                if secret(state, &quad.window) {
+                    asked.refuse(NOT_WORKED);
+                    continue;
+                }
                 let at = (asked.number("x").unwrap_or(0.5), asked.number("y").unwrap_or(0.5));
                 let (window, surface, size) = (quad.window.clone(), quad.surface.clone(), quad.pixels);
                 state.focus_window(&window);
@@ -487,6 +496,10 @@ pub fn serve(
                 // named its own chat window's number and typed there all the same (2026-12-04).
                 if is_own(&window) {
                     asked.refuse(OWN_WINDOW);
+                    continue;
+                }
+                if secret(state, &window) {
+                    asked.refuse(NOT_WORKED);
                     continue;
                 }
                 state.focus_window(&window);
