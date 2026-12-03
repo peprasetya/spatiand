@@ -983,7 +983,66 @@ pub fn surface_position(
     Some(Point::from((x * pixels.0 as f64, y * pixels.1 as f64)))
 }
 
+/// Where a ray is in a window's own surface, carried past its edges: the window's quad taken as
+/// its whole plane (its cylinder, for a window bent round the wearer), so that the place runs
+/// below zero and beyond the surface's size once the ray has left it. `None` only where the ray
+/// never meets that plane -- running along it, or pointing away. For a press held while the ray
+/// goes on elsewhere: see [`PointerState::motion`].
+pub fn surface_position_past_edges(
+    ray: &Ray,
+    pixels: (u32, u32),
+    placement: &crate::window::Placement,
+    origin: (i32, i32),
+) -> Option<Point<f64, Logical>> {
+    let hit = spatiand_render::ray::intersect_plane(ray, &quad_of(pixels, placement))?;
+    let (x, y) = Frame::of(pixels, placement).content_at(hit.u, hit.v);
+    Some(Point::from((x * pixels.0 as f64 + origin.0 as f64, y * pixels.1 as f64 + origin.1 as f64)))
+}
+
+/// The same for an open menu, in the menu's own surface.
+fn popup_position_past_edges(
+    ray: &Ray,
+    pixels: (u32, u32),
+    placement: &crate::window::Placement,
+    offset: (i32, i32),
+    popup_pixels: (u32, u32),
+) -> Option<Point<f64, Logical>> {
+    let hit = spatiand_render::ray::intersect_plane(ray, &popup_quad(pixels, placement, offset, popup_pixels))?;
+    Some(Point::from((hit.u * popup_pixels.0 as f64, hit.v * popup_pixels.1 as f64)))
+}
+
+/// What a held button makes of where the pointer is told: see [`PointerState::motion`].
+enum Held {
+    /// No button held on a window or one of its menus -- or one held on the room, or something
+    /// being dragged and dropped: the pointer is told where the ray is, as always.
+    No,
+    /// Held on a window whose plane the ray no longer meets: nothing new to tell it.
+    Lost,
+    /// Held on a window: this is the place in its own surface, wherever the ray has gone.
+    At(Point<f64, Logical>),
+}
+
 impl PointerState {
+    /// Where the pointer is in the window (or menu) a held button went down on, past its edges:
+    /// see [`PointerState::motion`].
+    fn held_place(&self, ray: &Ray, windows: &[WindowQuad], dragging: bool, in_room: bool) -> Held {
+        if self.held.is_empty() || in_room || dragging {
+            return Held::No;
+        }
+        let Some(pressed) = self.pressed_on.as_ref() else { return Held::No };
+        for window in windows {
+            if window.surface == *pressed {
+                return surface_position_past_edges(ray, window.pixels, &window.placement, window.origin)
+                    .map_or(Held::Lost, Held::At);
+            }
+            if let Some(popup) = window.popups.iter().find(|popup| popup.surface == *pressed) {
+                return popup_position_past_edges(ray, window.pixels, &window.placement, popup.offset, popup.pixels)
+                    .map_or(Held::Lost, Held::At);
+            }
+        }
+        Held::No
+    }
+
     /// Where the room is this frame; see [`Room`]. Set every frame, so a room given up stops
     /// taking the pointer the moment it is given up.
     pub fn set_room(&mut self, room: Option<Room>) {
@@ -1236,6 +1295,22 @@ impl PointerState {
             // to tell, and "nowhere" told to a held pointer is its surface's corner.
             return;
         }
+        // **A button held on a window keeps the pointer in that window's own plane**, past its
+        // edges, as a desktop's does: what the window hears while it is held is the place in
+        // its own surface, below zero or beyond its size once the ray has left it -- never the
+        // place in whatever other window the ray has come to, counted from that window's corner
+        // (smithay's click grab sends the pressed window every motion, wherever it is aimed),
+        // and never its own corner when the ray is on nothing. That was a text selection
+        // carried past a window's edge jumping about, and a tab torn off one window and let go
+        // over another's bar taken for a tab moved along its own bar: "I can't drag the tab to
+        // make new window (and move to another window)" (the owner, 2026-12-03). As the room's
+        // own press is kept the room's (`held_by_room`). Not while something is being dragged
+        // and dropped: that is for the window the ray is on.
+        let held_at = match self.held_place(&aim.ray, windows, state.dragging, in_room) {
+            Held::No => None,
+            Held::Lost => return,
+            Held::At(at) => Some(at),
+        };
 
         // **Where the laser is, a layout's mouse is too.** A button a controller layout
         // turns into a mouse click — L2 as right-click — is delivered at the layout's own
@@ -1281,11 +1356,19 @@ impl PointerState {
             self.told.pop_front();
         }
         self.told_last = true;
+        // Held on a window, smithay's one space is that window's surface for as long as the
+        // button is down: the window is told its own place, and what the ray is on now has its
+        // origin where it lies in that space, so that the focus smithay keeps for afterwards
+        // counts from that surface's own corner.
+        let (sent, focus) = match held_at {
+            Some(at) => (at, focus.map(|(surface, _)| (surface, Point::from((at.x - location.x, at.y - location.y))))),
+            None => (location, focus),
+        };
         pointer.motion(
             state,
-            focus.map(|(s, p)| (s, p)),
+            focus,
             &MotionEvent {
-                location,
+                location: sent,
                 serial: SERIAL_COUNTER.next_serial(),
                 time: time_ms,
             },
@@ -2199,6 +2282,37 @@ mod tests {
             f.zone(0.5, 1.0 - f.border * 0.5 / f.height(), false),
             Zone::Resize(Edge::Bottom)
         );
+    }
+
+    #[test]
+    fn a_press_held_past_a_window_s_edge_is_told_its_place_beyond_it() {
+        // On the window the place is the one a ray on it is told; past an edge it runs on below
+        // zero and beyond the surface's size, in the window's own plane -- not the corner of
+        // whatever else the ray has come to (the owner, 2026-12-03, tearing a tab off).
+        let p = placement(0.0);
+        let quad = quad_of(PIXELS, &p);
+        let towards = |turn: f64| ray_towards(glam::DQuat::from_rotation_z(turn) * quad.centre);
+        let middle = towards(0.0);
+        let inside = surface_position(&intersect_quad(&middle, &quad).expect("on it"), PIXELS, &p).expect("content");
+        let held = surface_position_past_edges(&middle, PIXELS, &p, (0, 0)).expect("on its plane");
+        assert!((held.x - inside.x).abs() < 1e-6 && (held.y - inside.y).abs() < 1e-6, "{held:?} {inside:?}");
+        // Turned one way and the other until the ray has left the window altogether.
+        let mut sides = Vec::new();
+        for sign in [-1.0, 1.0] {
+            let mut turn = 0.0;
+            while intersect_quad(&towards(sign * turn), &quad).is_some() {
+                turn += 0.005;
+                assert!(turn < 1.2, "never left the window");
+            }
+            let past = surface_position_past_edges(&towards(sign * (turn + 0.05)), PIXELS, &p, (0, 0))
+                .expect("its plane goes on past the edge");
+            sides.push(past.x);
+        }
+        sides.sort_by(f64::total_cmp);
+        assert!(sides[0] < 0.0 && sides[1] > PIXELS.0 as f64, "{sides:?}");
+        // Counted from where the client's surface starts, as a ray on it is.
+        let shifted = surface_position_past_edges(&middle, PIXELS, &p, (20, 10)).unwrap();
+        assert!((shifted.x - held.x - 20.0).abs() < 1e-6 && (shifted.y - held.y - 10.0).abs() < 1e-6);
     }
 
     #[test]
