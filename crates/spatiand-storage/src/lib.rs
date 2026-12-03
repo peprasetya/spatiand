@@ -157,6 +157,13 @@ impl Storage {
         let _ = std::fs::remove_file(runtime_file());
     }
 
+    /// The service said to be at `port` on this machine, let in with `token`: for an
+    /// application's own tests of what it asks of the service, a service of the test's making.
+    #[cfg(feature = "testing")]
+    pub fn at(port: u16, token: &str) -> Storage {
+        Storage { port, token: token.to_string() }
+    }
+
     fn ping(&self) -> bool {
         within(agent().get(&format!("{}/ping", self.base())).header("Authorization", &self.auth()), Duration::from_millis(800)).call().is_ok()
     }

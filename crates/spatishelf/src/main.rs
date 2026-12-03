@@ -757,7 +757,9 @@ struct Shelf {
     hidden: bool,
     storage: Option<Storage>,
     remotes: Vec<Remote>,
-    jobs: Sender<Box<dyn FnOnce() -> Done + Send>>,
+    jobs: Sender<Job>,
+    /// Where a job on a thread of its own answers (`long_job`): to `done`, as the worker's do.
+    answer: Sender<Done>,
     done: Receiver<Done>,
     side_rows: Vec<SideRow>,
     /// Files copied or cut, for pasting in another folder, tab or window.
@@ -794,9 +796,18 @@ enum SideRow {
     Network,
 }
 
-fn worker() -> (Sender<Box<dyn FnOnce() -> Done + Send>>, Receiver<Done>) {
-    let (jobs, queue) = channel::<Box<dyn FnOnce() -> Done + Send>>();
+/// Something wanted done off the windows' thread -- of the storage service, mostly -- and its
+/// answer.
+type Job = Box<dyn FnOnce() -> Done + Send>;
+
+/// The worker every window's quick jobs are done on, one after another: the kinds of remote,
+/// the remotes listed, an import, one forgotten, the Trash counted, applications' pictures for
+/// "Open with". Where it sends its answers, for a job on a thread of its own to send its answer
+/// too (`Shelf::long_job`); and where they come.
+fn worker() -> (Sender<Job>, Sender<Done>, Receiver<Done>) {
+    let (jobs, queue) = channel::<Job>();
     let (done, answers) = channel();
+    let answer = done.clone();
     std::thread::spawn(move || {
         for job in queue {
             if done.send(job()).is_err() {
@@ -804,7 +815,7 @@ fn worker() -> (Sender<Box<dyn FnOnce() -> Done + Send>>, Receiver<Done>) {
             }
         }
     });
-    (jobs, answers)
+    (jobs, answer, answers)
 }
 
 /// A program of Spatiand's own, beside this one.
@@ -1779,6 +1790,17 @@ impl Shelf {
         }
     }
 
+    /// A job that can take minutes -- a remote set up, a browser's sign-in waited for (ten
+    /// minutes at most), an address connected to (45 s) -- on a thread of its own: on the worker,
+    /// every window's jobs waited behind it, and a window's add-remote screen stayed loading, its
+    /// "Empty the Trash?" never came and "Open with" had no pictures until it was done.
+    fn long_job(&self, job: Job) {
+        let answer = self.answer.clone();
+        std::thread::spawn(move || {
+            let _ = answer.send(job());
+        });
+    }
+
     fn configure(&mut self, want: setup::Want) {
         let Some(storage) = self.storage.clone() else { return };
         // The add-remote screen is this window's: its answer comes back to it.
@@ -1801,14 +1823,14 @@ impl Shelf {
             setup::Want::Cancel => self.win.overlay = Overlay::None,
             setup::Want::Create { name, kind, answers } => {
                 let parameters: serde_json::Map<String, serde_json::Value> = answers.into_iter().map(|(k, v)| (k, json!(v))).collect();
-                self.jobs.send(Box::new(move || Done::Configured(window, result(storage.rc_waiting("config/create", json!({"name": name, "type": kind, "parameters": parameters, "opt": {"nonInteractive": true, "obscure": true}}), Duration::from_secs(600)))))).ok();
+                self.long_job(Box::new(move || Done::Configured(window, result(storage.rc_waiting("config/create", json!({"name": name, "type": kind, "parameters": parameters, "opt": {"nonInteractive": true, "obscure": true}}), Duration::from_secs(600))))));
             }
             // By its address: tried and then kept, as one entry (`spatiand_storage::address`).
             setup::Want::Connect { name, address } => {
-                self.jobs.send(Box::new(move || Done::Configured(window, storage.add_address(&name, &address).map(|()| None)))).ok();
+                self.long_job(Box::new(move || Done::Configured(window, storage.add_address(&name, &address).map(|()| None))));
             }
             setup::Want::Answer { name, kind, state, answer } => {
-                self.jobs.send(Box::new(move || Done::Configured(window, result(storage.rc_waiting("config/create", json!({"name": name, "type": kind, "parameters": {}, "opt": {"nonInteractive": true, "obscure": true, "continue": true, "state": state, "result": answer}}), Duration::from_secs(600)))))).ok();
+                self.long_job(Box::new(move || Done::Configured(window, result(storage.rc_waiting("config/create", json!({"name": name, "type": kind, "parameters": {}, "opt": {"nonInteractive": true, "obscure": true, "continue": true, "state": state, "result": answer}}), Duration::from_secs(600))))));
             }
         }
     }
@@ -3165,7 +3187,7 @@ fn main() {
     };
     let run = || -> Result<(), String> {
         let mut app = App::connect("id.prasetya.spatiand.spatishelf")?;
-        let (jobs, done) = worker();
+        let (jobs, answer, done) = worker();
         let tab = ShelfTab::spawn(1, start)?;
         app.watch(tab.stdout.as_raw_fd());
         if let Some(fd) = listener.as_ref().map(instance::Listener::fd) {
@@ -3186,6 +3208,7 @@ fn main() {
             storage: None,
             remotes: Vec::new(),
             jobs,
+            answer,
             done,
             side_rows: Vec::new(),
             clipboard: None,
@@ -3267,7 +3290,7 @@ mod window_tests {
         let mut wins = windows.into_iter().enumerate().map(|(n, tabs)| Win::new(window(n as u32 + 1), n as u64, tabs));
         let win = wins.next().expect("a window");
         let (jobs, _) = channel();
-        let (_, done) = channel();
+        let (answer, done) = channel();
         Shelf {
             app: None,
             painter: None,
@@ -3282,6 +3305,7 @@ mod window_tests {
             storage: None,
             remotes: Vec::new(),
             jobs,
+            answer,
             done,
             side_rows: Vec::new(),
             clipboard: None,
@@ -3594,6 +3618,28 @@ mod window_tests {
         win_mut(&mut shelf, 2).tabs[0].go(Place::Local("/c/d".into()), true);
         moved(&mut shelf);
         assert_eq!(shown(&shelf), (false, false, String::new()));
+        end(shelf);
+    }
+
+    /// Adding a remote waits as long as its server takes -- a browser's sign-in ten minutes, an
+    /// address 45 s -- and every window's other jobs waited behind it on the one worker: another
+    /// window's add-remote screen stayed loading, its "Empty the Trash?" never came. Here the
+    /// service takes the question and never answers, and another window's job is done all the
+    /// same.
+    #[test]
+    fn a_remote_being_added_keeps_no_other_job_waiting() {
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut shelf = shelf(vec![vec![tab(1, "/a")], vec![tab(2, "/b")]]);
+        (shelf.jobs, shelf.answer, shelf.done) = worker();
+        shelf.storage = Some(Storage::at(silent.local_addr().unwrap().port(), "token"));
+        shelf.win.overlay = Overlay::Setup(Box::new(Setup::new()));
+        let address = spatiand_storage::address::Address::parse("smb://nas/share").unwrap();
+        shelf.configure(setup::Want::Connect { name: "share".into(), address });
+        let other = window(2);
+        shelf.jobs.send(Box::new(move || Done::TrashCounted(other, 0, 0))).unwrap();
+        let heard = shelf.done.recv_timeout(Duration::from_secs(5));
+        assert!(matches!(heard, Ok(Done::TrashCounted(w, ..)) if w == other), "the other window's job is done meanwhile");
+        drop(silent);
         end(shelf);
     }
 
