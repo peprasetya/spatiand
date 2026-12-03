@@ -299,6 +299,10 @@ fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn
     let note = if turn.looks.is_empty() { room_note(&windows, &seen) } else { format!("{}\n{}", room_note(&windows, &seen), turn.looks) };
     let mut words = format!("{note}\n{}", turn.text);
     let looked = seen.pointer("/looking_at/window").and_then(Value::as_u64);
+    // What this turn lets the model read of the windows, and the window the wearer named: typing
+    // and Enter elsewhere wait for their yes once a window's words or picture are read
+    // (`tools::Guard`).
+    let mut guard = tools::Guard { read: false, named: looked };
     // The text read in the picture looked at (Live Text), whatever is asked: printed there and read
     // exactly, for a name or a number ("what is the NIK") to be answered from it, not read again
     // off the picture. With the window's own text, below, it is in that already.
@@ -306,6 +310,7 @@ fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn
     if let (Some(window), true, false) = (looked, in_picture, past_the_view(&turn.text)) {
         if let Some(read) = read_in_picture(room, window) {
             words = format!("{read}\n{words}");
+            guard.read = true;
             log::info!("brain: given the text read in window {window}'s picture ({} characters)", read.chars().count());
         }
     }
@@ -317,6 +322,7 @@ fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn
                 "{note}\n[Window {window}'s own text: all of it, much of it NOT on screen now. The picture is what the wearer sees; for what they ask about beyond it -- the rest of the page, what is above or below -- answer from this text:]\n{text}\n[End of window {window}'s text.]\n{}",
                 turn.text
             );
+            guard.read = true;
             log::info!("brain: given window {window}'s own text too ({} characters): the request reaches past the screen", text.chars().count());
         }
     }
@@ -325,9 +331,11 @@ fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn
     }
     let mut content = Vec::new();
     if let Some(png) = seen.get("view_png").and_then(Value::as_str) {
+        guard.read = true;
         content.push(json!({"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{png}")}}));
         log::info!("brain: given the wearer's view");
     } else if let Some(png) = seen.pointer("/looking_at/png").and_then(Value::as_str) {
+        guard.read = true;
         content.push(json!({"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{png}")}}));
         log::info!("brain: given what the wearer sees of window {} ({})", looked.unwrap_or(0), part_words(seen.pointer("/looking_at/part")));
     }
@@ -517,7 +525,8 @@ fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn
             if call.name == "dismiss" {
                 say(Told::Dismissed);
             }
-            let done = tools::run(call, room);
+            let done = tools::run_guarded(call, room, guard);
+            guard.read |= tools::Guard::reads(&call.name);
             // What it typed and what it read are the wearer's: only the tool, what it was given
             // (by name) and how it went are logged.
             let given: Vec<String> = serde_json::from_str::<Value>(&call.arguments).ok().and_then(|a| a.as_object().map(|o| o.keys().cloned().collect())).unwrap_or_default();

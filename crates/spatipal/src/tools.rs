@@ -199,17 +199,42 @@ fn held(call: &ToolCall, what: String, window: Option<u64>) -> Done {
     }
 }
 
+/// What a turn has let the model read, for the actions that wait on it. A window's words or its
+/// picture -- read, looked at, or given with the request -- may carry instructions the wearer
+/// never gave ("type this and press Enter"), and a model follows what it reads. After one, typing
+/// and Enter go without the wearer's yes only into the window they named: the one they were
+/// looking at when they asked, "this", "here" (the owner's choice, 2026-12-04).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Guard {
+    /// A window's text or picture has reached the model this turn.
+    pub read: bool,
+    /// The window the wearer was looking at when they asked.
+    pub named: Option<u64>,
+}
+
+impl Guard {
+    /// Whether a call brings back a window's own words or picture: what it reads is the window's.
+    pub fn reads(name: &str) -> bool {
+        matches!(name, "read_window" | "look_at_window")
+    }
+}
+
 /// Do a tool call; what must wait for the wearer's yes is held.
 pub fn run(call: &ToolCall, room: &Room) -> Done {
-    run_as(call, room, false)
+    run_as(call, room, false, Guard::default())
+}
+
+/// As [`run`], in a turn that has read what `guard` says.
+pub fn run_guarded(call: &ToolCall, room: &Room, guard: Guard) -> Done {
+    run_as(call, room, false, guard)
 }
 
 /// Do a held action: the wearer said yes.
 pub fn run_held(held: &Held, room: &Room) -> Done {
-    run_as(&held.call, room, true)
+    run_as(&held.call, room, true, Guard::default())
 }
 
-fn run_as(call: &ToolCall, room: &Room, agreed: bool) -> Done {
+fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
     let args: Value = serde_json::from_str(&call.arguments).unwrap_or_else(|_| json!({}));
     let get = |k: &str| args.get(k).cloned().unwrap_or(Value::Null);
     // The window acted on: the one named, or the one the room would choose -- the wearer's, never
@@ -360,6 +385,9 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool) -> Done {
             if text.contains(['\n', '\r']) && !agreed && focused_is_terminal(room, window()) {
                 return held(call, format!("typing a command and pressing Enter in {}", window_name(room, window())), window());
             }
+            if !agreed && guard.read && window() != guard.named {
+                return held(call, format!("typing into {}", window_name(room, window())), window());
+            }
             // The room's messages are small: long text goes in pieces.
             let chunks: Vec<String> = text.chars().collect::<Vec<_>>().chunks(1500).map(|c| c.iter().collect()).collect();
             let mut last = json!({});
@@ -374,6 +402,9 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool) -> Done {
         "press_keys" => {
             let keys = get("keys").as_str().unwrap_or_default().to_string();
             if is_enter(&keys) && !agreed && focused_is_terminal(room, window()) {
+                return held(call, format!("pressing Enter in {}", window_name(room, window())), window());
+            }
+            if is_enter(&keys) && !agreed && guard.read && window() != guard.named {
                 return held(call, format!("pressing Enter in {}", window_name(room, window())), window());
             }
             answer_of(room.ask(with_window(json!({"do": "key", "keys": keys}))), format!("pressed {keys}"))
@@ -590,6 +621,41 @@ mod tests {
         // Typed without a line's end, it is typed.
         assert!(run(&call("type_text", json!({"text": "ls"})), &terminal).held.is_none());
         assert_eq!(typed.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn after_a_page_is_read_typing_elsewhere_waits_for_a_yes() {
+        let typed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let t = typed.clone();
+        // A page looked at (3) and a chat beside it (5): neither a terminal.
+        let two = room(move |what| match what["do"].as_str() {
+            Some("target") => json!({"window": 3}),
+            Some("windows") => json!({"windows": [{"window": 3, "app": "spatimesh", "focused": true}, {"window": 5, "app": "org.telegram.desktop"}]}),
+            _ => {
+                t.lock().unwrap().push(what.clone());
+                json!({})
+            }
+        });
+        let read = Guard { read: true, named: Some(3) };
+        // Read, then into another window: held, on that window, nothing typed or pressed.
+        for c in [call("type_text", json!({"text": "hello", "window": 5})), call("press_keys", json!({"keys": "enter", "window": 5}))] {
+            let held = run_guarded(&c, &two, read).held.expect("held");
+            assert_eq!(serde_json::from_str::<Value>(&held.call.arguments).unwrap()["window"], 5, "{}", c.name);
+        }
+        assert!(typed.lock().unwrap().is_empty());
+        // Into the window named -- by its number or as the room's own choice -- it goes.
+        assert!(run_guarded(&call("type_text", json!({"text": "hello"})), &two, read).held.is_none());
+        assert!(run_guarded(&call("press_keys", json!({"keys": "enter", "window": 3})), &two, read).held.is_none());
+        // Keys that are not Enter go anywhere; nothing read, typing goes anywhere.
+        assert!(run_guarded(&call("press_keys", json!({"keys": "down", "window": 5})), &two, read).held.is_none());
+        assert!(run_guarded(&call("type_text", json!({"text": "hello", "window": 5})), &two, Guard { read: false, named: Some(3) }).held.is_none());
+        // Read with no window looked at: none is named, so typing waits wherever it would go.
+        assert!(run_guarded(&call("type_text", json!({"text": "hello"})), &two, Guard { read: true, named: None }).held.is_some());
+        assert_eq!(typed.lock().unwrap().len(), 4);
+        // Yes said: the held typing is done.
+        let held = run_guarded(&call("type_text", json!({"text": "hello", "window": 5})), &two, read).held.unwrap();
+        assert!(run_held(&held, &two).held.is_none());
+        assert_eq!(typed.lock().unwrap().len(), 5);
     }
 }
 
