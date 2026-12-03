@@ -746,6 +746,10 @@ struct Shelf {
     opening: opening::Opening,
     /// Quitting was asked for and agreed to, or the last window closed: the loop ends.
     quitting: bool,
+    /// The pictures of tabs that have been closed, let go of on the GPU when a window is next
+    /// drawn: every window's are in one GL context, and a texture is only a number, which
+    /// going with its tab did not give back.
+    forgotten: Vec<Texture>,
 }
 
 /// "a copy" as a sentence begins it.
@@ -1003,6 +1007,7 @@ impl Shelf {
             tab.tell(&ToTab::Quit);
             let _ = tab.child.kill();
             let _ = tab.child.wait();
+            self.forgotten.extend(tab.pictures.drain().map(|(_, t)| t).chain(tab.stale.drain(..)));
         }
         if let Some(app) = self.app.as_mut() {
             app.close(id);
@@ -1184,6 +1189,7 @@ impl Shelf {
         tab.tell(&ToTab::Quit);
         let _ = tab.child.kill();
         let _ = tab.child.wait();
+        self.forgotten.extend(tab.pictures.drain().map(|(_, t)| t).chain(tab.stale.drain(..)));
         // The tab in front stays in front: one closed before it moves it one along. A name
         // being typed over in the tab closed goes; in another, it stays with its tab.
         if at < self.win.active {
@@ -2465,6 +2471,9 @@ impl Shelf {
     }
 
     fn paint(&mut self, p: &mut Painter, gl: &spatiand_app::Gl) {
+        for texture in self.forgotten.drain(..) {
+            p.forget(gl, texture);
+        }
         let all = p.bounds();
         self.paint_tabs(p, gl, all);
         // The side.
@@ -3122,6 +3131,7 @@ fn main() {
             dropped: Vec::new(),
             opening: opening::Opening::new(openwith::Always::load()),
             quitting: false,
+            forgotten: Vec::new(),
         };
         shelf.rebuild_side();
         shelf.connect();
@@ -3214,6 +3224,7 @@ mod window_tests {
             dropped: Vec::new(),
             opening: opening::Opening::new(openwith::Always::default()),
             quitting: false,
+            forgotten: Vec::new(),
         }
     }
 
