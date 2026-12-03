@@ -11,7 +11,9 @@
 //! from an empty address fails every request at once with [`NOT_SET`], sending nothing anywhere.
 //! What would ask by itself looks at [`Hemera::is_set`] first and does not ask.
 
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -23,6 +25,9 @@ pub mod translate;
 /// What every request says when hemera's address is not set, in words the wearer understands,
 /// fit to go inside a sentence ("The text could not be read: ..."): no full stop.
 pub const NOT_SET: &str = "hemera's address is not set (Settings \u{2192} AI)";
+
+/// What a request called off says ([`Cancel`]), fit to go inside a sentence: no full stop.
+pub const CALLED_OFF: &str = "it was called off";
 
 /// One hemera server.
 #[derive(Clone)]
@@ -223,6 +228,31 @@ impl Hemera {
         Ok(Box::new(reply.into_body().into_reader()))
     }
 
+    /// As [`Hemera::post_stream`], on a connection of its own that `cancel` shuts: called off,
+    /// the answer stops at once, wherever it is -- waiting for the first byte or for the next
+    /// piece -- and hemera, its connection closed, stops its work. Called off before it begins,
+    /// nothing is sent ([`CALLED_OFF`]). The caller lets go of it (`cancel.release()`) once the
+    /// answer is read.
+    pub fn post_stream_until(&self, path: &str, request: &Value, timeout: Duration, cancel: &Cancel) -> Result<Box<dyn std::io::Read + Send + Sync>, String> {
+        let url = self.url(path)?;
+        let agent = agent(0);
+        if !cancel.hold(&agent) {
+            return Err(CALLED_OFF.to_string());
+        }
+        let asked = agent.post(&url).header("Content-Type", "application/json").header("Accept", "text/event-stream");
+        match answered(within(asked, timeout).send(request.to_string()), &self.base) {
+            Ok(reply) => Ok(Box::new(reply.into_body().into_reader())),
+            Err(_) if cancel.cancelled() => {
+                cancel.release();
+                Err(CALLED_OFF.to_string())
+            }
+            Err(e) => {
+                cancel.release();
+                Err(e)
+            }
+        }
+    }
+
     fn post(&self, path: &str, content_type: &str, body: &[u8], timeout: Duration) -> Result<Value, String> {
         let request = self.agent.post(&self.url(path)?).header("Content-Type", content_type);
         let reply = answered(within(request, timeout).send(body), &self.base)?;
@@ -230,8 +260,65 @@ impl Hemera {
     }
 }
 
+/// A request that may be called off from another thread -- a reading, a translation, an answer
+/// of the assistant's as it is written: its connection is its own, and calling it off shuts that
+/// connection -- what is being read stops at once, and hemera notices, and stops its work.
+#[derive(Clone, Default)]
+pub struct Cancel(Arc<Called>);
+
+#[derive(Default)]
+struct Called {
+    off: AtomicBool,
+    /// The connection of the request going on now, to be shut.
+    agent: Mutex<Option<ureq::Agent>>,
+}
+
+impl Cancel {
+    pub fn new() -> Cancel {
+        Cancel::default()
+    }
+
+    /// Call it off: what is going on stops now, and nothing more is asked.
+    pub fn cancel(&self) {
+        self.0.off.store(true, Ordering::SeqCst);
+        if let Some(agent) = self.0.agent.lock().unwrap().take() {
+            agent.shutdown();
+        }
+    }
+
+    pub fn cancelled(&self) -> bool {
+        self.0.off.load(Ordering::SeqCst)
+    }
+
+    /// `agent` is the request going on: shut if this is called off. `false` if it already was.
+    pub(crate) fn hold(&self, agent: &ureq::Agent) -> bool {
+        let mut held = self.0.agent.lock().unwrap();
+        if self.cancelled() {
+            return false;
+        }
+        *held = Some(agent.clone());
+        true
+    }
+
+    pub(crate) fn release(&self) {
+        self.0.agent.lock().unwrap().take();
+    }
+
+    /// Wait `long`, or less if it is called off meanwhile: whether it was.
+    fn wait(&self, long: Duration) -> bool {
+        let until = Instant::now() + long;
+        while Instant::now() < until {
+            if self.cancelled() {
+                return true;
+            }
+            std::thread::sleep((until - Instant::now()).min(Duration::from_millis(50)));
+        }
+        self.cancelled()
+    }
+}
+
 /// A client of hemera's, keeping `idle` connections for the next request. A request that may be
-/// called off has one of its own, keeping none ([`ocr::Cancel`]): shutting it down closes that
+/// called off has one of its own, keeping none ([`Cancel`]): shutting it down closes that
 /// request's connection, and hemera stops its work when its connection closes.
 fn agent(idle: usize) -> ureq::Agent {
     ureq::Agent::config_builder()

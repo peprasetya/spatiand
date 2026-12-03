@@ -15,8 +15,6 @@
 //! **Nothing of a picture or its text is logged**, here or by hemera: sizes, times and counts only.
 //! An ID card read passes through memory and nowhere else.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -307,61 +305,9 @@ pub fn retry_after(value: Option<&str>) -> Duration {
         .min(RETRY_AT_MOST)
 }
 
-/// A reading, or a translation, that may be called off from another thread: its connection is
-/// its own, and calling it off shuts that connection -- hemera notices, and stops.
-#[derive(Clone, Default)]
-pub struct Cancel(Arc<Called>);
-
-#[derive(Default)]
-struct Called {
-    off: AtomicBool,
-    /// The connection of the request going on now, to be shut.
-    agent: Mutex<Option<ureq::Agent>>,
-}
-
-impl Cancel {
-    pub fn new() -> Cancel {
-        Cancel::default()
-    }
-
-    /// Call it off: what is going on stops now, and nothing more is asked.
-    pub fn cancel(&self) {
-        self.0.off.store(true, Ordering::SeqCst);
-        if let Some(agent) = self.0.agent.lock().unwrap().take() {
-            agent.shutdown();
-        }
-    }
-
-    pub fn cancelled(&self) -> bool {
-        self.0.off.load(Ordering::SeqCst)
-    }
-
-    /// `agent` is the request going on: shut if this is called off. `false` if it already was.
-    fn hold(&self, agent: &ureq::Agent) -> bool {
-        let mut held = self.0.agent.lock().unwrap();
-        if self.cancelled() {
-            return false;
-        }
-        *held = Some(agent.clone());
-        true
-    }
-
-    fn release(&self) {
-        self.0.agent.lock().unwrap().take();
-    }
-
-    /// Wait `long`, or less if it is called off meanwhile: whether it was.
-    fn wait(&self, long: Duration) -> bool {
-        let until = Instant::now() + long;
-        while Instant::now() < until {
-            if self.cancelled() {
-                return true;
-            }
-            std::thread::sleep((until - Instant::now()).min(Duration::from_millis(50)));
-        }
-        self.cancelled()
-    }
-}
+/// A reading, or a translation, that may be called off: hemera's own ([`super::Cancel`]), which
+/// a streamed answer of the assistant's takes too.
+pub use super::Cancel;
 
 /// What came back: its status, its `Retry-After`, its body.
 pub(super) struct Reply {

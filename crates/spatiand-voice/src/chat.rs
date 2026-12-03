@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::hemera::Hemera;
+use crate::hemera::{Cancel, Hemera};
 
 /// What to ask.
 #[derive(Clone, Debug)]
@@ -73,7 +73,34 @@ impl Answer {
 
 /// Ask, and hear the answer as it is written: `heard` is given each piece, and stops the answer
 /// by returning `false`.
-pub fn converse(hemera: &Hemera, ask: &Ask, mut heard: impl FnMut(&Piece) -> bool) -> Result<Answer, String> {
+pub fn converse(hemera: &Hemera, ask: &Ask, heard: impl FnMut(&Piece) -> bool) -> Result<Answer, String> {
+    let reply = hemera.post_stream("/v1/chat/completions", &request(ask), Duration::from_secs(600))?;
+    read(reply, heard, &|| false)
+}
+
+/// As [`converse`], and called off by `cancel` from another thread, at once: with a server that
+/// sends nothing for a while -- a model loading, a request wedged -- `heard` has no piece to stop
+/// it at, and the answer would wait up to ten minutes. The request has a connection of its own,
+/// which calling it off shuts: the answer stops wherever it is, and hemera, its connection
+/// closed, stops its work. What had come by then is the answer, `cut`, as when `heard` stops it;
+/// called off before it began, nothing is asked and the answer is empty and `cut`.
+pub fn converse_until(hemera: &Hemera, ask: &Ask, cancel: &Cancel, heard: impl FnMut(&Piece) -> bool) -> Result<Answer, String> {
+    let called_off = || Answer { cut: true, ..Answer::default() };
+    if cancel.cancelled() {
+        return Ok(called_off());
+    }
+    let reply = match hemera.post_stream_until("/v1/chat/completions", &request(ask), Duration::from_secs(600), cancel) {
+        Ok(reply) => reply,
+        Err(_) if cancel.cancelled() => return Ok(called_off()),
+        Err(e) => return Err(e),
+    };
+    let answer = read(reply, heard, &|| cancel.cancelled());
+    cancel.release();
+    answer
+}
+
+/// What is sent for `ask`: OpenAI's streamed chat.
+fn request(ask: &Ask) -> Value {
     let mut request = json!({
         "model": ask.model,
         "messages": ask.messages,
@@ -85,13 +112,30 @@ pub fn converse(hemera: &Hemera, ask: &Ask, mut heard: impl FnMut(&Piece) -> boo
     if !ask.tools.is_empty() {
         request["tools"] = Value::Array(ask.tools.clone());
     }
-    let reply = hemera.post_stream("/v1/chat/completions", &request, Duration::from_secs(600))?;
+    request
+}
+
+/// The answer read as it is written, piece by piece, until hemera says it is done, `heard` stops
+/// it, or it is `called_off` -- which shuts its connection, so that reading breaks off or ends:
+/// what had come by then is the answer, `cut`.
+fn read(reply: Box<dyn std::io::Read + Send + Sync>, mut heard: impl FnMut(&Piece) -> bool, called_off: &dyn Fn() -> bool) -> Result<Answer, String> {
     let mut answer = Answer::default();
     let mut calls: Vec<ToolCall> = Vec::new();
+    let cut = |mut answer: Answer, calls: Vec<ToolCall>| {
+        answer.cut = true;
+        answer.calls = calls.into_iter().filter(|c| !c.name.is_empty()).collect();
+        Ok(answer)
+    };
+    let mut done = false;
     for line in BufReader::new(reply).lines() {
-        let line = line.map_err(|e| format!("hemera's answer broke off: {e}"))?;
+        let line = match line {
+            Ok(line) => line,
+            Err(_) if called_off() => return cut(answer, calls),
+            Err(e) => return Err(format!("hemera's answer broke off: {e}")),
+        };
         let Some(data) = line.strip_prefix("data:").map(str::trim) else { continue };
         if data == "[DONE]" {
+            done = true;
             break;
         }
         let Ok(event) = serde_json::from_str::<Value>(data) else { continue };
@@ -127,11 +171,13 @@ pub fn converse(hemera: &Hemera, ask: &Ask, mut heard: impl FnMut(&Piece) -> boo
         }
         for piece in &pieces {
             if !heard(piece) {
-                answer.cut = true;
-                answer.calls = calls.into_iter().filter(|c| !c.name.is_empty()).collect();
-                return Ok(answer);
+                return cut(answer, calls);
             }
         }
+    }
+    // Its connection shut by calling it off, the answer can end as if the server had ended it.
+    if !done && called_off() {
+        return cut(answer, calls);
     }
     // A model that wrote its tool call as text, `<tool_call>{...}</tool_call>`, as small ones
     // sometimes do, meant it all the same.
@@ -195,5 +241,101 @@ mod tests {
         let m = a.message();
         assert_eq!(m["tool_calls"][0]["function"]["name"], "recentre");
         assert_eq!(m["role"], "assistant");
+    }
+
+    /// A server on this machine that answers every request with the head of a streamed answer and
+    /// `first` as its first piece, and then nothing: a model gone quiet. It says on `told` when a
+    /// request came, and when its connection was closed from the other end. Its address.
+    fn gone_quiet(first: &'static str) -> (String, std::sync::mpsc::Receiver<&'static str>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let tell = tell.clone();
+                std::thread::spawn(move || {
+                    let mut stream = stream;
+                    let mut request = Vec::new();
+                    let mut buffer = [0u8; 4096];
+                    loop {
+                        let Ok(n) = stream.read(&mut buffer) else { return };
+                        if n == 0 {
+                            return;
+                        }
+                        request.extend_from_slice(&buffer[..n]);
+                        let text = String::from_utf8_lossy(&request).to_string();
+                        if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                            let length = head.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0);
+                            if body.len() >= length {
+                                break;
+                            }
+                        }
+                    }
+                    let _ = tell.send("asked");
+                    let event = json!({"choices": [{"delta": {"content": first}}]});
+                    let _ = stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {event}\n\n").as_bytes());
+                    let _ = stream.flush();
+                    // Nothing more, until the other end goes.
+                    loop {
+                        match stream.read(&mut buffer) {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) => {}
+                        }
+                    }
+                    let _ = tell.send("hung up");
+                });
+            }
+        });
+        (address, told)
+    }
+
+    fn ask() -> Ask {
+        Ask { model: "a-model".into(), messages: vec![json!({"role": "user", "content": "hello?"})], tools: Vec::new(), max_tokens: 64, temperature: 0.0, thinking: false }
+    }
+
+    #[test]
+    fn an_answer_called_off_stops_at_once_and_hangs_up_on_hemera() {
+        let (base, told) = gone_quiet("Hello, ");
+        let cancel = Cancel::new();
+        let answering = {
+            let cancel = cancel.clone();
+            std::thread::spawn(move || converse_until(&Hemera::new(&base), &ask(), &cancel, |_| true))
+        };
+        assert_eq!(told.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), "asked");
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let called_off = std::time::Instant::now();
+        cancel.cancel();
+        let answer = answering.join().unwrap().unwrap();
+        assert!(called_off.elapsed() < std::time::Duration::from_secs(1), "it stopped at once, not at its time: {:?}", called_off.elapsed());
+        assert!(answer.cut, "called off is cut, as a stop between pieces is");
+        assert_eq!(answer.text, "Hello, ", "what had come by then is kept");
+        assert_eq!(told.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), "hung up", "hemera's end saw its connection close");
+    }
+
+    #[test]
+    fn an_answer_called_off_before_it_begins_asks_nothing() {
+        let (base, told) = gone_quiet("Hello, ");
+        let cancel = Cancel::new();
+        cancel.cancel();
+        let answer = converse_until(&Hemera::new(&base), &ask(), &cancel, |_| true).unwrap();
+        assert!(answer.cut);
+        assert!(answer.text.is_empty());
+        assert!(told.recv_timeout(std::time::Duration::from_millis(300)).is_err(), "nothing was sent");
+    }
+
+    #[test]
+    fn an_answer_not_called_off_is_read_as_before() {
+        // The server gone quiet ends its answer when the other end does; asked through
+        // converse_until with a Cancel never used, the first piece arrives and a heard that
+        // stops there ends it, uncut by any calling off, the connection let go of.
+        let (base, told) = gone_quiet("Hello, ");
+        let cancel = Cancel::new();
+        let answer = converse_until(&Hemera::new(&base), &ask(), &cancel, |_| false).unwrap();
+        assert_eq!(answer.text, "Hello, ");
+        assert!(answer.cut);
+        assert!(!cancel.cancelled());
+        assert_eq!(told.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), "asked");
+        assert_eq!(told.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), "hung up", "the answer dropped, its connection closes");
     }
 }

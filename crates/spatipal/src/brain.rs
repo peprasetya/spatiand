@@ -34,9 +34,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use spatiand_voice::chat::{converse, Ask, Piece};
+use spatiand_voice::chat::{converse_until, Ask, Piece};
 use spatiand_app::ai::AiSettings;
 use spatiand_voice::speech::sentence_end;
+use spatiand_voice::hemera::Cancel;
 use spatiand_voice::Hemera;
 
 use crate::store::{Said, Settings};
@@ -198,25 +199,23 @@ fn think(turns: Receiver<Turn>, room: Room, voice: Voice, told: Sender<(u64, Tol
                 None => {}
             }
         }
-        // **The answer is made on a thread of its own, and a turn that is stopped is left
-        // there.** The answer looks at whether its turn is stopped when a piece of it arrives; a
+        // **The answer is made on a thread of its own, and a turn that is stopped is called
+        // off.** The answer looks at whether its turn is stopped when a piece of it arrives; a
         // server that has sent nothing (a model loading, a request wedged) gives it nothing to
         // look at for as long as the request lasts -- ten minutes, spatiand-voice's converse --
-        // and the next thing asked waited behind it. Stopped, the turn is given up here at once
-        // and this thread is free for the next; the request ends by itself, at its next piece or
-        // when its time is up, and what it then has is dropped.
-        //
-        // A workaround, named as one: the request given up still holds a thread and a connection
-        // (and hemera's work on it) until the server answers or the ten minutes pass. The proper
-        // cancel is in spatiand-voice: converse given a way to be stopped between pieces, by
-        // shutting the request's connection.
+        // and the next thing asked waited behind it. Stopped, the turn is given up here at once,
+        // and its request called off (`Cancel`): its connection, its own, is shut, so the answer
+        // ends at once wherever it is -- waiting for its first piece or its next -- and hemera,
+        // its connection closed, stops its work; nothing more is asked for that turn. A fault
+        // while answering ends the answer's thread, not this one.
+        let cancel = Cancel::new();
         let (finished, outcome) = channel();
         let work = {
-            let (hemera, room, voice, say, stopped) = (hemera.clone(), room.clone(), voice.clone(), say.clone(), stopped.clone());
+            let (hemera, room, voice, say, stopped, cancel) = (hemera.clone(), room.clone(), voice.clone(), say.clone(), stopped.clone(), cancel.clone());
             move || {
                 // Nothing is held when an answer begins: what was is taken above.
                 let mut held = None;
-                let answered = answer(&turn, &hemera, &room, &voice, &say, &stopped, &mut held);
+                let answered = answer(&turn, &hemera, &room, &voice, &say, &stopped, &cancel, &mut held);
                 let _ = finished.send((answered, held));
             }
         };
@@ -227,7 +226,10 @@ fn think(turns: Receiver<Turn>, room: Room, voice: Voice, told: Sender<(u64, Tol
         let outcome = loop {
             match outcome.recv_timeout(Duration::from_millis(40)) {
                 Ok(outcome) => break Some(outcome),
-                Err(RecvTimeoutError::Timeout) if stopped() => break None,
+                Err(RecvTimeoutError::Timeout) if stopped() => {
+                    cancel.cancel();
+                    break None;
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 // Its thread ended without an answer -- a fault in answering: this turn's trouble,
                 // said in the window, and the brain is there for the next.
@@ -243,7 +245,7 @@ fn think(turns: Receiver<Turn>, room: Room, voice: Voice, told: Sender<(u64, Tol
         }
         match outcome {
             // Given up: the window ended the turn itself when it stopped it.
-            None => log::info!("brain: turn {number} was stopped before the server's next piece; what is left of it ends by itself"),
+            None => log::info!("brain: turn {number} was stopped before the server's next piece; its request is called off"),
             Some((Ok(said), asked)) => {
                 held = asked;
                 say(Told::Done(said));
@@ -269,7 +271,7 @@ const ROUNDS: usize = 10;
 /// How much of the chat the model is given.
 const REMEMBERED: usize = 16;
 
-fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn(Told), stopped: &dyn Fn() -> bool, held: &mut Option<(Held, std::time::Instant)>) -> Result<Said, String> {
+fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn(Told), stopped: &dyn Fn() -> bool, cancel: &Cancel, held: &mut Option<(Held, std::time::Instant)>) -> Result<Said, String> {
     let s = &turn.settings;
     let models = &turn.ai.models;
     let started = Instant::now();
@@ -379,7 +381,7 @@ fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn
         // SpatiQuill.", after it had answered something else, waited for the 27B (2026-11-20).
         let mut with_body = false;
         let mut heard_any = false;
-        let answer = converse(hemera, &ask, |piece| {
+        let answer = converse_until(hemera, &ask, cancel, |piece| {
             heard_any = true;
             if stopped() {
                 return false;
@@ -1270,6 +1272,7 @@ mod tests {
     }
 
     use super::*;
+    use spatiand_voice::chat::converse;
 
     /// What the tests against hemera ask with: the default models, at `HEMERA` or the address in
     /// the AI settings saved on this machine -- the defaults name no hemera.
@@ -1788,5 +1791,43 @@ pub(crate) mod turns {
             }
         }
         assert!(asked.elapsed() < Duration::from_secs(2), "{:?}", asked.elapsed());
+    }
+
+    #[test]
+    fn a_stopped_turn_hangs_up_on_its_server_at_once() {
+        // The head of an answer, and then not a word; it says when the other end hangs up.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        let (hung, hung_up) = channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let hung = hung.clone();
+                std::thread::spawn(move || {
+                    let mut stream = stream;
+                    let mut buffer = [0u8; 65536];
+                    let _ = stream.read(&mut buffer);
+                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n");
+                    let _ = stream.flush();
+                    // The rest of the request, if any, and then nothing until it goes.
+                    loop {
+                        match stream.read(&mut buffer) {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) => {}
+                        }
+                    }
+                    let _ = hung.send(Instant::now());
+                });
+            }
+        });
+        let (tell, _told) = channel();
+        let brain = Brain::start(no_room(), Voice::silent(), tell);
+        brain.ask(turn("the wedged one", &server)).unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        let stopped = Instant::now();
+        brain.stop();
+        // Called off: its connection shut now, not when the server answers or ten minutes pass
+        // -- so hemera stops working on an answer no one will read.
+        let at = hung_up.recv_timeout(Duration::from_secs(5)).expect("the server saw its connection close");
+        assert!(at.duration_since(stopped) < Duration::from_secs(1), "{:?}", at.duration_since(stopped));
     }
 }

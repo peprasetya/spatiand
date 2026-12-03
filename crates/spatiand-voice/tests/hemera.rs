@@ -173,3 +173,58 @@ fn a_streamed_answer_calls_a_tool_and_speech_streams() {
     println!("speech: first sound after {:?}, {:.1} s of it", first, samples as f32 / 24_000.0);
     assert!(samples > 24_000 / 2);
 }
+
+#[test]
+#[ignore]
+fn an_answer_called_off_stops_at_once_and_hemera_is_free_for_the_next() {
+    use spatiand_voice::chat::{converse, converse_until, Ask, Piece};
+    use spatiand_voice::hemera::Cancel;
+    let hemera = spatiand_voice::Hemera::new(&settings().hemera);
+    let model = std::env::var("SPATIAND_TEST_MODEL").unwrap_or_else(|_| "neohorse-1:4b".into());
+    let ask = |text: &str, max_tokens: u32| Ask {
+        model: model.clone(),
+        messages: vec![serde_json::json!({"role": "user", "content": text})],
+        tools: Vec::new(),
+        max_tokens,
+        temperature: 0.0,
+        thinking: false,
+    };
+    let now_ms = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+    // Loaded first, so that what is timed is answering, not loading.
+    converse(&hemera, &ask("Say hello.", 10), |_: &Piece| true).unwrap();
+    // A long answer, called off once it is well under way.
+    let cancel = Cancel::new();
+    let long = {
+        let (hemera, ask, cancel) = (hemera.clone(), ask("Count from 1 to 3000, one number per line, nothing else.", 8000), cancel.clone());
+        std::thread::spawn(move || {
+            let mut pieces = 0;
+            let answer = converse_until(&hemera, &ask, &cancel, |_: &Piece| {
+                pieces += 1;
+                true
+            });
+            (answer, pieces)
+        })
+    };
+    std::thread::sleep(Duration::from_secs(3));
+    let called_off = Instant::now();
+    println!("calling off at {} ms", now_ms());
+    cancel.cancel();
+    let (answer, pieces) = long.join().unwrap();
+    let answer = answer.unwrap();
+    println!("called off after {pieces} pieces, {} characters; the call ended {:?} after", answer.text.len(), called_off.elapsed());
+    assert!(answer.cut, "called off is cut");
+    assert!(pieces > 20, "it was well under way: {pieces} pieces");
+    assert!(called_off.elapsed() < Duration::from_secs(1), "{:?}", called_off.elapsed());
+    // The next answer at once.
+    std::thread::sleep(Duration::from_secs(4));
+    let asked = Instant::now();
+    println!("asking again at {} ms", now_ms());
+    let mut first = None;
+    converse(&hemera, &ask("Say hello.", 10), |_: &Piece| {
+        first.get_or_insert(asked.elapsed());
+        true
+    })
+    .unwrap();
+    println!("the next answer's first piece after {first:?}; done at {} ms", now_ms());
+    assert!(first.is_some_and(|f| f < Duration::from_secs(3)), "{first:?}");
+}
