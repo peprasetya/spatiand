@@ -1511,6 +1511,28 @@ impl Scene {
         Ok(())
     }
 
+    /// The keyboard's plate as something a ray can meet, where [`Self::keyboard_placement`] puts
+    /// it under the focused one of `windows`: the same arithmetic the loops do for a press in
+    /// the room, for the one place that asks before the room's pointer is aimed at all -- a
+    /// pointer on an open launcher (`input_map::keyboard_takes_pointer`).
+    pub fn keyboard_quad(&self, windows: &[WindowQuad], orientation: glam::DQuat, fov: (f64, f64), scale: f32) -> Quad {
+        let focus = windows.iter().find(|w| w.focused);
+        let (centre, facing, width, height) = self.keyboard_placement(
+            focus.map(|w| &w.placement),
+            focus.map(|w| w.pixels).unwrap_or((16, 9)),
+            orientation,
+            fov,
+            scale,
+        );
+        Quad {
+            centre: centre.as_dvec3(),
+            orientation: facing.as_dquat(),
+            width: width as f64,
+            height: height as f64,
+            bend: None,
+        }
+    }
+
     /// Where the keyboard sits in the world, as the **whole plate** — border included.
     ///
     /// Hung under whatever window has focus, at that window's own distance and facing, so it

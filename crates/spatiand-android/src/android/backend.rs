@@ -1469,6 +1469,11 @@ pub fn run(
             // A press chooses the row the pointer rested on before pressing moved it, as a press
             // on a window does (`press_hold`), as on the Deck.
             let menu_pressing = deck_input.is_some_and(|p| p.right_pad.clicked) && !menu_click_was;
+            // **The on-screen keyboard is the pointer's too while the launcher is open**, where
+            // its letters narrow the bubbles as a real keyboard's do: a ray on it is on it, and
+            // not on the launcher behind (`input_map::keyboard_takes_pointer`), as on the Deck.
+            let search_keys = crate::input_map::keyboard_takes_pointer(&shell, &keyboard)
+                .then(|| scene.keyboard_quad(&windows, orientation, (stereo.h_fov_deg, stereo.v_fov_deg()), keyboard.scale));
             let menu_aim = (shell.menu_is_open() && !shell.wants_text())
                 .then_some(deck_input.as_ref())
                 .flatten()
@@ -1479,7 +1484,11 @@ pub fn run(
                         menu_pressing,
                         time_ms,
                     );
-                    let target = scene.menu_target(&shell, &ray, (stereo.h_fov_deg, stereo.v_fov_deg()));
+                    let on_keys = search_keys.as_ref().and_then(|q| spatiand_render::intersect_quad(&ray, q));
+                    let target = match on_keys {
+                        Some(_) => None,
+                        None => scene.menu_target(&shell, &ray, (stereo.h_fov_deg, stereo.v_fov_deg())),
+                    };
                     // **Only a pointer that has moved chooses the row it is on.** One at rest
                     // over the list chose its row again every frame, so a wheel or a swipe
                     // moved the highlight and had it put straight back: the list would not
@@ -1501,19 +1510,45 @@ pub fn run(
                     }
                     let aim = pointer::Aim {
                         ray,
-                        hit: target.and_then(|(_, hit)| hit).map(|hit| (usize::MAX, hit)),
+                        // On the keyboard, the pointer is drawn on the keyboard.
+                        hit: on_keys.or(target.and_then(|(_, hit)| hit)).map(|hit| (usize::MAX, hit)),
                         popup: None,
                         on_title: false,
                         zone: None,
                     };
-                    (aim, target.map(|(t, _)| t))
+                    (aim, target.map(|(t, _)| t), on_keys)
                 });
-            let menu_pointed = menu_aim.as_ref().and_then(|(_, target)| *target);
-            let menu_aim = menu_aim.map(|(aim, _)| aim);
+            let menu_pointed = menu_aim.as_ref().and_then(|(_, target, _)| *target);
+            let menu_on_keys = menu_aim.as_ref().and_then(|(_, _, on_keys)| *on_keys);
+            let menu_aim = menu_aim.map(|(aim, _, _)| aim);
             let pad_clicked = deck_input.is_some_and(|p| p.right_pad.clicked);
             // A tap that stopped a gliding list is that, and chooses nothing.
             let pad_click = pad_clicked && !menu_click_was && !menu_turn.caught(Instant::now());
             menu_click_was = pad_clicked;
+            // A menu that has the pointer has the keyboard's look as well: no key is left raised
+            // from before it opened, and the pointer is not drawn at a depth it was last at.
+            if shell.menu_is_open() && !shell.wants_text() {
+                keyboard_hover.clear();
+                keyboard_reach = [None, None];
+                keyboard_border_hot = false;
+            }
+            if let Some(hit) = menu_on_keys {
+                if let Some(spatiand_shell::keyboard::Target::Key(key)) = keyboard.target_at(hit.u, hit.v) {
+                    keyboard_hover.push(key);
+                }
+                if pad_click {
+                    if let Some(key) =
+                        crate::input_map::press_keyboard_in_launcher(&mut shell, &mut keyboard, hit.u, hit.v, &mut pointed_events)
+                    {
+                        controller.pulse(spatiand_input::HapticPad::Right, spatiand_input::Feel::Click);
+                        if keyboard.click {
+                            clicks.play();
+                        }
+                        keyboard_struck.retain(|(k, _)| k.code != key.code);
+                        keyboard_struck.push((key, Instant::now()));
+                    }
+                }
+            }
             if let Some(target) = menu_pointed {
                 if pad_click {
                     controller.pulse(spatiand_input::HapticPad::Right, spatiand_input::Feel::Click);

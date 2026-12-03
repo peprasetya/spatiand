@@ -2640,6 +2640,12 @@ pub fn run(
                 || controller.as_ref().is_some_and(|c| {
                     c.just_pressed(spatiand_input::Control::RPadClick) || c.just_pressed(spatiand_input::Control::R2)
                 });
+            // **The on-screen keyboard is the pointer's too while the launcher is open**, where
+            // its letters narrow the bubbles as a real keyboard's do: a ray on it is on it, and
+            // not on the launcher behind (`input_map::keyboard_takes_pointer`). It was drawn and
+            // could not be pressed, and a press on it closed the launcher, being on no bubble.
+            let search_keys = crate::input_map::keyboard_takes_pointer(&shell, &keyboard)
+                .then(|| scene.keyboard_quad(&windows, orientation, (stereo.h_fov_deg, stereo.v_fov_deg()), keyboard.scale));
             let menu_aim = shell.menu_is_open()
                 .then_some(deck_input.as_ref())
                 .flatten()
@@ -2650,8 +2656,11 @@ pub fn run(
                         menu_pressing,
                         time_ms,
                     );
-                    let target =
-                        scene.menu_target(&shell, &ray, (stereo.h_fov_deg, stereo.v_fov_deg()));
+                    let on_keys = search_keys.as_ref().and_then(|q| spatiand_render::intersect_quad(&ray, q));
+                    let target = match on_keys {
+                        Some(_) => None,
+                        None => scene.menu_target(&shell, &ray, (stereo.h_fov_deg, stereo.v_fov_deg())),
+                    };
                     // **Only a pointer that has moved chooses the row it is on.** One at rest
                     // over the list chose its row again every frame, so the left pad moved
                     // the highlight and had it put straight back. **And none while the left
@@ -2672,16 +2681,18 @@ pub fn run(
                     let aim = pointer::Aim {
                         ray,
                         // No window: the index is never read, only the hit's depth, which is
-                        // what puts the reticle on the card rather than behind it.
-                        hit: target.and_then(|(_, hit)| hit).map(|hit| (usize::MAX, hit)),
+                        // what puts the reticle on the card rather than behind it -- or on the
+                        // keyboard, when that is what the ray is on.
+                        hit: on_keys.or(target.and_then(|(_, hit)| hit)).map(|hit| (usize::MAX, hit)),
                         popup: None,
                         on_title: false,
                         zone: None,
                     };
-                    (aim, target.map(|(t, _)| t))
+                    (aim, target.map(|(t, _)| t), on_keys)
                 });
-            let menu_pointed = menu_aim.as_ref().and_then(|(_, target)| *target);
-            let menu_aim = menu_aim.map(|(aim, _)| aim);
+            let menu_pointed = menu_aim.as_ref().and_then(|(_, target, _)| *target);
+            let menu_on_keys = menu_aim.as_ref().and_then(|(_, _, on_keys)| *on_keys);
+            let menu_aim = menu_aim.map(|(aim, _, _)| aim);
             // A ray that is on the card is not also on the keyboard behind it: the card has it, so
             // a click chooses the row and does not type a key through it.
             let mut right_aim = if menu_pointed.is_some() { None } else { right_aim };
@@ -2690,6 +2701,35 @@ pub fn run(
             let pad_clicked = deck_input.is_some_and(|p| p.right_pad.clicked);
             let pad_click = pad_clicked && !menu_click_was;
             menu_click_was = pad_clicked;
+            // A menu that has the pointer has the keyboard's look as well: no key is left raised
+            // from before it opened, and the pointer is not drawn at a depth it was last at.
+            if shell.menu_is_open() && !shell.wants_text() {
+                keyboard_hover.clear();
+                keyboard_reach = [None, None];
+            }
+            if let Some(hit) = menu_on_keys {
+                if let Some(spatiand_shell::keyboard::Target::Key(key)) = keyboard.target_at(hit.u, hit.v) {
+                    keyboard_hover.push(key);
+                }
+                let pressed_now = pad_click
+                    || controller.as_ref().is_some_and(|c| {
+                        c.just_pressed(spatiand_input::Control::RPadClick) || c.just_pressed(spatiand_input::Control::R2)
+                    });
+                if pressed_now && !menu_turn.caught(std::time::Instant::now()) {
+                    if let Some(key) =
+                        crate::input_map::press_keyboard_in_launcher(&mut shell, &mut keyboard, hit.u, hit.v, &mut pointed_events)
+                    {
+                        if let Some(c) = controller.as_ref() {
+                            c.pulse(spatiand_input::HapticPad::Right, spatiand_input::Feel::Click);
+                        }
+                        if keyboard.click {
+                            clicks.play();
+                        }
+                        keyboard_struck.retain(|(k, _)| k.code != key.code);
+                        keyboard_struck.push((key, std::time::Instant::now()));
+                    }
+                }
+            }
             if let Some(target) = menu_pointed {
                 // A tap that stopped a gliding list is that, and chooses nothing.
                 let caught = menu_turn.caught(std::time::Instant::now());

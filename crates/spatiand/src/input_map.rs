@@ -287,6 +287,110 @@ mod tests {
         assert!(!keys.y_held());
     }
 
+    /// The launcher open on three applications, and the on-screen keyboard up.
+    fn launcher_and_keyboard() -> (Shell, spatiand_shell::Keyboard) {
+        let app = |name: &str| spatiand_shell::AppEntry {
+            name: name.into(),
+            exec: name.to_lowercase(),
+            icon: None,
+            categories: vec![],
+        };
+        let mut shell = Shell::new(vec![app("Files"), app("Firefox"), app("Terminal")], spatiand_shell::DesktopPanels::ALL, true);
+        shell.handle(Intent::ToggleLauncher);
+        assert_eq!(shell.launcher().len(), 3);
+        (shell, spatiand_shell::Keyboard { open: true, ..Default::default() })
+    }
+
+    /// Where the middle of a key is on the keyboard's plate, as a ray's hit says it.
+    fn middle_of(label: &str) -> (f64, f64) {
+        use spatiand_shell::keyboard as kb;
+        let (_, rect) = kb::layout().into_iter().find(|(k, _)| k.label == label).unwrap_or_else(|| panic!("no key {label}"));
+        let (fw, fh) = kb::face_fraction();
+        ((1.0 - fw) * 0.5 + rect.u * fw, (1.0 - fh) * 0.5 + rect.v * fh)
+    }
+
+    fn press(shell: &mut Shell, keyboard: &mut spatiand_shell::Keyboard, label: &str, events: &mut Vec<ShellEvent>) {
+        let (u, v) = middle_of(label);
+        let key = press_keyboard_in_launcher(shell, keyboard, u, v, events).unwrap_or_else(|| panic!("{label} was not pressed"));
+        assert_eq!(key.label, label);
+    }
+
+    #[test]
+    fn the_on_screen_keyboard_narrows_the_launcher_as_a_real_one_does() {
+        let (mut shell, mut keyboard) = launcher_and_keyboard();
+        assert!(keyboard_takes_pointer(&shell, &keyboard), "the keyboard is the pointer's while the launcher is open");
+        let mut events = Vec::new();
+        // t, e: Terminal alone. The same from a real keyboard, to compare.
+        press(&mut shell, &mut keyboard, "t", &mut events);
+        press(&mut shell, &mut keyboard, "e", &mut events);
+        assert_eq!(shell.launcher().query(), "te");
+        let (mut real, _) = launcher_and_keyboard();
+        let mut keys = MenuKeys::default();
+        for code in [20, 18] {
+            keys.key(&mut real, code, true, &mut Vec::new());
+        }
+        assert_eq!(real.launcher().query(), shell.launcher().query());
+        assert_eq!(real.launcher().bubbles(), shell.launcher().bubbles());
+        assert_eq!(shell.launcher().len(), 1);
+        // Backspace widens again; a capital by the latched shift, which lets go after it.
+        press(&mut shell, &mut keyboard, "back", &mut events);
+        assert_eq!(shell.launcher().query(), "t");
+        press(&mut shell, &mut keyboard, "back", &mut events);
+        let (u, v) = middle_of("shift");
+        assert!(press_keyboard_in_launcher(&mut shell, &mut keyboard, u, v, &mut events).is_some());
+        assert_eq!(shell.launcher().query(), "", "a modifier types nothing");
+        press(&mut shell, &mut keyboard, "f", &mut events);
+        press(&mut shell, &mut keyboard, "i", &mut events);
+        assert_eq!(shell.launcher().query(), "Fi");
+        press(&mut shell, &mut keyboard, "space", &mut events);
+        press(&mut shell, &mut keyboard, "back", &mut events);
+        // The arrows move the cursor and type nothing; tab and the mic do nothing here.
+        press(&mut shell, &mut keyboard, "\u{2192}", &mut events);
+        press(&mut shell, &mut keyboard, "tab", &mut events);
+        assert_eq!(shell.launcher().query(), "Fi");
+        let (u, v) = middle_of(spatiand_shell::keyboard::MIC);
+        assert!(press_keyboard_in_launcher(&mut shell, &mut keyboard, u, v, &mut events).is_none());
+        press(&mut shell, &mut keyboard, "\u{2190}", &mut events);
+        assert!(events.is_empty(), "nothing has been chosen yet: {events:?}");
+        // Enter starts the first of what was found, and the launcher is gone.
+        press(&mut shell, &mut keyboard, "enter", &mut events);
+        match events.as_slice() {
+            [ShellEvent::Launch(app)] => assert_eq!(app.name, "Files"),
+            other => panic!("Enter started {other:?}"),
+        }
+        assert!(!shell.menu_is_open());
+        assert!(!keyboard_takes_pointer(&shell, &keyboard), "and the keyboard is the windows' again");
+        // With no launcher a press here types nowhere: it is the window's, by the room's own path.
+        let (u, v) = middle_of("a");
+        assert!(press_keyboard_in_launcher(&mut shell, &mut keyboard, u, v, &mut events).is_none());
+    }
+
+    #[test]
+    fn escape_on_the_on_screen_keyboard_backs_out_of_the_launcher_as_b_does() {
+        let (mut shell, mut keyboard) = launcher_and_keyboard();
+        let mut events = Vec::new();
+        press(&mut shell, &mut keyboard, "q", &mut events);
+        assert!(shell.launcher().is_empty(), "nothing has a q in it");
+        press(&mut shell, &mut keyboard, "esc", &mut events);
+        assert!(shell.searches(), "the first Escape forgets what was typed");
+        assert_eq!((shell.launcher().query(), shell.launcher().len()), ("", 3));
+        press(&mut shell, &mut keyboard, "esc", &mut events);
+        assert!(!shell.menu_is_open(), "the second leaves");
+        assert_eq!(events, [ShellEvent::ModeChanged(Mode::World)]);
+    }
+
+    #[test]
+    fn the_keyboard_has_the_pointer_under_no_other_menu_and_not_while_it_is_shut() {
+        let (mut shell, mut keyboard) = launcher_and_keyboard();
+        keyboard.open = false;
+        assert!(!keyboard_takes_pointer(&shell, &keyboard), "no keyboard is brought up for the launcher");
+        keyboard.open = true;
+        shell.handle(Intent::ToggleHud);
+        assert!(shell.menu_is_open() && !keyboard_takes_pointer(&shell, &keyboard), "the settings take no letters");
+        shell.handle(Intent::ToggleHud);
+        assert!(!keyboard_takes_pointer(&shell, &keyboard));
+    }
+
     #[test]
     fn y_and_x_away_from_a_list_of_windows_are_not_taken() {
         // With no menu open they are the focused window's letters.
@@ -639,8 +743,54 @@ fn typed_by(code: u32, shift: bool) -> Option<&'static str> {
         .filter(|face| face.chars().count() == 1)
 }
 
-/// A key of the on-screen keyboard pressed while the launcher is open: its letter narrows the
-/// bubbles, backspace widens them again, and Enter opens what is under the cursor.
+/// Whether the on-screen keyboard has the pointer although a menu is open: while the launcher is
+/// ([`Shell::searches`]) with the keyboard up, where what is typed narrows its bubbles.
+///
+/// An open menu takes the pointer from everything else, and the keyboard was part of everything
+/// else: only a menu that cannot be got past without typing ([`Shell::wants_text`]) left it the
+/// pointer. The launcher is not one of those -- nothing has to be typed in it -- so with it open
+/// the keyboard was drawn and could not be pressed, and a press on one of its keys was a press
+/// "on no bubble", which is Back: the launcher closed. A real keyboard narrowed the bubbles all
+/// the while (the owner on the Mac, 2026-12-03: "the virtual keyboard does not usable to type in
+/// the filter of the application menu"). So here the ray is asked about the keyboard first, and
+/// about the bubbles only where it is not on it; every room loop asks this.
+pub fn keyboard_takes_pointer(shell: &Shell, keyboard: &spatiand_shell::Keyboard) -> bool {
+    shell.searches() && keyboard.open
+}
+
+/// The on-screen keyboard pressed at `(u, v)` of its plate while [`keyboard_takes_pointer`]: the
+/// key there typed into the launcher as a real keyboard's is ([`stroke_in_launcher`]), a modifier
+/// latched. The key, for the caller to show pressed and to click for; `None` where there is no
+/// key, or it is one with nothing to do here -- the mic (there is no dictating into the
+/// launcher), the sound toggle and the border, which wait until the launcher has closed.
+pub fn press_keyboard_in_launcher(
+    shell: &mut Shell,
+    keyboard: &mut spatiand_shell::Keyboard,
+    u: f64,
+    v: f64,
+    events: &mut Vec<ShellEvent>,
+) -> Option<&'static spatiand_shell::Key> {
+    use spatiand_shell::keyboard as kb;
+    if !keyboard_takes_pointer(shell, keyboard) {
+        return None;
+    }
+    let Some(kb::Target::Key(key)) = keyboard.target_at(u, v) else {
+        return None;
+    };
+    if key.role == kb::Role::Dictate {
+        return None;
+    }
+    if let Some(stroke) = keyboard.press(key) {
+        events.extend(stroke_in_launcher(shell, key, &stroke));
+    }
+    keyboard.after_press(key);
+    Some(key)
+}
+
+/// A key of the on-screen keyboard pressed while the launcher is open, as a real keyboard's is
+/// there ([`MenuKeys::key`]): its letter narrows the bubbles, backspace widens them again, Enter
+/// opens what is under the cursor (the best match, after typing), Escape backs out as B does
+/// (what was typed first, then a level, then the launcher), and the arrows move the cursor.
 pub fn stroke_in_launcher(
     shell: &mut Shell,
     key: &spatiand_shell::Key,
@@ -650,6 +800,13 @@ pub fn stroke_in_launcher(
     match stroke.code {
         kb::KEY_BACKSPACE => shell.query_backspace(),
         kb::KEY_ENTER => return shell.handle(Intent::Accept),
+        kb::KEY_ESC => return shell.handle(Intent::Back),
+        103 => return shell.handle(Intent::Navigate(NavDirection::Up)),
+        108 => return shell.handle(Intent::Navigate(NavDirection::Down)),
+        105 => return shell.handle(Intent::Navigate(NavDirection::Left)),
+        106 => return shell.handle(Intent::Navigate(NavDirection::Right)),
+        // Nothing to go to: not a letter of a name either.
+        kb::KEY_TAB => {}
         57 => shell.type_query(" "),
         _ => {
             let face = key.face(stroke.shift);
