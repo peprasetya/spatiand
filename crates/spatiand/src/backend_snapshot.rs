@@ -920,15 +920,21 @@ pub fn run(
                         // `SPATIAND_STEPS`: a script, in order, with mid-run pictures of the
                         // window. See [`Scripted`].
                         let mut pointer_at = (0.5f64, 0.5f64);
+                        // How long each step is given to be answered: `pace:` changes it.
+                        let mut pace = 0.5f32;
                         let mut dictation = crate::dictate::Dictation::default();
                         let mut describing: Option<std::sync::mpsc::Receiver<String>> = None;
                         for step in scripted_steps() {
-                            let mut settle = 0.5f32;
+                            let mut settle = pace;
                             match &step {
                                 Scripted::Wait(seconds) => settle = *seconds,
                                 Scripted::Thumbs(_, seconds, ..) => settle = *seconds as f32 + 0.6,
                                 Scripted::Resize(.., seconds) => settle = *seconds as f32,
                                 Scripted::Window(_) | Scripted::Dump(_) => settle = 0.0,
+                                Scripted::Pace(seconds) => {
+                                    pace = *seconds;
+                                    settle = 0.0;
+                                }
                                 _ => {}
                             }
                             // The mic key with a file for the microphone: pressed, the file
@@ -1986,7 +1992,7 @@ fn swipe_on_the_window(state: &mut Spatiand, windows: &[crate::scene::WindowQuad
 ///
 /// ```text
 /// click:u,v  rclick:u,v  back:u,v  forward:u,v  move:u,v  down:u,v  up:u,v  drag:u,v,u,v
-/// scroll:dx,dy  thumbs:dy,seconds,hover[,stop]  axisstop  pinch:1.5  key:28  key:ctrl+shift+20  keydown:42  keyup:42  type:hello world  wait:2  dump:/tmp/a.png  window:<title>
+/// scroll:dx,dy  thumbs:dy,seconds,hover[,stop]  axisstop  pinch:1.5  key:28  key:ctrl+shift+20  keydown:42  keyup:42  type:hello world  wait:2  pace:0.1  dump:/tmp/a.png  window:<title>
 /// roomup  notice  dictate:/tmp/said.wav  pad:3,1  clipboard  key:rctrl+46
 /// figure:-0.2,-0.4  figure:0.1,0.7,0.8,0.1  figureback  roommenu:1  roommenu:0  wheel:0,120
 /// ```
@@ -2051,6 +2057,10 @@ enum Scripted {
     Size(i32, i32),
     Type(String),
     Wait(f32),
+    /// `pace:seconds`: each step after it given that long to be answered, not half a second.
+    /// For what must follow at once -- a tab let go of off one window and the pointer coming
+    /// into another, which the window waits for only so long (`ui::TabFlight`).
+    Pace(f32),
     Dump(String),
     Window(String),
     RoomUp,
@@ -2108,6 +2118,7 @@ fn scripted_steps() -> Vec<Scripted> {
                 ("axisstop", []) => Scripted::AxisStop,
                 ("pinch", [scale]) => Scripted::Pinch(*scale),
                 ("wait", [seconds]) => Scripted::Wait(*seconds as f32),
+                ("pace", [seconds]) => Scripted::Pace(*seconds as f32),
                 ("size", [w, h]) => Scripted::Size(*w as i32, *h as i32),
                 ("resize", [a, b, c, d, t]) => Scripted::Resize(*a, *b, *c, *d, *t),
                 ("key", _) => {
@@ -2720,7 +2731,7 @@ fn act_scripted(state: &mut Spatiand, windows: &[crate::scene::WindowQuad], step
         Scripted::Hold(code, down) => key_event(state, *code, *down),
         Scripted::Pad(fingers, deep) => pad_press(state, windows, *at, *fingers, *deep),
         Scripted::Clipboard => crate::control::read_clipboard(state, |line| log::info!("clipboard: {line}")),
-        Scripted::Wait(_) | Scripted::Dump(_) | Scripted::Window(_) | Scripted::Resize(..) => {}
+        Scripted::Wait(_) | Scripted::Pace(_) | Scripted::Dump(_) | Scripted::Window(_) | Scripted::Resize(..) => {}
     }
 }
 
