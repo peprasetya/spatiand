@@ -140,7 +140,9 @@ owner: "keep offer profile selection. I can have more than 2 user with different
 "Choose a profile" at every pairing, and the button opens it until one is chosen. With one profile there is only the
 button. The profiles are read from the shared data (`spatiand_app::browser::profiles`: name, colour and whether there
 is a lock, nothing a profile holds), and the link is opened by the room (`spatiand_xr_v1.ask_system`,
-`{"do": "open_link", "url", "profile"}`, `crate::own::open_link`: SpatiMesh's own start with `--profile-directory`,
+`{"do": "open_link", "url", "profile"}` -- an address of the web, or since 2026-12-03 `file:` for a page kept as a
+file, which is how SpatiShelf opens an HTML or MHTML file in SpatiMesh on every platform (`opening.rs`, `is_page`)
+and not in the system's browser --, `crate::own::open_link`: SpatiMesh's own start with `--profile-directory`,
 `--ask-profile-lock` and the address, on every platform; on the Deck through the launcher's own way of starting it,
 so its sound has its place). **A locked profile is listed like any other, and nothing in SpatiReel says it is locked**
 (the owner, 2026-11-24): SpatiMesh asks for its PIN or password itself, as for a new window of that profile from the

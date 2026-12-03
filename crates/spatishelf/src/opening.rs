@@ -12,8 +12,21 @@ use crate::openwith::{self, Always, Choice};
 use crate::proto::{Item, Kind, Op, Place, ToTab};
 use crate::{detached, own_program, Action, Done, Shelf};
 
+/// Whether a file of this name is a page of the web kept as a file: SpatiMesh's to open, in the
+/// room, on every platform -- not the system's browser's (on the Mac a double click opened
+/// Safari; the owner, 2026-12-03: "should default on spatimesh in spatiand").
+pub fn is_page(name: &str) -> bool {
+    let ending = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    matches!(ending.as_str(), "html" | "htm" | "xhtml" | "xht" | "mhtml" | "mht")
+}
+
 /// Spatiand's own applications for a kind of thing, the first the one a double click uses.
-pub fn own_for(kind: Kind) -> Vec<&'static str> {
+/// SpatiMesh is not a program beside this one: the room starts it (`App::open_link`), wherever
+/// it is on this system.
+pub fn own_for(kind: Kind, name: &str) -> Vec<&'static str> {
+    if kind != Kind::Folder && is_page(name) {
+        return vec!["spatimesh"];
+    }
     let all: &[&'static str] = match kind {
         Kind::Picture | Kind::Pdf | Kind::Model => &["spatiloupe"],
         Kind::Film | Kind::Music => &["spatireel"],
@@ -28,6 +41,7 @@ fn own_name(program: &str) -> String {
         "spatiloupe" => "SpatiLoupe".into(),
         "spatireel" => "SpatiReel".into(),
         "spatiquill" => "SpatiQuill".into(),
+        "spatimesh" => "SpatiMesh".into(),
         other => other.into(),
     }
 }
@@ -36,6 +50,7 @@ fn own_icon(program: &str) -> Icon {
     match program {
         "spatireel" => Icon::Film,
         "spatiquill" => Icon::Terminal,
+        "spatimesh" => Icon::Globe,
         _ => Icon::Eye,
     }
 }
@@ -120,7 +135,7 @@ impl Shelf {
                 let path = Self::kind_path(&place);
                 let kind = openwith::type_of(&path, folder);
                 let always = self.opening.always.get(&kind).cloned();
-                let own = own_for(item.kind);
+                let own = own_for(item.kind, &item.name);
                 // The system is asked only when nothing nearer says.
                 let system = if always.is_none() && own.is_empty() { self.system_apps(&path, &kind) } else { Vec::new() };
                 openwith::first_choice(always.as_ref(), own.first().copied(), &system)
@@ -219,7 +234,20 @@ impl Shelf {
         true
     }
 
-    fn open_own(&self, program: &str, place: &Place) -> Result<(), String> {
+    fn open_own(&mut self, program: &str, place: &Place) -> Result<(), String> {
+        if program == "spatimesh" {
+            // A file of this machine's by its `file:` address; a remote's by the storage
+            // service's, which serves the page's own pictures and styles from beside it.
+            let address = match place {
+                Place::Local(p) => crate::hand::file_uri(p),
+                Place::Remote(r, p) => match &self.storage {
+                    Some(storage) => storage.url(r, p),
+                    None => return Err("The storage service is not running.".into()),
+                },
+                Place::Trash => return Ok(()),
+            };
+            return self.app.as_mut().expect("the app").open_link(&address, None);
+        }
         let path = own_program(program).ok_or_else(|| format!("{} is not installed here.", own_name(program)))?;
         let mut command = Command::new(path);
         match place {
@@ -255,7 +283,7 @@ impl Shelf {
         let kind = openwith::type_of(&path, folder);
         let words = openwith::kind_words(&item.name, &kind, folder);
         let system = self.system_apps(&path, &kind);
-        let own = own_for(item.kind);
+        let own = own_for(item.kind, &item.name);
         let always = self.opening.always.get(&kind).cloned();
         let first = openwith::first_choice(always.as_ref(), own.first().copied(), &system);
         let order = openwith::ordered(first.as_ref(), &own, &system);
@@ -333,5 +361,25 @@ impl Shelf {
                 self.say(format!("{} open as they did before.", crate::capitalised(&words)));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod page_tests {
+    use super::*;
+
+    #[test]
+    fn a_page_kept_as_a_file_is_spatimesh_s_to_open() {
+        for name in ["index.html", "Report.HTM", "a.b.xhtml", "saved.mhtml", "old.mht"] {
+            assert!(is_page(name), "{name}");
+            assert_eq!(own_for(Kind::of(name, false), name), ["spatimesh"], "{name}");
+        }
+        for name in ["html", "notes.md", "page.html.zip", "style.css", "data.xml"] {
+            assert!(!is_page(name), "{name}");
+            assert!(!own_for(Kind::of(name, false), name).contains(&"spatimesh"), "{name}");
+        }
+        // A folder that happens to be named like one is a folder.
+        assert!(!own_for(Kind::Folder, "site.html").contains(&"spatimesh"));
+        assert_eq!(own_name("spatimesh"), "SpatiMesh");
     }
 }

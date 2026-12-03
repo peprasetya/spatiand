@@ -621,7 +621,8 @@ impl App {
         self.wire.post_to_host(window, message);
     }
 
-    /// Open a link in SpatiMesh (`spatiand_xr_v1.ask_system`, `open_link`): in the profile
+    /// Open a link in SpatiMesh (`spatiand_xr_v1.ask_system`, `open_link`) -- an address of the
+    /// web, or `file:///...` for a page kept as a file: in the profile
     /// named (`browser::Profile::id`), or with none in the one SpatiMesh would open itself. The
     /// room starts SpatiMesh or hands the link to the one running, the same on every platform.
     pub fn open_link(&mut self, url: &str, profile: Option<&str>) -> Result<(), String> {

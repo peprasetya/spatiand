@@ -265,8 +265,10 @@ pub fn adopt(shell: &mut spatiand_shell::Shell) {
 /// A link for SpatiMesh, as a client asks for one to be opened (`spatiand_xr_v1.ask_system`,
 /// `open_link`): SpatiMesh's own start with the address after it, and the profile named where
 /// one is. A SpatiMesh that is running takes the address from the one started and opens it;
-/// one that is not, starts. Only an address of the web, and nothing in it or in the profile's
-/// name that could be read as anything else on a command line.
+/// one that is not, starts. An address of the web, or `file:` for a file of the wearer's -- a
+/// page kept as a file, which a file manager opens this way (as `open_embedded` takes one for a
+/// viewer) -- and nothing in it or in the profile's name that could be read as anything else on
+/// a command line.
 ///
 /// A profile is named as its folder in the shared data is (`apps/spatimesh/profiles/<id>`):
 /// `default` is Chromium's `Default`, any other its `Spatiand-<id>` (patch 0009). **A locked
@@ -277,7 +279,8 @@ pub fn adopt(shell: &mut spatiand_shell::Shell) {
 /// 0012.)
 pub fn link_entry(url: &str, profile: Option<&str>) -> Result<AppEntry, String> {
     let web = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")).is_some_and(|rest| !rest.is_empty());
-    if !web || url.len() > 2048 || !plain(url) {
+    let file = url.strip_prefix("file:///").is_some_and(|rest| !rest.is_empty());
+    if !(web && url.len() <= 2048 || file && url.len() <= 8192) || !plain(url) {
         return Err("That is not an address SpatiMesh can be given.".into());
     }
     let start = chromium_spatimesh().ok_or("SpatiMesh is not installed here.")?;
@@ -935,11 +938,15 @@ mod assistant_tests {
     #[test]
     fn a_link_for_spatimesh_is_an_address_of_the_web_and_a_profile_is_a_folder_of_its_own() {
         // Refused before SpatiMesh is looked for, so the same wherever this is run.
-        for url in ["", "https://", "file:///etc/passwd", "javascript:alert(1)", "--remote-debugging-port=9222", "https://a.example/ --no-sandbox", "https://a.example/\"x", "https://a.example/\\x", "chrome://settings"] {
+        for url in ["", "https://", "file://", "file:///", "file://host/etc/passwd", "file:///a b.html", "javascript:alert(1)", "--remote-debugging-port=9222", "https://a.example/ --no-sandbox", "https://a.example/\"x", "https://a.example/\\x", "chrome://settings"] {
             assert!(link_entry(url, None).is_err(), "{url:?} is not for SpatiMesh");
         }
         for profile in ["", "../Default", "Default --no-sandbox", "a b", "aa11\""] {
             assert!(link_entry("https://a.example/", Some(profile)).is_err(), "{profile:?} is no profile");
+        }
+        // A page kept as a file is an address too, written as one (a name's spaces as %20).
+        if let Ok(app) = link_entry("file:///home/a/My%20page.html", None) {
+            assert!(app.exec.ends_with(" \"file:///home/a/My%20page.html\""), "{}", app.exec);
         }
         // Where SpatiMesh is, the address is the last word, quoted, and the profile's folder named.
         if let Ok(app) = link_entry("https://a.example/pair/Ab-_9?x=1&y=2", Some("aa11")) {

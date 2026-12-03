@@ -111,7 +111,7 @@ fn contents_name(form: &str) -> Option<String> {
 
 /// A path as a `file:` address, every byte but the plain ones written as `%XX` -- the path's
 /// own bytes, a name's that are not UTF-8 too.
-fn file_uri(path: &str) -> String {
+pub(crate) fn file_uri(path: &str) -> String {
     use std::os::unix::ffi::OsStrExt;
     let mut out = String::from("file://");
     for &b in crate::proto::os_of(path).as_bytes() {
