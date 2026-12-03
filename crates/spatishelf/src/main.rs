@@ -2343,15 +2343,13 @@ impl Shelf {
 }
 
 fn side_row_at(list: &List, x: f32, y: f32) -> Option<usize> {
-    // The list says which row it chose only on a click: for a right-click, the row is found
-    // the same way it draws them.
-    if !list.contains(x, y) {
-        return None;
-    }
-    let first = SIDE_FIRST.with(|f| f.get());
-    let per = theme::ROW_HEIGHT + theme::ROW_GAP;
-    let top = BAR + 6.0 + 14.0;
-    Some(first + ((y - top) / per).floor().max(0.0) as usize)
+    // The list says which row it chose only on a click: for a right-click it is asked which
+    // row it drew there. (This once worked the row out again from the list's top and a count
+    // of rows scrolled past that nothing ever set: with the side list scrolled -- more places
+    // and remotes than fit -- a right-click on a remote was taken for a row further up, a
+    // place, whose menu has no "Forget". The owner, 2026-12-03: "Right click only give me
+    // 'Open in new tab' not give forget".)
+    list.row_under(x, y)
 }
 
 /// The list's columns: name, kind, size, date. In the trash (`wide`) the second is where each
@@ -2483,7 +2481,6 @@ fn connect_network_folder(url: &str, user: &str, token: &str) -> Result<(), Stri
 
 thread_local! {
     static SIDE_LABELS: std::cell::RefCell<Vec<Row>> = const { std::cell::RefCell::new(Vec::new()) };
-    static SIDE_FIRST: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn main() {

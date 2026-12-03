@@ -173,6 +173,13 @@ impl List {
         self.settle(by.signum());
     }
 
+    /// The row drawn at a point, if one that can be chosen is: for what the list does not
+    /// itself act on (a secondary click's menu). By where the rows were last drawn, so it holds
+    /// however far the list is scrolled.
+    pub fn row_under(&self, x: f32, y: f32) -> Option<usize> {
+        self.row_at(x, y)
+    }
+
     fn row_at(&self, x: f32, y: f32) -> Option<usize> {
         let (index, _) = self.placed.iter().find(|(_, rect)| rect.contains(x, y))?;
         (!self.headings.get(*index).copied().unwrap_or(false)).then_some(*index)
