@@ -129,7 +129,7 @@ impl Address {
     /// `kind://[user[:password]@]host[:port]/path`, where kind is `smb`, `sftp`, `ftp`, `ftps`,
     /// `dav` or `davs` (and `cifs`, `ssh`, `ftpes`, `webdav`, `webdavs` for the same); Windows'
     /// own `\\host\share\folder` is SMB. Anything odd in a user name, a password or a folder's
-    /// name may be written as it is or as `%XX`.
+    /// name may be written as it is or as `%XX` -- a `/` in a password too (`server_end`).
     pub fn parse(text: &str) -> Result<Address, String> {
         let text = text.trim();
         if let Some(rest) = text.strip_prefix("\\\\") {
@@ -138,7 +138,8 @@ impl Address {
         let Some((scheme, rest)) = text.split_once("://") else {
             return Err(expected("That is not an address."));
         };
-        let (kind, secure) = match scheme.to_ascii_lowercase().as_str() {
+        let scheme = scheme.to_ascii_lowercase();
+        let (kind, secure) = match scheme.as_str() {
             "smb" | "cifs" => (Kind::Smb, false),
             "sftp" | "ssh" => (Kind::Sftp, false),
             "ftp" => (Kind::Ftp, false),
@@ -152,10 +153,27 @@ impl Address {
             "" => return Err(expected("The address has no kind before ://.")),
             other => return Err(format!("{other}:// is not a kind of address known here: smb://, sftp://, ftp://, ftps://, dav:// and davs:// are. An address is written like {EXAMPLE}")),
         };
-        let (authority, path) = match rest.find('/') {
-            Some(at) => (&rest[..at], &rest[at..]),
-            None => (rest, ""),
-        };
+        // The server's part ends at the first /, as every address's does...
+        let first = rest.find('/').unwrap_or(rest.len());
+        let plain = Address::parts(kind, secure, &scheme, &rest[..first], &rest[first..]);
+        // ...unless that / was in a password typed as it is: `smb://me:12/34@nas/share`.
+        let Some(end) = server_end(rest, first) else { return plain };
+        let with_password = Address::parts(kind, secure, &scheme, &rest[..end], &rest[end..]);
+        match (plain, with_password) {
+            // Both make an address. A folder named with an @ after a server written with its
+            // port is rarer than a password with a / in it -- but for WebDAV, whose folders are
+            // often named by an e-mail address (Nextcloud's remote.php/dav/files/me@example.com).
+            (Ok(plain), Ok(_)) if kind == Kind::WebDav => Ok(plain),
+            (_, Ok(with_password)) => Ok(with_password),
+            (Ok(plain), Err(_)) => Ok(plain),
+            // What is wrong is said of the server after the @: the other reading's words would
+            // be of the password (`pa is not a port`, from `me:pa/ss@...`).
+            (Err(_), Err(why)) => Err(why),
+        }
+    }
+
+    /// An address from its server's part (`[user[:password]@]host[:port]`) and its path.
+    fn parts(kind: Kind, secure: bool, scheme: &str, authority: &str, path: &str) -> Result<Address, String> {
         // The last @: a password with an @ in it, written as it is, is still read whole.
         let (who, host_port) = match authority.rfind('@') {
             Some(at) => (Some(&authority[..at]), &authority[at + 1..]),
@@ -167,8 +185,7 @@ impl Address {
                 Some((name, pass)) => (name, Some(pass)),
                 None => (who, None),
             };
-            let name = unescape(name);
-            let (d, name) = split_domain(&name);
+            let (d, name) = user_of(kind, &unescape(name));
             domain = d;
             user = (!name.is_empty()).then_some(name);
             password = pass.map(unescape).filter(|p| !p.is_empty());
@@ -184,7 +201,7 @@ impl Address {
             }
         } else {
             match host_port.rsplit_once(':') {
-                Some((host, _)) if host.contains(':') => return Err(format!("An IPv6 number goes in square brackets: {}://[{}]/\u{2026}", scheme.to_ascii_lowercase(), host_port)),
+                Some((host, _)) if host.contains(':') => return Err(format!("An IPv6 number goes in square brackets: {scheme}://[{host_port}]/\u{2026}")),
                 Some((host, port)) => (host, Some(port)),
                 None => (host_port, None),
             }
@@ -200,7 +217,7 @@ impl Address {
             None | Some("") => None,
             Some(text) => match text.parse::<u16>() {
                 Ok(port) if port > 0 => Some(port),
-                _ => return Err(format!("{text} is not a port: a port is a number from 1 to 65535, as in {}://{host}:{}/\u{2026}", scheme.to_ascii_lowercase(), default_port(kind, secure))),
+                _ => return Err(format!("{text} is not a port: a port is a number from 1 to 65535, as in {scheme}://{host}:{}/\u{2026}", default_port(kind, secure))),
             },
         };
         // Folders, one by one: a slash at the end or two together make no folder.
@@ -233,9 +250,9 @@ impl Address {
         Ok(Address { kind, secure, host, port, user, password, domain, path })
     }
 
-    /// The user as people type an SMB one, the domain with it: `DOMAIN\user`, `DOMAIN;user`.
+    /// The user as it is typed: an SMB one with its domain, `DOMAIN\user` or `DOMAIN;user`.
     pub fn set_user(&mut self, typed: &str) {
-        let (domain, user) = split_domain(typed.trim());
+        let (domain, user) = user_of(self.kind, typed.trim());
         if domain.is_some() {
             self.domain = domain;
         }
@@ -413,8 +430,30 @@ fn default_port(kind: Kind, secure: bool) -> u16 {
     }
 }
 
-/// `DOMAIN;user` (as an smb: address has it) and `DOMAIN\user` (as Windows writes it).
-fn split_domain(user: &str) -> (Option<String>, String) {
+/// Where the server's part of `rest` (an address after its `://`) ends when the first `/` in it,
+/// at `first`, was in a password written as it is -- `me:12/34@nas/share`, `me:pa/ss@nas` -- or
+/// `None` where it cannot have been. A password is written after a user and a colon, so the
+/// text before that `/` is `user:...`, with no `@` (an address whose server is there already,
+/// `me:pw@nas/...`, is whole) and no `[` (an IPv6 number's); and an @ comes after it, which ends
+/// the password. The server is what follows the @ up to the next `/`; a password with an @ in it
+/// as well is still read whole (the last @ before that `/`).
+fn server_end(rest: &str, first: usize) -> Option<usize> {
+    let head = &rest[..first];
+    if !head.contains(':') || head.contains('@') || head.starts_with('[') {
+        return None;
+    }
+    let at = first + rest[first..].find('@')?;
+    Some(rest[at..].find('/').map_or(rest.len(), |slash| at + slash))
+}
+
+/// The user as it is written, and a domain where the kind has one: SMB's, written `DOMAIN;user`
+/// (as an smb: address has it) or `DOMAIN\user` (as Windows writes it). Nothing else is told a
+/// domain apart from the user (`target`), so for every other kind the user is what was written,
+/// whole -- an FTP or WebDAV server on Windows takes `DOMAIN\user` as its user's name.
+fn user_of(kind: Kind, user: &str) -> (Option<String>, String) {
+    if kind != Kind::Smb {
+        return (None, user.to_string());
+    }
     match user.split_once([';', '\\']) {
         Some((domain, user)) if !domain.is_empty() => (Some(domain.to_string()), user.to_string()),
         Some((_, user)) => (None, user.to_string()),
@@ -562,6 +601,74 @@ mod tests {
         // A per cent sign at the very end, and one before a single hex digit.
         assert_eq!(parsed("smb://me:100%@host/share").password.as_deref(), Some("100%"));
         assert_eq!(parsed("smb://me:5%a@host/share").password.as_deref(), Some("5%a"));
+    }
+
+    /// A password with a / in it, typed as it is: the / was taken for the end of the server's
+    /// part -- `me:1234` a server and its port, the rest of the password a share, shown as the
+    /// address and said in errors ("pa is not a port").
+    #[test]
+    fn a_slash_in_a_password_as_typed() {
+        let a = parsed("smb://me:1234/5678@nas/share");
+        assert_eq!((a.user.as_deref(), a.password.as_deref(), a.host.as_str(), a.port, a.path.as_str()), (Some("me"), Some("1234/5678"), "nas", None, "share"));
+        assert_eq!(a.shown(), "smb://me@nas/share");
+        let a = parsed("smb://me:qq/zz@nas/share/Films");
+        assert_eq!((a.password.as_deref(), a.host.as_str(), a.path.as_str(), a.shown().as_str()), (Some("qq/zz"), "nas", "share/Films", "smb://me@nas/share/Films"));
+        // Several, with an @ and a colon among them; a port after the server; a domain.
+        let a = parsed("smb://me:a/b/c@d@nas:4455/share");
+        assert_eq!((a.password.as_deref(), a.host.as_str(), a.port, a.path.as_str()), (Some("a/b/c@d"), "nas", Some(4455), "share"));
+        assert_eq!(parsed("smb://me:qq:zz/yy@nas/share").password.as_deref(), Some("qq:zz/yy"));
+        let a = parsed("smb://OFFICE;me:x/y@nas/share");
+        assert_eq!((a.domain.as_deref(), a.user.as_deref(), a.password.as_deref()), (Some("OFFICE"), Some("me"), Some("x/y")));
+        // The other kinds: an SSH server with no path is the user's own folder.
+        let a = parsed("sftp://me:12/34@host");
+        assert_eq!((a.user.as_deref(), a.password.as_deref(), a.host.as_str(), a.path.as_str()), (Some("me"), Some("12/34"), "host", ""));
+        assert_eq!(parsed("ftp://me:qq/zz@host:2121/pub").target(None), ":ftp,host=host,user=me,port=2121:pub");
+        // What is wrong is said of the server after the @, never with the password in it.
+        for bad in ["smb://uu:qq/zz@nas", "smb://uu:qq/zz@nas:port/share", "smb://uu:qq:zz/yy@/share", "smb://uu:qq/zz@na s/share"] {
+            let said = Address::parse(bad).unwrap_err();
+            assert!(!said.contains("qq") && !said.contains("zz") && !said.contains("uu"), "{bad}: {said}");
+        }
+        assert_eq!(Address::parse("smb://uu:qq/zz@nas").unwrap_err(), "Which share? Write its name after the server, as in smb://nas/share");
+    }
+
+    /// The other way round: a folder named with an @ is a folder, and a WebDAV server written
+    /// with its port keeps it -- Nextcloud's folders are named by an e-mail address.
+    #[test]
+    fn a_folder_named_with_an_at_is_still_a_folder() {
+        assert_eq!(parsed("smb://nas/share/me@home").path, "share/me@home");
+        // Read with a password, it would have no share.
+        let a = parsed("smb://nas:445/share/me@home");
+        assert_eq!((a.host.as_str(), a.port, a.user, a.path.as_str()), ("nas", Some(445), None, "share/me@home"));
+        // A server whole before the first /: what comes after it is the path, whatever is in it.
+        let a = parsed("smb://me:pw@nas/share/me@home/docs");
+        assert_eq!((a.password.as_deref(), a.host.as_str(), a.path.as_str()), (Some("pw"), "nas", "share/me@home/docs"));
+        let a = parsed("davs://cloud.example.com:8443/remote.php/dav/files/me@example.com/");
+        assert_eq!((a.host.as_str(), a.port, a.user, a.path.as_str()), ("cloud.example.com", Some(8443), None, "remote.php/dav/files/me@example.com"));
+        let a = parsed("dav://[::1]:8080/files/me@example.com");
+        assert_eq!((a.host.as_str(), a.port, a.path.as_str()), ("::1", Some(8080), "files/me@example.com"));
+        let a = parsed("sftp://[fe80::1]/home/me@corp.example.com");
+        assert_eq!((a.host.as_str(), a.user, a.path.as_str()), ("fe80::1", None, "/home/me@corp.example.com"));
+        assert_eq!(parsed("sftp://me@host/home/me@corp").path, "/home/me@corp");
+    }
+
+    /// Only SMB is told a domain (`target`): anywhere else `DOMAIN\user` is the user's whole name,
+    /// as a Windows FTP or WebDAV server takes it, and was cut to "user".
+    #[test]
+    fn only_smb_tells_a_domain_from_its_user() {
+        let a = parsed("sftp://CORP;me@host/srv");
+        assert_eq!((a.domain.as_deref(), a.user.as_deref()), (None, Some("CORP;me")));
+        assert_eq!(a.target(None), ":sftp,host=host,user=CORP;me:/srv");
+        let mut a = parsed("davs://cloud.example.com/dav");
+        a.set_user("CORP\\me");
+        assert_eq!((a.domain.as_deref(), a.user.as_deref()), (None, Some("CORP\\me")));
+        assert_eq!(a.target(None), ":webdav,url=\"https://cloud.example.com/dav\",vendor=other,user=CORP\\me:");
+        assert_eq!(a.shown(), "davs://CORP\\me@cloud.example.com/dav");
+        let mut a = parsed("ftp://host/pub");
+        a.set_user(" CORP;me ");
+        assert_eq!((a.domain.as_deref(), a.user.as_deref()), (None, Some("CORP;me")));
+        let a = parsed("smb://CORP;me@nas/share");
+        assert_eq!((a.domain.as_deref(), a.user.as_deref()), (Some("CORP"), Some("me")));
+        assert_eq!(a.target(None), ":smb,host=nas,user=me,domain=CORP:share");
     }
 
     #[test]
