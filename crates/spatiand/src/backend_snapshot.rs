@@ -2090,6 +2090,20 @@ enum Scripted {
     RoomMenu(bool),
     /// `wheel:dx,dy`: a scroll through the room's pointer, as a session's loop sends it.
     Wheel(f64, f64),
+    /// `raydown:u,v`, `raymove:u,v`, `rayup:u,v`: the room's own pointer aimed by a ray at `u,v`
+    /// of the chosen window -- fractions of it, in its own plane, so below 0 or beyond 1 is that
+    /// far past its edge -- and its left button pressed, nothing, or let go of there. Through
+    /// `PointerState::motion` and `button`, as a session's loop sends them: what a window hears
+    /// while a button is held on it is what the room makes of the ray, wherever it has gone --
+    /// onto another window, between windows -- where `down`/`move`/`up` tell the chosen window
+    /// directly. The pointer is the one `roommenu` and `wheel` use, kept from step to step.
+    /// See [`ray_step`].
+    Ray(f64, f64, Option<bool>),
+    /// `place:yaw` or `place:yaw,radius`: the chosen window put `yaw` degrees round from straight
+    /// ahead, at `radius` metres or the distance a window opens at -- as a wearer moves one
+    /// aside. Windows open in front of the wearer and push what they cover back, so here, with
+    /// no head to turn, the second window covers the first until one is put aside.
+    Place(f64, Option<f64>),
 }
 
 fn scripted_steps() -> Vec<Scripted> {
@@ -2157,6 +2171,11 @@ fn scripted_steps() -> Vec<Scripted> {
                 ("figureback", []) => Scripted::FigureBack,
                 ("roommenu", [open]) => Scripted::RoomMenu(*open != 0.0),
                 ("wheel", [dx, dy]) => Scripted::Wheel(*dx, *dy),
+                ("raydown", [u, v]) => Scripted::Ray(*u, *v, Some(true)),
+                ("raymove", [u, v]) => Scripted::Ray(*u, *v, None),
+                ("rayup", [u, v]) => Scripted::Ray(*u, *v, Some(false)),
+                ("place", [yaw]) => Scripted::Place(*yaw, None),
+                ("place", [yaw, radius]) => Scripted::Place(*yaw, Some(*radius)),
                 ("pad", [fingers, deep]) if (1.0..=5.0).contains(fingers) => Scripted::Pad(*fingers as u8, *deep != 0.0),
                 ("window", _) => Scripted::Window(rest.to_string()),
                 _ => {
@@ -2303,6 +2322,67 @@ fn room_menu(state: &mut Spatiand, windows: &[crate::scene::WindowQuad], at: (f6
             name(&after)
         );
     });
+}
+
+/// `raydown`/`raymove`/`rayup`: the room's own pointer aimed from the middle of the room at `at`
+/// of the chosen window, in that window's plane (its cylinder, for a bent one) -- past its edges
+/// too, where the ray goes on to another window or to nothing -- moved there, and its left button
+/// pressed or let go of if `button` says so. The ray is found by stepping towards the place, as
+/// `shaky_clicks` finds its own. Logged: where the ray landed, and which window the seat's pointer
+/// is on afterwards (smithay keeps it on the window pressed in while a button is held).
+fn ray_step(state: &mut Spatiand, windows: &[crate::scene::WindowQuad], at: (f64, f64), button: Option<bool>) {
+    use glam::DVec3;
+    let Some(window) = chosen_window(state, windows) else {
+        log::warn!("ray: no window to aim at");
+        return;
+    };
+    let wanted = (at.0 * window.pixels.0 as f64 + window.origin.0 as f64, at.1 * window.pixels.1 as f64 + window.origin.1 as f64);
+    let ahead = window.placement.position().normalize();
+    let right = ahead.cross(DVec3::Z).normalize();
+    let up = right.cross(ahead);
+    let ray = |by: (f64, f64)| spatiand_render::Ray {
+        origin: DVec3::ZERO,
+        direction: (ahead + right * by.0.tan() - up * by.1.tan()).normalize(),
+    };
+    let lands = |by: (f64, f64)| {
+        crate::pointer::surface_position_past_edges(&ray(by), window.pixels, &window.placement, window.origin).map(|p| (p.x, p.y))
+    };
+    let per_pixel = window.placement.width / window.pixels.0.max(1) as f64 / window.placement.radius.max(0.1);
+    let mut by = (0.0, 0.0);
+    for _ in 0..16 {
+        let Some(now) = lands(by) else {
+            log::warn!("ray: the window's plane is not where the ray goes, on the way to {at:?}");
+            return;
+        };
+        by = (by.0 + (wanted.0 - now.0) * per_pixel, by.1 + (wanted.1 - now.1) * per_pixel);
+    }
+    let aim = crate::pointer::aim(ray(by), windows);
+    let on = aim
+        .hit
+        .and_then(|(index, _)| windows.get(index))
+        .and_then(|quad| state.title_of(&quad.window))
+        .map_or_else(|| "nothing".to_string(), |title| format!("{title:?}"));
+    // Times that go on from one step to the next, as a session's do, and far enough apart that
+    // the pointer held still at a press (`press_hold`) has let go of it by the next.
+    static TIME_MS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(50_000);
+    let time = TIME_MS.fetch_add(400, std::sync::atomic::Ordering::Relaxed);
+    SESSION_POINTER.with(|pointers| {
+        let pointers = &mut *pointers.borrow_mut();
+        pointers.motion(state, &aim, windows, time);
+        if let Some(pressed) = button {
+            pointers.button(state, crate::pointer::BTN_LEFT, pressed, time);
+        }
+    });
+    let after = pointer_is_on(state).map_or_else(|| "no window".to_string(), |t| format!("{t:?}"));
+    log::info!(
+        "ray{}: aimed at {:?} of the chosen window's plane (wanted {wanted:?}); the ray is on {on}; the seat's pointer is on {after}",
+        match button {
+            Some(true) => " down",
+            Some(false) => " up",
+            None => "",
+        },
+        lands(by).map(|(x, y)| (x.round(), y.round())),
+    );
 }
 
 /// Clicks at `at` of the chosen window as a wearer's are: by a ray through the room's own
@@ -2729,6 +2809,20 @@ fn act_scripted(state: &mut Spatiand, windows: &[crate::scene::WindowQuad], step
             }
         }
         Scripted::Hold(code, down) => key_event(state, *code, *down),
+        Scripted::Ray(u, v, button) => {
+            *at = (*u, *v);
+            ray_step(state, windows, *at, *button);
+        }
+        Scripted::Place(yaw, radius) => {
+            if let Some(window) = chosen_window(state, windows).map(|w| w.window.clone()) {
+                if let Some(mut placement) = state.layout.get(&window) {
+                    placement.yaw = yaw.to_radians();
+                    placement.radius = radius.unwrap_or(crate::window::Placement::default().radius);
+                    state.layout.set(&window, placement);
+                    log::info!("placed the window {yaw} degrees round, {:.2} m away", placement.radius);
+                }
+            }
+        }
         Scripted::Pad(fingers, deep) => pad_press(state, windows, *at, *fingers, *deep),
         Scripted::Clipboard => crate::control::read_clipboard(state, |line| log::info!("clipboard: {line}")),
         Scripted::Wait(_) | Scripted::Pace(_) | Scripted::Dump(_) | Scripted::Window(_) | Scripted::Resize(..) => {}
