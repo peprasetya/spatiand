@@ -204,7 +204,7 @@ snapshot backend, pictures going over as dmabufs.
 |---|---|
 | `storage/` (`spatiand-storage`) | Go (the toolchain pinned by the `toolchain` line in `storage/go.mod`, which `go` fetches on any machine), with **rclone v1.76 linked in as a library** (every backend). Remotes in Spatiand's own `~/.config/spatiand/rclone.conf`; the user's own rclone remotes are copied in only when asked ("From rclone"). Answers on 127.0.0.1 behind a token kept in `storage.token` beside the remotes: `/rc/<method>` is rclone's remote control (lists, copies, moves, deletes, `config/create` and its questions); `/dav/<remote>/...` is each remote as WebDAV, for streaming and for native applications. rclone's file cache is **off**: nothing is kept on disk. Where it is: `$XDG_RUNTIME_DIR/spatiand-storage.json`. Started by the first application that wants it, detached; a second start finds the first. `storage/build.sh mac|linux|android` builds it from the Mac for all three (no cgo). *Upstream v1.76 as a Go module, not a fork: no patch has been needed; a `replace` line in `go.mod` makes it a fork the day one is.* |
 | `crates/spatiand-storage` | Its Rust client. `remote:path` is a **virtual place** to every application; files stream by URL (FFmpeg) or are read into memory. |
-| `crates/spatishelf` | **Every tab a process** (`spatishelf --tab`): it lists, makes pictures (images, film frames, HEIF; remote pictures read into memory) and copies. Sidebar of places (per platform; `/sdcard` places on Android) and remotes; tiles or a list; several chosen (click with Control/Shift, Space, Control-A); path bar; back, forward, up; type to jump, Control-F to filter; copy, cut, paste (local by itself, anything with a remote through rclone, as a job with a progress bar); rename, new folder, the trash (see "2026-11-15" below: each system's own, a Trash place, put back, empty; remotes delete after asking); a menu on the right button; open with SpatiLoupe, SpatiReel, SpatiQuill (folders) or any of the platform's applications ("Open with", 2026-11-15). **Add remote**: every kind rclone has, searchable, its main options as a form, then rclone's own questions one at a time (OAuth kinds open the browser and wait). "Other apps": the WebDAV address, name and password, and a button that mounts it in Finder (Mac) or opens it in the file manager (Linux). |
+| `crates/spatishelf` | **Every tab a process** (`spatishelf --tab`): it lists, makes pictures (images, film frames, HEIF; remote pictures read into memory) and copies. Sidebar of places (per platform; `/sdcard` places on Android) and remotes; tiles or a list; several chosen (click with Control/Shift, Space, Control-A); path bar; back, forward, up; type to jump, Control-F to filter; copy, cut, paste (local by itself, anything with a remote through rclone, as a job with a progress bar); rename, new folder, the trash (see "2026-11-15" below: each system's own, a Trash place, put back, empty; remotes delete after asking); a menu on the right button; open with SpatiLoupe, SpatiReel, SpatiQuill (folders) or any of the platform's applications ("Open with", 2026-11-15). **Add remote**: every kind rclone has, searchable, its main options as a form, then rclone's own questions one at a time (OAuth kinds open the browser and wait). "Other apps": the WebDAV address, name and password, and a button that mounts it in Finder (Mac) or opens it in the file manager (Linux). Since 2026-12-03 one process holds every window, a second start opens a window in it, and tabs are dragged along the bar, **off the window into a window of their own, or onto another SpatiShelf window**, as SpatiQuill's (see that day's section below). |
 | `crates/spatiloupe` | Pictures by the `image` crate, and HEIF (a phone's tile grid put together), AVIF, JPEG 2000 and JPEG XL (libjxl's decoder inside Spatiand's FFmpeg, 2026-12-03) by FFmpeg; SVG by resvg; moving GIF, APNG, WebP; EXIF shown; zoom about the pointer, pan, rotate, a strip of the folder's other files, an info pane; controls on glass that fade. **Stereo photographs**: MPO pairs, side by side, crossed, over and under, told by name (`_sbs`, `.jps`...) or by the picture itself (the two halves' detail compared), squeezed pairs recognised by a film's shape; in the room each eye is given its view, flat the left one; the packing can be changed, eyes swapped, depth moved (`,` `.`). **PDF** by PDFium (`tools/fetch-pdfium.sh`, shipped beside the programs): pages down a column drawn at the size shown, search with the results marked, the outline *(so until 2026-11-27; since then SpatiMesh's viewer shows them inside SpatiLoupe's window, and PDFium is gone: "2026-11-27: SpatiLoupe's PDFs, shown by SpatiMesh's viewer" below)*. **glTF/GLB** by its own renderer: metallic-roughness PBR (base colour, metal-rough, normal, occlusion, emission, cut-out and see-through), lit by three lights and a studio sky, a soft shadow, 4x MSAA; in the room drawn for each eye with off-axis frusta; drag to turn, scroll to near. Remote files (`remote:path`) and folders open as local ones do. |
 | `crates/spatiquill` | **Every tab a process** (`spatiquill --tab`) holding a pseudo-terminal and alacritty's emulator (`alacritty_terminal` 0.26), sending its screen to the window; one process holds every window, and a second start opens a window in it. Glyphs from the platform's monospaced face through cosmic-text into one atlas, the whole screen one draw: colour (16, 256, true), bold, italic, underline, emoji, wide CJK. Tabs named by the running program or the folder; dragged along the bar to reorder, **off the window into a window of its own, or onto another SpatiQuill window**. Copy and paste by keys, through the room's clipboard (see "SpatiQuill's copy and paste" below); scrollback with a marker; mouse to programs that ask for it; a crashed tab offers a new shell and the others go on. |
 | SDK | `App::watch(fd)`: an application woken for its own files. `ui::look` (backdrop, rule, glass, chip) shared by all four. |
@@ -2010,3 +2010,82 @@ the film played in SpatiReel from it, a file copied in and one out (`operations/
 Samba or Windows answer them (the words for those are from go-smb2's own texts, read not seen), a guest, a
 domain; the Mac and the Beam Pro (SpatiShelf type-checks for Android; nothing here is one platform's); a
 real NAS.
+
+## 2026-12-03: SpatiShelf's windows, and its tabs dragged between them
+
+The owner: "I can't drag the tab to make new window (and move to another window)", expecting it to work
+as in SpatiQuill and in a browser. SpatiShelf had one window per process: no new window, a later start a
+second process with a window of its own that no tab could reach, and tabs that could only be chosen and
+closed.
+
+**One process, every window** (`spatiand_app::instance`, SpatiQuill's, moved to the SDK): a later start of
+`spatishelf` -- from the launcher, or with a place -- opens its window in the one running, at its place.
+**Command-N** opens a window at the folder in front (Command-Shift-N is still a new folder). **The room's
+close** closes that window alone, asking first when a copy, a move, a deletion or a download is going in
+one of its tabs ("Close this window? A copy is still going in it, and closing the window stops it part
+way."); **Command-W** on a window's last tab closes that window the same way. The last window is
+SpatiShelf: closing it quits, asking as before, and Command-Q asks about what is going in every window.
+Command-T, -W, -M and -N act once for each press, not for each repeat of a held key.
+
+**Tabs dragged as SpatiQuill's** -- the same code, now the SDK's (`ui::TabBar::hold`, `drag`, `let_go`,
+`draw_torn`, `ui::TabFlight`; look-and-feel SDK consolidations 15 and 16): along the bar to put them in
+another order; off it (90 below the bar, or 40 above it or past its ends) and let go of, into a window
+of its own -- or onto another SpatiShelf window that the pointer comes into within 900 ms, at the place
+on its bar where it came in; a window's only tab can only go onto another window, and the window a tab
+leaves empty closes. **Command-M** takes the tab in front to the next window, in the order they were
+opened, or with no other into a window of its own. A tab is a process and keeps its number (`ShelfTab::id`):
+moved, its process, listing, pictures, what is chosen, cursor, scroll, filter, history and a copy going
+on go with it untouched.
+
+**What is a window's and what is the application's.** Each window (`Win`) has its tabs and the one in
+front, its side list as far as it is turned, its buttons, a menu, a question, a pane or the add-remote
+screen over it, the pointer's press, band or drag of files, a name being typed over, and "Open with"'s
+menu (the kind it is for, its "always" switch). The application (`Shelf`) holds once: the storage
+service, the remotes and the side list's rows, what was cut or copied (cut in one window, pasted in
+another), what "Open with" knows and remembers and the fetches waiting to be opened, the view, hidden
+files and the order (for every tab of every window, as before for every tab), and one painter -- one GL
+context for every window, so a tab's pictures go with it. The code of a window reads as it did:
+`Shelf` acts on the window in hand, and the window an event is for, a tab is heard in, an answer is for
+or a picture is drawn of is brought in hand first (`Shelf::bring`).
+
+**What is going on stays right.** A tab does not go into or out of a window with a question, a name
+being asked for, a pane or the add-remote screen open over it, nor out of one dragging files (`Win::busy`):
+it stays where it was, and the window it was dropped on says why ("The tab stays in its window until what
+is open here is closed."). A menu open over the window it comes into is closed, as a click elsewhere
+closes it. The question to close a tab names it by its number; the add-remote screen's answers, an
+import's and the Trash counted for "Empty the Trash?" come back to the window that asked (one closed
+meanwhile hears nothing); a fetch for "Open with" is found by its number, whichever window its tab is in
+by then. A drag of a tab is the bar's and never a drag of files: files dragged from one window to another
+-- now of one process -- reach the other as the room's drag over it, which takes them as it took another
+SpatiShelf's, and the drag's end goes to the window it began in.
+
+**Where a new window opens** is the room's to say: `spatiand_xr_v1` has no request for a client to place a
+window, so a tab torn off opens where the room opens a new window, as SpatiQuill's do.
+
+**The glasses' pointer** (read, not tried): while a button is held, the room gives the window pressed in
+the coordinates of the window the pointer is over, on that window's plane (`crates/spatiand/src/pointer.rs`
+with smithay's click grab; the note of 2026-11-26 on the room's pointer). So in the room a tab let go of
+over another window's *bar* reads, in its own window, as dragged along its own bar and stays; let go of
+over the other window's body, it lands. SpatiQuill has the same. The proper fix is the room's: the pressed
+window's plane carried past its edges while a button is held.
+
+**Tried on deepmagpie.** `cargo test -p spatiand-app -p spatiquill -p spatishelf` (73, 33, 75: in
+SpatiShelf 11 new, of a tab moved with its process and all it holds, the window its last tab leaves, no tab
+twice in a window, the tab in front, what keeps a tab out, a rename, Command-M, a tab torn off landing, a
+closed window, an answer for one window, a place handed to the running one); `cargo ndk check -p
+spatishelf -p spatiquill` with `android/build.sh`'s settings. In the snapshot room, sealed off (its own
+home, XDG folders, apps' settings and runtime folder; no headset, no input devices, muted), each picture
+looked at: two tabs with a file chosen in each; one torn off into a window of its own; that window's only
+tab dropped on the other's bar, one window again with both, each in its folder with its file chosen; a tab
+dragged along the bar; Control-M and Control-N; a later start giving its window to the first; a tab dropped
+on a window asking a folder's name staying, said so there, and coming once the question was gone;
+Control-W on a window's last tab closing it alone; a copy of 150000 files going on in a tab while it was
+dragged into a window of its own, its bar going on in the new window and every file arriving; and
+`tools/spatiand-dnd-e2e.py`'s two SpatiShelf windows, now of one process -- a file dragged from one onto a
+folder in the other, moved there. SpatiQuill's tab dragging through the SDK, the same way. A tab let go of
+off its window followed at once by the pointer coming into another could not be scripted in time; the
+snapshot room's `pace:` step was added for it (and since a held button gives the pressed window the other
+window's coordinates there too, the script lets go off the window and then moves onto the other's bar).
+
+**Not tried:** the Mac and the Beam Pro (no line only the Mac's compiler sees was touched); the glasses'
+pointer; a remote's tab or a fetch for "Open with" moved (no storage service in the sealed room).

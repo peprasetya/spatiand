@@ -120,8 +120,21 @@ Every colour is a function of `ui::theme`, which answers for dark or light:
   idle, `look::AMBER` busy or rung, `look::trouble()` stopped, violet a remote); the label at
   `ROW_EM * 0.72`; a close cross on the active and the hovered tab (none on the last one where
   `keep_last` is set); a "+" after the last. The cross and the "+" take presses 44 across; a
-  press acts as it goes down (`TabSaid::Chose` / `Close` / `New`). Dragging a tab along the bar
-  and tearing it off are SpatiQuill's own (`TabBar::dragged`).
+  press acts as it goes down (`TabSaid::Chose` / `Close` / `New`).
+- **A tab is dragged as in a browser** (`TabBar::hold`, `drag`, `let_go`; both apps since
+  2026-12-03). Pressed, it is held; past 10 across or down it is dragged, drawn under the pointer
+  along the bar while the others make way (`TabBar::reorder`). 90 below the bar, or 40 above it
+  or past its ends, it is torn off: drawn on glass under the pointer, and at the window's foot
+  what letting go does, in the application's name ("Let go to open it in a window of its own, or
+  over another SpatiQuill window"; a window's only tab: "Let go over another SpatiShelf window to
+  move it there") (`draw_torn`). Let go of torn off, it lands on the window the pointer comes into
+  within 900 ms, where it came in (`TabFlight::lands`, `drop_place`), or after 600 ms is a window
+  of its own; a window's only tab is that window already, and the only tab of the only window goes
+  nowhere. The window a tab leaves empty closes. Tabs are known by their numbers (`TabLook::id`).
+  Command-M sends the tab in front to the next window, or to one of its own (SpatiQuill off a Mac:
+  Control-Shift-M or the logo key's M, its left Control's being the program's; SpatiShelf:
+  Control-M). One process holds all of an application's windows (`spatiand_app::instance`:
+  a later start opens its window in the one running), so a tab can reach any of them.
 
 ### 7. Toolbars and drawn icons
 
@@ -254,14 +267,14 @@ letters. Every app does this today; none reads a raw layout letter for a shortcu
 | Cmd-T / Cmd-W | new tab / close tab | new tab / close tab | - | - | - | - |
 | Cmd-Q | quit (`Event::Quit`, the SDK's) in all six | | | | | |
 | Cmd-F | find in folder | - | - | - (field always on show) | - | - (a PDF's find is SpatiMesh's viewer's, inside SpatiLoupe's window, once a press there has given it the keys) |
-| Cmd-N | Shift: new folder | new window | - | new login | - | - |
+| Cmd-N | new window; Shift: new folder | new window | - | new login | - | - |
 | + / - / 0 | - | with Cmd: text size | - | - | - | plain: zoom, reset |
 | Escape | closes menu, dialog, field; else clears the choice | closes menu / question | drops an edit | back; empties the search | back / Home; closes the player | closes a field or pane; else back to the folder |
 | Enter | open | (the program's) | send | open / next | open; play or pause | - |
 | Backspace | up a folder | (the program's) | field | field | up a folder; closes the player | up a folder |
 | Tab | Cmd-Tab: next tab | Ctrl-Tab: next tab | field | next kind / next field | next field | - |
 | Delete | to the Trash; Shift: for good | (the program's) | Cmd-Delete: delete the chat | - | forget a server | in Markup: delete what is chosen (Backspace too) |
-| Others | Cmd-D duplicate, R refresh, H hidden, 1 / 2 view, L path, F2 rename, Space mark | Cmd-1..9 tab, Cmd-M move tab, Shift-PgUp/PgDn history | - | Cmd-L lock | M menu, N next, arrows seek | I about, R turn, 3 eyes, X swap, P page, O contents, N next found, Cmd-Shift-A Markup (Preview's) |
+| Others | Cmd-D duplicate, R refresh, H hidden, 1 / 2 view, L path, M move tab, F2 rename, Space mark | Cmd-1..9 tab, Cmd-M move tab, Shift-PgUp/PgDn history | - | Cmd-L lock | M menu, N next, arrows seek | I about, R turn, 3 eyes, X swap, P page, O contents, N next found, Cmd-Shift-A Markup (Preview's) |
 
 - Live Text (2026-11-19, `spatiand_app::live_text`, SpatiLoupe and SpatiReel): with text chosen in a
   picture or a paused frame, Cmd-C copies it and Escape lets go of it before Escape's own meaning;
@@ -392,8 +405,11 @@ shrinks to a call, once SDK consolidation n is done: do those first.
 | ~~12~~ | `reel/source/local.rs:16-23` | "This Mac" / "This device" / "This computer" is SpatiReel's alone | Move to `look::this_device() -> &'static str` | S | done, `a1b54dc` |
 | ~~13~~ | `app/ui/widgets.rs:351`, `:353`, `:976`; `app/ui/look.rs:185-187` | Inside the SDK: a tile's cursor and hover rings are white at 28% and 16% (not seen on the light ground); a field's selection is a literal blue; a keycap is literal dark | `theme::wash(0.28)`, `theme::wash(0.16)`; the selection `{ let mut c = theme::selected(); c[3] = 0.42; c }`; the keycap's rim `theme::wash(0.16)`, face `theme::raised()` over `theme::ground()` | S | done, `bb19c91` |
 | ~~14~~ | `app/ui/mod.rs:185` | `Input::of` drops a repeated Escape only; a held Enter answers a question that came up under it | Drop `repeat: true` for `Key::Enter` and `Key::Space` too. (SpatiQuill reads raw `Event::Key` for the terminal, `quill/main.rs:663`, and is not touched; check `Field` users want no repeated Enter: none does) | S | done, `f34cefd` |
+| ~~15~~ | `quill/main.rs` (`Drag`, `drag_target` and its test, `in_flight`, the drag in `pointer`, `button` and `run`, the ghost in `draw`, `placed`) | Dragging a tab along the bar, tearing it off into a window of its own and dropping it on another window were SpatiQuill's own; SpatiShelf's tabs could not be dragged (the owner, 2026-12-03: "I can't drag the tab to make new window (and move to another window)") | `ui::TabBar` holds the drag: `hold`, `drag` (where the tab goes; `TabBar::reorder` moves it in the app's own list), `torn`, `let_go`, `forget`, `drop_place`, `tab_id`, `draw_torn`; tabs known by `TabLook::id`; `TabBar::dragged` gone. `ui::TabFlight`: `lands` (another window, within 900 ms), `unclaimed` (600 ms), `WAKE` (30 ms). SpatiQuill's numbers and words. SpatiQuill and SpatiShelf use it | M | done, `92362ed`; SpatiShelf `0f2de58` |
+| ~~16~~ | `quill/main.rs` (`socket_path`, `window_asking`, `window_asked` and its test, the listener in `main` and `run`) | One process per room for all of an app's windows was SpatiQuill's alone: a second start of SpatiShelf was a second process, whose windows no tab could reach | `spatiand_app::instance`: `hand_over(app, place)`, `Listener::bind` / `fd` / `asked`, the socket `<app>-<display>.sock` in the runtime folder, gone with its `Listener` | S | done, `92362ed`; SpatiShelf `0f2de58` |
 
-All fourteen done on 2026-11-18 (the commits in the last column). What the per-app jobs should know:
+All fourteen done on 2026-11-18, fifteen and sixteen on 2026-12-03 (the commits in the last column).
+What the per-app jobs should know:
 
 - These per-app rows were done with them and are only to be checked: SpatiShelf 1, 2, 3, 16, 18;
   SpatiQuill 1, 2, 3, 7, 9, 11; SpatiPal 2; SpatiKey 1, 9, 10; SpatiReel 4, 5, 6, 7; SpatiLoupe 1,
@@ -414,8 +430,17 @@ All fourteen done on 2026-11-18 (the commits in the last column). What the per-a
   in the dark look it is as it was. The keycaps and a field's chosen text are changed from the
   code and not yet seen: the gallery shows neither.
 - `ui::TabBar` takes the pointer from `input`; SpatiShelf hands it `self.pointer` before
-  drawing, SpatiQuill on every move. SpatiQuill keeps `placed` (ids in the bar's order) for its
-  drag and tear.
+  drawing, SpatiQuill on every move. It knows the tabs' numbers as drawn (`TabLook::id`,
+  `tab_id`): a press, a drag and a drop name a tab by its number, whatever has moved since.
+- A tab torn off a window lands on another only if the pointer comes into that window. In the
+  room (read in `crates/spatiand/src/pointer.rs` and smithay's click grab, not tried on the
+  glasses), while the button is held the window pressed in is given the coordinates of whatever
+  window the pointer is over, on that window's own plane: a tab let go of over another window's
+  *bar* reads, in its own window, as dragged along its own bar, and stays there. Let go of over
+  the other window's body, it lands. The proper fix is the room's: the pressed window's plane
+  carried past its edges while a button is held. (The other way: a tab torn off handed to the
+  room's drag-and-drop, `wl_data_device`, which tells the window under the pointer, as Chromium's
+  own tab dragging does on Wayland -- a change of the apps' behaviour, not made here.)
 
 ### SpatiShelf
 
