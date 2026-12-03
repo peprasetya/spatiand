@@ -6,6 +6,8 @@
 //! system has mounted. Its files are listed by rclone and streamed over the service's WebDAV;
 //! nothing of them is kept on disk.
 
+pub mod address;
+
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -71,7 +73,8 @@ pub struct Entry {
     pub mime: String,
 }
 
-/// A remote, by name, and what kind it is (`drive`, `sftp`, `webdav`...).
+/// A remote, by name, and what kind it is (`drive`, `sftp`, `webdav`...). One added by its
+/// address is the kind of its server ([`address::kind_of`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Remote {
     pub name: String,
@@ -231,7 +234,7 @@ impl Storage {
         let dump = self.rc("config/dump", json!({}))?;
         let mut remotes: Vec<Remote> = dump
             .as_object()
-            .map(|all| all.iter().map(|(name, v)| Remote { name: name.clone(), kind: v.get("type").and_then(|t| t.as_str()).unwrap_or("").to_string() }).collect())
+            .map(|all| all.iter().map(|(name, v)| Remote { name: name.clone(), kind: address::kind_of(v.get("type").and_then(|t| t.as_str()).unwrap_or(""), v.get("remote").and_then(|t| t.as_str())) }).collect())
             .unwrap_or_default();
         remotes.sort_by_key(|r| r.name.to_lowercase());
         Ok(remotes)

@@ -1245,7 +1245,9 @@ impl Shelf {
                     self.fail("The storage service is not running.");
                     return;
                 };
-                self.overlay = Overlay::Setup(Box::new(Setup::new()));
+                let mut setup = Setup::new();
+                setup.taken = self.remotes.iter().map(|r| r.name.clone()).collect();
+                self.overlay = Overlay::Setup(Box::new(setup));
                 self.jobs.send(Box::new(move || Done::Providers(storage.rc("config/providers", json!({})).map(|v| setup::providers(&v))))).ok();
             }
             Some(SideRow::Import) => {
@@ -1279,6 +1281,10 @@ impl Shelf {
             setup::Want::Create { name, kind, answers } => {
                 let parameters: serde_json::Map<String, serde_json::Value> = answers.into_iter().map(|(k, v)| (k, json!(v))).collect();
                 self.jobs.send(Box::new(move || Done::Configured(result(storage.rc_waiting("config/create", json!({"name": name, "type": kind, "parameters": parameters, "opt": {"nonInteractive": true, "obscure": true}}), Duration::from_secs(600)))))).ok();
+            }
+            // By its address: tried and then kept, as one entry (`spatiand_storage::address`).
+            setup::Want::Connect { name, address } => {
+                self.jobs.send(Box::new(move || Done::Configured(storage.add_address(&name, &address).map(|()| None)))).ok();
             }
             setup::Want::Answer { name, kind, state, answer } => {
                 self.jobs.send(Box::new(move || Done::Configured(result(storage.rc_waiting("config/create", json!({"name": name, "type": kind, "parameters": {}, "opt": {"nonInteractive": true, "obscure": true, "continue": true, "state": state, "result": answer}}), Duration::from_secs(600)))))).ok();

@@ -1,10 +1,17 @@
 //! Adding a remote: which kind, then what that kind needs, then whatever rclone asks after
 //! that -- one question at a time, as `rclone config` asks them, signing in through a browser
 //! where the kind wants that.
+//!
+//! Or by its address, typed where the kinds are searched: `smb://192.168.1.10/share`. The
+//! owner, 2026-12-03: "how can I add smb with share hidden.. usually I just say
+//! smb://ip/myshare". Then only what the address did not say is asked -- a user, a password, a
+//! name for the side list -- and the one entry made opens in that share
+//! (`spatiand_storage::address`).
 
 use serde_json::Value;
-use spatiand_app::ui::{look, theme, Button, Field, Input, List, Painter, Rect, Row, Typed};
+use spatiand_app::ui::{look, theme, Button, Field, Icon, Input, List, Painter, Rect, Row, Typed};
 use spatiand_app::{Gl, Key};
+use spatiand_storage::address::{self, Address};
 
 /// One of rclone's kinds of remote.
 #[derive(Debug, Clone)]
@@ -94,6 +101,8 @@ pub enum Want {
     Create { name: String, kind: String, answers: Vec<(String, String)> },
     /// Answer rclone's question.
     Answer { name: String, kind: String, state: String, answer: String },
+    /// Make the remote at an address that was typed: tried first, kept only if it opens.
+    Connect { name: String, address: Address },
 }
 
 pub struct Setup {
@@ -103,6 +112,13 @@ pub struct Setup {
     list: List,
     shown: Vec<usize>,
     chosen: Option<usize>,
+    /// What is typed where the kinds are searched, when it is an address and not a kind's
+    /// name: taken apart, or what is wrong with its shape.
+    typed: Option<Result<Address, String>>,
+    /// The address being added, and what it did not say, as a kind's form has its questions.
+    address: Option<(Address, Provider)>,
+    /// The names the remotes already have: the name suggested for an address is none of them.
+    pub taken: Vec<String>,
     name: Field,
     fields: Vec<Field>,
     focus: usize,
@@ -118,10 +134,10 @@ impl Setup {
     pub fn new() -> Setup {
         let mut filter = Field::default();
         filter.focused = true;
-        filter.hint = "Find a kind of storage: Google Drive, SFTP, S3\u{2026}".into();
+        filter.hint = format!("Find a kind, or type an address: {}", address::EXAMPLE);
         let mut list = List::default();
         list.focused = true;
-        Setup { step: Step::Loading, providers: Vec::new(), filter, list, shown: Vec::new(), chosen: None, name: Field::default(), fields: Vec::new(), focus: 0, answer: Field::default(), choices: List::default(), go: Button::default(), back: Button::default(), trouble: None, scroll: 0.0 }
+        Setup { step: Step::Loading, providers: Vec::new(), filter, list, shown: Vec::new(), chosen: None, typed: None, address: None, taken: Vec::new(), name: Field::default(), fields: Vec::new(), focus: 0, answer: Field::default(), choices: List::default(), go: Button::default(), back: Button::default(), trouble: None, scroll: 0.0 }
     }
 
     pub fn loaded(&mut self, providers: Vec<Provider>) {
@@ -132,19 +148,64 @@ impl Setup {
 
     fn refilter(&mut self) {
         let words = self.filter.text.to_lowercase();
+        self.typed = address::looks_like_address(&self.filter.text).then(|| Address::parse(&self.filter.text));
         self.shown = self.providers.iter().enumerate().filter(|(_, p)| words.is_empty() || p.description.to_lowercase().contains(&words) || p.name.contains(&words)).map(|(i, _)| i).collect();
         self.list.cursor = 0;
     }
 
+    /// The kind chosen, or what stands for one when an address was typed.
+    fn provider(&self) -> Option<&Provider> {
+        match &self.address {
+            Some((_, asked)) => Some(asked),
+            None => self.chosen.map(|i| &self.providers[i]),
+        }
+    }
+
     fn choose(&mut self, index: usize) {
-        let provider = &self.providers[index];
+        let provider = self.providers[index].clone();
         self.chosen = Some(index);
-        self.name = Field::default();
-        self.name.hint = "A name for it".into();
+        self.address = None;
         // The kind's own first word, as a name a path can carry: "SSH/SFTP" is "SSH".
         let first = provider.description.split([' ', '(', ',', '/']).next().unwrap_or(&provider.name);
         let name: String = first.chars().filter(|c| c.is_alphanumeric() || *c == '-' || *c == '_').collect();
-        self.name.set(if name.is_empty() { provider.name.clone() } else { name });
+        self.form(&provider, if name.is_empty() { provider.name.clone() } else { name });
+    }
+
+    /// An address was typed and taken: ask what it did not say.
+    fn connect(&mut self, address: Address) {
+        let mut options = Vec::new();
+        if address.user.is_none() {
+            let help = match address.kind {
+                address::Kind::Smb => "Left empty for a guest. With a domain: DOMAIN\\user",
+                address::Kind::Sftp => "Who to sign in as",
+                address::Kind::Ftp => "Left empty where the server lets anyone in",
+                address::Kind::WebDav => "Left empty if the server asks for none",
+            };
+            options.push(Question { name: "user".into(), help: help.into(), required: address.needs_user(), ..Question::default() });
+        }
+        if address.password.is_none() {
+            let help = match address.kind {
+                address::Kind::Sftp => "Left empty where a key of this machine's lets you in",
+                _ => "Left empty if there is none",
+            };
+            options.push(Question { name: "password".into(), help: help.into(), password: true, ..Question::default() });
+        }
+        let asked = Provider { name: address.kind.backend().into(), description: address.shown(), options };
+        let name = address.suggested_name(&self.taken);
+        self.chosen = None;
+        self.address = Some((address, asked.clone()));
+        self.form(&asked, name);
+        // The name is a suggestion that will mostly do: what is still to be typed comes first.
+        if !asked.options.is_empty() {
+            self.set_focus(1);
+        }
+    }
+
+    fn form(&mut self, provider: &Provider, name: String) {
+        self.name = Field::default();
+        self.name.hint = "A name for it".into();
+        self.name.set(name);
+        self.trouble = None;
         self.fields = provider
             .options
             .iter()
@@ -183,7 +244,7 @@ impl Setup {
     }
 
     fn kind(&self) -> String {
-        self.chosen.map(|i| self.providers[i].name.clone()).unwrap_or_default()
+        self.provider().map(|p| p.name.clone()).unwrap_or_default()
     }
 
     pub fn remote_name(&self) -> String {
@@ -198,7 +259,38 @@ impl Setup {
         }
     }
 
+    /// The form of an address: the address with what was typed for what it did not say.
+    fn submit_address(&mut self) -> Want {
+        let Some((mut address, asked)) = self.address.clone() else { return Want::Nothing };
+        let name = self.remote_name();
+        if !address::name_is_usable(&name) {
+            self.trouble = Some(address::NAME_RULE.into());
+            return Want::Nothing;
+        }
+        if self.taken.iter().any(|t| t.eq_ignore_ascii_case(&name)) {
+            self.trouble = Some(format!("There is a remote called {name} already: give this one another name."));
+            return Want::Nothing;
+        }
+        for (q, f) in asked.options.iter().zip(&self.fields) {
+            match q.name.as_str() {
+                "user" => address.set_user(&f.text),
+                // As typed, spaces and all.
+                _ => address.password = (!f.text.is_empty()).then(|| f.text.clone()),
+            }
+        }
+        if address.needs_user() && address.user.is_none() {
+            self.trouble = Some("User is needed.".into());
+            return Want::Nothing;
+        }
+        self.trouble = None;
+        self.step = Step::Waiting(format!("Connecting to {}\u{2026}", address.host));
+        Want::Connect { name, address }
+    }
+
     fn submit_form(&mut self) -> Want {
+        if self.address.is_some() {
+            return self.submit_address();
+        }
         let name = self.remote_name();
         if name.is_empty() || name.contains(':') || name.contains('/') {
             self.trouble = Some("The name may not be empty or have : or / in it.".into());
@@ -227,6 +319,7 @@ impl Setup {
             return match self.step {
                 Step::Form => {
                     self.step = Step::Choose;
+                    self.trouble = None;
                     Want::Nothing
                 }
                 _ => Want::Cancel,
@@ -240,8 +333,15 @@ impl Setup {
                     return Want::Nothing;
                 }
                 if let Some(row) = self.list.input(input) {
-                    if let Some(&index) = self.shown.get(row) {
-                        self.choose(index);
+                    match self.typed.clone() {
+                        // The one row an address has: connect to it.
+                        Some(Ok(address)) => self.connect(address),
+                        Some(Err(_)) => {}
+                        None => {
+                            if let Some(&index) = self.shown.get(row) {
+                                self.choose(index);
+                            }
+                        }
                     }
                 }
                 Want::Nothing
@@ -317,7 +417,7 @@ impl Setup {
     pub fn draw(&mut self, p: &mut Painter, gl: &Gl, area: Rect) {
         let mut all = area;
         let title = match &self.step {
-            Step::Form | Step::Asked { .. } | Step::Waiting(_) if self.chosen.is_some() => format!("Add {}", self.providers[self.chosen.unwrap()].description),
+            Step::Form | Step::Asked { .. } | Step::Waiting(_) if self.provider().is_some() => format!("Add {}", self.provider().unwrap().description),
             _ => "Add a remote".to_string(),
         };
         let mut head = all.take_top(Button::HEIGHT);
@@ -329,9 +429,12 @@ impl Setup {
         all.take_top(12.0);
         look::rule(p, gl, all.take_top(2.0));
         all.take_top(16.0);
-        let foot = all.take_bottom(theme::FOOTER_EM * 1.8);
+        // What went wrong is said whole, over as many lines as it takes: a line cut short at
+        // "...and that the server is on" is no help.
+        let lines = self.trouble.as_ref().map(|t| p.measure_left(gl, t, theme::FOOTER_EM, all.w).1).unwrap_or(0.0);
+        let foot = all.take_bottom((theme::FOOTER_EM * 1.8).max(lines + theme::FOOTER_EM * 0.6));
         if let Some(trouble) = &self.trouble {
-            p.label(gl, trouble, foot, theme::FOOTER_EM, look::trouble(), 0.0);
+            p.text_left(gl, trouble, foot.x, foot.y + (foot.h - lines) * 0.5, theme::FOOTER_EM, foot.w, look::trouble());
         }
         match &self.step {
             Step::Loading => look::waiting(p, gl, all, std::time::Instant::now() - std::time::Duration::from_millis(300)),
@@ -342,6 +445,19 @@ impl Setup {
             Step::Choose => {
                 self.filter.draw(p, gl, all.take_top(Field::HEIGHT));
                 all.take_top(14.0);
+                match &self.typed {
+                    Some(Ok(address)) => {
+                        let rows = [Row::with(format!("Connect to {}", address.shown()), address.kind.word()).icon(Icon::Server)];
+                        self.list.cursor = 0;
+                        self.list.draw(p, gl, all, &rows);
+                        return;
+                    }
+                    Some(Err(why)) => {
+                        look::message(p, gl, all, why, theme::ink_detail());
+                        return;
+                    }
+                    None => {}
+                }
                 let rows: Vec<Row> = self.shown.iter().map(|&i| Row::with(self.providers[i].description.clone(), self.providers[i].name.clone())).collect();
                 self.list.draw(p, gl, all, &rows);
                 if self.shown.is_empty() {
@@ -349,10 +465,11 @@ impl Setup {
                 }
             }
             Step::Form => {
-                let provider = self.providers[self.chosen.unwrap()].clone();
+                let provider = self.provider().unwrap().clone();
+                let by_address = self.address.is_some();
                 let go = Rect { x: all.right() - 260.0, w: 260.0, ..all.take_bottom(Button::HEIGHT) };
                 all.take_bottom(14.0);
-                self.go.draw(p, gl, go, "Set it up");
+                self.go.draw(p, gl, go, if by_address { "Connect" } else { "Set it up" });
                 p.clip(gl, all);
                 // The form scrolls to keep the field being typed in on show.
                 let row_h = 104.0;
@@ -369,7 +486,7 @@ impl Setup {
                     p.label(gl, &text.to_uppercase(), Rect::new(all.x, y, 300.0, 26.0), theme::FOOTER_EM * 0.82, theme::ink_hint(), 0.0);
                     p.label(gl, help, Rect::new(all.x + 220.0, y, width - 220.0, 26.0), theme::FOOTER_EM * 0.82, theme::ink_hint(), 0.0);
                 };
-                label(p, gl, y, "Name", "What it is called here, as in Name:folder/file");
+                label(p, gl, y, "Name", if by_address { "What it is called in the side list" } else { "What it is called here, as in Name:folder/file" });
                 self.name.draw(p, gl, Rect::new(all.x, y + 30.0, width, Field::HEIGHT));
                 y += row_h;
                 for (q, f) in provider.options.iter().zip(self.fields.iter_mut()) {
@@ -378,7 +495,7 @@ impl Setup {
                     y += row_h;
                 }
                 p.unclip(gl);
-                if provider.options.is_empty() {
+                if provider.options.is_empty() && !by_address {
                     look::message(p, gl, Rect { y: all.y + 140.0, h: 80.0, ..all }, "Nothing more is needed here: anything else is asked next, one question at a time.", theme::ink_detail());
                 }
             }
@@ -443,5 +560,77 @@ mod tests {
         assert_eq!(all[0].options.len(), 1);
         assert_eq!(all[0].options[0].short_help(), "OAuth Client Id");
         assert_eq!(nice("access_key_id"), "Access key id");
+    }
+
+    fn typed(setup: &mut Setup, text: &str) {
+        setup.filter.set(text.to_string());
+        setup.refilter();
+    }
+
+    /// The owner's case: a share the server does not announce, by its address.
+    #[test]
+    fn an_address_typed_where_kinds_are_searched_asks_only_what_it_did_not_say() {
+        let mut setup = Setup::new();
+        setup.taken = vec!["Drive".into(), "Secret".into()];
+        setup.loaded(providers(&serde_json::json!({"providers": [{"Name": "smb", "Description": "SMB / CIFS", "Options": []}]})));
+        // A kind's name is still a search.
+        typed(&mut setup, "smb");
+        assert!(setup.typed.is_none() && setup.shown.len() == 1);
+        // An address with a wrong shape says what is expected and connects to nothing.
+        typed(&mut setup, "smb://192.168.1.10");
+        assert!(matches!(&setup.typed, Some(Err(why)) if why.contains("smb://192.168.1.10/share")));
+        typed(&mut setup, "smb://192.168.1.10/secret$");
+        let Some(Ok(address)) = setup.typed.clone() else { panic!("not taken as an address") };
+        setup.connect(address);
+        assert!(matches!(setup.step, Step::Form));
+        // User and password are asked, the password hidden; the name is the share's, and not
+        // one there is already.
+        let asked = setup.provider().unwrap().clone();
+        assert_eq!(asked.description, "smb://192.168.1.10/secret$");
+        assert_eq!(asked.options.iter().map(|q| q.name.as_str()).collect::<Vec<_>>(), ["user", "password"]);
+        assert!(!setup.fields[0].secret && setup.fields[1].secret);
+        assert_eq!(setup.remote_name(), "secret 2");
+        assert_eq!(setup.focus, 1);
+        setup.fields[0].set("OFFICE\\me".to_string());
+        setup.fields[1].set(" p w ".to_string());
+        let Want::Connect { name, address } = setup.submit_form() else { panic!("did not connect") };
+        assert_eq!(name, "secret 2");
+        assert_eq!((address.domain.as_deref(), address.user.as_deref(), address.password.as_deref(), address.path.as_str()), (Some("OFFICE"), Some("me"), Some(" p w "), "secret$"));
+        assert!(matches!(&setup.step, Step::Waiting(what) if what == "Connecting to 192.168.1.10\u{2026}"));
+    }
+
+    #[test]
+    fn an_address_that_says_everything_asks_for_a_name_alone() {
+        let mut setup = Setup::new();
+        setup.taken = vec!["Films".into()];
+        setup.loaded(Vec::new());
+        typed(&mut setup, "smb://me:secret@nas/share/Films");
+        let Some(Ok(address)) = setup.typed.clone() else { panic!("not taken as an address") };
+        setup.connect(address);
+        assert!(setup.fields.is_empty() && setup.focus == 0);
+        // The password is in no title.
+        assert_eq!(setup.provider().unwrap().description, "smb://me@nas/share/Films");
+        // A name there is already, or one a remote cannot have, is refused before anything is tried.
+        setup.name.set("films".to_string());
+        assert!(matches!(setup.submit_form(), Want::Nothing) && setup.trouble.as_deref().is_some_and(|t| t.contains("already")));
+        setup.name.set("a:b".to_string());
+        assert!(matches!(setup.submit_form(), Want::Nothing) && setup.trouble.is_some());
+        setup.name.set("Films of the NAS".to_string());
+        assert!(matches!(setup.submit_form(), Want::Connect { name, address } if name == "Films of the NAS" && address.password.as_deref() == Some("secret")));
+    }
+
+    #[test]
+    fn a_guest_needs_no_user_and_an_ssh_server_does() {
+        let mut setup = Setup::new();
+        setup.loaded(Vec::new());
+        typed(&mut setup, "smb://nas/public");
+        let Some(Ok(address)) = setup.typed.clone() else { panic!() };
+        setup.connect(address);
+        assert!(matches!(setup.submit_form(), Want::Connect { address, .. } if address.user.is_none() && address.password.is_none()));
+        typed(&mut setup, "sftp://host/srv");
+        let Some(Ok(address)) = setup.typed.clone() else { panic!() };
+        setup.connect(address);
+        assert!(matches!(setup.submit_form(), Want::Nothing));
+        assert_eq!(setup.trouble.as_deref(), Some("User is needed."));
     }
 }

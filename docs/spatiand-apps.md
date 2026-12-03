@@ -1927,3 +1927,86 @@ SeekHead, as it does tags there: not tried, as no tool here writes one); WMA and
 type 0, which shows no cover, and a JPEG XL cover (not tried since this FFmpeg got libjxl's decoder, 2026-12-03); a song whose only cover
 is an attachment stream (a WebP in an MKA) has it on its tile but not while it plays, as the player plays
 streams and an attachment is none.
+
+## 2026-12-03: a remote added by its address
+
+The owner: "how can I add smb with share hidden.. usually I just say smb://ip/myshare". "Add remote" asked
+an SMB server's name, user and password and then listed the shares the server announces; a share it does not
+announce (`browseable = no`, or a name ending `$`) was nowhere, and there was nowhere to type one.
+
+**The screen.** Where the kinds are searched ("Find a kind, or type an address: smb://192.168.1.10/share"),
+anything with `://` in it, or beginning `\\`, is an address and not a search: the list becomes one row,
+"Connect to smb://192.168.1.10/share" with "SMB" at its right, or -- while the shape is wrong -- a sentence
+saying what is expected ("Which share? Write its name after the server, as in smb://192.168.1.10/share").
+Enter or a press on the row gives the form every kind has, titled "Add smb://192.168.1.10/share", asking
+only what the address did not say: **Name** ("What it is called in the side list": the share's or the last
+folder's name, or the server's, made one no remote has yet -- `secret$` is "secret", a second "secret 2"),
+**User** ("Left empty for a guest. With a domain: DOMAIN\user") and **Password** (dots as it is typed; "Left
+empty if there is none"). The button is "Connect". An address that says everything asks for the name alone.
+
+| Address | Is |
+|---|---|
+| `smb://[user[:password]@]host[:port]/share[/folder...]`, `cifs://`, `\\host\share\folder` | SMB. A share is needed. A domain is written with the user: `smb://OFFICE;me@host/share`, or `OFFICE\me` in the form. No user: `guest`. |
+| `sftp://user@host[:port][/folder]`, `ssh://` | SFTP. The folder is from the server's top; `/~/folder` and no folder at all are the user's own. A user is needed; no password where a key lets one in. |
+| `ftp://`, `ftps://`, `ftpes://` | FTP; `ftps` asks for TLS after connecting (what a server on 21 offers) and from the first byte on port 990. No user: anonymous. |
+| `dav://`, `davs://`, `webdav://`, `webdavs://` | WebDAV over http and https. |
+
+`http://` and `https://` are **not** taken: an http address is as often a page as a WebDAV server, and the
+list has a kind for a web server's files; the screen says "For a WebDAV server, write davs:// in place of
+https://". Anything in a user, a password or a folder's name may be written as it is or as `%XX`; the last
+`@` ends the password, so one with an `@` in it needs no escaping. An IPv6 number goes in square brackets.
+
+**Tried before it is kept.** "Connect" lists the share's (or folder's) top through the storage service
+with ten seconds to connect and one try (`_config` on the one call: rclone's own patience is a minute and
+ten tries). Only when that worked is the entry made, so a wrong address leaves no dead entry and there is no
+"add it anyway". What went wrong is said in the form's foot, over two lines if it needs them, in plain
+words (`Address::trouble`): "Cannot reach the server at 192.168.1.10. Is the address right, and the server
+on and on this network?", "No server called nas was found. ...", "The server did not take that user name
+and password.", "The server wants a user name and a password.", "There is no share called films on
+192.168.1.10.", "The server does not let me into films.", "There is no folder 2024 there.", "There is a
+remote called films already: give this one another name." Anything not recognised is passed on with the
+connection cut out of it.
+
+**What is kept: one entry.** rclone's `alias` kind with the whole connection as its target
+(`crates/spatiand-storage/src/address.rs`, `Address::target`, `Storage::add_address`):
+
+```
+[myshare]
+type = alias
+remote = :smb,host=192.168.1.10,user=me,pass=<obscured>:myshare/folder
+```
+
+An alias pointed at a second, helper remote would be two entries in the side list, and forgetting one would
+leave the other; a plain `smb` remote cannot say which share it opens in. This is one section of the
+remotes' file, every call to the service and its WebDAV go through it unchanged (rclone resolves the alias
+to the server's own file system, so nothing behaves as a wrapper), nothing in the Go service changed, and
+**Forget** (`config/delete`) removes all there is. Values that a `,` or `:` would end are in double quotes
+with their own doubled (rclone's `fs/fspath`); WebDAV's path is in its `url`, the others' after the last
+`:`. The **password** is kept as every remote's is: obscured by rclone (`core/obscure`, asked of the service
+over the loopback as `config/create` is given the others') in `~/.config/spatiand/apps/storage/remotes.conf`
+(0600, in a 0700 folder; shared with paired machines as the other remotes are). Obscured is not encrypted:
+it keeps a password from being read over a shoulder, no more -- the same as for a server set up kind by
+kind. It is in no log line, title or error: the address is shown without it (`Address::shown`, which is
+also its `Debug`), and the service's own words are cut (`scrub`).
+
+**What it says it is.** `Storage::remotes` gives such an entry the kind of its server (`address::kind_of`:
+an alias whose target begins `:smb,` is "smb"), so the side list draws the server icon and the foot says
+"SMB", as for a server set up kind by kind. An alias of a folder elsewhere is still "Folder".
+
+**Tried on deepmagpie.** `cargo test -p spatiand-storage -p spatishelf` (13 tests of the address: user,
+password as typed and escaped, port, IPv6, shares with spaces and `$`, folders, bad shapes, what is written
+for each kind, names, troubles; 3 of the screen). No SMB server could be run here without installing one
+(no Samba, no impacket), so **SMB was tried only as far as a server that is not there**: "Cannot reach the
+server at 127.0.0.1:4455", which shows the written connection is one rclone's SMB reads. The rest was tried
+against rclone's own SFTP, FTP and WebDAV servers on the loopback, with a password of `p@ss:w,rd "1"`,
+through `crates/spatiand-storage/examples/address.rs` (the calls SpatiShelf makes): added by address into a
+folder, listed, a file read, a file written, the entry there after the service restarted, forgotten; wrong
+password, no user, wrong folder and a taken name each said so and left no entry. In the snapshot room with
+a scratch home: the screen typed into, the refusal in its foot, an entry added by `sftp://` and opened in
+its folder with "SFTP" in the foot, its thumbnails (a PNG, a film's frame), the PNG opened in SpatiLoupe and
+the film played in SpatiReel from it, a file copied in and one out (`operations/copyfile`, `sync/copy`).
+
+**Not tried:** a real SMB server -- a hidden share actually opened, a wrong password and a wrong share as
+Samba or Windows answer them (the words for those are from go-smb2's own texts, read not seen), a guest, a
+domain; the Mac and the Beam Pro (SpatiShelf type-checks for Android; nothing here is one platform's); a
+real NAS.
