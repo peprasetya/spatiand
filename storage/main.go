@@ -306,6 +306,13 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "who are you?", http.StatusUnauthorized)
 		return
 	}
+	// The control calls are asked as Spatiand's own programs ask them: POSTed, as JSON. A page
+	// elsewhere can make a browser that knows the password send a GET or a form's POST here,
+	// but not JSON without the browser asking first, which this service never answers.
+	if (r.URL.Path == "/import" || strings.HasPrefix(r.URL.Path, "/rc/")) && !postedJSON(r) {
+		http.Error(w, "the control calls are POSTed as JSON", http.StatusMethodNotAllowed)
+		return
+	}
 	switch {
 	case r.URL.Path == "/ping":
 		io.WriteString(w, "spatiand-storage\n")
@@ -343,6 +350,7 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(status)
 		io.WriteString(w, out)
 	case strings.HasPrefix(r.URL.Path, "/dav/"):
+		w = &scriptless{ResponseWriter: w}
 		rest := strings.TrimPrefix(r.URL.Path, "/dav/")
 		remote, _, _ := strings.Cut(rest, "/")
 		if remote == "" {
@@ -363,6 +371,60 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+// postedJSON says whether a request is a POST of JSON, as every control call of Spatiand's own
+// programs is.
+func postedJSON(r *http.Request) bool {
+	kind, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";")
+	return r.Method == http.MethodPost && strings.EqualFold(strings.TrimSpace(kind), "application/json")
+}
+
+// scriptless is the network folder's answer as a browser must take it. A page kept on a remote
+// -- or an SVG, or XML -- opened in a browser by its address here, which carries this service's
+// password, was this service's own: its script could make the control calls (/rc/) and read
+// every remote's settings, or copy anything anywhere in the home folder. Now a file a browser
+// runs script in comes sandboxed -- no script, and an origin of its own, not this service's --
+// and nothing is taken for what it is not: a browser is told not to guess a file's kind.
+// Nothing changes for what reads files and runs nothing: FFmpeg, Spatiand's applications, a
+// native file manager.
+type scriptless struct {
+	http.ResponseWriter
+	marked bool
+}
+
+func (s *scriptless) WriteHeader(code int) {
+	s.mark()
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func (s *scriptless) Write(b []byte) (int, error) {
+	s.mark()
+	return s.ResponseWriter.Write(b)
+}
+
+func (s *scriptless) mark() {
+	if s.marked {
+		return
+	}
+	s.marked = true
+	h := s.Header()
+	h.Set("X-Content-Type-Options", "nosniff")
+	if runsScript(h.Get("Content-Type")) {
+		h.Set("Content-Security-Policy", "sandbox")
+	}
+}
+
+// runsScript says whether a browser runs script in a document of this kind: a page, XHTML, SVG,
+// XML (with its style sheets), a page saved whole (MHTML). A PDF is left to the browser's own
+// viewer, which a sandbox would stop.
+func runsScript(contentType string) bool {
+	kind, _, _ := strings.Cut(contentType, ";")
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "text/html", "application/xhtml+xml", "image/svg+xml", "text/xml", "application/xml", "text/xsl", "application/xslt+xml", "multipart/related", "message/rfc822", "application/x-mimearchive", "":
+		return true
+	}
+	return false
 }
 
 // The top of the network folder: each remote, as a folder.

@@ -400,7 +400,8 @@ impl Storage {
 
     /// Copy the user's own rclone remotes in. Returns their names.
     pub fn import(&self) -> Result<Vec<String>, String> {
-        let response = agent().get(&format!("{}/import", self.base())).header("Authorization", &self.auth()).call().map_err(|e| words(&e))?;
+        // POSTed as JSON, as every control call is: the service takes nothing else for them.
+        let response = agent().post(&format!("{}/import", self.base())).header("Authorization", &self.auth()).send_json(json!({})).map_err(|e| words(&e))?;
         let answer: Value = json_of(response).map_err(|e| words(&e))?;
         Ok(answer.get("copied").and_then(|c| c.as_array()).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default())
     }
