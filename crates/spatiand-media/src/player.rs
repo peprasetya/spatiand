@@ -522,15 +522,30 @@ unsafe fn android_decoder(stream: *mut ffi::AVStream) -> Option<(*const ffi::AVC
     }
 }
 
+/// The decoder a film's stream of this codec is played with: the one FFmpeg names first for it,
+/// **but for AV1 FFmpeg's own, "av1"**, which decodes only on the hardware. Spatiand's FFmpeg
+/// carries dav1d for AV1 still pictures (2026-12-03) and names it first; a film in AV1 is not
+/// decoded on the processor (the owner's choice, 2026-10-22), so it is not asked for by its
+/// codec. A still picture -- [`still`](crate::still), a [`cover`](crate::cover) -- is.
+pub(crate) unsafe fn film_decoder(id: ffi::AVCodecID) -> *const ffi::AVCodec {
+    if id == ffi::AV_CODEC_ID_AV1 {
+        return ffi::avcodec_find_decoder_by_name(c"av1".as_ptr());
+    }
+    ffi::avcodec_find_decoder(id)
+}
+
 unsafe fn open_decoder(stream: *mut ffi::AVStream, hardware: bool) -> Result<(Decoder, bool), String> {
     let parameters = (*stream).codecpar;
+    // A song's cover is a picture, and is decoded as its tile is; anything else is played.
+    let cover = (*stream).disposition & ffi::AV_DISPOSITION_ATTACHED_PIC as c_int != 0;
+    let find = |id| if cover { ffi::avcodec_find_decoder(id) } else { film_decoder(id) };
     // On Android the hardware is a decoder of its own, not a mode of FFmpeg's.
     #[cfg(target_os = "android")]
     let android = if hardware && (*parameters).codec_type == ffi::AVMEDIA_TYPE_VIDEO { android_decoder(stream) } else { None };
     #[cfg(target_os = "android")]
-    let codec = android.as_ref().map_or_else(|| ffi::avcodec_find_decoder((*parameters).codec_id), |(codec, _)| *codec);
+    let codec = android.as_ref().map_or_else(|| find((*parameters).codec_id), |(codec, _)| *codec);
     #[cfg(not(target_os = "android"))]
-    let codec = ffi::avcodec_find_decoder((*parameters).codec_id);
+    let codec = find((*parameters).codec_id);
     if codec.is_null() {
         return Err("FFmpeg has no decoder for this".into());
     }
@@ -2187,6 +2202,25 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A film in AV1 is given FFmpeg's own decoder, which decodes on the hardware alone, and
+    /// never dav1d, whichever FFmpeg names first; a still picture may be given dav1d.
+    #[test]
+    fn a_film_in_av1_is_not_given_the_software_decoder() {
+        unsafe {
+            let film = film_decoder(ffi::AV_CODEC_ID_AV1);
+            if !film.is_null() {
+                assert_eq!(CStr::from_ptr((*film).name).to_str(), Ok("av1"));
+            }
+            // Where FFmpeg carries dav1d it names it first: the trap this guards.
+            if !ffi::avcodec_find_decoder_by_name(c"libdav1d".as_ptr()).is_null() {
+                assert_eq!(CStr::from_ptr((*ffi::avcodec_find_decoder(ffi::AV_CODEC_ID_AV1)).name).to_str(), Ok("libdav1d"));
+                assert!(!film.is_null(), "Spatiand's FFmpeg has both");
+            }
+            // Every other codec as FFmpeg names it.
+            assert_eq!(film_decoder(ffi::AV_CODEC_ID_HEVC), ffi::avcodec_find_decoder(ffi::AV_CODEC_ID_HEVC));
+        }
+    }
 
     fn landed(target: f64) -> Landed {
         Landed { target, back: 1.0, passed: 0 }

@@ -91,6 +91,7 @@ cp "$FF/share/libjxl/LICENSE" $OUT/assets/licences/libjxl-LICENSE.txt
 cp "$FF/share/libjxl/PATENTS" $OUT/assets/licences/libjxl-PATENTS.txt
 cp "$FF/share/highway/LICENSE" $OUT/assets/licences/highway-LICENSE.txt
 cp "$FF/share/brotli/LICENSE" $OUT/assets/licences/brotli-LICENSE.txt
+cp "$FF/share/dav1d/LICENSE" $OUT/assets/licences/dav1d-LICENSE.txt
 # SpatiMesh as on the Deck: Chromium's Linux browser built for Android's libc (third_party/chromium,
 # CHROMIUM_TARGET=android, its package step: spatimesh-android.tar.gz, unpacked), when it has been.
 # Its resources and launcher go in the assets, for the app to unpack (MainActivity.unpackSpatiMesh);

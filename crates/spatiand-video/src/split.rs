@@ -34,7 +34,7 @@ impl Units {
             }
             // The parser needs a context to keep its own state in; it is never opened, and
             // nothing is decoded through it.
-            let ctx = ffi::avcodec_alloc_context3(ffi::avcodec_find_decoder(id));
+            let ctx = ffi::avcodec_alloc_context3(crate::decode::decoder_of(codec));
             Ok(Units { parser, ctx })
         }
     }

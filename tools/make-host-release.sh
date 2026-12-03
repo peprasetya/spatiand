@@ -180,6 +180,7 @@ if [ -f "$FFMPEG/share/libjxl/LICENSE" ]; then
     cp "$FFMPEG/share/highway/LICENSE" "$P/licences/highway-LICENSE.txt"
     cp "$FFMPEG/share/brotli/LICENSE" "$P/licences/brotli-LICENSE.txt"
 fi
+[ ! -f "$FFMPEG/share/dav1d/LICENSE" ] || cp "$FFMPEG/share/dav1d/LICENSE" "$P/licences/dav1d-LICENSE.txt"
 "$CARGO_HOME/bin/cargo" metadata --format-version 1 --locked --filter-platform x86_64-unknown-linux-gnu >"$TARGET/metadata.json"
 python3 -I tools/release-licences.py rust "$TARGET/metadata.json" $PACKAGES \
     --list "$TARGET/rust-crates.list" --texts "$P/licences/rust-crates.txt"
@@ -199,7 +200,8 @@ FFmpeg $FFMPEG_VERSION -- spatiand-host/lib/libav*.so.*, libsw*.so.*
     build of FFmpeg. Inside them, BoringSSL (Apache 2.0 and others: licences/BoringSSL-LICENSE.txt)
     and, where licences/bzip2-LICENSE.txt is present, bzip2; where licences/libjxl-LICENSE.txt
     is, libjxl's decoder (BSD 3-clause, with libjxl-PATENTS.txt) with Highway (BSD 3-clause:
-    highway-LICENSE.txt) and Brotli's decoder (MIT: brotli-LICENSE.txt).
+    highway-LICENSE.txt) and Brotli's decoder (MIT: brotli-LICENSE.txt); where
+    licences/dav1d-LICENSE.txt is, dav1d (BSD 2-clause).
 
 Libraries of $ROOT_NAME -- spatiand-host/lib/fallback/
     Used only on a computer that has not got its own (spatiand-host.sh says how). Unchanged, as

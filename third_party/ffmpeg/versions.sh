@@ -30,6 +30,18 @@ BROTLI_URL=https://github.com/google/brotli/archive/refs/tags/v$BROTLI_VERSION.t
 SKCMS_REVISION=96d9171c94b937a1b5f0293de7309ac16311b722
 SKCMS_SHA=9bb4b5bba0b7c04f6c2bce9ff713d61e23c9a20c4945161ae16290498ad74627
 SKCMS_URL=https://github.com/google/skcms/archive/$SKCMS_REVISION.tar.gz
+# AV1 **in still pictures** (AVIF; the owner, 2026-12-03: "Okay, then it add for still picture"):
+# dav1d, VideoLAN's decoder, built here from its own release and put inside libavcodec, on every
+# platform alike. BSD 2-clause. Films are not played with it (build.sh's head says how that holds).
+DAV1D_VERSION=1.5.5
+DAV1D_SHA=ca96b1d0ba3f01f55de7231d775892b64994ba061aaeeaaa4f662a390b3abf9e
+DAV1D_URL=https://downloads.videolan.org/pub/videolan/dav1d/$DAV1D_VERSION/dav1d-$DAV1D_VERSION.tar.xz
+# Meson, which dav1d is built with: a tool of the build alone, run from its own release by the
+# machine's python3 (3.10 or later) so that no machine needs one installed, and nothing of it is
+# in what is built. Apache 2.0. MESON=<a meson of the machine's> builds with that one instead.
+MESON_VERSION=1.12.1
+MESON_SHA=ab0a6ca09f8ef70c564c8241fb5a23957886a0b53fb58412b5e07eaf07dba743
+MESON_URL=https://github.com/mesonbuild/meson/releases/download/$MESON_VERSION/meson-$MESON_VERSION.tar.gz
 # TLS for FFmpeg's own https (streaming playlists): BoringSSL, the one SpatiMesh's Chromium carries,
 # read from that Chromium's own source so that Spatiand has one TLS library's source, at whatever
 # revision that Chromium pins (the month's: the build's stamp names it). Its checkout in the tree

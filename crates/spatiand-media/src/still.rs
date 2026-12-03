@@ -371,6 +371,10 @@ unsafe fn from_open<T: Sample>(format: *mut ffi::AVFormatContext, width: Option<
         return None;
     }
     let stream = *(*format).streams.add(index as usize);
+    // The decoder FFmpeg names first for the codec, which for AV1 is dav1d, on the processor:
+    // a picture -- an AVIF, or the one frame a film's tile is -- is decoded so wherever it is,
+    // with no hardware asked (the owner, 2026-12-03). A film that is played is not
+    // (`player::film_decoder`).
     let codec = ffi::avcodec_find_decoder((*(*stream).codecpar).codec_id);
     if codec.is_null() {
         return None;

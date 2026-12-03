@@ -144,6 +144,20 @@ impl Drop for Picture {
     }
 }
 
+/// FFmpeg's decoder for a stream of `codec` **that decodes on the GPU**: the one it names first
+/// for H.264 and HEVC, and for AV1 its own, "av1", by name. Spatiand's FFmpeg carries dav1d for
+/// AV1 still pictures (2026-12-03) and names it first for the codec; it decodes on the processor
+/// and takes no VA-API device, and a stream is not decoded so (the owner's choice, 2026-10-22).
+pub(crate) fn decoder_of(codec: Codec) -> *const ffi::AVCodec {
+    unsafe {
+        match codec {
+            Codec::H264 => ffi::avcodec_find_decoder(ffi::AV_CODEC_ID_H264),
+            Codec::H265 => ffi::avcodec_find_decoder(ffi::AV_CODEC_ID_HEVC),
+            Codec::Av1 => ffi::avcodec_find_decoder_by_name(c"av1".as_ptr()),
+        }
+    }
+}
+
 /// Decodes one window's stream.
 pub struct Decoder {
     ctx: *mut ffi::AVCodecContext,
@@ -173,12 +187,7 @@ impl Decoder {
                 return Err(fail(&format!("could not open {node} for VA-API"), r));
             }
 
-            let id = match codec {
-                Codec::H264 => ffi::AV_CODEC_ID_H264,
-                Codec::H265 => ffi::AV_CODEC_ID_HEVC,
-                Codec::Av1 => ffi::AV_CODEC_ID_AV1,
-            };
-            let decoder = ffi::avcodec_find_decoder(id);
+            let decoder = decoder_of(codec);
             if decoder.is_null() {
                 return Err(VideoError(format!(
                     "this libavcodec cannot decode {}",
@@ -348,4 +357,18 @@ unsafe extern "C" fn pick_vaapi(
     }
     log::error!("this stream cannot be decoded on the GPU here");
     ffi::AV_PIX_FMT_NONE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stream_in_av1_is_not_given_the_software_decoder() {
+        let decoder = decoder_of(Codec::Av1);
+        if !decoder.is_null() {
+            assert_eq!(unsafe { CStr::from_ptr((*decoder).name) }.to_str(), Ok("av1"));
+        }
+        assert!(!decoder_of(Codec::H264).is_null() && !decoder_of(Codec::H265).is_null());
+    }
 }

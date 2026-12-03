@@ -51,9 +51,10 @@ linux() {
 
 android() {
     apt_update_once
-    # CMake for the BoringSSL and the libjxl that android/build.sh builds into FFmpeg for Android.
+    # CMake for the BoringSSL and the libjxl that android/build.sh builds into FFmpeg for Android;
+    # ninja and python3 (3.10 or later) for the Meson that builds its dav1d.
     $SUDO apt-get install -y -qq --no-install-recommends \
-        build-essential pkg-config clang curl ca-certificates unzip git make cmake openjdk-17-jdk-headless
+        build-essential pkg-config clang curl ca-certificates unzip git make cmake ninja-build python3 xz-utils openjdk-17-jdk-headless
     boringssl
     rust
     rustup target add aarch64-linux-android
@@ -119,7 +120,7 @@ boringssl() {
 ffmpeg() {
     apt_update_once
     $SUDO apt-get install -y -qq --no-install-recommends build-essential pkg-config nasm curl xz-utils \
-        git cmake ninja-build libopus-dev libva-dev libdrm-dev zlib1g-dev
+        git cmake ninja-build python3 libopus-dev libva-dev libdrm-dev zlib1g-dev
     boringssl
     third_party/ffmpeg/build.sh linux
     prefix="$(pwd)/third_party/ffmpeg/out/linux"

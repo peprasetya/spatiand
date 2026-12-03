@@ -182,6 +182,7 @@ cp "$FFMPEG/share/libjxl/LICENSE" "$P/licences/libjxl-LICENSE.txt"
 cp "$FFMPEG/share/libjxl/PATENTS" "$P/licences/libjxl-PATENTS.txt"
 cp "$FFMPEG/share/highway/LICENSE" "$P/licences/highway-LICENSE.txt"
 cp "$FFMPEG/share/brotli/LICENSE" "$P/licences/brotli-LICENSE.txt"
+cp "$FFMPEG/share/dav1d/LICENSE" "$P/licences/dav1d-LICENSE.txt"
 cp third_party/chromium/patches/base/COPYING "$P/licences/COPYING.GPLv3"
 "$CARGO" metadata --format-version 1 --locked --filter-platform x86_64-unknown-linux-gnu >"$TARGET/metadata.json"
 python3 -I tools/release-licences.py rust "$TARGET/metadata.json" $PACKAGES \
@@ -223,6 +224,9 @@ libjxl $JXL_VERSION, its decoder -- inside libavcodec.so.*, for JPEG XL pictures
     Highway $HIGHWAY_VERSION -- BSD 3-clause, of the two licences it is offered under
         (licences/highway-LICENSE.txt). $HIGHWAY_URL
     Brotli $BROTLI_VERSION, its decoder -- MIT (licences/brotli-LICENSE.txt). $BROTLI_URL
+
+dav1d $DAV1D_VERSION -- inside libavcodec.so.*, for AV1 still pictures (AVIF); no film is played with it
+    BSD 2-clause (licences/dav1d-LICENSE.txt). $DAV1D_URL
 
 BoringSSL -- inside FFmpeg's libraries (libavformat.so.*, libavutil.so.*), for its https
     Apache 2.0 (licences/BoringSSL-LICENSE.txt). SpatiMesh's own, built from commit

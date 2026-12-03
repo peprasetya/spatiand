@@ -760,9 +760,6 @@ mod tests {
     fn a_ten_bit_heic_or_avif_or_a_sixteen_bit_jpeg_xl_is_copied_as_a_sixteen_bit_png() {
         let dir = folder("deepcopies");
         for name in ["ramp10.heic", "ramp10.avif", "ramp16.jxl", "hdr10.avif"] {
-            if !crate::save::pictures::read_here(name) {
-                continue;
-            }
             // Each in a folder of its own: two are "ramp10 (edited).png".
             let own = dir.join(name.replace('.', "-"));
             std::fs::create_dir_all(&own).unwrap();

@@ -1,8 +1,13 @@
 #!/bin/sh
 # FFmpeg as Spatiand ships it: one version on every platform (versions.sh), built here from
-# FFmpeg's own release, with each platform's hardware decoder. **No software AV1** (dav1d): AV1
-# is played where the hardware decodes it -- FFmpeg's own AV1 decoder hands it to the hardware --
-# and not on the processor where it does not (the owner's choice, 2026-10-22).
+# FFmpeg's own release, with each platform's hardware decoder. **No software AV1 for video;
+# stills by dav1d.** A film in AV1 is played where the hardware decodes it -- FFmpeg's own AV1
+# decoder ("av1") hands it to the hardware -- and not on the processor where it does not (the
+# owner's choice, 2026-10-22). An AV1 still picture (AVIF) is decoded by dav1d, inside libavcodec
+# (the owner, 2026-12-03). **With dav1d in it, FFmpeg's avcodec_find_decoder gives libdav1d for
+# AV1 before its own decoder**: whatever plays video names "av1" (spatiand-media's
+# player::film_decoder, spatiand-video's decode::decoder_of, SpatiMesh's SpatiandVideoDecoder),
+# and only what makes a picture takes what avcodec_find_decoder gives.
 #
 #   third_party/ffmpeg/build.sh mac|android|linux      (linux: the Deck, and CI)
 #
@@ -15,10 +20,12 @@
 # libraries with its names hidden there: nothing is needed beside FFmpeg for it, and it meets no
 # other TLS library in a process -- the BoringSSL inside SpatiMesh, the Deck's OpenSSL.
 #
-# **bzip2** (Matroska tracks packed with it) inside libavformat and **JPEG XL** pictures by
-# **libjxl's decoder** (with Highway and Brotli, which it is made of) inside libavcodec, each
-# built here from its own release (versions.sh), static, its names hidden, as BoringSSL is:
-# nothing new beside FFmpeg, on every platform alike. No JPEG XL encoder: Spatiand writes none.
+# **bzip2** (Matroska tracks packed with it) inside libavformat, and inside libavcodec **JPEG XL**
+# pictures by **libjxl's decoder** (with Highway and Brotli, which it is made of) and AV1 stills
+# by **dav1d**, each built here from its own release (versions.sh), static, its names hidden, as
+# BoringSSL is: nothing new beside FFmpeg, on every platform alike. No JPEG XL encoder: Spatiand
+# writes none. The build needs CMake (BoringSSL, libjxl), ninja and python3 3.10 or later (Meson,
+# fetched here, for dav1d), and on x86 nasm (FFmpeg's and dav1d's assembly).
 #
 # Lands in third_party/ffmpeg/out/<platform>: include/ and lib/pkgconfig/ for the bindings,
 # lib/ for the app, share/<library>/LICENSE for the licences. FFmpeg's source is kept in src/, so a
@@ -40,14 +47,26 @@ fetch() { # name url
     [ -d "$src/$1" ] || mv "$part/$1" "$src/$1"
     rm -rf "$part"
 }
-# A release's .tar.gz, checked against versions.sh's checksum and unpacked into a folder of $part.
+# A release's archive, checked against versions.sh's checksum and unpacked into a folder of $part.
 checked() { # name, url, checksum, folder
-    curl -fsSL --speed-limit 1024 --speed-time 60 -o "$part/$1.tar.gz" "$2"
+    curl -fsSL --speed-limit 1024 --speed-time 60 -o "$part/$1.tar" "$2"
     # sha256sum where there is one (the Deck's build container has no shasum on its path), shasum on the Mac.
-    if command -v sha256sum >/dev/null 2>&1; then sum=$(sha256sum "$part/$1.tar.gz"); else sum=$(shasum -a 256 "$part/$1.tar.gz"); fi
+    if command -v sha256sum >/dev/null 2>&1; then sum=$(sha256sum "$part/$1.tar"); else sum=$(shasum -a 256 "$part/$1.tar"); fi
     [ "${sum%% *}" = "$3" ] || { echo "$1: checksum mismatch" >&2; rm -rf "$part"; exit 1; }
     mkdir -p "$4"
-    tar -xzf "$part/$1.tar.gz" -C "$4"
+    tar -xf "$part/$1.tar" -C "$4"
+}
+# One that unpacks into a folder of its own name: dav1d's source, and Meson.
+fetch_whole() { # folder, url, checksum
+    [ -d "$src/$1" ] && return
+    part=$(mktemp -d "$src/.fetch.XXXXXX")
+    checked "${1%%-*}" "$2" "$3" "$part"
+    [ -d "$src/$1" ] || mv "$part/$1" "$src/$1"
+    rm -rf "$part"
+}
+fetch_dav1d() {
+    fetch_whole "dav1d-$DAV1D_VERSION" "$DAV1D_URL" "$DAV1D_SHA"
+    [ -n "${MESON:-}" ] || fetch_whole "meson-$MESON_VERSION" "$MESON_URL" "$MESON_SHA"
 }
 # bzip2's source.
 fetch_bzip2() {
@@ -84,6 +103,7 @@ if [ "${1:-}" = fetch ]; then
     fetch "ffmpeg-$FFMPEG_VERSION" "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz"
     fetch_bzip2
     fetch_jxl
+    fetch_dav1d
     exit 0
 fi
 platform=${1:?mac, android, linux or fetch}
@@ -98,7 +118,7 @@ fi
 boringssl=$(git -C "$BORINGSSL_SRC" rev-parse HEAD)
 [ -z "$(git -C "$BORINGSSL_SRC" status --porcelain --untracked-files=no)" ] ||
     boringssl="$boringssl+$(git -C "$BORINGSSL_SRC" diff HEAD | cksum | cut -d' ' -f1)"
-stamp="ffmpeg $FFMPEG_VERSION boringssl $boringssl bzip2 $BZIP2_VERSION jxl $JXL_VERSION highway $HIGHWAY_VERSION brotli $BROTLI_VERSION"
+stamp="ffmpeg $FFMPEG_VERSION boringssl $boringssl bzip2 $BZIP2_VERSION jxl $JXL_VERSION highway $HIGHWAY_VERSION brotli $BROTLI_VERSION dav1d $DAV1D_VERSION"
 # For Android, also the NDK it is built with (android/ndk.sh): another one is a rebuild.
 if [ "$platform" = android ]; then
     . "$here/../../android/ndk.sh"
@@ -108,12 +128,22 @@ if [ -f "$out/.version" ] && [ "$(cat "$out/.version")" = "$stamp" ]; then
     exit 0
 fi
 command -v cmake >/dev/null || { echo "BoringSSL and libjxl are built with CMake (3.22 or later): none on the PATH" >&2; exit 1; }
+command -v ninja >/dev/null || { echo "dav1d is built with Meson, which builds with ninja: none on the PATH" >&2; exit 1; }
+# Meson: the one fetched here, by the machine's python3, or the one MESON names.
+if [ -n "${MESON:-}" ]; then
+    meson=$MESON
+else
+    python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null ||
+        { echo "Meson $MESON_VERSION (for dav1d) needs python3 3.10 or later: none on the PATH (or MESON=<a meson of the machine's>)" >&2; exit 1; }
+    meson="python3 $src/meson-$MESON_VERSION/meson.py"
+fi
 mkdir -p "$src"
 jobs=$( (sysctl -n hw.ncpu || nproc) 2>/dev/null )
 
 fetch "ffmpeg-$FFMPEG_VERSION" "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz"
 fetch_bzip2
 fetch_jxl
+fetch_dav1d
 
 rm -rf "$out"
 mkdir -p "$out"
@@ -206,6 +236,28 @@ EOF
 }
 jxl="--enable-libjxl --disable-encoder=libjxl,libjxl_anim"
 
+# dav1d's library alone, by its own Meson build: static, position-independent, its names hidden
+# (its own build hides all but its API, and DAV1D_API= hides that too: on the Mac nothing else
+# would), to go inside libavcodec. With its assembly: nasm on x86, the compiler's own on ARM.
+# Nothing of it is installed: FFmpeg's configure asks pkg-config for dav1d and is told of the
+# archive where it was built.
+build_dav1d() { # the platform's C flags, [Meson arguments for the platform]
+    flags=$1; shift
+    $meson setup "$build/dav1d" "$src/dav1d-$DAV1D_VERSION" --buildtype=release --default-library=static \
+        -Db_staticpic=true -Denable_tools=false -Denable_tests=false -Denable_examples=false \
+        -Denable_docs=false -Dc_args="-DDAV1D_API= $flags" "$@"
+    ninja -C "$build/dav1d" -j "$jobs"
+    mkdir -p "$build/pkgconfig"
+    cat > "$build/pkgconfig/dav1d.pc" <<EOF
+Name: dav1d
+Description: dav1d, for AV1 still pictures
+Version: $DAV1D_VERSION
+Cflags: -I$src/dav1d-$DAV1D_VERSION/include -I$build/dav1d/include/dav1d -I$build/dav1d/include -DDAV1D_API=
+Libs: -L$build/dav1d/src -ldav1d -lm
+EOF
+}
+dav1d="--enable-libdav1d"
+
 case $platform in
 mac)
     min=14.0
@@ -215,9 +267,10 @@ mac)
     openssl_pc -lc++
     build_bzip2 cc ar $flags
     build_jxl -lc++ -DCMAKE_OSX_DEPLOYMENT_TARGET=$min -DCMAKE_OSX_ARCHITECTURES="$(uname -m)"
+    build_dav1d "$flags" -Dc_link_args="$flags"
     (cd "$src/ffmpeg-$FFMPEG_VERSION" && make distclean >/dev/null 2>&1 || true)
     (cd "$build" && PKG_CONFIG_PATH="$build/pkgconfig" "$src/ffmpeg-$FFMPEG_VERSION/configure" $common \
-        --enable-videotoolbox --enable-audiotoolbox $bzip2 $jxl --enable-iconv \
+        --enable-videotoolbox --enable-audiotoolbox $bzip2 $jxl $dav1d --enable-iconv \
         --install-name-dir=@rpath \
         --extra-cflags="$flags" --extra-ldflags="$flags -Wl,-rpath,@loader_path" --extra-libs=-liconv)
     ;;
@@ -235,12 +288,25 @@ android)
     build_bzip2 "$TOOLS/aarch64-linux-android$API-clang" "$TOOLS/llvm-ar"
     build_jxl "-lc++_static -lc++abi" -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
         -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-$API
+    # Meson is told of another system's compiler in a file.
+    cat > "$build/android.meson" <<EOF
+[binaries]
+c = '$TOOLS/aarch64-linux-android$API-clang'
+ar = '$TOOLS/llvm-ar'
+strip = '$TOOLS/llvm-strip'
+[host_machine]
+system = 'android'
+cpu_family = 'aarch64'
+cpu = 'aarch64'
+endian = 'little'
+EOF
+    build_dav1d "" --cross-file "$build/android.meson"
     (cd "$build" && PKG_CONFIG_PATH="$build/pkgconfig" PKG_CONFIG_LIBDIR="$build/pkgconfig" "$src/ffmpeg-$FFMPEG_VERSION/configure" $common \
         --target-os=android --arch=aarch64 --cpu=armv8-a --enable-cross-compile \
         --cc="$TOOLS/aarch64-linux-android$API-clang" --cxx="$TOOLS/aarch64-linux-android$API-clang++" \
         --ar="$TOOLS/llvm-ar" --nm="$TOOLS/llvm-nm" --ranlib="$TOOLS/llvm-ranlib" --strip="$TOOLS/llvm-strip" \
         --sysroot="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/sysroot" --pkg-config=pkg-config \
-        --enable-jni --enable-mediacodec $bzip2 $jxl \
+        --enable-jni --enable-mediacodec $bzip2 $jxl $dav1d \
         --extra-ldflags="-Wl,-z,max-page-size=16384 -Wl,--exclude-libs,ALL")
     ;;
 linux)
@@ -258,8 +324,9 @@ linux)
     openssl_pc -lstdc++
     build_bzip2 "${CC:-cc}" ar
     build_jxl -lstdc++
+    build_dav1d ""
     (cd "$build" && PKG_CONFIG_PATH="$build/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" "$src/ffmpeg-$FFMPEG_VERSION/configure" $common \
-        --enable-vaapi --enable-libdrm $bzip2 $jxl --enable-libopus \
+        --enable-vaapi --enable-libdrm $bzip2 $jxl $dav1d --enable-libopus \
         --extra-ldflags=-Wl,--exclude-libs,ALL)
     # No search path in the libraries themselves ($ORIGIN does not survive configure and make
     # alike on every shell): a program finds them by its own, set as DT_RPATH, which -- unlike
@@ -284,6 +351,9 @@ grep -qF -- "-L$build/jxl/lib " "$build/ffbuild/config.mak" && grep -q '^#define
     && grep -q '^#define CONFIG_LIBJXL_ENCODER 0' "$build/config_components.h" \
     && grep -q '^#define CONFIG_LIBJXL_ANIM_ENCODER 0' "$build/config_components.h" \
     || { echo "FFmpeg was configured without the libjxl decoder built here, or with its encoder; refusing" >&2; exit 1; }
+# And dav1d: the one built here.
+grep -qF -- "-L$build/dav1d/src " "$build/ffbuild/config.mak" && grep -q '^#define CONFIG_LIBDAV1D_DECODER 1' "$build/config_components.h" \
+    || { echo "FFmpeg was configured without the dav1d built here; refusing" >&2; exit 1; }
 make -C "$build" -j"$jobs"
 make -C "$build" install
 # And if a name of BoringSSL's is ever exported from FFmpeg's libraries, where it could meet
@@ -298,15 +368,15 @@ if exported | grep -E ' _?(SSL|BIO|EVP|X509|PEM|ASN1|RAND|ERR|BN|EC|RSA|CRYPTO|O
     echo "BoringSSL's names are exported from FFmpeg's libraries; refusing" >&2
     exit 1
 fi
-# Nor a name of libjxl's, Highway's or Brotli's, which another copy of them in a process (a
+# Nor a name of libjxl's, Highway's, Brotli's or dav1d's, which another copy of them in a process (a
 # desktop's own libjxl, loaded by its picture plugins) would meet; nor a library of theirs
 # asked for beside FFmpeg.
-if exported | grep -E ' _?(Jxl|Brotli|_Z[A-Za-z0-9_]*(3hwy|3jxl|5jpegxl))'; then
-    echo "libjxl's, Highway's or Brotli's names are exported from FFmpeg's libraries; refusing" >&2
+if exported | grep -E ' _?(Jxl|Brotli|dav1d_|_Z[A-Za-z0-9_]*(3hwy|3jxl|5jpegxl))'; then
+    echo "libjxl's, Highway's, Brotli's or dav1d's names are exported from FFmpeg's libraries; refusing" >&2
     exit 1
 fi
-if needed | grep -iE 'jxl|brotli|hwy|highway'; then
-    echo "FFmpeg's libraries ask for a libjxl, Brotli or Highway beside them; refusing" >&2
+if needed | grep -iE 'jxl|brotli|hwy|highway|dav1d'; then
+    echo "FFmpeg's libraries ask for a libjxl, Brotli, Highway or dav1d beside them; refusing" >&2
     exit 1
 fi
 mkdir -p "$out/share/boringssl"
@@ -317,5 +387,7 @@ mkdir -p "$out/share/libjxl" "$out/share/highway" "$out/share/brotli"
 cp "$jxl_src/LICENSE" "$jxl_src/PATENTS" "$out/share/libjxl/"
 cp "$jxl_src/third_party/highway/LICENSE-BSD3" "$out/share/highway/LICENSE"
 cp "$jxl_src/third_party/brotli/LICENSE" "$out/share/brotli/LICENSE"
+mkdir -p "$out/share/dav1d"
+cp "$src/dav1d-$DAV1D_VERSION/COPYING" "$out/share/dav1d/LICENSE"
 echo "$stamp" > "$out/.version"
 echo "$stamp for $platform in $out"
