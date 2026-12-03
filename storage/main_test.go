@@ -16,12 +16,15 @@ func TestTheNetworkFolderServesNothingThatRunsScript(t *testing.T) {
 		"application/xhtml+xml":     true,
 		"image/svg+xml":             true,
 		"text/xml":                  true,
+		"application/atom+xml":      true,
+		"application/rss+xml":       true,
 		"multipart/related":         true,
 		"":                          true,
+		"image/jpeg":                true,
+		"video/mp4":                 true,
+		"text/plain; charset=utf-8": true,
 		"application/pdf":           false,
-		"image/jpeg":                false,
-		"video/mp4":                 false,
-		"text/plain; charset=utf-8": false,
+		"Application/PDF":           false,
 	} {
 		recorder := httptest.NewRecorder()
 		w := &scriptless{ResponseWriter: recorder}

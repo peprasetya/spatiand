@@ -383,9 +383,12 @@ func postedJSON(r *http.Request) bool {
 // scriptless is the network folder's answer as a browser must take it. A page kept on a remote
 // -- or an SVG, or XML -- opened in a browser by its address here, which carries this service's
 // password, was this service's own: its script could make the control calls (/rc/) and read
-// every remote's settings, or copy anything anywhere in the home folder. Now a file a browser
-// runs script in comes sandboxed -- no script, and an origin of its own, not this service's --
-// and nothing is taken for what it is not: a browser is told not to guess a file's kind.
+// every remote's settings, or copy anything anywhere in the home folder. Now every answer comes
+// sandboxed -- no script, and an origin of its own, not this service's -- but a PDF's, and
+// nothing is taken for what it is not: a browser is told not to guess a file's kind. Every
+// answer, not a list of the kinds a browser runs script in: such a list missed Atom and RSS
+// feeds, XML documents a browser runs XHTML script in, and the next kind would be missed too.
+// A picture, a film, a sound or text shows in a sandbox as it does outside one.
 // Nothing changes for what reads files and runs nothing: FFmpeg, Spatiand's applications, a
 // native file manager.
 type scriptless struct {
@@ -410,21 +413,16 @@ func (s *scriptless) mark() {
 	s.marked = true
 	h := s.Header()
 	h.Set("X-Content-Type-Options", "nosniff")
-	if runsScript(h.Get("Content-Type")) {
+	if !isPDF(h.Get("Content-Type")) {
 		h.Set("Content-Security-Policy", "sandbox")
 	}
 }
 
-// runsScript says whether a browser runs script in a document of this kind: a page, XHTML, SVG,
-// XML (with its style sheets), a page saved whole (MHTML). A PDF is left to the browser's own
-// viewer, which a sandbox would stop.
-func runsScript(contentType string) bool {
+// isPDF says whether an answer is a PDF, left to the browser's own viewer, which a sandbox
+// would stop. A browser runs no script of a PDF's in the page's origin.
+func isPDF(contentType string) bool {
 	kind, _, _ := strings.Cut(contentType, ";")
-	switch strings.ToLower(strings.TrimSpace(kind)) {
-	case "text/html", "application/xhtml+xml", "image/svg+xml", "text/xml", "application/xml", "text/xsl", "application/xslt+xml", "multipart/related", "message/rfc822", "application/x-mimearchive", "":
-		return true
-	}
-	return false
+	return strings.EqualFold(strings.TrimSpace(kind), "application/pdf")
 }
 
 // The top of the network folder: each remote, as a folder.
