@@ -564,8 +564,12 @@ struct Win {
     trouble: Option<(String, Instant)>,
     note: Option<(String, Instant)>,
     last_click: Option<(Instant, usize)>,
+    /// What the tab in front is filtered by, shown and typed into: the tab's own words
+    /// (`ShelfTab::filter`), each tab keeping its own (`filter_follows`).
     filter_field: Field,
     filtering: bool,
+    /// The tab whose words the filter field shows.
+    filter_of: Option<u64>,
     up: Button,
     backward: Button,
     forward: Button,
@@ -623,6 +627,7 @@ impl Win {
             last_click: None,
             filter_field: Field::default(),
             filtering: false,
+            filter_of: None,
             up: Button::default(),
             backward: Button::default(),
             forward: Button::default(),
@@ -685,6 +690,28 @@ impl Win {
         self.bar.forget(tab);
         self.dirty = true;
         Some(taken)
+    }
+
+    /// The filter field shows what the tab in front is filtered by; only while it is typed into
+    /// does the tab take its words from it. A tab come in front -- arrived from another window,
+    /// chosen on the bar or with Control-Tab, the one after a tab that went -- brings its own
+    /// words, the field not typed into: it kept those typed for the tab before, and the keys, and
+    /// what was typed next filtered the tab come in front by them. A folder gone to has none
+    /// (`ShelfTab::go`), and the field, not typed into, shows none. Called before what the field
+    /// shows is used: for each event of the window, and before its picture.
+    fn filter_follows(&mut self) {
+        let Some(front) = self.tabs.get(self.active) else { return };
+        let (id, words) = (front.id, &front.filter);
+        if self.filter_of != Some(id) {
+            self.filter_of = Some(id);
+            self.filtering = false;
+            self.filter_field.focused = false;
+        } else if self.filtering || self.filter_field.text == *words {
+            return;
+        }
+        let words = words.clone();
+        self.filter_field.set(words);
+        self.dirty = true;
     }
 
     /// A tab from another window put on this one's bar at `place` (the end if none), in front.
@@ -905,6 +932,10 @@ impl Shelf {
         let Some(moving) = self.win.take_tab(tab) else { return false };
         let emptied = self.win.tabs.is_empty();
         self.bring(to);
+        // A name being typed over here is ended as a click elsewhere ends it, the name typed
+        // taken: its tab is in front no longer, and the keys went on into a field no longer drawn
+        // -- the next Enter renamed a file in a tab not on show.
+        self.finish_rename();
         self.win.put_tab(moving, place);
         if emptied {
             self.close_window(from);
@@ -1794,6 +1825,7 @@ impl Shelf {
             return true;
         }
         self.win.dirty = true;
+        self.win.filter_follows();
         // A tab let go of off another window, the pointer straight after come into this one: it
         // was dropped here, where the pointer came in.
         if let Event::PointerMoved { x, .. } = event {
@@ -2421,6 +2453,7 @@ impl Shelf {
         if !self.win.ready {
             return Ok(());
         }
+        self.win.filter_follows();
         let animating = self.win.tabs.iter().any(|t| matches!(t.state, State::Loading(_)) || !t.doing.is_empty()) || matches!(self.win.overlay, Overlay::Setup(_));
         if !std::mem::take(&mut self.win.dirty) && !animating {
             return Ok(());
@@ -3476,6 +3509,65 @@ mod window_tests {
         shelf.answers();
         assert!(win(&shelf, 2).note.as_ref().is_some_and(|(said, _)| said == "The Trash is empty."));
         assert!(win(&shelf, 1).note.is_none());
+        end(shelf);
+    }
+
+    /// A name being typed over in a window a tab is dropped on was left running unseen: the keys
+    /// went into a field no longer drawn, and the next Enter renamed a file in a tab not on show.
+    /// It is ended as a click elsewhere ends it, the name typed taken.
+    #[test]
+    fn a_tab_dropped_on_a_window_ends_the_name_being_typed_there() {
+        let mut shelf = shelf(vec![vec![tab(1, "/a"), tab(2, "/b")], vec![tab(3, "/c")]]);
+        let mut field = Field::default();
+        field.set("y.txt");
+        win_mut(&mut shelf, 2).renaming = Some(hand::Renaming { tab: 3, name: "x.txt".into(), place: Place::Local("/c/x.txt".into()), field });
+        let op = shelf.next_op;
+        assert!(shelf.move_tab(1, window(2), None));
+        assert!(win(&shelf, 2).renaming.is_none(), "no name typed over in a tab not on show");
+        assert_eq!(shelf.next_op, op + 1, "the name typed is taken, once");
+        assert_eq!(the_tab(&shelf, 3).land_on.as_deref(), Some("y.txt"));
+        // A key now is the folder's, and renames nothing.
+        assert!(shelf.handle(key_in(2, Key::Escape, 1, false, Modifiers::default())));
+        assert_eq!(shelf.next_op, op + 1);
+        end(shelf);
+    }
+
+    /// The filter field is the window's, the words each tab's own: a tab come in front -- from
+    /// another window, or chosen on the bar -- was shown the words typed for the tab before, the
+    /// field still being typed into, and what was typed next filtered it by them.
+    #[test]
+    fn the_filter_field_shows_the_words_of_the_tab_in_front() {
+        let mut shelf = shelf(vec![vec![tab(1, "/a"), tab(2, "/b")], vec![tab(3, "/c")]]);
+        {
+            // "jpg" being typed in the second window, for its tab.
+            let w = win_mut(&mut shelf, 2);
+            w.filtering = true;
+            w.filter_field.focused = true;
+            w.filter_field.set("jpg");
+            w.tabs[0].filter = "jpg".into();
+            w.filter_of = Some(3);
+        }
+        win_mut(&mut shelf, 1).tabs[0].filter = "png".into();
+        let shown = |shelf: &Shelf| {
+            let w = win(shelf, 2);
+            (w.filtering, w.filter_field.focused, w.filter_field.text.clone())
+        };
+        let moved = |shelf: &mut Shelf| assert!(shelf.handle(Event::PointerMoved { window: window(2), x: 600.0, y: 600.0 }));
+        assert!(shelf.move_tab(1, window(2), None));
+        moved(&mut shelf);
+        assert_eq!(shown(&shelf), (false, false, "png".to_string()), "the tab come in front brings its own words");
+        assert_eq!(the_tab(&shelf, 3).filter, "jpg", "the one behind keeps its own");
+        // Typed now, a letter goes to a name, not to the filter.
+        assert!(shelf.handle(key_in(2, Key::Char('x'), 45, false, Modifiers::default())));
+        assert_eq!((the_tab(&shelf, 1).filter.as_str(), the_tab(&shelf, 3).filter.as_str()), ("png", "jpg"));
+        // The first tab chosen again: its words again.
+        win_mut(&mut shelf, 2).active = 0;
+        moved(&mut shelf);
+        assert_eq!(shown(&shelf), (false, false, "jpg".to_string()));
+        // Gone to another folder, which has none: the field shows none.
+        win_mut(&mut shelf, 2).tabs[0].go(Place::Local("/c/d".into()), true);
+        moved(&mut shelf);
+        assert_eq!(shown(&shelf), (false, false, String::new()));
         end(shelf);
     }
 
