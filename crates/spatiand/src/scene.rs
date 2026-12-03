@@ -552,15 +552,10 @@ pub struct Scene {
     /// on the horizon, which is in front of you sitting up and out of sight lying on your back
     /// looking at the ceiling -- press the STEAM button and nothing appears, because it is
     /// down past your feet. A menu is asked for where you are looking, so it opens there.
-    anchor_yaw: f32,
-    anchor_pitch: f32,
-    anchored_for: Option<Mode>,
-    /// When the current menu opened, for the arrival animation.
-    anchored_at: std::time::Instant,
-    /// A menu that has just closed, still playing its exit. Kept so the launcher can be drawn
-    /// for a moment after the shell has already moved on -- without it, closing is a hard cut,
-    /// which in a 3D space reads as a glitch rather than as a dismissal.
-    closing: Option<(Mode, std::time::Instant)>,
+    ///
+    /// Kept in [`MenuAnchor`], which also knows which menu it was pinned for and lets go of it
+    /// when no menu is open any more ([`MenuAnchor::follow`]).
+    anchor: MenuAnchor,
 
     /// The controller picture beside the layout editor, and the labels it was drawn with.
     diagram: Option<Texture>,
@@ -582,6 +577,91 @@ pub struct Scene {
 /// "an animation" rather than as "the thing appearing" becomes an obstacle by the tenth time.
 const APPEAR_SECONDS: f32 = 0.28;
 const DISMISS_SECONDS: f32 = 0.16;
+
+/// Where the open menu is pinned in the room, which menu that was for, and since when.
+///
+/// **A menu opens where the wearer is looking, every time, and then stays there** while the
+/// head looks round it (see [`Scene`]'s `anchor`). The direction is taken once, when a menu is
+/// pinned that was not pinned already -- so that going from a card to its own list and back
+/// leaves the card where it is -- and it is let go of when the menu closes.
+///
+/// "When the menu closes" used to be only when the shell said so: `ShellEvent::ModeChanged` to
+/// the world. But the shell goes back to the world without that word whenever a menu closes by
+/// being *used* -- an application started from the launcher, a row of the settings chosen, a
+/// window picked from the list, an environment chosen -- since it hands out one event and that
+/// one is what was chosen. The anchor was then kept for that menu, and the next time the same
+/// menu was opened it was "pinned already": it came up where it had been the last time, however
+/// far the head had turned since, and without its arrival. Opened with the head elsewhere it was
+/// simply not in the glasses (the owner on the Mac, 2026-12-03: "Sometimes it's not just shown
+/// in my glass. Maybe it's shown somewhere in the room"). So the anchor is also shown the
+/// shell's mode once a frame ([`MenuAnchor::follow`]) and lets go by itself.
+#[derive(Debug, Clone)]
+pub struct MenuAnchor {
+    /// Yaw, and pitch above the horizon, in radians.
+    yaw: f32,
+    pitch: f32,
+    held_for: Option<Mode>,
+    /// When the current menu opened, for the arrival animation.
+    since: std::time::Instant,
+    /// A menu that has just closed, still playing its exit. Kept so the launcher can be drawn
+    /// for a moment after the shell has already moved on -- without it, closing is a hard cut,
+    /// which in a 3D space reads as a glitch rather than as a dismissal.
+    closing: Option<(Mode, std::time::Instant)>,
+}
+
+impl MenuAnchor {
+    pub fn new() -> Self {
+        Self { yaw: 0.0, pitch: 0.0, held_for: None, since: std::time::Instant::now(), closing: None }
+    }
+
+    /// Pin `mode`'s menu to where `head` is facing, unless it is pinned already.
+    pub fn pin(&mut self, mode: Mode, head: glam::DQuat) {
+        let (yaw, pitch) = crate::window::facing(head);
+        self.pin_at(mode, yaw, pitch);
+    }
+
+    /// Pin `mode`'s menu to a direction in the room, unless it is pinned already.
+    pub fn pin_at(&mut self, mode: Mode, yaw: f64, pitch: f64) {
+        if self.held_for != Some(mode) {
+            (self.yaw, self.pitch) = (yaw as f32, pitch as f32);
+            self.held_for = Some(mode);
+            self.since = std::time::Instant::now();
+            self.closing = None;
+        }
+    }
+
+    /// The menu has closed: nothing is pinned, and what was plays its exit.
+    pub fn forget(&mut self) {
+        if let Some(mode) = self.held_for.take() {
+            self.closing = Some((mode, std::time::Instant::now()));
+        }
+    }
+
+    /// The shell is in `mode` now. With no menu open, nothing stays pinned -- whichever way the
+    /// menu closed, said or not.
+    pub fn follow(&mut self, mode: Mode) {
+        if mode == Mode::World && self.held_for.is_some() {
+            log::debug!("the {:?} menu closed without a word: its place is let go of", self.held_for);
+            self.forget();
+        }
+    }
+
+    /// Which menu is pinned, if one is.
+    pub fn held_for(&self) -> Option<Mode> {
+        self.held_for
+    }
+
+    /// Where it is pinned: yaw, and pitch above the horizon, in radians.
+    pub fn direction(&self) -> (f32, f32) {
+        (self.yaw, self.pitch)
+    }
+}
+
+impl Default for MenuAnchor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 /// Delay between one bubble arriving and the next, seconds.
 ///
 /// The stagger is what makes it read as a group of objects rather than one fading rectangle.
@@ -729,11 +809,7 @@ impl Scene {
             menu_model: Default::default(),
             menu_first: 0,
             menu_layout: None,
-            anchor_yaw: 0.0,
-            anchor_pitch: 0.0,
-            anchored_for: None,
-            anchored_at: std::time::Instant::now(),
-            closing: None,
+            anchor: MenuAnchor::new(),
             diagram: None,
             diagram_key: String::new(),
             diagram_shown: false,
@@ -820,24 +896,13 @@ impl Scene {
     /// a direction is read out of it, which is not the obvious way -- and which is shared with
     /// bringing a window to you, so a menu and a window asked for together land together.
     pub fn anchor_menu(&mut self, mode: Mode, head: glam::DQuat) {
-        if self.anchored_for != Some(mode) {
-            let (yaw, pitch) = crate::window::facing(head);
-            (self.anchor_yaw, self.anchor_pitch) = (yaw as f32, pitch as f32);
-            self.anchored_for = Some(mode);
-            self.anchored_at = std::time::Instant::now();
-            self.closing = None;
-        }
+        self.anchor.pin(mode, head);
     }
 
     /// Pin an opening menu to a direction in the room: a window's, for a menu that is that
     /// window's own.
     pub fn anchor_menu_at(&mut self, mode: Mode, yaw: f64, pitch: f64) {
-        if self.anchored_for != Some(mode) {
-            (self.anchor_yaw, self.anchor_pitch) = (yaw as f32, pitch as f32);
-            self.anchored_for = Some(mode);
-            self.anchored_at = std::time::Instant::now();
-            self.closing = None;
-        }
+        self.anchor.pin_at(mode, yaw, pitch);
     }
 
     /// Treat the open menu as having finished arriving.
@@ -853,14 +918,12 @@ impl Scene {
     pub fn finish_arrival(&mut self) {
         let long_ago = std::time::Duration::from_secs(60);
         if let Some(then) = std::time::Instant::now().checked_sub(long_ago) {
-            self.anchored_at = then;
+            self.anchor.since = then;
         }
     }
 
     pub fn forget_anchor(&mut self) {
-        if let Some(mode) = self.anchored_for.take() {
-            self.closing = Some((mode, std::time::Instant::now()));
-        }
+        self.anchor.forget();
     }
 
     /// Arrival progress for one bubble, 0..1, or the exit if the menu is closing.
@@ -873,26 +936,27 @@ impl Scene {
             let t = t.clamp(0.0, 1.0);
             t * t * (3.0 - 2.0 * t)
         };
-        if let Some((_, since)) = self.closing {
+        if let Some((_, since)) = self.anchor.closing {
             let t = since.elapsed().as_secs_f32() / DISMISS_SECONDS;
             // Leaving is not staggered. On the way out the wearer has already decided, and a
             // ripple just delays getting back to the world.
             return 1.0 - ease(t);
         }
-        let elapsed = self.anchored_at.elapsed().as_secs_f32() - index as f32 * STAGGER_SECONDS;
+        let elapsed = self.anchor.since.elapsed().as_secs_f32() - index as f32 * STAGGER_SECONDS;
         ease(elapsed / APPEAR_SECONDS)
     }
 
     /// True while a closing menu is still worth drawing.
     pub fn is_dismissing(&self) -> bool {
-        self.closing
+        self.anchor
+            .closing
             .map(|(_, since)| since.elapsed().as_secs_f32() < DISMISS_SECONDS)
             .unwrap_or(false)
     }
 
     /// The menu still being drawn on the way out, if any.
     pub fn dismissing_mode(&self) -> Option<Mode> {
-        self.is_dismissing().then(|| self.closing.map(|(m, _)| m))?
+        self.is_dismissing().then(|| self.anchor.closing.map(|(m, _)| m))?
     }
 
     fn eye_rect(&self, side: EyeSide) -> (f32, f32, f32, f32) {
@@ -990,6 +1054,9 @@ impl Scene {
         px_per_degree: f32,
     ) -> Result<(), String> {
         self.receive_icons(renderer);
+        // Once a frame, in every room loop, with the shell as it now is: the one place that
+        // cannot miss a menu that closed without a word (`MenuAnchor::follow`).
+        self.anchor.follow(shell.mode());
         // Whatever the launcher is currently showing: groups at the top level, applications
         // inside one. Both are bubbles with a name and an icon, so the rest is identical.
         let launcher = shell.launcher();
@@ -3682,7 +3749,7 @@ impl Scene {
     /// part was right, and a card that tilted with a tilted head would stay crooked in the
     /// world once the head straightened.
     fn anchor_quat(&self) -> Quat {
-        Quat::from_rotation_z(self.anchor_yaw) * Quat::from_rotation_y(-self.anchor_pitch)
+        Quat::from_rotation_z(self.anchor.yaw) * Quat::from_rotation_y(-self.anchor.pitch)
     }
 
     /// Centre of a body-locked menu, in world space.
@@ -4982,6 +5049,86 @@ pub fn window_quad(placement: &crate::window::Placement, aspect: f64) -> Quad {
 mod tests {
 
     use super::*;
+
+    fn facing(yaw_deg: f64) -> glam::DQuat {
+        glam::DQuat::from_axis_angle(glam::DVec3::Z, yaw_deg.to_radians())
+    }
+
+    /// The launcher with one application in it, and the anchor a room keeps for its menus, used
+    /// as every room loop uses them: the shell's events pin and let go, and once a frame the
+    /// anchor is shown the shell's mode (`Scene::sync_apps`).
+    fn frame(shell: &mut Shell, anchor: &mut MenuAnchor, intent: spatiand_shell::Intent, head: glam::DQuat) {
+        if let Some(spatiand_shell::ShellEvent::ModeChanged(mode)) = shell.handle(intent) {
+            if mode == Mode::World {
+                anchor.forget();
+            } else {
+                anchor.pin(mode, head);
+            }
+        }
+        anchor.follow(shell.mode());
+    }
+
+    #[test]
+    fn the_launcher_opens_where_the_wearer_looks_after_an_application_was_started_from_it() {
+        use spatiand_shell::Intent;
+        let app = spatiand_shell::AppEntry {
+            name: "Files".into(),
+            exec: "files".into(),
+            icon: None,
+            categories: vec![],
+        };
+        let mut shell = Shell::new(vec![app], spatiand_shell::DesktopPanels::ALL, true);
+        let mut anchor = MenuAnchor::new();
+        // Opened looking straight ahead, and an application started from it: the shell is back
+        // in the world, and says only what was started.
+        frame(&mut shell, &mut anchor, Intent::ToggleLauncher, facing(0.0));
+        assert_eq!(anchor.held_for(), Some(Mode::Launcher));
+        frame(&mut shell, &mut anchor, Intent::Accept, facing(0.0));
+        assert_eq!(shell.mode(), Mode::World);
+        assert_eq!(anchor.held_for(), None, "a menu that closed by being used is not pinned any more");
+        // The head turns a right angle, and the launcher is asked for again: it is there.
+        frame(&mut shell, &mut anchor, Intent::ToggleLauncher, facing(90.0));
+        let (yaw, pitch) = anchor.direction();
+        assert!((yaw.to_degrees() - 90.0).abs() < 0.01, "opened at {} deg, the head at 90", yaw.to_degrees());
+        assert!(pitch.abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_settings_open_where_the_wearer_looks_after_a_row_of_them_was_chosen() {
+        use spatiand_shell::Intent;
+        let mut shell = Shell::new(vec![], spatiand_shell::DesktopPanels::ALL, true);
+        let mut anchor = MenuAnchor::new();
+        frame(&mut shell, &mut anchor, Intent::ToggleHud, facing(0.0));
+        // Recentre: a row that goes back to the world when chosen, and says only "recentre".
+        while shell.hud().focused().action != spatiand_shell::HudAction::Recentre {
+            let before = shell.hud().cursor();
+            shell.handle(Intent::Navigate(spatiand_shell::NavDirection::Down));
+            assert_ne!(shell.hud().cursor(), before, "the settings have no Recentre");
+        }
+        frame(&mut shell, &mut anchor, Intent::Accept, facing(0.0));
+        assert_eq!(shell.mode(), Mode::World);
+        frame(&mut shell, &mut anchor, Intent::ToggleHud, facing(-120.0));
+        assert!((anchor.direction().0.to_degrees() + 120.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_menu_stays_where_it_opened_while_it_is_open_and_the_head_turns() {
+        use spatiand_shell::Intent;
+        let mut shell = Shell::new(vec![], spatiand_shell::DesktopPanels::ALL, true);
+        let mut anchor = MenuAnchor::new();
+        frame(&mut shell, &mut anchor, Intent::ToggleHud, facing(30.0));
+        // Frames go by with the head elsewhere, and the menu is pinned again for the same mode
+        // (a card come back to from its own list): it has not moved.
+        for yaw in [40.0, 80.0, 170.0] {
+            anchor.follow(shell.mode());
+            anchor.pin(Mode::Hud, facing(yaw));
+        }
+        assert!((anchor.direction().0.to_degrees() - 30.0).abs() < 0.01);
+        // Closed by its own button, it plays its exit and is not pinned.
+        frame(&mut shell, &mut anchor, Intent::ToggleHud, facing(170.0));
+        assert_eq!(anchor.held_for(), None);
+        assert!(anchor.closing.is_some());
+    }
 
     #[test]
     fn a_window_is_its_geometry_and_not_its_shadow() {
