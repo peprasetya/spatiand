@@ -448,13 +448,16 @@ fn places() -> Vec<(String, Place)> {
 
 /// Something wanted of the storage service, done on a thread. What was asked in one window --
 /// the add-remote screen's, an import, the Trash counted for a question -- is answered in that
-/// window, whichever is in hand when the answer comes.
+/// window, whichever is in hand when the answer comes; the add-remote screen's, in the screen that
+/// asked, by its number (`Setup::serial`), and in no other opened since.
 enum Done {
     Connected(Result<Storage, String>),
     Remotes(Result<Vec<Remote>, String>),
-    Providers(WindowId, Result<Vec<setup::Provider>, String>),
-    /// What rclone said to a creation or an answer: done, a question, or a refusal.
-    Configured(WindowId, Result<Option<(String, setup::Question)>, String>),
+    /// The kinds of remote, for the add-remote screen numbered so.
+    Providers(WindowId, u64, Result<Vec<setup::Provider>, String>),
+    /// What rclone said to a creation or an answer for the add-remote screen `screen`, of the
+    /// remote called `name`: done, a question, or a refusal.
+    Configured { window: WindowId, screen: u64, name: String, result: Result<Option<(String, setup::Question)>, String> },
     Imported(WindowId, Result<Vec<String>, String>),
     /// An application's picture, for "Open with", by its id.
     AppPicture(String, Option<(u32, u32, Vec<u8>)>),
@@ -1400,9 +1403,14 @@ impl Shelf {
 
     fn answers(&mut self) {
         while let Ok(done) = self.done.try_recv() {
+            // A remote made or brought in is listed in every window's side, whether or not the
+            // window that asked is still there to hear the rest.
+            if matches!(done, Done::Configured { .. } | Done::Imported(..)) {
+                self.refresh_remotes();
+            }
             // An answer to one window, in that window; one closed meanwhile has no one to hear it.
             let window = match &done {
-                Done::Providers(w, _) | Done::Configured(w, _) | Done::Imported(w, _) | Done::TrashCounted(w, ..) => Some(*w),
+                Done::Providers(w, ..) | Done::Configured { window: w, .. } | Done::Imported(w, _) | Done::TrashCounted(w, ..) => Some(*w),
                 Done::Connected(_) | Done::Remotes(_) | Done::AppPicture(..) => None,
             };
             if window.is_some_and(|w| !self.bring(w)) {
@@ -1425,8 +1433,8 @@ impl Shelf {
                     let now = Instant::now();
                     self.wins_mut().for_each(|w| w.trouble = Some((e.clone(), now)));
                 }
-                Done::Providers(_, result) => {
-                    if let Overlay::Setup(s) = &mut self.win.overlay {
+                Done::Providers(_, screen, result) => {
+                    if let Some(s) = self.setup_screen(screen) {
                         match result {
                             Ok(p) => s.loaded(p),
                             Err(e) => {
@@ -1435,32 +1443,8 @@ impl Shelf {
                         }
                     }
                 }
-                Done::Configured(_, result) => {
-                    let name = if let Overlay::Setup(s) = &self.win.overlay { s.remote_name() } else { String::new() };
-                    match result {
-                        Ok(None) => {
-                            self.win.overlay = Overlay::None;
-                            self.refresh_remotes();
-                            self.say(format!("{name} is ready."));
-                            if !name.is_empty() {
-                                self.tab().go(Place::Remote(name, String::new()), true);
-                            }
-                        }
-                        Ok(Some((state, question))) => {
-                            if let Overlay::Setup(s) = &mut self.win.overlay {
-                                s.asked(state, question);
-                            }
-                        }
-                        Err(e) => {
-                            if let Overlay::Setup(s) = &mut self.win.overlay {
-                                s.trouble = Some(e);
-                                s.step = setup::Step::Form;
-                            }
-                        }
-                    }
-                }
+                Done::Configured { screen, name, result, .. } => self.configured(screen, name, result),
                 Done::Imported(_, Ok(names)) => {
-                    self.refresh_remotes();
                     if names.is_empty() {
                         self.say("Those remotes are here already.");
                     } else {
@@ -1473,6 +1457,46 @@ impl Shelf {
                 Done::TrashCounted(_, count, size) if matches!(self.win.overlay, Overlay::None) => self.ask_empty(count, size),
                 Done::TrashCounted(..) => {}
             }
+        }
+    }
+
+    /// The add-remote screen numbered `screen`, if it is the one open over the window in hand.
+    fn setup_screen(&mut self, screen: u64) -> Option<&mut Setup> {
+        match &mut self.win.overlay {
+            Overlay::Setup(s) if s.serial == screen => Some(s),
+            _ => None,
+        }
+    }
+
+    /// What rclone said of the remote `name`, set up from the add-remote screen numbered `screen`
+    /// in the window in hand. Told to that screen if it is still open -- its question asked
+    /// there, its refusal said there; made, the screen closes and the tab goes to the remote. A
+    /// screen closed meanwhile (Escape while it connects), or another opened since, is not
+    /// touched, nor is whatever else is open, nor the tab: the remote made is said to be ready,
+    /// by its own name. (The screen open was closed, and its name or none said: "<the other
+    /// remote typed> is ready.", " is ready.")
+    fn configured(&mut self, screen: u64, name: String, result: Result<Option<(String, setup::Question)>, String>) {
+        let open = self.setup_screen(screen).is_some();
+        match result {
+            Ok(None) => {
+                self.say(format!("{name} is ready."));
+                if open {
+                    self.win.overlay = Overlay::None;
+                    self.tab().go(Place::Remote(name, String::new()), true);
+                }
+            }
+            Ok(Some((state, question))) => {
+                if let Some(s) = self.setup_screen(screen) {
+                    s.asked(state, question);
+                }
+            }
+            Err(e) => match self.setup_screen(screen) {
+                Some(s) => {
+                    s.trouble = Some(e);
+                    s.step = setup::Step::Form;
+                }
+                None => log::info!("{name} was not set up, and its add-remote screen is closed"),
+            },
         }
     }
 
@@ -1775,9 +1799,10 @@ impl Shelf {
                 };
                 let mut setup = Setup::new();
                 setup.taken = self.remotes.iter().map(|r| r.name.clone()).collect();
+                let screen = setup.serial;
                 self.win.overlay = Overlay::Setup(Box::new(setup));
                 let window = self.win.window;
-                self.jobs.send(Box::new(move || Done::Providers(window, storage.rc("config/providers", json!({})).map(|v| setup::providers(&v))))).ok();
+                self.jobs.send(Box::new(move || Done::Providers(window, screen, storage.rc("config/providers", json!({})).map(|v| setup::providers(&v))))).ok();
             }
             Some(SideRow::Import) => {
                 if let Some(storage) = self.storage.clone() {
@@ -1803,8 +1828,10 @@ impl Shelf {
 
     fn configure(&mut self, want: setup::Want) {
         let Some(storage) = self.storage.clone() else { return };
-        // The add-remote screen is this window's: its answer comes back to it.
+        // The add-remote screen is this window's: its answer comes back to it, by its number.
         let window = self.win.window;
+        let Overlay::Setup(open) = &self.win.overlay else { return };
+        let screen = open.serial;
         let result = |answer: Result<serde_json::Value, String>| -> Result<Option<(String, setup::Question)>, String> {
             let answer = answer?;
             let error = answer.get("Error").and_then(|e| e.as_str()).unwrap_or("");
@@ -1823,14 +1850,23 @@ impl Shelf {
             setup::Want::Cancel => self.win.overlay = Overlay::None,
             setup::Want::Create { name, kind, answers } => {
                 let parameters: serde_json::Map<String, serde_json::Value> = answers.into_iter().map(|(k, v)| (k, json!(v))).collect();
-                self.long_job(Box::new(move || Done::Configured(window, result(storage.rc_waiting("config/create", json!({"name": name, "type": kind, "parameters": parameters, "opt": {"nonInteractive": true, "obscure": true}}), Duration::from_secs(600))))));
+                self.long_job(Box::new(move || {
+                    let result = result(storage.rc_waiting("config/create", json!({"name": name, "type": kind, "parameters": parameters, "opt": {"nonInteractive": true, "obscure": true}}), Duration::from_secs(600)));
+                    Done::Configured { window, screen, name, result }
+                }));
             }
             // By its address: tried and then kept, as one entry (`spatiand_storage::address`).
             setup::Want::Connect { name, address } => {
-                self.long_job(Box::new(move || Done::Configured(window, storage.add_address(&name, &address).map(|()| None))));
+                self.long_job(Box::new(move || {
+                    let result = storage.add_address(&name, &address).map(|()| None);
+                    Done::Configured { window, screen, name, result }
+                }));
             }
             setup::Want::Answer { name, kind, state, answer } => {
-                self.long_job(Box::new(move || Done::Configured(window, result(storage.rc_waiting("config/create", json!({"name": name, "type": kind, "parameters": {}, "opt": {"nonInteractive": true, "obscure": true, "continue": true, "state": state, "result": answer}}), Duration::from_secs(600))))));
+                self.long_job(Box::new(move || {
+                    let result = result(storage.rc_waiting("config/create", json!({"name": name, "type": kind, "parameters": {}, "opt": {"nonInteractive": true, "obscure": true, "continue": true, "state": state, "result": answer}}), Duration::from_secs(600)));
+                    Done::Configured { window, screen, name, result }
+                }));
             }
         }
     }
@@ -3640,6 +3676,62 @@ mod window_tests {
         let heard = shelf.done.recv_timeout(Duration::from_secs(5));
         assert!(matches!(heard, Ok(Done::TrashCounted(w, ..)) if w == other), "the other window's job is done meanwhile");
         drop(silent);
+        end(shelf);
+    }
+
+    /// The add-remote screen's answers. One for a window closed meanwhile was dropped whole, and
+    /// the other windows never listed the remote made; one for a screen closed meanwhile (Escape
+    /// while it connects) closed whatever was open instead -- another add-remote screen, a
+    /// question -- and was said by the name in the screen open then, or none.
+    #[test]
+    fn the_add_remote_screen_s_answers_go_to_that_screen_and_the_remotes_are_listed_again() {
+        let mut shelf = shelf(vec![vec![tab(1, "/a")], vec![tab(2, "/b")]]);
+        let (jobs, queue) = channel::<Job>();
+        shelf.jobs = jobs;
+        let (tell, done) = channel();
+        shelf.done = done;
+        shelf.storage = Some(Storage::at(1, "token"));
+        let listed_again = |queue: &Receiver<Job>| queue.try_iter().count();
+        let configured = |window: WindowId, screen: u64, name: &str, result: Result<Option<(String, setup::Question)>, String>| Done::Configured { window, screen, name: name.into(), result };
+        let said = |shelf: &Shelf| win(shelf, 2).note.as_ref().map(|(said, _)| said.clone());
+        // For a window gone: the remotes listed again all the same.
+        tell.send(configured(window(9), 1, "nas", Ok(None))).unwrap();
+        tell.send(Done::Imported(window(9), Ok(vec!["drive".into()]))).unwrap();
+        shelf.answers();
+        assert_eq!(listed_again(&queue), 2);
+        // Its screen closed, a question open: the question and the tab stay as they are, and the
+        // remote is ready by its own name.
+        let closed = Setup::new().serial;
+        win_mut(&mut shelf, 2).overlay = Overlay::Confirm { confirm: Confirm::careful("Forget x?", "Forget", "Cancel"), action: Action::Forget("x".into()) };
+        tell.send(configured(window(2), closed, "nas", Ok(None))).unwrap();
+        shelf.answers();
+        assert!(matches!(win(&shelf, 2).overlay, Overlay::Confirm { .. }), "what is open stays");
+        assert_eq!(said(&shelf).as_deref(), Some("nas is ready."));
+        assert_eq!(the_tab(&shelf, 2).place, Place::Local("/b".into()));
+        assert_eq!(listed_again(&queue), 1);
+        // Another screen opened since: nothing of the closed one's is said in it, nor closes it.
+        let other = Setup::new();
+        let open = other.serial;
+        assert_ne!(open, closed);
+        win_mut(&mut shelf, 2).overlay = Overlay::Setup(Box::new(other));
+        tell.send(Done::Providers(window(2), closed, Ok(Vec::new()))).unwrap();
+        tell.send(configured(window(2), closed, "nas", Err("refused".into()))).unwrap();
+        tell.send(configured(window(2), closed, "nas", Ok(None))).unwrap();
+        shelf.answers();
+        let Overlay::Setup(s) = &win(&shelf, 2).overlay else { panic!("the screen open was closed") };
+        assert_eq!(s.serial, open);
+        assert!(s.trouble.is_none() && matches!(s.step, setup::Step::Loading));
+        assert_eq!(the_tab(&shelf, 2).place, Place::Local("/b".into()));
+        assert_eq!(listed_again(&queue), 2);
+        // Its own: loaded, and the remote made, the screen closes and the tab goes to it.
+        tell.send(Done::Providers(window(2), open, Ok(Vec::new()))).unwrap();
+        shelf.answers();
+        assert!(matches!(&win(&shelf, 2).overlay, Overlay::Setup(s) if matches!(s.step, setup::Step::Choose)));
+        tell.send(configured(window(2), open, "films", Ok(None))).unwrap();
+        shelf.answers();
+        assert!(matches!(win(&shelf, 2).overlay, Overlay::None));
+        assert_eq!(said(&shelf).as_deref(), Some("films is ready."));
+        assert_eq!(the_tab(&shelf, 2).place, Place::Remote("films".into(), String::new()));
         end(shelf);
     }
 

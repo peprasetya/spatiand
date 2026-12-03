@@ -106,6 +106,9 @@ pub enum Want {
 }
 
 pub struct Setup {
+    /// This screen's number, which no other has: what rclone answers is for the screen that
+    /// asked, not another opened since (`Done::Configured`).
+    pub serial: u64,
     pub step: Step,
     providers: Vec<Provider>,
     filter: Field,
@@ -137,7 +140,9 @@ impl Setup {
         filter.hint = format!("Find a kind, or type an address: {}", address::EXAMPLE);
         let mut list = List::default();
         list.focused = true;
-        Setup { step: Step::Loading, providers: Vec::new(), filter, list, shown: Vec::new(), chosen: None, typed: None, address: None, taken: Vec::new(), name: Field::default(), fields: Vec::new(), focus: 0, answer: Field::default(), choices: List::default(), go: Button::default(), back: Button::default(), trouble: None, scroll: 0.0 }
+        static SCREENS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let serial = SCREENS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Setup { serial, step: Step::Loading, providers: Vec::new(), filter, list, shown: Vec::new(), chosen: None, typed: None, address: None, taken: Vec::new(), name: Field::default(), fields: Vec::new(), focus: 0, answer: Field::default(), choices: List::default(), go: Button::default(), back: Button::default(), trouble: None, scroll: 0.0 }
     }
 
     pub fn loaded(&mut self, providers: Vec<Provider>) {
