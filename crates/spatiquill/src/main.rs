@@ -1356,12 +1356,13 @@ fn main() {
     // `spatiquill .`: here, not wherever the SpatiQuill already running was started.
     let folder = folder.map(|f| std::path::absolute(&f).unwrap_or(f));
     // Already running in this room: that SpatiQuill opens the window (the SDK's `instance`).
-    if instance::hand_over("spatiquill", folder.as_deref().map(Path::as_os_str)) {
-        log::info!("SpatiQuill is already running; it opens the window");
-        return;
-    }
-    // Its socket goes with it, when `quill` does.
-    let listener = instance::Listener::bind("spatiquill");
+    let listener = match instance::start("spatiquill", folder.as_deref().map(Path::as_os_str)) {
+        instance::Start::HandedOver => {
+            log::info!("SpatiQuill is already running; it opens the window");
+            return;
+        }
+        instance::Start::Runs(listener) => listener,
+    };
     let run = || -> Result<(), String> {
         let mut app = App::connect("id.prasetya.spatiand.spatiquill")?;
         // The left Control-Q is the program's (XON, readline's quoted-insert): SpatiQuill
@@ -1389,6 +1390,9 @@ fn main() {
             return Err("no tab would start".into());
         }
         let ended = quill.run();
+        // Its socket goes first: a start from now on runs itself, rather than hand its window to
+        // this one, which is going and would never open it, while the tabs are closed.
+        quill.listener = None;
         let all: Vec<u64> = quill.tabs.keys().copied().collect();
         for tab in all {
             quill.close_tab(tab);

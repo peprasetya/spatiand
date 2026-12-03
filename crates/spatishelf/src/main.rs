@@ -3094,12 +3094,13 @@ fn main() {
     // Already running in this room: that SpatiShelf opens the window -- every window of
     // SpatiShelf's is one process's, so that a tab can be dragged from one to another, as
     // SpatiQuill's are (the SDK's `instance`).
-    if instance::hand_over("spatishelf", place_given(&start).as_deref()) {
-        log::info!("SpatiShelf is already running; it opens the window");
-        return;
-    }
-    // Its socket goes with it, when `shelf` does.
-    let listener = instance::Listener::bind("spatishelf");
+    let listener = match instance::start("spatishelf", place_given(&start).as_deref()) {
+        instance::Start::HandedOver => {
+            log::info!("SpatiShelf is already running; it opens the window");
+            return;
+        }
+        instance::Start::Runs(listener) => listener,
+    };
     let run = || -> Result<(), String> {
         let mut app = App::connect("id.prasetya.spatiand.spatishelf")?;
         let (jobs, done) = worker();
@@ -3136,6 +3137,9 @@ fn main() {
         shelf.rebuild_side();
         shelf.connect();
         let ended = shelf.run();
+        // Its socket goes first: a start from now on runs itself, rather than hand its window to
+        // this one, which is going and would never open it, while the tabs are ended.
+        shelf.listener = None;
         for tab in shelf.every_tab() {
             tab.tell(&ToTab::Quit);
             let _ = tab.child.kill();
