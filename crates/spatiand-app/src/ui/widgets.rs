@@ -754,11 +754,14 @@ impl Tabs {
 
 // --- a bar of closable tabs ---
 
-/// One tab on a [`TabBar`]: its name, and the colour of the dot before it -- `look::TEAL` the
-/// active one, `theme::ink_hint()` an idle one, `look::AMBER` busy or rung, `look::trouble()`
-/// stopped, `look::VIOLET` somewhere remote.
+/// One tab on a [`TabBar`]: the application's own number for it, which stays with it wherever
+/// it is dragged -- along the bar, or off it into another of the application's windows -- its
+/// name, and the colour of the dot before it: `look::TEAL` the active one, `theme::ink_hint()`
+/// an idle one, `look::AMBER` busy or rung, `look::trouble()` stopped, `look::VIOLET` somewhere
+/// remote.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TabLook {
+    pub id: u64,
     pub label: String,
     pub dot: super::Color,
 }
@@ -779,25 +782,51 @@ pub enum TabSaid {
     New,
 }
 
+/// A tab held by the pointer: pressed on, and maybe dragged along the bar or torn off it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Held {
+    tab: u64,
+    /// Where the press went down, and where the pointer is now.
+    from: (f32, f32),
+    at: (f32, f32),
+    /// Gone further than a press goes: dragged, not only chosen.
+    moved: bool,
+    /// Off the bar far enough that letting go takes it out of the window.
+    torn: bool,
+}
+
 /// A window's tabs along its top, as SpatiShelf's and SpatiQuill's: each tab 110 to 330 wide
 /// as they fit, more than fit scrolled along so that the active one is on show; the active
 /// one lit with a glow and the mark's rule along its foot, a dot before each name, a close
 /// cross on the active and the hovered tab, a "+" after the last. The close cross and the "+"
 /// take presses 44 across. A press acts as it goes down.
+///
+/// **A tab is dragged by it too**, as in a browser. Pressed on, it is held ([`TabBar::hold`]).
+/// Dragged along the bar ([`TabBar::drag`]) it is drawn under the pointer and the others make
+/// way for it -- the application moving it in its own list of tabs ([`TabBar::reorder`]).
+/// Dragged off the bar, 90 below it or 40 above it or past its ends, it is torn off: drawn
+/// under the pointer on its own ([`TabBar::draw_torn`]), and let go of ([`TabBar::let_go`]) it
+/// leaves the window -- onto another of the application's windows if the pointer comes into
+/// one straight after, where it came in ([`TabBar::drop_place`]), or into a window of its own
+/// ([`TabFlight`]). Tabs are known by their numbers ([`TabLook::id`]), not by their places,
+/// which change under a drag.
 #[derive(Debug, Default)]
 pub struct TabBar {
     /// The first tab on show, when more than fit.
     pub first: usize,
     /// The last tab left is not to be closed: no cross is drawn while only one is open.
     pub keep_last: bool,
-    /// A tab being dragged along the bar, drawn centred at this x (the app's own dragging).
-    pub dragged: Option<(usize, f32)>,
     /// Each tab drawn last: its index, its face, its close cross (as drawn, 26 across).
     placed: Vec<(usize, Rect, Rect)>,
+    /// Every tab's number as last drawn, by its index.
+    ids: Vec<u64>,
     plus: Rect,
     pointer: Option<(f32, f32)>,
     /// How many tabs there were, as last drawn.
     count: usize,
+    /// The bar as last drawn: what a tab held is torn off.
+    rect: Rect,
+    held: Option<Held>,
 }
 
 impl TabBar {
@@ -807,6 +836,12 @@ impl TabBar {
     pub const TAB_WIDTH: (f32, f32) = (110.0, 330.0);
     /// How far a press counts round a close cross or the "+": 44 across.
     const HIT: f32 = 44.0;
+    /// How far a tab held goes from where it was pressed, across or down, before it is dragged
+    /// rather than only chosen.
+    const DRAGGED: f32 = 10.0;
+    /// How far below the bar a tab held is torn off it; and above it, or past either end.
+    const TORN_BELOW: f32 = 90.0;
+    const TORN_PAST: f32 = 40.0;
 
     /// How `n` tabs share a bar `room` wide: each tab's width, the first shown and how many are.
     /// As wide as they fit, between [`Self::TAB_WIDTH`]'s; more than fit at the narrowest are
@@ -830,6 +865,12 @@ impl TabBar {
         &self.placed
     }
 
+    /// The number ([`TabLook::id`]) of the tab drawn at `index` -- the index a [`TabHit`] or a
+    /// [`TabSaid`] gives, which is the tab's place as last drawn.
+    pub fn tab_id(&self, index: usize) -> Option<u64> {
+        self.ids.get(index).copied()
+    }
+
     /// What is at `(x, y)`, as last drawn.
     pub fn hit(&self, x: f32, y: f32) -> Option<TabHit> {
         let closable = !self.keep_last || self.count > 1;
@@ -846,13 +887,17 @@ impl TabBar {
     }
 
     /// Drawn along the top of `bar` (`HEIGHT` high), `active` lit -- with a stronger glow while
-    /// the window has the keys (`focused`).
+    /// the window has the keys (`focused`). A tab held and dragged along the bar is drawn where
+    /// the pointer is.
     pub fn draw(&mut self, p: &mut Painter, gl: &Gl, bar: Rect, tabs: &[TabLook], active: usize, focused: bool) {
         let inner = Rect::new(bar.x + 12.0, bar.y + 10.0, bar.w - 24.0, Self::HEIGHT - 16.0);
         let plus_w = 50.0;
         let (width, first, shown) = Self::share(tabs.len(), active, self.first, inner.w - plus_w - 16.0);
         self.first = first;
         self.count = tabs.len();
+        self.ids = tabs.iter().map(|t| t.id).collect();
+        self.rect = bar;
+        let dragged = self.held.filter(|h| h.moved && !h.torn).and_then(|h| tabs.iter().position(|t| t.id == h.tab).map(|at| (at, h.at.0)));
         let closable = !self.keep_last || tabs.len() > 1;
         let hovered = self.pointer.and_then(|(x, y)| self.hit(x, y));
         self.placed.clear();
@@ -860,7 +905,7 @@ impl TabBar {
         for (index, tab) in tabs.iter().enumerate().skip(first).take(shown) {
             let mut rect = Rect::new(x, inner.y, width - 8.0, inner.h);
             x += width;
-            if let Some((_, at)) = self.dragged.filter(|(d, _)| *d == index) {
+            if let Some((_, at)) = dragged.filter(|(d, _)| *d == index) {
                 rect.x = (at - rect.w * 0.5).clamp(inner.x, (inner.right() - plus_w - rect.w).max(inner.x));
             }
             let lit = index == active;
@@ -909,6 +954,146 @@ impl TabBar {
             _ => {}
         }
         None
+    }
+
+    /// A press went down on the tab numbered `tab`, at `at`: it is held, to be dragged along
+    /// the bar or off it until it is let go of.
+    pub fn hold(&mut self, tab: u64, at: (f32, f32)) {
+        self.held = Some(Held { tab, from: at, at, moved: false, torn: false });
+    }
+
+    /// The tab held, if one is.
+    pub fn held(&self) -> Option<u64> {
+        self.held.map(|h| h.tab)
+    }
+
+    /// The tab held, if it is torn off the bar: let go of now, it leaves the window.
+    pub fn torn(&self) -> Option<u64> {
+        self.held.filter(|h| h.torn).map(|h| h.tab)
+    }
+
+    /// The pointer moved to `(x, y)` while a tab is held. Dragged along the bar, the tab held
+    /// and the place it is to go to now, counted from the first tab (kept within them by
+    /// [`TabBar::reorder`]); none while it is still only a press, while it is torn off, and
+    /// when no tab is held.
+    pub fn drag(&mut self, x: f32, y: f32) -> Option<(u64, usize)> {
+        let bar = self.rect;
+        let held = self.held.as_mut()?;
+        held.at = (x, y);
+        if (x - held.from.0).abs() > Self::DRAGGED || (y - held.from.1).abs() > Self::DRAGGED {
+            held.moved = true;
+        }
+        held.torn = y > bar.bottom() + Self::TORN_BELOW || y < bar.y - Self::TORN_PAST || x < bar.x - Self::TORN_PAST || x > bar.right() + Self::TORN_PAST;
+        if !held.moved || held.torn {
+            return None;
+        }
+        let tab = held.tab;
+        let placed: Vec<(u64, Rect, Rect)> = self.placed.iter().filter_map(|&(index, face, close)| Some((*self.ids.get(index)?, face, close))).collect();
+        Some((tab, self.first + drag_target(&placed, tab, x)))
+    }
+
+    /// The tab held let go of: its number if it was torn off the bar, and so is to leave the
+    /// window. Let go of anywhere else it stays where it was dragged to.
+    pub fn let_go(&mut self) -> Option<u64> {
+        self.held.take().filter(|h| h.torn).map(|h| h.tab)
+    }
+
+    /// The tab numbered `tab` is no more (closed, its process gone), or has gone elsewhere:
+    /// it is not held any more.
+    pub fn forget(&mut self, tab: u64) {
+        if self.held.is_some_and(|h| h.tab == tab) {
+            self.held = None;
+        }
+    }
+
+    /// A tab dragged along the bar, moved in the application's own list of `tabs` (each
+    /// known by its number, `id`) to the place [`TabBar::drag`] said, kept within the list:
+    /// its place now, if it moved.
+    pub fn reorder<T>(tabs: &mut Vec<T>, id: impl Fn(&T) -> u64, tab: u64, to: usize) -> Option<usize> {
+        let to = to.min(tabs.len().saturating_sub(1));
+        let from = tabs.iter().position(|t| id(t) == tab)?;
+        if from == to {
+            return None;
+        }
+        let moving = tabs.remove(from);
+        tabs.insert(to, moving);
+        Some(to)
+    }
+
+    /// Where a tab from another window, let go of with the pointer at `x` over this one, goes
+    /// on its bar: before the first tab on show whose middle is right of `x`, counted from the
+    /// first tab; none (the end) right of them all.
+    pub fn drop_place(&self, x: f32) -> Option<usize> {
+        self.placed.iter().position(|(_, r, _)| x < r.x + r.w * 0.5).map(|at| at + self.first)
+    }
+
+    /// A tab torn off and held, `label` on glass under the pointer; and at the foot of `all`,
+    /// the window, what letting go of it does, in `app`'s name ("SpatiQuill"). Over whatever
+    /// else is drawn; nothing while no tab is torn off.
+    pub fn draw_torn(&self, p: &mut Painter, gl: &Gl, all: Rect, label: &str, app: &str) {
+        let Some(held) = self.held.filter(|h| h.torn) else { return };
+        let ghost = Rect::new(held.at.0 - 140.0, held.at.1 - 26.0, 280.0, 52.0);
+        p.glow(gl, ghost, 26.0, theme::glow(0.45), 26.0);
+        super::look::glass(p, gl, ghost, 26.0, 1.0);
+        p.label(gl, label, ghost.inset(16.0), theme::ROW_EM * 0.8, theme::ink(), 0.5);
+        // The only tab of its window can only go to another window: on its own it is that
+        // window already.
+        let hint = if self.count <= 1 {
+            format!("Let go over another {app} window to move it there")
+        } else {
+            format!("Let go to open it in a window of its own, or over another {app} window")
+        };
+        let width = p.measure(gl, &hint, theme::FOOTER_EM * 0.85, 8192.0).0 + 36.0;
+        let pill = Rect::new((all.w - width) * 0.5, all.h - 64.0, width, 40.0);
+        super::look::glass(p, gl, pill, 20.0, 1.0);
+        p.label(gl, &hint, pill, theme::FOOTER_EM * 0.85, theme::ink_detail(), 0.5);
+    }
+}
+
+/// Where a tab dragged along the bar goes: after every other tab whose middle the pointer is
+/// past. The dragged tab's own place, drawn under the pointer, is not counted: it was, and
+/// going right the tab swapped back and forth with its neighbour at every move.
+fn drag_target(placed: &[(u64, Rect, Rect)], dragged: u64, x: f32) -> usize {
+    placed.iter().filter(|(id, r, _)| *id != dragged && r.x + r.w * 0.5 < x).count()
+}
+
+/// A tab let go of off its window ([`TabBar::let_go`]), while the application waits to see
+/// whether the pointer comes into another of its windows -- which the room says only as the
+/// pointer moves there. One that it comes into straight after takes the tab, where the pointer
+/// came in ([`TabBar::drop_place`]); if none does in time, the tab becomes a window of its own
+/// -- unless it was the only tab of its window, which is a window of its own already.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TabFlight {
+    /// The tab's number ([`TabLook::id`]).
+    pub tab: u64,
+    /// The window it was torn off.
+    pub from: crate::WindowId,
+    /// When it was let go of.
+    pub at: std::time::Instant,
+}
+
+impl TabFlight {
+    /// How long after it was let go of the pointer coming into another window drops it there.
+    pub const LANDS: std::time::Duration = std::time::Duration::from_millis(900);
+    /// How long the application waits for that before the tab is a window of its own.
+    pub const WAITS: std::time::Duration = std::time::Duration::from_millis(600);
+    /// How often the application's loop wakes while a tab is on its way.
+    pub const WAKE: std::time::Duration = std::time::Duration::from_millis(30);
+
+    /// The tab numbered `tab`, let go of off `from` now.
+    pub fn new(tab: u64, from: crate::WindowId) -> TabFlight {
+        TabFlight { tab, from, at: std::time::Instant::now() }
+    }
+
+    /// Whether the pointer coming into `window` now drops the tab there: another window than
+    /// the one it was torn off, in time.
+    pub fn lands(&self, window: crate::WindowId) -> bool {
+        self.from != window && self.at.elapsed() < Self::LANDS
+    }
+
+    /// Whether no window has taken it in time: it is to be a window of its own.
+    pub fn unclaimed(&self) -> bool {
+        self.at.elapsed() >= Self::WAITS
     }
 }
 
@@ -962,6 +1147,130 @@ mod tab_bar_tests {
         assert_eq!(at(&mut bar, close.x + 13.0, close.y + 13.0), Some(TabSaid::Chose(0)));
         bar.input(&Input::PointerLeft);
         assert_eq!(bar.input(&press), None);
+    }
+
+    /// From SpatiQuill, where dragging tabs began (its `drag_tests`).
+    #[test]
+    fn a_dragged_tab_goes_past_the_middles_it_is_past() {
+        let at = |id: u64, x: f32| (id, Rect::new(x, 0.0, 100.0, 40.0), Rect::default());
+        // Tabs 1, 2, 3 at 0, 110, 220; tab 1 dragged right, drawn under the pointer.
+        for x in [60.0, 100.0, 150.0] {
+            let placed = [at(1, x - 50.0), at(2, 110.0), at(3, 220.0)];
+            assert_eq!(drag_target(&placed, 1, x), 0);
+        }
+        for x in [170.0, 200.0, 260.0] {
+            let placed = [at(2, 110.0), at(1, x - 50.0), at(3, 220.0)];
+            assert_eq!(drag_target(&placed, 1, x), 1, "at {x}");
+        }
+        let placed = [at(2, 110.0), at(3, 220.0), at(1, 250.0)];
+        assert_eq!(drag_target(&placed, 1, 300.0), 2);
+        // And back left.
+        let placed = [at(2, 0.0), at(1, 10.0), at(3, 220.0)];
+        assert_eq!(drag_target(&placed, 1, 40.0), 0);
+    }
+
+    /// A bar 1280 wide with the tabs numbered 7, 8 and 9 on it, as drawn.
+    fn three_tabs() -> TabBar {
+        let mut bar = TabBar::default();
+        let face = |x: f32| Rect::new(x, 10.0, 322.0, 50.0);
+        bar.placed = vec![(0, face(12.0), Rect::default()), (1, face(342.0), Rect::default()), (2, face(672.0), Rect::default())];
+        bar.ids = vec![7, 8, 9];
+        bar.count = 3;
+        bar.rect = Rect::new(0.0, 0.0, 1280.0, TabBar::HEIGHT);
+        bar
+    }
+
+    #[test]
+    fn a_tab_held_is_chosen_then_dragged_along_then_torn_off() {
+        let mut bar = three_tabs();
+        assert_eq!(bar.held(), None);
+        assert_eq!(bar.drag(500.0, 30.0), None, "nothing held, nothing dragged");
+        bar.hold(8, (500.0, 30.0));
+        assert_eq!(bar.held(), Some(8));
+        // Ten across or down is still a press.
+        assert_eq!(bar.drag(509.0, 39.0), None);
+        // Past it: along the bar, after the tabs whose middles it is past (7's at 173).
+        assert_eq!(bar.drag(560.0, 30.0), Some((8, 1)));
+        assert_eq!(bar.drag(900.0, 30.0), Some((8, 2)));
+        assert_eq!(bar.drag(100.0, 30.0), Some((8, 0)));
+        assert_eq!(bar.torn(), None);
+        // 90 below the bar is still along it; further is torn off.
+        assert_eq!(bar.drag(900.0, 156.0), Some((8, 2)));
+        assert_eq!(bar.drag(900.0, 157.0), None);
+        assert_eq!(bar.torn(), Some(8));
+        // Back onto the bar, it is along it again.
+        assert_eq!(bar.drag(900.0, 40.0), Some((8, 2)));
+        // Above the bar and past its ends, 40.
+        for (x, y, torn) in [(500.0, -40.0, false), (500.0, -41.0, true), (-40.0, 30.0, false), (-41.0, 30.0, true), (1320.0, 30.0, false), (1321.0, 30.0, true)] {
+            bar.drag(x, y);
+            assert_eq!(bar.torn().is_some(), torn, "at {x}, {y}");
+        }
+        // Let go of torn off: it leaves the window, and nothing is held.
+        assert_eq!(bar.let_go(), Some(8));
+        assert_eq!(bar.held(), None);
+        // Let go of on the bar: it stays where it was dragged to.
+        bar.hold(7, (100.0, 30.0));
+        bar.drag(700.0, 30.0);
+        assert_eq!(bar.let_go(), None);
+        // A press let go of without a move: a choice, no more.
+        bar.hold(9, (800.0, 30.0));
+        assert_eq!(bar.let_go(), None);
+    }
+
+    #[test]
+    fn a_tab_that_goes_is_not_held_any_more() {
+        let mut bar = three_tabs();
+        bar.hold(9, (800.0, 30.0));
+        bar.forget(8);
+        assert_eq!(bar.held(), Some(9));
+        bar.forget(9);
+        assert_eq!(bar.held(), None);
+        assert_eq!(bar.let_go(), None);
+    }
+
+    #[test]
+    fn a_dragged_tab_moves_in_the_applications_list_kept_within_it() {
+        let mut tabs: Vec<u64> = vec![1, 2, 3];
+        assert_eq!(TabBar::reorder(&mut tabs, |&t| t, 1, 2), Some(2));
+        assert_eq!(tabs, [2, 3, 1]);
+        // Past the end: the end.
+        assert_eq!(TabBar::reorder(&mut tabs, |&t| t, 2, 99), Some(2));
+        assert_eq!(tabs, [3, 1, 2]);
+        // Where it is already, or a tab that is not there: nothing moves.
+        assert_eq!(TabBar::reorder(&mut tabs, |&t| t, 1, 1), None);
+        assert_eq!(TabBar::reorder(&mut tabs, |&t| t, 5, 0), None);
+        assert_eq!(tabs, [3, 1, 2]);
+        // Any list, each tab known by its number.
+        let mut named = vec![(10u64, "a"), (11, "b")];
+        assert_eq!(TabBar::reorder(&mut named, |t| t.0, 11, 0), Some(0));
+        assert_eq!(named, [(11, "b"), (10, "a")]);
+    }
+
+    #[test]
+    fn the_numbers_are_the_tabs_as_drawn_and_one_from_elsewhere_lands_between_middles() {
+        let mut bar = three_tabs();
+        assert_eq!((bar.tab_id(0), bar.tab_id(2), bar.tab_id(3)), (Some(7), Some(9), None));
+        // The middles are at 173, 503 and 833.
+        assert_eq!(bar.drop_place(20.0), Some(0));
+        assert_eq!(bar.drop_place(400.0), Some(1));
+        assert_eq!(bar.drop_place(832.0), Some(2));
+        assert_eq!(bar.drop_place(900.0), None);
+        // Scrolled along: counted from the first tab, not the first on show.
+        bar.first = 4;
+        assert_eq!(bar.drop_place(400.0), Some(5));
+    }
+
+    #[test]
+    fn a_tab_in_flight_lands_on_another_window_in_time_or_is_a_window_of_its_own() {
+        let (here, there) = (crate::WindowId(1), crate::WindowId(2));
+        let now = TabFlight::new(5, here);
+        assert!(now.lands(there));
+        assert!(!now.lands(here), "not back into the window it was torn off");
+        assert!(!now.unclaimed());
+        let ago = |ms: u64| TabFlight { at: std::time::Instant::now() - std::time::Duration::from_millis(ms), ..now };
+        assert!(ago(700).lands(there) && ago(700).unclaimed());
+        assert!(!ago(950).lands(there));
+        assert!(ago(500).lands(there) && !ago(500).unclaimed());
     }
 }
 

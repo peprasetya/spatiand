@@ -20,17 +20,14 @@ mod tab;
 mod wire;
 
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::os::fd::AsRawFd;
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::ffi::OsString;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use spatiand_app::ui::{self, look, theme, Confirm, Input, MenuSaid, Painter, Rect, Row, TabBar, TabHit, TabLook};
-use spatiand_app::{App, Button as PointerButton, Event, Key, Modifiers, WindowId};
+use spatiand_app::ui::{self, look, theme, Confirm, Input, MenuSaid, Painter, Rect, Row, TabBar, TabFlight, TabHit, TabLook};
+use spatiand_app::{instance, App, Button as PointerButton, Event, Key, Modifiers, WindowId};
 
 use grid::Grid;
 use wire::{FromTab, Gather, Screen, ToTab};
@@ -102,16 +99,6 @@ impl Tab {
     }
 }
 
-/// A tab being dragged by its place on the bar.
-struct Drag {
-    tab: u64,
-    from: (f32, f32),
-    at: (f32, f32),
-    moved: bool,
-    /// Off the bar far enough that letting go takes it out of this window.
-    torn: bool,
-}
-
 struct Win {
     id: WindowId,
     /// Something dragged over the window from elsewhere, and the form it would be taken in.
@@ -130,7 +117,6 @@ struct Win {
     /// Scrolling not yet a whole line.
     wheel: f32,
     hover: Hover,
-    drag: Option<Drag>,
     /// Selecting text with the pointer: where it started and where it is, in cells.
     selecting: Option<((u16, u16), (u16, u16))>,
     pressed_in_text: bool,
@@ -138,11 +124,8 @@ struct Win {
     /// reported only when it reaches another cell, and a button let go of off the terminal is
     /// let go of there.
     mouse_cell: Option<(u16, u16)>,
-    /// Where each tab is on the bar, and its close mark, as last drawn.
-    placed: Vec<(u64, Rect, Rect)>,
-    /// The first tab shown on the bar: more than fit are scrolled along it, the active one
-    /// always on show.
-    /// The tabs along the top; dragging one along it and tearing it off are this app's.
+    /// The tabs along the top, more than fit scrolled along it, the active one always on show;
+    /// a tab held on it is dragged along it or torn off it (the SDK's).
     bar: TabBar,
     last_click: Option<(Instant, (u16, u16))>,
     /// A press on the text that has not moved: when and where. Held for `HOLD_FOR_MENU`, it
@@ -182,25 +165,18 @@ struct Quill {
     tabs: HashMap<u64, Tab>,
     wins: Vec<Win>,
     next_tab: u64,
-    listener: Option<(UnixListener, PathBuf)>,
+    /// Where later starts of SpatiQuill in this room ask for a window here.
+    listener: Option<instance::Listener>,
     /// A tab let go of off its window: where it came from and when. If the pointer arrives
     /// on another SpatiQuill window straight after, it was dropped there; if not, it becomes
     /// a window of its own.
-    in_flight: Option<(u64, WindowId, Instant)>,
+    in_flight: Option<TabFlight>,
     typed_at: Instant,
     /// A tab or a window that would not start, and when: said in every window for a while,
     /// not only in the log.
     failed: Option<(String, Instant)>,
     /// The text's size has changed: the cells are measured again before the next drawing.
     resize_text: bool,
-}
-
-/// Where a running SpatiQuill listens for another start: one per room, by its socket's name.
-fn socket_path() -> PathBuf {
-    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    let display = std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-0".into());
-    let display = display.rsplit('/').next().unwrap_or("wayland").to_string();
-    dir.join(format!("spatiquill-{display}.sock"))
 }
 
 /// What the terminal's menu (the right button, where the program has not asked for the mouse)
@@ -264,11 +240,9 @@ impl Quill {
             wheel: 0.0,
             hover: Hover::Nothing,
             dropping: None,
-            drag: None,
             selecting: None,
             pressed_in_text: false,
             mouse_cell: None,
-            placed: Vec::new(),
             bar: TabBar::default(),
             last_click: None,
             held: None,
@@ -330,13 +304,11 @@ impl Quill {
             let _ = tab.child.wait();
         }
         // On its way to another window, or held by the pointer: it is going nowhere now.
-        if self.in_flight.is_some_and(|(t, ..)| t == id) {
+        if self.in_flight.is_some_and(|f| f.tab == id) {
             self.in_flight = None;
         }
         for win in &mut self.wins {
-            if win.drag.as_ref().is_some_and(|d| d.tab == id) {
-                win.drag = None;
-            }
+            win.bar.forget(id);
             if let Some(at) = win.tabs.iter().position(|&t| t == id) {
                 win.tabs.remove(at);
                 if win.active > at || win.active >= win.tabs.len() {
@@ -698,15 +670,12 @@ impl Quill {
 
     fn pointer(&mut self, w: usize, x: f32, y: f32) {
         // A tab let go of over nothing, now over this window: it was dropped here.
-        if let Some((tab, from, at)) = self.in_flight {
-            if from != self.wins[w].id && at.elapsed() < Duration::from_millis(900) {
-                self.in_flight = None;
-                let win = &self.wins[w];
-                let place = win.placed.iter().position(|(_, r, _)| x < r.x + r.w * 0.5).map(|at| at + win.bar.first);
-                let to = self.wins[w].id;
-                self.move_tab(tab, to, place);
-                return;
-            }
+        if let Some(flight) = self.in_flight.filter(|f| f.lands(self.wins[w].id)) {
+            self.in_flight = None;
+            let place = self.wins[w].bar.drop_place(x);
+            let to = self.wins[w].id;
+            self.move_tab(flight.tab, to, place);
+            return;
         }
         let win = &mut self.wins[w];
         win.pointer = (x, y);
@@ -716,22 +685,11 @@ impl Quill {
             }
         }
         win.bar.input(&Input::Pointer { x, y });
-        if let Some(drag) = win.drag.as_mut() {
-            drag.at = (x, y);
-            if (x - drag.from.0).abs() > 10.0 || (y - drag.from.1).abs() > 10.0 {
-                drag.moved = true;
-            }
-            drag.torn = y > BAR + 90.0 || y < -40.0 || x < -40.0 || x > win.size.0 as f32 + 40.0;
-            if drag.moved && !drag.torn {
-                // Along the bar: the tab goes where the pointer is.
-                let tab = drag.tab;
-                let target = (win.bar.first + drag_target(&win.placed, tab, x)).min(win.tabs.len().saturating_sub(1));
-                if let Some(from) = win.tabs.iter().position(|&t| t == tab) {
-                    if from != target {
-                        win.tabs.remove(from);
-                        win.tabs.insert(target, tab);
-                        win.active = target;
-                    }
+        if win.bar.held().is_some() {
+            // Along the bar: the tab goes where the pointer is.
+            if let Some((tab, to)) = win.bar.drag(x, y) {
+                if let Some(at) = TabBar::reorder(&mut win.tabs, |&t| t, tab, to) {
+                    win.active = at;
                 }
             }
             return;
@@ -798,7 +756,7 @@ impl Quill {
                     if let Some(at) = self.wins[w].tabs.iter().position(|&t| t == tab) {
                         self.wins[w].active = at;
                     }
-                    self.wins[w].drag = Some(Drag { tab, from: (x, y), at: (x, y), moved: false, torn: false });
+                    self.wins[w].bar.hold(tab, (x, y));
                 }
                 Hover::Close(tab) => {
                     let id = self.wins[w].id;
@@ -840,8 +798,8 @@ impl Quill {
         }
         // Let go.
         self.wins[w].held = None;
-        if let Some(drag) = self.wins[w].drag.take() {
-            if drag.torn {
+        if self.wins[w].bar.held().is_some() {
+            if let Some(tab) = self.wins[w].bar.let_go() {
                 let alone = self.wins[w].tabs.len() == 1;
                 if alone && self.wins.len() == 1 {
                     // The only tab of the only window: there is nowhere for it to go.
@@ -849,7 +807,7 @@ impl Quill {
                 }
                 // Dropped on another window if the pointer arrives on one straight away;
                 // its own window otherwise. See `in_flight`.
-                self.in_flight = Some((drag.tab, self.wins[w].id, Instant::now()));
+                self.in_flight = Some(TabFlight::new(tab, self.wins[w].id));
             }
             return;
         }
@@ -1254,17 +1212,9 @@ impl Quill {
                         look::keys(p, gl, Rect { x: pill.x + 18.0 + said_w + gap, w: keys_w, ..pill }, foot, 0.0, 1.0);
                     }
                 }
-                if let Some(drag) = win.drag.as_ref().filter(|d| d.torn) {
-                    let label = tabs.get(&drag.tab).map(|t| t.label()).unwrap_or_default();
-                    let ghost = Rect::new(drag.at.0 - 140.0, drag.at.1 - 26.0, 280.0, 52.0);
-                    p.glow(gl, ghost, 26.0, theme::glow(0.45), 26.0);
-                    look::glass(p, gl, ghost, 26.0, 1.0);
-                    p.label(gl, &label, ghost.inset(16.0), theme::ROW_EM * 0.8, theme::ink(), 0.5);
-                    let hint = if win.tabs.len() == 1 && true { "Let go over another SpatiQuill window to move it there" } else { "Let go to open it in a window of its own, or over another SpatiQuill window" };
-                    let width = p.measure(gl, hint, theme::FOOTER_EM * 0.85, 8192.0).0 + 36.0;
-                    let pill = Rect::new((all.w - width) * 0.5, all.h - 64.0, width, 40.0);
-                    look::glass(p, gl, pill, 20.0, 1.0);
-                    p.label(gl, hint, pill, theme::FOOTER_EM * 0.85, theme::ink_detail(), 0.5);
+                if let Some(torn) = win.bar.torn() {
+                    let label = tabs.get(&torn).map(|t| t.label()).unwrap_or_default();
+                    win.bar.draw_torn(p, gl, all, &label, "SpatiQuill");
                 }
                 if let Some(menu) = win.menu.as_mut() {
                     let rows: Vec<Row> = menu.items.iter().map(|(r, _)| r.clone()).collect();
@@ -1290,8 +1240,8 @@ impl Quill {
         loop {
             let blinking = self.wins.iter().any(|w| w.focused);
             let holding = self.wins.iter().any(|w| w.held.is_some());
-            let wait = if self.in_flight.is_some() { 30 } else if holding { 100 } else if blinking { 265 } else { 1000 };
-            for event in self.app.wait(Some(Duration::from_millis(wait)))? {
+            let wait = if self.in_flight.is_some() { TabFlight::WAKE } else if holding { Duration::from_millis(100) } else if blinking { Duration::from_millis(265) } else { Duration::from_millis(1000) };
+            for event in self.app.wait(Some(wait))? {
                 if !self.handle(event) {
                     return Ok(());
                 }
@@ -1300,67 +1250,24 @@ impl Quill {
             self.open_held_menus();
             self.tell_focus();
             // A tab let go of that no window claimed becomes a window of its own.
-            if let Some((tab, from, at)) = self.in_flight {
-                if at.elapsed() >= Duration::from_millis(600) {
-                    self.in_flight = None;
-                    let alone = self.win(from).is_some_and(|w| w.tabs.len() <= 1);
-                    if !alone && self.tabs.contains_key(&tab) {
-                        let new = self.open_window(Vec::new());
-                        self.move_tab(tab, new, None);
-                    }
+            if let Some(flight) = self.in_flight.filter(TabFlight::unclaimed) {
+                self.in_flight = None;
+                let alone = self.win(flight.from).is_some_and(|w| w.tabs.len() <= 1);
+                if !alone && self.tabs.contains_key(&flight.tab) {
+                    let new = self.open_window(Vec::new());
+                    self.move_tab(flight.tab, new, None);
                 }
             }
             // Another start of SpatiQuill, asking for a window.
-            let mut asked_windows: Vec<Option<PathBuf>> = Vec::new();
-            if let Some((listener, _)) = self.listener.as_ref() {
-                while let Ok((mut stream, _)) = listener.accept() {
-                    let mut asked = Vec::new();
-                    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
-                    let _ = stream.read_to_end(&mut asked);
-                    if let Some(folder) = window_asked(&asked) {
-                        asked_windows.push(folder);
-                    }
-                }
-            }
+            let asked_windows = self.listener.as_ref().map(instance::Listener::asked).unwrap_or_default();
             for folder in asked_windows {
-                self.new_window_in(folder.as_deref());
+                self.new_window_in(folder.map(PathBuf::from).as_deref());
             }
             if self.wins.is_empty() {
                 return Ok(());
             }
             self.draw()?;
         }
-    }
-}
-
-/// Where a tab dragged along the bar goes: after every other tab whose middle the pointer is
-/// past. The dragged tab's own place, drawn under the pointer, is not counted: it was, and
-/// going right the tab swapped back and forth with its neighbour at every move.
-fn drag_target(placed: &[(u64, Rect, Rect)], dragged: u64, x: f32) -> usize {
-    placed.iter().filter(|(id, r, _)| *id != dragged && r.x + r.w * 0.5 < x).count()
-}
-
-#[cfg(test)]
-mod drag_tests {
-    use super::*;
-
-    #[test]
-    fn a_dragged_tab_goes_past_the_middles_it_is_past() {
-        let at = |id: u64, x: f32| (id, Rect::new(x, 0.0, 100.0, 40.0), Rect::default());
-        // Tabs 1, 2, 3 at 0, 110, 220; tab 1 dragged right, drawn under the pointer.
-        for x in [60.0, 100.0, 150.0] {
-            let placed = [at(1, x - 50.0), at(2, 110.0), at(3, 220.0)];
-            assert_eq!(drag_target(&placed, 1, x), 0);
-        }
-        for x in [170.0, 200.0, 260.0] {
-            let placed = [at(2, 110.0), at(1, x - 50.0), at(3, 220.0)];
-            assert_eq!(drag_target(&placed, 1, x), 1, "at {x}");
-        }
-        let placed = [at(2, 110.0), at(3, 220.0), at(1, 250.0)];
-        assert_eq!(drag_target(&placed, 1, 300.0), 2);
-        // And back left.
-        let placed = [at(2, 0.0), at(1, 10.0), at(3, 220.0)];
-        assert_eq!(drag_target(&placed, 1, 40.0), 0);
     }
 }
 
@@ -1393,8 +1300,8 @@ fn word_at(screen: &Screen, at: (u16, u16)) -> ((u16, u16), (u16, u16)) {
 
 /// What is at a point of a window: a tab, its close mark, the "+", the terminal.
 fn hover_at(win: &Win, x: f32, y: f32) -> Hover {
-    // The bar says which tab by its place as drawn; `placed` has their ids in the same order.
-    let id = |index: usize| win.bar.placed().iter().position(|(i, _, _)| *i == index).and_then(|at| win.placed.get(at)).map(|(id, _, _)| *id);
+    // The bar says which tab by its place as drawn, and knows their numbers as drawn.
+    let id = |index: usize| win.bar.tab_id(index);
     match win.bar.hit(x, y) {
         Some(TabHit::Tab(index)) => id(index).map_or(Hover::Nothing, Hover::Tab),
         Some(TabHit::Close(index)) => id(index).map_or(Hover::Nothing, Hover::Close),
@@ -1411,21 +1318,19 @@ fn draw_tabs(p: &mut Painter, gl: &spatiand_app::Gl, win: &mut Win, tabs: &HashM
         .iter()
         .enumerate()
         .map(|(index, id)| {
-            let Some(tab) = tabs.get(id) else { return TabLook { label: String::new(), dot: theme::ink_hint() } };
+            let Some(tab) = tabs.get(id) else { return TabLook { id: *id, label: String::new(), dot: theme::ink_hint() } };
             let dot = match tab.state {
                 TabState::Crashed(_) => look::trouble(),
                 TabState::Running if tab.rang.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) => look::AMBER,
                 TabState::Running => if index == win.active { look::TEAL } else { theme::ink_hint() },
             };
-            TabLook { label: tab.label(), dot }
+            TabLook { id: *id, label: tab.label(), dot }
         })
         .collect();
-    // Dragged along the bar: drawn where the pointer is.
-    win.bar.dragged = win.drag.as_ref().filter(|d| d.moved && !d.torn).and_then(|d| win.tabs.iter().position(|&t| t == d.tab).map(|at| (at, d.at.0)));
+    // A tab held and dragged along the bar is drawn where the pointer is (the bar's own).
     win.bar.draw(p, gl, Rect { h: TabBar::HEIGHT, ..all }, &looks, win.active, win.focused);
-    win.placed = win.bar.placed().iter().map(|&(index, face, close)| (win.tabs[index], face, close)).collect();
     // The bar as now placed decides what the pointer is over, until it moves.
-    if win.hover != Hover::Nothing && win.drag.is_none() {
+    if win.hover != Hover::Nothing && win.bar.held().is_none() {
         let now = hover_at(win, win.pointer.0, win.pointer.1);
         if now != win.hover {
             // Drawn again with it.
@@ -1447,22 +1352,16 @@ fn main() {
         return;
     }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-    // Already running in this room: that SpatiQuill opens the window.
-    let path = socket_path();
     let folder = std::env::args_os().nth(1).or_else(|| std::env::var_os("SPATIQUILL_FOLDER")).filter(|f| !f.is_empty()).map(PathBuf::from);
     // `spatiquill .`: here, not wherever the SpatiQuill already running was started.
     let folder = folder.map(|f| std::path::absolute(&f).unwrap_or(f));
-    if let Ok(mut stream) = UnixStream::connect(&path) {
-        if stream.write_all(&window_asking(folder.as_deref())).is_ok() {
-            log::info!("SpatiQuill is already running; it opens the window");
-            return;
-        }
+    // Already running in this room: that SpatiQuill opens the window (the SDK's `instance`).
+    if instance::hand_over("spatiquill", folder.as_deref().map(Path::as_os_str)) {
+        log::info!("SpatiQuill is already running; it opens the window");
+        return;
     }
-    let _ = std::fs::remove_file(&path);
-    let listener = UnixListener::bind(&path).ok().map(|l| {
-        let _ = l.set_nonblocking(true);
-        (l, path.clone())
-    });
+    // Its socket goes with it, when `quill` does.
+    let listener = instance::Listener::bind("spatiquill");
     let run = || -> Result<(), String> {
         let mut app = App::connect("id.prasetya.spatiand.spatiquill")?;
         // The left Control-Q is the program's (XON, readline's quoted-insert): SpatiQuill
@@ -1482,8 +1381,7 @@ fn main() {
             failed: None,
             resize_text: false,
         };
-        if let Some((l, _)) = quill.listener.as_ref() {
-            let fd = l.as_raw_fd();
+        if let Some(fd) = quill.listener.as_ref().map(instance::Listener::fd) {
             quill.app.watch(fd);
         }
         quill.new_window_in(folder.as_deref());
@@ -1498,7 +1396,6 @@ fn main() {
         ended
     };
     let ended = run();
-    let _ = std::fs::remove_file(&path);
     if let Err(e) = ended {
         log::error!("{e}");
         std::process::exit(1);
@@ -1526,49 +1423,6 @@ mod closing_tests {
         // Another program, or another of the same, started meanwhile.
         assert!(more_than_asked(&v(&["vim", "top"]), &v(&["vim"])));
         assert!(more_than_asked(&v(&["vim", "vim"]), &v(&["vim"])));
-    }
-}
-
-/// What another start of SpatiQuill says to the one running: `window`, and the folder to open
-/// it in, if any, after a space. The folder's bytes go as they are but for `%` and what is not
-/// printable ASCII, which go as `%XX` -- a name need not be UTF-8, and may end in a space.
-fn window_asking(folder: Option<&Path>) -> Vec<u8> {
-    let mut out = b"window".to_vec();
-    if let Some(folder) = folder {
-        out.push(b' ');
-        for &b in folder.as_os_str().as_bytes() {
-            if b == b'%' || !b.is_ascii_graphic() {
-                out.extend_from_slice(format!("%{b:02X}").as_bytes());
-            } else {
-                out.push(b);
-            }
-        }
-    }
-    out
-}
-
-/// What [`window_asking`] said: a window was asked for (`None` if not), in this folder, if any.
-fn window_asked(asked: &[u8]) -> Option<Option<PathBuf>> {
-    let rest = asked.trim_ascii().strip_prefix(b"window")?;
-    let folder = decode(rest.trim_ascii());
-    Some((!folder.is_empty()).then(|| PathBuf::from(OsString::from_vec(folder))))
-}
-
-#[cfg(test)]
-mod asking_tests {
-    use super::*;
-
-    #[test]
-    fn a_folder_asked_for_comes_as_its_own_bytes() {
-        for folder in [&b"/tmp/caf\xe9"[..], b"/home/me/My Files ", b"/tmp/100%", b"/tmp/\xff\xfe", "/tmp/\u{65e5}\u{672c}".as_bytes()] {
-            let path = PathBuf::from(OsString::from_vec(folder.to_vec()));
-            let asked = window_asking(Some(&path));
-            assert!(asked.is_ascii());
-            assert_eq!(window_asked(&asked), Some(Some(path)));
-        }
-        assert_eq!(window_asked(&window_asking(None)), Some(None));
-        assert_eq!(window_asked(b"window /plain/old"), Some(Some(PathBuf::from("/plain/old"))));
-        assert_eq!(window_asked(b"nothing"), None);
     }
 }
 

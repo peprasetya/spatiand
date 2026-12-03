@@ -47,6 +47,7 @@ pub mod clipboard;
 pub mod config;
 pub mod describe;
 pub mod gl;
+pub mod instance;
 mod keys;
 pub mod live_text;
 pub mod pose;
