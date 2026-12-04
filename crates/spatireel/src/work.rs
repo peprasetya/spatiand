@@ -27,8 +27,9 @@ pub enum Done {
     Passed { ticket: u64, index: usize },
     /// The part-watched films of one source, for the home screen: which source, by its place.
     Unfinished { ticket: u64, source: usize, items: Vec<Item> },
-    /// A sign-in finished, one way or the other.
-    SignedIn(Result<crate::Account, String>),
+    /// A sign-in finished, one way or the other: which asking, which the form that asked must
+    /// still be waiting on for it to count.
+    SignedIn(u64, Result<crate::Account, String>),
     /// Servers on the network that answered.
     Found(Vec<dlna::Found>),
     /// A film opened, or not: which asking, what was asked to play, and from where.

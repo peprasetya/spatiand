@@ -110,8 +110,22 @@ struct Reel {
 impl Reel {
     /// Put `screen` on show, the one it replaces giving its pictures up.
     fn show(&mut self, screen: Screen) {
-        let old = std::mem::replace(&mut self.screen, screen);
+        let mut old = std::mem::replace(&mut self.screen, screen);
+        // A form left however it is left -- home shown over it when a session ran out, say -- is
+        // a sign-in given up on, as Escape gives it up.
+        if let Screen::Add(add) = &mut old {
+            add.leave();
+        }
         self.stale.extend(old.textures());
+    }
+
+    /// The form on show waits for the sign-in this asking makes, and for no other.
+    fn awaited(&mut self) -> u64 {
+        let ticket = self.ticket();
+        if let Screen::Add(add) = &mut self.screen {
+            add.waiting = Some(ticket);
+        }
+        ticket
     }
 
     fn ticket(&mut self) -> u64 {
@@ -439,7 +453,8 @@ impl Reel {
             }
             Act::SignIn { flavour, address, user, password } => {
                 let device = self.store.lock().unwrap().device.clone();
-                self.work.call(move || Some(Done::SignedIn(jellyfin::sign_in(flavour, &address, &user, &password, &device).map(Account::Jellyfin))));
+                let ticket = self.awaited();
+                self.work.call(move || Some(Done::SignedIn(ticket, jellyfin::sign_in(flavour, &address, &user, &password, &device).map(Account::Jellyfin))));
             }
             Act::OpenLink { url, profile } => {
                 if let Err(why) = self.app.open_link(&url, profile.as_deref()) {
@@ -449,6 +464,7 @@ impl Reel {
                 }
             }
             Act::Pair { address, cancelled } => {
+                let ticket = self.awaited();
                 // One client for the whole of it: the code is bound to the session that
                 // asked, so asking, waiting and reading what was approved are one job.
                 self.work.slow(move || {
@@ -456,7 +472,7 @@ impl Reel {
                     let client = vibrefy::Server::client(&address);
                     let offer = match client.request_pairing_code() {
                         Ok(offer) => offer,
-                        Err(e) => return Some(Done::SignedIn(Err(e.to_string()))),
+                        Err(e) => return Some(Done::SignedIn(ticket, Err(e.to_string()))),
                     };
                     screens::show_code(&offer.code);
                     // And a link for the same session, where the server gives one: the pairing
@@ -482,23 +498,23 @@ impl Reel {
                             Ok(PairingState::Approved { account }) => {
                                 // The session's number changes on approval: read it afresh.
                                 let _ = client.browse("");
-                                return Some(Done::SignedIn(Ok(Account::Vibrefy(vibrefy::Server::account_of(&client, account)))));
+                                return Some(Done::SignedIn(ticket, Ok(Account::Vibrefy(vibrefy::Server::account_of(&client, account)))));
                             }
                             Ok(PairingState::Waiting { .. }) => {}
                             Ok(PairingState::Expired) => break,
-                            Ok(PairingState::Refused { reason }) => return Some(Done::SignedIn(Err(reason))),
-                            Err(e) => return Some(Done::SignedIn(Err(e.to_string()))),
+                            Ok(PairingState::Refused { reason }) => return Some(Done::SignedIn(ticket, Err(reason))),
+                            Err(e) => return Some(Done::SignedIn(ticket, Err(e.to_string()))),
                         }
                         // The link's approval is asked after by its own key; only its approval
                         // matters, the code's wait above being what times the pairing out.
                         if let Some(link) = &link {
                             if let Ok(PairingState::Approved { account }) = client.poll_pairing(&link.key) {
                                 let _ = client.browse("");
-                                return Some(Done::SignedIn(Ok(Account::Vibrefy(vibrefy::Server::account_of(&client, account)))));
+                                return Some(Done::SignedIn(ticket, Ok(Account::Vibrefy(vibrefy::Server::account_of(&client, account)))));
                             }
                         }
                     }
-                    Some(Done::SignedIn(Err("the code ran out before anybody approved it".into())))
+                    Some(Done::SignedIn(ticket, Err("the code ran out before anybody approved it".into())))
                 });
             }
         }
@@ -571,7 +587,12 @@ impl Reel {
                         }
                     }
                 }
-                Done::SignedIn(result) => match result {
+                // A sign-in whose form was left -- Escape, or anything shown in its place --
+                // is given up on: what it comes to is not kept, nor shown on another form.
+                Done::SignedIn(ticket, _) if !self.screen.waits_for(ticket) => {
+                    log::info!("a sign-in given up on has answered; it is let go of");
+                }
+                Done::SignedIn(_, result) => match result {
                     Ok(account) => {
                         {
                             let mut store = self.store.lock().unwrap();

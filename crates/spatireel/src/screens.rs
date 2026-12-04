@@ -128,6 +128,11 @@ impl Screen {
         }
     }
 
+    /// Whether this is a form still waiting on the sign-in asking `ticket` made.
+    pub fn waits_for(&self, ticket: u64) -> bool {
+        matches!(self, Screen::Add(add) if add.waiting == Some(ticket))
+    }
+
     /// Whether the screen moves by itself, and so wants drawing though nothing happened.
     pub fn animating(&self) -> bool {
         match self {
@@ -819,6 +824,9 @@ pub struct Add {
     back: Button,
     /// Waiting on the server, since when.
     pub busy: Option<Instant>,
+    /// The sign-in this form waits on, by its asking's number: only its answer counts, and
+    /// none once the form is left.
+    pub waiting: Option<u64>,
     cancelled: Arc<AtomicBool>,
     trouble: Option<String>,
     pointer: (f32, f32),
@@ -856,7 +864,7 @@ impl Add {
         fields[1].hint = "Name".into();
         fields[2].hint = "Password".into();
         fields[2].secret = true;
-        Add { stage: Stage::Pick, kinds, fields, focus: 0, go: Button::default(), back: Button::default(), busy: None, cancelled: Arc::default(), trouble: None, pointer: (0.0, 0.0), last, profiles: Vec::new(), whose: Button::default(), sign: Button::default(), picked: None, menu: None, link_focus: 0, handed: None }
+        Add { stage: Stage::Pick, kinds, fields, focus: 0, go: Button::default(), back: Button::default(), busy: None, waiting: None, cancelled: Arc::default(), trouble: None, pointer: (0.0, 0.0), last, profiles: Vec::new(), whose: Button::default(), sign: Button::default(), picked: None, menu: None, link_focus: 0, handed: None }
     }
 
     /// Straight to pairing with the server last paired with: the code is asked for at once.
@@ -879,7 +887,16 @@ impl Add {
 
     pub fn failed(&mut self, why: String) {
         self.busy = None;
+        self.waiting = None;
         self.trouble = Some(why);
+        forget_pairing();
+    }
+
+    /// The sign-in under way is given up on: whoever is waiting for a code to be approved is
+    /// told to stop, and whatever a sign-in comes to now is not this form's.
+    pub fn leave(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+        self.waiting = None;
         forget_pairing();
     }
 
@@ -1136,9 +1153,7 @@ impl Add {
         self.menu = None;
         let leaving = self.back.input(input) || matches!(input, Input::Key { key: Key::Escape, .. });
         if leaving {
-            // Whoever is waiting for a code to be approved is told to stop.
-            self.cancelled.store(true, Ordering::Relaxed);
-            forget_pairing();
+            self.leave();
             self.handed = None;
             if matches!(self.stage, Stage::Pick) {
                 return Act::Home;
@@ -1202,6 +1217,34 @@ impl Add {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn key(key: Key) -> Input {
+        Input::Key { key, text: None, modifiers: Default::default(), letter: None }
+    }
+
+    /// Escape during a sign-in leaves the form waiting on nothing, so that what the sign-in comes
+    /// to is let go of when it comes; and a form shown again in its place waits on nothing either.
+    #[test]
+    fn a_sign_in_whose_form_is_left_is_waited_on_no_more() {
+        let mut add = Add::new(None);
+        add.stage = Stage::Form(Flavour::Jellyfin);
+        add.fields[0].set("films.example.org");
+        add.fields[1].set("ann");
+        assert!(matches!(add.submit(), Act::SignIn { .. }));
+        add.waiting = Some(7);
+        let mut screen = Screen::Add(add);
+        assert!(screen.waits_for(7) && !screen.waits_for(6));
+        let Screen::Add(add) = &mut screen else { unreachable!() };
+        assert!(matches!(add.input(&key(Key::Escape)), Act::Nothing));
+        assert!(add.busy.is_none() && matches!(add.stage, Stage::Pick));
+        assert!(!screen.waits_for(7));
+        // A pairing given up on as it waits for its code to be approved is told to stop.
+        let mut add = Add::new(Some("https://media.example.com".into()));
+        let Act::Pair { cancelled, .. } = add.pair_again() else { panic!("a pairing") };
+        add.waiting = Some(8);
+        add.leave();
+        assert!(cancelled.load(Ordering::Relaxed) && add.waiting.is_none());
+    }
 
     fn item(key: &str, folder: bool, modified: i64) -> Item {
         Item { key: key.into(), title: key.into(), folder, modified, pictured: !folder, ..Item::default() }
