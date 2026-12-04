@@ -157,6 +157,31 @@ pub fn show_for_test(figure: Value) {
 /// Each binding of the global: whether it has said the key.
 pub struct Trust(AtomicBool);
 
+/// What a `hello` makes of the client that said it.
+#[derive(Debug, PartialEq)]
+enum Hello {
+    Assistant,
+    WrongKey,
+    /// The key said right, while another client is the assistant and still connected.
+    Taken,
+}
+
+/// **The room keeps its first assistant.** The key said right makes a client the assistant --
+/// again, for the one that is already -- unless another is and is still connected (`connected`):
+/// the key reaches a second process only by leaking (a program the assistant started, before the
+/// SDK took the key out of its environment; a security review, 2026-12-04), and the last to say
+/// it took the role over. Once the first has gone, the next to say it is the assistant: the
+/// assistant started again (`keep_running`).
+fn hello<T: PartialEq>(right: bool, said_by: Option<&T>, first: Option<&T>, connected: impl Fn(&T) -> bool) -> Hello {
+    if !right {
+        return Hello::WrongKey;
+    }
+    match first {
+        Some(first) if said_by != Some(first) && connected(first) => Hello::Taken,
+        _ => Hello::Assistant,
+    }
+}
+
 impl GlobalDispatch<SpatiandAssistV1, ()> for Spatiand {
     fn bind(_: &mut Self, _: &DisplayHandle, _: &Client, resource: New<SpatiandAssistV1>, _: &(), init: &mut DataInit<'_, Self>) {
         init.init(resource, Trust(AtomicBool::new(false)));
@@ -170,19 +195,28 @@ impl Dispatch<SpatiandAssistV1, Trust> for Spatiand {
         resource: &SpatiandAssistV1,
         request: spatiand_assist_v1::Request,
         trust: &Trust,
-        _: &DisplayHandle,
+        dh: &DisplayHandle,
         _: &mut DataInit<'_, Self>,
     ) {
         match request {
             spatiand_assist_v1::Request::Hello { key: said } => {
-                let right = said == key();
-                trust.0.store(right, Ordering::Relaxed);
-                if right {
-                    LISTENERS.lock().unwrap().push(resource.clone());
-                    *ASSISTANT.lock().unwrap() = resource.client().map(|c| c.id());
-                    log::info!("assist: the assistant is in the room");
-                } else {
-                    log::warn!("assist: a client said the wrong key, and will be refused");
+                let client = resource.client().map(|c| c.id());
+                let first = ASSISTANT.lock().unwrap().clone();
+                let connected = |id: &smithay::reexports::wayland_server::backend::ClientId| {
+                    dh.backend_handle().get_client_data(id.clone()).is_ok()
+                };
+                let hello = hello(said == key(), client.as_ref(), first.as_ref(), connected);
+                trust.0.store(hello == Hello::Assistant, Ordering::Relaxed);
+                match hello {
+                    Hello::Assistant => {
+                        LISTENERS.lock().unwrap().push(resource.clone());
+                        *ASSISTANT.lock().unwrap() = client;
+                        log::info!("assist: the assistant is in the room");
+                    }
+                    Hello::WrongKey => log::warn!("assist: a client said the wrong key, and will be refused"),
+                    Hello::Taken => log::warn!(
+                        "assist: a second client said the assistant's key while the assistant is still connected; refused (the room keeps the first)"
+                    ),
                 }
             }
             spatiand_assist_v1::Request::Ask { json, answer } => {
@@ -1194,7 +1228,22 @@ fn encode(image: image::RgbaImage, largest: u32) -> Result<(Vec<u8>, u32, u32), 
 
 #[cfg(test)]
 mod tests {
-    use super::{keys_of, on_show, secret_by, Sight};
+    use super::{hello, keys_of, on_show, secret_by, Hello, Sight};
+
+    /// The first assistant keeps the room while it is connected; a second saying the key is
+    /// refused, and is the assistant only once the first has gone.
+    #[test]
+    fn the_room_keeps_its_first_assistant() {
+        let alive = |_: &u32| true;
+        let gone = |_: &u32| false;
+        assert_eq!(hello(true, Some(&1), None, alive), Hello::Assistant, "the first");
+        assert_eq!(hello(true, Some(&1), Some(&1), alive), Hello::Assistant, "the same client again");
+        assert_eq!(hello(true, Some(&2), Some(&1), alive), Hello::Taken, "a second while the first is there");
+        assert_eq!(hello(true, None, Some(&1), alive), Hello::Taken);
+        assert_eq!(hello(true, Some(&2), Some(&1), gone), Hello::Assistant, "started again after the first went");
+        assert_eq!(hello(false, Some(&2), None, alive), Hello::WrongKey);
+        assert_eq!(hello(false, Some(&1), Some(&1), alive), Hello::WrongKey);
+    }
 
     #[test]
     fn spatikey_and_a_profiles_lock_are_never_seen() {

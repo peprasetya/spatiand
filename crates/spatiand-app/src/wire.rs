@@ -168,6 +168,33 @@ struct Embed {
 /// Text's names, the best first.
 const TEXT_FORMS: &[&str] = &["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "TEXT", "STRING"];
 
+/// The room's key for its assistant (`spatiand_assist_v1`), if it gave this process one: taken
+/// out of the environment as it is read, so that nothing this process starts -- an application,
+/// a shell -- inherits it and says it to the room as well. Read nowhere else.
+fn take_assist_key() -> Option<String> {
+    const NAME: &str = "SPATIAND_ASSIST_KEY";
+    let key = std::env::var_os(NAME)?;
+    std::env::remove_var(NAME);
+    key.into_string().ok().filter(|key| !key.is_empty())
+}
+
+#[cfg(test)]
+mod assist_key_tests {
+    /// Read once, and gone from the environment: a program started after does not have it.
+    #[test]
+    fn the_assistants_key_is_not_inherited() {
+        std::env::set_var("SPATIAND_ASSIST_KEY", "k3y");
+        assert_eq!(super::take_assist_key().as_deref(), Some("k3y"));
+        assert_eq!(std::env::var_os("SPATIAND_ASSIST_KEY"), None);
+        let started = std::process::Command::new("env").output().unwrap();
+        assert!(!String::from_utf8_lossy(&started.stdout).contains("SPATIAND_ASSIST_KEY"));
+        assert_eq!(super::take_assist_key(), None, "and only once");
+        std::env::set_var("SPATIAND_ASSIST_KEY", "");
+        assert_eq!(super::take_assist_key(), None);
+        assert_eq!(std::env::var_os("SPATIAND_ASSIST_KEY"), None, "an empty one goes too");
+    }
+}
+
 /// The buffer's part in a `wl_buffer`'s user data.
 #[derive(Clone, Copy)]
 enum Held {
@@ -205,15 +232,15 @@ impl Wire {
         let xr: Option<spatiand_xr_v1::SpatiandXrV1> = globals.bind(&handle, 1..=most, ()).ok();
         // Only a process the room gave its assistant's key to has any business here, and it says
         // the key at once: every question before that is refused.
-        let assist: Option<spatiand_assist_v1::SpatiandAssistV1> = match std::env::var("SPATIAND_ASSIST_KEY") {
-            Ok(key) if !key.is_empty() => {
+        let assist: Option<spatiand_assist_v1::SpatiandAssistV1> = match take_assist_key() {
+            Some(key) => {
                 let bound: Option<spatiand_assist_v1::SpatiandAssistV1> = globals.bind(&handle, 1..=1, ()).ok();
                 if let Some(a) = &bound {
                     a.hello(key);
                 }
                 bound
             }
-            _ => None,
+            None => None,
         };
         let viewporter = globals.bind(&handle, 1..=1, ()).ok();
         let on_desktop = xr.is_none();
