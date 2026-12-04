@@ -199,6 +199,13 @@ fn times(position: f64, duration: f64, guessed: bool) -> String {
     }
 }
 
+/// What the controls show of where the film is: its times as written, and how far along the bar
+/// it is, in thousandths. Drawn again when this changes, and not each turn.
+fn face(position: f64, duration: f64, guessed: bool) -> (String, i32) {
+    let through = if duration > 0.0 { (position / duration).clamp(0.0, 1.0) } else { 0.0 };
+    (times(position, duration, guessed), (through * 1000.0).floor() as i32)
+}
+
 /// What the wearer did that the caller has to act on.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Outcome {
@@ -268,6 +275,9 @@ pub struct Playing {
     /// Whether the controls were in the last picture drawn: paused, nothing else would draw
     /// the one without them.
     drawn_shown: Option<bool>,
+    /// Where the film was in the controls last drawn (`face`): a song has no next picture that
+    /// would draw them again as it plays.
+    drawn_face: Option<(String, i32)>,
     /// The shade the controls are drawn on, over the foot of the film.
     panel: Rect,
     /// Whether the room has ever said the wearer's hands stirred (`Event::Hands`).
@@ -387,6 +397,7 @@ impl Playing {
             clock: AutoHide::new(Instant::now()),
             tap: None,
             drawn_shown: None,
+            drawn_face: None,
             panel: Rect::default(),
             hands_heard: false,
             focused: false,
@@ -709,10 +720,16 @@ impl Playing {
         // The controls coming or going is a reason to draw too: paused, there is no next
         // picture that would.
         let shown_changed = self.drawn_shown != Some(shown);
-        if !new && !self.dirty && !words_changed && !shown_changed {
+        // Where the film is, in the controls on show: a film's next picture draws them again, but
+        // a song has none -- its clock and its bar stood at nought while it played.
+        let info = self.player.info();
+        let face = (shown || self.staging.controls_alone()).then(|| face(self.player.position(), info.duration, info.duration_guessed));
+        let face_changed = face.is_some() && face != self.drawn_face;
+        if !new && !self.dirty && !words_changed && !shown_changed && !face_changed {
             return Ok(false);
         }
         self.drawn_shown = Some(shown);
+        self.drawn_face = face;
         self.words_shown = cues.clone();
         self.dirty = false;
         let staging = self.staging;
@@ -1349,6 +1366,17 @@ mod tests {
         assert!(!goes_with("Alien", "Alien.2.srt"));
         assert!(!goes_with("Alien", "Alien.en.sub"));
         assert!(!goes_with("Alien", "Alien..srt"));
+    }
+
+    /// The controls are drawn again as the film moves on -- a song has no next picture to draw
+    /// them -- each second and each thousandth of the bar, and not each turn.
+    #[test]
+    fn the_controls_are_drawn_again_as_the_film_moves() {
+        assert_ne!(face(5.2, 600.0, false), face(6.0, 600.0, false));
+        assert_eq!(face(5.2, 600.0, false), face(5.3, 600.0, false));
+        // A short one's bar moves on within a second.
+        assert_ne!(face(5.2, 20.0, false), face(5.25, 20.0, false));
+        assert_eq!(face(3.0, 0.0, false), (String::from("0:03"), 0));
     }
 
     #[test]
