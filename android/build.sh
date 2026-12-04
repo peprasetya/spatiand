@@ -123,7 +123,13 @@ $BT/aapt2 compile --dir res -o $OUT/res.zip
 # (a release made from an earlier commit). The number only ever has to not go down.
 VERSION_DAY="${SPATIAND_VERSION:-$(date +%Y-%m-%d)}"
 VERSION_COMMIT="$(git -C .. rev-parse --short HEAD 2>/dev/null || true)"
-$BT/aapt2 link -I $JAR --manifest AndroidManifest.xml -A $OUT/assets -o $OUT/base.apk \
+# Debuggable -- run-as into the app's own files, adb backup of them, a debugger -- only as a
+# development build, debug-signed. A release (SPATIAND_RELEASE_KEY, below) is not: on a phone with
+# adb, anyone could otherwise copy out what the app keeps to itself (the storage service's token,
+# the identity and adb keys, rclone's tokens for the remotes).
+DEBUGGABLE=--debug-mode
+[ -n "${SPATIAND_RELEASE_KEY:-}" ] && DEBUGGABLE=
+$BT/aapt2 link -I $JAR --manifest AndroidManifest.xml -A $OUT/assets -o $OUT/base.apk $DEBUGGABLE \
     --version-code "$(echo "$VERSION_DAY" | tr -d -)" --version-name "$VERSION_DAY${VERSION_COMMIT:+ ($VERSION_COMMIT)}" $OUT/res.zip
 javac --release 17 -Xlint:-options -classpath "$JAR:$CLASSPATH" -d $OUT/classes $(find src -name '*.java')
 $BT/d8 --release --min-api 34 --lib $JAR --output $OUT/dex $(find $OUT/classes -name '*.class')

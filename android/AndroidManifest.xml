@@ -54,13 +54,14 @@
         <!-- XREAL's Nebula: whether it is switched on, and so takes the glasses (AdbStarter). -->
         <package android:name="com.xreal.evapro.nebula" />
     </queries>
+    <!-- Debuggable (run-as into its files, a debugger) only as a development build: android/build.sh
+         makes it so when the APK is not signed with the release key. -->
     <application
         android:label="Spatiand"
         android:icon="@mipmap/ic_launcher"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
         android:hasCode="true"
-        android:extractNativeLibs="true"
-        android:debuggable="true">
+        android:extractNativeLibs="true">
         <!-- The phone's screen: the controller and the status. The glasses are a Presentation
              this activity puts on their display. Opened by plugging the glasses in, once it is
              the app chosen for them.
