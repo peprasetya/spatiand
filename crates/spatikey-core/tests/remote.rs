@@ -620,6 +620,28 @@ fn a_paired_device_on_the_same_network_is_answered() {
     let _ = std::fs::remove_dir_all(local);
 }
 
+/// A device the Mac's list names by nothing -- an `allowed.json` written by hand, or by something
+/// before -- is still another device to the service: a request with no device named would be the
+/// Mac's own, which a touch that lasts may cover and which may change who opens the vault.
+#[test]
+fn a_device_allowed_under_no_name_is_still_another_device() {
+    let fake = Fake::new("Test Mac");
+    let mac = Identity::new().unwrap();
+    let device = Identity::new().unwrap();
+    fake.allow_now(device.fingerprint(), "");
+    let listening = remote::serve_with(fake.clone(), mac.clone(), loopback(), any_ports()).expect("listens");
+    let local = folder("no-name");
+    write_approvers(&local, &[Device { fp: mac.fingerprint().to_string(), name: "Test Mac".into(), added: 1 }]);
+    let asker = Asker::with_network(device.clone(), local.clone(), "Test Deck".into(), loopback(), listening.ports().discovery);
+    let reply = asker.call(Envelope { id: 1, who: Who::default(), request: Request::Open });
+    assert_eq!(reply.ok, Some(json!({ "op": "open" })), "{:?}", reply.err);
+    let seen = fake.seen.lock().unwrap().clone();
+    assert_eq!(seen[0].1.device, format!("a device ({})", device.fingerprint().short()));
+    drop(asker);
+    drop(listening);
+    let _ = std::fs::remove_dir_all(local);
+}
+
 #[test]
 fn a_device_pairs_once_the_owner_and_the_wearer_both_say_yes() {
     let fake = Fake::new("Test Mac");

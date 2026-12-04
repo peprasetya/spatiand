@@ -190,6 +190,9 @@ uid is checked) and names the asking program in the prompt.
 | `holder_approve`, `holder_refuse` | (a holder) add a device that asked, if it shows the digits given; or turn it down | session and a new touch / session |
 | `settings` | how long a touch lasts (0, 60 or 300 s); how long SpatiKey stays open (default 300 s) | session |
 
+From another device, `recovery_new`, `forget_device`, `holder_approve`, `holder_refuse` and a change
+of `settings` are refused: they are done on the holder itself ("What a paired device may do", below).
+
 **A touch, and how long it lasts.** By default every use asks. The setting lets one touch cover
 what follows within 60 or 300 seconds, by keeping the evaluated `LAContext` alive that long. An
 open SpatiKey window is a *session*: one touch, and the vault stays open for that window only
@@ -398,6 +401,36 @@ almaserver, the subnet router -- an on-link neighbour by every address test. So:
   on the device.
 * **The Mac decides, not the device.** The Mac never trusts what a device says about being near;
   the device's own checks only save a wasted prompt.
+
+**What a paired device may do** (2026-12-04). A security review found that a paired device could
+do from afar what changes who opens the vault: ask for a new recovery code (`recovery_new`, which
+handed the new code back to the device and quietly voided the one the owner had saved), change
+the settings (SpatiKey kept open unused up to a day), and remove devices (`forget_device`). The
+owner chose: **"Limit them: Devices fill and save passwords; recovery code, settings and removing
+devices only on the Mac. Touch ID each time a device opens the vault."** So a request from another
+device for `recovery_new`, a change of `settings` or `forget_device` is refused `not_here`, before
+anybody is asked anything: "a new recovery code is made in SpatiKey on darkPhoenix itself",
+"SpatiKey's settings are changed on darkPhoenix itself", "devices are removed in SpatiKey on
+darkPhoenix itself". So are `holder_approve` and `holder_refuse` ("devices are added or turned
+down ..."): adding a device that opens every password is the same kind of thing as removing one,
+and its touch is on the Mac anyway -- a step past the three the owner named, which this session took
+for his "only on the Mac". What filling and saving need is as it was: opening SpatiKey, listing,
+reading, adding, changing, deleting and typing entries, filling a page, saving a login, passkeys,
+one-time codes, a profile's unlock, and reading the settings and the devices (SpatiKey's window
+keeps itself open by asking the settings). **Every opening from a device is a finger of its
+own**, whatever touch lasts on the Mac for its own asking: so it already was (a device's request
+lingers 0 since 9f782e1, the Mac's Touch ID asks anew at 0, and Android asks every time), and the
+Mac's network side now never hands a device's request on with no device named -- one its list
+named by nothing was taken for the Mac's own, which a lasting touch covers and which may change all
+of the above. SpatiKey's settings page on a device shows the holder's settings and devices, to
+look at, and offers none of their changes: "These are changed in SpatiKey on darkPhoenix, as is the
+recovery code." Checked on deepmagpie: `tests/service.rs` (each power refused from a device, with
+nothing changed and no finger asked; the same done on the Mac itself; a device's every opening a
+finger of its own while a touch lasts for the Mac's), `tests/remote.rs` (a device the list names by
+nothing still named as one), the window's settings page (`open.rs`), each failing with its part
+taken out; and SpatiKey's real window on a stand-in Deck asking a stand-in Mac over QUIC on
+loopback, in the snapshot room: opened with a fresh touch on the Mac, the list, an entry typed into
+the window the wearer was in, and the settings page as above.
 
 The Beam Pro's Tailscale accepts subnet routes by default, so at home its packets to the Mac may
 go into the tunnel and arrive from the router's address, and be refused. Its socket is bound to the
@@ -738,9 +771,10 @@ finger on a sensor**.
 * **The assistant never sees SpatiKey's windows**, nor SpatiMesh's window asking for a profile's
   PIN or password (b7df024): no picture, title or own description of them goes to the model
   server, and no picture of the whole view while one is in view or the Touch ID card or the hosts'
-  page is up (docs/ai-integrations.md). **Not done:** the assistant can still click and type into
-  such a window; the proper alternative is a protocol flag marking a window secret, which the room
-  would honour for the assistant, dictation and a host alike.
+  page is up (docs/ai-integrations.md). Nor does it type, press keys or click in one, since
+  2026-12-04 (06a953f): it could, until a security review that day. The proper alternative, not
+  built, is still a protocol flag marking a window secret, which the room would honour for the
+  assistant, dictation and a host alike.
 * **A password copied** on the phone or the Mac stays there, and one copied in the room is put on
   them marked secret (`IS_SENSITIVE`, the pasteboard's concealed type; d701ba7). SpatiKey itself
   puts nothing on the clipboard, it types. A locked Mac still receives the clipboard sync: the

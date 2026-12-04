@@ -48,6 +48,13 @@ struct SoftGuard {
     slow: AtomicBool,
     busy: AtomicBool,
     overlapped: AtomicBool,
+    /// A touch that lasts, as Spatiand.app's Touch ID keeps one (SpatiKeyGuard.swift's unlock):
+    /// asked with a linger, a touch covers what is asked with one after it, for that long; asked
+    /// with none, it lets any lasting touch go and is a finger of its own.
+    lasting: AtomicBool,
+    kept_until: Mutex<Option<std::time::Instant>>,
+    /// The fingers really asked for, while `lasting`.
+    fingers: AtomicUsize,
 }
 
 impl SoftGuard {
@@ -62,6 +69,10 @@ impl SoftGuard {
     fn key_bytes(&self) -> [u8; 32] {
         *self.key.lock().unwrap().as_ref().expect("a key enrolled").bytes()
     }
+
+    fn fingers(&self) -> usize {
+        self.fingers.load(SeqCst)
+    }
 }
 
 impl Guard for SoftGuard {
@@ -70,6 +81,14 @@ impl Guard for SoftGuard {
         self.reasons.lock().unwrap().push(reason.to_string());
         self.lingers.lock().unwrap().push(linger_secs);
         assert_eq!(touch.blob, BLOB, "the guard is handed this Mac's own half");
+        if self.lasting.load(SeqCst) {
+            let mut kept = self.kept_until.lock().unwrap();
+            let now = std::time::Instant::now();
+            if !(linger_secs > 0 && kept.is_some_and(|until| now < until)) {
+                self.fingers.fetch_add(1, SeqCst);
+                *kept = (linger_secs > 0).then(|| now + Duration::from_secs(linger_secs));
+            }
+        }
         if self.busy.swap(true, SeqCst) {
             self.overlapped.store(true, SeqCst);
         }
@@ -837,6 +856,115 @@ fn devices_settings_and_a_new_recovery_code_in_a_session() {
     assert_eq!(again.recovery_code, renewed.recovery_code);
     let deck = Who { app: "SpatiKey".into(), device: "Steam Deck".into() };
     assert!(answer::<OpenAnswer>(ask_from(&service, next_conn(), deck, Request::Open)).recovery_code.is_empty());
+}
+
+/// A paired device fills and saves -- opening SpatiKey, reading, changing and typing entries,
+/// filling a page and saving its login -- and changes nothing of who opens the vault or how: a new
+/// recovery code, the settings, removing a device, adding one or turning one down are the Mac's
+/// own (the owner, 2026-12-04: "Devices fill and save passwords; recovery code, settings and
+/// removing devices only on the Mac").
+#[test]
+fn a_paired_device_fills_and_saves_and_the_rest_is_the_macs_own() {
+    let place = Place::new("powers");
+    let (service, guard, _key) = ready(&place);
+    let mac = next_conn();
+    let session = open(&service, mac);
+    put(&service, mac, &session, login("GitHub", "github.com", "paulus", "hunter2"));
+    let (allowed, other_mac, phone) = ("aa".repeat(32), "bb".repeat(32), "cc".repeat(32));
+    service.allow(Device { fp: allowed.clone(), name: "Beam Pro".into(), added: 1 }).unwrap();
+    let vault = Vault::open(&place.shared(), &place.local()).unwrap();
+    let record = TouchDevice { device: other_mac.clone(), name: "workMac".into(), kind: holders::MAC.into(), added: 9, ..TouchDevice::default() };
+    vault.add_touch_device(&record).unwrap();
+    // A phone asking to be added, its digits as the Mac's settings show them.
+    let public = p256::elliptic_curve::sec1::ToSec1Point::to_sec1_point(&random_key().public_key(), false).as_bytes().to_vec();
+    let asking = holders::Asking {
+        v: 1,
+        device: phone.clone(),
+        name: "Pixel".into(),
+        kind: holders::ANDROID.into(),
+        public: b64::encode(&public),
+        made: 1,
+        closed: false,
+    };
+    vault.ask_to_hold(&asking).unwrap();
+    let phone_code = holders::code(vault.id(), &phone, &asking.public);
+
+    // The Deck, as SpatiKey's window and SpatiMesh there ask it.
+    let deck = Who { app: "SpatiKey".into(), device: "Steam Deck".into() };
+    let d = next_conn();
+    let ask_deck = |request| ask_from(&service, d, deck.clone(), request);
+    let unlocks = guard.unlocks();
+    let opened: OpenAnswer = answer(ask_deck(Request::Open));
+    assert_eq!(guard.unlocks(), unlocks + 1, "opening asks for a finger");
+    let ds = opened.session;
+    let listed: ListAnswer = answer(ask_deck(Request::List { session: ds.clone() }));
+    let id = listed.entries.iter().find(|e| e.title == "GitHub").expect("the login").id.clone();
+    assert_eq!(answer::<GetAnswer>(ask_deck(Request::Get { session: ds.clone(), id: id.clone() })).entry.password, "hunter2");
+    let typed: RevealAnswer = answer(ask_deck(Request::Reveal { session: Some(ds.clone()), id: id.clone(), fields: vec![Field::Username, Field::Tab, Field::Password] }));
+    assert_eq!(typed.values, vec!["paulus".to_string(), String::new(), "hunter2".to_string()], "what typing an entry on the Deck reads");
+    let made = answer::<IdAnswer>(ask_deck(Request::Put { session: ds.clone(), entry: login("Steam", "store.steampowered.com", "p", "pw"), based_on: None })).id;
+    answer::<Value>(ask_deck(Request::Delete { session: ds.clone(), id: made }));
+    let filled: FillAnswer = answer(ask_deck(Request::Fill { origin: "https://github.com".into() }));
+    assert_eq!(filled.logins.len(), 1);
+    answer::<IdAnswer>(ask_deck(Request::Save { origin: "https://example.com".into(), title: String::new(), username: "u".into(), password: "p".into() }));
+    // Read, as its window does to keep itself open, and to show the Mac's settings.
+    assert_eq!(answer::<SettingsAnswer>(ask_deck(Request::Settings { session: ds.clone(), set: None })).settings, Settings::default());
+    assert_eq!(answer::<DevicesAnswer>(ask_deck(Request::Devices { session: ds.clone() })).requests.len(), 1);
+
+    // The Mac's own: refused, in words naming it, before anybody is asked anything.
+    let unlocks = guard.unlocks();
+    let refused = |request| {
+        let refusal = ask_from(&service, d, deck.clone(), request).expect_err("the Mac's own");
+        assert_eq!(refusal.code, Code::NotHere, "{refusal}");
+        assert!(refusal.message.contains("on darkPhoenix itself"), "{refusal}");
+    };
+    refused(Request::RecoveryNew { session: ds.clone() });
+    assert!(!vault.has_recovery(), "no recovery code made, the saved one not replaced");
+    refused(Request::Settings { session: ds.clone(), set: Some(Settings { touch_secs: 300, open_secs: 86_400 }) });
+    assert!(!place.local().join("settings.json").exists(), "the settings as they were");
+    refused(Request::ForgetDevice { session: ds.clone(), fp: allowed.clone(), recovery_code: None });
+    assert_eq!(service.allowed().len(), 1, "a device that asks is still let ask");
+    refused(Request::ForgetDevice { session: ds.clone(), fp: other_mac.clone(), recovery_code: None });
+    assert!(vault.touch_device(&other_mac).is_some_and(|d| !d.removed), "a holder is still one");
+    refused(Request::HolderApprove { session: ds.clone(), fp: phone.clone(), code: phone_code.clone() });
+    assert!(vault.touch_device(&phone).is_none(), "the phone not added");
+    refused(Request::HolderRefuse { session: ds.clone(), fp: phone.clone() });
+    assert!(vault.asking(&phone).is_some_and(|a| !a.closed), "nor turned down");
+    assert_eq!(guard.unlocks(), unlocks, "nobody was asked for a finger for any of it");
+
+    // On the Mac itself, as before.
+    let set = Request::Settings { session: session.clone(), set: Some(Settings { touch_secs: 60, open_secs: 600 }) };
+    assert_eq!(answer::<SettingsAnswer>(ask(&service, mac, set)).settings, Settings { touch_secs: 60, open_secs: 600 });
+    answer::<Value>(ask(&service, mac, Request::ForgetDevice { session: session.clone(), fp: allowed, recovery_code: None }));
+    assert!(service.allowed().is_empty());
+    answer::<Value>(ask(&service, mac, Request::HolderRefuse { session, fp: phone.clone() }));
+    assert!(vault.asking(&phone).is_none_or(|a| a.closed));
+}
+
+/// Opening SpatiKey from a device is a finger of its own every time, whatever touch lasts on the
+/// Mac for its own asking (the owner, 2026-12-04: "Touch ID each time a device opens the vault").
+#[test]
+fn every_opening_from_a_device_asks_for_a_finger() {
+    let place = Place::new("fresh");
+    let (service, guard, _key) = ready(&place);
+    guard.lasting.store(true, SeqCst);
+    let mac = next_conn();
+    let session = open(&service, mac);
+    answer::<SettingsAnswer>(ask(&service, mac, Request::Settings { session, set: Some(Settings { touch_secs: 300, open_secs: 300 }) }));
+    open(&service, next_conn());
+    let fingers = guard.fingers();
+    open(&service, next_conn());
+    assert_eq!(guard.fingers(), fingers, "this Mac's own opening is covered by the touch that lasts");
+    let deck = Who { app: "SpatiKey".into(), device: "Steam Deck".into() };
+    for _ in 0..2 {
+        let before = guard.fingers();
+        answer::<OpenAnswer>(ask_from(&service, next_conn(), deck.clone(), Request::Open));
+        assert_eq!(guard.fingers(), before + 1, "a device's opening is a finger of its own");
+        assert_eq!(guard.lingers.lock().unwrap().last(), Some(&0), "and covers nothing after it");
+    }
+    let before = guard.fingers();
+    open(&service, next_conn());
+    assert_eq!(guard.fingers(), before + 1, "the device's finger let the lasting touch go: the Mac's own next opening asks again");
 }
 
 #[test]

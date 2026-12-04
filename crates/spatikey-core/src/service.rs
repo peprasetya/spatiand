@@ -327,7 +327,8 @@ impl Service {
     fn approve(&self, guard: &dyn Guard, conn: ConnId, env: Envelope) -> Result<Value, Refusal> {
         let Envelope { who, request, .. } = env;
         // What is about this Mac itself, or types into its own windows, is not asked from another
-        // device: the device types into its own, and sets nothing up here.
+        // device: the device types into its own, sets nothing up here, and changes nothing of who
+        // opens the vault or how.
         let elsewhere = !who.device.is_empty();
         match request {
             Request::Status => answer(self.status(guard)),
@@ -340,6 +341,21 @@ impl Service {
                 if elsewhere =>
             {
                 Err(refuse(Code::NotHere, "that is done on the Mac itself"))
+            }
+            // Who opens the vault, and how, is changed only here (the owner, 2026-12-04: "Devices
+            // fill and save passwords; recovery code, settings and removing devices only on the
+            // Mac"): a paired device fills, saves and reads, and changes none of it.
+            Request::RecoveryNew { .. } if elsewhere => {
+                Err(refuse(Code::NotHere, format!("a new recovery code is made in SpatiKey on {} itself", self.me.name)))
+            }
+            Request::Settings { set: Some(_), .. } if elsewhere => {
+                Err(refuse(Code::NotHere, format!("SpatiKey's settings are changed on {} itself", self.me.name)))
+            }
+            Request::ForgetDevice { .. } if elsewhere => {
+                Err(refuse(Code::NotHere, format!("devices are removed in SpatiKey on {} itself", self.me.name)))
+            }
+            Request::HolderApprove { .. } | Request::HolderRefuse { .. } if elsewhere => {
+                Err(refuse(Code::NotHere, format!("devices are added or turned down in SpatiKey on {} itself", self.me.name)))
             }
             Request::HolderRequest { name } => self.holder_request(guard, &name),
             Request::HolderApprove { session, fp, code } => self.holder_approve(guard, conn, &who, &session, &fp, &code),
@@ -1214,7 +1230,9 @@ impl Service {
     /// **One touch covers what follows only for this device's own asking**: a request from
     /// another device (`who.device` not empty) is always a finger of its own, neither covered
     /// by a touch given here nor covering what follows -- as the Allow alert says ("Each use
-    /// still needs your finger here").
+    /// still needs your finger here"), and opening SpatiKey from a device first of all (the
+    /// owner, 2026-12-04: "Touch ID each time a device opens the vault"). The network side
+    /// never hands on a device's request with no device named ([`crate::remote`]).
     fn unlock(&self, guard: &dyn Guard, vault: &Vault, who: &Who, what: &str) -> Result<VaultKey, Refusal> {
         let linger = if who.device.is_empty() { self.settings().touch_secs } else { 0 };
         self.unlock_lingering(guard, vault, who, what, linger)

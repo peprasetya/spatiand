@@ -1116,6 +1116,8 @@ enum Line {
     TurnDown { fp: String, name: String },
     NewCode,
     Recover,
+    /// What a device that asks another is shown of that one's settings: nothing to change here.
+    Info,
 }
 
 /// What a yes on the question over the page goes on to do.
@@ -1148,6 +1150,9 @@ impl SettingsPage {
     }
 
     fn lines(view: &View) -> Vec<(Line, Row)> {
+        if !view.status.opens_here {
+            return Self::theirs(view);
+        }
         let heading = |text: String| (Line::Heading, Row::heading(text));
         let settings = view.settings;
         let mut lines = vec![
@@ -1202,10 +1207,49 @@ impl SettingsPage {
         lines
     }
 
+    /// On a device that asks another (the Deck, the Beam Pro): that one's settings and devices, to
+    /// see. Changing them, a new recovery code, adding and removing devices are done on it alone
+    /// (the owner, 2026-12-04: "recovery code, settings and removing devices only on the Mac").
+    fn theirs(view: &View) -> Vec<(Line, Row)> {
+        let heading = |text: String| (Line::Heading, Row::heading(text));
+        let info = |label: String, trailing: String, icon: Icon| (Line::Info, Row::with(label, trailing).icon(icon));
+        let settings = view.settings;
+        let mut lines = vec![
+            heading(format!("{} on {}", view.there_sensor(), view.mac)),
+            info("A touch lasts".into(), format!("one use, from {}", view.me()), Icon::Lock),
+            info("SpatiKey stays open".into(), format!("{} unused", ui::span(settings.open_secs).to_lowercase()), Icon::SortRecent),
+            heading(format!("Devices that may ask {}", view.mac)),
+        ];
+        match view.devices {
+            None => lines.push(heading("\u{2026}".into())),
+            Some(devices) => {
+                for device in &devices.allowed {
+                    let since = if device.added > 0 { format!("since {}", ui::date(device.added)) } else { String::new() };
+                    lines.push(info(device.name.clone(), since, Icon::Desktop));
+                }
+                if !devices.holders.is_empty() {
+                    lines.push(heading("Devices that open SpatiKey with their own finger".into()));
+                }
+                for holder in &devices.holders {
+                    lines.push(info(holder.name.clone(), format!("{}, since {}", ui::sensor(&holder.kind), ui::date(holder.added)), Icon::Lock));
+                }
+                if !devices.requests.is_empty() {
+                    lines.push(heading("Asking to open SpatiKey".into()));
+                }
+                for asking in &devices.requests {
+                    lines.push(info(asking.name.clone(), format!("shows {}", asking.code), Icon::Link));
+                }
+            }
+        }
+        lines.push(heading(format!("These are changed in SpatiKey on {}, as is the recovery code.", view.mac)));
+        lines
+    }
+
     pub fn draw(&mut self, p: &mut Painter, gl: &Gl, view: &View) {
         let mut all = ui::page(p);
         look::top(p, gl, &mut all, &mut self.back, "Back", Icon::Back, "Settings", "");
-        ui::foot(p, gl, &mut all, "[\u{2191}] [\u{2193}] Choose  [Enter] Change  [Esc] Back", view);
+        let hint = if view.status.opens_here { "[\u{2191}] [\u{2193}] Choose  [Enter] Change  [Esc] Back" } else { "[Esc] Back" };
+        ui::foot(p, gl, &mut all, hint, view);
         let rows: Vec<Row> = Self::lines(view).into_iter().map(|(_, row)| row).collect();
         self.lines.focused = self.confirm.is_none();
         self.lines.draw(p, gl, ui::column(all, ui::COLUMN.max(1100.0)), &rows);
@@ -1486,6 +1530,47 @@ mod tests {
         let mut edit = Edit::new();
         edit.fields[SITES].set("user@host");
         assert!(edit.entry().unwrap_err().contains("user@host"));
+    }
+
+    /// On a device that asks the Mac, the settings page shows the Mac's settings and devices and
+    /// offers nothing the Mac would refuse it; on the Mac itself, everything as before.
+    #[test]
+    fn a_device_is_shown_the_macs_settings_and_offered_none_of_its_changes() {
+        let devices = wire::DevicesAnswer {
+            allowed: vec![wire::Device { fp: "aa".repeat(32), name: "Beam Pro".into(), added: 1 }],
+            holders: vec![wire::Holder { fp: "bb".repeat(32), name: "darkPhoenix".into(), kind: "mac-touch-id".into(), added: 1 }],
+            requests: vec![wire::Asking { fp: "cc".repeat(32), name: "Pixel".into(), kind: "android-biometric".into(), code: "418 207".into(), made: 1 }],
+            ..wire::DevicesAnswer::default()
+        };
+        let lines = |status: &wire::StatusAnswer| {
+            let view = View {
+                status,
+                mac: "darkPhoenix",
+                entries: &[],
+                settings: wire::Settings::default(),
+                waiting: None,
+                trouble: None,
+                said: None,
+                target: None,
+                devices: Some(&devices),
+                fingers_changed: false,
+            };
+            SettingsPage::lines(&view)
+        };
+        let deck = wire::StatusAnswer { name: "Steam Deck".into(), ..wire::StatusAnswer::default() };
+        let shown = lines(&deck);
+        assert!(shown.iter().all(|(line, _)| matches!(line, Line::Heading | Line::Info)), "nothing to change: {shown:?}");
+        let labels: Vec<String> = shown.iter().map(|(_, row)| row.label.clone()).collect();
+        for name in ["Beam Pro", "darkPhoenix", "Pixel", "SpatiKey stays open"] {
+            assert!(labels.iter().any(|label| label == name), "{name} shown: {labels:?}");
+        }
+        assert!(!labels.iter().any(|label| label.contains("recovery code") && !label.starts_with("These are changed")), "{labels:?}");
+        let mac = wire::StatusAnswer { opens_here: true, kind: "mac-touch-id".into(), ..wire::StatusAnswer::default() };
+        let own = lines(&mac);
+        for wanted in [Line::Touch, Line::Open, Line::NewCode, Line::Recover] {
+            assert!(own.iter().any(|(line, _)| *line == wanted), "{wanted:?} on the Mac itself");
+        }
+        assert!(own.iter().any(|(line, _)| matches!(line, Line::Device { .. })) && own.iter().any(|(line, _)| matches!(line, Line::Asking { .. })));
     }
 
     #[test]

@@ -746,8 +746,13 @@ impl Mac {
             let Some(device) = allowed.into_iter().find(|d| d.fp.parse::<Fingerprint>().ok() == Some(fp)) else {
                 return Reply::err(id, Refusal::new(Code::NoApprover, "this device is not paired with this Mac: pair it again"));
             };
-            // The name the owner allowed, never the one the device gives itself now.
-            env.who.device = device.name;
+            // The name the owner allowed, never the one the device gives itself now -- and never
+            // none: a request that names no device is this Mac's own, which a touch that lasts
+            // may cover, and which may change who opens the vault.
+            env.who.device = match clean_name(&device.name) {
+                name if name.is_empty() => format!("a device ({})", fp.short()),
+                name => name,
+            };
             env.who.app = clean_name(&env.who.app);
             mac.answers.handle(conn, env)
         })
