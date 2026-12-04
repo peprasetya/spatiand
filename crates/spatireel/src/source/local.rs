@@ -38,7 +38,11 @@ impl Local {
             let name = inside.rsplit('/').next().unwrap_or(&inside).to_string();
             return Item { key: text, title: library::title(&name), name, path: None, ..Item::default() };
         }
-        Item { key: text, path: None, ..Local::item(path) }
+        // Named by the last name of its path, its escapes undone and without its query: by
+        // the address's last part as a file's name, "My%20Film%203D%20HSBS" was the film's title
+        // and what its layout was read from, and nothing it says was found in it.
+        let name = spatiand_media::named(&text).unwrap_or_else(|| text.clone());
+        Item { key: text, title: library::title(&name), name, path: None, ..Item::default() }
     }
 
     /// The storage service, found once.
@@ -173,6 +177,12 @@ mod asked_tests {
         let address = Local::asked(Path::new("http://127.0.0.1:8200/MediaItems/1.mkv"));
         assert_eq!(address.key, "http://127.0.0.1:8200/MediaItems/1.mkv");
         assert_eq!(local.play(&address).unwrap().url, "http://127.0.0.1:8200/MediaItems/1.mkv");
+        // An address, as SpatiShelf gave the storage service's: named by its file, escapes undone
+        // and its query left out -- which is what says it is a 3D film.
+        let given = "http://spatiand:0123abcd@127.0.0.1:47731/dav/Films/My%20Film%203D%20HSBS.mkv?token=0123abcd";
+        let address = Local::asked(Path::new(given));
+        assert_eq!((address.key.as_str(), address.name.as_str(), address.title.as_str()), (given, "My Film 3D HSBS.mkv", "My Film 3D HSBS"));
+        assert_eq!(library::told_by_name(&address.name).as_deref(), Some("3D"));
 
         let dir = std::env::temp_dir().join(format!("spatireel-asked-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

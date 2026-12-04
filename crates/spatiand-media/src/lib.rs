@@ -82,7 +82,7 @@ fn android_roots() -> Option<std::path::PathBuf> {
     Some(file)
 }
 
-pub use address::shown;
+pub use address::{named, shown};
 pub use audio::{AudioSummary, SPATIAND_LAYOUTS};
 pub use hints::{ContainerHints, ContainerStereo};
 pub use layout::{Eye, Packing, Projection, StereoLayout, StereoOutput, VideoLayout};

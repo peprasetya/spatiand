@@ -36,6 +36,40 @@ pub fn shown(address: &str) -> String {
     format!("{scheme}://{host}{}", path.join("/"))
 }
 
+/// **What the film at an address is called**: the last name of its path, its escapes undone
+/// (`My%20Film%203D%20HSBS.mkv` is "My Film 3D HSBS.mkv", which says what the film is), without
+/// the query, the fragment, or a user and password. `None` for what is not an address, or an
+/// address with no name in its path.
+pub fn named(address: &str) -> Option<String> {
+    let (_, rest) = address.split_once("://").filter(|(scheme, _)| is_scheme(scheme))?;
+    let rest = rest.split(['?', '#']).next().unwrap_or("");
+    let path = &rest[rest.find('/')?..];
+    let last = path.trim_end_matches('/').rsplit('/').next().filter(|name| !name.is_empty())?;
+    Some(unescaped(last))
+}
+
+/// Percent-escapes undone: bytes, read as UTF-8 (what is not, as U+FFFD). A `%` not followed by
+/// two hexadecimal digits is itself.
+fn unescaped(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        match (bytes[at], bytes.get(at + 1).copied().and_then(hex), bytes.get(at + 2).copied().and_then(hex)) {
+            (b'%', Some(high), Some(low)) => {
+                out.push((high * 16 + low) as u8);
+                at += 3;
+            }
+            (byte, _, _) => {
+                out.push(byte);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// Whether `text` is the scheme of an address (RFC 3986: a letter, then letters, digits, `+`,
 /// `-` and `.`), and so what comes before `://` makes an address and not a file's name.
 fn is_scheme(text: &str) -> bool {
@@ -67,6 +101,18 @@ mod tests {
         for path in ["/home/me/Videos/a:b.mkv", "Films:Movies/a.mkv", "C:\\films\\a.mkv", ""] {
             assert_eq!(shown(path), path);
         }
+    }
+
+    #[test]
+    fn a_film_at_an_address_is_called_by_its_files_name() {
+        assert_eq!(named("http://spatiand:0123@127.0.0.1:47731/dav/Films/My%20Film%203D%20HSBS.mkv").as_deref(), Some("My Film 3D HSBS.mkv"));
+        assert_eq!(named("https://h/Caf%C3%A9%20180.mp4?api_key=K#t=3").as_deref(), Some("Caf\u{e9} 180.mp4"));
+        assert_eq!(named("http://h/films/Season%201/").as_deref(), Some("Season 1"));
+        // A broken escape is itself; bytes that are not UTF-8 are marked.
+        assert_eq!(named("http://h/100%25%zz%E9.mkv").as_deref(), Some("100%%zz\u{fffd}.mkv"));
+        assert_eq!(named("http://h"), None);
+        assert_eq!(named("http://h/"), None);
+        assert_eq!(named("/home/me/a.mkv"), None);
     }
 
     /// What the log is told, for every line of it, by any test of this program.
