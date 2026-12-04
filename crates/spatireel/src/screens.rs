@@ -784,20 +784,23 @@ pub(crate) fn vibrefy_name(address: &str) -> String {
     format!("Vibrefy \u{b7} {}", host.split([':', '/']).next().unwrap_or(host))
 }
 
-/// The code a Vibrefy server gave to be approved, for the screen that is showing it. Set by
-/// the thread that asked.
-static CODE: Mutex<Option<String>> = Mutex::new(None);
+/// The code a Vibrefy server gave to be approved, for the screen that is showing it, with the
+/// ticket of the pairing it is for. Set by the thread that asked; shown only by a form waiting on
+/// that pairing ([`Add::pairing`]): a code asked for before an Escape came after it, and a form
+/// for another server, or for a pairing asked for again, showed a code nobody was waiting on.
+static CODE: Mutex<Option<(u64, String)>> = Mutex::new(None);
 
-pub fn show_code(code: &str) {
-    *CODE.lock().unwrap() = Some(code.to_string());
+pub fn show_code(ticket: u64, code: &str) {
+    *CODE.lock().unwrap() = Some((ticket, code.to_string()));
 }
 
 /// The sign-in link the same server gave beside the code, where it gives one: approved in a
-/// browser on this machine, which is SpatiMesh. Set by the thread that asked.
-static LINK: Mutex<Option<String>> = Mutex::new(None);
+/// browser on this machine, which is SpatiMesh. Set by the thread that asked, with its pairing's
+/// ticket, as the code is.
+static LINK: Mutex<Option<(u64, String)>> = Mutex::new(None);
 
-pub fn show_link(url: &str) {
-    *LINK.lock().unwrap() = Some(url.to_string());
+pub fn show_link(ticket: u64, url: &str) {
+    *LINK.lock().unwrap() = Some((ticket, url.to_string()));
 }
 
 fn forget_pairing() {
@@ -873,9 +876,16 @@ impl Add {
         self.submit()
     }
 
+    /// What the pairing this form waits on has been given (its code, its link), and nothing of
+    /// any other's.
+    fn pairing(&self, given: &Mutex<Option<(u64, String)>>) -> Option<String> {
+        given.lock().unwrap().clone().filter(|(ticket, _)| Some(*ticket) == self.waiting).map(|(_, text)| text)
+    }
+
     /// The Vibrefy form, its address the last one paired with until something else is typed.
     fn pair(&mut self) {
         self.stage = Stage::Pair;
+        forget_pairing();
         if self.fields[0].text.trim().is_empty() {
             if let Some(last) = &self.last {
                 self.fields[0].set(last.trim_end_matches('/'));
@@ -950,7 +960,7 @@ impl Add {
                 let mut column = column;
                 // What is said under the form has the window's whole width: at the form's it was cut short.
                 let wide = all.w;
-                let code = CODE.lock().unwrap().clone();
+                let code = self.pairing(&CODE);
                 for (index, field) in self.fields.iter_mut().take(count).enumerate() {
                     field.focused = self.focus == index && self.busy.is_none();
                     field.draw(p, gl, column.take_top(Field::HEIGHT));
@@ -982,7 +992,7 @@ impl Add {
                         theme::ink_detail(),
                         0.0,
                     );
-                    if LINK.lock().unwrap().is_some() {
+                    if self.pairing(&LINK).is_some() {
                         self.draw_link(p, gl, &mut column, wide);
                     }
                 }
@@ -1053,7 +1063,7 @@ impl Add {
     /// While the code is up: the drop-down of profiles, and the button that hands the link to
     /// SpatiMesh in the one chosen.
     fn link_input(&mut self, input: &Input) -> Act {
-        let Some(url) = LINK.lock().unwrap().clone() else { return Act::Nothing };
+        let Some(url) = self.pairing(&LINK) else { return Act::Nothing };
         if let Input::Pointer { x, y } = input {
             self.pointer = (*x, *y);
         }
@@ -1244,6 +1254,29 @@ mod tests {
         add.waiting = Some(8);
         add.leave();
         assert!(cancelled.load(Ordering::Relaxed) && add.waiting.is_none());
+    }
+
+    /// A code or a link given to a pairing that was left -- asked for, then Escape, then the form
+    /// opened again while the server took its time -- is not shown; the pairing waited on's is.
+    #[test]
+    fn only_the_pairing_waited_on_shows_its_code() {
+        let mut add = Add::new(Some("https://media.example.com".into()));
+        assert!(matches!(add.pair_again(), Act::Pair { .. }));
+        add.waiting = Some(8);
+        assert!(matches!(add.input(&key(Key::Escape)), Act::Nothing));
+        // Vibrefy again, its address there: waiting on nothing yet, when the first's code comes.
+        add.pair();
+        show_code(8, "48219037");
+        show_link(8, "https://media.example.com/pair/link/k");
+        assert_eq!(add.pairing(&CODE), None);
+        assert_eq!(add.pairing(&LINK), None);
+        // Asked again: its own code shows, and not one the left pairing gives after it.
+        assert!(matches!(add.submit(), Act::Pair { .. }));
+        add.waiting = Some(9);
+        show_code(9, "11112222");
+        assert_eq!(add.pairing(&CODE).as_deref(), Some("11112222"));
+        show_code(8, "48219037");
+        assert_eq!(add.pairing(&CODE), None);
     }
 
     fn item(key: &str, folder: bool, modified: i64) -> Item {

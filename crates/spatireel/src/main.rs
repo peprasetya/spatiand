@@ -474,7 +474,7 @@ impl Reel {
                         Ok(offer) => offer,
                         Err(e) => return Some(Done::SignedIn(ticket, Err(e.to_string()))),
                     };
-                    screens::show_code(&offer.code);
+                    screens::show_code(ticket, &offer.code);
                     // And a link for the same session, where the server gives one: the pairing
                     // approved in SpatiMesh, here, by whoever's profile the wearer chooses. A
                     // server that gives none (an older one) leaves the code as the only way.
@@ -486,7 +486,7 @@ impl Reel {
                         }
                     });
                     if let Some(link) = &link {
-                        screens::show_link(&link.url);
+                        screens::show_link(ticket, &link.url);
                     }
                     let started = Instant::now();
                     while started.elapsed() < Duration::from_secs(offer.seconds_left.max(30)) {
