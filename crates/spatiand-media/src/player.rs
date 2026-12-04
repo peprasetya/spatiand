@@ -395,6 +395,19 @@ struct Shared {
     walled: AtomicU64,
     /// Why the reader stopped short of the end, if it did: the file could not be read further.
     failed: Mutex<Option<String>>,
+    /// The film has pictures that move: not none, and not a song's cover, its one picture. A
+    /// film without them has nothing to wait for to be seen.
+    pictured: bool,
+    /// Its sound has been found gone, and the wall took the time over from what was heard last.
+    deaf: AtomicBool,
+}
+
+impl Shared {
+    /// Whether the film's sound is being heard: a track playing, into an output that is there.
+    /// Without, nothing is waited for to be heard and nothing of the sound is read.
+    fn heard(&self) -> bool {
+        self.sound.as_ref().is_some_and(|s| s.alive()) && self.audio_stream.load(Ordering::Relaxed) != NO_STREAM
+    }
 }
 
 /// How long the pictures may wait for a sound that is not coming before the wall keeps time.
@@ -420,6 +433,18 @@ unsafe extern "C" fn interrupted(opaque: *mut c_void) -> c_int {
     let interrupt = &*(opaque as *const Interrupt);
     let late = interrupt.deadline.lock().unwrap().is_some_and(|deadline| Instant::now() >= deadline);
     (interrupt.stop.load(Ordering::Relaxed) || late) as c_int
+}
+
+/// Where a film's sound is to go.
+#[derive(Clone, Copy)]
+enum Heard {
+    /// Into the room, or the machine's own output.
+    Out,
+    /// Nowhere: as where there is no output to open.
+    Nowhere,
+    /// Into a voice whose output nothing pulls from: a test's, that hears it by hand.
+    #[cfg(test)]
+    Unpulled,
 }
 
 /// A film being played.
@@ -668,7 +693,7 @@ impl Player {
     /// for a server that wants a cookie with every request, say.
     pub fn open_with(url: &str, options: &[(String, String)]) -> Result<Player, String> {
         let name = CString::new(url).map_err(|_| "a name with a nul in it".to_string())?;
-        Player::open_named(name, url, options)
+        Player::open_named(name, url, options, Heard::Out)
     }
 
     /// A file on this machine by the system's own name for it: one whose name is not UTF-8 (an
@@ -683,13 +708,13 @@ impl Player {
         #[cfg(not(unix))]
         let name = CString::new(path.to_string_lossy().into_owned());
         let name = name.map_err(|_| "a name with a nul in it".to_string())?;
-        Player::open_named(name, &path.display().to_string(), &[])
+        Player::open_named(name, &path.display().to_string(), &[], Heard::Out)
     }
 
     /// Open `name`, called `url` where it is looked at for what it is. Where it is shown -- in
     /// the log, in an error the wearer is told -- it is without what lets its fetcher in
     /// ([`crate::shown`]).
-    fn open_named(name: CString, url: &str, options: &[(String, String)]) -> Result<Player, String> {
+    fn open_named(name: CString, url: &str, options: &[(String, String)], heard: Heard) -> Result<Player, String> {
         crate::trusted_certificates();
         let shown = crate::shown(url);
         // The film's sound is an output of its own.
@@ -809,7 +834,13 @@ impl Player {
             }
 
             let wanted = info.audio_playing.and_then(|index| info.audio.get(index)).map_or(2, |track| track.channels);
-            let sound = audio_stream.and_then(|_| Sound::open_in(group, wanted).map_err(|e| log::warn!("no sound: {e}")).ok()).map(Arc::new);
+            let opened = |wanted| match heard {
+                Heard::Out => Sound::open_in(group, wanted),
+                Heard::Nowhere => Err("asked for none".to_string()),
+                #[cfg(test)]
+                Heard::Unpulled => Ok(Sound::unpulled(wanted)),
+            };
+            let sound = audio_stream.and_then(|_| opened(wanted).map_err(|e| log::warn!("no sound: {e}")).ok()).map(Arc::new);
             let shared = Arc::new(Shared {
                 stop: AtomicBool::new(false),
                 paused: AtomicBool::new(false),
@@ -845,6 +876,8 @@ impl Player {
                 unheard: Mutex::new(None),
                 walled: AtomicU64::new(0),
                 failed: Mutex::new(None),
+                pictured: video_stream.is_some_and(|index| (*streams[index]).disposition & ffi::AV_DISPOSITION_ATTACHED_PIC as c_int == 0),
+                deaf: AtomicBool::new(false),
             });
 
             let mut threads = Vec::new();
@@ -942,12 +975,23 @@ impl Player {
         // Sound that has nowhere to go any more keeps no time: the wall does.
         let sound = shared.sound.as_ref().filter(|s| s.alive());
         let serial = shared.serial.load(Ordering::Relaxed);
+        // Gone while it played: the wall goes on from what was heard last.
+        if let Some(gone) = shared.sound.as_ref().filter(|s| !s.alive()) {
+            if !shared.deaf.swap(true, Ordering::Relaxed) {
+                if let Some(last) = gone.time(serial) {
+                    *shared.wall.lock().unwrap() = Wall { time: last, since: Instant::now() };
+                }
+            }
+        }
         let position = match sound.and_then(|sound| sound.time(serial)) {
             Some(heard) => heard,
             None if sound.is_some() && !shared.audio_out.load(Ordering::Relaxed) && !self.unheard(serial, target) => target,
             None => {
                 let wall = shared.wall.lock().unwrap();
-                if shared.paused.load(Ordering::Relaxed) || !shown {
+                // Waiting for the first picture after a move, where there are pictures to wait
+                // for: a file of sound alone with no sound to keep its time -- no output, or the
+                // output gone -- stood still at the place it was moved to, for good.
+                if shared.paused.load(Ordering::Relaxed) || (!shown && shared.pictured) {
                     wall.time
                 } else {
                     wall.time + wall.since.elapsed().as_secs_f64() * f32::from_bits(shared.speed.load(Ordering::Relaxed)) as f64
@@ -1084,6 +1128,15 @@ impl Player {
     /// The film has been played to its end.
     pub fn ended(&self) -> bool {
         let shared = &self.shared;
+        // Nothing to see and nothing heard: the wall keeps the time, and the film is over when
+        // that reaches its end. Ended when the reader had read it all -- which, the sound having
+        // nowhere to go, took no time at all -- a song whose output went played to its end at
+        // once, and its source was told so; and with no output from the start it never ended.
+        if !shared.pictured && !shared.heard() {
+            let moving = shared.seek.lock().unwrap().is_some() || shared.moved.load(Ordering::Relaxed) != shared.asked.load(Ordering::Relaxed);
+            let length = self.info.duration;
+            return !moving && length > 0.0 && !self.info.duration_guessed && self.position() >= length - 0.05;
+        }
         shared.read_out.load(Ordering::Relaxed)
             && shared.video_out.load(Ordering::Relaxed)
             && shared.pictures.lock().unwrap().is_empty()
@@ -1227,7 +1280,8 @@ fn enough(shared: &Shared, video: bool) -> bool {
         return true;
     }
     let ahead = if shared.paused.load(Ordering::Relaxed) { SECONDS_AHEAD_PAUSED } else { SECONDS_AHEAD };
-    let has_sound = shared.sound.is_some() && shared.audio_stream.load(Ordering::Relaxed) != NO_STREAM;
+    // Sound with nowhere to go is not read: nothing would take it from its queue.
+    let has_sound = shared.heard();
     // A stream that has finished needs nothing more.
     let video_done = !video || shared.video_out.load(Ordering::Relaxed) || video_q.seconds() >= ahead;
     let audio_done = !has_sound || shared.audio_out.load(Ordering::Relaxed) || audio_q.seconds() >= ahead;
@@ -1585,7 +1639,7 @@ fn read(source: Source, shared: Arc<Shared>) {
             }
             let queue = if Some(stream) == video_stream {
                 Some(&shared.video)
-            } else if stream as u64 == shared.audio_stream.load(Ordering::Relaxed) && shared.sound.is_some() {
+            } else if stream as u64 == shared.audio_stream.load(Ordering::Relaxed) && shared.heard() {
                 Some(&shared.audio)
             } else if stream as u64 == shared.subtitle_stream.load(Ordering::Relaxed) {
                 Some(&shared.subtitle)
@@ -2336,6 +2390,62 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file made by the system's ffmpeg program with these arguments, as `name` in a folder of
+    /// the test's own (`test`); `None`, said, where there is no ffmpeg program to make it.
+    fn made(test: &str, name: &str, args: &[&str]) -> Option<std::path::PathBuf> {
+        let Some(ffmpeg) = ["/usr/bin/ffmpeg", "/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"].iter().map(std::path::PathBuf::from).find(|p| p.exists()) else {
+            eprintln!("{test}: no ffmpeg program to make the film with: not tried");
+            return None;
+        };
+        let dir = std::env::temp_dir().join(format!("spatiand-player-{test}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = std::process::Command::new(&ffmpeg).args(["-nostdin", "-y", "-loglevel", "error"]).args(args).arg(name).current_dir(&dir).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        Some(dir.join(name))
+    }
+
+    fn open(path: &std::path::Path, heard: Heard) -> Player {
+        let name = crate::still::file_name(path).unwrap();
+        Player::open_named(name, &path.display().to_string(), &[], heard).unwrap()
+    }
+
+    /// Played on, asked for its picture as a window is, for `seconds` or until it has ended;
+    /// where it was then, and when it ended, if it did.
+    fn play_for(player: &mut Player, seconds: f64) -> (f64, Option<f64>) {
+        let started = Instant::now();
+        while started.elapsed().as_secs_f64() < seconds {
+            player.picture();
+            if player.ended() {
+                return (player.position(), Some(started.elapsed().as_secs_f64()));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        (player.position(), None)
+    }
+
+    /// A file of sound alone with nowhere for its sound to go -- no output to open, or the
+    /// output gone (`pw-cat` died, the room's socket closed) -- plays on by the wall, and ends
+    /// at its end. With no output it stood at nought and never ended; with the output gone, the
+    /// whole file was read at once, sound with nowhere to go being dropped, and it ended at once
+    /// -- its source told it had been watched to the end.
+    #[test]
+    fn sound_alone_with_nowhere_to_go_keeps_time_by_the_wall() {
+        let Some(song) = made("unheard", "tone.flac", &["-f", "lavfi", "-i", "sine=frequency=440:duration=2.5"]) else { return };
+        for heard in ["none", "gone"] {
+            let mut player = open(&song, if heard == "none" { Heard::Nowhere } else { Heard::Unpulled });
+            if heard == "gone" {
+                player.shared.sound.as_ref().expect("a voice").unplug();
+            }
+            let (at, ended) = play_for(&mut player, 1.0);
+            assert!(ended.is_none(), "{heard}: ended after {ended:?} s");
+            assert!((0.7..1.3).contains(&at), "{heard}: at {at:.2} s after a second");
+            let (at, ended) = play_for(&mut player, 3.0);
+            let ended = ended.unwrap_or_else(|| panic!("{heard}: not ended, at {at:.2} s"));
+            assert!((1.2..1.9).contains(&ended), "{heard}: ended {ended:.2} s later");
+        }
+        let _ = std::fs::remove_dir_all(song.parent().unwrap());
     }
 
     fn landed(target: f64) -> Landed {

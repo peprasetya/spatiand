@@ -464,6 +464,21 @@ impl Sound {
         Ok((Going { child, stop }, rate, channels))
     }
 
+    /// A voice in an output of its own that nothing pulls from: a test's, which hears nothing.
+    #[cfg(test)]
+    pub(crate) fn unpulled(wanted: u16) -> Sound {
+        let bus = std::sync::Arc::new(Bus::default());
+        let inner = Sound::inner(48_000, crate::audio::nearest_placeable(wanted.max(1)));
+        bus.voices.lock().unwrap().push(inner.clone());
+        Sound { inner, bus }
+    }
+
+    /// The output gone, as when `pw-cat` dies.
+    #[cfg(test)]
+    pub(crate) fn unplug(&self) {
+        self.bus.died();
+    }
+
     pub(crate) fn rate(&self) -> u32 {
         self.inner.rate
     }
