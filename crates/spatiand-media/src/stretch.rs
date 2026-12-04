@@ -20,9 +20,9 @@ pub struct Stretch {
     input: Vec<f32>,
     /// Where in `input` the next piece is to be looked for, in frames, not yet nudged.
     at: f64,
-    /// Where the last piece was taken from, in frames: its continuation is what the next
-    /// should resemble.
-    last: Option<usize>,
+    /// Where the sound after the last piece taken carries on, in frames (that piece's start
+    /// and half of it): what the next should resemble.
+    follows: Option<usize>,
     /// The second half of the last piece, already faded, waiting for the next to be laid on it.
     tail: Vec<f32>,
     /// The raised-cosine fade over half a piece.
@@ -39,7 +39,7 @@ impl Stretch {
             nudge: (rate as f64 * NUDGE) as usize,
             input: Vec::new(),
             at: 0.0,
-            last: None,
+            follows: None,
             tail: Vec::new(),
             fade: (0..half).map(|i| (0.5 - 0.5 * (std::f64::consts::PI * (i as f64 + 0.5) / half as f64).cos()) as f32).collect(),
         }
@@ -49,7 +49,7 @@ impl Stretch {
     pub fn reset(&mut self) {
         self.input.clear();
         self.at = 0.0;
-        self.last = None;
+        self.follows = None;
         self.tail.clear();
     }
 
@@ -74,10 +74,9 @@ impl Stretch {
             // The piece that best carries on from where the last one left off: the place
             // within a nudge of where it ought to be whose sound most resembles what would
             // have come next had nothing been skipped.
-            let from = match self.last {
+            let from = match self.follows {
                 None => wanted,
-                Some(last) => {
-                    let natural = last + half;
+                Some(natural) => {
                     let lowest = wanted.saturating_sub(self.nudge);
                     let mut best = (f32::MIN, wanted);
                     // Every other place and every other sample: near enough, at a quarter
@@ -109,15 +108,18 @@ impl Stretch {
                     self.tail[i * c + channel] = piece[(half + i) * c + channel] * self.fade[half - 1 - i];
                 }
             }
-            self.last = Some(from);
+            self.follows = Some(from + half);
             self.at += step;
         }
         // What can no longer be read is let go of, and everything that counts frames with it.
-        let keep_from = (self.at.round() as usize).saturating_sub(self.nudge).min(self.last.map_or(usize::MAX, |last| last + half).min(self.input.len() / c));
+        // The place the next piece is compared with is kept, never let go of before it: kept as
+        // the last piece's start, that was held at nought when more than the start had gone --
+        // up to half a piece past where the sound carried on, at any speed but the film's own.
+        let keep_from = (self.at.round() as usize).saturating_sub(self.nudge).min(self.follows.unwrap_or(usize::MAX)).min(self.input.len() / c);
         if keep_from > 0 {
             self.input.drain(..keep_from * c);
             self.at -= keep_from as f64;
-            self.last = self.last.map(|last| last.saturating_sub(keep_from));
+            self.follows = self.follows.map(|follows| follows - keep_from);
         }
         out
     }
@@ -171,5 +173,33 @@ mod tests {
         let loudness: Vec<f32> = out[4800..].chunks(960 * 2).filter(|c| c.len() == 1920).map(|c| (c.iter().map(|s| s * s).sum::<f32>() / c.len() as f32).sqrt()).collect();
         let (quietest, loudest) = loudness.iter().fold((f32::MAX, 0f32), |(lo, hi), l| (lo.min(*l), hi.max(*l)));
         assert!(quietest > loudest * 0.6, "loudness ran from {quietest:.3} to {loudest:.3}");
+    }
+
+    /// Each piece is laid where it carries on from the sound the last one ended on, at any
+    /// speed: a steady tone comes out steady, its pieces meeting in step. The place the next
+    /// piece was compared with was a piece's start less what had been let go of, held at
+    /// nought when that was more -- up to half a piece past where the sound went on -- so the
+    /// pieces met out of step and the tone sank where they met, deeply at some pitches.
+    #[test]
+    fn each_piece_carries_on_from_the_last_at_every_speed() {
+        let mut worst = (f32::MAX, 0.0, 0.0);
+        for speed in [0.75, 1.25, 1.5, 2.0] {
+            for hertz in [250, 450, 650, 950] {
+                let mut stretch = Stretch::new(48_000, 2);
+                let mut out = Vec::new();
+                for block in tone(48_000, 1.0, hertz as f64).chunks(2048) {
+                    out.extend(stretch.feed(block, speed));
+                }
+                // Over each short stretch -- a few of the tone's waves, much less than where two
+                // pieces meet -- as loud as anywhere else, the start left out.
+                let span = 2 * (48_000 / hertz as usize * 3);
+                let loudness: Vec<f32> = out[9600..].chunks(span).filter(|c| c.len() == span).map(|c| (c.iter().map(|s| s * s).sum::<f32>() / c.len() as f32).sqrt()).collect();
+                let (quietest, loudest) = loudness.iter().fold((f32::MAX, 0f32), |(lo, hi), l| (lo.min(*l), hi.max(*l)));
+                if quietest / loudest < worst.0 {
+                    worst = (quietest / loudest, speed, hertz as f64);
+                }
+            }
+        }
+        assert!(worst.0 > 0.85, "a tone sank to {:.2} of its loudness where pieces met, at {}x, {} Hz", worst.0, worst.1, worst.2);
     }
 }
