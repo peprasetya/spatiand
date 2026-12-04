@@ -15,8 +15,9 @@
 // read from its remote as it is wanted and written to it as it is written.
 //
 // Where it is to be found -- its port and token -- is written to
-// $XDG_RUNTIME_DIR/spatiand-storage.json (the temporary folder if there is none) for the
-// applications to read. A second start finds the first running and goes.
+// $XDG_RUNTIME_DIR/spatiand-storage.json (with none, a folder of its own in the temporary folder,
+// this user's alone: runtimeFile) for the applications to read. A second start finds the first
+// running and goes.
 package main
 
 import (
@@ -32,9 +33,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"golang.org/x/net/webdav"
@@ -83,12 +86,87 @@ func programStamp() (string, string) {
 	return exe, fmt.Sprintf("%d-%d", info.Size(), info.ModTime().UnixNano())
 }
 
-func runtimeFile() string {
-	dir := os.Getenv("XDG_RUNTIME_DIR")
-	if dir == "" {
-		dir = os.TempDir()
+// runtimeFile is where this service writes down where it is: $XDG_RUNTIME_DIR, the user's own;
+// else on the Mac the user's own temporary folder ($TMPDIR, private there); else a folder of the
+// service's own in the temporary folder, this user's alone (ownFolder). Never the temporary
+// folder itself, as until 2026-12-04: any user could write the file there first, naming a
+// service of theirs -- sent every file an application asks for -- and a process of this user's,
+// which an application would stop as an older service (crates/spatiand-storage).
+func runtimeFile() (string, error) {
+	return runtimeFileIn(os.Getenv("XDG_RUNTIME_DIR"), os.TempDir(), os.Geteuid())
+}
+
+const placeFile = "spatiand-storage.json"
+
+func runtimeFileIn(runtimeDir, temp string, uid int) (string, error) {
+	if runtimeDir != "" {
+		return filepath.Join(runtimeDir, placeFile), nil
 	}
-	return filepath.Join(dir, "spatiand-storage.json")
+	if goruntime.GOOS == "darwin" {
+		return filepath.Join(temp, placeFile), nil
+	}
+	dir := filepath.Join(temp, fmt.Sprintf("spatiand-storage-%d", uid))
+	if err := ownFolder(dir, uid); err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, placeFile), nil
+}
+
+// ownFolder makes dir (0700) if it is not there, and errs unless it is uid's alone: one of its
+// name another user made first, one open to others, or a link, is not used.
+func ownFolder(dir string, uid int) error {
+	os.Mkdir(dir, 0o700)
+	refused := func(why string) error {
+		return fmt.Errorf("XDG_RUNTIME_DIR is not set, and %s %s: not a folder of this user's alone to use instead", dir, why)
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return refused(err.Error())
+	}
+	if !info.IsDir() {
+		return refused("is not a folder")
+	}
+	if why := alone(info, uid); why != "" {
+		return refused(why)
+	}
+	return nil
+}
+
+// alone says why a file is not uid's alone -- another's, or open to others -- or "" if it is.
+func alone(info os.FileInfo, uid int) string {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return "has no owner to tell"
+	}
+	if int(st.Uid) != uid {
+		return fmt.Sprintf("is user %d's", st.Uid)
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return fmt.Sprintf("is open to other users (mode %o)", info.Mode().Perm())
+	}
+	return ""
+}
+
+// readOwn reads the file at path if it is uid's alone and not a link: anyone else's is not taken
+// for where a service is.
+func readOwn(path string, uid int) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	why := alone(info, uid)
+	if !info.Mode().IsRegular() {
+		why = "is not a file"
+	}
+	if why != "" {
+		return nil, fmt.Errorf("%s %s: not taken for where the service is", path, why)
+	}
+	return io.ReadAll(io.LimitReader(f, 1<<16))
 }
 
 // Where Spatiand keeps every application's settings (spatiand_app::config): `apps/` is what
@@ -139,9 +217,12 @@ func adopt(path, legacy string) {
 }
 
 // alreadyRunning says whether the service named in the runtime file answers.
-func alreadyRunning() bool {
-	raw, err := os.ReadFile(runtimeFile())
+func alreadyRunning(file string) bool {
+	raw, err := readOwn(file, os.Geteuid())
 	if err != nil {
+		if !os.IsNotExist(err) {
+			log.Print(err)
+		}
 		return false
 	}
 	var p place
@@ -461,7 +542,11 @@ func (s *service) listRemotesAsDav(w http.ResponseWriter, r *http.Request) {
 }
 
 func main() {
-	if alreadyRunning() {
+	file, err := runtimeFile()
+	if err != nil {
+		log.Fatalf("nowhere to say where this service is: %v", err)
+	}
+	if alreadyRunning(file) {
 		fmt.Println("spatiand-storage is already running")
 		return
 	}
@@ -500,7 +585,6 @@ func main() {
 	program, stamp := programStamp()
 	where := place{Port: port, Token: token, Pid: os.Getpid(), Dav: fmt.Sprintf("http://spatiand:%s@127.0.0.1:%d/dav/", token, port), Program: program, Stamp: stamp}
 	encoded, _ := json.Marshal(where)
-	file := runtimeFile()
 	if err := os.WriteFile(file+".new", encoded, 0o600); err == nil {
 		os.Rename(file+".new", file)
 	}

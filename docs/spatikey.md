@@ -166,8 +166,10 @@ The protocol is the same on the local socket and between devices: each message i
 big-endian length and then JSON. A request is `{"id": n, "op": ..., ...}` and its answer
 `{"id": n, "ok": {...}}` or `{"id": n, "err": {"code": ..., "message": ...}}`. The local socket
 is `$SPATIKEY_SOCKET`, else `$XDG_RUNTIME_DIR/spatikey.sock`, else on the Mac
-`~/Library/Application Support/Spatiand/spatikey.sock`. It accepts this user only (the peer's
-uid is checked) and names the asking program in the prompt.
+`~/Library/Application Support/Spatiand/spatikey.sock`, else `/tmp/spatikey-<uid>/spatikey.sock`
+(a folder made 0700 and listened in only while it is this user's alone). It accepts this user only
+(the peer's uid is checked) and names the asking program in the prompt; a client likewise asks
+only a socket that is this user's alone, served by this user's process.
 
 | op | what | asks for a touch |
 |---|---|---|

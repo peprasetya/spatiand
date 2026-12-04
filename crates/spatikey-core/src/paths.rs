@@ -32,7 +32,7 @@ pub fn local() -> PathBuf {
 /// The service's socket: `SPATIKEY_SOCKET`, else `$XDG_RUNTIME_DIR/spatikey.sock`, else on the
 /// Mac `~/Library/Application Support/Spatiand/spatikey.sock` (the browsers start their native
 /// host with no XDG_RUNTIME_DIR, and the Mac's runtime folder is under a temporary folder they
-/// may not share).
+/// may not share), else in a folder of SpatiKey's own, this user's alone ([`own_runtime`]).
 pub fn socket() -> PathBuf {
     if let Some(named) = std::env::var_os("SPATIKEY_SOCKET") {
         return PathBuf::from(named);
@@ -43,9 +43,17 @@ pub fn socket() -> PathBuf {
     if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|p| p.is_absolute()) {
         return runtime.join("spatikey.sock");
     }
+    own_runtime().join("spatikey.sock")
+}
+
+/// Where the socket goes on a system that gave no runtime folder (`su`, cron, no logind):
+/// `/tmp/spatikey-<uid>`, which the service makes 0700 and listens in only while it is this
+/// user's alone (`socket::serve`). Not `/tmp` itself, where the socket was until 2026-12-04:
+/// any user may make a socket of its name there first, and be asked for the vault.
+pub fn own_runtime() -> PathBuf {
     // SAFETY: getuid cannot fail.
     let uid = unsafe { libc::getuid() };
-    PathBuf::from(format!("/tmp/spatikey-{uid}.sock"))
+    PathBuf::from(format!("/tmp/spatikey-{uid}"))
 }
 
 /// The folder holding this machine's link certificate (`identity.cert`, `identity.key`): the

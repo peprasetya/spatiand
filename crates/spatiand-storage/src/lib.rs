@@ -106,8 +106,73 @@ pub fn virtual_place(text: &str) -> Option<(String, String)> {
     Some((remote.to_string(), path.trim_start_matches('/').to_string()))
 }
 
-fn runtime_file() -> PathBuf {
-    std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("spatiand-storage.json")
+/// Where the service writes down where it is: `$XDG_RUNTIME_DIR/spatiand-storage.json`, the
+/// user's own; else on the Mac in the user's own temporary folder (`TMPDIR`, private there);
+/// else in a folder of the service's own there, this user's alone ([`own_folder`]). Never the
+/// temporary folder itself, as until 2026-12-04: any user could write the file there first, and
+/// name a service of theirs -- sent every file asked for -- and a process of this user's, which
+/// would be stopped as an older service.
+fn runtime_file() -> Result<PathBuf, String> {
+    // SAFETY: geteuid cannot fail.
+    runtime_file_in(std::env::var_os("XDG_RUNTIME_DIR"), std::env::temp_dir(), unsafe { libc::geteuid() })
+}
+
+const PLACE_FILE: &str = "spatiand-storage.json";
+
+fn runtime_file_in(runtime: Option<std::ffi::OsString>, temp: PathBuf, uid: u32) -> Result<PathBuf, String> {
+    if let Some(dir) = runtime.filter(|d| !d.is_empty()) {
+        return Ok(PathBuf::from(dir).join(PLACE_FILE));
+    }
+    if cfg!(target_os = "macos") {
+        return Ok(temp.join(PLACE_FILE));
+    }
+    let dir = temp.join(format!("spatiand-storage-{uid}"));
+    own_folder(&dir, uid)?;
+    Ok(dir.join(PLACE_FILE))
+}
+
+/// `dir`, made 0700 if it is not there, if it is `uid`'s alone: one of its name another user made
+/// first, one open to others, or a link, is not used (as `storage/main.go`'s `ownFolder`).
+fn own_folder(dir: &std::path::Path, uid: u32) -> Result<(), String> {
+    use std::os::unix::fs::DirBuilderExt;
+    let _ = std::fs::DirBuilder::new().mode(0o700).create(dir);
+    let refused = |why: String| {
+        format!("XDG_RUNTIME_DIR is not set, and {} {why}: not a folder of this user's alone to use instead", dir.display())
+    };
+    let meta = std::fs::symlink_metadata(dir).map_err(|e| refused(e.to_string()))?;
+    if !meta.is_dir() {
+        return Err(refused("is not a folder".into()));
+    }
+    alone(&meta, uid).map_err(refused)
+}
+
+/// Whether a file is `uid`'s alone: that user's, and closed to everyone else. Else why not.
+fn alone(meta: &std::fs::Metadata, uid: u32) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    if meta.uid() != uid {
+        return Err(format!("is user {}'s", meta.uid()));
+    }
+    if meta.mode() & 0o077 != 0 {
+        return Err(format!("is open to other users (mode {:o})", meta.mode() & 0o777));
+    }
+    Ok(())
+}
+
+/// The file the service wrote, if it is `uid`'s alone and not a link: anyone else's is not taken
+/// for where the service is.
+fn read_own(path: &std::path::Path, uid: u32) -> Option<String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    let fit = if meta.is_file() { alone(&meta, uid) } else { Err("is not a file".into()) };
+    if let Err(why) = fit {
+        log::warn!("{} {why}: not taken for where the storage service is", path.display());
+        return None;
+    }
+    let mut text = String::new();
+    file.take(1 << 16).read_to_string(&mut text).ok()?;
+    Some(text)
 }
 
 /// The service's program: beside this one, or in `SPATIAND_APPS_DIR` (on Android, the APK's
@@ -136,15 +201,16 @@ fn percent(path: &str) -> String {
 }
 
 impl Storage {
-    fn read_place() -> Option<(Storage, Place)> {
-        let raw = std::fs::read_to_string(runtime_file()).ok()?;
+    fn read_place(file: &std::path::Path) -> Option<(Storage, Place)> {
+        // SAFETY: geteuid cannot fail.
+        let raw = read_own(file, unsafe { libc::geteuid() })?;
         let place: Place = serde_json::from_str(&raw).ok()?;
         let storage = Storage { port: place.port, token: place.token.clone() };
         storage.ping().then_some((storage, place))
     }
 
     /// Stop a service that is out of date, and wait until it no longer answers.
-    fn replace(storage: &Storage, place: &Place) {
+    fn replace(storage: &Storage, place: &Place, file: &std::path::Path) {
         log::info!("the storage service running (pid {}) is older than the one installed: replacing it", place.pid);
         #[cfg(unix)]
         if place.pid > 0 {
@@ -154,7 +220,7 @@ impl Storage {
         while storage.ping() && started.elapsed() < Duration::from_secs(4) {
             std::thread::sleep(Duration::from_millis(100));
         }
-        let _ = std::fs::remove_file(runtime_file());
+        let _ = std::fs::remove_file(file);
     }
 
     /// The service said to be at `port` on this machine, let in with `token`: for an
@@ -170,10 +236,11 @@ impl Storage {
 
     /// The service, started if it is not running. Errs only when it cannot be started.
     pub fn connect() -> Result<Storage, String> {
+        let file = runtime_file()?;
         let program = program();
-        if let Some((storage, place)) = Storage::read_place() {
+        if let Some((storage, place)) = Storage::read_place(&file) {
             match &program {
-                Some(ours) if place.outdated_by(ours) => Storage::replace(&storage, &place),
+                Some(ours) if place.outdated_by(ours) => Storage::replace(&storage, &place, &file),
                 _ => return Ok(storage),
             }
         }
@@ -202,7 +269,7 @@ impl Storage {
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(8) {
             std::thread::sleep(Duration::from_millis(100));
-            if let Some((storage, _)) = Storage::read_place() {
+            if let Some((storage, _)) = Storage::read_place(&file) {
                 return Ok(storage);
             }
         }
@@ -507,6 +574,54 @@ mod tests {
         assert!(!place(Some(&ours), stamp(&ours)).outdated_by(&ours));
         assert!(!place(Some(&dir.join("elsewhere")), Some("1-2".into())).outdated_by(&ours));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// With no runtime folder, where the service is is written in a folder of its own, made 0700
+    /// and used only while it is this user's alone; and only a file of this user's alone is read.
+    #[test]
+    fn where_the_service_is_is_this_users_alone() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let me = unsafe { libc::geteuid() };
+        let temp = std::env::temp_dir().join(format!("spatiand-storage-alone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        std::fs::create_dir_all(&temp).unwrap();
+        let mode = |p: &std::path::Path, m: u32| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        assert_eq!(
+            runtime_file_in(Some("/run/user/7".into()), temp.clone(), me).unwrap(),
+            PathBuf::from("/run/user/7/spatiand-storage.json")
+        );
+        let own = temp.join(format!("spatiand-storage-{me}"));
+        if cfg!(target_os = "macos") {
+            assert_eq!(runtime_file_in(None, temp.clone(), me).unwrap(), temp.join(PLACE_FILE), "TMPDIR, the user's own");
+        } else {
+            assert_eq!(runtime_file_in(Some("".into()), temp.clone(), me).unwrap(), own.join(PLACE_FILE));
+            assert_eq!(std::fs::metadata(&own).unwrap().mode() & 0o7777, 0o700, "made this user's alone");
+            assert!(runtime_file_in(None, temp.clone(), me + 1).is_err(), "another user's folder of that name");
+            for open in [0o1777, 0o755] {
+                mode(&own, open);
+                assert!(runtime_file_in(None, temp.clone(), me).is_err(), "{open:o}");
+            }
+            mode(&own, 0o700);
+            std::fs::remove_dir(&own).unwrap();
+            let elsewhere = temp.join("elsewhere");
+            std::fs::create_dir(&elsewhere).unwrap();
+            mode(&elsewhere, 0o700);
+            std::os::unix::fs::symlink(&elsewhere, &own).unwrap();
+            assert!(runtime_file_in(None, temp.clone(), me).is_err(), "a link");
+        }
+        // The file: read only while it is this user's alone, and not through a link.
+        let file = temp.join("place.json");
+        std::fs::write(&file, br#"{"port":1,"token":"t"}"#).unwrap();
+        mode(&file, 0o600);
+        assert!(read_own(&file, me).is_some());
+        assert!(read_own(&file, me + 1).is_none(), "another user's");
+        mode(&file, 0o644);
+        assert!(read_own(&file, me).is_none(), "open to others");
+        mode(&file, 0o600);
+        let link = temp.join("link.json");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(read_own(&link, me).is_none(), "a link");
+        std::fs::remove_dir_all(&temp).ok();
     }
 
     /// A stand-in for the service on 127.0.0.1, answering each request with what `answer` makes

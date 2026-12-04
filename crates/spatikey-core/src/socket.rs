@@ -4,10 +4,11 @@
 //! connection is checked again by the peer's user id, which the kernel gives and the caller
 //! cannot choose. The asking program is named from the peer's process, not from what it says of
 //! itself -- except for the browsers' host, which speaks for a browser the kernel cannot see.
+//! A client likewise asks only a socket of this user's alone, served by this user's process.
 
 #[cfg(feature = "service")]
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
-#[cfg(feature = "service")]
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::io::AsRawFd;
 #[cfg(feature = "service")]
 use std::os::unix::net::UnixListener;
@@ -52,11 +53,8 @@ const HOST: &str = "spatikey-host";
 /// browsers' host it is the browser the host names ("Chrome"), as nothing else knows it.
 /// `who.device` is always emptied: whoever is on this socket is on this machine.
 pub fn serve(path: &Path, service: Arc<Service>) -> std::io::Result<std::thread::JoinHandle<()>> {
-    if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
-        if !dir.is_dir() {
-            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-        }
-    }
+    // SAFETY: geteuid cannot fail.
+    ready_folder(path, &crate::paths::own_runtime(), unsafe { libc::geteuid() })?;
     if let Ok(meta) = std::fs::symlink_metadata(path) {
         if !meta.file_type().is_socket() {
             return Err(std::io::Error::new(
@@ -95,6 +93,56 @@ pub fn serve(path: &Path, service: Arc<Service>) -> std::io::Result<std::thread:
             }
         }
     })
+}
+
+#[cfg(feature = "service")]
+/// The folder the socket at `path` goes in, made (0700) if it is not there. SpatiKey's own in
+/// /tmp (`own`, [`crate::paths::own_runtime`]) is listened in only while it is `uid`'s alone: one
+/// of its name that another user made first, one open to others, or a link, is refused.
+fn ready_folder(path: &Path, own: &Path, uid: u32) -> std::io::Result<()> {
+    let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) else { return Ok(()) };
+    if !dir.is_dir() {
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    }
+    if dir == own {
+        let meta = std::fs::symlink_metadata(dir)?;
+        if !meta.is_dir() {
+            return Err(refused(dir, "is not a folder"));
+        }
+        alone(&meta, uid).map_err(|why| refused(dir, &why))?;
+    }
+    Ok(())
+}
+
+/// Whether a file is `uid`'s alone: that user's, and closed to everyone else (no bit for the
+/// group or others). Else why not.
+fn alone(meta: &std::fs::Metadata, uid: u32) -> Result<(), String> {
+    if meta.uid() != uid {
+        return Err(format!("is user {}'s", meta.uid()));
+    }
+    if meta.mode() & 0o077 != 0 {
+        return Err(format!("is open to other users (mode {:o})", meta.mode() & 0o777));
+    }
+    Ok(())
+}
+
+/// A connection the service's side of was made by `uid`'s own process, as the kernel tells.
+fn served_by(stream: &UnixStream, uid: u32) -> std::io::Result<()> {
+    match peer(stream) {
+        Some(peer) if peer.uid == uid => Ok(()),
+        Some(peer) => Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("the SpatiKey service there is user {}'s, not this user's", peer.uid),
+        )),
+        None => Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "whose the SpatiKey service there is cannot be told",
+        )),
+    }
+}
+
+fn refused(path: &Path, why: &str) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::PermissionDenied, format!("{} {why}: not this user's alone", path.display()))
 }
 
 #[cfg(feature = "service")]
@@ -172,14 +220,14 @@ fn caller(program: Option<&str>, claimed: &str) -> String {
     }
 }
 
-#[cfg(feature = "service")]
-/// The peer of a connection, as the kernel tells it.
+/// The peer of a connection, as the kernel tells it: on the service's side its caller, on a
+/// client's the service.
 struct Peer {
     uid: u32,
+    #[cfg_attr(not(feature = "service"), allow(dead_code))]
     pid: Option<i32>,
 }
 
-#[cfg(feature = "service")]
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 fn peer(stream: &UnixStream) -> Option<Peer> {
     let fd = stream.as_raw_fd();
@@ -197,7 +245,6 @@ fn peer(stream: &UnixStream) -> Option<Peer> {
     Some(Peer { uid, pid: (found == 0 && pid > 0).then_some(pid) })
 }
 
-#[cfg(feature = "service")]
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn peer(stream: &UnixStream) -> Option<Peer> {
     /// `struct ucred`, the same on Linux and Android (libc keeps Android's elsewhere).
@@ -225,7 +272,6 @@ fn peer(stream: &UnixStream) -> Option<Peer> {
     Some(Peer { uid: credentials.uid, pid: (credentials.pid > 0).then_some(credentials.pid) })
 }
 
-#[cfg(feature = "service")]
 #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux", target_os = "android")))]
 fn peer(_stream: &UnixStream) -> Option<Peer> {
     // No way to tell who is calling here, so nobody is answered.
@@ -275,8 +321,19 @@ impl Client {
         Client::connect_to(&crate::paths::socket(), app)
     }
 
+    /// Connect to the service at `path`, if it is this user's: a socket of another user's or open
+    /// to others, or a service another user runs (the peer's uid, as the kernel gives it), is not
+    /// asked -- it would be told what the vault is asked for and what is put in it.
     pub fn connect_to(path: &Path, app: &str) -> std::io::Result<Client> {
+        // SAFETY: geteuid cannot fail.
+        let me = unsafe { libc::geteuid() };
+        let meta = std::fs::metadata(path)?;
+        if !meta.file_type().is_socket() {
+            return Err(refused(path, "is not a socket"));
+        }
+        alone(&meta, me).map_err(|why| refused(path, &why))?;
         let stream = UnixStream::connect(path)?;
+        served_by(&stream, me)?;
         Ok(Client { stream, next: 1, app: app.to_string() })
     }
 
@@ -369,5 +426,84 @@ mod tests {
         assert!(older.id == 6 && matches!(older.request, Request::Get { ref id, .. } if id == "e"));
         let unknown = parse(br#"{"id":"e","op":"get","id":8}"#).unwrap_err();
         assert_eq!((unknown.id, unknown.err.unwrap().code), (8, Code::BadRequest));
+    }
+
+    /// A folder of a test's own in the temporary folder, gone after it.
+    struct Scratch(std::path::PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Scratch {
+            let dir = std::env::temp_dir().join(format!("spatikey-socket-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+            Scratch(dir)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn set_mode(path: &Path, mode: u32) {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// With no runtime folder, the socket's folder of SpatiKey's own in /tmp is made 0700, and
+    /// listened in only while it is this user's alone; any other folder is as it was.
+    #[test]
+    fn its_own_folder_is_listened_in_only_while_it_is_this_users_alone() {
+        use std::io::ErrorKind::PermissionDenied;
+        // SAFETY: geteuid cannot fail.
+        let me = unsafe { libc::geteuid() };
+        let scratch = Scratch::new("folder");
+        let own = scratch.0.join("spatikey-own");
+        let socket = own.join("spatikey.sock");
+        ready_folder(&socket, &own, me).unwrap();
+        assert_eq!(std::fs::metadata(&own).unwrap().mode() & 0o7777, 0o700, "made this user's alone");
+        ready_folder(&socket, &own, me).unwrap();
+        // One of its name another user made first.
+        assert_eq!(ready_folder(&socket, &own, me + 1).unwrap_err().kind(), PermissionDenied);
+        // Open to others, writable by them or only readable.
+        for open in [0o1777, 0o777, 0o755, 0o710] {
+            set_mode(&own, open);
+            assert_eq!(ready_folder(&socket, &own, me).unwrap_err().kind(), PermissionDenied, "{open:o}");
+        }
+        set_mode(&own, 0o700);
+        // A link, even to a folder of this user's alone: it could be pointed elsewhere after.
+        let link = scratch.0.join("spatikey-link");
+        std::os::unix::fs::symlink(&own, &link).unwrap();
+        assert_eq!(ready_folder(&link.join("spatikey.sock"), &link, me).unwrap_err().kind(), PermissionDenied);
+        // Another folder -- XDG_RUNTIME_DIR's, SPATIKEY_SOCKET's, the Mac's -- is used as before.
+        let elsewhere = scratch.0.join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        set_mode(&elsewhere, 0o755);
+        ready_folder(&elsewhere.join("spatikey.sock"), &own, me).unwrap();
+    }
+
+    /// A client asks only a socket of this user's alone, served by a process of this user's.
+    #[test]
+    fn a_client_asks_only_a_service_of_this_users_own() {
+        use std::io::ErrorKind::PermissionDenied;
+        // SAFETY: geteuid cannot fail.
+        let me = unsafe { libc::geteuid() };
+        let scratch = Scratch::new("client");
+        let path = scratch.0.join("spatikey.sock");
+        let _listening = UnixListener::bind(&path).unwrap();
+        set_mode(&path, 0o666);
+        assert_eq!(Client::connect_to(&path, "SpatiKey").err().map(|e| e.kind()), Some(PermissionDenied), "open to others");
+        set_mode(&path, 0o600);
+        assert!(Client::connect_to(&path, "SpatiKey").is_ok());
+        // Another user's socket, as this one sees it.
+        assert!(alone(&std::fs::metadata(&path).unwrap(), me + 1).is_err());
+        let not_a_socket = scratch.0.join("file.sock");
+        std::fs::write(&not_a_socket, b"").unwrap();
+        set_mode(&not_a_socket, 0o600);
+        assert_eq!(Client::connect_to(&not_a_socket, "SpatiKey").err().map(|e| e.kind()), Some(PermissionDenied));
+        // The service's end, as the kernel tells it: this user's -- and refused as anyone else's.
+        let (ours, _service) = UnixStream::pair().unwrap();
+        served_by(&ours, me).unwrap();
+        assert_eq!(served_by(&ours, me + 1).unwrap_err().kind(), PermissionDenied);
     }
 }

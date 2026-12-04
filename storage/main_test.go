@@ -1,8 +1,12 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 )
@@ -71,5 +75,64 @@ func TestTheControlCallsArePostedJSONOnly(t *testing.T) {
 		return r
 	}()) {
 		t.Error("a POST of JSON, as Spatiand's own programs send, is let through")
+	}
+}
+
+// With no runtime folder, where the service is is written in a folder of its own, made 0700 and
+// used only while it is this user's alone; and only a file of this user's alone is read for it.
+func TestWhereTheServiceIsIsThisUsersAlone(t *testing.T) {
+	me := os.Geteuid()
+	temp := t.TempDir()
+	if got, _ := runtimeFileIn("/run/user/7", temp, me); got != "/run/user/7/spatiand-storage.json" {
+		t.Errorf("the runtime folder: %s", got)
+	}
+	own := filepath.Join(temp, fmt.Sprintf("spatiand-storage-%d", me))
+	if goruntime.GOOS == "darwin" {
+		if got, _ := runtimeFileIn("", temp, me); got != filepath.Join(temp, placeFile) {
+			t.Errorf("the Mac's TMPDIR: %s", got)
+		}
+	} else {
+		got, err := runtimeFileIn("", temp, me)
+		if err != nil || got != filepath.Join(own, placeFile) {
+			t.Fatalf("its own folder: %s %v", got, err)
+		}
+		if info, _ := os.Stat(own); info.Mode().Perm() != 0o700 {
+			t.Errorf("made %o", info.Mode().Perm())
+		}
+		if _, err := runtimeFileIn("", temp, me+1); err == nil {
+			t.Error("another user's folder of that name is used")
+		}
+		for _, open := range []os.FileMode{0o777 | os.ModeSticky, 0o755} {
+			os.Chmod(own, open)
+			if _, err := runtimeFileIn("", temp, me); err == nil {
+				t.Errorf("a folder open to others (%v) is used", open)
+			}
+		}
+		os.Chmod(own, 0o700)
+		os.Remove(own)
+		elsewhere := filepath.Join(temp, "elsewhere")
+		os.Mkdir(elsewhere, 0o700)
+		os.Symlink(elsewhere, own)
+		if _, err := runtimeFileIn("", temp, me); err == nil {
+			t.Error("a link is used")
+		}
+	}
+	file := filepath.Join(temp, "place.json")
+	os.WriteFile(file, []byte(`{"port":1}`), 0o600)
+	if _, err := readOwn(file, me); err != nil {
+		t.Errorf("this user's own file: %v", err)
+	}
+	if _, err := readOwn(file, me+1); err == nil {
+		t.Error("another user's file is read")
+	}
+	os.Chmod(file, 0o644)
+	if _, err := readOwn(file, me); err == nil {
+		t.Error("a file open to others is read")
+	}
+	os.Chmod(file, 0o600)
+	link := filepath.Join(temp, "link.json")
+	os.Symlink(file, link)
+	if _, err := readOwn(link, me); err == nil {
+		t.Error("a link is read")
 	}
 }
