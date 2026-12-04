@@ -43,8 +43,8 @@ pub fn exit_hint(has_controller: bool, had_headset: bool) -> &'static str {
     match (has_controller, had_headset) {
         // The wording differs because the stakes do. With windows open this ends a session and
         // takes them with it; with nothing open it is simply a way back out.
-        (true, true) => "\n\nHold any button for 2s\nto end the session.",
-        (true, false) => "\n\nHold any button for 2s\nto return to the desktop.",
+        (true, true) => "\n\nHold A, B, X or Y for 2s\nto end the session.",
+        (true, false) => "\n\nHold A, B, X or Y for 2s\nto return to the desktop.",
         (false, _) => "",
     }
 }
@@ -285,7 +285,7 @@ mod tests {
 
     #[test]
     fn an_exit_offer_is_appended_rather_than_replacing_anything() {
-        let hint = "\n\nHold any button.";
+        let hint = "\n\nHold A, B, X or Y.";
         for (missing, had) in [(Missing::Picture, true), (Missing::Headset, true)] {
             let plain = message(missing, had, "", None);
             let with = message(missing, had, hint, None);
@@ -324,11 +324,12 @@ mod tests {
     #[test]
     fn how_the_waiting_screen_is_left_is_as_it_was() {
         // The owner, 2026-11-29: no change to leaving it. A low battery adds a sentence and
-        // takes nothing away.
+        // takes nothing away. And 2026-12-04, after a hand holding the Deck at the cable ended
+        // his session: "just a b x y" -- the face buttons, not any button.
         let six = Some(crate::status::Battery { percent: 6, charging: false });
         for had in [true, false] {
             let hint = exit_hint(true, had);
-            assert!(hint.contains("Hold any button for 2s"), "{hint}");
+            assert!(hint.contains("Hold A, B, X or Y for 2s"), "{hint}");
             assert!(message(Missing::Headset, had, hint, six).ends_with(hint));
         }
     }

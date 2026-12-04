@@ -1164,7 +1164,7 @@ pub fn run(
                 // nine seconds later on its own -- so the right behaviour while waiting is to
                 // keep waiting.
                 match leave_hold.frame(
-                    any_button_held(c.state()),
+                    leave_button_held(c.state()),
                     missing.is_some(),
                     std::time::Instant::now(),
                     spatiand_hmd::is_present,
@@ -4934,21 +4934,16 @@ const REBUILD_COOLDOWN: Duration = Duration::from_secs(8);
 /// gone dark, short enough that someone who means it does not think it is broken.
 const HOLD_TO_LEAVE: Duration = Duration::from_secs(2);
 
-/// Is any real button down?
+/// Is a button that leaves the waiting screen down: A, B, X or Y.
 ///
-/// Pad *touch* is excluded deliberately. A thumb resting on a pad is how the machine is held,
-/// so counting it would mean the hold never expires -- and, worse, that simply picking the Deck
-/// up starts a countdown to ending the session.
-fn any_button_held(state: &spatiand_input::ControllerState) -> bool {
-    spatiand_input::Control::ALL
-        .into_iter()
-        .filter(|c| {
-            !matches!(
-                c,
-                spatiand_input::Control::LPadTouch | spatiand_input::Control::RPadTouch
-            )
-        })
-        .any(|c| state.buttons.is_down(c))
+/// The owner, 2026-12-04, asked whether the back grips and the triggers should stop counting
+/// after a hold while he replugged the glasses ended his session: "just a b x y". Those, the
+/// bumpers, the pads and the sticks are pressed by holding the machine -- a thumb resting on a
+/// pad is how it is held, the grips are under the fingers that hold it, the bumpers beside the
+/// USB-C port a cable goes into -- so none of them is a request to leave.
+fn leave_button_held(state: &spatiand_input::ControllerState) -> bool {
+    use spatiand_input::Control;
+    [Control::A, Control::B, Control::X, Control::Y].into_iter().any(|c| state.buttons.is_down(c))
 }
 
 /// What a frame of [`LeaveHold`] came to.
@@ -4961,10 +4956,10 @@ enum Leave {
     GlassesChanged { came: bool },
 }
 
-/// Leaving the waiting screen by holding a button ([`HOLD_TO_LEAVE`]; the Deck's own, whose
-/// session is the machine's).
+/// Leaving the waiting screen by holding A, B, X or Y ([`HOLD_TO_LEAVE`], [`leave_button_held`];
+/// the Deck's own, whose session is the machine's).
 ///
-/// Armed only once every button has been seen up -- at the session's start and at the start of
+/// Armed only once those have been seen up -- at the session's start and at the start of
 /// every wait: a button down then is the one that launched Spatiand, or one in use in the game
 /// the glasses dropped out of. And a hold during which the glasses came or went on USB is not
 /// one to leave on: the hand on the button was the one at the cable. The owner's Deck,
@@ -4973,7 +4968,7 @@ enum Leave {
 /// crash.
 #[derive(Debug, Default)]
 struct LeaveHold {
-    /// Every button seen up since the session or this wait began.
+    /// A, B, X and Y seen up since the session or this wait began.
     armed: bool,
     /// When the button now held went down, and whether the glasses were on USB then.
     since: Option<(std::time::Instant, bool)>,
@@ -4986,7 +4981,7 @@ impl LeaveHold {
         self.since = None;
     }
 
-    /// One frame: `held`, whether any button is down; `waiting`, whether this frame waits;
+    /// One frame: `held`, whether A, B, X or Y is down; `waiting`, whether this frame waits;
     /// `present`, whether the glasses are on USB -- asked as a hold begins and as it is long
     /// enough, not every frame (it walks sysfs).
     fn frame(&mut self, held: bool, waiting: bool, now: std::time::Instant, present: impl Fn() -> bool) -> Option<Leave> {
