@@ -403,6 +403,25 @@ the downloads page said "fresh.bin  Saved in scratch:Docs". Not seen: the bubble
 pressed in the test room showed no bubble, with or without this patch's text (not looked into); the Mac and the Beam
 Pro (the Mac's wip needs `IS_MAC_LINUX_UI` for these `IS_LINUX` conditions too, at the 159 port).
 
+**The PDF viewer and the application around it speak of changes not saved (patch 0042; 2026-12-05).** A page
+turned in the viewer inside SpatiLoupe's place and not saved, then SpatiLoupe's arrow key: the room closed
+SpatiMesh's window with its place, the viewer's leave-page question held it open where no one could see it, and the
+window stayed, drawn nowhere. Now the viewer and its host speak through the room (`spatiand_xr_v1` 13's
+`post_to_host` and `host_message`; `ui/platform_window/spatiand_place.h`, `chrome/browser/spatiand/place.cc`,
+`pdfViewerPrivate.spatiandTellHost` and `onSpatiandHostMessage`), only for a window started with
+`--spatiand-embed`: the viewer says `{"pdf":"unsaved"|"clean","name":N}` as its changes come and go, and answers
+`{"do":"save"}` (its Save button's save, never the chooser) with `{"pdf":"saved"}` or
+`{"pdf":"not-saved","why":W}`, and `{"do":"discard"}` with `{"pdf":"discarded"}`, its leave-page guard down
+(`spatiand_place.ts`). SpatiLoupe asks Save, Don't save or Cancel from those (docs/spatiand-apps.md). A window
+inside a place is never held unseen: the room's close of one whose viewer has changes no host decided on (an older
+SpatiLoupe, a host that died) is held while the browser asks the viewer `{"do":"save"}` as a host would, at most 20
+s (`BrowserDesktopWindowTreeHostLinux::OnCloseRequest`, `PlaceWork`) -- not within the leave-page question, which
+stops the viewer's renderer -- and that question, as such a window closes, is answered at once
+(`PlaceDialogManager`, from `BrowserWebContentsDelegate`); what was lost is an error in SpatiMesh's log. Outside a
+place Chromium's own question stays. The event's histogram value reuses a deleted one (`SPATIAND_EVENT`, as eyeo's
+`EYEO_EVENT`). Tried in the snapshot room with `tools/spatiloupe-pdf-e2e.py`'s `pdfask` cases; the Mac's wip needs
+`IS_MAC_LINUX_UI` for its `IS_LINUX` conditions, and its `is_linux` sources, at the next Mac build.
+
 **A right thumb resting no longer throws the page (patch 0011).** Chromium timed each scroll frame
 from the last pointer frame of any kind, so the pointer moving under a resting right thumb made a
 scroll's frames look a moment apart, and its end, a quarter of a second after the last of them, look

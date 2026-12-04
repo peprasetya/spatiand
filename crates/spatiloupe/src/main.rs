@@ -572,7 +572,8 @@ impl Loupe {
         self.dirty = true;
     }
 
-    fn answers(&mut self) {
+    /// What came while the window was not being worked: `false` when SpatiLoupe is to end.
+    fn answers(&mut self) -> bool {
         // The folder on show changed: listed again, unless a file is being looked at, whose place
         // among the folder's would move under it -- it is listed again on coming back.
         // At most once a second: a folder being copied into says so with every file.
@@ -651,14 +652,65 @@ impl Loupe {
                 }
             }
         }
-        // A file written -- the one looked at, or its copy -- shown afresh as it now is: listed
-        // again, the folder perhaps holding a new file, and opened as it comes.
-        if let Some(view::Want::Saved { path, said }) = self.view.as_mut().and_then(|v| v.take_wanted()) {
-            self.saying = Some(said);
-            self.opening = Some(path);
-            self.relist();
-            self.dirty = true;
+        // What the view came to between inputs: a file written, shown afresh ([`Loupe::act`]); on
+        // to what was asked once SpatiMesh's viewer had nothing more to say.
+        match self.view.as_mut().and_then(|v| v.take_wanted()) {
+            Some(want) => self.act(want),
+            None => true,
         }
+    }
+
+    /// What the view wants done: `false` when SpatiLoupe is to end.
+    fn act(&mut self, want: Want) -> bool {
+        self.dirty = true;
+        match want {
+            Want::Nothing => {}
+            Want::Leave => self.leave(),
+            Want::Open(index) => self.open(index),
+            Want::Quit => return false,
+            Want::Save(saving) => self.save(saving),
+            // A file written -- the one looked at, or its copy -- shown afresh as it now is: listed
+            // again, the folder perhaps holding a new file, and opened as it comes.
+            Want::Saved { path, said } => {
+                self.saying = Some(said);
+                self.opening = Some(path);
+                self.relist();
+            }
+            Want::Tell(message) => return self.tell_viewer(&message),
+        }
+        true
+    }
+
+    /// Said to SpatiMesh's viewer of the PDF looked at, in its place (`App::embed_send`): Save or
+    /// Don't save, answering SpatiLoupe's question (`view::VIEWER_SAVE`, `VIEWER_DISCARD`). With
+    /// no viewer there to hear it -- its window gone meanwhile -- the view goes on without it.
+    /// `false` when SpatiLoupe is to end.
+    fn tell_viewer(&mut self, message: &str) -> bool {
+        let ticket = self.view.as_ref().map(|v| v.ticket);
+        match self.place.as_ref().filter(|p| Some(p.ticket) == ticket && p.attached) {
+            Some(place) => {
+                log::info!("SpatiMesh's viewer told {message}");
+                self.app.embed_send(place.embed, message);
+                true
+            }
+            None => {
+                log::warn!("no SpatiMesh viewer in a place to tell {message}");
+                match self.view.as_mut().map(|v| v.viewer_gone()) {
+                    Some(want) => self.act(want),
+                    None => true,
+                }
+            }
+        }
+    }
+
+    /// SpatiMesh's viewer in the place said something (`view::View::viewer_said` reads it): its
+    /// changes come or gone, or its answer to what it was asked. `false` when SpatiLoupe is to end.
+    fn viewer_said(&mut self, embed: EmbedId, message: &str) -> bool {
+        let Some(ticket) = self.place.as_ref().filter(|p| p.embed == embed).map(|p| p.ticket) else { return true };
+        let Some(view) = self.view.as_mut().filter(|v| v.ticket == ticket) else { return true };
+        log::info!("SpatiMesh's viewer says {message}");
+        let want = view.viewer_said(message);
+        self.act(want)
     }
 
     /// A marked-up picture written by a worker: it is read again whole and drawn on, which is
@@ -740,20 +792,17 @@ impl Loupe {
                 self.refused(*embed, reason);
                 return true;
             }
+            // SpatiMesh's viewer in the place: its changes, or its answer to SpatiLoupe's question.
+            Event::EmbedMessage { embed, message, .. } => return self.viewer_said(*embed, message),
             _ => {}
         }
         self.dirty = true;
         let Some(input) = Input::of(&event, 1.0) else { return true };
         match self.view.as_mut() {
-            Some(view) => match view.input(&input) {
-                Want::Nothing => {}
-                Want::Leave => self.leave(),
-                Want::Open(index) => self.open(index),
-                Want::Quit => return false,
-                Want::Save(saving) => self.save(saving),
-                // Only from what was done between inputs (`answers`).
-                Want::Saved { .. } => {}
-            },
+            Some(view) => {
+                let want = view.input(&input);
+                return self.act(want);
+            }
             None => match self.folder.input(&input) {
                 Chose::Nothing => {}
                 Chose::Folder(path) => {
@@ -920,7 +969,10 @@ impl Loupe {
                     return Ok(());
                 }
             }
-            self.answers();
+            if !self.answers() {
+                self.finish_sending();
+                return Ok(());
+            }
             self.read_ahead();
             self.keep_fetch();
             self.keep_place();

@@ -38,11 +38,28 @@ picture along the way (dump:):
               again up to the moment SpatiLoupe is quit (Ctrl+Q): sent before it goes
     viewersave  with a storage service and a SpatiMesh with the viewer's own Save (patches
               0040/0041, Chromium 159) driven over DevTools: page 1 of the remote's PDF turned with
-              the viewer's page bar, its Save pressed -- the copy written, sent to the remote, said
-              -- and, in a second run, a page turned and not saved, then SpatiLoupe's arrow key to
-              the next file: what becomes of the unsaved change and of SpatiMesh's window.
+              the viewer's page bar, its Save pressed -- the copy written, sent to the remote, said.
               Needs SPL_PDFEDIT (the folder of the 159 tests' pdfedit.py) and
               SPL_MESH_ARGS="--remote-debugging-port=<port>"
+    pdfask    a SpatiMesh with patch 0042 (the viewer and its host say things to each other), page 1
+              turned in the viewer over DevTools and not saved, as viewersave needs. With a storage
+              service, on the remote's PDF: SpatiLoupe's arrow key to the next file asks "Save the
+              changes to far away.pdf?" (the viewer hidden for it; its picture) and
+              pdfask-save   Save: "Saving far away.pdf…" while the viewer saves (slowed to 6 s over
+                            DevTools, for its picture), then the next file; the change on the
+                            remote, SpatiMesh's window closed and its process gone
+              pdfask-discard  Don't save: the next file, the remote as it was, the window gone
+              pdfask-cancel   Cancel: still the PDF, still unsaved in the viewer
+              pdfask-quit     Control-Q asks too; Save: SpatiLoupe quits once the viewer has
+                            saved, the change sent to the remote before it goes, nothing left
+              Without one: pdfask-readonly, a read-only PDF of this machine: Save is answered not
+              saved, SpatiLoupe says why (its picture), Done, and the PDF stays, unsaved, the file
+              untouched; pdfask-fallback, a host that never asks -- the SDK's example -- quitting
+              with the PDF changed: the viewer saves over its file before its window closes, and
+              SpatiMesh is gone; pdfask-lost, the same with the file read-only, and pdfask-hung,
+              with the viewer's Save slowed past the browser's 20 s: closed all the same, the file
+              as it was, and what was lost in SpatiMesh's log. Needs SPL_PDFEDIT and SPL_MESH_ARGS
+              as viewersave does
 
     tools/spatiloupe-pdf-e2e.py [target/debug] [out-folder] [spatiand-storage]
 
@@ -57,6 +74,7 @@ import base64
 import importlib.util
 import json
 import os
+import pathlib
 import shutil
 import struct
 import subprocess
@@ -138,13 +156,14 @@ def main():
     loupe = os.path.join(target, "spatiloupe")
     logs = {}
 
-    def run(name, opened, steps, during=None, environment=None, runtime=None, slow=0, mesh_is="patched"):
+    def run(name, opened, steps, during=None, environment=None, runtime=None, slow=0, mesh_is="patched", client=None):
         """One run of the room with SpatiLoupe on `opened`; `during(env, profile)` runs beside it.
         `runtime`, the runtime folder to run in, is the caller's to remove; else one of its own.
         `slow`: seconds SpatiMesh waits before it starts, as a slow machine's would. `mesh_is`:
         "patched", SpatiMesh as it is; "unpatched", one too old for places (before patch 0035) --
         the SDK's example as one (`--old-spatimesh`, bound to spatiand_xr_v1 12), which opens a
-        window of its own; "nothing", a SpatiMesh that opens nothing at all."""
+        window of its own; "nothing", a SpatiMesh that opens nothing at all. `client`: the room's
+        client in SpatiLoupe's stead, a command line as the shell reads it."""
         # Short: the room's sockets go in it, and a socket's path has to fit.
         own_runtime = runtime is None
         runtime = runtime or tempfile.mkdtemp(prefix="spl2-", dir="/tmp")
@@ -152,8 +171,10 @@ def main():
         chromium = os.path.join(work, f"chromium-{name}")
         os.makedirs(chromium)
         runner = os.path.join(chromium, "run.sh")
+        # Its log on stderr, warnings too (its own way is errors only), into <case>-chromium.log.
         start = (f'exec "{CHROMIUM}" --no-sandbox --no-first-run --no-default-browser-check '
-                 f'--password-store=basic --user-data-dir="{mesh}" {MESH_ARGS} "$@" 2>>"{os.path.join(out, name + "-chromium.log")}"\n')
+                 f'--password-store=basic --enable-logging=stderr --user-data-dir="{mesh}" {MESH_ARGS} "$@" '
+                 f'2>>"{os.path.join(out, name + "-chromium.log")}"\n')
         if mesh_is == "unpatched":
             # What a SpatiMesh too old for places is to the room: a window of SpatiMesh's
             # application id, naming no place, from a client bound to spatiand_xr_v1 before 13.
@@ -162,7 +183,7 @@ def main():
         open(runner, "w").write("#!/bin/sh\n" + (f"sleep {slow}\n" + start if mesh_is != "nothing" else "exit 0\n"))
         os.chmod(runner, 0o755)
         launcher = os.path.join(work, f"{name}.sh")
-        open(launcher, "w").write(f'#!/bin/sh\nexec "{loupe}" "{opened}"\n')
+        open(launcher, "w").write(f'#!/bin/sh\nexec {client}\n' if client else f'#!/bin/sh\nexec "{loupe}" "{opened}"\n')
         os.chmod(launcher, 0o755)
         env = dict(os.environ)
         for drop in ("DISPLAY", "WAYLAND_DISPLAY", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
@@ -207,11 +228,12 @@ def main():
             shutil.rmtree(runtime, ignore_errors=True)
         return logs[name]
 
-    # Only some of the cases, by name (SPL_CASES=shown,keys): all, unless said.
+    # Only some of the cases, by name (SPL_CASES=shown,keys): all, unless said. A group's name
+    # (pdfask) wants each of its cases; one case's (pdfask-save), that one and its group.
     only = [c for c in os.environ.get("SPL_CASES", "").split(",") if c]
 
     def want(name):
-        return not only or name.split("-")[0] in only
+        return not only or any(o in (name, name.split("-")[0]) or o.split("-")[0] == name for o in only)
 
     # The window is SpatiLoupe's, 1440 by 900: SpatiMesh's viewer under the bar, from 120 down.
     right, left, wait_mesh = "key:106", "key:105", "wait:14"
@@ -260,8 +282,10 @@ def main():
                         "click:0.5,0.585", wait_mesh]
         run("closed", first, closed_steps, during=end_mesh)
 
-    if storage and (want("remote") or want("sendback") or want("viewersave")):
+    if storage and (want("remote") or want("sendback") or want("viewersave") or want("pdfask")):
         remote_case(run, storage, work, home, remote_root, out, want)
+    if want("pdfask"):
+        local_ask_cases(run, work, home, target, out, want)
 
     failures = []
 
@@ -368,7 +392,7 @@ def main():
         check("sendback: SpatiLoupe sent it", "sent to scratch:Shared/far away.pdf" in said("sendback"))
         check("sendback: and said so in its window", "Saved far away.pdf to scratch:Shared." in room_said("sendback"))
     if "sendback-quit" in logs:
-        remote_file = os.path.join(remote_root, "Shared", "far away.pdf")
+        remote_file = os.path.join(work, "remote-after-sendback-quit.pdf")
         versions = sorted(f for f in os.listdir(work) if f.startswith("version-"))
         on_remote = open(remote_file, "rb").read()
         which = [v for v in versions if open(os.path.join(work, v), "rb").read() == on_remote]
@@ -388,13 +412,78 @@ def main():
         check(f"viewersave: the remote's file has page 1 turned (rot {turned}), saved by the viewer's Save", turned == "90")
         check("viewersave: SpatiLoupe sent it", "sent to scratch:Shared/far away.pdf" in said("viewersave"))
         check("viewersave: and said so in its window", "Saved far away.pdf to scratch:Shared." in room_said("viewersave"))
-    if "viewerslide" in logs:
-        drove = json.loads(open(os.path.join(work, "viewerslide-said.json")).read())
-        check(f"viewerslide: a page turned and not saved ({drove.get('error') or 'turned'})", "turned" in drove)
-        turned = rotation(os.path.join(work, "remote-after-viewerslide.pdf"))
-        print(f"note  viewerslide: the remote's file after sliding away unsaved: rot {turned}")
-        print("note  viewerslide: SpatiLoupe said: " + " | ".join(l for l in said("viewerslide").splitlines() if "SpatiMesh" in l or "place" in l)[-600:])
-        print("note  viewerslide: the room said: " + " | ".join(l for l in room_said("viewerslide").splitlines() if "place" in l or "own" in l or "close" in l)[-800:])
+
+    def drove(name):
+        path = os.path.join(work, f"{name}-said.json")
+        return json.loads(open(path).read()) if os.path.exists(path) else {"error": "the viewer was never driven"}
+
+    question = "Save the changes to far away.pdf? If you don't save them, they are lost."
+    unplaced = "a window has no place in the room, so it is not drawn"
+    for name in ("pdfask-save", "pdfask-discard", "pdfask-cancel", "pdfask-quit"):
+        if name not in logs:
+            continue
+        d = drove(name)
+        check(f"{name}: page 1 turned in SpatiMesh's viewer, not saved ({d.get('error') or 'turned'})", "turned" in d)
+        check(f"{name}: the viewer told SpatiLoupe it has changes not saved", 'SpatiMesh\'s viewer says {"pdf":"unsaved","name":"far away.pdf"}' in said(name))
+        check(f"{name}: SpatiLoupe asked: {question}", question in room_said(name))
+        check(f"{name}: no window of SpatiMesh's left without a place", unplaced not in room_said(name))
+    if "pdfask-save" in logs:
+        d, turned = drove("pdfask-save"), rotation(os.path.join(work, "remote-after-pdfask-save.pdf"))
+        violet, green = counted("pdfask-save", VIOLET), counted("pdfask-save", GREEN)
+        check("pdfask-save: Save told the viewer to save, and SpatiLoupe said it was saving", 'SpatiMesh\'s viewer told {"do":"save"}' in said("pdfask-save") and "Saving far away.pdf\u2026" in room_said("pdfask-save"))
+        check("pdfask-save: the viewer answered saved", 'SpatiMesh\'s viewer says {"pdf":"saved","name":"far away.pdf"}' in said("pdfask-save") and "far away.pdf: saved by SpatiMesh's viewer" in said("pdfask-save"))
+        check(f"pdfask-save: the remote's file has page 1 turned (rot {turned}), sent by SpatiLoupe", turned == "90" and "sent to scratch:Shared/far away.pdf" in said("pdfask-save"))
+        check(f"pdfask-save: then the next file ({violet} violet pixels, {green} of the PDF)", violet > 20000 and green < 2000)
+        check(f"pdfask-save: SpatiMesh's window closed with its place, its process gone ({d.get('gone')})", d.get("gone") is True)
+    if "pdfask-discard" in logs:
+        d = drove("pdfask-discard")
+        violet, green = counted("pdfask-discard", VIOLET), counted("pdfask-discard", GREEN)
+        same = open(os.path.join(work, "remote-after-pdfask-discard.pdf"), "rb").read() == open(os.path.join(work, "far away.original.pdf"), "rb").read()
+        check("pdfask-discard: Don't save told the viewer to let its changes go, and it did", 'SpatiMesh\'s viewer told {"do":"discard"}' in said("pdfask-discard") and '"pdf":"discarded"' in said("pdfask-discard"))
+        check(f"pdfask-discard: the remote's file as it was ({same}), nothing sent", same and "sent to" not in said("pdfask-discard"))
+        check(f"pdfask-discard: then the next file ({violet} violet pixels, {green} of the PDF)", violet > 20000 and green < 2000)
+        check(f"pdfask-discard: SpatiMesh's window closed with its place, its process gone ({d.get('gone')})", d.get("gone") is True)
+    if "pdfask-cancel" in logs:
+        d = drove("pdfask-cancel")
+        violet, green = counted("pdfask-cancel", VIOLET), counted("pdfask-cancel", GREEN)
+        check("pdfask-cancel: Cancel told the viewer nothing", "SpatiMesh's viewer told" not in said("pdfask-cancel"))
+        check(f"pdfask-cancel: still the PDF, the viewer shown again ({green} of its pixels, {violet} violet)", green > 20000 and violet < 2000)
+        check(f"pdfask-cancel: still unsaved in the viewer ({d.get('dirty_after')})", d.get("dirty_after") is True)
+    if "pdfask-quit" in logs:
+        d, turned = drove("pdfask-quit"), rotation(os.path.join(work, "remote-after-pdfask-quit.pdf"))
+        check("pdfask-quit: Save, then SpatiLoupe quit once the viewer had saved", 'SpatiMesh\'s viewer says {"pdf":"saved","name":"far away.pdf"}' in said("pdfask-quit"))
+        check(f"pdfask-quit: the change sent to the remote before SpatiLoupe went (rot {turned})", turned == "90" and "before SpatiLoupe goes" in said("pdfask-quit"))
+        check(f"pdfask-quit: nothing of SpatiMesh's left ({d.get('gone')})", d.get("gone") is True)
+    if "pdfask-readonly" in logs:
+        d = drove("pdfask-readonly")
+        locked = os.path.join(home, "Locked", "locked.pdf")
+        same = open(locked, "rb").read() == open(os.path.join(work, "locked.before.pdf"), "rb").read()
+        orange, violet = counted("pdfask-readonly", ORANGE), counted("pdfask-readonly", VIOLET)
+        why = "SpatiMesh's viewer could not save locked.pdf. \u201clocked.pdf\u201d is read-only, so it was left as it was. To keep the changes, save them somewhere else with Save as\u2026 in the viewer."
+        check(f"pdfask-readonly: page 1 turned ({d.get('error') or 'turned'})", "turned" in d)
+        check("pdfask-readonly: asked, and Save answered not saved", "Save the changes to locked.pdf?" in room_said("pdfask-readonly") and '"pdf":"not-saved"' in said("pdfask-readonly"))
+        check("pdfask-readonly: SpatiLoupe said why", why in room_said("pdfask-readonly"))
+        check(f"pdfask-readonly: the file untouched ({same}), still unsaved in the viewer ({d.get('dirty_after')})", same and d.get("dirty_after") is True)
+        check(f"pdfask-readonly: still the PDF after Done ({orange} of its pixels, {violet} violet)", orange > 20000 and violet < 2000)
+    asked_out = "without its leave-page question, which no one would have seen"
+    for name, kept_as, logged in (("pdfask-fallback", "saved", "as its window inside a place closed, its changes were saved over its own file"),
+                                  ("pdfask-lost", "as it was", "as its window inside a place closed, its changes could not be saved, and are lost"),
+                                  ("pdfask-hung", "as it was", "as its window inside a place closed, the viewer did not save them in 20 s, and they are lost")):
+        if name not in logs:
+            continue
+        d = drove(name)
+        kept = os.path.join(home, name, "kept.pdf")
+        turned, same = rotation(kept), open(kept, "rb").read() == open(os.path.join(work, f"{name}.before.pdf"), "rb").read()
+        mesh_said = open(os.path.join(out, f"{name}-chromium.log"), errors="replace").read()
+        check(f"{name}: page 1 turned in the SDK example's place ({d.get('error') or 'turned'})", "turned" in d)
+        check(f"{name}: the viewer told its host, which never asks", 'host: the window inside says "{\\"pdf\\":\\"unsaved\\"' in said(name))
+        if kept_as == "saved":
+            check(f"{name}: the host quit, and the viewer saved over its file first (rot {turned}), said in SpatiMesh's log", turned == "90" and logged in mesh_said)
+        else:
+            check(f"{name}: the host quit; the file as it was (rot {turned}), and SpatiMesh's log says what was lost", same and logged in mesh_said and asked_out in mesh_said)
+        # While the viewer saves, its window is there without a place: not for longer than that.
+        within = 25 if name == "pdfask-hung" else 6
+        check(f"{name}: SpatiMesh gone {d.get('gone_after')} s after its host (within {within} s)", d.get("gone") is True and d.get("gone_after", 99) <= within)
 
     if "remote" in logs:
         green = counted("remote", GREEN)
@@ -444,6 +533,8 @@ def remote_case(run, storage, work, home, remote_root, out, want):
             sendback_case(run, work, home, conf, runtime)
         if want("viewersave"):
             viewer_save_case(run, work, home, conf, runtime)
+        if want("pdfask"):
+            viewer_ask_case(run, work, home, conf, runtime, out, want)
     finally:
         service.terminate()
         try:
@@ -511,63 +602,262 @@ def sendback_case(run, work, home, conf, runtime):
     shutil.copy(kept, original)
     run("sendback-quit", "scratch:Shared/far away.pdf", ["wait:18", "window:SpatiLoupe", "keydown:29", "key:16", "keyup:29", "wait:6"],
         during=save_again_and_again, environment={"SPATIAND_STORAGE_CONFIG": conf}, runtime=runtime)
+    # The remote's file as this run left it, for its checks: the runs after it put it back.
+    shutil.copy(original, os.path.join(work, "remote-after-sendback-quit.pdf"))
 
 
 def viewer_save_case(run, work, home, conf, runtime):
     """The viewer's own Save, inside SpatiLoupe's window, on a remote's PDF: driven over DevTools
     with the 159 tests' helpers (SPL_PDFEDIT), the input the page's own."""
-    helpers, port = os.environ.get("SPL_PDFEDIT"), None
-    for arg in MESH_ARGS.split():
-        if arg.startswith("--remote-debugging-port="):
-            port = int(arg.split("=", 1)[1])
-    if not helpers or not port:
-        print("viewersave: needs SPL_PDFEDIT and SPL_MESH_ARGS=--remote-debugging-port=<port>; not run")
+    tools = devtools("viewersave")
+    if not tools:
         return
-    sys.path.insert(0, helpers)
-    import pdfedit
+    pdfedit, port = tools
     original = os.path.join(work, "remote", "Shared", "far away.pdf")
     kept = os.path.join(work, "far away.original.pdf")
     if not os.path.exists(kept):
         shutil.copy(original, kept)
     said = {}
 
-    def drive(saving):
-        def go(env, mesh):
-            try:
-                v = pdfedit.Viewer(port)
-                v.loaded(timeout=60)
-                v.js("thumbs()[0].scrollIntoView({block: 'center'});")
-                time.sleep(0.5)
-                v.click("S(thumbs()[0], '#thumbnail')")
-                time.sleep(1.0)
-                v.click("S(pagebar, '#rotate-right')")
-                v.wait("!editor.busy && saveState.dirty", 30, "turned")
-                said["turned"] = v.state()
-                if saving:
-                    v.click("S(saveCtl, '#save')")
-                    v.wait("!saveState.dirty", 30, "saved")
-                    said["saved"] = v.state()
+    def drive(env, mesh):
+        v = turn_page_one(pdfedit, port, said)
+        try:
+            if v:
+                v.click("S(saveCtl, '#save')")
+                v.wait("!saveState.dirty", 30, "saved")
+                said["saved"] = v.state()
                 said["done"] = time.time()
-            except Exception as e:
-                said["error"] = repr(e)
-        return go
+        except Exception as e:
+            said["error"] = repr(e)
 
     shutil.rmtree(os.path.join(home, ".cache", "spatiloupe", "remote"), ignore_errors=True)
     shutil.copy(kept, original)
     # SpatiMesh comes into its place some 20 s in; the viewer is driven as soon as it is there.
     run("viewersave", "scratch:Shared/far away.pdf", ["wait:3", "window:SpatiLoupe"] + ["describe", "wait:2"] * 20,
-        during=drive(True), environment={"SPATIAND_STORAGE_CONFIG": conf}, runtime=runtime)
+        during=drive, environment={"SPATIAND_STORAGE_CONFIG": conf}, runtime=runtime)
     shutil.copy(original, os.path.join(work, "remote-after-viewersave.pdf"))
     open(os.path.join(work, "viewersave-said.json"), "w").write(json.dumps(said, default=str))
-    # Turned, not saved, then the next file: SpatiLoupe's bar pressed first, so that the arrow key
-    # is SpatiLoupe's and not the viewer's.
-    said.clear()
-    shutil.rmtree(os.path.join(home, ".cache", "spatiloupe", "remote"), ignore_errors=True)
+    # A page turned and not saved, then the next file: the pdfask cases.
+
+
+def devtools(name):
+    """The 159 tests' DevTools helpers (pdfedit, from SPL_PDFEDIT) and SpatiMesh's DevTools port
+    (SPL_MESH_ARGS), or None, said."""
+    helpers, port = os.environ.get("SPL_PDFEDIT"), None
+    for arg in MESH_ARGS.split():
+        if arg.startswith("--remote-debugging-port="):
+            port = int(arg.split("=", 1)[1])
+    if not helpers or not port:
+        print(f"{name}: needs SPL_PDFEDIT and SPL_MESH_ARGS=--remote-debugging-port=<port>; not run")
+        return None
+    sys.path.insert(0, helpers)
+    import pdfedit
+    return pdfedit, port
+
+
+def turn_page_one(pdfedit, port, said, slow_save=0):
+    """The viewer in its place, driven over DevTools as soon as it is there: page 1 turned with the
+    page bar, and waited for unsaved. Its Save slowed by `slow_save` seconds, when asked, for a
+    picture of what SpatiLoupe says meanwhile (the document's bytes are got later). The viewer, or
+    None, with what came of it in `said`."""
+    try:
+        v = pdfedit.Viewer(port)
+        v.loaded(timeout=60)
+        v.js("thumbs()[0].scrollIntoView({block: 'center'});")
+        time.sleep(0.5)
+        v.click("S(thumbs()[0], '#thumbnail')")
+        time.sleep(1.0)
+        v.click("S(pagebar, '#rotate-right')")
+        v.wait("!editor.busy && saveState.dirty", 30, "turned")
+        if slow_save:
+            v.js("const get = V.spatiandGetBytes_.bind(V);"
+                 f"V.spatiandGetBytes_ = () => new Promise(r => setTimeout(() => r(get()), {slow_save * 1000})); return true;")
+        said["turned"] = v.state()
+        return v
+    except Exception as e:
+        said["error"] = repr(e)
+        return None
+
+
+def wait_for(path, text, within, count=1):
+    """Whether `text` is in the file at `path` `count` times, waited for `within` seconds."""
+    end = time.time() + within
+    while time.time() < end:
+        if os.path.exists(path) and open(path, errors="replace").read().count(text) >= count:
+            return True
+        time.sleep(0.3)
+    return False
+
+
+def wait_for_line(path, pattern, within):
+    """Whether a line of the file at `path` matches `pattern` (a regular expression), waited for
+    `within` seconds."""
+    import re
+    end = time.time() + within
+    while time.time() < end:
+        if os.path.exists(path) and any(re.search(pattern, l) for l in open(path, errors="replace")):
+            return True
+        time.sleep(0.3)
+    return False
+
+
+def mesh_gone(mesh, within):
+    """Whether no process of the SpatiMesh with the profile `mesh` is left, waited for `within`
+    seconds."""
+    end = time.time() + within
+    while time.time() < end:
+        if not subprocess.run(["pgrep", "-f", f"[u]ser-data-dir={mesh}"], capture_output=True, text=True).stdout.split():
+            return True
+        time.sleep(0.5)
+    return False
+
+
+def viewer_ask_case(run, work, home, conf, runtime, out, want):
+    """SpatiLoupe asks before it lets go of a remote's PDF whose changes SpatiMesh's viewer has not
+    saved (patch 0042): turned over DevTools, then SpatiLoupe's bar pressed, so that the arrow key
+    (or Control-Q) is SpatiLoupe's, and the question answered by its keys -- Save lit, Return; Left
+    twice to Don't save; Escape is Cancel."""
+    tools = devtools("pdfask")
+    if not tools:
+        return
+    pdfedit, port = tools
+    original = os.path.join(work, "remote", "Shared", "far away.pdf")
+    kept = os.path.join(work, "far away.original.pdf")
+    if not os.path.exists(kept):
+        shutil.copy(original, kept)
+    apps = os.path.join(home, ".local", "share", "spatiand-apps.log")
+
+    def drive(name, slow_save=0, then=None):
+        said = {}
+        record = os.path.join(work, f"{name}-said.json")
+
+        def go(env, mesh):
+            v = turn_page_one(pdfedit, port, said, slow_save)
+            open(record, "w").write(json.dumps(said, default=str))
+            try:
+                if v and then:
+                    then(v, mesh, said)
+            except Exception as e:
+                said["then-error"] = repr(e)
+            open(record, "w").write(json.dumps(said, default=str))
+        return go
+
+    def gone_once(marker):
+        """Once SpatiLoupe has said `marker`: whether SpatiMesh's process went with its window."""
+        def then(v, mesh, said):
+            said["answered"] = wait_for(apps, marker, 60)
+            said["gone"] = mesh_gone(mesh, 25)
+        return then
+
+    def still_unsaved(v, mesh, said):
+        # The question, then Cancel: two descriptions said by then.
+        said["cancelled"] = wait_for(os.path.join(out, "pdfask-cancel-spatiand.log"), "describe: said", 90, count=2)
+        time.sleep(1)
+        said["dirty_after"] = v.js("return saveState.dirty;")
+
+    base = ["wait:40", "window:SpatiLoupe", "click:0.5,0.06", "wait:1"]
+    cases = {
+        "pdfask-save": (base + ["key:106", "wait:2", "describe", f"dump:{os.path.join(out, 'pdfask-save-question.png')}",
+                                "key:28", "wait:2", "describe", f"dump:{os.path.join(out, 'pdfask-save-saving.png')}",
+                                "wait:14", "describe", "wait:1"],
+                        drive("pdfask-save", slow_save=6, then=gone_once("saved by SpatiMesh's viewer"))),
+        "pdfask-discard": (base + ["key:106", "wait:2", "describe", "key:105", "key:105", "key:28", "wait:8", "describe", "wait:1"],
+                           drive("pdfask-discard", then=gone_once("its changes let go of"))),
+        "pdfask-cancel": (base + ["key:106", "wait:2", "describe", "key:1", "wait:3", "describe", "wait:4"],
+                          drive("pdfask-cancel", then=still_unsaved)),
+        "pdfask-quit": (base + ["key:ctrl+16", "wait:2", "describe", f"dump:{os.path.join(out, 'pdfask-quit-question.png')}", "key:28", "wait:15"],
+                        drive("pdfask-quit", then=gone_once("before SpatiLoupe goes"))),
+    }
+    for name, (steps, during) in cases.items():
+        if not want(name):
+            continue
+        shutil.rmtree(os.path.join(home, ".cache", "spatiloupe", "remote"), ignore_errors=True)
+        shutil.copy(kept, original)
+        run(name, "scratch:Shared/far away.pdf", steps, during=during, environment={"SPATIAND_STORAGE_CONFIG": conf}, runtime=runtime)
+        shutil.copy(original, os.path.join(work, f"remote-after-{name}.pdf"))
     shutil.copy(kept, original)
-    run("viewerslide", "scratch:Shared/far away.pdf", ["wait:40", "window:SpatiLoupe", "click:0.5,0.06", "wait:1", "key:106", "wait:8", "describe", "wait:1"],
-        during=drive(False), environment={"SPATIAND_STORAGE_CONFIG": conf}, runtime=runtime)
-    shutil.copy(original, os.path.join(work, "remote-after-viewerslide.pdf"))
-    open(os.path.join(work, "viewerslide-said.json"), "w").write(json.dumps(said, default=str))
+
+
+def local_ask_cases(run, work, home, target, out, want):
+    """Patch 0042 with PDFs of this machine: a read-only one SpatiLoupe asks to save, and one in a
+    host that never asks -- the SDK's example -- quitting with it changed."""
+    tools = devtools("pdfask-readonly") if want("pdfask-readonly") or want("pdfask-fallback") else None
+    if not tools:
+        return
+    pdfedit, port = tools
+    apps = os.path.join(home, ".local", "share", "spatiand-apps.log")
+
+    if want("pdfask-readonly"):
+        readonly_case(run, work, home, out, pdfedit, port)
+    if want("pdfask-fallback"):
+        fallback_case(run, "pdfask-fallback", work, home, target, out, pdfedit, port, apps)
+    # The same, the viewer unable to save -- its file read-only -- or saving for longer than the
+    # browser waits: closed all the same, and what was lost said in SpatiMesh's log.
+    if want("pdfask-lost"):
+        fallback_case(run, "pdfask-lost", work, home, target, out, pdfedit, port, apps, read_only=True)
+    if want("pdfask-hung"):
+        fallback_case(run, "pdfask-hung", work, home, target, out, pdfedit, port, apps, stall=60)
+
+
+def readonly_case(run, work, home, out, pdfedit, port):
+    """A read-only PDF of this machine, changed in the viewer and then left: Save is not saved.
+    A picture after it in its folder, to go on to."""
+    folder = os.path.join(home, "Locked")
+    os.makedirs(folder, exist_ok=True)
+    locked = os.path.join(folder, "locked.pdf")
+    write_pdf(locked, ORANGE, "Locked")
+    write_png(os.path.join(folder, "zz.png"), VIOLET)
+    open(os.path.join(work, "locked.before.pdf"), "wb").write(open(locked, "rb").read())
+    os.chmod(locked, 0o444)
+    said = {}
+
+    def readonly(env, mesh):
+        v = turn_page_one(pdfedit, port, said)
+        if v:
+            try:
+                # The question, the notice of why, and the PDF again: three descriptions.
+                said["done"] = wait_for(os.path.join(out, "pdfask-readonly-spatiand.log"), "describe: said", 120, count=3)
+                time.sleep(1)
+                said["dirty_after"] = v.js("return saveState.dirty;")
+                said["toast"] = v.js("return toastEl ? toastEl.text : '';")
+            except Exception as e:
+                said["then-error"] = repr(e)
+        open(os.path.join(work, "pdfask-readonly-said.json"), "w").write(json.dumps(said, default=str))
+
+    run("pdfask-readonly", locked, ["wait:40", "window:SpatiLoupe", "click:0.5,0.06", "wait:1", "key:106", "wait:2", "describe",
+                                    "key:28", "wait:3", "describe", f"dump:{os.path.join(out, 'pdfask-readonly-notice.png')}",
+                                    "key:28", "wait:3", "describe", "wait:4"], during=readonly)
+    os.chmod(locked, 0o644)
+
+
+def fallback_case(run, name, work, home, target, out, pdfedit, port, apps, read_only=False, stall=0):
+    """The SDK's example as the host of SpatiMesh's viewer of a PDF of this machine: it never asks,
+    and quits (Control-Q) with the PDF changed. `read_only`: the file cannot be written; `stall`:
+    the viewer's Save takes so many seconds (slowed over DevTools)."""
+    folder = os.path.join(home, name)
+    os.makedirs(folder, exist_ok=True)
+    kept = os.path.join(folder, "kept.pdf")
+    write_pdf(kept, ORANGE, "Kept")
+    open(os.path.join(work, f"{name}.before.pdf"), "wb").write(open(kept, "rb").read())
+    if read_only:
+        os.chmod(kept, 0o444)
+    said = {}
+
+    def quits(env, mesh):
+        v = turn_page_one(pdfedit, port, said, slow_save=stall)
+        if v:
+            said["told_host"] = wait_for(apps, "host: the window inside says", 10, count=2)
+            # From the host's going (the room says its program exited) to SpatiMesh's.
+            if wait_for_line(os.path.join(out, f"{name}-spatiand.log"), rf"{name}\.sh \(pid \d+\) exited", 90):
+                went = time.time()
+                said["gone"] = mesh_gone(mesh, 40)
+                said["gone_after"] = round(time.time() - went, 1)
+        open(os.path.join(work, f"{name}-said.json"), "w").write(json.dumps(said, default=str))
+
+    embed = os.path.join(target, "examples", "embed")
+    run(name, kept, ["wait:40", "window:Embed host", "key:ctrl+16", "wait:30" if stall else "wait:15"], during=quits,
+        client=f'"{embed}" --page "{pathlib.Path(kept).as_uri()}"')
+    os.chmod(kept, 0o644)
 
 
 if __name__ == "__main__":

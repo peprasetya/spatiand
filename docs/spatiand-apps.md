@@ -1767,6 +1767,20 @@ top; the alternative is SpatiMesh reading the file at the storage service's own 
 chooser (patch 0034), which reaches the storage service's remotes -- so a remote's PDF is saved back to
 its remote by choosing that remote's folder there; the copy in the cache is not written back by itself.
 Saved over on the remote, the PDF is another size or time, and SpatiLoupe fetches it anew next time.
+*(So until 2026-12-04: since then the viewer's Save writes over the file it was given, patch 0040, and
+SpatiLoupe sends a remote's copy back to its remote, `sendback.rs`.)*
+
+**Leaving a PDF with changes not saved (2026-12-05, patch 0042).** The viewer tells SpatiLoupe when it
+has changes not saved, and when it has none, through the room (`post_to_host`, `Event::EmbedMessage`;
+the words are in `view::View::viewer_said` and the 159 tree's `spatiand_place.ts`). The next file, the
+folder, closing the window or Control-Q then ask "Save the changes to <name>? If you don't save them,
+they are lost." -- Save (lit), Cancel, Don't save apart at the left (`ui::Confirm::three`), the viewer
+hidden while it is asked. Save tells the viewer `{"do":"save"}`, exactly its Save button, and shows
+"Saving <name>…" until it answers: saved, SpatiLoupe goes on (a remote's copy is then sent as any save
+is); not saved, why is said (`Confirm::notice`, Done) and the PDF stays; no answer in 20 s, said too.
+Don't save tells it `{"do":"discard"}` and goes on at its answer, or after 2 s. A window inside a place
+closed with changes no host decided on -- an older SpatiLoupe, a host that died -- saves them first, or
+says in SpatiMesh's log what was lost, and is never held open behind a question no one can see.
 
 **The room's speech** (`describe`): "The PDF <name>, shown by SpatiMesh's PDF viewer inside SpatiLoupe's
 window." -- or being copied, being opened, closed, not shown and why -- followed by SpatiMesh's own account of

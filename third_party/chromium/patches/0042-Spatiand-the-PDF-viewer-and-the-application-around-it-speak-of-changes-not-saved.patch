@@ -1,0 +1,1393 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Sat, 5 Dec 2026 01:51:29 +0700
+Subject: [PATCH] Spatiand: the PDF viewer and the application around it speak
+ of changes not saved
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+SpatiLoupe shows its PDFs with SpatiMesh's viewer, in a place in its own window (patch 0035). A page
+turned in the viewer and not saved, then SpatiLoupe's arrow key to the next file (2026-12-05,
+tools/spatiloupe-pdf-e2e.py): SpatiLoupe let go of the place, the room asked SpatiMesh's window to
+close, the viewer's leave-page guard held it behind a question nobody could see -- the place was
+gone -- and the window stayed, drawn nowhere ("a window has no place in the room"), the change in
+limbo. SpatiLoupe now asks "Save the changes to far away.pdf?" -- Save, Don't save, Cancel -- before
+it lets the viewer go, for which the viewer and SpatiLoupe speak; and the window is never held
+open unseen.
+
+The room has carried words between a window inside a place and the application whose place it is
+(its host) since spatiand_xr_v1 13: spatiand_xr_surface_v1.post_to_host one way, host_message the
+other. Chromium bound 13 and listened to neither. Now:
+
+- ui/platform_window/spatiand_place.h is the seam, as SetSpatiandDescribe is for `describe`: what
+  the host said to a window, named by its surface's protocol id, for the browser to hear; and the
+  way to say something to a window's host, which the Wayland side gives. spatiand_xr.cc hands
+  host_message on, and says post_to_host for a window it gave a place's token (set_embedded) --
+  flushed at once, refused over 3 KiB (libwayland ends the connection past 4).
+- pdfViewerPrivate.spatiandTellHost(message) -> told, and the event
+  pdfViewerPrivate.onSpatiandHostMessage(streamUrl, message): every viewer of the profile hears it
+  with the stream that names the one it is for, as onSave is heard. Its histogram value is
+  SPATIAND_EVENT, reusing DELETED_AUDIO_MODEM_ON_TRANSMIT_FAIL as eyeo's EYEO_EVENT reuses its
+  neighbour (an entry at the end would conflict at every month's rebase; UNKNOWN is refused by a
+  DCHECK); the function's is UNKNOWN, as saveToSource's.
+- chrome/browser/spatiand/place.cc carries them, for windows started with --spatiand-embed only:
+  the host's words to the viewer of its window's tab, the viewer's to the host. Elsewhere
+  spatiandTellHost answers false, and the viewer says no more.
+- The viewer (spatiand_place.ts) says, one JSON object at a time: {"pdf":"clean"|"unsaved",
+  "name":N} once loaded and whenever changes come or go; it answers {"do":"save"} -- exactly its
+  Save button, over the file it was given, never the Save as chooser -- with {"pdf":"saved"} or
+  {"pdf":"not-saved","why":W}, W the words its own note shows (read-only, gone, no room ...), and
+  {"do":"discard"} with {"pdf":"discarded"}, its leave-page guard down until the next change.
+  spatiandSave_ has the host's mode: a document with no file of its own, or one that cannot be
+  written, says why and offers Save as... in its note, for the wearer to press.
+- Never a question no one sees. The room's close of a window inside a place
+  (BrowserDesktopWindowTreeHostLinux::OnCloseRequest) is held while its viewer has changes no host
+  decided on -- an older SpatiLoupe, a host that died, the SDK's example: the browser asks the
+  viewer {"do":"save"} as a host would, and closes the window at its answer, or after 20 s, writing
+  in its log what was kept, and as an error what was lost. It cannot wait inside the leave-page
+  question instead: that question stops the viewer's renderer until it is answered (tried first:
+  the save never came). The leave-page question of a page in such a window, as it closes, is
+  answered at once (spatiand::PlaceDialogManager, given by BrowserWebContentsDelegate): leave,
+  logged as an error. Outside a place, and for a page left while its window stays in its place,
+  Chromium's own question as before.
+
+Seen in the snapshot room with SpatiLoupe (tools/spatiloupe-pdf-e2e.py, the pdfask cases): page 1 of
+a remote's PDF turned in the viewer over DevTools, SpatiLoupe's arrow key: asked, the viewer hidden
+for the question; Save: "Saving far away.pdf…" while the viewer saved, then the next file, the
+change on the remote, SpatiMesh's window and process gone, no window left without a place; Don't
+save: the remote as it was, the next file, SpatiMesh gone; Cancel: still the PDF, still unsaved;
+Control-Q: asked, Save, SpatiLoupe quit once the viewer had saved, the change sent before it went. A
+read-only PDF of the machine: not saved, why said, Done, the PDF still unsaved, the file untouched.
+The SDK's example as a host that never asks, quitting with the PDF changed: the viewer saved over
+its file and SpatiMesh went in the same second; the file read-only, or the viewer's Save slowed past
+20 s: closed all the same (in the same second, or after 20.3 s), the file as it was, the loss in
+SpatiMesh's log. The whole rig on this build: 91 of its 92 checks, the one left over the rig's own
+(sendback-quit read the remote after later cases had put it back; mended, and its cases and the
+pdfask ones again: 55 of 55). The 0040/0041 tests t1 and t3 (test/pdf-edit) pass on this build, t3's
+leave-page question in an ordinary window included. Not tried: the Mac (its wip needs
+IS_MAC_LINUX_UI for the IS_LINUX conditions here, and its is_linux sources), the Beam Pro, the Deck.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ chrome/browser/BUILD.gn                       |   2 +
+ .../api/pdf_viewer_private/BUILD.gn           |   3 +
+ .../pdf_viewer_private_api.h                  |  37 ++
+ .../pdf_viewer_private/spatiand_tell_host.cc  |  54 +++
+ chrome/browser/resources/pdf/BUILD.gn         |   4 +
+ chrome/browser/resources/pdf/pdf_viewer.ts    |  67 +++-
+ .../browser/resources/pdf/spatiand_place.ts   | 151 ++++++++
+ chrome/browser/spatiand/main_parts.cc         |   2 +
+ chrome/browser/spatiand/place.cc              | 366 ++++++++++++++++++
+ chrome/browser/spatiand/place.h               |  39 ++
+ .../browser_web_contents_delegate.cc          |  12 +
+ .../browser_desktop_window_tree_host_linux.cc |  10 +
+ .../browser_desktop_window_tree_host_linux.h  |   1 +
+ .../extensions/api/pdf_viewer_private.idl     |  15 +
+ .../browser/extension_event_histogram_value.h |   3 +-
+ .../histograms/metadata/extensions/enums.xml  |   2 +-
+ .../definitions/pdf_viewer_private.d.ts       |   5 +
+ ui/ozone/platform/wayland/host/spatiand_xr.cc |  51 ++-
+ ui/ozone/platform/wayland/host/spatiand_xr.h  |   4 +-
+ ui/platform_window/BUILD.gn                   |   4 +
+ ui/platform_window/spatiand_place.cc          |  44 +++
+ ui/platform_window/spatiand_place.h           |  42 ++
+ 22 files changed, 909 insertions(+), 9 deletions(-)
+ create mode 100644 chrome/browser/extensions/api/pdf_viewer_private/spatiand_tell_host.cc
+ create mode 100644 chrome/browser/resources/pdf/spatiand_place.ts
+ create mode 100644 chrome/browser/spatiand/place.cc
+ create mode 100644 chrome/browser/spatiand/place.h
+ create mode 100644 ui/platform_window/spatiand_place.cc
+ create mode 100644 ui/platform_window/spatiand_place.h
+
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index d296221979..ea60b65bfa 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1943,6 +1943,8 @@ source_set("core") {
+       "spatiand/main_parts.h",
+       "spatiand/ocr.cc",
+       "spatiand/ocr.h",
++      "spatiand/place.cc",
++      "spatiand/place.h",
+       "spatiand/profile_lock_dialog.cc",
+       "spatiand/profile_lock_dialog.h",
+       "spatiand/profile_service.cc",
+diff --git a/chrome/browser/extensions/api/pdf_viewer_private/BUILD.gn b/chrome/browser/extensions/api/pdf_viewer_private/BUILD.gn
+index db050aabea..f36cd7bc3a 100644
+--- a/chrome/browser/extensions/api/pdf_viewer_private/BUILD.gn
++++ b/chrome/browser/extensions/api/pdf_viewer_private/BUILD.gn
+@@ -17,6 +17,9 @@ source_set("pdf_viewer_private") {
+ 
+     # Spatiand: the viewer's Save, over the file it was opened from.
+     "spatiand_save_to_source.cc",
++
++    # Spatiand: the viewer inside a place in another application's window.
++    "spatiand_tell_host.cc",
+   ]
+ 
+   deps = [
+diff --git a/chrome/browser/extensions/api/pdf_viewer_private/pdf_viewer_private_api.h b/chrome/browser/extensions/api/pdf_viewer_private/pdf_viewer_private_api.h
+index 894e371f43..2121a3b32d 100644
+--- a/chrome/browser/extensions/api/pdf_viewer_private/pdf_viewer_private_api.h
++++ b/chrome/browser/extensions/api/pdf_viewer_private/pdf_viewer_private_api.h
+@@ -5,10 +5,17 @@
+ #ifndef CHROME_BROWSER_EXTENSIONS_API_PDF_VIEWER_PRIVATE_PDF_VIEWER_PRIVATE_API_H_
+ #define CHROME_BROWSER_EXTENSIONS_API_PDF_VIEWER_PRIVATE_PDF_VIEWER_PRIVATE_API_H_
+ 
++#include <string>
++
++#include "base/functional/callback.h"
+ #include "chrome/common/extensions/api/pdf_viewer_private.h"
+ #include "extensions/browser/extension_function.h"
+ #include "pdf/buildflags.h"
+ 
++namespace content {
++class WebContents;
++}  // namespace content
++
+ namespace extensions {
+ 
+ class PdfViewerPrivateGetStreamInfoFunction : public ExtensionFunction {
+@@ -154,6 +161,36 @@ class PdfViewerPrivateSaveToSourceFunction : public ExtensionFunction {
+   void OnWritten(const std::string& error);
+ };
+ 
++// Spatiand: what the viewer says to the application whose window its window
++// is the inside of -- a place in that window (spatiand_tell_host.cc) -- which
++// the browser carries on (SetSpatiandViewerSaid).
++class PdfViewerPrivateSpatiandTellHostFunction : public ExtensionFunction {
++ public:
++  // Histogram value: UNKNOWN, as saveToSource's.
++  DECLARE_EXTENSION_FUNCTION("pdfViewerPrivate.spatiandTellHost", UNKNOWN)
++
++  PdfViewerPrivateSpatiandTellHostFunction();
++  PdfViewerPrivateSpatiandTellHostFunction(
++      const PdfViewerPrivateSpatiandTellHostFunction&) = delete;
++  PdfViewerPrivateSpatiandTellHostFunction& operator=(
++      const PdfViewerPrivateSpatiandTellHostFunction&) = delete;
++
++ protected:
++  ~PdfViewerPrivateSpatiandTellHostFunction() override;
++
++  // Override from ExtensionFunction:
++  ResponseAction Run() override;
++};
++
++// Spatiand: who carries on what a viewer says to the application around it,
++// set once by the browser (chrome/browser/spatiand/place.cc): told the page
++// the viewer is in and what it said, and answering whether there is an
++// application to hear it.
++using SpatiandViewerSaidCallback =
++    base::RepeatingCallback<bool(content::WebContents* contents,
++                                 const std::string& message)>;
++void SetSpatiandViewerSaid(SpatiandViewerSaidCallback callback);
++
+ }  // namespace extensions
+ 
+ #endif  // CHROME_BROWSER_EXTENSIONS_API_PDF_VIEWER_PRIVATE_PDF_VIEWER_PRIVATE_API_H_
+diff --git a/chrome/browser/extensions/api/pdf_viewer_private/spatiand_tell_host.cc b/chrome/browser/extensions/api/pdf_viewer_private/spatiand_tell_host.cc
+new file mode 100644
+index 0000000000..d4271a1e49
+--- /dev/null
++++ b/chrome/browser/extensions/api/pdf_viewer_private/spatiand_tell_host.cc
+@@ -0,0 +1,54 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Spatiand: pdfViewerPrivate.spatiandTellHost, the PDF viewer speaking to the
++// application whose window its window is the inside of
++// (chrome/browser/resources/pdf/spatiand_place.ts). The browser carries it on
++// (chrome/browser/spatiand/place.cc), and answers the other way with
++// pdfViewerPrivate.onSpatiandHostMessage.
++
++#include <optional>
++#include <string>
++#include <utility>
++
++#include "base/no_destructor.h"
++#include "chrome/browser/extensions/api/pdf_viewer_private/pdf_viewer_private_api.h"
++#include "chrome/common/extensions/api/pdf_viewer_private.h"
++
++namespace extensions {
++
++namespace {
++
++SpatiandViewerSaidCallback& ViewerSaid() {
++  static base::NoDestructor<SpatiandViewerSaidCallback> callback;
++  return *callback;
++}
++
++}  // namespace
++
++void SetSpatiandViewerSaid(SpatiandViewerSaidCallback callback) {
++  ViewerSaid() = std::move(callback);
++}
++
++PdfViewerPrivateSpatiandTellHostFunction::
++    PdfViewerPrivateSpatiandTellHostFunction() = default;
++
++PdfViewerPrivateSpatiandTellHostFunction::
++    ~PdfViewerPrivateSpatiandTellHostFunction() = default;
++
++ExtensionFunction::ResponseAction
++PdfViewerPrivateSpatiandTellHostFunction::Run() {
++  std::optional<api::pdf_viewer_private::SpatiandTellHost::Params> params =
++      api::pdf_viewer_private::SpatiandTellHost::Params::Create(args());
++  EXTENSION_FUNCTION_VALIDATE(params);
++
++  // The page the calling viewer is in: with the PDF viewer in a frame of the
++  // page's own (OOPIF), the tab's.
++  content::WebContents* contents = GetSenderWebContents();
++  const bool told = contents && ViewerSaid() &&
++                    ViewerSaid().Run(contents, params->message);
++  return RespondNow(WithArguments(told));
++}
++
++}  // namespace extensions
+diff --git a/chrome/browser/resources/pdf/BUILD.gn b/chrome/browser/resources/pdf/BUILD.gn
+index 236076ffb9..658281ecb6 100644
+--- a/chrome/browser/resources/pdf/BUILD.gn
++++ b/chrome/browser/resources/pdf/BUILD.gn
+@@ -95,6 +95,10 @@ build_webui("build") {
+     "elements/spatiand_toast.ts",
+     "spatiand_save.ts",
+ 
++    # Spatiand: the viewer inside a place in another application's window
++    # (spatiand_place.ts).
++    "spatiand_place.ts",
++
+     # Spatiand: page editing (spatiand_pdf_editor.ts).
+     "elements/spatiand_page_bar.html.ts",
+     "elements/spatiand_page_bar.ts",
+diff --git a/chrome/browser/resources/pdf/pdf_viewer.ts b/chrome/browser/resources/pdf/pdf_viewer.ts
+index a7fbf46085..2661b84dcd 100644
+--- a/chrome/browser/resources/pdf/pdf_viewer.ts
++++ b/chrome/browser/resources/pdf/pdf_viewer.ts
+@@ -88,6 +88,7 @@ import {getSaveToDriveManageStorageUrl, getSaveToDriveOpenInDriveUrl} from './pd
+ // </if> enable_pdf_save_to_drive
+ import {hasCtrlModifier, hasCtrlModifierOnly, shouldIgnoreKeyEvents, verifyPdfHeader} from './pdf_viewer_utils.js';
+ import {SpatiandPdfEditor} from './spatiand_pdf_editor.js';
++import {SpatiandPlace} from './spatiand_place.js';
+ import {SpatiandSaveState, SpatiandSaveTargetKind} from './spatiand_save.js';
+ // <if expr="enable_pdf_ink2">
+ import {getTextStyleForShortcut} from './pdf_viewer_utils.js';
+@@ -599,6 +600,14 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+       currentPage: () => this.viewport.getMostVisiblePage(),
+       pageSizePoints: page => this.spatiandPageSizePoints_(page),
+     });
++    // Spatiand: the viewer inside a place in another application's window,
++    // which asks before it lets the place go with changes unsaved
++    // (spatiand_place.ts).
++    SpatiandPlace.getInstance().attach({
++      streamUrl: this.browserApi!.getStreamInfo().streamUrl,
++      save: () => this.spatiandSaveForHost_(),
++      discard: () => this.spatiandDiscard_(),
++    });
+ 
+     if (this.pdfOopifEnabled && !this.embedded_) {
+       // Give the full page PDF viewer focus so it can handle keyboard events
+@@ -2255,6 +2264,11 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+    * dialog.
+    */
+   private setShowBeforeUnloadDialog_(showDialog: boolean) {
++    // Spatiand: changes the application around the viewer let go of (its
++    // "Don't save") ask nothing as the window closes; the next change does.
++    if (showDialog && SpatiandPlace.getInstance().discardedNow()) {
++      showDialog = false;
++    }
+     if (this.showBeforeUnloadDialog_ === showDialog) {
+       return;
+     }
+@@ -2379,22 +2393,39 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+    * opened from or last saved as, without asking; Save as... (`saveAs`, a
+    * document with no file of its own, or Ctrl+S with nothing changed) asks
+    * where first. A write that fails says why and asks where instead.
++   * `forHost`: the Save the application around the viewer asked for
++   * (spatiand_place.ts), which never asks where -- a document with no file of
++   * its own, or one that cannot be written, says why and offers Save as... in
++   * its note, for the wearer to press. '' when it is written; else why not.
+    */
+-  private async spatiandSave_(saveAs: boolean): Promise<void> {
++  private async spatiandSave_(saveAs: boolean, forHost: boolean = false):
++      Promise<string> {
+     const state = SpatiandSaveState.getInstance();
++    if (forHost && !state.dirty) {
++      return '';
++    }
+     if (state.saving || state.busy || !state.canSaveAs) {
+-      return;
++      return 'It could not be saved now.';
+     }
+     if (!state.dirty) {
+       saveAs = true;
+     }
+     const kind = saveAs ? SpatiandSaveTargetKind.NONE : state.saveTargetKind;
++    if (kind === SpatiandSaveTargetKind.NONE && forHost) {
++      const why = 'This document has no file of its own to save to.';
++      state.toast({
++        text: `${why} Choose where to save it.`,
++        action: {label: 'Save as\u2026', run: () => this.spatiandSave_(true)},
++        sticky: true,
++      });
++      return why;
++    }
+     let handle: FileSystemFileHandle|null = null;
+     if (kind === SpatiandSaveTargetKind.NONE) {
+       // Asked first, while the press that asked for it counts as one.
+       handle = await this.spatiandPickFile_();
+       if (!handle) {
+-        return;
++        return 'Where to save it was not chosen.';
+       }
+     } else if (kind === SpatiandSaveTargetKind.HANDLE) {
+       handle = state.saveHandle;
+@@ -2439,7 +2470,7 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+       // </if>
+       state.toast({text: `Saved to \u201c${name}\u201d`});
+       this.fire('save-completed-for-testing');
+-      return;
++      return '';
+     }
+ 
+     // <if expr="enable_pdf_ink2">
+@@ -2473,10 +2504,36 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+       sticky: true,
+     });
+     this.fire('save-completed-for-testing');
+-    if (kind !== SpatiandSaveTargetKind.NONE) {
++    if (kind !== SpatiandSaveTargetKind.NONE && !forHost) {
+       // Saved as a copy instead, asked where at once.
+       await this.spatiandSave_(/*saveAs=*/ true);
+     }
++    return why;
++  }
++
++  /**
++   * Spatiand: Save, as the application around the viewer asks it
++   * (spatiand_place.ts): a save or a page edit under way is waited for first.
++   * '' when the document is written, or had nothing unsaved; else why not.
++   */
++  private async spatiandSaveForHost_(): Promise<string> {
++    const state = SpatiandSaveState.getInstance();
++    while (state.saving || state.busy) {
++      await new Promise(
++          resolve =>
++              state.addEventListener('state-changed', resolve, {once: true}));
++    }
++    return this.spatiandSave_(/*saveAs=*/ false, /*forHost=*/ true);
++  }
++
++  /**
++   * Spatiand: the application around the viewer let its changes go ("Don't
++   * save"): the window closes without the leave-page question.
++   */
++  private spatiandDiscard_() {
++    // <if expr="enable_pdf_ink2 or enable_pdf_save_to_drive">
++    this.setShowBeforeUnloadDialog_(false);
++    // </if>
+   }
+ 
+   // Spatiand: page editing (spatiand_pdf_editor.ts).
+diff --git a/chrome/browser/resources/pdf/spatiand_place.ts b/chrome/browser/resources/pdf/spatiand_place.ts
+new file mode 100644
+index 0000000000..bc357bd85e
+--- /dev/null
++++ b/chrome/browser/resources/pdf/spatiand_place.ts
+@@ -0,0 +1,151 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++/**
++ * @fileoverview Spatiand: the viewer as the inside of a place in another
++ * application's window -- SpatiLoupe shows its PDFs so, the viewer's window
++ * drawn in its own -- and what it and that application, its host, say to each
++ * other: one JSON object at a time, which the room carries in order
++ * (spatiand_xr_v1's post_to_host and host_message), the browser on either
++ * side of it (chrome/browser/spatiand/place.cc). Nothing is said outside a
++ * place: the first word comes back untold, and the viewer says no more.
++ *
++ * The viewer says (chrome.pdfViewerPrivate.spatiandTellHost):
++ *   {"pdf":"clean","name":N}    its document has loaded, or has nothing left
++ *                               unsaved (saved, or every change undone);
++ *   {"pdf":"unsaved","name":N}  it has changes not saved: the host asks
++ *                               before it lets the place go;
++ *   {"pdf":"saved","name":N}    answering {"do":"save"}: written over its own
++ *                               file (or there was nothing to save);
++ *   {"pdf":"not-saved","name":N,"why":W}
++ *                               answering {"do":"save"}: not written, and why,
++ *                               in the words the viewer itself shows (it has no
++ *                               file of its own, it is read-only ...); the
++ *                               viewer's note offers Save as..., which is the
++ *                               wearer's to press: never opened by itself;
++ *   {"pdf":"discarded","name":N}
++ *                               answering {"do":"discard"}.
++ * N is the document's file name as the viewer saves it. The host says
++ * (pdfViewerPrivate.onSpatiandHostMessage):
++ *   {"do":"save"}     Save, exactly as the Save button: the document with every
++ *                     change over the file it was opened from (or last saved
++ *                     as), without asking where;
++ *   {"do":"discard"}  the changes go with the window: closed, it asks nothing.
++ * The browser asks {"do":"save"} too, in place of a host that never said, when
++ * the room closes the window with changes not saved, and closes it at the
++ * answer (place.cc's PlaceWork).
++ */
++
++import {SpatiandSaveState} from './spatiand_save.js';
++
++/** What the viewer does for its host. */
++export interface SpatiandPlaceViewer {
++  /** The viewer's stream, which names it among the profile's viewers. */
++  streamUrl: string;
++  /**
++   * Save, as the Save button does but never asking where: '' once it is
++   * written, or nothing was unsaved; else why not, in the viewer's words.
++   */
++  save(): Promise<string>;
++  /** The changes are to be let go of: the leave-page question is not asked. */
++  discard(): void;
++}
++
++export class SpatiandPlace {
++  private viewer_: SpatiandPlaceViewer|null = null;
++  // What the host was last told of the document, and under which name.
++  private told_: string = '';
++  private toldName_: string = '';
++  // Whether the viewer's window is the inside of a place, once the browser has
++  // said (the answer to the first word).
++  private inPlace_: boolean|null = null;
++  // The count of changes (SpatiandSaveState.serial) when the host let them go.
++  private discardedAt_: number = -1;
++
++  attach(viewer: SpatiandPlaceViewer) {
++    this.viewer_ = viewer;
++    SpatiandSaveState.getInstance().addEventListener(
++        'state-changed', () => this.tellState_());
++    chrome.pdfViewerPrivate.onSpatiandHostMessage.addListener(
++        (streamUrl: string, message: string) => {
++          this.heard_(streamUrl, message);
++        });
++  }
++
++  /**
++   * Whether the changes there are now were let go of by the host: the next
++   * change is not.
++   */
++  discardedNow(): boolean {
++    return this.discardedAt_ === SpatiandSaveState.getInstance().serial;
++  }
++
++  /** Whether the viewer is known to be the inside of a place. */
++  get inPlace(): boolean {
++    return this.inPlace_ === true;
++  }
++
++  private tell_(said: object) {
++    if (this.inPlace_ === false) {
++      return;
++    }
++    chrome.pdfViewerPrivate.spatiandTellHost(JSON.stringify(said))
++        .then(told => {
++          this.inPlace_ = told;
++        });
++  }
++
++  /** The document's state, said when it changes. */
++  private tellState_() {
++    const state = SpatiandSaveState.getInstance();
++    if (!state.loaded) {
++      return;
++    }
++    const now = state.dirty ? 'unsaved' : 'clean';
++    const name = state.saveName;
++    if (now === this.told_ && name === this.toldName_) {
++      return;
++    }
++    this.told_ = now;
++    this.toldName_ = name;
++    this.tell_({pdf: now, name});
++  }
++
++  private async heard_(streamUrl: string, message: string) {
++    if (!this.viewer_ || streamUrl !== this.viewer_.streamUrl) {
++      return;
++    }
++    let asked: {do?: unknown} = {};
++    try {
++      asked = JSON.parse(message);
++    } catch {
++      console.warn('Spatiand: the host said what is not JSON: ' + message);
++      return;
++    }
++    const state = SpatiandSaveState.getInstance();
++    switch (asked.do) {
++      case 'save': {
++        const why = await this.viewer_.save();
++        const name = state.saveName;
++        this.tell_(
++            why ? {pdf: 'not-saved', name, why} : {pdf: 'saved', name});
++        return;
++      }
++      case 'discard':
++        this.discardedAt_ = state.serial;
++        this.viewer_.discard();
++        this.tell_({pdf: 'discarded', name: state.saveName});
++        return;
++      default:
++        console.warn('Spatiand: the host asked what the viewer does not do: ' +
++                     message);
++    }
++  }
++
++  static getInstance(): SpatiandPlace {
++    return instance || (instance = new SpatiandPlace());
++  }
++}
++
++let instance: SpatiandPlace|null = null;
+diff --git a/chrome/browser/spatiand/main_parts.cc b/chrome/browser/spatiand/main_parts.cc
+index 6b535cc7b6..3b8eb2609a 100644
+--- a/chrome/browser/spatiand/main_parts.cc
++++ b/chrome/browser/spatiand/main_parts.cc
+@@ -4,6 +4,7 @@
+ #include "chrome/browser/spatiand/main_parts.h"
+ 
+ #include "chrome/browser/spatiand/describe.h"
++#include "chrome/browser/spatiand/place.h"
+ #include "chrome/browser/spatiand/profiles_sync.h"
+ #include "chrome/browser/spatiand/spatikey_window.h"
+ 
+@@ -12,6 +13,7 @@ namespace spatiand {
+ void MainParts::PreProfileInit() {
+   ProfilesSync::Start();
+   StartDescribe();
++  StartPlaces();
+   ShowSpatiKeyProblems();
+ }
+ 
+diff --git a/chrome/browser/spatiand/place.cc b/chrome/browser/spatiand/place.cc
+new file mode 100644
+index 0000000000..9692e741ee
+--- /dev/null
++++ b/chrome/browser/spatiand/place.cc
+@@ -0,0 +1,366 @@
++// Copyright 2026 Spatiand. Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/spatiand/place.h"
++
++#include <memory>
++#include <optional>
++#include <string>
++#include <utility>
++
++#include "base/functional/bind.h"
++#include "base/functional/callback.h"
++#include "base/json/json_reader.h"
++#include "base/location.h"
++#include "base/logging.h"
++#include "base/memory/weak_ptr.h"
++#include "base/no_destructor.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/time/time.h"
++#include "base/timer/timer.h"
++#include "base/values.h"
++#include "chrome/browser/ui/browser_init_state.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
++#include "chrome/browser/ui/browser_window/public/desktop_browser_window_capabilities.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "components/javascript_dialogs/tab_modal_dialog_manager.h"
++#include "components/tabs/public/tab_interface.h"
++#include "content/public/browser/javascript_dialog_manager.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/browser/web_contents_user_data.h"
++#include "pdf/buildflags.h"
++#include "ui/aura/window.h"
++#include "ui/aura/window_tree_host.h"
++#include "ui/base/base_window.h"
++#include "ui/platform_window/spatiand_place.h"
++
++#if BUILDFLAG(ENABLE_PDF)
++#include "chrome/browser/extensions/api/pdf_viewer_private/pdf_viewer_private_api.h"  // nogncheck
++#include "chrome/common/extensions/api/pdf_viewer_private.h"
++#include "extensions/browser/event_router.h"
++#include "extensions/browser/extension_event_histogram_value.h"
++#include "extensions/browser/mime_handler/mime_handler_stream_manager.h"
++#include "extensions/browser/mime_handler/stream_container.h"
++#include "extensions/common/constants.h"
++#include "pdf/pdf_features.h"
++#endif
++
++// What a window inside a place and its host say to each other is theirs: one JSON object at a
++// time, here a PDF viewer's (chrome/browser/resources/pdf/spatiand_place.ts) and SpatiLoupe's
++// (crates/spatiloupe/src/view.rs in Spatiand), carried as it is either way. The browser reads it
++// only to keep a page's work when the room closes its window and no host decided: whether the
++// viewer has changes not saved -- {"pdf":"unsaved"} until {"pdf":"clean"}, {"pdf":"saved"} or
++// {"pdf":"discarded"}, or the host's {"do":"discard"} -- and if it has, it asks the viewer as a
++// host does, {"do":"save"}, and closes the window at its answer, {"pdf":"saved"} or
++// {"pdf":"not-saved","why":...}, or after kKeepingFor.
++
++namespace spatiand {
++
++namespace {
++
++// How long a PDF viewer is given to save before its window closes with changes no host decided on.
++constexpr base::TimeDelta kKeepingFor = base::Seconds(20);
++
++// What a host says to have the viewer save over its own file, as its Save button does.
++constexpr char kSave[] = R"({"do":"save"})";
++
++// Whether `browser` is the inside of a place: started for one (--spatiand-embed, patch 0035).
++bool InsidePlace(const BrowserWindowInterface* browser) {
++  const BrowserInitState* state = browser ? BrowserInitState::From(browser) : nullptr;
++  return state && !state->create_params().spatiand_embed_token.empty();
++}
++
++BrowserWindowInterface* WindowOf(content::WebContents* contents) {
++  tabs::TabInterface* tab = contents ? tabs::TabInterface::MaybeGetFromContents(contents) : nullptr;
++  return tab ? tab->GetBrowserWindowInterface() : nullptr;
++}
++
++// The protocol id of the surface of the window `contents` is shown in, as the room names it; 0
++// for none.
++uint32_t SurfaceOf(content::WebContents* contents) {
++  gfx::NativeWindow window = contents ? contents->GetTopLevelNativeWindow() : nullptr;
++  return window && window->GetHost() ? window->GetHost()->GetSpatiandSurfaceId() : 0u;
++}
++
++// The page in the window whose surface is `surface_id`, when that window is the inside of a place:
++// its one tab's (as describe.cc finds a window's page).
++content::WebContents* ShownInPlace(uint32_t surface_id) {
++  content::WebContents* found = nullptr;
++  ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
++      [surface_id, &found](BrowserWindowInterface* browser) {
++        TabStripModel* tabs = InsidePlace(browser) ? browser->GetTabStripModel() : nullptr;
++        content::WebContents* contents = tabs ? tabs->GetActiveWebContents() : nullptr;
++        if (contents && SurfaceOf(contents) == surface_id) {
++          found = contents;
++          return false;
++        }
++        return true;
++      });
++  return found;
++}
++
++// Says `message` to the PDF viewer shown full page in `contents`, if there is one: dispatched to
++// every viewer of the profile with the stream that names this one, which alone takes it, as
++// pdf_extension_util's events are. A PDF viewer in a frame of the page's own (OOPIF), Chromium's
++// way on every system SpatiMesh is built for.
++bool TellViewer(content::WebContents* contents, const std::string& message) {
++#if BUILDFLAG(ENABLE_PDF)
++  if (!chrome_pdf::features::IsOopifPdfEnabled()) {
++    return false;
++  }
++  content::RenderFrameHost* embedder = contents->GetPrimaryMainFrame();
++  auto* streams =
++      embedder ? extensions::mime_handler::MimeHandlerStreamManager::FromRenderFrameHost(embedder)
++               : nullptr;
++  base::WeakPtr<extensions::StreamContainer> stream =
++      streams ? streams->GetStreamContainer(embedder) : nullptr;
++  content::BrowserContext* context = contents->GetBrowserContext();
++  extensions::EventRouter* router = extensions::EventRouter::Get(context);
++  if (!stream || !router) {
++    return false;
++  }
++  auto args = base::MakeRefCounted<extensions::EventArgs>();
++  args->data.Append(stream->stream_url().spec());
++  args->data.Append(message);
++  router->DispatchEventToExtension(
++      extension_misc::kPdfExtensionId,
++      std::make_unique<extensions::Event>(
++          extensions::events::SPATIAND_EVENT,
++          extensions::api::pdf_viewer_private::OnSpatiandHostMessage::kEventName, std::move(args),
++          context));
++  return true;
++#else
++  return false;
++#endif
++}
++
++// What the browser knows of the work of a page inside a place, from what its PDF viewer said
++// (ViewerSaid) and its host asked of it (HostSaid): whether it has changes not saved -- since
++// "unsaved", and not "clean", "saved" or "discarded", nor let go of by its host -- and, while its
++// window's close is held for them, the viewer asked to save them.
++class PlaceWork : public content::WebContentsUserData<PlaceWork> {
++ public:
++  ~PlaceWork() override = default;
++
++  // The room asks the window of `contents` to close (HoldClose): held, and the viewer asked to
++  // save, if it has changes not saved -- as its host's Save would have had it -- its host never
++  // having said whether to keep them. Asked again meanwhile: still held.
++  static bool Hold(content::WebContents* contents) {
++    PlaceWork* work = FromWebContents(contents);
++    if (!work || !work->unsaved_) {
++      return false;
++    }
++    if (work->timer_.IsRunning()) {
++      return true;
++    }
++    // Asked as a host asks it -- never from within a leave-page question, which stops the viewer
++    // until it is answered.
++    if (!TellViewer(contents, kSave)) {
++      return false;
++    }
++    LOG(WARNING) << work->name_ << ": its window inside a place is closing with changes not "
++                    "saved, its application not having said whether to keep them; the viewer "
++                    "saves them first";
++    work->timer_.Start(FROM_HERE, kKeepingFor,
++                       base::BindOnce(&PlaceWork::Kept, base::Unretained(work),
++                                      std::string("the viewer did not save them in 20 s, and they "
++                                                  "are lost"),
++                                      /*lost=*/true));
++    return true;
++  }
++
++  // What the viewer in `contents` said: the document's state, or its answer to the save asked.
++  static void Heard(content::WebContents* contents, const std::string& message) {
++    std::optional<base::DictValue> said = base::JSONReader::ReadDict(message, base::JSON_PARSE_RFC);
++    const std::string* pdf = said ? said->FindString("pdf") : nullptr;
++    if (!pdf) {
++      return;
++    }
++    CreateForWebContents(contents);
++    PlaceWork* work = FromWebContents(contents);
++    if (const std::string* name = said->FindString("name")) {
++      work->name_ = "\"" + *name + "\"";
++    }
++    if (*pdf == "unsaved") {
++      work->unsaved_ = true;
++    } else if (*pdf == "clean" || *pdf == "saved" || *pdf == "discarded") {
++      work->unsaved_ = false;
++    }
++    if (!work->timer_.IsRunning()) {
++      return;
++    }
++    if (*pdf == "saved") {
++      work->Kept("its changes were saved over its own file", /*lost=*/false);
++    } else if (*pdf == "not-saved") {
++      const std::string* why = said->FindString("why");
++      work->Kept("its changes could not be saved, and are lost: " +
++                     (why ? *why : std::string("no reason given")),
++                 /*lost=*/true);
++    }
++  }
++
++  // Its host let the changes go ({"do":"discard"}): nothing to keep as the window closes.
++  static void LetGo(content::WebContents* contents) {
++    if (PlaceWork* work = FromWebContents(contents)) {
++      work->unsaved_ = false;
++    }
++  }
++
++ private:
++  friend class content::WebContentsUserData<PlaceWork>;
++
++  explicit PlaceWork(content::WebContents* contents)
++      : content::WebContentsUserData<PlaceWork>(*contents) {}
++
++  // The work kept, or not: said -- what was lost always, as an error is -- and the window closed now,
++  // held no more (its leave-page question, if its changes are still there, is answered at once:
++  // PlaceDialogs).
++  void Kept(const std::string& what, bool lost) {
++    timer_.Stop();
++    unsaved_ = false;
++    if (lost) {
++      LOG(ERROR) << name_ << ": as its window inside a place closed, " << what;
++    } else {
++      LOG(WARNING) << name_ << ": as its window inside a place closed, " << what;
++    }
++    // Not from within the viewer's own call, which the close takes away.
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(
++                       [](base::WeakPtr<content::WebContents> contents) {
++                         BrowserWindowInterface* browser =
++                             contents ? WindowOf(contents.get()) : nullptr;
++                         if (browser && browser->GetWindow()) {
++                           browser->GetWindow()->Close();
++                         }
++                       },
++                       GetWebContents().GetWeakPtr()));
++  }
++
++  bool unsaved_ = false;
++  std::string name_ = "A PDF";
++  base::OneShotTimer timer_;
++
++  WEB_CONTENTS_USER_DATA_KEY_DECL();
++};
++
++WEB_CONTENTS_USER_DATA_KEY_IMPL(PlaceWork);
++
++// The dialogs of a page in a window inside a place: Chromium's own, but for the leave-page
++// question as the window closes.
++class PlaceDialogs : public content::JavaScriptDialogManager {
++ public:
++  void RunJavaScriptDialog(content::WebContents* web_contents,
++                           content::RenderFrameHost* render_frame_host,
++                           content::JavaScriptDialogType dialog_type,
++                           const std::u16string& message_text,
++                           const std::u16string& default_prompt_text,
++                           DialogClosedCallback callback,
++                           bool* did_suppress_message) override {
++    javascript_dialogs::TabModalDialogManager* own = Own(web_contents);
++    if (!own) {
++      *did_suppress_message = true;
++      return;
++    }
++    own->RunJavaScriptDialog(web_contents, render_frame_host, dialog_type, message_text,
++                             default_prompt_text, std::move(callback), did_suppress_message);
++  }
++
++  void RunBeforeUnloadDialog(content::WebContents* web_contents,
++                             content::RenderFrameHost* render_frame_host,
++                             bool is_reload,
++                             DialogClosedCallback callback) override {
++    BrowserWindowInterface* browser = WindowOf(web_contents);
++    const DesktopBrowserWindowCapabilities* window =
++        browser ? DesktopBrowserWindowCapabilities::From(browser) : nullptr;
++    if (window && window->IsAttemptingToCloseBrowser()) {
++      // The window closes, its place gone, where the question would be seen by no one: it
++      // closes. A PDF viewer's changes were saved first if they could be (PlaceWork::Hold).
++      LOG(ERROR) << "a page inside a place closed without its leave-page question, which no one "
++                    "would have seen: what it had not kept is lost";
++      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++          FROM_HERE, base::BindOnce(std::move(callback), true, std::u16string()));
++      return;
++    }
++    // Leaving the page, the window staying in its place, where the question is seen.
++    if (javascript_dialogs::TabModalDialogManager* own = Own(web_contents)) {
++      own->RunBeforeUnloadDialog(web_contents, render_frame_host, is_reload, std::move(callback));
++      return;
++    }
++    std::move(callback).Run(true, std::u16string());
++  }
++
++  bool HandleJavaScriptDialog(content::WebContents* web_contents,
++                              bool accept,
++                              const std::u16string* prompt_override) override {
++    javascript_dialogs::TabModalDialogManager* own = Own(web_contents);
++    return own && own->HandleJavaScriptDialog(web_contents, accept, prompt_override);
++  }
++
++  void CancelDialogs(content::WebContents* web_contents, bool reset_state) override {
++    if (javascript_dialogs::TabModalDialogManager* own = Own(web_contents)) {
++      own->CancelDialogs(web_contents, reset_state);
++    }
++  }
++
++ private:
++  // Chromium's own, which every tab has (tab_features.cc), as BrowserWebContentsDelegate gives.
++  static javascript_dialogs::TabModalDialogManager* Own(content::WebContents* web_contents) {
++    return javascript_dialogs::TabModalDialogManager::FromWebContents(web_contents);
++  }
++};
++
++// The room says what the host of the window `surface_id` said to it: on to its page's viewer. A
++// host that let the changes go has them let go of here too, whatever the viewer makes of it.
++void HostSaid(uint32_t surface_id, const std::string& message) {
++  content::WebContents* contents = surface_id ? ShownInPlace(surface_id) : nullptr;
++  if (!contents || !TellViewer(contents, message)) {
++    LOG(WARNING) << "the application around a window inside its place said something no page "
++                    "there can hear";
++    return;
++  }
++  std::optional<base::DictValue> asked = base::JSONReader::ReadDict(message, base::JSON_PARSE_RFC);
++  const std::string* what = asked ? asked->FindString("do") : nullptr;
++  if (what && *what == "discard") {
++    PlaceWork::LetGo(contents);
++  }
++}
++
++// What a viewer said: kept here, and on to the host of its window, if it is the inside of a place.
++bool ViewerSaid(content::WebContents* contents, const std::string& message) {
++  if (!InsidePlace(WindowOf(contents))) {
++    return false;
++  }
++  PlaceWork::Heard(contents, message);
++  return ui::SpatiandPostToHost(SurfaceOf(contents), message);
++}
++
++}  // namespace
++
++void StartPlaces() {
++  ui::SetSpatiandHostMessage(base::BindRepeating(&HostSaid));
++#if BUILDFLAG(ENABLE_PDF)
++  extensions::SetSpatiandViewerSaid(base::BindRepeating(&ViewerSaid));
++#endif
++}
++
++bool HoldClose(BrowserWindowInterface* browser) {
++  if (!InsidePlace(browser)) {
++    return false;
++  }
++  TabStripModel* tabs = browser->GetTabStripModel();
++  content::WebContents* contents = tabs ? tabs->GetActiveWebContents() : nullptr;
++  return contents && PlaceWork::Hold(contents);
++}
++
++content::JavaScriptDialogManager* PlaceDialogManager(BrowserWindowInterface* browser,
++                                                     content::WebContents* contents) {
++  if (!InsidePlace(browser)) {
++    return nullptr;
++  }
++  static base::NoDestructor<PlaceDialogs> dialogs;
++  return dialogs.get();
++}
++
++}  // namespace spatiand
+diff --git a/chrome/browser/spatiand/place.h b/chrome/browser/spatiand/place.h
+new file mode 100644
+index 0000000000..ad562cab99
+--- /dev/null
++++ b/chrome/browser/spatiand/place.h
+@@ -0,0 +1,39 @@
++// Copyright 2026 Spatiand. Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_SPATIAND_PLACE_H_
++#define CHROME_BROWSER_SPATIAND_PLACE_H_
++
++class BrowserWindowInterface;
++
++namespace content {
++class JavaScriptDialogManager;
++class WebContents;
++}  // namespace content
++
++namespace spatiand {
++
++// A window that is the inside of a place in another application's window (patch 0035: started
++// with --spatiand-embed, as SpatiLoupe shows its PDFs) and that application, its host: what they
++// say to each other, carried between the room (ui/platform_window/spatiand_place.h) and the PDF
++// viewer the window shows (pdfViewerPrivate.spatiandTellHost and onSpatiandHostMessage; the
++// words are chrome/browser/resources/pdf/spatiand_place.ts's). Called once, before any window
++// opens.
++void StartPlaces();
++
++// The room asks `browser`'s window to close (its place let go of, or its host gone): true when the
++// close is held to keep the page's work first -- the window is the inside of a place, and its PDF
++// viewer has changes not saved, its host never having said whether to keep them. The viewer saves
++// them over its own file, as its host's Save would have had it do, and the window then closes
++// whatever came of it, which is logged.
++bool HoldClose(BrowserWindowInterface* browser);
++
++// The dialogs of a page in `browser`, when that window is the inside of a place; nullptr for
++// every other window, which has Chromium's own. Its leave-page question never holds a close: no
++// one would see it, the place being gone. Answered at once, and what is lost logged.
++content::JavaScriptDialogManager* PlaceDialogManager(BrowserWindowInterface* browser,
++                                                     content::WebContents* contents);
++
++}  // namespace spatiand
++
++#endif  // CHROME_BROWSER_SPATIAND_PLACE_H_
+diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+index b89a449b1c..8747d20221 100644
+--- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
++++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+@@ -124,6 +124,10 @@
+ #include "ui/display/types/display_constants.h"
+ #endif  // BUILDFLAG(IS_MAC)
+ 
++#if BUILDFLAG(IS_LINUX)
++#include "chrome/browser/spatiand/place.h"  // nogncheck
++#endif
++
+ DEFINE_USER_DATA(BrowserWebContentsDelegate);
+ 
+ namespace {
+@@ -1181,6 +1185,14 @@ void BrowserWebContentsDelegate::RendererResponsive(
+ content::JavaScriptDialogManager*
+ BrowserWebContentsDelegate::GetJavaScriptDialogManager(
+     content::WebContents* source) {
++#if BUILDFLAG(IS_LINUX)
++  // Spatiand: a window that is the inside of a place in another application's
++  // window asks nothing that would hold its close unseen.
++  if (content::JavaScriptDialogManager* place =
++          spatiand::PlaceDialogManager(&browser_.get(), source)) {
++    return place;
++  }
++#endif
+   return javascript_dialogs::TabModalDialogManager::FromWebContents(source);
+ }
+ 
+diff --git a/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.cc b/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.cc
+index 88959c993a..be0bd0153f 100644
+--- a/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.cc
++++ b/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.cc
+@@ -9,6 +9,7 @@
+ 
+ #include "base/no_destructor.h"
+ #include "build/build_config.h"
++#include "chrome/browser/spatiand/place.h"  // nogncheck
+ #include "chrome/browser/ui/browser_init_state.h"
+ #include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
+ #include "chrome/browser/ui/exclusive_access/fullscreen_controller.h"
+@@ -270,6 +271,15 @@ bool BrowserDesktopWindowTreeHostLinux::IsOverrideRedirect(
+          x11_extension.IsWmTiling() && x11_extension.CanResetOverrideRedirect();
+ }
+ 
++void BrowserDesktopWindowTreeHostLinux::OnCloseRequest() {
++  // Spatiand: a window that is the inside of a place in another application's
++  // window keeps its page's work before the room's close takes it away.
++  if (browser_view_ && spatiand::HoldClose(browser_view_->browser())) {
++    return;
++  }
++  views::DesktopWindowTreeHostLinux::OnCloseRequest();
++}
++
+ gfx::Insets BrowserDesktopWindowTreeHostLinux::CalculateInsetsInDIP(
+     ui::PlatformWindowState window_state) const {
+   // If we are not showing frame, the insets should be zero.
+diff --git a/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.h b/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.h
+index d17a9cf241..e3c4472760 100644
+--- a/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.h
++++ b/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.h
+@@ -86,6 +86,7 @@ class BrowserDesktopWindowTreeHostLinux
+   // ui::PlatformWindowDelegate
+   gfx::Insets CalculateInsetsInDIP(
+       ui::PlatformWindowState window_state) const override;
++  void OnCloseRequest() override;
+   void OnWindowStateChanged(ui::PlatformWindowState old_state,
+                             ui::PlatformWindowState new_state) override;
+   void OnWindowTiledStateChanged(ui::WindowTiledEdges new_tiled_edges) override;
+diff --git a/chrome/common/extensions/api/pdf_viewer_private.idl b/chrome/common/extensions/api/pdf_viewer_private.idl
+index 2871901504..91aba47f44 100644
+--- a/chrome/common/extensions/api/pdf_viewer_private.idl
++++ b/chrome/common/extensions/api/pdf_viewer_private.idl
+@@ -143,6 +143,7 @@ namespace pdfViewerPrivate {
+   callback GetStreamInfoCallback = void(StreamInfo streamInfo);
+   callback IsAllowedLocalFileAccessCallback = void(boolean result);
+   callback SaveToSourceCallback = void(DOMString error);
++  callback SpatiandTellHostCallback = void(boolean told);
+   callback VoidCallback = void();
+ 
+   interface Functions {
+@@ -197,6 +198,14 @@ namespace pdfViewerPrivate {
+     // "readOnly", "noAccess" (its folder cannot be written in), "noSpace",
+     // "bad" (not a PDF), "failed".
+     static void saveToSource(ArrayBuffer data, SaveToSourceCallback callback);
++
++    // Spatiand: says `message` to the application whose window the calling
++    // viewer's window is the inside of -- a place in that window, as
++    // SpatiLoupe shows its PDFs (spatiand_xr_v1's post_to_host), in the words
++    // of chrome/browser/resources/pdf/spatiand_place.ts. `told` is false, and
++    // nothing is said, when the viewer's window is the inside of no place.
++    static void spatiandTellHost(DOMString message,
++                                 SpatiandTellHostCallback callback);
+   };
+ 
+   interface Events {
+@@ -216,5 +225,11 @@ namespace pdfViewerPrivate {
+     // `streamUrl`: Unique ID for the instance that should update its viewport.
+     // `pdfUrl`: The string of the PDF URL that should update the viewport.
+     static void onShouldUpdateViewport(DOMString streamUrl, DOMString pdfUrl);
++
++    // Spatiand: the application whose window this viewer's window is the
++    // inside of said `message` to it (spatiand_xr_v1's host_message), or the
++    // browser did in its stead (chrome/browser/spatiand/place.cc).
++    // `streamUrl`: Unique ID for the instance it is said to.
++    static void onSpatiandHostMessage(DOMString streamUrl, DOMString message);
+   };
+ };
+diff --git a/extensions/browser/extension_event_histogram_value.h b/extensions/browser/extension_event_histogram_value.h
+index 87e4e28b6f..0959e42914 100644
+--- a/extensions/browser/extension_event_histogram_value.h
++++ b/extensions/browser/extension_event_histogram_value.h
+@@ -48,7 +48,8 @@ enum HistogramValue {
+   APP_WINDOW_ON_RESTORED = 21,
+   EYEO_EVENT = 22,  // Reusing a DELETED_AUDIO_MODEM_ON_RECEIVED to avoid merge
+                     // conflicts.
+-  DELETED_AUDIO_MODEM_ON_TRANSMIT_FAIL = 23,
++  SPATIAND_EVENT = 23,  // Spatiand: reusing DELETED_AUDIO_MODEM_ON_TRANSMIT_FAIL,
++                        // as EYEO_EVENT does, to avoid merge conflicts.
+   DELETED_AUDIO_ON_DEVICE_CHANGED = 24,
+   AUDIO_ON_DEVICES_CHANGED = 25,
+   AUDIO_ON_LEVEL_CHANGED = 26,
+diff --git a/tools/metrics/histograms/metadata/extensions/enums.xml b/tools/metrics/histograms/metadata/extensions/enums.xml
+index c2d34f8dcb..0db632fa7a 100644
+--- a/tools/metrics/histograms/metadata/extensions/enums.xml
++++ b/tools/metrics/histograms/metadata/extensions/enums.xml
+@@ -220,7 +220,7 @@ Called by update_extension_histograms.py.-->
+   <int value="20" label="APP_WINDOW_ON_MINIMIZED"/>
+   <int value="21" label="APP_WINDOW_ON_RESTORED"/>
+   <int value="22" label="EYEO_EVENT"/>
+-  <int value="23" label="DELETED_AUDIO_MODEM_ON_TRANSMIT_FAIL"/>
++  <int value="23" label="SPATIAND_EVENT"/>
+   <int value="24" label="DELETED_AUDIO_ON_DEVICE_CHANGED"/>
+   <int value="25" label="AUDIO_ON_DEVICES_CHANGED"/>
+   <int value="26" label="AUDIO_ON_LEVEL_CHANGED"/>
+diff --git a/tools/typescript/definitions/pdf_viewer_private.d.ts b/tools/typescript/definitions/pdf_viewer_private.d.ts
+index 8359f13cb1..cbc083b92b 100644
+--- a/tools/typescript/definitions/pdf_viewer_private.d.ts
++++ b/tools/typescript/definitions/pdf_viewer_private.d.ts
+@@ -116,6 +116,9 @@ declare global {
+       export function glicSummarize(): void;
+       // Spatiand: the viewer's Save (spatiand_save.ts).
+       export function saveToSource(data: ArrayBuffer): Promise<string>;
++      // Spatiand: the viewer inside a place, and the application around it
++      // (spatiand_place.ts).
++      export function spatiandTellHost(message: string): Promise<boolean>;
+       export const onSave: ChromeEvent<(url: string) => void>;
+       // <if expr="enable_pdf_save_to_drive">
+       export const onSaveToDriveProgress:
+@@ -123,6 +126,8 @@ declare global {
+       // </if>
+       export const onShouldUpdateViewport:
+           ChromeEvent<(streamUrl: string, url: string) => void>;
++      export const onSpatiandHostMessage:
++          ChromeEvent<(streamUrl: string, message: string) => void>;
+     }
+   }
+ }
+diff --git a/ui/ozone/platform/wayland/host/spatiand_xr.cc b/ui/ozone/platform/wayland/host/spatiand_xr.cc
+index 8fcac17e1e..0e96103fe8 100644
+--- a/ui/ozone/platform/wayland/host/spatiand_xr.cc
++++ b/ui/ozone/platform/wayland/host/spatiand_xr.cc
+@@ -8,15 +8,19 @@
+ 
+ #include <algorithm>
+ #include <map>
++#include <set>
+ 
+ #include "base/files/scoped_file.h"
++#include "base/functional/bind.h"
+ #include "base/logging.h"
+ #include "base/no_destructor.h"
+ #include "base/strings/string_util.h"
+ #include "base/strings/stringprintf.h"
++#include "ui/ozone/platform/wayland/host/wayland_connection.h"
+ #include "ui/ozone/platform/wayland/host/wayland_surface.h"
+ #include "ui/ozone/platform/wayland/host/wayland_window.h"
+ #include "ui/platform_window/platform_window.h"
++#include "ui/platform_window/spatiand_place.h"
+ 
+ namespace ui {
+ 
+@@ -27,13 +31,24 @@ namespace {
+ constexpr uint32_t kMinVersion = 9;
+ constexpr uint32_t kMaxVersion = 13;
+ 
++// The longest message said to a host (post_to_host): libwayland takes a request of a little under
++// 4 KiB, and one longer would end the connection.
++constexpr size_t kLongestSaid = 3072;
++
+ spatiand_xr_v1* g_xr = nullptr;
++WaylandConnection* g_connection = nullptr;
+ 
+ std::map<WaylandWindow*, spatiand_xr_surface_v1*>& Objects() {
+   static base::NoDestructor<std::map<WaylandWindow*, spatiand_xr_surface_v1*>> objects;
+   return *objects;
+ }
+ 
++// The windows that are the inside of a place (said with `set_embedded`).
++std::set<WaylandWindow*>& Insides() {
++  static base::NoDestructor<std::set<WaylandWindow*>> insides;
++  return *insides;
++}
++
+ void OnDisplayMode(void*, spatiand_xr_v1*, uint32_t) {}
+ void OnHands(void*, spatiand_xr_v1*) {}
+ constexpr spatiand_xr_v1_listener kXrListener = {
+@@ -45,7 +60,12 @@ void OnLayerRefused(void*, spatiand_xr_surface_v1*, uint32_t, const char*) {}
+ void OnLayerLost(void*, spatiand_xr_surface_v1*, uint32_t) {}
+ void OnPinch(void*, spatiand_xr_surface_v1*, int32_t) {}
+ void OnMediaKey(void*, spatiand_xr_surface_v1*, uint32_t, uint32_t) {}
+-void OnHostMessage(void*, spatiand_xr_surface_v1*, const char*) {}
++// What the host of the place this window is the inside of said: the browser's to hear
++// (ui/platform_window/spatiand_place.h).
++void OnHostMessage(void* data, spatiand_xr_surface_v1*, const char* message) {
++  auto* window = static_cast<WaylandWindow*>(data);
++  RunSpatiandHostMessage(window->GetSpatiandSurfaceId(), message ? message : "");
++}
+ void OnDescribe(void* data, spatiand_xr_surface_v1*, int32_t fd) {
+   base::ScopedFD owned(fd);
+   auto* window = static_cast<WaylandWindow*>(data);
+@@ -63,6 +83,29 @@ constexpr spatiand_xr_surface_v1_listener kSurfaceListener = {
+     .host_message = &OnHostMessage,
+ };
+ 
++// Says `message` to the host of the window whose surface is `surface_id`, if it is the inside of a
++// place: sent at once, not with the window's next commit, which may be a while coming.
++bool PostToHost(uint32_t surface_id, const std::string& message) {
++  if (!surface_id || message.size() > kLongestSaid) {
++    return false;
++  }
++  for (WaylandWindow* window : Insides()) {
++    if (window->GetSpatiandSurfaceId() != surface_id) {
++      continue;
++    }
++    auto it = Objects().find(window);
++    if (it == Objects().end()) {
++      return false;
++    }
++    spatiand_xr_surface_v1_post_to_host(it->second, message.c_str());
++    if (g_connection) {
++      g_connection->Flush();
++    }
++    return true;
++  }
++  return false;
++}
++
+ }  // namespace
+ 
+ // static
+@@ -82,6 +125,9 @@ void SpatiandXr::Instantiate(WaylandConnection* connection,
+     return;
+   }
+   spatiand_xr_v1_add_listener(g_xr, &kXrListener, nullptr);
++  g_connection = connection;
++  // What the browser says to the host of a window that is the inside of a place.
++  SetSpatiandPostToHost(base::BindRepeating(&PostToHost));
+ }
+ 
+ // static
+@@ -117,6 +163,8 @@ void SpatiandXr::Attach(WaylandWindow* window, const std::string& embed_token) {
+   if (token_ok && spatiand_xr_surface_v1_get_version(object) >=
+                       SPATIAND_XR_SURFACE_V1_SET_EMBEDDED_SINCE_VERSION) {
+     spatiand_xr_surface_v1_set_embedded(object, embed_token.c_str());
++    // It and its host may say things to each other from now (post_to_host, host_message).
++    Insides().insert(window);
+   }
+ }
+ 
+@@ -128,6 +176,7 @@ void SpatiandXr::Detach(WaylandWindow* window) {
+   }
+   spatiand_xr_surface_v1_destroy(it->second);
+   Objects().erase(it);
++  Insides().erase(window);
+ }
+ 
+ }  // namespace ui
+diff --git a/ui/ozone/platform/wayland/host/spatiand_xr.h b/ui/ozone/platform/wayland/host/spatiand_xr.h
+index ba1374cb5c..c9e851ebef 100644
+--- a/ui/ozone/platform/wayland/host/spatiand_xr.h
++++ b/ui/ozone/platform/wayland/host/spatiand_xr.h
+@@ -17,7 +17,9 @@ class WaylandWindow;
+ // Spatiand's room's own protocol, spatiand_xr_v1 (crates/spatiand-proto in Spatiand), as far as
+ // SpatiMesh needs it: each toplevel's object, which the room asks what the window shows
+ // (`describe`, since 9) for its dictation and its assistant. The answer is the browser's
+-// (ui::RunSpatiandDescribe); asked of a window no one answers for, it is closed at once. Nothing
++// (ui::RunSpatiandDescribe); asked of a window no one answers for, it is closed at once. A window
++// that is the inside of a place in another application's window (`set_embedded`, 13) and that
++// application say things to each other through it (ui/platform_window/spatiand_place.h). Nothing
+ // else of the protocol is asked for, so the room treats the window as before.
+ class SpatiandXr : public wl::GlobalObjectRegistrar<SpatiandXr> {
+  public:
+diff --git a/ui/platform_window/BUILD.gn b/ui/platform_window/BUILD.gn
+index 4c926e242d..8e2a407a4a 100644
+--- a/ui/platform_window/BUILD.gn
++++ b/ui/platform_window/BUILD.gn
+@@ -17,6 +17,10 @@ component("platform_window") {
+     "platform_window_delegate.h",
+     "platform_window_init_properties.cc",
+     "platform_window_init_properties.h",
++
++    # Spatiand: a window inside a place in another application's window, and that application.
++    "spatiand_place.cc",
++    "spatiand_place.h",
+   ]
+ 
+   defines = [ "IS_PLATFORM_WINDOW_IMPL" ]
+diff --git a/ui/platform_window/spatiand_place.cc b/ui/platform_window/spatiand_place.cc
+new file mode 100644
+index 0000000000..f04561ab26
+--- /dev/null
++++ b/ui/platform_window/spatiand_place.cc
+@@ -0,0 +1,44 @@
++// Copyright 2026 Spatiand. Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "ui/platform_window/spatiand_place.h"
++
++#include <utility>
++
++#include "base/no_destructor.h"
++
++namespace ui {
++
++namespace {
++
++SpatiandHostMessageCallback& HostMessage() {
++  static base::NoDestructor<SpatiandHostMessageCallback> callback;
++  return *callback;
++}
++
++SpatiandPostToHostCallback& PostToHost() {
++  static base::NoDestructor<SpatiandPostToHostCallback> callback;
++  return *callback;
++}
++
++}  // namespace
++
++void SetSpatiandHostMessage(SpatiandHostMessageCallback callback) {
++  HostMessage() = std::move(callback);
++}
++
++void RunSpatiandHostMessage(uint32_t surface_id, const std::string& message) {
++  if (HostMessage()) {
++    HostMessage().Run(surface_id, message);
++  }
++}
++
++void SetSpatiandPostToHost(SpatiandPostToHostCallback callback) {
++  PostToHost() = std::move(callback);
++}
++
++bool SpatiandPostToHost(uint32_t surface_id, const std::string& message) {
++  return PostToHost() && PostToHost().Run(surface_id, message);
++}
++
++}  // namespace ui
+diff --git a/ui/platform_window/spatiand_place.h b/ui/platform_window/spatiand_place.h
+new file mode 100644
+index 0000000000..136771d625
+--- /dev/null
++++ b/ui/platform_window/spatiand_place.h
+@@ -0,0 +1,42 @@
++// Copyright 2026 Spatiand. Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef UI_PLATFORM_WINDOW_SPATIAND_PLACE_H_
++#define UI_PLATFORM_WINDOW_SPATIAND_PLACE_H_
++
++#include <cstdint>
++#include <string>
++
++#include "base/component_export.h"
++#include "base/functional/callback.h"
++
++namespace ui {
++
++// Spatiand: a window that is the inside of a place in another application's window
++// (spatiand_xr_surface_v1.set_embedded) and that application, the host, say things to each other
++// one string at a time, which the room carries in order: post_to_host one way, host_message the
++// other (spatiand_xr_v1 13; on Wayland, ui/ozone/platform/wayland/host/spatiand_xr.cc). What is
++// said is theirs (chrome/browser/spatiand/place.cc). A window is named by its surface's protocol
++// id, as the room's `describe` names it (PlatformWindow::GetSpatiandSurfaceId).
++
++// What the host said to the window `surface_id`. Set once by the browser, run by the platform;
++// with no one to hear it, nothing.
++using SpatiandHostMessageCallback =
++    base::RepeatingCallback<void(uint32_t surface_id, const std::string& message)>;
++COMPONENT_EXPORT(PLATFORM_WINDOW)
++void SetSpatiandHostMessage(SpatiandHostMessageCallback callback);
++COMPONENT_EXPORT(PLATFORM_WINDOW)
++void RunSpatiandHostMessage(uint32_t surface_id, const std::string& message);
++
++// Says `message` to the host of the window `surface_id`. Set once by the platform, run by the
++// browser: false, and nothing said, when that window is the inside of no place.
++using SpatiandPostToHostCallback =
++    base::RepeatingCallback<bool(uint32_t surface_id, const std::string& message)>;
++COMPONENT_EXPORT(PLATFORM_WINDOW)
++void SetSpatiandPostToHost(SpatiandPostToHostCallback callback);
++COMPONENT_EXPORT(PLATFORM_WINDOW)
++bool SpatiandPostToHost(uint32_t surface_id, const std::string& message);
++
++}  // namespace ui
++
++#endif  // UI_PLATFORM_WINDOW_SPATIAND_PLACE_H_

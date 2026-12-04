@@ -212,8 +212,12 @@ Every colour is a function of `ui::theme`, which answers for dark or light:
 - **The safe answer is lit to begin with when the yes destroys or ends something** (delete,
   empty, forget, remove, quit or close with work running): `ui::Confirm::careful(text, yes,
   no)`. Every other question is `Confirm::new`, the yes lit (Decisions 1, settled so).
+- **Changes not saved, before what holds them is let go of**: `ui::Confirm::three(text, "Save",
+  "Don't save", "Cancel")`, as a Mac asks before a document is closed: Save lit (it loses
+  nothing), Cancel beside it, Don't save apart at the far left; read with `Confirm::said`
+  (`ConfirmSaid::Other` is Don't save). SpatiLoupe's PDFs, whose changes SpatiMesh's viewer holds.
 - A pane that only shows something closes with **Done** at its foot right (Escape and Enter do
-  the same). A screen reached from another has **Back** (or the place's name: "Library",
+  the same; over a window, `ui::Confirm::notice(text, "Done")`). A screen reached from another has **Back** (or the place's name: "Library",
   "Folder", "Home") at its head left, and Escape goes back.
 
 ### 13. Empty states, errors, progress

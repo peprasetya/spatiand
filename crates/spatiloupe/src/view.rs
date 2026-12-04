@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use spatiand_app::glow::{self, HasContext};
-use spatiand_app::ui::{draw_icon, look, theme, AutoHide, Button, Color, Confirm, Icon, Input, Painter, Rect, Shape, Strip, Texture, Tile, DOUBLE_CLICK, TILE_TINT};
+use spatiand_app::ui::{draw_icon, look, theme, AutoHide, Button, Color, Confirm, ConfirmSaid, Icon, Input, Painter, Rect, Shape, Strip, Texture, Tile, DOUBLE_CLICK, TILE_TINT};
 use spatiand_app::{Gl, Key};
 
 use crate::folder::{Entry, Kind};
@@ -431,6 +431,10 @@ pub struct Paper {
     pub tries: u32,
     /// Open again, or Try again, while there is nothing in the place.
     again: Button,
+    /// Whether SpatiMesh's viewer has changes to it not saved, as the viewer last said
+    /// ([`View::viewer_said`]): leaving it is asked about while it has. Forgotten when its window
+    /// goes.
+    pub unsaved: bool,
 }
 
 /// Where a PDF's showing is.
@@ -470,7 +474,7 @@ impl Paper {
     /// `size` bytes of it as its listing said.
     fn new(local: Option<PathBuf>, size: u64) -> Paper {
         let stage = if local.is_some() { Stage::Opening } else { Stage::Fetching { done: 0, total: size } };
-        Paper { local, stage, since: Instant::now(), tries: 0, again: Button::default() }
+        Paper { local, stage, since: Instant::now(), tries: 0, again: Button::default(), unsaved: false }
     }
 
     fn set_stage(&mut self, stage: Stage) {
@@ -535,6 +539,9 @@ pub enum Want {
     /// A file written -- the one looked at, or its copy beside it -- to be shown as it now is,
     /// with what was done said.
     Saved { path: PathBuf, said: String },
+    /// Something to say to SpatiMesh's viewer of the PDF in its place ([`VIEWER_SAVE`],
+    /// [`VIEWER_DISCARD`]), answering SpatiLoupe's question.
+    Tell(String),
 }
 
 /// What follows the yes of a question.
@@ -550,7 +557,33 @@ enum Then {
     Replace,
     /// A copy written, losing an HDR layer the file has.
     Copy,
+    /// Nothing: a notice, which only says something.
+    Stay,
 }
+
+/// What SpatiLoupe asked of SpatiMesh's viewer of a PDF, answering its question.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Asked {
+    /// Save: [`VIEWER_SAVE`].
+    Save,
+    /// Don't save: [`VIEWER_DISCARD`].
+    Discard,
+}
+
+// What SpatiLoupe says to SpatiMesh's viewer of a PDF in its place (`App::embed_send`), one JSON
+// object -- SpatiMesh's side is chrome/browser/resources/pdf/spatiand_place.ts, patch 0042 -- and
+// what the viewer says back is read in [`View::viewer_said`].
+/// Save, exactly as the viewer's Save button: over the file it was given, never asking where.
+/// Answered `{"pdf":"saved"}`, or `{"pdf":"not-saved","why":...}`.
+pub const VIEWER_SAVE: &str = r#"{"do":"save"}"#;
+/// The changes let go of: its window, closed, asks nothing. Answered `{"pdf":"discarded"}`.
+pub const VIEWER_DISCARD: &str = r#"{"do":"discard"}"#;
+
+/// How long SpatiMesh's viewer is given to save: then the wearer is told, and the PDF stays.
+const VIEWER_SAVES_WITHIN: Duration = Duration::from_secs(20);
+
+/// How long its answer to Don't save is waited for before going on without it.
+const VIEWER_DISCARDS_WITHIN: Duration = Duration::from_secs(2);
 
 /// All of a picture: no crop.
 const WHOLE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
@@ -610,6 +643,9 @@ pub struct View {
     copy_button: Button,
     /// A question being asked, and what follows its yes.
     asking: Option<(Confirm, Then)>,
+    /// What SpatiMesh's viewer of the PDF was asked, answering a question -- Save, or Don't save
+    /// -- what follows once it has answered, and since when: it is not waited for for ever.
+    viewer_asked: Option<(Asked, Then, Instant)>,
     /// A save going on (a copy, or over the file), since when: the foot says so, and nothing is
     /// changed meanwhile.
     saving: Option<(Instant, bool)>,
@@ -669,6 +705,7 @@ impl View {
             save_button: Button::default(),
             copy_button: Button::default(),
             asking: None,
+            viewer_asked: None,
             saving: None,
             said: None,
             placed: Vec::new(),
@@ -694,9 +731,20 @@ impl View {
         self.desk.as_ref().is_some_and(|d| d.on)
     }
 
-    /// Whether anything is drawn or cut that the file has not got.
+    /// Whether anything is drawn or cut that the file has not got: markup's, or changes made in
+    /// SpatiMesh's viewer of a PDF that it has not saved. Leaving either is asked about first.
     pub fn unsaved(&self) -> bool {
+        self.marked_unsaved() || self.pdf_unsaved()
+    }
+
+    /// Whether markup has drawn or cut anything the picture has not got.
+    fn marked_unsaved(&self) -> bool {
         self.desk.as_ref().is_some_and(|d| d.edited())
+    }
+
+    /// Whether SpatiMesh's viewer has changes to the PDF it has not saved, as it last said.
+    fn pdf_unsaved(&self) -> bool {
+        matches!(&self.doc, Doc::Pdf(paper) if paper.unsaved)
     }
 
     /// Whether this picture can be written over in its own format (what SpatiLoupe writes, as it
@@ -723,7 +771,7 @@ impl View {
             if let Some(desk) = self.desk.as_mut() {
                 desk.put_away();
             }
-            if !self.unsaved() {
+            if !self.marked_unsaved() {
                 self.desk = None;
             }
         } else if self.markable() {
@@ -800,9 +848,17 @@ impl View {
         matches!(&self.doc, Doc::Picture(shown) if shown.picture.saves.hdr == Some(false))
     }
 
-    /// A question asked, with what follows its yes. Each destroys something, and starts on Cancel.
+    /// A question asked, with what follows its yes. Each destroys something, and starts on Cancel
+    /// -- but for a PDF's changes, which SpatiMesh's viewer holds: Save, Don't save or Cancel, Save
+    /// lit, as a Mac asks before a document is closed.
     fn ask(&mut self, then: Then) {
         let name = &self.entry.name;
+        if self.pdf_unsaved() && matches!(then, Then::Leave | Then::Slide(_) | Then::SlideTo(_) | Then::Quit) {
+            log::info!("{name}: asked whether to save the changes made in SpatiMesh's viewer");
+            let text = format!("Save the changes to {name}? If you don't save them, they are lost.");
+            self.asking = Some((Confirm::three(text, "Save", "Don't save", "Cancel"), then));
+            return;
+        }
         let text = match then {
             Then::Replace if self.loses_hdr() => format!("Replace {name} with the edited picture? Its HDR layer will be lost: SpatiLoupe cannot carry it over. This cannot be undone."),
             Then::Replace => format!("Replace {name} with the edited picture? This cannot be undone."),
@@ -829,30 +885,150 @@ impl View {
         self.save(true)
     }
 
-    /// The window closed, or SpatiLoupe quit, with markup not saved: asked first.
+    /// The window closed, or SpatiLoupe quit, with markup or a PDF's changes not saved: asked
+    /// first. (Not again while SpatiMesh's viewer is saving, or letting go, for an answer before.)
     pub fn ask_quit(&mut self) {
-        self.ask(Then::Quit);
+        if self.viewer_asked.is_none() {
+            self.ask(Then::Quit);
+        }
     }
 
-    fn answered(&mut self, yes: bool, then: Then) -> Want {
-        if !yes {
+    fn answered(&mut self, said: ConfirmSaid, then: Then) -> Want {
+        // A PDF's changes are SpatiMesh's viewer's: it is asked to save them, or to let them go,
+        // and what was asked follows its answer ([`View::viewer_said`]).
+        if self.pdf_unsaved() && matches!(then, Then::Leave | Then::Slide(_) | Then::SlideTo(_) | Then::Quit) {
+            return match said {
+                ConfirmSaid::Yes => self.ask_viewer(Asked::Save, then),
+                ConfirmSaid::Other => self.ask_viewer(Asked::Discard, then),
+                ConfirmSaid::No => Want::Nothing,
+            };
+        }
+        // (Two answers but for a PDF's question, whose changes the viewer may have saved by the
+        // time it is answered: then either of its answers goes on.)
+        if said == ConfirmSaid::No {
             return Want::Nothing;
         }
         match then {
             Then::Replace => return self.save(false),
             Then::Copy => return self.save(true),
+            Then::Stay => return Want::Nothing,
             _ => {}
         }
         // The changes let go of, and on to what was asked.
         self.desk = None;
         self.sync_markup();
+        self.go_on(then)
+    }
+
+    /// On to what was asked, once what was not saved is saved or let go of.
+    fn go_on(&mut self, then: Then) -> Want {
         match then {
             Then::Leave => Want::Leave,
             Then::Slide(by) => self.go_by(by),
             Then::SlideTo(place) => self.go_to_place(place),
             Then::Quit => Want::Quit,
-            Then::Replace | Then::Copy => Want::Nothing,
+            Then::Replace | Then::Copy | Then::Stay => Want::Nothing,
         }
+    }
+
+    /// SpatiMesh's viewer asked to save the PDF or to let its changes go, and what follows once it
+    /// has: "Saving <name>…" meanwhile, its place hidden and nothing else done.
+    fn ask_viewer(&mut self, asked: Asked, then: Then) -> Want {
+        let name = &self.entry.name;
+        match asked {
+            Asked::Save => log::info!("{name}: SpatiMesh's viewer asked to save it"),
+            Asked::Discard => log::info!("{name}: SpatiMesh's viewer asked to let its changes go"),
+        }
+        self.viewer_asked = Some((asked, then, Instant::now()));
+        Want::Tell(match asked {
+            Asked::Save => VIEWER_SAVE,
+            Asked::Discard => VIEWER_DISCARD,
+        }
+        .to_string())
+    }
+
+    /// What SpatiMesh's viewer of the PDF in its place said (`Event::EmbedMessage`): one JSON
+    /// object, made by chrome/browser/resources/pdf/spatiand_place.ts (patch 0042) --
+    ///
+    /// - `{"pdf":"unsaved","name":N}`, `{"pdf":"clean","name":N}`: it has changes not saved, or
+    ///   none (it has loaded, saved, or every change is undone); leaving it is asked about while it
+    ///   has;
+    /// - `{"pdf":"saved","name":N}`: answering [`VIEWER_SAVE`], written over its file -- for a
+    ///   remote's PDF, the copy, which `sendback` then sends;
+    /// - `{"pdf":"not-saved","name":N,"why":W}`: answering [`VIEWER_SAVE`], not written, and why
+    ///   in the viewer's own words;
+    /// - `{"pdf":"discarded","name":N}`: answering [`VIEWER_DISCARD`].
+    ///
+    /// N is the file's name as the viewer saves it. An answer takes the view on to what was
+    /// asked -- the next file, the folder, quitting -- or, not saved, says why, and the PDF stays.
+    pub fn viewer_said(&mut self, message: &str) -> Want {
+        let said: serde_json::Value = match serde_json::from_str(message) {
+            Ok(said) => said,
+            Err(_) => {
+                log::warn!("{}: SpatiMesh's viewer said what SpatiLoupe cannot read: {message:?}", self.entry.name);
+                return Want::Nothing;
+            }
+        };
+        let Doc::Pdf(paper) = &mut self.doc else { return Want::Nothing };
+        let pdf = said.get("pdf").and_then(|p| p.as_str()).unwrap_or_default();
+        match pdf {
+            "unsaved" => paper.unsaved = true,
+            "clean" => paper.unsaved = false,
+            _ => {}
+        }
+        let answered = match (pdf, self.viewer_asked) {
+            ("saved", Some((Asked::Save, then, _))) | ("discarded", Some((Asked::Discard, then, _))) => Some(then),
+            ("not-saved", Some((Asked::Save, _, _))) => {
+                let why = said.get("why").and_then(|w| w.as_str()).unwrap_or("").trim().to_string();
+                self.viewer_asked = None;
+                self.not_saved(&why);
+                return Want::Nothing;
+            }
+            _ => None,
+        };
+        let Some(then) = answered else { return Want::Nothing };
+        self.viewer_asked = None;
+        if let Doc::Pdf(paper) = &mut self.doc {
+            paper.unsaved = false;
+        }
+        match pdf {
+            "saved" => log::info!("{}: saved by SpatiMesh's viewer", self.entry.name),
+            _ => log::info!("{}: its changes let go of in SpatiMesh's viewer", self.entry.name),
+        }
+        self.go_on(then)
+    }
+
+    /// SpatiMesh's viewer could not save the PDF: why, said over the window, and it stays -- the
+    /// viewer's own note offers Save as..., where the wearer chooses another file.
+    fn not_saved(&mut self, why: &str) {
+        let name = &self.entry.name;
+        log::warn!("{name}: not saved by SpatiMesh's viewer: {why}");
+        let why = match why {
+            "" => "It did not say why.".to_string(),
+            why if why.ends_with(['.', '!', '?']) => why.to_string(),
+            why => format!("{why}."),
+        };
+        let text = format!("SpatiMesh's viewer could not save {name}. {why} To keep the changes, save them somewhere else with Save as\u{2026} in the viewer.");
+        self.asking = Some((Confirm::notice(text, "Done"), Then::Stay));
+    }
+
+    /// There was no viewer to hear what was asked of it -- its window gone meanwhile: nothing of
+    /// it to save or let go of, and on to what was asked.
+    pub fn viewer_gone(&mut self) -> Want {
+        if let Doc::Pdf(paper) = &mut self.doc {
+            paper.unsaved = false;
+        }
+        match self.viewer_asked.take() {
+            Some((_, then, _)) => self.go_on(then),
+            None => Want::Nothing,
+        }
+    }
+
+    /// Whether SpatiMesh's viewer is hidden for SpatiLoupe's own words in its place: a question,
+    /// or the viewer asked to save or let go and not yet answering. Drawn in the window, the
+    /// viewer would be over them.
+    fn viewer_hidden(&self) -> bool {
+        self.asking.is_some() || self.viewer_asked.is_some()
     }
 
     /// Back to the folder: asked first if markup would be lost.
@@ -976,7 +1152,8 @@ impl View {
     /// The place SpatiMesh's viewer is to be in, while a PDF is the one looked at, and for which
     /// try: `have` says whether the program has one for it already. Not asked for until the PDF
     /// has stayed a moment, nor while the carousel is moving -- one slid past is not opened -- and
-    /// hidden, once had, while the carousel takes it away or brings it back.
+    /// hidden, once had, while the carousel takes it away or brings it back, and while a question
+    /// or "Saving…" is in its place ([`View::viewer_hidden`]).
     pub fn place_wanted(&self, have: bool) -> Option<Wanted> {
         let Doc::Pdf(paper) = &self.doc else { return None };
         let local = paper.local.as_ref()?;
@@ -987,7 +1164,8 @@ impl View {
         if !have && (!resting || paper.since.elapsed() < PLACE_SETTLE) {
             return None;
         }
-        let rect = if resting {
+        // Hidden too while SpatiLoupe asks, or says, something in its place.
+        let rect = if resting && !self.viewer_hidden() {
             let r = self.place_rect();
             (r.x.round() as i32, r.y.round() as i32, r.w.round().max(0.0) as i32, r.h.round().max(0.0) as i32)
         } else {
@@ -1023,11 +1201,30 @@ impl View {
     /// SpatiMesh's window has gone from the place, closed or ended, while the PDF is still the one
     /// looked at: said, with a way to open it again.
     pub fn pdf_detached(&mut self) {
+        let name = self.entry.name.clone();
         if let Doc::Pdf(paper) = &mut self.doc {
             if matches!(paper.stage, Stage::Opening | Stage::Shown) {
-                log::info!("{}: SpatiMesh's window has gone from its place", self.entry.name);
+                log::info!("{name}: SpatiMesh's window has gone from its place");
                 paper.set_stage(Stage::Closed);
             }
+            // What it had not saved went with it.
+            paper.unsaved = false;
+        }
+        // Asked to let its changes go: they have gone, and on to what was asked. Asked to save:
+        // whether it did is not known, and the PDF stays, saying SpatiMesh has closed it.
+        match self.viewer_asked.take() {
+            Some((Asked::Discard, then, _)) => {
+                let want = self.go_on(then);
+                if !matches!(want, Want::Nothing) {
+                    self.wanted = Some(want);
+                }
+            }
+            Some((Asked::Save, _, _)) => {
+                log::warn!("{name}: SpatiMesh's viewer went before it said it had saved it");
+                self.trouble = Some(format!("SpatiMesh's viewer closed before it said whether it had saved {name}."));
+                self.trouble_at = Some(Instant::now());
+            }
+            None => {}
         }
     }
 
@@ -1113,8 +1310,8 @@ impl View {
             Doc::Picture(shown) => shown.faded_in() < 1.0,
             Doc::Model(object) => object.turning || object.renderer.is_none(),
             // The dots, while it is copied or SpatiMesh opens it (under SpatiMesh's window, once
-            // that is drawn there).
-            Doc::Pdf(paper) => paper.busy(),
+            // that is drawn there), or SpatiMesh's viewer saves it.
+            Doc::Pdf(paper) => paper.busy() || self.viewer_asked.is_some(),
             Doc::Failed(_) => false,
         };
         let sliding = !self.carousel.resting() || self.carousel.busy();
@@ -1137,7 +1334,9 @@ impl View {
         let carousel = self.carousel.deadline().map(|at| at.saturating_duration_since(Instant::now()));
         let trouble = self.trouble_at.map(|at| TROUBLE_SHOWN.saturating_sub(at.elapsed()));
         let said = self.said.as_ref().map(|(_, at)| SAID_SHOWN.saturating_sub(at.elapsed()));
-        [doc, carousel, trouble, said, self.text_wake()].into_iter().flatten().min()
+        // SpatiMesh's viewer's answer, waited for so long.
+        let viewer = self.viewer_asked.map(|(asked, _, since)| viewer_waited(asked).saturating_sub(since.elapsed()));
+        [doc, carousel, trouble, said, viewer, self.text_wake()].into_iter().flatten().min()
     }
 
     /// Move the carousel on, and a frame of a moving picture, or turn an object, if it is time.
@@ -1154,7 +1353,40 @@ impl View {
         }
         // The picture's text: read once it has settled, and what came of it.
         let text = self.text_tick() | self.text_answers();
-        self.frame_on() || slid || gone || unsaid || text
+        let viewer = self.viewer_waited_out();
+        self.frame_on() || slid || gone || unsaid || text || viewer
+    }
+
+    /// SpatiMesh's viewer asked, and not answering in time: asked to save, the wearer is told
+    /// and the PDF stays; asked to let its changes go, the view goes on without its answer.
+    fn viewer_waited_out(&mut self) -> bool {
+        let Some((asked, then, since)) = self.viewer_asked else { return false };
+        if since.elapsed() < viewer_waited(asked) {
+            return false;
+        }
+        self.viewer_asked = None;
+        let name = self.entry.name.clone();
+        match asked {
+            Asked::Save => {
+                log::warn!("{name}: SpatiMesh's viewer did not say in {} s whether it saved it", VIEWER_SAVES_WITHIN.as_secs());
+                let text = format!(
+                    "SpatiMesh's viewer did not say within {} seconds whether it saved {name}. It stays open with its changes: save it in the viewer.",
+                    VIEWER_SAVES_WITHIN.as_secs()
+                );
+                self.asking = Some((Confirm::notice(text, "Done"), Then::Stay));
+            }
+            Asked::Discard => {
+                log::warn!("{name}: SpatiMesh's viewer did not answer Don't save; going on");
+                if let Doc::Pdf(paper) = &mut self.doc {
+                    paper.unsaved = false;
+                }
+                let want = self.go_on(then);
+                if !matches!(want, Want::Nothing) {
+                    self.wanted = Some(want);
+                }
+            }
+        }
+        true
     }
 
     /// Move the carousel on to now, and say where it is for the frame about to be drawn.
@@ -1228,7 +1460,9 @@ impl View {
         }
         match &self.doc {
             Doc::Picture(shown) => shown.zoom.is_none(),
-            Doc::Loading(_) | Doc::Failed(_) | Doc::Pdf(_) => true,
+            Doc::Loading(_) | Doc::Failed(_) => true,
+            // Its changes not saved, asked about first (`swipes_unsaved`).
+            Doc::Pdf(paper) => !paper.unsaved,
             Doc::Model(_) => false,
         }
     }
@@ -1312,6 +1546,11 @@ impl View {
         }
         let chrome = self.chrome();
         let place = self.place_rect();
+        let viewer_hidden = self.viewer_hidden();
+        let viewer_saving = match self.viewer_asked {
+            Some((Asked::Save, _, since)) => Some(since),
+            _ => None,
+        };
         p.clip(gl, seen_here);
         // Where the picture is drawn this frame, for its text to be drawn over it.
         let mut picture_at = None;
@@ -1380,8 +1619,11 @@ impl View {
             Doc::Pdf(paper) => {
                 // At rest, what is under SpatiMesh's viewer: what is being done until it is drawn
                 // there, or what became of it. Taken away or brought by the carousel, with the
-                // place hidden, its tile, as anything of no picture of its own.
-                if self.slid == 0.0 {
+                // place hidden, its tile, as anything of no picture of its own -- and under a
+                // question, the viewer hidden for it. While the viewer saves: that it does.
+                if self.slid == 0.0 && viewer_saving.is_some() {
+                    draw_saving(p, gl, place, &self.entry.name, viewer_saving.unwrap_or_else(Instant::now));
+                } else if self.slid == 0.0 && !viewer_hidden {
                     draw_pdf(p, gl, paper, place, &self.entry);
                 } else if let Some(own) = &own {
                     draw_stand_in(p, gl, here, own);
@@ -1510,7 +1752,7 @@ impl View {
         // With markup not saved: Save (over the file, where SpatiLoupe writes its format) and
         // Save a copy.
         let mut end = place_rect.x - 20.0;
-        if self.unsaved() && self.saving.is_none() {
+        if self.marked_unsaved() && self.saving.is_none() {
             let copy_w = Button::icon_width(p, gl, "Save a copy");
             let at = Rect { x: end - copy_w, w: copy_w, ..inner };
             end = at.x - 10.0;
@@ -1556,7 +1798,7 @@ impl View {
         if let Some(hint) = hint {
             hint_pane(p, gl, all, &hint);
             // A picture SpatiLoupe does not write in its own format: said, over the keys.
-            if self.unsaved() && !self.can_save_in_place() && self.saving.is_none() {
+            if self.marked_unsaved() && !self.can_save_in_place() && self.saving.is_none() {
                 let words = self.copy_only_words();
                 hint_pane_over(p, gl, all, all.bottom() - 74.0, &words);
             }
@@ -1646,6 +1888,12 @@ impl View {
         let text = match self.said.as_ref().filter(|(_, at)| at.elapsed() < SAID_SHOWN) {
             Some((said, _)) => format!("{said}\n\n{text}"),
             None => text,
+        };
+        // Before all, a question being asked, or SpatiMesh's viewer saving: what the wearer sees.
+        let text = match (&self.asking, self.viewer_asked) {
+            (Some((confirm, _)), _) => format!("{}\n\n{text}", confirm.text),
+            (None, Some((Asked::Save, _, _))) => format!("Saving {}\u{2026}\n\n{text}", self.entry.name),
+            _ => text,
         };
         (title, text)
     }
@@ -1750,13 +1998,21 @@ impl View {
             if let Input::Pointer { x, y } = input {
                 self.pointer = (*x, *y);
             }
-            return match confirm.input(input) {
-                Some(yes) => {
-                    let then = self.asking.take().map_or(Then::Leave, |(_, then)| then);
-                    self.answered(yes, then)
+            return match confirm.said(input) {
+                Some(said) => {
+                    let then = self.asking.take().map_or(Then::Stay, |(_, then)| then);
+                    self.answered(said, then)
                 }
                 None => Want::Nothing,
             };
+        }
+        // SpatiMesh's viewer saving, or letting its changes go, for an answer: nothing else is
+        // done until it has, or has been waited for long enough.
+        if self.viewer_asked.is_some() {
+            if let Input::Pointer { x, y } = input {
+                self.pointer = (*x, *y);
+            }
+            return Want::Nothing;
         }
         // Being written: nothing is changed meanwhile.
         if self.saving.is_some() {
@@ -1774,7 +2030,7 @@ impl View {
                         self.toggle_markup();
                         return Want::Nothing;
                     }
-                    ('s', copy) if self.unsaved() => {
+                    ('s', copy) if self.marked_unsaved() => {
                         if copy || !self.can_save_in_place() {
                             return self.save_copy();
                         }
@@ -1813,9 +2069,9 @@ impl View {
             if let Some((px, py, _)) = self.pressed_at {
                 if !self.dragging && ((x - px).abs() > 6.0 || (y - py).abs() > 6.0) {
                     self.dragging = true;
-                    // The same swipe with markup not saved, its tools put away: still to the next
-                    // file, asked about first.
-                    if self.swipes_with_markup() && (x - px).abs() > (y - py).abs() {
+                    // The same swipe with markup not saved, its tools put away, or with a PDF's
+                    // changes not saved: still to the next file, asked about first.
+                    if self.swipes_unsaved() && (x - px).abs() > (y - py).abs() {
                         self.pressed_at = None;
                         self.dragging = false;
                         self.ask(Then::Slide(if *x < px { 1 } else { -1 }));
@@ -1966,14 +2222,22 @@ impl View {
     }
 
     /// Whether a sideways swipe over the picture would have gone to the next file, but for markup
-    /// not saved with its tools put away: it asks first.
-    fn swipes_with_markup(&self) -> bool {
-        !self.marking() && self.unsaved() && self.files.len() > 1 && matches!(&self.doc, Doc::Picture(shown) if shown.zoom.is_none())
+    /// not saved with its tools put away -- or a PDF's changes not saved, the swipe on what of the
+    /// window SpatiMesh's viewer leaves: it asks first.
+    fn swipes_unsaved(&self) -> bool {
+        !self.marking()
+            && self.unsaved()
+            && self.files.len() > 1
+            && match &self.doc {
+                Doc::Picture(shown) => shown.zoom.is_none(),
+                Doc::Pdf(_) => true,
+                _ => false,
+            }
     }
 
     fn scrolled(&mut self, dx: f32, dy: f32, all: Rect) {
         let (x, y) = self.pointer;
-        if self.swipes_with_markup() && dx.abs() > 4.0 && dx.abs() > dy.abs() * 2.0 {
+        if self.swipes_unsaved() && dx.abs() > 4.0 && dx.abs() > dy.abs() * 2.0 {
             self.ask(Then::Slide(if dx > 0.0 { 1 } else { -1 }));
             return;
         }
@@ -2209,6 +2473,22 @@ fn turned(uv: [f32; 4], turns: u8) -> [f32; 4] {
     } else {
         uv
     }
+}
+
+/// How long SpatiMesh's viewer's answer is waited for.
+fn viewer_waited(asked: Asked) -> Duration {
+    match asked {
+        Asked::Save => VIEWER_SAVES_WITHIN,
+        Asked::Discard => VIEWER_DISCARDS_WITHIN,
+    }
+}
+
+/// In `place`, while SpatiMesh's viewer, hidden, saves the PDF: the dots, and "Saving <name>…".
+fn draw_saving(p: &mut Painter, gl: &Gl, place: Rect, name: &str, since: Instant) {
+    let middle = place.y + place.h * 0.45;
+    look::waiting(p, gl, Rect::new(place.x, middle - 20.0, place.w, 40.0), since);
+    let column = Rect::new(place.x + 60.0, middle + 36.0, (place.w - 120.0).max(0.0), 40.0);
+    p.label(gl, &format!("Saving {name}\u{2026}"), column, theme::DETAIL_EM, theme::ink_hint(), 0.5);
 }
 
 /// What is under SpatiMesh's viewer of a PDF, in `place` (where the viewer is, or will be): until
@@ -3232,6 +3512,216 @@ mod tests {
         assert!(flat.marking());
         flat.input(&chord('a', true));
         assert!(flat.desk.is_none());
+    }
+
+    /// A PDF shown by SpatiMesh's viewer in its place, the viewer having said it has changes
+    /// not saved.
+    fn changed_pdf() -> View {
+        let mut view = pdf_view("/home/me/Docs/plan.pdf");
+        settle(&mut view);
+        view.pdf_attached();
+        assert!(matches!(view.viewer_said(r#"{"pdf":"clean","name":"plan.pdf"}"#), Want::Nothing));
+        assert!(!view.unsaved(), "loaded: nothing to ask about");
+        view.viewer_said(r#"{"pdf":"unsaved","name":"plan.pdf"}"#);
+        assert!(view.unsaved());
+        view
+    }
+
+    fn shown_rect(view: &View) -> (i32, i32, i32, i32) {
+        view.place_wanted(true).expect("a place").rect
+    }
+
+    #[test]
+    fn what_the_viewer_says_of_its_changes_is_kept_and_counts_as_unsaved() {
+        let mut view = changed_pdf();
+        // Not markup's: no Save buttons of SpatiLoupe's own, and Command-S is not its question.
+        assert!(!view.marked_unsaved());
+        view.input(&chord('s', false));
+        assert!(view.asking.is_none());
+        // Saved in the viewer, or undone: nothing to ask about.
+        view.viewer_said(r#"{"pdf":"clean","name":"plan.pdf"}"#);
+        assert!(!view.unsaved());
+        view.viewer_said(r#"{"pdf":"unsaved","name":"plan.pdf"}"#);
+        // What is not JSON, or not of the viewer's words, changes nothing.
+        assert!(matches!(view.viewer_said("not json"), Want::Nothing));
+        assert!(matches!(view.viewer_said(r#"{"pdf":"saved","name":"plan.pdf"}"#), Want::Nothing), "a save it was not asked for");
+        assert!(view.unsaved());
+        // Its window gone: what it had not saved went with it.
+        view.pdf_detached();
+        assert!(!view.unsaved());
+        // A picture's view hears nothing.
+        let mut picture = viewing(3, 1);
+        assert!(matches!(picture.viewer_said(r#"{"pdf":"unsaved","name":"b.jpg"}"#), Want::Nothing));
+        assert!(!picture.unsaved());
+    }
+
+    #[test]
+    fn the_next_file_with_a_pdf_unsaved_asks_and_save_goes_on_once_the_viewer_has_saved() {
+        let mut view = changed_pdf();
+        let shown = shown_rect(&view);
+        assert_eq!(shown, (0, 120, 1440, 780));
+        assert!(matches!(view.input(&key(Key::Right, "")), Want::Nothing));
+        let Some((confirm, Then::Slide(1))) = &view.asking else { panic!("asked") };
+        assert_eq!(confirm.text, "Save the changes to plan.pdf? If you don't save them, they are lost.");
+        assert!(view.carousel.resting(), "nothing slid before the answer");
+        // The viewer is hidden while SpatiLoupe asks in its place, which says the question.
+        assert_eq!(shown_rect(&view), (0, 0, 0, 0));
+        assert!(view.describe().1.starts_with("Save the changes to plan.pdf?"));
+        // Save is lit: Return. The viewer is asked, and nothing else is done meanwhile.
+        match view.input(&key(Key::Enter, "")) {
+            Want::Tell(message) => assert_eq!(message, VIEWER_SAVE),
+            _ => panic!("the viewer told to save"),
+        }
+        assert!(view.asking.is_none() && view.viewer_asked.is_some());
+        assert_eq!(shown_rect(&view), (0, 0, 0, 0), "still hidden: Saving… is in its place");
+        assert!(view.describe().1.starts_with("Saving plan.pdf\u{2026}"));
+        assert!(view.animating(), "the dots");
+        assert!(view.next_wake().is_some_and(|w| w <= VIEWER_SAVES_WITHIN));
+        view.input(&key(Key::Left, ""));
+        view.input(&key(Key::Escape, ""));
+        assert!(view.carousel.resting() && view.viewer_asked.is_some(), "keys wait for the answer");
+        // Saved: its changes gone, and on to the next file.
+        view.viewer_said(r#"{"pdf":"clean","name":"plan.pdf"}"#);
+        assert!(view.viewer_asked.is_some(), "clean is no answer");
+        assert!(matches!(view.viewer_said(r#"{"pdf":"saved","name":"plan.pdf"}"#), Want::Nothing));
+        assert!(!view.unsaved() && view.viewer_asked.is_none());
+        view.tick();
+        assert_eq!(view.heading(), Some(2), "on its way to the next");
+    }
+
+    #[test]
+    fn don_t_save_lets_the_changes_go_and_cancel_stays() {
+        // Cancel: nothing lost, the viewer shown again.
+        let mut view = changed_pdf();
+        view.input(&key(Key::Right, ""));
+        view.input(&key(Key::Escape, ""));
+        assert!(view.asking.is_none() && view.viewer_asked.is_none() && view.unsaved());
+        assert_eq!(shown_rect(&view), (0, 120, 1440, 780));
+        assert!(view.carousel.resting());
+        // The arrow to the left, Don't save: the viewer told, and on at its answer.
+        view.input(&key(Key::Left, ""));
+        assert!(matches!(view.asking, Some((_, Then::Slide(-1)))));
+        view.input(&key(Key::Left, ""));
+        view.input(&key(Key::Left, ""));
+        match view.input(&key(Key::Enter, "")) {
+            Want::Tell(message) => assert_eq!(message, VIEWER_DISCARD),
+            _ => panic!("the viewer told to let its changes go"),
+        }
+        view.viewer_said(r#"{"pdf":"discarded","name":"plan.pdf"}"#);
+        assert!(!view.unsaved() && view.viewer_asked.is_none());
+        view.tick();
+        assert_eq!(view.heading(), Some(0));
+        // A viewer that does not answer Don't save is not waited for long.
+        let mut view = changed_pdf();
+        view.input(&key(Key::Right, ""));
+        view.input(&key(Key::Left, ""));
+        view.input(&key(Key::Left, ""));
+        assert!(matches!(view.input(&key(Key::Enter, "")), Want::Tell(_)));
+        if let Some((_, _, since)) = view.viewer_asked.as_mut() {
+            *since -= VIEWER_DISCARDS_WITHIN;
+        }
+        view.tick();
+        assert!(view.viewer_asked.is_none() && !view.unsaved());
+        view.tick();
+        assert_eq!(view.heading(), Some(2));
+    }
+
+    #[test]
+    fn not_saved_says_why_and_the_pdf_stays_unsaved() {
+        let mut view = changed_pdf();
+        view.input(&key(Key::Escape, ""));
+        assert!(matches!(view.asking, Some((_, Then::Leave))), "back to the folder: asked");
+        assert!(matches!(view.input(&key(Key::Enter, "")), Want::Tell(_)));
+        let said = r#"{"pdf":"not-saved","name":"plan.pdf","why":"\u201cplan.pdf\u201d is read-only, so it was left as it was."}"#;
+        assert!(matches!(view.viewer_said(said), Want::Nothing));
+        let Some((notice, Then::Stay)) = &view.asking else { panic!("said why") };
+        assert_eq!(
+            notice.text,
+            "SpatiMesh's viewer could not save plan.pdf. \u{201c}plan.pdf\u{201d} is read-only, so it was left as it was. To keep the changes, save them somewhere else with Save as\u{2026} in the viewer."
+        );
+        assert_eq!(shown_rect(&view), (0, 0, 0, 0), "said in its place");
+        // Done: the viewer again, its changes still not saved.
+        assert!(matches!(view.input(&key(Key::Enter, "")), Want::Nothing));
+        assert!(view.asking.is_none() && view.unsaved());
+        assert_eq!(shown_rect(&view), (0, 120, 1440, 780));
+        // A save the viewer never answers: said after a while, and it stays.
+        view.input(&key(Key::Escape, ""));
+        view.input(&key(Key::Enter, ""));
+        if let Some((_, _, since)) = view.viewer_asked.as_mut() {
+            *since -= VIEWER_SAVES_WITHIN;
+        }
+        assert!(view.tick());
+        let Some((notice, Then::Stay)) = &view.asking else { panic!("said") };
+        assert!(notice.text.starts_with("SpatiMesh's viewer did not say within 20 seconds whether it saved plan.pdf."), "{}", notice.text);
+        view.input(&key(Key::Escape, ""));
+        assert!(view.unsaved() && view.asking.is_none());
+        // Its window gone while it saved: said, and the PDF stays.
+        view.input(&key(Key::Escape, ""));
+        view.input(&key(Key::Enter, ""));
+        view.pdf_detached();
+        assert!(view.viewer_asked.is_none() && view.take_wanted().is_none());
+        assert_eq!(view.trouble.as_deref(), Some("SpatiMesh's viewer closed before it said whether it had saved plan.pdf."));
+    }
+
+    #[test]
+    fn quitting_or_leaving_with_a_pdf_unsaved_waits_for_the_viewer() {
+        let mut view = changed_pdf();
+        view.ask_quit();
+        assert!(matches!(view.asking, Some((_, Then::Quit))));
+        assert!(matches!(view.input(&key(Key::Enter, "")), Want::Tell(_)));
+        // Asked again while it saves (Control-Q again): nothing new.
+        view.ask_quit();
+        assert!(view.asking.is_none());
+        assert!(matches!(view.viewer_said(r#"{"pdf":"saved","name":"plan.pdf"}"#), Want::Quit));
+        // Back to the folder, Don't save: at the answer.
+        let mut view = changed_pdf();
+        view.input(&key(Key::Escape, ""));
+        view.input(&key(Key::Tab, ""));
+        assert!(matches!(view.input(&key(Key::Enter, "")), Want::Tell(m) if m == VIEWER_DISCARD), "Tab from Save: round to Don't save");
+        assert!(matches!(view.viewer_said(r#"{"pdf":"discarded","name":"plan.pdf"}"#), Want::Leave));
+        // Its window gone while it let them go: on all the same.
+        let mut view = changed_pdf();
+        view.input(&key(Key::Escape, ""));
+        view.input(&key(Key::Tab, ""));
+        view.input(&key(Key::Enter, ""));
+        view.pdf_detached();
+        assert!(matches!(view.take_wanted(), Some(Want::Leave)));
+        // No viewer to tell: on at once.
+        let mut view = changed_pdf();
+        view.ask_quit();
+        view.input(&key(Key::Enter, ""));
+        assert!(matches!(view.viewer_gone(), Want::Quit));
+    }
+
+    #[test]
+    fn a_pdf_saved_while_it_is_asked_about_goes_on_at_either_answer() {
+        let mut view = changed_pdf();
+        view.input(&key(Key::Right, ""));
+        assert!(view.asking.is_some());
+        // Its changes gone meanwhile (said by the viewer as the question came up).
+        view.viewer_said(r#"{"pdf":"clean","name":"plan.pdf"}"#);
+        view.input(&key(Key::Left, ""));
+        view.input(&key(Key::Left, ""));
+        assert!(matches!(view.input(&key(Key::Enter, "")), Want::Nothing), "Don't save: nothing to tell");
+        assert!(view.viewer_asked.is_none());
+        view.tick();
+        assert_eq!(view.heading(), Some(2), "on to the next");
+    }
+
+    #[test]
+    fn a_swipe_over_a_pdf_unsaved_asks_rather_than_slides() {
+        let mut view = changed_pdf();
+        view.input(&Input::Scroll { dx: 12.0, dy: 1.0 });
+        assert!(matches!(view.asking, Some((_, Then::Slide(1)))));
+        assert!(view.carousel.resting());
+        view.input(&key(Key::Escape, ""));
+        // Saved: the swipe slides as it does over any PDF.
+        view.viewer_said(r#"{"pdf":"clean","name":"plan.pdf"}"#);
+        for _ in 0..10 {
+            view.input(&Input::Scroll { dx: 12.0, dy: 0.0 });
+        }
+        view.tick();
+        assert!(view.asking.is_none() && !view.carousel.resting());
     }
 
     /// A PDF at `path`, the second of three files, opened as SpatiLoupe opens one.

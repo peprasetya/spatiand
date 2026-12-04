@@ -1875,31 +1875,74 @@ impl Button {
 
 // --- a question ---
 
+/// What a [`Confirm`] said of an input ([`Confirm::said`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfirmSaid {
+    /// The yes, at the right: "Delete", "Save" -- or a notice's one button.
+    Yes,
+    /// The no, left of it: "Cancel"; and Escape.
+    No,
+    /// The third answer of a question that has one ([`Confirm::three`]), apart at the left: "Don't
+    /// save".
+    Other,
+}
+
 /// A question over a window, answered yes or no: "Close this tab? sleep is still running in
 /// it." The pane floats over everything, the window dimmed behind it; while it is up the
 /// application gives it all of the input. Return answers with the button lit (the yes, to
 /// begin with, or the no for [`Confirm::careful`]), Escape is no, the arrows and Tab go between
-/// the two, the pointer presses either.
+/// the buttons, the pointer presses any. A question may have a third answer ([`Confirm::three`]),
+/// and a pane that only says something has one button ([`Confirm::notice`]).
 #[derive(Debug)]
 pub struct Confirm {
     pub text: String,
     yes_label: String,
+    /// Empty for a notice, which has no no.
     no_label: String,
     yes: Button,
     no: Button,
-    on_yes: bool,
+    /// The third answer and its button ([`Confirm::three`]).
+    other: Option<(String, Button)>,
+    /// The button lit, which Return answers with.
+    lit: ConfirmSaid,
 }
 
 impl Confirm {
     pub fn new(text: impl Into<String>, yes: impl Into<String>, no: impl Into<String>) -> Confirm {
-        Confirm { text: text.into(), yes_label: yes.into(), no_label: no.into(), yes: Button::default(), no: Button::default(), on_yes: true }
+        Confirm { text: text.into(), yes_label: yes.into(), no_label: no.into(), yes: Button::default(), no: Button::default(), other: None, lit: ConfirmSaid::Yes }
     }
 
     /// A question whose yes destroys or ends something -- delete, empty, forget, remove, quit or
     /// close with work going -- which starts on the no: a Return typed on from what came before
     /// it loses nothing.
     pub fn careful(text: impl Into<String>, yes: impl Into<String>, no: impl Into<String>) -> Confirm {
-        Confirm { on_yes: false, ..Confirm::new(text, yes, no) }
+        Confirm { lit: ConfirmSaid::No, ..Confirm::new(text, yes, no) }
+    }
+
+    /// A question with a third answer, as a Mac asks before a document with changes is closed:
+    /// "Save" (the yes, lit: it loses nothing), "Cancel" (the no) beside it, and "Don't save"
+    /// (`other`) apart at the left. Read with [`Confirm::said`].
+    pub fn three(text: impl Into<String>, yes: impl Into<String>, other: impl Into<String>, no: impl Into<String>) -> Confirm {
+        Confirm { other: Some((other.into(), Button::default())), ..Confirm::new(text, yes, no) }
+    }
+
+    /// A pane that only says something -- what went wrong, say -- closed by its one button
+    /// ("Done"), by Return or by Escape: [`ConfirmSaid::Yes`] whichever.
+    pub fn notice(text: impl Into<String>, done: impl Into<String>) -> Confirm {
+        Confirm::new(text, done, "")
+    }
+
+    /// The answers, left to right.
+    fn order(&self) -> Vec<ConfirmSaid> {
+        let mut order = Vec::with_capacity(3);
+        if self.other.is_some() {
+            order.push(ConfirmSaid::Other);
+        }
+        if !self.no_label.is_empty() {
+            order.push(ConfirmSaid::No);
+        }
+        order.push(ConfirmSaid::Yes);
+        order
     }
 
     /// Drawn over `all`, the whole window.
@@ -1916,34 +1959,61 @@ impl Confirm {
         p.text_left(gl, &self.text, inner.x, inner.y, em, inner.w, theme::ink());
         let mut buttons = inner.take_bottom(Button::HEIGHT);
         let bw = |p: &mut Painter, label: &str| Button::width(p, gl, label).max(180.0);
-        let (yes_w, no_w) = (bw(p, &self.yes_label), bw(p, &self.no_label));
-        self.yes.focused = self.on_yes;
-        self.no.focused = !self.on_yes;
+        let lit = self.lit;
+        let yes_w = bw(p, &self.yes_label);
+        self.yes.focused = lit == ConfirmSaid::Yes;
         self.yes.draw(p, gl, Rect { x: buttons.right() - yes_w, w: yes_w, ..buttons }, &self.yes_label);
         buttons.w -= yes_w + 12.0;
-        self.no.draw(p, gl, Rect { x: buttons.right() - no_w, w: no_w, ..buttons }, &self.no_label);
+        if !self.no_label.is_empty() {
+            let no_w = bw(p, &self.no_label);
+            self.no.focused = lit == ConfirmSaid::No;
+            self.no.draw(p, gl, Rect { x: buttons.right() - no_w, w: no_w, ..buttons }, &self.no_label);
+            buttons.w -= no_w + 12.0;
+        }
+        if let Some((label, other)) = self.other.as_mut() {
+            let other_w = bw(p, label).min(buttons.w.max(0.0));
+            other.focused = lit == ConfirmSaid::Other;
+            other.draw(p, gl, Rect { w: other_w, ..buttons }, label);
+        }
     }
 
-    /// `Some(true)` for yes, `Some(false)` for no, `None` while it is still being asked.
-    pub fn input(&mut self, input: &Input) -> Option<bool> {
-        if let Input::Key { key, .. } = input {
+    /// What the input answered, `None` while it is still being asked.
+    pub fn said(&mut self, input: &Input) -> Option<ConfirmSaid> {
+        if let Input::Key { key, modifiers, .. } = input {
+            let order = self.order();
+            let at = order.iter().position(|a| *a == self.lit).unwrap_or(order.len() - 1);
+            let (before, after) = (order[(at + order.len() - 1) % order.len()], order[(at + 1) % order.len()]);
             match key {
-                Key::Escape => return Some(false),
+                // A notice's one button is its only answer.
+                Key::Escape => return Some(if self.no_label.is_empty() { ConfirmSaid::Yes } else { ConfirmSaid::No }),
                 // Return only: a space typed on into a terminal as the question came up is no answer.
-                Key::Enter => return Some(self.on_yes),
-                // Two buttons: either way, and Tab or Shift-Tab, is the other one.
-                Key::Left | Key::Right | Key::Up | Key::Down | Key::Tab => self.on_yes = !self.on_yes,
+                Key::Enter => return Some(self.lit),
+                // To the button beside: with two, either way is the other one.
+                Key::Left | Key::Up => self.lit = before,
+                Key::Tab if modifiers.shift => self.lit = before,
+                Key::Right | Key::Down | Key::Tab => self.lit = after,
                 _ => {}
             }
             return None;
         }
         if self.yes.input(input) {
-            return Some(true);
+            return Some(ConfirmSaid::Yes);
         }
-        if self.no.input(input) {
-            return Some(false);
+        if !self.no_label.is_empty() && self.no.input(input) {
+            return Some(ConfirmSaid::No);
+        }
+        if let Some((_, other)) = self.other.as_mut() {
+            if other.input(input) {
+                return Some(ConfirmSaid::Other);
+            }
         }
         None
+    }
+
+    /// `Some(true)` for yes, `Some(false)` for no, `None` while it is still being asked. (A third
+    /// answer is `Some(false)` here: a question with one is read with [`Confirm::said`].)
+    pub fn input(&mut self, input: &Input) -> Option<bool> {
+        self.said(input).map(|said| said == ConfirmSaid::Yes)
     }
 }
 
@@ -2072,6 +2142,38 @@ mod confirm_tests {
         assert_eq!(c.input(&key(Key::Left)), None);
         assert_eq!(c.input(&key(Key::Enter)), Some(true));
         assert_eq!(Confirm::careful("Delete it?", "Delete", "Cancel").input(&key(Key::Escape)), Some(false));
+    }
+
+    #[test]
+    fn a_question_with_a_third_answer_has_it_apart_at_the_left() {
+        let mut c = Confirm::three("Save the changes to plan.pdf?", "Save", "Don't save", "Cancel");
+        assert_eq!(c.said(&key(Key::Enter)), Some(ConfirmSaid::Yes), "Save lit: it loses nothing");
+        assert_eq!(c.said(&key(Key::Escape)), Some(ConfirmSaid::No));
+        // Left to right: Don't save, Cancel, Save -- the arrows and Tab go round them.
+        assert_eq!(c.said(&key(Key::Left)), None);
+        assert_eq!(c.said(&key(Key::Enter)), Some(ConfirmSaid::No));
+        assert_eq!(c.said(&key(Key::Left)), None);
+        assert_eq!(c.said(&key(Key::Enter)), Some(ConfirmSaid::Other));
+        assert_eq!(c.said(&key(Key::Tab)), None);
+        assert_eq!(c.said(&key(Key::Enter)), Some(ConfirmSaid::No));
+        let shift_tab = Input::Key { key: Key::Tab, text: None, modifiers: Modifiers { shift: true, ..Default::default() }, letter: None };
+        assert_eq!(c.said(&shift_tab), None);
+        assert_eq!(c.said(&key(Key::Enter)), Some(ConfirmSaid::Other));
+        assert_eq!(c.said(&key(Key::Right)), None);
+        assert_eq!(c.said(&key(Key::Right)), None);
+        assert_eq!(c.input(&key(Key::Enter)), Some(true), "round to Save");
+        // Its third answer is no yes to `input`.
+        assert_eq!(c.said(&key(Key::Right)), None);
+        assert_eq!(c.input(&key(Key::Enter)), Some(false));
+    }
+
+    #[test]
+    fn a_notice_is_closed_by_its_one_button_return_or_escape() {
+        let mut c = Confirm::notice("plan.pdf could not be saved.", "Done");
+        assert_eq!(c.said(&key(Key::Left)), None);
+        assert_eq!(c.said(&key(Key::Enter)), Some(ConfirmSaid::Yes), "nowhere else to go");
+        assert_eq!(c.said(&key(Key::Escape)), Some(ConfirmSaid::Yes));
+        assert_eq!(c.said(&key(Key::Space)), None);
     }
 
     #[test]
