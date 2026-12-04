@@ -607,11 +607,57 @@ pub struct MenuAnchor {
     /// for a moment after the shell has already moved on -- without it, closing is a hard cut,
     /// which in a 3D space reads as a glitch rather than as a dismissal.
     closing: Option<(Mode, std::time::Instant)>,
+    /// How far the launcher's bubbles are raised above where the menu is pinned, in radians:
+    /// nothing, but with the on-screen keyboard up (`MenuAnchor::keys`).
+    lift: f32,
+    /// How far a card is raised above where the menu is pinned, in radians: nothing, but for
+    /// the launcher's "Nothing here is called that" with the on-screen keyboard up, which
+    /// would lie over the keyboard's top rows -- Backspace among them, the way out of it.
+    card_lift: f32,
 }
+
+/// With the on-screen keyboard up, how far above where the launcher is pinned its lowest row of
+/// bubbles is, in degrees: that row and the keyboard under it are then about the middle of what
+/// the wearer was looking at as the launcher opened.
+const LAUNCHER_ROW_OVER_KEYS_DEG: f32 = 5.0;
+/// And its card, when nothing is called what was typed: clear of the keyboard's top edge.
+const LAUNCHER_CARD_OVER_KEYS_DEG: f32 = 4.5;
 
 impl MenuAnchor {
     pub fn new() -> Self {
-        Self { yaw: 0.0, pitch: 0.0, held_for: None, since: std::time::Instant::now(), closing: None }
+        Self { yaw: 0.0, pitch: 0.0, held_for: None, since: std::time::Instant::now(), closing: None, lift: 0.0, card_lift: 0.0 }
+    }
+
+    /// The launcher with the on-screen keyboard up (`keys`) has **its lowest row in one place,
+    /// just over the keyboard**, and its other rows above that one -- where without the keyboard
+    /// its rows are about the middle. The keyboard is put under the launcher then
+    /// (`Scene::keyboard_under_launcher`) and has to stay where it is while it is typed on,
+    /// though every letter typed changes how many rows there are: so it is the rows that move,
+    /// and what is left of them as the list narrows comes down to the keys, where the wearer is
+    /// looking. Told once a frame (`Scene::sync_apps`).
+    pub fn keys(&mut self, shell: &Shell, keys: bool) {
+        use spatiand_shell::launcher::{COLUMNS, ROW_SPACING_DEG};
+        let launcher = shell.launcher();
+        self.card_lift = if keys && shell.mode() == Mode::Launcher && launcher.is_empty() { LAUNCHER_CARD_OVER_KEYS_DEG.to_radians() } else { 0.0 };
+        self.lift = if keys && shell.mode() == Mode::Launcher && !launcher.is_empty() {
+            let rows = launcher.visible().len().div_ceil(COLUMNS).max(1);
+            ((rows as f32 - 1.0) * 0.5 * ROW_SPACING_DEG + LAUNCHER_ROW_OVER_KEYS_DEG).to_radians()
+        } else if self.held_for.is_some() {
+            0.0
+        } else {
+            // Closing: the bubbles leave from where they were.
+            self.lift
+        };
+    }
+
+    /// The frame the launcher's bubbles are laid out in: the menu's, raised by [`Self::keys`].
+    fn grid_quat(&self) -> Quat {
+        self.pinned() * Quat::from_rotation_y(-self.lift)
+    }
+
+    /// Where the menu is pinned, as a frame: turned to its yaw, then tipped up to its pitch.
+    fn pinned(&self) -> Quat {
+        Quat::from_rotation_z(self.yaw) * Quat::from_rotation_y(-self.pitch)
     }
 
     /// Pin `mode`'s menu to where `head` is facing, unless it is pinned already.
@@ -659,19 +705,19 @@ impl MenuAnchor {
     /// The menu's frame: turned to the anchor's yaw, then tipped up to its pitch. See
     /// `Scene::anchor_quat`.
     fn quat(&self) -> Quat {
-        Quat::from_rotation_z(self.yaw) * Quat::from_rotation_y(-self.pitch)
+        self.pinned() * Quat::from_rotation_y(-self.card_lift)
     }
 
     /// Where the eyes are when facing the anchor. See `Scene::menu_origin`.
     fn origin(&self) -> Vec3 {
         let cfg = spatiand_render::StereoConfig::default();
-        self.quat() * Vec3::new(cfg.neck_forward_m as f32, 0.0, cfg.neck_up_m as f32)
+        self.pinned() * Vec3::new(cfg.neck_forward_m as f32, 0.0, cfg.neck_up_m as f32)
     }
 
     /// A bubble of the launcher as a ray meets it: the square its disc is drawn in, where it
     /// settles once arrived.
     fn bubble_disc(&self, placement: &spatiand_shell::launcher::BubblePlacement) -> Quad {
-        let orientation = self.quat() * Quat::from_rotation_z(placement.yaw) * Quat::from_rotation_y(-placement.pitch);
+        let orientation = self.grid_quat() * Quat::from_rotation_z(placement.yaw) * Quat::from_rotation_y(-placement.pitch);
         let centre = self.origin() + orientation * Vec3::X * placement.radius;
         let size = (BUBBLE_DIAMETER_M * placement.scale) as f64;
         Quad { centre: centre.as_dvec3(), orientation: orientation.as_dquat(), width: size, height: size, bend: None }
@@ -1087,12 +1133,16 @@ impl Scene {
         renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
         text: &mut TextRenderer,
         shell: &Shell,
+        keys: bool,
         px_per_degree: f32,
     ) -> Result<(), String> {
         self.receive_icons(renderer);
         // Once a frame, in every room loop, with the shell as it now is: the one place that
         // cannot miss a menu that closed without a word (`MenuAnchor::follow`).
         self.anchor.follow(shell.mode());
+        // And with whether the on-screen keyboard is up (`keys`): the launcher's rows are then
+        // over it (`MenuAnchor::keys`).
+        self.anchor.keys(shell, keys);
         // Whatever the launcher is currently showing: groups at the top level, applications
         // inside one. Both are bubbles with a name and an icon, so the rest is identical.
         let launcher = shell.launcher();
@@ -1589,6 +1639,10 @@ impl Scene {
     ) -> (Vec3, Quat, f32, f32) {
         let outer_aspect = spatiand_shell::keyboard::outer_aspect() as f32;
 
+        if self.anchor.held_for() == Some(Mode::Launcher) {
+            return self.keyboard_under_launcher(outer_aspect, fov, scale);
+        }
+
         let Some(window) = focus else {
             return self.floating_keyboard(outer_aspect, orientation, fov, scale);
         };
@@ -1621,6 +1675,36 @@ impl Scene {
         let o = placement.orientation();
         let facing = Quat::from_xyzw(o.x as f32, o.y as f32, o.z as f32, o.w as f32);
         (placement.position().as_vec3(), facing, width, height)
+    }
+
+    /// The keyboard while the launcher is open: **at the bottom of the launcher**, under its
+    /// bubbles, in the launcher's own frame and at its distance -- not under whichever window
+    /// has focus, which may be anywhere. What is typed on it narrows the bubbles
+    /// (`input_map::keyboard_takes_pointer`), and with the keyboard under a window low in the
+    /// room the launcher sat above the view while its keys were pressed: the narrowing could not
+    /// be seen without looking up (the owner, 2026-12-04: "when the virtual keyboard open, and
+    /// the app menu called, put the keyboard at the bottom of the app menu container").
+    ///
+    /// In one place however many rows of bubbles there are, which changes with every letter:
+    /// keys that moved as they were pressed could not be pressed. The rows are laid out up from
+    /// it instead (`MenuAnchor::keys`). It goes back under its window when the launcher closes.
+    fn keyboard_under_launcher(&self, aspect: f32, fov: (f64, f64), scale: f32) -> (Vec3, Quat, f32, f32) {
+        let radius = spatiand_shell::launcher::ARC_RADIUS_M;
+        let (fit, _) = fit_to_fov(aspect, fov.0, fov.1 * 0.5, radius);
+        let width = (fit * scale).min(fit * spatiand_shell::keyboard::MAX_SCALE);
+        let height = width / aspect;
+        // Under the lowest row: its bubble at its largest (the one the cursor is on) and the
+        // name under it, as `draw_launcher` hangs them.
+        let under_bubble = (BUBBLE_DIAMETER_M * 0.5 * 1.18 + 0.022 + 0.022 * 0.75) / radius;
+        let drop = under_bubble + KEYBOARD_GAP + height * 0.5 / radius - LAUNCHER_ROW_OVER_KEYS_DEG.to_radians();
+        // Never past straight down, where it would face away: a launcher opened looking at the
+        // floor keeps its keyboard just short of underfoot.
+        let (_, pitch) = self.anchor.direction();
+        let drop = drop.min((pitch + 80f32.to_radians()).max(0.0));
+        // Positive about +Y pitches down in this frame (see `floating_keyboard`).
+        let facing = self.anchor.pinned() * Quat::from_rotation_y(drop);
+        let centre = self.menu_origin() + facing * Vec3::X * radius;
+        (centre, facing, width, height)
     }
 
     /// The keyboard with no window to hang from: just under the eye line, body-locked.
@@ -3467,7 +3551,7 @@ impl Scene {
             // The grid's own yaw and pitch are offsets from the anchor, laid out in the anchor's
             // frame -- so a launcher opened looking up is the same grid, tipped, rather than
             // one pinched together as its columns converge towards the zenith.
-            let orientation = self.anchor_quat()
+            let orientation = self.anchor.grid_quat()
                 * Quat::from_rotation_z(placement.yaw)
                 * Quat::from_rotation_y(-placement.pitch);
             let centre = self.menu_origin() + orientation * Vec3::X * placement.radius;
@@ -3512,7 +3596,7 @@ impl Scene {
             let side = (COLUMN_SPACING_DEG_LOCAL * 2.2).to_radians();
             for page in 0..pages {
                 let offset = page as f32 - (pages as f32 - 1.0) * 0.5;
-                let orientation = self.anchor_quat()
+                let orientation = self.anchor.grid_quat()
                     * Quat::from_rotation_z(-side)
                     * Quat::from_rotation_y(offset * spacing);
                 let centre = self.menu_origin()
@@ -3535,7 +3619,7 @@ impl Scene {
             let Some(label) = index.checked_sub(self.apps_page_start).and_then(|i| self.app_labels.get(i)) else {
                 continue;
             };
-            let orientation = self.anchor_quat()
+            let orientation = self.anchor.grid_quat()
                 * Quat::from_rotation_z(placement.yaw)
                 * Quat::from_rotation_y(-placement.pitch);
             // Clear of the glass even when the bubble is the focused one and 18% larger --
@@ -3575,7 +3659,7 @@ impl Scene {
         if let Some(caption) = self.launcher_caption {
             let rows = launcher.visible().len().div_ceil(spatiand_shell::launcher::COLUMNS).max(1);
             let top = (rows as f32 - 1.0) * 0.5 * spatiand_shell::launcher::ROW_SPACING_DEG;
-            let orientation = self.anchor_quat() * Quat::from_rotation_y(-(top + 3.9).to_radians());
+            let orientation = self.anchor.grid_quat() * Quat::from_rotation_y(-(top + 3.9).to_radians());
             let centre = self.menu_origin() + orientation * Vec3::X * spatiand_shell::launcher::ARC_RADIUS_M;
             let height = 0.030f32;
             let width = height * caption.aspect.max(0.01);
@@ -5234,6 +5318,35 @@ mod tests {
         frame(&mut shell, &mut anchor, Intent::ToggleHud, facing(170.0));
         assert_eq!(anchor.held_for(), None);
         assert!(anchor.closing.is_some());
+    }
+
+    #[test]
+    fn with_the_keyboard_up_the_launchers_lowest_row_stays_over_it_however_many_rows_there_are() {
+        use spatiand_shell::Intent;
+        let app = |i: usize| spatiand_shell::AppEntry { name: format!("App{i:02}"), exec: String::new(), icon: None, categories: vec![] };
+        let lowest = |apps: usize, keys: bool| {
+            let mut shell = Shell::new((0..apps).map(app).collect(), spatiand_shell::DesktopPanels::ALL, true);
+            shell.handle(Intent::ToggleLauncher);
+            // Into this machine's applications, if the launcher opened on the machines.
+            if shell.launcher().len() != apps {
+                shell.handle(Intent::Navigate(spatiand_shell::NavDirection::Right));
+                shell.handle(Intent::Accept);
+            }
+            assert_eq!(shell.launcher().len(), apps);
+            let mut anchor = MenuAnchor::new();
+            anchor.pin(Mode::Launcher, glam::DQuat::IDENTITY);
+            anchor.keys(&shell, keys);
+            let origin = anchor.origin().as_dvec3();
+            shell.launcher().placements().into_iter().map(|(_, p)| (anchor.bubble_disc(&p).centre - origin).normalize().z).fold(f64::MAX, f64::min)
+        };
+        // One row, two and three: the lowest is where it was, 5 degrees above where it is pinned.
+        let (one, two, three) = (lowest(3, true), lowest(7, true), lowest(11, true));
+        // (To a tenth of a degree: a bubble off to the side of a raised row is a hair lower.)
+        assert!((one - two).abs() < 2e-3 && (one - three).abs() < 2e-3, "{one} {two} {three}");
+        assert!((one.asin().to_degrees() - 5.0).abs() < 0.2, "{}", one.asin().to_degrees());
+        // Without the keyboard the rows are about the middle, as before.
+        assert!(lowest(3, false).abs() < 1e-4);
+        assert!((lowest(11, false).asin().to_degrees() + 7.0).abs() < 0.2);
     }
 
     #[test]

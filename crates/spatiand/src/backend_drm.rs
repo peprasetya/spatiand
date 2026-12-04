@@ -371,6 +371,8 @@ pub fn run(
     // worked out after this frame's shell events have already been handled, because it needs
     // this frame's head pose. One frame late is a click nobody can feel.
     let mut pointed_events: Vec<ShellEvent> = Vec::new();
+    // A mouse wheel's turn short of a row of an open menu (`input_map::wheel_in_menu`).
+    let mut mouse_menu_wheel = 0.0f32;
     // The left thumb turning an open menu's list, and how much of its travel, in pad units, is
     // a row. See where it is used.
     const MENU_SCROLL_STEP: f32 = 0.16;
@@ -2285,7 +2287,7 @@ pub fn run(
                 }
                 debug_assert!(keyboard_hover.len() <= 2, "at most one key per pad");
             }
-            scene.sync_apps(&mut renderer, &mut text, &shell, ppd)?;
+            scene.sync_apps(&mut renderer, &mut text, &shell, keyboard.open, ppd)?;
             // The layout editor is a card like any menu, with the controller picture beside it.
             // Anything that took the shell elsewhere mid-edit -- STEAM, say -- closes it, which
             // is also when its changes are saved.
@@ -2837,6 +2839,13 @@ pub fn run(
             if shell.menu_is_open() {
                 // The page's share still owed is not sent once a menu has the wheel.
                 left_spread.forget();
+                // A mouse's wheel, or two fingers on a trackpad, turns the list too, a row for a
+                // notch and a half, as on the Mac and the Beam Pro (`input_map::wheel_in_menu`).
+                for event in &mouse_events {
+                    if let crate::desk::DeskEvent::Scroll { dy, .. } = *event {
+                        crate::input_map::wheel_in_menu(&mut shell, &mut mouse_menu_wheel, (-dy / 15.0) as f32, &mut pointed_events);
+                    }
+                }
                 let pad = deck_input.as_ref().map(|p| p.left_pad).unwrap_or_default();
                 let scroll = left_scroll.update(&pad);
                 let steps = menu_turn.update(scroll, &pad, std::time::Instant::now());
@@ -2847,6 +2856,7 @@ pub fn run(
                 }
             } else {
                 menu_turn.forget();
+                mouse_menu_wheel = 0.0;
                 menu_pad_was = None;
                 if pointers.drag.is_some() {
                     left_scroll.forget();

@@ -1253,12 +1253,12 @@ pub fn run(
     }
     scene.set_projection(projection);
     let ppd = TextRenderer::px_per_degree(stereo.per_eye.0, stereo.h_fov_deg);
-    scene.sync_apps(&mut renderer, &mut text, &shell, ppd)?;
+    scene.sync_apps(&mut renderer, &mut text, &shell, keyboard.open, ppd)?;
     // Icons load on a thread of their own and arrive a frame or two after they are asked for.
     // A snapshot is the only frame there is, so it waits for them rather than drawing initials
     // where they go -- which would be a picture of something the session never looks like.
     scene.wait_for_icons(&mut renderer, std::time::Duration::from_secs(10));
-    scene.sync_apps(&mut renderer, &mut text, &shell, ppd)?;
+    scene.sync_apps(&mut renderer, &mut text, &shell, keyboard.open, ppd)?;
     // `SPATIAND_PIN_ALL=hover` also draws every window as if it were being pointed at, which is
     // the only way to see a pinned window's buttons without a hand to point with.
     let hovering = std::env::var(crate::pip::PIN_ALL_ENV).as_deref() == Ok("hover");
@@ -2401,7 +2401,7 @@ impl Session {
         if room.keyboard.open {
             room.scene.sync_keyboard(room.renderer, room.text, room.keyboard, ppd)?;
         }
-        room.scene.sync_apps(room.renderer, room.text, room.shell, ppd)?;
+        room.scene.sync_apps(room.renderer, room.text, room.shell, room.keyboard.open, ppd)?;
         room.scene.set_compact_card(false);
         let model = crate::menu::model(room.shell);
         room.scene.sync_menu(room.renderer, room.text, model.as_ref(), ppd, self.fov())?;

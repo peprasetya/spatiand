@@ -538,7 +538,7 @@ pub fn run(
             renderer.with_context(|gl| unsafe { scene.set_sky(gl, image) })?;
             log::info!("environment now {}", environments.describe());
         }
-        scene.sync_apps(renderer, &mut text, &shell, ppd)?;
+        scene.sync_apps(renderer, &mut text, &shell, keyboard.open, ppd)?;
         scene.sync_menu(
             renderer,
             &mut text,

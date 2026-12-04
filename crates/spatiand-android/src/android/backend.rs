@@ -1256,7 +1256,7 @@ pub fn run(
                     scene.sync_key_cap(&mut renderer, &mut text, &keyboard, key, crate::keyboard_face::Lift::Press)?;
                 }
             }
-            scene.sync_apps(&mut renderer, &mut text, &shell, ppd)?;
+            scene.sync_apps(&mut renderer, &mut text, &shell, keyboard.open, ppd)?;
             if shell.mode() != Mode::Controller && controls.editor_open() {
                 controls.close_editor();
             }
