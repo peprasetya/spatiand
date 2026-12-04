@@ -235,8 +235,8 @@ enum Choice {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Said {
     Nothing,
-    /// The `.srt` beside the film.
-    Beside,
+    /// One of the `.srt` files beside the film, by its place in `Playing::besides`.
+    Beside(usize),
     /// One of the film's own tracks.
     Track(usize),
 }
@@ -304,7 +304,8 @@ pub struct Playing {
     seeking: bool,
     /// Something changed that the next picture must show.
     pub dirty: bool,
-    /// The subtitles from a file beside the film, if there is one.
+    /// The `.srt` files beside the film (`besides`), and the subtitles of the one last chosen.
+    besides: Vec<Beside>,
     beside: Vec<Cue>,
     said: Said,
     /// How much later than the film says the subtitles are shown.
@@ -319,15 +320,43 @@ pub struct Playing {
     lens: lens::Lens,
 }
 
-/// The `.srt` that goes with a film on this machine: the one with its name, or with its
-/// name and a language after it (`Film.en.srt`, `Film.pt-BR.forced.srt`).
-fn beside(path: &std::path::Path) -> Vec<Cue> {
+/// An `.srt` file beside a film: what it is called in the menu, by the words after the film's
+/// name in its own (`Film.en.srt` is "en"), and where it is.
+#[derive(Debug, Clone, PartialEq)]
+struct Beside {
+    label: String,
+    path: std::path::PathBuf,
+}
+
+/// The `.srt` files that go with a film on this machine: the one with its name, and those with
+/// its name and a language after it (`Film.en.srt`, `Film.pt-BR.forced.srt`), each a choice of
+/// its own -- the plainest name first, the one shown to begin with. Only the first was ever
+/// used: a film with English and Indonesian beside it offered whichever name was shorter.
+fn besides(path: &std::path::Path) -> Vec<Beside> {
     let (Some(folder), Some(stem)) = (path.parent(), path.file_stem().and_then(|s| s.to_str())) else { return Vec::new() };
     let Ok(entries) = std::fs::read_dir(folder) else { return Vec::new() };
-    let mut found: Vec<std::path::PathBuf> = entries.flatten().map(|entry| entry.path()).filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| goes_with(stem, n))).collect();
-    // The plainest name first: `Film.srt` before `Film.fr.srt`.
-    found.sort_by_key(|p| p.as_os_str().len());
-    found.first().and_then(|p| std::fs::read(p).ok()).map(|bytes| subs::srt(&subs::text_of(&bytes))).unwrap_or_default()
+    let mut found: Vec<(String, std::path::PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| Some((entry.file_name().to_str()?.to_string(), entry.path())))
+        .filter(|(name, _)| goes_with(stem, name))
+        .collect();
+    found.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.cmp(&b.0)));
+    found
+        .into_iter()
+        .map(|(name, path)| {
+            let tag = &name[stem.len()..name.len() - 4];
+            let label = match tag.strip_prefix('.') {
+                Some(tag) => format!("{tag} \u{b7} beside the film"),
+                None => "Beside the film".to_string(),
+            };
+            Beside { label, path }
+        })
+        .collect()
+}
+
+/// The subtitles in an `.srt` file, none if it cannot be read.
+fn read_srt(path: &std::path::Path) -> Vec<Cue> {
+    std::fs::read(path).map(|bytes| subs::srt(&subs::text_of(&bytes))).unwrap_or_default()
 }
 
 /// Whether the file `name` is subtitles for a film whose name without its ending is `stem`:
@@ -372,8 +401,9 @@ impl Playing {
         let layout = said.map_or(named, |said| VideoLayout { projection: named.projection, ..said });
         let swapped = info.eyes_swapped;
         let name = title;
-        let beside = play.path.as_deref().map(beside).unwrap_or_default();
-        let said = if beside.is_empty() { Said::Nothing } else { Said::Beside };
+        let besides = play.path.as_deref().map(besides).unwrap_or_default();
+        let beside = besides.first().map(|first| read_srt(&first.path)).unwrap_or_default();
+        let said = if beside.is_empty() { Said::Nothing } else { Said::Beside(0) };
         log::info!("{name}: taken to be {:?}, {:?}, {:?}", layout.projection, layout.stereo, layout.packing);
         Ok(Playing {
             name: name.to_string(),
@@ -414,6 +444,7 @@ impl Playing {
             bar: Rect::default(),
             seeking: false,
             dirty: true,
+            besides,
             beside,
             said,
             words_late: 0.0,
@@ -852,7 +883,7 @@ impl Playing {
         let at = self.player.position() - self.words_late;
         match self.said {
             Said::Nothing => Vec::new(),
-            Said::Beside => subs::at(&self.beside, at).cloned().map(Arc::new).map(|cue| {
+            Said::Beside(_) => subs::at(&self.beside, at).cloned().map(Arc::new).map(|cue| {
                 // The same cue is the same thing each time it is asked for, or every picture
                 // would look like a new subtitle.
                 match self.words_shown.first() {
@@ -992,11 +1023,11 @@ impl Playing {
         }
         let offset = |seconds: f64| if seconds == 0.0 { "in step".to_string() } else { format!("{seconds:+.2} s") };
         let tracks = &self.player.info().subtitles;
-        if !tracks.is_empty() || !self.beside.is_empty() {
+        if !tracks.is_empty() || !self.besides.is_empty() {
             rows.push((Row::heading("Subtitles"), None));
             rows.push((Row::with("None", mark(self.said == Said::Nothing)), Some(Choice::Words(Said::Nothing))));
-            if !self.beside.is_empty() {
-                rows.push((Row::with("From the file beside the film", mark(self.said == Said::Beside)), Some(Choice::Words(Said::Beside))));
+            for (index, beside) in self.besides.iter().enumerate() {
+                rows.push((Row::with(beside.label.clone(), mark(self.said == Said::Beside(index))), Some(Choice::Words(Said::Beside(index)))));
             }
             for (index, track) in tracks.iter().enumerate() {
                 let what = track.title.clone().or(track.language.clone()).unwrap_or_else(|| format!("Track {}", index + 1));
@@ -1030,6 +1061,11 @@ impl Playing {
             Choice::Swap => self.swapped = !self.swapped,
             Choice::Sound(index) => self.player.set_audio(index),
             Choice::Words(said) => {
+                if let Said::Beside(index) = said {
+                    if self.said != said {
+                        self.beside = self.besides.get(index).map(|beside| read_srt(&beside.path)).unwrap_or_default();
+                    }
+                }
                 self.said = said;
                 self.player.set_subtitle(match said {
                     Said::Track(index) => Some(index),
@@ -1379,6 +1415,23 @@ mod tests {
         // A short one's bar moves on within a second.
         assert_ne!(face(5.2, 20.0, false), face(5.25, 20.0, false));
         assert_eq!(face(3.0, 0.0, false), (String::from("0:03"), 0));
+    }
+
+    /// Every `.srt` beside a film is offered, each by the words after the film's name, the
+    /// plainest first; none of another film's.
+    #[test]
+    fn every_subtitle_file_beside_a_film_is_offered() {
+        let dir = std::env::temp_dir().join(format!("spatireel-besides-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["Film.mkv", "Film.srt", "Film.id.srt", "Film.en.srt", "Film.en.sdh.srt", "Film 2.srt", "Other.en.srt"] {
+            std::fs::write(dir.join(name), format!("1\n00:00:01,000 --> 00:00:02,000\n{name}\n")).unwrap();
+        }
+        let found = besides(&dir.join("Film.mkv"));
+        let labels: Vec<&str> = found.iter().map(|b| b.label.as_str()).collect();
+        assert_eq!(labels, ["Beside the film", "en \u{b7} beside the film", "id \u{b7} beside the film", "en.sdh \u{b7} beside the film"]);
+        // Each is its own file's words.
+        assert_eq!(read_srt(&found[2].path)[0].words, Words::Text("Film.id.srt".into()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
