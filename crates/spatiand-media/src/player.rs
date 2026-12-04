@@ -1079,11 +1079,18 @@ impl Player {
 
     /// Play another of the file's sound tracks, by its place in [`Info::audio`].
     pub fn set_audio(&mut self, index: usize) {
-        let Some(track) = self.info.audio.get(index) else { return };
+        let Some(track) = self.info.audio.get(index).cloned() else { return };
+        // From where the film is -- asked before its voice is made again, which has heard nothing.
+        let now = self.position();
+        // Its own channels, where it has others than the track before.
+        if let Some(sound) = self.shared.sound.as_ref() {
+            if let Err(e) = sound.reshape(track.channels) {
+                log::warn!("the track's sound would not open with its {} channels: {e}", track.channels);
+            }
+        }
         self.info.audio_playing = Some(index);
         self.shared.audio_stream.store(track.stream as u64, Ordering::Relaxed);
-        // From where the film is: the new track's packets from here on are what is wanted.
-        let now = self.position();
+        // The new track's packets from there on are what is wanted.
         self.seek(now);
     }
 
@@ -2073,22 +2080,31 @@ fn decode_sound(streams: Vec<SendPointer<ffi::AVStream>>, start: f64, shared: Ar
         // What the resampler was made for: a track may change its mind part way through.
         let mut made_for = (0, 0, 0);
         let mut serial = shared.serial.load(Ordering::Relaxed);
-        let (rate, channels) = (sound.rate() as c_int, sound.channels() as c_int);
-        let mut stretch = crate::stretch::Stretch::new(rate as u32, channels as u16);
+        let (mut rate, mut channels) = (0, 0);
+        let mut stretch = crate::stretch::Stretch::new(48_000, 2);
         // The film's time of the next sound the stretcher gives, while it is in use.
         let mut stretched_to: Option<f64> = None;
         let mut to: ffi::AVChannelLayout = std::mem::zeroed();
-        // The height layouts by name: for ten and twelve channels FFmpeg's own guess is not
-        // the order the room's sink names them in.
-        let named = match channels {
-            10 => Some(c"5.1.4"),
-            12 => Some(c"7.1.4"),
-            _ => None,
-        };
-        if named.map_or(true, |name| ffi::av_channel_layout_from_string(&mut to, name.as_ptr()) < 0) {
-            ffi::av_channel_layout_default(&mut to, channels);
-        }
         while !shared.stop.load(Ordering::Relaxed) {
+            // What the voice takes, which a track of other channels chosen changes
+            // (`Sound::reshape`): the resampler and the stretcher made for it again.
+            if (sound.rate() as c_int, sound.channels() as c_int) != (rate, channels) {
+                (rate, channels) = (sound.rate() as c_int, sound.channels() as c_int);
+                stretch = crate::stretch::Stretch::new(rate as u32, channels as u16);
+                stretched_to = None;
+                ffi::swr_free(&mut resampler);
+                ffi::av_channel_layout_uninit(&mut to);
+                // The height layouts by name: for ten and twelve channels FFmpeg's own guess is
+                // not the order the room's sink names them in.
+                let named = match channels {
+                    10 => Some(c"5.1.4"),
+                    12 => Some(c"7.1.4"),
+                    _ => None,
+                };
+                if named.map_or(true, |name| ffi::av_channel_layout_from_string(&mut to, name.as_ptr()) < 0) {
+                    ffi::av_channel_layout_default(&mut to, channels);
+                }
+            }
             let Ok((packet, packet_serial)) = shared.audio.pop() else { continue };
             if packet_serial != shared.serial.load(Ordering::Relaxed) {
                 continue;
@@ -2188,7 +2204,7 @@ fn decode_sound(streams: Vec<SendPointer<ffi::AVStream>>, start: f64, shared: Ar
                     }
                     (out, at)
                 };
-                let block = Block { samples, time, serial };
+                let block = Block { samples, channels: channels as u16, time, serial };
                 while !sound.offer(&block) {
                     if shared.stop.load(Ordering::Relaxed) || serial != shared.serial.load(Ordering::Relaxed) {
                         break;
@@ -2592,6 +2608,47 @@ mod tests {
         // chosen; and 3.6 s earlier, between its second line and its third.
         assert_eq!(said(at - 3.5), words("one"), "at {at:.2} s, 3.5 s later");
         assert!(said(at + 3.6).is_empty(), "at {at:.2} s, 3.6 s earlier");
+        let _ = std::fs::remove_dir_all(film.parent().unwrap());
+    }
+
+    /// A sound track chosen with more channels than the one before is heard with all of them:
+    /// its voice is made again for them. It kept the first track's two, and a 5.1 track was
+    /// mixed down to the front pair.
+    #[test]
+    fn a_track_of_more_channels_is_heard_with_all_of_them() {
+        let Some(film) = made("tracks", "tracks.mka", &[
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=6", "-f", "lavfi", "-i", "sine=frequency=220:duration=6",
+            "-filter_complex", "[0]aformat=channel_layouts=stereo[a];[1]aformat=channel_layouts=5.1[b]",
+            "-map", "[a]", "-map", "[b]", "-c:a", "flac",
+        ]) else { return };
+        let mut player = open(&film, Heard::Unpulled);
+        let channels = |player: &Player| player.shared.sound.as_ref().map(|s| s.channels());
+        assert_eq!(player.info().audio.iter().map(|t| t.channels).collect::<Vec<_>>(), [2, 6]);
+        assert_eq!(channels(&player), Some(2));
+        // A second in, as the wearer chooses it from the menu.
+        let sound = player.shared.sound.clone().unwrap();
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(1) {
+            sound.pull(0.01, Instant::now());
+            player.picture();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let before = player.position();
+        player.set_audio(1);
+        assert_eq!(channels(&player), Some(6));
+        assert!((player.position() - before).abs() < 0.1, "moved from {before:.2} s to {:.2} s", player.position());
+        // And its sound comes, six channels a frame, to be heard.
+        let sound = player.shared.sound.clone().unwrap();
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_millis(1500) {
+            sound.pull(0.01, Instant::now());
+            player.picture();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let at = player.position();
+        assert!(at > before + 1.0, "at {at:.2} s after a second and a half of the 5.1 track from {before:.2} s");
+        player.set_audio(0);
+        assert_eq!(channels(&player), Some(2));
         let _ = std::fs::remove_dir_all(film.parent().unwrap());
     }
 

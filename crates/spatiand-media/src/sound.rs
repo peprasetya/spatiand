@@ -21,6 +21,8 @@ const AHEAD: f64 = 0.35;
 /// Samples for every channel in turn, and when in the film the first of them is.
 pub(crate) struct Block {
     pub samples: Vec<f32>,
+    /// How many channels `samples` has, which must be the voice's.
+    pub channels: u16,
     /// Not a number, for a block whose packet did not say.
     pub time: f64,
     pub serial: u64,
@@ -63,7 +65,9 @@ struct Inner {
 }
 
 pub(crate) struct Sound {
-    inner: std::sync::Arc<Inner>,
+    /// Its voice in the mix: made again, of another count of channels, when a track of another
+    /// count is chosen (`Sound::reshape`).
+    inner: Mutex<std::sync::Arc<Inner>>,
     /// The output it is mixed into, with whatever else shares it.
     bus: std::sync::Arc<Bus>,
 }
@@ -241,14 +245,62 @@ impl Sound {
         })
     }
 
+    /// The voice, as it is now.
+    fn voice(&self) -> std::sync::Arc<Inner> {
+        self.inner.lock().unwrap().clone()
+    }
+
+    /// Made for a track of `wanted` channels, where it was made for another count: its voice
+    /// made again, and the output opened again if it now needs more channels (or fewer) -- as
+    /// [`Sound::open_in`] makes them. Into the machine's own device the voice has the device's
+    /// channels whatever the track's, and nothing changes. What was waiting is dropped: a track
+    /// is changed with a seek. A track of six channels chosen after one of two was mixed down to
+    /// the first one's two, its centre (the dialogue) and its rears heard from the front pair.
+    pub(crate) fn reshape(&self, wanted: u16) -> Result<(), String> {
+        let own = crate::audio::nearest_placeable(wanted.max(1));
+        let old = self.voice();
+        let bus = &self.bus;
+        let mut out = bus.out.lock().unwrap();
+        if old.channels == own || matches!(&*out, Some((going, _, _)) if going.is_device()) {
+            return Ok(());
+        }
+        let others: Vec<u16> = bus.voices.lock().unwrap().iter().filter(|v| !std::sync::Arc::ptr_eq(v, &old)).map(|v| v.channels).collect();
+        let needed = covering(others.into_iter().chain([own]));
+        // A test's voice has no output to open again.
+        if out.is_some() {
+            let fits = matches!(&*out, Some((_, _, channels)) if *channels == needed) && !bus.dead.load(Ordering::Relaxed);
+            if !fits {
+                *out = None;
+                bus.dead.store(false, Ordering::Relaxed);
+                let opened = Sound::open_output(bus, needed)?;
+                for voice in bus.voices.lock().unwrap().iter() {
+                    voice.dead.store(false, Ordering::Relaxed);
+                }
+                *out = Some(opened);
+            }
+        }
+        let rate = out.as_ref().map_or(old.rate, |(_, rate, _)| *rate);
+        let new = Sound::inner(rate, own);
+        new.volume.store(old.volume.load(Ordering::Relaxed), Ordering::Relaxed);
+        new.speed.store(old.speed.load(Ordering::Relaxed), Ordering::Relaxed);
+        new.paused.store(old.paused.load(Ordering::Relaxed), Ordering::Relaxed);
+        {
+            let mut voices = bus.voices.lock().unwrap();
+            voices.retain(|v| !std::sync::Arc::ptr_eq(v, &old));
+            voices.push(new.clone());
+        }
+        *self.inner.lock().unwrap() = new;
+        Ok(())
+    }
+
     pub(crate) fn set_speed(&self, speed: f32) {
         // From where the film is now, at the new pace.
         let now = self.time_now();
-        if let (Some(heard), Some(now)) = (self.inner.heard.lock().unwrap().as_mut(), now) {
+        if let (Some(heard), Some(now)) = (self.voice().heard.lock().unwrap().as_mut(), now) {
             heard.time = now;
             heard.at = Instant::now();
         }
-        self.inner.speed.store(speed.to_bits(), Ordering::Relaxed);
+        self.voice().speed.store(speed.to_bits(), Ordering::Relaxed);
     }
 
     /// A sound for a track of `wanted` channels, mixed into `group`'s output -- opened now if
@@ -281,7 +333,7 @@ impl Sound {
         let inner = Sound::inner(rate, own);
         bus.voices.lock().unwrap().push(inner.clone());
         drop(out);
-        Ok(Sound { inner, bus })
+        Ok(Sound { inner: Mutex::new(inner), bus })
     }
 
     /// The output itself, for `channels` channels: the room's, or the machine's if there is
@@ -474,14 +526,14 @@ impl Sound {
         let bus = std::sync::Arc::new(Bus::default());
         let inner = Sound::inner(48_000, crate::audio::nearest_placeable(wanted.max(1)));
         bus.voices.lock().unwrap().push(inner.clone());
-        Sound { inner, bus }
+        Sound { inner: Mutex::new(inner), bus }
     }
 
     /// Hear `seconds` of what is waiting, as an output's call does, heard from `at`.
     #[cfg(test)]
     pub(crate) fn pull(&self, seconds: f64, at: Instant) {
-        let mut out = vec![0f32; (seconds * self.inner.rate as f64) as usize * self.inner.channels as usize];
-        self.inner.fill(&mut out, at);
+        let mut out = vec![0f32; (seconds * self.voice().rate as f64) as usize * self.voice().channels as usize];
+        self.voice().fill(&mut out, at);
     }
 
     /// The output gone, as when `pw-cat` dies.
@@ -491,16 +543,16 @@ impl Sound {
     }
 
     pub(crate) fn rate(&self) -> u32 {
-        self.inner.rate
+        self.voice().rate
     }
 
     pub(crate) fn channels(&self) -> u16 {
-        self.inner.channels
+        self.voice().channels
     }
 
     /// Whether the sound is still going anywhere.
     pub(crate) fn alive(&self) -> bool {
-        !self.inner.dead.load(Ordering::Relaxed)
+        !self.voice().dead.load(Ordering::Relaxed)
     }
 
     /// Take a block if there is room for it; `false` is "not yet". Sound with nowhere to go is
@@ -509,8 +561,13 @@ impl Sound {
         if !self.alive() {
             return true;
         }
-        let mut waiting = self.inner.waiting.lock().unwrap();
-        let most = (AHEAD * self.inner.rate as f64) as usize * self.inner.channels as usize;
+        let voice = self.voice();
+        // Made for the voice before the one there is now: not to be heard.
+        if block.channels != voice.channels {
+            return true;
+        }
+        let mut waiting = voice.waiting.lock().unwrap();
+        let most = (AHEAD * voice.rate as f64) as usize * voice.channels as usize;
         if waiting.samples >= most {
             return false;
         }
@@ -520,26 +577,27 @@ impl Sound {
     }
 
     pub(crate) fn clear(&self) {
-        let mut waiting = self.inner.waiting.lock().unwrap();
-        *waiting = Waiting::default();
-        if let Some(heard) = self.inner.heard.lock().unwrap().as_mut() {
+        let voice = self.voice();
+        *voice.waiting.lock().unwrap() = Waiting::default();
+        let mut heard = voice.heard.lock().unwrap();
+        if let Some(heard) = heard.as_mut() {
             heard.running = false;
         }
     }
 
     pub(crate) fn empty(&self) -> bool {
-        self.inner.waiting.lock().unwrap().samples == 0
+        self.voice().waiting.lock().unwrap().samples == 0
     }
 
     pub(crate) fn set_paused(&self, paused: bool) {
         // Frozen where it is, and started again from there.
         let now = self.time_now();
-        self.inner.paused.store(paused, Ordering::Relaxed);
+        self.voice().paused.store(paused, Ordering::Relaxed);
         // Started again with nothing waiting to be heard -- the sound ended before the
         // pictures -- time goes on from here as it did before the pause: held until the next
         // block, which is not coming, it stood the film still for good.
-        let nothing = !paused && self.inner.waiting.lock().unwrap().samples == 0;
-        if let (Some(heard), Some(now)) = (self.inner.heard.lock().unwrap().as_mut(), now) {
+        let nothing = !paused && self.voice().waiting.lock().unwrap().samples == 0;
+        if let (Some(heard), Some(now)) = (self.voice().heard.lock().unwrap().as_mut(), now) {
             heard.time = now;
             heard.at = Instant::now();
             heard.running = nothing;
@@ -547,13 +605,13 @@ impl Sound {
     }
 
     pub(crate) fn set_volume(&self, volume: f32) {
-        self.inner.volume.store(volume.clamp(0.0, 1.5).to_bits(), Ordering::Relaxed);
+        self.voice().volume.store(volume.clamp(0.0, 1.5).to_bits(), Ordering::Relaxed);
     }
 
     fn time_now(&self) -> Option<f64> {
-        let heard = (*self.inner.heard.lock().unwrap())?;
+        let heard = (*self.voice().heard.lock().unwrap())?;
         let now = Instant::now();
-        let speed = f32::from_bits(self.inner.speed.load(Ordering::Relaxed)) as f64;
+        let speed = f32::from_bits(self.voice().speed.load(Ordering::Relaxed)) as f64;
         Some(if heard.running && now >= heard.at {
             heard.time + (now - heard.at).as_secs_f64() * speed
         } else if heard.running {
@@ -566,7 +624,7 @@ impl Sound {
     /// The moment of the film being heard, once something since the seek numbered `serial` has
     /// been.
     pub(crate) fn time(&self, serial: u64) -> Option<f64> {
-        let heard = (*self.inner.heard.lock().unwrap())?;
+        let heard = (*self.voice().heard.lock().unwrap())?;
         if heard.serial != serial {
             return None;
         }
@@ -576,7 +634,7 @@ impl Sound {
     /// The moment of the film just after the last sound given to the output since the seek
     /// numbered `serial`: where the film is once that has been heard, if nothing more comes.
     pub(crate) fn heard_through(&self, serial: u64) -> Option<f64> {
-        let heard = (*self.inner.heard.lock().unwrap())?;
+        let heard = (*self.voice().heard.lock().unwrap())?;
         (heard.serial == serial).then_some(heard.through)
     }
 
@@ -584,7 +642,8 @@ impl Sound {
     pub(crate) fn stop(&self) {
         let mut out = self.bus.out.lock().unwrap();
         let mut voices = self.bus.voices.lock().unwrap();
-        voices.retain(|v| !std::sync::Arc::ptr_eq(v, &self.inner));
+        let voice = self.voice();
+        voices.retain(|v| !std::sync::Arc::ptr_eq(v, &voice));
         if voices.is_empty() {
             drop(voices);
             out.take();
@@ -700,7 +759,7 @@ impl Stream {
         self.phase = position - frames as f64;
         let tail = &samples[(frames - 1) * channels..frames * channels];
         self.last = (0..out_channels).map(|c| pick(tail, c)).collect();
-        let _ = self.sound.offer(&Block { samples: out, time: f64::NAN, serial: 0 });
+        let _ = self.sound.offer(&Block { samples: out, channels: out_channels as u16, time: f64::NAN, serial: 0 });
     }
 
     pub fn set_volume(&self, volume: f32) {
