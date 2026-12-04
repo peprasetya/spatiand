@@ -22,10 +22,16 @@ export GLIBC_TUNABLES=glibc.rtld.dynamic_sort=1
 # --class is each window's Wayland app id, by which the room gives every SpatiMesh window a sink of
 # its own for its tabs' sound (crates/spatiand/src/audio.rs, CHROMIUM_APP_ID).
 # SigninPromoOnAvatarPill off: there is no signing in to the browser here.
+# PdfInk2:text-annotations/true: the PDF viewer's "Text" tool beside its pen and highlighter --
+# words typed onto a page, in a font, size and colour, which is how a form is filled in (the owner
+# in SpatiLoupe, 2026-12-04: "I have tools pen and highlighter... but I do not have add text").
+# Chromium has it built and off by default in 157; the same switch is in run-android.sh and, for
+# the Mac, in crates/spatiand/src/own.rs. At a Chromium build the default itself is to be set in
+# pdf/pdf_features.cc by a patch of ours, and these three switches dropped.
 exec "$here/spatimesh" --ozone-platform=wayland --user-data-dir="$HOME/.config/spatiand-chromium" \
     --class=spatimesh-chromium \
     --password-store=basic --no-first-run --no-default-browser-check \
     --overscroll-history-navigation=0 \
-    --enable-features=AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL,EnableExtensionAutoupdate,ProfilesReordering,VaapiIgnoreDriverChecks,WaylandWindowDecorations \
+    --enable-features=AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL,EnableExtensionAutoupdate,PdfInk2:text-annotations/true,ProfilesReordering,VaapiIgnoreDriverChecks,WaylandWindowDecorations \
     --disable-features=SigninPromoOnAvatarPill \
     "$@"
