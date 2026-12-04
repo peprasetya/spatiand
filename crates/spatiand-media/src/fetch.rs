@@ -61,6 +61,8 @@ const LEFT: Duration = Duration::from_secs(1);
 /// Where the film is and how it is to be asked for.
 struct Ask {
     url: String,
+    /// The address as the log shows it: without what lets the fetcher in (`crate::shown`).
+    shown: String,
     headers: Vec<(String, String)>,
 }
 
@@ -315,7 +317,7 @@ impl Shared {
                 if state.failures >= TRIES && since.elapsed() >= TRIED_FOR {
                     state.failed = Some(why);
                 } else {
-                    log::warn!("{}: bytes {from}-{to} (for head {head}): {why}; asking again", self.ask.url);
+                    log::warn!("{}: bytes {from}-{to} (for head {head}): {why}; asking again", self.ask.shown);
                     state.retry = Instant::now() + Duration::from_millis(250 << state.failures.min(4));
                 }
             }
@@ -427,8 +429,9 @@ impl Remote {
             .proxy(None)
             .build()
             .into();
+        let shown = crate::shown(url);
         let shared = Shared {
-            ask: Ask { url: url.to_string(), headers },
+            ask: Ask { url: url.to_string(), shown: shown.clone(), headers },
             size: 0,
             agent,
             state: Mutex::new(State {
@@ -450,14 +453,14 @@ impl Remote {
         let response = match shared.get(0, OPENING_AHEAD) {
             Ok(response) => response,
             Err(e) => {
-                log::info!("{url}: {e}; FFmpeg is to fetch it");
+                log::info!("{shown}: {e}; FFmpeg is to fetch it");
                 return None;
             }
         };
         let size = header(&response, "Content-Range").and_then(|range| range.rsplit_once('/')).and_then(|(_, total)| total.trim().parse::<u64>().ok());
         let kind = header(&response, "Content-Type").unwrap_or("").to_ascii_lowercase();
         let (Some(size), 206) = (size, response.status().as_u16()) else {
-            log::info!("{url}: the server does not send it in parts; FFmpeg is to fetch it");
+            log::info!("{shown}: the server does not send it in parts; FFmpeg is to fetch it");
             return None;
         };
         if kind.contains("mpegurl") || kind.contains("dash+xml") || size == 0 {
@@ -474,7 +477,7 @@ impl Remote {
                 }
             }
         }
-        log::info!("{url}: {:.1} MB, fetched ahead of reading", size as f64 / 1e6);
+        log::info!("{shown}: {:.1} MB, fetched ahead of reading", size as f64 / 1e6);
         Some(Remote { shared })
     }
 
@@ -566,7 +569,7 @@ unsafe extern "C" fn read_packet(opaque: *mut c_void, buffer: *mut u8, size: c_i
         }
         Err(why) => {
             if !reader.shared.closed.load(Ordering::Relaxed) {
-                log::warn!("{}: {why}", reader.shared.ask.url);
+                log::warn!("{}: {why}", reader.shared.ask.shown);
             }
             ffi::AVERROR(libc::EIO as u32)
         }

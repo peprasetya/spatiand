@@ -686,9 +686,12 @@ impl Player {
         Player::open_named(name, &path.display().to_string(), &[])
     }
 
-    /// Open `name`, called `url` where it is shown or looked at for what it is.
+    /// Open `name`, called `url` where it is looked at for what it is. Where it is shown -- in
+    /// the log, in an error the wearer is told -- it is without what lets its fetcher in
+    /// ([`crate::shown`]).
     fn open_named(name: CString, url: &str, options: &[(String, String)]) -> Result<Player, String> {
         crate::trusted_certificates();
+        let shown = crate::shown(url);
         // The film's sound is an output of its own.
         let group = &crate::SoundGroup::new();
         unsafe {
@@ -717,12 +720,12 @@ impl Player {
             ffi::av_dict_free(&mut told);
             let why = |code: c_int| if code == ffi::AVERROR_EXIT { format!("no answer in {} s", OPENING.as_secs()) } else { error_text(code) };
             if opened < 0 {
-                return Err(format!("could not open {url}: {}", why(opened)));
+                return Err(format!("could not open {shown}: {}", why(opened)));
             }
             let found = ffi::avformat_find_stream_info(format, ptr::null_mut());
             if found < 0 {
                 ffi::avformat_close_input(&mut format);
-                return Err(format!("could not read {url}: {}", why(found)));
+                return Err(format!("could not read {shown}: {}", why(found)));
             }
             // Open: from here a stalled read gives up by `rw_timeout`, or when the film is closed.
             *interrupt.deadline.lock().unwrap() = None;
@@ -757,10 +760,10 @@ impl Player {
                     Ok(decoder) => pictures_decoder = Some(decoder),
                     Err(e) if audio_stream.is_none() => {
                         ffi::avformat_close_input(&mut format);
-                        return Err(format!("{url}: its pictures cannot be decoded: {e}"));
+                        return Err(format!("{shown}: its pictures cannot be decoded: {e}"));
                     }
                     Err(e) => {
-                        log::warn!("{url}: its pictures cannot be decoded ({e}); its sound is played alone");
+                        log::warn!("{shown}: its pictures cannot be decoded ({e}); its sound is played alone");
                         video_stream = None;
                     }
                 }
@@ -890,7 +893,7 @@ impl Player {
                 threads.push(spawn("reader", move || read(source, shared)));
             }
             log::info!(
-                "playing {url}: {}x{} {} at {:.2} a second, {:.0} s, {}",
+                "playing {shown}: {}x{} {} at {:.2} a second, {:.0} s, {}",
                 info.width,
                 info.height,
                 info.video_codec,

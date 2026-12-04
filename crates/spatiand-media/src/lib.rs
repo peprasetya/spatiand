@@ -8,6 +8,7 @@
 //! The engine ([`player`]) is FFmpeg with each platform's own decoder under it, where the port
 //! had libmpv; [`screen`] draws what it decodes.
 
+mod address;
 pub mod audio;
 pub mod hints;
 pub mod layout;
@@ -81,6 +82,7 @@ fn android_roots() -> Option<std::path::PathBuf> {
     Some(file)
 }
 
+pub use address::shown;
 pub use audio::{AudioSummary, SPATIAND_LAYOUTS};
 pub use hints::{ContainerHints, ContainerStereo};
 pub use layout::{Eye, Packing, Projection, StereoLayout, StereoOutput, VideoLayout};

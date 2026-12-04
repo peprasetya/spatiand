@@ -2,7 +2,9 @@
 //! needs of either -- sign in, list, picture, stream, say how far -- is still the same calls.
 //!
 //! The film is played as it is on the server's disk (`static=true`): nothing is transcoded,
-//! so a 3D film's frame arrives with both its eyes and a sphere arrives whole.
+//! so a 3D film's frame arrives with both its eyes and a sphere arrives whole. Who is asking is
+//! said in headers, for the film as for every other request: never in an address, which the log
+//! and an error on the screen show.
 
 use std::time::Duration;
 
@@ -187,13 +189,19 @@ impl Server {
         format!("{}{}{path}", self.account.address, prefix(self.account.flavour))
     }
 
-    /// A request with who is asking said on it, in every name the two servers read.
-    fn signed<B>(&self, request: ureq::RequestBuilder<B>) -> ureq::RequestBuilder<B> {
+    /// Who is asking, in every name the two servers read: Jellyfin's own `Authorization`, and
+    /// the names Emby reads (which Jellyfin reads too, where its legacy ways are allowed).
+    fn signature(&self) -> [(&'static str, String); 3] {
         let said = identity(&self.account.device, Some(&self.account.token));
+        [("Authorization", said.clone()), ("X-Emby-Authorization", said), ("X-Emby-Token", self.account.token.clone())]
+    }
+
+    /// A request with who is asking said on it.
+    fn signed<B>(&self, mut request: ureq::RequestBuilder<B>) -> ureq::RequestBuilder<B> {
+        for (name, value) in self.signature() {
+            request = request.header(name, &value);
+        }
         request
-            .header("Authorization", &said)
-            .header("X-Emby-Authorization", &said)
-            .header("X-Emby-Token", &self.account.token)
     }
 
     fn get(&self, path: &str) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
@@ -262,11 +270,14 @@ impl Source for Server {
     }
 
     fn play(&self, item: &Item) -> Result<Play, String> {
-        // The file as it is, with the token in the address: FFmpeg asks for ranges of it, and
-        // an address is all it is given.
+        // The file as it is, asked for as everything else is: who is asking in the headers,
+        // which the player's own fetching and FFmpeg's `http` both send with every range of it
+        // (`headers`). The token was in the address once (`api_key`), and so in the apps' log
+        // and in any error the film would not open with.
+        let headers: String = self.signature().iter().map(|(name, value)| format!("{name}: {value}\r\n")).collect();
         Ok(Play {
-            url: self.url(&format!("/Videos/{}/stream?static=true&MediaSourceId={}&api_key={}", item.key, item.key, self.account.token)),
-            options: Vec::new(),
+            url: self.url(&format!("/Videos/{}/stream?static=true&MediaSourceId={}", item.key, item.key)),
+            options: vec![("headers".to_string(), headers)],
             path: None,
         })
     }
@@ -398,6 +409,34 @@ mod tests {
         assert_eq!(items.len(), 40_000);
         assert_eq!(items[39_999].key, "39999");
         assert!(seen.lock().unwrap()[0].to_ascii_lowercase().contains("x-emby-token: t0k"));
+    }
+
+    /// A film is asked for as everything else is, with who is asking in its headers -- by the
+    /// player's own fetching, and by FFmpeg's `http` where a server will not send it in parts --
+    /// and never in its address, which the log and an error on the screen show.
+    #[test]
+    fn a_film_is_asked_for_with_the_token_in_its_headers_not_its_address() {
+        let film = Item { key: "e1".into(), ..Item::default() };
+        let said = |request: &str, name: &str| request.lines().find_map(|line| line.split_once(':').filter(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.trim().to_string()));
+        // In parts, as Jellyfin sends a film.
+        let (address, seen) = serve(|_| reply("206 Partial Content", &[("Content-Range", "bytes 0-3/4"), ("Content-Type", "video/x-matroska")], b"\x1a\x45\xdf\xa3"));
+        let play = Server::new(account(&address)).play(&film).unwrap();
+        assert_eq!(play.url, format!("{address}/Videos/e1/stream?static=true&MediaSourceId=e1"));
+        assert!(spatiand_media::fetch::Remote::open(&play.url, &play.options).is_some());
+        let asked = seen.lock().unwrap()[0].clone();
+        assert!(asked.starts_with("GET /Videos/e1/stream?static=true&MediaSourceId=e1 "), "{asked}");
+        assert_eq!(said(&asked, "x-emby-token").as_deref(), Some("T0K"), "{asked}");
+        assert!(said(&asked, "authorization").is_some_and(|a| a.starts_with("MediaBrowser Client=\"SpatiReel\"") && a.ends_with("Token=\"T0K\"")), "{asked}");
+        // Whole, and not a film: FFmpeg fetches it, with the same headers, and says it is not
+        // one -- with the address, and not the token.
+        let (address, seen) = serve(|_| reply("200 OK", &[("Content-Type", "video/x-matroska")], &[0u8; 4096]));
+        let play = Server::new(account(&address)).play(&film).unwrap();
+        let refused = spatiand_media::player::Player::open_with(&play.url, &play.options).err().expect("not a film");
+        assert!(refused.contains("/Videos/e1/stream") && !refused.contains("T0K"), "{refused}");
+        let seen = seen.lock().unwrap();
+        let ffmpeg = seen.iter().find(|request| said(request, "user-agent").is_some_and(|agent| agent.starts_with("Lavf"))).expect("FFmpeg asked");
+        assert_eq!(said(ffmpeg, "x-emby-token").as_deref(), Some("T0K"), "{ffmpeg}");
+        assert!(!seen.iter().any(|request| request.lines().next().unwrap_or("").contains("T0K")), "{seen:#?}");
     }
 
     #[test]
