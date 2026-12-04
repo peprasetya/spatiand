@@ -36,6 +36,13 @@ picture along the way (dump:):
     sendback  with a storage service: the copy written over as SpatiMesh's viewer saves it (a new
               file renamed over it), sent back to the remote and said; and a copy saved again and
               again up to the moment SpatiLoupe is quit (Ctrl+Q): sent before it goes
+    viewersave  with a storage service and a SpatiMesh with the viewer's own Save (patches
+              0040/0041, Chromium 159) driven over DevTools: page 1 of the remote's PDF turned with
+              the viewer's page bar, its Save pressed -- the copy written, sent to the remote, said
+              -- and, in a second run, a page turned and not saved, then SpatiLoupe's arrow key to
+              the next file: what becomes of the unsaved change and of SpatiMesh's window.
+              Needs SPL_PDFEDIT (the folder of the 159 tests' pdfedit.py) and
+              SPL_MESH_ARGS="--remote-debugging-port=<port>"
 
     tools/spatiloupe-pdf-e2e.py [target/debug] [out-folder] [spatiand-storage]
 
@@ -66,6 +73,8 @@ e2e = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(e2e)
 
 CHROMIUM = os.environ.get("SPATIAND_CHROMIUM_BIN", "/media/shared/Linux/App/spatimesh-linux/chromium/src/out/deck/chrome")
+# More for SpatiMesh's command line: a DevTools port, for the viewersave case.
+MESH_ARGS = os.environ.get("SPL_MESH_ARGS", "")
 
 # The colours each file is made of, as the room draws them (red, green, blue).
 ORANGE = (242, 140, 26)   # the first PDF's band
@@ -144,7 +153,7 @@ def main():
         os.makedirs(chromium)
         runner = os.path.join(chromium, "run.sh")
         start = (f'exec "{CHROMIUM}" --no-sandbox --no-first-run --no-default-browser-check '
-                 f'--password-store=basic --user-data-dir="{mesh}" "$@" 2>>"{os.path.join(out, name + "-chromium.log")}"\n')
+                 f'--password-store=basic --user-data-dir="{mesh}" {MESH_ARGS} "$@" 2>>"{os.path.join(out, name + "-chromium.log")}"\n')
         if mesh_is == "unpatched":
             # What a SpatiMesh too old for places is to the room: a window of SpatiMesh's
             # application id, naming no place, from a client bound to spatiand_xr_v1 before 13.
@@ -251,7 +260,7 @@ def main():
                         "click:0.5,0.585", wait_mesh]
         run("closed", first, closed_steps, during=end_mesh)
 
-    if storage and (want("remote") or want("sendback")):
+    if storage and (want("remote") or want("sendback") or want("viewersave")):
         remote_case(run, storage, work, home, remote_root, out, want)
 
     failures = []
@@ -368,6 +377,25 @@ def main():
         check(f"sendback-quit: sent as SpatiLoupe went ({which})", "before SpatiLoupe goes" in said("sendback-quit") and which)
         check("sendback-quit: nothing left unsent", "went before a saved PDF was sent" not in said("sendback-quit"))
 
+    def rotation(path):
+        info = subprocess.run(["pdfinfo", "-f", "1", "-l", "1", path], capture_output=True, text=True).stdout
+        return next((line.split()[-1] for line in info.splitlines() if line.startswith("Page    1 rot:")), "?")
+
+    if "viewersave" in logs:
+        drove = json.loads(open(os.path.join(work, "viewersave-said.json")).read())
+        check(f"viewersave: the viewer was driven inside SpatiLoupe's place ({drove.get('error') or 'turned and saved'})", "saved" in drove)
+        turned = rotation(os.path.join(work, "remote-after-viewersave.pdf"))
+        check(f"viewersave: the remote's file has page 1 turned (rot {turned}), saved by the viewer's Save", turned == "90")
+        check("viewersave: SpatiLoupe sent it", "sent to scratch:Shared/far away.pdf" in said("viewersave"))
+        check("viewersave: and said so in its window", "Saved far away.pdf to scratch:Shared." in room_said("viewersave"))
+    if "viewerslide" in logs:
+        drove = json.loads(open(os.path.join(work, "viewerslide-said.json")).read())
+        check(f"viewerslide: a page turned and not saved ({drove.get('error') or 'turned'})", "turned" in drove)
+        turned = rotation(os.path.join(work, "remote-after-viewerslide.pdf"))
+        print(f"note  viewerslide: the remote's file after sliding away unsaved: rot {turned}")
+        print("note  viewerslide: SpatiLoupe said: " + " | ".join(l for l in said("viewerslide").splitlines() if "SpatiMesh" in l or "place" in l)[-600:])
+        print("note  viewerslide: the room said: " + " | ".join(l for l in room_said("viewerslide").splitlines() if "place" in l or "own" in l or "close" in l)[-800:])
+
     if "remote" in logs:
         green = counted("remote", GREEN)
         copies = os.path.join(work, "copies-after-remote")
@@ -414,6 +442,8 @@ def remote_case(run, storage, work, home, remote_root, out, want):
                 shutil.copytree(copies, os.path.join(work, "copies-after-remote"))
         if want("sendback"):
             sendback_case(run, work, home, conf, runtime)
+        if want("viewersave"):
+            viewer_save_case(run, work, home, conf, runtime)
     finally:
         service.terminate()
         try:
@@ -481,6 +511,63 @@ def sendback_case(run, work, home, conf, runtime):
     shutil.copy(kept, original)
     run("sendback-quit", "scratch:Shared/far away.pdf", ["wait:18", "window:SpatiLoupe", "keydown:29", "key:16", "keyup:29", "wait:6"],
         during=save_again_and_again, environment={"SPATIAND_STORAGE_CONFIG": conf}, runtime=runtime)
+
+
+def viewer_save_case(run, work, home, conf, runtime):
+    """The viewer's own Save, inside SpatiLoupe's window, on a remote's PDF: driven over DevTools
+    with the 159 tests' helpers (SPL_PDFEDIT), the input the page's own."""
+    helpers, port = os.environ.get("SPL_PDFEDIT"), None
+    for arg in MESH_ARGS.split():
+        if arg.startswith("--remote-debugging-port="):
+            port = int(arg.split("=", 1)[1])
+    if not helpers or not port:
+        print("viewersave: needs SPL_PDFEDIT and SPL_MESH_ARGS=--remote-debugging-port=<port>; not run")
+        return
+    sys.path.insert(0, helpers)
+    import pdfedit
+    original = os.path.join(work, "remote", "Shared", "far away.pdf")
+    kept = os.path.join(work, "far away.original.pdf")
+    if not os.path.exists(kept):
+        shutil.copy(original, kept)
+    said = {}
+
+    def drive(saving):
+        def go(env, mesh):
+            try:
+                v = pdfedit.Viewer(port)
+                v.loaded(timeout=60)
+                v.js("thumbs()[0].scrollIntoView({block: 'center'});")
+                time.sleep(0.5)
+                v.click("S(thumbs()[0], '#thumbnail')")
+                time.sleep(1.0)
+                v.click("S(pagebar, '#rotate-right')")
+                v.wait("!editor.busy && saveState.dirty", 30, "turned")
+                said["turned"] = v.state()
+                if saving:
+                    v.click("S(saveCtl, '#save')")
+                    v.wait("!saveState.dirty", 30, "saved")
+                    said["saved"] = v.state()
+                said["done"] = time.time()
+            except Exception as e:
+                said["error"] = repr(e)
+        return go
+
+    shutil.rmtree(os.path.join(home, ".cache", "spatiloupe", "remote"), ignore_errors=True)
+    shutil.copy(kept, original)
+    # SpatiMesh comes into its place some 20 s in; the viewer is driven as soon as it is there.
+    run("viewersave", "scratch:Shared/far away.pdf", ["wait:3", "window:SpatiLoupe"] + ["describe", "wait:2"] * 20,
+        during=drive(True), environment={"SPATIAND_STORAGE_CONFIG": conf}, runtime=runtime)
+    shutil.copy(original, os.path.join(work, "remote-after-viewersave.pdf"))
+    open(os.path.join(work, "viewersave-said.json"), "w").write(json.dumps(said, default=str))
+    # Turned, not saved, then the next file: SpatiLoupe's bar pressed first, so that the arrow key
+    # is SpatiLoupe's and not the viewer's.
+    said.clear()
+    shutil.rmtree(os.path.join(home, ".cache", "spatiloupe", "remote"), ignore_errors=True)
+    shutil.copy(kept, original)
+    run("viewerslide", "scratch:Shared/far away.pdf", ["wait:40", "window:SpatiLoupe", "click:0.5,0.06", "wait:1", "key:106", "wait:8", "describe", "wait:1"],
+        during=drive(False), environment={"SPATIAND_STORAGE_CONFIG": conf}, runtime=runtime)
+    shutil.copy(original, os.path.join(work, "remote-after-viewerslide.pdf"))
+    open(os.path.join(work, "viewerslide-said.json"), "w").write(json.dumps(said, default=str))
 
 
 if __name__ == "__main__":

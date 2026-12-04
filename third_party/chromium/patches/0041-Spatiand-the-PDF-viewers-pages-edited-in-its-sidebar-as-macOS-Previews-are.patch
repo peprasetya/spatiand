@@ -1,0 +1,3381 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Fri, 4 Dec 2026 23:52:30 +0700
+Subject: [PATCH] Spatiand: the PDF viewer's pages edited in its sidebar,
+ as macOS Preview's are
+
+The owner, 2026-12-04, in SpatiLoupe on the Mac: "on editing pdf....can it add page from other image
+or pdf. Apple preview can... add pages, delete pages...". Above the thumbnails is a page bar, there
+whenever they are (the room's users often have neither a keyboard nor a right click): Insert (Pages
+from a file... / A blank page), rotate left and right, delete, and undo and redo of page edits; a
+line under it says what is selected (elements/spatiand_page_bar.ts). In the thumbnails
+(spatiand_thumbnail_editing.ts) a page is selected by pressing it, which also goes to it, more with
+Ctrl (Command on a Mac) or Shift; a single selection follows the page on show; selected pages are
+dragged to another place (the pointer's own events, so the same with a mouse, a trackpad and the
+room's pointer; at the list's edges it scrolls by itself, faster the longer the pointer stays there,
+so a long document's other end is seconds away); PDFs and pictures dropped on the thumbnails go in
+where dropped; Delete deletes the selection, Ctrl+Z and Ctrl+Y (Ctrl+Shift+Z) undo and redo
+page edits, Ctrl+A selects every page, Escape the page on show only. Every page cannot be deleted.
+
+An edit is made by the plugin (pdf/spatiand_page_editing.cc, pdf/pdfium/spatiand_page_editor.cc) on
+a copy of the document as it would be saved -- every stroke, text box and form field in it -- loaded
+by PDFium apart from the engine shown: pages deleted, imported from another PDF (in order, at a place
+each), put in a new order (FPDF_MovePages), turned by their own rotation (FPDFPage_SetRotation, saved
+with the file: not the view's rotate button, which stays as it was), a blank page or a picture's page
+made the size of the page it follows. The copy is written out whole (objects no page uses any more
+are left out; a locked document stays locked with its password) and loaded again as a check; only
+then is it shown, by an engine of its own that takes the old one's layout (the view's rotation, two
+pages side by side) and is loaded from the bytes (OwnedDataLoader), with the password the document
+was opened with offered once without asking. An edit that fails changes nothing. The ink module is
+made anew, and the viewer lets go of the old one's undo history, text boxes and fonts
+(Ink2Manager.spatiandDocumentReplaced) and sets the tool and brush in use again: what was drawn and
+typed on the pages is part of them from then on and can still be erased or opened again (as anything
+loaded from a PDF is); only its own undo steps are gone. Searchify's state, find, the annotation
+agent and accessibility start again with the new engine; the browser is not told of a first paint
+twice (which it takes for a misbehaving renderer); a thumbnail asked for a page no longer there is
+answered with none. XFA forms, a document still loading or one that failed are not edited, which the
+page bar says.
+
+A picture (whatever Blink decodes: JPEG, PNG, WebP, GIF, BMP, AVIF) is decoded in the viewer, with its
+EXIF orientation (spatiand_images.ts), turned to landscape when wider than tall, fitted and centred,
+and never more than 300 dpi where it is drawn: a photo (JPEG, WebP or AVIF without transparency) as a
+JPEG of quality 0.9 -- a JPEG that needs neither turning nor scaling as it is -- and graphics or
+anything transparent as pixels embedded losslessly, the transparency a soft mask.
+
+Page edits have their own undo and redo, in the page bar (spatiand_pdf_editor.ts): each is undone by
+its inverse on the document as it is then, so nothing drawn or typed since is lost; a deletion with
+nothing changed since is undone by showing the document as it was before it, exactly (it keeps that
+document; otherwise the pages are put back from it). At most 50 steps holding 512 MB. A page edit is
+a change for Save (Save lit, the leave-page warning on); nothing is edited while saving, nor saved
+while editing.
+
+Seen in the snapshot room (test/pdf-edit in the 159 work folder): on a five-page PDF, a pen stroke,
+then delete, delete of two selected, rotate, a drag to the front, another PDF's two pages, a 4000x3000
+EXIF-turned JPEG, a PNG with transparency dropped (DevTools' drag and drop), a blank page, the Delete
+key and Ctrl+Z, each undone and redone; Saved: nine pages in order, the rotation, a 2478x3304 JPEG at
+300 dpi (541 KB) and a 900x1200 image with its soft mask, the stroke on its page; opened again. A
+password-locked PDF edited and saved, still opening with its password only. 200 pages of text: about
+65 ms an edit; 200 scanned pages (73 MB): 0.2 to 0.5 s. On 200 pages, page 200 dragged to the list's
+top and page 1 to its foot: the list scrolled to each end in 8 s, and they were dropped at the front
+and at the end.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ chrome/browser/resources/pdf/BUILD.gn         |  10 +
+ chrome/browser/resources/pdf/controller.ts    |  15 +
+ .../pdf/elements/spatiand_icons.html.ts       |   7 +-
+ .../pdf/elements/spatiand_page_bar.css        |  92 +++
+ .../pdf/elements/spatiand_page_bar.html.ts    |  65 ++
+ .../pdf/elements/spatiand_page_bar.ts         | 161 ++++
+ .../resources/pdf/elements/spatiand_toast.ts  |   2 +-
+ .../pdf/elements/viewer_pdf_sidenav.css       |  13 +
+ .../pdf/elements/viewer_pdf_sidenav.html.ts   |  16 +-
+ .../pdf/elements/viewer_pdf_sidenav.ts        |   1 +
+ .../pdf/elements/viewer_thumbnail_bar.ts      |  37 +-
+ chrome/browser/resources/pdf/ink2_manager.ts  |  39 +
+ chrome/browser/resources/pdf/pdf_viewer.ts    |  64 +-
+ .../browser/resources/pdf/spatiand_images.ts  | 202 +++++
+ .../resources/pdf/spatiand_pdf_editor.ts      | 749 ++++++++++++++++++
+ chrome/browser/resources/pdf/spatiand_save.ts |  42 +-
+ .../pdf/spatiand_thumbnail_editing.ts         | 446 +++++++++++
+ pdf/BUILD.gn                                  |   7 +
+ pdf/pdf_view_web_plugin.cc                    |  31 +-
+ pdf/pdf_view_web_plugin.h                     |  24 +-
+ pdf/pdfium/pdfium_engine.h                    |   7 +
+ pdf/pdfium/spatiand_page_editor.cc            | 549 +++++++++++++
+ pdf/pdfium/spatiand_page_editor.h             |  97 +++
+ pdf/spatiand_page_editing.cc                  | 170 ++++
+ 24 files changed, 2825 insertions(+), 21 deletions(-)
+ create mode 100644 chrome/browser/resources/pdf/elements/spatiand_page_bar.css
+ create mode 100644 chrome/browser/resources/pdf/elements/spatiand_page_bar.html.ts
+ create mode 100644 chrome/browser/resources/pdf/elements/spatiand_page_bar.ts
+ create mode 100644 chrome/browser/resources/pdf/spatiand_images.ts
+ create mode 100644 chrome/browser/resources/pdf/spatiand_pdf_editor.ts
+ create mode 100644 chrome/browser/resources/pdf/spatiand_thumbnail_editing.ts
+ create mode 100644 pdf/pdfium/spatiand_page_editor.cc
+ create mode 100644 pdf/pdfium/spatiand_page_editor.h
+ create mode 100644 pdf/spatiand_page_editing.cc
+
+diff --git a/chrome/browser/resources/pdf/BUILD.gn b/chrome/browser/resources/pdf/BUILD.gn
+index ed8248bc8f..236076ffb9 100644
+--- a/chrome/browser/resources/pdf/BUILD.gn
++++ b/chrome/browser/resources/pdf/BUILD.gn
+@@ -94,6 +94,13 @@ build_webui("build") {
+     "elements/spatiand_toast.html.ts",
+     "elements/spatiand_toast.ts",
+     "spatiand_save.ts",
++
++    # Spatiand: page editing (spatiand_pdf_editor.ts).
++    "elements/spatiand_page_bar.html.ts",
++    "elements/spatiand_page_bar.ts",
++    "spatiand_images.ts",
++    "spatiand_pdf_editor.ts",
++    "spatiand_thumbnail_editing.ts",
+   ]
+ 
+   if (enable_pdf_ink2) {
+@@ -179,6 +186,9 @@ build_webui("build") {
+     # Spatiand: Save and Save as... (spatiand_save.ts).
+     "elements/spatiand_save_controls.css",
+     "elements/spatiand_toast.css",
++
++    # Spatiand: page editing (spatiand_pdf_editor.ts).
++    "elements/spatiand_page_bar.css",
+   ]
+ 
+   if (enable_pdf_ink2) {
+diff --git a/chrome/browser/resources/pdf/controller.ts b/chrome/browser/resources/pdf/controller.ts
+index 6e0a2dce99..874b5f2578 100644
+--- a/chrome/browser/resources/pdf/controller.ts
++++ b/chrome/browser/resources/pdf/controller.ts
+@@ -573,6 +573,21 @@ export class PluginController implements ContentController {
+     return promiseResolver.promise;
+   }
+ 
++  /**
++   * Spatiand: page editing (spatiand_pdf_editor.ts) asks the plugin, which
++   * answers it as it answers postMessageWithReply_()'s messages.
++   */
++  spatiandRequest<T>(message: {type: string, [key: string]: unknown}):
++      Promise<T> {
++    assert(this.plugin_);
++    const resolver = new PromiseResolver<T>();
++    const messageId = `${message.type}_${this.createUid_()}`;
++    this.requestResolverMap_.set(
++        messageId, resolver as PromiseResolver<unknown>);
++    this.plugin_.postMessage({...message, messageId});
++    return resolver.promise;
++  }
++
+   rotateClockwise() {
+     this.postMessage_({type: 'rotateClockwise'});
+   }
+diff --git a/chrome/browser/resources/pdf/elements/spatiand_icons.html.ts b/chrome/browser/resources/pdf/elements/spatiand_icons.html.ts
+index 491a544714..90b5c7a6d8 100644
+--- a/chrome/browser/resources/pdf/elements/spatiand_icons.html.ts
++++ b/chrome/browser/resources/pdf/elements/spatiand_icons.html.ts
+@@ -2,7 +2,8 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
+-// Spatiand: the icons of the viewer's Save and Save as... (Material icons).
++// Spatiand: the icons of the viewer's Save, Save as... and page bar (Material
++// icons).
+ 
+ import 'chrome://resources/cr_elements/cr_icon/cr_iconset.js';
+ 
+@@ -14,6 +15,10 @@ div.innerHTML = getTrustedHTML`<cr-iconset size="24" name="spatiand-pdf">
+     <defs>
+       <g id="save"><path d="M17 3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V7l-4-4zm-5 16c-1.66 0-3-1.34-3-3s1.34-3 3-3 3 1.34 3 3-1.34 3-3 3zm3-10H5V5h10v4z"></path></g>
+       <g id="save-as"><path d="M21 12.4V7l-4-4H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h7.4l2-2H5V5h11.17L19 7.83v6.57l2-2zM15 15c0 1.66-1.34 3-3 3s-3-1.34-3-3 1.34-3 3-3 3 1.34 3 3zM6 6h9v4H6V6zm13.99 10.25 1.77 1.77L16.77 23H15v-1.77l4.99-4.98zm3.26.26-.85.85-1.77-1.77.85-.85c.2-.2.51-.2.71 0l1.06 1.06c.2.2.2.52 0 .71z"></path></g>
++      <g id="note-add"><path d="M14 2H6c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6zm2 14h-3v3h-2v-3H8v-2h3v-3h2v3h3v2zm-3-7V3.5L18.5 9H13z"></path></g>
++      <g id="rotate-left"><path d="M7.11 8.53 5.7 7.11C4.8 8.27 4.24 9.61 4.07 11h2.02c.14-.87.49-1.72 1.02-2.47zM6.09 13H4.07c.17 1.39.72 2.73 1.62 3.89l1.41-1.42c-.52-.75-.87-1.59-1.01-2.47zm1.01 5.32c1.16.9 2.51 1.44 3.9 1.61V17.9c-.87-.15-1.71-.49-2.46-1.03L7.1 18.32zM13 4.07V1L8.45 5.55 13 10V6.09c2.84.48 5 2.94 5 5.91s-2.16 5.43-5 5.91v2.02c3.95-.49 7-3.85 7-7.93s-3.05-7.44-7-7.93z"></path></g>
++      <g id="rotate-right"><path d="M15.55 5.55 11 1v3.07C7.06 4.56 4 7.92 4 12s3.05 7.44 7 7.93v-2.02c-2.84-.48-5-2.94-5-5.91s2.16-5.43 5-5.91V10l4.55-4.45zM19.93 11c-.17-1.39-.72-2.73-1.62-3.89l-1.42 1.42c.54.75.88 1.6 1.02 2.47h2.02zM13 17.9v2.02c1.39-.17 2.74-.71 3.9-1.61l-1.44-1.44c-.75.54-1.59.89-2.46 1.03zm3.89-2.42 1.42 1.41c.9-1.16 1.45-2.5 1.62-3.89h-2.02c-.14.87-.48 1.72-1.02 2.48z"></path></g>
++      <g id="delete"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"></path></g>
+     </defs>
+   </svg>
+ </cr-iconset>`;
+diff --git a/chrome/browser/resources/pdf/elements/spatiand_page_bar.css b/chrome/browser/resources/pdf/elements/spatiand_page_bar.css
+new file mode 100644
+index 0000000000..77292a51d0
+--- /dev/null
++++ b/chrome/browser/resources/pdf/elements/spatiand_page_bar.css
+@@ -0,0 +1,92 @@
++/* Copyright 2026 The Chromium Authors
++ * Use of this source code is governed by a BSD-style license that can be
++ * found in the LICENSE file. */
++
++/* #css_wrapper_metadata_start
++ * #type=style-lit
++ * #import=./pdf_shared.css.js
++ * #import=./shared_vars.css.js
++ * #include=pdf-shared
++ * #css_wrapper_metadata_end */
++
++/* Spatiand: the page bar, in the room's look (shared_vars.css). */
++
++:host {
++  border-bottom: 1px solid var(--spatiand-separator);
++  display: block;
++  font-family: var(--spatiand-font);
++  padding: 10px 10px 8px 12px;
++}
++
++#bar {
++  align-items: center;
++  display: flex;
++  flex-wrap: wrap;
++  gap: 2px;
++}
++
++.group {
++  align-items: center;
++  display: flex;
++}
++
++/* Undo and redo at the end, on a line of their own in a narrow sidebar. */
++#history {
++  margin-inline-start: auto;
++}
++
++cr-icon-button {
++  --cr-icon-button-icon-size: 20px;
++  --cr-icon-button-size: 32px;
++}
++
++cr-icon-button:hover {
++  border-radius: 8px;
++}
++
++#insert {
++  --cr-button-background-color: var(--spatiand-field);
++  --cr-button-border-color: transparent;
++  --cr-button-disabled-background-color: var(--spatiand-field);
++  --cr-button-disabled-border-color: transparent;
++  --cr-button-disabled-text-color: var(--spatiand-ink-hint);
++  --cr-button-height: 32px;
++  --cr-button-text-color: var(--spatiand-ink-row);
++  --cr-hover-background-color: var(--spatiand-hover);
++  border-radius: 8px;
++  font-family: inherit;
++  font-size: 13px;
++  font-weight: 500;
++  gap: 4px;
++  margin-inline-end: 6px;
++  min-width: 0;
++  padding: 0 2px 0 8px;
++}
++
++#insert cr-icon {
++  --iron-icon-fill-color: currentColor;
++  --iron-icon-height: 20px;
++  --iron-icon-width: 20px;
++}
++
++#status {
++  color: var(--spatiand-ink-hint);
++  font-size: 12px;
++  line-height: 16px;
++  margin-top: 8px;
++  min-height: 16px;
++  overflow: hidden;
++  text-overflow: ellipsis;
++  white-space: nowrap;
++}
++
++:host([busy_]) #status {
++  color: var(--spatiand-mark);
++}
++
++.dropdown-item {
++  font-family: var(--spatiand-font);
++  font-size: 13px;
++  padding-inline-end: 16px;
++  padding-inline-start: 12px;
++}
+diff --git a/chrome/browser/resources/pdf/elements/spatiand_page_bar.html.ts b/chrome/browser/resources/pdf/elements/spatiand_page_bar.html.ts
+new file mode 100644
+index 0000000000..f5a65b30f4
+--- /dev/null
++++ b/chrome/browser/resources/pdf/elements/spatiand_page_bar.html.ts
+@@ -0,0 +1,65 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++import {html} from 'chrome://resources/lit/v3_0/lit.rollup.js';
++
++import type {SpatiandPageBarElement} from './spatiand_page_bar.js';
++
++// Spatiand is English only: the words are here, not in a .grd.
++export function getHtml(this: SpatiandPageBarElement) {
++  return html`<!--_html_template_start_-->
++<div id="bar" role="toolbar" aria-label="Pages">
++  <cr-button id="insert" ?disabled="${!this.canEdit_}"
++      aria-haspopup="menu" title="Put in pages from a file, or a blank page"
++      @click="${this.onInsertClick_}">
++    <cr-icon icon="spatiand-pdf:note-add" slot="prefix-icon"></cr-icon>
++    Insert
++    <cr-icon icon="cr:arrow-drop-down" slot="suffix-icon"></cr-icon>
++  </cr-button>
++  <span class="group">
++    <cr-icon-button id="rotate-left" iron-icon="spatiand-pdf:rotate-left"
++        ?disabled="${!this.canRotate_}"
++        title="Rotate left" aria-label="Rotate left"
++        @click="${this.onRotateLeftClick_}">
++    </cr-icon-button>
++    <cr-icon-button id="rotate-right" iron-icon="spatiand-pdf:rotate-right"
++        ?disabled="${!this.canRotate_}"
++        title="Rotate right" aria-label="Rotate right"
++        @click="${this.onRotateRightClick_}">
++    </cr-icon-button>
++    <cr-icon-button id="delete" iron-icon="spatiand-pdf:delete"
++        ?disabled="${!this.canDelete_}"
++        title="Delete" aria-label="Delete the selected pages"
++        @click="${this.onDeleteClick_}">
++    </cr-icon-button>
++  </span>
++  <span class="group" id="history">
++    <cr-icon-button id="undo" iron-icon="pdf:undo"
++        ?disabled="${!this.canUndo_}"
++        title="Undo page change" aria-label="Undo page change"
++        @click="${this.onUndoClick_}">
++    </cr-icon-button>
++    <cr-icon-button id="redo" iron-icon="pdf:redo"
++        ?disabled="${!this.canRedo_}"
++        title="Redo page change" aria-label="Redo page change"
++        @click="${this.onRedoClick_}">
++    </cr-icon-button>
++  </span>
++</div>
++<div id="status" aria-live="polite">${this.status_}</div>
++<cr-action-menu id="menu">
++  <button id="insert-file" class="dropdown-item"
++      @click="${this.onInsertFileClick_}">
++    Pages from a file…
++  </button>
++  <button id="insert-blank" class="dropdown-item"
++      @click="${this.onInsertBlankClick_}">
++    A blank page
++  </button>
++</cr-action-menu>
++<input id="file" type="file" multiple hidden
++    accept=".pdf,application/pdf,image/jpeg,image/png,image/gif,image/bmp,image/webp,image/avif"
++    @change="${this.onFileChange_}">
++<!--_html_template_end_-->`;
++}
+diff --git a/chrome/browser/resources/pdf/elements/spatiand_page_bar.ts b/chrome/browser/resources/pdf/elements/spatiand_page_bar.ts
+new file mode 100644
+index 0000000000..89cc98ef66
+--- /dev/null
++++ b/chrome/browser/resources/pdf/elements/spatiand_page_bar.ts
+@@ -0,0 +1,161 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++/**
++ * @fileoverview Spatiand: the page bar above the thumbnails -- Insert (pages
++ * from a file, a blank page), rotate left and right, delete, and undo and redo
++ * of page edits -- always there while the thumbnails are, for the room's users
++ * often have neither a keyboard nor a right click (spatiand_pdf_editor.ts).
++ */
++
++import 'chrome://resources/cr_elements/cr_action_menu/cr_action_menu.js';
++import 'chrome://resources/cr_elements/cr_button/cr_button.js';
++import 'chrome://resources/cr_elements/cr_icon/cr_icon.js';
++import 'chrome://resources/cr_elements/cr_icon_button/cr_icon_button.js';
++import 'chrome://resources/cr_elements/icons.html.js';
++import './icons.html.js';
++import './spatiand_icons.html.js';
++
++import type {CrActionMenuElement} from 'chrome://resources/cr_elements/cr_action_menu/cr_action_menu.js';
++import {AnchorAlignment} from 'chrome://resources/cr_elements/cr_action_menu/cr_action_menu.js';
++import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
++
++import {SpatiandPdfEditor} from '../spatiand_pdf_editor.js';
++
++import {getCss} from './spatiand_page_bar.css.js';
++import {getHtml} from './spatiand_page_bar.html.js';
++
++export interface SpatiandPageBarElement {
++  $: {
++    file: HTMLInputElement,
++    insert: HTMLElement,
++    menu: CrActionMenuElement,
++  };
++}
++
++export class SpatiandPageBarElement extends CrLitElement {
++  static get is() {
++    return 'spatiand-page-bar';
++  }
++
++  static override get styles() {
++    return getCss();
++  }
++
++  override render() {
++    return getHtml.bind(this)();
++  }
++
++  static override get properties() {
++    return {
++      busy_: {
++        type: Boolean,
++        reflect: true,
++      },
++      canEdit_: {type: Boolean},
++      canDelete_: {type: Boolean},
++      canRedo_: {type: Boolean},
++      canRotate_: {type: Boolean},
++      canUndo_: {type: Boolean},
++      status_: {type: String},
++    };
++  }
++
++  protected accessor busy_: boolean = false;
++  protected accessor canEdit_: boolean = false;
++  protected accessor canDelete_: boolean = false;
++  protected accessor canRedo_: boolean = false;
++  protected accessor canRotate_: boolean = false;
++  protected accessor canUndo_: boolean = false;
++  protected accessor status_: string = '';
++  private editor_: SpatiandPdfEditor = SpatiandPdfEditor.getInstance();
++  private listener_: () => void = () => this.onStateChanged_();
++
++  override connectedCallback() {
++    super.connectedCallback();
++    this.editor_.addEventListener('state-changed', this.listener_);
++    this.onStateChanged_();
++  }
++
++  override disconnectedCallback() {
++    super.disconnectedCallback();
++    this.editor_.removeEventListener('state-changed', this.listener_);
++  }
++
++  private onStateChanged_() {
++    const editor = this.editor_;
++    this.busy_ = editor.busy;
++    this.canEdit_ = editor.canEdit && !editor.busy;
++    this.canDelete_ = editor.canDelete;
++    this.canRotate_ = editor.canChangeSelection;
++    this.canUndo_ = editor.canUndo;
++    this.canRedo_ = editor.canRedo;
++    const selection = editor.selection;
++    if (editor.busy) {
++      this.status_ = 'Changing the pages…';
++    } else if (!editor.canEdit) {
++      this.status_ = editor.reasonText;
++    } else if (selection.length === 1) {
++      this.status_ = `Page ${selection[0]! + 1} of ${editor.pageCount}`;
++    } else if (selection.length > 1) {
++      this.status_ =
++          `${selection.length} of ${editor.pageCount} pages selected`;
++    } else {
++      this.status_ = `${editor.pageCount} pages`;
++    }
++  }
++
++  protected onInsertClick_() {
++    this.$.menu.showAt(this.$.insert, {
++      anchorAlignmentX: AnchorAlignment.AFTER_START,
++      anchorAlignmentY: AnchorAlignment.AFTER_END,
++    });
++  }
++
++  protected onInsertFileClick_() {
++    this.$.menu.close();
++    this.$.file.value = '';
++    this.$.file.click();
++  }
++
++  protected onInsertBlankClick_() {
++    this.$.menu.close();
++    this.editor_.insertBlank();
++  }
++
++  protected onFileChange_() {
++    const files = Array.from(this.$.file.files || []);
++    if (files.length > 0) {
++      this.editor_.insertFiles(files);
++    }
++  }
++
++  protected onRotateLeftClick_() {
++    this.editor_.rotateSelection(-1);
++  }
++
++  protected onRotateRightClick_() {
++    this.editor_.rotateSelection(1);
++  }
++
++  protected onDeleteClick_() {
++    this.editor_.deleteSelection();
++  }
++
++  protected onUndoClick_() {
++    this.editor_.undo();
++  }
++
++  protected onRedoClick_() {
++    this.editor_.redo();
++  }
++}
++
++declare global {
++  interface HTMLElementTagNameMap {
++    'spatiand-page-bar': SpatiandPageBarElement;
++  }
++}
++
++customElements.define(SpatiandPageBarElement.is, SpatiandPageBarElement);
+diff --git a/chrome/browser/resources/pdf/elements/spatiand_toast.ts b/chrome/browser/resources/pdf/elements/spatiand_toast.ts
+index d1860f6da5..5f0470c306 100644
+--- a/chrome/browser/resources/pdf/elements/spatiand_toast.ts
++++ b/chrome/browser/resources/pdf/elements/spatiand_toast.ts
+@@ -5,7 +5,7 @@
+ /**
+  * @fileoverview Spatiand: what the viewer's Save and Save as... have to say
+  * (spatiand_save.ts's toasts): saved, or why not, with Save as... to choose
+- * another place.
++ * another place -- and page edits: a page deleted, with Undo.
+  */
+ 
+ import 'chrome://resources/cr_elements/cr_button/cr_button.js';
+diff --git a/chrome/browser/resources/pdf/elements/viewer_pdf_sidenav.css b/chrome/browser/resources/pdf/elements/viewer_pdf_sidenav.css
+index d682a8f52d..9442edbdaf 100644
+--- a/chrome/browser/resources/pdf/elements/viewer_pdf_sidenav.css
++++ b/chrome/browser/resources/pdf/elements/viewer_pdf_sidenav.css
+@@ -36,6 +36,19 @@
+   overflow-x: hidden;
+ }
+ 
++/* Spatiand: the page bar above the thumbnails, which scroll below it. */
++#spatiand-pages {
++  display: flex;
++  flex-direction: column;
++  height: 100%;
++}
++
++#spatiand-pages viewer-thumbnail-bar {
++  flex: 1;
++  height: auto;
++  min-height: 0;
++}
++
+ #icons:not([hidden]) + #content {
+   --viewer-thumbnail-bar-padding-inline-end: 28px;
+ }
+diff --git a/chrome/browser/resources/pdf/elements/viewer_pdf_sidenav.html.ts b/chrome/browser/resources/pdf/elements/viewer_pdf_sidenav.html.ts
+index 3e20413177..7f66d444f8 100644
+--- a/chrome/browser/resources/pdf/elements/viewer_pdf_sidenav.html.ts
++++ b/chrome/browser/resources/pdf/elements/viewer_pdf_sidenav.html.ts
+@@ -23,12 +23,16 @@ export function getHtml(this: ViewerPdfSidenavElement) {
+   `)}
+ </div>
+ <div id="content">
+-  <viewer-thumbnail-bar id="thumbnailBar" tabindex="0"
+-      ?hidden="${this.hideThumbnailView_()}" .activePage="${this.activePage}"
+-      .clockwiseRotations="${this.clockwiseRotations}"
+-      .docLength="${this.docLength}"
+-      .sidenavCollapsed="${this.sidenavCollapsed}">
+-  </viewer-thumbnail-bar>
++  <!-- Spatiand: the page bar above the thumbnails. -->
++  <div id="spatiand-pages" ?hidden="${this.hideThumbnailView_()}">
++    <spatiand-page-bar></spatiand-page-bar>
++    <viewer-thumbnail-bar id="thumbnailBar" tabindex="0"
++        .activePage="${this.activePage}"
++        .clockwiseRotations="${this.clockwiseRotations}"
++        .docLength="${this.docLength}"
++        .sidenavCollapsed="${this.sidenavCollapsed}">
++    </viewer-thumbnail-bar>
++  </div>
+   <viewer-document-outline id="outline" ?hidden="${this.hideOutlineView_()}"
+       .bookmarks="${this.bookmarks}">
+   </viewer-document-outline>
+diff --git a/chrome/browser/resources/pdf/elements/viewer_pdf_sidenav.ts b/chrome/browser/resources/pdf/elements/viewer_pdf_sidenav.ts
+index 9b84cbea4d..721c5b04ef 100644
+--- a/chrome/browser/resources/pdf/elements/viewer_pdf_sidenav.ts
++++ b/chrome/browser/resources/pdf/elements/viewer_pdf_sidenav.ts
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ import './icons.html.js';
++import './spatiand_page_bar.js';
+ import './viewer_attachment_bar.js';
+ import './viewer_document_outline.js';
+ import './viewer_thumbnail_bar.js';
+diff --git a/chrome/browser/resources/pdf/elements/viewer_thumbnail_bar.ts b/chrome/browser/resources/pdf/elements/viewer_thumbnail_bar.ts
+index a43d0177b7..221ed05687 100644
+--- a/chrome/browser/resources/pdf/elements/viewer_thumbnail_bar.ts
++++ b/chrome/browser/resources/pdf/elements/viewer_thumbnail_bar.ts
+@@ -13,6 +13,8 @@ import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
+ import type {PropertyValues} from 'chrome://resources/lit/v3_0/lit.rollup.js';
+ 
+ import {PluginController, PluginControllerEventType} from '../controller.js';
++import {SpatiandPdfEditor} from '../spatiand_pdf_editor.js';
++import {SpatiandThumbnailEditing} from '../spatiand_thumbnail_editing.js';
+ 
+ import type {ViewerThumbnailElement} from './viewer_thumbnail.js';
+ import {getCss} from './viewer_thumbnail_bar.css.js';
+@@ -71,6 +73,11 @@ export class ViewerThumbnailBarElement extends CrLitElement {
+   private processPendingThumbnailsDebounced_: () => void =
+       debounceEnd(() => this.processPendingThumbnails_(), DEBOUNCE_DELAY_MS);
+   private tracker_: EventTracker = new EventTracker();
++  // Spatiand: selecting, dragging and dropping pages
++  // (spatiand_thumbnail_editing.ts); the thumbnails asked for before the
++  // document was last replaced by a page edit are not drawn.
++  private spatiandEditing_: SpatiandThumbnailEditing|null = null;
++  private spatiandGeneration_: number = 0;
+ 
+   constructor() {
+     super();
+@@ -137,6 +144,27 @@ export class ViewerThumbnailBarElement extends CrLitElement {
+         });
+ 
+     FocusOutlineManager.forDocument(document);
++
++    this.spatiandEditing_ = new SpatiandThumbnailEditing(
++        this, thumbnailsDiv, () => this.spatiandRefresh_());
++  }
++
++  /** Spatiand: every thumbnail drawn again, for a document a page edit made. */
++  private async spatiandRefresh_() {
++    await this.updateComplete;
++    this.spatiandGeneration_++;
++    this.pendingThumbnails_.clear();
++    const thumbnails = this.shadowRoot.querySelectorAll('viewer-thumbnail');
++    for (const thumbnail of thumbnails) {
++      thumbnail.clearImage();
++      if (this.intersectionObserver_) {
++        this.intersectionObserver_.unobserve(thumbnail);
++      }
++    }
++    if (!this.sidenavCollapsed && this.intersectionObserver_) {
++      this.observeThumbnails_();
++    }
++    this.spatiandEditing_?.render();
+   }
+ 
+   private clearPendingThumbnails_() {
+@@ -164,11 +192,13 @@ export class ViewerThumbnailBarElement extends CrLitElement {
+                       .filter(([_, thumbnail]) => thumbnail.isPainted());
+     this.pendingThumbnails_.clear();
+ 
++    const generation = this.spatiandGeneration_;
+     for (const [pageIndex, thumbnail] of queue) {
+       this.pluginController_.requestThumbnail(pageIndex).then(response => {
+         // The thumbnail may have been scrolled out of view and cleared while
+         // the asynchronous request was in flight.
+-        if (thumbnail.isPainted()) {
++        if (thumbnail.isPainted() &&
++            generation === this.spatiandGeneration_ && response.width > 0) {
+           const array = new Uint8ClampedArray(response.imageData);
+           const imageData = new ImageData(array, response.width);
+           thumbnail.image = imageData;
+@@ -183,6 +213,7 @@ export class ViewerThumbnailBarElement extends CrLitElement {
+     super.updated(changedProperties);
+ 
+     if (changedProperties.has('activePage')) {
++      SpatiandPdfEditor.getInstance().setActivePage(this.activePage - 1);
+       if (this.shadowRoot.activeElement) {
+         // Changes the focus to the thumbnail of the new active page if the
+         // focus was already on a thumbnail.
+@@ -200,6 +231,10 @@ export class ViewerThumbnailBarElement extends CrLitElement {
+          changedProperties.has('sidenavCollapsed'))) {
+       this.observeThumbnails_();
+     }
++
++    if (changedProperties.has('docLength')) {
++      this.spatiandEditing_?.render();
++    }
+   }
+ 
+   private clickThumbnailForPage(pageNumber: number) {
+diff --git a/chrome/browser/resources/pdf/ink2_manager.ts b/chrome/browser/resources/pdf/ink2_manager.ts
+index 0f4ec811f4..e1c63b028c 100644
+--- a/chrome/browser/resources/pdf/ink2_manager.ts
++++ b/chrome/browser/resources/pdf/ink2_manager.ts
+@@ -80,6 +80,8 @@ export class Ink2Manager extends EventTarget {
+   // Keeps track of fonts that have been sent to the backend so that each font
+   // is only serialized and loaded once.
+   private knownFontIds_: number[] = [];
++  // Spatiand: a new ink module is yet to be given the brush.
++  private spatiandBrushToSend_: boolean = false;
+ 
+   constructor() {
+     super();
+@@ -724,6 +726,43 @@ export class Ink2Manager extends EventTarget {
+     this.dispatchEvent(new CustomEvent('annotations-updated'));
+   }
+ 
++  /**
++   * Spatiand: the plugin shows a document a page edit made
++   * (spatiand_pdf_editor.ts), with a new ink module: the strokes and text
++   * boxes are part of its pages now, and what this held of the document before
++   * -- the undo history, the text boxes by page, the fonts sent -- is let go.
++   * The brush is the user's: the new module is given it when it next draws
++   * (spatiandResendBrush(): a module takes a brush only in draw mode). The text
++   * boxes are loaded again from the document when text mode needs them.
++   */
++  spatiandDocumentReplaced() {
++    this.stack_ = new UndoRedoStack(this);
++    this.annotations_.clear();
++    this.textResolver_ = null;
++    this.nextAnnotationId_ = 0;
++    this.knownFontIds_ = [];
++    this.clipboardAnnotation_ = null;
++    this.isCutAnnotation_ = false;
++    this.pastedPageRects_.clear();
++    this.existingAnnotationAttributes_ = null;
++    this.dispatchEvent(new CustomEvent('undo-redo-state-changed', {
++      detail: {canUndo: false, canRedo: false, hasUnsavedEdits: false},
++    }));
++    this.dispatchEvent(new CustomEvent('annotations-updated'));
++    this.spatiandBrushToSend_ = this.isInitializationComplete();
++  }
++
++  /**
++   * Spatiand: the plugin's ink module entered draw mode: if it is a new one,
++   * it is given the user's brush.
++   */
++  spatiandResendBrush() {
++    if (this.spatiandBrushToSend_ && this.isInitializationComplete()) {
++      this.spatiandBrushToSend_ = false;
++      this.setAnnotationBrushInPlugin_();
++    }
++  }
++
+   initiateSave() {
+     this.stack_.initiateSave();
+   }
+diff --git a/chrome/browser/resources/pdf/pdf_viewer.ts b/chrome/browser/resources/pdf/pdf_viewer.ts
+index c87b53bbe4..a7fbf46085 100644
+--- a/chrome/browser/resources/pdf/pdf_viewer.ts
++++ b/chrome/browser/resources/pdf/pdf_viewer.ts
+@@ -87,6 +87,7 @@ import type {DocumentDimensionsMessageData} from './pdf_viewer_utils.js';
+ import {getSaveToDriveManageStorageUrl, getSaveToDriveOpenInDriveUrl} from './pdf_viewer_utils.js';
+ // </if> enable_pdf_save_to_drive
+ import {hasCtrlModifier, hasCtrlModifierOnly, shouldIgnoreKeyEvents, verifyPdfHeader} from './pdf_viewer_utils.js';
++import {SpatiandPdfEditor} from './spatiand_pdf_editor.js';
+ import {SpatiandSaveState, SpatiandSaveTargetKind} from './spatiand_save.js';
+ // <if expr="enable_pdf_ink2">
+ import {getTextStyleForShortcut} from './pdf_viewer_utils.js';
+@@ -591,6 +592,13 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+         () => this.setShowBeforeUnloadDialog_(
+             this.shouldShowBeforeUnloadDialog_()));
+     // </if>
++    // Spatiand: page editing (spatiand_pdf_editor.ts).
++    SpatiandPdfEditor.getInstance().attach({
++      commitPendingText: () => this.spatiandCommitPendingText_(),
++      documentReplaced: page => this.spatiandDocumentReplaced_(page),
++      currentPage: () => this.viewport.getMostVisiblePage(),
++      pageSizePoints: page => this.spatiandPageSizePoints_(page),
++    });
+ 
+     if (this.pdfOopifEnabled && !this.embedded_) {
+       // Give the full page PDF viewer focus so it can handle keyboard events
+@@ -814,6 +822,10 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+         !Ink2Manager.getInstance().isInitializationStarted()) {
+       await Ink2Manager.getInstance().initializeBrush();
+     }
++    // Spatiand: a new ink module (after a page edit) is given the brush.
++    if (newAnnotationMode === AnnotationMode.DRAW) {
++      Ink2Manager.getInstance().spatiandResendBrush();
++    }
+     if (newAnnotationMode === AnnotationMode.TEXT &&
+         !Ink2Manager.getInstance().isTextInitializationComplete()) {
+       await Ink2Manager.getInstance().initializeTextAnnotations();
+@@ -991,9 +1003,11 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+       this.loadProgress_ = progress;
+     }
+     super.updateProgress(progress);
+-    // Spatiand: the document can be saved once it is in.
++    // Spatiand: the document can be saved, and its pages edited, once it is
++    // in.
+     if (progress === 100 || progress === -1) {
+       SpatiandSaveState.getInstance().documentLoaded(progress === 100);
++      SpatiandPdfEditor.getInstance().documentLoaded(progress === 100);
+     }
+ 
+     // Text fragment directives should be handled after the document is set to
+@@ -1349,6 +1363,8 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+     if (this.toolbarEnabled_) {
+       this.docLength_ = this.documentDimensions!.pageDimensions.length;
+     }
++    SpatiandPdfEditor.getInstance().setPageCount(
++        this.documentDimensions!.pageDimensions.length);
+   }
+ 
+   /** Handles a beep request from the current controller. */
+@@ -2071,7 +2087,7 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+    */
+   private shouldShowBeforeUnloadDialog_(): boolean {
+     let showBeforeUnloadDialog = this.hasUnsavedEdits_;
+-    // Spatiand: form changes not saved count too.
++    // Spatiand: form changes and page edits not saved count too.
+     showBeforeUnloadDialog =
+         showBeforeUnloadDialog || SpatiandSaveState.getInstance().dirty;
+     // <if expr="enable_pdf_save_to_drive">
+@@ -2366,7 +2382,7 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+    */
+   private async spatiandSave_(saveAs: boolean): Promise<void> {
+     const state = SpatiandSaveState.getInstance();
+-    if (state.saving || !state.canSaveAs) {
++    if (state.saving || state.busy || !state.canSaveAs) {
+       return;
+     }
+     if (!state.dirty) {
+@@ -2463,6 +2479,48 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+     }
+   }
+ 
++  // Spatiand: page editing (spatiand_pdf_editor.ts).
++
++  /**
++   * The plugin shows a document a page edit made, with a new ink module: the
++   * ink state of the one before is let go, and the annotation mode and brush
++   * set on the new module.
++   */
++  private async spatiandDocumentReplaced_(page: number): Promise<void> {
++    // <if expr="enable_pdf_ink2">
++    if (this.pdfInk2Enabled_) {
++      Ink2Manager.getInstance().spatiandDocumentReplaced();
++      if (this.annotationMode_ !== AnnotationMode.OFF) {
++        this.pluginController_.setAnnotationMode(this.annotationMode_);
++        if (this.annotationMode_ === AnnotationMode.DRAW) {
++          Ink2Manager.getInstance().spatiandResendBrush();
++        }
++        if (this.annotationMode_ === AnnotationMode.TEXT) {
++          await Ink2Manager.getInstance().initializeTextAnnotations();
++        }
++      }
++    }
++    // </if>
++    if (page >= 0 && this.documentDimensions &&
++        page < this.documentDimensions.pageDimensions.length) {
++      this.viewport.goToPage(page);
++    }
++  }
++
++  /** A page's size as it is seen, in points. */
++  private spatiandPageSizePoints_(page: number):
++      {width: number, height: number}|null {
++    if (!this.documentDimensions ||
++        page >= this.documentDimensions.pageDimensions.length) {
++      return null;
++    }
++    // The layout is in CSS pixels, 96 to the inch; without the page's shadow.
++    const dimensions = this.viewport.getPageInsetDimensions(page);
++    return {
++      width: dimensions.width * 72 / 96,
++      height: dimensions.height * 72 / 96,
++    };
++  }
+ }
+ 
+ declare global {
+diff --git a/chrome/browser/resources/pdf/spatiand_images.ts b/chrome/browser/resources/pdf/spatiand_images.ts
+new file mode 100644
+index 0000000000..d57906243e
+--- /dev/null
++++ b/chrome/browser/resources/pdf/spatiand_images.ts
+@@ -0,0 +1,202 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++/**
++ * @fileoverview Spatiand: a picture made ready to become a page of a PDF
++ * (spatiand_pdf_editor.ts). It is decoded here, by Blink, with its EXIF
++ * orientation; scaled down to at most 300 dpi where it will be drawn, so that
++ * a photo from a phone does not make the PDF needlessly large; and kept as a
++ * photo (JPEG at quality 0.9, or the file itself when it is a JPEG that needs
++ * neither turning nor scaling) or, for graphics and anything transparent, as
++ * pixels the plugin embeds losslessly, its transparency a soft mask.
++ */
++
++export interface PreparedImage {
++  kind: 'jpeg'|'bitmap';
++  // A JPEG file, or width * height RGBA pixels.
++  data: ArrayBuffer;
++  width: number;
++  height: number;
++  alpha: boolean;
++}
++
++export type ImageType = 'jpeg'|'png'|'gif'|'bmp'|'webp'|'avif';
++
++// Pictures are drawn at no more than this many dots to the inch.
++const MAX_DPI = 300;
++const JPEG_QUALITY = 0.9;
++
++function matches(view: DataView, offset: number, text: string): boolean {
++  if (offset + text.length > view.byteLength) {
++    return false;
++  }
++  for (let i = 0; i < text.length; i++) {
++    if (view.getUint8(offset + i) !== text.charCodeAt(i)) {
++      return false;
++    }
++  }
++  return true;
++}
++
++/** Whether `data` is a PDF (its header within its first 1024 bytes). */
++export function isPdfData(data: ArrayBuffer): boolean {
++  const view = new DataView(data, 0, Math.min(data.byteLength, 1024));
++  for (let i = 0; i + 5 <= view.byteLength; i++) {
++    if (matches(view, i, '%PDF-')) {
++      return true;
++    }
++  }
++  return false;
++}
++
++/** The kind of picture `data` is, by its first bytes, or null. */
++export function sniffImageType(data: ArrayBuffer): ImageType|null {
++  const view = new DataView(data, 0, Math.min(data.byteLength, 64));
++  if (view.byteLength >= 3 && view.getUint8(0) === 0xff &&
++      view.getUint8(1) === 0xd8 && view.getUint8(2) === 0xff) {
++    return 'jpeg';
++  }
++  if (matches(view, 0, '\x89PNG\r\n\x1a\n')) {
++    return 'png';
++  }
++  if (matches(view, 0, 'GIF8')) {
++    return 'gif';
++  }
++  if (matches(view, 0, 'BM')) {
++    return 'bmp';
++  }
++  if (matches(view, 0, 'RIFF') && matches(view, 8, 'WEBP')) {
++    return 'webp';
++  }
++  if (matches(view, 4, 'ftyp') &&
++      (matches(view, 8, 'avif') || matches(view, 8, 'avis') ||
++       (matches(view, 8, 'mif1') && matches(view, 16, 'avif')))) {
++    return 'avif';
++  }
++  return null;
++}
++
++/** A JPEG's EXIF orientation (1 when it has none, or it cannot be read). */
++export function jpegOrientation(data: ArrayBuffer): number {
++  try {
++    const view = new DataView(data);
++    let offset = 2;
++    while (offset + 4 <= view.byteLength) {
++      if (view.getUint8(offset) !== 0xff) {
++        return 1;
++      }
++      const marker = view.getUint8(offset + 1);
++      // Image data or the end: no EXIF before them.
++      if (marker === 0xda || marker === 0xd9) {
++        return 1;
++      }
++      const length = view.getUint16(offset + 2);
++      if (marker === 0xe1 && matches(view, offset + 4, 'Exif\0\0')) {
++        const tiff = offset + 10;
++        const little = view.getUint8(tiff) === 0x49;
++        const ifd = tiff + view.getUint32(tiff + 4, little);
++        const count = view.getUint16(ifd, little);
++        for (let i = 0; i < count; i++) {
++          const entry = ifd + 2 + i * 12;
++          if (view.getUint16(entry, little) === 0x0112) {
++            return view.getUint16(entry + 8, little);
++          }
++        }
++        return 1;
++      }
++      offset += 2 + length;
++    }
++  } catch (e) {
++    // Read past its end: as having none.
++  }
++  return 1;
++}
++
++function hasTransparency(pixels: Uint8ClampedArray): boolean {
++  for (let i = 3; i < pixels.length; i += 4) {
++    if (pixels[i] !== 255) {
++      return true;
++    }
++  }
++  return false;
++}
++
++/**
++ * Makes the picture in `blob` ready to be put on a page the size of a page
++ * `pageSize` points large (turned to landscape when the picture is wider than
++ * tall). Throws when it is not a picture Blink decodes.
++ */
++export async function prepareImage(
++    blob: Blob, pageSize: {width: number, height: number}):
++    Promise<PreparedImage> {
++  const data = await blob.arrayBuffer();
++  const type = sniffImageType(data);
++  if (type === null) {
++    throw new Error('not a picture');
++  }
++  const bitmap =
++      await createImageBitmap(new Blob([data]), {imageOrientation: 'from-image'});
++  try {
++    const width = bitmap.width;
++    const height = bitmap.height;
++    if (width <= 0 || height <= 0) {
++      throw new Error('an empty picture');
++    }
++    // The page it will be on, and the size it is drawn at there.
++    const longSide = Math.max(pageSize.width, pageSize.height);
++    const shortSide = Math.min(pageSize.width, pageSize.height);
++    const landscape = width > height;
++    const pageWidth = landscape ? longSide : shortSide;
++    const pageHeight = landscape ? shortSide : longSide;
++    const scale = Math.min(pageWidth / width, pageHeight / height);
++    const maxWidth = Math.max(1, Math.round(width * scale * MAX_DPI / 72));
++    const maxHeight = Math.max(1, Math.round(height * scale * MAX_DPI / 72));
++    const downscale = width > maxWidth || height > maxHeight;
++    const targetWidth = downscale ? maxWidth : width;
++    const targetHeight = downscale ? maxHeight : height;
++
++    // A JPEG that needs neither turning nor scaling goes in as it is.
++    if (type === 'jpeg' && !downscale && jpegOrientation(data) === 1) {
++      return {kind: 'jpeg', data, width, height, alpha: false};
++    }
++
++    const canvas = new OffscreenCanvas(targetWidth, targetHeight);
++    const context = canvas.getContext('2d');
++    if (!context) {
++      throw new Error('no canvas');
++    }
++    context.imageSmoothingEnabled = true;
++    context.imageSmoothingQuality = 'high';
++    context.drawImage(bitmap, 0, 0, targetWidth, targetHeight);
++
++    let pixels: ImageData|null = null;
++    let alpha = false;
++    if (type !== 'jpeg') {
++      pixels = context.getImageData(0, 0, targetWidth, targetHeight);
++      alpha = hasTransparency(pixels.data);
++    }
++    const photo = type === 'jpeg' || type === 'webp' || type === 'avif';
++    if (photo && !alpha) {
++      const jpeg = await canvas.convertToBlob(
++          {type: 'image/jpeg', quality: JPEG_QUALITY});
++      return {
++        kind: 'jpeg',
++        data: await jpeg.arrayBuffer(),
++        width: targetWidth,
++        height: targetHeight,
++        alpha: false,
++      };
++    }
++    pixels = pixels ?? context.getImageData(0, 0, targetWidth, targetHeight);
++    return {
++      kind: 'bitmap',
++      data: pixels.data.buffer,
++      width: targetWidth,
++      height: targetHeight,
++      alpha,
++    };
++  } finally {
++    bitmap.close();
++  }
++}
+diff --git a/chrome/browser/resources/pdf/spatiand_pdf_editor.ts b/chrome/browser/resources/pdf/spatiand_pdf_editor.ts
+new file mode 100644
+index 0000000000..25201c3910
+--- /dev/null
++++ b/chrome/browser/resources/pdf/spatiand_pdf_editor.ts
+@@ -0,0 +1,749 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++/**
++ * @fileoverview Spatiand: page editing in the PDF viewer, as macOS Preview has
++ * it (the owner, 2026-12-04: "can it add page from other image or pdf. Apple
++ * preview can... add pages, delete pages").
++ *
++ * This holds what the page bar (elements/spatiand_page_bar.ts) and the
++ * thumbnails (spatiand_thumbnail_editing.ts) share: which pages are selected,
++ * and the page edits that can be undone and redone. A page edit is a change to
++ * the document as Save knows it (spatiand_save.ts).
++ *
++ * A page edit is made by the plugin (pdf/spatiand_page_editing.cc) on a copy of
++ * the document as it would be saved, and the document it gives is then shown
++ * by an engine of its own: what was drawn and typed on the pages is part of
++ * them from then on (and can still be erased or edited, as anything loaded
++ * from a PDF), only its own undo steps are gone. Page edits have their own
++ * undo and redo, in the page bar: each is undone by its inverse on the document
++ * as it is then (a deletion by putting the pages back, from the document as it
++ * was before it), so nothing drawn since is lost; a deletion with nothing
++ * changed since is undone by showing the document as it was, exactly.
++ */
++
++import {assert} from 'chrome://resources/js/assert.js';
++
++import {PluginController} from './controller.js';
++import type {PreparedImage} from './spatiand_images.js';
++import {isPdfData, prepareImage, sniffImageType} from './spatiand_images.js';
++import type {SpatiandToast} from './spatiand_save.js';
++import {SpatiandSaveState} from './spatiand_save.js';
++
++/** One edit as the plugin makes it (pdf/pdfium/spatiand_page_editor.h). */
++export type SpatiandPageOp = {
++  op: 'delete',
++  pages: number[],
++}|{
++  op: 'insert',
++  source: ArrayBuffer,
++  at?: number,
++  placements?: Array<[number, number]>,
++  useDocumentPassword?: boolean,
++}|{
++  op: 'order',
++  order: number[],
++}|{
++  op: 'rotate',
++  pages: number[],
++  turns: number,
++}|{
++  op: 'blank',
++  at: number,
++  ref: number,
++}|{
++  op: 'image',
++  at: number,
++  ref: number,
++  kind: 'jpeg'|'bitmap',
++  data: ArrayBuffer,
++  width: number,
++  height: number,
++  alpha: boolean,
++}|{
++  op: 'replace',
++  bytes: ArrayBuffer,
++};
++
++interface EditReply {
++  ok: boolean;
++  error: string;
++  pageCount?: number;
++  editMs?: number;
++  loadMs?: number;
++  before?: ArrayBuffer;
++}
++
++interface PageEditStateReply {
++  canEdit: boolean;
++  reason: string;
++  pageCount: number;
++}
++
++/** Where the view goes and what is selected after an edit. */
++interface Place {
++  select: number[];
++  page: number;
++}
++
++interface HistoryEntry {
++  // Each made in turn when the entry is done again.
++  redo: SpatiandPageOp[];
++  // Each made in turn to undo it, when the document is not given back whole.
++  undo: SpatiandPageOp[];
++  // The document as it was before the entry (only a deletion keeps it).
++  before?: ArrayBuffer;
++  // Whether the document is what this entry made, with nothing changed since.
++  serialAfter: number;
++  // How many bytes the entry holds.
++  size: number;
++  afterRedo: Place;
++  afterUndo: Place;
++}
++
++/** How the viewer (pdf_viewer.ts) takes part. */
++export interface SpatiandEditorDelegate {
++  /** Commits a text box being typed in, so that it is in the document. */
++  commitPendingText(): Promise<void>;
++  /**
++   * The plugin shows the document a page edit made: what the viewer held of
++   * the one before (the ink undo history, the text boxes by page) is let go,
++   * its annotation mode and brush set again, and `page` shown.
++   */
++  documentReplaced(page: number): Promise<void>;
++  /** The page most on show, from 0. */
++  currentPage(): number;
++  /** A page's size as it is seen, in points, or null. */
++  pageSizePoints(page: number): {width: number, height: number}|null;
++}
++
++// Undo steps kept: at most this many, holding at most this many bytes.
++const MAX_HISTORY = 50;
++const MAX_HISTORY_BYTES = 512 * 1024 * 1024;
++
++function range(start: number, count: number): number[] {
++  return Array.from({length: count}, (_, i) => start + i);
++}
++
++function pagesText(pages: number[]): string {
++  return pages.length === 1 ? `page ${pages[0]! + 1}` :
++                              `${pages.length} pages`;
++}
++
++export class SpatiandPdfEditor extends EventTarget {
++  private delegate_: SpatiandEditorDelegate|null = null;
++  private loaded_: boolean = false;
++  private canEdit_: boolean = false;
++  private reason_: string = 'loading';
++  private pageCount_: number = 0;
++  private busy_: boolean = false;
++  private replacing_: boolean = false;
++  private selection_: number[] = [];
++  private anchor_: number = 0;
++  private undo_: HistoryEntry[] = [];
++  private redo_: HistoryEntry[] = [];
++  // Whether the document is changed and saved; its count of changes says
++  // whether the document is still what an edit made, with nothing since.
++  private save_: SpatiandSaveState = SpatiandSaveState.getInstance();
++
++  // For tests and the report: how long the last page edit took in the plugin.
++  lastEditMs: number = 0;
++  lastLoadMs: number = 0;
++
++  constructor() {
++    super();
++    // Nothing is edited while the document is being saved.
++    this.save_.addEventListener('state-changed', () => this.notify_());
++  }
++
++  attach(delegate: SpatiandEditorDelegate) {
++    this.delegate_ = delegate;
++  }
++
++  // ---------------------------------------------------------------- state ---
++
++  get canEdit(): boolean {
++    return this.loaded_ && this.canEdit_ && !this.save_.saving;
++  }
++
++  /** Why pages cannot be edited, in words, or '' when they can. */
++  get reasonText(): string {
++    if (this.canEdit) {
++      return '';
++    }
++    if (this.save_.saving) {
++      return 'Saving\u2026';
++    }
++    switch (this.reason_) {
++      case 'loading':
++        return 'Loading…';
++      case 'xfa':
++        return 'The pages of this form cannot be changed.';
++      case 'failed':
++        return 'This document could not be opened.';
++      default:
++        return 'The pages of this document cannot be changed here.';
++    }
++  }
++
++  get busy(): boolean {
++    return this.busy_;
++  }
++
++  get pageCount(): number {
++    return this.pageCount_;
++  }
++
++  get selection(): number[] {
++    return this.selection_.slice();
++  }
++
++  isSelected(page: number): boolean {
++    return this.selection_.includes(page);
++  }
++
++  get canUndo(): boolean {
++    return this.canEdit && !this.busy_ && this.undo_.length > 0;
++  }
++
++  get canRedo(): boolean {
++    return this.canEdit && !this.busy_ && this.redo_.length > 0;
++  }
++
++  get canChangeSelection(): boolean {
++    return this.canEdit && !this.busy_ && this.selection_.length > 0;
++  }
++
++  /** Deleting every page is refused: a PDF has at least one. */
++  get canDelete(): boolean {
++    return this.canChangeSelection &&
++        this.selection_.length < this.pageCount_;
++  }
++
++  private notify_() {
++    this.dispatchEvent(new CustomEvent('state-changed'));
++  }
++
++  private toast_(toast: SpatiandToast) {
++    this.save_.toast(toast);
++  }
++
++  // ------------------------------------------------- the viewer tells this ---
++
++  /** The document has loaded (or not: `ok` false). */
++  async documentLoaded(ok: boolean) {
++    this.loaded_ = ok;
++    if (!ok) {
++      this.canEdit_ = false;
++      this.reason_ = 'failed';
++      this.notify_();
++      return;
++    }
++    await this.refreshEditState_();
++  }
++
++  private async refreshEditState_() {
++    const state = await PluginController.getInstance()
++                      .spatiandRequest<PageEditStateReply>(
++                          {type: 'spatiandPageEditState'});
++    this.canEdit_ = state.canEdit;
++    this.reason_ = state.reason;
++    if (state.pageCount > 0) {
++      this.setPageCount(state.pageCount);
++    }
++    this.notify_();
++  }
++
++  setPageCount(count: number) {
++    if (count === this.pageCount_) {
++      return;
++    }
++    this.pageCount_ = count;
++    this.selection_ = this.selection_.filter(p => p < count);
++    this.anchor_ = Math.min(this.anchor_, Math.max(count - 1, 0));
++    this.notify_();
++  }
++
++  /**
++   * The page most on show changed: a selection of one page follows it, so that
++   * the page bar acts on the page being looked at. A selection of more stays.
++   */
++  setActivePage(page: number) {
++    if (this.selection_.length > 1 || page < 0 || page >= this.pageCount_ ||
++        this.busy_ || this.replacing_) {
++      return;
++    }
++    if (this.selection_.length === 1 && this.selection_[0] === page) {
++      return;
++    }
++    this.selection_ = [page];
++    this.anchor_ = page;
++    this.notify_();
++  }
++
++  // ------------------------------------------------------------ selection ---
++
++  /**
++   * A thumbnail was pressed: alone it selects that page; with Ctrl (Command on
++   * a Mac) it is added to or taken from the selection; with Shift the pages
++   * from the last one pressed to it are selected.
++   */
++  clickPage(page: number, toggle: boolean, extend: boolean) {
++    if (page < 0 || page >= this.pageCount_) {
++      return;
++    }
++    if (extend) {
++      const from = Math.min(this.anchor_, page);
++      const to = Math.max(this.anchor_, page);
++      const pages = new Set(toggle ? this.selection_ : []);
++      for (let p = from; p <= to; p++) {
++        pages.add(p);
++      }
++      this.selection_ = [...pages].sort((a, b) => a - b);
++    } else if (toggle) {
++      if (this.selection_.includes(page)) {
++        // The last selected page stays: there is always one to act on.
++        if (this.selection_.length > 1) {
++          this.selection_ = this.selection_.filter(p => p !== page);
++        }
++      } else {
++        this.selection_ = [...this.selection_, page].sort((a, b) => a - b);
++      }
++      this.anchor_ = page;
++    } else {
++      this.selection_ = [page];
++      this.anchor_ = page;
++    }
++    this.notify_();
++  }
++
++  selectAll() {
++    this.selection_ = range(0, this.pageCount_);
++    this.notify_();
++  }
++
++  /** Back to the page most on show only. */
++  collapseSelection() {
++    const page = this.delegate_ ? this.delegate_.currentPage() : 0;
++    this.selection_ = [Math.max(0, Math.min(page, this.pageCount_ - 1))];
++    this.anchor_ = this.selection_[0]!;
++    this.notify_();
++  }
++
++  /** Where inserted pages go: after the last page selected. */
++  insertionIndex(): number {
++    if (this.selection_.length > 0) {
++      return this.selection_[this.selection_.length - 1]! + 1;
++    }
++    const page = this.delegate_ ? this.delegate_.currentPage() : -1;
++    return Math.max(0, Math.min(page + 1, this.pageCount_));
++  }
++
++  // ---------------------------------------------------------------- edits ---
++
++  deleteSelection(): Promise<boolean> {
++    return this.deletePages(this.selection_);
++  }
++
++  async deletePages(pages: number[]): Promise<boolean> {
++    pages = [...new Set(pages)].sort((a, b) => a - b);
++    if (!this.canEdit || this.busy_ || pages.length === 0 ||
++        pages.length >= this.pageCount_) {
++      return false;
++    }
++    const after = Math.min(pages[0]!, this.pageCount_ - pages.length - 1);
++    return this.perform_(
++        {
++          redo: [{op: 'delete', pages}],
++          undo: [],
++          size: 0,
++          afterRedo: {select: [after], page: after},
++          afterUndo: {select: pages, page: pages[0]!},
++        },
++        /*wantBefore=*/ true, `Deleted ${pagesText(pages)}`,
++        /*offerUndo=*/ true);
++  }
++
++  rotateSelection(turns: number): Promise<boolean> {
++    const pages = this.selection_.slice();
++    if (!this.canChangeSelection) {
++      return Promise.resolve(false);
++    }
++    const page = this.delegate_ ? this.delegate_.currentPage() : pages[0]!;
++    return this.perform_(
++        {
++          redo: [{op: 'rotate', pages, turns}],
++          undo: [{op: 'rotate', pages, turns: -turns}],
++          size: 0,
++          afterRedo: {select: pages, page},
++          afterUndo: {select: pages, page},
++        },
++        /*wantBefore=*/ false, '');
++  }
++
++  /**
++   * Moves `pages` to the gap before page `to` as the document is now (`to`
++   * may be the page count: the end).
++   */
++  async movePages(pages: number[], to: number): Promise<boolean> {
++    pages = [...new Set(pages)].sort((a, b) => a - b);
++    const n = this.pageCount_;
++    if (!this.canEdit || this.busy_ || pages.length === 0 || to < 0 ||
++        to > n) {
++      return false;
++    }
++    const moving = new Set(pages);
++    const rest = range(0, n).filter(p => !moving.has(p));
++    const at = to - pages.filter(p => p < to).length;
++    const order = [...rest.slice(0, at), ...pages, ...rest.slice(at)];
++    if (order.every((p, i) => p === i)) {
++      return false;
++    }
++    const inverse = new Array<number>(n);
++    order.forEach((p, i) => inverse[p] = i);
++    return this.perform_(
++        {
++          redo: [{op: 'order', order}],
++          undo: [{op: 'order', order: inverse}],
++          size: 0,
++          afterRedo: {select: range(at, pages.length), page: at},
++          afterUndo: {select: pages, page: pages[0]!},
++        },
++        /*wantBefore=*/ false, '');
++  }
++
++  insertBlank(at?: number): Promise<boolean> {
++    if (!this.canEdit || this.busy_) {
++      return Promise.resolve(false);
++    }
++    const where = at ?? this.insertionIndex();
++    const ref = where > 0 ? where - 1 : 0;
++    const before = this.selection_.slice();
++    return this.perform_(
++        {
++          redo: [{op: 'blank', at: where, ref}],
++          undo: [{op: 'delete', pages: [where]}],
++          size: 0,
++          afterRedo: {select: [where], page: where},
++          afterUndo: {select: before, page: Math.max(where - 1, 0)},
++        },
++        /*wantBefore=*/ false, 'Added a blank page');
++  }
++
++  /**
++   * Puts in the pages of PDFs and pictures from `files`, in their order, at
++   * `at` (by default after the last page selected). One undo takes them all
++   * out again.
++   */
++  async insertFiles(files: File[], at?: number): Promise<boolean> {
++    if (!this.canEdit || this.busy_ || files.length === 0) {
++      return false;
++    }
++    const where = at ?? this.insertionIndex();
++    const before = this.selection_.slice();
++    this.setBusy_(true);
++    const ops: SpatiandPageOp[] = [];
++    let size = 0;
++    const skipped: string[] = [];
++    try {
++      // What each file puts in, made ready before anything is changed.
++      for (const file of files) {
++        const data = await file.arrayBuffer();
++        if (isPdfData(data)) {
++          ops.push({op: 'insert', source: data, at: -1});
++          size += data.byteLength;
++          continue;
++        }
++        if (sniffImageType(data) === null) {
++          skipped.push(file.name);
++          continue;
++        }
++        try {
++          // Pictures are scaled for the page they follow, at most 300 dpi.
++          const ref = where > 0 ? where - 1 : 0;
++          const pageSize = this.delegate_?.pageSizePoints(ref) ??
++              {width: 612, height: 792};
++          const image: PreparedImage = await prepareImage(
++              new Blob([data], {type: file.type}), pageSize);
++          ops.push({
++            op: 'image',
++            at: -1,
++            ref: -1,
++            kind: image.kind,
++            data: image.data,
++            width: image.width,
++            height: image.height,
++            alpha: image.alpha,
++          });
++          size += image.data.byteLength;
++        } catch (e) {
++          skipped.push(file.name);
++        }
++      }
++    } finally {
++      this.setBusy_(false);
++    }
++    if (skipped.length > 0) {
++      this.toast_({
++        text: `${skipped.join(', ')}: not a PDF or a picture that can be ` +
++            `put in`,
++      });
++    }
++    if (ops.length === 0) {
++      this.notify_();
++      return false;
++    }
++    // Each goes in after the one before it; how many pages a PDF gives is
++    // known once it is in.
++    return this.performInserts_(ops, where, before, size);
++  }
++
++  private async performInserts_(
++      ops: SpatiandPageOp[], where: number, before: number[],
++      size: number): Promise<boolean> {
++    assert(this.delegate_);
++    if (!this.canEdit || this.busy_) {
++      return false;
++    }
++    this.setBusy_(true);
++    let at = where;
++    const done: SpatiandPageOp[] = [];
++    try {
++      await this.delegate_.commitPendingText();
++      for (const op of ops) {
++        const count = this.pageCount_;
++        if (op.op === 'insert') {
++          op.at = at;
++        } else if (op.op === 'image') {
++          op.at = at;
++          op.ref = at > 0 ? at - 1 : 0;
++        }
++        const reply = await this.request_(op, false);
++        if (!reply.ok) {
++          this.toastError_(reply.error);
++          break;
++        }
++        done.push(op);
++        const added = (reply.pageCount ?? count) - count;
++        this.pageCount_ = reply.pageCount ?? count;
++        at += added;
++      }
++      if (done.length === 0) {
++        return false;
++      }
++      const added = at - where;
++      const entry: HistoryEntry = {
++        redo: done,
++        undo: [{op: 'delete', pages: range(where, added)}],
++        serialAfter: 0,
++        size,
++        afterRedo: {select: range(where, added), page: where},
++        afterUndo: {select: before, page: Math.max(where - 1, 0)},
++      };
++      this.record_(entry);
++      await this.replaced_(entry.afterRedo);
++      entry.serialAfter = this.save_.serial;
++      this.toast_({text: `Added ${pagesText(range(where, added))}`});
++      return true;
++    } finally {
++      this.setBusy_(false);
++    }
++  }
++
++  async undo(): Promise<boolean> {
++    const entry = this.undo_[this.undo_.length - 1];
++    if (!entry || !this.canEdit || this.busy_) {
++      return false;
++    }
++    this.setBusy_(true);
++    try {
++      await this.delegate_!.commitPendingText();
++      let ops = entry.undo;
++      if (entry.before) {
++        ops = this.save_.serial === entry.serialAfter ?
++            // Nothing changed since: the document as it was, exactly.
++            [{op: 'replace', bytes: entry.before}] :
++            // The pages put back where they were, from the document before.
++            [{
++              op: 'insert',
++              source: entry.before,
++              useDocumentPassword: true,
++              placements: entry.afterUndo.select.map(
++                  (p): [number, number] => [p, p]),
++            }];
++      }
++      for (const op of ops) {
++        const reply = await this.request_(op, false);
++        if (!reply.ok) {
++          this.toastError_(reply.error);
++          return false;
++        }
++        this.pageCount_ = reply.pageCount ?? this.pageCount_;
++      }
++      this.undo_.pop();
++      this.redo_.push(entry);
++      this.save_.noteDocumentEdit();
++      await this.replaced_(entry.afterUndo);
++      return true;
++    } finally {
++      this.setBusy_(false);
++    }
++  }
++
++  async redo(): Promise<boolean> {
++    const entry = this.redo_[this.redo_.length - 1];
++    if (!entry || !this.canEdit || this.busy_) {
++      return false;
++    }
++    this.setBusy_(true);
++    try {
++      await this.delegate_!.commitPendingText();
++      for (const op of entry.redo) {
++        const reply = await this.request_(op, !!entry.before);
++        if (!reply.ok) {
++          this.toastError_(reply.error);
++          return false;
++        }
++        if (entry.before && reply.before) {
++          entry.size += reply.before.byteLength - entry.before.byteLength;
++          entry.before = reply.before;
++        }
++        this.pageCount_ = reply.pageCount ?? this.pageCount_;
++      }
++      this.redo_.pop();
++      this.undo_.push(entry);
++      this.save_.noteDocumentEdit();
++      await this.replaced_(entry.afterRedo);
++      entry.serialAfter = this.save_.serial;
++      return true;
++    } finally {
++      this.setBusy_(false);
++    }
++  }
++
++  /** One edit, made, recorded and shown. */
++  private async perform_(
++      entry: Omit<HistoryEntry, 'serialAfter'|'before'>, wantBefore: boolean,
++      done: string, offerUndo: boolean = false): Promise<boolean> {
++    assert(this.delegate_);
++    if (!this.canEdit || this.busy_) {
++      return false;
++    }
++    this.setBusy_(true);
++    try {
++      await this.delegate_.commitPendingText();
++      let before: ArrayBuffer|undefined;
++      for (const op of entry.redo) {
++        const reply = await this.request_(op, wantBefore);
++        if (!reply.ok) {
++          this.toastError_(reply.error);
++          return false;
++        }
++        before = before ?? reply.before;
++        this.pageCount_ = reply.pageCount ?? this.pageCount_;
++      }
++      const recorded: HistoryEntry = {
++        ...entry,
++        serialAfter: 0,
++        size: entry.size + (before ? before.byteLength : 0),
++      };
++      if (before) {
++        recorded.before = before;
++      }
++      this.record_(recorded);
++      await this.replaced_(entry.afterRedo);
++      recorded.serialAfter = this.save_.serial;
++      if (done) {
++        this.toast_(
++            offerUndo ? {text: done, action: {label: 'Undo', run: () => {
++                           this.undo();
++                         }}} :
++                        {text: done});
++      }
++      return true;
++    } finally {
++      this.setBusy_(false);
++    }
++  }
++
++  private setBusy_(busy: boolean) {
++    this.busy_ = busy;
++    this.save_.busy = busy;
++    this.notify_();
++  }
++
++  private record_(entry: HistoryEntry) {
++    this.undo_.push(entry);
++    this.redo_ = [];
++    this.save_.noteDocumentEdit();
++    // The oldest steps go first when there are too many, or they hold too much.
++    let bytes = this.undo_.reduce((sum, e) => sum + e.size, 0);
++    while (this.undo_.length > MAX_HISTORY ||
++           (bytes > MAX_HISTORY_BYTES && this.undo_.length > 1)) {
++      bytes -= this.undo_.shift()!.size;
++    }
++  }
++
++  /** After the plugin showed the document an edit made. */
++  private async replaced_(place: Place) {
++    const count = this.pageCount_;
++    const page = Math.max(0, Math.min(place.page, count - 1));
++    this.selection_ = place.select.filter(p => p >= 0 && p < count);
++    if (this.selection_.length === 0) {
++      this.selection_ = [page];
++    }
++    this.anchor_ = this.selection_[0]!;
++    // The viewer lets go of the old document's ink undo stack: no change.
++    this.replacing_ = true;
++    this.save_.quiet = true;
++    try {
++      await this.delegate_!.documentReplaced(page);
++    } finally {
++      this.replacing_ = false;
++      this.save_.quiet = false;
++    }
++    this.dispatchEvent(new CustomEvent('document-replaced'));
++    this.notify_();
++  }
++
++  private async request_(op: SpatiandPageOp, wantBefore: boolean):
++      Promise<EditReply> {
++    const reply = await PluginController.getInstance().spatiandRequest<EditReply>(
++        {type: 'spatiandEditPages', op, wantBefore});
++    this.lastEditMs = reply.editMs ?? 0;
++    this.lastLoadMs = reply.loadMs ?? 0;
++    return reply;
++  }
++
++  private toastError_(error: string) {
++    let text: string;
++    switch (error) {
++      case 'password':
++        text = 'That PDF is locked with a password. Open it, save it ' +
++            'without the password, and put its pages in from that copy.';
++        break;
++      case 'unreadable':
++        text = 'That file could not be read as a PDF.';
++        break;
++      case 'image':
++        text = 'That picture could not be put on a page.';
++        break;
++      case 'xfa':
++        text = 'The pages of this form cannot be changed.';
++        break;
++      case 'loading':
++        text = 'The document is still loading.';
++        break;
++      default:
++        text = 'The pages could not be changed.';
++    }
++    this.toast_({text});
++  }
++
++  static getInstance(): SpatiandPdfEditor {
++    return instance || (instance = new SpatiandPdfEditor());
++  }
++}
++
++let instance: SpatiandPdfEditor|null = null;
+diff --git a/chrome/browser/resources/pdf/spatiand_save.ts b/chrome/browser/resources/pdf/spatiand_save.ts
+index 1063b32758..f509f185f9 100644
+--- a/chrome/browser/resources/pdf/spatiand_save.ts
++++ b/chrome/browser/resources/pdf/spatiand_save.ts
+@@ -13,8 +13,9 @@
+  * the viewer, which saves (pdf_viewer.ts), and its notes
+  * (elements/spatiand_toast.ts) share: whether the document has changes not
+  * saved -- strokes and text boxes (the viewer's undo stack says), a text box
+- * being typed in, form fields -- whether it was ever changed (its original
+- * bytes are then never what is saved), and where it is saved to.
++ * being typed in, form fields, page edits (spatiand_pdf_editor.ts) -- whether
++ * it was ever changed (its original bytes are then never what is saved), and
++ * where it is saved to.
+  */
+ 
+ export enum SpatiandSaveTargetKind {
+@@ -36,6 +37,7 @@ export interface SpatiandToast {
+ export class SpatiandSaveState extends EventTarget {
+   private loaded_: boolean = false;
+   private formDirty_: boolean = false;
++  private editsDirty_: boolean = false;
+   private inkDirty_: boolean = false;
+   private textboxEdited_: boolean = false;
+   private everChanged_: boolean = false;
+@@ -43,6 +45,11 @@ export class SpatiandSaveState extends EventTarget {
+   // was writing.
+   private serial_: number = 0;
+   private saving_: boolean = false;
++  // A page edit is being made: nothing is saved meanwhile.
++  private busy_: boolean = false;
++  // The viewer is letting go of what it held of a document a page edit
++  // replaced: its ink undo stack emptied is no change to the document.
++  private quiet_: boolean = false;
+ 
+   private saveTargetKind_: SpatiandSaveTargetKind =
+       SpatiandSaveTargetKind.NONE;
+@@ -81,7 +88,8 @@ export class SpatiandSaveState extends EventTarget {
+   }
+ 
+   get dirty(): boolean {
+-    return this.formDirty_ || this.inkDirty_ || this.textboxEdited_;
++    return this.formDirty_ || this.inkDirty_ || this.textboxEdited_ ||
++        this.editsDirty_;
+   }
+ 
+   get everChanged(): boolean {
+@@ -101,13 +109,26 @@ export class SpatiandSaveState extends EventTarget {
+     this.notify_();
+   }
+ 
++  get busy(): boolean {
++    return this.busy_;
++  }
++
++  set busy(busy: boolean) {
++    this.busy_ = busy;
++    this.notify_();
++  }
++
++  set quiet(quiet: boolean) {
++    this.quiet_ = quiet;
++  }
++
+   /** Whether Save can be pressed: there are changes, and nothing is busy. */
+   get canSave(): boolean {
+-    return this.loaded_ && this.dirty && !this.saving_;
++    return this.loaded_ && this.dirty && !this.saving_ && !this.busy_;
+   }
+ 
+   get canSaveAs(): boolean {
+-    return this.loaded_ && !this.saving_;
++    return this.loaded_ && !this.saving_ && !this.busy_;
+   }
+ 
+   get saveTargetKind(): SpatiandSaveTargetKind {
+@@ -146,7 +167,7 @@ export class SpatiandSaveState extends EventTarget {
+    */
+   noteInkState(hasUnsavedEdits: boolean, changed: boolean) {
+     this.inkDirty_ = hasUnsavedEdits;
+-    if (changed) {
++    if (changed && !this.quiet_) {
+       this.serial_++;
+       this.everChanged_ ||= hasUnsavedEdits;
+     }
+@@ -178,6 +199,14 @@ export class SpatiandSaveState extends EventTarget {
+     this.notify_();
+   }
+ 
++  /** The pages were edited, or a page edit undone or redone. */
++  noteDocumentEdit() {
++    this.serial_++;
++    this.everChanged_ = true;
++    this.editsDirty_ = true;
++    this.notify_();
++  }
++
+   /**
+    * The document as it was when `serial` was the count of changes is saved.
+    * The ink stack's own saved mark is set by the viewer.
+@@ -185,6 +214,7 @@ export class SpatiandSaveState extends EventTarget {
+   markSaved(serial: number) {
+     if (serial === this.serial_) {
+       this.formDirty_ = false;
++      this.editsDirty_ = false;
+     }
+     this.notify_();
+   }
+diff --git a/chrome/browser/resources/pdf/spatiand_thumbnail_editing.ts b/chrome/browser/resources/pdf/spatiand_thumbnail_editing.ts
+new file mode 100644
+index 0000000000..3a03f5c018
+--- /dev/null
++++ b/chrome/browser/resources/pdf/spatiand_thumbnail_editing.ts
+@@ -0,0 +1,446 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++/**
++ * @fileoverview Spatiand: the thumbnails as Preview's sidebar has them
++ * (spatiand_pdf_editor.ts). A page is selected by pressing it (which also goes
++ * to it), more with Ctrl (Command on a Mac) or Shift; selected pages are
++ * dragged to another place; PDFs and pictures dropped on the thumbnails go in
++ * where they are dropped; Delete deletes the selection, Ctrl+Z and Ctrl+Y (or
++ * Ctrl+Shift+Z) undo and redo page edits, Ctrl+A selects every page and Escape
++ * the page on show only.
++ *
++ * Dragging is done with the pointer's own events, not the platform's drag and
++ * drop, so that it works the same with a mouse, a trackpad and the room's
++ * pointer, on every system.
++ */
++
++import {SpatiandPdfEditor} from './spatiand_pdf_editor.js';
++
++// How far the pointer moves before a press on a thumbnail becomes a drag.
++const DRAG_THRESHOLD_PX = 8;
++// How near an edge of the list the pointer scrolls it while dragging.
++const AUTOSCROLL_EDGE_PX = 48;
++// How fast it scrolls: so many pixels a second for each pixel the pointer is
++// into that band (or past the edge), ...
++const AUTOSCROLL_SPEED = 15;
++// ... and faster the longer the pointer stays there, up to this many times,
++// so that a long document's other end is seconds away, not minutes.
++const AUTOSCROLL_SPEEDUP_PER_S = 2;
++const AUTOSCROLL_MAX_SPEEDUP = 10;
++
++const STYLES = `
++#thumbnails {
++  position: relative;
++}
++#thumbnails[spatiand-busy] {
++  cursor: progress;
++}
++#thumbnails[spatiand-busy] viewer-thumbnail {
++  opacity: 0.6;
++}
++#thumbnails[spatiand-file-over] {
++  outline: 2px dashed var(--spatiand-mark);
++  outline-offset: -6px;
++}
++viewer-thumbnail {
++  --focus-border-color: var(--spatiand-mark);
++  border-radius: 12px;
++  margin: 8px 16px 0;
++  padding: 14px 0 6px;
++}
++viewer-thumbnail[spatiand-selected] {
++  background-color: var(--spatiand-selected);
++}
++viewer-thumbnail[spatiand-dragging] {
++  opacity: 0.35;
++}
++#spatiand-drop {
++  background-color: var(--spatiand-mark);
++  border-radius: 2px;
++  display: none;
++  height: 4px;
++  left: 20px;
++  pointer-events: none;
++  position: absolute;
++  right: 20px;
++  z-index: 1;
++}
++#spatiand-drop[shown] {
++  display: block;
++}
++#spatiand-ghost {
++  background-color: var(--spatiand-mark);
++  border-radius: 12px;
++  color: var(--spatiand-ground);
++  display: none;
++  font-family: var(--spatiand-font);
++  font-size: 12px;
++  font-weight: 500;
++  line-height: 24px;
++  padding: 0 10px;
++  pointer-events: none;
++  position: fixed;
++  z-index: 2;
++}
++#spatiand-ghost[shown] {
++  display: block;
++}
++`;
++
++/** Ctrl, or Command on a Mac (as pdf_viewer_utils.ts's hasCtrlModifier()). */
++function hasCtrlModifier(e: MouseEvent|KeyboardEvent): boolean {
++  let modifier = e.ctrlKey;
++  // <if expr="is_macosx">
++  modifier = e.metaKey;
++  // </if>
++  return modifier;
++}
++
++interface Press {
++  pointerId: number;
++  x: number;
++  y: number;
++  page: number;
++  pages: number[];
++  dragging: boolean;
++}
++
++export class SpatiandThumbnailEditing {
++  private container_: HTMLElement;
++  private drop_: HTMLElement;
++  private ghost_: HTMLElement;
++  private press_: Press|null = null;
++  private dropIndex_: number = -1;
++  private suppressClick_: boolean = false;
++  private autoscroll_: number = 0;
++  private lastPointerY_: number = 0;
++  private editor_: SpatiandPdfEditor = SpatiandPdfEditor.getInstance();
++
++  /**
++   * `host` is the thumbnail bar, `container` its scrolling list of
++   * thumbnails; `refresh` draws every thumbnail again.
++   */
++  constructor(
++      host: HTMLElement, container: HTMLElement, refresh: () => void) {
++    this.container_ = container;
++
++    const root = host.shadowRoot!;
++    const sheet = new CSSStyleSheet();
++    sheet.replaceSync(STYLES);
++    root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
++
++    this.drop_ = document.createElement('div');
++    this.drop_.id = 'spatiand-drop';
++    container.appendChild(this.drop_);
++    this.ghost_ = document.createElement('div');
++    this.ghost_.id = 'spatiand-ghost';
++    root.appendChild(this.ghost_);
++
++    container.addEventListener('click', e => this.onClick_(e), true);
++    container.addEventListener('pointerdown', e => this.onPointerDown_(e));
++    container.addEventListener('pointermove', e => this.onPointerMove_(e));
++    container.addEventListener('pointerup', e => this.onPointerUp_(e));
++    container.addEventListener('pointercancel', () => this.endDrag_());
++    container.addEventListener('lostpointercapture', () => this.endDrag_());
++    container.addEventListener('dragenter', e => this.onFileDragOver_(e));
++    container.addEventListener('dragover', e => this.onFileDragOver_(e));
++    container.addEventListener('dragleave', e => this.onFileDragLeave_(e));
++    container.addEventListener('drop', e => this.onFileDrop_(e));
++    host.addEventListener('keydown', e => this.onKeydown_(e));
++
++    this.editor_.addEventListener('state-changed', () => this.render());
++    this.editor_.addEventListener('document-replaced', () => refresh());
++  }
++
++  /** Marks the selected thumbnails (after the bar drew its thumbnails). */
++  render() {
++    const busy = this.editor_.busy;
++    this.container_.toggleAttribute('spatiand-busy', busy);
++    for (const thumbnail of this.thumbnails_()) {
++      const page = this.pageOf_(thumbnail);
++      thumbnail.toggleAttribute(
++          'spatiand-selected', this.editor_.isSelected(page));
++    }
++  }
++
++  private thumbnails_(): HTMLElement[] {
++    return Array.from(
++        this.container_.querySelectorAll<HTMLElement>('viewer-thumbnail'));
++  }
++
++  private pageOf_(thumbnail: HTMLElement): number {
++    return (thumbnail as unknown as {pageNumber: number}).pageNumber - 1;
++  }
++
++  /** The thumbnail an event is on, or null. */
++  private thumbnailOf_(e: Event): HTMLElement|null {
++    for (const target of e.composedPath()) {
++      if (target instanceof HTMLElement &&
++          target.localName === 'viewer-thumbnail') {
++        return target;
++      }
++    }
++    return null;
++  }
++
++  private onClick_(e: MouseEvent) {
++    if (this.suppressClick_) {
++      // The end of a drag, not a press.
++      this.suppressClick_ = false;
++      e.stopPropagation();
++      e.preventDefault();
++      return;
++    }
++    const thumbnail = this.thumbnailOf_(e);
++    if (!thumbnail) {
++      return;
++    }
++    const toggle = hasCtrlModifier(e);
++    const extend = e.shiftKey;
++    this.editor_.clickPage(this.pageOf_(thumbnail), toggle, extend);
++    if (toggle || extend) {
++      // Choosing more pages does not go to the one pressed.
++      e.stopPropagation();
++      e.preventDefault();
++    }
++  }
++
++  private onPointerDown_(e: PointerEvent) {
++    if (e.button !== 0 || hasCtrlModifier(e) || e.shiftKey ||
++        !this.editor_.canEdit || this.editor_.busy) {
++      return;
++    }
++    const thumbnail = this.thumbnailOf_(e);
++    if (!thumbnail) {
++      return;
++    }
++    const page = this.pageOf_(thumbnail);
++    this.press_ = {
++      pointerId: e.pointerId,
++      x: e.clientX,
++      y: e.clientY,
++      page,
++      pages: [],
++      dragging: false,
++    };
++  }
++
++  private onPointerMove_(e: PointerEvent) {
++    const press = this.press_;
++    if (!press || e.pointerId !== press.pointerId) {
++      return;
++    }
++    if (!press.dragging) {
++      if (Math.hypot(e.clientX - press.x, e.clientY - press.y) <
++          DRAG_THRESHOLD_PX) {
++        return;
++      }
++      if (!this.editor_.isSelected(press.page)) {
++        this.editor_.clickPage(press.page, false, false);
++      }
++      press.pages = this.editor_.selection;
++      press.dragging = true;
++      this.container_.setPointerCapture(e.pointerId);
++      for (const thumbnail of this.thumbnails_()) {
++        thumbnail.toggleAttribute(
++            'spatiand-dragging', press.pages.includes(this.pageOf_(thumbnail)));
++      }
++      this.ghost_.textContent = press.pages.length === 1 ?
++          `Page ${press.pages[0]! + 1}` :
++          `${press.pages.length} pages`;
++      this.ghost_.toggleAttribute('shown', true);
++      this.startAutoscroll_();
++    }
++    e.preventDefault();
++    this.lastPointerY_ = e.clientY;
++    this.ghost_.style.left = `${e.clientX + 12}px`;
++    this.ghost_.style.top = `${e.clientY + 12}px`;
++    this.showDropAt_(this.dropIndexAt_(e.clientY));
++  }
++
++  private onPointerUp_(e: PointerEvent) {
++    const press = this.press_;
++    if (!press || e.pointerId !== press.pointerId) {
++      return;
++    }
++    const dropIndex = this.dropIndex_;
++    const dragging = press.dragging;
++    const pages = press.pages;
++    this.endDrag_();
++    if (!dragging) {
++      return;
++    }
++    this.suppressClick_ = true;
++    // A click follows only a press and release on the same thumbnail.
++    setTimeout(() => this.suppressClick_ = false, 0);
++    if (dropIndex >= 0) {
++      this.editor_.movePages(pages, dropIndex);
++    }
++  }
++
++  private endDrag_() {
++    if (this.press_ && this.press_.dragging &&
++        this.container_.hasPointerCapture(this.press_.pointerId)) {
++      this.container_.releasePointerCapture(this.press_.pointerId);
++    }
++    this.press_ = null;
++    this.stopAutoscroll_();
++    this.showDropAt_(-1);
++    this.ghost_.toggleAttribute('shown', false);
++    for (const thumbnail of this.thumbnails_()) {
++      thumbnail.toggleAttribute('spatiand-dragging', false);
++    }
++  }
++
++  /** The gap the pointer at `clientY` is nearest: before that page. */
++  private dropIndexAt_(clientY: number): number {
++    const thumbnails = this.thumbnails_();
++    let low = 0;
++    let high = thumbnails.length;
++    while (low < high) {
++      const middle = (low + high) >> 1;
++      const rect = thumbnails[middle]!.getBoundingClientRect();
++      if (clientY < rect.top + rect.height / 2) {
++        high = middle;
++      } else {
++        low = middle + 1;
++      }
++    }
++    return low;
++  }
++
++  private showDropAt_(index: number) {
++    this.dropIndex_ = index;
++    const thumbnails = this.thumbnails_();
++    if (index < 0 || thumbnails.length === 0) {
++      this.drop_.toggleAttribute('shown', false);
++      return;
++    }
++    const containerTop = this.container_.getBoundingClientRect().top;
++    const y = index < thumbnails.length ?
++        thumbnails[index]!.getBoundingClientRect().top + 4 :
++        thumbnails[thumbnails.length - 1]!.getBoundingClientRect().bottom + 4;
++    this.drop_.style.top =
++        `${y - containerTop + this.container_.scrollTop - 2}px`;
++    this.drop_.toggleAttribute('shown', true);
++  }
++
++  private startAutoscroll_() {
++    // The time of the frame before, when the pointer came to an edge (0: it is
++    // at none), and the part of a pixel not yet scrolled; in the time between
++    // frames, so the same on a 30, 60 or 72 Hz display.
++    let last = 0;
++    let since = 0;
++    let carry = 0;
++    const step = (now: number) => {
++      if (!this.press_ || !this.press_.dragging) {
++        return;
++      }
++      const seconds = last ? Math.min(now - last, 100) / 1000 : 0;
++      last = now;
++      const rect = this.container_.getBoundingClientRect();
++      let depth = 0;
++      if (this.lastPointerY_ < rect.top + AUTOSCROLL_EDGE_PX) {
++        depth = this.lastPointerY_ - rect.top - AUTOSCROLL_EDGE_PX;
++      } else if (this.lastPointerY_ > rect.bottom - AUTOSCROLL_EDGE_PX) {
++        depth = this.lastPointerY_ - rect.bottom + AUTOSCROLL_EDGE_PX;
++      }
++      if (depth === 0) {
++        since = 0;
++        carry = 0;
++      } else {
++        since = since || now;
++        const speedup = Math.min(
++            1 + AUTOSCROLL_SPEEDUP_PER_S * (now - since) / 1000,
++            AUTOSCROLL_MAX_SPEEDUP);
++        carry += depth * AUTOSCROLL_SPEED * speedup * seconds;
++        const whole = Math.trunc(carry);
++        if (whole !== 0) {
++          carry -= whole;
++          this.container_.scrollTop += whole;
++          this.showDropAt_(this.dropIndexAt_(this.lastPointerY_));
++        }
++      }
++      this.autoscroll_ = requestAnimationFrame(step);
++    };
++    this.autoscroll_ = requestAnimationFrame(step);
++  }
++
++  private stopAutoscroll_() {
++    if (this.autoscroll_) {
++      cancelAnimationFrame(this.autoscroll_);
++      this.autoscroll_ = 0;
++    }
++  }
++
++  private carriesFiles_(e: DragEvent): boolean {
++    return !!e.dataTransfer && e.dataTransfer.types.includes('Files');
++  }
++
++  private onFileDragOver_(e: DragEvent) {
++    if (!this.carriesFiles_(e) || !this.editor_.canEdit) {
++      return;
++    }
++    e.preventDefault();
++    e.dataTransfer!.dropEffect = 'copy';
++    this.container_.toggleAttribute('spatiand-file-over', true);
++    this.showDropAt_(this.dropIndexAt_(e.clientY));
++  }
++
++  private onFileDragLeave_(e: DragEvent) {
++    // Leaving for a thumbnail inside is not leaving.
++    if (e.relatedTarget instanceof Node &&
++        this.container_.contains(e.relatedTarget)) {
++      return;
++    }
++    this.container_.toggleAttribute('spatiand-file-over', false);
++    this.showDropAt_(-1);
++  }
++
++  private onFileDrop_(e: DragEvent) {
++    if (!this.carriesFiles_(e)) {
++      return;
++    }
++    e.preventDefault();
++    const index = this.dropIndexAt_(e.clientY);
++    this.container_.toggleAttribute('spatiand-file-over', false);
++    this.showDropAt_(-1);
++    const files = Array.from(e.dataTransfer!.files);
++    if (files.length > 0 && this.editor_.canEdit) {
++      this.editor_.insertFiles(files, index);
++    }
++  }
++
++  private onKeydown_(e: KeyboardEvent) {
++    const editor = this.editor_;
++    let handled = true;
++    if ((e.key === 'Delete' || e.key === 'Backspace') && !hasCtrlModifier(e)) {
++      if (editor.canDelete) {
++        editor.deleteSelection();
++      }
++    } else if (hasCtrlModifier(e) && !e.altKey &&
++               (e.key === 'z' || e.key === 'Z')) {
++      if (e.shiftKey) {
++        editor.redo();
++      } else {
++        editor.undo();
++      }
++    } else if (hasCtrlModifier(e) && !e.altKey && !e.shiftKey &&
++               (e.key === 'y' || e.key === 'Y')) {
++      editor.redo();
++    } else if (hasCtrlModifier(e) && !e.altKey && !e.shiftKey &&
++               (e.key === 'a' || e.key === 'A')) {
++      editor.selectAll();
++    } else if (e.key === 'Escape' && editor.selection.length > 1) {
++      editor.collapseSelection();
++    } else {
++      handled = false;
++    }
++    if (handled) {
++      e.preventDefault();
++      e.stopPropagation();
++    }
++  }
++}
+diff --git a/pdf/BUILD.gn b/pdf/BUILD.gn
+index c5ae3c5ee7..34e051d9db 100644
+--- a/pdf/BUILD.gn
++++ b/pdf/BUILD.gn
+@@ -192,6 +192,10 @@ if (enable_pdf) {
+       "ui/file_name.h",
+       "ui/thumbnail.cc",
+       "ui/thumbnail.h",
++
++      # Spatiand: page editing (spatiand_page_editor.h).
++      "pdfium/spatiand_page_editor.cc",
++      "pdfium/spatiand_page_editor.h",
+     ]
+ 
+     public_configs = [ ":pdfium_includes" ]
+@@ -411,6 +415,9 @@ if (enable_pdf) {
+       "post_message_receiver.cc",
+       "post_message_receiver.h",
+       "v8_value_converter.h",
++
++      # Spatiand: page editing, the plugin's side (spatiand_page_editor.h).
++      "spatiand_page_editing.cc",
+     ]
+ 
+     if (enable_pdf_save_to_drive) {
+diff --git a/pdf/pdf_view_web_plugin.cc b/pdf/pdf_view_web_plugin.cc
+index b1d8730189..33a75b25e0 100644
+--- a/pdf/pdf_view_web_plugin.cc
++++ b/pdf/pdf_view_web_plugin.cc
+@@ -596,6 +596,7 @@ bool PdfViewWebPlugin::InitializeCommon() {
+ 
+   engine_ = client_->CreateEngine(this, params->script_option);
+   DCHECK(engine_);
++  spatiand_script_option_ = params->script_option;
+ 
+   SendSetSmoothScrolling();
+ 
+@@ -1309,6 +1310,15 @@ void PdfViewWebPlugin::CaretChanged(const gfx::Rect& caret_rect) {
+ 
+ void PdfViewWebPlugin::GetDocumentPassword(
+     base::OnceCallback<void(const std::string&)> callback) {
++  // Spatiand: the document a page edit made opens with the password the one
++  // before it was opened with, without asking again (once; should it not open
++  // with it, the password is asked for as ever).
++  if (spatiand_replacing_ && !spatiand_password_offered_ &&
++      !spatiand_password_.empty()) {
++    spatiand_password_offered_ = true;
++    std::move(callback).Run(spatiand_password_);
++    return;
++  }
+   DCHECK(password_callback_.is_null());
+   password_callback_ = std::move(callback);
+ 
+@@ -1530,7 +1540,9 @@ void PdfViewWebPlugin::DocumentLoadComplete() {
+ void PdfViewWebPlugin::OnFirstContentPainted() {
+   // Only a full-page PDF represents what the user navigated to; a PDF embedded
+   // in an HTML page is already covered by that page's own paint timing.
+-  if (!full_frame_) {
++  // Spatiand: and only its first engine's first paint: the browser takes a
++  // second one for a misbehaving renderer and ends it.
++  if (!full_frame_ || spatiand_document_replaced_) {
+     return;
+   }
+ 
+@@ -1927,6 +1939,10 @@ void PdfViewWebPlugin::OnMessage(const base::DictValue& message) {
+           {"setPresentationMode",
+            &PdfViewWebPlugin::HandleSetPresentationModeMessage},
+           {"setTwoUpView", &PdfViewWebPlugin::HandleSetTwoUpViewMessage},
++          {"spatiandEditPages",
++           &PdfViewWebPlugin::HandleSpatiandEditPagesMessage},
++          {"spatiandPageEditState",
++           &PdfViewWebPlugin::HandleSpatiandPageEditStateMessage},
+           {"stopScrolling", &PdfViewWebPlugin::HandleStopScrollingMessage},
+           {"viewport", &PdfViewWebPlugin::HandleViewportMessage},
+       });
+@@ -1992,7 +2008,9 @@ void PdfViewWebPlugin::HandleGetPageBoundingBoxMessage(
+ void PdfViewWebPlugin::HandleGetPasswordCompleteMessage(
+     const base::DictValue& message) {
+   DCHECK(password_callback_);
+-  std::move(password_callback_).Run(*message.FindString("password"));
++  // Spatiand: kept for the documents page edits make (GetDocumentPassword()).
++  spatiand_password_ = *message.FindString("password");
++  std::move(password_callback_).Run(spatiand_password_);
+ }
+ 
+ void PdfViewWebPlugin::HandleGetSelectedTextMessage(
+@@ -2029,6 +2047,15 @@ void PdfViewWebPlugin::HandleGetThumbnailMessage(
+     const base::DictValue& message) {
+   const int page_index = message.FindInt("pageIndex").value();
+   base::DictValue reply = PrepareReplyMessage(message);
++  // Spatiand: a page edit (spatiand_page_editing.cc) can leave a request for a
++  // page no longer there: answered with no picture.
++  if (page_index < 0 || page_index >= engine_->GetNumberOfPages()) {
++    client_->PostMessage(std::move(reply)
++                             .Set("imageData", base::Value::BlobStorage())
++                             .Set("width", 0)
++                             .Set("height", 0));
++    return;
++  }
+ 
+   engine_->RequestThumbnail(
+       page_index, device_scale_,
+diff --git a/pdf/pdf_view_web_plugin.h b/pdf/pdf_view_web_plugin.h
+index 376bcf1524..40660459d4 100644
+--- a/pdf/pdf_view_web_plugin.h
++++ b/pdf/pdf_view_web_plugin.h
+@@ -657,6 +657,14 @@ class PdfViewWebPlugin final : public PDFiumEngineClient,
+   void HandleStopScrollingMessage(const base::DictValue& message);
+   void HandleViewportMessage(const base::DictValue& message);
+ 
++  // Spatiand: page editing (pdf/spatiand_page_editing.cc). The viewer asks
++  // whether this document's pages can be edited, and has one page edit made;
++  // the document it gives is then shown by an engine of its own.
++  void HandleSpatiandPageEditStateMessage(const base::DictValue& message);
++  void HandleSpatiandEditPagesMessage(const base::DictValue& message);
++  std::string SpatiandWhyPagesCannotBeEdited() const;
++  void SpatiandReplaceDocument(std::vector<uint8_t> data);
++
+   void SaveToBuffer(pdf::mojom::SaveRequestType request_type,
+                     const std::string& token);
+   void SaveToFile(const std::string& token);
+@@ -850,11 +858,25 @@ class PdfViewWebPlugin final : public PDFiumEngineClient,
+   //
+   // `ink_module_client_` must outlive `ink_module_`.
+   std::unique_ptr<PdfInkModuleClient> const ink_module_client_;
+-  std::unique_ptr<PdfInkModule> const ink_module_;
++  // Spatiand: not const, as a new one is made for each document a page edit
++  // gives (SpatiandReplaceDocument()).
++  std::unique_ptr<PdfInkModule> ink_module_;
+ #endif
+ 
+   std::unique_ptr<PDFiumEngine> engine_;
+ 
++  // Spatiand: page editing (pdf/spatiand_page_editing.cc). How the first
++  // engine was made, for the ones that replace it; the password last given for
++  // the document, which the document a page edit made opens with too; whether
++  // that is being loaded now and the password was offered to it; whether the
++  // document shown is one a page edit made.
++  PDFiumFormFiller::ScriptOption spatiand_script_option_ =
++      PDFiumFormFiller::ScriptOption::kNoJavaScript;
++  std::string spatiand_password_;
++  bool spatiand_replacing_ = false;
++  bool spatiand_password_offered_ = false;
++  bool spatiand_document_replaced_ = false;
++
+   // The URL of the PDF document.
+   std::string url_;
+ 
+diff --git a/pdf/pdfium/pdfium_engine.h b/pdf/pdfium/pdfium_engine.h
+index b02095cbbf..d84812e909 100644
+--- a/pdf/pdfium/pdfium_engine.h
++++ b/pdf/pdfium/pdfium_engine.h
+@@ -224,6 +224,13 @@ class PDFiumEngine : public DocumentLoader::Client,
+   bool HandleDocumentLoad(std::unique_ptr<UrlLoader> loader,
+                           const std::string& original_url);
+ 
++  // Spatiand: page editing (pdf/pdfium/spatiand_page_editor.cc). An engine that
++  // replaces `other` after a page edit takes its layout (view rotation, two
++  // pages side by side) and whether annotations are shown, then loads the
++  // document a page edit made from `loader`, whose data is all there.
++  void SpatiandTakeLayoutFrom(const PDFiumEngine& other);
++  bool SpatiandLoadFromData(std::unique_ptr<DocumentLoader> loader);
++
+   // Most of these functions are similar to the Pepper functions of the same
+   // name, so not repeating the description here unless it's different.
+   virtual void PageOffsetUpdated(const gfx::Vector2d& page_offset);
+diff --git a/pdf/pdfium/spatiand_page_editor.cc b/pdf/pdfium/spatiand_page_editor.cc
+new file mode 100644
+index 0000000000..e81df74469
+--- /dev/null
++++ b/pdf/pdfium/spatiand_page_editor.cc
+@@ -0,0 +1,549 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "pdf/pdfium/spatiand_page_editor.h"
++
++#include <algorithm>
++#include <cmath>
++#include <memory>
++#include <optional>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "base/check.h"
++#include "base/compiler_specific.h"
++#include "base/containers/span.h"
++#include "base/notreached.h"
++#include "base/numerics/safe_conversions.h"
++#include "base/values.h"
++#include "pdf/document_layout.h"
++#include "pdf/loader/url_loader_wrapper.h"
++#include "pdf/pdfium/pdfium_api_wrappers.h"
++#include "pdf/pdfium/pdfium_document.h"
++#include "pdf/pdfium/pdfium_engine.h"
++#include "pdf/pdfium/pdfium_mem_buffer_file_write.h"
++#include "pdf/pdfium/pdfium_unsupported_features.h"
++#include "third_party/pdfium/public/cpp/fpdf_scopers.h"
++#include "third_party/pdfium/public/fpdf_edit.h"
++#include "third_party/pdfium/public/fpdf_ppo.h"
++#include "third_party/pdfium/public/fpdf_save.h"
++#include "third_party/pdfium/public/fpdfview.h"
++
++namespace chrome_pdf {
++
++namespace spatiand {
++
++namespace {
++
++// A picture is never made of more pixels than this (a page of A3 at 300 dpi is
++// about 17 million); the viewer scales anything bigger down before it is sent.
++constexpr int64_t kMaxImagePixels = 64 * 1024 * 1024;
++
++std::optional<int> AsInt(const base::Value* value) {
++  if (!value) {
++    return std::nullopt;
++  }
++  if (value->is_int()) {
++    return value->GetInt();
++  }
++  if (value->is_double()) {
++    const double d = value->GetDouble();
++    if (std::isfinite(d) && std::trunc(d) == d &&
++        base::IsValueInRangeForNumericType<int>(d)) {
++      return static_cast<int>(d);
++    }
++  }
++  return std::nullopt;
++}
++
++// The page indices in `list`, each one of `page_count` pages, sorted and each
++// once. Nothing when the list is missing, empty or names a page not there.
++std::optional<std::vector<int>> PageList(const base::ListValue* list,
++                                         int page_count) {
++  if (!list || list->empty()) {
++    return std::nullopt;
++  }
++  std::vector<int> pages;
++  pages.reserve(list->size());
++  for (const base::Value& value : *list) {
++    std::optional<int> page = AsInt(&value);
++    if (!page || *page < 0 || *page >= page_count) {
++      return std::nullopt;
++    }
++    pages.push_back(*page);
++  }
++  std::ranges::sort(pages);
++  pages.erase(std::unique(pages.begin(), pages.end()), pages.end());
++  return pages;
++}
++
++ScopedFPDFDocument Load(base::span<const uint8_t> data,
++                        const std::string& password,
++                        std::string& error) {
++  ScopedFPDFDocument doc = LoadPdfDataWithPassword(data, password);
++  if (!doc) {
++    error = FPDF_GetLastError() == FPDF_ERR_PASSWORD ? "password"
++                                                      : "unreadable";
++  }
++  return doc;
++}
++
++// The size a page is seen at (its own rotation taken into account), in points.
++std::optional<FS_SIZEF> SeenSize(FPDF_DOCUMENT doc, int index) {
++  FS_SIZEF size;
++  if (!FPDF_GetPageSizeByIndexF(doc, index, &size) || size.width <= 0 ||
++      size.height <= 0) {
++    return std::nullopt;
++  }
++  return size;
++}
++
++bool Delete(FPDF_DOCUMENT doc, const base::DictValue& op, std::string& error) {
++  const int page_count = FPDF_GetPageCount(doc);
++  std::optional<std::vector<int>> pages =
++      PageList(op.FindList("pages"), page_count);
++  // A document of no pages is not a document.
++  if (!pages || static_cast<int>(pages->size()) >= page_count) {
++    error = "pages";
++    return false;
++  }
++  for (auto it = pages->rbegin(); it != pages->rend(); ++it) {
++    FPDFPage_Delete(doc, *it);
++  }
++  return true;
++}
++
++bool Insert(FPDF_DOCUMENT doc,
++            const std::string& document_password,
++            const base::DictValue& op,
++            std::string& error) {
++  const base::Value::BlobStorage* source = op.FindBlob("source");
++  if (!source || source->empty()) {
++    error = "bad";
++    return false;
++  }
++  std::string source_password;
++  if (op.FindBool("useDocumentPassword").value_or(false)) {
++    source_password = document_password;
++  } else if (const std::string* password = op.FindString("sourcePassword")) {
++    source_password = *password;
++  }
++  ScopedFPDFDocument src = Load(*source, source_password, error);
++  if (!src) {
++    return false;
++  }
++  const int src_count = FPDF_GetPageCount(src.get());
++  if (src_count <= 0) {
++    error = "unreadable";
++    return false;
++  }
++
++  // Each run of source pages that go in one after another, at places one after
++  // another, is imported at once.
++  std::vector<std::pair<int, int>> placements;
++  if (const base::ListValue* list = op.FindList("placements")) {
++    for (const base::Value& item : *list) {
++      const base::ListValue* pair = item.GetIfList();
++      std::optional<int> from =
++          pair && pair->size() == 2 ? AsInt(&(*pair)[0]) : std::nullopt;
++      std::optional<int> at =
++          pair && pair->size() == 2 ? AsInt(&(*pair)[1]) : std::nullopt;
++      if (!from || !at || *from < 0 || *from >= src_count) {
++        error = "pages";
++        return false;
++      }
++      placements.emplace_back(*from, *at);
++    }
++  } else {
++    std::optional<int> at = AsInt(op.Find("at"));
++    if (!at) {
++      error = "bad";
++      return false;
++    }
++    for (int i = 0; i < src_count; ++i) {
++      placements.emplace_back(i, *at + i);
++    }
++  }
++  if (placements.empty()) {
++    error = "bad";
++    return false;
++  }
++
++  size_t i = 0;
++  while (i < placements.size()) {
++    size_t end = i + 1;
++    while (end < placements.size() &&
++           placements[end].first == placements[end - 1].first + 1 &&
++           placements[end].second == placements[end - 1].second + 1) {
++      ++end;
++    }
++    const int at = placements[i].second;
++    if (at < 0 || at > FPDF_GetPageCount(doc)) {
++      error = "pages";
++      return false;
++    }
++    std::vector<int> indices;
++    for (size_t j = i; j < end; ++j) {
++      indices.push_back(placements[j].first);
++    }
++    if (!FPDF_ImportPagesByIndex(doc, src.get(), indices.data(),
++                                 base::checked_cast<unsigned long>(
++                                     indices.size()),
++                                 at)) {
++      error = "failed";
++      return false;
++    }
++    i = end;
++  }
++  return true;
++}
++
++bool Order(FPDF_DOCUMENT doc, const base::DictValue& op, std::string& error) {
++  const int page_count = FPDF_GetPageCount(doc);
++  const base::ListValue* list = op.FindList("order");
++  if (!list || static_cast<int>(list->size()) != page_count) {
++    error = "pages";
++    return false;
++  }
++  std::vector<int> order;
++  std::vector<bool> seen(page_count, false);
++  for (const base::Value& value : *list) {
++    std::optional<int> page = AsInt(&value);
++    if (!page || *page < 0 || *page >= page_count || seen[*page]) {
++      error = "pages";
++      return false;
++    }
++    seen[*page] = true;
++    order.push_back(*page);
++  }
++  // Every page, in the new order, put back from the start.
++  if (!FPDF_MovePages(doc, order.data(),
++                      base::checked_cast<unsigned long>(order.size()), 0)) {
++    error = "failed";
++    return false;
++  }
++  return true;
++}
++
++bool Rotate(FPDF_DOCUMENT doc, const base::DictValue& op, std::string& error) {
++  std::optional<std::vector<int>> pages =
++      PageList(op.FindList("pages"), FPDF_GetPageCount(doc));
++  std::optional<int> turns = AsInt(op.Find("turns"));
++  if (!pages || !turns) {
++    error = !pages ? "pages" : "bad";
++    return false;
++  }
++  for (int index : *pages) {
++    ScopedFPDFPage page(FPDF_LoadPage(doc, index));
++    if (!page) {
++      error = "failed";
++      return false;
++    }
++    const int rotation = std::max(FPDFPage_GetRotation(page.get()), 0);
++    FPDFPage_SetRotation(page.get(), ((rotation + *turns) % 4 + 4) % 4);
++  }
++  return true;
++}
++
++// A new page at `op`'s "at", the size page "ref" is seen at; the size, after
++// turning it to landscape or portrait as `landscape` says (when set), in `size`.
++ScopedFPDFPage NewPage(FPDF_DOCUMENT doc,
++                       const base::DictValue& op,
++                       std::optional<bool> landscape,
++                       FS_SIZEF& size,
++                       std::string& error) {
++  const int page_count = FPDF_GetPageCount(doc);
++  std::optional<int> at = AsInt(op.Find("at"));
++  std::optional<int> ref = AsInt(op.Find("ref"));
++  if (!at || !ref || *at < 0 || *at > page_count || *ref < 0 ||
++      *ref >= page_count) {
++    error = "pages";
++    return nullptr;
++  }
++  std::optional<FS_SIZEF> ref_size = SeenSize(doc, *ref);
++  if (!ref_size) {
++    error = "failed";
++    return nullptr;
++  }
++  size = *ref_size;
++  if (landscape.has_value()) {
++    const float long_side = std::max(size.width, size.height);
++    const float short_side = std::min(size.width, size.height);
++    size.width = *landscape ? long_side : short_side;
++    size.height = *landscape ? short_side : long_side;
++  }
++  ScopedFPDFPage page(FPDFPage_New(doc, *at, size.width, size.height));
++  if (!page) {
++    error = "failed";
++  }
++  return page;
++}
++
++bool Blank(FPDF_DOCUMENT doc, const base::DictValue& op, std::string& error) {
++  FS_SIZEF size;
++  ScopedFPDFPage page = NewPage(doc, op, std::nullopt, size, error);
++  if (!page || !FPDFPage_GenerateContent(page.get())) {
++    error = error.empty() ? "failed" : error;
++    return false;
++  }
++  return true;
++}
++
++bool Image(FPDF_DOCUMENT doc, const base::DictValue& op, std::string& error) {
++  const std::string* kind = op.FindString("kind");
++  const base::Value::BlobStorage* data = op.FindBlob("data");
++  std::optional<int> width = AsInt(op.Find("width"));
++  std::optional<int> height = AsInt(op.Find("height"));
++  if (!kind || !data || data->empty() || !width || !height || *width <= 0 ||
++      *height <= 0 ||
++      static_cast<int64_t>(*width) * *height > kMaxImagePixels) {
++    error = "image";
++    return false;
++  }
++  const bool is_jpeg = *kind == "jpeg";
++  if (!is_jpeg && (*kind != "bitmap" ||
++                   data->size() != static_cast<size_t>(*width) * *height * 4)) {
++    error = "image";
++    return false;
++  }
++
++  FS_SIZEF size;
++  ScopedFPDFPage page =
++      NewPage(doc, op, /*landscape=*/*width > *height, size, error);
++  if (!page) {
++    return false;
++  }
++  ScopedFPDFPageObject image(FPDFPageObj_NewImageObj(doc));
++  if (!image) {
++    error = "failed";
++    return false;
++  }
++  FPDF_PAGE page_handle = page.get();
++  if (is_jpeg) {
++    base::span<const uint8_t> jpeg(*data);
++    FPDF_FILEACCESS file_access = {};
++    file_access.m_FileLen = base::checked_cast<unsigned long>(jpeg.size());
++    file_access.m_GetBlock = [](void* param, unsigned long pos,
++                                unsigned char* buf, unsigned long size) {
++      base::span<const uint8_t>& jpeg =
++          *static_cast<base::span<const uint8_t>*>(param);
++      if (pos + size < pos || pos + size > jpeg.size()) {
++        return 0;
++      }
++      // SAFETY: PDFium provides a valid pointer and size for `buf`.
++      UNSAFE_BUFFERS(base::span(buf, size)).copy_from(jpeg.subspan(pos, size));
++      return 1;
++    };
++    file_access.m_Param = &jpeg;
++    if (!FPDFImageObj_LoadJpegFileInline(&page_handle, 1, image.get(),
++                                         &file_access)) {
++      error = "image";
++      return false;
++    }
++  } else {
++    const bool alpha = op.FindBool("alpha").value_or(false);
++    ScopedFPDFBitmap bitmap(
++        FPDFBitmap_CreateEx(*width, *height,
++                            alpha ? FPDFBitmap_BGRA : FPDFBitmap_BGRx,
++                            /*first_scan=*/nullptr, /*stride=*/0));
++    if (!bitmap) {
++      error = "image";
++      return false;
++    }
++    const size_t stride =
++        base::checked_cast<size_t>(FPDFBitmap_GetStride(bitmap.get()));
++    // SAFETY: a bitmap PDFium allocated is `stride` bytes for each of its rows.
++    UNSAFE_BUFFERS(base::span<uint8_t> pixels(
++        static_cast<uint8_t*>(FPDFBitmap_GetBuffer(bitmap.get())),
++        stride * static_cast<size_t>(*height)));
++    base::span<const uint8_t> rgba(*data);
++    const size_t row_bytes = static_cast<size_t>(*width) * 4;
++    for (int y = 0; y < *height; ++y) {
++      base::span<const uint8_t> from = rgba.subspan(y * row_bytes, row_bytes);
++      base::span<uint8_t> to = pixels.subspan(y * stride, row_bytes);
++      for (size_t x = 0; x < row_bytes; x += 4) {
++        to[x] = from[x + 2];
++        to[x + 1] = from[x + 1];
++        to[x + 2] = from[x];
++        to[x + 3] = alpha ? from[x + 3] : 0xff;
++      }
++    }
++    if (!FPDFImageObj_SetBitmap(&page_handle, 1, image.get(), bitmap.get())) {
++      error = "image";
++      return false;
++    }
++  }
++
++  // Fitted to the page, keeping its shape, and centred.
++  const double scale =
++      std::min(size.width / *width, size.height / *height);
++  const double drawn_width = *width * scale;
++  const double drawn_height = *height * scale;
++  if (!FPDFImageObj_SetMatrix(image.get(), drawn_width, 0, 0, drawn_height,
++                              (size.width - drawn_width) / 2,
++                              (size.height - drawn_height) / 2)) {
++    error = "image";
++    return false;
++  }
++  FPDFPage_InsertObject(page.get(), image.release());
++  if (!FPDFPage_GenerateContent(page.get())) {
++    error = "failed";
++    return false;
++  }
++  return true;
++}
++
++}  // namespace
++
++PageEditResult::PageEditResult() = default;
++PageEditResult::PageEditResult(PageEditResult&&) = default;
++PageEditResult& PageEditResult::operator=(PageEditResult&&) = default;
++PageEditResult::~PageEditResult() = default;
++
++PageEditResult ApplyPageEdit(base::span<const uint8_t> document,
++                             const std::string& password,
++                             const base::DictValue& op) {
++  // PDFium calls back for what it does not support only for the engine's own
++  // document; these are not it.
++  ScopedUnsupportedFeature scoped_unsupported_feature(
++      ScopedUnsupportedFeature::kNoEngine);
++
++  PageEditResult result;
++  const std::string* name = op.FindString("op");
++  if (!name) {
++    result.error = "bad";
++    return result;
++  }
++
++  if (*name == "replace") {
++    const base::Value::BlobStorage* bytes = op.FindBlob("bytes");
++    if (!bytes || bytes->empty()) {
++      result.error = "bad";
++      return result;
++    }
++    ScopedFPDFDocument check = Load(*bytes, password, result.error);
++    if (!check) {
++      return result;
++    }
++    result.page_count = FPDF_GetPageCount(check.get());
++    result.bytes = *bytes;
++    return result;
++  }
++
++  ScopedFPDFDocument doc = Load(document, password, result.error);
++  if (!doc) {
++    return result;
++  }
++  bool done = false;
++  if (*name == "delete") {
++    done = Delete(doc.get(), op, result.error);
++  } else if (*name == "insert") {
++    done = Insert(doc.get(), password, op, result.error);
++  } else if (*name == "order") {
++    done = Order(doc.get(), op, result.error);
++  } else if (*name == "rotate") {
++    done = Rotate(doc.get(), op, result.error);
++  } else if (*name == "blank") {
++    done = Blank(doc.get(), op, result.error);
++  } else if (*name == "image") {
++    done = Image(doc.get(), op, result.error);
++  } else {
++    result.error = "bad";
++  }
++  if (!done) {
++    return result;
++  }
++
++  // Written out whole: objects no page uses any more (a deleted page's) are
++  // left out, and a locked document stays locked with its password.
++  PDFiumMemBufferFileWrite output;
++  if (!FPDF_SaveAsCopy(doc.get(), &output, 0)) {
++    result.error = "failed";
++    return result;
++  }
++  std::vector<uint8_t> bytes = output.TakeBuffer();
++  doc.reset();
++
++  // What was written must open, with the pages it should have.
++  ScopedFPDFDocument check = Load(bytes, password, result.error);
++  if (!check || FPDF_GetPageCount(check.get()) <= 0) {
++    result.error = "failed";
++    return result;
++  }
++  result.page_count = FPDF_GetPageCount(check.get());
++  result.bytes = std::move(bytes);
++  return result;
++}
++
++OwnedDataLoader::OwnedDataLoader(std::vector<uint8_t> data,
++                                 std::string file_name)
++    : data_(std::move(data)), file_name_(std::move(file_name)) {}
++
++OwnedDataLoader::~OwnedDataLoader() = default;
++
++bool OwnedDataLoader::Init(std::unique_ptr<URLLoaderWrapper> loader,
++                           const std::string& url) {
++  NOTREACHED() << "the engine is given this loader with its data";
++}
++
++bool OwnedDataLoader::GetBlock(uint32_t position,
++                               base::span<uint8_t> buf) const {
++  if (!IsDataAvailable(position, buf.size())) {
++    return false;
++  }
++  buf.copy_from(base::span(data_).subspan(position, buf.size()));
++  return true;
++}
++
++bool OwnedDataLoader::IsDataAvailable(uint32_t position, uint32_t size) const {
++  return position <= data_.size() && size <= data_.size() - position;
++}
++
++void OwnedDataLoader::RequestData(uint32_t position, uint32_t size) {}
++
++bool OwnedDataLoader::IsDocumentComplete() const {
++  return true;
++}
++
++uint32_t OwnedDataLoader::GetDocumentSize() const {
++  return base::checked_cast<uint32_t>(data_.size());
++}
++
++uint32_t OwnedDataLoader::BytesReceived() const {
++  return GetDocumentSize();
++}
++
++void OwnedDataLoader::ClearPendingRequests() {}
++
++std::string OwnedDataLoader::GetFileNameFromContentDisposition() const {
++  return file_name_;
++}
++
++}  // namespace spatiand
++
++// The engine's side of a page edit, declared in pdfium_engine.h. Here, not
++// there, so that the engine's own file carries no more of it than that.
++
++void PDFiumEngine::SpatiandTakeLayoutFrom(const PDFiumEngine& other) {
++  desired_layout_options_ = other.desired_layout_options_;
++  layout_.SetOptions(other.layout_.options());
++  render_annots_ = other.render_annots_;
++}
++
++bool PDFiumEngine::SpatiandLoadFromData(
++    std::unique_ptr<DocumentLoader> loader) {
++  CHECK(!document_);
++  // As HandleDocumentLoad() starts, but with data that is all there: the
++  // loading that waits for the rest of a file is skipped.
++  password_tries_remaining_ = 3;  // kMaxPasswordTries
++  is_password_protected_ = false;
++  process_when_pending_request_complete_ = false;
++  doc_loader_ = std::move(loader);
++  document_ = std::make_unique<PDFiumDocument>(doc_loader_.get());
++  OnDocumentComplete();
++  return !!doc();
++}
++
++}  // namespace chrome_pdf
+diff --git a/pdf/pdfium/spatiand_page_editor.h b/pdf/pdfium/spatiand_page_editor.h
+new file mode 100644
+index 0000000000..7c0155ba2c
+--- /dev/null
++++ b/pdf/pdfium/spatiand_page_editor.h
+@@ -0,0 +1,97 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Spatiand: page editing in the PDF viewer's sidebar, as macOS Preview has it
++// (chrome/browser/resources/pdf/spatiand_pdf_editor.ts asks for it). An edit is
++// never made on the document the engine shows: it is made on a copy loaded
++// from the document's bytes as they would be saved (every stroke, text box and
++// form field in them), written out whole, checked by loading it again, and only
++// then shown, by an engine of its own (PdfViewWebPlugin::SpatiandReplaceDocument
++// in pdf/spatiand_page_editing.cc). An edit that fails changes nothing.
++
++#ifndef PDF_PDFIUM_SPATIAND_PAGE_EDITOR_H_
++#define PDF_PDFIUM_SPATIAND_PAGE_EDITOR_H_
++
++#include <stdint.h>
++
++#include <string>
++#include <vector>
++
++#include "base/containers/span.h"
++#include "base/values.h"
++#include "pdf/loader/document_loader.h"
++
++namespace chrome_pdf::spatiand {
++
++// What an edit gave: the whole document after it, or why there is none.
++struct PageEditResult {
++  PageEditResult();
++  PageEditResult(PageEditResult&&);
++  PageEditResult& operator=(PageEditResult&&);
++  ~PageEditResult();
++
++  // Empty when the edit was refused or failed.
++  std::vector<uint8_t> bytes;
++  // The document's page count after the edit.
++  int page_count = 0;
++  // Why there are no `bytes`: "password" (a document to take pages from is
++  // locked), "unreadable" (it is not a PDF PDFium reads), "pages" (a page
++  // asked for is not there, or every page would go), "image" (a picture could
++  // not be placed), "bad" (the request is malformed), "failed" (PDFium could
++  // not do it or write the result).
++  std::string error;
++};
++
++// Applies `op` to the document in `document`, which opens with `password`, and
++// returns the document after it, written out whole. The edits (`op`'s "op"):
++//   delete  {pages: [i...]}: those pages go; not every page.
++//   insert  {source: bytes, sourcePassword?: string, useDocumentPassword?:
++//           bool, at: i} every page of `source` goes in at `at`; or
++//           {source, placements: [[source page, at]...]} those pages, each put
++//           at its `at` in turn (how deleted pages are put back where they were).
++//   order   {order: [i...]}: the pages in this order (a permutation).
++//   rotate  {pages: [i...], turns: n}: each page's own rotation turned by n
++//           quarter turns clockwise (negative: anticlockwise).
++//   blank   {at: i, ref: j}: an empty page at `at`, the size of page `ref`.
++//   image   {at: i, ref: j, kind: "jpeg"|"bitmap", data: bytes, width: w,
++//           height: h, alpha?: bool}: a page at `at` the size of page `ref`,
++//           turned to landscape when the picture is wider than tall, with the
++//           picture fitted and centred. A "jpeg" is embedded as it is; a
++//           "bitmap" is w*h RGBA pixels, embedded losslessly (with its
++//           transparency as a soft mask when `alpha`).
++//   replace {bytes: bytes}: the document becomes exactly `bytes` (an undo).
++PageEditResult ApplyPageEdit(base::span<const uint8_t> document,
++                             const std::string& password,
++                             const base::DictValue& op);
++
++// A document loader over bytes that are all there, and that it keeps for as
++// long as the engine reading them lives.
++class OwnedDataLoader : public DocumentLoader {
++ public:
++  OwnedDataLoader(std::vector<uint8_t> data, std::string file_name);
++  OwnedDataLoader(const OwnedDataLoader&) = delete;
++  OwnedDataLoader& operator=(const OwnedDataLoader&) = delete;
++  ~OwnedDataLoader() override;
++
++  // DocumentLoader:
++  bool Init(std::unique_ptr<URLLoaderWrapper> loader,
++            const std::string& url) override;
++  bool GetBlock(uint32_t position, base::span<uint8_t> buf) const override;
++  bool IsDataAvailable(uint32_t position, uint32_t size) const override;
++  void RequestData(uint32_t position, uint32_t size) override;
++  bool IsDocumentComplete() const override;
++  uint32_t GetDocumentSize() const override;
++  uint32_t BytesReceived() const override;
++  void ClearPendingRequests() override;
++  std::string GetFileNameFromContentDisposition() const override;
++
++ private:
++  const std::vector<uint8_t> data_;
++  // The name the document had where it was loaded from, for saving it.
++  const std::string file_name_;
++};
++
++}  // namespace chrome_pdf::spatiand
++
++#endif  // PDF_PDFIUM_SPATIAND_PAGE_EDITOR_H_
+diff --git a/pdf/spatiand_page_editing.cc b/pdf/spatiand_page_editing.cc
+new file mode 100644
+index 0000000000..2bf0334ead
+--- /dev/null
++++ b/pdf/spatiand_page_editing.cc
+@@ -0,0 +1,170 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Spatiand: page editing, the plugin's side. The edit itself is
++// pdf/pdfium/spatiand_page_editor.cc's; the viewer's side is
++// chrome/browser/resources/pdf/spatiand_pdf_editor.ts.
++
++#include <stdint.h>
++
++#include <memory>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "base/time/time.h"
++#include "base/values.h"
++#include "pdf/buildflags.h"
++#include "pdf/document_metadata.h"
++#include "pdf/message_util.h"
++#include "pdf/pdf_annotation_agent.h"
++#include "pdf/pdf_view_web_plugin.h"
++#include "pdf/pdfium/pdfium_engine.h"
++#include "pdf/pdfium/spatiand_page_editor.h"
++#include "services/screen_ai/buildflags/buildflags.h"
++#include "ui/gfx/geometry/rect.h"
++
++#if BUILDFLAG(ENABLE_PDF_INK2)
++#include "pdf/pdf_ink_module.h"
++#endif
++
++namespace chrome_pdf {
++
++std::string PdfViewWebPlugin::SpatiandWhyPagesCannotBeEdited() const {
++  if (IsPrintPreview() || !engine_) {
++    return "unavailable";
++  }
++  if (document_load_state_ == DocumentLoadState::kLoading) {
++    return "loading";
++  }
++  if (document_load_state_ == DocumentLoadState::kFailed) {
++    return "failed";
++  }
++  // An XFA form is its own layout of pages, which PDFium does not rearrange.
++  const FormType form_type = engine_->GetDocumentMetadata().form_type;
++  if (form_type == FormType::kXFAFull || form_type == FormType::kXFAForeground) {
++    return "xfa";
++  }
++  return std::string();
++}
++
++void PdfViewWebPlugin::HandleSpatiandPageEditStateMessage(
++    const base::DictValue& message) {
++  const std::string why = SpatiandWhyPagesCannotBeEdited();
++  client_->PostMessage(
++      PrepareReplyMessage(message)
++          .Set("canEdit", why.empty())
++          .Set("reason", why)
++          .Set("pageCount", engine_ ? engine_->GetNumberOfPages() : 0)
++          .Set("passwordProtected",
++               engine_ ? engine_->IsPasswordProtected() : false));
++}
++
++void PdfViewWebPlugin::HandleSpatiandEditPagesMessage(
++    const base::DictValue& message) {
++  const base::TimeTicks start = base::TimeTicks::Now();
++  base::DictValue reply = PrepareReplyMessage(message);
++  const base::DictValue* op = message.FindDict("op");
++  std::string error = SpatiandWhyPagesCannotBeEdited();
++  if (error.empty() && !op) {
++    error = "bad";
++  }
++
++  std::vector<uint8_t> before;
++  spatiand::PageEditResult result;
++  if (error.empty()) {
++    // The document as it would be saved now: every stroke, text box and form
++    // field in it, which the edited document keeps (as part of its pages).
++    engine_->KillFormFocus();
++    before = engine_->GetSaveData();
++    if (before.empty()) {
++      error = "failed";
++    }
++  }
++  if (error.empty()) {
++    result = spatiand::ApplyPageEdit(before, spatiand_password_, *op);
++    error = result.error;
++  }
++  if (!error.empty()) {
++    client_->PostMessage(std::move(reply).Set("ok", false).Set("error", error));
++    return;
++  }
++
++  const base::TimeTicks edited = base::TimeTicks::Now();
++  SpatiandReplaceDocument(std::move(result.bytes));
++  const base::TimeTicks shown = base::TimeTicks::Now();
++
++  reply.Set("ok", document_load_state_ == DocumentLoadState::kComplete);
++  reply.Set("error", document_load_state_ == DocumentLoadState::kComplete
++                         ? std::string()
++                         : std::string("failed"));
++  reply.Set("pageCount", engine_->GetNumberOfPages());
++  reply.Set("editMs", (edited - start).InMillisecondsF());
++  reply.Set("loadMs", (shown - edited).InMillisecondsF());
++  // The document before the edit, for an undo that gives it back exactly.
++  if (message.FindBool("wantBefore").value_or(false)) {
++    reply.Set("before", base::Value(std::move(before)));
++  }
++  client_->PostMessage(std::move(reply));
++}
++
++void PdfViewWebPlugin::SpatiandReplaceDocument(std::vector<uint8_t> data) {
++  // What holds on to the engine shown, or to what it found, goes with it. (A
++  // save being given out in blocks goes on from the buffer it was written to:
++  // the document as it was when the save began.)
++  annotation_agent_.reset();
++  StopFind();
++#if BUILDFLAG(ENABLE_SCREEN_AI_SERVICE)
++  // The searchifier stops with its engine, without saying so; the new one's
++  // starts from stopped (OnSearchifyStateChange()).
++  if (searchify_state_ == SearchifyState::kShowingInProgress) {
++    SetShowSearchifyInProgress(false);
++  }
++  if (searchify_state_ == SearchifyState::kStarted ||
++      searchify_state_ == SearchifyState::kShowingInProgress) {
++    searchify_state_ = SearchifyState::kStopped;
++  }
++#endif
++
++  std::unique_ptr<PDFiumEngine> old_engine = std::move(engine_);
++  const std::string file_name = old_engine->GetFileNameFromContentDisposition();
++  const bool had_focus = old_engine->has_focus();
++
++  engine_ = client_->CreateEngine(this, spatiand_script_option_);
++  engine_->SpatiandTakeLayoutFrom(*old_engine);
++  engine_->ZoomUpdated(zoom_ * device_scale_);
++  engine_->PageOffsetUpdated(available_area_.OffsetFromOrigin());
++  engine_->PluginSizeUpdated(available_area_.size());
++  old_engine.reset();
++
++#if BUILDFLAG(ENABLE_PDF_INK2)
++  // The strokes and text boxes are part of the pages now; the viewer sets the
++  // annotation mode and brush again on the new module.
++  if (ink_module_) {
++    ink_module_ = MaybeCreatePdfInkModule(ink_module_client_.get());
++  }
++  snapshot_ink_inputs_.reset();
++  snapshot_needs_update_for_ink_input_ = false;
++#endif
++
++  if (accessibility_state_ == AccessibilityState::kLoaded) {
++    accessibility_state_ = AccessibilityState::kPending;
++  }
++  document_load_state_ = DocumentLoadState::kLoading;
++  spatiand_document_replaced_ = true;
++  spatiand_replacing_ = true;
++  spatiand_password_offered_ = false;
++  // Loading what is all there finishes here: the layout, outline, metadata and
++  // attachments go to the viewer, and DocumentLoadComplete() is called.
++  engine_->SpatiandLoadFromData(std::make_unique<spatiand::OwnedDataLoader>(
++      std::move(data), file_name));
++  spatiand_replacing_ = false;
++
++  if (had_focus) {
++    engine_->UpdateFocus(true);
++  }
++  paint_manager_.InvalidateRect(gfx::Rect(plugin_rect_.size()));
++}
++
++}  // namespace chrome_pdf

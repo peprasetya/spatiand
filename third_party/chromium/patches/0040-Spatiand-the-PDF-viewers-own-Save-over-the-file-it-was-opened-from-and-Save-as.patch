@@ -1,0 +1,1490 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Fri, 4 Dec 2026 23:52:01 +0700
+Subject: [PATCH] Spatiand: the PDF viewer's own Save, over the file it
+ was opened from, and Save as...
+
+The owner, 2026-12-04, in SpatiLoupe on the Mac: "saving method right now is ugly, using the
+download icon... and offer whether download unedited or edited... I can download to the same file,
+which asked another dialog whether want to replace or not... just ugly and not ready for common
+people". The toolbar's download button and its "With your changes / Without your changes" menu are
+replaced by Save (a disk) and Save as... (elements/spatiand_save_controls.ts, spatiand_save.ts):
+
+- Save writes the document, with every change in it, over the file it was opened from, without
+  asking where or whether to replace it; it can be pressed while there are changes (strokes, text
+  boxes, form fields; a text box being typed in is committed first). A PDF from the web has no file
+  of its own: its first Save asks where. Ctrl+S and the menus' Save page are the same Save -- the
+  plugin now always says it saves, so the browser never downloads the original, which would leave
+  every change out -- and with nothing changed they are Save as....
+- Save as... asks where (showSaveFilePicker: the room's chooser, patch 0034), always with the
+  changes; from then on the document is that file and Save writes there without asking (its
+  FileSystemFileHandle kept; written whole through the File System Access API's swap file).
+- "Saved to <file>" is said in the viewer (elements/spatiand_toast.ts); when writing back fails
+  (read-only, gone, its folder not writable, no space) it says why, and Save as... is asked at once.
+
+The browser's side is pdfViewerPrivate.saveToSource(data) (spatiand_save_to_source.cc). It writes
+only the calling viewer's own stream's file:// URL, shown full page -- never a path the page names
+-- on a thread pool task: beside the file in its folder, flushed, given its permission bits and
+renamed over it; through a symbolic link, its target. A file that cannot be written to is left as it
+is (read-only means kept, though its folder would let it be replaced), as is anything that is not a
+PDF. POSIX base:: code, for Linux, macOS and Android. Its histogram value is UNKNOWN, as the ad
+blocker's functions have it, not an entry of its own in extension_function_histogram_value.h, which
+every Chromium adds to at the same place.
+
+The bytes come from the plugin in blocks (getSaveDataBlock), whether kPdfGetSaveDataInBlocks is on
+or off: the bytes as loaded for a document never changed, else the document as edited (ANNOTATION
+with Ink2, so that the ink undo stack is marked saved) -- never ORIGINAL once anything changed. Every
+change to a form is now told to the viewer (PDFiumEngine::EnteredEditMode() not only the first), so
+that Save knows of one made since the last save. The chooser asked by the viewer's Save as... is
+titled as a save is, not "Warning: this site can see edits you make", which File System Access gives
+a site's save picker (file_system_access_manager_impl.cc, by the PDF extension's origin). The words
+are plain English in our own files (Spatiand is English only; generated_resources.grd strings would
+rebuild most of the browser).
+
+Seen in the snapshot room (test/pdf-edit in the 159 work folder): a pen stroke and a text box saved
+over a local PDF by the button and by Ctrl+S on the room's keyboard (the file's path, mode 0640 and
+words as pdftotext reads them; no chooser asked); a symbolic link still a link, its target written;
+a read-only file left as it was, said so, and the chooser opened for Save as...; Ctrl+S with nothing
+changed: the chooser; a PDF from http: its first Save asked where (the chooser, answered in the
+room), the next wrote the chosen file without asking.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../api/pdf_viewer_private/BUILD.gn           |   4 +
+ .../pdf_viewer_private_api.h                  |  25 ++
+ .../spatiand_save_to_source.cc                | 181 +++++++++++
+ chrome/browser/resources/pdf/BUILD.gn         |  12 +
+ .../pdf/elements/spatiand_icons.html.ts       |  24 ++
+ .../pdf/elements/spatiand_save_controls.css   |  54 ++++
+ .../elements/spatiand_save_controls.html.ts   |  23 ++
+ .../pdf/elements/spatiand_save_controls.ts    |  96 ++++++
+ .../resources/pdf/elements/spatiand_toast.css |  42 +++
+ .../pdf/elements/spatiand_toast.html.ts       |  21 ++
+ .../resources/pdf/elements/spatiand_toast.ts  | 101 +++++++
+ .../pdf/elements/viewer_toolbar.html          |   9 +-
+ .../resources/pdf/elements/viewer_toolbar.ts  |   1 +
+ chrome/browser/resources/pdf/pdf_viewer.html  |   1 +
+ chrome/browser/resources/pdf/pdf_viewer.ts    | 285 ++++++++++++++++++
+ chrome/browser/resources/pdf/spatiand_save.ts | 197 ++++++++++++
+ .../extensions/api/pdf_viewer_private.idl     |  12 +
+ .../file_system_access_manager_impl.cc        |   9 +-
+ pdf/pdf_view_web_plugin.cc                    |   9 +-
+ pdf/pdfium/pdfium_engine.cc                   |   7 +-
+ .../definitions/pdf_viewer_private.d.ts       |   2 +
+ 21 files changed, 1099 insertions(+), 16 deletions(-)
+ create mode 100644 chrome/browser/extensions/api/pdf_viewer_private/spatiand_save_to_source.cc
+ create mode 100644 chrome/browser/resources/pdf/elements/spatiand_icons.html.ts
+ create mode 100644 chrome/browser/resources/pdf/elements/spatiand_save_controls.css
+ create mode 100644 chrome/browser/resources/pdf/elements/spatiand_save_controls.html.ts
+ create mode 100644 chrome/browser/resources/pdf/elements/spatiand_save_controls.ts
+ create mode 100644 chrome/browser/resources/pdf/elements/spatiand_toast.css
+ create mode 100644 chrome/browser/resources/pdf/elements/spatiand_toast.html.ts
+ create mode 100644 chrome/browser/resources/pdf/elements/spatiand_toast.ts
+ create mode 100644 chrome/browser/resources/pdf/spatiand_save.ts
+
+diff --git a/chrome/browser/extensions/api/pdf_viewer_private/BUILD.gn b/chrome/browser/extensions/api/pdf_viewer_private/BUILD.gn
+index c78b68d21d..db050aabea 100644
+--- a/chrome/browser/extensions/api/pdf_viewer_private/BUILD.gn
++++ b/chrome/browser/extensions/api/pdf_viewer_private/BUILD.gn
+@@ -14,6 +14,9 @@ source_set("pdf_viewer_private") {
+   sources = [
+     "pdf_viewer_private_api.cc",
+     "pdf_viewer_private_api.h",
++
++    # Spatiand: the viewer's Save, over the file it was opened from.
++    "spatiand_save_to_source.cc",
+   ]
+ 
+   deps = [
+@@ -31,6 +34,7 @@ source_set("pdf_viewer_private") {
+     "//extensions/browser",
+     "//extensions/browser/mime_handler",
+     "//extensions/browser/mime_handler:stream_container",
++    "//net",
+     "//pdf:features",
+     "//url",
+   ]
+diff --git a/chrome/browser/extensions/api/pdf_viewer_private/pdf_viewer_private_api.h b/chrome/browser/extensions/api/pdf_viewer_private/pdf_viewer_private_api.h
+index d7783ba7fc..894e371f43 100644
+--- a/chrome/browser/extensions/api/pdf_viewer_private/pdf_viewer_private_api.h
++++ b/chrome/browser/extensions/api/pdf_viewer_private/pdf_viewer_private_api.h
+@@ -129,6 +129,31 @@ class PdfViewerPrivateGlicSummarizeFunction : public ExtensionFunction {
+   ResponseAction Run() override;
+ };
+ 
++// Spatiand: the viewer's Save writes its document over the file it was opened
++// from (spatiand_save_to_source.cc).
++class PdfViewerPrivateSaveToSourceFunction : public ExtensionFunction {
++ public:
++  // Histogram value: UNKNOWN, as the ad blocker's functions have it, rather
++  // than an entry of its own in extension_function_histogram_value.h, which
++  // every month's Chromium adds to at the same place.
++  DECLARE_EXTENSION_FUNCTION("pdfViewerPrivate.saveToSource", UNKNOWN)
++
++  PdfViewerPrivateSaveToSourceFunction();
++  PdfViewerPrivateSaveToSourceFunction(
++      const PdfViewerPrivateSaveToSourceFunction&) = delete;
++  PdfViewerPrivateSaveToSourceFunction& operator=(
++      const PdfViewerPrivateSaveToSourceFunction&) = delete;
++
++ protected:
++  ~PdfViewerPrivateSaveToSourceFunction() override;
++
++  // Override from ExtensionFunction:
++  ResponseAction Run() override;
++
++ private:
++  void OnWritten(const std::string& error);
++};
++
+ }  // namespace extensions
+ 
+ #endif  // CHROME_BROWSER_EXTENSIONS_API_PDF_VIEWER_PRIVATE_PDF_VIEWER_PRIVATE_API_H_
+diff --git a/chrome/browser/extensions/api/pdf_viewer_private/spatiand_save_to_source.cc b/chrome/browser/extensions/api/pdf_viewer_private/spatiand_save_to_source.cc
+new file mode 100644
+index 0000000000..59b586beb9
+--- /dev/null
++++ b/chrome/browser/extensions/api/pdf_viewer_private/spatiand_save_to_source.cc
+@@ -0,0 +1,181 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Spatiand: pdfViewerPrivate.saveToSource, the PDF viewer's Save over the file
++// its PDF was opened from (chrome/browser/resources/pdf/spatiand_save.ts).
++
++#include <stdint.h>
++
++#include <optional>
++#include <string>
++#include <string_view>
++#include <utility>
++#include <vector>
++
++#include "base/containers/span.h"
++#include "base/files/file.h"
++#include "base/files/file_path.h"
++#include "base/files/file_util.h"
++#include "base/functional/bind.h"
++#include "base/memory/weak_ptr.h"
++#include "base/task/thread_pool.h"
++#include "build/build_config.h"
++#include "chrome/browser/extensions/api/pdf_viewer_private/pdf_viewer_private_api.h"
++#include "chrome/common/extensions/api/pdf_viewer_private.h"
++#include "content/public/browser/render_frame_host.h"
++#include "extensions/browser/mime_handler/mime_handler_stream_manager.h"
++#include "extensions/browser/mime_handler/stream_container.h"
++#include "net/base/filename_util.h"
++#include "url/gurl.h"
++
++#if BUILDFLAG(IS_POSIX)
++#include <errno.h>
++#include <sys/stat.h>
++#include <unistd.h>
++#endif
++
++namespace extensions {
++
++namespace {
++
++// A document of more than this is saved with Save as..., through the File
++// System Access API, which writes in pieces.
++constexpr size_t kMaxSize = 512u * 1024 * 1024;
++
++// The stream of the viewer in `extension_host`, as GetStreamContainer() in
++// pdf_viewer_private_api.cc finds it: the viewer's own, never another's.
++base::WeakPtr<StreamContainer> StreamOfViewer(
++    content::RenderFrameHost* extension_host) {
++  content::RenderFrameHost* embedder_host =
++      extension_host ? extension_host->GetParent() : nullptr;
++  if (!embedder_host) {
++    return nullptr;
++  }
++  auto* manager =
++      mime_handler::MimeHandlerStreamManager::FromRenderFrameHost(
++          embedder_host);
++  return manager ? manager->GetStreamContainer(embedder_host) : nullptr;
++}
++
++bool IsPdf(base::span<const uint8_t> data) {
++  constexpr std::string_view kHeader = "%PDF-";
++  if (data.size() < kHeader.size()) {
++    return false;
++  }
++  for (size_t i = 0; i < kHeader.size(); ++i) {
++    if (data[i] != static_cast<uint8_t>(kHeader[i])) {
++      return false;
++    }
++  }
++  return true;
++}
++
++// Replaces the file at `path` (a symbolic link's target) with `data`, whole or
++// not at all: written beside it in the same folder, flushed, given the file's
++// permissions, and renamed over it. Returns why not, or nothing when done.
++std::string WriteOver(const base::FilePath& path, std::vector<uint8_t> data) {
++#if BUILDFLAG(IS_POSIX)
++  const base::FilePath target = base::MakeAbsoluteFilePath(path);
++  struct stat info;
++  if (target.empty() || stat(target.value().c_str(), &info) != 0) {
++    return "notFound";
++  }
++  if (!S_ISREG(info.st_mode)) {
++    return "notAFile";
++  }
++  // A file that cannot be written to is not replaced, though its folder would
++  // let it be: read-only means kept as it is.
++  if (access(target.value().c_str(), W_OK) != 0) {
++    return errno == ENOENT ? "notFound" : "readOnly";
++  }
++  const base::FilePath folder = target.DirName();
++  if (access(folder.value().c_str(), W_OK | X_OK) != 0) {
++    return "noAccess";
++  }
++
++  base::FilePath temp;
++  if (!base::CreateTemporaryFileInDir(folder, &temp)) {
++    return "noAccess";
++  }
++  std::string error;
++  {
++    base::File file(temp, base::File::FLAG_OPEN | base::File::FLAG_WRITE);
++    if (!file.IsValid()) {
++      error = "noAccess";
++    } else if (!file.WriteAtCurrentPosAndCheck(data)) {
++      error = base::File::GetLastFileError() == base::File::FILE_ERROR_NO_SPACE
++                  ? "noSpace"
++                  : "failed";
++    } else if (!file.Flush()) {
++      error = base::File::GetLastFileError() == base::File::FILE_ERROR_NO_SPACE
++                  ? "noSpace"
++                  : "failed";
++    }
++  }
++  if (error.empty() &&
++      !base::SetPosixFilePermissions(
++          temp, info.st_mode & base::FILE_PERMISSION_MASK)) {
++    error = "failed";
++  }
++  if (error.empty() && !base::ReplaceFile(temp, target, nullptr)) {
++    error = "failed";
++  }
++  if (!error.empty()) {
++    base::DeleteFile(temp);
++    return error;
++  }
++  // The rename itself made lasting too.
++  base::File folder_file(folder, base::File::FLAG_OPEN | base::File::FLAG_READ);
++  if (folder_file.IsValid()) {
++    folder_file.Flush();
++  }
++  return std::string();
++#else
++  return "notAFile";
++#endif
++}
++
++}  // namespace
++
++PdfViewerPrivateSaveToSourceFunction::PdfViewerPrivateSaveToSourceFunction() =
++    default;
++
++PdfViewerPrivateSaveToSourceFunction::~PdfViewerPrivateSaveToSourceFunction() =
++    default;
++
++ExtensionFunction::ResponseAction PdfViewerPrivateSaveToSourceFunction::Run() {
++  std::optional<api::pdf_viewer_private::SaveToSource::Params> params =
++      api::pdf_viewer_private::SaveToSource::Params::Create(args());
++  EXTENSION_FUNCTION_VALIDATE(params);
++
++  base::WeakPtr<StreamContainer> stream = StreamOfViewer(render_frame_host());
++  if (!stream) {
++    return RespondNow(Error("Failed to get StreamContainer"));
++  }
++  // Only a PDF opened full page from a local file has a file of its own.
++  const GURL& url = stream->original_url();
++  base::FilePath path;
++  if (stream->embedded() || !url.SchemeIsFile() ||
++      !net::FileURLToFilePath(url, &path)) {
++    return RespondNow(WithArguments("notAFile"));
++  }
++  std::vector<uint8_t>& data = params->data;
++  if (data.size() > kMaxSize || !IsPdf(data)) {
++    return RespondNow(WithArguments("bad"));
++  }
++
++  base::ThreadPool::PostTaskAndReplyWithResult(
++      FROM_HERE,
++      {base::MayBlock(), base::TaskPriority::USER_BLOCKING,
++       base::TaskShutdownBehavior::BLOCK_SHUTDOWN},
++      base::BindOnce(&WriteOver, std::move(path), std::move(data)),
++      base::BindOnce(&PdfViewerPrivateSaveToSourceFunction::OnWritten, this));
++  return RespondLater();
++}
++
++void PdfViewerPrivateSaveToSourceFunction::OnWritten(const std::string& error) {
++  Respond(WithArguments(error));
++}
++
++}  // namespace extensions
+diff --git a/chrome/browser/resources/pdf/BUILD.gn b/chrome/browser/resources/pdf/BUILD.gn
+index 98a4e5e904..ed8248bc8f 100644
+--- a/chrome/browser/resources/pdf/BUILD.gn
++++ b/chrome/browser/resources/pdf/BUILD.gn
+@@ -86,6 +86,14 @@ build_webui("build") {
+     "pdf_viewer_print.html.ts",
+     "pdf_viewer_print.ts",
+     "toolbar_manager.ts",
++
++    # Spatiand: Save and Save as... (spatiand_save.ts).
++    "elements/spatiand_icons.html.ts",
++    "elements/spatiand_save_controls.html.ts",
++    "elements/spatiand_save_controls.ts",
++    "elements/spatiand_toast.html.ts",
++    "elements/spatiand_toast.ts",
++    "spatiand_save.ts",
+   ]
+ 
+   if (enable_pdf_ink2) {
+@@ -167,6 +175,10 @@ build_webui("build") {
+     "elements/viewer_zoom_button.css",
+     "elements/viewer_zoom_toolbar.css",
+     "pdf_viewer_print.css",
++
++    # Spatiand: Save and Save as... (spatiand_save.ts).
++    "elements/spatiand_save_controls.css",
++    "elements/spatiand_toast.css",
+   ]
+ 
+   if (enable_pdf_ink2) {
+diff --git a/chrome/browser/resources/pdf/elements/spatiand_icons.html.ts b/chrome/browser/resources/pdf/elements/spatiand_icons.html.ts
+new file mode 100644
+index 0000000000..491a544714
+--- /dev/null
++++ b/chrome/browser/resources/pdf/elements/spatiand_icons.html.ts
+@@ -0,0 +1,24 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Spatiand: the icons of the viewer's Save and Save as... (Material icons).
++
++import 'chrome://resources/cr_elements/cr_icon/cr_iconset.js';
++
++import {getTrustedHTML} from 'chrome://resources/js/static_types.js';
++
++const div = document.createElement('div');
++div.innerHTML = getTrustedHTML`<cr-iconset size="24" name="spatiand-pdf">
++  <svg>
++    <defs>
++      <g id="save"><path d="M17 3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V7l-4-4zm-5 16c-1.66 0-3-1.34-3-3s1.34-3 3-3 3 1.34 3 3-1.34 3-3 3zm3-10H5V5h10v4z"></path></g>
++      <g id="save-as"><path d="M21 12.4V7l-4-4H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h7.4l2-2H5V5h11.17L19 7.83v6.57l2-2zM15 15c0 1.66-1.34 3-3 3s-3-1.34-3-3 1.34-3 3-3 3 1.34 3 3zM6 6h9v4H6V6zm13.99 10.25 1.77 1.77L16.77 23H15v-1.77l4.99-4.98zm3.26.26-.85.85-1.77-1.77.85-.85c.2-.2.51-.2.71 0l1.06 1.06c.2.2.2.52 0 .71z"></path></g>
++    </defs>
++  </svg>
++</cr-iconset>`;
++
++const iconsets = div.querySelectorAll('cr-iconset');
++for (const iconset of iconsets) {
++  document.head.appendChild(iconset);
++}
+diff --git a/chrome/browser/resources/pdf/elements/spatiand_save_controls.css b/chrome/browser/resources/pdf/elements/spatiand_save_controls.css
+new file mode 100644
+index 0000000000..107e58204f
+--- /dev/null
++++ b/chrome/browser/resources/pdf/elements/spatiand_save_controls.css
+@@ -0,0 +1,54 @@
++/* Copyright 2026 The Chromium Authors
++ * Use of this source code is governed by a BSD-style license that can be
++ * found in the LICENSE file. */
++
++/* #css_wrapper_metadata_start
++ * #type=style-lit
++ * #import=./pdf_shared.css.js
++ * #import=./shared_vars.css.js
++ * #include=pdf-shared
++ * #css_wrapper_metadata_end */
++
++/* Spatiand: Save and Save as..., in the room's look (shared_vars.css). */
++
++:host {
++  align-items: center;
++  display: inline-flex;
++  gap: 4px;
++}
++
++#save-as {
++  --cr-button-background-color: var(--spatiand-field);
++  --cr-button-border-color: transparent;
++  --cr-button-disabled-background-color: var(--spatiand-field);
++  --cr-button-disabled-border-color: transparent;
++  --cr-button-disabled-text-color: var(--spatiand-ink-hint);
++  --cr-button-height: 32px;
++  --cr-button-text-color: var(--pdf-toolbar-text-color);
++  --cr-hover-background-color: var(--spatiand-hover);
++  border-radius: 8px;
++  font-family: var(--spatiand-font);
++  font-size: 13px;
++  font-weight: 500;
++  gap: 6px;
++  margin-inline-start: 2px;
++  min-width: 0;
++  padding: 0 12px 0 8px;
++}
++
++#save-as cr-icon {
++  --iron-icon-fill-color: currentColor;
++  --iron-icon-height: 20px;
++  --iron-icon-width: 20px;
++}
++
++/* A narrow window keeps Save as...'s icon only. */
++@media (max-width: 640px) {
++  #save-as-label {
++    display: none;
++  }
++
++  #save-as {
++    padding: 0 6px;
++  }
++}
+diff --git a/chrome/browser/resources/pdf/elements/spatiand_save_controls.html.ts b/chrome/browser/resources/pdf/elements/spatiand_save_controls.html.ts
+new file mode 100644
+index 0000000000..96657c12c4
+--- /dev/null
++++ b/chrome/browser/resources/pdf/elements/spatiand_save_controls.html.ts
+@@ -0,0 +1,23 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++import {html} from 'chrome://resources/lit/v3_0/lit.rollup.js';
++
++import type {SpatiandSaveControlsElement} from './spatiand_save_controls.js';
++
++export function getHtml(this: SpatiandSaveControlsElement) {
++  return html`<!--_html_template_start_-->
++<cr-icon-button id="save" iron-icon="spatiand-pdf:save"
++    ?disabled="${!this.canSave_}"
++    title="${this.saveTitle_}" aria-label="Save"
++    @click="${this.onSaveClick_}">
++</cr-icon-button>
++<cr-button id="save-as" ?disabled="${!this.canSaveAs_}"
++    title="Save a copy somewhere else, with your changes"
++    @click="${this.onSaveAsClick_}">
++  <cr-icon icon="spatiand-pdf:save-as" slot="prefix-icon"></cr-icon>
++  <span id="save-as-label">Save as…</span>
++</cr-button>
++<!--_html_template_end_-->`;
++}
+diff --git a/chrome/browser/resources/pdf/elements/spatiand_save_controls.ts b/chrome/browser/resources/pdf/elements/spatiand_save_controls.ts
+new file mode 100644
+index 0000000000..8131b19c19
+--- /dev/null
++++ b/chrome/browser/resources/pdf/elements/spatiand_save_controls.ts
+@@ -0,0 +1,96 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++/**
++ * @fileoverview Spatiand: the toolbar's Save and Save as..., in place of the
++ * download button and its "With your changes / Without your changes" menu (the
++ * owner, 2026-12-04: "not ready for common people"). Save writes the document,
++ * with every change, over the file it was opened from (or last saved as),
++ * without asking where or whether to replace it; it can be pressed while there
++ * are changes. Save as... asks where, always with the changes, and from then
++ * on Save writes there. The viewer does the saving (pdf_viewer.ts).
++ */
++
++import 'chrome://resources/cr_elements/cr_button/cr_button.js';
++import 'chrome://resources/cr_elements/cr_icon/cr_icon.js';
++import 'chrome://resources/cr_elements/cr_icon_button/cr_icon_button.js';
++import './spatiand_icons.html.js';
++
++import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
++
++import {SpatiandSaveState, SpatiandSaveTargetKind} from '../spatiand_save.js';
++
++import {getCss} from './spatiand_save_controls.css.js';
++import {getHtml} from './spatiand_save_controls.html.js';
++
++export class SpatiandSaveControlsElement extends CrLitElement {
++  static get is() {
++    return 'spatiand-save-controls';
++  }
++
++  static override get styles() {
++    return getCss();
++  }
++
++  override render() {
++    return getHtml.bind(this)();
++  }
++
++  static override get properties() {
++    return {
++      canSave_: {type: Boolean},
++      canSaveAs_: {type: Boolean},
++      saveTitle_: {type: String},
++    };
++  }
++
++  protected accessor canSave_: boolean = false;
++  protected accessor canSaveAs_: boolean = false;
++  protected accessor saveTitle_: string = 'Save';
++  private state_: SpatiandSaveState = SpatiandSaveState.getInstance();
++  private listener_: () => void = () => this.onStateChanged_();
++
++  override connectedCallback() {
++    super.connectedCallback();
++    this.state_.addEventListener('state-changed', this.listener_);
++    this.onStateChanged_();
++  }
++
++  override disconnectedCallback() {
++    super.disconnectedCallback();
++    this.state_.removeEventListener('state-changed', this.listener_);
++  }
++
++  private onStateChanged_() {
++    const state = this.state_;
++    this.canSave_ = state.canSave;
++    this.canSaveAs_ = state.canSaveAs;
++    if (state.saving) {
++      this.saveTitle_ = 'Saving…';
++    } else if (!state.dirty) {
++      this.saveTitle_ = 'Save (no changes)';
++    } else if (state.saveTargetKind === SpatiandSaveTargetKind.NONE) {
++      this.saveTitle_ = 'Save (choose where)';
++    } else {
++      this.saveTitle_ = `Save to ${state.saveName}`;
++    }
++  }
++
++  protected onSaveClick_() {
++    this.state_.requestSave(/*saveAs=*/ false);
++  }
++
++  protected onSaveAsClick_() {
++    this.state_.requestSave(/*saveAs=*/ true);
++  }
++}
++
++declare global {
++  interface HTMLElementTagNameMap {
++    'spatiand-save-controls': SpatiandSaveControlsElement;
++  }
++}
++
++customElements.define(
++    SpatiandSaveControlsElement.is, SpatiandSaveControlsElement);
+diff --git a/chrome/browser/resources/pdf/elements/spatiand_toast.css b/chrome/browser/resources/pdf/elements/spatiand_toast.css
+new file mode 100644
+index 0000000000..e10d510d0c
+--- /dev/null
++++ b/chrome/browser/resources/pdf/elements/spatiand_toast.css
+@@ -0,0 +1,42 @@
++/* Copyright 2026 The Chromium Authors
++ * Use of this source code is governed by a BSD-style license that can be
++ * found in the LICENSE file. */
++
++/* #css_wrapper_metadata_start
++ * #type=style-lit
++ * #import=./shared_vars.css.js
++ * #css_wrapper_metadata_end */
++
++/* Spatiand: the viewer's toasts, in the room's look (shared_vars.css). */
++
++cr-toast {
++  --cr-toast-background: var(--spatiand-panel);
++  --cr-toast-button-color: var(--spatiand-mark);
++  --cr-toast-text-color: var(--spatiand-ink);
++  --cr-toast-max-width: 520px;
++  border: 1px solid var(--spatiand-separator);
++  border-radius: 12px;
++  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
++  font-family: var(--spatiand-font);
++  font-size: 13px;
++  gap: 4px;
++  left: 50%;
++  margin: 0 0 24px;
++  right: auto;
++  translate: -50% 0;
++  z-index: 3;
++}
++
++#text {
++  flex: 1;
++  padding: 10px 0;
++}
++
++cr-button {
++  font-family: inherit;
++  font-weight: 500;
++}
++
++#close {
++  --cr-toast-button-color: var(--spatiand-ink-hint);
++}
+diff --git a/chrome/browser/resources/pdf/elements/spatiand_toast.html.ts b/chrome/browser/resources/pdf/elements/spatiand_toast.html.ts
+new file mode 100644
+index 0000000000..4a2abaacfe
+--- /dev/null
++++ b/chrome/browser/resources/pdf/elements/spatiand_toast.html.ts
+@@ -0,0 +1,21 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++import {html} from 'chrome://resources/lit/v3_0/lit.rollup.js';
++
++import type {SpatiandToastElement} from './spatiand_toast.js';
++
++export function getHtml(this: SpatiandToastElement) {
++  return html`<!--_html_template_start_-->
++<cr-toast id="toast" .duration="${this.duration_}">
++  <div id="text">${this.text_}</div>
++  ${this.actionLabel_ ? html`
++    <cr-button id="action" @click="${this.onActionClick_}">
++      ${this.actionLabel_}
++    </cr-button>` : ''}
++  <cr-button id="close" @click="${this.onCloseClick_}"
++      aria-label="Close" title="Close">OK</cr-button>
++</cr-toast>
++<!--_html_template_end_-->`;
++}
+diff --git a/chrome/browser/resources/pdf/elements/spatiand_toast.ts b/chrome/browser/resources/pdf/elements/spatiand_toast.ts
+new file mode 100644
+index 0000000000..d1860f6da5
+--- /dev/null
++++ b/chrome/browser/resources/pdf/elements/spatiand_toast.ts
+@@ -0,0 +1,101 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++/**
++ * @fileoverview Spatiand: what the viewer's Save and Save as... have to say
++ * (spatiand_save.ts's toasts): saved, or why not, with Save as... to choose
++ * another place.
++ */
++
++import 'chrome://resources/cr_elements/cr_button/cr_button.js';
++import 'chrome://resources/cr_elements/cr_toast/cr_toast.js';
++
++import type {CrToastElement} from 'chrome://resources/cr_elements/cr_toast/cr_toast.js';
++import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
++
++import type {SpatiandToast} from '../spatiand_save.js';
++import {SpatiandSaveState} from '../spatiand_save.js';
++
++import {getCss} from './spatiand_toast.css.js';
++import {getHtml} from './spatiand_toast.html.js';
++
++export interface SpatiandToastElement {
++  $: {
++    toast: CrToastElement,
++  };
++}
++
++export class SpatiandToastElement extends CrLitElement {
++  static get is() {
++    return 'spatiand-toast';
++  }
++
++  static override get styles() {
++    return getCss();
++  }
++
++  override render() {
++    return getHtml.bind(this)();
++  }
++
++  static override get properties() {
++    return {
++      text_: {type: String},
++      actionLabel_: {type: String},
++      duration_: {type: Number},
++    };
++  }
++
++  protected accessor text_: string = '';
++  protected accessor actionLabel_: string = '';
++  protected accessor duration_: number = 6000;
++  private action_: (() => void)|null = null;
++  private listener_: (e: Event) => void = e =>
++      this.show_((e as CustomEvent<SpatiandToast>).detail);
++
++  override connectedCallback() {
++    super.connectedCallback();
++    SpatiandSaveState.getInstance().addEventListener('toast', this.listener_);
++  }
++
++  override disconnectedCallback() {
++    super.disconnectedCallback();
++    SpatiandSaveState.getInstance().removeEventListener(
++        'toast', this.listener_);
++  }
++
++  private async show_(toast: SpatiandToast) {
++    this.text_ = toast.text;
++    this.actionLabel_ = toast.action ? toast.action.label : '';
++    this.action_ = toast.action ? toast.action.run : null;
++    this.duration_ = toast.sticky ? 0 : (toast.action ? 8000 : 5000);
++    await this.updateComplete;
++    this.$.toast.show();
++  }
++
++  /** The text shown, for tests. */
++  get text(): string {
++    return this.$.toast.open ? this.text_ : '';
++  }
++
++  protected onActionClick_() {
++    const action = this.action_;
++    this.$.toast.hide();
++    if (action) {
++      action();
++    }
++  }
++
++  protected onCloseClick_() {
++    this.$.toast.hide();
++  }
++}
++
++declare global {
++  interface HTMLElementTagNameMap {
++    'spatiand-toast': SpatiandToastElement;
++  }
++}
++
++customElements.define(SpatiandToastElement.is, SpatiandToastElement);
+diff --git a/chrome/browser/resources/pdf/elements/viewer_toolbar.html b/chrome/browser/resources/pdf/elements/viewer_toolbar.html
+index 51f1404752..e5ddd130a8 100644
+--- a/chrome/browser/resources/pdf/elements/viewer_toolbar.html
++++ b/chrome/browser/resources/pdf/elements/viewer_toolbar.html
+@@ -118,13 +118,8 @@ import {AnnotationMode} from '../constants.js';
+         .state="${this.saveToDriveState}">
+     </viewer-save-to-drive-controls>` : ''}
+ </if>
+-    <viewer-download-controls id="downloads"
+-        .hasEdits="${this.hasEdits}"
+-<if expr="enable_pdf_ink2">
+-        .hasInk2Edits="${this.hasInk2Edits}"
+-</if>
+-        .isFormFieldFocused="${this.isFormFieldFocused_()}">
+-    </viewer-download-controls>
++    <!-- Spatiand: Save and Save as..., not a download with a menu. -->
++    <spatiand-save-controls id="spatiand-save"></spatiand-save-controls>
+     <cr-icon-button id="print" iron-icon="pdf:print"
+         ?hidden="${!this.printingEnabled_}" title="$i18n{tooltipPrint}"
+         aria-label="$i18n{tooltipPrint}" @click="${this.onPrintClick_}">
+diff --git a/chrome/browser/resources/pdf/elements/viewer_toolbar.ts b/chrome/browser/resources/pdf/elements/viewer_toolbar.ts
+index 0797c4b1a9..a829bc3aa1 100644
+--- a/chrome/browser/resources/pdf/elements/viewer_toolbar.ts
++++ b/chrome/browser/resources/pdf/elements/viewer_toolbar.ts
+@@ -9,6 +9,7 @@ import 'chrome://resources/cr_elements/cr_icon_button/cr_icon_button.js';
+ import 'chrome://resources/cr_elements/cr_icon/cr_icon.js';
+ import 'chrome://resources/cr_elements/cr_progress/cr_progress.js';
+ import './icons.html.js';
++import './spatiand_save_controls.js';
+ import './viewer_download_controls.js';
+ import './viewer_page_selector.js';
+ // <if expr="enable_pdf_save_to_drive">
+diff --git a/chrome/browser/resources/pdf/pdf_viewer.html b/chrome/browser/resources/pdf/pdf_viewer.html
+index 9f90d57467..b2514c4f86 100644
+--- a/chrome/browser/resources/pdf/pdf_viewer.html
++++ b/chrome/browser/resources/pdf/pdf_viewer.html
+@@ -110,6 +110,7 @@ import {AnnotationMode} from './constants.js';
+     <div class="spinner"></div>
+     <span>$i18n{searchifyInProgress}</span>
+   </cr-toast>
++  <spatiand-toast></spatiand-toast>
+ </div>
+ 
+ ${this.showErrorDialog ? html`<viewer-error-dialog id="error-dialog">
+diff --git a/chrome/browser/resources/pdf/pdf_viewer.ts b/chrome/browser/resources/pdf/pdf_viewer.ts
+index 53861eac00..c87b53bbe4 100644
+--- a/chrome/browser/resources/pdf/pdf_viewer.ts
++++ b/chrome/browser/resources/pdf/pdf_viewer.ts
+@@ -25,6 +25,7 @@ import './elements/viewer_properties_dialog.js';
+ import './elements/viewer_save_to_drive_bubble.js';
+ // </if> enable_pdf_save_to_drive
+ import './elements/viewer_toolbar.js';
++import './elements/spatiand_toast.js';
+ 
+ import {PdfHelpBubbleProxyImpl} from 'chrome://resources/cr_components/help_bubble/pdf_help_bubble_proxy.js';
+ import type {CrToastElement} from 'chrome://resources/cr_elements/cr_toast/cr_toast.js';
+@@ -86,6 +87,7 @@ import type {DocumentDimensionsMessageData} from './pdf_viewer_utils.js';
+ import {getSaveToDriveManageStorageUrl, getSaveToDriveOpenInDriveUrl} from './pdf_viewer_utils.js';
+ // </if> enable_pdf_save_to_drive
+ import {hasCtrlModifier, hasCtrlModifierOnly, shouldIgnoreKeyEvents, verifyPdfHeader} from './pdf_viewer_utils.js';
++import {SpatiandSaveState, SpatiandSaveTargetKind} from './spatiand_save.js';
+ // <if expr="enable_pdf_ink2">
+ import {getTextStyleForShortcut} from './pdf_viewer_utils.js';
+ // </if>
+@@ -165,6 +167,37 @@ function hasCtrlModifierMaybeWithShift(e: KeyboardEvent): boolean {
+ 
+ const LOCAL_STORAGE_SIDENAV_COLLAPSED_KEY: string = 'sidenavCollapsed';
+ 
++// Spatiand: the largest piece of a document the plugin gives at once
++// (kMaxSaveBufferSize in pdf/pdf_view_web_plugin.cc).
++const SPATIAND_SAVE_BLOCK_SIZE = 16 * 1000 * 1000;
++
++// Spatiand: writes `bytes` to the file `handle` is, whole; '' when done, else
++// why not, in saveToSource()'s words (pdf_viewer_private.idl).
++async function spatiandWriteToHandle(
++    handle: FileSystemFileHandle, bytes: ArrayBuffer): Promise<string> {
++  try {
++    const writable = await handle.createWritable();
++    await writable.write(bytes);
++    await writable.close();
++    return '';
++  } catch (e) {
++    if (e instanceof DOMException) {
++      switch (e.name) {
++        case 'NotAllowedError':
++        case 'SecurityError':
++          return 'noAccess';
++        case 'NotFoundError':
++          return 'notFound';
++        case 'QuotaExceededError':
++          return 'noSpace';
++        case 'NoModificationAllowedError':
++          return 'readOnly';
++      }
++    }
++    return 'failed';
++  }
++}
++
+ export const LOCAL_STORAGE_TWO_UP_VIEW_ENABLED_KEY: string = 'twoUpViewEnabled';
+ 
+ /**
+@@ -420,6 +453,9 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+   protected accessor viewportZoom_: number = 1;
+   protected accessor zoomBounds_: ZoomBounds = {min: 0, max: 0};
+   private hasSearchifyText_: boolean = false;
++  // Spatiand: whether the ink undo stack is being marked saved (by a Save),
++  // which is no change to the document.
++  private spatiandMarkingSaved_: boolean = false;
+ 
+   constructor() {
+     PdfHelpBubbleProxyImpl.createConnectedInstance();
+@@ -543,6 +579,19 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+ 
+     this.embedded_ = this.browserApi!.getStreamInfo().embedded;
+ 
++    // Spatiand: the viewer's own Save (spatiand_save.ts).
++    const spatiandSave = SpatiandSaveState.getInstance();
++    spatiandSave.setSource(this.originalUrl, this.fileName_);
++    spatiandSave.addEventListener(
++        'save-requested',
++        e => this.spatiandSave_((e as CustomEvent<boolean>).detail));
++    // <if expr="enable_pdf_ink2 or enable_pdf_save_to_drive">
++    spatiandSave.addEventListener(
++        'state-changed',
++        () => this.setShowBeforeUnloadDialog_(
++            this.shouldShowBeforeUnloadDialog_()));
++    // </if>
++
+     if (this.pdfOopifEnabled && !this.embedded_) {
+       // Give the full page PDF viewer focus so it can handle keyboard events
+       // immediately.
+@@ -942,6 +991,10 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+       this.loadProgress_ = progress;
+     }
+     super.updateProgress(progress);
++    // Spatiand: the document can be saved once it is in.
++    if (progress === 100 || progress === -1) {
++      SpatiandSaveState.getInstance().documentLoaded(progress === 100);
++    }
+ 
+     // Text fragment directives should be handled after the document is set to
+     // finished loading.
+@@ -1220,6 +1273,9 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+       case 'setIsEditing':
+         // Editing mode can only be entered once, and cannot be exited.
+         this.hasEdits_ = true;
++        // Spatiand: the plugin tells every change to a form, not only the
++        // first (pdfium_engine.cc's EnteredEditMode()).
++        SpatiandSaveState.getInstance().noteFormChange();
+         return;
+       case 'setHasSearchifyText':
+         this.hasSearchifyText_ = true;
+@@ -1363,6 +1419,7 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+   /** Handles a new ink stroke in annotation mode. */
+   private handleFinishInkStroke_(modified: boolean) {
+     if (modified) {
++      SpatiandSaveState.getInstance().noteInkStroke();
+       this.hasCommittedInk2Edits_ = true;
+       this.hasUnsavedEdits_ = true;
+       this.setShowBeforeUnloadDialog_(true);
+@@ -1482,6 +1539,13 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+       return;
+     }
+ 
++    // Spatiand: Ctrl+S and the menus' Save page are the viewer's Save: written
++    // over the document's own file when it has changes, else Save as...
++    if (SpatiandSaveState.getInstance().handlesSave()) {
++      this.spatiandSave_(/*saveAs=*/ false);
++      return;
++    }
++
+     let shouldSaveWithAnnotation = false;
+     // <if expr="enable_pdf_ink2">
+     if (this.pdfInk2Enabled_) {
+@@ -1702,6 +1766,8 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+       e: CustomEvent<UndoRedoStateChangedDetail>) {
+     this.hasCommittedInk2Edits_ = e.detail.canUndo;
+     this.hasUnsavedEdits_ = e.detail.hasUnsavedEdits;
++    SpatiandSaveState.getInstance().noteInkState(
++        e.detail.hasUnsavedEdits, !this.spatiandMarkingSaved_);
+     this.setShowBeforeUnloadDialog_(this.shouldShowBeforeUnloadDialog_());
+   }
+   // </if>
+@@ -2005,6 +2071,9 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+    */
+   private shouldShowBeforeUnloadDialog_(): boolean {
+     let showBeforeUnloadDialog = this.hasUnsavedEdits_;
++    // Spatiand: form changes not saved count too.
++    showBeforeUnloadDialog =
++        showBeforeUnloadDialog || SpatiandSaveState.getInstance().dirty;
+     // <if expr="enable_pdf_save_to_drive">
+     // If Save to Drive is uploading, block closing the window.
+     showBeforeUnloadDialog =
+@@ -2133,6 +2202,8 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+ 
+   protected onTextBoxStateChanged_(e: CustomEvent<TextBoxState>) {
+     this.textboxState_ = e.detail;
++    SpatiandSaveState.getInstance().noteTextbox(
++        e.detail === TextBoxState.EDITED);
+     if (e.detail === TextBoxState.INACTIVE) {
+       this.focusPlugin_();
+     } else if (e.detail === TextBoxState.EDITED) {
+@@ -2178,6 +2249,220 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+     }
+   }
+   // </if>
++
++  // Spatiand: the viewer's own Save and Save as... (spatiand_save.ts).
++
++  private spatiandCommitPendingText_(): Promise<void> {
++    // <if expr="enable_pdf_ink2">
++    return this.maybeCommitActiveTextbox_();
++    // </if>
++    // <if expr="not enable_pdf_ink2">
++    return Promise.resolve();
++    // </if>
++  }
++
++  /** The name a copy is suggested under: the document's, as a .pdf. */
++  private spatiandSuggestedName_(): string {
++    let name =
++        SpatiandSaveState.getInstance().saveName || this.fileName_ ||
++        'document';
++    if (!name.toLowerCase().endsWith('.pdf')) {
++      name += '.pdf';
++    }
++    return name;
++  }
++
++  /**
++   * The document with every change in it (or as it was opened, when it was
++   * never changed), from the plugin in pieces: the same way whether or not
++   * kPdfGetSaveDataInBlocks is on, and of any size.
++   */
++  private async spatiandGetBytes_(): Promise<ArrayBuffer> {
++    let type = SaveRequestType.ORIGINAL;
++    if (SpatiandSaveState.getInstance().everChanged) {
++      type = SaveRequestType.EDITED;
++      // <if expr="enable_pdf_ink2">
++      if (this.pdfInk2Enabled_) {
++        type = SaveRequestType.ANNOTATION;
++      }
++      // </if>
++    }
++    const pieces: ArrayBuffer[] = [];
++    let total = 0;
++    let offset = 0;
++    do {
++      const blockSize =
++          offset === 0 ? 0 : Math.min(total - offset, SPATIAND_SAVE_BLOCK_SIZE);
++      const result =
++          await this.pluginController_.getSaveDataBlock(type, offset, blockSize);
++      if (offset === 0) {
++        total = result.totalFileSize;
++        if (total === 0) {
++          throw new Error('The document could not be written out.');
++        }
++        verifyPdfHeader(result.dataToSave);
++      }
++      if (result.dataToSave.byteLength === 0) {
++        throw new Error('The document could not be written out.');
++      }
++      pieces.push(result.dataToSave);
++      offset += result.dataToSave.byteLength;
++    } while (offset < total);
++    if (pieces.length === 1) {
++      return pieces[0]!;
++    }
++    const whole = new Uint8Array(total);
++    let at = 0;
++    for (const piece of pieces) {
++      whole.set(new Uint8Array(piece), at);
++      at += piece.byteLength;
++    }
++    return whole.buffer;
++  }
++
++  /** Asks where to save a copy; null when the user chose not to. */
++  private async spatiandPickFile_(): Promise<FileSystemFileHandle|null> {
++    try {
++      return await window.showSaveFilePicker({
++        suggestedName: this.spatiandSuggestedName_(),
++        types: [{
++          description: 'PDF document',
++          accept: {'application/pdf': ['.pdf']},
++        }],
++      });
++    } catch (e) {
++      if (!(e instanceof DOMException && e.name === 'AbortError')) {
++        console.error('showSaveFilePicker failed: ' + e);
++        SpatiandSaveState.getInstance().toast({
++          text: 'Where to save it could not be asked. Press Save as\u2026 ' +
++              'to try again.',
++          action: {label: 'Save as\u2026', run: () => this.spatiandSave_(true)},
++          sticky: true,
++        });
++      }
++      return null;
++    }
++  }
++
++  /** After Save as..., the document is the file it was saved as. */
++  private spatiandRename_(name: string) {
++    this.fileName_ = name;
++    if (this.documentMetadata_.title) {
++      return;
++    }
++    this.title_ = name;
++    if (this.pdfOopifEnabled && !this.embedded_) {
++      PdfViewerPrivateProxyImpl.getInstance().setPdfDocumentTitle(name);
++    } else {
++      document.title = name;
++    }
++  }
++
++  /**
++   * Save: the document, with every change, written over the file it was
++   * opened from or last saved as, without asking; Save as... (`saveAs`, a
++   * document with no file of its own, or Ctrl+S with nothing changed) asks
++   * where first. A write that fails says why and asks where instead.
++   */
++  private async spatiandSave_(saveAs: boolean): Promise<void> {
++    const state = SpatiandSaveState.getInstance();
++    if (state.saving || !state.canSaveAs) {
++      return;
++    }
++    if (!state.dirty) {
++      saveAs = true;
++    }
++    const kind = saveAs ? SpatiandSaveTargetKind.NONE : state.saveTargetKind;
++    let handle: FileSystemFileHandle|null = null;
++    if (kind === SpatiandSaveTargetKind.NONE) {
++      // Asked first, while the press that asked for it counts as one.
++      handle = await this.spatiandPickFile_();
++      if (!handle) {
++        return;
++      }
++    } else if (kind === SpatiandSaveTargetKind.HANDLE) {
++      handle = state.saveHandle;
++    }
++    const name = handle ? handle.name : this.spatiandSuggestedName_();
++
++    state.saving = true;
++    await this.spatiandCommitPendingText_();
++    const serial = state.serial;
++    // <if expr="enable_pdf_ink2">
++    const ink = this.pdfInk2Enabled_ && state.everChanged;
++    if (ink) {
++      Ink2Manager.getInstance().initiateSave();
++    }
++    // </if>
++    let error = '';
++    try {
++      const bytes = await this.spatiandGetBytes_();
++      error = handle ? await spatiandWriteToHandle(handle, bytes) :
++                       await chrome.pdfViewerPrivate.saveToSource(bytes);
++    } catch (e) {
++      console.error('Saving failed: ' + e);
++      error = 'failed';
++    }
++    state.saving = false;
++
++    if (!error) {
++      state.markSaved(serial);
++      // <if expr="enable_pdf_ink2">
++      if (ink) {
++        this.spatiandMarkingSaved_ = true;
++        Ink2Manager.getInstance().saved();
++        this.spatiandMarkingSaved_ = false;
++      }
++      // </if>
++      if (kind === SpatiandSaveTargetKind.NONE && handle) {
++        state.setSavedAs(handle);
++        this.spatiandRename_(handle.name);
++      }
++      // <if expr="enable_pdf_ink2 or enable_pdf_save_to_drive">
++      this.setShowBeforeUnloadDialog_(this.shouldShowBeforeUnloadDialog_());
++      // </if>
++      state.toast({text: `Saved to \u201c${name}\u201d`});
++      this.fire('save-completed-for-testing');
++      return;
++    }
++
++    // <if expr="enable_pdf_ink2">
++    if (ink) {
++      Ink2Manager.getInstance().cancelSave();
++    }
++    // </if>
++    let why: string;
++    switch (error) {
++      case 'readOnly':
++        why = `\u201c${name}\u201d is read-only, so it was left as it was.`;
++        break;
++      case 'notFound':
++        why = `\u201c${name}\u201d is no longer where it was opened from.`;
++        break;
++      case 'noAccess':
++        why = `\u201c${name}\u201d cannot be written to where it is.`;
++        break;
++      case 'noSpace':
++        why = `There is no room left to save \u201c${name}\u201d.`;
++        break;
++      case 'notAFile':
++        why = 'This document has no file of its own to save to.';
++        break;
++      default:
++        why = `\u201c${name}\u201d could not be saved.`;
++    }
++    state.toast({
++      text: `${why} Choose where to save it instead.`,
++      action: {label: 'Save as\u2026', run: () => this.spatiandSave_(true)},
++      sticky: true,
++    });
++    this.fire('save-completed-for-testing');
++    if (kind !== SpatiandSaveTargetKind.NONE) {
++      // Saved as a copy instead, asked where at once.
++      await this.spatiandSave_(/*saveAs=*/ true);
++    }
++  }
++
+ }
+ 
+ declare global {
+diff --git a/chrome/browser/resources/pdf/spatiand_save.ts b/chrome/browser/resources/pdf/spatiand_save.ts
+new file mode 100644
+index 0000000000..1063b32758
+--- /dev/null
++++ b/chrome/browser/resources/pdf/spatiand_save.ts
+@@ -0,0 +1,197 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++/**
++ * @fileoverview Spatiand: the PDF viewer's Save and Save as..., in place of
++ * its download button with "With your changes / Without your changes" (the
++ * owner, 2026-12-04: "not ready for common people"). Save writes the document,
++ * with every change, over the file it was opened from, or last saved as,
++ * without asking where or whether to replace it; Save as... asks where.
++ *
++ * This holds what the toolbar's buttons (elements/spatiand_save_controls.ts),
++ * the viewer, which saves (pdf_viewer.ts), and its notes
++ * (elements/spatiand_toast.ts) share: whether the document has changes not
++ * saved -- strokes and text boxes (the viewer's undo stack says), a text box
++ * being typed in, form fields -- whether it was ever changed (its original
++ * bytes are then never what is saved), and where it is saved to.
++ */
++
++export enum SpatiandSaveTargetKind {
++  // No file of its own: a PDF from the web is saved with Save as....
++  NONE = 'none',
++  // The local file it was opened from (pdfViewerPrivate.saveToSource).
++  SOURCE = 'source',
++  // The file it was saved as (a File System Access handle).
++  HANDLE = 'handle',
++}
++
++export interface SpatiandToast {
++  text: string;
++  action?: {label: string, run: () => void};
++  // Stays until dismissed.
++  sticky?: boolean;
++}
++
++export class SpatiandSaveState extends EventTarget {
++  private loaded_: boolean = false;
++  private formDirty_: boolean = false;
++  private inkDirty_: boolean = false;
++  private textboxEdited_: boolean = false;
++  private everChanged_: boolean = false;
++  // Counts changes of any kind, so that a save knows whether one came while it
++  // was writing.
++  private serial_: number = 0;
++  private saving_: boolean = false;
++
++  private saveTargetKind_: SpatiandSaveTargetKind =
++      SpatiandSaveTargetKind.NONE;
++  private saveHandle_: FileSystemFileHandle|null = null;
++  private saveName_: string = '';
++
++  private notify_() {
++    this.dispatchEvent(new CustomEvent('state-changed'));
++  }
++
++  toast(toast: SpatiandToast) {
++    this.dispatchEvent(new CustomEvent('toast', {detail: toast}));
++  }
++
++  /** Save (or Save as...) was pressed; the viewer saves. */
++  requestSave(saveAs: boolean) {
++    this.dispatchEvent(new CustomEvent('save-requested', {detail: saveAs}));
++  }
++
++  /**
++   * Whether the viewer saves itself when the browser asks (Ctrl+S, the menus'
++   * Save page): always, so that nothing is saved without the changes.
++   */
++  handlesSave(): boolean {
++    return true;
++  }
++
++  /** The document has loaded (or failed to: `ok` false). */
++  documentLoaded(ok: boolean) {
++    this.loaded_ = ok;
++    this.notify_();
++  }
++
++  get loaded(): boolean {
++    return this.loaded_;
++  }
++
++  get dirty(): boolean {
++    return this.formDirty_ || this.inkDirty_ || this.textboxEdited_;
++  }
++
++  get everChanged(): boolean {
++    return this.everChanged_;
++  }
++
++  get serial(): number {
++    return this.serial_;
++  }
++
++  get saving(): boolean {
++    return this.saving_;
++  }
++
++  set saving(saving: boolean) {
++    this.saving_ = saving;
++    this.notify_();
++  }
++
++  /** Whether Save can be pressed: there are changes, and nothing is busy. */
++  get canSave(): boolean {
++    return this.loaded_ && this.dirty && !this.saving_;
++  }
++
++  get canSaveAs(): boolean {
++    return this.loaded_ && !this.saving_;
++  }
++
++  get saveTargetKind(): SpatiandSaveTargetKind {
++    return this.saveTargetKind_;
++  }
++
++  get saveHandle(): FileSystemFileHandle|null {
++    return this.saveHandle_;
++  }
++
++  /** The file name the document is saved under. */
++  get saveName(): string {
++    return this.saveName_;
++  }
++
++  /** Where the document is saved: its own local file, or none. */
++  setSource(originalUrl: string, fileName: string) {
++    this.saveTargetKind_ = originalUrl.startsWith('file:') ?
++        SpatiandSaveTargetKind.SOURCE :
++        SpatiandSaveTargetKind.NONE;
++    this.saveName_ = fileName;
++    this.notify_();
++  }
++
++  /** The document was saved as the file `handle` is. */
++  setSavedAs(handle: FileSystemFileHandle) {
++    this.saveTargetKind_ = SpatiandSaveTargetKind.HANDLE;
++    this.saveHandle_ = handle;
++    this.saveName_ = handle.name;
++    this.notify_();
++  }
++
++  /**
++   * The viewer's ink and text undo stack changed: by an edit, an undo or a
++   * redo (`changed`), or by being marked saved.
++   */
++  noteInkState(hasUnsavedEdits: boolean, changed: boolean) {
++    this.inkDirty_ = hasUnsavedEdits;
++    if (changed) {
++      this.serial_++;
++      this.everChanged_ ||= hasUnsavedEdits;
++    }
++    this.notify_();
++  }
++
++  /** A stroke was finished (or erased). */
++  noteInkStroke() {
++    this.serial_++;
++    this.everChanged_ = true;
++    this.notify_();
++  }
++
++  /** A text box is being typed in (`edited`), or no longer. */
++  noteTextbox(edited: boolean) {
++    if (edited) {
++      this.serial_++;
++      this.everChanged_ = true;
++    }
++    this.textboxEdited_ = edited;
++    this.notify_();
++  }
++
++  /** A form field's value changed. */
++  noteFormChange() {
++    this.serial_++;
++    this.everChanged_ = true;
++    this.formDirty_ = true;
++    this.notify_();
++  }
++
++  /**
++   * The document as it was when `serial` was the count of changes is saved.
++   * The ink stack's own saved mark is set by the viewer.
++   */
++  markSaved(serial: number) {
++    if (serial === this.serial_) {
++      this.formDirty_ = false;
++    }
++    this.notify_();
++  }
++
++  static getInstance(): SpatiandSaveState {
++    return instance || (instance = new SpatiandSaveState());
++  }
++}
++
++let instance: SpatiandSaveState|null = null;
+diff --git a/chrome/common/extensions/api/pdf_viewer_private.idl b/chrome/common/extensions/api/pdf_viewer_private.idl
+index 863815ce07..2871901504 100644
+--- a/chrome/common/extensions/api/pdf_viewer_private.idl
++++ b/chrome/common/extensions/api/pdf_viewer_private.idl
+@@ -142,6 +142,7 @@ namespace pdfViewerPrivate {
+   callback GetTextInfoCallback = void(GetTextInfoResult result);
+   callback GetStreamInfoCallback = void(StreamInfo streamInfo);
+   callback IsAllowedLocalFileAccessCallback = void(boolean result);
++  callback SaveToSourceCallback = void(DOMString error);
+   callback VoidCallback = void();
+ 
+   interface Functions {
+@@ -185,6 +186,17 @@ namespace pdfViewerPrivate {
+ 
+     // Notifies the browser to summarize the PDF via Glic.
+     static void glicSummarize();
++
++    // Spatiand: writes `data`, the viewer's document with every change made to
++    // it, over the local file the calling viewer's own PDF was opened from (a
++    // file:// URL shown full page) -- never a path the caller names. The file
++    // is replaced whole: `data` is written beside it, flushed to disk, given
++    // its permissions and renamed over it; a symbolic link is followed and its
++    // target replaced. `error` is empty when it is done, else why not:
++    // "notAFile" (no file of its own, or not a plain file), "notFound",
++    // "readOnly", "noAccess" (its folder cannot be written in), "noSpace",
++    // "bad" (not a PDF), "failed".
++    static void saveToSource(ArrayBuffer data, SaveToSourceCallback callback);
+   };
+ 
+   interface Events {
+diff --git a/content/browser/file_system_access/file_system_access_manager_impl.cc b/content/browser/file_system_access/file_system_access_manager_impl.cc
+index 494de82d1b..899e821899 100644
+--- a/content/browser/file_system_access/file_system_access_manager_impl.cc
++++ b/content/browser/file_system_access/file_system_access_manager_impl.cc
+@@ -932,7 +932,14 @@ void FileSystemAccessManagerImpl::SetDefaultPathAndShowPicker(
+     }
+   }
+ 
+-  std::u16string title = permission_context_
++  // Spatiand: the PDF viewer's own Save as... (its component extension's,
++  // chrome/browser/resources/pdf/spatiand_save.ts) is not a site's: the
++  // chooser is titled as a save is, not "this site can see edits you make".
++  const url::Origin& spatiand_origin = context.storage_key.origin();
++  const bool spatiand_pdf_viewer =
++      spatiand_origin.scheme() == "chrome-extension" &&
++      spatiand_origin.host() == "mhjfbmdgcfjbbpaeojofohoefgiehjai";
++  std::u16string title = permission_context_ && !spatiand_pdf_viewer
+                              ? permission_context_->GetPickerTitle(options)
+                              : std::u16string();
+   FileSystemChooser::Options file_system_chooser_options(
+diff --git a/pdf/pdf_view_web_plugin.cc b/pdf/pdf_view_web_plugin.cc
+index 81f6d1ef44..b1d8730189 100644
+--- a/pdf/pdf_view_web_plugin.cc
++++ b/pdf/pdf_view_web_plugin.cc
+@@ -524,10 +524,11 @@ PdfViewWebPlugin::PdfViewWebPlugin(
+       max_save_buffer_size_(kMaxSaveBufferSize) {
+   DCHECK(pdf_host_);
+   pdf_host_->SetListener(listener_receiver_.BindNewPipeAndPassRemote());
+-  if (base::FeatureList::IsEnabled(
+-          chrome_pdf::features::kPdfGetSaveDataInBlocks)) {
+-    SetPluginCanSave(true);
+-  }
++  // Spatiand: the viewer saves every document itself, edited or not (its Save
++  // and Save as..., spatiand_save.ts), so the browser hands it Ctrl+S and the
++  // menus' Save page in every case: the browser's own download of the
++  // original would leave out every change made to it.
++  SetPluginCanSave(true);
+ }
+ 
+ PdfViewWebPlugin::~PdfViewWebPlugin() = default;
+diff --git a/pdf/pdfium/pdfium_engine.cc b/pdf/pdfium/pdfium_engine.cc
+index ca4fd196ef..3eb2417c1d 100644
+--- a/pdf/pdfium/pdfium_engine.cc
++++ b/pdf/pdfium/pdfium_engine.cc
+@@ -4878,10 +4878,9 @@ void PDFiumEngine::SetSelecting(bool selecting) {
+ }
+ 
+ void PDFiumEngine::EnteredEditMode() {
+-  if (edit_mode_) {
+-    return;
+-  }
+-
++  // Spatiand: every change to a form is told, not only the first: the viewer's
++  // Save is for what changed since the document was last saved
++  // (chrome/browser/resources/pdf/spatiand_save.ts).
+   edit_mode_ = true;
+   client_->EnteredEditMode();
+ }
+diff --git a/tools/typescript/definitions/pdf_viewer_private.d.ts b/tools/typescript/definitions/pdf_viewer_private.d.ts
+index c8dc307de7..8359f13cb1 100644
+--- a/tools/typescript/definitions/pdf_viewer_private.d.ts
++++ b/tools/typescript/definitions/pdf_viewer_private.d.ts
+@@ -114,6 +114,8 @@ declare global {
+       export function setPdfPluginAttributes(attributes: PdfPluginAttributes):
+           void;
+       export function glicSummarize(): void;
++      // Spatiand: the viewer's Save (spatiand_save.ts).
++      export function saveToSource(data: ArrayBuffer): Promise<string>;
+       export const onSave: ChromeEvent<(url: string) => void>;
+       // <if expr="enable_pdf_save_to_drive">
+       export const onSaveToDriveProgress:
