@@ -204,13 +204,10 @@ pub fn run(
     let mut pose_channel: Option<crate::pose::Channel> = None;
     // Clients told there were none yet, for when there are. See `crate::pose::Waiting`.
     let mut pose_waiting = crate::pose::Waiting::default();
-    // When the button now being held went down, while waiting with windows to lose.
-    let mut leave_held_since: Option<std::time::Instant> = None;
+    // Leaving the waiting screen with a held button (`LeaveHold`).
+    let mut leave_hold = LeaveHold::default();
     // Whether the last frame was a waiting one, so that the start of each wait can be told.
     let mut was_waiting = false;
-    // Whether every button has been seen released since the session started. Until it has, a
-    // held button is the one that launched Spatiand rather than a request to leave.
-    let mut leave_armed = false;
 
     // Persistent across output changes: these belong to the renderer or the wearer, not
     // to whichever screen is currently being driven.
@@ -1151,41 +1148,45 @@ pub fn run(
                 // the very controls they were playing with, and two seconds of that ended the
                 // session and the game with it.
                 if missing.is_some() && !was_waiting {
-                    leave_armed = false;
-                    leave_held_since = None;
+                    leave_hold.wait_begins();
                 }
                 was_waiting = missing.is_some();
-                if !any_button_held(c.state()) {
-                    leave_armed = true;
+                // Leaving is a hold, never a press, whether or not anything is open.
+                //
+                // These used to be two cases: with nothing yet open there was nothing to lose, so
+                // any button backed out. What that missed is that "nothing to lose" is about the
+                // *cost* of leaving, while what makes an accidental exit read as a crash is that
+                // it was not meant -- and that is the same either way. It was duly reported as
+                // one: Spatiand started, showed the waiting screen, and quit a second later when
+                // a button was pressed.
+                //
+                // A USB-C link that drops rarely stays dropped -- the observed case came back
+                // nine seconds later on its own -- so the right behaviour while waiting is to
+                // keep waiting.
+                match leave_hold.frame(
+                    any_button_held(c.state()),
+                    missing.is_some(),
+                    std::time::Instant::now(),
+                    spatiand_hmd::is_present,
+                ) {
+                    Some(Leave::Now) => {
+                        log::info!(
+                            "button held for {}s while waiting — returning to the desktop",
+                            HOLD_TO_LEAVE.as_secs()
+                        );
+                        leaving = true;
+                    }
+                    Some(Leave::GlassesChanged { came: true }) => {
+                        log::info!("the glasses came back while a button was held; not leaving");
+                    }
+                    Some(Leave::GlassesChanged { came: false }) => {
+                        log::info!("the glasses went while a button was held; not leaving");
+                    }
+                    None => {}
                 }
 
-                if missing.is_some() {
-                    // Leaving is a hold, never a press, whether or not anything is open.
-                    //
-                    // These used to be two cases: with nothing yet open there was nothing to
-                    // lose, so any button backed out. What that missed is that "nothing to
-                    // lose" is about the *cost* of leaving, while what makes an accidental exit
-                    // read as a crash is that it was not meant -- and that is the same either
-                    // way. It was duly reported as one: Spatiand started, showed the waiting
-                    // screen, and quit a second later when a button was pressed.
-                    //
-                    // A USB-C link that drops rarely stays dropped -- the observed case came
-                    // back nine seconds later on its own -- so the right behaviour while
-                    // waiting is to keep waiting.
-                    if leave_armed && any_button_held(c.state()) {
-                        let since = leave_held_since.get_or_insert_with(std::time::Instant::now);
-                        if since.elapsed() >= HOLD_TO_LEAVE {
-                            log::info!(
-                                "button held for {}s while waiting — returning to the desktop",
-                                HOLD_TO_LEAVE.as_secs()
-                            );
-                            leaving = true;
-                        }
-                    } else {
-                        leave_held_since = None;
-                    }
-                } else {
-                    leave_held_since = None;
+                // While waiting, the hold above is all a button does.
+                if missing.is_none() {
                     let pointing = c.state().right_pad.touched && !shell.menu_is_open();
                     for control in c.pressed() {
                         // While a thumb is on the pad, A/B/X are mouse buttons rather than
@@ -4950,6 +4951,66 @@ fn any_button_held(state: &spatiand_input::ControllerState) -> bool {
         .any(|c| state.buttons.is_down(c))
 }
 
+/// What a frame of [`LeaveHold`] came to.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Leave {
+    /// Held long enough: back to the desktop.
+    Now,
+    /// Held long enough, but the glasses came (`came`) or went on USB meanwhile: not left, and
+    /// leaving takes a new hold, from a release.
+    GlassesChanged { came: bool },
+}
+
+/// Leaving the waiting screen by holding a button ([`HOLD_TO_LEAVE`]; the Deck's own, whose
+/// session is the machine's).
+///
+/// Armed only once every button has been seen up -- at the session's start and at the start of
+/// every wait: a button down then is the one that launched Spatiand, or one in use in the game
+/// the glasses dropped out of. And a hold during which the glasses came or went on USB is not
+/// one to leave on: the hand on the button was the one at the cable. The owner's Deck,
+/// 2026-12-04: replugging the glasses, holding the machine, and the session ended a second after
+/// they were back -- the rebuild onto them waits out [`REBUILD_COOLDOWN`] -- which read as a
+/// crash.
+#[derive(Debug, Default)]
+struct LeaveHold {
+    /// Every button seen up since the session or this wait began.
+    armed: bool,
+    /// When the button now held went down, and whether the glasses were on USB then.
+    since: Option<(std::time::Instant, bool)>,
+}
+
+impl LeaveHold {
+    /// A wait begins: whatever is held now was in use when the glasses went.
+    fn wait_begins(&mut self) {
+        self.armed = false;
+        self.since = None;
+    }
+
+    /// One frame: `held`, whether any button is down; `waiting`, whether this frame waits;
+    /// `present`, whether the glasses are on USB -- asked as a hold begins and as it is long
+    /// enough, not every frame (it walks sysfs).
+    fn frame(&mut self, held: bool, waiting: bool, now: std::time::Instant, present: impl Fn() -> bool) -> Option<Leave> {
+        if !held {
+            self.armed = true;
+        }
+        if !waiting || !self.armed || !held {
+            self.since = None;
+            return None;
+        }
+        let (since, was_present) = *self.since.get_or_insert_with(|| (now, present()));
+        if now.duration_since(since) < HOLD_TO_LEAVE {
+            return None;
+        }
+        let is_present = present();
+        if is_present != was_present {
+            self.armed = false;
+            self.since = None;
+            return Some(Leave::GlassesChanged { came: is_present });
+        }
+        Some(Leave::Now)
+    }
+}
+
 /// How far a point on a quad is from the quad's middle, in the quad's own units.
 ///
 /// The measurement a keyboard resize is driven by: the ratio of this now to this when the frame
@@ -5006,6 +5067,79 @@ mod tests {
         assert_eq!(nearer(None, Some(hit(1.3))), Some(hit(1.3)));
         assert_eq!(nearer(Some(hit(1.3)), None), Some(hit(1.3)));
         assert_eq!(nearer(None, None), None);
+    }
+
+    /// Frames of a wait 50 ms apart from `t0`: (button down, glasses on USB) each.
+    fn run_hold(hold: &mut LeaveHold, t0: std::time::Instant, frames: &[(bool, bool)]) -> Vec<Option<Leave>> {
+        frames
+            .iter()
+            .enumerate()
+            .map(|(i, &(held, present))| hold.frame(held, true, t0 + Duration::from_millis(50 * i as u64), || present))
+            .collect()
+    }
+
+    #[test]
+    fn a_hold_from_a_release_leaves_after_two_seconds_with_the_glasses_as_they_were() {
+        let t0 = std::time::Instant::now();
+        let mut hold = LeaveHold::default();
+        // Released once, then held: 2 s after it went down, and not before.
+        let mut frames = vec![(false, false)];
+        frames.extend(std::iter::repeat_n((true, false), 41));
+        let said = run_hold(&mut hold, t0, &frames);
+        assert!(said[..41].iter().all(Option::is_none), "{said:?}");
+        assert_eq!(said[41], Some(Leave::Now));
+        // Glasses on USB but showing nothing (no picture): a hold leaves just the same.
+        let mut hold = LeaveHold::default();
+        let mut frames = vec![(false, true)];
+        frames.extend(std::iter::repeat_n((true, true), 41));
+        assert_eq!(*run_hold(&mut hold, t0, &frames).last().unwrap(), Some(Leave::Now));
+    }
+
+    #[test]
+    fn a_hold_the_glasses_came_back_during_does_not_end_the_session() {
+        // The owner's Deck, 2026-12-04, 23:00: the cable out, the machine held, the glasses back
+        // on USB at 23:00:17 and the session gone at 23:00:18.
+        let t0 = std::time::Instant::now();
+        let mut hold = LeaveHold::default();
+        let mut frames = vec![(false, false)];
+        frames.extend(std::iter::repeat_n((true, false), 30));
+        frames.extend(std::iter::repeat_n((true, true), 30));
+        let said = run_hold(&mut hold, t0, &frames);
+        assert_eq!(said.iter().flatten().collect::<Vec<_>>(), [&Leave::GlassesChanged { came: true }], "{said:?}");
+        // Still held: nothing, for as long as it is; let go and held again, it leaves.
+        let t1 = t0 + Duration::from_secs(10);
+        assert!(run_hold(&mut hold, t1, &[(true, true); 60]).iter().all(Option::is_none));
+        let mut again = vec![(false, true)];
+        again.extend(std::iter::repeat_n((true, true), 41));
+        assert_eq!(*run_hold(&mut hold, t1 + Duration::from_secs(5), &again).last().unwrap(), Some(Leave::Now));
+        // And the other way: glasses that went while it was held.
+        let mut hold = LeaveHold::default();
+        let mut frames = vec![(false, true)];
+        frames.extend(std::iter::repeat_n((true, true), 20));
+        frames.extend(std::iter::repeat_n((true, false), 30));
+        let said = run_hold(&mut hold, t0, &frames);
+        assert_eq!(said.iter().flatten().collect::<Vec<_>>(), [&Leave::GlassesChanged { came: false }]);
+    }
+
+    #[test]
+    fn a_button_down_as_a_wait_begins_or_a_session_starts_is_not_a_hold_to_leave() {
+        let t0 = std::time::Instant::now();
+        // Never released since the session started: the button that launched it.
+        let mut hold = LeaveHold::default();
+        assert!(run_hold(&mut hold, t0, &[(true, false); 100]).iter().all(Option::is_none));
+        // Armed, then a wait begins with a button down (the game's): not until a release.
+        let mut hold = LeaveHold::default();
+        run_hold(&mut hold, t0, &[(false, false)]);
+        hold.wait_begins();
+        assert!(run_hold(&mut hold, t0, &[(true, false); 100]).iter().all(Option::is_none));
+        // A hold outside a wait counts for nothing, and does not carry into one.
+        let mut hold = LeaveHold::default();
+        assert_eq!(hold.frame(false, false, t0, || false), None);
+        for i in 0..60 {
+            assert_eq!(hold.frame(true, false, t0 + Duration::from_millis(50 * i), || false), None);
+        }
+        assert_eq!(hold.frame(true, true, t0 + Duration::from_secs(3), || false), None, "a hold begins as the wait does");
+        assert_eq!(hold.frame(true, true, t0 + Duration::from_secs(5), || false), Some(Leave::Now));
     }
 }
 
