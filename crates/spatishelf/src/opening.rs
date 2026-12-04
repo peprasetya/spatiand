@@ -10,7 +10,7 @@ use spatiand_app::ui::{Icon, Row, Texture};
 
 use crate::openwith::{self, Always, Choice};
 use crate::proto::{Item, Kind, Op, Place, ToTab};
-use crate::{detached, own_program, Action, Done, Shelf};
+use crate::{own_program, Action, Done, Shelf};
 
 /// Whether a file of this name is a page of the web kept as a file: SpatiMesh's to open, in the
 /// room, on every platform -- not the system's browser's (on the Mac a double click opened
@@ -270,7 +270,7 @@ impl Shelf {
                 _ => Default::default(),
             });
         }
-        detached(command)
+        crate::start_own(self.app.as_mut().expect("the app"), program, command)
     }
 
     /// "Open with": the applications for the thing at the cursor, the one a double click uses

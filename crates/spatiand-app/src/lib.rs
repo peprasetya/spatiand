@@ -649,6 +649,19 @@ impl App {
         }
     }
 
+    /// Have the room start one of Spatiand's own applications -- `spatireel`, `spatiloupe`,
+    /// `spatiquill` -- with what it is to open (`ask_system`'s `open_own`): the room's, as one
+    /// from the launcher is, and not this program's child, whose sound and whose end it had.
+    pub fn open_own(&mut self, program: &str, args: &[&str]) -> Result<(), String> {
+        let asked = serde_json::json!({ "do": "open_own", "app": program, "args": args });
+        let answer = self.ask_system(&asked.to_string(), std::time::Duration::from_secs(5))?;
+        let answer: serde_json::Value = serde_json::from_str(&answer).map_err(|_| "The room's answer could not be read.".to_string())?;
+        match answer.get("error").and_then(|e| e.as_str()) {
+            Some(why) => Err(why.to_string()),
+            None => Ok(()),
+        }
+    }
+
     /// Ask the room what only it can ask of the system it runs on (`spatiand_xr_v1.ask_system`:
     /// on Android, which applications open a kind of file, and opening one with it). One JSON
     /// object, `{"do": ...}`; the answer is JSON, `{"error": "..."}` where the room cannot or

@@ -262,6 +262,62 @@ pub fn adopt(shell: &mut spatiand_shell::Shell) {
     shell.set_own_apps(own, group_icon());
 }
 
+/// Spatiand's applications that another of them may ask the room to start with what it opens
+/// (`ask_system`'s `open_own`): SpatiShelf's films, pictures and folders.
+const STARTED_FOR_OTHERS: &[&str] = &["spatireel", "spatiloupe", "spatiquill"];
+
+/// The command line of one of Spatiand's applications, `exec`, with `args` after it: each quoted,
+/// as [`spatiand_platform::split_command`] reads it back -- every argument as it was, spaces,
+/// quotes and backslashes and all. Nothing in it a program could take for a switch of its own
+/// (`--tab`) or that is not text.
+fn with_arguments(exec: &str, args: &[String]) -> Result<String, String> {
+    if args.len() > 64 || args.iter().any(|a| a.is_empty() || a.starts_with('-') || a.len() > 8192 || a.chars().any(char::is_control)) {
+        return Err("That is not something Spatiand's applications open.".into());
+    }
+    let mut line = exec.to_string();
+    for arg in args {
+        line.push_str(" \"");
+        for c in arg.chars() {
+            if c == '"' || c == '\\' {
+                line.push('\\');
+            }
+            line.push(c);
+        }
+        line.push('"');
+    }
+    Ok(line)
+}
+
+/// One of Spatiand's own applications, started by the room for another that asked
+/// (`spatiand_xr_v1.ask_system`, `open_own`), with what it is to open: as the launcher starts it,
+/// so that it is the room's -- on the Deck with a sound of its own, placed at its own windows.
+/// Started by the one that asked, it had that one's: a film opened from SpatiShelf played into
+/// SpatiShelf's sink (the environment that names it is inherited), and ended with SpatiShelf.
+pub fn own_entry(program: &str, args: &[String]) -> Result<AppEntry, String> {
+    if !STARTED_FOR_OTHERS.contains(&program) {
+        return Err("That is not one of Spatiand's applications that open things.".into());
+    }
+    let own = OWN.iter().find(|own| own.program == program).ok_or("That is not one of Spatiand's applications.")?;
+    let entry = carried().into_iter().find(|entry| entry.name == own.name).ok_or_else(|| format!("{} is not installed here.", own.name))?;
+    let exec = with_arguments(&entry.exec, args)?;
+    Ok(AppEntry { exec, ..entry })
+}
+
+/// Start one of Spatiand's own applications for a client that asked. What to answer it.
+pub fn open_own(state: &mut crate::state::Spatiand, program: &str, args: &[String]) -> String {
+    match own_entry(program, args) {
+        Ok(app) => {
+            log::info!("a client asked for {} to be started, with what it is to open", app.name);
+            match &mut state.own_launches {
+                Some(waiting) => waiting.push(app),
+                None => launch(&app, &state.socket_name.clone(), &[]),
+            }
+            r#"{"ok":true}"#.to_string()
+        }
+        Err(why) => serde_json::json!({ "error": why }).to_string(),
+    }
+}
+
 /// A link for SpatiMesh, as a client asks for one to be opened (`spatiand_xr_v1.ask_system`,
 /// `open_link`): SpatiMesh's own start with the address after it, and the profile named where
 /// one is. A SpatiMesh that is running takes the address from the one started and opens it;
@@ -934,6 +990,22 @@ pub mod mic {
 #[cfg(test)]
 mod assistant_tests {
     use super::*;
+
+    /// What another application asks the room to open is each argument as it was, read back by
+    /// the launch's own reading of a command line, whatever is in its name; and nothing a
+    /// program would take for a switch, nor any application but those that open things.
+    #[test]
+    fn an_application_started_for_another_is_given_what_it_opens_as_it_was() {
+        let args = ["/home/deck/Films/My \"Best\" Film\\ 3D.mkv".to_string(), "http://127.0.0.1:8/dav/a b/Füm.mkv".to_string()];
+        let line = with_arguments("\"/opt/spatiand/apps dir/spatireel\"", &args).unwrap();
+        assert_eq!(spatiand_platform::split_command(&line), ["/opt/spatiand/apps dir/spatireel", args[0].as_str(), args[1].as_str()]);
+        for bad in ["--tab", "-x", "", "a\nb"] {
+            assert!(with_arguments("spatiquill", &[bad.to_string()]).is_err(), "{bad:?}");
+        }
+        for not_this in ["spatipal", "spatimesh", "spatikey", "sh"] {
+            assert!(own_entry(not_this, &[]).is_err(), "{not_this}");
+        }
+    }
 
     #[test]
     fn a_link_for_spatimesh_is_an_address_of_the_web_and_a_profile_is_a_folder_of_its_own() {

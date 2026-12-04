@@ -124,6 +124,15 @@
           tabs, no address bar, no frame. `profile` as for `open_link`.
           `{"ok": true}` once it is on its way; the place says `attached`
           when it has it.
+        - `{"do": "open_own", "app": program, "args": [a, ...]}`: start one
+          of Spatiand's own applications that open things -- `spatireel`,
+          `spatiloupe` or `spatiquill` -- with these arguments (a file's
+          path, an address), as the room starts it from its launcher: the
+          room's, not the asker's child, so that its sound is its own and
+          placed at its own windows, and it does not end with the asker.
+          Arguments are text, none empty or beginning with `-`.
+          `{"ok": true}` once it is on its way; a room older than this
+          answers `{"error": ...}`, and the asker may start it itself.
         - `{"do": "notify", "app": name, "summary": s, "body": b}` (since
           13): a notice on the room's card, from `name`, as the system's own
           notifications are shown -- for what an application wants the wearer

@@ -834,6 +834,32 @@ fn own_program(name: &str) -> Option<PathBuf> {
     dirs.into_iter().map(|d| d.join(&file)).find(|p| p.is_file())
 }
 
+/// Start one of Spatiand's own applications -- `command`, its program and what it is to open --
+/// through the room (`App::open_own`), as the launcher starts it: the room's own, not SpatiShelf's
+/// child. Started here, it had SpatiShelf's environment, and on the Deck that names the sink
+/// SpatiShelf's sound goes to (`PIPEWIRE_PROPS`, `PULSE_SINK`): a film opened from SpatiShelf
+/// played into SpatiShelf's sink, its window found that sink by it, and it ended when SpatiShelf
+/// did. Only a room too old to be asked, or a name that is not text, has it started here, and
+/// then without SpatiShelf's sink named.
+fn start_own(room: &mut spatiand_app::App, program: &str, mut command: Command) -> Result<(), String> {
+    let args: Option<Vec<String>> = command.get_args().map(|a| a.to_str().map(str::to_string)).collect();
+    if let Some(args) = args {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        match room.open_own(program, &args) {
+            Ok(()) => return Ok(()),
+            Err(why) => log::info!("the room did not start {program} ({why}); it is started here"),
+        }
+    }
+    for routing in ROUTING {
+        command.env_remove(routing);
+    }
+    detached(command)
+}
+
+/// What says which of the room's sinks a program's sound goes to, on the Deck: the room puts it in
+/// the environment of what it starts (`spatiand_audio::server::ROUTING_ENV`, `PULSE_ROUTING_ENV`).
+const ROUTING: [&str; 2] = ["PIPEWIRE_PROPS", "PULSE_SINK"];
+
 fn detached(mut command: Command) -> Result<(), String> {
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     use std::os::unix::process::CommandExt;
@@ -1699,7 +1725,7 @@ impl Shelf {
                 if let (Place::Local(folder), Some(program)) = (self.tab().place.clone(), own_program("spatiquill")) {
                     let mut command = Command::new(program);
                     command.env("SPATIQUILL_FOLDER", proto::os_of(&folder)).arg(proto::os_of(&folder));
-                    if let Err(e) = detached(command) {
+                    if let Err(e) = start_own(self.app(), "spatiquill", command) {
                         self.fail(format!("SpatiQuill would not start: {e}"));
                     }
                 }
