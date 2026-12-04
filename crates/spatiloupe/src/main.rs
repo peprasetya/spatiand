@@ -22,6 +22,7 @@ mod model;
 mod picture;
 mod place;
 mod save;
+mod sendback;
 mod stereo;
 mod swipe;
 mod tools;
@@ -53,6 +54,9 @@ enum Done {
     Fetching { ticket: u64, done: u64, total: u64 },
     /// It has come -- where its copy is -- or why not; `None`, stopped, the wearer having moved on.
     Fetched { ticket: u64, result: Result<Option<PathBuf>, String> },
+    /// A remote's copy, saved by SpatiMesh's viewer, sent back to the remote (`sendback`): whether
+    /// it was -- `false`, it had changed again since it was found, and is sent at a later look.
+    Sent { due: sendback::Due, result: Result<bool, String> },
 }
 
 /// The place in the window that SpatiMesh's viewer of the PDF looked at is in
@@ -200,6 +204,10 @@ struct Loupe {
     commit_due: bool,
     /// The remote's PDF being copied here: for which view, and which try of it.
     fetching: Option<(u64, u32)>,
+    /// The remotes' PDFs copied here, sent back once SpatiMesh's viewer saves them (`sendback`).
+    copies: sendback::Copies,
+    /// When they were last looked at: once a second.
+    copies_looked: Instant,
 }
 
 /// Something to say when the folder at `path`, on this machine, changes: what is in it, not what
@@ -337,6 +345,79 @@ impl Loupe {
             }
             let _ = tell.send(Done::Fetched { ticket, result });
         });
+    }
+
+    /// The remotes' copies SpatiMesh's viewer has saved, sent back to their remotes: looked at once
+    /// a second, each sent on a thread of its own once it has stayed as it is for a look.
+    fn keep_sending(&mut self) {
+        if self.copies_looked.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        self.copies_looked = Instant::now();
+        for due in self.copies.due(Instant::now(), sendback::stamp) {
+            log::info!("{}: saved by SpatiMesh's viewer; sending it to {}", due.copy.display(), due.remote.display());
+            let tell = self.tell.clone();
+            let _ = std::thread::Builder::new().name("send".into()).spawn(move || {
+                let result = sendback::send(&due);
+                let _ = tell.send(Done::Sent { due, result });
+            });
+        }
+    }
+
+    /// A copy sent back to its remote, or why not: said where the wearer is looking.
+    fn sent(&mut self, due: sendback::Due, result: Result<bool, String>) {
+        let name = place::name(&due.remote);
+        let there = place::parent(&due.remote).map_or_else(|| due.remote.display().to_string(), |p| p.display().to_string());
+        let said = match &result {
+            Ok(true) => {
+                log::info!("{}: sent to {}", due.copy.display(), due.remote.display());
+                Some(format!("Saved {name} to {there}."))
+            }
+            // Changed again since it was found: sent at a later look.
+            Ok(false) => None,
+            Err(e) => {
+                log::warn!("{}: not sent to {}: {e}", due.copy.display(), due.remote.display());
+                Some(format!("{name} could not be saved to {there}: {}. SpatiLoupe tries again in a minute.", e.trim_end_matches('.')))
+            }
+        };
+        self.copies.finished(&due.copy, due.stamp, sendback::Outcome::of(&result), Instant::now());
+        if let Some(said) = said {
+            match self.view.as_mut() {
+                Some(view) => view.say(said),
+                None => self.folder.say(said),
+            }
+            self.dirty = true;
+        }
+    }
+
+    /// SpatiLoupe going: the copies being sent waited for, then those saved and not yet sent --
+    /// failed ones too -- sent now: a minute at most, the window gone meanwhile being no reason to
+    /// lose a save.
+    fn finish_sending(&mut self) {
+        let until = Instant::now() + Duration::from_secs(60);
+        while self.copies.sending() && Instant::now() < until {
+            match self.done.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                Ok(Done::Sent { due, result }) => self.sent(due, result),
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        // A copy written again while it was read is read again: a few times, not for ever.
+        for _ in 0..3 {
+            let mut again = false;
+            for due in self.copies.unsent(sendback::stamp) {
+                log::info!("{}: sending it to {} before SpatiLoupe goes", due.copy.display(), due.remote.display());
+                let result = sendback::send(&due);
+                again |= matches!(result, Ok(false));
+                self.sent(due, result);
+            }
+            if !again || Instant::now() >= until {
+                break;
+            }
+        }
+        if self.copies.sending() {
+            log::warn!("SpatiLoupe went before a saved PDF was sent to its remote");
+        }
     }
 
     /// The place SpatiMesh's viewer of a PDF is in, kept as the view looked at wants it
@@ -554,7 +635,13 @@ impl Loupe {
                         view.fetching(done, total);
                     }
                 }
+                Done::Sent { due, result } => self.sent(due, result),
                 Done::Fetched { ticket, result } => {
+                    // The copy SpatiMesh is to be given, which its viewer's Save writes over:
+                    // watched from now, its changes sent back to the remote.
+                    if let (Ok(Some(copy)), Some(view)) = (&result, self.view.as_ref().filter(|v| v.ticket == ticket)) {
+                        self.copies.watch(copy.clone(), view.entry.path.clone(), sendback::stamp(copy));
+                    }
                     if let Some(view) = self.view.as_mut().filter(|v| v.ticket == ticket) {
                         // Stopped, it is no longer looked at: nothing to say.
                         if let Some(result) = result.transpose() {
@@ -829,6 +916,7 @@ impl Loupe {
             }
             for event in self.app.wait(Some(wait))? {
                 if !self.handle(event) {
+                    self.finish_sending();
                     return Ok(());
                 }
             }
@@ -836,6 +924,7 @@ impl Loupe {
             self.read_ahead();
             self.keep_fetch();
             self.keep_place();
+            self.keep_sending();
             self.draw()?;
         }
     }
@@ -926,6 +1015,8 @@ fn main() {
             place: None,
             commit_due: false,
             fetching: None,
+            copies: Default::default(),
+            copies_looked: Instant::now(),
         };
         match asked {
             Some(Asked::Folder(path)) => loupe.list(path, None),

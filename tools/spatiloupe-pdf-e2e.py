@@ -33,6 +33,9 @@ picture along the way (dump:):
               again
     remote    with a storage service (argument 3): a remote's PDF copied into SpatiLoupe's cache
               folder and shown from there
+    sendback  with a storage service: the copy written over as SpatiMesh's viewer saves it (a new
+              file renamed over it), sent back to the remote and said; and a copy saved again and
+              again up to the moment SpatiLoupe is quit (Ctrl+Q): sent before it goes
 
     tools/spatiloupe-pdf-e2e.py [target/debug] [out-folder] [spatiand-storage]
 
@@ -121,6 +124,7 @@ def main():
     remote_root = os.path.join(work, "remote")
     os.makedirs(os.path.join(remote_root, "Shared"))
     write_pdf(os.path.join(remote_root, "Shared", "far away.pdf"), GREEN, "From afar")
+    remote_original = open(os.path.join(remote_root, "Shared", "far away.pdf"), "rb").read()
     write_png(os.path.join(remote_root, "Shared", "near.png"), VIOLET)
     loupe = os.path.join(target, "spatiloupe")
     logs = {}
@@ -247,8 +251,8 @@ def main():
                         "click:0.5,0.585", wait_mesh]
         run("closed", first, closed_steps, during=end_mesh)
 
-    if storage and want("remote"):
-        remote_case(run, storage, work, home, remote_root, out)
+    if storage and (want("remote") or want("sendback")):
+        remote_case(run, storage, work, home, remote_root, out, want)
 
     failures = []
 
@@ -349,11 +353,26 @@ def main():
         check("closed: SpatiLoupe heard SpatiMesh's window go", "SpatiMesh's window has gone from its place" in said("closed"))
         check(f"closed: Open again showed it again ({orange} orange pixels)", orange > 20000 and said("closed").count(asked) == 2)
 
+    if "sendback" in logs:
+        saved = open(os.path.join(work, "saved-by-viewer.pdf"), "rb").read()
+        check("sendback: the copy SpatiMesh's viewer saved is on the remote", open(os.path.join(work, "remote-after-sendback.pdf"), "rb").read() == saved)
+        check("sendback: SpatiLoupe sent it", "sent to scratch:Shared/far away.pdf" in said("sendback"))
+        check("sendback: and said so in its window", "Saved far away.pdf to scratch:Shared." in room_said("sendback"))
+    if "sendback-quit" in logs:
+        remote_file = os.path.join(remote_root, "Shared", "far away.pdf")
+        versions = sorted(f for f in os.listdir(work) if f.startswith("version-"))
+        on_remote = open(remote_file, "rb").read()
+        which = [v for v in versions if open(os.path.join(work, v), "rb").read() == on_remote]
+        check(f"sendback-quit: saved again and again until the end ({len(versions)} saves), not sent while it kept changing",
+              len(versions) > 5 and "saved by SpatiMesh's viewer; sending it" not in said("sendback-quit"))
+        check(f"sendback-quit: sent as SpatiLoupe went ({which})", "before SpatiLoupe goes" in said("sendback-quit") and which)
+        check("sendback-quit: nothing left unsent", "went before a saved PDF was sent" not in said("sendback-quit"))
+
     if "remote" in logs:
         green = counted("remote", GREEN)
-        copies = os.path.join(home, ".cache", "spatiloupe", "remote")
+        copies = os.path.join(work, "copies-after-remote")
         copied = [os.path.join(d, f) for d, _, fs in os.walk(copies) for f in fs if f == "far away.pdf"]
-        check(f"remote: copied into SpatiLoupe's cache ({copied})", len(copied) == 1 and open(copied[0], "rb").read() == open(os.path.join(remote_root, "Shared", "far away.pdf"), "rb").read())
+        check(f"remote: copied into SpatiLoupe's cache ({copied})", len(copied) == 1 and open(copied[0], "rb").read() == remote_original)
         check(f"remote: shown from its copy ({green} green pixels)", green > 20000)
 
     time.sleep(1)
@@ -364,7 +383,7 @@ def main():
     sys.exit(1 if failures else 0)
 
 
-def remote_case(run, storage, work, home, remote_root, out):
+def remote_case(run, storage, work, home, remote_root, out, want):
     """A remote's PDF: a storage service of the test's own -- its own runtime folder, remotes file
     and token, nobody else's service or remotes -- with an rclone alias remote over a scratch
     folder; SpatiLoupe opened on scratch:Shared/far away.pdf, in the same runtime folder, where it
@@ -386,8 +405,15 @@ def remote_case(run, storage, work, home, remote_root, out):
             if os.path.exists(os.path.join(runtime, "spatiand-storage.json")):
                 break
             time.sleep(0.1)
-        run("remote", "scratch:Shared/far away.pdf", ["wait:18", "window:SpatiLoupe", "describe", "wait:1"],
-            environment={"SPATIAND_STORAGE_CONFIG": conf}, runtime=runtime)
+        if want("remote"):
+            run("remote", "scratch:Shared/far away.pdf", ["wait:18", "window:SpatiLoupe", "describe", "wait:1"],
+                environment={"SPATIAND_STORAGE_CONFIG": conf}, runtime=runtime)
+            # The cache as this run left it, for its checks: the runs after it change it.
+            copies = os.path.join(home, ".cache", "spatiloupe", "remote")
+            if os.path.isdir(copies):
+                shutil.copytree(copies, os.path.join(work, "copies-after-remote"))
+        if want("sendback"):
+            sendback_case(run, work, home, conf, runtime)
     finally:
         service.terminate()
         try:
@@ -395,6 +421,66 @@ def remote_case(run, storage, work, home, remote_root, out):
         except subprocess.TimeoutExpired:
             service.kill()
         shutil.rmtree(runtime, ignore_errors=True)
+
+
+def sendback_case(run, work, home, conf, runtime):
+    """What SpatiMesh's viewer saves into a remote's copy goes back to the remote. The viewer's
+    Save (patch 0040) writes a new file beside the copy and renames it over it; this stands in for
+    it, so that SpatiLoupe's side is tested with any SpatiMesh."""
+    copies = os.path.join(home, ".cache", "spatiloupe", "remote")
+
+    def the_copy(within=40):
+        """The copy once it is made: in its key's folder, not the hidden one it is made in."""
+        for _ in range(within * 10):
+            keys = [k for k in (os.listdir(copies) if os.path.isdir(copies) else []) if not k.startswith(".")]
+            found = [os.path.join(copies, k, "far away.pdf") for k in keys if os.path.isfile(os.path.join(copies, k, "far away.pdf"))]
+            if found:
+                return found[0]
+            time.sleep(0.1)
+        return None
+
+    def save_over(copy, source):
+        part = os.path.join(os.path.dirname(copy), ".far away.pdf.part")
+        shutil.copy(source, part)
+        os.replace(part, copy)
+
+    def save_once(env, mesh):
+        copy = the_copy()
+        if copy:
+            time.sleep(4)
+            saved = os.path.join(work, "saved-by-viewer.pdf")
+            write_pdf(saved, ORANGE, "Saved by the viewer")
+            save_over(copy, saved)
+
+    # The steps begin once SpatiLoupe has drawn; a look is once a second, a copy sent once it is
+    # the same at two: written every 0.4 s it never is, until SpatiLoupe is quit with Ctrl+Q.
+    def save_again_and_again(env, mesh):
+        copy = the_copy()
+        if not copy:
+            return
+        apps = os.path.join(home, ".local", "share", "spatiand-apps.log")
+        for i in range(120):
+            said = open(apps, errors="replace").read() if os.path.exists(apps) else ""
+            if "before SpatiLoupe goes" in said:
+                break
+            version = os.path.join(work, f"version-{i:03d}.pdf")
+            write_pdf(version, ORANGE, f"Version {i:03d}")
+            save_over(copy, version)
+            time.sleep(0.4)
+
+    # The remote's file as it was before each run.
+    original = os.path.join(work, "remote", "Shared", "far away.pdf")
+    kept = os.path.join(work, "far away.original.pdf")
+    shutil.copy(original, kept)
+    # Asked what the window says a few times over: it is said for five seconds, from a moment that
+    # depends on how fast the copy came.
+    run("sendback", "scratch:Shared/far away.pdf", ["wait:3", "window:SpatiLoupe"] + ["describe", "wait:1.5"] * 10 + ["wait:4"],
+        during=save_once, environment={"SPATIAND_STORAGE_CONFIG": conf}, runtime=runtime)
+    shutil.copy(original, os.path.join(work, "remote-after-sendback.pdf"))
+    shutil.rmtree(copies, ignore_errors=True)
+    shutil.copy(kept, original)
+    run("sendback-quit", "scratch:Shared/far away.pdf", ["wait:18", "window:SpatiLoupe", "keydown:29", "key:16", "keyup:29", "wait:6"],
+        during=save_again_and_again, environment={"SPATIAND_STORAGE_CONFIG": conf}, runtime=runtime)
 
 
 if __name__ == "__main__":

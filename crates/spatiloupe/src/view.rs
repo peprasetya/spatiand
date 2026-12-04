@@ -1642,6 +1642,11 @@ impl View {
             },
             None => text,
         };
+        // What the view says at its foot first, as the folder does: what became of a save.
+        let text = match self.said.as_ref().filter(|(_, at)| at.elapsed() < SAID_SHOWN) {
+            Some((said, _)) => format!("{said}\n\n{text}"),
+            None => text,
+        };
         (title, text)
     }
 
@@ -1660,8 +1665,8 @@ impl View {
             }
             Doc::Pdf(paper) => {
                 rows.push(("Shown by".to_string(), "SpatiMesh's PDF viewer".to_string()));
-                // A remote's: where the copy SpatiMesh shows is. Saved with SpatiMesh's own Save,
-                // which asks the room's chooser, which reaches the remote.
+                // A remote's: where the copy SpatiMesh shows is. The viewer's Save writes the copy,
+                // which SpatiLoupe then sends to the remote (`sendback`).
                 if let Some(copy) = paper.local.as_ref().filter(|_| crate::place::remote(&self.entry.path).is_some()) {
                     rows.push(("Copy shown".to_string(), copy.display().to_string()));
                 }
