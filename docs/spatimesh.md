@@ -403,6 +403,39 @@ the downloads page said "fresh.bin  Saved in scratch:Docs". Not seen: the bubble
 pressed in the test room showed no bubble, with or without this patch's text (not looked into); the Mac and the Beam
 Pro (the Mac's wip needs `IS_MAC_LINUX_UI` for these `IS_LINUX` conditions too, at the 159 port).
 
+**The PDF viewer's own Save, and its pages edited as in macOS Preview (patches 0040 and 0041; 2026-12-04).** The
+owner, editing a PDF in SpatiLoupe on the Mac: "can it add page from other image or pdf. Apple preview can... add
+pages, delete pages"; and of saving through the download button, its "with or without your changes" menu and a
+second dialog to replace the file: "just ugly and not ready for common people". 0040: the download button and its
+menu give way to Save (a disk, greyed until something changed) and "Save as...". Save and Ctrl+S write the document
+with every change straight over the `file://` it was opened from -- no chooser, no question:
+`chrome.pdfViewerPrivate.saveToSource` (`chrome/browser/extensions/api/pdf_viewer_private/spatiand_save_to_source.cc`)
+writes only the calling viewer's own stream's original file, never a path from the page; refuses an embedded PDF,
+anything not a PDF and anything over 512 MB; and, on the thread pool, follows a link to its target, writes beside it,
+flushes, keeps its permission bits, renames over it and syncs the folder. A file that cannot be written (read-only,
+gone, no space) is said in the viewer's note, which offers Save as.... Save as... uses the room's chooser and keeps
+what was chosen: later Saves write there without asking; a PDF from the web has no file of its own, so its first
+Save is a Save as.... What is saved is always the document with its changes, and the leave-page warning counts page
+edits too. 0041: a page bar over the thumbnails -- Insert (Pages from a file... / A blank page), rotate left and
+right (the page's own /Rotate, saved), delete, undo and redo -- with pages selected by click, Ctrl- and Shift-click,
+moved by dragging, deleted with the Delete key, and PDFs or pictures dropped onto the list put in where they fall. A
+picture becomes a page the size of the one it follows, turned to landscape if it is wider, fitted and centred, at
+most 300 dpi (a JPEG that needs no turning or scaling goes in byte for byte). Every edit is made on a copy of the
+document as it now is, checked by loading it again, and only then shown (`pdf/pdfium/spatiand_page_editor.cc`,
+`pdf/spatiand_page_editing.cc`): a failed edit changes nothing. Undo and redo (50 steps or 512 MB) undo each edit by
+its inverse, so what was drawn since stays. XFA forms and documents still loading are not edited. Tried in the
+snapshot room with the 159 build (`spatimesh-linux-159/test/pdf-edit`, 20 pictures): Save over a local file, a link,
+a read-only one; Save as on a web PDF and the next Save without the chooser; 26 page-edit steps, each undone and
+redone, and the saved file checked; a password-locked PDF edited and saved, still locked; one edit on 200 pages in
+56-71 ms (text) and 197-457 ms (73 MB of scans). Inside SpatiLoupe (`tools/spatiloupe-pdf-e2e.py`'s `viewersave`):
+a remote's PDF turned and saved, no chooser, the copy sent back to the remote. Not tried: the Mac and the Beam Pro,
+"Pages from a file..." through the room's real chooser, a drag with the room's own pointer, a real XFA form.
+Workarounds, each with its proper alternative: English strings in the TypeScript (grd strings); the function's
+histogram value UNKNOWN (an entry of its own); content/ names the PDF extension's origin to drop the chooser's
+warning title (a hook on the chrome side); the old download controls left compiled (deleted). Gaps: writing by
+rename breaks a hard link and keeps only permission bits; Save as starts in the chooser's own folder; inserted pages'
+form fields and bookmarks are not merged; no password is asked for a locked PDF inserted.
+
 **The PDF viewer and the application around it speak of changes not saved (patch 0042; 2026-12-05).** A page
 turned in the viewer inside SpatiLoupe's place and not saved, then SpatiLoupe's arrow key: the room closed
 SpatiMesh's window with its place, the viewer's leave-page question held it open where no one could see it, and the
@@ -412,15 +445,21 @@ window stayed, drawn nowhere. Now the viewer and its host speak through the room
 `--spatiand-embed`: the viewer says `{"pdf":"unsaved"|"clean","name":N}` as its changes come and go, and answers
 `{"do":"save"}` (its Save button's save, never the chooser) with `{"pdf":"saved"}` or
 `{"pdf":"not-saved","why":W}`, and `{"do":"discard"}` with `{"pdf":"discarded"}`, its leave-page guard down
-(`spatiand_place.ts`). SpatiLoupe asks Save, Don't save or Cancel from those (docs/spatiand-apps.md). A window
-inside a place is never held unseen: the room's close of one whose viewer has changes no host decided on (an older
-SpatiLoupe, a host that died) is held while the browser asks the viewer `{"do":"save"}` as a host would, at most 20
-s (`BrowserDesktopWindowTreeHostLinux::OnCloseRequest`, `PlaceWork`) -- not within the leave-page question, which
-stops the viewer's renderer -- and that question, as such a window closes, is answered at once
-(`PlaceDialogManager`, from `BrowserWebContentsDelegate`); what was lost is an error in SpatiMesh's log. Outside a
-place Chromium's own question stays. The event's histogram value reuses a deleted one (`SPATIAND_EVENT`, as eyeo's
-`EYEO_EVENT`). Tried in the snapshot room with `tools/spatiloupe-pdf-e2e.py`'s `pdfask` cases; the Mac's wip needs
-`IS_MAC_LINUX_UI` for its `IS_LINUX` conditions, and its `is_linux` sources, at the next Mac build.
+(`spatiand_place.ts`). SpatiLoupe asks Save, Don't save or Cancel from those, and its Control-S is the viewer's
+Save (docs/spatiand-apps.md). Any close of a window inside a place whose viewer has changes no host decided on is
+held while the browser asks the viewer `{"do":"save"}` as a host would, at most 20 s, and then goes on: the room's
+close (an older SpatiLoupe, a host that died, one that never asks), the window closed from within (Control-Shift-W),
+and SpatiMesh quitting as a whole -- `UnloadController::HandleBeforeClose` and `RunBeforeUnloadForShutdown` ask
+`spatiand::HoldClose` first (`PlaceWork`); never within the leave-page question, which stops the viewer's renderer.
+Changes the viewer could not save are then the leave-page question's, as in any window: Chromium's own, seen in the
+place (SpatiMesh's quitting waits on it; Escape stays) -- but at the room's close, its place gone where no one would
+see it, the question is answered at once (`PlaceDialogManager`, from `BrowserWebContentsDelegate`;
+`BrowserDesktopWindowTreeHostLinux::OnCloseRequest` notes that the room closes it), and what was lost is an error in
+SpatiMesh's log. The event's histogram value reuses a deleted one (`SPATIAND_EVENT`, as eyeo's `EYEO_EVENT`). Tried
+in the snapshot room with `tools/spatiloupe-pdf-e2e.py`'s `pdfask` cases (`pdfask-closewin`, `-quitmesh`,
+`-quitmesh-readonly` and `-stay` for SpatiMesh's own closes). Gap: SpatiMesh quitting does not bring SpatiLoupe's
+window forward for the question, as Chromium does not for any window's; it waits where the question is. The Mac's wip
+needs `IS_MAC_LINUX_UI` for this patch's `IS_LINUX` conditions, and its `is_linux` sources, at the next Mac build.
 
 **A right thumb resting no longer throws the page (patch 0011).** Chromium timed each scroll frame
 from the last pointer frame of any kind, so the pointer moving under a resting right thumb made a

@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Spatiand build <spatiand@localhost>
 Date: Sat, 5 Dec 2026 01:51:29 +0700
-Subject: [PATCH] Spatiand: the PDF viewer and the application around it speak
- of changes not saved
+Subject: [PATCH] Spatiand: the PDF viewer and the application around it
+ speak of changes not saved
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
@@ -41,16 +41,20 @@ other. Chromium bound 13 and listened to neither. Now:
   {"do":"discard"} with {"pdf":"discarded"}, its leave-page guard down until the next change.
   spatiandSave_ has the host's mode: a document with no file of its own, or one that cannot be
   written, says why and offers Save as... in its note, for the wearer to press.
-- Never a question no one sees. The room's close of a window inside a place
-  (BrowserDesktopWindowTreeHostLinux::OnCloseRequest) is held while its viewer has changes no host
-  decided on -- an older SpatiLoupe, a host that died, the SDK's example: the browser asks the
-  viewer {"do":"save"} as a host would, and closes the window at its answer, or after 20 s, writing
-  in its log what was kept, and as an error what was lost. It cannot wait inside the leave-page
-  question instead: that question stops the viewer's renderer until it is answered (tried first:
-  the save never came). The leave-page question of a page in such a window, as it closes, is
-  answered at once (spatiand::PlaceDialogManager, given by BrowserWebContentsDelegate): leave,
-  logged as an error. Outside a place, and for a page left while its window stays in its place,
-  Chromium's own question as before.
+- Never a question no one sees, and no change lost unasked. Any close of a window inside a place
+  whose viewer has changes no host decided on -- the room's (an older SpatiLoupe, a host that died,
+  the SDK's example), the window closed from within (Control-Shift-W), SpatiMesh quitting as a
+  whole -- is held while the browser asks the viewer {"do":"save"} as a host would, at most 20 s,
+  and then goes on, writing in its log what was kept, and as an error what was not:
+  UnloadController::HandleBeforeClose and RunBeforeUnloadForShutdown ask spatiand::HoldClose
+  first. It cannot wait inside the leave-page question instead: that question stops the viewer's
+  renderer until it is answered (tried first: the save never came). Changes the viewer could not
+  save are then the leave-page question's, as in any window: Chromium's own, in the place, where it
+  is seen -- SpatiMesh's quitting waits on it, Escape stays -- but at the room's close
+  (BrowserDesktopWindowTreeHostLinux::OnCloseRequest notes it), its place gone where no one would
+  see it, it is answered at once (spatiand::PlaceDialogManager, given by
+  BrowserWebContentsDelegate): leave, the loss logged as an error. Outside a place, and for a page
+  left while its window stays in its place, Chromium's own question as before.
 
 Seen in the snapshot room with SpatiLoupe (tools/spatiloupe-pdf-e2e.py, the pdfask cases): page 1 of
 a remote's PDF turned in the viewer over DevTools, SpatiLoupe's arrow key: asked, the viewer hidden
@@ -62,9 +66,12 @@ read-only PDF of the machine: not saved, why said, Done, the PDF still unsaved, 
 The SDK's example as a host that never asks, quitting with the PDF changed: the viewer saved over
 its file and SpatiMesh went in the same second; the file read-only, or the viewer's Save slowed past
 20 s: closed all the same (in the same second, or after 20.3 s), the file as it was, the loss in
-SpatiMesh's log. The whole rig on this build: 91 of its 92 checks, the one left over the rig's own
-(sendback-quit read the remote after later cases had put it back; mended, and its cases and the
-pdfask ones again: 55 of 55). The 0040/0041 tests t1 and t3 (test/pdf-edit) pass on this build, t3's
+SpatiMesh's log. SpatiMesh closing the window itself, a PDF of the machine turned: Control-Shift-W
+in it, and chrome://quit (its menu's Exit): saved over its file first, then the window and
+SpatiMesh gone, no question asked; the file read-only: Chromium's "Leave app? Changes you made may
+not be saved." in SpatiLoupe's place, SpatiMesh waiting on it, and Escape: SpatiMesh stays, the
+changes still in the viewer, the file as it was. The pdfask, viewersave and sendback cases on the
+final build: 77 of 77. The 0040/0041 tests t1 and t3 (test/pdf-edit) pass on this build, t3's
 leave-page question in an ordinary window included. Not tried: the Mac (its wip needs
 IS_MAC_LINUX_UI for the IS_LINUX conditions here, and its is_linux sources), the Beam Pro, the Deck.
 
@@ -75,13 +82,14 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../pdf_viewer_private_api.h                  |  37 ++
  .../pdf_viewer_private/spatiand_tell_host.cc  |  54 +++
  chrome/browser/resources/pdf/BUILD.gn         |   4 +
- chrome/browser/resources/pdf/pdf_viewer.ts    |  67 +++-
- .../browser/resources/pdf/spatiand_place.ts   | 151 ++++++++
+ chrome/browser/resources/pdf/pdf_viewer.ts    |  67 ++-
+ .../browser/resources/pdf/spatiand_place.ts   | 151 +++++++
  chrome/browser/spatiand/main_parts.cc         |   2 +
- chrome/browser/spatiand/place.cc              | 366 ++++++++++++++++++
- chrome/browser/spatiand/place.h               |  39 ++
+ chrome/browser/spatiand/place.cc              | 406 ++++++++++++++++++
+ chrome/browser/spatiand/place.h               |  49 +++
  .../browser_web_contents_delegate.cc          |  12 +
- .../browser_desktop_window_tree_host_linux.cc |  10 +
+ chrome/browser/ui/unload_controller.cc        |  34 ++
+ .../browser_desktop_window_tree_host_linux.cc |  12 +
  .../browser_desktop_window_tree_host_linux.h  |   1 +
  .../extensions/api/pdf_viewer_private.idl     |  15 +
  .../browser/extension_event_histogram_value.h |   3 +-
@@ -90,9 +98,9 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  ui/ozone/platform/wayland/host/spatiand_xr.cc |  51 ++-
  ui/ozone/platform/wayland/host/spatiand_xr.h  |   4 +-
  ui/platform_window/BUILD.gn                   |   4 +
- ui/platform_window/spatiand_place.cc          |  44 +++
+ ui/platform_window/spatiand_place.cc          |  44 ++
  ui/platform_window/spatiand_place.h           |  42 ++
- 22 files changed, 909 insertions(+), 9 deletions(-)
+ 23 files changed, 995 insertions(+), 9 deletions(-)
  create mode 100644 chrome/browser/extensions/api/pdf_viewer_private/spatiand_tell_host.cc
  create mode 100644 chrome/browser/resources/pdf/spatiand_place.ts
  create mode 100644 chrome/browser/spatiand/place.cc
@@ -569,10 +577,10 @@ index 6b535cc7b6..3b8eb2609a 100644
  
 diff --git a/chrome/browser/spatiand/place.cc b/chrome/browser/spatiand/place.cc
 new file mode 100644
-index 0000000000..9692e741ee
+index 0000000000..2d170578c2
 --- /dev/null
 +++ b/chrome/browser/spatiand/place.cc
-@@ -0,0 +1,366 @@
+@@ -0,0 +1,406 @@
 +// Copyright 2026 Spatiand. Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
@@ -582,6 +590,7 @@ index 0000000000..9692e741ee
 +#include <optional>
 +#include <string>
 +#include <utility>
++#include <vector>
 +
 +#include "base/functional/bind.h"
 +#include "base/functional/callback.h"
@@ -625,11 +634,11 @@ index 0000000000..9692e741ee
 +// What a window inside a place and its host say to each other is theirs: one JSON object at a
 +// time, here a PDF viewer's (chrome/browser/resources/pdf/spatiand_place.ts) and SpatiLoupe's
 +// (crates/spatiloupe/src/view.rs in Spatiand), carried as it is either way. The browser reads it
-+// only to keep a page's work when the room closes its window and no host decided: whether the
-+// viewer has changes not saved -- {"pdf":"unsaved"} until {"pdf":"clean"}, {"pdf":"saved"} or
-+// {"pdf":"discarded"}, or the host's {"do":"discard"} -- and if it has, it asks the viewer as a
-+// host does, {"do":"save"}, and closes the window at its answer, {"pdf":"saved"} or
-+// {"pdf":"not-saved","why":...}, or after kKeepingFor.
++// only to keep a page's work when its window closes and no host decided -- the room's close, one of
++// Chromium's own, SpatiMesh quitting: whether the viewer has changes not saved -- {"pdf":"unsaved"}
++// until {"pdf":"clean"}, {"pdf":"saved"} or {"pdf":"discarded"}, or the host's {"do":"discard"} --
++// and if it has, it asks the viewer as a host does, {"do":"save"}, and goes on closing at its
++// answer, {"pdf":"saved"} or {"pdf":"not-saved","why":...}, or after kKeepingFor.
 +
 +namespace spatiand {
 +
@@ -714,20 +723,27 @@ index 0000000000..9692e741ee
 +// What the browser knows of the work of a page inside a place, from what its PDF viewer said
 +// (ViewerSaid) and its host asked of it (HostSaid): whether it has changes not saved -- since
 +// "unsaved", and not "clean", "saved" or "discarded", nor let go of by its host -- and, while its
-+// window's close is held for them, the viewer asked to save them.
++// window's close is held for them, the viewer asked to save them; and whether the room is closing
++// the window, its place gone (RoomCloses).
 +class PlaceWork : public content::WebContentsUserData<PlaceWork> {
 + public:
-+  ~PlaceWork() override = default;
++  ~PlaceWork() override {
++    // Gone while a close waited on it: that close goes on -- SpatiMesh's quitting, above all,
++    // which would otherwise wait for ever.
++    GoOn();
++  }
 +
-+  // The room asks the window of `contents` to close (HoldClose): held, and the viewer asked to
-+  // save, if it has changes not saved -- as its host's Save would have had it -- its host never
-+  // having said whether to keep them. Asked again meanwhile: still held.
-+  static bool Hold(content::WebContents* contents) {
++  // The window of `contents` is to close (HoldClose): held, and the viewer asked to save, if it
++  // has changes not saved -- as its host's Save would have had it -- its host never having said
++  // whether to keep them; `again` once it has answered. Asked again meanwhile: still held, and
++  // `again` run with the rest.
++  static bool Hold(content::WebContents* contents, base::OnceClosure again) {
 +    PlaceWork* work = FromWebContents(contents);
 +    if (!work || !work->unsaved_) {
 +      return false;
 +    }
 +    if (work->timer_.IsRunning()) {
++      work->again_.push_back(std::move(again));
 +      return true;
 +    }
 +    // Asked as a host asks it -- never from within a leave-page question, which stops the viewer
@@ -735,15 +751,26 @@ index 0000000000..9692e741ee
 +    if (!TellViewer(contents, kSave)) {
 +      return false;
 +    }
++    work->again_.push_back(std::move(again));
 +    LOG(WARNING) << work->name_ << ": its window inside a place is closing with changes not "
 +                    "saved, its application not having said whether to keep them; the viewer "
 +                    "saves them first";
 +    work->timer_.Start(FROM_HERE, kKeepingFor,
 +                       base::BindOnce(&PlaceWork::Kept, base::Unretained(work),
-+                                      std::string("the viewer did not save them in 20 s, and they "
-+                                                  "are lost"),
-+                                      /*lost=*/true));
++                                      std::string("the viewer did not save them in 20 s")));
 +    return true;
++  }
++
++  // The room asks the window of `contents` to close: its place is gone.
++  static void RoomCloses(content::WebContents* contents) {
++    CreateForWebContents(contents);
++    FromWebContents(contents)->room_closing_ = true;
++  }
++
++  // Whether the room is closing the window of `contents`, its place gone.
++  static bool RoomClosing(content::WebContents* contents) {
++    PlaceWork* work = FromWebContents(contents);
++    return work && work->room_closing_;
 +  }
 +
 +  // What the viewer in `contents` said: the document's state, or its answer to the save asked.
@@ -767,12 +794,11 @@ index 0000000000..9692e741ee
 +      return;
 +    }
 +    if (*pdf == "saved") {
-+      work->Kept("its changes were saved over its own file", /*lost=*/false);
++      work->Kept(std::string());
 +    } else if (*pdf == "not-saved") {
 +      const std::string* why = said->FindString("why");
-+      work->Kept("its changes could not be saved, and are lost: " +
-+                     (why ? *why : std::string("no reason given")),
-+                 /*lost=*/true);
++      work->Kept("its changes could not be saved (" +
++                 (why ? *why : std::string("no reason given")) + ")");
 +    }
 +  }
 +
@@ -789,33 +815,39 @@ index 0000000000..9692e741ee
 +  explicit PlaceWork(content::WebContents* contents)
 +      : content::WebContentsUserData<PlaceWork>(*contents) {}
 +
-+  // The work kept, or not: said -- what was lost always, as an error is -- and the window closed now,
-+  // held no more (its leave-page question, if its changes are still there, is answered at once:
-+  // PlaceDialogs).
-+  void Kept(const std::string& what, bool lost) {
++  // The work kept, or not -- `failure` says what kept the changes from being saved, empty when
++  // they were: said, what is lost always, as an error is, and the close goes on, held no more.
++  // Changes not saved are the leave-page question's: Chromium's own, seen in the place -- but as
++  // the room closes the window, answered at once, and lost (PlaceDialogs).
++  void Kept(const std::string& failure) {
 +    timer_.Stop();
 +    unsaved_ = false;
-+    if (lost) {
-+      LOG(ERROR) << name_ << ": as its window inside a place closed, " << what;
++    if (failure.empty()) {
++      LOG(WARNING) << name_ << ": as its window inside a place closed, its changes were saved "
++                               "over its own file";
++    } else if (room_closing_) {
++      LOG(ERROR) << name_ << ": as its window inside a place closed, " << failure
++                 << ", and they are lost";
 +    } else {
-+      LOG(WARNING) << name_ << ": as its window inside a place closed, " << what;
++      LOG(ERROR) << name_ << ": as its window inside a place closed, " << failure
++                 << "; the page's leave-page question asks what becomes of them";
 +    }
-+    // Not from within the viewer's own call, which the close takes away.
-+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-+        FROM_HERE, base::BindOnce(
-+                       [](base::WeakPtr<content::WebContents> contents) {
-+                         BrowserWindowInterface* browser =
-+                             contents ? WindowOf(contents.get()) : nullptr;
-+                         if (browser && browser->GetWindow()) {
-+                           browser->GetWindow()->Close();
-+                         }
-+                       },
-+                       GetWebContents().GetWeakPtr()));
++    GoOn();
++  }
++
++  // The closes held for the viewer go on -- not from within its own call, which they take away.
++  void GoOn() {
++    for (base::OnceClosure& again : again_) {
++      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE, std::move(again));
++    }
++    again_.clear();
 +  }
 +
 +  bool unsaved_ = false;
++  bool room_closing_ = false;
 +  std::string name_ = "A PDF";
 +  base::OneShotTimer timer_;
++  std::vector<base::OnceClosure> again_;
 +
 +  WEB_CONTENTS_USER_DATA_KEY_DECL();
 +};
@@ -823,7 +855,7 @@ index 0000000000..9692e741ee
 +WEB_CONTENTS_USER_DATA_KEY_IMPL(PlaceWork);
 +
 +// The dialogs of a page in a window inside a place: Chromium's own, but for the leave-page
-+// question as the window closes.
++// question as the room closes the window.
 +class PlaceDialogs : public content::JavaScriptDialogManager {
 + public:
 +  void RunJavaScriptDialog(content::WebContents* web_contents,
@@ -849,16 +881,17 @@ index 0000000000..9692e741ee
 +    BrowserWindowInterface* browser = WindowOf(web_contents);
 +    const DesktopBrowserWindowCapabilities* window =
 +        browser ? DesktopBrowserWindowCapabilities::From(browser) : nullptr;
-+    if (window && window->IsAttemptingToCloseBrowser()) {
-+      // The window closes, its place gone, where the question would be seen by no one: it
-+      // closes. A PDF viewer's changes were saved first if they could be (PlaceWork::Hold).
++    if (window && window->IsAttemptingToCloseBrowser() && PlaceWork::RoomClosing(web_contents)) {
++      // The room closes the window, its place gone, where the question would be seen by no one:
++      // it closes. A PDF viewer's changes were saved first if they could be (PlaceWork::Hold).
 +      LOG(ERROR) << "a page inside a place closed without its leave-page question, which no one "
 +                    "would have seen: what it had not kept is lost";
 +      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
 +          FROM_HERE, base::BindOnce(std::move(callback), true, std::u16string()));
 +      return;
 +    }
-+    // Leaving the page, the window staying in its place, where the question is seen.
++    // Leaving the page, or closing the window from within -- SpatiMesh quitting, its window
++    // closed from its menu -- while it stays in its place, where the question is seen.
 +    if (javascript_dialogs::TabModalDialogManager* own = Own(web_contents)) {
 +      own->RunBeforeUnloadDialog(web_contents, render_frame_host, is_reload, std::move(callback));
 +      return;
@@ -920,13 +953,28 @@ index 0000000000..9692e741ee
 +#endif
 +}
 +
-+bool HoldClose(BrowserWindowInterface* browser) {
++namespace {
++
++// The page in `browser`, if that window is the inside of a place: its one tab's.
++content::WebContents* PageInPlace(BrowserWindowInterface* browser) {
 +  if (!InsidePlace(browser)) {
-+    return false;
++    return nullptr;
 +  }
 +  TabStripModel* tabs = browser->GetTabStripModel();
-+  content::WebContents* contents = tabs ? tabs->GetActiveWebContents() : nullptr;
-+  return contents && PlaceWork::Hold(contents);
++  return tabs ? tabs->GetActiveWebContents() : nullptr;
++}
++
++}  // namespace
++
++void RoomCloses(BrowserWindowInterface* browser) {
++  if (content::WebContents* contents = PageInPlace(browser)) {
++    PlaceWork::RoomCloses(contents);
++  }
++}
++
++bool HoldClose(BrowserWindowInterface* browser, base::OnceClosure again) {
++  content::WebContents* contents = PageInPlace(browser);
++  return contents && PlaceWork::Hold(contents, std::move(again));
 +}
 +
 +content::JavaScriptDialogManager* PlaceDialogManager(BrowserWindowInterface* browser,
@@ -941,15 +989,17 @@ index 0000000000..9692e741ee
 +}  // namespace spatiand
 diff --git a/chrome/browser/spatiand/place.h b/chrome/browser/spatiand/place.h
 new file mode 100644
-index 0000000000..ad562cab99
+index 0000000000..bdced6dd40
 --- /dev/null
 +++ b/chrome/browser/spatiand/place.h
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,49 @@
 +// Copyright 2026 Spatiand. Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
 +#ifndef CHROME_BROWSER_SPATIAND_PLACE_H_
 +#define CHROME_BROWSER_SPATIAND_PLACE_H_
++
++#include "base/functional/callback_forward.h"
 +
 +class BrowserWindowInterface;
 +
@@ -968,16 +1018,24 @@ index 0000000000..ad562cab99
 +// opens.
 +void StartPlaces();
 +
-+// The room asks `browser`'s window to close (its place let go of, or its host gone): true when the
-+// close is held to keep the page's work first -- the window is the inside of a place, and its PDF
-+// viewer has changes not saved, its host never having said whether to keep them. The viewer saves
-+// them over its own file, as its host's Save would have had it do, and the window then closes
-+// whatever came of it, which is logged.
-+bool HoldClose(BrowserWindowInterface* browser);
++// The room asks `browser`'s window to close: its place let go of, or its host gone. Noted, so that
++// its page's leave-page question, as it then closes, is answered at once (PlaceDialogManager): no
++// one would see it.
++void RoomCloses(BrowserWindowInterface* browser);
++
++// `browser`'s window is to close -- the room's close, one of Chromium's own (the window closed from
++// its menu, say), or SpatiMesh quitting as a whole (chrome/browser/ui/unload_controller.cc): true
++// when that is held to keep the page's work first -- the window is the inside of a place, and its
++// PDF viewer has changes not saved, its host never having said whether to keep them. The viewer
++// saves them over its own file, as its host's Save would have had it do, and `again` is run once it
++// has answered, or after 20 s, to go on closing. What came of it is logged. Changes it could not
++// save are Chromium's leave-page question's to ask about, as in any window -- but at the room's
++// close, its place gone, where no one would see it: they are lost.
++bool HoldClose(BrowserWindowInterface* browser, base::OnceClosure again);
 +
 +// The dialogs of a page in `browser`, when that window is the inside of a place; nullptr for
-+// every other window, which has Chromium's own. Its leave-page question never holds a close: no
-+// one would see it, the place being gone. Answered at once, and what is lost logged.
++// every other window, which has Chromium's own. Its leave-page question never holds the room's
++// close: no one would see it, the place being gone. Answered at once, and what is lost logged.
 +content::JavaScriptDialogManager* PlaceDialogManager(BrowserWindowInterface* browser,
 +                                                     content::WebContents* contents);
 +
@@ -1014,8 +1072,67 @@ index b89a449b1c..8747d20221 100644
    return javascript_dialogs::TabModalDialogManager::FromWebContents(source);
  }
  
+diff --git a/chrome/browser/ui/unload_controller.cc b/chrome/browser/ui/unload_controller.cc
+index e359e9cc62..dc0aca6f82 100644
+--- a/chrome/browser/ui/unload_controller.cc
++++ b/chrome/browser/ui/unload_controller.cc
+@@ -62,6 +62,10 @@
+ #include "chrome/browser/ui/chromeos/locked_state/locked_state_controller.h"
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+ 
++#if BUILDFLAG(IS_LINUX)
++#include "chrome/browser/spatiand/place.h"  // nogncheck
++#endif
++
+ DEFINE_USER_DATA(UnloadController);
+ 
+ namespace {
+@@ -116,6 +120,26 @@ bool UnloadController::HandleBeforeClose() {
+     return true;
+   }
+ 
++#if BUILDFLAG(IS_LINUX)
++  // Spatiand: a window that is the inside of a place in another application's
++  // window, whose PDF viewer has changes not saved, has them saved first
++  // (chrome/browser/spatiand/place.h) -- the room's close, or one of
++  // Chromium's own -- and is closed again once they are.
++  if (state_ == State::kIdle &&
++      spatiand::HoldClose(
++          browser_, base::BindOnce(
++                        [](base::WeakPtr<UnloadController> self) {
++                          if (self && self->browser_->GetWindow()) {
++                            self->browser_->GetWindow()->Close();
++                          }
++                        },
++                        GetWeakPtr()))) {
++    NotifyWindowCloseCancelled(BrowserWindowInterface::ClosingStatus::
++                                   kDeniedUnloadHandlersNeedTime);
++    return false;
++  }
++#endif
++
+   // If the user needs to see one or more warnings, hold off closing the
+   // browser.
+   if (MaybeWarnBeforeClosing(base::BindOnce(
+@@ -541,6 +565,16 @@ bool UnloadController::RunBeforeUnloadForShutdown(
+     return false;
+   }
+ 
++#if BUILDFLAG(IS_LINUX)
++  // Spatiand: SpatiMesh quitting as a whole waits while a window that is the
++  // inside of a place, whose PDF viewer has changes not saved, has them saved
++  // (chrome/browser/spatiand/place.h); then it is asked again.
++  if (!skip_beforeunload && state_ == State::kIdle &&
++      spatiand::HoldClose(browser_, base::BindOnce(on_close_confirmed, true))) {
++    return true;
++  }
++#endif
++
+   tabs_needing_before_unload_fired_ = GetTabsNeedingBeforeUnloadFired();
+   if (tabs_needing_before_unload_fired_.empty()) {
+     return false;
 diff --git a/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.cc b/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.cc
-index 88959c993a..be0bd0153f 100644
+index 88959c993a..6a8fb43214 100644
 --- a/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.cc
 +++ b/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.cc
 @@ -9,6 +9,7 @@
@@ -1026,15 +1143,17 @@ index 88959c993a..be0bd0153f 100644
  #include "chrome/browser/ui/browser_init_state.h"
  #include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
  #include "chrome/browser/ui/exclusive_access/fullscreen_controller.h"
-@@ -270,6 +271,15 @@ bool BrowserDesktopWindowTreeHostLinux::IsOverrideRedirect(
+@@ -270,6 +271,17 @@ bool BrowserDesktopWindowTreeHostLinux::IsOverrideRedirect(
           x11_extension.IsWmTiling() && x11_extension.CanResetOverrideRedirect();
  }
  
 +void BrowserDesktopWindowTreeHostLinux::OnCloseRequest() {
-+  // Spatiand: a window that is the inside of a place in another application's
-+  // window keeps its page's work before the room's close takes it away.
-+  if (browser_view_ && spatiand::HoldClose(browser_view_->browser())) {
-+    return;
++  // Spatiand: the room closes a window that is the inside of a place in
++  // another application's window -- its place gone, where no question of its
++  // would be seen. Its page's work is kept first as any close of it keeps it
++  // (UnloadController::HandleBeforeClose).
++  if (browser_view_) {
++    spatiand::RoomCloses(browser_view_->browser());
 +  }
 +  views::DesktopWindowTreeHostLinux::OnCloseRequest();
 +}

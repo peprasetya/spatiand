@@ -58,8 +58,13 @@ picture along the way (dump:):
               with the PDF changed: the viewer saves over its file before its window closes, and
               SpatiMesh is gone; pdfask-lost, the same with the file read-only, and pdfask-hung,
               with the viewer's Save slowed past the browser's 20 s: closed all the same, the file
-              as it was, and what was lost in SpatiMesh's log. Needs SPL_PDFEDIT and SPL_MESH_ARGS
-              as viewersave does
+              as it was, and what was lost in SpatiMesh's log. SpatiMesh closing the window itself:
+              pdfask-closewin, Control-Shift-W in it, and pdfask-quitmesh, SpatiMesh quitting as a
+              whole (chrome://quit, as its menu's Exit): the viewer saves first, and SpatiMesh
+              goes; pdfask-quitmesh-readonly, a read-only file: Chromium's own leave-page question
+              asks in the place (the room's picture) and SpatiMesh waits on it; pdfask-quitmesh-stay,
+              the same answered with Escape: SpatiMesh stays, the changes kept. Needs SPL_PDFEDIT
+              and SPL_MESH_ARGS as viewersave does
 
     tools/spatiloupe-pdf-e2e.py [target/debug] [out-folder] [spatiand-storage]
 
@@ -286,6 +291,7 @@ def main():
         remote_case(run, storage, work, home, remote_root, out, want)
     if want("pdfask"):
         local_ask_cases(run, work, home, target, out, want)
+        mesh_close_cases(run, work, home, out, want)
 
     failures = []
 
@@ -467,7 +473,7 @@ def main():
         check(f"pdfask-readonly: still the PDF after Done ({orange} of its pixels, {violet} violet)", orange > 20000 and violet < 2000)
     asked_out = "without its leave-page question, which no one would have seen"
     for name, kept_as, logged in (("pdfask-fallback", "saved", "as its window inside a place closed, its changes were saved over its own file"),
-                                  ("pdfask-lost", "as it was", "as its window inside a place closed, its changes could not be saved, and are lost"),
+                                  ("pdfask-lost", "as it was", "as its window inside a place closed, its changes could not be saved ("),
                                   ("pdfask-hung", "as it was", "as its window inside a place closed, the viewer did not save them in 20 s, and they are lost")):
         if name not in logs:
             continue
@@ -480,10 +486,42 @@ def main():
         if kept_as == "saved":
             check(f"{name}: the host quit, and the viewer saved over its file first (rot {turned}), said in SpatiMesh's log", turned == "90" and logged in mesh_said)
         else:
-            check(f"{name}: the host quit; the file as it was (rot {turned}), and SpatiMesh's log says what was lost", same and logged in mesh_said and asked_out in mesh_said)
+            check(f"{name}: the host quit; the file as it was (rot {turned}), and SpatiMesh's log says what was lost",
+                  same and logged in mesh_said and "they are lost" in mesh_said and asked_out in mesh_said)
         # While the viewer saves, its window is there without a place: not for longer than that.
         within = 25 if name == "pdfask-hung" else 6
         check(f"{name}: SpatiMesh gone {d.get('gone_after')} s after its host (within {within} s)", d.get("gone") is True and d.get("gone_after", 99) <= within)
+    # SpatiMesh closing the window inside the place itself, or quitting as a whole.
+    for name in ("pdfask-closewin", "pdfask-quitmesh"):
+        if name not in logs:
+            continue
+        d = drove(name)
+        kept = os.path.join(home, name, "kept.pdf")
+        mesh_said = open(os.path.join(out, f"{name}-chromium.log"), errors="replace").read()
+        check(f"{name}: page 1 turned in SpatiMesh's viewer inside SpatiLoupe, not saved ({d.get('error') or 'turned'})", "turned" in d)
+        check(f"{name}: {d.get('how')}", d.get("closing") is True)
+        check(f"{name}: the viewer saved over its file before its window went (rot {rotation(kept)}), said in SpatiMesh's log",
+              rotation(kept) == "90" and "as its window inside a place closed, its changes were saved over its own file" in mesh_said)
+        check(f"{name}: SpatiMesh gone ({d.get('gone')}), its window gone from SpatiLoupe's place",
+              d.get("gone") is True and "SpatiMesh's window has gone from its place" in said(name))
+        check(f"{name}: no question asked, none answered unseen", "leave-page question" not in mesh_said)
+    for name in ("pdfask-quitmesh-readonly", "pdfask-quitmesh-stay"):
+        if name not in logs:
+            continue
+        d = drove(name)
+        kept = os.path.join(home, name, "kept.pdf")
+        same = open(kept, "rb").read() == open(os.path.join(work, f"{name}.before.pdf"), "rb").read()
+        mesh_said = open(os.path.join(out, f"{name}-chromium.log"), errors="replace").read()
+        check(f"{name}: page 1 turned ({d.get('error') or 'turned'}); SpatiMesh asked to quit ({d.get('closing')})", "turned" in d and d.get("closing") is True)
+        check(f"{name}: the viewer could not save, and SpatiMesh's log says the leave-page question asks",
+              "its changes could not be saved (" in mesh_said and "the page's leave-page question asks what becomes of them" in mesh_said)
+        check(f"{name}: Chromium's own leave-page question asked ({d.get('question')}), not answered unseen",
+              d.get("question") == "beforeunload" and asked_out not in mesh_said)
+        if name.endswith("readonly"):
+            check(f"{name}: SpatiMesh waits on it ({d.get('still_there')}), the file as it was ({same})", d.get("still_there") is True and same)
+        else:
+            check(f"{name}: Escape stayed -- SpatiMesh still there ({d.get('still_there')}), the changes still in the viewer ({d.get('dirty_after')}), the file as it was ({same})",
+                  d.get("still_there") is True and d.get("dirty_after") is True and same)
 
     if "remote" in logs:
         green = counted("remote", GREEN)
@@ -858,6 +896,100 @@ def fallback_case(run, name, work, home, target, out, pdfedit, port, apps, read_
     run(name, kept, ["wait:40", "window:Embed host", "key:ctrl+16", "wait:30" if stall else "wait:15"], during=quits,
         client=f'"{embed}" --page "{pathlib.Path(kept).as_uri()}"')
     os.chmod(kept, 0o644)
+
+
+def quit_mesh(port, waits=False):
+    """SpatiMesh quitting as a whole, as its menu's Exit has it: chrome://quit (chrome::AttemptExit,
+    the leave-page questions of every window and all) opened over DevTools' browser target. In the
+    window it opens for that, before SpatiLoupe's; `waits`, when SpatiMesh will wait on a question:
+    that window closed again once the quit is under way, for the room's picture of SpatiLoupe."""
+    import urllib.request
+    import cdp  # beside pdfedit, in SPL_PDFEDIT
+    info = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version"))
+    browser = cdp.Target(port, info)
+    if not waits:
+        browser.post("Target.createTarget", {"url": "chrome://quit"})
+        return True
+    opened = browser.call("Target.createTarget", {"url": "chrome://quit"}, timeout=20)
+    time.sleep(3)
+    browser.call("Target.closeTarget", {"targetId": opened["targetId"]}, timeout=20)
+    return True
+
+
+def mesh_close_cases(run, work, home, out, want):
+    """Patch 0042 when SpatiMesh itself closes the window inside SpatiLoupe's place, the PDF of this
+    machine changed and not saved: closed from within (Control-Shift-W, SpatiMesh given the keyboard
+    by a press in the viewer) -- pdfask-closewin -- or SpatiMesh quitting as a whole (chrome://quit,
+    as its menu's Exit) -- pdfask-quitmesh: the viewer saves over its file first, and the window
+    goes, and SpatiMesh with it. pdfask-quitmesh-readonly: the file read-only, it cannot -- Chromium's
+    own leave-page question asks, in the place where it is seen (the room's picture at the end), and
+    SpatiMesh waits on it, the changes still in the viewer; pdfask-quitmesh-stay, the same answered
+    with Escape: SpatiMesh stays, the question gone, the changes still in the viewer, the file as it
+    was."""
+    names = ("pdfask-closewin", "pdfask-quitmesh", "pdfask-quitmesh-readonly", "pdfask-quitmesh-stay")
+    tools = devtools("pdfask-closewin") if any(want(n) for n in names) else None
+    if not tools:
+        return
+    pdfedit, port = tools
+    apps = os.path.join(home, ".local", "share", "spatiand-apps.log")
+    for name in names:
+        if not want(name):
+            continue
+        folder = os.path.join(home, name)
+        os.makedirs(folder, exist_ok=True)
+        kept = os.path.join(folder, "kept.pdf")
+        write_pdf(kept, ORANGE, "Kept")
+        write_png(os.path.join(folder, "zz.png"), VIOLET)
+        open(os.path.join(work, f"{name}.before.pdf"), "wb").write(open(kept, "rb").read())
+        read_only = name.endswith(("readonly", "stay"))
+        if read_only:
+            os.chmod(kept, 0o444)
+        said = {}
+
+        def closes(env, mesh, name=name, said=said, read_only=read_only):
+            v = turn_page_one(pdfedit, port, said)
+            try:
+                if v and name == "pdfask-closewin":
+                    # Closed by the room's steps: a press in the viewer, Control-Shift-W.
+                    said["how"] = "SpatiMesh's window closed from within (Control-Shift-W)"
+                    said["closing"] = wait_for(apps, "SpatiMesh's window has gone from its place", 90)
+                    said["gone"] = mesh_gone(mesh, 25)
+                elif v and not read_only:
+                    time.sleep(2)
+                    said["how"] = "SpatiMesh asked to quit as a whole (chrome://quit)"
+                    said["closing"] = quit_mesh(port)
+                    said["went"] = wait_for(apps, "SpatiMesh's window has gone from its place", 60)
+                    said["gone"] = mesh_gone(mesh, 25)
+                elif v:
+                    time.sleep(2)
+                    said["closing"] = quit_mesh(port, waits=True)
+                    # Chromium's own question, as DevTools hears of it.
+                    asked = v.page.wait_event("Page.javascriptDialogOpening", 40)["params"]
+                    said["question"] = asked.get("type")
+                    # Left up, or answered with Escape by the steps, by the time the room is asked to
+                    # describe. (While it is up, the page's script waits on it.)
+                    said["described"] = wait_for(os.path.join(out, f"{name}-spatiand.log"), "describe: said", 120)
+                    said["still_there"] = not mesh_gone(mesh, 2)
+                    if name.endswith("stay"):
+                        said["dirty_after"] = v.js("return saveState.dirty;")
+            except Exception as e:
+                said["then-error"] = repr(e)
+            open(os.path.join(work, f"{name}-said.json"), "w").write(json.dumps(said, default=str))
+
+        steps = ["wait:40", "window:SpatiLoupe"]
+        if name == "pdfask-closewin":
+            steps += ["click:0.75,0.6", "wait:1", "key:ctrl+shift+17", "wait:12", "describe", "wait:1"]
+        elif not read_only:
+            steps += ["wait:15", "describe", "wait:1"]
+        elif name == "pdfask-quitmesh-readonly":
+            # The room's picture, at the end, has the question in the place: SpatiLoupe brought
+            # before the window chrome://quit opened.
+            steps += ["wait:10", "window:SpatiLoupe", "describe", "wait:4"]
+        else:
+            # Escape, SpatiMesh given the keyboard by a press in its window.
+            steps += ["wait:10", "window:SpatiLoupe", "click:0.75,0.75", "wait:1", "key:1", "wait:3", "describe", "wait:4"]
+        run(name, kept, steps, during=closes)
+        os.chmod(kept, 0o644)
 
 
 if __name__ == "__main__":

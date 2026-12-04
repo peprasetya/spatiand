@@ -1025,10 +1025,34 @@ impl View {
     }
 
     /// Whether SpatiMesh's viewer is hidden for SpatiLoupe's own words in its place: a question,
-    /// or the viewer asked to save or let go and not yet answering. Drawn in the window, the
-    /// viewer would be over them.
+    /// or the viewer asked to save or let go and not yet answering, on the way to another file, the
+    /// folder or quitting. Drawn in the window, the viewer would be over them. (Saving where it is,
+    /// Control-S, the viewer stays in sight: its own note says it has saved.)
     fn viewer_hidden(&self) -> bool {
-        self.asking.is_some() || self.viewer_asked.is_some()
+        self.asking.is_some() || self.viewer_asked.is_some_and(|(_, then, _)| !matches!(then, Then::Stay))
+    }
+
+    /// Whether SpatiMesh's viewer is drawn over the window's foot -- the PDF shown in its place, at
+    /// rest, nothing of SpatiLoupe's in its stead: what SpatiLoupe has to say at the foot is said
+    /// in its bar instead ([`View::bar_detail`]).
+    fn viewer_over_foot(&self) -> bool {
+        matches!(&self.doc, Doc::Pdf(paper) if matches!(paper.stage, Stage::Shown)) && self.slid == 0.0 && !self.viewer_hidden()
+    }
+
+    /// What the bar says after the file's name: `detail`, its kind and size -- or, while
+    /// SpatiMesh's viewer covers the foot, what SpatiLoupe has to say there (what went wrong, or
+    /// what was done: a remote's PDF saved back to it), which the viewer would hide. With it,
+    /// whether that is trouble.
+    fn bar_detail(&self, detail: String) -> (String, Option<bool>) {
+        if self.viewer_over_foot() {
+            if let Some(trouble) = &self.trouble {
+                return (trouble.clone(), Some(true));
+            }
+            if let Some((said, _)) = &self.said {
+                return (said.clone(), Some(false));
+            }
+        }
+        (detail, None)
     }
 
     /// Back to the folder: asked first if markup would be lost.
@@ -1548,7 +1572,7 @@ impl View {
         let place = self.place_rect();
         let viewer_hidden = self.viewer_hidden();
         let viewer_saving = match self.viewer_asked {
-            Some((Asked::Save, _, since)) => Some(since),
+            Some((Asked::Save, then, since)) if !matches!(then, Then::Stay) => Some(since),
             _ => None,
         };
         p.clip(gl, seen_here);
@@ -1774,7 +1798,15 @@ impl View {
         let words = Rect { w: (end - inner.x).max(0.0), ..inner };
         let taken = p.label(gl, &name, words, theme::ROW_EM, ink(theme::ink()), 0.0);
         let after = Rect { x: words.x + taken + 22.0, w: (words.w - taken - 22.0).max(0.0), y: words.y + 2.0, ..words };
-        p.label(gl, &detail, after, theme::DETAIL_EM * 0.95, ink(theme::ink_hint()), 0.0);
+        // Under SpatiMesh's viewer, which covers the foot, what SpatiLoupe has to say is said here,
+        // in the kind and size's stead.
+        let (detail, said) = self.bar_detail(detail);
+        let colour = match said {
+            Some(true) => look::trouble(),
+            Some(false) => theme::ink(),
+            None => theme::ink_hint(),
+        };
+        p.label(gl, &detail, after, theme::DETAIL_EM * 0.95, ink(colour), 0.0);
         look::rule(p, gl, Rect::new(bar.x + 22.0, bar.bottom() - 2.0, bar.w - 44.0, 2.0));
 
         // Markup's tools, under the bar, while they are out.
@@ -1834,7 +1866,9 @@ impl View {
                 inner.take_top(6.0);
             }
         }
-        if let Some(trouble) = &self.trouble {
+        if self.viewer_over_foot() {
+            // Said in the bar ([`View::bar_detail`]): SpatiMesh's viewer is over the foot.
+        } else if let Some(trouble) = &self.trouble {
             // Left, wrapped, as every foot line is: over the picture's foot, where it floats.
             let mut line = Rect::new(all.x + 40.0, all.bottom() - 100.0, all.w - 80.0, 80.0);
             look::foot(p, gl, &mut line, "", Some(trouble));
@@ -2037,6 +2071,9 @@ impl View {
                         self.ask(Then::Replace);
                         return Want::Nothing;
                     }
+                    // A PDF's changes are SpatiMesh's viewer's: it saves them over its file, as its
+                    // own Save button does, the keyboard being SpatiLoupe's and not the viewer's.
+                    ('s', false) if self.pdf_unsaved() => return self.ask_viewer(Asked::Save, Then::Stay),
                     _ => {}
                 }
             }
@@ -3534,10 +3571,8 @@ mod tests {
     #[test]
     fn what_the_viewer_says_of_its_changes_is_kept_and_counts_as_unsaved() {
         let mut view = changed_pdf();
-        // Not markup's: no Save buttons of SpatiLoupe's own, and Command-S is not its question.
+        // Not markup's: no Save buttons of SpatiLoupe's own.
         assert!(!view.marked_unsaved());
-        view.input(&chord('s', false));
-        assert!(view.asking.is_none());
         // Saved in the viewer, or undone: nothing to ask about.
         view.viewer_said(r#"{"pdf":"clean","name":"plan.pdf"}"#);
         assert!(!view.unsaved());
@@ -3553,6 +3588,53 @@ mod tests {
         let mut picture = viewing(3, 1);
         assert!(matches!(picture.viewer_said(r#"{"pdf":"unsaved","name":"b.jpg"}"#), Want::Nothing));
         assert!(!picture.unsaved());
+    }
+
+    #[test]
+    fn control_s_over_a_pdf_has_the_viewer_save_it_where_it_is() {
+        let mut view = changed_pdf();
+        let shown = shown_rect(&view);
+        match view.input(&chord('s', false)) {
+            Want::Tell(message) => assert_eq!(message, VIEWER_SAVE),
+            _ => panic!("the viewer told to save"),
+        }
+        assert!(view.asking.is_none(), "no question: Control-S is the answer");
+        assert_eq!(shown_rect(&view), shown, "the viewer stays in sight, its own note saying it saved");
+        assert!(view.describe().1.starts_with("Saving plan.pdf\u{2026}"));
+        assert!(matches!(view.viewer_said(r#"{"pdf":"saved","name":"plan.pdf"}"#), Want::Nothing));
+        assert!(!view.unsaved() && view.viewer_asked.is_none());
+        assert!(view.carousel.resting(), "still the PDF");
+        // Nothing to save: nothing asked.
+        assert!(matches!(view.input(&chord('s', false)), Want::Nothing));
+        assert!(view.viewer_asked.is_none());
+        // Not saved: why is said, and the PDF stays with its changes.
+        view.viewer_said(r#"{"pdf":"unsaved","name":"plan.pdf"}"#);
+        assert!(matches!(view.input(&chord('s', false)), Want::Tell(_)));
+        view.viewer_said(r#"{"pdf":"not-saved","name":"plan.pdf","why":"It is read-only."}"#);
+        assert!(matches!(view.asking, Some((_, Then::Stay))));
+        assert!(view.unsaved());
+    }
+
+    #[test]
+    fn what_spatiloupe_says_over_a_pdf_is_said_in_its_bar() {
+        let mut view = changed_pdf();
+        assert_eq!(view.bar_detail("PDF".into()), ("PDF".to_string(), None));
+        // A remote's copy saved back to it: under the viewer the foot would not be seen.
+        view.say("Saved plan.pdf to scratch:Shared.".into());
+        assert!(view.viewer_over_foot());
+        assert_eq!(view.bar_detail("PDF".into()), ("Saved plan.pdf to scratch:Shared.".to_string(), Some(false)));
+        // A question in the viewer's stead: the foot is SpatiLoupe's own again.
+        view.input(&key(Key::Right, ""));
+        assert!(view.asking.is_some() && !view.viewer_over_foot());
+        assert_eq!(view.bar_detail("PDF".into()).1, None);
+        view.input(&key(Key::Escape, ""));
+        // What went wrong comes before what was done.
+        view.trouble = Some("plan.pdf could not be saved to scratch:Shared.".into());
+        assert_eq!(view.bar_detail("PDF".into()), ("plan.pdf could not be saved to scratch:Shared.".to_string(), Some(true)));
+        // A picture's foot is its own.
+        let mut picture = viewing(3, 1);
+        picture.say("Saved b.jpg.".into());
+        assert_eq!(picture.bar_detail("JPEG".into()).1, None);
     }
 
     #[test]

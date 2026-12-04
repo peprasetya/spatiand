@@ -1778,9 +1778,18 @@ they are lost." -- Save (lit), Cancel, Don't save apart at the left (`ui::Confir
 hidden while it is asked. Save tells the viewer `{"do":"save"}`, exactly its Save button, and shows
 "Saving <name>…" until it answers: saved, SpatiLoupe goes on (a remote's copy is then sent as any save
 is); not saved, why is said (`Confirm::notice`, Done) and the PDF stays; no answer in 20 s, said too.
-Don't save tells it `{"do":"discard"}` and goes on at its answer, or after 2 s. A window inside a place
-closed with changes no host decided on -- an older SpatiLoupe, a host that died -- saves them first, or
-says in SpatiMesh's log what was lost, and is never held open behind a question no one can see.
+Don't save tells it `{"do":"discard"}` and goes on at its answer, or after 2 s. Control-S, the keyboard
+SpatiLoupe's (its bar pressed last), is the viewer's Save where it is: `{"do":"save"}`, the viewer staying in
+sight -- its own note says it saved -- and a reason it could not said as above. A window inside a place
+closed with changes no host decided on -- an older SpatiLoupe, a host that died, or SpatiMesh closing the
+window itself or quitting -- saves them first; what it cannot save is asked about by Chromium's own
+question in the place, or at the room's close, where no one would see that, said in SpatiMesh's log as
+lost; it is never held open behind a question no one can see (docs/spatimesh.md, patch 0042).
+
+**What SpatiLoupe says over a PDF** (since 2026-12-05). The foot of the window is under SpatiMesh's
+viewer while a PDF is shown, so what SpatiLoupe says there -- "Saved far away.pdf to scratch:Shared." as
+a remote's copy is sent back, or what went wrong -- is said in its bar instead, after the file's name in
+the kind and size's stead (`View::bar_detail`), for as long as it would have stayed at the foot.
 
 **The room's speech** (`describe`): "The PDF <name>, shown by SpatiMesh's PDF viewer inside SpatiLoupe's
 window." -- or being copied, being opened, closed, not shown and why -- followed by SpatiMesh's own account of
