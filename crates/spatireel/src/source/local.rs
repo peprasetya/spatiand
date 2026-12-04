@@ -1,6 +1,10 @@
-//! This machine's folders.
+//! This machine's folders, and a film asked for by name: a file, a remote's (`remote:path`, as
+//! SpatiShelf hands one over) or an address.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use spatiand_storage::Storage;
 
 use super::{Item, Picture, Play, Source};
 use crate::library::{self, Kind};
@@ -10,11 +14,40 @@ pub struct Local {
     /// up, all the way to the root -- what may be read is the file system's to say.
     pub top: PathBuf,
     pub label: String,
+    /// The storage service, for a remote's film: found (and started if need be) when one is
+    /// first played.
+    storage: OnceLock<Storage>,
 }
 
 impl Local {
     pub fn new(top: PathBuf) -> Local {
-        Local { top, label: spatiand_app::ui::look::this_device().to_string() }
+        Local { top, label: spatiand_app::ui::look::this_device().to_string(), storage: OnceLock::new() }
+    }
+
+    /// The film asked for on the command line: a file of this machine's if there is one by that
+    /// name; else a remote's, `remote:path`, which SpatiShelf hands SpatiReel as it hands
+    /// SpatiLoupe one -- its address, which has the storage service's token in it, is asked for
+    /// when it is played ([`Source::play`]), never put on a command line that any program of the
+    /// machine may read; else an address, played as it is (what SpatiShelf gave before).
+    pub fn asked(path: &Path) -> Item {
+        if path.exists() {
+            return Local::item(path);
+        }
+        let text = path.to_string_lossy().into_owned();
+        if let Some((_, inside)) = spatiand_storage::virtual_place(&text).filter(|(_, inside)| !inside.is_empty()) {
+            let name = inside.rsplit('/').next().unwrap_or(&inside).to_string();
+            return Item { key: text, title: library::title(&name), name, path: None, ..Item::default() };
+        }
+        Item { key: text, path: None, ..Local::item(path) }
+    }
+
+    /// The storage service, found once.
+    fn storage(&self) -> Result<&Storage, String> {
+        if let Some(storage) = self.storage.get() {
+            return Ok(storage);
+        }
+        let found = Storage::connect()?;
+        Ok(self.storage.get_or_init(|| found))
     }
 
     pub fn item(path: &Path) -> Item {
@@ -66,6 +99,12 @@ impl Source for Local {
     }
 
     fn play(&self, item: &Item) -> Result<Play, String> {
+        // A remote's film: by the storage service's address of it, asked for now.
+        if item.path.is_none() {
+            if let Some((remote, inside)) = spatiand_storage::virtual_place(&item.key) {
+                return Ok(Play { url: self.storage()?.url(&remote, &inside), options: Vec::new(), path: None });
+            }
+        }
         let path = Local::path_of(item);
         // A `.strm` says where the film is: an address, played as it is.
         Ok(match library::pointed_to(&path) {
@@ -109,6 +148,39 @@ mod tests {
         assert!(path.exists() && path.file_name() == Some(name));
         // Not a name made text, which is the name of nothing.
         assert!(!std::path::Path::new(&play.url).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod asked_tests {
+    use super::*;
+
+    /// A remote's film, as SpatiShelf hands it over: named by its path, and played from the
+    /// storage service's address of it, asked for only then -- the token is in that address and
+    /// in nothing SpatiReel was started with. An address, as SpatiShelf gave one before, is still
+    /// played as it is; and a file of this machine's whose name looks like a remote's is a file.
+    #[test]
+    fn a_remotes_film_is_asked_of_the_storage_service_when_it_is_played() {
+        let local = Local::new(std::env::temp_dir());
+        let _ = local.storage.set(Storage::at(47731, "0123abcd"));
+        let item = Local::asked(Path::new("Films:Movies/My Film 3D HSBS.mkv"));
+        assert_eq!((item.key.as_str(), item.name.as_str(), item.title.as_str(), item.path.as_ref()), ("Films:Movies/My Film 3D HSBS.mkv", "My Film 3D HSBS.mkv", "My Film 3D HSBS", None));
+        let play = local.play(&item).unwrap();
+        assert_eq!(play.url, "http://spatiand:0123abcd@127.0.0.1:47731/dav/Films/Movies/My%20Film%203D%20HSBS.mkv");
+        assert!(play.path.is_none());
+
+        let address = Local::asked(Path::new("http://127.0.0.1:8200/MediaItems/1.mkv"));
+        assert_eq!(address.key, "http://127.0.0.1:8200/MediaItems/1.mkv");
+        assert_eq!(local.play(&address).unwrap().url, "http://127.0.0.1:8200/MediaItems/1.mkv");
+
+        let dir = std::env::temp_dir().join(format!("spatireel-asked-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("Films:Movies.mkv");
+        std::fs::write(&file, b"").unwrap();
+        let mine = Local::asked(&file);
+        assert_eq!(mine.path.as_deref(), Some(file.as_path()));
+        assert_eq!(local.play(&mine).unwrap().path.as_deref(), Some(file.as_path()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

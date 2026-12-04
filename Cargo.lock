@@ -5276,6 +5276,7 @@ dependencies = [
  "serde_json",
  "spatiand-app",
  "spatiand-media",
+ "spatiand-storage",
  "ureq",
  "vibrefy-api",
 ]

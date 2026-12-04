@@ -14,6 +14,9 @@ spatiand-app = { path = "../spatiand-app" }
 spatiand-media = { path = "../spatiand-media" }
 # The Vibrefy server, as the port spoke to it.
 vibrefy-api = { path = "../vibrefy-api" }
+# A remote's film (`remote:path`, as SpatiShelf hands one over), streamed by the storage
+# service, whose address is asked for here as SpatiLoupe asks it.
+spatiand-storage = { path = "../spatiand-storage" }
 log.workspace = true
 env_logger.workspace = true
 serde.workspace = true
@@ -24,3 +27,7 @@ ureq = { version = "3", features = ["json"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 # What a DLNA server says is XML.
 roxmltree = "0.21"
+
+# A storage service of a test's making (`Storage::at`).
+[dev-dependencies]
+spatiand-storage = { path = "../spatiand-storage", features = ["testing"] }

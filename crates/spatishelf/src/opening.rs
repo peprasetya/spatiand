@@ -83,6 +83,19 @@ impl Opening {
     }
 }
 
+/// What one of Spatiand's own applications is started with for a place: a file of this machine's
+/// by its own name; a remote's as `remote:path`, which SpatiLoupe and SpatiReel each ask the
+/// storage service about themselves. Never the service's address of it: that has the service's
+/// token in it, and a program's command line is for any program of the machine to read
+/// (`/proc/<pid>/cmdline`). Nothing for the trash.
+fn own_argument(place: &Place) -> Option<std::ffi::OsString> {
+    match place {
+        Place::Local(p) => Some(crate::proto::os_of(p)),
+        Place::Remote(..) => Some(place.text().into()),
+        Place::Trash => None,
+    }
+}
+
 /// How many things are opened at once without asking first.
 const OPEN_WITHOUT_ASKING: usize = 10;
 
@@ -249,21 +262,8 @@ impl Shelf {
         }
         let path = own_program(program).ok_or_else(|| format!("{} is not installed here.", own_name(program)))?;
         let mut command = Command::new(path);
-        match place {
-            Place::Local(p) => {
-                command.arg(crate::proto::os_of(p));
-            }
-            // SpatiLoupe knows remotes itself; SpatiReel is given the stream.
-            Place::Remote(r, p) if program == "spatireel" => {
-                if let Some(storage) = &self.storage {
-                    command.arg(storage.url(r, p));
-                }
-            }
-            Place::Remote(..) => {
-                command.arg(place.text());
-            }
-            Place::Trash => return Ok(()),
-        }
+        let Some(argument) = own_argument(place) else { return Ok(()) };
+        command.arg(argument);
         if program == "spatiquill" {
             command.env("SPATIQUILL_FOLDER", match place {
                 Place::Local(p) => crate::proto::os_of(p),
@@ -366,6 +366,16 @@ impl Shelf {
 #[cfg(test)]
 mod page_tests {
     use super::*;
+
+    /// SpatiReel, as SpatiLoupe, is started with a remote's film as `remote:path`: what lets a
+    /// program into the storage service is not on its command line.
+    #[test]
+    fn a_remotes_film_is_handed_over_by_its_place_not_its_address() {
+        let film = Place::Remote("My Drive".into(), "Films/a b.mkv".into());
+        assert_eq!(own_argument(&film), Some("My Drive:Films/a b.mkv".into()));
+        assert_eq!(own_argument(&Place::Local("/home/me/a.mkv".into())), Some("/home/me/a.mkv".into()));
+        assert_eq!(own_argument(&Place::Trash), None);
+    }
 
     #[test]
     fn a_page_kept_as_a_file_is_spatimesh_s_to_open() {

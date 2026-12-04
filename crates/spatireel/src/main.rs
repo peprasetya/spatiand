@@ -12,6 +12,7 @@
 //! ```text
 //! spatireel                 home
 //! spatireel <file>          that film, at once
+//! spatireel <remote:path>   a remote's film, through the storage service
 //! spatireel <folder>        this machine's films, at that folder
 //! ```
 
@@ -866,15 +867,10 @@ fn main() {
             Some(path) if path.is_dir() => reel.browse(0, Some(Local::item(&path))),
             Some(path) => {
                 // The film asked for, and its folder behind it to come back to.
-                if let Some(folder) = path.parent().filter(|p| p.is_dir()) {
+                if let Some(folder) = path.parent().filter(|p| path.exists() && p.is_dir()) {
                     reel.browse(0, Some(Local::item(folder)));
                 }
-                let mut item = Local::item(&path);
-                if !path.exists() {
-                    // Not a file: an address, played as it is.
-                    item.key = path.to_string_lossy().into_owned();
-                    item.path = None;
-                }
+                let item = Local::asked(&path);
                 // Opened as one chosen is, on a thread of its own: an address that never answers
                 // kept the window from ever being shown.
                 reel.open(local, item, false, None);
