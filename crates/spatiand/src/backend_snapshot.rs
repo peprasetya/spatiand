@@ -785,6 +785,8 @@ pub fn run(
     // Where the wearer put the assistant's figure, as a session keeps it: read, changed by a
     // `figure` step, and drawn by.
     let mut figure_prefs = crate::prefs::Prefs::load();
+    // The room's own side of a session as the steps drive it: see `Session`.
+    let mut session = Session::new(yaw_deg, pitch_deg, StereoConfig { per_eye: (width, height), ..Default::default() });
     stand_in_touch();
     if let Ok(command) = std::env::var("SPATIAND_CLIENT") {
         let seconds: f32 = std::env::var("SPATIAND_CLIENT_WAIT")
@@ -930,7 +932,7 @@ pub fn run(
                                 Scripted::Wait(seconds) => settle = *seconds,
                                 Scripted::Thumbs(_, seconds, ..) => settle = *seconds as f32 + 0.6,
                                 Scripted::Resize(.., seconds) => settle = *seconds as f32,
-                                Scripted::Window(_) | Scripted::Dump(_) => settle = 0.0,
+                                Scripted::Window(_) | Scripted::Dump(_) | Scripted::View(_) => settle = 0.0,
                                 Scripted::Pace(seconds) => {
                                     pace = *seconds;
                                     settle = 0.0;
@@ -997,7 +999,29 @@ pub fn run(
                                     log::warn!("no window to dump to {path}");
                                 }
                             }
-                            if !pressed_the_card && !dictating && !on_spatikey {
+                            let rooms_own = matches!(
+                                step,
+                                Scripted::RoomMenu(_)
+                                    | Scripted::Wheel(..)
+                                    | Scripted::Control(_)
+                                    | Scripted::Command(_)
+                                    | Scripted::Head(..)
+                                    | Scripted::View(_)
+                                    | Scripted::RoomAim(_)
+                                    | Scripted::RoomClick
+                            );
+                            if rooms_own {
+                                let mut room = Room {
+                                    state: &mut runtime.state,
+                                    windows: &mut windows,
+                                    shell: &mut shell,
+                                    scene: &mut scene,
+                                    keyboard: &mut keyboard,
+                                    renderer: &mut renderer,
+                                    text: &mut text,
+                                };
+                                session.act(&step, &mut room, pointer_at)?;
+                            } else if !pressed_the_card && !dictating && !on_spatikey {
                                 act_scripted(&mut runtime.state, &windows, &step, &mut pointer_at);
                             }
                             let answered = std::time::Instant::now() + std::time::Duration::from_secs_f32(settle);
@@ -1069,6 +1093,16 @@ pub fn run(
                                 crate::window::apply_resize_anchors(&mut runtime.state);
                                 runtime.state.settle_keyboard_focus();
                                 runtime.state.fit_screen_to_windows();
+                                // A turn of a session's loop, for the room's own side.
+                                session.frame(&mut Room {
+                                    state: &mut runtime.state,
+                                    windows: &mut windows,
+                                    shell: &mut shell,
+                                    scene: &mut scene,
+                                    keyboard: &mut keyboard,
+                                    renderer: &mut renderer,
+                                    text: &mut text,
+                                })?;
                                 if std::time::Instant::now() >= answered && !(finishing && std::time::Instant::now() < gave_up) {
                                     break;
                                 }
@@ -1357,187 +1391,66 @@ pub fn run(
     }
 
     // --- draw ---
-    let target: GlesTexture =
-        renderer.create_buffer(Fourcc::Abgr8888, (width as i32, height as i32).into())?;
-    let fbo = renderer.with_context(|gl| unsafe {
-        let mut fbo = 0;
-        gl.GenFramebuffers(1, &mut fbo);
-        gl.BindFramebuffer(ffi::FRAMEBUFFER, fbo);
-        gl.FramebufferTexture2D(
-            ffi::FRAMEBUFFER,
-            ffi::COLOR_ATTACHMENT0,
-            ffi::TEXTURE_2D,
-            target.tex_id(),
-            0,
-        );
-        let status = gl.CheckFramebufferStatus(ffi::FRAMEBUFFER);
-        gl.BindFramebuffer(ffi::FRAMEBUFFER, 0);
-        (fbo, status)
-    })?;
-    if fbo.1 != ffi::FRAMEBUFFER_COMPLETE {
-        return Err(format!("snapshot framebuffer incomplete: {:#x}", fbo.1).into());
-    }
-    let fbo = fbo.0;
-
-    // Yaw about up, then pitch about the rotated left axis -- the same order `Placement`
+    // From where the head looks now: the run's own yaw and pitch, or where a `head` step turned
+    // it -- yaw about up, then pitch about the rotated left axis, the same order `Placement`
     // uses, so a snapshot frames things the way the world actually builds them.
-    let orientation = DQuat::from_axis_angle(DVec3::Z, yaw_deg.to_radians())
-        * DQuat::from_axis_angle(DVec3::Y, pitch_deg.to_radians());
+    let orientation = session.head();
     // `SPATIAND_VIEW_HOVER=g` draws that key raised, which is the only way to check the
-    // hover state without a controller in hand.
-    let hovered_keys: Vec<&'static spatiand_shell::keyboard::Key> =
-        match std::env::var("SPATIAND_VIEW_HOVER") {
-            Ok(want) if !want.is_empty() => spatiand_shell::keyboard::layout()
-                .into_iter()
-                .map(|(k, _)| k)
-                .find(|k| k.label == want)
-                .into_iter()
-                .collect(),
+    // hover state without a controller in hand; and the key the room's pointer is on.
+    let key_named = |var: &str| -> Vec<&'static spatiand_shell::keyboard::Key> {
+        match std::env::var(var) {
+            Ok(want) if !want.is_empty() => {
+                spatiand_shell::keyboard::layout().into_iter().map(|(k, _)| k).find(|k| k.label == want).into_iter().collect()
+            }
             _ => Vec::new(),
-        };
+        }
+    };
+    let mut hovered_keys = key_named("SPATIAND_VIEW_HOVER");
+    hovered_keys.extend(session.hover.iter().copied());
     // `SPATIAND_VIEW_PRESS=h` draws that key pressed, the same way.
-    let pressed_keys: Vec<&'static spatiand_shell::keyboard::Key> =
-        match std::env::var("SPATIAND_VIEW_PRESS") {
-            Ok(want) if !want.is_empty() => spatiand_shell::keyboard::layout()
-                .into_iter()
-                .map(|(k, _)| k)
-                .find(|k| k.label == want)
-                .into_iter()
-                .collect(),
-            _ => Vec::new(),
-        };
+    let pressed_keys = key_named("SPATIAND_VIEW_PRESS");
     for key in &hovered_keys {
-        scene.sync_key_cap(
-            &mut renderer,
-            &mut text,
-            &keyboard,
-            key,
-            crate::keyboard_face::Lift::Hover,
-        )?;
+        scene.sync_key_cap(&mut renderer, &mut text, &keyboard, key, crate::keyboard_face::Lift::Hover)?;
     }
     for key in &pressed_keys {
-        scene.sync_key_cap(
-            &mut renderer,
-            &mut text,
-            &keyboard,
-            key,
-            crate::keyboard_face::Lift::Press,
-        )?;
+        scene.sync_key_cap(&mut renderer, &mut text, &keyboard, key, crate::keyboard_face::Lift::Press)?;
     }
-    let shell_ref = &shell;
-    let scene_ref = &scene;
     // A drag still held when the picture is taken: what is dragged, straight ahead, as it
     // would hang from the pointer there.
     let dragged = runtime.state.dragging.then(|| crate::scene::dragged_picture(&mut renderer, &runtime.state));
-    let keyboard_open = keyboard.open;
-    let keyboard_state = &keyboard;
-    let mut pixels = vec![0u8; (width * height * 4) as usize];
-    renderer.with_context(|gl| unsafe {
-        gl.BindFramebuffer(ffi::FRAMEBUFFER, fbo);
-        gl.Disable(ffi::SCISSOR_TEST);
-        gl.Viewport(0, 0, width as i32, height as i32);
-        gl.ClearColor(0.02, 0.02, 0.05, 1.0);
-        gl.Clear(ffi::COLOR_BUFFER_BIT);
-
-        // No flip: the readback below does it, so the PNG comes out the right way up while
-        // the geometry stays in GL's own convention.
-        // Which eye to draw. Left unless asked otherwise -- and being able to ask is the whole
-        // way a stereoscopic surface gets checked without a headset: render both, and the two
-        // pictures either differ in the right way or they do not.
-        let side = match std::env::var("SPATIAND_SNAPSHOT_EYE").as_deref() {
-            Ok("right") => EyeSide::Right,
-            _ => EyeSide::Left,
+    // The room's pointer, where a step aimed it.
+    let pointer = session.ray().map(|ray| {
+        let hit = if shell.menu_is_open() && !shell.wants_text() {
+            let room = Room {
+                state: &mut runtime.state,
+                windows: &mut windows,
+                shell: &mut shell,
+                scene: &mut scene,
+                keyboard: &mut keyboard,
+                renderer: &mut renderer,
+                text: &mut text,
+            };
+            let (on_keys, target) = session.on_menu(&ray, &room);
+            on_keys.or(target.and_then(|(_, hit)| hit))
+        } else {
+            crate::pointer::aim(ray, &windows).hit.map(|(_, hit)| hit)
         };
-        let eye = spatiand_render::eye_for(side, orientation, DVec3::ZERO, &stereo);
-        if let Some(figure) = std::env::var("SPATIAND_FIGURE").ok().and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok()) {
-            crate::assist::show_for_test(figure);
-        }
-        if view != View::Waiting {
-            // Once to see which figure, then, after waiting for its file, to draw it -- where it
-            // is going, beside the assistant's window or in the view, rather than on its way.
-            let fov = (stereo.h_fov_deg, stereo.v_fov_deg());
-            let corner = spatiand_render::pip::Corner::default();
-            scene_ref.avatar_arrive();
-            scene_ref.prepare_avatar(gl, orientation, &[eye], fov, corner, &windows, &figure_prefs.figure_places);
-            scene_ref.settle_avatar(std::time::Duration::from_secs(30));
-            scene_ref.avatar_arrive();
-            scene_ref.prepare_avatar(gl, orientation, &[eye], fov, corner, &windows, &figure_prefs.figure_places);
-            if let Some(stand) = scene_ref.avatar_stand() {
-                log::info!("figure: drawn {:.2} m away, {:.3} m tall, its middle at {:.2?}", stand.middle.length(), stand.tall, stand.middle);
-            }
-        }
-        // The waiting screen is not a place, so it gets the same bare backdrop the DRM backend
-        // gives it. Drawing a world behind it here would make this view a picture of something
-        // that never ships -- and the whole reason for the view is to see what does.
-        if view != View::Waiting {
-            scene_ref.draw_sky(gl, &eye);
-            scene_ref.draw_windows(gl, &eye, &windows);
-            scene_ref.draw_avatar(gl, &eye);
-            if !shell_ref.menu_is_open() {
-                scene_ref.draw_status(gl, &eye, orientation);
-                scene_ref.draw_notice(gl, &eye, orientation);
-            }
-        }
-        if keyboard_open {
-            let focus = windows.iter().find(|w| w.focused);
-            scene_ref.draw_keyboard(
-                gl,
-                &eye,
-                focus.map(|w| &w.placement),
-                focus.map(|w| w.pixels).unwrap_or((16, 9)),
-                orientation,
-                (stereo.h_fov_deg, stereo.v_fov_deg()),
-                keyboard_state,
-                false,
-                &hovered_keys,
-                &pressed_keys,
-            );
-        }
-        scene_ref.draw_menu(gl, &eye, shell_ref, (stereo.h_fov_deg, stereo.v_fov_deg()));
-        // As a session draws it: over a menu, not on the waiting screen.
-        if view != View::Waiting {
-            scene_ref.draw_volume(gl, &eye, orientation);
-        }
-        if let Some(picture) = dragged {
-            let ray = spatiand_render::Ray { origin: eye.position, direction: (orientation * DVec3::X).normalize() };
-            scene_ref.draw_dragged(gl, &eye, &ray, Some(1.6), picture);
-        }
-        if let Some((tex, aspect)) = panel {
-            let (pw, ph) = crate::backend_drm::fit_panel(
-                aspect,
-                stereo.h_fov_deg,
-                stereo.v_fov_deg(),
-                portrait,
-            );
-            let model = crate::backend_drm::head_locked_panel_sized(orientation, pw, ph, portrait);
-            scene_ref.quads().draw(
-                gl,
-                tex,
-                &(eye.view_projection() * model),
-                [1.0; 4],
-                (0.0, 1.0),
-            );
-        }
-
-        gl.ReadPixels(
-            0,
-            0,
-            width as i32,
-            height as i32,
-            ffi::RGBA,
-            ffi::UNSIGNED_BYTE,
-            pixels.as_mut_ptr() as *mut _,
-        );
-        gl.BindFramebuffer(ffi::FRAMEBUFFER, 0);
-    })?;
-
-    // GL reads back bottom row first.
-    let stride = (width * 4) as usize;
-    let mut flipped = vec![0u8; pixels.len()];
-    for y in 0..height as usize {
-        let src = (height as usize - 1 - y) * stride;
-        flipped[y * stride..(y + 1) * stride].copy_from_slice(&pixels[src..src + stride]);
-    }
+        (ray, hit)
+    });
+    let look = Look {
+        orientation,
+        stereo: &stereo,
+        waiting: view == View::Waiting,
+        hovered: &hovered_keys,
+        pressed: &pressed_keys,
+        pointer,
+        dragged,
+        panel,
+        portrait,
+        figure_places: &figure_prefs.figure_places,
+        settle_figure: true,
+    };
+    let flipped = draw_room(&mut renderer, &scene, &shell, &windows, &keyboard, &look)?;
 
     image::save_buffer(&out, &flipped, width, height, image::ColorType::Rgba8)?;
     log::info!("wrote {}", out.display());
@@ -1995,13 +1908,54 @@ fn swipe_on_the_window(state: &mut Spatiand, windows: &[crate::scene::WindowQuad
 /// scroll:dx,dy  thumbs:dy,seconds,hover[,stop]  axisstop  pinch:1.5  key:28  key:ctrl+shift+20  keydown:42  keyup:42  type:hello world  wait:2  pace:0.1  dump:/tmp/a.png  window:<title>
 /// roomup  notice  dictate:/tmp/said.wav  pad:3,1  clipboard  key:rctrl+46
 /// figure:-0.2,-0.4  figure:0.1,0.7,0.8,0.1  figureback  roommenu:1  roommenu:0  wheel:0,120
+/// control:quick  control:a  command:launcher  command:keyboard  head:90,0  view:/tmp/v.png
+/// roomaim:0.5,0.6  roomkey:t  roombubble:0  roomclick
 /// ```
 ///
+/// **The room's own side of a session** -- its menus, the on-screen keyboard, where the head
+/// looks, the room's pointer on them -- is driven by the steps through the functions every room
+/// loop calls, kept as a session keeps it from one step to the next ([`Session`]), and done once
+/// a turn of the steps' pump as a loop does it once a frame: what the shell says handled (a menu
+/// pinned where the head looks as it opens, `Scene::anchor_menu`, or let go of), the scene shown
+/// the shell (`Scene::sync_apps`, which lets go of a menu that closed without a word), the pointer
+/// told whether a menu has it (`PointerState::menu`). Each logs what it did (`control: ...`,
+/// `menu: ...`, `roomclick: ...`).
+///
+/// `control:<button>` is a controller's button as every loop maps it (`input_map::intent_for`):
+/// `quick` (the `⋯` button, the launcher), `steam` (the settings), `a`, `b`, `x`, `y`, `up`,
+/// `down`, `left`, `right`. `command:<action>` is a layout's Spatiand action from the table every
+/// loop has (`controls::command_effect`) -- what a Mac's gesture or key is bound to: `launcher`,
+/// `hud`, `keyboard` (the on-screen keyboard up or away), `switcher`, `recentre`, ... An
+/// application chosen in the launcher is logged (`menu: the launcher starts ...`), not started.
+///
+/// `head:yaw[,pitch]` turns the head to look `yaw` degrees round to the left and `pitch` down, as
+/// `SPATIAND_SNAPSHOT_YAW` and `_PITCH` do for the whole run: a menu opened after it opens there.
+/// `view:/tmp/v.png` writes the room as the left eye sees it then, the same picture the run ends
+/// with -- windows, the keyboard, an open menu and the room's pointer on it -- and logs where an
+/// open menu's middle is in it (`view: ... its middle at 0.500, 0.500 of the view`).
+///
+/// `roomaim:u,v` aims the room's pointer through `u,v` of the view (fractions from its top left),
+/// as a thumb on a pad or a trackpad aims it; `roomkey:t` at the middle of that key of the
+/// on-screen keyboard (its label: `t`, `shift`, `back`, `enter`, `esc`, `space`), and
+/// `roombubble:n` at the middle of the launcher's bubble `n`, where each is drawn now. Aimed, it
+/// is moved as a loop moves it: with a menu of the room's open, onto the menu -- the bubble or
+/// row under it is the one chosen, and while the launcher is open the keyboard is asked first
+/// (`input_map::keyboard_takes_pointer`) -- and with none, onto a window (`PointerState::motion`).
+/// It stays aimed the same way relative to the head as the head turns, as a thumb resting on a pad
+/// does. `roomclick` is the pad's click, a trackpad's or R2 where it is: a key of the keyboard
+/// under the launcher (`input_map::press_keyboard_in_launcher`), a bubble or a row (A), the
+/// launcher's sky (B), or a window's left button. Each logs what the pointer is on, and what the
+/// launcher shows after (`roomclick: ... the launcher's filter is "t"`).
+///
 /// `roommenu:1` puts the room's own pointer on the chosen window where the pointer last was (a
-/// ray, as a session's) and then opens a menu of the room's over it, as every room loop says it
-/// (`PointerState::menu`); `roommenu:0` closes it. `wheel:dx,dy` is a scroll as those loops send
-/// one, through the same pointer: to the window the pointer is on, and to none while the menu is
-/// open. Each logs what has the pointer (`roommenu: ...`, `wheel: ...`).
+/// ray, as a session's) and then opens a menu of the room's over it -- the settings, as `STEAM`
+/// opens them -- and the pointer is told as every room loop tells it (`PointerState::menu`);
+/// `roommenu:0` closes it. `wheel:dx,dy` is a scroll as those loops send one (`dy` 15 a notch, a
+/// wheel turned down above zero): with a menu of the room's open it moves the menu a row for each
+/// notch and a half, as the Mac's and the Beam Pro's loop has a wheel or a trackpad's two fingers
+/// do (`input_map::wheel_in_menu`), and through the same pointer it goes to the window the pointer
+/// is on, and to none while the menu is open. Each logs what has the pointer (`roommenu: ...`,
+/// `wheel: ...`).
 ///
 /// `clipboard` reads the room's clipboard as a pasting window would and logs it
 /// (`clipboard: held ...`, then `clipboard: text ...`), as the control socket's `clipboard`
@@ -2091,10 +2045,24 @@ enum Scripted {
     /// `figureback`: a double press on the figure where it stands, which puts it back.
     FigureBack,
     /// `roommenu:1` / `roommenu:0`: a menu of the room's own opened over the chosen window with
-    /// the room's pointer on it, or closed again. See [`room_menu`].
+    /// the room's pointer on it, or closed again. See [`Session::room_menu`].
     RoomMenu(bool),
-    /// `wheel:dx,dy`: a scroll through the room's pointer, as a session's loop sends it.
+    /// `wheel:dx,dy`: a scroll as a session's loop takes it: an open menu turned, and through
+    /// the room's pointer to a window. See [`Session::wheel`].
     Wheel(f64, f64),
+    /// `control:<button>`: a controller's button, as every loop maps it. See [`Session::control`].
+    Control(spatiand_input::Control),
+    /// `command:<action>`: a layout's Spatiand action. See [`Session::command`].
+    Command(spatiand_mapper::output::Command),
+    /// `head:yaw[,pitch]`: where the head looks from now on, degrees round to the left and down.
+    Head(f64, f64),
+    /// `view:<path>`: the room as the left eye sees it now. See [`Session::view`].
+    View(String),
+    /// `roomaim:u,v`, `roomkey:<label>`, `roombubble:<n>`: the room's pointer aimed. See
+    /// [`Session::aim`].
+    RoomAim(Aimed),
+    /// `roomclick`: the pointer's press where it is aimed. See [`Session::point`].
+    RoomClick,
     /// `raydown:u,v`, `raymove:u,v`, `rayup:u,v`: the room's own pointer aimed by a ray at `u,v`
     /// of the chosen window -- fractions of it, in its own plane, so below 0 or beyond 1 is that
     /// far past its edge -- and its left button pressed, nothing, or let go of there. Through
@@ -2178,6 +2146,31 @@ fn scripted_steps() -> Vec<Scripted> {
                 ("figureback", []) => Scripted::FigureBack,
                 ("roommenu", [open]) => Scripted::RoomMenu(*open != 0.0),
                 ("wheel", [dx, dy]) => Scripted::Wheel(*dx, *dy),
+                ("control", _) => {
+                    // By the name the code gives it (`Quick`, `A`, `Up`), in any case.
+                    let wanted = rest.trim();
+                    match spatiand_input::Control::ALL.into_iter().find(|c| format!("{c:?}").eq_ignore_ascii_case(wanted)) {
+                        Some(control) => Scripted::Control(control),
+                        None => {
+                            log::warn!("SPATIAND_STEPS: no button {wanted:?} (quick, steam, a, b, up, ...)");
+                            return None;
+                        }
+                    }
+                }
+                ("command", _) => match serde_json::from_value(serde_json::Value::String(rest.trim().to_string())) {
+                    Ok(command) => Scripted::Command(command),
+                    Err(_) => {
+                        log::warn!("SPATIAND_STEPS: no command {rest:?} (launcher, hud, keyboard, switcher, ...)");
+                        return None;
+                    }
+                },
+                ("head", [yaw]) => Scripted::Head(*yaw, 0.0),
+                ("head", [yaw, pitch]) => Scripted::Head(*yaw, *pitch),
+                ("view", _) => Scripted::View(rest.to_string()),
+                ("roomaim", [u, v]) => Scripted::RoomAim(Aimed::View(*u, *v)),
+                ("roomkey", _) if !rest.is_empty() => Scripted::RoomAim(Aimed::Key(rest.to_string())),
+                ("roombubble", [n]) => Scripted::RoomAim(Aimed::Bubble(*n as usize)),
+                ("roomclick", []) => Scripted::RoomClick,
                 ("raydown", [u, v]) => Scripted::Ray(*u, *v, Some(true)),
                 ("raymove", [u, v]) => Scripted::Ray(*u, *v, None),
                 ("rayup", [u, v]) => Scripted::Ray(*u, *v, Some(false)),
@@ -2280,55 +2273,711 @@ fn pointer_is_on(state: &Spatiand) -> Option<String> {
     Some(window.and_then(|w| state.title_of(w)).unwrap_or_else(|| "a surface that is no window's own".into()))
 }
 
-/// `roommenu:1`: the room's pointer put on the chosen window at `at` by a ray, as a session
-/// aims it, and a menu of the room's own opened over it; `roommenu:0`: the menu closed. What a
-/// room loop does once a frame (`PointerState::menu`), here once a step, and what has the
-/// pointer before and after logged: the window must not have it while the menu is open, and
-/// must have it again after.
-fn room_menu(state: &mut Spatiand, windows: &[crate::scene::WindowQuad], at: (f64, f64), open: bool) {
-    use glam::DVec3;
-    SESSION_POINTER.with(|pointers| {
-        let pointers = &mut *pointers.borrow_mut();
+/// A ray from the middle of the room to `at` of the chosen window (fractions of it), found by
+/// stepping towards the place, the window being curved -- as `shaky_clicks` finds its own.
+fn ray_to_window(state: &Spatiand, windows: &[crate::scene::WindowQuad], at: (f64, f64)) -> Option<spatiand_render::Ray> {
+    let window = chosen_window(state, windows)?;
+    let wanted = (at.0 * window.pixels.0 as f64 + window.origin.0 as f64, at.1 * window.pixels.1 as f64 + window.origin.1 as f64);
+    let ahead = window.placement.position().normalize();
+    let right = ahead.cross(DVec3::Z).normalize();
+    let up = right.cross(ahead);
+    let ray = |by: (f64, f64)| spatiand_render::Ray { origin: DVec3::ZERO, direction: (ahead + right * by.0.tan() - up * by.1.tan()).normalize() };
+    let per_pixel = window.placement.width / window.pixels.0.max(1) as f64 / window.placement.radius.max(0.1);
+    let mut by = (0.0, 0.0);
+    for _ in 0..12 {
+        let aim = crate::pointer::aim(ray(by), windows);
+        let now = aim.hit.and_then(|(index, hit)| {
+            let quad = windows.get(index)?;
+            let p = crate::pointer::surface_position(&hit, quad.pixels, &quad.placement)?;
+            Some((p.x + quad.origin.0 as f64, p.y + quad.origin.1 as f64))
+        });
+        let Some(now) = now else { break };
+        by = (by.0 + (wanted.0 - now.0) * per_pixel, by.1 + (wanted.1 - now.1) * per_pixel);
+    }
+    Some(ray(by))
+}
+
+/// Where a step aims the room's pointer: through a place in the view, at a key of the on-screen
+/// keyboard by its label, or at a bubble of the launcher by its index.
+#[derive(Debug, Clone, PartialEq)]
+enum Aimed {
+    View(f64, f64),
+    Key(String),
+    Bubble(usize),
+}
+
+/// What a step of the room's own side works with, lent by [`run`] for the step.
+struct Room<'a> {
+    state: &'a mut Spatiand,
+    windows: &'a mut Vec<crate::scene::WindowQuad>,
+    shell: &'a mut Shell,
+    scene: &'a mut Scene,
+    keyboard: &'a mut spatiand_shell::Keyboard,
+    renderer: &'a mut GlesRenderer,
+    text: &'a mut TextRenderer,
+}
+
+/// The room's own side of a session as the steps keep it from one to the next: where the head
+/// looks, what a press chose, the keys the pointer is on and struck, the wheel's turn short of a
+/// row -- each what a session's loop keeps from one frame to the next. Everything done with it
+/// goes through the functions every room loop calls; see [`scripted_steps`].
+struct Session {
+    /// Where the head looks: degrees round to the left, and down.
+    yaw: f64,
+    pitch: f64,
+    stereo: StereoConfig,
+    /// The way the room's pointer is aimed, relative to the head -- as a thumb resting on a pad
+    /// aims it, turning with the head -- once a step has aimed it.
+    aimed: Option<DVec3>,
+    /// What a press chose, said at the next turn, as a loop's `pointed_events`.
+    pointed: Vec<spatiand_shell::ShellEvent>,
+    /// The key of the keyboard the pointer is over, and keys struck a moment ago.
+    hover: Vec<&'static spatiand_shell::keyboard::Key>,
+    struck: Vec<(&'static spatiand_shell::keyboard::Key, std::time::Instant)>,
+    /// The wheel's turn short of a row (`input_map::wheel_in_menu`).
+    menu_wheel: f32,
+    /// The keyboard brought up by a menu that asks for text, to be put away after.
+    keyboard_for_shell: bool,
+    started: std::time::Instant,
+}
+
+/// How long a struck key is drawn down, as in the loops.
+const PRESS_SHOWN: std::time::Duration = std::time::Duration::from_millis(130);
+
+impl Session {
+    fn new(yaw: f64, pitch: f64, stereo: StereoConfig) -> Self {
+        Session {
+            yaw,
+            pitch,
+            stereo,
+            aimed: None,
+            pointed: Vec::new(),
+            hover: Vec::new(),
+            struck: Vec::new(),
+            menu_wheel: 0.0,
+            keyboard_for_shell: false,
+            started: std::time::Instant::now(),
+        }
+    }
+
+    /// The head, as `SPATIAND_SNAPSHOT_YAW` and `_PITCH` make it: yaw about up, then pitch.
+    fn head(&self) -> DQuat {
+        DQuat::from_axis_angle(DVec3::Z, self.yaw.to_radians()) * DQuat::from_axis_angle(DVec3::Y, self.pitch.to_radians())
+    }
+
+    fn fov(&self) -> (f64, f64) {
+        (self.stereo.h_fov_deg, self.stereo.v_fov_deg())
+    }
+
+    /// The milliseconds a loop stamps its events with; after `ray_step`'s and `roommenu`'s
+    /// fixed ones, so time only goes on.
+    fn time_ms(&self) -> u32 {
+        200_000 + self.started.elapsed().as_millis() as u32
+    }
+
+    /// The room's pointer now: from between the eyes, as the loops cast it, the way it is aimed.
+    fn ray(&self) -> Option<spatiand_render::Ray> {
+        let head = self.head();
+        self.aimed.map(|local| spatiand_render::Ray { origin: crate::scene::eye_centre(head, &self.stereo), direction: (head * local).normalize() })
+    }
+
+    /// One turn of a session's loop, for the parts the steps drive: what a press chose said to
+    /// the room, the keyboard for a menu that asks for text, the scene shown the shell -- which
+    /// lets go of a menu that closed without a word (`Scene::sync_apps`, `MenuAnchor::follow`) --
+    /// and the pointer told whether a menu has it (`PointerState::menu`).
+    fn frame(&mut self, room: &mut Room) -> Result<(), String> {
+        for event in std::mem::take(&mut self.pointed) {
+            self.said(event, room);
+        }
+        if room.shell.wants_text() && !room.keyboard.open {
+            room.keyboard.open = true;
+            self.keyboard_for_shell = true;
+        } else if !room.shell.wants_text() && self.keyboard_for_shell {
+            room.keyboard.open = false;
+            self.keyboard_for_shell = false;
+        }
+        let ppd = TextRenderer::px_per_degree(self.stereo.per_eye.0, self.stereo.h_fov_deg);
+        if room.keyboard.open {
+            room.scene.sync_keyboard(room.renderer, room.text, room.keyboard, ppd)?;
+        }
+        room.scene.sync_apps(room.renderer, room.text, room.shell, ppd)?;
+        room.scene.set_compact_card(false);
+        let model = crate::menu::model(room.shell);
+        room.scene.sync_menu(room.renderer, room.text, model.as_ref(), ppd, self.fov())?;
+        let time = self.time_ms();
+        SESSION_POINTER.with(|p| p.borrow_mut().menu(room.state, room.shell.menu_is_open(), room.windows, time));
+        self.struck.retain(|(_, at)| at.elapsed() < PRESS_SHOWN);
+        Ok(())
+    }
+
+    /// What the shell says, as every room loop takes it: a menu opening is pinned where the head
+    /// looks (`Scene::anchor_menu`), and one closing is let go of. What was chosen is logged,
+    /// not done: the snapshot room starts nothing.
+    fn said(&mut self, event: spatiand_shell::ShellEvent, room: &mut Room) {
+        use spatiand_shell::{HudAction, Mode, ShellEvent};
+        match event {
+            ShellEvent::ModeChanged(mode) => {
+                if mode == Mode::Launcher {
+                    crate::own::adopt(room.shell);
+                }
+                if mode == Mode::World {
+                    room.scene.forget_anchor();
+                } else {
+                    room.scene.anchor_menu(mode, self.head());
+                }
+                log::info!("menu: the shell is in {mode:?}, the head at yaw {}, pitch {}", self.yaw, self.pitch);
+            }
+            ShellEvent::Hud(HudAction::ToggleKeyboard) => {
+                room.keyboard.open = !room.keyboard.open;
+                log::info!("menu: the keyboard {}", if room.keyboard.open { "is up" } else { "is put away" });
+            }
+            ShellEvent::Launch(app) | ShellEvent::LaunchOwn(app) => log::info!("menu: the launcher starts {:?} (not started here)", app.name),
+            other => log::info!("menu: the shell asks {other:?} (not done here)"),
+        }
+    }
+
+    /// The steps that drive the room's own side.
+    fn act(&mut self, step: &Scripted, room: &mut Room, at: (f64, f64)) -> Result<(), Box<dyn std::error::Error>> {
+        log::info!("step: {step:?}");
+        match step {
+            Scripted::Control(control) => self.control(*control, room),
+            Scripted::Command(command) => self.command(*command, room),
+            Scripted::Head(yaw, pitch) => {
+                (self.yaw, self.pitch) = (*yaw, *pitch);
+                // Where a window opens is where the head looks, as a session refreshes it.
+                room.state.spawn_yaw = yaw.to_radians();
+                room.state.pip_head = Some((self.head(), crate::pip::view_of(&self.stereo)));
+                log::info!("head: looking {yaw} degrees round, {pitch} down");
+            }
+            Scripted::View(path) => self.view(path, room)?,
+            Scripted::RoomAim(aimed) => self.aim(aimed, room),
+            Scripted::RoomClick => self.point(true, room),
+            Scripted::Wheel(dx, dy) => self.wheel(*dx, *dy, room),
+            Scripted::RoomMenu(open) => self.room_menu(*open, at, room),
+            _ => {}
+        }
+        // Said at once, as a loop says in the same frame what its buttons asked.
+        self.frame(room)?;
+        Ok(())
+    }
+
+    /// A controller's button, as every room loop maps it (`input_map::intent_for`).
+    fn control(&mut self, control: spatiand_input::Control, room: &mut Room) {
+        let Some(intent) = crate::input_map::intent_for(control) else {
+            log::warn!("control: {control:?} means nothing to the room");
+            return;
+        };
+        let event = room.shell.handle(intent);
+        log::info!("control: {control:?} is {intent:?}; the shell says {event:?}");
+        if let Some(event) = event {
+            self.said(event, room);
+        }
+    }
+
+    /// A layout's Spatiand action, from the table every room loop has (`controls::command_effect`).
+    fn command(&mut self, command: spatiand_mapper::output::Command, room: &mut Room) {
+        use crate::controls::Effect;
+        let effect = crate::controls::command_effect(command, room.state.layout.focused_id());
+        log::info!("command: {command:?} is {effect:?}");
+        let intent = match effect {
+            Effect::Intent(intent) => Some(intent),
+            Effect::Event(event) => {
+                self.said(event, room);
+                None
+            }
+            Effect::Keyboard => {
+                room.keyboard.open = !room.keyboard.open;
+                log::info!("command: the keyboard {}", if room.keyboard.open { "is up" } else { "is put away" });
+                None
+            }
+            Effect::Switcher => {
+                room.shell.set_windows(crate::remote::with_offered(room.state.open_windows()));
+                Some(Intent::ToggleSwitcher)
+            }
+            _ => None,
+        };
+        if let Some(event) = intent.and_then(|i| room.shell.handle(i)) {
+            self.said(event, room);
+        }
+    }
+
+    /// What the ray is on while a menu of the room's own has the pointer, as the Mac's and the
+    /// Beam Pro's loop asks it: the keyboard first while the launcher is open
+    /// (`input_map::keyboard_takes_pointer`, `Scene::keyboard_quad`), then the menu
+    /// (`Scene::menu_target`).
+    #[allow(clippy::type_complexity)]
+    fn on_menu(
+        &self,
+        ray: &spatiand_render::Ray,
+        room: &Room,
+    ) -> (Option<spatiand_render::ray::Hit>, Option<(crate::scene::MenuTarget, Option<spatiand_render::ray::Hit>)>) {
+        let search_keys = crate::input_map::keyboard_takes_pointer(room.shell, room.keyboard)
+            .then(|| room.scene.keyboard_quad(room.windows, self.head(), self.fov(), room.keyboard.scale));
+        let on_keys = search_keys.as_ref().and_then(|q| spatiand_render::intersect_quad(ray, q));
+        let target = match on_keys {
+            Some(_) => None,
+            None => room.scene.menu_target(room.shell, ray, self.fov()),
+        };
+        (on_keys, target)
+    }
+
+    /// The room's pointer aimed by a step, and moved there.
+    fn aim(&mut self, aimed: &Aimed, room: &mut Room) {
+        let head = self.head();
+        let origin = crate::scene::eye_centre(head, &self.stereo);
+        let towards = match aimed {
+            Aimed::View(u, v) => {
+                // Through that place of the left eye's picture, as `view` draws it.
+                let eye = spatiand_render::eye_for(EyeSide::Left, head, DVec3::ZERO, &self.stereo);
+                let inverse = eye.view_projection().as_dmat4().inverse();
+                let (x, y) = (2.0 * u - 1.0, 1.0 - 2.0 * v);
+                let far = inverse * glam::DVec4::new(x, y, 1.0, 1.0);
+                let near = inverse * glam::DVec4::new(x, y, -1.0, 1.0);
+                let (near, far) = (near.truncate() / near.w, far.truncate() / far.w);
+                // A point along that line far off, so that it is the same place from between the eyes.
+                Some(near + (far - near).normalize() * 50.0)
+            }
+            Aimed::Key(label) => {
+                let quad = room.scene.keyboard_quad(room.windows, head, self.fov(), room.keyboard.scale);
+                let key = spatiand_shell::keyboard::layout().into_iter().find(|(k, _)| k.label == *label);
+                match (room.keyboard.open, key) {
+                    (false, _) => {
+                        log::warn!("roomkey: the keyboard is not up");
+                        None
+                    }
+                    (_, None) => {
+                        log::warn!("roomkey: no key {label:?}");
+                        None
+                    }
+                    (true, Some((_, rect))) => {
+                        let (fw, fh) = spatiand_shell::keyboard::face_fraction();
+                        let (u, v) = ((1.0 - fw) * 0.5 + rect.u * fw, (1.0 - fh) * 0.5 + rect.v * fh);
+                        Some(quad.centre + quad.orientation * DVec3::new(0.0, (0.5 - u) * quad.width, (0.5 - v) * quad.height))
+                    }
+                }
+            }
+            Aimed::Bubble(n) => {
+                let centre = room.scene.bubble_centre(room.shell, *n);
+                if centre.is_none() {
+                    log::warn!("roombubble: no bubble {n} on the page on show");
+                }
+                centre
+            }
+        };
+        let Some(towards) = towards else { return };
+        self.aimed = Some(head.inverse() * (towards - origin).normalize());
+        self.point(false, room);
+    }
+
+    /// The pointer where it is aimed this turn, pressed if `press`, as the loops move it and
+    /// press it: on an open menu of the room's own (not one that asks for text, whose pointer is
+    /// the keyboard's in the room), its bubble or row chosen by a pointer that moved, or the
+    /// key under it raised; a press there a key of the keyboard
+    /// (`input_map::press_keyboard_in_launcher`), A on a row or bubble, B on the launcher's sky.
+    /// With no menu open, a window's (`PointerState::motion`, and its left button).
+    fn point(&mut self, press: bool, room: &mut Room) {
+        use crate::scene::MenuTarget;
+        let Some(ray) = self.ray() else {
+            log::warn!("roomclick: the room's pointer has not been aimed");
+            return;
+        };
+        let time = self.time_ms();
+        let what = if press { "roomclick" } else { "roomaim" };
+        if room.shell.menu_is_open() && !room.shell.wants_text() {
+            let ray = SESSION_POINTER.with(|p| p.borrow_mut().menu_ray(ray, press, time));
+            let (on_keys, target) = self.on_menu(&ray, room);
+            // An aim is a pointer that moved: the row or bubble under it is chosen.
+            if !press {
+                if let Some((MenuTarget::Row(index), _)) = target {
+                    room.shell.point(index);
+                }
+            }
+            self.hover.clear();
+            let key = on_keys.and_then(|hit| match room.keyboard.target_at(hit.u, hit.v) {
+                Some(spatiand_shell::keyboard::Target::Key(key)) => Some(key),
+                _ => None,
+            });
+            self.hover.extend(key);
+            let on = match (on_keys, target) {
+                (Some(_), _) => match key {
+                    Some(key) => format!("the key {:?} of the on-screen keyboard", key.label),
+                    None => "the on-screen keyboard, on no key".to_string(),
+                },
+                (None, Some((MenuTarget::Row(index), _))) => format!("the menu's row or bubble {index}"),
+                (None, Some((MenuTarget::Back, _))) => "the menu's way back (the launcher's sky, a card's title)".to_string(),
+                (None, None) => "nothing of the menu".to_string(),
+            };
+            if press {
+                if let Some(hit) = on_keys {
+                    match crate::input_map::press_keyboard_in_launcher(room.shell, room.keyboard, hit.u, hit.v, &mut self.pointed) {
+                        Some(key) => {
+                            self.struck.retain(|(k, _)| k.code != key.code);
+                            self.struck.push((key, std::time::Instant::now()));
+                        }
+                        None => log::info!("{what}: that does nothing while the launcher is open"),
+                    }
+                } else if let Some((target, _)) = target {
+                    if let MenuTarget::Row(index) = target {
+                        room.shell.point(index);
+                    }
+                    let intent = match target {
+                        MenuTarget::Row(_) => Intent::Accept,
+                        MenuTarget::Back => Intent::Back,
+                    };
+                    self.pointed.extend(room.shell.handle(intent));
+                }
+            }
+            log::info!("{what}: on {on}; {}", launcher_now(room.shell));
+        } else {
+            let aim = crate::pointer::aim(ray, room.windows);
+            let on = aim
+                .hit
+                .and_then(|(index, _)| room.windows.get(index))
+                .and_then(|quad| room.state.title_of(&quad.window))
+                .map_or_else(|| "no window".to_string(), |title| format!("{title:?}"));
+            SESSION_POINTER.with(|p| {
+                let p = &mut *p.borrow_mut();
+                p.motion(room.state, &aim, room.windows, time);
+                if press {
+                    p.button(room.state, crate::pointer::BTN_LEFT, true, time);
+                    p.button(room.state, crate::pointer::BTN_LEFT, false, time + 90);
+                }
+            });
+            log::info!("{what}: no menu of the room's is open; the ray is on {on}, and the seat's pointer on {}", pointer_is_on(room.state).unwrap_or_else(|| "no window".into()));
+        }
+    }
+
+    /// `wheel:dx,dy`: with a menu of the room's open, the menu turned a row for each notch and a
+    /// half (`input_map::wheel_in_menu`), as the Mac's and the Beam Pro's loop turns it with a
+    /// wheel or a trackpad's two fingers; and the scroll through the room's pointer
+    /// (`PointerState::scroll`), which reaches no window while a menu is open.
+    fn wheel(&mut self, dx: f64, dy: f64, room: &mut Room) {
+        let before = room.shell.menu_cursor();
+        let mut events = Vec::new();
+        let rows = crate::input_map::wheel_in_menu(room.shell, &mut self.menu_wheel, (-dy / 15.0) as f32, &mut events);
+        for event in events {
+            self.said(event, room);
+        }
+        let on = pointer_is_on(room.state);
+        let time = self.time_ms();
+        let hear = SESSION_POINTER.with(|p| {
+            let p = &mut *p.borrow_mut();
+            p.scroll(room.state, dx, dy, time);
+            p.windows_hear()
+        });
+        let menu = if room.shell.menu_is_open() {
+            format!("turned the open menu {rows} row(s), its cursor {before:?} -> {:?}; {}", room.shell.menu_cursor(), launcher_now(room.shell))
+        } else {
+            "no menu of the room's is open".to_string()
+        };
+        log::info!(
+            "wheel: {dx},{dy}: {menu}; {}",
+            match (hear, on) {
+                (false, _) => "to no window: a menu of the room's is open".to_string(),
+                (true, Some(title)) => format!("to {title:?}"),
+                (true, None) => "to nothing: the pointer is on no window".to_string(),
+            }
+        );
+    }
+
+    /// `roommenu:1`: the room's pointer put on the chosen window at `at` by a ray, as a session
+    /// aims it, and the settings opened over it as `STEAM` opens them; `roommenu:0`: closed. What
+    /// has the pointer before and after logged: the window must not have it while the menu is
+    /// open, and must have it again after.
+    fn room_menu(&mut self, open: bool, at: (f64, f64), room: &mut Room) {
+        let before = pointer_is_on(room.state);
         if open {
-            let Some(window) = chosen_window(state, windows) else {
+            let Some(ray) = ray_to_window(room.state, room.windows, at) else {
                 log::warn!("roommenu: no window to have the pointer on");
                 return;
             };
-            // As `shaky_clicks` finds its ray: stepped towards the place, the window being curved.
-            let wanted = (at.0 * window.pixels.0 as f64 + window.origin.0 as f64, at.1 * window.pixels.1 as f64 + window.origin.1 as f64);
-            let ahead = window.placement.position().normalize();
-            let right = ahead.cross(DVec3::Z).normalize();
-            let up = right.cross(ahead);
-            let ray = |by: (f64, f64)| spatiand_render::Ray {
-                origin: DVec3::ZERO,
-                direction: (ahead + right * by.0.tan() - up * by.1.tan()).normalize(),
-            };
-            let per_pixel = window.placement.width / window.pixels.0.max(1) as f64 / window.placement.radius.max(0.1);
-            let mut by = (0.0, 0.0);
-            for _ in 0..12 {
-                let aim = crate::pointer::aim(ray(by), windows);
-                let now = aim.hit.and_then(|(index, hit)| {
-                    let quad = windows.get(index)?;
-                    let p = crate::pointer::surface_position(&hit, quad.pixels, &quad.placement)?;
-                    Some((p.x + quad.origin.0 as f64, p.y + quad.origin.1 as f64))
-                });
-                let Some(now) = now else { break };
-                by = (by.0 + (wanted.0 - now.0) * per_pixel, by.1 + (wanted.1 - now.1) * per_pixel);
+            let aim = crate::pointer::aim(ray, room.windows);
+            let time = self.time_ms();
+            SESSION_POINTER.with(|p| p.borrow_mut().motion(room.state, &aim, room.windows, time));
+            if !room.shell.menu_is_open() {
+                self.control(spatiand_input::Control::Steam, room);
             }
-            let aim = crate::pointer::aim(ray(by), windows);
-            pointers.motion(state, &aim, windows, 100);
+        } else {
+            // Backed out of as B does, to the world.
+            for _ in 0..8 {
+                if !room.shell.menu_is_open() {
+                    break;
+                }
+                if let Some(event) = room.shell.handle(Intent::Back) {
+                    self.said(event, room);
+                }
+            }
         }
-        let before = pointer_is_on(state);
-        pointers.menu(state, open, windows, 120);
-        let after = pointer_is_on(state);
+        let on = pointer_is_on(room.state);
+        let time = self.time_ms();
+        SESSION_POINTER.with(|p| p.borrow_mut().menu(room.state, room.shell.menu_is_open(), room.windows, time));
+        let after = pointer_is_on(room.state);
         let name = |on: &Option<String>| on.as_ref().map(|t| format!("{t:?}")).unwrap_or_else(|| "no window".into());
         log::info!(
             "roommenu: {}; the pointer was on {}, and is on {}",
             if open { "opened" } else { "closed" },
-            name(&before),
+            name(if open { &on } else { &before }),
             name(&after)
         );
-    });
+    }
+
+    /// `view:<path>`: the room as the left eye sees it now, drawn as the run's last picture is,
+    /// with the room's pointer where it is aimed; and where an open menu's middle is in it.
+    fn view(&mut self, path: &str, room: &mut Room) -> Result<(), Box<dyn std::error::Error>> {
+        let ppd = TextRenderer::px_per_degree(self.stereo.per_eye.0, self.stereo.h_fov_deg);
+        name_windows(room.renderer, room.text, room.scene, room.state, room.windows, ppd);
+        let pressed: Vec<&'static spatiand_shell::keyboard::Key> = self.struck.iter().map(|(k, _)| *k).collect();
+        if room.keyboard.open {
+            room.scene.sync_keyboard(room.renderer, room.text, room.keyboard, ppd)?;
+            for (key, lift) in self.hover.iter().map(|k| (*k, crate::keyboard_face::Lift::Hover)).chain(pressed.iter().map(|k| (*k, crate::keyboard_face::Lift::Press))) {
+                room.scene.sync_key_cap(room.renderer, room.text, room.keyboard, key, lift)?;
+            }
+        }
+        let battery = crate::low_battery::look_with(snapshot_battery());
+        room.scene.sync_status(room.renderer, room.text, &crate::status::line_with(battery), crate::low_battery::is_low(battery), ppd)?;
+        let head = self.head();
+        let ray = self.ray();
+        // Where the pointer lands, as the loops draw it: on the menu or the keyboard while a menu
+        // has it, else on a window.
+        let hit = ray.and_then(|ray| {
+            if room.shell.menu_is_open() && !room.shell.wants_text() {
+                let (on_keys, target) = self.on_menu(&ray, room);
+                on_keys.or(target.and_then(|(_, hit)| hit))
+            } else {
+                crate::pointer::aim(ray, room.windows).hit.map(|(_, hit)| hit)
+            }
+        });
+        let figure_places = crate::prefs::Prefs::load().figure_places;
+        let look = Look {
+            orientation: head,
+            stereo: &self.stereo,
+            waiting: false,
+            hovered: &self.hover,
+            pressed: &pressed,
+            pointer: ray.map(|ray| (ray, hit)),
+            dragged: None,
+            panel: None,
+            portrait: false,
+            figure_places: &figure_places,
+            settle_figure: false,
+        };
+        let pixels = draw_room(room.renderer, room.scene, room.shell, room.windows, room.keyboard, &look)?;
+        let (w, h) = self.stereo.per_eye;
+        image::save_buffer(path, &pixels, w, h, image::ColorType::Rgba8)?;
+        let eye = spatiand_render::eye_for(EyeSide::Left, head, DVec3::ZERO, &self.stereo);
+        let menu = if room.shell.menu_is_open() {
+            let c = eye.view_projection().as_dmat4() * room.scene.menu_middle().extend(1.0);
+            let (u, v) = ((c.x / c.w + 1.0) * 0.5, (1.0 - c.y / c.w) * 0.5);
+            let (yaw, pitch) = room.scene.menu_anchor().direction();
+            format!(
+                "the {:?} menu pinned at yaw {:.1}, pitch {:.1} up, its middle at {u:.3}, {v:.3} of the view{}; {}",
+                room.shell.mode(),
+                yaw.to_degrees(),
+                pitch.to_degrees(),
+                if c.w <= 0.0 { " (behind the head)" } else { "" },
+                launcher_now(room.shell)
+            )
+        } else {
+            "no menu open".to_string()
+        };
+        let placed: Vec<String> = room
+            .windows
+            .iter()
+            .map(|w| format!("{:?} at yaw {:.1}, pitch {:.1}{}", room.state.title_of(&w.window).unwrap_or_default(), w.placement.yaw.to_degrees(), w.placement.pitch.to_degrees(), if w.focused { " (focused)" } else { "" }))
+            .collect();
+        log::info!(
+            "view: {path}, the head at yaw {}, pitch {} down: {menu}; the keyboard {}; windows: {}",
+            self.yaw,
+            self.pitch,
+            if room.keyboard.open { "up" } else { "away" },
+            placed.join("; ")
+        );
+        Ok(())
+    }
+}
+
+/// What the launcher shows, for the log: what was typed, and the bubbles.
+fn launcher_now(shell: &Shell) -> String {
+    if shell.mode() != spatiand_shell::Mode::Launcher {
+        return format!("the shell is in {:?}", shell.mode());
+    }
+    let launcher = shell.launcher();
+    let names: Vec<String> = launcher.bubbles().into_iter().map(|(name, _)| name).collect();
+    format!(
+        "the launcher's filter is {:?}, {} bubble(s) [{}], the cursor on {} (page {} of {})",
+        launcher.query(),
+        names.len(),
+        names.join(", "),
+        launcher.cursor(),
+        launcher.page() + 1,
+        launcher.pages()
+    )
+}
+
+/// Each window's title and icon made into pictures for its bar, as a session makes them.
+fn name_windows(
+    renderer: &mut GlesRenderer,
+    text: &mut TextRenderer,
+    scene: &mut Scene,
+    state: &Spatiand,
+    windows: &mut [crate::scene::WindowQuad],
+    ppd: f32,
+) {
+    for quad in windows.iter_mut() {
+        let title = state.display_title(&quad.window);
+        quad.title = scene.title_texture(renderer, text, &title, ppd);
+        if let Some(app_id) = state.app_id_of(&quad.window) {
+            quad.icon = scene.window_icon(renderer, &app_id);
+        }
+    }
+}
+
+/// What a picture of the room is drawn with, besides the room itself.
+struct Look<'a> {
+    orientation: DQuat,
+    stereo: &'a StereoConfig,
+    /// The waiting screen, which is not a place: nothing of the room behind it.
+    waiting: bool,
+    hovered: &'a [&'static spatiand_shell::keyboard::Key],
+    pressed: &'a [&'static spatiand_shell::keyboard::Key],
+    /// The room's pointer: its ray, and where it lands.
+    pointer: Option<(spatiand_render::Ray, Option<spatiand_render::ray::Hit>)>,
+    /// What is being dragged, hanging from a pointer straight ahead.
+    dragged: Option<Option<(u32, (u32, u32))>>,
+    /// A head-locked panel: its texture and its aspect.
+    panel: Option<(u32, f32)>,
+    portrait: bool,
+    figure_places: &'a std::collections::BTreeMap<String, crate::avatar::place::Put>,
+    /// Wait for the assistant's figure to be ready, as the last picture does.
+    settle_figure: bool,
+}
+
+/// The room as one eye sees it (`SPATIAND_SNAPSHOT_EYE`, the left unless told), in the order a
+/// session draws it: the sky, the windows and the figure, the status and the card when no menu
+/// is open, the keyboard, the menu, the volume, the pointer, what is dragged and a panel. RGBA,
+/// top row first.
+fn draw_room(
+    renderer: &mut GlesRenderer,
+    scene: &Scene,
+    shell: &Shell,
+    windows: &[crate::scene::WindowQuad],
+    keyboard: &spatiand_shell::Keyboard,
+    look: &Look,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let (width, height) = look.stereo.per_eye;
+    let target: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, (width as i32, height as i32).into())?;
+    let fbo = renderer.with_context(|gl| unsafe {
+        let mut fbo = 0;
+        gl.GenFramebuffers(1, &mut fbo);
+        gl.BindFramebuffer(ffi::FRAMEBUFFER, fbo);
+        gl.FramebufferTexture2D(ffi::FRAMEBUFFER, ffi::COLOR_ATTACHMENT0, ffi::TEXTURE_2D, target.tex_id(), 0);
+        let status = gl.CheckFramebufferStatus(ffi::FRAMEBUFFER);
+        gl.BindFramebuffer(ffi::FRAMEBUFFER, 0);
+        (fbo, status)
+    })?;
+    if fbo.1 != ffi::FRAMEBUFFER_COMPLETE {
+        return Err(format!("snapshot framebuffer incomplete: {:#x}", fbo.1).into());
+    }
+    let fbo = fbo.0;
+    let orientation = look.orientation;
+    let stereo = look.stereo;
+    let mut pixels = vec![0u8; (width * height * 4) as usize];
+    renderer.with_context(|gl| unsafe {
+        gl.BindFramebuffer(ffi::FRAMEBUFFER, fbo);
+        gl.Disable(ffi::SCISSOR_TEST);
+        gl.Viewport(0, 0, width as i32, height as i32);
+        gl.ClearColor(0.02, 0.02, 0.05, 1.0);
+        gl.Clear(ffi::COLOR_BUFFER_BIT);
+
+        // No flip: the readback below does it, so the PNG comes out the right way up while
+        // the geometry stays in GL's own convention.
+        // Which eye to draw. Left unless asked otherwise -- and being able to ask is the whole
+        // way a stereoscopic surface gets checked without a headset: render both, and the two
+        // pictures either differ in the right way or they do not.
+        let side = match std::env::var("SPATIAND_SNAPSHOT_EYE").as_deref() {
+            Ok("right") => EyeSide::Right,
+            _ => EyeSide::Left,
+        };
+        let eye = spatiand_render::eye_for(side, orientation, DVec3::ZERO, stereo);
+        if look.settle_figure {
+            if let Some(figure) = std::env::var("SPATIAND_FIGURE").ok().and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok()) {
+                crate::assist::show_for_test(figure);
+            }
+        }
+        if !look.waiting {
+            // Once to see which figure, then, after waiting for its file, to draw it -- where it
+            // is going, beside the assistant's window or in the view, rather than on its way.
+            let fov = (stereo.h_fov_deg, stereo.v_fov_deg());
+            let corner = spatiand_render::pip::Corner::default();
+            scene.avatar_arrive();
+            scene.prepare_avatar(gl, orientation, &[eye], fov, corner, windows, look.figure_places);
+            if look.settle_figure {
+                scene.settle_avatar(std::time::Duration::from_secs(30));
+                scene.avatar_arrive();
+                scene.prepare_avatar(gl, orientation, &[eye], fov, corner, windows, look.figure_places);
+                if let Some(stand) = scene.avatar_stand() {
+                    log::info!("figure: drawn {:.2} m away, {:.3} m tall, its middle at {:.2?}", stand.middle.length(), stand.tall, stand.middle);
+                }
+            }
+        }
+        // The waiting screen is not a place, so it gets the same bare backdrop the DRM backend
+        // gives it. Drawing a world behind it here would make this view a picture of something
+        // that never ships -- and the whole reason for the view is to see what does.
+        if !look.waiting {
+            scene.draw_sky(gl, &eye);
+            scene.draw_windows(gl, &eye, windows);
+            scene.draw_avatar(gl, &eye);
+            if !shell.menu_is_open() {
+                scene.draw_status(gl, &eye, orientation);
+                scene.draw_notice(gl, &eye, orientation);
+            }
+        }
+        if keyboard.open {
+            let focus = windows.iter().find(|w| w.focused);
+            scene.draw_keyboard(
+                gl,
+                &eye,
+                focus.map(|w| &w.placement),
+                focus.map(|w| w.pixels).unwrap_or((16, 9)),
+                orientation,
+                (stereo.h_fov_deg, stereo.v_fov_deg()),
+                keyboard,
+                false,
+                look.hovered,
+                look.pressed,
+            );
+        }
+        scene.draw_menu(gl, &eye, shell, (stereo.h_fov_deg, stereo.v_fov_deg()));
+        // As a session draws it: over a menu, not on the waiting screen.
+        if !look.waiting {
+            scene.draw_volume(gl, &eye, orientation);
+        }
+        if let Some((ray, hit)) = look.pointer {
+            scene.draw_pointer_ray(gl, &eye, orientation, &ray, hit, crate::scene::Pointing::RightThumb, crate::scene::Cursor::Point, 1.0);
+        }
+        if let Some(picture) = look.dragged {
+            let ray = spatiand_render::Ray { origin: eye.position, direction: (orientation * DVec3::X).normalize() };
+            scene.draw_dragged(gl, &eye, &ray, Some(1.6), picture);
+        }
+        if let Some((tex, aspect)) = look.panel {
+            let (pw, ph) = crate::backend_drm::fit_panel(aspect, stereo.h_fov_deg, stereo.v_fov_deg(), look.portrait);
+            let model = crate::backend_drm::head_locked_panel_sized(orientation, pw, ph, look.portrait);
+            scene.quads().draw(gl, tex, &(eye.view_projection() * model), [1.0; 4], (0.0, 1.0));
+        }
+
+        gl.ReadPixels(0, 0, width as i32, height as i32, ffi::RGBA, ffi::UNSIGNED_BYTE, pixels.as_mut_ptr() as *mut _);
+        gl.BindFramebuffer(ffi::FRAMEBUFFER, 0);
+        gl.DeleteFramebuffers(1, &fbo);
+    })?;
+
+    // GL reads back bottom row first.
+    let stride = (width * 4) as usize;
+    let mut flipped = vec![0u8; pixels.len()];
+    for y in 0..height as usize {
+        let src = (height as usize - 1 - y) * stride;
+        flipped[y * stride..(y + 1) * stride].copy_from_slice(&pixels[src..src + stride]);
+    }
+    Ok(flipped)
 }
 
 /// `raydown`/`raymove`/`rayup`: the room's own pointer aimed from the middle of the room at `at`
@@ -2741,20 +3390,15 @@ fn act_scripted(state: &mut Spatiand, windows: &[crate::scene::WindowQuad], step
             *at = (*u, *v);
             shaky_clicks(state, windows, *at, *degrees, *clicks);
         }
-        Scripted::RoomMenu(open) => room_menu(state, windows, *at, *open),
-        Scripted::Wheel(dx, dy) => SESSION_POINTER.with(|pointers| {
-            let pointers = &mut *pointers.borrow_mut();
-            let on = pointer_is_on(state);
-            pointers.scroll(state, *dx, *dy, 130);
-            log::info!(
-                "wheel: {dx},{dy} {}",
-                match (pointers.windows_hear(), on) {
-                    (false, _) => "to no window: a menu of the room's is open".to_string(),
-                    (true, Some(title)) => format!("to {title:?}"),
-                    (true, None) => "to nothing: the pointer is on no window".to_string(),
-                }
-            );
-        }),
+        // The room's own side, done by the steps' loop with the shell and the scene: see `Session`.
+        Scripted::RoomMenu(_)
+        | Scripted::Wheel(..)
+        | Scripted::Control(_)
+        | Scripted::Command(_)
+        | Scripted::Head(..)
+        | Scripted::View(_)
+        | Scripted::RoomAim(_)
+        | Scripted::RoomClick => {}
         // Done frame by frame by the steps' loop, after the pointer is put there.
         Scripted::Thumbs(..) => pointer_event(state, windows, *at, None),
         Scripted::AxisStop => {

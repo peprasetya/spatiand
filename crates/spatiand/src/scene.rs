@@ -3143,24 +3143,40 @@ impl Scene {
         Some((MenuTarget::Row(layout.first + offset), hit))
     }
 
+    /// A bubble of the launcher as a ray meets it: the square its disc is drawn in, where it
+    /// settles once arrived.
+    fn bubble_disc(&self, placement: &spatiand_shell::launcher::BubblePlacement) -> Quad {
+        let orientation = self.anchor_quat() * Quat::from_rotation_z(placement.yaw) * Quat::from_rotation_y(-placement.pitch);
+        let centre = self.menu_origin() + orientation * Vec3::X * placement.radius;
+        let size = (BUBBLE_DIAMETER_M * placement.scale) as f64;
+        Quad { centre: centre.as_dvec3(), orientation: orientation.as_dquat(), width: size, height: size, bend: None }
+    }
+
+    /// The middle of the launcher's bubble `index`, if it is on the page on show: where a pointer
+    /// is aimed to be on it (the snapshot room's `roombubble` step).
+    pub fn bubble_centre(&self, shell: &Shell, index: usize) -> Option<glam::DVec3> {
+        let (_, placement) = shell.launcher().placements().into_iter().find(|(i, _)| *i == index)?;
+        Some(self.bubble_disc(&placement).centre)
+    }
+
+    /// Where the open menu is pinned in the room; see [`MenuAnchor`].
+    pub fn menu_anchor(&self) -> &MenuAnchor {
+        &self.anchor
+    }
+
+    /// The middle of a menu where it is pinned, in the room: the card's middle before anything
+    /// hangs above it, and the middle of the launcher's block of bubbles.
+    pub fn menu_middle(&self) -> glam::DVec3 {
+        self.menu_centre(MENU_DISTANCE).as_dvec3()
+    }
+
     fn bubble_target(&self, shell: &Shell, ray: &Ray) -> Option<(usize, Hit)> {
         shell
             .launcher()
             .placements()
             .into_iter()
             .filter_map(|(index, placement)| {
-                let orientation = self.anchor_quat()
-                    * Quat::from_rotation_z(placement.yaw)
-                    * Quat::from_rotation_y(-placement.pitch);
-                let centre = self.menu_origin() + orientation * Vec3::X * placement.radius;
-                let size = (BUBBLE_DIAMETER_M * placement.scale) as f64;
-                let disc = Quad {
-                    centre: centre.as_dvec3(),
-                    orientation: orientation.as_dquat(),
-                    width: size,
-                    height: size,
-                    bend: None,
-                };
+                let disc = self.bubble_disc(&placement);
                 let hit = spatiand_render::intersect_quad(ray, &disc)?;
                 // A bubble is round; the corners of its square are sky.
                 let (du, dv) = (hit.u - 0.5, hit.v - 0.5);

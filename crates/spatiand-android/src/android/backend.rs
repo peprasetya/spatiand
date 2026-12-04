@@ -543,17 +543,9 @@ pub fn run(
             }
             // **A wheel, or two fingers on a trackpad, moves through an open menu** a row at a
             // time, as it scrolls a page anywhere else: the pointer alone reaches only the rows
-            // in view.
+            // in view (`input_map::wheel_in_menu`).
             if shell.menu_is_open() {
-                menu_wheel += controller.take_wheel().1;
-                while menu_wheel.abs() >= 1.5 {
-                    let up = menu_wheel > 0.0;
-                    menu_wheel -= if up { 1.5 } else { -1.5 };
-                    let direction = if up { spatiand_shell::grid::Direction::Up } else { spatiand_shell::grid::Direction::Down };
-                    if let Some(event) = shell.handle(spatiand_shell::Intent::Navigate(direction)) {
-                        shell_events.push(event);
-                    }
-                }
+                crate::input_map::wheel_in_menu(&mut shell, &mut menu_wheel, controller.take_wheel().1, &mut shell_events);
             } else {
                 menu_wheel = 0.0;
                 menu_pad_was = None;

@@ -140,9 +140,65 @@ pub fn turn_menu(
     moved
 }
 
+/// How far a wheel turns for one row of an open menu: a notch and a half.
+pub const WHEEL_PER_ROW: f32 = 1.5;
+
+/// **A wheel, or two fingers on a trackpad, moves through an open menu** a row at a time, as it
+/// scrolls a page anywhere else: the pointer alone reaches only the rows in view. `up` is how far
+/// it turned this time, in a wheel's notches, up above zero; what is short of the next row is
+/// kept in `owed` for the next turn (to be forgotten, `0.0`, once the menu has closed). Up and
+/// down only: sideways is the D-pad's left and right, which in the window list pin a window.
+/// Returns how many rows the cursor moved: none past the end of the list.
+///
+/// The Mac's and the Beam Pro's loop with its wheel (a Mac's trackpad or mouse), and the snapshot
+/// room's `wheel` step: the same rows from the same turn.
+pub fn wheel_in_menu(shell: &mut Shell, owed: &mut f32, up: f32, events: &mut Vec<ShellEvent>) -> usize {
+    if !shell.menu_is_open() {
+        *owed = 0.0;
+        return 0;
+    }
+    *owed += up;
+    let mut rows = 0;
+    while owed.abs() >= WHEEL_PER_ROW {
+        let up = *owed > 0.0;
+        *owed -= if up { WHEEL_PER_ROW } else { -WHEEL_PER_ROW };
+        let before = shell.menu_cursor();
+        events.extend(shell.handle(Intent::Navigate(if up { NavDirection::Up } else { NavDirection::Down })));
+        rows += usize::from(shell.menu_cursor() != before);
+    }
+    rows
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wheel_moves_an_open_menu_a_row_for_each_notch_and_a_half() {
+        let app = |i: usize| spatiand_shell::AppEntry { name: format!("App{i:02}"), exec: String::new(), icon: None, categories: vec![] };
+        let mut shell = Shell::new((0..20).map(app).collect(), spatiand_shell::DesktopPanels::ALL, true);
+        let mut owed = 0.0;
+        let mut events = Vec::new();
+        // Nothing open: nothing moves, and nothing is kept for later.
+        assert_eq!(wheel_in_menu(&mut shell, &mut owed, -2.0, &mut events), 0);
+        assert_eq!(owed, 0.0);
+        shell.handle(Intent::ToggleLauncher);
+        // A notch is not yet a row; the second makes one, a row of the grid down.
+        assert_eq!(wheel_in_menu(&mut shell, &mut owed, -1.0, &mut events), 0);
+        assert_eq!(shell.launcher().cursor(), 0);
+        assert_eq!(wheel_in_menu(&mut shell, &mut owed, -1.0, &mut events), 1);
+        assert_eq!(shell.launcher().cursor(), spatiand_shell::launcher::COLUMNS);
+        assert!((owed + 0.5).abs() < 1e-6, "half a notch is kept: {owed}");
+        // Down two more rows: past the page, which turns.
+        assert_eq!(wheel_in_menu(&mut shell, &mut owed, -2.5, &mut events), 2);
+        assert_eq!(shell.launcher().page(), 1);
+        // And back up.
+        assert_eq!(wheel_in_menu(&mut shell, &mut owed, 4.5, &mut events), 3);
+        assert_eq!(shell.launcher().cursor(), 0);
+        // Past the top nothing moves.
+        assert_eq!(wheel_in_menu(&mut shell, &mut owed, 3.0, &mut events), 0);
+        assert!(events.is_empty(), "moving chooses nothing: {events:?}");
+    }
 
     #[test]
     fn a_wheel_walks_a_list_and_stops_its_glide_at_the_end() {
