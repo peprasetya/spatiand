@@ -112,8 +112,10 @@ fn ask_from_args(args: &[String], base: &Path) -> Result<Ask, String> {
 }
 
 /// Where the chooser opens: the folder asked for -- or, for one of the chooser's own (a fetch, a
-/// save on its way, where the program's last choice was), the place it stands for; `remote:path`
-/// in a remote; home where it is none of these.
+/// save on its way, where the program's last choice was), the place it stands for, and for any
+/// other folder marked as standing for a remote's (another application's copy of a remote's file:
+/// SpatiLoupe's of a PDF that SpatiMesh's viewer saves as...), that remote's folder;
+/// `remote:path` in a remote; home where it is none of these.
 fn starting_place(asked: Option<&str>, base: &Path) -> Place {
     let home = home();
     let Some(asked) = asked else { return Place::Local(home) };
@@ -122,6 +124,9 @@ fn starting_place(asked: Option<&str>, base: &Path) -> Place {
         return place;
     }
     if path.is_dir() {
+        if let Some((remote, inside)) = spatiand_storage::stands_for(&path) {
+            return Place::remote(&remote, &inside);
+        }
         return Place::Local(path);
     }
     match Place::parse(asked) {
@@ -916,12 +921,13 @@ impl Chooser {
         let cancel = buttons.take_right(Button::width(p, gl, "Cancel").max(180.0));
         self.ok.draw(p, gl, ok, &label);
         self.cancel.draw(p, gl, cancel, "Cancel");
+        // What Enter does, as the lit button says it: Replace once the name is found taken.
         let keys = match self.ask.mode {
-            Mode::Save => "[Enter] Save  [Esc] Cancel",
-            Mode::Folder => "[Enter] Choose this folder  [Esc] Cancel",
-            _ => "[Enter] Open  [Backspace] Up  [Esc] Cancel",
+            Mode::Save => format!("[Enter] {label}  [Esc] Cancel"),
+            Mode::Folder => "[Enter] Choose this folder  [Esc] Cancel".to_string(),
+            _ => "[Enter] Open  [Backspace] Up  [Esc] Cancel".to_string(),
         };
-        look::keys(p, gl, buttons, keys, 0.0, 0.8);
+        look::keys(p, gl, buttons, &keys, 0.0, 0.8);
         self.list.draw(p, gl, inner, &self.rows);
     }
 
@@ -967,9 +973,12 @@ fn main() {
     // The sender, started by a chooser that saved to a remote: no window, a log of its own.
     if args.first().map(String::as_str) == Some("--send") {
         let code = match args.as_slice() {
-            [_, file, to] => send::run(Path::new(file), to),
+            [_, file, to] => send::run(Path::new(file), to, None),
+            // The program that asked the chooser, by its process: a page's file is kept in step
+            // with the remote while it runs.
+            [_, file, to, asker] => send::run(Path::new(file), to, asker.parse().ok().filter(|&pid: &i32| pid > 1)),
             _ => {
-                eprintln!("spatiand-choose: --send <file> <remote:path>");
+                eprintln!("spatiand-choose: --send <file> <remote:path> [<process of the program that asked>]");
                 2
             }
         };
@@ -1392,7 +1401,17 @@ mod tests {
         assert_eq!(starting_place(Some(&paths[0].parent().unwrap().display().to_string()), &dir.join("base")), Place::remote("Fake", "Docs"));
         assert_eq!(starting_place(Some("Fake:album"), &dir.join("base")), Place::remote("Fake", "album"));
         assert_eq!(starting_place(Some(&dir.display().to_string()), &dir.join("base")), local(dir.clone()));
-        assert_eq!(starting_place(Some("/no/such/folder"), &dir.join("base")), local(home));
+        assert_eq!(starting_place(Some("/no/such/folder"), &dir.join("base")), local(home.clone()));
+        // Another application's copy of a remote's file, its folder marked as the chooser marks its
+        // own (SpatiLoupe's of a remote's PDF): the remote's folder it came from.
+        let copy = dir.join("elsewhere/spatiloupe/remote/0123456789abcdef");
+        std::fs::create_dir_all(&copy).unwrap();
+        assert_eq!(starting_place(Some(&copy.display().to_string()), &dir.join("base")), local(copy.clone()), "not marked: itself");
+        spatiand_storage::mark_stands_for(&copy, "Fake", "Docs/2024").unwrap();
+        assert_eq!(starting_place(Some(&copy.display().to_string()), &dir.join("base")), Place::remote("Fake", "Docs/2024"));
+        // Marked with a folder of this machine: itself, as any folder.
+        std::fs::write(copy.join(own::PLACE_FILE), home.display().to_string()).unwrap();
+        assert_eq!(starting_place(Some(&copy.display().to_string()), &dir.join("base")), local(copy));
     }
 
     #[test]
@@ -1641,7 +1660,7 @@ mod tests {
             let folder = file.parent().unwrap();
             assert_eq!(send::wait(folder, "download.bin", &send::Rules::default()), send::Waited::Ready);
             writing.join().unwrap();
-            send::send(&*service, folder, "download.bin", &to, &send::PAUSES).unwrap();
+            send::send(&*service, folder, "download.bin", &to, &send::PAUSES, false).unwrap();
             assert_eq!(std::fs::read(dir.join("remote/Docs/download.bin")).unwrap(), big, "the remote has it, byte for byte");
             assert!(!file.exists(), "moved, not copied");
         }));

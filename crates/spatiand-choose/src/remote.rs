@@ -29,8 +29,9 @@ pub trait Remotes: Send + Sync {
     /// once it is all there, `Ok(false)` once it was stopped.
     fn fetch(&self, remote: &str, path: &str, folder: bool, into: &Path, name: &str, progress: &mut dyn FnMut(&Progress) -> bool) -> Result<bool, String>;
     /// A file or a folder of this machine moved to `remote:path`: made there, or written over
-    /// what is there by the name (a folder's things into a folder of its name).
-    fn put(&self, from: &Path, folder: bool, remote: &str, path: &str) -> Result<(), String>;
+    /// what is there by the name (a folder's things into a folder of its name). `keep`: copied
+    /// there, and kept here as it is (a page's file the sender keeps in step, `send.rs`).
+    fn put(&self, from: &Path, folder: bool, remote: &str, path: &str, keep: bool) -> Result<(), String>;
 }
 
 /// How often a job of rclone's is looked at, as SpatiShelf looks at its copies.
@@ -101,15 +102,24 @@ impl Remotes for Service {
         }
     }
 
-    fn put(&self, from: &Path, folder: bool, remote: &str, path: &str) -> Result<(), String> {
+    fn put(&self, from: &Path, folder: bool, remote: &str, path: &str, keep: bool) -> Result<(), String> {
         let (dir, leaf) = split(path);
         let input = if folder {
-            json!({"srcFs": from.to_string_lossy(), "dstFs": format!("{remote}:{}", path.trim_matches('/')), "createEmptySrcDirs": true, "deleteEmptySrcDirs": true})
+            let mut input = json!({"srcFs": from.to_string_lossy(), "dstFs": format!("{remote}:{}", path.trim_matches('/')), "createEmptySrcDirs": true});
+            if !keep {
+                input["deleteEmptySrcDirs"] = json!(true);
+            }
+            input
         } else {
             let (Some(from_dir), Some(from_name)) = (from.parent(), from.file_name()) else { return Err(format!("{} is not a file", from.display())) };
             json!({"srcFs": from_dir.to_string_lossy(), "srcRemote": from_name.to_string_lossy(), "dstFs": format!("{remote}:{dir}"), "dstRemote": leaf})
         };
-        let method = if folder { "sync/move" } else { "operations/movefile" };
+        let method = match (folder, keep) {
+            (true, false) => "sync/move",
+            (true, true) => "sync/copy",
+            (false, false) => "operations/movefile",
+            (false, true) => "operations/copyfile",
+        };
         self.with(|s| {
             let done = s.job(method, input, EVERY, |_| true);
             // Read straight after through the service's WebDAV (SpatiLoupe, SpatiReel), the
@@ -381,8 +391,8 @@ pub mod stand_in {
             Ok(true)
         }
 
-        fn put(&self, from: &Path, folder: bool, remote: &str, path: &str) -> Result<(), String> {
-            self.asked.lock().unwrap().push(format!("put {}", path));
+        fn put(&self, from: &Path, folder: bool, remote: &str, path: &str, keep: bool) -> Result<(), String> {
+            self.asked.lock().unwrap().push(format!("{} {}", if keep { "copy" } else { "put" }, path));
             let to = self.at(remote, path)?;
             if self.refusals.load(Ordering::SeqCst) > 0 {
                 self.refusals.fetch_sub(1, Ordering::SeqCst);
@@ -393,6 +403,9 @@ pub mod stand_in {
             }
             std::fs::create_dir_all(to.parent().unwrap()).map_err(|e| e.to_string())?;
             copy(from, &to).map_err(|e| e.to_string())?;
+            if keep {
+                return Ok(());
+            }
             if folder { std::fs::remove_dir_all(from) } else { std::fs::remove_file(from) }.map_err(|e| e.to_string())
         }
     }

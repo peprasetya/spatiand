@@ -207,7 +207,8 @@ Its libc++ is linked in whole (`android-libc/0011`) and it finds its resources b
   and writes paths of this machine as ever:
   - **Opened** from a remote, a file, the files marked (several may be here and there) or a folder with all that is
     in it are fetched into `spatiand-choose/fetched/<choice>/` in the wearer's cache folder on the disk (`~/.cache`,
-    the Mac's `~/Library/Caches`, the app's own cache on Android -- not the runtime folder, in memory on the Deck),
+    the Mac's `~/Library/Caches`, the app's runtime folder on Android, its `files/run` on the disk -- not the runtime
+    folder elsewhere, in memory on the Deck),
     the window saying what, from where and how far, with a Cancel (or Escape) that stops
     rclone's job, takes away what came and goes back to choosing. A fetch is kept a day, for a page that uploads
     what it was given a while later, and taken away by the next chooser to start.
@@ -220,11 +221,36 @@ Its libc++ is linked in whole (`android-libc/0011`) and it finds its resources b
     takes; an empty `<name>` that nothing was written through (the File System Access API makes it as it is chosen)
     is waited on half a minute; nothing at all in half an hour, the save was cancelled. Then it moves what is there
     to the remote (`operations/movefile`; a page saved complete with its `_files`, or under a name Chromium gave it,
-    goes beside it), trying again four times over three minutes. What it could not move stays where it is for a
-    week, and its log, `.../spatiand-choose/send.log`, says where: Spatiand's applications have no way to tell the
-    wearer in the room themselves (the room's notice card is for the platform's notifications), so nothing is shown.
+    goes beside it), trying again four times over three minutes, and says so on the room's card ("Saved report.pdf
+    in Drive:Documents"). What it could not move stays where it is for a week, and its log,
+    `.../spatiand-choose/send.log`, says where.
+  - **A page's file is kept in step (2026-12-05).** A page's File System Access write keeps the file's handle and
+    writes it again where it was chosen -- SpatiMesh's PDF viewer at every Save after a Save as... into a remote, a
+    web editor at every save of its own -- and the API writes only a file that is there: moved away, the next Save
+    failed. The sender tells a page's write from a download by what it was written through, as the folder's own
+    events show it (`notify`: inotify on Linux and Android, FSEvents on the Mac; its swap file lives a moment, between
+    two looks): `<name>.crswap` and no `.crdownload`. A page's file is copied (`operations/copyfile`), kept, and each
+    later write, once whole and still for two seconds, copied again and said on the card, for as long as the
+    program that asked runs (the chooser gives the sender its own parent's process) and at most a day after the last
+    write; its last write is sent before the sender ends, and a write that could not be sent keeps the folder, as
+    above. A download is moved away as before: a film saved into a remote is not kept here. With the program that
+    asked known, the API's empty file is waited on as long as it runs and never sent as it is -- sent after half a
+    minute, an empty file could replace the remote's that the wearer had said Replace to -- and the sender stops
+    waiting as soon as that program has ended with nothing whole written, rather than half an hour later.
+  - **Chromium's sensitive folders (patch 0044, 2026-12-05).** The File System Access API refuses a page anything in
+    the cache folder (`~/.cache` and `$XDG_CACHE_HOME` on Linux, `~/Library` on the Mac), where the chooser's own
+    folder is on those two: a page's picker given a fetched file or an outbox path asked again, and its save into a
+    remote never came (found by `tools/spatiloupe-pdf-e2e.py`'s `saveas-replace`: Chromium's log, "Blocking access
+    to .../spatiand-choose/outbox/... because it is inside .../.cache and it's kBlockAllChildren"). Downloads and a
+    page's file input do not ask the API, so only pages' pickers were refused. Chromium's list now lets pages have the
+    children of the chooser's `fetched/` and `outbox/`, the chooser's folder found as `own::base` finds it, from the
+    environment the chooser inherits from the browser (`SpatiandChooserFolders()`: Android's `$XDG_RUNTIME_DIR`, the
+    app's `files/run`, never refused there; the Mac's `~/Library/Caches`; else `$XDG_CACHE_HOME` or `~/.cache`); the
+    two folders themselves, and the rest of the cache, stay refused.
   - Chromium asking to begin where its last choice was -- one of these folders -- begins in the remote that folder
-    stands for (`.spatiand-place` in it).
+    stands for (`.spatiand-place` in it). So does any folder another Spatiand application marks the same way
+    (`spatiand_storage::mark_stands_for`): SpatiLoupe's copy of a remote's PDF, whose folder SpatiMesh's Save as...
+    begins in (patch 0043), begins it in the remote's folder the PDF came from.
 
   **Tried** on deepmagpie: the chooser's tests with a stand-in remote (listing, finding, kinds, marks across places,
   the cursor kept where the remotes come in over it, fetches stopped and the window closed while fetching, Replace,
@@ -405,36 +431,38 @@ Pro (the Mac's wip needs `IS_MAC_LINUX_UI` for these `IS_LINUX` conditions too, 
 
 **The PDF viewer's own Save, and its pages edited as in macOS Preview (patches 0040 and 0041; 2026-12-04).** The
 owner, editing a PDF in SpatiLoupe on the Mac: "can it add page from other image or pdf. Apple preview can... add
-pages, delete pages"; and of saving through the download button, its "with or without your changes" menu and a
-second dialog to replace the file: "just ugly and not ready for common people". 0040: the download button and its
-menu give way to Save (a disk, greyed until something changed) and "Save as...". Save and Ctrl+S write the document
-with every change straight over the `file://` it was opened from -- no chooser, no question:
-`chrome.pdfViewerPrivate.saveToSource` (`chrome/browser/extensions/api/pdf_viewer_private/spatiand_save_to_source.cc`)
-writes only the calling viewer's own stream's original file, never a path from the page; refuses an embedded PDF,
-anything not a PDF and anything over 512 MB; and, on the thread pool, follows a link to its target, writes beside it,
-flushes, keeps its permission bits, renames over it and syncs the folder. A file that cannot be written (read-only,
-gone, no space) is said in the viewer's note, which offers Save as.... Save as... uses the room's chooser and keeps
-what was chosen: later Saves write there without asking; a PDF from the web has no file of its own, so its first
-Save is a Save as.... What is saved is always the document with its changes, and the leave-page warning counts page
-edits too. 0041: a page bar over the thumbnails -- Insert (Pages from a file... / A blank page), rotate left and
-right (the page's own /Rotate, saved), delete, undo and redo -- with pages selected by click, Ctrl- and Shift-click,
-moved by dragging, deleted with the Delete key, and PDFs or pictures dropped onto the list put in where they fall. A
-picture becomes a page the size of the one it follows, turned to landscape if it is wider, fitted and centred, at
-most 300 dpi (a JPEG that needs no turning or scaling goes in byte for byte). Every edit is made on a copy of the
-document as it now is, checked by loading it again, and only then shown (`pdf/pdfium/spatiand_page_editor.cc`,
-`pdf/spatiand_page_editing.cc`): a failed edit changes nothing. Undo and redo (50 steps or 512 MB) undo each edit by
-its inverse, so what was drawn since stays. XFA forms and documents still loading are not edited. Tried in the
-snapshot room with the 159 build (`spatimesh-linux-159/test/pdf-edit`, 20 pictures): Save over a local file, a link,
-a read-only one; Save as on a web PDF and the next Save without the chooser; 26 page-edit steps, each undone and
-redone, and the saved file checked; a password-locked PDF edited and saved, still locked; one edit on 200 pages in
-56-71 ms (text) and 197-457 ms (73 MB of scans). Inside SpatiLoupe (`tools/spatiloupe-pdf-e2e.py`'s `viewersave`):
-a remote's PDF turned and saved, no chooser, the copy sent back to the remote. Not tried: the Mac and the Beam Pro,
-"Pages from a file..." through the room's real chooser, a drag with the room's own pointer, a real XFA form.
-Workarounds, each with its proper alternative: English strings in the TypeScript (grd strings); the function's
-histogram value UNKNOWN (an entry of its own); content/ names the PDF extension's origin to drop the chooser's
-warning title (a hook on the chrome side); the old download controls left compiled (deleted). Gaps: writing by
-rename breaks a hard link and keeps only permission bits; Save as starts in the chooser's own folder; inserted pages'
-form fields and bookmarks are not merged; no password is asked for a locked PDF inserted.
+pages, delete pages"; and of saving through the download button, its "with or without your changes" menu and a second
+dialog to replace the file: "just ugly and not ready for common people". 0040: the download button and its menu give
+way to Save (a disk, greyed until something changed) and "Save as...". Save and Ctrl+S write the document with every
+change straight over the `file://` it was opened from -- no chooser, no question:
+`chrome.pdfViewerPrivate.saveToSource`
+(`chrome/browser/extensions/api/pdf_viewer_private/spatiand_save_to_source.cc`) writes only the calling viewer's own
+stream's original file, never a path from the page; refuses an embedded PDF, anything not a PDF and anything over 512
+MB; and, on the thread pool, follows a link to its target, writes beside it, flushes, gives it the file's owner and
+group, mode, extended attributes and ACLs, renames over it and syncs the folder -- or, for a file with more than one
+name (a hard link), another owner's, or one in a folder that cannot be written in, writes into the file itself
+(0043). A file that cannot be written (read-only, gone, no space) is said in the viewer's note, which offers Save
+as.... Save as... uses the room's chooser -- begun in the PDF's own folder under its own name, titled as a save is
+(0043) -- and keeps what was chosen: later Saves write there without asking; a PDF from the web has no file of its
+own, so its first Save is a Save as..., begun in the downloads folder. What is saved is always the document with its
+changes, and the leave-page warning counts page edits too. 0041: a page bar over the thumbnails -- Insert (Pages from
+a file... / A blank page), rotate left and right (the page's own /Rotate, saved), delete, undo and redo -- with pages
+selected by click, Ctrl- and Shift-click, moved by dragging, deleted with the Delete key, and PDFs or pictures
+dropped onto the list put in where they fall. A picture becomes a page the size of the one it follows, turned to
+landscape if it is wider, fitted and centred, at most 300 dpi (a JPEG that needs no turning or scaling goes in byte
+for byte). Every edit is made on a copy of the document as it now is, checked by loading it again, and only then
+shown (`pdf/pdfium/spatiand_page_editor.cc`, `pdf/spatiand_page_editing.cc`): a failed edit changes nothing. Undo and
+redo (50 steps or 512 MB) undo each edit by its inverse, so what was drawn since stays. XFA forms and documents still
+loading are not edited. Tried in the snapshot room with the 159 build (`spatimesh-linux-159/test/pdf-edit`, 20
+pictures): Save over a local file, a link, a read-only one; Save as on a web PDF and the next Save without the
+chooser; 26 page-edit steps, each undone and redone, and the saved file checked; a password-locked PDF edited and
+saved, still locked; one edit on 200 pages in 56-71 ms (text) and 197-457 ms (73 MB of scans). Inside SpatiLoupe
+(`tools/spatiloupe-pdf-e2e.py`'s `viewersave`): a remote's PDF turned and saved, no chooser, the copy sent back to
+the remote. Not tried: the Mac and the Beam Pro, "Pages from a file..." through the room's real chooser, a drag with
+the room's own pointer, a real XFA form. The workarounds these two patches were built with, and their gaps of a save
+that kept only permission bits and a Save as... begun in the chooser's own folder, are done properly by patch 0043
+(below). Gaps: inserted pages' form fields and bookmarks are not merged; no password is asked for a locked PDF
+inserted.
 
 **The PDF viewer and the application around it speak of changes not saved (patch 0042; 2026-12-05).** A page
 turned in the viewer inside SpatiLoupe's place and not saved, then SpatiLoupe's arrow key: the room closed
@@ -455,11 +483,59 @@ Changes the viewer could not save are then the leave-page question's, as in any 
 place (SpatiMesh's quitting waits on it; Escape stays) -- but at the room's close, its place gone where no one would
 see it, the question is answered at once (`PlaceDialogManager`, from `BrowserWebContentsDelegate`;
 `BrowserDesktopWindowTreeHostLinux::OnCloseRequest` notes that the room closes it), and what was lost is an error in
-SpatiMesh's log. The event's histogram value reuses a deleted one (`SPATIAND_EVENT`, as eyeo's `EYEO_EVENT`). Tried
+SpatiMesh's log. The event's histogram value reuses a deleted one (`SPATIAND_EVENT`, as eyeo's `EYEO_EVENT`), and
+since 0043 the function's another (`PDFVIEWERPRIVATE_SPATIANDTELLHOST`); `place.{h,cc}` are a part of the browser of
+their own since 0043 (`//chrome/browser/spatiand:place` and `:place_impl`), which the three closes depend on as on any
+other, no `nogncheck` left. Tried
 in the snapshot room with `tools/spatiloupe-pdf-e2e.py`'s `pdfask` cases (`pdfask-closewin`, `-quitmesh`,
 `-quitmesh-readonly` and `-stay` for SpatiMesh's own closes). Gap: SpatiMesh quitting does not bring SpatiLoupe's
 window forward for the question, as Chromium does not for any window's; it waits where the question is. The Mac's wip
 needs `IS_MAC_LINUX_UI` for this patch's `IS_LINUX` conditions, and its `is_linux` sources, at the next Mac build.
+
+**The PDF viewer's Save and page editing, done properly (patch 0043; 2026-12-05).** What 0040-0042 were built
+with as workarounds, and two of their gaps, done the proper way:
+- **Words.** The viewer's own -- Save and Save as..., its notes, the page bar, the reasons a save failed (which it
+  also gives its host) -- are grd strings in a file of SpatiMesh's own, `chrome/browser/spatiand/resources/
+  spatiand_strings.grd` (in every locale pak through `chrome/chrome_repack_locales.gni`, as Chromium's
+  `indigo_strings.grd` is), given to the viewer by `pdf_extension_util.cc` as its other strings are (`$i18n{...}` in
+  its templates, `loadTimeData` in its code). It is last in `tools/gritsettings/resource_ids.spec`, so that no other
+  file's ids move: a change to the words rebuilds `pdf_extension_util.cc` and the paks, not the browser. The English
+  is as it was (SpatiLoupe matches the not-saved reason word for word); a document of one page says "1 page".
+- **Histogram values.** `saveToSource`, `spatiandTellHost` and `spatiandPrepareSaveAs` take entries Chromium deleted,
+  as the event does: 1760, 1761 (once `DELETED_PDFVIEWERPRIVATE_ISPDFOCRALWAYSACTIVE` and `_SETPDFOCRPREF`) and 1766
+  (once `DELETED_PASSWORDSPRIVATE_SHOWEXPORTEDFILEINSHELL`), `enums.xml` to match -- no entry at the enum's end.
+- **Save as....** The viewer asks `pdfViewerPrivate.spatiandPrepareSaveAs()` for a File System Access id of one use
+  (`chrome/browser/file_system_access/spatiand_pdf_save_as.h`) and gives it `showSaveFilePicker()`: Chrome's own
+  `ChromeFileSystemAccessPermissionContext` begins the chooser of that id in the folder of the PDF's own file, under
+  its own name, titles it as the platform titles a save (the room's chooser's "Save as"), and keeps nothing of it
+  among the origin's last folders. No content/ change: the hack that named the PDF extension's origin is gone. A
+  document saved as a file begins its next Save as... there (`startIn` its handle); a web PDF in the downloads folder.
+  A site's own save picker keeps "Warning: this site can see edits you make".
+- **The old download controls** are out of the build (`BUILD.gn`, the toolbar's import, `pdf_viewer_wrapper.ts`);
+  their files stay as upstream has them, so that the monthly rebase carries no deletion.
+- **What a save keeps.** A file with more than one name (a hard link), another owner's, or one in a folder that cannot
+  be written in is written in place: room for all of it taken first, written, cut to its length, flushed. Any other
+  is written beside it and given its owner and group (where the process may set them), mode, extended attributes and
+  ACLs -- Linux's `listxattr`/`fsetxattr` (`system.posix_acl_access` included; the Beam Pro's libc alike), the Mac's
+  `copyfile(COPYFILE_XATTR | COPYFILE_ACL)` -- then renamed over it.
+- **A crash found while testing.** After a page edit in draw mode the first stroke could lose its pointer release
+  (DevTools' input in the test room), and a text box committed then took the PDF plugin down (`CHECK` in
+  `PdfInkModule::HandleFinishTextAnnotationMessage`: the stroke's undo step never finished). The ink module now
+  finishes a stroke, an erasing or a highlight left open when the tool changes, and before a page edit takes the
+  document (`PdfInkModule::SpatiandFinishPendingInput`), as its own next press would.
+
+Tried in the snapshot room (`spatimesh-linux-159/test/pdf-edit`): `t10_keep.py` (a hard link, attributes and an
+ACL, another group and mode 0640, a writable file in a folder of mode 0555: 15 of 15) and `t10b_owner.py` (another
+owner's file: written in place, its owner kept); `t11_saveas_start.py` (the chooser asked in the PDF's folder under
+its name with no title, photographed; a web PDF in the downloads folder, then where it was saved; a site's picker
+still warned, its look-alike id beginning nothing of the viewer's; nothing kept in the profile: 14 of 14); t1-t4 and
+t6-t9 as before, t6's pictures in both looks reading the grd's words; SpatiLoupe's rig (`pdfask`, `viewersave`,
+`sendback`): 77 of 77. Not tried: the Mac and the Beam Pro (not built), a disk filling during a write in place, a
+real pointer in the room. A remote's PDF that SpatiLoupe shows is its copy in SpatiLoupe's cache, so its Save as...
+would begin in that copy's folder: SpatiLoupe marks the folder with the remote's folder it came from
+(`.spatiand-place`, as the chooser marks its own fetches), and the chooser begins where a folder so marked says --
+tried in `tools/spatiloupe-pdf-e2e.py`'s `saveas` cases, which also save as over the remote's file through the
+room's own chooser and then Save again, kept in step by the chooser's sender (above).
 
 **A right thumb resting no longer throws the page (patch 0011).** Chromium timed each scroll frame
 from the last pointer frame of any kind, so the pointer moving under a resting right thumb made a

@@ -124,11 +124,19 @@ def main():
         quoted = " ".join("'" + a.replace("'", "'\\''") + "'" for a in args)
         # Its output read through a pipe to its end, as Chromium reads it (GetAppOutput): the
         # exit is written only once every holder of the pipe has let go -- a sender holding it
-        # would keep it from being written until the sender was done.
+        # would keep it from being written until the sender was done. The launcher is the
+        # chooser's parent, as Chromium is, and stays after it, as a browser does, until the
+        # case is over (`<name>.done`): the sender waits for what the program that asked writes
+        # only while that program runs.
         open(launcher, "w").write(
             "#!/bin/sh\n"
-            f"( '{chooser}' {quoted} 2> '{out}/chooser-{name}.log'; echo $? > '{work}/{name}.status' ) | cat > '{work}/{name}.out'\n"
-            f"mv '{work}/{name}.status' '{work}/{name}.code'\n")
+            f"mkfifo '{work}/{name}.pipe'\n"
+            f"cat '{work}/{name}.pipe' > '{work}/{name}.out' &\n"
+            f"'{chooser}' {quoted} 2> '{out}/chooser-{name}.log' > '{work}/{name}.pipe'\n"
+            f"echo $? > '{work}/{name}.status'\n"
+            "wait\n"
+            f"mv '{work}/{name}.status' '{work}/{name}.code'\n"
+            f"while [ ! -e '{work}/{name}.done' ]; do sleep 0.2; done\n")
         os.chmod(launcher, 0o755)
         run_env = dict(environment)
         run_env.update({
@@ -153,6 +161,12 @@ def main():
             time.sleep(0.1)
         code = open(os.path.join(work, f"{name}.code")).read().strip() if os.path.exists(os.path.join(work, f"{name}.code")) else "none"
         lines = open(os.path.join(work, f"{name}.out")).read().splitlines() if os.path.exists(os.path.join(work, f"{name}.out")) else []
+        # The case is over: the stand-in browser goes.
+        open(os.path.join(work, f"{name}.done"), "w").close()
+        for _ in range(50):
+            if not subprocess.run(["pgrep", "-f", launcher], capture_output=True).stdout:
+                break
+            time.sleep(0.1)
         return code, lines
 
     failures = []

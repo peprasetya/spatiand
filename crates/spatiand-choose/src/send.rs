@@ -14,6 +14,14 @@
 //! move stays where it is -- for a week, `own::tidy` -- and its log, `send.log` beside the
 //! outbox, says where.
 //!
+//! A page's File System Access write is not done when it is sent: the page keeps the file's handle
+//! and writes it again where it was chosen -- SpatiMesh's PDF viewer saves there at every later
+//! Save, a web editor at every save of its own -- and the API writes only a file that is there.
+//! So a page's file (its swap file seen, [`Seen`]) is copied to the remote instead, kept, and kept
+//! in step with it ([`keep_in_step`]): each write, once whole and still, sent again, for as long
+//! as the program that asked runs (its process, given by the chooser) and at most a day after the
+//! last; then the folder goes, unless something in it could not be sent.
+//!
 //! It has no window, and says nothing in the room: Spatiand's applications have no way to show
 //! the wearer a notice of their own (the room's notice card is for the platform's notifications),
 //! so the log is all it can say.
@@ -97,16 +105,85 @@ fn look(folder: &Path) -> Vec<Thing> {
     out
 }
 
+/// The names that came and went in the outbox's folder as the program wrote: by the folder's own
+/// events (`notify`: inotify on Linux and Android, FSEvents on the Mac), for a look every half
+/// second misses a swap file that lived a moment; and by those looks, where there are no events.
+#[derive(Default)]
+pub struct Seen {
+    names: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
+    _watcher: Option<notify::RecommendedWatcher>,
+}
+
+impl Seen {
+    /// The names in `folder` from now on.
+    pub fn watch(folder: &Path) -> Seen {
+        use notify::Watcher;
+        let names: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<String>>> = Default::default();
+        let heard = names.clone();
+        let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            let Ok(event) = event else { return };
+            let mut heard = heard.lock().unwrap_or_else(|e| e.into_inner());
+            for path in &event.paths {
+                if let Some(name) = path.file_name() {
+                    heard.insert(name.to_string_lossy().into_owned());
+                }
+            }
+        });
+        let watcher = match watcher {
+            Ok(mut watcher) => match watcher.watch(folder, notify::RecursiveMode::NonRecursive) {
+                Ok(()) => Some(watcher),
+                Err(e) => {
+                    log::warn!("{} not watched, only looked at: {e}", folder.display());
+                    None
+                }
+            },
+            Err(e) => {
+                log::warn!("no watching of folders here, only looking: {e}");
+                None
+            }
+        };
+        Seen { names, _watcher: watcher }
+    }
+
+    fn note(&self, things: &[Thing]) {
+        let mut names = self.names.lock().unwrap_or_else(|e| e.into_inner());
+        for thing in things {
+            names.insert(thing.path.to_string_lossy().into_owned());
+        }
+    }
+
+    /// Whether anything was seen being written for `name`: a swap file or a download's part.
+    fn wrote_through(&self, name: &str) -> bool {
+        let names = self.names.lock().unwrap_or_else(|e| e.into_inner());
+        names.contains(&format!("{name}.crswap")) || names.contains(&format!("{name}.crdownload"))
+    }
+
+    /// Whether `name` was written by a page through the File System Access API -- its swap file
+    /// (`name.crswap`) seen, and no download's (`name.crdownload`) -- which writes it again where
+    /// it was chosen, and so is kept in step rather than moved away.
+    pub fn page_write(&self, name: &str) -> bool {
+        let names = self.names.lock().unwrap_or_else(|e| e.into_inner());
+        names.contains(&format!("{name}.crswap")) && !names.contains(&format!("{name}.crdownload"))
+    }
+}
+
 /// Wait for the program to have written `name` into `folder`, by the [`Rules`].
 pub fn wait(folder: &Path, name: &str, rules: &Rules) -> Waited {
+    wait_seeing(folder, name, rules, &Seen::default(), None)
+}
+
+/// [`wait`], what was looked at noted in `seen`; given up as soon as the program that asked
+/// (`asker`) has ended with nothing whole written -- it writes nothing more.
+pub fn wait_seeing(folder: &Path, name: &str, rules: &Rules, seen: &Seen, asker: Option<i32>) -> Waited {
     let mut last_seen = Instant::now();
     let mut seen_temporary = false;
     let mut before: Option<Vec<Thing>> = None;
     let mut same_since = Instant::now();
     loop {
         let now = look(folder);
+        seen.note(&now);
         let busy = now.iter().any(|t| temporary(&t.path));
-        seen_temporary |= busy;
+        seen_temporary |= busy || seen.wrote_through(name);
         if !now.is_empty() {
             last_seen = Instant::now();
         }
@@ -115,10 +192,17 @@ pub fn wait(folder: &Path, name: &str, rules: &Rules) -> Waited {
             same_since = Instant::now();
         }
         let still = same_since.elapsed();
+        // The File System Access API's empty file, made as it was chosen, that nothing has been
+        // written through yet.
+        let placeholder = now.len() == 1 && now[0].path.as_os_str() == name && now[0].size == 0 && !now[0].folder && !seen_temporary;
         if !busy && !now.is_empty() && still >= rules.settled {
             match now.iter().find(|t| t.path.as_os_str() == name) {
-                Some(t) if t.size == 0 && !t.folder && now.len() == 1 && !seen_temporary => {
-                    if still >= rules.placeholder {
+                // With the program that asked known, waited on as long as it runs (a page may
+                // write a while after its file was chosen), and never sent: an empty file over
+                // the remote's, which the wearer may have said Replace to, would lose it. With
+                // none known, as before: half a minute, then sent as it is.
+                Some(_) if placeholder => {
+                    if asker.is_none() && still >= rules.placeholder {
                         return Waited::Ready;
                     }
                 }
@@ -132,13 +216,19 @@ pub fn wait(folder: &Path, name: &str, rules: &Rules) -> Waited {
         if now.is_empty() && last_seen.elapsed() >= rules.give_up {
             return Waited::Nothing;
         }
+        // Gone with nothing written, only a part (a download it would take up again into a
+        // folder whose sender is gone, if ever) or its empty file: it writes nothing more.
+        if asker.is_some_and(|pid| !running(pid)) && (now.is_empty() || busy || placeholder) {
+            return Waited::Nothing;
+        }
         std::thread::sleep(rules.every);
     }
 }
 
 /// Everything in the folder moved to the remote: the file of its name to `to`, anything else the
-/// program wrote with it (a page's `_files`) beside it there, under its own name.
-fn put_all(remotes: &dyn Remotes, folder: &Path, name: &str, to: &Place) -> Result<(), String> {
+/// program wrote with it (a page's `_files`) beside it there, under its own name. `keep`: copied,
+/// and kept here.
+fn put_all(remotes: &dyn Remotes, folder: &Path, name: &str, to: &Place, keep: bool) -> Result<(), String> {
     let Place::Remote(remote, path) = to else { return Err(format!("{} is not a remote's", to.shown())) };
     let beside = to.parent().unwrap_or_else(|| to.clone());
     let entries = std::fs::read_dir(folder).map_err(|e| e.to_string())?;
@@ -156,20 +246,24 @@ fn put_all(remotes: &dyn Remotes, folder: &Path, name: &str, to: &Place) -> Resu
                 Place::Local(_) => unreachable!(),
             }
         };
+        // A page's swap file, if a write has begun meanwhile: not a thing of the page's own.
+        if keep && temporary(Path::new(&own)) {
+            continue;
+        }
         let is_folder = entry.path().symlink_metadata().is_ok_and(|m| m.is_dir());
-        remotes.put(&entry.path(), is_folder, remote, &target)?;
+        remotes.put(&entry.path(), is_folder, remote, &target, keep)?;
     }
     Ok(())
 }
 
-/// What the program wrote, moved to the remote: tried again after each of `pauses`, as long as
-/// it fails.
-pub fn send(remotes: &dyn Remotes, folder: &Path, name: &str, to: &Place, pauses: &[Duration]) -> Result<(), String> {
+/// What the program wrote, moved to the remote (`keep`: copied, and kept here): tried again
+/// after each of `pauses`, as long as it fails.
+pub fn send(remotes: &dyn Remotes, folder: &Path, name: &str, to: &Place, pauses: &[Duration], keep: bool) -> Result<(), String> {
     let mut tries = std::iter::once(Duration::ZERO).chain(pauses.iter().copied()).enumerate().peekable();
     loop {
         let Some((n, pause)) = tries.next() else { unreachable!() };
         std::thread::sleep(pause);
-        match put_all(remotes, folder, name, to) {
+        match put_all(remotes, folder, name, to, keep) {
             Ok(()) => return Ok(()),
             Err(e) if tries.peek().is_none() => return Err(e),
             Err(e) => log::warn!("try {}: {} not sent to {}: {e}", n + 1, name, to.shown()),
@@ -221,8 +315,104 @@ fn remember_sent(base: &Path, folder: &Path, to: &Place) {
     }
 }
 
-/// `--send <file> <remote:path>`: what the sender does, all of it. Its exit code.
-pub fn run(file: &Path, to: &str) -> i32 {
+/// How a page's file kept in step with the remote is looked at, and for how long.
+#[derive(Debug, Clone)]
+pub struct Step {
+    /// How often the file is looked at.
+    pub every: Duration,
+    /// How long nothing in it has to have changed before it is sent again.
+    pub settled: Duration,
+    /// How long after its last change it is kept in step, the program running or not.
+    pub kept: Duration,
+}
+
+impl Default for Step {
+    fn default() -> Step {
+        Step { every: Duration::from_secs(1), settled: Duration::from_secs(2), kept: Duration::from_secs(24 * 3600) }
+    }
+}
+
+/// A file as it is at a look: its length, when it last changed, and which file it is -- a page's
+/// write renames a new one into its place.
+fn stamp(file: &Path) -> Option<(u64, Option<std::time::SystemTime>, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(file).ok()?;
+    Some((meta.len(), meta.modified().ok(), meta.ino()))
+}
+
+/// Whether the process `pid` is running.
+fn running(pid: i32) -> bool {
+    pid > 0 && (unsafe { libc::kill(pid, 0) } == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
+}
+
+/// What came of keeping a page's file in step.
+#[derive(Debug, PartialEq)]
+pub enum Kept {
+    /// Every write of it sent: the folder may go.
+    Sent,
+    /// Its last write could not be sent, for this reason: it stays where it is.
+    Unsent(String),
+}
+
+/// A page's file, sent once, kept in step with the remote ([`Seen::page_write`]): each later
+/// write of it, once no swap file is beside it and nothing has changed for `step.settled`, copied
+/// there again (tried again as [`send`] tries, after each of `pauses`) and told to `said`. For as
+/// long as the program that asked (`asker`) runs -- its last write sent before this ends, a swap
+/// file it left unfinished let be -- and at most `step.kept` after the last write; with no program
+/// known, that long. Ends too when the file is gone (taken away, or tidied with its folder).
+pub fn keep_in_step(
+    remotes: &dyn Remotes,
+    folder: &Path,
+    name: &str,
+    to: &Place,
+    asker: Option<i32>,
+    step: &Step,
+    pauses: &[Duration],
+    said: &mut dyn FnMut(Result<(), &str>),
+) -> Kept {
+    let file = folder.join(name);
+    let swap = folder.join(format!("{name}.crswap"));
+    let mut sent = stamp(&file);
+    let mut last = sent;
+    let mut still_since = Instant::now();
+    let mut changed_at = Instant::now();
+    let mut failed: Option<String> = None;
+    loop {
+        let Some(now) = stamp(&file) else {
+            return failed.map_or(Kept::Sent, Kept::Unsent);
+        };
+        if Some(now) != last {
+            last = Some(now);
+            still_since = Instant::now();
+            changed_at = Instant::now();
+        }
+        let gone = asker.is_some_and(|pid| !running(pid));
+        let busy = swap.exists() && !gone;
+        if Some(now) != sent && !busy && still_since.elapsed() >= step.settled {
+            sent = Some(now);
+            match send(remotes, folder, name, to, pauses, true) {
+                Ok(()) => {
+                    failed = None;
+                    said(Ok(()));
+                }
+                Err(e) => {
+                    said(Err(&e));
+                    failed = Some(e);
+                }
+            }
+            continue;
+        }
+        if Some(now) == sent && (gone || changed_at.elapsed() >= step.kept) {
+            return failed.map_or(Kept::Sent, Kept::Unsent);
+        }
+        std::thread::sleep(step.every);
+    }
+}
+
+/// `--send <file> <remote:path> [<asker>]`: what the sender does, all of it. Its exit code.
+/// `asker`: the process of the program that asked the chooser, which a page's file is kept in
+/// step for.
+pub fn run(file: &Path, to: &str, asker: Option<i32>) -> i32 {
     let base = own::base();
     log_to(&base.join("send.log"));
     let Some(to) = Place::parse(to).filter(Place::is_remote) else {
@@ -234,19 +424,44 @@ pub fn run(file: &Path, to: &str) -> i32 {
         return 2;
     };
     let _ = std::fs::write(folder.join(own::SENDER_FILE), std::process::id().to_string());
+    let seen = Seen::watch(folder);
     log::info!("waiting for {} to be written, to send it to {}", file.display(), to.shown());
-    if wait(folder, &name, &Rules::default()) == Waited::Nothing {
-        log::info!("nothing was written to {} in half an hour: the save was cancelled", file.display());
+    if wait_seeing(folder, &name, &Rules::default(), &seen, asker) == Waited::Nothing {
+        log::info!("nothing was written to {}: the save was cancelled, or the program that asked has ended", file.display());
         let _ = std::fs::remove_dir_all(folder);
         return 0;
     }
+    let page = seen.page_write(&name);
     let service = crate::remote::Service::default();
-    match send(&service, folder, &name, &to, &PAUSES) {
+    match send(&service, folder, &name, &to, &PAUSES, page) {
         Ok(()) => {
             log::info!("sent {name} to {}", to.shown());
-            let _ = std::fs::remove_dir_all(folder);
             remember_sent(&base, folder, &to);
             tell(&format!("Saved {name}"), &format!("in {}", to.shown()));
+            if page {
+                log::info!(
+                    "{name} was written by a page, which writes it again where it was chosen: kept in step with {} {}",
+                    to.shown(),
+                    asker.map_or("for a day".to_string(), |pid| format!("while the program that asked ({pid}) runs"))
+                );
+                let kept = keep_in_step(&service, folder, &name, &to, asker, &Step::default(), &PAUSES, &mut |result| match result {
+                    Ok(()) => {
+                        log::info!("sent {name} to {} again", to.shown());
+                        tell(&format!("Saved {name}"), &format!("in {}", to.shown()));
+                    }
+                    Err(e) => {
+                        log::error!("{name} could not be sent to {} again: {e}", to.shown());
+                        tell(&format!("{name} could not be saved in {}", to.shown()), &format!("{e}. It is kept in {}.", folder.display()));
+                    }
+                });
+                if let Kept::Unsent(e) = kept {
+                    log::error!("{name} as last written could not be sent to {}: {e}. It is kept in {} for a week.", to.shown(), folder.display());
+                    let _ = std::fs::remove_file(folder.join(own::SENDER_FILE));
+                    return 1;
+                }
+                log::info!("{name} no longer kept in step with {}", to.shown());
+            }
+            let _ = std::fs::remove_dir_all(folder);
             0
         }
         Err(e) => {
@@ -278,7 +493,10 @@ fn log_to(path: &Path) {
 pub fn start(file: &Path, to: &Place) -> Result<(), String> {
     let program = std::env::current_exe().map_err(|e| format!("this program is not to be found: {e}"))?;
     let mut command = Command::new(program);
-    command.arg("--send").arg(file).arg(to.shown());
+    // The program that asked the chooser: the chooser's own parent.
+    // SAFETY: getppid cannot fail.
+    let asker = unsafe { libc::getppid() };
+    command.arg("--send").arg(file).arg(to.shown()).arg(asker.to_string());
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     use std::os::unix::process::CommandExt;
     command.process_group(0);
@@ -365,7 +583,7 @@ mod tests {
         assert!(!part.exists() && whole.exists());
         // And moved there, the folder's own file left behind for the folder to go with it.
         let remote = Folder::new("Fake", &dir.join("remote"));
-        send(&remote, &outbox, "report.pdf", &Place::remote("Fake", "Docs/report.pdf"), &[]).unwrap();
+        send(&remote, &outbox, "report.pdf", &Place::remote("Fake", "Docs/report.pdf"), &[], false).unwrap();
         assert_eq!(std::fs::read(dir.join("remote/Docs/report.pdf")).unwrap(), b"half and the rest");
         assert!(!whole.exists() && outbox.join(own::PLACE_FILE).exists());
         let _ = std::fs::remove_dir_all(&dir);
@@ -413,7 +631,7 @@ mod tests {
         std::fs::write(outbox.join("page_files/a.png"), b"png").unwrap();
         assert_eq!(wait(&outbox, "page", &quick()), Waited::Ready);
         let remote = Folder::new("Fake", &dir.join("remote"));
-        send(&remote, &outbox, "page", &Place::remote("Fake", "Docs/page"), &[]).unwrap();
+        send(&remote, &outbox, "page", &Place::remote("Fake", "Docs/page"), &[], false).unwrap();
         assert_eq!(std::fs::read(dir.join("remote/Docs/page.html")).unwrap(), b"<html>");
         assert_eq!(std::fs::read(dir.join("remote/Docs/page_files/a.png")).unwrap(), b"png");
         let _ = std::fs::remove_dir_all(&dir);
@@ -427,12 +645,161 @@ mod tests {
         let remote = Folder::new("Fake", &dir.join("remote"));
         remote.refusals.store(2, std::sync::atomic::Ordering::SeqCst);
         let pauses = [Duration::from_millis(10); 3];
-        send(&remote, &outbox, "a.txt", &Place::remote("Fake", "Docs/a.txt"), &pauses).unwrap();
+        send(&remote, &outbox, "a.txt", &Place::remote("Fake", "Docs/a.txt"), &pauses, false).unwrap();
         assert_eq!(std::fs::read(dir.join("remote/Docs/a.txt")).unwrap(), b"a");
         std::fs::write(outbox.join("b.txt"), b"b").unwrap();
         remote.refusals.store(10, std::sync::atomic::Ordering::SeqCst);
-        assert_eq!(send(&remote, &outbox, "b.txt", &Place::remote("Fake", "Docs/b.txt"), &pauses), Err("connection refused".into()));
+        assert_eq!(send(&remote, &outbox, "b.txt", &Place::remote("Fake", "Docs/b.txt"), &pauses, false), Err("connection refused".into()));
         assert!(outbox.join("b.txt").exists(), "kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_page_s_write_is_told_from_a_download_by_what_it_was_written_through() {
+        let dir = scratch("seen");
+        let outbox = own::folder(&dir.join("outbox"), &Place::remote("Fake", "Docs")).unwrap();
+        let seen = Seen::watch(&outbox);
+        // A page's: the file made empty as it is chosen, written through its swap file in a moment
+        // -- between two looks, which only the folder's events see.
+        std::fs::write(outbox.join("notes.txt"), b"").unwrap();
+        std::fs::write(outbox.join("notes.txt.crswap"), b"what the page wrote").unwrap();
+        std::fs::rename(outbox.join("notes.txt.crswap"), outbox.join("notes.txt")).unwrap();
+        assert_eq!(wait_seeing(&outbox, "notes.txt", &quick(), &seen, None), Waited::Ready);
+        assert!(seen.page_write("notes.txt"), "its swap file was seen");
+        // A download: through its .crdownload.
+        let other = own::folder(&dir.join("outbox"), &Place::remote("Fake", "Docs")).unwrap();
+        let seen = Seen::watch(&other);
+        std::fs::write(other.join("film.mkv.crdownload"), b"film").unwrap();
+        std::fs::rename(other.join("film.mkv.crdownload"), other.join("film.mkv")).unwrap();
+        assert_eq!(wait_seeing(&other, "film.mkv", &quick(), &seen, None), Waited::Ready);
+        assert!(!seen.page_write("film.mkv"));
+        // Nothing watched: only what the looks saw, which here was no swap file.
+        let looked = Seen::default();
+        assert_eq!(wait_seeing(&outbox, "notes.txt", &quick(), &looked, None), Waited::Ready);
+        assert!(!looked.page_write("notes.txt"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nothing_is_waited_for_once_the_program_that_asked_has_ended() {
+        let dir = scratch("asker");
+        let outbox = own::folder(&dir.join("outbox"), &Place::remote("Fake", "Docs")).unwrap();
+        // Give up is an hour here: only the program's end stops the waiting.
+        let rules = Rules { give_up: Duration::from_secs(3600), ..quick() };
+        let mut program = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+        let pid = program.id() as i32;
+        let ending = browser(vec![(Duration::from_millis(300), Box::new(move || { program.kill().unwrap(); program.wait().unwrap(); }))]);
+        let started = Instant::now();
+        assert_eq!(wait_seeing(&outbox, "never.pdf", &rules, &Seen::default(), Some(pid)), Waited::Nothing);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        ending.join().unwrap();
+        // A part left by a program that has ended: nothing more comes.
+        std::fs::write(outbox.join("film.mkv.crdownload"), b"part").unwrap();
+        assert_eq!(wait_seeing(&outbox, "film.mkv", &rules, &Seen::default(), Some(pid)), Waited::Nothing);
+        // The API's empty file, never written through: not sent over the remote's.
+        std::fs::remove_file(outbox.join("film.mkv.crdownload")).unwrap();
+        std::fs::write(outbox.join("notes.txt"), b"").unwrap();
+        assert_eq!(wait_seeing(&outbox, "notes.txt", &rules, &Seen::default(), Some(pid)), Waited::Nothing);
+        // What it wrote whole before it ended is sent all the same.
+        std::fs::write(outbox.join("notes.txt"), b"whole").unwrap();
+        assert_eq!(wait_seeing(&outbox, "notes.txt", &rules, &Seen::default(), Some(pid)), Waited::Ready);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_api_s_empty_file_is_waited_on_while_the_program_runs_and_written_through_sent() {
+        let dir = scratch("placeholder");
+        let outbox = own::folder(&dir.join("outbox"), &Place::remote("Fake", "Docs")).unwrap();
+        let file = outbox.join("notes.txt");
+        std::fs::write(&file, b"").unwrap();
+        let mut program = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+        let pid = program.id() as i32;
+        let seen = Seen::watch(&outbox);
+        // Written through its swap file well after half a minute's worth here (placeholder 1.2 s).
+        let writing = browser(vec![(Duration::from_millis(2000), Box::new({
+            let f = file.clone();
+            let s = outbox.join("notes.txt.crswap");
+            move || { std::fs::write(&s, b"").unwrap(); std::fs::rename(&s, &f).unwrap(); }
+        }))]);
+        let started = Instant::now();
+        assert_eq!(wait_seeing(&outbox, "notes.txt", &quick(), &seen, Some(pid)), Waited::Ready);
+        assert!(started.elapsed() >= Duration::from_millis(2000), "not taken for written before it was");
+        writing.join().unwrap();
+        assert!(seen.page_write("notes.txt"), "an empty file written through its swap file is a write");
+        program.kill().unwrap();
+        program.wait().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_page_s_file_is_kept_in_step_with_the_remote_while_its_program_runs() {
+        let dir = scratch("step");
+        let outbox = own::folder(&dir.join("outbox"), &Place::remote("Fake", "Docs")).unwrap();
+        let (file, swap) = (outbox.join("report.pdf"), outbox.join("report.pdf.crswap"));
+        let remote = Folder::new("Fake", &dir.join("remote"));
+        let to = Place::remote("Fake", "Docs/report.pdf");
+        let on_remote = dir.join("remote/Docs/report.pdf");
+        std::fs::write(&file, b"saved as").unwrap();
+        // The first send of a page's file copies it: it stays here, where the page writes again.
+        send(&remote, &outbox, "report.pdf", &to, &[], true).unwrap();
+        assert_eq!(std::fs::read(&on_remote).unwrap(), b"saved as");
+        assert!(file.exists(), "kept here");
+        // The program that asked, standing in: a process of the test's own, ended at the last step.
+        let mut program = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+        let pid = program.id() as i32;
+        let step = Step { every: Duration::from_millis(20), settled: Duration::from_millis(200), kept: Duration::from_secs(60) };
+        let writes = browser(vec![
+            // A later Save: through its swap file, renamed over it when whole.
+            (Duration::from_millis(300), Box::new({ let s = swap.clone(); move || std::fs::write(&s, b"saved again, half").unwrap() })),
+            (Duration::from_millis(400), Box::new({ let s = swap.clone(); move || std::fs::write(&s, b"saved again").unwrap() })),
+            (Duration::from_millis(100), Box::new({ let (s, f) = (swap.clone(), file.clone()); move || std::fs::rename(&s, &f).unwrap() })),
+            // And once more, just before the program ends: sent all the same.
+            (Duration::from_millis(900), Box::new({ let (s, f) = (swap.clone(), file.clone()); move || { std::fs::write(&s, b"saved a third time").unwrap(); std::fs::rename(&s, &f).unwrap() } })),
+            (Duration::from_millis(50), Box::new(move || { program.kill().unwrap(); program.wait().unwrap(); })),
+        ]);
+        let mut told = Vec::new();
+        let started = Instant::now();
+        let kept = keep_in_step(&remote, &outbox, "report.pdf", &to, Some(pid), &step, &[], &mut |r| told.push(r.map_err(str::to_string)));
+        writes.join().unwrap();
+        assert_eq!(kept, Kept::Sent);
+        assert_eq!(std::fs::read(&on_remote).unwrap(), b"saved a third time", "the last write, sent before it ended");
+        assert_eq!(told, vec![Ok(()), Ok(())], "each write once, never a half one");
+        assert!(started.elapsed() < Duration::from_secs(10), "ended with the program");
+        let asked = remote.asked.lock().unwrap().clone();
+        assert_eq!(asked, vec!["copy Docs/report.pdf".to_string(); 3], "copied each time, never moved away");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_page_s_file_kept_in_step_ends_a_while_after_its_last_write_and_keeps_what_was_not_sent() {
+        let dir = scratch("idle");
+        let outbox = own::folder(&dir.join("outbox"), &Place::remote("Fake", "Docs")).unwrap();
+        let file = outbox.join("notes.txt");
+        let remote = Folder::new("Fake", &dir.join("remote"));
+        let to = Place::remote("Fake", "Docs/notes.txt");
+        std::fs::write(&file, b"one").unwrap();
+        send(&remote, &outbox, "notes.txt", &to, &[], true).unwrap();
+        // No program known: kept only as long as `kept` after the last write.
+        let step = Step { every: Duration::from_millis(20), settled: Duration::from_millis(100), kept: Duration::from_millis(400) };
+        let started = Instant::now();
+        assert_eq!(keep_in_step(&remote, &outbox, "notes.txt", &to, None, &step, &[], &mut |_| {}), Kept::Sent);
+        assert!(started.elapsed() >= Duration::from_millis(400) && started.elapsed() < Duration::from_secs(5));
+        // A write the remote will not take: said, and the reason kept, so the folder stays.
+        remote.refusals.store(10, std::sync::atomic::Ordering::SeqCst);
+        let writes = browser(vec![(Duration::from_millis(50), Box::new({ let f = file.clone(); move || std::fs::write(&f, b"two").unwrap() }))]);
+        let mut told = Vec::new();
+        let kept = keep_in_step(&remote, &outbox, "notes.txt", &to, None, &step, &[], &mut |r| told.push(r.map_err(str::to_string)));
+        writes.join().unwrap();
+        assert_eq!(kept, Kept::Unsent("connection refused".into()));
+        assert_eq!(told, vec![Err("connection refused".to_string())]);
+        assert_eq!(std::fs::read(dir.join("remote/Docs/notes.txt")).unwrap(), b"one");
+        assert_eq!(std::fs::read(&file).unwrap(), b"two", "kept here");
+        // The file taken away: ends at once.
+        remote.refusals.store(0, std::sync::atomic::Ordering::SeqCst);
+        std::fs::remove_file(&file).unwrap();
+        let started = Instant::now();
+        assert_eq!(keep_in_step(&remote, &outbox, "notes.txt", &to, None, &step, &[], &mut |_| {}), Kept::Sent);
+        assert!(started.elapsed() < Duration::from_millis(300));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

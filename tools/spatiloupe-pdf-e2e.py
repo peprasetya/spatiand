@@ -41,6 +41,12 @@ picture along the way (dump:):
               the viewer's page bar, its Save pressed -- the copy written, sent to the remote, said.
               Needs SPL_PDFEDIT (the folder of the 159 tests' pdfedit.py) and
               SPL_MESH_ARGS="--remote-debugging-port=<port>"
+    saveas    the same, the viewer's Save as... (patch 0043) through the room's own chooser, beside
+              the room: SpatiLoupe's copy's folder marked with the remote's folder it came from, so
+              the chooser begins in scratch:Shared under the file's name (the room's describe, its
+              picture). saveas-remote: Escape, nothing saved. saveas-replace: page 1 turned, Return,
+              Replace -- sent over the remote's file by the chooser's sender; then page 2 turned and
+              Save, which reaches the remote too. Needs SPL_PDFEDIT and SPL_MESH_ARGS
     pdfask    a SpatiMesh with patch 0042 (the viewer and its host say things to each other), page 1
               turned in the viewer over DevTools and not saved, as viewersave needs. With a storage
               service, on the remote's PDF: SpatiLoupe's arrow key to the next file asks "Save the
@@ -127,6 +133,13 @@ def write_pdf(path, rgb, words, pages=3):
         out += f"{offsets[k]:010d} 00000 n \n".encode()
     out += f"trailer\n<< /Size {count} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
     open(path, "wb").write(out)
+
+
+def rotation(path, page=1):
+    """How far page `page` of the PDF at `path` is turned, as pdfinfo says it ("90"); "?" if it
+    cannot say."""
+    info = subprocess.run(["pdfinfo", "-f", str(page), "-l", str(page), path], capture_output=True, text=True).stdout
+    return next((line.split()[-1] for line in info.splitlines() if line.startswith(f"Page {page:>4} rot:")), "?")
 
 
 def write_png(path, rgb, w=640, h=480):
@@ -287,7 +300,7 @@ def main():
                         "click:0.5,0.585", wait_mesh]
         run("closed", first, closed_steps, during=end_mesh)
 
-    if storage and (want("remote") or want("sendback") or want("viewersave") or want("pdfask")):
+    if storage and (want("remote") or want("sendback") or want("viewersave") or want("saveas") or want("pdfask")):
         remote_case(run, storage, work, home, remote_root, out, want)
     if want("pdfask"):
         local_ask_cases(run, work, home, target, out, want)
@@ -407,10 +420,6 @@ def main():
         check(f"sendback-quit: sent as SpatiLoupe went ({which})", "before SpatiLoupe goes" in said("sendback-quit") and which)
         check("sendback-quit: nothing left unsent", "went before a saved PDF was sent" not in said("sendback-quit"))
 
-    def rotation(path):
-        info = subprocess.run(["pdfinfo", "-f", "1", "-l", "1", path], capture_output=True, text=True).stdout
-        return next((line.split()[-1] for line in info.splitlines() if line.startswith("Page    1 rot:")), "?")
-
     if "viewersave" in logs:
         drove = json.loads(open(os.path.join(work, "viewersave-said.json")).read())
         check(f"viewersave: the viewer was driven inside SpatiLoupe's place ({drove.get('error') or 'turned and saved'})", "saved" in drove)
@@ -418,6 +427,32 @@ def main():
         check(f"viewersave: the remote's file has page 1 turned (rot {turned}), saved by the viewer's Save", turned == "90")
         check("viewersave: SpatiLoupe sent it", "sent to scratch:Shared/far away.pdf" in said("viewersave"))
         check("viewersave: and said so in its window", "Saved far away.pdf to scratch:Shared." in room_said("viewersave"))
+
+    # The chooser's own words, as the room's describe step heard them: its folder on show.
+    def chooser_described(name):
+        return [l for l in room_said(name).splitlines() if "describe: said" in l and "Save as" in l]
+
+    original_bytes = open(os.path.join(work, "far away.original.pdf"), "rb").read() if os.path.exists(os.path.join(work, "far away.original.pdf")) else None
+    if "saveas-remote" in logs:
+        d = json.loads(open(os.path.join(work, "saveas-remote-said.json")).read())
+        check(f"saveas-remote: Save as... pressed in the viewer inside SpatiLoupe ({d.get('error') or 'asked'})", "asked" in d and "error" not in d)
+        check(f"saveas-remote: SpatiLoupe's copy's folder stands for the remote's folder it came from ({d.get('marked')})", d.get("marked") == ["scratch:Shared"])
+        described = chooser_described("saveas-remote")
+        check(f"saveas-remote: the room's chooser began in scratch:Shared, under the file's name ({described[-1:]})",
+              any("scratch:Shared" in l and "far away.pdf" in l for l in described))
+        after = d.get("after") or {}
+        check(f"saveas-remote: Escape there saved nothing (dirty {after.get('dirty')}, note {after.get('toast')!r}), the remote as it was",
+              after.get("dirty") is False and not after.get("toast") and open(os.path.join(work, "remote-after-saveas-remote.pdf"), "rb").read() == original_bytes)
+    if "saveas-replace" in logs:
+        d = json.loads(open(os.path.join(work, "saveas-replace-said.json")).read())
+        check(f"saveas-replace: page 1 turned and Save as... pressed ({d.get('error') or 'asked'})", "asked" in d)
+        check("saveas-replace: the chooser began in scratch:Shared", any("scratch:Shared" in l for l in chooser_described("saveas-replace")))
+        check(f"saveas-replace: Return, Replace: saved as (the viewer's note {((d.get('saved-as') or {}).get('toast'))!r})", "saved-as" in d)
+        check(f"saveas-replace: sent over the remote's file by the chooser's sender (page 1 rot {d.get('remote-after-save-as')})",
+              d.get("remote-after-save-as") == "90")
+        again = d.get("saved-again") or {}
+        check(f"saveas-replace: a later Save reaches the remote too (pages 1 and 2 rot {d.get('remote-after-save')}; the viewer: dirty {again.get('dirty')}, note {again.get('toast')!r})",
+              d.get("remote-after-save") == ["90", "90"] and again.get("dirty") is False)
 
     def drove(name):
         path = os.path.join(work, f"{name}-said.json")
@@ -571,6 +606,8 @@ def remote_case(run, storage, work, home, remote_root, out, want):
             sendback_case(run, work, home, conf, runtime)
         if want("viewersave"):
             viewer_save_case(run, work, home, conf, runtime)
+        if want("saveas"):
+            save_as_cases(run, work, home, conf, runtime, out, want)
         if want("pdfask"):
             viewer_ask_case(run, work, home, conf, runtime, out, want)
     finally:
@@ -676,6 +713,93 @@ def viewer_save_case(run, work, home, conf, runtime):
     shutil.copy(original, os.path.join(work, "remote-after-viewersave.pdf"))
     open(os.path.join(work, "viewersave-said.json"), "w").write(json.dumps(said, default=str))
     # A page turned and not saved, then the next file: the pdfask cases.
+
+
+def save_as_cases(run, work, home, conf, runtime, out, want):
+    """The viewer's Save as... on a remote's PDF inside SpatiLoupe, through the room's own chooser
+    (spatiand-choose, beside the room). Chromium asks the chooser to begin in the folder of the
+    viewer's own file (patch 0043) -- SpatiLoupe's copy, in its cache -- and SpatiLoupe marks that
+    folder with the remote's folder it came from, so the chooser begins in scratch:Shared, under the
+    file's name. saveas-remote: Escape there -- nothing saved, the remote as it was. saveas-replace:
+    page 1 turned, Save as..., Return, Return again for Replace: written into the chooser's outbox
+    and sent over the remote's file by its sender; then page 2 turned and Save pressed, which writes
+    where Save as... saved, as a later Save does."""
+    tools = devtools("saveas")
+    if not tools:
+        return
+    pdfedit, port = tools
+    original = os.path.join(work, "remote", "Shared", "far away.pdf")
+    kept = os.path.join(work, "far away.original.pdf")
+    if not os.path.exists(kept):
+        shutil.copy(original, kept)
+    copies = os.path.join(home, ".cache", "spatiloupe", "remote")
+
+    def drive(said, name):
+        def during(env, mesh):
+            try:
+                if name == "saveas-replace":
+                    v = turn_page_one(pdfedit, port, said)
+                else:
+                    v = pdfedit.Viewer(port)
+                    v.loaded(timeout=60)
+                if not v:
+                    return
+                marked = [os.path.join(copies, k, ".spatiand-place") for k in os.listdir(copies) if not k.startswith(".")]
+                said["marked"] = [open(m).read() for m in marked if os.path.exists(m)]
+                v.click("S(saveCtl, '#save-as')")
+                said["asked"] = time.time()
+                if name == "saveas-remote":
+                    time.sleep(30)
+                    said["after"] = v.state()
+                    return
+                v.wait("!saveState.dirty && toastEl.text.includes('Saved')", 90, "saved as")
+                said["saved-as"] = v.state()
+                # The sender moves it to the remote once nothing has changed for two seconds.
+                for _ in range(60):
+                    if rotation(original) == "90":
+                        break
+                    time.sleep(0.5)
+                said["remote-after-save-as"] = rotation(original)
+                # A later Save: where Save as... saved.
+                v.js("thumbs()[1].scrollIntoView({block: 'center'});")
+                time.sleep(0.5)
+                v.click("S(thumbs()[1], '#thumbnail')")
+                time.sleep(1.0)
+                v.click("S(pagebar, '#rotate-right')")
+                v.wait("!editor.busy && saveState.dirty", 30, "turned again")
+                v.click("S(saveCtl, '#save')")
+                try:
+                    v.wait("!saveState.saving && (toastEl.text.length > 0 || !saveState.dirty)", 30, "saved again")
+                except Exception as e:
+                    said["save-again-wait"] = repr(e)
+                said["saved-again"] = v.state()
+                for _ in range(60):
+                    if rotation(original, page=2) == "90":
+                        break
+                    time.sleep(0.5)
+                said["remote-after-save"] = (rotation(original), rotation(original, page=2))
+            except Exception as e:
+                said["error"] = repr(e)
+        return during
+
+    for name in ("saveas-remote", "saveas-replace"):
+        if not want(name):
+            continue
+        shutil.rmtree(copies, ignore_errors=True)
+        shutil.copy(kept, original)
+        said = {}
+        steps = ["wait:3", "window:SpatiLoupe", "wait:45", "window:save as", "describe", "wait:2",
+                 f"dump:{os.path.join(out, name + '-chooser.png')}"]
+        if name == "saveas-remote":
+            steps += ["key:1", "wait:2", "window:SpatiLoupe", "wait:6"]
+        else:
+            steps += ["key:28", "wait:4", f"dump:{os.path.join(out, name + '-replace.png')}", "key:28", "wait:2",
+                      "window:SpatiLoupe", "wait:70"]
+        run(name, "scratch:Shared/far away.pdf", steps, during=drive(said, name),
+            environment={"SPATIAND_STORAGE_CONFIG": conf}, runtime=runtime)
+        shutil.copy(original, os.path.join(work, f"remote-after-{name}.pdf"))
+        open(os.path.join(work, f"{name}-said.json"), "w").write(json.dumps(said, default=str))
+    shutil.copy(kept, original)
 
 
 def devtools(name):

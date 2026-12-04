@@ -13,8 +13,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::place::Place;
 
-/// In each folder of its own: the place it stands for, as `Place::shown` writes it.
-pub const PLACE_FILE: &str = ".spatiand-place";
+/// In each folder of its own: the place it stands for, as `Place::shown` writes it -- the file
+/// every Spatiand application marks a remote's copy with (`spatiand_storage::STANDS_FOR_FILE`).
+pub const PLACE_FILE: &str = spatiand_storage::STANDS_FOR_FILE;
 /// In an outbox's folder: the sender's process, while it runs.
 pub const SENDER_FILE: &str = ".spatiand-sender";
 
@@ -27,8 +28,9 @@ pub const UNSENT_FOR: Duration = Duration::from_secs(7 * 24 * 3600);
 /// Where the chooser keeps what it fetched and what waits to be sent: **on the disk**, in the
 /// wearer's cache folder -- not the runtime folder, which on the Deck is in memory and a tenth of it
 /// (a film fetched from a remote did not fit), and is emptied when the machine starts again, with
-/// whatever could not be sent in it. On Android the app's runtime folder is its own cache on the
-/// disk already (crates/spatiand-android's jni sets it so).
+/// whatever could not be sent in it. On Android the app's runtime folder is on the disk already:
+/// its `files/run` (crates/spatiand-android's jni sets it so). SpatiMesh's Chromium finds these
+/// folders the same way, to let pages have what is in them (patch 0044).
 pub fn base() -> PathBuf {
     let var = |name: &str| std::env::var_os(name).filter(|d| !d.is_empty()).map(PathBuf::from);
     let cache = if cfg!(target_os = "android") {

@@ -1754,12 +1754,16 @@ bound at 12 by the SDK's test-only `SPATIAND_XR_MOST`).
 **A remote's PDF** (`place::fetched`). SpatiMesh is given files of this machine only, so a remote's PDF is
 copied here first by the storage service's rclone (`operations/copyfile`, as the room's chooser fetches),
 into the wearer's cache folder on the disk -- `~/.cache/spatiloupe/remote/<key>/<name>`, the Mac's
-`~/Library/Caches/...`, Android's runtime folder, which is the app's own cache on the disk there (the
+`~/Library/Caches/...`, Android's runtime folder, which is the app's `files/run` on the disk there (the
 chooser's own rule, `spatiand-choose`'s `own::base`) -- "Copying it here from <remote>… 40%" said
 meanwhile, and stopped if the wearer moves on. It is made in a folder of its own and moved into place
 whole; keyed by the remote's path and its size and time as listed, so that the same file opened again is
 not fetched again; kept a day from its last opening, swept at the next copy. The info pane says where the
-copy is. *Named:* this is the one thing SpatiLoupe keeps on disk, against the "No cache" decision at the
+copy is. Its folder is marked with the remote's folder it came from (`.spatiand-place`, as the room's
+chooser marks what it fetches; `spatiand_storage::mark_stands_for`, a copy kept from before marked as it is
+opened again): SpatiMesh's Save as... begins in the folder of the file it was given (patch 0043), and the
+room's chooser, asked to begin in the copy's folder, begins in that remote's folder instead (2026-12-05).
+*Named:* this is the one thing SpatiLoupe keeps on disk, against the "No cache" decision at the
 top; the alternative is SpatiMesh reading the file at the storage service's own address
 (`Storage::url`), as its viewer reads a PDF on the web.
 

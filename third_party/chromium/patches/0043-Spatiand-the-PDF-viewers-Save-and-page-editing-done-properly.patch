@@ -1,0 +1,2242 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Sat, 5 Dec 2026 04:17:32 +0700
+Subject: [PATCH] Spatiand: the PDF viewer's Save and page editing, done
+ properly
+
+The workarounds patches 0040-0042 were built with, each named in their commits with its proper
+alternative, and two of their gaps, done the proper way:
+
+- Words. The viewer's own -- Save and Save as..., its notes, the page bar, the reasons a save failed
+  (which the viewer also says to its host) -- were English literals in the TypeScript. They are grd
+  strings now, in a file of SpatiMesh's own, chrome/browser/spatiand/resources/spatiand_strings.grd
+  (56 messages, in every locale pak through chrome/chrome_repack_locales.gni, as Chromium's
+  indigo_strings.grd is), given to the viewer by chrome/browser/pdf/pdf_extension_util.cc as its other
+  strings are: $i18n{...} in its templates, loadTimeData in its code (spatiandText(); the save state
+  tells those who show words when the words have come, as they come after the toolbar is drawn). The
+  file is last in tools/gritsettings/resource_ids.spec, so that no other file's ids move -- the ids
+  computed from the spec compared before and after: its entry added, at 59390, nothing else -- and a
+  change to the words rebuilds pdf_extension_util.cc and the paks only, where a message added to
+  components/pdf_strings.grdp would have moved the ids of every file after it. The English is as it
+  was, the not-saved reason SpatiLoupe matches word for word included; a document of one page says
+  "1 page", where 0041 said "1 pages".
+- Histogram values. saveToSource, spatiandTellHost and the new spatiandPrepareSaveAs were UNKNOWN; they
+  take entries Chromium deleted, as eyeo's EYEO_EVENT and 0042's SPATIAND_EVENT do among the events, so
+  that no entry at the enum's end conflicts at every month's rebase: 1760 PDFVIEWERPRIVATE_SAVETOSOURCE
+  (was DELETED_PDFVIEWERPRIVATE_ISPDFOCRALWAYSACTIVE), 1761 PDFVIEWERPRIVATE_SPATIANDTELLHOST (was
+  DELETED_PDFVIEWERPRIVATE_SETPDFOCRPREF), 1766 PDFVIEWERPRIVATE_SPATIANDPREPARESAVEAS (was
+  DELETED_PASSWORDSPRIVATE_SHOWEXPORTEDFILEINSHELL); tools/metrics' enums.xml to match.
+- The chooser's title, and where Save as... begins. content/ no longer names the PDF extension's origin
+  (file_system_access_manager_impl.cc is upstream's again). The viewer asks
+  pdfViewerPrivate.spatiandPrepareSaveAs() for a File System Access id of one use
+  (chrome/browser/file_system_access/spatiand_pdf_save_as.{h,cc}: random, kept per profile for five
+  minutes at most) and gives it showSaveFilePicker(). ChromeFileSystemAccessPermissionContext begins
+  the chooser of that id in the folder of the viewer's own file (GetLastPickedDirectory), where it is
+  named as it is (suggestedName); titles it as the platform titles a save (GetPickerTitle: none, the
+  room's chooser's own "Save as"); and keeps nothing of it among the origin's last folders
+  (SetLastPickedDirectory). GetPickerTitle() is given no origin, only the picker's options: the id is
+  the one word of the viewer's it has, and being random and of one use, no site can take a viewer's.
+  A document saved as a file begins its next Save as... at that file (startIn its handle), a PDF from
+  the web in the downloads folder (startIn 'downloads', which Chrome gives the PDF viewer as the
+  profile's download folder).
+- The old download controls are out of the build: BUILD.gn, the toolbar's import and
+  pdf_viewer_wrapper.ts's export. Their files, viewer_toolbar.css's selector for them and the tests
+  that use them stay as upstream has them: deleting them would only bring conflicts at the monthly
+  rebase.
+- What a save keeps. A file with more than one name (a hard link), another owner's (writable here
+  through its group's or everyone's permission) or one in a folder this process cannot write in is
+  written in place: room for all of it taken first (AllocateFileRegion; the length put back where
+  there is none), written from its start, cut to its new length, flushed -- every name sees it, and
+  its owner, group, mode, attributes and ACLs are its own still. Any other is written beside it and
+  given, before the rename over it, its owner and group (fchown, where the process may), its mode
+  (07777), and its extended attributes: on Linux, and the Beam Pro's Android libc, every one listxattr
+  lists, system.posix_acl_access included, by fsetxattr; on the Mac (BUILDFLAG(IS_MAC))
+  copyfile(COPYFILE_XATTR | COPYFILE_ACL). One that cannot be set is said in the log, and the save
+  goes on. A folder that cannot be written in no longer stops a Save of a file that can.
+- nogncheck. chrome/browser/spatiand/place.{h,cc} are a source set of their own,
+  //chrome/browser/spatiand:place (the header, depending on //base alone) and :place_impl (linked by
+  //chrome/browser), on which unload_controller_impl, browser_web_contents_delegate and
+  browser_desktop_window_tree_host_linux_impl depend: their three nogncheck includes of place.h, and
+  place.cc's own of pdf_viewer_private_api.h, are gone. gn check passes for those targets,
+  //chrome/browser:browser, //chrome/browser/spatiand/*, //chrome/browser/file_system_access:* and
+  pdf_viewer_private; //chrome/browser/pdf:pdf has five errors of upstream's own includes (glic, tabs)
+  as before, none of this patch's.
+- A crash found while testing. After a page edit made in draw mode, the first stroke on the new ink
+  module lost its pointer release in the test room (DevTools' input; every time at 1400x900), and a
+  text box committed afterwards took the PDF plugin down: CHECK(lowest_discard.has_value()) in
+  PdfInkModule::HandleFinishTextAnnotationMessage, the stroke's undo step never finished (gdb on the
+  PDF renderer: SIGTRAP there). PdfInkModule::SpatiandFinishPendingInput() finishes a stroke, an
+  erasing or a text highlight left open, as upstream's next press on the page does: when the tool
+  changes (HandleSetAnnotationModeMessage) and before a page edit takes the document
+  (spatiand_page_editing.cc).
+
+Tested in the snapshot room (test/pdf-edit in the 159 work folder):
+t10_keep.py, 15 of 15 -- a hard link written in place, both names showing the edit, its attribute
+kept; a file with two user.* attributes, an ACL for nobody, the group plugdev and mode 0640 replaced
+with all of them kept and no temporary file left; a writable file in a folder of mode 0555 written in
+place; t10b_owner.py -- a file of nobody's (made by root, mode 0666) written in place, owner and group
+kept; t11_saveas_start.py, 14 of 14 -- Save as... on a PDF of the machine: the room's chooser asked
+with --dir its folder and --name its name, no --title, and photographed so; a web PDF's first Save:
+--dir the profile's Downloads, Enter saved it there; its next Save as...: there, under its name; a
+site's own showSaveFilePicker() with an id shaped as the viewer's: still titled "Warning: this site
+can see edits you make", begun in its own folder; nothing of the ids in the profile's Preferences.
+t1 (Save, Ctrl+S, a link, a read-only file: the reason word for word), t2, t3 (its log line for line
+as its last run), t4, t8 (an XFA form's reason; a saved file opened again), t9 as before; t7 as its
+0041 run at its own window size, and the crash's cases fine; t6's pictures in the dark and light
+looks, the words from the grd. SpatiLoupe's rig (pdfask, viewersave, sendback): 77 of 77.
+
+Not tried: the Mac and the Beam Pro (not built), a disk filling during a write in place, a real
+pointer in the room. Gap: a remote's PDF that SpatiLoupe shows is its copy in SpatiLoupe's cache, so
+its Save as... begins in that copy's folder (proper: SpatiLoupe marks the copy's folder with the
+remote folder it stands for, .spatiand-place, as the room's chooser marks its own fetches, and the
+chooser begins where any folder so marked says -- both in Spatiand, with tests of the chooser).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ chrome/browser/BUILD.gn                       |   4 +-
+ .../api/pdf_viewer_private/BUILD.gn           |   4 +-
+ .../pdf_viewer_private_api.h                  |  37 ++-
+ .../spatiand_save_to_source.cc                | 237 ++++++++++++---
+ chrome/browser/file_system_access/BUILD.gn    |  15 +
+ ...e_file_system_access_permission_context.cc |  22 ++
+ .../spatiand_pdf_save_as.cc                   | 118 ++++++++
+ .../file_system_access/spatiand_pdf_save_as.h |  58 ++++
+ chrome/browser/pdf/BUILD.gn                   |   1 +
+ chrome/browser/pdf/pdf_extension_util.cc      |  71 +++++
+ chrome/browser/resources/pdf/BUILD.gn         |   2 -
+ .../pdf/elements/spatiand_page_bar.html.ts    |  22 +-
+ .../pdf/elements/spatiand_page_bar.ts         |  14 +-
+ .../elements/spatiand_save_controls.html.ts   |   6 +-
+ .../pdf/elements/spatiand_save_controls.ts    |  12 +-
+ .../pdf/elements/spatiand_toast.html.ts       |   4 +-
+ .../resources/pdf/elements/viewer_toolbar.ts  |   1 -
+ chrome/browser/resources/pdf/pdf_viewer.ts    |  94 ++++--
+ .../resources/pdf/pdf_viewer_wrapper.ts       |   1 -
+ .../resources/pdf/spatiand_pdf_editor.ts      |  62 ++--
+ chrome/browser/resources/pdf/spatiand_save.ts |  19 ++
+ .../pdf/spatiand_thumbnail_editing.ts         |   5 +-
+ chrome/browser/spatiand/BUILD.gn              |  46 +++
+ chrome/browser/spatiand/place.cc              |   2 +-
+ chrome/browser/spatiand/resources/BUILD.gn    |  11 +
+ .../spatiand/resources/spatiand_strings.grd   | 273 ++++++++++++++++++
+ chrome/browser/ui/BUILD.gn                    |   6 +
+ .../ui/browser_web_contents_delegate/BUILD.gn |   6 +
+ .../browser_web_contents_delegate.cc          |   2 +-
+ chrome/browser/ui/unload_controller.cc        |   2 +-
+ chrome/browser/ui/views/frame/BUILD.gn        |   1 +
+ .../browser_desktop_window_tree_host_linux.cc |   2 +-
+ chrome/chrome_repack_locales.gni              |   4 +
+ .../extensions/api/pdf_viewer_private.idl     |  25 +-
+ .../file_system_access_manager_impl.cc        |   9 +-
+ .../extension_function_histogram_value.h      |  11 +-
+ pdf/pdf_ink_module.cc                         |  21 ++
+ pdf/pdf_ink_module.h                          |   8 +
+ pdf/spatiand_page_editing.cc                  |   8 +-
+ tools/gritsettings/resource_ids.spec          |   6 +
+ .../histograms/metadata/extensions/enums.xml  |   6 +-
+ .../definitions/pdf_viewer_private.d.ts       |   2 +
+ 42 files changed, 1102 insertions(+), 158 deletions(-)
+ create mode 100644 chrome/browser/file_system_access/spatiand_pdf_save_as.cc
+ create mode 100644 chrome/browser/file_system_access/spatiand_pdf_save_as.h
+ create mode 100644 chrome/browser/spatiand/BUILD.gn
+ create mode 100644 chrome/browser/spatiand/resources/BUILD.gn
+ create mode 100644 chrome/browser/spatiand/resources/spatiand_strings.grd
+
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index ea60b65bfa..6a786481e3 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1943,8 +1943,6 @@ source_set("core") {
+       "spatiand/main_parts.h",
+       "spatiand/ocr.cc",
+       "spatiand/ocr.h",
+-      "spatiand/place.cc",
+-      "spatiand/place.h",
+       "spatiand/profile_lock_dialog.cc",
+       "spatiand/profile_lock_dialog.h",
+       "spatiand/profile_service.cc",
+@@ -1971,6 +1969,8 @@ source_set("core") {
+       ":fullscreen",
+       ":shell_integration_linux",
+       "//chrome/browser/lifetime",
++      "//chrome/browser/spatiand:place",
++      "//chrome/browser/spatiand:place_impl",
+       "//components/os_crypt/browser:posix_key_provider",
+       "//third_party/libxml:xml_writer",
+       "//ui/linux:display_server_utils",
+diff --git a/chrome/browser/extensions/api/pdf_viewer_private/BUILD.gn b/chrome/browser/extensions/api/pdf_viewer_private/BUILD.gn
+index f36cd7bc3a..213d1c996f 100644
+--- a/chrome/browser/extensions/api/pdf_viewer_private/BUILD.gn
++++ b/chrome/browser/extensions/api/pdf_viewer_private/BUILD.gn
+@@ -15,7 +15,8 @@ source_set("pdf_viewer_private") {
+     "pdf_viewer_private_api.cc",
+     "pdf_viewer_private_api.h",
+ 
+-    # Spatiand: the viewer's Save, over the file it was opened from.
++    # Spatiand: the viewer's Save, over the file it was opened from, and the
++    # chooser of its Save as...
+     "spatiand_save_to_source.cc",
+ 
+     # Spatiand: the viewer inside a place in another application's window.
+@@ -25,6 +26,7 @@ source_set("pdf_viewer_private") {
+   deps = [
+     "//base",
+     "//chrome/browser/extensions",
++    "//chrome/browser/file_system_access:spatiand_pdf_save_as",
+     "//chrome/browser/pdf",
+     "//chrome/browser/pdf:pdf_pref_names",
+     "//chrome/browser/profiles:profile",
+diff --git a/chrome/browser/extensions/api/pdf_viewer_private/pdf_viewer_private_api.h b/chrome/browser/extensions/api/pdf_viewer_private/pdf_viewer_private_api.h
+index 2121a3b32d..2d862ef19e 100644
+--- a/chrome/browser/extensions/api/pdf_viewer_private/pdf_viewer_private_api.h
++++ b/chrome/browser/extensions/api/pdf_viewer_private/pdf_viewer_private_api.h
+@@ -140,10 +140,10 @@ class PdfViewerPrivateGlicSummarizeFunction : public ExtensionFunction {
+ // from (spatiand_save_to_source.cc).
+ class PdfViewerPrivateSaveToSourceFunction : public ExtensionFunction {
+  public:
+-  // Histogram value: UNKNOWN, as the ad blocker's functions have it, rather
+-  // than an entry of its own in extension_function_histogram_value.h, which
+-  // every month's Chromium adds to at the same place.
+-  DECLARE_EXTENSION_FUNCTION("pdfViewerPrivate.saveToSource", UNKNOWN)
++  // Its histogram value takes an entry Chromium deleted (see
++  // extension_function_histogram_value.h).
++  DECLARE_EXTENSION_FUNCTION("pdfViewerPrivate.saveToSource",
++                             PDFVIEWERPRIVATE_SAVETOSOURCE)
+ 
+   PdfViewerPrivateSaveToSourceFunction();
+   PdfViewerPrivateSaveToSourceFunction(
+@@ -161,13 +161,38 @@ class PdfViewerPrivateSaveToSourceFunction : public ExtensionFunction {
+   void OnWritten(const std::string& error);
+ };
+ 
++// Spatiand: the viewer's Save as... asks where in the room's chooser, which
++// begins in the folder of the file the viewer's PDF was opened from, named as
++// it is, and is titled as a save is -- not as a site's
++// (spatiand_save_to_source.cc; chrome/browser/file_system_access/
++// spatiand_pdf_save_as.h).
++class PdfViewerPrivateSpatiandPrepareSaveAsFunction : public ExtensionFunction {
++ public:
++  // Its histogram value takes an entry Chromium deleted, as saveToSource's.
++  DECLARE_EXTENSION_FUNCTION("pdfViewerPrivate.spatiandPrepareSaveAs",
++                             PDFVIEWERPRIVATE_SPATIANDPREPARESAVEAS)
++
++  PdfViewerPrivateSpatiandPrepareSaveAsFunction();
++  PdfViewerPrivateSpatiandPrepareSaveAsFunction(
++      const PdfViewerPrivateSpatiandPrepareSaveAsFunction&) = delete;
++  PdfViewerPrivateSpatiandPrepareSaveAsFunction& operator=(
++      const PdfViewerPrivateSpatiandPrepareSaveAsFunction&) = delete;
++
++ protected:
++  ~PdfViewerPrivateSpatiandPrepareSaveAsFunction() override;
++
++  // Override from ExtensionFunction:
++  ResponseAction Run() override;
++};
++
+ // Spatiand: what the viewer says to the application whose window its window
+ // is the inside of -- a place in that window (spatiand_tell_host.cc) -- which
+ // the browser carries on (SetSpatiandViewerSaid).
+ class PdfViewerPrivateSpatiandTellHostFunction : public ExtensionFunction {
+  public:
+-  // Histogram value: UNKNOWN, as saveToSource's.
+-  DECLARE_EXTENSION_FUNCTION("pdfViewerPrivate.spatiandTellHost", UNKNOWN)
++  // Its histogram value takes an entry Chromium deleted, as saveToSource's.
++  DECLARE_EXTENSION_FUNCTION("pdfViewerPrivate.spatiandTellHost",
++                             PDFVIEWERPRIVATE_SPATIANDTELLHOST)
+ 
+   PdfViewerPrivateSpatiandTellHostFunction();
+   PdfViewerPrivateSpatiandTellHostFunction(
+diff --git a/chrome/browser/extensions/api/pdf_viewer_private/spatiand_save_to_source.cc b/chrome/browser/extensions/api/pdf_viewer_private/spatiand_save_to_source.cc
+index 59b586beb9..29bc3a5e11 100644
+--- a/chrome/browser/extensions/api/pdf_viewer_private/spatiand_save_to_source.cc
++++ b/chrome/browser/extensions/api/pdf_viewer_private/spatiand_save_to_source.cc
+@@ -3,7 +3,8 @@
+ // found in the LICENSE file.
+ 
+ // Spatiand: pdfViewerPrivate.saveToSource, the PDF viewer's Save over the file
+-// its PDF was opened from (chrome/browser/resources/pdf/spatiand_save.ts).
++// its PDF was opened from (chrome/browser/resources/pdf/spatiand_save.ts), and
++// pdfViewerPrivate.spatiandPrepareSaveAs, the chooser of its Save as...
+ 
+ #include <stdint.h>
+ 
+@@ -18,10 +19,12 @@
+ #include "base/files/file_path.h"
+ #include "base/files/file_util.h"
+ #include "base/functional/bind.h"
++#include "base/logging.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/task/thread_pool.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/extensions/api/pdf_viewer_private/pdf_viewer_private_api.h"
++#include "chrome/browser/file_system_access/spatiand_pdf_save_as.h"
+ #include "chrome/common/extensions/api/pdf_viewer_private.h"
+ #include "content/public/browser/render_frame_host.h"
+ #include "extensions/browser/mime_handler/mime_handler_stream_manager.h"
+@@ -35,6 +38,14 @@
+ #include <unistd.h>
+ #endif
+ 
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
++#include <sys/xattr.h>
++#endif
++
++#if BUILDFLAG(IS_MAC)
++#include <copyfile.h>
++#endif
++
+ namespace extensions {
+ 
+ namespace {
+@@ -58,6 +69,18 @@ base::WeakPtr<StreamContainer> StreamOfViewer(
+   return manager ? manager->GetStreamContainer(embedder_host) : nullptr;
+ }
+ 
++// The local file the viewer's stream was opened from: a file:// URL shown full
++// page. Nothing for any other -- a PDF from the web, one inside a page.
++std::optional<base::FilePath> FileOfStream(const StreamContainer& stream) {
++  const GURL& url = stream.original_url();
++  base::FilePath path;
++  if (stream.embedded() || !url.SchemeIsFile() ||
++      !net::FileURLToFilePath(url, &path)) {
++    return std::nullopt;
++  }
++  return path;
++}
++
+ bool IsPdf(base::span<const uint8_t> data) {
+   constexpr std::string_view kHeader = "%PDF-";
+   if (data.size() < kHeader.size()) {
+@@ -71,29 +94,140 @@ bool IsPdf(base::span<const uint8_t> data) {
+   return true;
+ }
+ 
+-// Replaces the file at `path` (a symbolic link's target) with `data`, whole or
+-// not at all: written beside it in the same folder, flushed, given the file's
+-// permissions, and renamed over it. Returns why not, or nothing when done.
+-std::string WriteOver(const base::FilePath& path, std::vector<uint8_t> data) {
+ #if BUILDFLAG(IS_POSIX)
+-  const base::FilePath target = base::MakeAbsoluteFilePath(path);
+-  struct stat info;
+-  if (target.empty() || stat(target.value().c_str(), &info) != 0) {
+-    return "notFound";
++
++// Why a write just failed, in saveToSource()'s words.
++std::string WhyWriteFailed() {
++  return base::File::GetLastFileError() == base::File::FILE_ERROR_NO_SPACE
++             ? "noSpace"
++             : "failed";
++}
++
++// Whether the file at `target` (`info`) is written in place rather than
++// replaced by a new file renamed over it: one with more than one name (a hard
++// link), whose other names would keep the old file; one whose owner this
++// process could not give the new file (another's, writable here through its
++// group's or everyone's permission), which would become this process's; and
++// one in a folder this process may not write in, where no new file can be.
++bool WrittenInPlace(const base::FilePath& target, const struct stat& info) {
++  return info.st_nlink > 1 || (info.st_uid != geteuid() && geteuid() != 0) ||
++         access(target.DirName().value().c_str(), W_OK | X_OK) != 0;
++}
++
++// Writes `data` into the file at `target` itself, so that every name it has,
++// and everything else it has, stays: room for all of it taken first, so that a
++// disk too full is found before anything is overwritten; then written from its
++// start, cut to its new length and flushed. Not whole or not at all, as a
++// rename is -- what reads it meanwhile may see some of both.
++std::string WriteInPlace(const base::FilePath& target,
++                         base::span<const uint8_t> data) {
++  base::File file(target, base::File::FLAG_OPEN | base::File::FLAG_WRITE);
++  if (!file.IsValid()) {
++    switch (file.error_details()) {
++      case base::File::FILE_ERROR_NOT_FOUND:
++        return "notFound";
++      case base::File::FILE_ERROR_ACCESS_DENIED:
++        return "readOnly";
++      default:
++        return "failed";
++    }
+   }
+-  if (!S_ISREG(info.st_mode)) {
+-    return "notAFile";
++  const int64_t length = file.GetLength();
++  const int64_t size = static_cast<int64_t>(data.size());
++  if (length < 0) {
++    return "failed";
+   }
+-  // A file that cannot be written to is not replaced, though its folder would
+-  // let it be: read-only means kept as it is.
+-  if (access(target.value().c_str(), W_OK) != 0) {
+-    return errno == ENOENT ? "notFound" : "readOnly";
++  if (size > length &&
++      !base::AllocateFileRegion(&file, length,
++                                static_cast<size_t>(size - length))) {
++    const std::string why = WhyWriteFailed();
++    // As it was: only its length had grown.
++    file.SetLength(length);
++    return why;
+   }
+-  const base::FilePath folder = target.DirName();
+-  if (access(folder.value().c_str(), W_OK | X_OK) != 0) {
+-    return "noAccess";
++  if (!file.WriteAndCheck(0, data) || !file.SetLength(size) ||
++      !file.Flush()) {
++    return WhyWriteFailed();
++  }
++  return std::string();
++}
++
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
++// Gives the open file `to` every extended attribute of the file at `from`:
++// its access control list (system.posix_acl_access), the wearer's own
++// (user.*), its security label. One this process may not set is said in the
++// log and left out; the file is saved all the same.
++void KeepExtendedAttributes(const base::FilePath& from, int to) {
++  const char* path = from.value().c_str();
++  ssize_t size = listxattr(path, nullptr, 0);
++  if (size <= 0) {
++    return;
++  }
++  std::vector<char> names(static_cast<size_t>(size));
++  size = listxattr(path, names.data(), names.size());
++  if (size <= 0) {
++    return;
++  }
++  names.resize(static_cast<size_t>(size));
++  for (size_t at = 0; at < names.size();) {
++    const std::string name(&names[at]);
++    at += name.size() + 1;
++    ssize_t length = getxattr(path, name.c_str(), nullptr, 0);
++    if (length < 0) {
++      continue;
++    }
++    std::vector<char> value(static_cast<size_t>(length));
++    length = getxattr(path, name.c_str(), value.data(), value.size());
++    if (length < 0) {
++      continue;
++    }
++    if (fsetxattr(to, name.c_str(), value.data(), static_cast<size_t>(length),
++                  0) != 0) {
++      PLOG(WARNING) << "Spatiand: " << from << " saved without its " << name;
++    }
++  }
++}
++#endif
++
++// Gives the new file `file`, at `temp`, what the file at `target` (`info`) has
++// besides its bytes: its owner and group, where this process may set them; its
++// permissions; its extended attributes and access control lists. The owner and
++// group first, which clears set-id bits the permissions then set again, and
++// the attributes last, a security attribute being cleared by a change of
++// owner. False only when its permissions could not be given.
++bool KeepWhatItHas(const base::FilePath& target,
++                   const struct stat& info,
++                   base::File& file,
++                   const base::FilePath& temp) {
++  const int fd = file.GetPlatformFile();
++  if (fchown(fd, info.st_uid, info.st_gid) != 0) {
++    PLOG(WARNING) << "Spatiand: " << target
++                  << " saved without its owner and group";
++  }
++  if (fchmod(fd, info.st_mode & 07777) != 0) {
++    return false;
++  }
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
++  KeepExtendedAttributes(target, fd);
++#elif BUILDFLAG(IS_MAC)
++  // Its extended attributes (Finder tags, where it came from ...) and its
++  // access control list.
++  if (copyfile(target.value().c_str(), temp.value().c_str(), nullptr,
++               COPYFILE_XATTR | COPYFILE_ACL) != 0) {
++    PLOG(WARNING) << "Spatiand: " << target
++                  << " saved without its extended attributes";
+   }
++#endif
++  return true;
++}
+ 
++// Replaces the file at `target` (`info`) with `data`, whole or not at all:
++// written beside it in the same folder, flushed, given what the file has
++// besides its bytes, and renamed over it; the rename itself flushed.
++std::string ReplaceWhole(const base::FilePath& target,
++                         const struct stat& info,
++                         base::span<const uint8_t> data) {
++  const base::FilePath folder = target.DirName();
+   base::FilePath temp;
+   if (!base::CreateTemporaryFileInDir(folder, &temp)) {
+     return "noAccess";
+@@ -104,20 +238,13 @@ std::string WriteOver(const base::FilePath& path, std::vector<uint8_t> data) {
+     if (!file.IsValid()) {
+       error = "noAccess";
+     } else if (!file.WriteAtCurrentPosAndCheck(data)) {
+-      error = base::File::GetLastFileError() == base::File::FILE_ERROR_NO_SPACE
+-                  ? "noSpace"
+-                  : "failed";
++      error = WhyWriteFailed();
++    } else if (!KeepWhatItHas(target, info, file, temp)) {
++      error = "failed";
+     } else if (!file.Flush()) {
+-      error = base::File::GetLastFileError() == base::File::FILE_ERROR_NO_SPACE
+-                  ? "noSpace"
+-                  : "failed";
++      error = WhyWriteFailed();
+     }
+   }
+-  if (error.empty() &&
+-      !base::SetPosixFilePermissions(
+-          temp, info.st_mode & base::FILE_PERMISSION_MASK)) {
+-    error = "failed";
+-  }
+   if (error.empty() && !base::ReplaceFile(temp, target, nullptr)) {
+     error = "failed";
+   }
+@@ -125,12 +252,34 @@ std::string WriteOver(const base::FilePath& path, std::vector<uint8_t> data) {
+     base::DeleteFile(temp);
+     return error;
+   }
+-  // The rename itself made lasting too.
+   base::File folder_file(folder, base::File::FLAG_OPEN | base::File::FLAG_READ);
+   if (folder_file.IsValid()) {
+     folder_file.Flush();
+   }
+   return std::string();
++}
++
++#endif  // BUILDFLAG(IS_POSIX)
++
++// Writes `data` over the file at `path` -- a symbolic link's target -- keeping
++// everything the file has but its bytes. Returns why not, or nothing when done.
++std::string WriteOver(const base::FilePath& path, std::vector<uint8_t> data) {
++#if BUILDFLAG(IS_POSIX)
++  const base::FilePath target = base::MakeAbsoluteFilePath(path);
++  struct stat info;
++  if (target.empty() || stat(target.value().c_str(), &info) != 0) {
++    return "notFound";
++  }
++  if (!S_ISREG(info.st_mode)) {
++    return "notAFile";
++  }
++  // A file that cannot be written to is not replaced, though its folder would
++  // let it be: read-only means kept as it is.
++  if (access(target.value().c_str(), W_OK) != 0) {
++    return errno == ENOENT ? "notFound" : "readOnly";
++  }
++  return WrittenInPlace(target, info) ? WriteInPlace(target, data)
++                                      : ReplaceWhole(target, info, data);
+ #else
+   return "notAFile";
+ #endif
+@@ -154,10 +303,8 @@ ExtensionFunction::ResponseAction PdfViewerPrivateSaveToSourceFunction::Run() {
+     return RespondNow(Error("Failed to get StreamContainer"));
+   }
+   // Only a PDF opened full page from a local file has a file of its own.
+-  const GURL& url = stream->original_url();
+-  base::FilePath path;
+-  if (stream->embedded() || !url.SchemeIsFile() ||
+-      !net::FileURLToFilePath(url, &path)) {
++  std::optional<base::FilePath> path = FileOfStream(*stream);
++  if (!path) {
+     return RespondNow(WithArguments("notAFile"));
+   }
+   std::vector<uint8_t>& data = params->data;
+@@ -169,7 +316,7 @@ ExtensionFunction::ResponseAction PdfViewerPrivateSaveToSourceFunction::Run() {
+       FROM_HERE,
+       {base::MayBlock(), base::TaskPriority::USER_BLOCKING,
+        base::TaskShutdownBehavior::BLOCK_SHUTDOWN},
+-      base::BindOnce(&WriteOver, std::move(path), std::move(data)),
++      base::BindOnce(&WriteOver, std::move(*path), std::move(data)),
+       base::BindOnce(&PdfViewerPrivateSaveToSourceFunction::OnWritten, this));
+   return RespondLater();
+ }
+@@ -178,4 +325,24 @@ void PdfViewerPrivateSaveToSourceFunction::OnWritten(const std::string& error) {
+   Respond(WithArguments(error));
+ }
+ 
++PdfViewerPrivateSpatiandPrepareSaveAsFunction::
++    PdfViewerPrivateSpatiandPrepareSaveAsFunction() = default;
++
++PdfViewerPrivateSpatiandPrepareSaveAsFunction::
++    ~PdfViewerPrivateSpatiandPrepareSaveAsFunction() = default;
++
++ExtensionFunction::ResponseAction
++PdfViewerPrivateSpatiandPrepareSaveAsFunction::Run() {
++  base::WeakPtr<StreamContainer> stream = StreamOfViewer(render_frame_host());
++  if (!stream) {
++    return RespondNow(Error("Failed to get StreamContainer"));
++  }
++  // The folder of the viewer's own file, as its name says it -- a symbolic
++  // link's own folder, where it was opened from. None for a PDF without a file
++  // of its own, whose chooser the viewer has begin in the downloads folder.
++  std::optional<base::FilePath> path = FileOfStream(*stream);
++  return RespondNow(WithArguments(spatiand::PreparePdfSaveAs(
++      browser_context(), path ? path->DirName() : base::FilePath())));
++}
++
+ }  // namespace extensions
+diff --git a/chrome/browser/file_system_access/BUILD.gn b/chrome/browser/file_system_access/BUILD.gn
+index a72d5994e3..6767303d0b 100644
+--- a/chrome/browser/file_system_access/BUILD.gn
++++ b/chrome/browser/file_system_access/BUILD.gn
+@@ -38,6 +38,20 @@ source_set("file_system_access") {
+   }
+ }
+ 
++# Spatiand: the PDF viewer's own Save as... (spatiand_pdf_save_as.h).
++source_set("spatiand_pdf_save_as") {
++  sources = [
++    "spatiand_pdf_save_as.cc",
++    "spatiand_pdf_save_as.h",
++  ]
++  public_deps = [ "//base" ]
++  deps = [
++    "//components/pdf/common:util",
++    "//content/public/browser",
++    "//url",
++  ]
++}
++
+ source_set("impl") {
+   sources = [
+     "chrome_file_system_access_permission_context.cc",
+@@ -48,6 +62,7 @@ source_set("impl") {
+   ]
+   deps = [
+     ":file_system_access",
++    ":spatiand_pdf_save_as",
+     "//chrome/browser:browser_process",
+     "//chrome/browser/content_settings",
+     "//chrome/browser/content_settings:content_settings_factory",
+diff --git a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
+index 69f1d040ef..2eff6b3b81 100644
+--- a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
++++ b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
+@@ -41,6 +41,7 @@
+ #include "chrome/browser/download/download_prefs.h"
+ #include "chrome/browser/file_system_access/file_system_access_features.h"
+ #include "chrome/browser/file_system_access/file_system_access_permission_request_manager.h"
++#include "chrome/browser/file_system_access/spatiand_pdf_save_as.h"
+ #include "chrome/browser/permissions/one_time_permissions_tracker_factory.h"
+ #include "chrome/browser/permissions/one_time_permissions_tracker_observer.h"
+ #include "chrome/browser/permissions/permission_decision_auto_blocker_factory.h"
+@@ -2990,6 +2991,11 @@ void ChromeFileSystemAccessPermissionContext::SetLastPickedDirectory(
+     const std::string& id,
+     const content::PathInfo& path_info) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  // Spatiand: the PDF viewer's Save as... is never asked for again by its id
++  // (spatiand_pdf_save_as.h): nothing to keep.
++  if (spatiand::IsPdfSaveAsId(origin, id)) {
++    return;
++  }
+   base::Value value = content_settings()->GetWebsiteSetting(
+       origin.GetURL(), origin.GetURL(),
+       ContentSettingsType::FILE_SYSTEM_LAST_PICKED_DIRECTORY,
+@@ -3021,6 +3027,15 @@ ChromeFileSystemAccessPermissionContext::GetLastPickedDirectory(
+     const url::Origin& origin,
+     const std::string& id) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  // Spatiand: the PDF viewer's Save as... begins in the folder of the file
++  // the viewer's PDF was opened from (spatiand_pdf_save_as.h); one with no
++  // file of its own where the API begins by itself.
++  if (std::optional<base::FilePath> folder =
++          spatiand::PdfSaveAsFolder(profile(), origin, id)) {
++    content::PathInfo path_info;
++    path_info.path = *folder;
++    return path_info;
++  }
+   base::Value value = content_settings()->GetWebsiteSetting(
+       origin.GetURL(), origin.GetURL(),
+       ContentSettingsType::FILE_SYSTEM_LAST_PICKED_DIRECTORY,
+@@ -3094,6 +3109,13 @@ std::u16string ChromeFileSystemAccessPermissionContext::GetPickerTitle(
+     const blink::mojom::FilePickerOptionsPtr& options) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+ 
++  // Spatiand: the PDF viewer's own Save as... is not a site's: titled as the
++  // platform titles a save, not "this site can see edits you make"
++  // (spatiand_pdf_save_as.h).
++  if (spatiand::TakePdfSaveAs(profile(), options->starting_directory_id)) {
++    return std::u16string();
++  }
++
+   // Returning the empty string will fall back to the platform default for the
+   // given picker type.
+   std::u16string title;
+diff --git a/chrome/browser/file_system_access/spatiand_pdf_save_as.cc b/chrome/browser/file_system_access/spatiand_pdf_save_as.cc
+new file mode 100644
+index 0000000000..59930b9989
+--- /dev/null
++++ b/chrome/browser/file_system_access/spatiand_pdf_save_as.cc
+@@ -0,0 +1,118 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/file_system_access/spatiand_pdf_save_as.h"
++
++#include <algorithm>
++#include <functional>
++#include <map>
++#include <memory>
++#include <utility>
++
++#include "base/rand_util.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/string_util.h"
++#include "base/supports_user_data.h"
++#include "base/time/time.h"
++#include "components/pdf/common/pdf_util.h"
++#include "content/public/browser/browser_context.h"
++#include "content/public/browser/browser_thread.h"
++#include "url/origin.h"
++
++namespace spatiand {
++
++namespace {
++
++// What every id begins with; the rest is random. Within the 32 letters,
++// digits, '-' and '_' an id of the File System Access API may have.
++constexpr char kIdStart[] = "spatiandpdf-";
++constexpr size_t kIdRandomBytes = 10;  // 20 hex digits after kIdStart.
++
++// A Save as... made ready and not shown is forgotten after this long, or once
++// this many are: one whose chooser never came (the press that asked for it no
++// longer counting as one, another chooser open) leaves nothing behind.
++constexpr base::TimeDelta kKeptFor = base::Minutes(5);
++constexpr size_t kMostKept = 16;
++
++struct Prepared {
++  base::FilePath folder;
++  base::TimeTicks when;
++};
++
++const void* const kUserDataKey = &kUserDataKey;
++
++// The Save as... of the PDF viewer made ready in a profile, by id.
++class PreparedSaves : public base::SupportsUserData::Data {
++ public:
++  static PreparedSaves* Of(content::BrowserContext* context, bool make) {
++    auto* saves =
++        static_cast<PreparedSaves*>(context->GetUserData(kUserDataKey));
++    if (!saves && make) {
++      auto owned = std::make_unique<PreparedSaves>();
++      saves = owned.get();
++      context->SetUserData(kUserDataKey, std::move(owned));
++    }
++    return saves;
++  }
++
++  std::map<std::string, Prepared, std::less<>> prepared;
++};
++
++}  // namespace
++
++std::string PreparePdfSaveAs(content::BrowserContext* context,
++                             const base::FilePath& folder) {
++  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  PreparedSaves* saves = PreparedSaves::Of(context, /*make=*/true);
++  const base::TimeTicks now = base::TimeTicks::Now();
++  std::erase_if(saves->prepared, [now](const auto& entry) {
++    return now - entry.second.when > kKeptFor;
++  });
++  while (saves->prepared.size() >= kMostKept) {
++    saves->prepared.erase(std::ranges::min_element(
++        saves->prepared, {}, [](const auto& entry) { return entry.second.when; }));
++  }
++  std::string id =
++      kIdStart + base::HexEncodeLower(base::RandBytesAsVector(kIdRandomBytes));
++  saves->prepared[id] = Prepared{folder, now};
++  return id;
++}
++
++std::optional<base::FilePath> PdfSaveAsFolder(content::BrowserContext* context,
++                                              const url::Origin& origin,
++                                              std::string_view id) {
++  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  if (!IsPdfExtensionOrigin(origin)) {
++    return std::nullopt;
++  }
++  PreparedSaves* saves = PreparedSaves::Of(context, /*make=*/false);
++  if (!saves) {
++    return std::nullopt;
++  }
++  auto it = saves->prepared.find(id);
++  if (it == saves->prepared.end()) {
++    return std::nullopt;
++  }
++  return it->second.folder;
++}
++
++bool TakePdfSaveAs(content::BrowserContext* context, std::string_view id) {
++  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  PreparedSaves* saves = PreparedSaves::Of(context, /*make=*/false);
++  if (!saves) {
++    return false;
++  }
++  auto it = saves->prepared.find(id);
++  if (it == saves->prepared.end()) {
++    return false;
++  }
++  saves->prepared.erase(it);
++  return true;
++}
++
++bool IsPdfSaveAsId(const url::Origin& origin, std::string_view id) {
++  return IsPdfExtensionOrigin(origin) && base::StartsWith(id, kIdStart);
++}
++
++}  // namespace spatiand
+diff --git a/chrome/browser/file_system_access/spatiand_pdf_save_as.h b/chrome/browser/file_system_access/spatiand_pdf_save_as.h
+new file mode 100644
+index 0000000000..cc7a878858
+--- /dev/null
++++ b/chrome/browser/file_system_access/spatiand_pdf_save_as.h
+@@ -0,0 +1,58 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_FILE_SYSTEM_ACCESS_SPATIAND_PDF_SAVE_AS_H_
++#define CHROME_BROWSER_FILE_SYSTEM_ACCESS_SPATIAND_PDF_SAVE_AS_H_
++
++#include <optional>
++#include <string>
++#include <string_view>
++
++#include "base/files/file_path.h"
++
++namespace content {
++class BrowserContext;
++}  // namespace content
++
++namespace url {
++class Origin;
++}  // namespace url
++
++// Spatiand: the PDF viewer's Save as... (chrome/browser/resources/pdf/
++// pdf_viewer.ts) asks where to save in the room's chooser through the File
++// System Access API's showSaveFilePicker(), as a site would -- and so would
++// begin where that API begins for the viewer's origin, and be titled as a
++// site's chooser is ("Warning: this site can see edits you make"). The viewer
++// first asks the browser for an id of one use (pdfViewerPrivate.
++// spatiandPrepareSaveAs), which it gives showSaveFilePicker(): this profile's
++// ChromeFileSystemAccessPermissionContext begins the chooser of that id in the
++// folder of the viewer's own file, and titles it as the platform titles a save.
++namespace spatiand {
++
++// Makes ready a Save as... of the PDF viewer in `context`, whose chooser
++// begins in `folder` -- none: where the File System Access API begins by
++// itself -- and returns its id. One unknown to anyone else: only the PDF
++// viewer, whose origin alone asks for it, is given it.
++std::string PreparePdfSaveAs(content::BrowserContext* context,
++                             const base::FilePath& folder);
++
++// The folder the chooser of `id` begins in, when `origin` is the PDF viewer's
++// and `id` one of its Save as... in `context` yet to be shown: empty when it
++// has none of its own. Nothing for any other.
++std::optional<base::FilePath> PdfSaveAsFolder(content::BrowserContext* context,
++                                              const url::Origin& origin,
++                                              std::string_view id);
++
++// Whether `id` was a Save as... of the PDF viewer in `context` yet to be
++// titled: then it is titled as a save is, and forgotten.
++bool TakePdfSaveAs(content::BrowserContext* context, std::string_view id);
++
++// Whether `id`, given by `origin`, is one of the PDF viewer's Save as...: not
++// kept among the folders its choosers began in last, for it is never asked for
++// again.
++bool IsPdfSaveAsId(const url::Origin& origin, std::string_view id);
++
++}  // namespace spatiand
++
++#endif  // CHROME_BROWSER_FILE_SYSTEM_ACCESS_SPATIAND_PDF_SAVE_AS_H_
+diff --git a/chrome/browser/pdf/BUILD.gn b/chrome/browser/pdf/BUILD.gn
+index 229d00c4a2..badf6f4eca 100644
+--- a/chrome/browser/pdf/BUILD.gn
++++ b/chrome/browser/pdf/BUILD.gn
+@@ -37,6 +37,7 @@ source_set("pdf") {
+     "//chrome/browser/pdf:pdf_pref_names",
+     "//chrome/browser/profiles:profile",
+     "//chrome/browser/resources/pdf:resources",
++    "//chrome/browser/spatiand/resources:spatiand_strings",
+     "//chrome/browser/ui:browser_element_identifiers",
+     "//chrome/common",
+     "//components/pdf/browser:interceptors",
+diff --git a/chrome/browser/pdf/pdf_extension_util.cc b/chrome/browser/pdf/pdf_extension_util.cc
+index eeeea6cfa7..44c93378f0 100644
+--- a/chrome/browser/pdf/pdf_extension_util.cc
++++ b/chrome/browser/pdf/pdf_extension_util.cc
+@@ -19,6 +19,7 @@
+ #include "chrome/browser/glic/public/glic_enabling.h"
+ #include "chrome/browser/glic/public/glic_provider_spec.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/spatiand/resources/grit/spatiand_strings.h"
+ #include "chrome/common/chrome_features.h"
+ #include "chrome/common/extensions/api/pdf_viewer_private.h"
+ #include "chrome/common/url_constants.h"
+@@ -256,6 +257,75 @@ base::DictValue GetPdfViewerStrings() {
+   return dict;
+ }
+ 
++// Spatiand: the words of the viewer's own Save, Save as... and page editing
++// (chrome/browser/resources/pdf/spatiand_*.ts), SpatiMesh's own
++// (chrome/browser/spatiand/resources/spatiand_strings.grd).
++base::DictValue GetSpatiandPdfViewerStrings() {
++  static constexpr webui::LocalizedString kSpatiandResources[] = {
++      {"spatiandAddedBlank", IDS_SPATIAND_PDF_ADDED_BLANK},
++      {"spatiandAddedPage", IDS_SPATIAND_PDF_ADDED_PAGE},
++      {"spatiandAddedPages", IDS_SPATIAND_PDF_ADDED_PAGES},
++      {"spatiandAskFailed", IDS_SPATIAND_PDF_ASK_FAILED},
++      {"spatiandBadPicture", IDS_SPATIAND_PDF_BAD_PICTURE},
++      {"spatiandBlankPage", IDS_SPATIAND_PDF_BLANK_PAGE},
++      {"spatiandChangingPages", IDS_SPATIAND_PDF_CHANGING_PAGES},
++      {"spatiandChooseWhere", IDS_SPATIAND_PDF_CHOOSE_WHERE},
++      {"spatiandChooseWhereInstead", IDS_SPATIAND_PDF_CHOOSE_WHERE_INSTEAD},
++      {"spatiandClose", IDS_SPATIAND_PDF_CLOSE},
++      {"spatiandDefaultName", IDS_SPATIAND_PDF_DEFAULT_NAME},
++      {"spatiandDelete", IDS_SPATIAND_PDF_DELETE},
++      {"spatiandDeleteSelected", IDS_SPATIAND_PDF_DELETE_SELECTED},
++      {"spatiandDeletedPage", IDS_SPATIAND_PDF_DELETED_PAGE},
++      {"spatiandDeletedPages", IDS_SPATIAND_PDF_DELETED_PAGES},
++      {"spatiandDocumentType", IDS_SPATIAND_PDF_DOCUMENT_TYPE},
++      {"spatiandFormPagesFixed", IDS_SPATIAND_PDF_FORM_PAGES_FIXED},
++      {"spatiandInsert", IDS_SPATIAND_PDF_INSERT},
++      {"spatiandInsertTooltip", IDS_SPATIAND_PDF_INSERT_TOOLTIP},
++      {"spatiandLoading", IDS_SPATIAND_PDF_LOADING},
++      {"spatiandLocked", IDS_SPATIAND_PDF_LOCKED},
++      {"spatiandNoAccess", IDS_SPATIAND_PDF_NO_ACCESS},
++      {"spatiandNoFile", IDS_SPATIAND_PDF_NO_FILE},
++      {"spatiandNoSpace", IDS_SPATIAND_PDF_NO_SPACE},
++      {"spatiandNotChosen", IDS_SPATIAND_PDF_NOT_CHOSEN},
++      {"spatiandNotFound", IDS_SPATIAND_PDF_NOT_FOUND},
++      {"spatiandNotNow", IDS_SPATIAND_PDF_NOT_NOW},
++      {"spatiandNotSaved", IDS_SPATIAND_PDF_NOT_SAVED},
++      {"spatiandOk", IDS_SPATIAND_PDF_OK},
++      {"spatiandOnePage", IDS_SPATIAND_PDF_ONE_PAGE},
++      {"spatiandOpenFailed", IDS_SPATIAND_PDF_OPEN_FAILED},
++      {"spatiandPage", IDS_SPATIAND_PDF_PAGE},
++      {"spatiandPageCount", IDS_SPATIAND_PDF_PAGE_COUNT},
++      {"spatiandPageOf", IDS_SPATIAND_PDF_PAGE_OF},
++      {"spatiandPages", IDS_SPATIAND_PDF_PAGES},
++      {"spatiandPagesFixed", IDS_SPATIAND_PDF_PAGES_FIXED},
++      {"spatiandPagesFromFile", IDS_SPATIAND_PDF_PAGES_FROM_FILE},
++      {"spatiandPagesNotChanged", IDS_SPATIAND_PDF_PAGES_NOT_CHANGED},
++      {"spatiandReadOnly", IDS_SPATIAND_PDF_READ_ONLY},
++      {"spatiandRedoPages", IDS_SPATIAND_PDF_REDO_PAGES},
++      {"spatiandRotateLeft", IDS_SPATIAND_PDF_ROTATE_LEFT},
++      {"spatiandRotateRight", IDS_SPATIAND_PDF_ROTATE_RIGHT},
++      {"spatiandSave", IDS_SPATIAND_PDF_SAVE},
++      {"spatiandSaveAs", IDS_SPATIAND_PDF_SAVE_AS},
++      {"spatiandSaveAsTooltip", IDS_SPATIAND_PDF_SAVE_AS_TOOLTIP},
++      {"spatiandSaveChooseWhere", IDS_SPATIAND_PDF_SAVE_CHOOSE_WHERE},
++      {"spatiandSaveNoChanges", IDS_SPATIAND_PDF_SAVE_NO_CHANGES},
++      {"spatiandSaveTo", IDS_SPATIAND_PDF_SAVE_TO},
++      {"spatiandSaved", IDS_SPATIAND_PDF_SAVED},
++      {"spatiandSaving", IDS_SPATIAND_PDF_SAVING},
++      {"spatiandSelectedOf", IDS_SPATIAND_PDF_SELECTED_OF},
++      {"spatiandSkipped", IDS_SPATIAND_PDF_SKIPPED},
++      {"spatiandStillLoading", IDS_SPATIAND_PDF_STILL_LOADING},
++      {"spatiandUndo", IDS_SPATIAND_PDF_UNDO},
++      {"spatiandUndoPages", IDS_SPATIAND_PDF_UNDO_PAGES},
++      {"spatiandUnreadable", IDS_SPATIAND_PDF_UNREADABLE},
++  };
++  base::DictValue dict;
++  for (const auto& resource : kSpatiandResources) {
++    dict.Set(resource.name, l10n_util::GetStringUTF16(resource.id));
++  }
++  return dict;
++}
++
+ bool IsPrintingEnabled(content::BrowserContext* context) {
+ #if BUILDFLAG(IS_CHROMEOS)
+   return ash::IsUserBrowserContext(context);
+@@ -365,6 +435,7 @@ base::DictValue GetStrings(PdfViewerContext context) {
+   if (context == PdfViewerContext::kPdfViewer ||
+       context == PdfViewerContext::kAll) {
+     dict.Merge(GetPdfViewerStrings());
++    dict.Merge(GetSpatiandPdfViewerStrings());
+   }
+   if (context == PdfViewerContext::kPrintPreview ||
+       context == PdfViewerContext::kAll) {
+diff --git a/chrome/browser/resources/pdf/BUILD.gn b/chrome/browser/resources/pdf/BUILD.gn
+index 658281ecb6..0ca2df6d09 100644
+--- a/chrome/browser/resources/pdf/BUILD.gn
++++ b/chrome/browser/resources/pdf/BUILD.gn
+@@ -39,8 +39,6 @@ build_webui("build") {
+     "elements/viewer_bookmark.ts",
+     "elements/viewer_document_outline.html.ts",
+     "elements/viewer_document_outline.ts",
+-    "elements/viewer_download_controls.html.ts",
+-    "elements/viewer_download_controls.ts",
+     "elements/viewer_error_dialog.html.ts",
+     "elements/viewer_error_dialog.ts",
+     "elements/viewer_page_selector.html.ts",
+diff --git a/chrome/browser/resources/pdf/elements/spatiand_page_bar.html.ts b/chrome/browser/resources/pdf/elements/spatiand_page_bar.html.ts
+index f5a65b30f4..9d303770fb 100644
+--- a/chrome/browser/resources/pdf/elements/spatiand_page_bar.html.ts
++++ b/chrome/browser/resources/pdf/elements/spatiand_page_bar.html.ts
+@@ -6,43 +6,43 @@ import {html} from 'chrome://resources/lit/v3_0/lit.rollup.js';
+ 
+ import type {SpatiandPageBarElement} from './spatiand_page_bar.js';
+ 
+-// Spatiand is English only: the words are here, not in a .grd.
+ export function getHtml(this: SpatiandPageBarElement) {
+   return html`<!--_html_template_start_-->
+-<div id="bar" role="toolbar" aria-label="Pages">
++<div id="bar" role="toolbar" aria-label="$i18n{spatiandPages}">
+   <cr-button id="insert" ?disabled="${!this.canEdit_}"
+-      aria-haspopup="menu" title="Put in pages from a file, or a blank page"
++      aria-haspopup="menu" title="$i18n{spatiandInsertTooltip}"
+       @click="${this.onInsertClick_}">
+     <cr-icon icon="spatiand-pdf:note-add" slot="prefix-icon"></cr-icon>
+-    Insert
++    $i18n{spatiandInsert}
+     <cr-icon icon="cr:arrow-drop-down" slot="suffix-icon"></cr-icon>
+   </cr-button>
+   <span class="group">
+     <cr-icon-button id="rotate-left" iron-icon="spatiand-pdf:rotate-left"
+         ?disabled="${!this.canRotate_}"
+-        title="Rotate left" aria-label="Rotate left"
++        title="$i18n{spatiandRotateLeft}" aria-label="$i18n{spatiandRotateLeft}"
+         @click="${this.onRotateLeftClick_}">
+     </cr-icon-button>
+     <cr-icon-button id="rotate-right" iron-icon="spatiand-pdf:rotate-right"
+         ?disabled="${!this.canRotate_}"
+-        title="Rotate right" aria-label="Rotate right"
++        title="$i18n{spatiandRotateRight}"
++        aria-label="$i18n{spatiandRotateRight}"
+         @click="${this.onRotateRightClick_}">
+     </cr-icon-button>
+     <cr-icon-button id="delete" iron-icon="spatiand-pdf:delete"
+         ?disabled="${!this.canDelete_}"
+-        title="Delete" aria-label="Delete the selected pages"
++        title="$i18n{spatiandDelete}" aria-label="$i18n{spatiandDeleteSelected}"
+         @click="${this.onDeleteClick_}">
+     </cr-icon-button>
+   </span>
+   <span class="group" id="history">
+     <cr-icon-button id="undo" iron-icon="pdf:undo"
+         ?disabled="${!this.canUndo_}"
+-        title="Undo page change" aria-label="Undo page change"
++        title="$i18n{spatiandUndoPages}" aria-label="$i18n{spatiandUndoPages}"
+         @click="${this.onUndoClick_}">
+     </cr-icon-button>
+     <cr-icon-button id="redo" iron-icon="pdf:redo"
+         ?disabled="${!this.canRedo_}"
+-        title="Redo page change" aria-label="Redo page change"
++        title="$i18n{spatiandRedoPages}" aria-label="$i18n{spatiandRedoPages}"
+         @click="${this.onRedoClick_}">
+     </cr-icon-button>
+   </span>
+@@ -51,11 +51,11 @@ export function getHtml(this: SpatiandPageBarElement) {
+ <cr-action-menu id="menu">
+   <button id="insert-file" class="dropdown-item"
+       @click="${this.onInsertFileClick_}">
+-    Pages from a file…
++    $i18n{spatiandPagesFromFile}
+   </button>
+   <button id="insert-blank" class="dropdown-item"
+       @click="${this.onInsertBlankClick_}">
+-    A blank page
++    $i18n{spatiandBlankPage}
+   </button>
+ </cr-action-menu>
+ <input id="file" type="file" multiple hidden
+diff --git a/chrome/browser/resources/pdf/elements/spatiand_page_bar.ts b/chrome/browser/resources/pdf/elements/spatiand_page_bar.ts
+index 89cc98ef66..97dab1043b 100644
+--- a/chrome/browser/resources/pdf/elements/spatiand_page_bar.ts
++++ b/chrome/browser/resources/pdf/elements/spatiand_page_bar.ts
+@@ -22,6 +22,7 @@ import {AnchorAlignment} from 'chrome://resources/cr_elements/cr_action_menu/cr_
+ import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
+ 
+ import {SpatiandPdfEditor} from '../spatiand_pdf_editor.js';
++import {spatiandText} from '../spatiand_save.js';
+ 
+ import {getCss} from './spatiand_page_bar.css.js';
+ import {getHtml} from './spatiand_page_bar.html.js';
+@@ -93,16 +94,19 @@ export class SpatiandPageBarElement extends CrLitElement {
+     this.canRedo_ = editor.canRedo;
+     const selection = editor.selection;
+     if (editor.busy) {
+-      this.status_ = 'Changing the pages…';
++      this.status_ = spatiandText('spatiandChangingPages');
+     } else if (!editor.canEdit) {
+       this.status_ = editor.reasonText;
+     } else if (selection.length === 1) {
+-      this.status_ = `Page ${selection[0]! + 1} of ${editor.pageCount}`;
+-    } else if (selection.length > 1) {
+       this.status_ =
+-          `${selection.length} of ${editor.pageCount} pages selected`;
++          spatiandText('spatiandPageOf', selection[0]! + 1, editor.pageCount);
++    } else if (selection.length > 1) {
++      this.status_ = spatiandText(
++          'spatiandSelectedOf', selection.length, editor.pageCount);
++    } else if (editor.pageCount === 1) {
++      this.status_ = spatiandText('spatiandOnePage');
+     } else {
+-      this.status_ = `${editor.pageCount} pages`;
++      this.status_ = spatiandText('spatiandPageCount', editor.pageCount);
+     }
+   }
+ 
+diff --git a/chrome/browser/resources/pdf/elements/spatiand_save_controls.html.ts b/chrome/browser/resources/pdf/elements/spatiand_save_controls.html.ts
+index 96657c12c4..12ed094c26 100644
+--- a/chrome/browser/resources/pdf/elements/spatiand_save_controls.html.ts
++++ b/chrome/browser/resources/pdf/elements/spatiand_save_controls.html.ts
+@@ -10,14 +10,14 @@ export function getHtml(this: SpatiandSaveControlsElement) {
+   return html`<!--_html_template_start_-->
+ <cr-icon-button id="save" iron-icon="spatiand-pdf:save"
+     ?disabled="${!this.canSave_}"
+-    title="${this.saveTitle_}" aria-label="Save"
++    title="${this.saveTitle_}" aria-label="$i18n{spatiandSave}"
+     @click="${this.onSaveClick_}">
+ </cr-icon-button>
+ <cr-button id="save-as" ?disabled="${!this.canSaveAs_}"
+-    title="Save a copy somewhere else, with your changes"
++    title="$i18n{spatiandSaveAsTooltip}"
+     @click="${this.onSaveAsClick_}">
+   <cr-icon icon="spatiand-pdf:save-as" slot="prefix-icon"></cr-icon>
+-  <span id="save-as-label">Save as…</span>
++  <span id="save-as-label">$i18n{spatiandSaveAs}</span>
+ </cr-button>
+ <!--_html_template_end_-->`;
+ }
+diff --git a/chrome/browser/resources/pdf/elements/spatiand_save_controls.ts b/chrome/browser/resources/pdf/elements/spatiand_save_controls.ts
+index 8131b19c19..c571f8eb72 100644
+--- a/chrome/browser/resources/pdf/elements/spatiand_save_controls.ts
++++ b/chrome/browser/resources/pdf/elements/spatiand_save_controls.ts
+@@ -19,7 +19,7 @@ import './spatiand_icons.html.js';
+ 
+ import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
+ 
+-import {SpatiandSaveState, SpatiandSaveTargetKind} from '../spatiand_save.js';
++import {SpatiandSaveState, SpatiandSaveTargetKind, spatiandText} from '../spatiand_save.js';
+ 
+ import {getCss} from './spatiand_save_controls.css.js';
+ import {getHtml} from './spatiand_save_controls.html.js';
+@@ -47,7 +47,7 @@ export class SpatiandSaveControlsElement extends CrLitElement {
+ 
+   protected accessor canSave_: boolean = false;
+   protected accessor canSaveAs_: boolean = false;
+-  protected accessor saveTitle_: string = 'Save';
++  protected accessor saveTitle_: string = '';
+   private state_: SpatiandSaveState = SpatiandSaveState.getInstance();
+   private listener_: () => void = () => this.onStateChanged_();
+ 
+@@ -67,13 +67,13 @@ export class SpatiandSaveControlsElement extends CrLitElement {
+     this.canSave_ = state.canSave;
+     this.canSaveAs_ = state.canSaveAs;
+     if (state.saving) {
+-      this.saveTitle_ = 'Saving…';
++      this.saveTitle_ = spatiandText('spatiandSaving');
+     } else if (!state.dirty) {
+-      this.saveTitle_ = 'Save (no changes)';
++      this.saveTitle_ = spatiandText('spatiandSaveNoChanges');
+     } else if (state.saveTargetKind === SpatiandSaveTargetKind.NONE) {
+-      this.saveTitle_ = 'Save (choose where)';
++      this.saveTitle_ = spatiandText('spatiandSaveChooseWhere');
+     } else {
+-      this.saveTitle_ = `Save to ${state.saveName}`;
++      this.saveTitle_ = spatiandText('spatiandSaveTo', state.saveName);
+     }
+   }
+ 
+diff --git a/chrome/browser/resources/pdf/elements/spatiand_toast.html.ts b/chrome/browser/resources/pdf/elements/spatiand_toast.html.ts
+index 4a2abaacfe..fa6061851f 100644
+--- a/chrome/browser/resources/pdf/elements/spatiand_toast.html.ts
++++ b/chrome/browser/resources/pdf/elements/spatiand_toast.html.ts
+@@ -15,7 +15,9 @@ export function getHtml(this: SpatiandToastElement) {
+       ${this.actionLabel_}
+     </cr-button>` : ''}
+   <cr-button id="close" @click="${this.onCloseClick_}"
+-      aria-label="Close" title="Close">OK</cr-button>
++      aria-label="$i18n{spatiandClose}" title="$i18n{spatiandClose}">
++    $i18n{spatiandOk}
++  </cr-button>
+ </cr-toast>
+ <!--_html_template_end_-->`;
+ }
+diff --git a/chrome/browser/resources/pdf/elements/viewer_toolbar.ts b/chrome/browser/resources/pdf/elements/viewer_toolbar.ts
+index a829bc3aa1..1e35a83e5c 100644
+--- a/chrome/browser/resources/pdf/elements/viewer_toolbar.ts
++++ b/chrome/browser/resources/pdf/elements/viewer_toolbar.ts
+@@ -10,7 +10,6 @@ import 'chrome://resources/cr_elements/cr_icon/cr_icon.js';
+ import 'chrome://resources/cr_elements/cr_progress/cr_progress.js';
+ import './icons.html.js';
+ import './spatiand_save_controls.js';
+-import './viewer_download_controls.js';
+ import './viewer_page_selector.js';
+ // <if expr="enable_pdf_save_to_drive">
+ import './viewer_save_to_drive_controls.js';
+diff --git a/chrome/browser/resources/pdf/pdf_viewer.ts b/chrome/browser/resources/pdf/pdf_viewer.ts
+index 2661b84dcd..95f47726b8 100644
+--- a/chrome/browser/resources/pdf/pdf_viewer.ts
++++ b/chrome/browser/resources/pdf/pdf_viewer.ts
+@@ -89,7 +89,7 @@ import {getSaveToDriveManageStorageUrl, getSaveToDriveOpenInDriveUrl} from './pd
+ import {hasCtrlModifier, hasCtrlModifierOnly, shouldIgnoreKeyEvents, verifyPdfHeader} from './pdf_viewer_utils.js';
+ import {SpatiandPdfEditor} from './spatiand_pdf_editor.js';
+ import {SpatiandPlace} from './spatiand_place.js';
+-import {SpatiandSaveState, SpatiandSaveTargetKind} from './spatiand_save.js';
++import {SpatiandSaveState, SpatiandSaveTargetKind, spatiandText} from './spatiand_save.js';
+ // <if expr="enable_pdf_ink2">
+ import {getTextStyleForShortcut} from './pdf_viewer_utils.js';
+ // </if>
+@@ -1089,6 +1089,9 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+ 
+   override handleStrings(strings: LoadTimeDataRaw) {
+     super.handleStrings(strings);
++    // Spatiand: what the Save button and the page bar say, in the viewer's own
++    // words, now come.
++    SpatiandSaveState.getInstance().stringsLoaded();
+ 
+     this.pdfGetSaveDataInBlocks_ =
+         loadTimeData.getBoolean('pdfGetSaveDataInBlocks');
+@@ -2293,9 +2296,8 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+ 
+   /** The name a copy is suggested under: the document's, as a .pdf. */
+   private spatiandSuggestedName_(): string {
+-    let name =
+-        SpatiandSaveState.getInstance().saveName || this.fileName_ ||
+-        'document';
++    let name = SpatiandSaveState.getInstance().saveName || this.fileName_ ||
++        spatiandText('spatiandDefaultName');
+     if (!name.toLowerCase().endsWith('.pdf')) {
+       name += '.pdf';
+     }
+@@ -2350,23 +2352,49 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+     return whole.buffer;
+   }
+ 
+-  /** Asks where to save a copy; null when the user chose not to. */
++  /**
++   * Asks where to save a copy; null when the user chose not to. The room's
++   * chooser begins where the document is -- the folder of its own file, or of
++   * the file it was last saved as, named as it is -- and a document from the
++   * web in the downloads folder; and it is titled as a save is, not as a
++   * site's (pdfViewerPrivate.spatiandPrepareSaveAs).
++   */
+   private async spatiandPickFile_(): Promise<FileSystemFileHandle|null> {
++    const state = SpatiandSaveState.getInstance();
++    const options: {
++      suggestedName: string,
++      types: Array<{description: string, accept: Record<string, string[]>}>,
++      id?: string,
++      startIn?: FileSystemFileHandle|string,
++    } = {
++      suggestedName: this.spatiandSuggestedName_(),
++      types: [{
++        description: spatiandText('spatiandDocumentType'),
++        accept: {'application/pdf': ['.pdf']},
++      }],
++    };
+     try {
+-      return await window.showSaveFilePicker({
+-        suggestedName: this.spatiandSuggestedName_(),
+-        types: [{
+-          description: 'PDF document',
+-          accept: {'application/pdf': ['.pdf']},
+-        }],
+-      });
++      options.id = await chrome.pdfViewerPrivate.spatiandPrepareSaveAs();
++    } catch (e) {
++      console.warn('spatiandPrepareSaveAs failed: ' + e);
++    }
++    if (state.saveTargetKind === SpatiandSaveTargetKind.HANDLE &&
++        state.saveHandle) {
++      options.startIn = state.saveHandle;
++    } else if (state.saveTargetKind === SpatiandSaveTargetKind.NONE) {
++      options.startIn = 'downloads';
++    }
++    try {
++      return await window.showSaveFilePicker(options);
+     } catch (e) {
+       if (!(e instanceof DOMException && e.name === 'AbortError')) {
+         console.error('showSaveFilePicker failed: ' + e);
+-        SpatiandSaveState.getInstance().toast({
+-          text: 'Where to save it could not be asked. Press Save as\u2026 ' +
+-              'to try again.',
+-          action: {label: 'Save as\u2026', run: () => this.spatiandSave_(true)},
++        state.toast({
++          text: spatiandText('spatiandAskFailed'),
++          action: {
++            label: spatiandText('spatiandSaveAs'),
++            run: () => this.spatiandSave_(true),
++          },
+           sticky: true,
+         });
+       }
+@@ -2405,17 +2433,20 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+       return '';
+     }
+     if (state.saving || state.busy || !state.canSaveAs) {
+-      return 'It could not be saved now.';
++      return spatiandText('spatiandNotNow');
+     }
+     if (!state.dirty) {
+       saveAs = true;
+     }
+     const kind = saveAs ? SpatiandSaveTargetKind.NONE : state.saveTargetKind;
+     if (kind === SpatiandSaveTargetKind.NONE && forHost) {
+-      const why = 'This document has no file of its own to save to.';
++      const why = spatiandText('spatiandNoFile');
+       state.toast({
+-        text: `${why} Choose where to save it.`,
+-        action: {label: 'Save as\u2026', run: () => this.spatiandSave_(true)},
++        text: spatiandText('spatiandChooseWhere', why),
++        action: {
++          label: spatiandText('spatiandSaveAs'),
++          run: () => this.spatiandSave_(true),
++        },
+         sticky: true,
+       });
+       return why;
+@@ -2425,7 +2456,7 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+       // Asked first, while the press that asked for it counts as one.
+       handle = await this.spatiandPickFile_();
+       if (!handle) {
+-        return 'Where to save it was not chosen.';
++        return spatiandText('spatiandNotChosen');
+       }
+     } else if (kind === SpatiandSaveTargetKind.HANDLE) {
+       handle = state.saveHandle;
+@@ -2468,7 +2499,7 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+       // <if expr="enable_pdf_ink2 or enable_pdf_save_to_drive">
+       this.setShowBeforeUnloadDialog_(this.shouldShowBeforeUnloadDialog_());
+       // </if>
+-      state.toast({text: `Saved to \u201c${name}\u201d`});
++      state.toast({text: spatiandText('spatiandSaved', name)});
+       this.fire('save-completed-for-testing');
+       return '';
+     }
+@@ -2481,26 +2512,29 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+     let why: string;
+     switch (error) {
+       case 'readOnly':
+-        why = `\u201c${name}\u201d is read-only, so it was left as it was.`;
++        why = spatiandText('spatiandReadOnly', name);
+         break;
+       case 'notFound':
+-        why = `\u201c${name}\u201d is no longer where it was opened from.`;
++        why = spatiandText('spatiandNotFound', name);
+         break;
+       case 'noAccess':
+-        why = `\u201c${name}\u201d cannot be written to where it is.`;
++        why = spatiandText('spatiandNoAccess', name);
+         break;
+       case 'noSpace':
+-        why = `There is no room left to save \u201c${name}\u201d.`;
++        why = spatiandText('spatiandNoSpace', name);
+         break;
+       case 'notAFile':
+-        why = 'This document has no file of its own to save to.';
++        why = spatiandText('spatiandNoFile');
+         break;
+       default:
+-        why = `\u201c${name}\u201d could not be saved.`;
++        why = spatiandText('spatiandNotSaved', name);
+     }
+     state.toast({
+-      text: `${why} Choose where to save it instead.`,
+-      action: {label: 'Save as\u2026', run: () => this.spatiandSave_(true)},
++      text: spatiandText('spatiandChooseWhereInstead', why),
++      action: {
++        label: spatiandText('spatiandSaveAs'),
++        run: () => this.spatiandSave_(true),
++      },
+       sticky: true,
+     });
+     this.fire('save-completed-for-testing');
+diff --git a/chrome/browser/resources/pdf/pdf_viewer_wrapper.ts b/chrome/browser/resources/pdf/pdf_viewer_wrapper.ts
+index 8f4f03ac43..5a11cac110 100644
+--- a/chrome/browser/resources/pdf/pdf_viewer_wrapper.ts
++++ b/chrome/browser/resources/pdf/pdf_viewer_wrapper.ts
+@@ -48,7 +48,6 @@ export {ViewerBottomToolbarDropdownElement} from './elements/viewer_bottom_toolb
+ export {ChangePageOrigin, ViewerBookmarkElement} from './elements/viewer_bookmark.js';
+ export type {ChangePageAndXyDetail, ChangePageDetail, ChangeZoomDetail, NavigateDetail} from './elements/viewer_bookmark.js';
+ export {ViewerDocumentOutlineElement} from './elements/viewer_document_outline.js';
+-export {ViewerDownloadControlsElement} from './elements/viewer_download_controls.js';
+ export {ViewerPageSelectorElement} from './elements/viewer_page_selector.js';
+ export {ViewerPasswordDialogElement} from './elements/viewer_password_dialog.js';
+ export {ViewerPdfSidenavElement} from './elements/viewer_pdf_sidenav.js';
+diff --git a/chrome/browser/resources/pdf/spatiand_pdf_editor.ts b/chrome/browser/resources/pdf/spatiand_pdf_editor.ts
+index 25201c3910..d572246bc8 100644
+--- a/chrome/browser/resources/pdf/spatiand_pdf_editor.ts
++++ b/chrome/browser/resources/pdf/spatiand_pdf_editor.ts
+@@ -29,7 +29,7 @@ import {PluginController} from './controller.js';
+ import type {PreparedImage} from './spatiand_images.js';
+ import {isPdfData, prepareImage, sniffImageType} from './spatiand_images.js';
+ import type {SpatiandToast} from './spatiand_save.js';
+-import {SpatiandSaveState} from './spatiand_save.js';
++import {SpatiandSaveState, spatiandText} from './spatiand_save.js';
+ 
+ /** One edit as the plugin makes it (pdf/pdfium/spatiand_page_editor.h). */
+ export type SpatiandPageOp = {
+@@ -126,9 +126,13 @@ function range(start: number, count: number): number[] {
+   return Array.from({length: count}, (_, i) => start + i);
+ }
+ 
+-function pagesText(pages: number[]): string {
+-  return pages.length === 1 ? `page ${pages[0]! + 1}` :
+-                              `${pages.length} pages`;
++/**
++ * What a page edit did to `pages`, in the viewer's words: `one` with the page's
++ * number for one page, `several` with how many for more.
++ */
++function pagesText(pages: number[], one: string, several: string): string {
++  return pages.length === 1 ? spatiandText(one, pages[0]! + 1) :
++                              spatiandText(several, pages.length);
+ }
+ 
+ export class SpatiandPdfEditor extends EventTarget {
+@@ -173,17 +177,17 @@ export class SpatiandPdfEditor extends EventTarget {
+       return '';
+     }
+     if (this.save_.saving) {
+-      return 'Saving\u2026';
++      return spatiandText('spatiandSaving');
+     }
+     switch (this.reason_) {
+       case 'loading':
+-        return 'Loading…';
++        return spatiandText('spatiandLoading');
+       case 'xfa':
+-        return 'The pages of this form cannot be changed.';
++        return spatiandText('spatiandFormPagesFixed');
+       case 'failed':
+-        return 'This document could not be opened.';
++        return spatiandText('spatiandOpenFailed');
+       default:
+-        return 'The pages of this document cannot be changed here.';
++        return spatiandText('spatiandPagesFixed');
+     }
+   }
+ 
+@@ -361,7 +365,8 @@ export class SpatiandPdfEditor extends EventTarget {
+           afterRedo: {select: [after], page: after},
+           afterUndo: {select: pages, page: pages[0]!},
+         },
+-        /*wantBefore=*/ true, `Deleted ${pagesText(pages)}`,
++        /*wantBefore=*/ true,
++        pagesText(pages, 'spatiandDeletedPage', 'spatiandDeletedPages'),
+         /*offerUndo=*/ true);
+   }
+ 
+@@ -428,7 +433,7 @@ export class SpatiandPdfEditor extends EventTarget {
+           afterRedo: {select: [where], page: where},
+           afterUndo: {select: before, page: Math.max(where - 1, 0)},
+         },
+-        /*wantBefore=*/ false, 'Added a blank page');
++        /*wantBefore=*/ false, spatiandText('spatiandAddedBlank'));
+   }
+ 
+   /**
+@@ -485,10 +490,7 @@ export class SpatiandPdfEditor extends EventTarget {
+       this.setBusy_(false);
+     }
+     if (skipped.length > 0) {
+-      this.toast_({
+-        text: `${skipped.join(', ')}: not a PDF or a picture that can be ` +
+-            `put in`,
+-      });
++      this.toast_({text: spatiandText('spatiandSkipped', skipped.join(', '))});
+     }
+     if (ops.length === 0) {
+       this.notify_();
+@@ -544,7 +546,10 @@ export class SpatiandPdfEditor extends EventTarget {
+       this.record_(entry);
+       await this.replaced_(entry.afterRedo);
+       entry.serialAfter = this.save_.serial;
+-      this.toast_({text: `Added ${pagesText(range(where, added))}`});
++      this.toast_({
++        text: pagesText(
++            range(where, added), 'spatiandAddedPage', 'spatiandAddedPages'),
++      });
+       return true;
+     } finally {
+       this.setBusy_(false);
+@@ -656,9 +661,15 @@ export class SpatiandPdfEditor extends EventTarget {
+       recorded.serialAfter = this.save_.serial;
+       if (done) {
+         this.toast_(
+-            offerUndo ? {text: done, action: {label: 'Undo', run: () => {
+-                           this.undo();
+-                         }}} :
++            offerUndo ? {
++              text: done,
++              action: {
++                label: spatiandText('spatiandUndo'),
++                run: () => {
++                  this.undo();
++                },
++              },
++            } :
+                         {text: done});
+       }
+       return true;
+@@ -720,23 +731,22 @@ export class SpatiandPdfEditor extends EventTarget {
+     let text: string;
+     switch (error) {
+       case 'password':
+-        text = 'That PDF is locked with a password. Open it, save it ' +
+-            'without the password, and put its pages in from that copy.';
++        text = spatiandText('spatiandLocked');
+         break;
+       case 'unreadable':
+-        text = 'That file could not be read as a PDF.';
++        text = spatiandText('spatiandUnreadable');
+         break;
+       case 'image':
+-        text = 'That picture could not be put on a page.';
++        text = spatiandText('spatiandBadPicture');
+         break;
+       case 'xfa':
+-        text = 'The pages of this form cannot be changed.';
++        text = spatiandText('spatiandFormPagesFixed');
+         break;
+       case 'loading':
+-        text = 'The document is still loading.';
++        text = spatiandText('spatiandStillLoading');
+         break;
+       default:
+-        text = 'The pages could not be changed.';
++        text = spatiandText('spatiandPagesNotChanged');
+     }
+     this.toast_({text});
+   }
+diff --git a/chrome/browser/resources/pdf/spatiand_save.ts b/chrome/browser/resources/pdf/spatiand_save.ts
+index f509f185f9..a152c62ca6 100644
+--- a/chrome/browser/resources/pdf/spatiand_save.ts
++++ b/chrome/browser/resources/pdf/spatiand_save.ts
+@@ -18,6 +18,20 @@
+  * where it is saved to.
+  */
+ 
++import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
++
++/**
++ * One of the viewer's own words (chrome/browser/spatiand/resources/
++ * spatiand_strings.grd, given by chrome/browser/pdf/pdf_extension_util.cc),
++ * `args` put in for $1, $2 ...; '' until the viewer's words have come
++ * (SpatiandSaveState.stringsLoaded() then tells those who show them).
++ */
++export function spatiandText(
++    id: string, ...args: Array<string|number>): string {
++  return loadTimeData.isInitialized() ? loadTimeData.getStringF(id, ...args) :
++                                        '';
++}
++
+ export enum SpatiandSaveTargetKind {
+   // No file of its own: a PDF from the web is saved with Save as....
+   NONE = 'none',
+@@ -77,6 +91,11 @@ export class SpatiandSaveState extends EventTarget {
+     return true;
+   }
+ 
++  /** The viewer's words have come (spatiandText()). */
++  stringsLoaded() {
++    this.notify_();
++  }
++
+   /** The document has loaded (or failed to: `ok` false). */
+   documentLoaded(ok: boolean) {
+     this.loaded_ = ok;
+diff --git a/chrome/browser/resources/pdf/spatiand_thumbnail_editing.ts b/chrome/browser/resources/pdf/spatiand_thumbnail_editing.ts
+index 3a03f5c018..ede7b4fa34 100644
+--- a/chrome/browser/resources/pdf/spatiand_thumbnail_editing.ts
++++ b/chrome/browser/resources/pdf/spatiand_thumbnail_editing.ts
+@@ -17,6 +17,7 @@
+  */
+ 
+ import {SpatiandPdfEditor} from './spatiand_pdf_editor.js';
++import {spatiandText} from './spatiand_save.js';
+ 
+ // How far the pointer moves before a press on a thumbnail becomes a drag.
+ const DRAG_THRESHOLD_PX = 8;
+@@ -248,8 +249,8 @@ export class SpatiandThumbnailEditing {
+             'spatiand-dragging', press.pages.includes(this.pageOf_(thumbnail)));
+       }
+       this.ghost_.textContent = press.pages.length === 1 ?
+-          `Page ${press.pages[0]! + 1}` :
+-          `${press.pages.length} pages`;
++          spatiandText('spatiandPage', press.pages[0]! + 1) :
++          spatiandText('spatiandPageCount', press.pages.length);
+       this.ghost_.toggleAttribute('shown', true);
+       this.startAutoscroll_();
+     }
+diff --git a/chrome/browser/spatiand/BUILD.gn b/chrome/browser/spatiand/BUILD.gn
+new file mode 100644
+index 0000000000..cfb81919b5
+--- /dev/null
++++ b/chrome/browser/spatiand/BUILD.gn
+@@ -0,0 +1,46 @@
++# Copyright 2026 Spatiand. Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++import("//pdf/features.gni")
++
++# A window that is the inside of a place in another application's window, and that application
++# (place.h): a part of the browser of its own, as Chromium's other parts are, so that the closes
++# of a window it holds -- unload_controller.cc, browser_web_contents_delegate.cc and
++# browser_desktop_window_tree_host_linux.cc -- depend on it rather than reach into //chrome/browser.
++# `place` is the header alone, which depends on nothing of the browser's; `place_impl` is linked
++# by //chrome/browser.
++if (is_linux) {
++  source_set("place") {
++    public = [ "place.h" ]
++    public_deps = [ "//base" ]
++  }
++
++  source_set("place_impl") {
++    sources = [ "place.cc" ]
++    deps = [
++      ":place",
++      "//base",
++      "//chrome/browser/ui:browser_init_state",
++      "//chrome/browser/ui/browser_window",
++      "//chrome/browser/ui/tabs:tab_strip",
++      "//components/javascript_dialogs",
++      "//components/tabs:public",
++      "//content/public/browser",
++      "//pdf:buildflags",
++      "//ui/aura",
++      "//ui/base",
++      "//ui/platform_window",
++    ]
++    if (enable_pdf) {
++      deps += [
++        "//chrome/browser/extensions/api/pdf_viewer_private",
++        "//chrome/common/extensions/api",
++        "//extensions/browser",
++        "//extensions/browser/mime_handler",
++        "//extensions/browser/mime_handler:stream_container",
++        "//extensions/common:common_constants",
++        "//pdf:features",
++      ]
++    }
++  }
++}
+diff --git a/chrome/browser/spatiand/place.cc b/chrome/browser/spatiand/place.cc
+index 2d170578c2..8082fd5109 100644
+--- a/chrome/browser/spatiand/place.cc
++++ b/chrome/browser/spatiand/place.cc
+@@ -38,7 +38,7 @@
+ #include "ui/platform_window/spatiand_place.h"
+ 
+ #if BUILDFLAG(ENABLE_PDF)
+-#include "chrome/browser/extensions/api/pdf_viewer_private/pdf_viewer_private_api.h"  // nogncheck
++#include "chrome/browser/extensions/api/pdf_viewer_private/pdf_viewer_private_api.h"
+ #include "chrome/common/extensions/api/pdf_viewer_private.h"
+ #include "extensions/browser/event_router.h"
+ #include "extensions/browser/extension_event_histogram_value.h"
+diff --git a/chrome/browser/spatiand/resources/BUILD.gn b/chrome/browser/spatiand/resources/BUILD.gn
+new file mode 100644
+index 0000000000..80f52a1c1a
+--- /dev/null
++++ b/chrome/browser/spatiand/resources/BUILD.gn
+@@ -0,0 +1,11 @@
++# Copyright 2026 Spatiand. Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++import("//tools/grit/grit_rule.gni")
++
++# SpatiMesh's own words (spatiand_strings.grd), in every locale pak as Chromium's are
++# (chrome/chrome_repack_locales.gni).
++grit_strings("spatiand_strings") {
++  source = "spatiand_strings.grd"
++  outputs = [ "grit/spatiand_strings.h" ]
++}
+diff --git a/chrome/browser/spatiand/resources/spatiand_strings.grd b/chrome/browser/spatiand/resources/spatiand_strings.grd
+new file mode 100644
+index 0000000000..0a2f326b70
+--- /dev/null
++++ b/chrome/browser/spatiand/resources/spatiand_strings.grd
+@@ -0,0 +1,273 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<!-- Spatiand: SpatiMesh's own words, as Chromium's are, in the locale paks
++     (chrome/chrome_repack_locales.gni): the PDF viewer's Save, Save as... and
++     page editing (chrome/browser/pdf/pdf_extension_util.cc gives them to the
++     viewer). A file of their own, last in tools/gritsettings/resource_ids.spec,
++     so that no other file's ids move for them. -->
++
++<grit base_dir="." latest_public_release="0" current_release="1"
++      source_lang_id="en" enc_check="möl">
++  <outputs>
++    <output filename="grit/spatiand_strings.h" type="rc_header">
++      <emit emit_type='prepend'></emit>
++    </output>
++    <output filename="spatiand_strings_af.pak" type="data_package" lang="af" />
++    <output filename="spatiand_strings_am.pak" type="data_package" lang="am" />
++    <output filename="spatiand_strings_ar.pak" type="data_package" lang="ar" />
++    <output filename="spatiand_strings_as.pak" type="data_package" lang="as" />
++    <output filename="spatiand_strings_az.pak" type="data_package" lang="az" />
++    <output filename="spatiand_strings_be.pak" type="data_package" lang="be" />
++    <output filename="spatiand_strings_bg.pak" type="data_package" lang="bg" />
++    <output filename="spatiand_strings_bn.pak" type="data_package" lang="bn" />
++    <output filename="spatiand_strings_bs.pak" type="data_package" lang="bs" />
++    <output filename="spatiand_strings_ca.pak" type="data_package" lang="ca" />
++    <output filename="spatiand_strings_cs.pak" type="data_package" lang="cs" />
++    <output filename="spatiand_strings_cy.pak" type="data_package" lang="cy" />
++    <output filename="spatiand_strings_da.pak" type="data_package" lang="da" />
++    <output filename="spatiand_strings_de.pak" type="data_package" lang="de" />
++    <output filename="spatiand_strings_el.pak" type="data_package" lang="el" />
++    <output filename="spatiand_strings_en-GB.pak" type="data_package" lang="en-GB" />
++    <output filename="spatiand_strings_en-US.pak" type="data_package" lang="en" />
++    <output filename="spatiand_strings_es.pak" type="data_package" lang="es" />
++    <output filename="spatiand_strings_es-419.pak" type="data_package" lang="es-419" />
++    <output filename="spatiand_strings_et.pak" type="data_package" lang="et" />
++    <output filename="spatiand_strings_eu.pak" type="data_package" lang="eu" />
++    <output filename="spatiand_strings_fa.pak" type="data_package" lang="fa" />
++    <output filename="spatiand_strings_fi.pak" type="data_package" lang="fi" />
++    <output filename="spatiand_strings_fil.pak" type="data_package" lang="fil" />
++    <output filename="spatiand_strings_fr-CA.pak" type="data_package" lang="fr-CA" />
++    <output filename="spatiand_strings_fr.pak" type="data_package" lang="fr" />
++    <output filename="spatiand_strings_gl.pak" type="data_package" lang="gl" />
++    <output filename="spatiand_strings_gu.pak" type="data_package" lang="gu" />
++    <output filename="spatiand_strings_he.pak" type="data_package" lang="he" />
++    <output filename="spatiand_strings_hi.pak" type="data_package" lang="hi" />
++    <output filename="spatiand_strings_hr.pak" type="data_package" lang="hr" />
++    <output filename="spatiand_strings_hu.pak" type="data_package" lang="hu" />
++    <output filename="spatiand_strings_hy.pak" type="data_package" lang="hy" />
++    <output filename="spatiand_strings_id.pak" type="data_package" lang="id" />
++    <output filename="spatiand_strings_is.pak" type="data_package" lang="is" />
++    <output filename="spatiand_strings_it.pak" type="data_package" lang="it" />
++    <output filename="spatiand_strings_ja.pak" type="data_package" lang="ja" />
++    <output filename="spatiand_strings_ka.pak" type="data_package" lang="ka" />
++    <output filename="spatiand_strings_kk.pak" type="data_package" lang="kk" />
++    <output filename="spatiand_strings_km.pak" type="data_package" lang="km" />
++    <output filename="spatiand_strings_kn.pak" type="data_package" lang="kn" />
++    <output filename="spatiand_strings_ko.pak" type="data_package" lang="ko" />
++    <output filename="spatiand_strings_ky.pak" type="data_package" lang="ky" />
++    <output filename="spatiand_strings_lo.pak" type="data_package" lang="lo" />
++    <output filename="spatiand_strings_lt.pak" type="data_package" lang="lt" />
++    <output filename="spatiand_strings_lv.pak" type="data_package" lang="lv" />
++    <output filename="spatiand_strings_mk.pak" type="data_package" lang="mk" />
++    <output filename="spatiand_strings_ml.pak" type="data_package" lang="ml" />
++    <output filename="spatiand_strings_mn.pak" type="data_package" lang="mn" />
++    <output filename="spatiand_strings_mr.pak" type="data_package" lang="mr" />
++    <output filename="spatiand_strings_ms.pak" type="data_package" lang="ms" />
++    <output filename="spatiand_strings_my.pak" type="data_package" lang="my" />
++    <output filename="spatiand_strings_ne.pak" type="data_package" lang="ne" />
++    <output filename="spatiand_strings_nl.pak" type="data_package" lang="nl" />
++    <output filename="spatiand_strings_nb.pak" type="data_package" lang="no" />
++    <output filename="spatiand_strings_pa.pak" type="data_package" lang="pa" />
++    <output filename="spatiand_strings_pl.pak" type="data_package" lang="pl" />
++    <output filename="spatiand_strings_pt-BR.pak" type="data_package" lang="pt-BR" />
++    <output filename="spatiand_strings_pt-PT.pak" type="data_package" lang="pt-PT" />
++    <output filename="spatiand_strings_or.pak" type="data_package" lang="or" />
++    <output filename="spatiand_strings_ro.pak" type="data_package" lang="ro" />
++    <output filename="spatiand_strings_ru.pak" type="data_package" lang="ru" />
++    <output filename="spatiand_strings_si.pak" type="data_package" lang="si" />
++    <output filename="spatiand_strings_sk.pak" type="data_package" lang="sk" />
++    <output filename="spatiand_strings_sl.pak" type="data_package" lang="sl" />
++    <output filename="spatiand_strings_sq.pak" type="data_package" lang="sq" />
++    <output filename="spatiand_strings_sr-Latn.pak" type="data_package" lang="sr-Latn" />
++    <output filename="spatiand_strings_sr.pak" type="data_package" lang="sr" />
++    <output filename="spatiand_strings_sv.pak" type="data_package" lang="sv" />
++    <output filename="spatiand_strings_sw.pak" type="data_package" lang="sw" />
++    <output filename="spatiand_strings_ta.pak" type="data_package" lang="ta" />
++    <output filename="spatiand_strings_te.pak" type="data_package" lang="te" />
++    <output filename="spatiand_strings_th.pak" type="data_package" lang="th" />
++    <output filename="spatiand_strings_tr.pak" type="data_package" lang="tr" />
++    <output filename="spatiand_strings_uk.pak" type="data_package" lang="uk" />
++    <output filename="spatiand_strings_ur.pak" type="data_package" lang="ur" />
++    <output filename="spatiand_strings_uz.pak" type="data_package" lang="uz" />
++    <output filename="spatiand_strings_vi.pak" type="data_package" lang="vi" />
++    <output filename="spatiand_strings_zh-CN.pak" type="data_package" lang="zh-CN" />
++    <output filename="spatiand_strings_zh-HK.pak" type="data_package" lang="zh-HK" />
++    <output filename="spatiand_strings_zh-TW.pak" type="data_package" lang="zh-TW" />
++    <output filename="spatiand_strings_zu.pak" type="data_package" lang="zu" />
++
++    <!-- Pseudolocales -->
++    <output filename="spatiand_strings_ar-XB.pak" type="data_package" lang="ar-XB" />
++    <output filename="spatiand_strings_en-XA.pak" type="data_package" lang="en-XA" />
++  </outputs>
++  <release seq="1">
++    <messages fallback_to_english="true">
++      <message name="IDS_SPATIAND_PDF_SAVE" desc="The PDF viewer's Save button, which writes the document with its changes over the file it was opened from, and the button's accessible name.">
++        Save
++      </message>
++      <message name="IDS_SPATIAND_PDF_SAVING" desc="Said while the PDF viewer is saving the document: the Save button's tooltip, and why its pages cannot be changed meanwhile.">
++        Saving…
++      </message>
++      <message name="IDS_SPATIAND_PDF_SAVE_NO_CHANGES" desc="Tooltip of the PDF viewer's Save button when the document has no changes to save.">
++        Save (no changes)
++      </message>
++      <message name="IDS_SPATIAND_PDF_SAVE_CHOOSE_WHERE" desc="Tooltip of the PDF viewer's Save button when the document has no file of its own (it came from the web), so that Save asks where to save it.">
++        Save (choose where)
++      </message>
++      <message name="IDS_SPATIAND_PDF_SAVE_TO" desc="Tooltip of the PDF viewer's Save button: the file the document is saved over.">
++        Save to <ph name="FILE_NAME">$1<ex>report.pdf</ex></ph>
++      </message>
++      <message name="IDS_SPATIAND_PDF_SAVE_AS" desc="The PDF viewer's Save as button, which asks where to save a copy of the document with its changes.">
++        Save as…
++      </message>
++      <message name="IDS_SPATIAND_PDF_SAVE_AS_TOOLTIP" desc="Tooltip of the PDF viewer's Save as button.">
++        Save a copy somewhere else, with your changes
++      </message>
++      <message name="IDS_SPATIAND_PDF_CLOSE" desc="Accessible name and tooltip of the button that closes a note of the PDF viewer (saved, or why not).">
++        Close
++      </message>
++      <message name="IDS_SPATIAND_PDF_OK" desc="The label of the button that closes a note of the PDF viewer.">
++        OK
++      </message>
++      <message name="IDS_SPATIAND_PDF_DEFAULT_NAME" desc="The file name, without its extension, suggested for a PDF document that has none of its own when it is saved.">
++        document
++      </message>
++      <message name="IDS_SPATIAND_PDF_DOCUMENT_TYPE" desc="The kind of file the PDF viewer saves, as the file chooser lists it.">
++        PDF document
++      </message>
++      <message name="IDS_SPATIAND_PDF_ASK_FAILED" desc="Said when the PDF viewer could not open the file chooser to ask where to save the document.">
++        Where to save it could not be asked. Press Save as… to try again.
++      </message>
++      <message name="IDS_SPATIAND_PDF_NOT_NOW" desc="Why the PDF viewer did not save the document when the application around it asked: it was saving it already, or changing its pages.">
++        It could not be saved now.
++      </message>
++      <message name="IDS_SPATIAND_PDF_NO_FILE" desc="Why the PDF viewer cannot save the document over its own file: it came from the web, or is inside a page.">
++        This document has no file of its own to save to.
++      </message>
++      <message name="IDS_SPATIAND_PDF_CHOOSE_WHERE" desc="Said after why the document could not be saved over its own file, beside a Save as button.">
++        <ph name="WHY">$1<ex>This document has no file of its own to save to.</ex></ph> Choose where to save it.
++      </message>
++      <message name="IDS_SPATIAND_PDF_NOT_CHOSEN" desc="Why the PDF viewer did not save the document: the file chooser was closed without a choice.">
++        Where to save it was not chosen.
++      </message>
++      <message name="IDS_SPATIAND_PDF_SAVED" desc="Said once the PDF viewer has saved the document to a file.">
++        Saved to “<ph name="FILE_NAME">$1<ex>report.pdf</ex></ph>”
++      </message>
++      <message name="IDS_SPATIAND_PDF_READ_ONLY" desc="Why the PDF viewer did not save the document over its file: the file is read-only, and was not changed.">
++        “<ph name="FILE_NAME">$1<ex>report.pdf</ex></ph>” is read-only, so it was left as it was.
++      </message>
++      <message name="IDS_SPATIAND_PDF_NOT_FOUND" desc="Why the PDF viewer did not save the document over its file: the file is gone from where the document was opened from.">
++        “<ph name="FILE_NAME">$1<ex>report.pdf</ex></ph>” is no longer where it was opened from.
++      </message>
++      <message name="IDS_SPATIAND_PDF_NO_ACCESS" desc="Why the PDF viewer did not save the document over its file: the folder it is in cannot be written to.">
++        “<ph name="FILE_NAME">$1<ex>report.pdf</ex></ph>” cannot be written to where it is.
++      </message>
++      <message name="IDS_SPATIAND_PDF_NO_SPACE" desc="Why the PDF viewer did not save the document: the disk is full.">
++        There is no room left to save “<ph name="FILE_NAME">$1<ex>report.pdf</ex></ph>”.
++      </message>
++      <message name="IDS_SPATIAND_PDF_NOT_SAVED" desc="Why the PDF viewer did not save the document, when no better reason is known.">
++        “<ph name="FILE_NAME">$1<ex>report.pdf</ex></ph>” could not be saved.
++      </message>
++      <message name="IDS_SPATIAND_PDF_CHOOSE_WHERE_INSTEAD" desc="Said after why the document could not be saved over its file, as the file chooser opens to save it somewhere else.">
++        <ph name="WHY">$1<ex>“report.pdf” is read-only, so it was left as it was.</ex></ph> Choose where to save it instead.
++      </message>
++      <message name="IDS_SPATIAND_PDF_LOADING" desc="Why the pages of the PDF document cannot be changed yet: it is still loading.">
++        Loading…
++      </message>
++      <message name="IDS_SPATIAND_PDF_FORM_PAGES_FIXED" desc="Why the pages of the PDF document cannot be changed: it is an XFA form.">
++        The pages of this form cannot be changed.
++      </message>
++      <message name="IDS_SPATIAND_PDF_OPEN_FAILED" desc="Why the pages of the PDF document cannot be changed: it could not be opened.">
++        This document could not be opened.
++      </message>
++      <message name="IDS_SPATIAND_PDF_PAGES_FIXED" desc="Why the pages of the PDF document cannot be changed, when no better reason is known.">
++        The pages of this document cannot be changed here.
++      </message>
++      <message name="IDS_SPATIAND_PDF_DELETED_PAGE" desc="Said when one page of the PDF document was deleted, beside an Undo button.">
++        Deleted page <ph name="PAGE_NUMBER">$1<ex>3</ex></ph>
++      </message>
++      <message name="IDS_SPATIAND_PDF_DELETED_PAGES" desc="Said when several pages of the PDF document were deleted, beside an Undo button.">
++        Deleted <ph name="COUNT">$1<ex>3</ex></ph> pages
++      </message>
++      <message name="IDS_SPATIAND_PDF_ADDED_PAGE" desc="Said when one page was put into the PDF document from a file.">
++        Added page <ph name="PAGE_NUMBER">$1<ex>3</ex></ph>
++      </message>
++      <message name="IDS_SPATIAND_PDF_ADDED_PAGES" desc="Said when several pages were put into the PDF document from files.">
++        Added <ph name="COUNT">$1<ex>3</ex></ph> pages
++      </message>
++      <message name="IDS_SPATIAND_PDF_ADDED_BLANK" desc="Said when a blank page was put into the PDF document.">
++        Added a blank page
++      </message>
++      <message name="IDS_SPATIAND_PDF_SKIPPED" desc="Said of files that were not put into the PDF document: they are neither PDFs nor pictures it can take.">
++        <ph name="FILE_NAMES">$1<ex>notes.txt, song.mp3</ex></ph>: not a PDF or a picture that can be put in
++      </message>
++      <message name="IDS_SPATIAND_PDF_UNDO" desc="The button beside a note that undoes the page change it tells of.">
++        Undo
++      </message>
++      <message name="IDS_SPATIAND_PDF_LOCKED" desc="Why pages of another PDF were not put into the document: that PDF is locked with a password.">
++        That PDF is locked with a password. Open it, save it without the password, and put its pages in from that copy.
++      </message>
++      <message name="IDS_SPATIAND_PDF_UNREADABLE" desc="Why pages of a file were not put into the document: it could not be read as a PDF.">
++        That file could not be read as a PDF.
++      </message>
++      <message name="IDS_SPATIAND_PDF_BAD_PICTURE" desc="Why a picture was not put into the document as a page.">
++        That picture could not be put on a page.
++      </message>
++      <message name="IDS_SPATIAND_PDF_STILL_LOADING" desc="Why the pages of the PDF document were not changed: it is still loading.">
++        The document is still loading.
++      </message>
++      <message name="IDS_SPATIAND_PDF_PAGES_NOT_CHANGED" desc="Why the pages of the PDF document were not changed, when no better reason is known.">
++        The pages could not be changed.
++      </message>
++      <message name="IDS_SPATIAND_PDF_CHANGING_PAGES" desc="Said in the PDF viewer's page bar while a page change is being made.">
++        Changing the pages…
++      </message>
++      <message name="IDS_SPATIAND_PDF_PAGE_OF" desc="The PDF viewer's page bar, when one page is selected: which, and how many pages the document has.">
++        Page <ph name="PAGE_NUMBER">$1<ex>3</ex></ph> of <ph name="PAGE_COUNT">$2<ex>12</ex></ph>
++      </message>
++      <message name="IDS_SPATIAND_PDF_SELECTED_OF" desc="The PDF viewer's page bar, when several pages are selected: how many, of how many the document has.">
++        <ph name="SELECTED">$1<ex>3</ex></ph> of <ph name="PAGE_COUNT">$2<ex>12</ex></ph> pages selected
++      </message>
++      <message name="IDS_SPATIAND_PDF_PAGE_COUNT" desc="How many pages there are (more than one): in the PDF viewer's page bar, and on pages being dragged.">
++        <ph name="COUNT">$1<ex>12</ex></ph> pages
++      </message>
++      <message name="IDS_SPATIAND_PDF_ONE_PAGE" desc="The PDF viewer's page bar, for a document of one page with none selected.">
++        1 page
++      </message>
++      <message name="IDS_SPATIAND_PDF_PAGE" desc="A page being dragged in the PDF viewer's thumbnails: its number.">
++        Page <ph name="PAGE_NUMBER">$1<ex>3</ex></ph>
++      </message>
++      <message name="IDS_SPATIAND_PDF_PAGES" desc="Accessible name of the PDF viewer's page bar, the buttons that change the document's pages.">
++        Pages
++      </message>
++      <message name="IDS_SPATIAND_PDF_INSERT" desc="The page bar's Insert button, which opens a menu of what to put into the document.">
++        Insert
++      </message>
++      <message name="IDS_SPATIAND_PDF_INSERT_TOOLTIP" desc="Tooltip of the page bar's Insert button.">
++        Put in pages from a file, or a blank page
++      </message>
++      <message name="IDS_SPATIAND_PDF_PAGES_FROM_FILE" desc="The Insert menu's item that asks for PDFs or pictures to put into the document as pages.">
++        Pages from a file…
++      </message>
++      <message name="IDS_SPATIAND_PDF_BLANK_PAGE" desc="The Insert menu's item that puts a blank page into the document.">
++        A blank page
++      </message>
++      <message name="IDS_SPATIAND_PDF_ROTATE_LEFT" desc="Tooltip and accessible name of the page bar's button that turns the selected pages a quarter to the left, as they are saved.">
++        Rotate left
++      </message>
++      <message name="IDS_SPATIAND_PDF_ROTATE_RIGHT" desc="Tooltip and accessible name of the page bar's button that turns the selected pages a quarter to the right, as they are saved.">
++        Rotate right
++      </message>
++      <message name="IDS_SPATIAND_PDF_DELETE" desc="Tooltip of the page bar's button that deletes the selected pages.">
++        Delete
++      </message>
++      <message name="IDS_SPATIAND_PDF_DELETE_SELECTED" desc="Accessible name of the page bar's button that deletes the selected pages.">
++        Delete the selected pages
++      </message>
++      <message name="IDS_SPATIAND_PDF_UNDO_PAGES" desc="Tooltip and accessible name of the page bar's button that undoes the last page change.">
++        Undo page change
++      </message>
++      <message name="IDS_SPATIAND_PDF_REDO_PAGES" desc="Tooltip and accessible name of the page bar's button that makes again the page change last undone.">
++        Redo page change
++      </message>
++    </messages>
++  </release>
++</grit>
+diff --git a/chrome/browser/ui/BUILD.gn b/chrome/browser/ui/BUILD.gn
+index 2f94fac728..7f83952535 100644
+--- a/chrome/browser/ui/BUILD.gn
++++ b/chrome/browser/ui/BUILD.gn
+@@ -652,6 +652,12 @@ if (!is_android) {
+         "//chrome/browser/ui/chromeos/locked_state",
+       ]
+     }
++
++    # Spatiand: a window inside a place has its page's work kept before it
++    # closes (chrome/browser/spatiand/place.h).
++    if (is_linux) {
++      deps += [ "//chrome/browser/spatiand:place" ]
++    }
+   }
+ 
+   source_set("browser_command_controller") {
+diff --git a/chrome/browser/ui/browser_web_contents_delegate/BUILD.gn b/chrome/browser/ui/browser_web_contents_delegate/BUILD.gn
+index 7dbf9fb2fd..93f9448887 100644
+--- a/chrome/browser/ui/browser_web_contents_delegate/BUILD.gn
++++ b/chrome/browser/ui/browser_web_contents_delegate/BUILD.gn
+@@ -52,5 +52,11 @@ if (!is_android) {
+     if (is_chromeos) {
+       deps += [ "//chrome/browser/ui:settings_window_manager_chromeos" ]
+     }
++
++    # Spatiand: the dialogs of a page in a window inside a place
++    # (chrome/browser/spatiand/place.h).
++    if (is_linux) {
++      deps += [ "//chrome/browser/spatiand:place" ]
++    }
+   }
+ }
+diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+index 8747d20221..80b27faf58 100644
+--- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
++++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+@@ -125,7 +125,7 @@
+ #endif  // BUILDFLAG(IS_MAC)
+ 
+ #if BUILDFLAG(IS_LINUX)
+-#include "chrome/browser/spatiand/place.h"  // nogncheck
++#include "chrome/browser/spatiand/place.h"
+ #endif
+ 
+ DEFINE_USER_DATA(BrowserWebContentsDelegate);
+diff --git a/chrome/browser/ui/unload_controller.cc b/chrome/browser/ui/unload_controller.cc
+index dc0aca6f82..4cf5080133 100644
+--- a/chrome/browser/ui/unload_controller.cc
++++ b/chrome/browser/ui/unload_controller.cc
+@@ -63,7 +63,7 @@
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+ 
+ #if BUILDFLAG(IS_LINUX)
+-#include "chrome/browser/spatiand/place.h"  // nogncheck
++#include "chrome/browser/spatiand/place.h"
+ #endif
+ 
+ DEFINE_USER_DATA(UnloadController);
+diff --git a/chrome/browser/ui/views/frame/BUILD.gn b/chrome/browser/ui/views/frame/BUILD.gn
+index 70eb3d5ac8..94eef97070 100644
+--- a/chrome/browser/ui/views/frame/BUILD.gn
++++ b/chrome/browser/ui/views/frame/BUILD.gn
+@@ -2632,6 +2632,7 @@ if (is_linux) {
+       "//base",
+       "//build:buildflag_header_h",
+       "//build/config/linux/dbus:buildflags",
++      "//chrome/browser/spatiand:place",
+       "//chrome/browser/ui:browser_init_state",
+       "//chrome/browser/ui/exclusive_access",
+       "//chrome/browser/ui/tabs:tab_strip",
+diff --git a/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.cc b/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.cc
+index 6a8fb43214..3f840b2fa1 100644
+--- a/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.cc
++++ b/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.cc
+@@ -9,7 +9,7 @@
+ 
+ #include "base/no_destructor.h"
+ #include "build/build_config.h"
+-#include "chrome/browser/spatiand/place.h"  // nogncheck
++#include "chrome/browser/spatiand/place.h"
+ #include "chrome/browser/ui/browser_init_state.h"
+ #include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
+ #include "chrome/browser/ui/exclusive_access/fullscreen_controller.h"
+diff --git a/chrome/chrome_repack_locales.gni b/chrome/chrome_repack_locales.gni
+index 3a1b238d8e..9668e50ddf 100644
+--- a/chrome/chrome_repack_locales.gni
++++ b/chrome/chrome_repack_locales.gni
+@@ -126,6 +126,10 @@ template("chrome_repack_locales") {
+       deps += [ "//chrome/browser/nearby_sharing/internal/resources:nearby_share_internal_strings" ]
+     }
+ 
++    # Spatiand: SpatiMesh's own words (chrome/browser/spatiand/resources).
++    source_patterns += [ "${root_gen_dir}/chrome/browser/spatiand/resources/spatiand_strings_" ]
++    deps += [ "//chrome/browser/spatiand/resources:spatiand_strings" ]
++
+     if (defined(invoker.additional_source_patterns)) {
+       source_patterns += invoker.additional_source_patterns
+     }
+diff --git a/chrome/common/extensions/api/pdf_viewer_private.idl b/chrome/common/extensions/api/pdf_viewer_private.idl
+index 91aba47f44..f73ac5a53a 100644
+--- a/chrome/common/extensions/api/pdf_viewer_private.idl
++++ b/chrome/common/extensions/api/pdf_viewer_private.idl
+@@ -143,6 +143,7 @@ namespace pdfViewerPrivate {
+   callback GetStreamInfoCallback = void(StreamInfo streamInfo);
+   callback IsAllowedLocalFileAccessCallback = void(boolean result);
+   callback SaveToSourceCallback = void(DOMString error);
++  callback SpatiandPrepareSaveAsCallback = void(DOMString id);
+   callback SpatiandTellHostCallback = void(boolean told);
+   callback VoidCallback = void();
+ 
+@@ -190,15 +191,25 @@ namespace pdfViewerPrivate {
+ 
+     // Spatiand: writes `data`, the viewer's document with every change made to
+     // it, over the local file the calling viewer's own PDF was opened from (a
+-    // file:// URL shown full page) -- never a path the caller names. The file
+-    // is replaced whole: `data` is written beside it, flushed to disk, given
+-    // its permissions and renamed over it; a symbolic link is followed and its
+-    // target replaced. `error` is empty when it is done, else why not:
+-    // "notAFile" (no file of its own, or not a plain file), "notFound",
+-    // "readOnly", "noAccess" (its folder cannot be written in), "noSpace",
+-    // "bad" (not a PDF), "failed".
++    // file:// URL shown full page) -- never a path the caller names. A
++    // symbolic link is followed and its target written. The file is replaced
++    // whole -- `data` is written beside it, flushed to disk, given its owner,
++    // group, permissions, extended attributes and ACLs and renamed over it --
++    // or, when it has more than one name (a hard link), an owner the process
++    // cannot give back or a folder it cannot write in, written in place and
++    // flushed. `error` is empty when it is done, else why not: "notAFile" (no
++    // file of its own, or not a plain file), "notFound", "readOnly",
++    // "noAccess" (nothing can be written where it is), "noSpace", "bad" (not a
++    // PDF), "failed".
+     static void saveToSource(ArrayBuffer data, SaveToSourceCallback callback);
+ 
++    // Spatiand: readies the chooser of the calling viewer's Save as...: `id`,
++    // given to showSaveFilePicker() as its `id`, has the chooser begin in the
++    // folder of the local file the viewer's PDF was opened from (a file://
++    // URL shown full page; elsewhere, where the File System Access API begins
++    // by itself) and titled as a save is, not as a site's. For one chooser.
++    static void spatiandPrepareSaveAs(SpatiandPrepareSaveAsCallback callback);
++
+     // Spatiand: says `message` to the application whose window the calling
+     // viewer's window is the inside of -- a place in that window, as
+     // SpatiLoupe shows its PDFs (spatiand_xr_v1's post_to_host), in the words
+diff --git a/content/browser/file_system_access/file_system_access_manager_impl.cc b/content/browser/file_system_access/file_system_access_manager_impl.cc
+index 899e821899..494de82d1b 100644
+--- a/content/browser/file_system_access/file_system_access_manager_impl.cc
++++ b/content/browser/file_system_access/file_system_access_manager_impl.cc
+@@ -932,14 +932,7 @@ void FileSystemAccessManagerImpl::SetDefaultPathAndShowPicker(
+     }
+   }
+ 
+-  // Spatiand: the PDF viewer's own Save as... (its component extension's,
+-  // chrome/browser/resources/pdf/spatiand_save.ts) is not a site's: the
+-  // chooser is titled as a save is, not "this site can see edits you make".
+-  const url::Origin& spatiand_origin = context.storage_key.origin();
+-  const bool spatiand_pdf_viewer =
+-      spatiand_origin.scheme() == "chrome-extension" &&
+-      spatiand_origin.host() == "mhjfbmdgcfjbbpaeojofohoefgiehjai";
+-  std::u16string title = permission_context_ && !spatiand_pdf_viewer
++  std::u16string title = permission_context_
+                              ? permission_context_->GetPickerTitle(options)
+                              : std::u16string();
+   FileSystemChooser::Options file_system_chooser_options(
+diff --git a/extensions/browser/extension_function_histogram_value.h b/extensions/browser/extension_function_histogram_value.h
+index 147494cb6f..addc4af72c 100644
+--- a/extensions/browser/extension_function_histogram_value.h
++++ b/extensions/browser/extension_function_histogram_value.h
+@@ -1820,13 +1820,18 @@ enum HistogramValue {
+   OS_TELEMETRY_GETAUDIOINFO = 1757,
+   OS_TELEMETRY_GETMARKETINGINFO = 1758,
+   OS_TELEMETRY_GETUSBBUSINFO = 1759,
+-  DELETED_PDFVIEWERPRIVATE_ISPDFOCRALWAYSACTIVE = 1760,
+-  DELETED_PDFVIEWERPRIVATE_SETPDFOCRPREF = 1761,
++  // Spatiand: the PDF viewer's own functions take entries Chromium deleted --
++  // DELETED_PDFVIEWERPRIVATE_ISPDFOCRALWAYSACTIVE and _SETPDFOCRPREF here,
++  // DELETED_PASSWORDSPRIVATE_SHOWEXPORTEDFILEINSHELL at 1766 -- as eyeo's
++  // EYEO_EVENT does in extension_event_histogram_value.h: a new entry at the
++  // end would conflict with Chromium's own at every month's rebase.
++  PDFVIEWERPRIVATE_SAVETOSOURCE = 1760,
++  PDFVIEWERPRIVATE_SPATIANDTELLHOST = 1761,
+   AUTOFILLPRIVATE_GETACCOUNTINFO = 1762,
+   FILEMANAGERPRIVATE_PROGRESSPAUSEDTASKS = 1763,
+   BOOKMARKMANAGERPRIVATE_IMPORT = 1764,
+   BOOKMARKMANAGERPRIVATE_EXPORT = 1765,
+-  DELETED_PASSWORDSPRIVATE_SHOWEXPORTEDFILEINSHELL = 1766,
++  PDFVIEWERPRIVATE_SPATIANDPREPARESAVEAS = 1766,  // Spatiand: see 1760.
+   FILEMANAGERPRIVATE_TOGGLEBULKPINNING = 1767,
+   SMARTCARDPROVIDERPRIVATE_REPORTCONNECTRESULT = 1768,
+   DELETED_SMARTCARDPROVIDERPRIVATE_REPORTDISCONNECTRESULT = 1769,
+diff --git a/pdf/pdf_ink_module.cc b/pdf/pdf_ink_module.cc
+index 4249039b11..53404d6e04 100644
+--- a/pdf/pdf_ink_module.cc
++++ b/pdf/pdf_ink_module.cc
+@@ -787,6 +787,25 @@ void PdfInkModule::MaybeFinishStrokeForMissingMouseUpEvent() {
+   CHECK(mouse_up_result);
+ }
+ 
++void PdfInkModule::SpatiandFinishPendingInput() {
++  if (mode_ != InkAnnotationMode::kDraw) {
++    return;
++  }
++  if (is_drawing_stroke()) {
++    MaybeFinishStrokeForMissingMouseUpEvent();
++  } else if (is_text_highlighting()) {
++    const EventDetails& event_details = text_highlight_state().input_last_event;
++    FinishTextHighlight(event_details.position,
++                        /*is_multi_click=*/false, event_details.tool_type);
++  } else if (is_erasing_stroke()) {
++    const EraserState& state = erasing_stroke_state();
++    if (state.input_last_event_position.has_value()) {
++      OnMouseUp(GenerateLeftMouseUpEvent(state.input_last_event_position.value(),
++                                         base::TimeTicks::Now()));
++    }
++  }
++}
++
+ bool PdfInkModule::StartStroke(const gfx::PointF& position,
+                                base::TimeTicks timestamp,
+                                ink::StrokeInput::ToolType tool_type,
+@@ -1595,6 +1614,8 @@ void PdfInkModule::HandleSetAnnotationModeMessage(
+     const base::DictValue& message) {
+   const std::string* mode = message.FindString("mode");
+   CHECK(mode);
++  // Spatiand: what the pen or eraser was doing is finished with the tool.
++  SpatiandFinishPendingInput();
+   if (*mode == "off") {
+     mode_ = InkAnnotationMode::kOff;
+   } else if (*mode == "draw") {
+diff --git a/pdf/pdf_ink_module.h b/pdf/pdf_ink_module.h
+index bae7762168..4966fae8be 100644
+--- a/pdf/pdf_ink_module.h
++++ b/pdf/pdf_ink_module.h
+@@ -81,6 +81,14 @@ class PdfInkModule {
+   // Informs PdfInkModule that the plugin geometry changed.
+   void OnGeometryChanged();
+ 
++  // Spatiand: finishes a stroke, an erasing or a text highlight whose pointer
++  // release never came, as a press elsewhere on the page finishes it
++  // (OnMouseDown): before the tool changes, and before a page edit
++  // (pdf/spatiand_page_editing.cc) takes the document. Left open, the next
++  // annotation's undo step could not begin -- a text box committed then took
++  // the plugin down (CHECK in HandleFinishTextAnnotationMessage).
++  void SpatiandFinishPendingInput();
++
+   // Reports session metrics (e.g. net text annotation count change) when the
+   // PDF is being saved.
+   void RecordMetricsOnSave();
+diff --git a/pdf/spatiand_page_editing.cc b/pdf/spatiand_page_editing.cc
+index 2bf0334ead..0bd71158ee 100644
+--- a/pdf/spatiand_page_editing.cc
++++ b/pdf/spatiand_page_editing.cc
+@@ -75,7 +75,13 @@ void PdfViewWebPlugin::HandleSpatiandEditPagesMessage(
+   spatiand::PageEditResult result;
+   if (error.empty()) {
+     // The document as it would be saved now: every stroke, text box and form
+-    // field in it, which the edited document keeps (as part of its pages).
++    // field in it, which the edited document keeps (as part of its pages) --
++    // a stroke whose pointer release never came too.
++#if BUILDFLAG(ENABLE_PDF_INK2)
++    if (ink_module_) {
++      ink_module_->SpatiandFinishPendingInput();
++    }
++#endif
+     engine_->KillFormFocus();
+     before = engine_->GetSaveData();
+     if (before.empty()) {
+diff --git a/tools/gritsettings/resource_ids.spec b/tools/gritsettings/resource_ids.spec
+index 129c512eeb..9575bc516f 100644
+--- a/tools/gritsettings/resource_ids.spec
++++ b/tools/gritsettings/resource_ids.spec
+@@ -1833,6 +1833,12 @@
+     "includes": [12000],
+   },
+ 
++  # Spatiand: SpatiMesh's own words. Last of all, so that the ids of no file
++  # above move for them.
++  "chrome/browser/spatiand/resources/spatiand_strings.grd": {
++    "messages": [12900],
++  },
++
+   # END "everything else" section.
+   # Everything but chrome/, components/, content/, and ios/
+ 
+diff --git a/tools/metrics/histograms/metadata/extensions/enums.xml b/tools/metrics/histograms/metadata/extensions/enums.xml
+index 0db632fa7a..8f49e07734 100644
+--- a/tools/metrics/histograms/metadata/extensions/enums.xml
++++ b/tools/metrics/histograms/metadata/extensions/enums.xml
+@@ -2687,13 +2687,13 @@ Called by update_extension_histograms.py.-->
+   <int value="1757" label="OS_TELEMETRY_GETAUDIOINFO"/>
+   <int value="1758" label="OS_TELEMETRY_GETMARKETINGINFO"/>
+   <int value="1759" label="OS_TELEMETRY_GETUSBBUSINFO"/>
+-  <int value="1760" label="DELETED_PDFVIEWERPRIVATE_ISPDFOCRALWAYSACTIVE"/>
+-  <int value="1761" label="DELETED_PDFVIEWERPRIVATE_SETPDFOCRPREF"/>
++  <int value="1760" label="PDFVIEWERPRIVATE_SAVETOSOURCE"/>
++  <int value="1761" label="PDFVIEWERPRIVATE_SPATIANDTELLHOST"/>
+   <int value="1762" label="AUTOFILLPRIVATE_GETACCOUNTINFO"/>
+   <int value="1763" label="FILEMANAGERPRIVATE_PROGRESSPAUSEDTASKS"/>
+   <int value="1764" label="BOOKMARKMANAGERPRIVATE_IMPORT"/>
+   <int value="1765" label="BOOKMARKMANAGERPRIVATE_EXPORT"/>
+-  <int value="1766" label="DELETED_PASSWORDSPRIVATE_SHOWEXPORTEDFILEINSHELL"/>
++  <int value="1766" label="PDFVIEWERPRIVATE_SPATIANDPREPARESAVEAS"/>
+   <int value="1767" label="FILEMANAGERPRIVATE_TOGGLEBULKPINNING"/>
+   <int value="1768" label="SMARTCARDPROVIDERPRIVATE_REPORTCONNECTRESULT"/>
+   <int value="1769"
+diff --git a/tools/typescript/definitions/pdf_viewer_private.d.ts b/tools/typescript/definitions/pdf_viewer_private.d.ts
+index cbc083b92b..cdc09bac71 100644
+--- a/tools/typescript/definitions/pdf_viewer_private.d.ts
++++ b/tools/typescript/definitions/pdf_viewer_private.d.ts
+@@ -116,6 +116,8 @@ declare global {
+       export function glicSummarize(): void;
+       // Spatiand: the viewer's Save (spatiand_save.ts).
+       export function saveToSource(data: ArrayBuffer): Promise<string>;
++      // Spatiand: the viewer's Save as... (pdf_viewer.ts).
++      export function spatiandPrepareSaveAs(): Promise<string>;
+       // Spatiand: the viewer inside a place, and the application around it
+       // (spatiand_place.ts).
+       export function spatiandTellHost(message: string): Promise<boolean>;

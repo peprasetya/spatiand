@@ -350,8 +350,9 @@ pub fn file_url(path: &Path) -> String {
 
 /// The wearer's cache folder, on the disk, as the room's chooser keeps what it fetches from a remote
 /// (`crates/spatiand-choose/src/own.rs`): `~/.cache` (or `XDG_CACHE_HOME`), a Mac's
-/// `~/Library/Caches`, and on Android the app's runtime folder, which is its own cache on the disk
-/// there. Not the runtime folder elsewhere: on the Deck that is in memory, and a tenth of it.
+/// `~/Library/Caches`, and on Android the app's runtime folder, which is on the disk there (the app's
+/// `files/run`, as crates/spatiand-android's jni sets it). Not the runtime folder elsewhere: on the
+/// Deck that is in memory, and a tenth of it.
 fn cache_base() -> PathBuf {
     let var = |name: &str| std::env::var_os(name).filter(|d| !d.is_empty()).map(PathBuf::from);
     let cache = if cfg!(target_os = "android") {
@@ -455,26 +456,48 @@ fn make_copy(root: &Path, key: &str, name: &str, fetch: impl FnOnce(&Path) -> Re
 /// rclone, as the room's chooser fetches (`operations/copyfile`), told how far it has come
 /// (`going(done, total)`) and stopped when that says no. `size` and `modified` are what the
 /// remote's listing said of it: a copy of the same, made in the last day, is opened again rather
-/// than fetched again. `None` if it was stopped.
+/// than fetched again. `None` if it was stopped. The copy's folder is marked with the remote's
+/// folder it came from ([`mark_copy`]).
 pub fn fetched(path: &Path, size: u64, modified: &str, mut going: impl FnMut(u64, u64) -> bool) -> Result<Option<PathBuf>, String> {
     let (remote, inside) = remote(path).ok_or("it is not a remote's")?;
     let name = self::name(path);
     if name.is_empty() || name == "." || name == ".." || name.contains('/') {
         return Err("it has no name to be copied by".into());
     }
-    let root = copies();
-    let key = copy_key(path, size, modified);
-    if let Some(kept) = kept_copy(&root, &key, &name, size) {
-        return Ok(Some(kept));
-    }
-    sweep(&root, KEPT_FOR);
-    let storage = storage()?;
     let inside = inside.trim_matches('/');
     let (dir, leaf) = inside.rsplit_once('/').unwrap_or(("", inside));
-    make_copy(&root, &key, &name, |into| {
-        let asked = serde_json::json!({ "srcFs": format!("{remote}:{dir}"), "srcRemote": leaf, "dstFs": into.to_string_lossy(), "dstRemote": name });
-        storage.job("operations/copyfile", asked, Duration::from_millis(250), |p| going(p.done, p.total.max(size)))
-    })
+    let root = copies();
+    let key = copy_key(path, size, modified);
+    let copy = match kept_copy(&root, &key, &name, size) {
+        Some(kept) => Some(kept),
+        None => {
+            sweep(&root, KEPT_FOR);
+            let storage = storage()?;
+            make_copy(&root, &key, &name, |into| {
+                let asked = serde_json::json!({ "srcFs": format!("{remote}:{dir}"), "srcRemote": leaf, "dstFs": into.to_string_lossy(), "dstRemote": name });
+                storage.job("operations/copyfile", asked, Duration::from_millis(250), |p| going(p.done, p.total.max(size)))
+            })?
+        }
+    };
+    if let Some(copy) = &copy {
+        mark_copy(copy, &remote, dir);
+    }
+    Ok(copy)
+}
+
+/// The folder of `copy` marked as standing for `dir` in `remote`, where the copy came from, as
+/// the room's chooser marks what it fetches (`spatiand_storage::mark_stands_for`): SpatiMesh's
+/// viewer, given the copy, begins its Save as... in the folder of its file, and the room's
+/// chooser, asked to begin there, begins in that remote's folder instead -- not in SpatiLoupe's
+/// cache. A copy kept from before it was marked is marked as it is opened again.
+fn mark_copy(copy: &Path, remote: &str, dir: &str) {
+    let Some(folder) = copy.parent() else { return };
+    if spatiand_storage::stands_for(folder).is_some_and(|(r, d)| r == remote && d == dir.trim_matches('/')) {
+        return;
+    }
+    if let Err(e) = spatiand_storage::mark_stands_for(folder, remote, dir) {
+        log::warn!("{} not marked as {remote}:{dir}'s: {e}", folder.display());
+    }
 }
 
 #[cfg(test)]
@@ -535,6 +558,29 @@ mod tests {
         std::thread::sleep(Duration::from_millis(20));
         sweep(&root, Duration::from_millis(1));
         assert!(!root.join(&key).exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_copy_s_folder_stands_for_the_remote_s_folder_it_came_from() {
+        let root = std::env::temp_dir().join(format!("spatiloupe-marked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let key = copy_key(Path::new("Drive:Docs/2024/report.pdf"), 8, "2026-12-05T04:00:00Z");
+        let made = make_copy(&root, &key, "report.pdf", |into| {
+            std::fs::write(into.join("report.pdf"), b"%PDF-1.7").unwrap();
+            Ok(true)
+        });
+        let copy = made.unwrap().unwrap();
+        // A copy kept from before copies were marked: not marked yet.
+        assert_eq!(spatiand_storage::stands_for(&root.join(&key)), None);
+        mark_copy(&copy, "Drive", "Docs/2024");
+        assert_eq!(spatiand_storage::stands_for(&root.join(&key)), Some(("Drive".into(), "Docs/2024".into())));
+        // Marked again as it is: left as it is. The copy is still found, as it was.
+        mark_copy(&copy, "Drive", "Docs/2024");
+        assert_eq!(kept_copy(&root, &key, "report.pdf", 8), Some(copy.clone()));
+        // A file at a remote's top.
+        mark_copy(&copy, "NAS", "");
+        assert_eq!(spatiand_storage::stands_for(&root.join(&key)), Some(("NAS".into(), String::new())));
         let _ = std::fs::remove_dir_all(&root);
     }
 

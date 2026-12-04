@@ -17,3 +17,7 @@ log.workspace = true
 env_logger.workspace = true
 serde_json.workspace = true
 libc = "0.2"
+# What a program wrote into the outbox seen by the folder's own events (inotify on Linux and
+# Android, FSEvents on the Mac), as SpatiShelf and SpatiLoupe watch theirs: a page's swap file
+# lives a moment, between two looks (send.rs).
+notify = "9"

@@ -93,6 +93,24 @@ pub struct Progress {
     pub file: Option<String>,
 }
 
+/// In a folder of this machine that holds what was fetched from a remote's folder, or waits to
+/// be sent to one -- the room's chooser's own (`spatiand-choose`'s `own.rs`), SpatiLoupe's copies
+/// of remotes' PDFs -- the place it stands for, written as a place is (`remote:path`): a program
+/// given a file in it and asking the room's chooser to begin where that file is (SpatiMesh's Save
+/// as...) is shown the remote's folder, not a cache folder no one knows ([`stands_for`]).
+pub const STANDS_FOR_FILE: &str = ".spatiand-place";
+
+/// Writes in `folder` the remote's folder it stands for: `path` in `remote`.
+pub fn mark_stands_for(folder: &std::path::Path, remote: &str, path: &str) -> std::io::Result<()> {
+    std::fs::write(folder.join(STANDS_FOR_FILE), format!("{remote}:{}", path.trim_matches('/')))
+}
+
+/// The remote's folder `folder` stands for, as [`mark_stands_for`] wrote it: `None` for a folder
+/// not marked so, or marked with anything but a remote's place.
+pub fn stands_for(folder: &std::path::Path) -> Option<(String, String)> {
+    virtual_place(std::fs::read_to_string(folder.join(STANDS_FOR_FILE)).ok()?.trim())
+}
+
 /// A place written `remote:path`, split: `None` for a path on this machine. A name that is
 /// not a remote's is not a remote, so a file whose name has a colon in it is still a file.
 pub fn virtual_place(text: &str) -> Option<(String, String)> {
@@ -539,6 +557,23 @@ mod tests {
         assert_eq!(virtual_place("http://example.com/x"), None);
         assert_eq!(virtual_place("notes.txt"), None);
         assert_eq!(virtual_place("dir/a:b"), None);
+    }
+
+    #[test]
+    fn a_folder_marked_stands_for_the_remote_s_folder_it_names() {
+        let dir = std::env::temp_dir().join(format!("spatiand-storage-stands-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(stands_for(&dir), None, "not marked");
+        mark_stands_for(&dir, "Drive", "/Docs/2024/").unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join(STANDS_FOR_FILE)).unwrap(), "Drive:Docs/2024", "written as a place is");
+        assert_eq!(stands_for(&dir), Some(("Drive".into(), "Docs/2024".into())));
+        mark_stands_for(&dir, "NAS", "").unwrap();
+        assert_eq!(stands_for(&dir), Some(("NAS".into(), String::new())), "a remote's top");
+        // A folder of this machine is not a remote's: the folder is itself.
+        std::fs::write(dir.join(STANDS_FOR_FILE), "/home/me/Documents\n").unwrap();
+        assert_eq!(stands_for(&dir), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

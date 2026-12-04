@@ -1,0 +1,125 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Sat, 5 Dec 2026 04:56:29 +0700
+Subject: [PATCH] Spatiand: a page's File System Access picker may have
+ the room's chooser's own folders
+
+The room's chooser (ui/shell_dialogs/select_file_dialog_linux_spatiand.cc, patch 0034) gives a picker
+paths of this machine only: a remote's file or folder chosen to open is fetched into its own folders in
+the cache folder (spatiand-choose/fetched/<choice>/), and a save into a remote is written there
+(spatiand-choose/outbox/<choice>/<name>) for the chooser's sender to send on (crates/spatiand-choose's
+own.rs, send.rs). The File System Access API refuses a page everything in the cache folder (~/.cache
+and $XDG_CACHE_HOME on Linux, ~/Library on the Mac), where the chooser's own folder is on those two, so
+a page's picker given one of its paths refused what the wearer had chosen in a remote and asked again:
+"Blocking access to .../spatiand-choose/outbox/1a243038cee-288d17-0/far away.pdf because it is inside
+.../.cache and it's kBlockAllChildren". On Android the chooser's folder is the app's files/run, which
+was never refused; the rule changes nothing there and keeps the three alike. Found by the Spatiand tree's
+tools/spatiloupe-pdf-e2e.py (saveas-replace: the PDF viewer's Save as... over a remote's file, inside
+SpatiLoupe, never saved). Downloads and a page's file input do not ask the API and were never refused.
+
+The blocklist now lets pages have the children of the chooser's fetched/ and outbox/
+(kDontBlockChildren: the nearest rule decides, as for the downloads folder); the two folders
+themselves, the chooser's other files and the rest of the cache stay refused. The chooser's folder is
+found as its own::base() finds it, from the environment the chooser inherits from the browser
+(SpatiandChooserFolders()): on Android $XDG_RUNTIME_DIR (the Spatiand app's files/run -- not
+base::DIR_CACHE there), on the Mac ~/Library/Caches, else $XDG_CACHE_HOME or ~/.cache, else $TMPDIR or
+/tmp (/data/local/tmp on Android), as Rust's std::env::temp_dir().
+
+Tried in the snapshot room with the Spatiand tree's tools/spatiloupe-pdf-e2e.py, saveas cases: the
+viewer's Save as... on a remote's PDF inside SpatiLoupe, the room's own chooser begun in scratch:Shared,
+Return, Replace -- saved into the outbox, sent over the remote's file by the chooser's sender (page 1
+turned there); then page 2 turned and Save, written into the same outbox file and sent again (both pages
+turned on the remote); nothing left running.
+---
+ ...e_file_system_access_permission_context.cc | 64 +++++++++++++++++++
+ 1 file changed, 64 insertions(+)
+
+diff --git a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
+index 2eff6b3b81..bc539ac16a 100644
+--- a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
++++ b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
+@@ -15,6 +15,7 @@
+ #include "base/auto_reset.h"
+ #include "base/base_paths.h"
+ #include "base/containers/to_vector.h"
++#include "base/environment.h"
+ #include "base/feature_list.h"
+ #include "base/files/file_path.h"
+ #include "base/files/file_util.h"
+@@ -478,6 +479,62 @@ using BlockType = ChromeFileSystemAccessPermissionContext::BlockType;
+ // TODO(crbug.com/375490221): Improve the ChromeOS blocklist logic.
+ constexpr bool kUseProfilePathForDirHome = BUILDFLAG(IS_CHROMEOS);
+ 
++// Spatiand: the room's chooser (ui/shell_dialogs/
++// select_file_dialog_linux_spatiand.cc) gives a picker paths of this machine
++// only, so a remote's file or folder chosen to open is fetched into a folder of
++// its own in fetched/, and a save into a remote is written in one in outbox/
++// for the chooser's sender to send on (crates/spatiand-choose/src/own.rs). They
++// are in the chooser's own folder, found here as own::base() finds it, from the
++// environment the chooser inherits from this browser: on Android
++// $XDG_RUNTIME_DIR (the Spatiand app's files/run), on the Mac
++// ~/Library/Caches, else $XDG_CACHE_HOME or ~/.cache -- else, as Rust's
++// std::env::temp_dir(), $TMPDIR or /tmp (/data/local/tmp on Android). The cache
++// folder and ~/Library are blocked below, so a page's File System Access
++// picker given a path there refused what the wearer had chosen in a remote, and
++// asked again. Their children are a page's (kDontBlockChildren: the nearest
++// rule decides); the two folders themselves, and the chooser's other files,
++// are not.
++std::vector<base::FilePath> SpatiandChooserFolders() {
++  std::unique_ptr<base::Environment> env = base::Environment::Create();
++  auto var = [&env](base::cstring_view name) -> std::optional<base::FilePath> {
++    std::optional<std::string> value = env->GetVar(name);
++    if (!value || value->empty()) {
++      return std::nullopt;
++    }
++    return base::FilePath(*value);
++  };
++  std::optional<base::FilePath> cache;
++#if BUILDFLAG(IS_ANDROID)
++  cache = var("XDG_RUNTIME_DIR");
++#elif BUILDFLAG(IS_MAC)
++  if (std::optional<base::FilePath> home = var("HOME")) {
++    cache = home->Append("Library").Append("Caches");
++  }
++#else
++  cache = var("XDG_CACHE_HOME");
++  if (!cache) {
++    if (std::optional<base::FilePath> home = var("HOME")) {
++      cache = home->Append(".cache");
++    }
++  }
++#endif
++  if (!cache) {
++    cache = var("TMPDIR");
++  }
++  if (!cache) {
++#if BUILDFLAG(IS_ANDROID)
++    cache = base::FilePath("/data/local/tmp");
++#else
++    cache = base::FilePath("/tmp");
++#endif
++  }
++  const base::FilePath chooser = cache->Append("spatiand-choose");
++  if (!chooser.IsAbsolute()) {
++    return {};
++  }
++  return {chooser.Append("fetched"), chooser.Append("outbox")};
++}
++
+ std::unique_ptr<ChromeFileSystemAccessPermissionContext::BlockPathRules>
+ GenerateBlockPaths(bool should_normalize_file_path) {
+   using BlockPath = ChromeFileSystemAccessPermissionContext::BlockPath;
+@@ -745,6 +802,13 @@ GenerateBlockPaths(bool should_normalize_file_path) {
+                                                      blocked_path.block_type);
+   }
+ 
++  // Spatiand: the room's chooser's own folders, their children a page's.
++  for (const base::FilePath& folder : SpatiandChooserFolders()) {
++    block_path_rules->block_path_rules_.emplace_back(
++        NormalizeFilePathForBlocklist(folder, should_normalize_file_path),
++        BlockType::kDontBlockChildren);
++  }
++
+   return block_path_rules;
+ }
+ 
