@@ -58,6 +58,11 @@ pub fn discover(wait: Duration) -> Vec<Found> {
     found
 }
 
+/// The server whose description is at `location`, asked directly rather than found.
+pub fn described_at(location: &str) -> Option<Found> {
+    describe(&agent(), location)
+}
+
 /// What a server says of itself at `location`: its name, and where its directory is.
 fn describe(agent: &ureq::Agent, location: &str) -> Option<Found> {
     let text = agent.get(location).call().ok()?.into_body().into_with_config().limit(super::TEXT_LIMIT).read_to_string().ok()?;
@@ -96,11 +101,32 @@ fn escape(text: &str) -> String {
 
 /// What a `Browse` answered with, as items. The answer's `Result` is a document of its own,
 /// carried as text.
+#[cfg(test)]
 pub fn browsed(answer: &str) -> Result<Vec<Item>, String> {
+    page(answer).map(|page| page.items)
+}
+
+/// One answer to a `Browse`.
+struct Page {
+    /// The folders and films in it.
+    items: Vec<Item>,
+    /// The server's numbers of everything it gave, songs and pictures (which are not listed)
+    /// among them: what says whether a page is one not given before.
+    ids: Vec<String>,
+    /// How many things it gave (`NumberReturned`), which the next page starts after.
+    given: usize,
+    /// How many the folder has in all (`TotalMatches`); 0 where the server cannot say.
+    total: usize,
+}
+
+fn page(answer: &str) -> Result<Page, String> {
     let envelope = roxmltree::Document::parse(answer).map_err(|e| format!("the server's answer was not XML: {e}"))?;
+    let number = |name: &str| envelope.descendants().find(|n| n.tag_name().name() == name).and_then(|n| n.text()).and_then(|t| t.trim().parse::<usize>().ok());
     let result = envelope.descendants().find(|n| n.tag_name().name() == "Result").and_then(|n| n.text()).ok_or("the server's answer had nothing in it")?;
     let listing = roxmltree::Document::parse(result).map_err(|e| format!("the server's list was not XML: {e}"))?;
     let child = |node: roxmltree::Node, name: &str| node.children().find(|c| c.tag_name().name() == name).and_then(|c| c.text()).map(|t| t.trim().to_string());
+    let ids: Vec<String> = listing.root_element().children().filter(|n| n.is_element()).map(|n| n.attribute("id").unwrap_or_default().to_string()).collect();
+    let given = ids.len();
     let mut items = Vec::new();
     for node in listing.root_element().children().filter(|n| n.is_element()) {
         let Some(id) = node.attribute("id") else { continue };
@@ -130,27 +156,29 @@ pub fn browsed(answer: &str) -> Result<Vec<Item>, String> {
             _ => {}
         }
     }
-    Ok(items)
+    Ok(Page { items, ids, given: number("NumberReturned").unwrap_or(given), total: number("TotalMatches").unwrap_or(0) })
 }
+
+/// How many things a folder is asked for at once. A server may give fewer, and many give no more
+/// than a hundred or so whatever is asked.
+const PAGE: usize = 500;
+
+/// The most of a folder that is listed: past any real one, and an end to a server that never
+/// says it has given everything.
+const MOST: usize = 100_000;
 
 impl Server {
     pub fn new(found: Found) -> Server {
         Server { found, agent: agent() }
     }
-}
 
-impl Source for Server {
-    fn label(&self) -> String {
-        self.found.name.clone()
-    }
-
-    fn list(&self, folder: Option<&Item>) -> Result<Vec<Item>, String> {
-        let id = folder.map_or("0", |f| f.key.strip_prefix('c').unwrap_or("0"));
+    /// One page of a folder's things, from the `start`th, as the server answers it.
+    fn browse(&self, id: &str, start: usize) -> Result<String, String> {
         let body = format!(
-            "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:Browse xmlns:u=\"{DIRECTORY}\"><ObjectID>{}</ObjectID><BrowseFlag>BrowseDirectChildren</BrowseFlag><Filter>*</Filter><StartingIndex>0</StartingIndex><RequestedCount>500</RequestedCount><SortCriteria></SortCriteria></u:Browse></s:Body></s:Envelope>",
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:Browse xmlns:u=\"{DIRECTORY}\"><ObjectID>{}</ObjectID><BrowseFlag>BrowseDirectChildren</BrowseFlag><Filter>*</Filter><StartingIndex>{start}</StartingIndex><RequestedCount>{PAGE}</RequestedCount><SortCriteria></SortCriteria></u:Browse></s:Body></s:Envelope>",
             escape(id)
         );
-        let answer = self
+        self
             .agent
             .post(&self.found.control)
             // Named as written: ureq 3 sends a header's name in small letters unless told,
@@ -164,8 +192,36 @@ impl Source for Server {
             .into_with_config()
             .limit(super::TEXT_LIMIT)
             .read_to_string()
-            .map_err(|e| format!("{}'s answer could not be read: {}", self.found.name, super::words(&e)))?;
-        browsed(&answer)
+            .map_err(|e| format!("{}'s answer could not be read: {}", self.found.name, super::words(&e)))
+    }
+}
+
+impl Source for Server {
+    fn label(&self) -> String {
+        self.found.name.clone()
+    }
+
+    /// A folder's things, a page at a time until the server has given them all: one page of
+    /// five hundred was all of a folder there was, and a season of a long series or a folder of a
+    /// thousand clips was cut short without a word. A page that gives nothing, or nothing not
+    /// given already (a server that ignores where it is asked to start), is the end.
+    fn list(&self, folder: Option<&Item>) -> Result<Vec<Item>, String> {
+        let id = folder.map_or("0", |f| f.key.strip_prefix('c').unwrap_or("0"));
+        let mut items: Vec<Item> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut start = 0;
+        loop {
+            let page = page(&self.browse(id, start)?)?;
+            let new = page.ids.iter().fold(false, |new, id| seen.insert(id.clone()) || new);
+            if !new {
+                return Ok(items);
+            }
+            items.extend(page.items);
+            start += page.given;
+            if page.given == 0 || (page.total > 0 && start >= page.total) || start >= MOST {
+                return Ok(items);
+            }
+        }
     }
 
     fn picture(&self, item: &Item) -> Option<Picture> {
@@ -235,6 +291,7 @@ mod tests {
     }
 
     use crate::source::test_server::{hops, reply, serve};
+    use std::sync::{Arc, Mutex};
 
     /// A server described, browsed over SOAP, and a refusal said as one.
     #[test]
@@ -266,6 +323,53 @@ mod tests {
         let refused = server.list(Some(&top[0])).unwrap_err();
         assert!(refused.starts_with("Attic NAS did not answer: "), "{refused}");
         assert!(refused.contains("500"), "{refused}");
+    }
+
+    /// A folder of `count` things on a server that gives at most `cap` at a time from where it is
+    /// asked to start -- or, `ignores`, always from the first -- saying the total or not; the
+    /// first `songs` of them songs, which are not listed. Its pages asked for are counted.
+    fn paged(count: usize, cap: usize, ignores: bool, says_total: bool, songs: usize) -> (Server, Arc<Mutex<Vec<String>>>) {
+        let (address, seen) = serve(move |request| {
+            let number = |name: &str| request.split(&format!("<{name}>")).nth(1).and_then(|rest| rest.split('<').next()).and_then(|n| n.parse::<usize>().ok()).unwrap_or(0);
+            let start = if ignores { 0 } else { number("StartingIndex") };
+            let asked = number("RequestedCount");
+            let end = count.min(start + cap.min(asked));
+            let mut didl = String::from(r#"<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/">"#);
+            for n in start..end {
+                let kind = if n < songs { "audio/mpeg" } else { "video/x-matroska" };
+                didl.push_str(&format!(r#"<item id="64${n}" parentID="64"><dc:title>Film {n:04}.mkv</dc:title><res protocolInfo="http-get:*:{kind}:*">http://h/{n}.mkv</res></item>"#));
+            }
+            didl.push_str("</DIDL-Lite>");
+            let total = if says_total { count } else { 0 };
+            let answer = format!(
+                "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Body><u:BrowseResponse xmlns:u=\"{DIRECTORY}\"><Result>{}</Result><NumberReturned>{}</NumberReturned><TotalMatches>{total}</TotalMatches></u:BrowseResponse></s:Body></s:Envelope>",
+                escape(&didl),
+                end.saturating_sub(start)
+            );
+            reply("200 OK", &[("Content-Type", "text/xml")], answer.as_bytes())
+        });
+        (Server::new(Found { name: "Attic NAS".into(), control: format!("{address}/ctl") }), seen)
+    }
+
+    /// A folder is listed a page at a time until the server has given all of it, however few it
+    /// gives at once; a server that does not say how many there are is asked until it gives
+    /// nothing; and one that gives the same first page whatever it is asked is asked twice.
+    #[test]
+    fn a_folder_is_listed_a_page_at_a_time_to_its_end() {
+        let folder = Item { key: "c64".into(), folder: true, ..Item::default() };
+        let (server, seen) = paged(1234, 100, false, true, 0);
+        let items = server.list(Some(&folder)).unwrap();
+        assert_eq!(items.len(), 1234);
+        assert_eq!((items[0].title.as_str(), items[1233].title.as_str()), ("Film 0000", "Film 1233"));
+        assert_eq!(seen.lock().unwrap().len(), 13);
+        // Pages of songs first: what is past them is still listed.
+        let (server, _) = paged(650, 500, false, false, 520);
+        let items = server.list(Some(&folder)).unwrap();
+        assert_eq!(items.len(), 130);
+        assert_eq!(items[0].title, "Film 0520");
+        let (server, seen) = paged(1234, 100, true, true, 0);
+        assert_eq!(server.list(Some(&folder)).unwrap().len(), 100);
+        assert_eq!(seen.lock().unwrap().len(), 2);
     }
 
     #[test]

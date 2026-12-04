@@ -150,9 +150,17 @@ impl Reel {
             Some(at) => at.elapsed() > Duration::from_secs(120),
             None => true,
         };
-        if stale && std::env::var("SPATIREEL_DLNA").as_deref() != Ok("off") {
+        // `SPATIREEL_DLNA=off` asks nobody; `SPATIREEL_DLNA=<a server's description's address>`
+        // asks that server alone, for a test with no network to ask.
+        let asked = std::env::var("SPATIREEL_DLNA").ok();
+        if stale && asked.as_deref() != Some("off") {
             self.looked_for_servers = Some(Instant::now());
-            self.work.slow(|| Some(Done::Found(dlna::discover(Duration::from_millis(2200)))));
+            self.work.slow(move || {
+                Some(Done::Found(match asked.filter(|named| named.contains("://")) {
+                    Some(location) => dlna::described_at(&location).into_iter().collect(),
+                    None => dlna::discover(Duration::from_millis(2200)),
+                }))
+            });
         }
         self.show(Screen::Home(home));
         self.app.set_title(self.window, "SpatiReel");
