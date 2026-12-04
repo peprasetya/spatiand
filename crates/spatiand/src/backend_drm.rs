@@ -594,7 +594,7 @@ pub fn run(
         // that as fatal ended the whole session - which is exactly the opposite of what
         // unplugging should do. Whatever went wrong, the right answer is to wait and look
         // again.
-        let Some((connector_info, crtc, mode)) = pick_output(&drm) else {
+        let Some((connector_info, crtc, mode)) = pick_output(&drm, spatiand_hmd::is_present()) else {
             log::warn!("no usable connector right now; waiting for one");
             std::thread::sleep(Duration::from_millis(500));
             event_loop.dispatch(Some(Duration::from_millis(50)), runtime)?;
@@ -4536,8 +4536,37 @@ fn external_connector_present(drm: &DrmDevice) -> bool {
         })
 }
 
+/// The display a connector's EDID names, as `devices.toml` names a headset's: its manufacturer
+/// ID and product code (EDID bytes 8-9, big-endian, and 10-11, little-endian -- what macOS calls
+/// a display's vendor and model number).
+fn edid_identity(edid: &[u8]) -> Option<(u16, u16)> {
+    (edid.len() >= 12 && edid[..8] == [0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00])
+        .then(|| (u16::from_be_bytes([edid[8], edid[9]]), u16::from_le_bytes([edid[10], edid[11]])))
+}
+
+/// The display a connector's EDID names, read from its EDID property.
+fn connector_identity(drm: &DrmDevice, connector: connector::Handle) -> Option<(u16, u16)> {
+    let props = drm.get_properties(connector).ok()?;
+    let (ids, values) = props.as_props_and_values();
+    let at = ids.iter().position(|id| drm.get_property(*id).is_ok_and(|p| p.name().to_bytes() == b"EDID"))?;
+    let blob = drm.get_property_blob(*values.get(at)?).ok()?;
+    edid_identity(&blob)
+}
+
+/// Whether a connected display may be put to use: not a headset's own when that headset is not
+/// on USB. Glasses take their power from the same cable as their USB side; with that gone their
+/// display is gone too, whatever its connector still says. And it says "connected" -- with the
+/// modes it last had -- for a moment after the cable is out: the owner's Deck, 2026-12-04, each
+/// unplug rebuilt the room onto the glasses' dead connector (the kernel failing to light it:
+/// "enabling link 1 failed"), so the waiting screen that says what to do went nowhere and the
+/// panel showed the sidecar's dashboard instead.
+fn display_usable(internal: bool, identity: Option<(u16, u16)>, glasses_on_usb: bool) -> bool {
+    internal || glasses_on_usb || !identity.is_some_and(|(vendor, product)| spatiand_hmd::device::by_display(vendor, product).is_some())
+}
+
 fn pick_output(
     drm: &DrmDevice,
+    glasses_on_usb: bool,
 ) -> Option<(
     connector::Info,
     crtc::Handle,
@@ -4560,6 +4589,22 @@ fn pick_output(
             c.modes().iter().map(|m| m.size()).max()
         );
     }
+    connected.retain(|c| {
+        let internal = matches!(
+            c.interface(),
+            connector::Interface::EmbeddedDisplayPort | connector::Interface::LVDS
+        );
+        let usable = display_usable(internal, connector_identity(drm, c.handle()), glasses_on_usb);
+        if !usable {
+            log::info!(
+                "connector {}-{} is the glasses' display, and they are not on USB: left alone, \
+                 as a connector still saying so after the cable is out",
+                c.interface().as_str(),
+                c.interface_id()
+            );
+        }
+        usable
+    });
 
     // Always prefer an external connector, whether or not the headset's HID side opened.
     // Tying this to `want_stereo` was wrong: failing to open the glasses over USB says
@@ -5062,6 +5107,28 @@ mod tests {
         assert_eq!(nearer(None, Some(hit(1.3))), Some(hit(1.3)));
         assert_eq!(nearer(Some(hit(1.3)), None), Some(hit(1.3)));
         assert_eq!(nearer(None, None), None);
+    }
+
+    #[test]
+    fn the_glasses_display_is_left_alone_when_they_are_not_on_usb() {
+        // An XREAL Air's EDID head: "MRG", product 0x3132 (devices.toml).
+        let mut air = vec![0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x36, 0x47, 0x32, 0x31];
+        air.resize(128, 0);
+        let glasses = edid_identity(&air);
+        assert_eq!(glasses, Some((0x3647, 0x3132)));
+        // The owner's Deck, 2026-12-04: unplugged, the connector still said connected.
+        assert!(!display_usable(false, glasses, false));
+        // Plugged in, their display is the one to use; the Deck's own panel always may be.
+        assert!(display_usable(false, glasses, true));
+        assert!(display_usable(true, glasses, false));
+        // A monitor, or a display whose EDID could not be read, is used with no glasses.
+        let mut monitor = air.clone();
+        monitor[8..12].copy_from_slice(&[0x10, 0xac, 0x34, 0x12]);
+        assert!(display_usable(false, edid_identity(&monitor), false));
+        assert!(display_usable(false, None, false));
+        // Not an EDID: nothing named.
+        assert_eq!(edid_identity(&air[1..]), None);
+        assert_eq!(edid_identity(&[]), None);
     }
 
     /// Frames of a wait 50 ms apart from `t0`: (button down, glasses on USB) each.
