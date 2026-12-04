@@ -61,6 +61,8 @@
         android:icon="@mipmap/ic_launcher"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
         android:hasCode="true"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/no_backup"
         android:extractNativeLibs="true">
         <!-- The phone's screen: the controller and the status. The glasses are a Presentation
              this activity puts on their display. Opened by plugging the glasses in, once it is

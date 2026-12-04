@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Nothing of Spatiand's leaves the phone by Android's own backup or by a transfer to another
+     phone: its files hold sign-ins (remotes' tokens, the pairing with other machines) that are
+     this device's alone. `allowBackup="false"` alone does not stop a device-to-device transfer
+     on Android 12 and later; this does. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="root" /><exclude domain="file" /><exclude domain="database" />
+        <exclude domain="sharedpref" /><exclude domain="external" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="root" /><exclude domain="file" /><exclude domain="database" />
+        <exclude domain="sharedpref" /><exclude domain="external" />
+    </device-transfer>
+</data-extraction-rules>
