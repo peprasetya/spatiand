@@ -441,6 +441,7 @@ enum Heard {
     /// Into the room, or the machine's own output.
     Out,
     /// Nowhere: as where there is no output to open.
+    #[cfg(test)]
     Nowhere,
     /// Into a voice whose output nothing pulls from: a test's, that hears it by hand.
     #[cfg(test)]
@@ -836,6 +837,7 @@ impl Player {
             let wanted = info.audio_playing.and_then(|index| info.audio.get(index)).map_or(2, |track| track.channels);
             let opened = |wanted| match heard {
                 Heard::Out => Sound::open_in(group, wanted),
+                #[cfg(test)]
                 Heard::Nowhere => Err("asked for none".to_string()),
                 #[cfg(test)]
                 Heard::Unpulled => Ok(Sound::unpulled(wanted)),
