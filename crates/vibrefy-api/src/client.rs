@@ -507,7 +507,8 @@ impl VibrefyClient {
         let code = reply
             .get("code")
             .and_then(Value::as_str)
-            .filter(|c| c.len() == crate::pairing::PairingCode::LENGTH);
+            // Eight ASCII digits, or it is no code: what is shown, and typed on another device.
+            .filter(|c| crate::pairing::PairingCode::is_valid(c));
         let Some(code) = code else {
             // The one reason to refuse is a throttle by address, which the user has to be
             // told about in the server's own words - waiting is the only thing that clears

@@ -37,9 +37,17 @@ pub struct PairingCode;
 impl PairingCode {
     pub const LENGTH: usize = 8;
 
-    /// Eight digits, shown as two groups so they can be read off a distant screen.
+    /// Whether `code` is one: eight ASCII digits, and nothing else. What a server offers is taken
+    /// only if it is -- eight bytes of anything else were taken too, and split for showing at the
+    /// fourth byte, which in the middle of a character stopped the program.
+    pub fn is_valid(code: &str) -> bool {
+        code.len() == Self::LENGTH && code.bytes().all(|b| b.is_ascii_digit())
+    }
+
+    /// Eight digits, shown as two groups so they can be read off a distant screen; anything else
+    /// as it is.
     pub fn format(code: &str) -> String {
-        if code.len() == Self::LENGTH {
+        if Self::is_valid(code) {
             format!("{} {}", &code[..Self::LENGTH / 2], &code[Self::LENGTH / 2..])
         } else {
             code.to_string()
@@ -246,5 +254,12 @@ mod tests {
     fn codes_are_shown_in_two_groups_and_anything_else_is_left_alone() {
         assert_eq!("4821 9037", PairingCode::format("48219037"));
         assert_eq!("123", PairingCode::format("123"));
+        // Eight bytes that are not eight digits: left alone, and not cut inside a character.
+        assert_eq!("a\u{e9}\u{e9}\u{e9}a", PairingCode::format("a\u{e9}\u{e9}\u{e9}a"));
+        assert_eq!("1234abcd", PairingCode::format("1234abcd"));
+        assert!(PairingCode::is_valid("48219037"));
+        for code in ["a\u{e9}\u{e9}\u{e9}a", "1234567", "123456789", "\u{661}\u{662}\u{663}\u{664}", "1234 567"] {
+            assert!(!PairingCode::is_valid(code), "{code}");
+        }
     }
 }

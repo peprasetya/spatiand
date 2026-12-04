@@ -188,6 +188,25 @@ fn the_side_lists_answer_nothing_for_a_status() {
     assert!(client.sibling_media("a.mkv").unwrap().is_empty());
 }
 
+/// A pairing code is eight ASCII digits, or it is none: eight bytes of anything else from the
+/// server -- letters, or characters of two bytes that a split at the fourth byte would cut -- are
+/// refused as an offer of no code, and eight digits are taken.
+#[test]
+fn a_pairing_code_that_is_not_eight_digits_is_refused() {
+    let (address, _) = serve(|request| {
+        let code = if request.contains("crafted") { "a\u{e9}\u{e9}\u{e9}a" } else if request.contains("letters") { "1234abcd" } else { "48219037" };
+        reply("200 OK", &[("Content-Type", "application/json")], format!(r#"{{"state":"waiting","code":"{code}","seconds":180}}"#).as_bytes())
+    });
+    for (path, taken) in [("crafted/", false), ("letters/", false), ("", true)] {
+        let answer = VibrefyClient::new(&format!("{address}/{path}")).request_pairing_code();
+        match answer {
+            Ok(offer) => assert!(taken && offer.code == "48219037" && offer.seconds_left == 180, "{path}: {offer:?}"),
+            Err(ApiError::Server(said)) => assert!(!taken && said == "Vibrefy did not offer a pairing code", "{path}: {said}"),
+            Err(e) => panic!("{path}: {e}"),
+        }
+    }
+}
+
 /// A server that takes the request and says nothing is given up on after 30 seconds of
 /// silence. Half a minute, so not run by default:
 /// `cargo test -p vibrefy-api --test http -- --ignored`.
