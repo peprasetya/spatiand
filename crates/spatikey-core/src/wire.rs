@@ -268,19 +268,43 @@ pub enum Request {
         #[serde(default)]
         set: Option<Settings>,
     },
-    /// Between devices only: a device asking to be let in. Answers `{"paired": true}`.
+    /// Between devices only: how a device asked to be let in before 2026-12-04, with digits made
+    /// from the two certificates alone, which a certificate ground to match could show too.
+    /// Refused, saying to update the device (docs/spatikey.md, "Pairing").
     Pair {
         name: String,
+    },
+    /// Between devices only, the first of a pairing's three requests on one connection: a device
+    /// asking to be let in, bound to a random number of its own that it does not show yet
+    /// ([`crate::remote::pairing_commit`], 64 hex). Answers [`PairNonce`], the Mac's own number.
+    PairCommit {
+        name: String,
+        commit: String,
+    },
+    /// The second: the device's number, 64 hex, which must be the one it committed to. Answers
+    /// [`PairAnswer`] with the six digits made from both numbers, `paired` false: the Mac's owner
+    /// is asked meanwhile.
+    PairReveal {
+        nonce: String,
+    },
+    /// The third: whether the device's wearer saw the same six digits on the Mac. With `ok`,
+    /// answered once the Mac's owner has answered as well: [`PairAnswer`] with `paired` true when
+    /// both said yes and the device is written down, or the refusal. Without, nothing is written
+    /// down, whatever the owner answers.
+    PairAgree {
+        ok: bool,
     },
     /// On a device: look for Macs on this network. Answers [`FindAnswer`].
     Find,
     /// On a device: pair with the Mac `fp` that [`Request::Find`] found. Answers [`PairAnswer`]
-    /// once the Mac's owner has answered; nothing is written down on this device until
-    /// [`Request::PairConfirm`].
+    /// as soon as both ends have the six digits, `paired` false: the Mac's owner is asked
+    /// meanwhile, and nothing is written down on either end until [`Request::PairConfirm`].
     PairWith {
         fp: String,
     },
-    /// On a device: the wearer saw the same six digits on the Mac (or did not). Answers `{}`.
+    /// On a device: the wearer saw the same six digits on the Mac (or did not). With `ok`,
+    /// answered once the Mac's owner has answered too: `{}` when the Mac let this device in and
+    /// is kept here, or the refusal. Without, the Mac is told, and `{}`.
     PairConfirm {
         fp: String,
         ok: bool,
@@ -580,11 +604,18 @@ pub struct Found {
     pub paired: bool,
 }
 
+/// A pairing as it stands: the six digits both ends show, and whether the device is let in --
+/// false until the Mac's owner and the device's wearer have both said yes.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PairAnswer {
-    /// The six digits both ends showed.
     pub code: String,
     pub paired: bool,
+}
+
+/// The Mac's random number in a pairing, 64 hex: its answer to [`Request::PairCommit`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PairNonce {
+    pub nonce: String,
 }
 
 // ---- the envelope of an answer ----
@@ -780,6 +811,10 @@ mod tests {
             Request::ForgetDevice { session: s(), fp: "f".into(), recovery_code: Some("c".into()) },
             Request::Settings { session: s(), set: Some(Settings::default()) },
             Request::Pair { name: "n".into() },
+            Request::PairCommit { name: "n".into(), commit: "ab".repeat(32) },
+            Request::PairReveal { nonce: "cd".repeat(32) },
+            Request::PairAgree { ok: true },
+            Request::PairAgree { ok: false },
             Request::Find,
             Request::PairWith { fp: "f".into() },
             Request::PairConfirm { fp: "f".into(), ok: true },

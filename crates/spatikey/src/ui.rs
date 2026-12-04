@@ -327,15 +327,6 @@ pub fn digits(p: &mut Painter, gl: &Gl, all: &mut Rect, code: &str) {
     all.take_top(16.0);
 }
 
-/// The six digits a pairing shows on both machines, from both fingerprints, as every pairing in
-/// Spatiand makes them: the device works them out itself, so that it shows them while the Mac's
-/// owner is still being asked. None when either is not a fingerprint.
-pub fn pairing_code(a: &str, b: &str) -> Option<String> {
-    let a: spatiand_stream::Fingerprint = a.parse().ok()?;
-    let b: spatiand_stream::Fingerprint = b.parse().ok()?;
-    Some(spatiand_stream::pairing_code(&a, &b))
-}
-
 /// What the window SpatiKey types into is called: its title, or failing that its application.
 pub fn target_name(target: &TargetAnswer) -> String {
     match (target.title.trim(), target.app.trim()) {
@@ -345,10 +336,27 @@ pub fn target_name(target: &TargetAnswer) -> String {
     }
 }
 
-/// Whether two showings of the same digits are the same, whatever spaces they have.
-pub fn same_digits(a: &str, b: &str) -> bool {
-    let digits = |s: &str| s.chars().filter(char::is_ascii_digit).collect::<String>();
-    !digits(a).is_empty() && digits(a) == digits(b)
+/// Whether a pairing's code is six digits, as both ends show it.
+pub fn six_digits(code: &str) -> bool {
+    code.chars().filter(char::is_ascii_digit).count() == 6 && code.chars().all(|c| c.is_ascii_digit() || c == ' ')
+}
+
+/// What a pairing that did not happen means, for the wearer: the service's own words, which are
+/// written for whoever pairs and name the device and what to do ("Update Spatiand on darkPhoenix
+/// to pair this device"), as a sentence -- but for the network, whose usual words say more
+/// (the same Wi-Fi, Tailscale).
+pub fn pairing_meaning(refusal: &Refusal, mac: &str) -> String {
+    let said = refusal.message.trim();
+    match refusal.code {
+        Code::NotReachable | Code::NotSameLan => meaning(refusal, mac, None, ""),
+        _ if said.is_empty() => format!("Not paired with {mac}."),
+        _ => {
+            let mut chars = said.chars();
+            let first: String = chars.next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+            let rest = chars.as_str().trim_end_matches('.');
+            format!("{first}{rest}.")
+        }
+    }
 }
 
 /// A one-time code as it is read: in two halves, "492 038".
@@ -506,15 +514,23 @@ mod tests {
     }
 
     #[test]
-    fn a_pairing_shows_the_same_digits_on_both_ends() {
-        let mac = "0b8dfc23a4e15b7790c2d6e81f3a5c4b9d0e7f6a5b4c3d2e1f0a9b8c7d6e5f40";
-        let deck = "5c1e9a7b3d2f4e6a8b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a";
-        let code = pairing_code(deck, mac).unwrap();
-        assert_eq!(Some(code.clone()), pairing_code(mac, deck));
-        assert_eq!(code.chars().filter(char::is_ascii_digit).count(), 6);
-        assert!(same_digits(&code, &code.replace(' ', "")));
-        assert!(pairing_code("not a fingerprint", mac).is_none());
-        assert!(!same_digits("", ""));
+    fn a_pairings_digits_are_six_however_spaced() {
+        assert!(six_digits("381 204") && six_digits("381204"));
+        assert!(!six_digits("38 120") && !six_digits("") && !six_digits("381 2045") && !six_digits("381-204"));
+    }
+
+    /// A refused pairing says what the service said, as a sentence, but for the network, whose
+    /// usual words say more.
+    #[test]
+    fn a_refused_pairing_is_said_in_its_own_words() {
+        let said = |code, message: &str| pairing_meaning(&Refusal::new(code, message), "darkPhoenix");
+        assert_eq!(
+            said(Code::NotHere, "Update Spatiand on darkPhoenix to pair this device: it pairs the older way, which is no longer safe"),
+            "Update Spatiand on darkPhoenix to pair this device: it pairs the older way, which is no longer safe."
+        );
+        assert_eq!(said(Code::Denied, "the owner of darkPhoenix did not allow it: nothing was paired"), "The owner of darkPhoenix did not allow it: nothing was paired.");
+        assert_eq!(said(Code::Failed, ""), "Not paired with darkPhoenix.");
+        assert!(said(Code::NotReachable, "that Mac did not answer on this network").contains("Tailscale"));
     }
 
     #[test]

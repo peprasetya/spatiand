@@ -217,7 +217,13 @@ impl Service {
             | Request::RecoverySaved { .. }
             | Request::HolderRequest { .. }
             | Request::Target => true,
-            Request::Find | Request::PairWith { .. } | Request::PairConfirm { .. } | Request::Pair { .. } => false,
+            Request::Find
+            | Request::PairWith { .. }
+            | Request::PairConfirm { .. }
+            | Request::Pair { .. }
+            | Request::PairCommit { .. }
+            | Request::PairReveal { .. }
+            | Request::PairAgree { .. } => false,
             request => match session_of(request) {
                 // A session belongs to whoever opened it: here, or a holder asked.
                 Some(token) => !lock(&self.relayed).contains_key(token),
@@ -366,7 +372,9 @@ impl Service {
                 self.forget_device(guard, conn, &who, &session, &fp, recovery_code.map(Zeroizing::new))
             }
             Request::Settings { session, set } => self.settings_asked(conn, &session, set),
-            Request::Pair { .. } => Err(refuse(Code::BadRequest, "pairing is asked of a Mac over the network, not here")),
+            Request::Pair { .. } | Request::PairCommit { .. } | Request::PairReveal { .. } | Request::PairAgree { .. } => {
+                Err(refuse(Code::BadRequest, "pairing is asked of a Mac over the network, not here"))
+            }
             Request::Find | Request::PairWith { .. } | Request::PairConfirm { .. } => {
                 Err(refuse(Code::NotHere, "a Mac does not pair with Macs: a device pairs with it"))
             }
@@ -1441,7 +1449,9 @@ impl Service {
                 return nothing();
             }
             Request::Target => return target(),
-            Request::Pair { .. } => return Err(refuse(Code::BadRequest, "pairing is asked of a Mac, not of this device")),
+            Request::Pair { .. } | Request::PairCommit { .. } | Request::PairReveal { .. } | Request::PairAgree { .. } => {
+                return Err(refuse(Code::BadRequest, "pairing is asked of a Mac, not of this device"))
+            }
             Request::Close { session } => match lock(&self.relayed).get(session) {
                 None => return nothing(),
                 Some(&opener) if opener != conn => {

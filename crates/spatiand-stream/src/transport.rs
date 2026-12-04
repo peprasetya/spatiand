@@ -439,32 +439,6 @@ fn client_config(
     Ok(config)
 }
 
-/// Six digits both ends can show, so a person can see they are talking to each other and not
-/// to something in between.
-///
-/// **Not how a device pairs with a host** any more: that is a code shown only at the host and
-/// typed on the device, proved by [`crate::pairing`], because a comparison is only as good as
-/// the person answering it, and a "yes" pressed without looking let in whoever connected
-/// first. SpatiKey's own pairing with a Mac still compares these (see `docs/spatikey.md`).
-///
-/// Numeric comparison, the way Bluetooth pairs a keyboard: each side computes the code from
-/// **both** fingerprints, so a machine in the middle — which must present its own certificate
-/// to each side — makes the two screens disagree. Nothing has to be typed on the headset, and
-/// nothing secret crosses the wire. The order of the arguments does not matter.
-///
-/// Six digits is one chance in a million for an attacker who gets one try, which is what a
-/// pairing in progress gives them: a mismatch is refused and the window closes.
-pub fn pairing_code(a: &Fingerprint, b: &Fingerprint) -> String {
-    let (first, second) = if a.0 <= b.0 { (a, b) } else { (b, a) };
-    let mut hasher = Sha256::new();
-    hasher.update(b"spatiand pairing v1");
-    hasher.update(first.0);
-    hasher.update(second.0);
-    let digest: [u8; 32] = hasher.finalize().into();
-    let number = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]) % 1_000_000;
-    format!("{:03} {:03}", number / 1000, number % 1000)
-}
-
 /// Accepts exactly the certificates it was told about, in both directions.
 ///
 /// This is `dangerous` in rustls' terms because it ignores the web's whole trust model: no
@@ -609,19 +583,16 @@ mod tests {
             .expect("a runtime")
     }
 
-    /// Known answers, as this code gave them on sha2 0.10: a certificate's fingerprint (what
-    /// every roster and `known` file holds, and what SPAKE2 binds as the identities) and the
-    /// pairing code shown for two of them. Either changing would unpair every machine.
+    /// Known answers, as this code gave them on sha2 0.10: a certificate's fingerprint, what
+    /// every roster and `known` file holds, and what SPAKE2 binds as the identities. Changing
+    /// would unpair every machine.
     #[test]
-    fn fingerprints_and_codes_are_byte_for_byte_what_they_were() {
+    fn fingerprints_are_byte_for_byte_what_they_were() {
         let cert = CertificateDer::from(b"not really a certificate, but bytes all the same".to_vec());
         let fp = Fingerprint::of(&cert);
         assert_eq!(fp.to_string(), "5d8b6b82dfdeff7e0ad28e5ff9ef47110ebb6349f6b7d6b8cc40816ce4e7b71a");
         assert_eq!(fp.short(), "5d8b6b82");
         assert_eq!(Fingerprint::of(&CertificateDer::from(Vec::new())).to_string(), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
-        let other = Fingerprint([0x5a; 32]);
-        assert_eq!(pairing_code(&fp, &other), "237 082");
-        assert_eq!(pairing_code(&other, &fp), pairing_code(&fp, &other));
     }
 
     #[test]
@@ -810,22 +781,6 @@ mod pairing_tests {
                 "pairing has to learn who it paired with, or it cannot write it down"
             );
         });
-    }
-
-    #[test]
-    fn both_ends_show_the_same_code_and_a_stranger_changes_it() {
-        let host = Identity::new().unwrap().fingerprint();
-        let session = Identity::new().unwrap().fingerprint();
-        let middle = Identity::new().unwrap().fingerprint();
-        let code = pairing_code(&host, &session);
-        assert_eq!(code, pairing_code(&session, &host), "order must not matter");
-        assert_eq!(code.len(), 7, "three digits, a space, three digits: {code}");
-        assert!(code.chars().filter(|c| c.is_ascii_digit()).count() == 6);
-        assert_ne!(
-            pairing_code(&middle, &session),
-            code,
-            "a machine in the middle has to make the screens disagree"
-        );
     }
 
     #[test]

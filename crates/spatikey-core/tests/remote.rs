@@ -14,12 +14,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
-use spatiand_stream::transport::{self, Fingerprint};
+use spatiand_stream::transport::{self, Fingerprint, Trust};
 use spatiand_stream::Identity;
 use spatikey_core::lan::{self, Beacon, Lan};
 use spatikey_core::remote::{self, Answers, Asker, Heard, Network, Ports};
 use spatikey_core::service::ConnId;
-use spatikey_core::wire::{self, Approver, Code, Device, Envelope, PairAnswer, Reply, Request, Who};
+use spatikey_core::wire::{self, Approver, Code, Device, Envelope, PairAnswer, PairNonce, Reply, Request, Who};
 
 // MARK: a stand-in for the service
 
@@ -29,7 +29,11 @@ struct Fake {
     name: String,
     allowed: Mutex<Vec<Device>>,
     yes: AtomicBool,
+    /// Set, the owner's next answer is the test's to give ([`Fake::owner_waits`]).
+    owner: Mutex<Option<std::sync::mpsc::Receiver<bool>>>,
     asked: Mutex<Vec<(String, String, String)>>,
+    /// How many of the owner's questions have been answered.
+    answered: AtomicUsize,
     seen: Mutex<Vec<(ConnId, Who, String)>>,
     closed: Mutex<Vec<ConnId>>,
 }
@@ -40,10 +44,26 @@ impl Fake {
             name: name.into(),
             allowed: Mutex::new(Vec::new()),
             yes: AtomicBool::new(false),
+            owner: Mutex::new(None),
             asked: Mutex::new(Vec::new()),
+            answered: AtomicUsize::new(0),
             seen: Mutex::new(Vec::new()),
             closed: Mutex::new(Vec::new()),
         })
+    }
+
+    /// The owner's next answer waits for the test, which gives it on what this returns.
+    fn owner_waits(&self) -> std::sync::mpsc::Sender<bool> {
+        let (tell, told) = std::sync::mpsc::channel();
+        *self.owner.lock().unwrap() = Some(told);
+        tell
+    }
+
+    /// Wait until `n` of the owner's questions have been answered, and a moment more for what
+    /// the Mac does with the answer.
+    fn answered(&self, n: usize) {
+        assert!(wait_for(Duration::from_secs(10), || self.answered.load(Ordering::SeqCst) >= n), "the owner's answer was not taken");
+        std::thread::sleep(Duration::from_millis(300));
     }
 
     fn allow_now(&self, fp: Fingerprint, name: &str) {
@@ -73,7 +93,13 @@ impl Answers for Fake {
 
     fn allow_device(&self, name: &str, fp: &str, code: &str) -> bool {
         self.asked.lock().unwrap().push((name.into(), fp.into(), code.into()));
-        self.yes.load(Ordering::SeqCst)
+        let waits = self.owner.lock().unwrap().take();
+        let yes = match waits {
+            Some(told) => told.recv_timeout(Duration::from_secs(30)).unwrap_or(false),
+            None => self.yes.load(Ordering::SeqCst),
+        };
+        self.answered.fetch_add(1, Ordering::SeqCst);
+        yes
     }
 
     fn handle(&self, conn: ConnId, env: Envelope) -> Reply {
@@ -189,6 +215,153 @@ fn raw_request(me: &Identity, mac: Fingerprint, port: u16, env: &Envelope) -> Re
         connection.close(0u32.into(), b"done");
         serde_json::from_slice(&body).map_err(|e| e.to_string())
     })
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A connection of a test's own to the Mac's request port, kept for several requests, as a
+/// device that does not follow the pairing's rules would keep it.
+struct Raw {
+    runtime: tokio::runtime::Runtime,
+    _endpoint: quinn::Endpoint,
+    connection: quinn::Connection,
+}
+
+impl Raw {
+    /// Broadcast `PAIR` as `me` to the Mac's discovery port, then connect to its request port.
+    fn pairing(me: &Identity, mac: Fingerprint, ports: Ports) -> Raw {
+        let here = beacon(ports.discovery, &Beacon::Pair { nonce: nonce(), fp: me.fingerprint().to_string(), name: "Raw".into() });
+        assert!(matches!(here, Some(Beacon::Here { .. })), "a PAIR broadcast is answered: {here:?}");
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (endpoint, connection) = runtime.block_on(async {
+            let endpoint = transport::client_with(me, vec![mac], &[remote::ALPN], "127.0.0.1:0".parse().unwrap()).unwrap();
+            let connection = endpoint.connect((Ipv4Addr::LOCALHOST, ports.ask).into(), "spatiand").unwrap().await.unwrap();
+            (endpoint, connection)
+        });
+        Raw { runtime, _endpoint: endpoint, connection }
+    }
+
+    fn ask(&self, id: u64, request: Request) -> Reply {
+        let env = Envelope { id, who: Who::default(), request };
+        self.runtime.block_on(async {
+            let (mut send, mut recv) = self.connection.open_bi().await.unwrap();
+            let mut framed = Vec::new();
+            wire::write_frame(&mut framed, &serde_json::to_vec(&env).unwrap()).unwrap();
+            send.write_all(&framed).await.unwrap();
+            let _ = send.finish();
+            let mut length = [0u8; 4];
+            recv.read_exact(&mut length).await.unwrap();
+            let mut body = vec![0u8; u32::from_be_bytes(length) as usize];
+            recv.read_exact(&mut body).await.unwrap();
+            serde_json::from_slice(&body).unwrap()
+        })
+    }
+
+    /// The Mac's number, for a commitment to `mine` made over `device` and `mac`.
+    fn commit(&self, device: Fingerprint, mac: Fingerprint, mine: &[u8; 32]) -> Reply {
+        let commit = hex(&remote::pairing_commit(&device, &mac, mine));
+        self.ask(1, Request::PairCommit { name: "Raw".into(), commit })
+    }
+
+    /// A pairing's first two steps as the rules have them, and the digits the Mac answers, which
+    /// are checked to be the ones both numbers make.
+    fn shown(&self, device: Fingerprint, mac: Fingerprint, mine: &[u8; 32]) -> String {
+        let theirs: PairNonce = serde_json::from_value(self.commit(device, mac, mine).into_result().expect("the Mac's number")).unwrap();
+        let mut number = [0u8; 32];
+        for (at, byte) in number.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&theirs.nonce[at * 2..at * 2 + 2], 16).unwrap();
+        }
+        let shown: PairAnswer = serde_json::from_value(self.ask(2, Request::PairReveal { nonce: hex(mine) }).into_result().expect("the digits")).unwrap();
+        assert!(!shown.paired);
+        assert_eq!(shown.code, remote::pairing_code(&device, &mac, mine, &number), "the digits are both numbers'");
+        shown.code
+    }
+
+    fn close(&self) {
+        self.connection.close(0u32.into(), b"done");
+        self.runtime.block_on(async { tokio::time::sleep(Duration::from_millis(100)).await });
+    }
+}
+
+/// A Mac from before 2026-12-04, as far as pairing goes: it answers broadcasts, lets the device
+/// that broadcast through, and answers a request it cannot read as every Mac since 2026-10-29
+/// does -- `pair_commit` among them -- and the older `pair` with a yes, which a device must
+/// never ask it.
+struct OlderMac {
+    ops: Arc<Mutex<Vec<String>>>,
+    discovery: u16,
+    stop: Arc<AtomicBool>,
+    _runtime: tokio::runtime::Runtime,
+}
+
+impl OlderMac {
+    fn start(identity: &Identity, device: Fingerprint) -> OlderMac {
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let endpoint = {
+            let _inside = runtime.enter();
+            transport::server_with("127.0.0.1:0".parse().unwrap(), identity, Trust::Paired(vec![device]), &[remote::ALPN], false).unwrap()
+        };
+        let port = endpoint.local_addr().unwrap().port();
+        let ops = Arc::new(Mutex::new(Vec::new()));
+        let seen = ops.clone();
+        runtime.spawn(async move {
+            while let Some(incoming) = endpoint.accept().await {
+                let seen = seen.clone();
+                tokio::spawn(async move {
+                    let Ok(connection) = incoming.await else { return };
+                    while let Ok((mut send, mut recv)) = connection.accept_bi().await {
+                        let mut length = [0u8; 4];
+                        if recv.read_exact(&mut length).await.is_err() {
+                            return;
+                        }
+                        let mut body = vec![0u8; u32::from_be_bytes(length) as usize];
+                        if recv.read_exact(&mut body).await.is_err() {
+                            return;
+                        }
+                        let value: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                        let op = value["op"].as_str().unwrap_or_default().to_string();
+                        seen.lock().unwrap().push(op.clone());
+                        let id = wire::id_of(&body);
+                        let reply = if op == "pair" {
+                            json!({ "id": id, "ok": { "code": "000 000", "paired": true } })
+                        } else {
+                            json!({ "id": id, "err": { "code": "bad_request", "message": "not a request (line 1, column 152)" } })
+                        };
+                        let mut framed = Vec::new();
+                        wire::write_frame(&mut framed, &serde_json::to_vec(&reply).unwrap()).unwrap();
+                        let _ = send.write_all(&framed).await;
+                        let _ = send.finish();
+                    }
+                });
+            }
+        });
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+        let discovery = socket.local_addr().unwrap().port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (stopped, fp) = (stop.clone(), identity.fingerprint().to_string());
+        std::thread::spawn(move || {
+            let mut buffer = [0u8; 1024];
+            while !stopped.load(Ordering::SeqCst) {
+                let Ok((length, from)) = socket.recv_from(&mut buffer) else { continue };
+                let nonce = match std::str::from_utf8(&buffer[..length]).ok().and_then(Beacon::decode) {
+                    Some(Beacon::Ask { nonce, .. } | Beacon::Pair { nonce, .. }) => nonce,
+                    _ => continue,
+                };
+                let here = Beacon::Here { nonce, fp: fp.clone(), port, name: "Old Mac".into() };
+                let _ = socket.send_to(here.encode().as_bytes(), from);
+            }
+        });
+        OlderMac { ops, discovery, stop, _runtime: runtime }
+    }
+}
+
+impl Drop for OlderMac {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
 }
 
 // MARK: beacons
@@ -450,7 +623,6 @@ fn a_paired_device_on_the_same_network_is_answered() {
 #[test]
 fn a_device_pairs_once_the_owner_and_the_wearer_both_say_yes() {
     let fake = Fake::new("Test Mac");
-    fake.yes.store(true, Ordering::SeqCst);
     let mac = Identity::new().unwrap();
     let device = Identity::new().unwrap();
     let listening = remote::serve_with(fake.clone(), mac.clone(), loopback(), any_ports()).expect("listens");
@@ -463,21 +635,25 @@ fn a_device_pairs_once_the_owner_and_the_wearer_both_say_yes() {
     assert!(!found[0].paired);
     assert_eq!(refusal(&asker.call(status(1))), Some(Code::NoApprover), "with no Mac paired there is nobody to ask");
 
-    let shown = remote::pairing_code(&device_fp, &mac_fp);
-    assert_eq!(shown, remote::pairing_code(&mac_fp, &device_fp));
-    assert_eq!(shown, transport::pairing_code(&device.fingerprint(), &mac.fingerprint()));
-    assert_eq!(remote::pairing_code("not a fingerprint", &mac_fp), "");
-
-    let answer = asker.pair(&mac_fp).expect("the owner said yes");
-    assert_eq!(answer, PairAnswer { code: shown.clone(), paired: true });
+    // The digits come once both numbers are known, before anybody has said anything.
+    let owner = fake.owner_waits();
+    let shown = asker.pair(&mac_fp).expect("the digits");
+    assert!(!shown.paired, "{shown:?}");
+    assert!(shown.code.len() == 7 && shown.code.chars().filter(char::is_ascii_digit).count() == 6, "{shown:?}");
+    assert!(wait_for(Duration::from_secs(5), || fake.asked.lock().unwrap().len() == 1), "the owner is asked");
     assert_eq!(
         *fake.asked.lock().unwrap(),
-        vec![("Test Deck".to_string(), device_fp.clone(), shown.clone())],
+        vec![("Test Deck".to_string(), device_fp.clone(), shown.code.clone())],
         "the owner was asked with the digits the device shows"
     );
-    assert!(fake.allowed().iter().any(|d| d.fp == device_fp && d.name == "Test Deck"), "the Mac wrote the device down");
+    // The owner's Allow, the wearer not having answered: nothing is let in yet.
+    owner.send(true).unwrap();
+    fake.answered(1);
+    assert!(fake.allowed().is_empty(), "the owner's Allow alone lets nothing in: the device has not said yes");
     assert!(asker.approvers().is_empty(), "nothing kept on the device until its wearer says yes");
-    asker.confirm(&mac_fp, true).expect("kept");
+
+    asker.confirm(&mac_fp, true).expect("both said yes");
+    assert!(fake.allowed().iter().any(|d| d.fp == device_fp && d.name == "Test Deck"), "the Mac wrote the device down");
     let approvers = asker.approvers();
     assert_eq!(approvers.len(), 1);
     assert_eq!((approvers[0].fp.as_str(), approvers[0].name.as_str()), (mac_fp.as_str(), "Test Mac"));
@@ -491,13 +667,208 @@ fn a_device_pairs_once_the_owner_and_the_wearer_both_say_yes() {
     let reply = asker.call(status(2));
     assert_eq!(reply.ok, Some(json!({ "op": "status" })), "{:?}", reply.err);
 
-    // The window let one pairing through: asked again without a new PAIR broadcast, it is shut.
-    let again = Envelope { id: 3, who: Who::default(), request: Request::Pair { name: "Test Deck".into() } };
+    // The window let one pairing through: begun again without a new PAIR broadcast, it is shut.
+    let again = Envelope { id: 3, who: Who::default(), request: Request::PairCommit { name: "Test Deck".into(), commit: "ab".repeat(32) } };
     let reply = raw_request(&device, mac.fingerprint(), listening.ports().ask, &again).expect("an answer");
     assert_eq!(refusal(&reply), Some(Code::Denied), "{:?}", reply.err);
     assert_eq!(fake.asked.lock().unwrap().len(), 1, "and the owner was not asked again");
     drop(asker);
     drop(listening);
+    let _ = std::fs::remove_dir_all(local);
+}
+
+/// The wearer may say yes before the owner: the Mac waits for its owner, and lets the device in
+/// once both have said yes.
+#[test]
+fn the_devices_yes_waits_for_the_owners() {
+    let fake = Fake::new("Test Mac");
+    let mac = Identity::new().unwrap();
+    let device = Identity::new().unwrap();
+    let listening = remote::serve_with(fake.clone(), mac.clone(), loopback(), any_ports()).expect("listens");
+    let local = folder("wearer-first");
+    let asker = Asker::with_network(device.clone(), local.clone(), "Test Deck".into(), loopback(), listening.ports().discovery);
+    let mac_fp = mac.fingerprint().to_string();
+    let owner = fake.owner_waits();
+    asker.pair(&mac_fp).expect("the digits");
+    std::thread::scope(|scope| {
+        let confirming = scope.spawn(|| asker.confirm(&mac_fp, true));
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!confirming.is_finished(), "the device's yes waits for the owner's");
+        assert!(fake.allowed().is_empty(), "and lets nothing in by itself");
+        owner.send(true).unwrap();
+        confirming.join().unwrap().expect("both said yes");
+    });
+    assert!(fake.allowed().iter().any(|d| d.fp == device.fingerprint().to_string()));
+    assert_eq!(asker.approvers().len(), 1);
+    drop(asker);
+    drop(listening);
+    let _ = std::fs::remove_dir_all(local);
+}
+
+/// A no on either side, or the device gone before both have said yes, lets nothing in.
+#[test]
+fn a_no_on_either_side_or_the_device_gone_lets_nothing_in() {
+    let fake = Fake::new("Test Mac");
+    let mac = Identity::new().unwrap();
+    let device = Identity::new().unwrap();
+    let listening = remote::serve_with(fake.clone(), mac.clone(), loopback(), any_ports()).expect("listens");
+    let local = folder("no");
+    let asker = Asker::with_network(device.clone(), local.clone(), "Test Deck".into(), loopback(), listening.ports().discovery);
+    let mac_fp = mac.fingerprint().to_string();
+
+    // The wearer sees other digits: the owner's Allow after that lets nothing in.
+    let owner = fake.owner_waits();
+    asker.pair(&mac_fp).expect("the digits");
+    asker.confirm(&mac_fp, false).expect("said no");
+    owner.send(true).unwrap();
+    fake.answered(1);
+    assert!(fake.allowed().is_empty(), "the wearer's no stands, whatever the owner says");
+    assert!(asker.approvers().is_empty());
+
+    // The owner says yes first, and then the wearer, on a connection still open, that the digits
+    // are not the same: that no stands.
+    let owner = fake.owner_waits();
+    let raw = Raw::pairing(&device, mac.fingerprint(), listening.ports());
+    let code = raw.shown(device.fingerprint(), mac.fingerprint(), &[5u8; 32]);
+    owner.send(true).unwrap();
+    fake.answered(2);
+    let reply = raw.ask(3, Request::PairAgree { ok: false });
+    assert_eq!(reply.ok, Some(json!({ "code": code, "paired": false })), "{reply:?}");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(fake.allowed().is_empty(), "the owner's Allow and the wearer's no let nothing in");
+    raw.close();
+
+    // The owner says no: the wearer's yes is refused, and nothing is kept on either end.
+    let owner = fake.owner_waits();
+    asker.pair(&mac_fp).expect("the digits");
+    owner.send(false).unwrap();
+    let refused = asker.confirm(&mac_fp, true).expect_err("the owner said no");
+    assert_eq!(refused.code, Code::Denied, "{refused}");
+    assert!(refused.message.contains("Test Mac did not allow it"), "{refused}");
+    fake.answered(3);
+    assert!(fake.allowed().is_empty() && asker.approvers().is_empty());
+    assert_eq!(asker.confirm(&mac_fp, true).map_err(|r| r.code), Err(Code::BadRequest), "nothing is waiting to be kept");
+    assert!(asker.confirm(&mac_fp, false).is_ok(), "and no to nothing is no error");
+
+    // The device goes before saying anything: the owner's Allow after it lets nothing in.
+    let owner = fake.owner_waits();
+    asker.pair(&mac_fp).expect("the digits");
+    drop(asker);
+    owner.send(true).unwrap();
+    fake.answered(4);
+    assert!(fake.allowed().is_empty(), "the device went before its yes");
+
+    // The device says yes and goes before the owner answers: nothing either.
+    let owner = fake.owner_waits();
+    let raw = Raw::pairing(&device, mac.fingerprint(), listening.ports());
+    raw.shown(device.fingerprint(), mac.fingerprint(), &[7u8; 32]);
+    // The yes on a stream of that connection, which then closes before any answer comes.
+    raw.runtime.block_on(async {
+        let (mut send, _recv) = raw.connection.open_bi().await.unwrap();
+        let mut framed = Vec::new();
+        let env = Envelope { id: 3, who: Who::default(), request: Request::PairAgree { ok: true } };
+        wire::write_frame(&mut framed, &serde_json::to_vec(&env).unwrap()).unwrap();
+        send.write_all(&framed).await.unwrap();
+        let _ = send.finish();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    });
+    raw.close();
+    std::thread::sleep(Duration::from_millis(300));
+    owner.send(true).unwrap();
+    fake.answered(5);
+    assert!(fake.allowed().is_empty(), "the connection went before both had said yes over it");
+    drop(listening);
+    let _ = std::fs::remove_dir_all(local);
+}
+
+/// The device's number has to be the one it committed to, over these two certificates: one
+/// changed after the Mac's number came -- what grinding for the digits would need -- or a
+/// commitment made for another Mac's certificate, as something in between would pass on, is
+/// refused before the owner is asked.
+#[test]
+fn a_number_other_than_the_one_committed_to_is_refused() {
+    let fake = Fake::new("Test Mac");
+    fake.yes.store(true, Ordering::SeqCst);
+    let mac = Identity::new().unwrap();
+    let device = Identity::new().unwrap();
+    let listening = remote::serve_with(fake.clone(), mac.clone(), loopback(), any_ports()).expect("listens");
+
+    let raw = Raw::pairing(&device, mac.fingerprint(), listening.ports());
+    let theirs = raw.commit(device.fingerprint(), mac.fingerprint(), &[1u8; 32]);
+    let theirs: PairNonce = serde_json::from_value(theirs.into_result().expect("the Mac's number")).unwrap();
+    assert_eq!(theirs.nonce.len(), 64);
+    let reply = raw.ask(2, Request::PairReveal { nonce: hex(&[2u8; 32]) });
+    assert_eq!(refusal(&reply), Some(Code::Denied), "{reply:?}");
+    assert!(reply.err.as_ref().unwrap().message.contains("not the one it committed to"), "{reply:?}");
+    let reply = raw.ask(3, Request::PairAgree { ok: true });
+    assert_eq!(refusal(&reply), Some(Code::Denied), "and nothing is left to say yes to: {reply:?}");
+    raw.close();
+
+    let other = Identity::new().unwrap().fingerprint();
+    let raw = Raw::pairing(&device, mac.fingerprint(), listening.ports());
+    let mine = [3u8; 32];
+    assert!(raw.commit(device.fingerprint(), other, &mine).ok.is_some());
+    let reply = raw.ask(2, Request::PairReveal { nonce: hex(&mine) });
+    assert_eq!(refusal(&reply), Some(Code::Denied), "made for another certificate: {reply:?}");
+    raw.close();
+
+    // A number shown with nothing committed to, and one not hex.
+    let raw = Raw::pairing(&device, mac.fingerprint(), listening.ports());
+    assert_eq!(refusal(&raw.ask(1, Request::PairReveal { nonce: hex(&mine) })), Some(Code::Denied));
+    assert_eq!(refusal(&raw.ask(2, Request::PairCommit { name: "Raw".into(), commit: "not hex".into() })), Some(Code::BadRequest));
+    raw.close();
+    assert!(fake.asked.lock().unwrap().is_empty(), "the owner was never asked");
+    assert!(fake.allowed().is_empty());
+
+    // This Mac's one pairing is free again: a device that keeps to the rules is shown digits.
+    let local = folder("committed");
+    let asker = Asker::with_network(device.clone(), local.clone(), "Test Deck".into(), loopback(), listening.ports().discovery);
+    asker.pair(&mac.fingerprint().to_string()).expect("the digits");
+    asker.confirm(&mac.fingerprint().to_string(), true).expect("paired");
+    assert_eq!(fake.asked.lock().unwrap().len(), 1);
+    drop(asker);
+    drop(listening);
+    let _ = std::fs::remove_dir_all(local);
+}
+
+/// A device from before 2026-12-04 asks the older way: it is told to update, in words its own
+/// window shows, and the owner is not asked.
+#[test]
+fn an_older_device_is_told_to_update_and_its_owner_is_not_asked() {
+    let fake = Fake::new("Test Mac");
+    fake.yes.store(true, Ordering::SeqCst);
+    let mac = Identity::new().unwrap();
+    let device = Identity::new().unwrap();
+    let listening = remote::serve_with(fake.clone(), mac.clone(), loopback(), any_ports()).expect("listens");
+    let raw = Raw::pairing(&device, mac.fingerprint(), listening.ports());
+    let reply = raw.ask(1, Request::Pair { name: "Old Deck".into() });
+    raw.close();
+    // An older device's window shows a bad_request with its words: "SpatiKey could not do what
+    // was asked (...)".
+    assert_eq!(refusal(&reply), Some(Code::BadRequest), "{reply:?}");
+    let said = &reply.err.as_ref().unwrap().message;
+    assert_eq!(said, "Test Mac pairs only with a newer Spatiand: update Spatiand on this device, then pair again");
+    assert!(fake.asked.lock().unwrap().is_empty(), "the owner was not asked");
+    assert!(fake.allowed().is_empty());
+    drop(listening);
+}
+
+/// A Mac from before 2026-12-04 does not know the commitment: the device says to update it, and
+/// never falls back to the older pairing.
+#[test]
+fn an_older_mac_is_told_apart_and_never_paired_the_older_way() {
+    let mac = Identity::new().unwrap();
+    let device = Identity::new().unwrap();
+    let older = OlderMac::start(&mac, device.fingerprint());
+    let local = folder("older-mac");
+    let asker = Asker::with_network(device.clone(), local.clone(), "Test Deck".into(), loopback(), older.discovery);
+    let refused = asker.pair(&mac.fingerprint().to_string()).expect_err("an older Mac");
+    assert_eq!(refused.message, "Update Spatiand on Old Mac to pair this device: it pairs the older way, which is no longer safe");
+    assert_eq!(*older.ops.lock().unwrap(), ["pair_commit"], "asked the new way once, and never the old");
+    assert_eq!(asker.confirm(&mac.fingerprint().to_string(), true).map_err(|r| r.code), Err(Code::BadRequest), "nothing waits");
+    assert!(asker.approvers().is_empty());
+    drop(asker);
+    drop(older);
     let _ = std::fs::remove_dir_all(local);
 }
 
@@ -510,9 +881,10 @@ fn a_device_the_owner_turns_down_is_not_kept() {
     let local = folder("turned-down");
     let asker = Asker::with_network(device, local.clone(), "Test Deck".into(), loopback(), listening.ports().discovery);
     let mac_fp = mac.fingerprint().to_string();
-    match asker.pair(&mac_fp) {
+    asker.pair(&mac_fp).expect("the digits");
+    match asker.confirm(&mac_fp, true) {
         Err(refusal) => assert_eq!(refusal.code, Code::Denied, "{refusal}"),
-        Ok(answer) => panic!("paired although the owner said no: {answer:?}"),
+        Ok(()) => panic!("paired although the owner said no"),
     }
     assert_eq!(fake.asked.lock().unwrap().len(), 1);
     assert!(fake.allowed().is_empty());

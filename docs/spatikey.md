@@ -183,7 +183,9 @@ uid is checked) and names the asking program in the prompt.
 | `type` | type an entry's fields into a window | alone: yes |
 | `target` | the window that had the focus before SpatiKey's own | no |
 | `recovery_new`, `recover` | a new recovery code; set Touch ID up again from the code | session / the code |
-| `devices`, `forget_device`, `pair` | devices that may ask this Mac, the holders and the requests; removing one (a holder removed: new keys for the vault, answered `{rekeyed, recovery_code?, left_out?}`); pairing | session (removing a holder: a new touch) / see below |
+| `devices`, `forget_device` | devices that may ask this Mac, the holders and the requests; removing one (a holder removed: new keys for the vault, answered `{rekeyed, recovery_code?, left_out?}`) | session (removing a holder: a new touch) |
+| `find`, `pair_with`, `pair_confirm` | (a device that asks a holder) the holders answering on this network; pairing with one, answered with the six digits; the wearer's word on them, answered once the holder has let it in | no: the holder's owner says yes there |
+| `pair_commit`, `pair_reveal`, `pair_agree` | (between devices) a pairing's three steps, "Pairing" below; `pair`, the way before 2026-12-04, is refused | the owner's Allow, and the device's yes |
 | `holder_request` | (a device with biometrics that does not hold the vault) make its key, ask to be added; the six digits | no |
 | `holder_approve`, `holder_refuse` | (a holder) add a device that asked, if it shows the digits given; or turn it down | session and a new touch / session |
 | `settings` | how long a touch lasts (0, 60 or 300 s); how long SpatiKey stays open (default 300 s) | session |
@@ -391,12 +393,9 @@ almaserver, the subnet router -- an on-link neighbour by every address test. So:
   the host's to do, for now. Devices that are not hosts' pair as follows.
 * **Who else may ask** is SpatiKey's own list: pairing the Beam Pro with the Mac *as a
   host* would make it take the Mac's windows over from the Deck. A device pairs with SpatiKey on a
-  Mac once, on the same network: it sends `SPATIKEY1 PAIR <nonce> <fp> <name>`, the Mac lets that
-  one certificate through the handshake for a minute, the device connects and asks `pair`, and
-  both show the same six digits (`transport::pairing_code`, from both fingerprints). The Mac asks
-  its owner with the code ("Steam Deck wants to use SpatiKey on this Mac"); the device asks its
-  wearer to compare. Only when both say yes is each written down: `allowed.json` on the Mac,
-  `approvers.json` on the device.
+  Mac once, on the same network, both showing the same six digits and both people saying yes
+  ("Pairing", below). Only then is each written down: `allowed.json` on the Mac, `approvers.json`
+  on the device.
 * **The Mac decides, not the device.** The Mac never trusts what a device says about being near;
   the device's own checks only save a wasted prompt.
 
@@ -404,6 +403,77 @@ The Beam Pro's Tailscale accepts subnet routes by default, so at home its packet
 go into the tunnel and arrive from the router's address, and be refused. Its socket is bound to the
 Wi-Fi network when Android allows it (`android_setsocknetwork`); otherwise SpatiKey says so and
 names the two cures: exclude Spatiand from Tailscale, or turn off its subnet routes.
+
+## Pairing
+
+Since 2026-12-04. The six digits used to be SHA-256 of the two certificates' fingerprints alone,
+and both fingerprints are public on the network: every `ASK` and `PAIR` broadcast carries the
+device's, and the Mac answers any broadcast with its own. A certificate could be ground to make
+any six digits wanted (about a million tries, under a second), and the Mac let a device in on its
+owner's Allow alone -- the device's own comparison never reached it. So something on the network
+could (a) race the Deck's `PAIR` with a ground certificate called "Steam Deck", the Mac's alert
+showing the very digits the Deck was showing; or (b) sit in the middle, answering the Deck's
+broadcast as the Mac with one ground certificate and pairing with the Mac as a second, both
+screens agreeing. Neither was tried; both follow from the code. The owner chose (2026-12-04):
+**"Keep comparing digits"** -- the same look, digits that cannot be worked out beforehand, and
+the Mac waiting for the device's yes too.
+
+**How a device pairs now** (`remote.rs`), on the pinned connection the `PAIR` broadcast lets
+through, after its handshake -- when each end has both fingerprints, as that connection has them:
+
+1. `pair_commit {name, commit}`: the device makes 32 random bytes, *nD*, and sends only
+   `commit = SHA-256("spatikey pairing v2 commit" ‖ nD ‖ fpDevice ‖ fpMac)`. The Mac takes the
+   `PAIR` window and its one pairing at a time, and answers 32 random bytes of its own, *nM*.
+2. `pair_reveal {nD}`, sent only once nM has come: the Mac checks it against the commitment, with
+   the two certificates of this connection; any other number, or a commitment made over another
+   certificate, is refused before anybody is asked. The digits are six from
+   `SHA-256("spatikey pairing v2 digits" ‖ fpDevice ‖ fpMac ‖ nD ‖ nM)` (its first eight bytes, as
+   a number, modulo a million: "123 456"). The Mac asks its owner with them -- the same alert as
+   before: "“Steam Deck” wants to use SpatiKey on this Mac. Make sure it shows 123 456. Each use
+   still needs your finger here." -- and gives them to the device, which works them out itself and
+   shows them. Nothing is written down yet.
+3. `pair_agree {ok}`: the wearer's word on the digits, from the device's "Are they these?". The
+   Mac writes the device down only when its owner's Allow and the device's yes have both come,
+   over that connection, while it is still open. A No on either side, the connection closing, or
+   three minutes (the owner's alert is up three) lets nothing in. The device keeps the Mac in
+   `approvers.json` only when the Mac answers that it is let in.
+
+**Why grinding is no use now.** The device's number is fixed by its commitment before the Mac
+picks its own, and the Mac's is new each time and comes after. Something in between has to show
+each end a certificate of its own, and gets each end's digits only by chance: towards the device
+it gives its number before it sees the device's, towards the Mac it commits before it sees the
+Mac's. One chance in a million, as six digits are meant to be.
+
+**What the owner sees.** The device shows its digits a moment after the Mac is chosen, while the
+Mac's alert is up with the same digits, and asks at once whether the Mac shows these (it used to
+ask only after the Mac's Allow). After its yes it waits for the Mac's Allow, and is paired when
+both have said yes, in either order. The Mac's alert is as it was. A No on the device leaves the
+Mac's alert up until it is answered -- its Allow then lets nothing in -- because nothing in
+SpatiKey's Rust can take an alert down: that would be a change to `SpatiKeyGuard.swift`.
+
+**Older and newer.** Devices paired before stay as they are: `allowed.json` and `approvers.json`
+are untouched, and a paired device asks as it did. A device from before asking a Mac with this
+asks `pair`, the older way, and is refused before the owner is asked, in words its window shows:
+"SpatiKey could not do what was asked (darkPhoenix pairs only with a newer Spatiand: update
+Spatiand on this device, then pair again)". A device with this pairing with a Mac from before:
+that Mac does not know `pair_commit` ("not a request"), and the device says "Update Spatiand on
+darkPhoenix to pair this device: it pairs the older way, which is no longer safe". It never falls
+back to the older way.
+
+**Checked** (2026-12-04, on deepmagpie): `tests/remote.rs` over QUIC on loopback -- the owner's
+Allow alone letting nothing in until the device's yes, and the device's yes waiting for the
+owner's; a No on either side, the device gone before its yes, and the device gone after its yes
+before the owner's, each letting nothing in; a number other than the one committed to, a
+commitment made over another certificate, a number with nothing committed to, each refused with
+the owner never asked; an older device told to update, its owner not asked; a stand-in for an
+older Mac answering as every Mac since 2026-10-29 does, the device saying to update it and never
+asking `pair`. Known answers for the commitment and the digits, worked out apart (Python). The
+code before this change (aafec733) built beside this one in a rig of its own, in one process on
+loopback: an older Mac with a newer device and a newer Mac with an older device each refused in the
+words above, neither owner asked, nothing written down; devices paired before asking across the two
+as they always did. SpatiKey's window (`--demo=deck`) in the snapshot room: no digits until both
+numbers are known, then the digits and the question, then the wait for the Mac's Allow. **Not
+checked:** two real devices on a LAN, and the Mac's alert, which is unchanged Swift.
 
 ## SpatiMesh
 

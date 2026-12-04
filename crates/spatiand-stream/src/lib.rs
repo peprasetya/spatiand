@@ -49,7 +49,7 @@ pub use control::{
     Bandwidth, ClientMessage, ConfigFile, ConfigSync, EventClock, Held, HostMessage, Input, MenuAsk, MenuRow, MenuSaid, Pad,
     Viewport, WindowId, WindowInfo, CONTROL_MAGIC,
 };
-pub use transport::{pairing_code, Fingerprint, Gate, Identity, Trust};
+pub use transport::{Fingerprint, Gate, Identity, Trust};
 pub use video::{Codec, Packet, Reassembler};
 
 /// The protocol version both ends must agree on.

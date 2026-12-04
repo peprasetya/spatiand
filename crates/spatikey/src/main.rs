@@ -404,8 +404,12 @@ impl SpatiKey {
                         pair.stage = Stage::Found;
                     }
                     self.trouble = Some("Not paired: the digits were not the same. Choose the device again to start over.".into());
+                    self.ask(Asked::PairConfirm(false), Request::PairConfirm { fp, ok });
+                } else {
+                    // The Mac's owner may still be reading the digits there: its yes is waited for.
+                    let words = format!("Waiting for {} to allow it\u{2026}", self.mac_named());
+                    self.ask_waiting(Asked::PairConfirm(true), Request::PairConfirm { fp, ok }, words);
                 }
-                self.ask(Asked::PairConfirm(ok), Request::PairConfirm { fp, ok });
             }
             Want::Show(id) => self.show_entry(id),
             Want::List => {
@@ -665,19 +669,20 @@ impl SpatiKey {
             }
             Asked::PairWith(mac) => {
                 let Some(answer) = read::<PairAnswer>(value) else { return };
-                if let Screen::Pair(pair) = &mut self.screen {
-                    if !answer.paired {
-                        pair.stage = Stage::Found;
-                        self.trouble = Some(format!("{} said no. Nothing was paired.", mac.name));
-                    } else if !ui::same_digits(&answer.code, &pair.code) {
-                        // The Mac showed digits other than the ones worked out here: not the
-                        // Mac this device meant, whatever it calls itself.
-                        pair.stage = Stage::Found;
-                        self.trouble = Some(format!("{} showed other digits than these. Nothing was paired.", mac.name));
-                        then.push((Asked::PairConfirm(false), Request::PairConfirm { fp: mac.fp, ok: false }));
-                    } else {
-                        pair.stage = Stage::Compare;
+                match &mut self.screen {
+                    // Both ends have the digits now: the wearer is asked about them, while the
+                    // Mac's owner is asked the same there.
+                    Screen::Pair(pair) if pair.chosen.as_ref().is_some_and(|m| m.fp == mac.fp) && ui::six_digits(&answer.code) => {
+                        pair.digits(answer.code);
                     }
+                    Screen::Pair(pair) if pair.chosen.as_ref().is_some_and(|m| m.fp == mac.fp) => {
+                        pair.stage = Stage::Found;
+                        self.trouble = Some(format!("{} did not give six digits. Nothing was paired.", mac.name));
+                        then.push((Asked::PairConfirm(false), Request::PairConfirm { fp: mac.fp, ok: false }));
+                    }
+                    // The pairing screen was left meanwhile: nobody here will answer, and the
+                    // Mac lets nothing in for it.
+                    _ => then.push((Asked::PairConfirm(false), Request::PairConfirm { fp: mac.fp, ok: false })),
                 }
             }
             Asked::PairConfirm(true) => {
@@ -777,10 +782,15 @@ impl SpatiKey {
                 self.screen = Screen::Away(Away::new(ui::meaning(&refusal, &self.mac, self.here(), ui::kind_of(&self.status, &self.mac))));
                 return;
             }
-            Asked::PairWith(_) => {
+            // A pairing that did not happen, in the words the service gave for it: they say what
+            // to do ("Update Spatiand on darkPhoenix to pair this device").
+            Asked::PairWith(_) | Asked::PairConfirm(true) => {
                 if let Screen::Pair(pair) = &mut self.screen {
                     pair.stage = Stage::Found;
                 }
+                self.said = None;
+                self.trouble = Some(ui::pairing_meaning(&refusal, &self.mac_named()));
+                return;
             }
             // A refused opening may mean things stand otherwise now -- this device removed from
             // the holders, a vault gone: the screen follows from how they stand.

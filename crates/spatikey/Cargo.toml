@@ -22,9 +22,6 @@ path = "src/host.rs"
 [dependencies]
 spatikey-core = { path = "../spatikey-core", default-features = false }
 spatiand-app = { path = "../spatiand-app" }
-# The six digits a pairing shows, made from both machines' fingerprints as every other pairing
-# in Spatiand makes them.
-spatiand-stream = { path = "../spatiand-stream" }
 serde.workspace = true
 serde_json.workspace = true
 log.workspace = true

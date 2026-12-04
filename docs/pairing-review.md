@@ -38,3 +38,8 @@ prevented. Checked across the real Mac, deepmagpie and Deck: a device paired on 
 
 **Since this review:** a device paired with a Mac as a host may ask its SpatiKey with no second pairing (one pairing now
 guards more, which makes 1, 4 and 6 weigh more). Forgetting such a device is still the host's forget-all.
+
+**6 fixed on 2026-12-04:** the host's pairing had already left compared digits for a code shown at the host and typed on
+the device (`crate::pairing`); SpatiKey's pairing now commits to a random number of each end's before the digits are
+made, and the Mac lets a device in only once its owner and the device have both said yes (docs/spatikey.md, "Pairing").
+The old `transport::pairing_code` is gone.

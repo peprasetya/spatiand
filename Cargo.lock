@@ -5187,7 +5187,6 @@ dependencies = [
  "serde",
  "serde_json",
  "spatiand-app",
- "spatiand-stream",
  "spatikey-core",
  "zeroize",
 ]

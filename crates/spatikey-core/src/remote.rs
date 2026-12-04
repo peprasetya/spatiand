@@ -12,11 +12,16 @@
 //! Requests are [`crate::wire`]'s, one QUIC stream each, over the pinned certificates the rest
 //! of Spatiand uses ([`spatiand_stream::transport`]), with the ALPN `spatikey/1` and connection
 //! migration off: a connection stays on the address it was judged by.
+//!
+//! Pairing is three of them on one connection (docs/spatikey.md, "Pairing"): the device commits
+//! to a random number, the Mac answers one of its own, the device shows its number; both show six
+//! digits made from the two numbers and the two certificates; and the Mac writes the device down
+//! only once its owner's Allow and the device's own yes have both come over that connection.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -24,9 +29,10 @@ use spatiand_stream::transport::{self, Fingerprint, Gate, Trust};
 use spatiand_stream::Identity;
 use zeroize::Zeroizing;
 
+use crate::holders;
 use crate::lan::{self, Arrival, Beacon, Lan, ASK_PORT, DISCOVERY_PORT};
 use crate::service::{ConnId, Service};
-use crate::wire::{self, Approver, Code, Device, Envelope, Found, PairAnswer, Refusal, Reply, Request, Who};
+use crate::wire::{self, Approver, Code, Device, Envelope, Found, PairAnswer, PairNonce, Refusal, Reply, Request, Who};
 
 /// The ALPN both ends speak, so that a SpatiKey request never lands on a host's link, nor a link
 /// on SpatiKey, though the Mac uses the same certificate for both.
@@ -49,6 +55,18 @@ const FIND_WAIT: Duration = Duration::from_millis(1500);
 const PREFER_WAIT: Duration = Duration::from_millis(300);
 /// How long it listens for the Mac it is pairing with.
 const PAIR_FIND_WAIT: Duration = Duration::from_secs(3);
+/// How long a device waits for each answer of a pairing's that asks nobody: the Mac's number,
+/// and the digits.
+const PAIR_STEP_WAIT: Duration = Duration::from_secs(15);
+/// How long the Mac waits for a device that has committed to its number to show it: nobody is
+/// asked anything for that.
+const REVEAL_WAIT: Duration = Duration::from_secs(20);
+/// From the digits shown, how long a pairing waits for the device's word on them and the owner's:
+/// a little longer than the owner's alert is up (`platform`'s three minutes), so that the owner's
+/// answer always comes within it.
+pub const AGREE_WAIT: Duration = Duration::from_secs(190);
+/// After its wearer's yes, how long a device waits for the Mac's: its owner may still be reading.
+const AGREED_WAIT: Duration = Duration::from_secs(200);
 /// Broadcasts on Wi-Fi go out unacknowledged at the slowest rate and are lost now and then, so
 /// each is said more than once, this far apart.
 const RESEND: Duration = Duration::from_millis(500);
@@ -140,13 +158,58 @@ impl std::fmt::Debug for Network {
     }
 }
 
-/// The six digits both ends show while a device pairs with a Mac (`transport::pairing_code`),
-/// from the two fingerprints in hex, in either order. Empty if either is not a fingerprint.
-pub fn pairing_code(mine: &str, theirs: &str) -> String {
-    match (mine.parse::<Fingerprint>(), theirs.parse::<Fingerprint>()) {
-        (Ok(mine), Ok(theirs)) => transport::pairing_code(&mine, &theirs),
-        _ => String::new(),
+// MARK: a pairing's digits
+
+/// What a device commits to before it learns the Mac's number: SHA-256 of a tag, its own random
+/// number and the two certificates' fingerprints, the device's first. Sent first and shown last,
+/// so that the device's number is fixed before the Mac chooses its own, and bound to this one
+/// connection: a commitment passed on from another connection does not open on this one.
+pub fn pairing_commit(device: &Fingerprint, mac: &Fingerprint, device_nonce: &[u8; 32]) -> [u8; 32] {
+    sha256(&[b"spatikey pairing v2 commit", device_nonce, &device.0, &mac.0])
+}
+
+/// The six digits both ends show while a device pairs with a Mac, "123 456": from SHA-256 of a
+/// tag, the two fingerprints (the device's first) and the two random numbers.
+///
+/// Nobody can choose them: the device's number was fixed by its commitment before the Mac chose
+/// its own, and the Mac's is new each time, chosen after. Something between the two has to show
+/// each end a certificate of its own, and gets each end's digits only by chance, one in a
+/// million: on the device's side its number goes out blind, before the device's is shown; on the
+/// Mac's, its commitment is made before the Mac's number. So a certificate ground to match the
+/// digits is no use, as it was when they came from the two fingerprints alone (`pairing v1`).
+pub fn pairing_code(device: &Fingerprint, mac: &Fingerprint, device_nonce: &[u8; 32], mac_nonce: &[u8; 32]) -> String {
+    let digest = sha256(&[b"spatikey pairing v2 digits", &device.0, &mac.0, device_nonce, mac_nonce]);
+    let number = u64::from_be_bytes(digest[..8].try_into().expect("eight bytes")) % 1_000_000;
+    format!("{:03} {:03}", number / 1000, number % 1000)
+}
+
+fn sha256(parts: &[&[u8]]) -> [u8; 32] {
+    let mut context = ring::digest::Context::new(&ring::digest::SHA256);
+    for part in parts {
+        context.update(part);
     }
+    context.finish().as_ref().try_into().expect("SHA-256 is 32 bytes")
+}
+
+/// 32 random bytes for a pairing. None when the system's randomness fails: a pairing never goes
+/// on with a number someone could guess.
+fn pairing_nonce() -> Option<[u8; 32]> {
+    use ring::rand::SecureRandom;
+    let mut bytes = [0u8; 32];
+    ring::rand::SystemRandom::new().fill(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    data_encoding::HEXLOWER.encode(bytes)
+}
+
+/// 64 hex digits as 32 bytes.
+fn unhex32(text: &str) -> Option<[u8; 32]> {
+    if text.len() != 64 {
+        return None;
+    }
+    data_encoding::HEXLOWER_PERMISSIVE.decode(text.as_bytes()).ok()?.try_into().ok()
 }
 
 // MARK: the Mac's side
@@ -161,7 +224,8 @@ pub trait Answers: Send + Sync {
     /// Let a device ask from now on.
     fn allow(&self, device: Device) -> Result<(), String>;
     /// The owner's yes or no to a device that wants to ask, with the digits both ends show.
-    /// Blocks until the owner answers.
+    /// Blocks until the owner answers. A yes alone lets nothing in: the device's own yes to the
+    /// same digits has to come as well ([`Request::PairAgree`]).
     fn allow_device(&self, name: &str, fp: &str, code: &str) -> bool;
     /// Answer one request. Blocks while a person is asked.
     fn handle(&self, conn: ConnId, env: Envelope) -> Reply;
@@ -312,7 +376,7 @@ impl Drop for Listening {
 /// Start the Mac's side for `service` with this Mac's link identity. Requests are answered only
 /// for devices in `service.allowed()`, only from a LAN address heard broadcasting within two
 /// minutes, each checked again per request; a device that broadcast `PAIR` may connect once,
-/// for a minute, to ask `pair`.
+/// for a minute, to pair.
 pub fn serve(service: Arc<Service>, identity: Identity) -> Result<Listening, String> {
     if !service.is_approver() {
         return Err("only a Mac that opens the vault itself answers other devices".into());
@@ -351,7 +415,7 @@ pub fn serve_with(answers: Arc<dyn Answers>, identity: Identity, network: Networ
         gate,
         heard: Heard::new(),
         windows: Mutex::new(Vec::new()),
-        pairing: AtomicBool::new(false),
+        pairing: Arc::new(AtomicBool::new(false)),
         gate_refreshed: Mutex::new(None),
     });
     mac.refresh_gate(true);
@@ -386,8 +450,8 @@ struct Mac {
     heard: Heard,
     windows: Mutex<Vec<Window>>,
     /// The owner is asked about one device at a time: asked about two at once, nobody could tell
-    /// whose digits were whose.
-    pairing: AtomicBool,
+    /// whose digits were whose. Held as a [`Slot`].
+    pairing: Arc<AtomicBool>,
     gate_refreshed: Mutex<Option<Instant>>,
 }
 
@@ -396,6 +460,57 @@ struct Window {
     fp: Fingerprint,
     ip: IpAddr,
     opened: Instant,
+}
+
+/// The pairing under way on one connection, if there is one: begun, shown and answered on that
+/// connection alone, and gone with it.
+type Pairings = Arc<Mutex<Option<Pairing>>>;
+
+/// A device pairing with this Mac: what it committed to, the Mac's own number, and once the
+/// device has shown its number, the digits and the owner's answer as it comes.
+struct Pairing {
+    /// Which pairing this is, for what ends one left half done.
+    serial: u64,
+    /// The device as the owner is asked about it, and as it is written down.
+    name: String,
+    commit: [u8; 32],
+    mac_nonce: [u8; 32],
+    /// This Mac's one pairing at a time, until it goes to the owner's question.
+    slot: Option<Slot>,
+    shown: Option<Shown>,
+}
+
+/// The digits, shown to the owner and given to the device.
+struct Shown {
+    code: String,
+    at: Instant,
+    /// The owner's answer: None until it comes.
+    owner: tokio::sync::watch::Receiver<Option<bool>>,
+}
+
+/// This Mac's one pairing at a time, held by whoever has it -- the pairing until the owner is
+/// asked, then the question until the owner has answered -- and given back when dropped.
+struct Slot(Arc<AtomicBool>);
+
+impl Slot {
+    fn take(busy: &Arc<AtomicBool>) -> Option<Slot> {
+        (!busy.swap(true, Ordering::SeqCst)).then(|| Slot(busy.clone()))
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+/// What came of waiting for the owner, once the device had said yes.
+enum Owner {
+    Allowed,
+    Refused,
+    /// The connection went first: nobody is there to be told.
+    Gone,
+    Late,
 }
 
 fn hear_broadcasts(mac: &Mac, socket: &UdpSocket, stop: &mpsc::Receiver<()>) {
@@ -529,11 +644,12 @@ impl Mac {
             log::info!("{} connected from {peer}, which is not near: {why}", fp.short());
         }
         let conn = crate::service::next_conn();
+        let pairing: Pairings = Arc::new(Mutex::new(None));
         let mut requests = tokio::task::JoinSet::new();
         loop {
             match connection.accept_bi().await {
                 Ok((send, recv)) => {
-                    requests.spawn(self.clone().request(connection.clone(), conn, fp, send, recv));
+                    requests.spawn(self.clone().request(connection.clone(), conn, fp, pairing.clone(), send, recv));
                 }
                 Err(e) => {
                     log::debug!("{} left: {e}", fp.short());
@@ -544,6 +660,8 @@ impl Mac {
         }
         // Its sessions close once nothing is still being answered for it.
         while requests.join_next().await.is_some() {}
+        // A pairing it did not finish ends with it: whatever the owner answers lets nothing in.
+        lock(&pairing).take();
         let mac = self.clone();
         let _ = tokio::task::spawn_blocking(move || mac.answers.closed(conn)).await;
     }
@@ -553,6 +671,7 @@ impl Mac {
         connection: quinn::Connection,
         conn: ConnId,
         fp: Fingerprint,
+        pairing: Pairings,
         mut send: quinn::SendStream,
         mut recv: quinn::RecvStream,
     ) {
@@ -567,7 +686,7 @@ impl Mac {
                 return;
             }
         };
-        let reply = self.answer(&connection, conn, fp, bytes).await;
+        let reply = self.answer(&connection, conn, fp, &pairing, bytes).await;
         let mut framed = Zeroizing::new(Vec::new());
         let written = serde_json::to_vec(&reply)
             .map(Zeroizing::new)
@@ -583,7 +702,14 @@ impl Mac {
         let _ = send.finish();
     }
 
-    async fn answer(self: &Arc<Self>, connection: &quinn::Connection, conn: ConnId, fp: Fingerprint, bytes: Zeroizing<Vec<u8>>) -> Reply {
+    async fn answer(
+        self: &Arc<Self>,
+        connection: &quinn::Connection,
+        conn: ConnId,
+        fp: Fingerprint,
+        pairing: &Pairings,
+        bytes: Zeroizing<Vec<u8>>,
+    ) -> Reply {
         let mut env: Envelope = match serde_json::from_slice(&bytes) {
             Ok(env) => env,
             // Where it went wrong, but not what was there: it may be a password.
@@ -601,9 +727,18 @@ impl Mac {
             log::info!("refused a request from {} at {peer}: {why}", fp.short());
             return Reply::err(id, Refusal::new(Code::NotSameLan, why));
         }
-        if let Request::Pair { name } = &env.request {
-            let name = name.clone();
-            return self.pair(peer.ip(), fp, id, name).await;
+        match &env.request {
+            Request::Pair { name } => return self.older_pairing(fp, id, name),
+            Request::PairCommit { name, commit } => {
+                let (name, commit) = (name.clone(), commit.clone());
+                return self.pair_commit(connection, pairing, peer.ip(), fp, id, name, &commit);
+            }
+            Request::PairReveal { nonce } => {
+                let nonce = nonce.clone();
+                return self.pair_reveal(connection, pairing, fp, id, &nonce);
+            }
+            &Request::PairAgree { ok } => return self.pair_agree(connection, pairing, fp, id, ok).await,
+            _ => {}
         }
         let mac = self.clone();
         tokio::task::spawn_blocking(move || {
@@ -620,45 +755,188 @@ impl Mac {
         .unwrap_or_else(|e| Reply::err(id, Refusal::new(Code::Failed, format!("the service failed: {e}"))))
     }
 
-    async fn pair(self: &Arc<Self>, peer: IpAddr, fp: Fingerprint, id: u64, name: String) -> Reply {
+    /// A device that pairs the way Spatiands before 2026-12-04 did, with digits from the two
+    /// certificates alone, which a certificate ground to match could show as well. Refused, its
+    /// owner never asked: the device says to update it.
+    fn older_pairing(&self, fp: Fingerprint, id: u64, name: &str) -> Reply {
+        log::info!(
+            "{} ({}) asked to pair the older way, with nothing committed to: refused, its Spatiand needs updating",
+            clean_name(name),
+            fp.short()
+        );
+        let me = self.answers.name();
+        Reply::err(
+            id,
+            Refusal::new(
+                Code::BadRequest,
+                format!("{me} pairs only with a newer Spatiand: update Spatiand on this device, then pair again"),
+            ),
+        )
+    }
+
+    /// A pairing's first step: the device's commitment, taken with its window and this Mac's one
+    /// pairing at a time, and answered with this Mac's own number.
+    #[allow(clippy::too_many_arguments)]
+    fn pair_commit(
+        self: &Arc<Self>,
+        connection: &quinn::Connection,
+        pairing: &Pairings,
+        peer: IpAddr,
+        fp: Fingerprint,
+        id: u64,
+        name: String,
+        commit: &str,
+    ) -> Reply {
+        let me = self.answers.name();
+        let Some(commit) = unhex32(commit) else {
+            return Reply::err(id, Refusal::new(Code::BadRequest, "a pairing's commitment is 64 hex digits"));
+        };
+        if lock(pairing).is_some() {
+            return Reply::err(id, Refusal::new(Code::Denied, "a pairing is under way on this connection already: start the pairing again"));
+        }
         if !self.take_window(&fp, lan::canonical(peer)) {
-            return Reply::err(
-                id,
-                Refusal::new(Code::Denied, "this Mac is not expecting this device to pair: start the pairing again"),
-            );
+            return Reply::err(id, Refusal::new(Code::Denied, format!("{me} is not expecting this device to pair: start the pairing again")));
         }
-        if self.pairing.swap(true, Ordering::SeqCst) {
-            return Reply::err(id, Refusal::new(Code::Denied, "another device is pairing with this Mac: try again in a minute"));
-        }
-        let code = transport::pairing_code(&self.me, &fp);
-        let shown = match clean_name(&name) {
+        let Some(slot) = Slot::take(&self.pairing) else {
+            return Reply::err(id, Refusal::new(Code::Denied, format!("another device is pairing with {me}: try again in a minute")));
+        };
+        let Some(mac_nonce) = pairing_nonce() else {
+            return Reply::err(id, Refusal::new(Code::Failed, format!("{me} could not make a random number to pair with")));
+        };
+        static SERIAL: AtomicU64 = AtomicU64::new(1);
+        let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
+        let name = match clean_name(&name) {
             name if name.is_empty() => format!("a device ({})", fp.short()),
             name => name,
         };
-        log::info!("{shown} ({}) asks to use SpatiKey on this Mac; asking the owner", fp.short());
+        *lock(pairing) = Some(Pairing { serial, name, commit, mac_nonce, slot: Some(slot), shown: None });
+        // The window is closed: the gate stops letting that certificate through.
         let mac = self.clone();
-        tokio::task::spawn_blocking(move || {
-            // The window is closed: the gate stops letting that certificate through.
-            mac.refresh_gate(true);
-            let fp_text = fp.to_string();
-            let reply = if !mac.answers.allow_device(&shown, &fp_text, &code) {
-                Reply::err(id, Refusal::new(Code::Denied, "the Mac's owner said no"))
-            } else {
-                match mac.answers.allow(Device { fp: fp_text, name: shown, added: crate::now_ms() }) {
-                    Ok(()) => Reply::ok(id, PairAnswer { code, paired: true }),
-                    Err(e) => Reply::err(id, Refusal::new(Code::Failed, format!("could not write the device down: {e}"))),
-                }
-            };
-            mac.pairing.store(false, Ordering::SeqCst);
-            mac.refresh_gate(true);
-            reply
-        })
-        .await
-        .unwrap_or_else(|e| {
-            self.pairing.store(false, Ordering::SeqCst);
-            Reply::err(id, Refusal::new(Code::Failed, format!("asking the owner failed: {e}")))
-        })
+        tokio::task::spawn_blocking(move || mac.refresh_gate(true));
+        // A device that does not go on to show its number gives this Mac's one pairing back.
+        end_if_stuck(connection, pairing, serial, false, REVEAL_WAIT);
+        Reply::ok(id, PairNonce { nonce: hex(&mac_nonce) })
     }
+
+    /// The second: the device's number, checked against its commitment; then the digits, which
+    /// the owner is asked with and the device is given.
+    fn pair_reveal(self: &Arc<Self>, connection: &quinn::Connection, pairing: &Pairings, fp: Fingerprint, id: u64, nonce: &str) -> Reply {
+        let device_nonce = unhex32(nonce);
+        let (serial, name, code, slot, told) = {
+            let mut state = lock(pairing);
+            let Some(waiting) = state.as_mut().filter(|p| p.shown.is_none()) else {
+                return Reply::err(
+                    id,
+                    Refusal::new(Code::Denied, "no pairing on this connection is waiting for this device's number: start the pairing again"),
+                );
+            };
+            // The number it committed to, with the two certificates as this connection has them:
+            // a commitment made for another connection does not open here.
+            let Some(device_nonce) = device_nonce.filter(|n| pairing_commit(&fp, &self.me, n) == waiting.commit) else {
+                log::warn!("{} ({}) showed a number other than the one it committed to: not paired", waiting.name, fp.short());
+                *state = None;
+                return Reply::err(id, Refusal::new(Code::Denied, "this device's number is not the one it committed to: nothing was paired"));
+            };
+            let code = pairing_code(&fp, &self.me, &device_nonce, &waiting.mac_nonce);
+            let (told, owner) = tokio::sync::watch::channel(None);
+            waiting.shown = Some(Shown { code: code.clone(), at: Instant::now(), owner });
+            (waiting.serial, waiting.name.clone(), code, waiting.slot.take(), told)
+        };
+        log::info!("{name} ({}) asks to use SpatiKey on this Mac; asking the owner", fp.short());
+        let (mac, fp_text, asked) = (self.clone(), fp.to_string(), code.clone());
+        tokio::task::spawn_blocking(move || {
+            let allowed = mac.answers.allow_device(&name, &fp_text, &asked);
+            // Nobody may be waiting for it any more: the device said no, or went.
+            let _ = told.send(Some(allowed));
+            // The owner has answered: another device may pair.
+            drop(slot);
+        });
+        end_if_stuck(connection, pairing, serial, true, AGREE_WAIT);
+        Reply::ok(id, PairAnswer { code, paired: false })
+    }
+
+    /// The third: the device's word on the digits, which ends the pairing on this connection. A
+    /// yes waits for the owner's answer, unless it is there already: the device is written down
+    /// only when both said yes, over this connection, while it is still there.
+    async fn pair_agree(self: &Arc<Self>, connection: &quinn::Connection, pairing: &Pairings, fp: Fingerprint, id: u64, ok: bool) -> Reply {
+        let taken = {
+            let mut state = lock(pairing);
+            if state.as_ref().is_some_and(|p| p.shown.is_some()) {
+                state.take()
+            } else {
+                None
+            }
+        };
+        let Some(Pairing { name, shown: Some(Shown { code, at, mut owner }), .. }) = taken else {
+            return Reply::err(id, Refusal::new(Code::Denied, "no digits were shown to this device on this connection: start the pairing again"));
+        };
+        if !ok {
+            log::info!("{name} ({}) did not see this Mac's digits: nothing is paired, whatever the owner answers", fp.short());
+            return Reply::ok(id, PairAnswer { code, paired: false });
+        }
+        let left = AGREE_WAIT.saturating_sub(at.elapsed());
+        let said = tokio::select! {
+            said = owner.wait_for(Option::is_some) => match said.map(|said| *said) {
+                Ok(Some(true)) => Owner::Allowed,
+                _ => Owner::Refused,
+            },
+            _ = connection.closed() => Owner::Gone,
+            _ = tokio::time::sleep(left) => Owner::Late,
+        };
+        let me = self.answers.name();
+        match said {
+            Owner::Allowed if connection.close_reason().is_none() => {}
+            Owner::Allowed | Owner::Gone => {
+                log::info!("{name} ({}) went before its pairing was finished: not paired", fp.short());
+                return Reply::err(id, Refusal::new(Code::NotReachable, "the connection went before the pairing was finished"));
+            }
+            Owner::Refused => {
+                log::info!("the owner did not let {name} ({}) in", fp.short());
+                return Reply::err(id, Refusal::new(Code::Denied, format!("the owner of {me} did not allow it: nothing was paired")));
+            }
+            Owner::Late => {
+                return Reply::err(id, Refusal::new(Code::Timeout, format!("the owner of {me} did not answer in time: nothing was paired")));
+            }
+        }
+        let mac = self.clone();
+        let device = Device { fp: fp.to_string(), name: name.clone(), added: crate::now_ms() };
+        let written = tokio::task::spawn_blocking(move || {
+            let written = mac.answers.allow(device);
+            mac.refresh_gate(true);
+            written
+        })
+        .await;
+        match written {
+            Ok(Ok(())) => {
+                log::info!("{name} ({}) may ask this Mac now: its owner and the device both said the digits are the same", fp.short());
+                Reply::ok(id, PairAnswer { code, paired: true })
+            }
+            Ok(Err(e)) => Reply::err(id, Refusal::new(Code::Failed, format!("could not write the device down: {e}"))),
+            Err(e) => Reply::err(id, Refusal::new(Code::Failed, format!("writing the device down failed: {e}"))),
+        }
+    }
+}
+
+/// End the pairing `serial` on `connection`, and close it, if after `wait` it is still at the
+/// step `shown` says -- its number not yet shown, its digits not yet answered: a device that
+/// stops half way gives this Mac's one pairing back, and keeps no connection open for it.
+fn end_if_stuck(connection: &quinn::Connection, pairing: &Pairings, serial: u64, shown: bool, wait: Duration) {
+    let (connection, pairing) = (connection.clone(), pairing.clone());
+    tokio::spawn(async move {
+        tokio::time::sleep(wait).await;
+        let stuck = {
+            let mut state = lock(&pairing);
+            let stuck = state.as_ref().is_some_and(|p| p.serial == serial && p.shown.is_some() == shown);
+            if stuck {
+                *state = None;
+            }
+            stuck
+        };
+        if stuck {
+            log::info!("a pairing was not finished in time: its connection is closed");
+            connection.close(1u32.into(), b"the pairing was not finished in time");
+        }
+    });
 }
 
 async fn take_requests(mac: Arc<Mac>, endpoint: quinn::Endpoint) {
@@ -700,8 +978,8 @@ pub struct Asker {
     link: Mutex<Option<Arc<Link>>>,
     /// One finding-and-connecting at a time, so that two requests at once share one connection.
     connecting: tokio::sync::Mutex<()>,
-    /// Macs whose owner said yes, waiting for this device's wearer: fingerprint to name.
-    pending: Mutex<HashMap<Fingerprint, String>>,
+    /// Pairings whose digits are shown, waiting for this device's wearer, by the Mac's fingerprint.
+    pending: Mutex<HashMap<Fingerprint, Waiting>>,
     runtime: OnceLock<Result<tokio::runtime::Runtime, String>>,
     /// The hosts this device has paired with: those that are Macs need no second pairing.
     hosts: Mutex<Option<HostList>>,
@@ -845,61 +1123,101 @@ impl Asker {
         lock(&self.last).map(|fp| fp.to_string())
     }
 
-    /// Ask the Mac `fp` (found by [`Asker::find`]) to let this device in. Returns once its owner
-    /// has answered, with the six digits; nothing is kept until [`Asker::confirm`].
+    /// Pair with the Mac `fp` (found by [`Asker::find`]): commit to a number, take the Mac's,
+    /// show this one, and come back with the six digits both now show -- `paired` false, the
+    /// Mac's owner being asked meanwhile. The connection is kept for [`Asker::confirm`]; nothing
+    /// is written down on either end before it.
+    ///
+    /// A Mac too old to know this (it pairs by the two certificates alone) is refused here, with
+    /// words saying to update it: this device never pairs the older way.
     pub fn pair(&self, fp: &str) -> Result<PairAnswer, Refusal> {
         let mac: Fingerprint = fp.parse().map_err(|e: String| Refusal::new(Code::BadRequest, e))?;
         let mine = self.identity.fingerprint();
         if mac == mine {
             return Err(Refusal::new(Code::BadRequest, "a device cannot pair with itself"));
         }
-        let framed = frame(&Envelope { id: 1, who: Who::default(), request: Request::Pair { name: self.name.clone() } })?;
-        let (reply, name) = self.run(async {
+        // One pairing with a Mac at a time, and none kept past its time.
+        self.let_go(|waiting_for, waiting| *waiting_for == mac || waiting.since.elapsed() > AGREE_WAIT);
+        let nonce = pairing_nonce().ok_or_else(|| Refusal::new(Code::Failed, "this device could not make a random number to pair with"))?;
+        let commit = hex(&pairing_commit(&mine, &mac, &nonce));
+        let commit = frame(&Envelope { id: 1, who: Who::default(), request: Request::PairCommit { name: self.name.clone(), commit } })?;
+        let reveal = frame(&Envelope { id: 2, who: Who::default(), request: Request::PairReveal { nonce: hex(&nonce) } })?;
+        let (link, theirs, said) = self.run(async {
             // The broadcast that opens the Mac's window for this certificate, and finds the Mac.
             let (answered, failure) = self.beacons.discover(true, PAIR_FIND_WAIT, |a| a.fp == mac).await;
             let Some(found) = answered.into_iter().find(|a| a.fp == mac) else {
                 return Err(not_found(failure, "that Mac did not answer on this network"));
             };
             let link = self.connect(&found).await?;
-            let result = exchange(&link.connection, &framed, ANSWER_WAIT).await;
-            link.connection.close(0u32.into(), b"done");
-            let _ = tokio::time::timeout(Duration::from_millis(100), link.endpoint.wait_idle()).await;
-            Ok((result.map_err(Lost::refusal)?, found.name))
+            match pair_steps(&link, &commit, &reveal).await {
+                Ok((theirs, said)) => Ok((link, theirs, said)),
+                Err(refusal) => {
+                    link.connection.close(0u32.into(), b"done");
+                    let _ = tokio::time::timeout(Duration::from_millis(100), link.endpoint.wait_idle()).await;
+                    Err(refusal)
+                }
+            }
         })??;
-        let answer: PairAnswer = serde_json::from_value(reply.into_result()?)
-            .map_err(|e| Refusal::new(Code::Failed, format!("an answer this device cannot read: {e}")))?;
-        if !answer.paired {
-            return Err(Refusal::new(Code::Denied, "the Mac did not let this device in"));
-        }
-        let code = transport::pairing_code(&mine, &mac);
-        if answer.code != code {
+        let code = pairing_code(&mine, &mac, &nonce, &theirs);
+        if !holders::same_code(&said, &code) {
+            link.connection.close(0u32.into(), b"other digits");
             return Err(Refusal::new(
                 Code::Failed,
-                format!("the Mac worked out other digits ({}) than this device ({code}): do not pair", answer.code),
+                format!("{} worked out other digits ({said}) than this device ({code}): do not pair", link.name),
             ));
         }
-        lock(&self.pending).insert(mac, name);
-        Ok(PairAnswer { code, paired: true })
+        let name = link.name.clone();
+        lock(&self.pending).insert(mac, Waiting { link, name, code: code.clone(), since: Instant::now() });
+        Ok(PairAnswer { code, paired: false })
     }
 
-    /// The wearer saw the same digits: keep the Mac in `approvers.json` (or, `ok` false, forget
-    /// the attempt).
+    /// The wearer's word on the digits [`Asker::pair`] showed, said to the Mac. `ok`: once the
+    /// Mac answers that its owner said yes too, the Mac is kept in `approvers.json`; any other
+    /// answer is the refusal. Not `ok`: the Mac is told, which lets nothing in whatever its owner
+    /// answers, and nothing is kept.
     pub fn confirm(&self, fp: &str, ok: bool) -> Result<(), Refusal> {
         let mac: Fingerprint = fp.parse().map_err(|e: String| Refusal::new(Code::BadRequest, e))?;
-        let pending = lock(&self.pending).remove(&mac);
+        let waiting = lock(&self.pending).remove(&mac);
+        let Some(waiting) = waiting else {
+            if !ok {
+                return Ok(());
+            }
+            return Err(Refusal::new(Code::BadRequest, "no pairing with that Mac is waiting to be confirmed"));
+        };
+        let agree = frame(&Envelope { id: 3, who: Who::default(), request: Request::PairAgree { ok } })?;
+        let wait = if ok { AGREED_WAIT } else { Duration::from_secs(5) };
+        let reply = self.run(async {
+            let reply = exchange(&waiting.link.connection, &agree, wait).await;
+            waiting.link.connection.close(0u32.into(), b"done");
+            let _ = tokio::time::timeout(Duration::from_millis(100), waiting.link.endpoint.wait_idle()).await;
+            reply
+        })?;
         if !ok {
             return Ok(());
         }
-        let Some(name) = pending else {
-            return Err(Refusal::new(Code::BadRequest, "no pairing with that Mac is waiting to be confirmed"));
-        };
-        let mut approvers = self.approvers();
+        let answer: PairAnswer = read(reply.map_err(Lost::refusal)?)?;
+        if !answer.paired || !holders::same_code(&answer.code, &waiting.code) {
+            return Err(Refusal::new(Code::Failed, format!("{} did not let this device in", waiting.name)));
+        }
+        let mut approvers = self.paired_approvers();
         approvers.retain(|d| d.fp.parse::<Fingerprint>().ok() != Some(mac));
-        approvers.push(Device { fp: mac.to_string(), name, added: crate::now_ms() });
+        approvers.push(Device { fp: mac.to_string(), name: waiting.name.clone(), added: crate::now_ms() });
         let json = serde_json::to_vec_pretty(&approvers)
             .map_err(|e| Refusal::new(Code::Failed, format!("could not write the list of Macs: {e}")))?;
         write_private(&self.local.join(APPROVERS), &json)
             .map_err(|e| Refusal::new(Code::Failed, format!("could not write {APPROVERS}: {e}")))
+    }
+
+    /// Give up the pairings waiting that `which` picks, closing their connections.
+    fn let_go(&self, which: impl Fn(&Fingerprint, &Waiting) -> bool) {
+        let gone: Vec<Waiting> = {
+            let mut pending = lock(&self.pending);
+            let picked: Vec<Fingerprint> = pending.iter().filter(|(mac, waiting)| which(mac, waiting)).map(|(mac, _)| *mac).collect();
+            picked.iter().filter_map(|mac| pending.remove(mac)).collect()
+        };
+        for waiting in gone {
+            waiting.link.connection.close(0u32.into(), b"given up");
+        }
     }
 
     /// Run `work` on this device's network runtime, made the first time it is needed.
@@ -1105,21 +1423,40 @@ impl Asker {
 impl Drop for Asker {
     fn drop(&mut self) {
         let link = self.link.get_mut().ok().and_then(|link| link.take());
+        // A pairing left waiting ends with it: the Mac lets nothing in for it.
+        let waiting: Vec<Waiting> = self.pending.get_mut().map(|pending| pending.drain().map(|(_, w)| w).collect()).unwrap_or_default();
         if let Some(Ok(runtime)) = self.runtime.take() {
-            if let Some(link) = link {
-                link.connection.close(0u32.into(), b"done");
-                // A moment for the close to reach the Mac, which ends this device's sessions
-                // then, rather than when the connection times out.
-                if tokio::runtime::Handle::try_current().is_err() {
-                    let endpoint = link.endpoint.clone();
-                    runtime.block_on(async move {
-                        let _ = tokio::time::timeout(Duration::from_millis(200), endpoint.wait_idle()).await;
-                    });
-                }
+            let links = link.iter().map(|link| &**link).chain(waiting.iter().map(|w| &w.link));
+            let endpoints: Vec<quinn::Endpoint> = links
+                .map(|link| {
+                    link.connection.close(0u32.into(), b"done");
+                    link.endpoint.clone()
+                })
+                .collect();
+            // A moment for the close to reach the Mac, which ends this device's sessions then,
+            // rather than when the connection times out.
+            if !endpoints.is_empty() && tokio::runtime::Handle::try_current().is_err() {
+                runtime.block_on(async move {
+                    let _ = tokio::time::timeout(Duration::from_millis(200), async {
+                        for endpoint in endpoints {
+                            endpoint.wait_idle().await;
+                        }
+                    })
+                    .await;
+                });
             }
             runtime.shutdown_background();
         }
     }
+}
+
+/// A pairing whose digits are shown, waiting for this device's wearer: the connection it runs on
+/// (its own, not the one requests are kept on), the Mac's name, the digits.
+struct Waiting {
+    link: Link,
+    name: String,
+    code: String,
+    since: Instant,
 }
 
 /// A connection kept to a Mac.
@@ -1305,6 +1642,36 @@ impl Lost {
     }
 }
 
+/// A pairing's first two steps on `link`: the commitment, answered with the Mac's number; then
+/// this device's number -- sent only once the Mac's is here -- answered with the Mac's digits.
+async fn pair_steps(link: &Link, commit: &[u8], reveal: &[u8]) -> Result<([u8; 32], String), Refusal> {
+    let reply = exchange(&link.connection, commit, PAIR_STEP_WAIT).await.map_err(Lost::refusal)?;
+    if reply.err.as_ref().is_some_and(older_mac) {
+        log::info!("{} does not know pairing with a commitment: its Spatiand is older", link.name);
+        return Err(Refusal::new(
+            Code::NotHere,
+            format!("Update Spatiand on {} to pair this device: it pairs the older way, which is no longer safe", link.name),
+        ));
+    }
+    let theirs: PairNonce = read(reply)?;
+    let theirs = unhex32(&theirs.nonce).ok_or_else(|| Refusal::new(Code::Failed, format!("{}'s number is not 64 hex digits", link.name)))?;
+    let reply = exchange(&link.connection, reveal, PAIR_STEP_WAIT).await.map_err(Lost::refusal)?;
+    let shown: PairAnswer = read(reply)?;
+    Ok((theirs, shown.code))
+}
+
+/// A Mac's refusal of a request it cannot read at all: what every Mac before 2026-12-04 answers
+/// `pair_commit` with. Every one since 2026-10-29 says it in these words.
+fn older_mac(refusal: &Refusal) -> bool {
+    refusal.code == Code::BadRequest && refusal.message.starts_with("not a request")
+}
+
+/// An answer as what it should be, or the refusal it is.
+fn read<T: serde::de::DeserializeOwned>(reply: Reply) -> Result<T, Refusal> {
+    serde_json::from_value(reply.into_result()?)
+        .map_err(|e| Refusal::new(Code::Failed, format!("an answer this device cannot read: {e}")))
+}
+
 /// One request on its own stream, and its answer.
 async fn exchange(connection: &quinn::Connection, framed: &[u8], wait: Duration) -> Result<Reply, Lost> {
     let (mut send, mut recv) = connection.open_bi().await.map_err(|e| Lost::Before(refusal_of(&e)))?;
@@ -1316,7 +1683,7 @@ async fn exchange(connection: &quinn::Connection, framed: &[u8], wait: Duration)
     }
     let _ = send.finish();
     let body = match tokio::time::timeout(wait, read_message(&mut recv)).await {
-        Err(_) => return Err(Lost::After(Refusal::new(Code::Timeout, "the Mac did not answer in two minutes"))),
+        Err(_) => return Err(Lost::After(Refusal::new(Code::Timeout, "the Mac did not answer in time"))),
         Ok(Err(Unread::Lost(e))) => {
             let refusal = refusal_of(&e);
             // A Mac that restarted has no memory of the connection, and resets it: it was asked
@@ -1536,6 +1903,38 @@ mod tests {
         assert_eq!(order(&[], Some(a)), Vec::<Fingerprint>::new());
         assert!(passes_over(Code::NotHere) && passes_over(Code::TouchIdUnavailable));
         assert!(!passes_over(Code::Denied) && !passes_over(Code::Timeout) && !passes_over(Code::FingerprintsChanged));
+    }
+
+    /// Known answers, worked out apart from this code (Python's hashlib, 2026-12-04): a device and
+    /// a Mac that made them otherwise would never show the same digits.
+    #[test]
+    fn a_pairings_commitment_and_digits_are_byte_for_byte_what_they_were() {
+        let (device, mac) = (Fingerprint([0x11; 32]), Fingerprint([0x22; 32]));
+        let (mine, theirs) = ([0x33u8; 32], [0x44u8; 32]);
+        assert_eq!(hex(&pairing_commit(&device, &mac, &mine)), "1b1f99bb989d43741a47441f82d6a87969ef6df381af87747ff9c91554cc904e");
+        assert_eq!(pairing_code(&device, &mac, &mine, &theirs), "061 795");
+    }
+
+    #[test]
+    fn the_digits_change_with_either_number_and_either_certificate() {
+        let (device, mac, other) = (Fingerprint([0x11; 32]), Fingerprint([0x22; 32]), Fingerprint([3; 32]));
+        let (mine, theirs, another) = ([0x33u8; 32], [0x44u8; 32], [6u8; 32]);
+        assert_eq!(pairing_code(&mac, &device, &mine, &theirs), "527 571", "the device's place is not the Mac's");
+        assert_eq!(pairing_code(&other, &mac, &mine, &theirs), "143 076", "another device");
+        assert_eq!(pairing_code(&device, &other, &mine, &theirs), "729 989", "another Mac");
+        assert_eq!(pairing_code(&device, &mac, &another, &theirs), "980 395", "another number of the device's");
+        assert_eq!(pairing_code(&device, &mac, &mine, &another), "934 969", "another of the Mac's");
+        // A commitment holds the number and both certificates: one made for another connection --
+        // another Mac's certificate, as something in between has -- does not open on this one.
+        let commit = pairing_commit(&device, &mac, &mine);
+        assert_ne!(commit, pairing_commit(&device, &mac, &another));
+        assert_ne!(commit, pairing_commit(&device, &other, &mine));
+        assert_ne!(commit, pairing_commit(&other, &mac, &mine));
+        assert_eq!(unhex32(&hex(&mine)), Some(mine));
+        assert_eq!(unhex32(&"AB".repeat(32)), Some([0xab; 32]));
+        assert!(unhex32("ab").is_none() && unhex32(&"zz".repeat(32)).is_none() && unhex32(&"ab".repeat(33)).is_none());
+        let fresh = pairing_nonce().unwrap();
+        assert_ne!(fresh, pairing_nonce().unwrap(), "a new number each time");
     }
 
     #[test]

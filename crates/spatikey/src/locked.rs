@@ -503,14 +503,16 @@ pub enum Stage {
     Intro,
     /// The Macs that answered on this network.
     Found,
-    /// The six digits, while the Mac's owner is asked.
+    /// The chosen Mac and this device working out the six digits: nobody is asked anything yet.
     Code,
-    /// The Mac said yes: does it show the same digits?
+    /// Both show the six digits: are they the same? The Mac's owner is asked the same there; after
+    /// this device's yes, the Mac's is waited for.
     Compare,
 }
 
 /// A device with no Mac to ask -- the Deck, the Beam Pro -- pairing with SpatiKey on a Mac, once,
-/// on the same network: both show six digits, and both people say they match.
+/// on the same network: both show six digits, made fresh from a number of each end's, and both
+/// people say they match (docs/spatikey.md, "Pairing").
 pub struct Pair {
     pub stage: Stage,
     start: Button,
@@ -519,7 +521,7 @@ pub struct Pair {
     pub macs: Vec<Found>,
     list: List,
     pub chosen: Option<Found>,
-    /// The six digits as this device works them out.
+    /// The six digits, once this device and the Mac have worked them out.
     pub code: String,
     yes: Button,
     no: Button,
@@ -547,6 +549,13 @@ impl Pair {
             on_no: true,
             focus: 0,
         }
+    }
+
+    /// The six digits both now show: the wearer is asked whether the Mac's are these.
+    pub fn digits(&mut self, code: String) {
+        self.code = code;
+        self.stage = Stage::Compare;
+        self.on_no = true;
     }
 
     /// The Macs that answered: shown as a list to choose from.
@@ -631,26 +640,33 @@ impl Pair {
             }
             Stage::Code | Stage::Compare => {
                 look::header(p, gl, &mut all, &format!("Pair with {mac}"), "");
-                let hint = if self.stage == Stage::Compare { "[\u{2190}] [\u{2192}] Choose  [Enter] Answer" } else { "" };
+                let asked = self.stage == Stage::Compare && view.waiting.is_none();
+                let hint = if asked { "[\u{2190}] [\u{2192}] Choose  [Enter] Answer" } else { "" };
                 ui::foot(p, gl, &mut all, hint, view);
                 let mut column = ui::column(all, ui::COLUMN);
                 column.take_top(10.0);
-                ui::digits(p, gl, &mut column, &self.code);
                 if self.stage == Stage::Code {
-                    ui::prose(
-                        p,
-                        gl,
-                        &mut column,
-                        &format!("{mac} asks whether to let {me} use SpatiKey, and shows six digits. Allow it there if they are these."),
-                        theme::ink(),
-                    );
+                    ui::prose(p, gl, &mut column, &format!("Asking {mac} for the six digits both will show."), theme::ink());
                     column.take_top(8.0);
                     if let Some((since, words)) = view.waiting {
                         ui::waiting(p, gl, column.take_top(Button::HEIGHT), since, words);
                     }
                     return;
                 }
-                ui::prose(p, gl, &mut column, &format!("{mac} let {me} in. Does it show these same six digits?"), theme::ink());
+                ui::digits(p, gl, &mut column, &self.code);
+                if let Some((since, words)) = view.waiting {
+                    ui::prose(p, gl, &mut column, &format!("They are the same here. {me} is paired once {mac} allows it too."), theme::ink());
+                    column.take_top(8.0);
+                    ui::waiting(p, gl, column.take_top(Button::HEIGHT), since, words);
+                    return;
+                }
+                ui::prose(
+                    p,
+                    gl,
+                    &mut column,
+                    &format!("{mac} asks whether to let {me} use SpatiKey, and shows six digits. Are they these? Allow it there only if they are, and answer here as well."),
+                    theme::ink(),
+                );
                 column.take_top(8.0);
                 let mut row = column.take_top(Button::HEIGHT);
                 let yes_w = Button::width(p, gl, "Yes, the same");
@@ -690,7 +706,7 @@ impl Pair {
                 self.list.focused = self.focus == 0;
                 if let Some(chosen) = self.list.input(input) {
                     if let Some(mac) = self.macs.get(chosen).cloned() {
-                        self.code = ui::pairing_code(&view.status.fp, &mac.fp).unwrap_or_default();
+                        self.code.clear();
                         self.chosen = Some(mac.clone());
                         self.stage = Stage::Code;
                         self.on_no = true;

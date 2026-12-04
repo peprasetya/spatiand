@@ -34,6 +34,9 @@ const PHONE: (&str, &str) = ("Pixel 9", "3a6f1c8e2b4d7a9e0c5f3b1d8e6a2c4f7b9d1e3
 const STUDIO: (&str, &str) = ("studioMac", "e4b2c7a91d3f5e8b6a0c2d4f6e8a1b3c5d7f9e2a4c6b8d0f1e3a5c7b9d2f4e6a");
 /// The digits both show while a device is added.
 const ASKING_CODE: &str = "418 207";
+/// The digits both show while the Steam Deck pairs with the Mac: made up, as the two random
+/// numbers would make them.
+const PAIRING_CODE: &str = "305 718";
 /// Shown at setting up, and taken back by "Set up Touch ID again": made up, of Crockford's
 /// alphabet, as a real one is.
 const FIRST_CODE: &str = "7KQ2M-X9D4F-H3TNB-W6PZR-0CJ8V";
@@ -318,13 +321,17 @@ impl Service for Fake {
                 if fp != MAC.1 {
                     return Err(refused(Code::NotReachable, ""));
                 }
-                // The Mac's owner reading the digits and saying yes.
-                std::thread::sleep(Duration::from_millis(2500));
-                ok(PairAnswer { code: crate::ui::pairing_code(self.me.1, MAC.1).unwrap_or_default(), paired: true })
+                // The two numbers exchanged: nobody is asked anything for that.
+                std::thread::sleep(Duration::from_millis(900));
+                ok(PairAnswer { code: PAIRING_CODE.into(), paired: false })
             }
             Request::PairConfirm { fp, ok: yes } => {
-                if yes && fp == MAC.1 && !self.approvers.iter().any(|a| a.fp == fp) {
-                    self.approvers.push(Approver { fp, name: MAC.0.into(), near: true });
+                if yes && fp == MAC.1 {
+                    // The Mac's owner reading the digits and saying yes.
+                    std::thread::sleep(Duration::from_millis(2500));
+                    if !self.approvers.iter().any(|a| a.fp == fp) {
+                        self.approvers.push(Approver { fp, name: MAC.0.into(), near: true });
+                    }
                 }
                 ok(json!({}))
             }
