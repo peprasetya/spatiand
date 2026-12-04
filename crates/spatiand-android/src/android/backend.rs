@@ -1462,10 +1462,8 @@ pub fn run(
             // on a window does (`press_hold`), as on the Deck.
             let menu_pressing = deck_input.is_some_and(|p| p.right_pad.clicked) && !menu_click_was;
             // **The on-screen keyboard is the pointer's too while the launcher is open**, where
-            // its letters narrow the bubbles as a real keyboard's do: a ray on it is on it, and
-            // not on the launcher behind (`input_map::keyboard_takes_pointer`), as on the Deck.
-            let search_keys = crate::input_map::keyboard_takes_pointer(&shell, &keyboard)
-                .then(|| scene.keyboard_quad(&windows, orientation, (stereo.h_fov_deg, stereo.v_fov_deg()), keyboard.scale));
+            // its letters narrow the bubbles as a real keyboard's do (`Scene::menu_pointed`): a
+            // ray on it is on it, but for a bubble drawn over it, as on the Deck.
             let menu_aim = (shell.menu_is_open() && !shell.wants_text())
                 .then_some(deck_input.as_ref())
                 .flatten()
@@ -1476,11 +1474,8 @@ pub fn run(
                         menu_pressing,
                         time_ms,
                     );
-                    let on_keys = search_keys.as_ref().and_then(|q| spatiand_render::intersect_quad(&ray, q));
-                    let target = match on_keys {
-                        Some(_) => None,
-                        None => scene.menu_target(&shell, &ray, (stereo.h_fov_deg, stereo.v_fov_deg())),
-                    };
+                    let crate::scene::MenuPointed { on_keys, target } =
+                        scene.menu_pointed(&shell, &keyboard, &windows, orientation, (stereo.h_fov_deg, stereo.v_fov_deg()), &ray);
                     // **Only a pointer that has moved chooses the row it is on.** One at rest
                     // over the list chose its row again every frame, so a wheel or a swipe
                     // moved the highlight and had it put straight back: the list would not

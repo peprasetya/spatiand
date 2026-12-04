@@ -655,6 +655,42 @@ impl MenuAnchor {
     pub fn direction(&self) -> (f32, f32) {
         (self.yaw, self.pitch)
     }
+
+    /// The menu's frame: turned to the anchor's yaw, then tipped up to its pitch. See
+    /// `Scene::anchor_quat`.
+    fn quat(&self) -> Quat {
+        Quat::from_rotation_z(self.yaw) * Quat::from_rotation_y(-self.pitch)
+    }
+
+    /// Where the eyes are when facing the anchor. See `Scene::menu_origin`.
+    fn origin(&self) -> Vec3 {
+        let cfg = spatiand_render::StereoConfig::default();
+        self.quat() * Vec3::new(cfg.neck_forward_m as f32, 0.0, cfg.neck_up_m as f32)
+    }
+
+    /// A bubble of the launcher as a ray meets it: the square its disc is drawn in, where it
+    /// settles once arrived.
+    fn bubble_disc(&self, placement: &spatiand_shell::launcher::BubblePlacement) -> Quad {
+        let orientation = self.quat() * Quat::from_rotation_z(placement.yaw) * Quat::from_rotation_y(-placement.pitch);
+        let centre = self.origin() + orientation * Vec3::X * placement.radius;
+        let size = (BUBBLE_DIAMETER_M * placement.scale) as f64;
+        Quad { centre: centre.as_dvec3(), orientation: orientation.as_dquat(), width: size, height: size, bend: None }
+    }
+
+    /// The launcher's bubble a ray is on, and where, pinned here.
+    fn bubble_at(&self, shell: &Shell, ray: &Ray) -> Option<(usize, Hit)> {
+        shell
+            .launcher()
+            .placements()
+            .into_iter()
+            .filter_map(|(index, placement)| {
+                let hit = spatiand_render::intersect_quad(ray, &self.bubble_disc(&placement))?;
+                // A bubble is round; the corners of its square are sky.
+                let (du, dv) = (hit.u - 0.5, hit.v - 0.5);
+                (du * du + dv * dv <= 0.25).then_some((index, hit))
+            })
+            .min_by(|(_, a), (_, b)| a.distance.total_cmp(&b.distance))
+    }
 }
 
 impl Default for MenuAnchor {
@@ -3146,10 +3182,7 @@ impl Scene {
     /// A bubble of the launcher as a ray meets it: the square its disc is drawn in, where it
     /// settles once arrived.
     fn bubble_disc(&self, placement: &spatiand_shell::launcher::BubblePlacement) -> Quad {
-        let orientation = self.anchor_quat() * Quat::from_rotation_z(placement.yaw) * Quat::from_rotation_y(-placement.pitch);
-        let centre = self.menu_origin() + orientation * Vec3::X * placement.radius;
-        let size = (BUBBLE_DIAMETER_M * placement.scale) as f64;
-        Quad { centre: centre.as_dvec3(), orientation: orientation.as_dquat(), width: size, height: size, bend: None }
+        self.anchor.bubble_disc(placement)
     }
 
     /// The middle of the launcher's bubble `index`, if it is on the page on show: where a pointer
@@ -3171,18 +3204,24 @@ impl Scene {
     }
 
     fn bubble_target(&self, shell: &Shell, ray: &Ray) -> Option<(usize, Hit)> {
-        shell
-            .launcher()
-            .placements()
-            .into_iter()
-            .filter_map(|(index, placement)| {
-                let disc = self.bubble_disc(&placement);
-                let hit = spatiand_render::intersect_quad(ray, &disc)?;
-                // A bubble is round; the corners of its square are sky.
-                let (du, dv) = (hit.u - 0.5, hit.v - 0.5);
-                (du * du + dv * dv <= 0.25).then_some((index, hit))
-            })
-            .min_by(|(_, a), (_, b)| a.distance.total_cmp(&b.distance))
+        self.anchor.bubble_at(shell, ray)
+    }
+
+    /// What the room's pointer is on while a menu of the room's own has it, as every room loop
+    /// asks: a row or a bubble of the menu, or a key of the on-screen keyboard while the launcher
+    /// is open ([`crate::input_map::keyboard_takes_pointer`]) -- see [`pointed`] for which wins
+    /// where they overlap.
+    pub fn menu_pointed(
+        &self,
+        shell: &Shell,
+        keyboard: &spatiand_shell::Keyboard,
+        windows: &[WindowQuad],
+        orientation: glam::DQuat,
+        fov: (f64, f64),
+        ray: &Ray,
+    ) -> MenuPointed {
+        let keys = crate::input_map::keyboard_takes_pointer(shell, keyboard).then(|| self.keyboard_quad(windows, orientation, fov, keyboard.scale));
+        pointed(self.menu_target(shell, ray, fov), keys.as_ref(), ray)
     }
 
     /// Draw a menu as a card: ground, selection, rows, explanation, hints.
@@ -3787,7 +3826,7 @@ impl Scene {
     /// part was right, and a card that tilted with a tilted head would stay crooked in the
     /// world once the head straightened.
     fn anchor_quat(&self) -> Quat {
-        Quat::from_rotation_z(self.anchor.yaw) * Quat::from_rotation_y(-self.anchor.pitch)
+        self.anchor.quat()
     }
 
     /// Centre of a body-locked menu, in world space.
@@ -3806,8 +3845,37 @@ impl Scene {
     /// sound ignorable and large enough to push the bottom row of a three-row grid off the
     /// edge of a 23° field, which is exactly what it did.
     fn menu_origin(&self) -> Vec3 {
-        let cfg = spatiand_render::StereoConfig::default();
-        self.anchor_quat() * Vec3::new(cfg.neck_forward_m as f32, 0.0, cfg.neck_up_m as f32)
+        self.anchor.origin()
+    }
+}
+
+/// What the room's pointer is on over an open menu: a key of the keyboard under the launcher, or
+/// the menu's own target (a row or bubble, or its way back). See [`Scene::menu_pointed`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MenuPointed {
+    pub on_keys: Option<Hit>,
+    pub target: Option<(MenuTarget, Option<Hit>)>,
+}
+
+/// Which of an open menu's `target` and the on-screen keyboard's plate `keys` has a ray: **what
+/// is drawn on top**. A bubble or a row the ray is on wins; else the keyboard, if the ray is on
+/// it; else the menu's own way back (the launcher's sky).
+///
+/// The menu is drawn over the keyboard, whichever is nearer (`draw_menu` comes after
+/// `draw_keyboard` in every loop, so that a menu opened over it reads as in front). The keyboard
+/// used to be asked first wherever it was (888962ca), so with the launcher opened while the
+/// wearer looked down at the keyboard -- or over one floating under the eye line, with no
+/// window to hang from -- a bubble drawn over the keys could not be chosen: a press on it typed
+/// the key behind it. Seen in the snapshot room, 2026-12-04: the launcher opened looking 20
+/// degrees down at the keyboard under SpatiQuill, the pointer on the "deepMagpie" bubble typed
+/// "l", and on "Mail" a comma.
+pub fn pointed(target: Option<(MenuTarget, Option<Hit>)>, keys: Option<&Quad>, ray: &Ray) -> MenuPointed {
+    if let Some((MenuTarget::Row(_), _)) = target {
+        return MenuPointed { on_keys: None, target };
+    }
+    match keys.and_then(|q| spatiand_render::intersect_quad(ray, q)) {
+        Some(hit) => MenuPointed { on_keys: Some(hit), target: None },
+        None => MenuPointed { on_keys: None, target },
     }
 }
 
@@ -5166,6 +5234,42 @@ mod tests {
         frame(&mut shell, &mut anchor, Intent::ToggleHud, facing(170.0));
         assert_eq!(anchor.held_for(), None);
         assert!(anchor.closing.is_some());
+    }
+
+    #[test]
+    fn a_bubble_drawn_over_the_keyboard_takes_the_pointer_and_the_keys_beside_it_do_not() {
+        use spatiand_shell::Intent;
+        let app = |i: usize| spatiand_shell::AppEntry { name: format!("App{i:02}"), exec: String::new(), icon: None, categories: vec![] };
+        let mut shell = Shell::new((0..10).map(app).collect(), spatiand_shell::DesktopPanels::ALL, true);
+        shell.handle(Intent::ToggleLauncher);
+        // The launcher opened looking 20 degrees down, where the keyboard is: a plate 1.3 m away
+        // across the middle of the view, nearer than the bubbles and drawn under them.
+        let mut anchor = MenuAnchor::new();
+        let head = glam::DQuat::from_axis_angle(glam::DVec3::Y, 20f64.to_radians());
+        anchor.pin(Mode::Launcher, head);
+        let keys = Quad { centre: head * glam::DVec3::X * 1.3, orientation: head, width: 1.2, height: 0.6, bend: None };
+        let target = |ray: &Ray| match anchor.bubble_at(&shell, ray) {
+            Some((i, hit)) => Some((MenuTarget::Row(i), Some(hit))),
+            None => Some((MenuTarget::Back, None)),
+        };
+        let origin = anchor.origin().as_dvec3();
+        let towards = |point: glam::DVec3| Ray { origin, direction: (point - origin).normalize() };
+        let centre = |i: usize| anchor.bubble_disc(&shell.launcher().placement(i)).centre;
+        for index in 0..shell.launcher().len() {
+            let ray = towards(centre(index));
+            assert!(spatiand_render::intersect_quad(&ray, &keys).is_some(), "bubble {index} is drawn over the keys");
+            let on = pointed(target(&ray), Some(&keys), &ray);
+            assert_eq!(on.target.map(|(t, _)| t), Some(MenuTarget::Row(index)), "a press on bubble {index} chooses it");
+            assert!(on.on_keys.is_none(), "and presses no key under it");
+        }
+        // Between two bubbles of the middle row, on the plate: the key there.
+        let between = towards((centre(4) + centre(5)) * 0.5);
+        let on = pointed(target(&between), Some(&keys), &between);
+        assert!(on.on_keys.is_some() && on.target.is_none(), "the keyboard between the bubbles: {on:?}");
+        // Off both: the launcher's sky, which is B.
+        let sky = towards(head * glam::DQuat::from_axis_angle(glam::DVec3::Y, -0.5) * glam::DVec3::X * 3.0);
+        assert!(spatiand_render::intersect_quad(&sky, &keys).is_none());
+        assert_eq!(pointed(target(&sky), Some(&keys), &sky).target.map(|(t, _)| t), Some(MenuTarget::Back));
     }
 
     #[test]

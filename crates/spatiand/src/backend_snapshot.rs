@@ -1940,7 +1940,8 @@ fn swipe_on_the_window(state: &mut Spatiand, windows: &[crate::scene::WindowQuad
 /// `roombubble:n` at the middle of the launcher's bubble `n`, where each is drawn now. Aimed, it
 /// is moved as a loop moves it: with a menu of the room's open, onto the menu -- the bubble or
 /// row under it is the one chosen, and while the launcher is open the keyboard is asked first
-/// (`input_map::keyboard_takes_pointer`) -- and with none, onto a window (`PointerState::motion`).
+/// (`input_map::keyboard_takes_pointer`, a bubble drawn over it before it: `Scene::menu_pointed`)
+/// -- and with none, onto a window (`PointerState::motion`).
 /// It stays aimed the same way relative to the head as the head turns, as a thumb resting on a pad
 /// does. `roomclick` is the pad's click, a trackpad's or R2 where it is: a key of the keyboard
 /// under the launcher (`input_map::press_keyboard_in_launcher`), a bubble or a row (A), the
@@ -2501,24 +2502,17 @@ impl Session {
         }
     }
 
-    /// What the ray is on while a menu of the room's own has the pointer, as the Mac's and the
-    /// Beam Pro's loop asks it: the keyboard first while the launcher is open
-    /// (`input_map::keyboard_takes_pointer`, `Scene::keyboard_quad`), then the menu
-    /// (`Scene::menu_target`).
+    /// What the ray is on while a menu of the room's own has the pointer, as every room loop
+    /// asks it (`Scene::menu_pointed`): a bubble or row of the menu, the keyboard under the
+    /// launcher, or the menu's way back.
     #[allow(clippy::type_complexity)]
     fn on_menu(
         &self,
         ray: &spatiand_render::Ray,
         room: &Room,
     ) -> (Option<spatiand_render::ray::Hit>, Option<(crate::scene::MenuTarget, Option<spatiand_render::ray::Hit>)>) {
-        let search_keys = crate::input_map::keyboard_takes_pointer(room.shell, room.keyboard)
-            .then(|| room.scene.keyboard_quad(room.windows, self.head(), self.fov(), room.keyboard.scale));
-        let on_keys = search_keys.as_ref().and_then(|q| spatiand_render::intersect_quad(ray, q));
-        let target = match on_keys {
-            Some(_) => None,
-            None => room.scene.menu_target(room.shell, ray, self.fov()),
-        };
-        (on_keys, target)
+        let on = room.scene.menu_pointed(room.shell, room.keyboard, room.windows, self.head(), self.fov(), ray);
+        (on.on_keys, on.target)
     }
 
     /// The room's pointer aimed by a step, and moved there.
