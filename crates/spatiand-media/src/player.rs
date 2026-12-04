@@ -1053,6 +1053,12 @@ impl Player {
     }
 
     pub fn seek(&mut self, seconds: f64) {
+        self.seek_reading_from(seconds, 0.0);
+    }
+
+    /// Move to `seconds`, the reader going `before` seconds further back: what is read between
+    /// is decoded and not shown or heard, but a subtitle from there is had.
+    fn seek_reading_from(&mut self, seconds: f64, before: f64) {
         self.learn_length();
         // A stream with no times and nowhere to jump to plays on as it is.
         if self.shared.fixed.load(Ordering::Relaxed) || !seconds.is_finite() {
@@ -1068,7 +1074,7 @@ impl Player {
         *self.shared.wall.lock().unwrap() = Wall { time: seconds, since: Instant::now() };
         let mut seek = self.shared.seek.lock().unwrap();
         self.shared.asked.fetch_add(1, Ordering::Relaxed);
-        *seek = Some(seconds);
+        *seek = Some((seconds - before).max(0.0));
     }
 
     /// Play another of the file's sound tracks, by its place in [`Info::audio`].
@@ -1089,9 +1095,11 @@ impl Player {
         self.shared.cues.lock().unwrap().clear();
         if stream != NO_STREAM {
             // From where the film is, so that what is being said now is on show now and not
-            // from the next line on.
+            // from the next line on: the reader goes back a little for the line begun before
+            // now, and the film stays where it is. Moved back with it, the film played its last
+            // four seconds again whenever a subtitle track was chosen.
             let now = self.position();
-            self.seek((now - 4.0).max(0.0));
+            self.seek_reading_from(now, 4.0);
         }
     }
 
@@ -2532,6 +2540,39 @@ mod tests {
         assert!(most < 6.15, "the film ran on to {most:.2} s on six seconds of sound");
         assert!(at > 5.7, "the film stood at {at:.2} s, short of the six seconds heard");
         let _ = std::fs::remove_dir_all(song.parent().unwrap());
+    }
+
+    /// A film of twelve seconds with a subtitle track of its own, its second line from four
+    /// seconds to nine, and no sound: its time is the wall's.
+    fn subtitled(test: &str) -> Option<std::path::PathBuf> {
+        let dir = std::env::temp_dir().join(format!("spatiand-player-{test}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("own.srt"), "1\n00:00:01,000 --> 00:00:03,000\none\n\n2\n00:00:04,000 --> 00:00:09,000\ntwo\n\n3\n00:00:10,000 --> 00:00:11,000\nthree\n").unwrap();
+        made(test, "film.mkv", &["-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=12", "-i", "own.srt", "-map", "0", "-map", "1", "-c:v", "mpeg4", "-c:s", "srt"])
+    }
+
+    /// Choosing a subtitle track leaves the film where it is, and the line being said is on show.
+    /// The film was moved back four seconds with the reader -- which goes back for the line begun
+    /// before now -- and played those four seconds again.
+    #[test]
+    fn choosing_a_subtitle_track_keeps_the_films_place() {
+        let Some(film) = subtitled("words-track") else { return };
+        let mut player = open(&film, Heard::Out);
+        player.seek(6.0);
+        let (at, _) = play_for(&mut player, 1.0);
+        assert!(at > 6.5, "at {at:.2} s a second after the move to 6 s");
+        player.set_subtitle(Some(0));
+        let started = Instant::now();
+        let (mut least, mut said) = (f64::MAX, Vec::new());
+        while started.elapsed() < Duration::from_millis(1500) {
+            player.picture();
+            least = least.min(player.position());
+            said = player.subtitles().iter().map(|cue| format!("{:?}", cue.words)).collect();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(least > at - 0.1, "back to {least:.2} s from {at:.2} s");
+        assert_eq!(said, [format!("{:?}", Words::Text("two".into()))], "at {:.2} s", player.position());
+        let _ = std::fs::remove_dir_all(film.parent().unwrap());
     }
 
     fn landed(target: f64) -> Landed {
