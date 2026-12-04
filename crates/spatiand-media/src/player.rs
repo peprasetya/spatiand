@@ -1610,11 +1610,13 @@ fn read(source: Source, shared: Arc<Shared>) {
 
 unsafe fn colour_of(frame: *const ffi::AVFrame) -> Colour {
     let space = (*frame).colorspace;
+    let format = (*frame).format;
     Colour {
         // A file that does not say is taken by its size, as every player takes it.
         hd: space == ffi::AVCOL_SPC_BT709 || (space == ffi::AVCOL_SPC_UNSPECIFIED && (*frame).height >= 720),
         wide: space == ffi::AVCOL_SPC_BT2020_NCL || space == ffi::AVCOL_SPC_BT2020_CL,
-        full_range: (*frame).color_range == ffi::AVCOL_RANGE_JPEG,
+        // A JPEG's own layouts are the whole range whatever the frame says.
+        full_range: (*frame).color_range == ffi::AVCOL_RANGE_JPEG || jpeg_layout(format),
         light: match (*frame).color_trc {
             trc if trc == ffi::AVCOL_TRC_SMPTE2084 => Light::Pq,
             trc if trc == ffi::AVCOL_TRC_ARIB_STD_B67 => Light::Hlg,
@@ -1623,9 +1625,26 @@ unsafe fn colour_of(frame: *const ffi::AVFrame) -> Colour {
     }
 }
 
+/// Whether a layout is one of JPEG's, whose numbers take the whole range (`yuvj444p` and the
+/// like, and grey): what swscale takes them to be, whatever the frame says.
+fn jpeg_layout(format: c_int) -> bool {
+    [
+        ffi::AV_PIX_FMT_YUVJ420P,
+        ffi::AV_PIX_FMT_YUVJ411P,
+        ffi::AV_PIX_FMT_YUVJ422P,
+        ffi::AV_PIX_FMT_YUVJ444P,
+        ffi::AV_PIX_FMT_YUVJ440P,
+        ffi::AV_PIX_FMT_GRAY8,
+        ffi::AV_PIX_FMT_YA8,
+    ]
+    .contains(&format)
+}
+
 /// Make a decoder's frame into something [`crate::screen`] can draw: as it is where it can
-/// be, and otherwise brought to main memory and to three eight-bit planes.
-unsafe fn settle(frame: *mut ffi::AVFrame, scaler: &mut *mut ffi::SwsContext) -> Option<(*mut ffi::AVFrame, Pixels)> {
+/// be, and otherwise brought to main memory and to three eight-bit planes. With it, how its
+/// numbers become colours (`colour`, the frame's own as it was decoded): as they were, but for a
+/// picture whose numbers were made here from red, green and blue.
+unsafe fn settle(frame: *mut ffi::AVFrame, colour: Colour, scaler: &mut *mut ffi::SwsContext) -> Option<(*mut ffi::AVFrame, Pixels, Colour)> {
     let format = (*frame).format;
     let _ = format;
     #[cfg(target_os = "macos")]
@@ -1642,7 +1661,7 @@ unsafe fn settle(frame: *mut ffi::AVFrame, scaler: &mut *mut ffi::SwsContext) ->
         if let (Some(kind), true) = (kind, std::env::var("SPATIAND_MEDIA_COPY").is_err()) {
             let kept = ffi::av_frame_alloc();
             ffi::av_frame_move_ref(kept, frame);
-            return Some((kept, kind));
+            return Some((kept, kind, colour));
         }
     }
     #[cfg(target_os = "linux")]
@@ -1664,7 +1683,7 @@ unsafe fn settle(frame: *mut ffi::AVFrame, scaler: &mut *mut ffi::SwsContext) ->
             if ffi::av_hwframe_map(lent, frame, (ffi::AV_HWFRAME_MAP_READ | ffi::AV_HWFRAME_MAP_DIRECT) as c_int) >= 0 {
                 ffi::av_frame_copy_props(lent, frame);
                 ffi::av_frame_unref(frame);
-                return Some((lent, kind));
+                return Some((lent, kind, colour));
             }
             ffi::av_frame_free(&mut lent);
         }
@@ -1689,7 +1708,7 @@ unsafe fn settle(frame: *mut ffi::AVFrame, scaler: &mut *mut ffi::SwsContext) ->
         _ => None,
     };
     if let Some(pixels) = pixels {
-        return Some((held, pixels));
+        return Some((held, pixels, colour));
     }
     // Anything else -- 4:2:2, a palette, ten bits packed another way -- is converted: to ten
     // bits if it had more than eight, so that an HDR film keeps the steps its curve needs.
@@ -1698,8 +1717,6 @@ unsafe fn settle(frame: *mut ffi::AVFrame, scaler: &mut *mut ffi::SwsContext) ->
         !described.is_null() && (*described).comp[0].depth > 8
     };
     let (to, kind) = if deep { (ffi::AV_PIX_FMT_YUV420P10LE, Pixels::Planar420Ten) } else { (ffi::AV_PIX_FMT_YUV420P, Pixels::Planar420) };
-    // Colours are left as they are: only the layout changes, so the same matrix still
-    // applies afterwards.
     let (width, height) = ((*held).width, (*held).height);
     *scaler = ffi::sws_getCachedContext(
         *scaler, width, height, (*held).format, width, height, to, ffi::SWS_BILINEAR as c_int,
@@ -1709,6 +1726,24 @@ unsafe fn settle(frame: *mut ffi::AVFrame, scaler: &mut *mut ffi::SwsContext) ->
         ffi::av_frame_free(&mut held);
         return None;
     }
+    // Colours are left as they are: only the layout changes, so the same matrix and the same
+    // range still apply afterwards. swscale, told nothing, takes a JPEG's layouts (4:2:2 and
+    // 4:4:4 pictures, grey ones) to be the whole range and makes them broadcast's 16 to 235,
+    // and makes red, green and blue (a PNG) broadcast's too -- and the screen was told the whole
+    // range, from the frame: the picture washed out, its black grey and its white dim. So the
+    // range is kept, and red, green and blue are made the whole range, by BT.601's matrix.
+    let described = ffi::av_pix_fmt_desc_get((*held).format);
+    let rgb = !described.is_null() && (*described).flags & (ffi::AV_PIX_FMT_FLAG_RGB | ffi::AV_PIX_FMT_FLAG_PAL) as u64 != 0;
+    let (mut inverse, mut source_range, mut table, mut range) = (ptr::null_mut(), 0, ptr::null_mut(), 0);
+    let (mut brightness, mut contrast, mut saturation) = (0, 0, 0);
+    if ffi::sws_getColorspaceDetails(*scaler, &mut inverse, &mut source_range, &mut table, &mut range, &mut brightness, &mut contrast, &mut saturation) >= 0 {
+        let wanted = if rgb { 1 } else { source_range };
+        let matrix = if rgb { ffi::sws_getCoefficients(ffi::SWS_CS_ITU601 as c_int) } else { table as *const c_int };
+        if range != wanted || (rgb && table as *const c_int != matrix) {
+            ffi::sws_setColorspaceDetails(*scaler, inverse, source_range, matrix, wanted, brightness, contrast, saturation);
+        }
+    }
+    let colour = if rgb { Colour { hd: false, wide: false, full_range: true, light: colour.light } } else { colour };
     let mut plain = ffi::av_frame_alloc();
     (*plain).format = to;
     (*plain).width = width;
@@ -1721,7 +1756,7 @@ unsafe fn settle(frame: *mut ffi::AVFrame, scaler: &mut *mut ffi::SwsContext) ->
     ffi::sws_scale(*scaler, (*held).data.as_ptr() as *const *const u8, (*held).linesize.as_ptr(), 0, height, (*plain).data.as_mut_ptr(), (*plain).linesize.as_mut_ptr());
     ffi::av_frame_copy_props(plain, held);
     ffi::av_frame_free(&mut held);
-    Some((plain, kind))
+    Some((plain, kind, colour))
 }
 
 /// A MediaCodec picture drawn into its decoder's reader, and taken from it: the codec's buffer
@@ -1898,10 +1933,10 @@ fn decode_pictures(decoder: Decoder, stream: SendPointer<ffi::AVStream>, _on_gpu
                     None
                 };
                 #[cfg(target_os = "android")]
-                let settled = if image.is_some() { Some((ptr::null_mut(), Pixels::HardwareBuffer)) } else { settle(frame, &mut scaler) };
+                let settled = if image.is_some() { Some((ptr::null_mut(), Pixels::HardwareBuffer, colour)) } else { settle(frame, colour, &mut scaler) };
                 #[cfg(not(target_os = "android"))]
-                let settled = settle(frame, &mut scaler);
-                let Some((held, pixels)) = settled else {
+                let settled = settle(frame, colour, &mut scaler);
+                let Some((held, pixels, colour)) = settled else {
                     ffi::av_frame_unref(frame);
                     continue;
                 };
@@ -2223,6 +2258,84 @@ mod tests {
             // Every other codec as FFmpeg names it.
             assert_eq!(film_decoder(ffi::AV_CODEC_ID_HEVC), ffi::avcodec_find_decoder(ffi::AV_CODEC_ID_HEVC));
         }
+    }
+
+    /// The first picture of a file as the player makes it ready to draw (`settle`), and the
+    /// red, green and blue the screen makes of it a third and two thirds across and halfway down,
+    /// and five sixths across.
+    fn drawn_colours(path: &std::path::Path) -> Option<(Pixels, [[f32; 3]; 3])> {
+        crate::still::opened_with(crate::still::file_name(path)?, &[], |format| unsafe {
+            let index = ffi::av_find_best_stream(format, ffi::AVMEDIA_TYPE_VIDEO, -1, -1, ptr::null_mut(), 0);
+            let stream = *(*format).streams.add(index.max(0) as usize);
+            let (decoder, _) = open_decoder(stream, false).ok()?;
+            let (mut packet, mut frame) = (ffi::av_packet_alloc(), ffi::av_frame_alloc());
+            let mut got = false;
+            while !got && ffi::av_read_frame(format, packet) >= 0 {
+                if (*packet).stream_index == index {
+                    ffi::avcodec_send_packet(decoder.context, packet);
+                    got = ffi::avcodec_receive_frame(decoder.context, frame) >= 0;
+                }
+                ffi::av_packet_unref(packet);
+            }
+            ffi::av_packet_free(&mut packet);
+            // A decoder on many threads gives its first picture back only when it is drained.
+            if !got {
+                ffi::avcodec_send_packet(decoder.context, ptr::null());
+                got = ffi::avcodec_receive_frame(decoder.context, frame) >= 0;
+            }
+            let mut scaler = ptr::null_mut();
+            let settled = if got { settle(frame, colour_of(frame), &mut scaler) } else { None };
+            ffi::av_frame_free(&mut frame);
+            ffi::sws_freeContext(scaler);
+            let (held, pixels, colour) = settled?;
+            let picture = Picture { frame: held, pixels, width: (*held).width as u32, height: (*held).height as u32, time: 0.0, colour, fields: false, serial: 0, #[cfg(target_os = "android")] image: None };
+            let (matrix, offset) = crate::screen::conversion(colour);
+            let at = |x: usize, y: usize| {
+                let sample = |plane: usize, x: usize, y: usize| {
+                    let (bytes, stride) = picture.plane(plane);
+                    bytes[y * stride + x] as f32 / 255.0
+                };
+                let yuv = glam::Vec3::new(sample(0, x, y), sample(1, x / 2, y / 2), sample(2, x / 2, y / 2));
+                let rgb = matrix * (yuv - offset) * 255.0;
+                [rgb.x, rgb.y, rgb.z]
+            };
+            let (w, h) = (picture.width as usize, picture.height as usize);
+            Some((pixels, [at(w / 6, h / 2), at(w / 2, h / 2), at(w * 5 / 6, h / 2)]))
+        })
+    }
+
+    /// A picture whose numbers swscale moves to another layout -- a 4:4:4 or 4:2:2 JPEG, a PNG
+    /// -- keeps its colours: its black is black and its white white. Made broadcast's 16 to 235
+    /// by swscale and drawn as the whole range, as the frame said it was, they were a dark grey
+    /// and a dim white: a song's cover washed out while it played.
+    #[test]
+    fn a_picture_converted_for_the_screen_keeps_its_black_and_white() {
+        let Some(ffmpeg) = ["/usr/bin/ffmpeg", "/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"].iter().map(std::path::PathBuf::from).find(|p| p.exists()) else {
+            eprintln!("no ffmpeg program to make the pictures with: not tried");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("spatiand-player-colours-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Black, white and a strong blue (40, 70, 220), side by side.
+        let thirds = "color=c=black:s=96x96[a];color=c=white:s=96x96[b];color=c=0x2846dc:s=96x96[c];[a][b][c]hstack=inputs=3";
+        for (name, layout) in [("444.jpg", "yuvj444p"), ("422.jpg", "yuvj422p"), ("thirds.png", "rgb24"), ("grey.png", "gray")] {
+            let out = std::process::Command::new(&ffmpeg)
+                .args(["-nostdin", "-y", "-loglevel", "error", "-f", "lavfi", "-i", thirds, "-frames:v", "1", "-q:v", "1", "-pix_fmt", layout, name])
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            let (pixels, [black, white, blue]) = drawn_colours(&dir.join(name)).expect(name);
+            assert_eq!(pixels, Pixels::Planar420, "{name}");
+            let near = |got: [f32; 3], want: [f32; 3], by: f32| got.iter().zip(want).all(|(g, w)| (g - w).abs() <= by);
+            assert!(near(black, [0.0; 3], 4.0), "{name}: black came out {black:?}");
+            assert!(near(white, [255.0; 3], 4.0), "{name}: white came out {white:?}");
+            if name != "grey.png" {
+                // A colour through 4:2:0 and back, as near as that allows.
+                assert!(near(blue, [40.0, 70.0, 220.0], 14.0), "{name}: blue came out {blue:?}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn landed(target: f64) -> Landed {
