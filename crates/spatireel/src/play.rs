@@ -848,9 +848,11 @@ impl Playing {
     /// The subtitles to show now, wherever subtitles are coming from: every one on show, in the
     /// order they began.
     fn cues(&self) -> Vec<Arc<Cue>> {
+        // However much later than the film the wearer wants them, wherever they come from.
+        let at = self.player.position() - self.words_late;
         match self.said {
             Said::Nothing => Vec::new(),
-            Said::Beside => subs::at(&self.beside, self.player.position() - self.words_late).cloned().map(Arc::new).map(|cue| {
+            Said::Beside => subs::at(&self.beside, at).cloned().map(Arc::new).map(|cue| {
                 // The same cue is the same thing each time it is asked for, or every picture
                 // would look like a new subtitle.
                 match self.words_shown.first() {
@@ -858,7 +860,7 @@ impl Playing {
                     _ => cue,
                 }
             }).into_iter().collect(),
-            Said::Track(_) => self.player.subtitles(),
+            Said::Track(_) => self.player.subtitles(at),
         }
     }
 

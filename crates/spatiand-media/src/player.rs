@@ -1103,11 +1103,12 @@ impl Player {
         }
     }
 
-    /// The subtitles to show now, from the file's own track, in the order they began: every one
-    /// begun and not ended -- a Blu-ray's subtitle in two pictures is two cues of the same start,
-    /// and only one of them was shown.
-    pub fn subtitles(&self) -> Vec<Arc<Cue>> {
-        let now = self.position();
+    /// The subtitles to show at `now` -- where the film is, less however much later the wearer
+    /// wants them -- from the file's own track, in the order they began: every one begun and not
+    /// ended -- a Blu-ray's subtitle in two pictures is two cues of the same start, and only one
+    /// of them was shown. Looked up where the film was alone, "Subtitles later" and "earlier"
+    /// did nothing to a film's own tracks.
+    pub fn subtitles(&self, now: f64) -> Vec<Arc<Cue>> {
         let cues = self.shared.cues.lock().unwrap();
         let before = cues.partition_point(|cue| cue.start <= now);
         let mut on: Vec<Arc<Cue>> = cues[..before].iter().rev().take(16).filter(|cue| cue.end > now).cloned().collect();
@@ -2567,11 +2568,30 @@ mod tests {
         while started.elapsed() < Duration::from_millis(1500) {
             player.picture();
             least = least.min(player.position());
-            said = player.subtitles().iter().map(|cue| format!("{:?}", cue.words)).collect();
+            said = player.subtitles(player.position()).iter().map(|cue| format!("{:?}", cue.words)).collect();
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(least > at - 0.1, "back to {least:.2} s from {at:.2} s");
         assert_eq!(said, [format!("{:?}", Words::Text("two".into()))], "at {:.2} s", player.position());
+        let _ = std::fs::remove_dir_all(film.parent().unwrap());
+    }
+
+    /// A film's own subtitles are those at the time asked for, not where the film is: the
+    /// wearer's "Subtitles later" and "earlier" move them as they move a file's beside the film.
+    #[test]
+    fn a_films_own_subtitles_are_had_at_the_time_asked_for() {
+        let Some(film) = subtitled("words-late") else { return };
+        let mut player = open(&film, Heard::Out);
+        player.seek(4.5);
+        player.set_subtitle(Some(0));
+        let (at, _) = play_for(&mut player, 1.0);
+        let said = |at: f64| player.subtitles(at).iter().map(|cue| format!("{:?}", cue.words)).collect::<Vec<_>>();
+        let words = |text: &str| vec![format!("{:?}", Words::Text(text.into()))];
+        assert_eq!(said(at), words("two"), "at {at:.2} s");
+        // Three and a half seconds later than the film: its first line, read when the track was
+        // chosen; and 3.6 s earlier, between its second line and its third.
+        assert_eq!(said(at - 3.5), words("one"), "at {at:.2} s, 3.5 s later");
+        assert!(said(at + 3.6).is_empty(), "at {at:.2} s, 3.6 s earlier");
         let _ = std::fs::remove_dir_all(film.parent().unwrap());
     }
 

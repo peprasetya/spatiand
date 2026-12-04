@@ -71,7 +71,7 @@ fn main() -> Result<(), String> {
         player.set_subtitle(Some(0));
         let asked = std::time::Instant::now();
         let said = loop {
-            let on = player.subtitles();
+            let on = player.subtitles(player.position());
             // Pictures are taken so that the film goes on and reaches the subtitle.
             let _ = player.picture();
             if !on.is_empty() || asked.elapsed().as_secs() > 8 {
