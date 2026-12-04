@@ -39,6 +39,8 @@ pub struct View<'a> {
     pub look: bool,
     pub status: &'a str,
     pub trouble: Option<&'a str>,
+    /// What waits for the wearer's yes, if anything does: shown over the field, with Yes and No.
+    pub held: Option<&'a str>,
     /// Voices fetched from hemera's library, for the choice of one.
     pub voices: &'a [String],
     pub characters: &'a [String],
@@ -124,6 +126,10 @@ pub struct Window {
     new_chat: Button,
     back: Button,
     stop: Button,
+    /// Yes and No to what waits for the wearer's yes, and whether they are on show.
+    yes: Button,
+    no: Button,
+    held_shown: bool,
     /// How far the conversation is scrolled up from its foot, in pixels.
     scroll: f32,
     /// How tall the conversation was when last drawn, and the place it was drawn in.
@@ -164,6 +170,9 @@ impl Window {
             new_chat: Button::default(),
             back: Button::default(),
             stop: Button::default(),
+            yes: Button::default(),
+            no: Button::default(),
+            held_shown: false,
             scroll: 0.0,
             tall: 0.0,
             talk: Rect::default(),
@@ -239,6 +248,32 @@ impl Window {
         if let Some(trouble) = view.trouble {
             let line = all.take_bottom(theme::FOOTER_EM * 1.8);
             p.label(gl, trouble, line, theme::FOOTER_EM, look::trouble(), 0.0);
+        }
+
+        // **What waits for the wearer's yes, said by the window itself**, over the field, with
+        // Yes and No: the model is asked to put the question, and a small one has answered that
+        // it had done the thing -- which was held all the while, and a later "okay" then did it.
+        // The same yes and no as said or typed (`Want::Ask`).
+        self.held_shown = view.held.is_some() && !busy;
+        if let (Some(what), true) = (view.held, self.held_shown) {
+            let mut line = all.take_bottom(Button::HEIGHT);
+            all.take_bottom(12.0);
+            let no = line.take_right(Button::width(p, gl, "No"));
+            line.take_right(gap);
+            let yes = line.take_right(Button::width(p, gl, "Yes"));
+            line.take_right(gap * 2.0);
+            let [r, g, b, _] = look::TEAL;
+            p.fill(gl, line, 12.0, [r, g, b, 0.16]);
+            let within = Rect { x: line.x + 16.0, w: (line.w - 32.0).max(0.0), ..line };
+            let mut words = held_line(what);
+            // Cut to the line: the name of a window can be long.
+            while words.chars().count() > 24 && p.measure(gl, &words, TEXT_EM, 100_000.0).0 > within.w {
+                let kept: String = words.trim_end_matches('\u{2026}').chars().collect::<Vec<_>>().split_last().map(|(_, rest)| rest.iter().collect()).unwrap_or_default();
+                words = format!("{}\u{2026}", kept.trim_end());
+            }
+            p.label(gl, &words, within, TEXT_EM, theme::ink(), 0.0);
+            self.yes.draw(p, gl, yes, "Yes");
+            self.no.draw(p, gl, no, "No");
         }
 
         // The chats, down the left.
@@ -456,6 +491,14 @@ impl Window {
         if self.cog.input(&input) {
             return Some(Want::Settings);
         }
+        if self.held_shown && view.held.is_some() {
+            if self.yes.input(&input) {
+                return Some(Want::Ask("Yes".into()));
+            }
+            if self.no.input(&input) {
+                return Some(Want::Ask("No".into()));
+            }
+        }
         if view.answering.is_some() || view.speaking {
             if self.stop.input(&input) {
                 return Some(Want::Stop);
@@ -617,6 +660,12 @@ impl Window {
 }
 
 /// The one after `now` in `choices`, round again at the end.
+/// What waits for the wearer's yes, as the window says it: "Waiting for your yes: typing into
+/// SpatiQuill".
+fn held_line(what: &str) -> String {
+    format!("Waiting for your yes: {what}")
+}
+
 fn next<S: AsRef<str>>(choices: &[S], now: &str) -> String {
     if choices.is_empty() {
         return now.to_string();
@@ -854,7 +903,7 @@ mod tests {
     }
 
     fn view<'a>(settings: &'a Settings, pack: &'a crate::pack::Pack, pals: &'a [String], voices: &'a [String]) -> View<'a> {
-        View { chats: &[], current: None, answering: None, speaking: false, settings, listening: false, look: false, status: "", trouble: None, voices, characters: &[], pack, pals }
+        View { chats: &[], current: None, answering: None, speaking: false, settings, listening: false, look: false, status: "", trouble: None, held: None, voices, characters: &[], pack, pals }
     }
 
     #[test]
@@ -873,6 +922,7 @@ mod tests {
             look: false,
             status: "",
             trouble: None,
+            held: None,
             voices: &[],
             characters: &[],
             pack: &pixel,

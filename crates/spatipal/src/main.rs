@@ -107,6 +107,10 @@ struct Pal {
     answering: Option<Answering>,
     look: bool,
     trouble: Option<(String, Instant)>,
+    /// What waits for the wearer's yes, in the brain's words, and since when: shown in the
+    /// window with Yes and No for as long as the brain keeps it (three minutes), and gone with
+    /// the next thing asked, which settles it there one way or another.
+    held: Option<(String, Instant)>,
     voice: Voice,
     brain: Brain,
     told: Receiver<(u64, Told)>,
@@ -170,6 +174,7 @@ macro_rules! view {
             look: $pal.look,
             status: status($pal.state, $pal.settings.listening && !$pal.deaf),
             trouble: $pal.trouble.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(8)).map(|(t, _)| t.as_str()),
+            held: $pal.held.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(180)).map(|(t, _)| t.as_str()),
             voices: &$pal.voices,
             characters: &$pal.characters,
             pack: &$pal.pack,
@@ -456,6 +461,8 @@ impl Pal {
         to_top(&mut self.chats, &chat_id);
         let looks = self.pack.note();
         let turn = Turn { number: 0, text, history, look: std::mem::take(&mut self.look), settings: self.settings.clone(), ai: self.pal_ai(), appearance: self.appearance(), looks, ended };
+        // Whatever waited for a yes is settled by this turn: done, let go, or dropped for it.
+        self.held = None;
         self.answering = self.brain.ask(turn).map(|turn| Answering { turn, chat: chat_id, ..Default::default() });
         if self.answering.is_none() {
             self.say_trouble(BRAIN_GONE);
@@ -486,6 +493,7 @@ impl Pal {
                 self.answering = None;
                 self.say_trouble(&why);
             }
+            Told::Held(what) => self.held = Some((what, Instant::now())),
             Told::Done(said) => {
                 let chat = std::mem::take(&mut a.chat);
                 self.answering = None;
@@ -525,6 +533,7 @@ impl Pal {
                 self.cut_answer();
                 self.voice.interrupt();
                 self.brain.let_go();
+                self.held = None;
                 self.finished_at = None;
                 log::info!("interrupted: listening to the wearer");
             }
@@ -547,6 +556,7 @@ impl Pal {
                 self.voice.interrupt();
                 // What waited for a yes is not waiting any more.
                 self.brain.let_go();
+                self.held = None;
                 self.finished_at = None;
             }
             Heard::Asked { text, ended, follow_up } => self.ask(text, Some((ended, follow_up))),
@@ -572,6 +582,7 @@ impl Pal {
                     self.brain.stop();
                     self.answering = None;
                     self.brain.let_go();
+                self.held = None;
                     self.voice.hush();
                 }
                 if let Some(i) = self.chats.iter().position(|c| c.id == id) {
@@ -602,6 +613,7 @@ impl Pal {
             Want::Stop => {
                 self.cut_answer();
                 self.brain.let_go();
+                self.held = None;
                 self.voice.hush();
             }
             Want::Settings => {
@@ -1485,6 +1497,7 @@ fn main() {
             answering: None,
             look: false,
             trouble: None,
+            held: None,
             voice,
             brain,
             told,

@@ -78,6 +78,10 @@ pub enum Told {
     HandedOver(String),
     Done(Said),
     Trouble(String),
+    /// An action waits for the wearer's yes, in the words it is held by ("typing into
+    /// SpatiQuill"): the window shows it, with Yes and No, whatever the model goes on to say --
+    /// a small one has said it had done what was only held.
+    Held(String),
 }
 
 pub struct Brain {
@@ -248,6 +252,10 @@ fn think(turns: Receiver<Turn>, room: Room, voice: Voice, told: Sender<(u64, Tol
             None => log::info!("brain: turn {number} was stopped before the server's next piece; its request is called off"),
             Some((Ok(said), asked)) => {
                 held = asked;
+                // Before the answer's end, which closes the turn in the window.
+                if let Some((h, _)) = &held {
+                    say(Told::Held(h.what.clone()));
+                }
                 say(Told::Done(said));
             }
             Some((Err(why), _)) => {
