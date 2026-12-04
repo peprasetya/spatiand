@@ -984,6 +984,13 @@ impl Player {
             }
         }
         let position = match sound.and_then(|sound| sound.time(serial)) {
+            // Starved -- nothing of the sound waiting to be heard, none read, nothing being read
+            // and its track not over: a server that has stopped giving the film -- the film is
+            // where the last sound given out ends, and goes on when more comes. The sound's clock
+            // runs on regardless (at the end of a track shorter than its pictures, that is what
+            // keeps the pictures coming), and ran on through a stall: the place kept for the
+            // wearer was the stall's length past what they had heard.
+            Some(heard) if self.starved() => heard.min(sound.and_then(|sound| sound.heard_through(serial)).unwrap_or(heard)),
             Some(heard) => heard,
             None if sound.is_some() && !shared.audio_out.load(Ordering::Relaxed) && !self.unheard(serial, target) => target,
             None => {
@@ -1000,6 +1007,18 @@ impl Player {
         };
         // Never past the end -- where the end is known: one only guessed at may be short of it.
         position.clamp(0.0, if self.info.duration > 0.0 && !self.info.duration_guessed { self.info.duration } else { f64::MAX })
+    }
+
+    /// Whether the sound is starved: none waiting to be heard, no packet of it or of the
+    /// pictures in hand, the file not read to its end and the track not over -- what is wanted
+    /// is not arriving. Not a track with a gap in it: the pictures' packets are read on then.
+    fn starved(&self) -> bool {
+        let shared = &self.shared;
+        shared.sound.as_ref().is_some_and(|s| s.empty())
+            && shared.audio.len() == 0
+            && shared.video.len() == 0
+            && !shared.read_out.load(Ordering::Relaxed)
+            && !shared.audio_out.load(Ordering::Relaxed)
     }
 
     /// Whether the sound being waited for since the seek numbered `serial` is not coming: none
@@ -2445,6 +2464,71 @@ mod tests {
             let ended = ended.unwrap_or_else(|| panic!("{heard}: not ended, at {at:.2} s"));
             assert!((1.2..1.9).contains(&ended), "{heard}: ended {ended:.2} s later");
         }
+        let _ = std::fs::remove_dir_all(song.parent().unwrap());
+    }
+
+    /// A web server for `file` that gives no more than its first `given` bytes, whatever is
+    /// asked: past them it holds the connection and says nothing, as a server that has stalled.
+    fn stalling(file: &std::path::Path, given: usize) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/song.wav", listener.local_addr().unwrap());
+        let whole = Arc::new(std::fs::read(file).unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let (Ok(mut stream), whole) = (stream, whole.clone()) else { continue };
+                std::thread::spawn(move || {
+                    let mut head = Vec::new();
+                    let mut byte = [0u8; 1];
+                    while !head.ends_with(b"\r\n\r\n") {
+                        if stream.read(&mut byte).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        head.push(byte[0]);
+                    }
+                    let head = String::from_utf8_lossy(&head).to_ascii_lowercase();
+                    let range = head.lines().find_map(|l| l.strip_prefix("range: bytes=")).and_then(|r| r.trim().split_once('-'));
+                    let last = whole.len() - 1;
+                    let from = range.and_then(|(from, _)| from.parse::<usize>().ok()).unwrap_or(0).min(last);
+                    let to = range.and_then(|(_, to)| to.parse::<usize>().ok()).unwrap_or(last).min(last);
+                    let reply = format!("HTTP/1.1 206 Partial Content\r\nContent-Type: audio/wav\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {from}-{to}/{}\r\nContent-Length: {}\r\n\r\n", whole.len(), to + 1 - from);
+                    let _ = stream.write_all(reply.as_bytes());
+                    let _ = stream.write_all(&whole[from..(to + 1).min(given).max(from)]);
+                    if to >= given {
+                        std::thread::sleep(Duration::from_secs(12));
+                    }
+                });
+            }
+        });
+        address
+    }
+
+    /// While the network gives nothing, the film is where the last of its sound heard ends: it
+    /// goes on when more comes. The sound's clock ran on through a stall, and the place kept for
+    /// the wearer -- every ten seconds, and when the film is closed -- was the stall's length
+    /// past what they had heard.
+    #[test]
+    fn a_film_starved_of_its_sound_stands_where_the_sound_ran_out() {
+        // Twenty seconds of sound, 16 000 bytes a second, of which the server gives six: more
+        // than FFmpeg reads to see what the file is.
+        let Some(song) = made("starved", "song.wav", &["-f", "lavfi", "-i", "sine=frequency=440:duration=20:sample_rate=8000"]) else { return };
+        let address = stalling(&song, 44 + 6 * 16_000);
+        let mut player = Player::open_named(CString::new(address.as_str()).unwrap(), &address, &[], Heard::Unpulled).unwrap();
+        
+        let sound = player.shared.sound.clone().expect("a voice");
+        // Heard as an output hears it, a hundredth of a second at a time, for nine seconds.
+        let started = Instant::now();
+        let mut most: f64 = 0.0;
+        while started.elapsed() < Duration::from_secs(9) {
+            sound.pull(0.01, Instant::now());
+            player.picture();
+            most = most.max(player.position());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let at = player.position();
+        assert!(most < 6.15, "the film ran on to {most:.2} s on six seconds of sound");
+        assert!(at > 5.7, "the film stood at {at:.2} s, short of the six seconds heard");
         let _ = std::fs::remove_dir_all(song.parent().unwrap());
     }
 

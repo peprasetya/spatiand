@@ -43,6 +43,9 @@ struct Heard {
     serial: u64,
     /// The device is being given sound, so time is passing.
     running: bool,
+    /// The moment of the film just after the last sound the device was given: where the film is
+    /// once that has been heard, if no more comes.
+    through: f64,
 }
 
 struct Inner {
@@ -464,13 +467,21 @@ impl Sound {
         Ok((Going { child, stop }, rate, channels))
     }
 
-    /// A voice in an output of its own that nothing pulls from: a test's, which hears nothing.
+    /// A voice in an output of its own that nothing pulls from: a test's, which hears it by
+    /// hand ([`Sound::pull`]).
     #[cfg(test)]
     pub(crate) fn unpulled(wanted: u16) -> Sound {
         let bus = std::sync::Arc::new(Bus::default());
         let inner = Sound::inner(48_000, crate::audio::nearest_placeable(wanted.max(1)));
         bus.voices.lock().unwrap().push(inner.clone());
         Sound { inner, bus }
+    }
+
+    /// Hear `seconds` of what is waiting, as an output's call does, heard from `at`.
+    #[cfg(test)]
+    pub(crate) fn pull(&self, seconds: f64, at: Instant) {
+        let mut out = vec![0f32; (seconds * self.inner.rate as f64) as usize * self.inner.channels as usize];
+        self.inner.fill(&mut out, at);
     }
 
     /// The output gone, as when `pw-cat` dies.
@@ -562,6 +573,13 @@ impl Sound {
         self.time_now()
     }
 
+    /// The moment of the film just after the last sound given to the output since the seek
+    /// numbered `serial`: where the film is once that has been heard, if nothing more comes.
+    pub(crate) fn heard_through(&self, serial: u64) -> Option<f64> {
+        let heard = (*self.inner.heard.lock().unwrap())?;
+        (heard.serial == serial).then_some(heard.through)
+    }
+
     /// Out of the mix; the output closes when nothing is left in it.
     pub(crate) fn stop(&self) {
         let mut out = self.bus.out.lock().unwrap();
@@ -586,6 +604,7 @@ impl Inner {
         let volume = f32::from_bits(self.volume.load(Ordering::Relaxed));
         let mut written = 0;
         let mut first: Option<(f64, u64)> = None;
+        let mut through = None;
         if !self.paused.load(Ordering::Relaxed) {
             let mut guard = self.waiting.lock().unwrap();
             let waiting = &mut *guard;
@@ -606,6 +625,10 @@ impl Inner {
                 written += take;
                 waiting.taken += take;
                 waiting.samples -= take;
+                if time.is_finite() {
+                    let speed = f32::from_bits(self.speed.load(Ordering::Relaxed)) as f64;
+                    through = Some(time + (waiting.taken / self.channels as usize) as f64 / self.rate as f64 * speed);
+                }
                 if waiting.taken >= samples.len() {
                     waiting.blocks.pop_front();
                     waiting.taken = 0;
@@ -615,7 +638,7 @@ impl Inner {
         out[written..].fill(0.0);
         let mut heard = self.heard.lock().unwrap();
         match first {
-            Some((time, serial)) => *heard = Some(Heard { time, at, serial, running: true }),
+            Some((time, serial)) => *heard = Some(Heard { time, at, serial, running: true, through: through.unwrap_or(time) }),
             // Nothing to give. Time goes on from where it was -- at the end of a film whose
             // sound is shorter than its pictures, that is what keeps the pictures coming.
             None => {}
