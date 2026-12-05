@@ -102,14 +102,37 @@ final class RoomTap {
     private var keysDown = Set<UInt16>()
     private let keysLock = NSLock()
 
-    /// A key to the room, remembered while it is down.
+    /// A key to the room, remembered while it is down. A release is told only of a key the room
+    /// has down: one let go already (`letGoOfWhatIsUp`), or pressed before the room had the keys,
+    /// is not the room's to hear twice or bare.
     private func key(_ code: UInt16, _ down: Bool) {
         let code = KeyMap.place(code)
         keysLock.lock()
+        let tell = down || keysDown.contains(code)
         if down { keysDown.insert(code) } else { keysDown.remove(code) }
         keysLock.unlock()
-        sp_key(code, down)
+        if tell { sp_key(code, down) }
     }
+
+    /// What the room has down and the keyboard itself has not, let go in the room. A release the
+    /// tap never heard -- macOS turns it off for a moment when it is slow, and keeps every key
+    /// from it while a password field has secure input -- left that key down in the room for
+    /// good: a Control, Option or Shift held on every key of every window, the on-screen
+    /// keyboard's and dictation's too (2026-12-05: "the modifier keys is sim press"; macOS's own
+    /// state had none down). The keyboard's own state is the hardware's, which no tap stands in
+    /// front of. Looked at once a second while the room has the keys, and when the tap is back.
+    private func letGoOfWhatIsUp(_ why: String) {
+        keysLock.lock()
+        // `keysDown` has the keys as placed for this keyboard; placing is a swap, so placing
+        // again gives the key the hardware has.
+        let up = keysDown.filter { !CGEventSource.keyState(.hidSystemState, key: CGKeyCode(KeyMap.place($0))) }
+        keysDown.subtract(up)
+        keysLock.unlock()
+        for code in up { sp_key(code, false) }
+        if !up.isEmpty { print("input: \(up.count) key(s) down in the room but not on the keyboard let go (\(why)): \(up.sorted())") }
+    }
+    /// The once-a-second look (`letGoOfWhatIsUp`), while the room has the keys.
+    private var lookingAtKeys: DispatchSourceTimer?
     private var buttons: Int32 = 0
     /// The modifier keys that are down, as the last real event said.
     private(set) var flags: CGEventFlags = []
@@ -667,6 +690,15 @@ final class RoomTap {
         }
         hideCursor(on)
         if on { lastRawAt = Self.uptime; rawLookedAt = lastRawAt; startRawFingers() } else { sp_multitouch_stop(); rawFingers = false }
+        lookingAtKeys?.cancel()
+        lookingAtKeys = nil
+        if on {
+            let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+            timer.schedule(deadline: .now() + 1, repeating: 1, leeway: .milliseconds(250))
+            timer.setEventHandler { [weak self] in self?.letGoOfWhatIsUp("the keyboard has them up") }
+            timer.resume()
+            lookingAtKeys = timer
+        }
         if !on {
             keysLock.lock()
             let held = keysDown
@@ -718,6 +750,8 @@ final class RoomTap {
         // macOS turns a tap off when it thinks it slow, or the user is typing a password.
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+            // What was let go while it was off was never heard.
+            letGoOfWhatIsUp(type == .tapDisabledByTimeout ? "the tap was off, too slow for macOS" : "the tap was off for secure input")
             return pass
         }
         // What Spatiand posted itself is on its way to a window: not the room's.
