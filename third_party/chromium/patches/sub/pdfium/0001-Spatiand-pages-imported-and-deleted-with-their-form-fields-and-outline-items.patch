@@ -1,0 +1,1587 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Sat, 5 Dec 2026 06:52:29 +0700
+Subject: [PATCH] Spatiand: pages imported and deleted with their form fields
+ and outline items
+
+For the page editing of SpatiMesh's PDF viewer (Chromium's
+pdf/pdfium/spatiand_page_editor.cc), whose pages from another PDF lost its
+form and outline and could take the viewer down; PDFium's public API has no
+way to add a form field or an outline item. Two calls of PDFium's own
+(public/fpdf_spatiand.h, fpdfsdk/fpdf_spatiand.cpp):
+
+FPDF_SpatiandImportPages() imports pages as FPDF_ImportPagesByIndex() does,
+each put in at an index of its own in turn (one export at the end, then one
+move), and then:
+- takes out every /Parent, /Prev and /First the export left naming an object
+  of the source document, among the objects it made (a page keeps its own
+  /Parent, the page tree's): CPDF_PageOrganizer::UpdateReference() skips those
+  keys, and a save of the document, walking its references
+  (GetObjectsWithReferences()), followed such a one into the source after it
+  was closed -- an imported radio button, any field with widgets below it, or a
+  pop-up, took the PDF plugin down (CPDF_Reference::GetDirectInternal());
+- sets each imported annotation's /Parent again: a pop-up's to its annotation
+  among those imported, a widget's to its form field;
+- puts the fields the imported widgets belong to into the document's AcroForm,
+  copied, their kids in their order (a button field's /Opt kept to the kids
+  that came); a top-level field whose name a top-level field of the document
+  has is renamed, "Name" to "Name_2" (or the first number free), so that it
+  stays a field of its own. The source form's default resources come along (a
+  font under a name the document has for another font comes in under a name of
+  its own, and the default appearances that name it are written to match), its
+  default appearance and alignment where the document's differ, its
+  calculation order, its need for appearances and its signature flags. With
+  FPDF_SPATIAND_IMPORT_JOIN_FIELDS the widgets join the document's fields of
+  the same names instead, where they were among their kids, and new top-level
+  fields go back to their places (pages put back into the document they were
+  deleted from);
+- puts the source's outline under one new closed item titled as asked, going
+  to the first imported page and placed among the top-level items in page
+  order; each item's destination -- explicit, named or a GoTo action's -- made
+  the page it went to, or left out. With FPDF_SPATIAND_IMPORT_REPLACE_OUTLINE
+  the outline becomes the source's, by page index.
+
+FPDF_SpatiandDeletePages() deletes pages as FPDFPage_Delete() does, and with
+them the fields whose widgets were all on them (a widget of a field with
+others on pages kept is taken out of its /Kids and /Opt) and the outline items
+that went to them, with all below them -- unless something below one goes to a
+page kept: then it stays, going nowhere. (An outline root written inline in the
+catalog, which its items cannot name as their parent, is made an object of its
+own first.) Undoing an import is deleting its pages: what it brought goes with
+them.
+
+Every walk of an outline -- copied, counted, taken out of -- meets each item
+once, where it is met first, all of one level before any below it. An
+outline is a tree, but one whose items loop -- two items each with the first
+of them as the first item below it -- read as written is a tree of every
+depth: walked down to the depth limit (64) at every item, it was followed
+2^64 times, and copied as often. Such a PDF put in now brings each item once,
+and nothing below an item that loops back.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ BUILD.gn                  |    1 +
+ fpdfsdk/BUILD.gn          |    1 +
+ fpdfsdk/fpdf_spatiand.cpp | 1379 +++++++++++++++++++++++++++++++++++++
+ public/fpdf_spatiand.h    |  102 +++
+ 4 files changed, 1483 insertions(+)
+ create mode 100644 fpdfsdk/fpdf_spatiand.cpp
+ create mode 100644 public/fpdf_spatiand.h
+
+diff --git a/BUILD.gn b/BUILD.gn
+index 6834a5e..ec675e1 100644
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -211,6 +211,7 @@ source_set("pdfium_public_headers_impl") {
+     "public/fpdf_save.h",
+     "public/fpdf_searchex.h",
+     "public/fpdf_signature.h",
++    "public/fpdf_spatiand.h",
+     "public/fpdf_structtree.h",
+     "public/fpdf_sysfontinfo.h",
+     "public/fpdf_text.h",
+diff --git a/fpdfsdk/BUILD.gn b/fpdfsdk/BUILD.gn
+index 4894bfa..a123136 100644
+--- a/fpdfsdk/BUILD.gn
++++ b/fpdfsdk/BUILD.gn
+@@ -53,6 +53,7 @@ source_set("fpdfsdk") {
+     "fpdf_save.cpp",
+     "fpdf_searchex.cpp",
+     "fpdf_signature.cpp",
++    "fpdf_spatiand.cpp",
+     "fpdf_structtree.cpp",
+     "fpdf_sysfontinfo.cpp",
+     "fpdf_text.cpp",
+diff --git a/fpdfsdk/fpdf_spatiand.cpp b/fpdfsdk/fpdf_spatiand.cpp
+new file mode 100644
+index 0000000..f1a9ca5
+--- /dev/null
++++ b/fpdfsdk/fpdf_spatiand.cpp
+@@ -0,0 +1,1379 @@
++// Copyright 2026 The PDFium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Spatiand: pages imported and deleted with their form fields and outline
++// items (public/fpdf_spatiand.h).
++
++#include "public/fpdf_spatiand.h"
++
++#include <stdint.h>
++
++#include <algorithm>
++#include <functional>
++#include <map>
++#include <numeric>
++#include <optional>
++#include <set>
++#include <utility>
++#include <vector>
++
++#include "core/fpdfapi/edit/cpdf_pageexporter.h"
++#include "core/fpdfapi/parser/cpdf_array.h"
++#include "core/fpdfapi/parser/cpdf_boolean.h"
++#include "core/fpdfapi/parser/cpdf_dictionary.h"
++#include "core/fpdfapi/parser/cpdf_document.h"
++#include "core/fpdfapi/parser/cpdf_name.h"
++#include "core/fpdfapi/parser/cpdf_null.h"
++#include "core/fpdfapi/parser/cpdf_number.h"
++#include "core/fpdfapi/parser/cpdf_object.h"
++#include "core/fpdfapi/parser/cpdf_reference.h"
++#include "core/fpdfapi/parser/cpdf_stream.h"
++#include "core/fpdfapi/parser/cpdf_string.h"
++#include "core/fpdfdoc/cpdf_action.h"
++#include "core/fpdfdoc/cpdf_dest.h"
++#include "core/fxcrt/bytestring.h"
++#include "core/fxcrt/retain_ptr.h"
++#include "core/fxcrt/span.h"
++#include "core/fxcrt/unowned_ptr.h"
++#include "core/fxcrt/widestring.h"
++#include "fpdfsdk/cpdfsdk_helpers.h"
++
++namespace {
++
++// How far a chain of fields, or of outline items, is followed: further is a
++// loop, or nothing a document holds.
++constexpr int kMaxDepth = 64;
++
++// The outline items a walk of the outline has met. An outline is a tree; an
++// item met again -- below itself, or below a second parent -- is a loop, and a
++// walk that followed it again would be as long as the tree it makes is big:
++// two items each with the first of them as their first item below them stand
++// for a tree of every depth, 2^64 items down to kMaxDepth. Each item is walked
++// once, where it is met first.
++using Reached = std::set<const CPDF_Dictionary*>;
++
++bool IsWidget(const CPDF_Dictionary* annot) {
++  return annot && annot->GetNameFor("Subtype") == "Widget";
++}
++
++// The index of `dict` in `array` (compared as the objects they are), if there.
++std::optional<size_t> IndexIn(const CPDF_Array* array,
++                              const CPDF_Dictionary* dict) {
++  if (!array || !dict) {
++    return std::nullopt;
++  }
++  for (size_t i = 0; i < array->size(); ++i) {
++    if (array->GetDirectObjectAt(i).Get() == dict) {
++      return i;
++    }
++  }
++  return std::nullopt;
++}
++
++// A field's type, as it is inherited.
++ByteString FieldType(const CPDF_Dictionary* field) {
++  RetainPtr<const CPDF_Dictionary> node(field);
++  for (int depth = 0; node && depth < kMaxDepth; ++depth) {
++    if (node->KeyExist("FT")) {
++      return node->GetNameFor("FT");
++    }
++    node = node->GetDictFor("Parent");
++  }
++  return ByteString();
++}
++
++// The page an outline item goes to (by its /Dest, or a GoTo action's), or
++// none.
++RetainPtr<const CPDF_Dictionary> ItemPage(CPDF_Document* doc,
++                                          const CPDF_Dictionary* item) {
++  RetainPtr<const CPDF_Array> array;
++  if (RetainPtr<const CPDF_Object> dest = item->GetDirectObjectFor("Dest")) {
++    array.Reset(CPDF_Dest::Create(doc, std::move(dest)).GetArray());
++  } else if (RetainPtr<const CPDF_Dictionary> action = item->GetDictFor("A")) {
++    CPDF_Action goto_action(std::move(action));
++    if (goto_action.GetType() == CPDF_Action::Type::kGoTo) {
++      array.Reset(goto_action.GetDest(doc).GetArray());
++    }
++  }
++  return array ? ToDictionary(array->GetDirectObjectAt(0)) : nullptr;
++}
++
++// The items directly below `parent` in an outline, in order.
++std::vector<RetainPtr<CPDF_Dictionary>> Children(CPDF_Dictionary* parent) {
++  std::vector<RetainPtr<CPDF_Dictionary>> children;
++  std::set<const CPDF_Dictionary*> seen;
++  for (RetainPtr<CPDF_Dictionary> item = parent->GetMutableDictFor("First");
++       item && seen.insert(item.Get()).second;
++       item = item->GetMutableDictFor("Next")) {
++    children.push_back(item);
++  }
++  return children;
++}
++
++std::vector<RetainPtr<const CPDF_Dictionary>> Children(
++    const CPDF_Dictionary* parent) {
++  std::vector<RetainPtr<const CPDF_Dictionary>> children;
++  std::set<const CPDF_Dictionary*> seen;
++  for (RetainPtr<const CPDF_Dictionary> item = parent->GetDictFor("First");
++       item && seen.insert(item.Get()).second;
++       item = item->GetDictFor("Next")) {
++    children.push_back(item);
++  }
++  return children;
++}
++
++// The items directly below `parent` that the walk has not met yet, met now --
++// all of them before any is walked below, so that an item met again below its
++// siblings stays where it is first in the outline.
++template <typename Dictionary>
++std::vector<RetainPtr<Dictionary>> NewChildren(Dictionary* parent,
++                                               Reached& reached) {
++  std::vector<RetainPtr<Dictionary>> children;
++  for (RetainPtr<Dictionary>& child : Children(parent)) {
++    if (reached.insert(child.Get()).second) {
++      children.push_back(std::move(child));
++    }
++  }
++  return children;
++}
++
++// Links `children` (indirect objects of `doc`) below `parent`, in order.
++void SetChildren(CPDF_Document* doc,
++                 CPDF_Dictionary* parent,
++                 const std::vector<RetainPtr<CPDF_Dictionary>>& children) {
++  if (children.empty()) {
++    parent->RemoveFor("First");
++    parent->RemoveFor("Last");
++    parent->RemoveFor("Count");
++    return;
++  }
++  parent->SetNewFor<CPDF_Reference>("First", doc,
++                                    children.front()->GetObjNum());
++  parent->SetNewFor<CPDF_Reference>("Last", doc, children.back()->GetObjNum());
++  for (size_t i = 0; i < children.size(); ++i) {
++    CPDF_Dictionary* item = children[i].Get();
++    if (parent->GetObjNum()) {
++      item->SetNewFor<CPDF_Reference>("Parent", doc, parent->GetObjNum());
++    } else {
++      // A parent written inline cannot be named.
++      item->RemoveFor("Parent");
++    }
++    if (i > 0) {
++      item->SetNewFor<CPDF_Reference>("Prev", doc,
++                                      children[i - 1]->GetObjNum());
++    } else {
++      item->RemoveFor("Prev");
++    }
++    if (i + 1 < children.size()) {
++      item->SetNewFor<CPDF_Reference>("Next", doc,
++                                      children[i + 1]->GetObjNum());
++    } else {
++      item->RemoveFor("Next");
++    }
++  }
++}
++
++// Sets each /Count below `item` from what is below it -- positive when the
++// item is open, negative when it is closed (as it was), none without items
++// below it -- and the outline root's to how many items show. Returns how many
++// items show below `item` when it is open.
++int Recount(CPDF_Dictionary* item, bool is_root, int depth, Reached& reached) {
++  int shown = 0;
++  if (depth < kMaxDepth) {
++    for (const RetainPtr<CPDF_Dictionary>& child : NewChildren(item, reached)) {
++      const bool open = child->GetIntegerFor("Count") > 0;
++      const int below =
++          Recount(child.Get(), /*is_root=*/false, depth + 1, reached);
++      shown += 1 + (open ? below : 0);
++    }
++  }
++  if (is_root) {
++    if (shown > 0) {
++      item->SetNewFor<CPDF_Number>("Count", shown);
++    } else {
++      item->RemoveFor("Count");
++    }
++  } else if (item->KeyExist("First")) {
++    const bool open = item->GetIntegerFor("Count") > 0;
++    item->SetNewFor<CPDF_Number>("Count", open ? shown : -shown);
++  } else {
++    item->RemoveFor("Count");
++  }
++  return shown;
++}
++
++// The counts of the outline below `root` set again.
++void RecountOutline(CPDF_Dictionary* root) {
++  Reached reached;
++  Recount(root, /*is_root=*/true, 0, reached);
++}
++
++// Copies objects of `src` into `dest`: each indirect object once, its copy
++// standing for it from then on; a page as the page it was imported as, or not
++// at all when it was not imported.
++class Copier {
++ public:
++  Copier(CPDF_Document* dest, CPDF_Document* src) : dest_(dest), src_(src) {}
++
++  CPDF_Document* dest() const { return dest_.get(); }
++  CPDF_Document* src() const { return src_.get(); }
++
++  void Map(uint32_t src_objnum, uint32_t dest_objnum) {
++    if (src_objnum && dest_objnum) {
++      map_[src_objnum] = dest_objnum;
++    }
++  }
++
++  uint32_t Mapped(uint32_t src_objnum) const {
++    auto it = map_.find(src_objnum);
++    return it != map_.end() ? it->second : 0;
++  }
++
++  // The object of `dest_` that stands for object `src_objnum` of `src_`: the
++  // one mapped to it, or its copy, made now. 0 for a page that was not
++  // imported, the page tree, or an object that is not there.
++  uint32_t CopyIndirect(uint32_t src_objnum) {
++    if (const uint32_t mapped = Mapped(src_objnum)) {
++      return mapped;
++    }
++    RetainPtr<const CPDF_Object> obj =
++        src_->GetOrParseIndirectObject(src_objnum);
++    if (!obj) {
++      return 0;
++    }
++    if (const CPDF_Dictionary* dict = obj->AsDictionary()) {
++      const ByteString type = dict->GetNameFor("Type");
++      if (type == "Page" || type == "Pages") {
++        return 0;
++      }
++    }
++    RetainPtr<CPDF_Object> copy = obj->Clone();
++    const uint32_t objnum = dest_->AddIndirectObject(copy);
++    map_[src_objnum] = objnum;
++    Remap(copy.Get());
++    return objnum;
++  }
++
++  // A copy of `obj` (of `src_`) for `dest_`, or none when it is a reference
++  // to nothing there.
++  RetainPtr<CPDF_Object> CopyDirect(const CPDF_Object* obj) {
++    if (!obj) {
++      return nullptr;
++    }
++    if (const CPDF_Reference* ref = obj->AsReference()) {
++      const uint32_t objnum = CopyIndirect(ref->GetRefObjNum());
++      return objnum ? pdfium::MakeRetain<CPDF_Reference>(dest_.get(), objnum)
++                    : nullptr;
++    }
++    RetainPtr<CPDF_Object> copy = obj->Clone();
++    Remap(copy.Get());
++    return copy;
++  }
++
++  // A copy of the dictionary `src_dict` without `left_out`, as an indirect
++  // object of `dest_` standing for it.
++  RetainPtr<CPDF_Dictionary> CopyNode(
++      const CPDF_Dictionary* src_dict,
++      std::initializer_list<ByteStringView> left_out) {
++    RetainPtr<CPDF_Dictionary> copy = ToDictionary(src_dict->Clone());
++    for (ByteStringView key : left_out) {
++      copy->RemoveFor(key);
++    }
++    const uint32_t objnum = dest_->AddIndirectObject(copy);
++    Map(src_dict->GetObjNum(), objnum);
++    Remap(copy.Get());
++    return copy;
++  }
++
++ private:
++  // Makes the references in `obj`, a copy of something of `src_`, `dest_`'s:
++  // one that stands for nothing there is left out of a dictionary, and made
++  // null in an array (whose places count). Returns false for a reference that
++  // stands for nothing.
++  bool Remap(CPDF_Object* obj) {
++    switch (obj->GetType()) {
++      case CPDF_Object::kReference: {
++        CPDF_Reference* ref = obj->AsMutableReference();
++        const uint32_t objnum = CopyIndirect(ref->GetRefObjNum());
++        if (!objnum) {
++          return false;
++        }
++        ref->SetRef(dest_.get(), objnum);
++        return true;
++      }
++      case CPDF_Object::kDictionary: {
++        CPDF_Dictionary* dict = obj->AsMutableDictionary();
++        std::vector<ByteString> gone;
++        {
++          CPDF_DictionaryLocker locker(dict);
++          for (const auto& it : locker) {
++            if (!Remap(it.second.Get())) {
++              gone.push_back(it.first);
++            }
++          }
++        }
++        for (const ByteString& key : gone) {
++          dict->RemoveFor(key.AsStringView());
++        }
++        return true;
++      }
++      case CPDF_Object::kArray: {
++        CPDF_Array* array = obj->AsMutableArray();
++        for (size_t i = 0; i < array->size(); ++i) {
++          if (!Remap(array->GetMutableObjectAt(i).Get())) {
++            array->SetNewAt<CPDF_Null>(i);
++          }
++        }
++        return true;
++      }
++      case CPDF_Object::kStream:
++        return Remap(obj->AsMutableStream()->GetMutableDict().Get());
++      default:
++        return true;
++    }
++  }
++
++  UnownedPtr<CPDF_Document> const dest_;
++  UnownedPtr<CPDF_Document> const src_;
++  // Object numbers of `src_` and the objects of `dest_` that stand for them.
++  std::map<uint32_t, uint32_t> map_;
++};
++
++// The AcroForm of `doc`, made when there is none and `create`.
++RetainPtr<CPDF_Dictionary> Form(CPDF_Document* doc, bool create) {
++  RetainPtr<CPDF_Dictionary> root = doc->GetMutableRoot();
++  if (!root) {
++    return nullptr;
++  }
++  RetainPtr<CPDF_Dictionary> form = root->GetMutableDictFor("AcroForm");
++  if (!form && create) {
++    form = doc->NewIndirect<CPDF_Dictionary>();
++    form->SetNewFor<CPDF_Array>("Fields");
++    root->SetNewFor<CPDF_Reference>("AcroForm", doc, form->GetObjNum());
++  }
++  return form;
++}
++
++bool SameFont(const CPDF_Dictionary* a, const CPDF_Dictionary* b) {
++  return a && b && a->GetNameFor("Subtype") == b->GetNameFor("Subtype") &&
++         a->GetNameFor("BaseFont") == b->GetNameFor("BaseFont") &&
++         a->GetNameFor("Encoding") == b->GetNameFor("Encoding");
++}
++
++bool EndsName(char c) {
++  switch (c) {
++    case ' ':
++    case '\t':
++    case '\r':
++    case '\n':
++    case '\f':
++    case '/':
++    case '[':
++    case ']':
++    case '(':
++    case ')':
++    case '<':
++    case '>':
++    case '{':
++    case '}':
++    case '%':
++      return true;
++    default:
++      return false;
++  }
++}
++
++// `da`, a default appearance string, with the fonts `renamed` named anew.
++ByteString RenameFonts(const ByteString& da,
++                       const std::map<ByteString, ByteString>& renamed) {
++  ByteString out;
++  size_t i = 0;
++  const size_t n = da.GetLength();
++  while (i < n) {
++    if (da[i] != '/') {
++      out += da[i++];
++      continue;
++    }
++    size_t end = i + 1;
++    while (end < n && !EndsName(da[end])) {
++      ++end;
++    }
++    const ByteString name = da.Substr(i + 1, end - i - 1);
++    auto it = renamed.find(name);
++    out += '/';
++    out += it != renamed.end() ? it->second : name;
++    i = end;
++  }
++  return out;
++}
++
++// The form fields of imported widgets, put into the destination's AcroForm.
++class FieldMerger {
++ public:
++  FieldMerger(Copier* copier, bool join) : copier_(copier), join_(join) {}
++
++  // `src_widget` of the source was imported as `dest_widget`.
++  void AddWidget(const CPDF_Dictionary* src_widget,
++                 RetainPtr<CPDF_Dictionary> dest_widget) {
++    dest_of_[src_widget] = dest_widget;
++    widgets_.push_back(dest_widget);
++    if (join_) {
++      Join(src_widget, std::move(dest_widget));
++    } else {
++      Add(src_widget, std::move(dest_widget));
++    }
++  }
++
++  // Puts the fields into the destination's AcroForm, with what of the
++  // source's form they need.
++  void Finish() {
++    if (roots_.empty() && attached_.empty()) {
++      return;
++    }
++    CPDF_Document* dest = copier_->dest();
++    RetainPtr<CPDF_Dictionary> form = Form(dest, /*create=*/true);
++    RetainPtr<const CPDF_Dictionary> src_form =
++        copier_->src()->GetRoot()->GetDictFor("AcroForm");
++
++    // Each copied field's kids in the source's order -- those that came.
++    for (const RetainPtr<const CPDF_Dictionary>& field : copied_) {
++      SetKids(field.Get(), dest_of_[field.Get()].Get());
++    }
++
++    // The default resources, and the fonts that came in under names of their
++    // own written into the default appearances that name them.
++    std::map<ByteString, ByteString> renamed;
++    if (src_form) {
++      MergeResources(form.Get(), src_form.Get(), renamed);
++    }
++    if (!renamed.empty()) {
++      for (const RetainPtr<const CPDF_Dictionary>& field : copied_) {
++        RenameIn(dest_of_[field.Get()].Get(), renamed);
++      }
++      for (const RetainPtr<CPDF_Dictionary>& widget : widgets_) {
++        RenameIn(widget.Get(), renamed);
++      }
++    }
++
++    // The new top-level fields, in the source's order, named apart from the
++    // destination's own.
++    RetainPtr<CPDF_Array> fields = form->GetOrCreateArrayFor("Fields");
++    std::set<WideString> names;
++    for (size_t i = 0; i < fields->size(); ++i) {
++      if (RetainPtr<const CPDF_Dictionary> field = fields->GetDictAt(i)) {
++        names.insert(field->GetUnicodeTextFor("T"));
++      }
++    }
++    RetainPtr<const CPDF_Array> src_fields =
++        src_form ? src_form->GetArrayFor("Fields") : nullptr;
++    std::stable_sort(
++        roots_.begin(), roots_.end(),
++        [&src_fields](const RetainPtr<const CPDF_Dictionary>& a,
++                      const RetainPtr<const CPDF_Dictionary>& b) {
++          return IndexIn(src_fields.Get(), a.Get()).value_or(SIZE_MAX) <
++                 IndexIn(src_fields.Get(), b.Get()).value_or(SIZE_MAX);
++        });
++    std::set<WideString> src_names;
++    for (const RetainPtr<const CPDF_Dictionary>& root : roots_) {
++      src_names.insert(root->GetUnicodeTextFor("T"));
++    }
++    std::map<WideString, WideString> new_names;
++    const ByteString src_da =
++        src_form ? src_form->GetByteStringFor("DA") : ByteString();
++    const bool other_da =
++        src_form && src_form->KeyExist("DA") &&
++        (!form->KeyExist("DA") || form->GetByteStringFor("DA") != src_da);
++    const bool other_q =
++        src_form && src_form->KeyExist("Q") &&
++        form->GetIntegerFor("Q") != src_form->GetIntegerFor("Q");
++    for (const RetainPtr<const CPDF_Dictionary>& src_root : roots_) {
++      RetainPtr<CPDF_Dictionary> root = dest_of_[src_root.Get()];
++      if (!root || !root->GetObjNum() || IndexIn(fields.Get(), root.Get())) {
++        continue;
++      }
++      if (root->KeyExist("T")) {
++        const WideString name = root->GetUnicodeTextFor("T");
++        auto known = new_names.find(name);
++        if (known != new_names.end()) {
++          if (known->second != name) {
++            root->SetNewFor<CPDF_String>("T", known->second.AsStringView());
++          }
++        } else if (!join_ && names.contains(name)) {
++          WideString fresh;
++          for (int n = 2;; ++n) {
++            fresh = name;
++            fresh += L"_";
++            fresh += WideString::FormatInteger(n);
++            if (!names.contains(fresh) && !src_names.contains(fresh)) {
++              break;
++            }
++          }
++          root->SetNewFor<CPDF_String>("T", fresh.AsStringView());
++          new_names[name] = fresh;
++          names.insert(fresh);
++        } else {
++          new_names[name] = name;
++          names.insert(name);
++        }
++      }
++      // What it inherited from the source's form.
++      if (other_da && !root->KeyExist("DA")) {
++        root->SetNewFor<CPDF_String>("DA", RenameFonts(src_da, renamed));
++      }
++      if (other_q && !root->KeyExist("Q")) {
++        root->SetNewFor<CPDF_Number>("Q", src_form->GetIntegerFor("Q"));
++      }
++      if (join_) {
++        // Put back where it was among them.
++        const size_t at = std::min(
++            IndexIn(src_fields.Get(), src_root.Get()).value_or(fields->size()),
++            fields->size());
++        fields->InsertNewAt<CPDF_Reference>(at, dest, root->GetObjNum());
++      } else {
++        fields->AppendNew<CPDF_Reference>(dest, root->GetObjNum());
++      }
++    }
++
++    if (!src_form) {
++      return;
++    }
++    // The calculation order of the fields that came.
++    if (RetainPtr<const CPDF_Array> src_order = src_form->GetArrayFor("CO")) {
++      for (size_t i = 0; i < src_order->size(); ++i) {
++        RetainPtr<const CPDF_Dictionary> field = src_order->GetDictAt(i);
++        auto it = field ? dest_of_.find(field.Get()) : dest_of_.end();
++        if (it == dest_of_.end() || !it->second->GetObjNum()) {
++          continue;
++        }
++        RetainPtr<CPDF_Array> order = form->GetOrCreateArrayFor("CO");
++        if (!IndexIn(order.Get(), it->second.Get())) {
++          order->AppendNew<CPDF_Reference>(dest, it->second->GetObjNum());
++        }
++      }
++    }
++    if (src_form->GetBooleanFor("NeedAppearances", false)) {
++      form->SetNewFor<CPDF_Boolean>("NeedAppearances", true);
++    }
++    if (const int flags = src_form->GetIntegerFor("SigFlags")) {
++      form->SetNewFor<CPDF_Number>("SigFlags",
++                                   form->GetIntegerFor("SigFlags") | flags);
++    }
++  }
++
++ private:
++  // The fields above `widget`, nearest first.
++  static std::vector<const CPDF_Dictionary*> Ancestors(
++      const CPDF_Dictionary* widget) {
++    // The fields are the source's indirect objects, which it holds.
++    std::vector<const CPDF_Dictionary*> chain;
++    std::set<const CPDF_Dictionary*> seen = {widget};
++    for (RetainPtr<const CPDF_Dictionary> field = widget->GetDictFor("Parent");
++         field && seen.insert(field.Get()).second &&
++         chain.size() < static_cast<size_t>(kMaxDepth);
++         field = field->GetDictFor("Parent")) {
++      chain.push_back(field.Get());
++    }
++    return chain;
++  }
++
++  // Whether the source's form counts `field` among its fields at the top.
++  bool IsSourceRoot(const CPDF_Dictionary* field) const {
++    RetainPtr<const CPDF_Dictionary> src_form =
++        copier_->src()->GetRoot()->GetDictFor("AcroForm");
++    return field->KeyExist("T") || field->KeyExist("FT") ||
++           (src_form && IndexIn(src_form->GetArrayFor("Fields").Get(), field));
++  }
++
++  void SetParent(CPDF_Dictionary* child, const CPDF_Dictionary* parent) {
++    child->SetNewFor<CPDF_Reference>("Parent", copier_->dest(),
++                                     parent->GetObjNum());
++  }
++
++  // Each field above the widget copied, up to one copied already or the top.
++  void Add(const CPDF_Dictionary* src_widget,
++           RetainPtr<CPDF_Dictionary> dest_widget) {
++    const CPDF_Dictionary* child = src_widget;
++    RetainPtr<CPDF_Dictionary> child_dest = std::move(dest_widget);
++    for (const CPDF_Dictionary* field : Ancestors(src_widget)) {
++      auto it = dest_of_.find(field);
++      if (it != dest_of_.end()) {
++        SetParent(child_dest.Get(), it->second.Get());
++        return;
++      }
++      RetainPtr<CPDF_Dictionary> copy = Copy(field);
++      SetParent(child_dest.Get(), copy.Get());
++      child = field;
++      child_dest = std::move(copy);
++    }
++    if (child != src_widget || IsSourceRoot(src_widget)) {
++      roots_.emplace_back(child);
++    }
++  }
++
++  // The widget's fields found in the destination by name, from the top down,
++  // and what is not there copied and put in where it was.
++  void Join(const CPDF_Dictionary* src_widget,
++            RetainPtr<CPDF_Dictionary> dest_widget) {
++    std::vector<const CPDF_Dictionary*> chain = Ancestors(src_widget);
++    std::reverse(chain.begin(), chain.end());
++    const bool widget_is_field = src_widget->KeyExist("T") ||
++                                 (chain.empty() && IsSourceRoot(src_widget));
++    if (widget_is_field) {
++      chain.push_back(src_widget);
++    }
++    RetainPtr<CPDF_Dictionary> dest_parent;  // None: the form's top.
++    const CPDF_Dictionary* src_parent = nullptr;
++    for (size_t level = 0; level < chain.size(); ++level) {
++      const CPDF_Dictionary* node = chain[level];
++      RetainPtr<CPDF_Dictionary> found;
++      if (auto it = dest_of_.find(node);
++          it != dest_of_.end() && node != src_widget) {
++        found = it->second;
++      } else if (node != src_widget && node->KeyExist("T")) {
++        found = Find(dest_parent.Get(), node->GetUnicodeTextFor("T"));
++        if (found) {
++          dest_of_[node] = found;
++        }
++      }
++      if (found) {
++        dest_parent = std::move(found);
++        src_parent = node;
++        continue;
++      }
++      // From here down the fields are the source's alone: copied, the top of
++      // them put in at this level.
++      RetainPtr<CPDF_Dictionary> top =
++          node == src_widget ? dest_widget : Copy(node);
++      RetainPtr<CPDF_Dictionary> above = top;
++      for (size_t below = level + 1; below < chain.size(); ++below) {
++        RetainPtr<CPDF_Dictionary> copy =
++            chain[below] == src_widget ? dest_widget : Copy(chain[below]);
++        SetParent(copy.Get(), above.Get());
++        above = std::move(copy);
++      }
++      if (!widget_is_field) {
++        SetParent(dest_widget.Get(), above.Get());
++      }
++      if (node == src_widget && node->KeyExist("T") &&
++          Find(dest_parent.Get(), node->GetUnicodeTextFor("T"))) {
++        // A field of the same name is there, and a widget cannot join a field
++        // that is its own widget: it stays apart, under a name of its own.
++        Rename(dest_parent.Get(), top.Get());
++      }
++      Attach(dest_parent, src_parent, node, top);
++      return;
++    }
++    // Every field is there: the widget joins the one it belongs to.
++    if (dest_parent && !widget_is_field) {
++      Attach(dest_parent, src_parent, src_widget, dest_widget);
++    }
++  }
++
++  // A copy of the source's field `field`, its kids set at the end.
++  RetainPtr<CPDF_Dictionary> Copy(const CPDF_Dictionary* field) {
++    RetainPtr<CPDF_Dictionary> copy =
++        copier_->CopyNode(field, {"Parent", "Kids"});
++    dest_of_[field] = copy;
++    copied_.emplace_back(field);
++    copies_.insert(copy.Get());
++    return copy;
++  }
++
++  // The field named `name` directly below `parent`, or at the form's top.
++  RetainPtr<CPDF_Dictionary> Find(CPDF_Dictionary* parent,
++                                  const WideString& name) {
++    RetainPtr<CPDF_Array> level;
++    if (parent) {
++      level = parent->GetMutableArrayFor("Kids");
++    } else if (RetainPtr<CPDF_Dictionary> form =
++                   Form(copier_->dest(), /*create=*/false)) {
++      level = form->GetMutableArrayFor("Fields");
++    }
++    for (size_t i = 0; level && i < level->size(); ++i) {
++      RetainPtr<CPDF_Dictionary> field = level->GetMutableDictAt(i);
++      if (field && field->KeyExist("T") &&
++          field->GetUnicodeTextFor("T") == name) {
++        return field;
++      }
++    }
++    return nullptr;
++  }
++
++  void Rename(CPDF_Dictionary* parent, CPDF_Dictionary* field) {
++    const WideString name = field->GetUnicodeTextFor("T");
++    for (int n = 2;; ++n) {
++      WideString fresh = name;
++      fresh += L"_";
++      fresh += WideString::FormatInteger(n);
++      if (!Find(parent, fresh)) {
++        field->SetNewFor<CPDF_String>("T", fresh.AsStringView());
++        return;
++      }
++    }
++  }
++
++  // Puts `dest_child` (standing for `src_child`) below `dest_parent` -- or at
++  // the form's top when there is none -- where `src_child` was below
++  // `src_parent`, and its entry in a button field's /Opt with it.
++  void Attach(RetainPtr<CPDF_Dictionary> dest_parent,
++              const CPDF_Dictionary* src_parent,
++              const CPDF_Dictionary* src_child,
++              RetainPtr<CPDF_Dictionary> dest_child) {
++    CPDF_Document* dest = copier_->dest();
++    if (!dest_parent) {
++      // At the form's top: put in by Finish(), in the source's order.
++      roots_.emplace_back(src_child);
++      return;
++    }
++    SetParent(dest_child.Get(), dest_parent.Get());
++    if (copies_.contains(dest_parent.Get())) {
++      // A copy's kids are set by Finish(), in the source's order.
++      return;
++    }
++    RetainPtr<CPDF_Array> kids = dest_parent->GetOrCreateArrayFor("Kids");
++    if (IndexIn(kids.Get(), dest_child.Get())) {
++      return;
++    }
++    RetainPtr<const CPDF_Array> src_kids =
++        src_parent ? src_parent->GetArrayFor("Kids") : nullptr;
++    const size_t src_index =
++        IndexIn(src_kids.Get(), src_child).value_or(kids->size());
++    const size_t at = std::min(src_index, kids->size());
++    kids->InsertNewAt<CPDF_Reference>(at, dest, dest_child->GetObjNum());
++    attached_.push_back(dest_child);
++    RetainPtr<CPDF_Array> opt = dest_parent->GetMutableArrayFor("Opt");
++    RetainPtr<const CPDF_Array> src_opt =
++        src_parent ? src_parent->GetArrayFor("Opt") : nullptr;
++    if (FieldType(dest_parent.Get()) == "Btn" && opt && src_opt &&
++        src_index < src_opt->size() && at <= opt->size()) {
++      if (RetainPtr<CPDF_Object> entry =
++              copier_->CopyDirect(src_opt->GetObjectAt(src_index).Get())) {
++        opt->InsertAt(at, std::move(entry));
++      }
++    }
++  }
++
++  // The kids of the copy of `field`: the copies of its kids that came, in its
++  // order; a button field's /Opt kept to theirs.
++  void SetKids(const CPDF_Dictionary* field, CPDF_Dictionary* copy) {
++    CPDF_Document* dest = copier_->dest();
++    RetainPtr<const CPDF_Array> src_kids = field->GetArrayFor("Kids");
++    RetainPtr<CPDF_Array> kids = dest->New<CPDF_Array>();
++    std::vector<size_t> came;
++    for (size_t i = 0; src_kids && i < src_kids->size(); ++i) {
++      RetainPtr<const CPDF_Dictionary> kid = src_kids->GetDictAt(i);
++      auto it = kid ? dest_of_.find(kid.Get()) : dest_of_.end();
++      if (it == dest_of_.end() || !it->second->GetObjNum() ||
++          IndexIn(kids.Get(), it->second.Get())) {
++        continue;
++      }
++      kids->AppendNew<CPDF_Reference>(dest, it->second->GetObjNum());
++      came.push_back(i);
++    }
++    copy->SetFor("Kids", kids);
++    RetainPtr<const CPDF_Array> src_opt = field->GetArrayFor("Opt");
++    if (src_opt && src_kids && FieldType(field) == "Btn" &&
++        src_opt->size() == src_kids->size() && came.size() < src_kids->size()) {
++      RetainPtr<CPDF_Array> opt = dest->New<CPDF_Array>();
++      for (size_t i : came) {
++        if (RetainPtr<CPDF_Object> entry =
++                copier_->CopyDirect(src_opt->GetObjectAt(i).Get())) {
++          opt->Append(std::move(entry));
++        }
++      }
++      copy->SetFor("Opt", opt);
++    }
++  }
++
++  // The source's default resources added to the destination form's: what it
++  // has not, as it is; a font under a name the destination has for another
++  // font, under a name of its own (`renamed`).
++  void MergeResources(CPDF_Dictionary* form,
++                      const CPDF_Dictionary* src_form,
++                      std::map<ByteString, ByteString>& renamed) {
++    RetainPtr<const CPDF_Dictionary> src_dr = src_form->GetDictFor("DR");
++    if (!src_dr) {
++      return;
++    }
++    RetainPtr<CPDF_Dictionary> dr = form->GetOrCreateDictFor("DR");
++    CPDF_DictionaryLocker categories(src_dr);
++    for (const auto& [category, value] : categories) {
++      RetainPtr<const CPDF_Dictionary> src_items =
++          ToDictionary(value->GetDirect());
++      if (!src_items) {
++        continue;
++      }
++      RetainPtr<CPDF_Dictionary> items =
++          dr->GetOrCreateDictFor(category.AsStringView());
++      CPDF_DictionaryLocker locker(src_items);
++      for (const auto& [name, resource] : locker) {
++        if (!items->KeyExist(name.AsStringView())) {
++          if (RetainPtr<CPDF_Object> copy =
++                  copier_->CopyDirect(resource.Get())) {
++            items->SetFor(name, std::move(copy));
++          }
++          continue;
++        }
++        if (category != "Font" ||
++            SameFont(items->GetDictFor(name.AsStringView()).Get(),
++                     ToDictionary(resource->GetDirect()).Get())) {
++          continue;
++        }
++        ByteString fresh;
++        for (int n = 2;; ++n) {
++          fresh = name;
++          fresh += "_";
++          fresh += ByteString::FormatInteger(n);
++          if (!items->KeyExist(fresh.AsStringView())) {
++            break;
++          }
++        }
++        if (RetainPtr<CPDF_Object> copy = copier_->CopyDirect(resource.Get())) {
++          items->SetFor(fresh, std::move(copy));
++          renamed[name] = fresh;
++        }
++      }
++    }
++  }
++
++  static void RenameIn(CPDF_Dictionary* dict,
++                       const std::map<ByteString, ByteString>& renamed) {
++    if (dict->KeyExist("DA")) {
++      dict->SetNewFor<CPDF_String>(
++          "DA", RenameFonts(dict->GetByteStringFor("DA"), renamed));
++    }
++  }
++
++  UnownedPtr<Copier> const copier_;
++  const bool join_;
++  // The source's widgets and fields that came, and what stands for each in the
++  // destination (a copy, or a field of the destination's own joined).
++  std::map<const CPDF_Dictionary*, RetainPtr<CPDF_Dictionary>> dest_of_;
++  // The imported widgets.
++  std::vector<RetainPtr<CPDF_Dictionary>> widgets_;
++  // The source's fields that were copied, in the order they were, and their
++  // copies.
++  std::vector<RetainPtr<const CPDF_Dictionary>> copied_;
++  std::set<const CPDF_Dictionary*> copies_;
++  // The source's fields whose copies go at the destination form's top.
++  std::vector<RetainPtr<const CPDF_Dictionary>> roots_;
++  // What was put below fields of the destination's own.
++  std::vector<RetainPtr<CPDF_Dictionary>> attached_;
++};
++
++// The source's outline items, below `src_parent`, copied below `parent`: each
++// one's destination made the page `page_for` gives for the page it went to,
++// left out when it gives none.
++void CopyItems(Copier* copier,
++               const std::function<uint32_t(int)>& page_for,
++               const CPDF_Dictionary* src_parent,
++               CPDF_Dictionary* parent,
++               int depth,
++               Reached& reached) {
++  CPDF_Document* dest = copier->dest();
++  CPDF_Document* src = copier->src();
++  std::vector<RetainPtr<CPDF_Dictionary>> items;
++  for (const RetainPtr<const CPDF_Dictionary>& src_item :
++       NewChildren(src_parent, reached)) {
++    RetainPtr<CPDF_Dictionary> item = dest->NewIndirect<CPDF_Dictionary>();
++    if (RetainPtr<const CPDF_Object> title =
++            src_item->GetDirectObjectFor("Title")) {
++      item->SetFor("Title", title->Clone());
++    } else {
++      item->SetNewFor<CPDF_String>("Title", ByteString());
++    }
++    for (const char* key : {"C", "F"}) {
++      if (RetainPtr<CPDF_Object> copy =
++              copier->CopyDirect(src_item->GetDirectObjectFor(key).Get())) {
++        item->SetFor(key, std::move(copy));
++      }
++    }
++    // Where it goes.
++    RetainPtr<const CPDF_Array> array;
++    RetainPtr<const CPDF_Dictionary> action = src_item->GetDictFor("A");
++    if (RetainPtr<const CPDF_Object> d = src_item->GetDirectObjectFor("Dest")) {
++      array.Reset(CPDF_Dest::Create(src, std::move(d)).GetArray());
++    } else if (action &&
++               CPDF_Action(action).GetType() == CPDF_Action::Type::kGoTo) {
++      array.Reset(CPDF_Action(action).GetDest(src).GetArray());
++    } else if (action) {
++      if (RetainPtr<CPDF_Object> copy = copier->CopyDirect(action.Get())) {
++        item->SetFor("A", std::move(copy));
++      }
++    }
++    const uint32_t page = array && !array->IsEmpty()
++                              ? page_for(CPDF_Dest(array).GetDestPageIndex(src))
++                              : 0;
++    if (page) {
++      RetainPtr<CPDF_Array> to = item->SetNewFor<CPDF_Array>("Dest");
++      to->AppendNew<CPDF_Reference>(dest, page);
++      for (size_t i = 1; i < array->size(); ++i) {
++        RetainPtr<CPDF_Object> param =
++            copier->CopyDirect(array->GetObjectAt(i).Get());
++        if (param) {
++          to->Append(std::move(param));
++        } else {
++          to->AppendNew<CPDF_Null>();
++        }
++      }
++    }
++    // Open or closed, as it was; its count is set later.
++    if (depth < kMaxDepth && src_item->KeyExist("First")) {
++      item->SetNewFor<CPDF_Number>(
++          "Count", src_item->GetIntegerFor("Count") > 0 ? 1 : -1);
++      CopyItems(copier, page_for, src_item.Get(), item.Get(), depth + 1,
++                reached);
++    }
++    items.push_back(std::move(item));
++  }
++  SetChildren(dest, parent, items);
++}
++
++// The outline's root in `doc`, made when there is none.
++RetainPtr<CPDF_Dictionary> OutlineRoot(CPDF_Document* doc) {
++  RetainPtr<CPDF_Dictionary> root = doc->GetMutableRoot();
++  RetainPtr<CPDF_Dictionary> outlines = root->GetMutableDictFor("Outlines");
++  if (!outlines || !outlines->GetObjNum()) {
++    RetainPtr<CPDF_Dictionary> made = doc->NewIndirect<CPDF_Dictionary>();
++    made->SetNewFor<CPDF_Name>("Type", "Outlines");
++    if (outlines) {
++      // An outline written inline in the catalog, which it cannot be a parent
++      // as: its items moved to one of its own.
++      std::vector<RetainPtr<CPDF_Dictionary>> items = Children(outlines.Get());
++      SetChildren(doc, made.Get(), items);
++    }
++    root->SetNewFor<CPDF_Reference>("Outlines", doc, made->GetObjNum());
++    outlines = std::move(made);
++  }
++  return outlines;
++}
++
++// The source's outline under one new item titled `title`, among the
++// destination's top-level items in page order, going to `first_page`.
++void AddOutlineUnder(Copier* copier,
++                     const WideString& title,
++                     uint32_t first_page) {
++  CPDF_Document* dest = copier->dest();
++  CPDF_Document* src = copier->src();
++  RetainPtr<const CPDF_Dictionary> src_root =
++      src->GetRoot()->GetDictFor("Outlines");
++  if (!src_root || !src_root->GetDictFor("First")) {
++    return;
++  }
++  RetainPtr<CPDF_Dictionary> root = OutlineRoot(dest);
++  RetainPtr<CPDF_Dictionary> item = dest->NewIndirect<CPDF_Dictionary>();
++  item->SetNewFor<CPDF_String>("Title", title.AsStringView());
++  RetainPtr<CPDF_Array> to = item->SetNewFor<CPDF_Array>("Dest");
++  to->AppendNew<CPDF_Reference>(dest, first_page);
++  to->AppendNew<CPDF_Name>("XYZ");
++  to->AppendNew<CPDF_Null>();
++  to->AppendNew<CPDF_Null>();
++  to->AppendNew<CPDF_Null>();
++  item->SetNewFor<CPDF_Number>("Count", -1);  // Closed.
++  Reached reached;
++  CopyItems(
++      copier,
++      [copier](int index) -> uint32_t {
++        RetainPtr<const CPDF_Dictionary> page =
++            copier->src()->GetPageDictionary(index);
++        return page ? copier->Mapped(page->GetObjNum()) : 0;
++      },
++      src_root.Get(), item.Get(), 0, reached);
++
++  // Before the first top-level item that goes to a page after it.
++  const int first_index = dest->GetPageIndex(first_page);
++  std::vector<RetainPtr<CPDF_Dictionary>> items = Children(root.Get());
++  size_t at = items.size();
++  for (size_t i = 0; i < items.size(); ++i) {
++    RetainPtr<const CPDF_Dictionary> page = ItemPage(dest, items[i].Get());
++    if (page && page->GetObjNum() &&
++        dest->GetPageIndex(page->GetObjNum()) > first_index) {
++      at = i;
++      break;
++    }
++  }
++  items.insert(items.begin() + at, item);
++  SetChildren(dest, root.Get(), items);
++  RecountOutline(root.Get());
++}
++
++// The destination's outline replaced by the source's, by page index.
++void ReplaceOutline(Copier* copier) {
++  CPDF_Document* dest = copier->dest();
++  RetainPtr<CPDF_Dictionary> catalog = dest->GetMutableRoot();
++  RetainPtr<const CPDF_Dictionary> src_root =
++      copier->src()->GetRoot()->GetDictFor("Outlines");
++  if (!src_root || !src_root->GetDictFor("First")) {
++    catalog->RemoveFor("Outlines");
++    return;
++  }
++  RetainPtr<CPDF_Dictionary> root = dest->NewIndirect<CPDF_Dictionary>();
++  root->SetNewFor<CPDF_Name>("Type", "Outlines");
++  Reached reached;
++  CopyItems(
++      copier,
++      [dest](int index) -> uint32_t {
++        RetainPtr<const CPDF_Dictionary> page =
++            index >= 0 ? dest->GetPageDictionary(index) : nullptr;
++        return page ? page->GetObjNum() : 0;
++      },
++      src_root.Get(), root.Get(), 0, reached);
++  catalog->SetNewFor<CPDF_Reference>("Outlines", dest, root->GetObjNum());
++  RecountOutline(root.Get());
++}
++
++// What the page exporter copied with `page` (the objects numbered above
++// `before`, which it made) and could not make the destination's: a /Parent,
++// /Prev or /First it leaves naming an object of the source (to be set again,
++// or nothing). Taken out, before anything follows it into the source once that
++// is closed.
++void TakeOutSourceLinks(CPDF_Dictionary* page, uint32_t before) {
++  std::vector<RetainPtr<CPDF_Object>> todo;
++  {
++    CPDF_DictionaryLocker locker(page);
++    for (const auto& it : locker) {
++      if (it.first != "Parent") {
++        todo.push_back(it.second);
++      }
++    }
++  }
++  std::set<const CPDF_Object*> seen;
++  while (!todo.empty()) {
++    RetainPtr<CPDF_Object> obj = std::move(todo.back());
++    todo.pop_back();
++    if (!obj || !seen.insert(obj.Get()).second) {
++      continue;
++    }
++    switch (obj->GetType()) {
++      case CPDF_Object::kReference:
++        if (obj->AsReference()->GetRefObjNum() > before) {
++          todo.push_back(obj->GetMutableDirect());
++        }
++        break;
++      case CPDF_Object::kDictionary: {
++        CPDF_Dictionary* dict = obj->AsMutableDictionary();
++        // A page reached again (an annotation's /P) is the destination's: its
++        // /Parent is the page tree's, set as it was put in.
++        const ByteString type = dict->GetNameFor("Type");
++        const bool in_page_tree = type == "Page" || type == "Pages";
++        std::vector<ByteString> gone;
++        {
++          CPDF_DictionaryLocker locker(dict);
++          for (const auto& it : locker) {
++            const bool link = it.first == "Parent" || it.first == "Prev" ||
++                              it.first == "First";
++            if (link && in_page_tree) {
++              continue;
++            }
++            if (link && it.second->IsReference()) {
++              gone.push_back(it.first);
++            } else {
++              todo.push_back(it.second);
++            }
++          }
++        }
++        for (const ByteString& key : gone) {
++          dict->RemoveFor(key.AsStringView());
++        }
++        break;
++      }
++      case CPDF_Object::kArray: {
++        CPDF_Array* array = obj->AsMutableArray();
++        for (size_t i = 0; i < array->size(); ++i) {
++          todo.push_back(array->GetMutableObjectAt(i));
++        }
++        break;
++      }
++      case CPDF_Object::kStream:
++        todo.push_back(obj->AsMutableStream()->GetMutableDict());
++        break;
++      default:
++        break;
++    }
++  }
++}
++
++// Takes `node` -- a widget, or a field left with no kids -- out of the form.
++void TakeOutOfForm(CPDF_Dictionary* form,
++                   RetainPtr<CPDF_Dictionary> node,
++                   int depth) {
++  if (RetainPtr<CPDF_Array> order = form->GetMutableArrayFor("CO")) {
++    if (std::optional<size_t> at = IndexIn(order.Get(), node.Get())) {
++      order->RemoveAt(*at);
++    }
++  }
++  RetainPtr<CPDF_Dictionary> parent = node->GetMutableDictFor("Parent");
++  if (!parent || depth >= kMaxDepth) {
++    if (RetainPtr<CPDF_Array> fields = form->GetMutableArrayFor("Fields")) {
++      if (std::optional<size_t> at = IndexIn(fields.Get(), node.Get())) {
++        fields->RemoveAt(*at);
++      }
++    }
++    return;
++  }
++  RetainPtr<CPDF_Array> kids = parent->GetMutableArrayFor("Kids");
++  std::optional<size_t> at = IndexIn(kids.Get(), node.Get());
++  if (!at) {
++    return;
++  }
++  kids->RemoveAt(*at);
++  // A button field's /Opt has an entry for each of its kids.
++  RetainPtr<CPDF_Array> opt = parent->GetMutableArrayFor("Opt");
++  if (opt && FieldType(parent.Get()) == "Btn" && *at < opt->size() &&
++      opt->size() == kids->size() + 1) {
++    opt->RemoveAt(*at);
++  }
++  if (kids->IsEmpty()) {
++    TakeOutOfForm(form, std::move(parent), depth + 1);
++  }
++}
++
++// Whether an item below `item` goes to a page that is not in `pages`.
++bool GoesToAPageKept(CPDF_Document* doc,
++                     CPDF_Dictionary* item,
++                     const std::set<const CPDF_Dictionary*>& pages,
++                     int depth,
++                     Reached& reached) {
++  for (const RetainPtr<CPDF_Dictionary>& child : NewChildren(item, reached)) {
++    RetainPtr<const CPDF_Dictionary> page = ItemPage(doc, child.Get());
++    if (page && !pages.contains(page.Get())) {
++      return true;
++    }
++    if (depth < kMaxDepth &&
++        GoesToAPageKept(doc, child.Get(), pages, depth + 1, reached)) {
++      return true;
++    }
++  }
++  return false;
++}
++
++// Takes out of the outline below `parent` the items that go to `pages`, with
++// all below them -- unless something below one goes to a page that stays:
++// then it stays, going nowhere, with what is below it. Whether anything
++// changed.
++bool TakeOutItems(CPDF_Document* doc,
++                  CPDF_Dictionary* parent,
++                  const std::set<const CPDF_Dictionary*>& pages,
++                  int depth,
++                  Reached& reached) {
++  bool changed = false;
++  std::vector<RetainPtr<CPDF_Dictionary>> kept;
++  for (const RetainPtr<CPDF_Dictionary>& item : NewChildren(parent, reached)) {
++    if (depth < kMaxDepth && item->KeyExist("First")) {
++      changed |= TakeOutItems(doc, item.Get(), pages, depth + 1, reached);
++    }
++    RetainPtr<const CPDF_Dictionary> page = ItemPage(doc, item.Get());
++    if (!page || !pages.contains(page.Get())) {
++      kept.push_back(item);
++      continue;
++    }
++    changed = true;
++    Reached below = {item.Get()};
++    if (item->KeyExist("First") &&
++        GoesToAPageKept(doc, item.Get(), pages, 0, below)) {
++      item->RemoveFor("Dest");
++      item->RemoveFor("A");
++      kept.push_back(item);
++    }
++  }
++  if (changed) {
++    SetChildren(doc, parent, kept);
++  }
++  return changed;
++}
++
++}  // namespace
++
++FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV
++FPDF_SpatiandImportPages(FPDF_DOCUMENT dest_doc,
++                         FPDF_DOCUMENT src_doc,
++                         const int* src_pages,
++                         const int* dest_indices,
++                         unsigned long count,
++                         unsigned long flags,
++                         FPDF_WIDESTRING outline_title) {
++  CPDF_Document* dest = CPDFDocumentFromFPDFDocument(dest_doc);
++  CPDF_Document* src = CPDFDocumentFromFPDFDocument(src_doc);
++  if (!dest || !src || dest == src || !src_pages || !dest_indices ||
++      count == 0 || !dest->GetRoot() || !src->GetRoot()) {
++    return false;
++  }
++  // SAFETY: required from caller.
++  auto from = UNSAFE_BUFFERS(pdfium::span(src_pages, count));
++  auto to = UNSAFE_BUFFERS(pdfium::span(dest_indices, count));
++  const int src_count = src->GetPageCount();
++  const int before = dest->GetPageCount();
++  // Where every page is once each was put in in turn: the destination's own
++  // by their indices now, the k-th imported one as `before` + k.
++  std::vector<int> order(before);
++  std::iota(order.begin(), order.end(), 0);
++  std::vector<uint32_t> indices;
++  for (size_t k = 0; k < from.size(); ++k) {
++    if (from[k] < 0 || from[k] >= src_count || to[k] < 0 ||
++        static_cast<size_t>(to[k]) > order.size()) {
++      return false;
++    }
++    indices.push_back(static_cast<uint32_t>(from[k]));
++    order.insert(order.begin() + to[k], before + static_cast<int>(k));
++  }
++
++  // Imported at the end together, then put in their places.
++  const uint32_t last_before = dest->GetLastObjNum();
++  CPDF_PageExporter exporter(dest, src);
++  if (!exporter.ExportPages(indices, before)) {
++    return false;
++  }
++  if (CPDF_Document::Extension* extension = dest->GetExtension()) {
++    extension->PagesInserted(before, indices.size());
++  }
++  Copier copier(dest, src);
++  std::vector<
++      std::pair<RetainPtr<const CPDF_Dictionary>, RetainPtr<CPDF_Dictionary>>>
++      pages;
++  for (size_t k = 0; k < indices.size(); ++k) {
++    RetainPtr<const CPDF_Dictionary> src_page =
++        src->GetPageDictionary(static_cast<int>(indices[k]));
++    RetainPtr<CPDF_Dictionary> page =
++        dest->GetMutablePageDictionary(before + static_cast<int>(k));
++    if (!src_page || !page) {
++      return false;
++    }
++    copier.Map(src_page->GetObjNum(), page->GetObjNum());
++    TakeOutSourceLinks(page.Get(), last_before);
++    pages.emplace_back(std::move(src_page), std::move(page));
++  }
++  bool in_place = true;
++  for (size_t i = 0; i < order.size(); ++i) {
++    in_place &= order[i] == static_cast<int>(i);
++  }
++  if (!in_place && !dest->MovePages(order, 0)) {
++    return false;
++  }
++
++  // The annotations: each imported one beside the one it was imported from.
++  std::map<const CPDF_Dictionary*, RetainPtr<CPDF_Dictionary>> annots;
++  std::vector<
++      std::pair<RetainPtr<const CPDF_Dictionary>, RetainPtr<CPDF_Dictionary>>>
++      pairs;
++  for (const auto& [src_page, page] : pages) {
++    RetainPtr<const CPDF_Array> src_annots = src_page->GetArrayFor("Annots");
++    RetainPtr<CPDF_Array> page_annots = page->GetMutableArrayFor("Annots");
++    if (!src_annots || !page_annots ||
++        src_annots->size() != page_annots->size()) {
++      continue;
++    }
++    for (size_t i = 0; i < src_annots->size(); ++i) {
++      RetainPtr<const CPDF_Dictionary> src_annot = src_annots->GetDictAt(i);
++      RetainPtr<CPDF_Dictionary> annot = page_annots->GetMutableDictAt(i);
++      if (!src_annot || !annot) {
++        continue;
++      }
++      copier.Map(src_annot->GetObjNum(), annot->GetObjNum());
++      annots[src_annot.Get()] = annot;
++      pairs.emplace_back(std::move(src_annot), std::move(annot));
++    }
++  }
++  FieldMerger fields(&copier, !!(flags & FPDF_SPATIAND_IMPORT_JOIN_FIELDS));
++  for (const auto& [src_annot, annot] : pairs) {
++    if (IsWidget(src_annot.Get())) {
++      fields.AddWidget(src_annot.Get(), annot);
++      continue;
++    }
++    // A pop-up's annotation, when it came too.
++    RetainPtr<const CPDF_Dictionary> parent = src_annot->GetDictFor("Parent");
++    auto it = parent ? annots.find(parent.Get()) : annots.end();
++    if (it != annots.end() && it->second->GetObjNum()) {
++      annot->SetNewFor<CPDF_Reference>("Parent", dest, it->second->GetObjNum());
++    }
++  }
++  fields.Finish();
++
++  if (flags & FPDF_SPATIAND_IMPORT_REPLACE_OUTLINE) {
++    ReplaceOutline(&copier);
++  } else if (outline_title) {
++    // The first imported page, where it went.
++    uint32_t first_page = 0;
++    int first_index = INT32_MAX;
++    for (const auto& [src_page, page] : pages) {
++      const int index = dest->GetPageIndex(page->GetObjNum());
++      if (index >= 0 && index < first_index) {
++        first_index = index;
++        first_page = page->GetObjNum();
++      }
++    }
++    if (first_page) {
++      AddOutlineUnder(&copier, WideStringFromFPDFWideString(outline_title),
++                      first_page);
++    }
++  }
++  return true;
++}
++
++FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV
++FPDF_SpatiandDeletePages(FPDF_DOCUMENT document,
++                         const int* page_indices,
++                         unsigned long count) {
++  CPDF_Document* doc = CPDFDocumentFromFPDFDocument(document);
++  if (!doc || !page_indices || count == 0 || !doc->GetRoot()) {
++    return false;
++  }
++  // SAFETY: required from caller.
++  auto span = UNSAFE_BUFFERS(pdfium::span(page_indices, count));
++  std::vector<int> indices(span.begin(), span.end());
++  std::sort(indices.begin(), indices.end(), std::greater<int>());
++  indices.erase(std::unique(indices.begin(), indices.end()), indices.end());
++  const int page_count = doc->GetPageCount();
++  std::set<const CPDF_Dictionary*> gone;
++  std::vector<RetainPtr<CPDF_Dictionary>> gone_pages;
++  for (int index : indices) {
++    RetainPtr<CPDF_Dictionary> page = index >= 0 && index < page_count
++                                          ? doc->GetMutablePageDictionary(index)
++                                          : nullptr;
++    if (!page) {
++      return false;
++    }
++    gone.insert(page.Get());
++    gone_pages.push_back(std::move(page));
++  }
++
++  // The fields of their widgets.
++  if (RetainPtr<CPDF_Dictionary> form = Form(doc, /*create=*/false)) {
++    for (const RetainPtr<CPDF_Dictionary>& page : gone_pages) {
++      RetainPtr<CPDF_Array> page_annots = page->GetMutableArrayFor("Annots");
++      for (size_t i = 0; page_annots && i < page_annots->size(); ++i) {
++        RetainPtr<CPDF_Dictionary> annot = page_annots->GetMutableDictAt(i);
++        if (IsWidget(annot.Get())) {
++          TakeOutOfForm(form.Get(), std::move(annot), 0);
++        }
++      }
++    }
++  }
++  // The outline items that go to them.
++  RetainPtr<CPDF_Dictionary> catalog = doc->GetMutableRoot();
++  if (RetainPtr<CPDF_Dictionary> outlines =
++          catalog->GetMutableDictFor("Outlines")) {
++    // Written inline in the catalog, where its items cannot name it as their
++    // parent: made an object of its own first.
++    const bool inline_root = !outlines->GetObjNum();
++    if (inline_root) {
++      outlines = OutlineRoot(doc);
++    }
++    Reached reached;
++    if (TakeOutItems(doc, outlines.Get(), gone, 0, reached) || inline_root) {
++      if (outlines->KeyExist("First")) {
++        RecountOutline(outlines.Get());
++      } else {
++        catalog->RemoveFor("Outlines");
++      }
++    }
++  }
++  // The pages, as FPDFPage_Delete() deletes one.
++  CPDF_Document::Extension* extension = doc->GetExtension();
++  for (int index : indices) {
++    const uint32_t page_obj_num =
++        extension ? extension->DeletePage(index) : doc->DeletePage(index);
++    doc->SetPageToNullObject(page_obj_num);
++  }
++  return true;
++}
+diff --git a/public/fpdf_spatiand.h b/public/fpdf_spatiand.h
+new file mode 100644
+index 0000000..4c86cfd
+--- /dev/null
++++ b/public/fpdf_spatiand.h
+@@ -0,0 +1,102 @@
++// Copyright 2026 The PDFium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Spatiand: pages imported and deleted together with what of a document
++// belongs to them beyond the pages themselves -- their interactive form fields
++// and the outline's items -- for the page editing of SpatiMesh's PDF viewer
++// (Chromium's pdf/pdfium/spatiand_page_editor.cc).
++//
++// FPDF_ImportPagesByIndex() copies a page's annotations but not the form
++// fields its widgets belong to: a widget that is a field of its own comes over
++// as a widget no field of the document reaches, and the /Parent of any other
++// (a radio button's, a pop-up's) still names an object of the source
++// document -- which a save follows into that document once it is closed. The
++// source's outline is not brought along at all.
++
++#ifndef PUBLIC_FPDF_SPATIAND_H_
++#define PUBLIC_FPDF_SPATIAND_H_
++
++// NOLINTNEXTLINE(build/include)
++#include "fpdfview.h"
++
++// Flags for FPDF_SpatiandImportPages().
++//
++// The imported pages' form fields join the destination's fields of the same
++// names, rather than being renamed: for pages put back into the document they
++// were deleted from.
++#define FPDF_SPATIAND_IMPORT_JOIN_FIELDS 0x1
++// The destination's outline is replaced by the source's, each item going to
++// the page at the index it went to in the source: for pages put back into the
++// document they were deleted from, whose pages are then where they were.
++#define FPDF_SPATIAND_IMPORT_REPLACE_OUTLINE 0x2
++
++#ifdef __cplusplus
++extern "C" {
++#endif  // __cplusplus
++
++// Experimental API.
++// Imports pages of |src_doc| into |dest_doc|: |src_pages|[i] is put in at
++// |dest_indices|[i], for each of the |count| in turn (each index in the
++// document as it is after the ones before), and with them what of |src_doc|
++// belongs to them:
++//
++// - each imported annotation's /Parent: a pop-up's is its annotation among the
++//   imported ones (or none), a widget's its form field;
++// - the form fields their widgets are part of join |dest_doc|'s AcroForm, with
++//   the form's default resources (a font of a name |dest_doc| has for another
++//   font comes in under a name of its own), its default appearance and
++//   alignment, calculation order, need for appearances and signature flags.
++//   A field whose name a top-level field of |dest_doc| already has is renamed,
++//   its name followed by "_2" (or the first number free), so that it stays a
++//   field of its own -- unless FPDF_SPATIAND_IMPORT_JOIN_FIELDS is set;
++// - when |outline_title| is not NULL and |src_doc| has an outline, its items
++//   are added under one new top-level item titled |outline_title| (closed),
++//   which goes to the first imported page and stands among |dest_doc|'s
++//   top-level items in page order; each item's destination is made the
++//   imported page it went to, or left out when its page was not imported.
++//   With FPDF_SPATIAND_IMPORT_REPLACE_OUTLINE instead, |dest_doc|'s outline
++//   becomes |src_doc|'s, by page index.
++//
++//   dest_doc      - the document pages are imported into.
++//   src_doc       - the document they come from.
++//   src_pages     - the source's page indices, 0-based.
++//   dest_indices  - where each goes, 0-based.
++//   count         - how many there are in |src_pages| and |dest_indices|.
++//   flags         - FPDF_SPATIAND_IMPORT_* flags.
++//   outline_title - UTF-16LE title for the source's outline items, or NULL.
++//
++// Returns TRUE on success. On failure |dest_doc| may have been changed in part:
++// make the import on a document that is thrown away when it fails.
++FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV
++FPDF_SpatiandImportPages(FPDF_DOCUMENT dest_doc,
++                         FPDF_DOCUMENT src_doc,
++                         const int* src_pages,
++                         const int* dest_indices,
++                         unsigned long count,
++                         unsigned long flags,
++                         FPDF_WIDESTRING outline_title);
++
++// Experimental API.
++// Deletes the pages at |page_indices| from |document| as FPDFPage_Delete()
++// does, and with them the form fields whose widgets are all on those pages (a
++// widget of a field that has others on pages kept is taken out of it, and out
++// of a button field's /Opt), and the outline items that go to them with all
++// below them (one with an item below it that goes to a page kept stays, going
++// nowhere, with what is below it).
++//
++//   document     - the document.
++//   page_indices - the pages to delete, 0-based.
++//   count        - how many there are in |page_indices|.
++//
++// Returns TRUE on success.
++FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV
++FPDF_SpatiandDeletePages(FPDF_DOCUMENT document,
++                         const int* page_indices,
++                         unsigned long count);
++
++#ifdef __cplusplus
++}  // extern "C"
++#endif  // __cplusplus
++
++#endif  // PUBLIC_FPDF_SPATIAND_H_

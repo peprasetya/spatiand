@@ -1,0 +1,390 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Sat, 5 Dec 2026 06:52:34 +0700
+Subject: [PATCH] Spatiand: inserted pages keep their form fields and
+ bookmarks
+
+Pages put in from another PDF -- Insert > Pages from a file... or a PDF dropped
+on the thumbnails -- lost what of it was not the pages themselves, and some
+took the viewer down. Found in the snapshot room with the 159 build before this
+change:
+- a form field with widgets below it (every group of radio buttons) or a note
+  with its pop-up: the PDF plugin crashed, the page bar saying "Changing the
+  pages..." for ever and a sad face where the page was.
+  FPDF_ImportPagesByIndex() leaves an annotation's /Parent naming an object of
+  the source document, and the copy's save, walking its references, followed it
+  into that document after it was closed (gdb on the PDF renderer: SIGTRAP in
+  CPDF_Reference::GetDirectInternal() under GetObjectsWithReferences(), from
+  spatiand::ApplyPageEdit());
+- a field that is its own widget came over as a widget no field of the
+  document's form reaches: not a field to other readers;
+- the inserted file's bookmarks were dropped.
+
+PDFium's public API has no way to add a form field or an outline item, so
+PDFium itself is patched (Spatiand's third_party/chromium/patches/sub/pdfium/
+0001, applied in third_party/pdfium as the other sub/ patches are:
+public/fpdf_spatiand.h). Insert imports through FPDF_SpatiandImportPages(): the
+fields join the document's form -- a top-level one whose name the document has
+renamed, "Name" to "Name_2", so that it stays a field of its own -- with what
+of the source's form they need, and the file's outline goes under one closed
+item named after it (its name without ".pdf", the insert's new "title"), among
+the top-level items in page order. Delete deletes through
+FPDF_SpatiandDeletePages(), which takes the fields whose widgets were all on
+the deleted pages and the bookmarks that went to them out too: an insertion's
+undo, deleting its pages, takes out what it brought. An insertion now keeps
+the document before it, as a deletion does: undone with nothing changed since,
+that document comes back whole. A deletion undone after a change puts the
+pages back with "restore": their widgets join their fields again where they
+were, and the outline is the one before (FPDF_SPATIAND_IMPORT_JOIN_FIELDS,
+_REPLACE_OUTLINE). Redoing several inserts asks the plugin for the document
+before the first only. Every edit is still made on a copy checked by loading
+it again: a merge that fails changes nothing.
+
+Tested in the snapshot room (test/pdf-edit in the 159 work folder; what was
+written read by pdfobj.py, a reader that is not PDFium, and by poppler):
+t13_fields.py, 49 of 49 -- form.pdf (Name, Agree, Choice across its two pages,
+Address.Street and .City, a note with its pop-up; an outline with a named
+destination, a GoTo action and a link) put into formdest.pdf (a Name of its
+own; an outline): every field there, form.pdf's Name as Name_2, every widget
+reached from the form and every /Parent the field that lists it, the pop-up's
+its note; the outline Intro, form [Part A [Section A.1], Part B [Web]], End,
+each going to its page, the same in poppler and in the viewer's own bookmarks;
+typing into Name_2 leaves Name alone, a radio button on the inserted page
+pressed; Undo after a change since (the delete path): the pages, fields and
+bookmarks gone, the change kept; Redo; Undo with nothing changed since; page 3
+deleted (Choice keeps its button on page 2, Address and Part B with its link
+go) and that undone after a change: all back in place and order; Saved, the
+file read by pdfobj, poppler and pdfinfo and opened again; into five.pdf,
+which has neither form nor outline: both made, and gone at Undo;
+form-times.pdf, whose default /Helv is Times-Roman: in as /Helv_2, its fields'
+default appearances naming it, its calculation order and need for appearances
+taken along. 200 pages put in the middle of a document: 17 ms in the plugin
+(text), 129 ms (73 MB of scans). t15_run.sh, 10 of 10 -- Pages from a file...
+through the room's own chooser, from a folder and from a remote, form.pdf's
+form and outline coming with it. t3 (26 page-edit steps), t4 and t5 as before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../resources/pdf/spatiand_pdf_editor.ts      | 83 ++++++++++++++-----
+ pdf/pdfium/spatiand_page_editor.cc            | 70 ++++++++++------
+ pdf/pdfium/spatiand_page_editor.h             | 15 +++-
+ 3 files changed, 114 insertions(+), 54 deletions(-)
+
+diff --git a/chrome/browser/resources/pdf/spatiand_pdf_editor.ts b/chrome/browser/resources/pdf/spatiand_pdf_editor.ts
+index d572246bc8..68b28cab69 100644
+--- a/chrome/browser/resources/pdf/spatiand_pdf_editor.ts
++++ b/chrome/browser/resources/pdf/spatiand_pdf_editor.ts
+@@ -19,8 +19,14 @@
+  * from a PDF), only its own undo steps are gone. Page edits have their own
+  * undo and redo, in the page bar: each is undone by its inverse on the document
+  * as it is then (a deletion by putting the pages back, from the document as it
+- * was before it), so nothing drawn since is lost; a deletion with nothing
+- * changed since is undone by showing the document as it was, exactly.
++ * was before it; an insertion by deleting what went in), so nothing drawn
++ * since is lost; a deletion or an insertion with nothing changed since is
++ * undone by showing the document as it was, exactly.
++ *
++ * Pages from another PDF bring its form fields (named apart from the
++ * document's own where their names are taken) and its outline (under one item
++ * named after the file); deleted pages take theirs with them, and pages put
++ * back bring them back.
+  */
+ 
+ import {assert} from 'chrome://resources/js/assert.js';
+@@ -41,6 +47,10 @@ export type SpatiandPageOp = {
+   at?: number,
+   placements?: Array<[number, number]>,
+   useDocumentPassword?: boolean,
++  // The title its outline goes under: the file's name.
++  title?: string,
++  // Pages put back from the document as it was before they were deleted.
++  restore?: boolean,
+ }|{
+   op: 'order',
+   order: number[],
+@@ -92,7 +102,8 @@ interface HistoryEntry {
+   redo: SpatiandPageOp[];
+   // Each made in turn to undo it, when the document is not given back whole.
+   undo: SpatiandPageOp[];
+-  // The document as it was before the entry (only a deletion keeps it).
++  // The document as it was before the entry (a deletion and an insertion keep
++  // it).
+   before?: ArrayBuffer;
+   // Whether the document is what this entry made, with nothing changed since.
+   serialAfter: number;
+@@ -126,6 +137,11 @@ function range(start: number, count: number): number[] {
+   return Array.from({length: count}, (_, i) => start + i);
+ }
+ 
++/** The title an inserted PDF's outline goes under: its name, without ".pdf". */
++function outlineTitle(fileName: string): string {
++  return fileName.replace(/\.pdf$/i, '') || fileName;
++}
++
+ /**
+  * What a page edit did to `pages`, in the viewer's words: `one` with the page's
+  * number for one page, `several` with how many for more.
+@@ -456,7 +472,12 @@ export class SpatiandPdfEditor extends EventTarget {
+       for (const file of files) {
+         const data = await file.arrayBuffer();
+         if (isPdfData(data)) {
+-          ops.push({op: 'insert', source: data, at: -1});
++          ops.push({
++            op: 'insert',
++            source: data,
++            at: -1,
++            title: outlineTitle(file.name),
++          });
+           size += data.byteLength;
+           continue;
+         }
+@@ -502,7 +523,7 @@ export class SpatiandPdfEditor extends EventTarget {
+   }
+ 
+   private async performInserts_(
+-      ops: SpatiandPageOp[], where: number, before: number[],
++      ops: SpatiandPageOp[], where: number, selected: number[],
+       size: number): Promise<boolean> {
+     assert(this.delegate_);
+     if (!this.canEdit || this.busy_) {
+@@ -511,6 +532,9 @@ export class SpatiandPdfEditor extends EventTarget {
+     this.setBusy_(true);
+     let at = where;
+     const done: SpatiandPageOp[] = [];
++    // The document before the first goes in: an undo with nothing changed
++    // since gives it back exactly.
++    let before: ArrayBuffer|undefined;
+     try {
+       await this.delegate_.commitPendingText();
+       for (const op of ops) {
+@@ -521,11 +545,14 @@ export class SpatiandPdfEditor extends EventTarget {
+           op.at = at;
+           op.ref = at > 0 ? at - 1 : 0;
+         }
+-        const reply = await this.request_(op, false);
++        const reply = await this.request_(op, done.length === 0);
+         if (!reply.ok) {
+           this.toastError_(reply.error);
+           break;
+         }
++        if (done.length === 0) {
++          before = reply.before;
++        }
+         done.push(op);
+         const added = (reply.pageCount ?? count) - count;
+         this.pageCount_ = reply.pageCount ?? count;
+@@ -535,14 +562,21 @@ export class SpatiandPdfEditor extends EventTarget {
+         return false;
+       }
+       const added = at - where;
++      // Undone by deleting the pages that went in -- and with them the form
++      // fields and outline items they brought (pdf/pdfium/
++      // spatiand_page_editor.cc) -- or, nothing changed since, by the
++      // document as it was.
+       const entry: HistoryEntry = {
+         redo: done,
+         undo: [{op: 'delete', pages: range(where, added)}],
+         serialAfter: 0,
+-        size,
++        size: size + (before ? before.byteLength : 0),
+         afterRedo: {select: range(where, added), page: where},
+-        afterUndo: {select: before, page: Math.max(where - 1, 0)},
++        afterUndo: {select: selected, page: Math.max(where - 1, 0)},
+       };
++      if (before) {
++        entry.before = before;
++      }
+       this.record_(entry);
+       await this.replaced_(entry.afterRedo);
+       entry.serialAfter = this.save_.serial;
+@@ -565,18 +599,20 @@ export class SpatiandPdfEditor extends EventTarget {
+     try {
+       await this.delegate_!.commitPendingText();
+       let ops = entry.undo;
+-      if (entry.before) {
+-        ops = this.save_.serial === entry.serialAfter ?
+-            // Nothing changed since: the document as it was, exactly.
+-            [{op: 'replace', bytes: entry.before}] :
+-            // The pages put back where they were, from the document before.
+-            [{
+-              op: 'insert',
+-              source: entry.before,
+-              useDocumentPassword: true,
+-              placements: entry.afterUndo.select.map(
+-                  (p): [number, number] => [p, p]),
+-            }];
++      if (entry.before && this.save_.serial === entry.serialAfter) {
++        // Nothing changed since: the document as it was, exactly.
++        ops = [{op: 'replace', bytes: entry.before}];
++      } else if (entry.before && entry.undo.length === 0) {
++        // A deletion: the pages put back where they were, from the document
++        // before it, their form fields and outline items with them.
++        ops = [{
++          op: 'insert',
++          source: entry.before,
++          useDocumentPassword: true,
++          restore: true,
++          placements:
++              entry.afterUndo.select.map((p): [number, number] => [p, p]),
++        }];
+       }
+       for (const op of ops) {
+         const reply = await this.request_(op, false);
+@@ -604,13 +640,14 @@ export class SpatiandPdfEditor extends EventTarget {
+     this.setBusy_(true);
+     try {
+       await this.delegate_!.commitPendingText();
+-      for (const op of entry.redo) {
+-        const reply = await this.request_(op, !!entry.before);
++      for (const [i, op] of entry.redo.entries()) {
++        // The document before the first op is the one an undo gives back.
++        const reply = await this.request_(op, !!entry.before && i === 0);
+         if (!reply.ok) {
+           this.toastError_(reply.error);
+           return false;
+         }
+-        if (entry.before && reply.before) {
++        if (entry.before && i === 0 && reply.before) {
+           entry.size += reply.before.byteLength - entry.before.byteLength;
+           entry.before = reply.before;
+         }
+diff --git a/pdf/pdfium/spatiand_page_editor.cc b/pdf/pdfium/spatiand_page_editor.cc
+index e81df74469..4808852977 100644
+--- a/pdf/pdfium/spatiand_page_editor.cc
++++ b/pdf/pdfium/spatiand_page_editor.cc
+@@ -17,6 +17,7 @@
+ #include "base/containers/span.h"
+ #include "base/notreached.h"
+ #include "base/numerics/safe_conversions.h"
++#include "base/strings/utf_string_conversions.h"
+ #include "base/values.h"
+ #include "pdf/document_layout.h"
+ #include "pdf/loader/url_loader_wrapper.h"
+@@ -27,8 +28,8 @@
+ #include "pdf/pdfium/pdfium_unsupported_features.h"
+ #include "third_party/pdfium/public/cpp/fpdf_scopers.h"
+ #include "third_party/pdfium/public/fpdf_edit.h"
+-#include "third_party/pdfium/public/fpdf_ppo.h"
+ #include "third_party/pdfium/public/fpdf_save.h"
++#include "third_party/pdfium/public/fpdf_spatiand.h"
+ #include "third_party/pdfium/public/fpdfview.h"
+ 
+ namespace chrome_pdf {
+@@ -109,8 +110,14 @@ bool Delete(FPDF_DOCUMENT doc, const base::DictValue& op, std::string& error) {
+     error = "pages";
+     return false;
+   }
+-  for (auto it = pages->rbegin(); it != pages->rend(); ++it) {
+-    FPDFPage_Delete(doc, *it);
++  // With them the form fields whose widgets were all on them, and the outline
++  // items that went to them (third_party/pdfium/public/fpdf_spatiand.h): what
++  // an insertion brought along goes when its pages do, as at its undo.
++  if (!FPDF_SpatiandDeletePages(
++          doc, pages->data(),
++          base::checked_cast<unsigned long>(pages->size()))) {
++    error = "failed";
++    return false;
+   }
+   return true;
+ }
+@@ -140,8 +147,7 @@ bool Insert(FPDF_DOCUMENT doc,
+     return false;
+   }
+ 
+-  // Each run of source pages that go in one after another, at places one after
+-  // another, is imported at once.
++  // [source page, at] for each page put in.
+   std::vector<std::pair<int, int>> placements;
+   if (const base::ListValue* list = op.FindList("placements")) {
+     for (const base::Value& item : *list) {
+@@ -171,31 +177,41 @@ bool Insert(FPDF_DOCUMENT doc,
+     return false;
+   }
+ 
+-  size_t i = 0;
+-  while (i < placements.size()) {
+-    size_t end = i + 1;
+-    while (end < placements.size() &&
+-           placements[end].first == placements[end - 1].first + 1 &&
+-           placements[end].second == placements[end - 1].second + 1) {
+-      ++end;
+-    }
+-    const int at = placements[i].second;
+-    if (at < 0 || at > FPDF_GetPageCount(doc)) {
++  // Each page put in at its place in turn, as the document is then.
++  std::vector<int> from;
++  std::vector<int> to;
++  int count = FPDF_GetPageCount(doc);
++  for (const auto& [source_page, at] : placements) {
++    if (at < 0 || at > count) {
+       error = "pages";
+       return false;
+     }
+-    std::vector<int> indices;
+-    for (size_t j = i; j < end; ++j) {
+-      indices.push_back(placements[j].first);
+-    }
+-    if (!FPDF_ImportPagesByIndex(doc, src.get(), indices.data(),
+-                                 base::checked_cast<unsigned long>(
+-                                     indices.size()),
+-                                 at)) {
+-      error = "failed";
+-      return false;
+-    }
+-    i = end;
++    from.push_back(source_page);
++    to.push_back(at);
++    ++count;
++  }
++
++  // With them their form fields and the outline
++  // (third_party/pdfium/public/fpdf_spatiand.h). Pages from another file: its
++  // fields keep names of their own, and its outline goes under one item named
++  // after it. Pages put back from the document as it was before they were
++  // deleted (an undo): their fields join those of the same names, and the
++  // outline is that document's again.
++  const bool restore = op.FindBool("restore").value_or(false);
++  const unsigned long flags = restore ? FPDF_SPATIAND_IMPORT_JOIN_FIELDS |
++                                            FPDF_SPATIAND_IMPORT_REPLACE_OUTLINE
++                                      : 0;
++  std::u16string title;
++  if (const std::string* name = op.FindString("title"); name && !restore) {
++    title = base::UTF8ToUTF16(*name);
++  }
++  if (!FPDF_SpatiandImportPages(
++          doc, src.get(), from.data(), to.data(),
++          base::checked_cast<unsigned long>(from.size()), flags,
++          title.empty() ? nullptr
++                        : reinterpret_cast<FPDF_WIDESTRING>(title.c_str()))) {
++    error = "failed";
++    return false;
+   }
+   return true;
+ }
+diff --git a/pdf/pdfium/spatiand_page_editor.h b/pdf/pdfium/spatiand_page_editor.h
+index 7c0155ba2c..2b54107c68 100644
+--- a/pdf/pdfium/spatiand_page_editor.h
++++ b/pdf/pdfium/spatiand_page_editor.h
+@@ -45,11 +45,18 @@ struct PageEditResult {
+ 
+ // Applies `op` to the document in `document`, which opens with `password`, and
+ // returns the document after it, written out whole. The edits (`op`'s "op"):
+-//   delete  {pages: [i...]}: those pages go; not every page.
++//   delete  {pages: [i...]}: those pages go; not every page. With them go the
++//           form fields whose widgets were all on them, and the outline items
++//           that went to them.
+ //   insert  {source: bytes, sourcePassword?: string, useDocumentPassword?:
+-//           bool, at: i} every page of `source` goes in at `at`; or
+-//           {source, placements: [[source page, at]...]} those pages, each put
+-//           at its `at` in turn (how deleted pages are put back where they were).
++//           bool, at: i, title?: string} every page of `source` goes in at
++//           `at`, with its form fields (renamed where a field of the document
++//           has their name) and, under one item titled `title`, its outline;
++//           or {source, placements: [[source page, at]...], restore: true}
++//           those pages, each put at its `at` in turn, their fields joining
++//           those of the same names and the outline made `source`'s (how
++//           deleted pages are put back where they were from the document as
++//           it was before).
+ //   order   {order: [i...]}: the pages in this order (a permutation).
+ //   rotate  {pages: [i...], turns: n}: each page's own rotation turned by n
+ //           quarter turns clockwise (negative: anticlockwise).

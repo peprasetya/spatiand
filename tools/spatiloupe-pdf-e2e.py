@@ -58,6 +58,9 @@ picture along the way (dump:):
               pdfask-cancel   Cancel: still the PDF, still unsaved in the viewer
               pdfask-quit     Control-Q asks too; Save: SpatiLoupe quits once the viewer has
                             saved, the change sent to the remote before it goes, nothing left
+              pdfask-pointer-save, -discard, -cancel  the same question answered by the room's
+                            own pointer -- a ray aimed at SpatiLoupe's Save, Don't save or Cancel,
+                            pressed and let go -- rather than its keys, and the same outcomes
               Without one: pdfask-readonly, a read-only PDF of this machine: Save is answered not
               saved, SpatiLoupe says why (its picture), Done, and the PDF stays, unsaved, the file
               untouched; pdfask-fallback, a host that never asks -- the SDK's example -- quitting
@@ -460,7 +463,8 @@ def main():
 
     question = "Save the changes to far away.pdf? If you don't save them, they are lost."
     unplaced = "a window has no place in the room, so it is not drawn"
-    for name in ("pdfask-save", "pdfask-discard", "pdfask-cancel", "pdfask-quit"):
+    for name in ("pdfask-save", "pdfask-discard", "pdfask-cancel", "pdfask-quit",
+                 "pdfask-pointer-save", "pdfask-pointer-discard", "pdfask-pointer-cancel"):
         if name not in logs:
             continue
         d = drove(name)
@@ -468,28 +472,48 @@ def main():
         check(f"{name}: the viewer told SpatiLoupe it has changes not saved", 'SpatiMesh\'s viewer says {"pdf":"unsaved","name":"far away.pdf"}' in said(name))
         check(f"{name}: SpatiLoupe asked: {question}", question in room_said(name))
         check(f"{name}: no window of SpatiMesh's left without a place", unplaced not in room_said(name))
-    if "pdfask-save" in logs:
-        d, turned = drove("pdfask-save"), rotation(os.path.join(work, "remote-after-pdfask-save.pdf"))
-        violet, green = counted("pdfask-save", VIOLET), counted("pdfask-save", GREEN)
-        check("pdfask-save: Save told the viewer to save, and SpatiLoupe said it was saving", 'SpatiMesh\'s viewer told {"do":"save"}' in said("pdfask-save") and "Saving far away.pdf\u2026" in room_said("pdfask-save"))
-        check("pdfask-save: the viewer answered saved", 'SpatiMesh\'s viewer says {"pdf":"saved","name":"far away.pdf"}' in said("pdfask-save") and "far away.pdf: saved by SpatiMesh's viewer" in said("pdfask-save"))
-        check(f"pdfask-save: the remote's file has page 1 turned (rot {turned}), sent by SpatiLoupe", turned == "90" and "sent to scratch:Shared/far away.pdf" in said("pdfask-save"))
-        check(f"pdfask-save: then the next file ({violet} violet pixels, {green} of the PDF)", violet > 20000 and green < 2000)
-        check(f"pdfask-save: SpatiMesh's window closed with its place, its process gone ({d.get('gone')})", d.get("gone") is True)
-    if "pdfask-discard" in logs:
-        d = drove("pdfask-discard")
-        violet, green = counted("pdfask-discard", VIOLET), counted("pdfask-discard", GREEN)
-        same = open(os.path.join(work, "remote-after-pdfask-discard.pdf"), "rb").read() == open(os.path.join(work, "far away.original.pdf"), "rb").read()
-        check("pdfask-discard: Don't save told the viewer to let its changes go, and it did", 'SpatiMesh\'s viewer told {"do":"discard"}' in said("pdfask-discard") and '"pdf":"discarded"' in said("pdfask-discard"))
-        check(f"pdfask-discard: the remote's file as it was ({same}), nothing sent", same and "sent to" not in said("pdfask-discard"))
-        check(f"pdfask-discard: then the next file ({violet} violet pixels, {green} of the PDF)", violet > 20000 and green < 2000)
-        check(f"pdfask-discard: SpatiMesh's window closed with its place, its process gone ({d.get('gone')})", d.get("gone") is True)
-    if "pdfask-cancel" in logs:
-        d = drove("pdfask-cancel")
-        violet, green = counted("pdfask-cancel", VIOLET), counted("pdfask-cancel", GREEN)
-        check("pdfask-cancel: Cancel told the viewer nothing", "SpatiMesh's viewer told" not in said("pdfask-cancel"))
-        check(f"pdfask-cancel: still the PDF, the viewer shown again ({green} of its pixels, {violet} violet)", green > 20000 and violet < 2000)
-        check(f"pdfask-cancel: still unsaved in the viewer ({d.get('dirty_after')})", d.get("dirty_after") is True)
+    for name in ("pdfask-save", "pdfask-pointer-save"):
+        if name not in logs:
+            continue
+        d, turned = drove(name), rotation(os.path.join(work, f"remote-after-{name}.pdf"))
+        violet, green = counted(name, VIOLET), counted(name, GREEN)
+        check(f"{name}: Save told the viewer to save, and SpatiLoupe said it was saving", 'SpatiMesh\'s viewer told {"do":"save"}' in said(name) and "Saving far away.pdf\u2026" in room_said(name))
+        check(f"{name}: the viewer answered saved", 'SpatiMesh\'s viewer says {"pdf":"saved","name":"far away.pdf"}' in said(name) and "far away.pdf: saved by SpatiMesh's viewer" in said(name))
+        check(f"{name}: the remote's file has page 1 turned (rot {turned}), sent by SpatiLoupe", turned == "90" and "sent to scratch:Shared/far away.pdf" in said(name))
+        check(f"{name}: then the next file ({violet} violet pixels, {green} of the PDF)", violet > 20000 and green < 2000)
+        check(f"{name}: SpatiMesh's window closed with its place, its process gone ({d.get('gone')})", d.get("gone") is True)
+    for name in ("pdfask-discard", "pdfask-pointer-discard"):
+        if name not in logs:
+            continue
+        d = drove(name)
+        violet, green = counted(name, VIOLET), counted(name, GREEN)
+        same = open(os.path.join(work, f"remote-after-{name}.pdf"), "rb").read() == open(os.path.join(work, "far away.original.pdf"), "rb").read()
+        check(f"{name}: Don't save told the viewer to let its changes go, and it did", 'SpatiMesh\'s viewer told {"do":"discard"}' in said(name) and '"pdf":"discarded"' in said(name))
+        check(f"{name}: the remote's file as it was ({same}), nothing sent", same and "sent to" not in said(name))
+        check(f"{name}: then the next file ({violet} violet pixels, {green} of the PDF)", violet > 20000 and green < 2000)
+        check(f"{name}: SpatiMesh's window closed with its place, its process gone ({d.get('gone')})", d.get("gone") is True)
+    for name in ("pdfask-cancel", "pdfask-pointer-cancel"):
+        if name not in logs:
+            continue
+        d = drove(name)
+        violet, green = counted(name, VIOLET), counted(name, GREEN)
+        check(f"{name}: Cancel told the viewer nothing", "SpatiMesh's viewer told" not in said(name))
+        check(f"{name}: still the PDF, the viewer shown again ({green} of its pixels, {violet} violet)", green > 20000 and violet < 2000)
+        check(f"{name}: still unsaved in the viewer ({d.get('dirty_after')})", d.get("dirty_after") is True)
+    # Pressed by the room's pointer, not its keys: a ray down and up on SpatiLoupe's window, at the
+    # button, after the question and with no key pressed after it.
+    for name, button in (("pdfask-pointer-save", "Save"), ("pdfask-pointer-discard", "Don't save"),
+                         ("pdfask-pointer-cancel", "Cancel")):
+        if name not in logs:
+            continue
+        lines = room_said(name).splitlines()
+        asked_at = next((i for i, l in enumerate(lines) if question in l), None)
+        after = lines[asked_at:] if asked_at is not None else []
+        rays = [l for l in after if "ray down:" in l or "ray up:" in l]
+        on_loupe = len(rays) == 2 and all('the ray is on "' in l and "SpatiLoupe" in l.split("the ray is on", 1)[1] for l in rays)
+        keys = [l for l in after if "step: Key(" in l]
+        check(f"{name}: {button} pressed by the room's pointer, a ray aimed at it ({len(rays)} of down and up on SpatiLoupe), no key after the question ({len(keys)})",
+              on_loupe and not keys)
     if "pdfask-quit" in logs:
         d, turned = drove("pdfask-quit"), rotation(os.path.join(work, "remote-after-pdfask-quit.pdf"))
         check("pdfask-quit: Save, then SpatiLoupe quit once the viewer had saved", 'SpatiMesh\'s viewer says {"pdf":"saved","name":"far away.pdf"}' in said("pdfask-quit"))
@@ -911,11 +935,21 @@ def viewer_ask_case(run, work, home, conf, runtime, out, want):
             said["gone"] = mesh_gone(mesh, 25)
         return then
 
-    def still_unsaved(v, mesh, said):
-        # The question, then Cancel: two descriptions said by then.
-        said["cancelled"] = wait_for(os.path.join(out, "pdfask-cancel-spatiand.log"), "describe: said", 90, count=2)
-        time.sleep(1)
-        said["dirty_after"] = v.js("return saveState.dirty;")
+    def still_unsaved_in(name):
+        def then(v, mesh, said):
+            # The question, then Cancel: two descriptions said by then.
+            said["cancelled"] = wait_for(os.path.join(out, f"{name}-spatiand.log"), "describe: said", 90, count=2)
+            time.sleep(1)
+            said["dirty_after"] = v.js("return saveState.dirty;")
+        return then
+
+    # The question answered by the room's own pointer: a ray aimed at one of SpatiLoupe's buttons,
+    # pressed and let go, as a wearer's hand does. Where they are in SpatiLoupe's window (1440 by
+    # 900), as the question's picture (pdfask-save-question.png) has them: Save at (1010, 378),
+    # Cancel at (820, 378), Don't save at (436, 378).
+    def press(u, v):
+        return [f"raydown:{u},{v}", "wait:0.3", f"rayup:{u},{v}"]
+    save_at, cancel_at, discard_at = (0.7014, 0.42), (0.5694, 0.42), (0.3028, 0.42)
 
     base = ["wait:40", "window:SpatiLoupe", "click:0.5,0.06", "wait:1"]
     cases = {
@@ -926,9 +960,17 @@ def viewer_ask_case(run, work, home, conf, runtime, out, want):
         "pdfask-discard": (base + ["key:106", "wait:2", "describe", "key:105", "key:105", "key:28", "wait:8", "describe", "wait:1"],
                            drive("pdfask-discard", then=gone_once("its changes let go of"))),
         "pdfask-cancel": (base + ["key:106", "wait:2", "describe", "key:1", "wait:3", "describe", "wait:4"],
-                          drive("pdfask-cancel", then=still_unsaved)),
+                          drive("pdfask-cancel", then=still_unsaved_in("pdfask-cancel"))),
         "pdfask-quit": (base + ["key:ctrl+16", "wait:2", "describe", f"dump:{os.path.join(out, 'pdfask-quit-question.png')}", "key:28", "wait:15"],
                         drive("pdfask-quit", then=gone_once("before SpatiLoupe goes"))),
+        "pdfask-pointer-save": (base + ["key:106", "wait:2", "describe", f"dump:{os.path.join(out, 'pdfask-pointer-save-question.png')}"]
+                                + press(*save_at) + ["wait:2", "describe", f"dump:{os.path.join(out, 'pdfask-pointer-save-saving.png')}",
+                                                     "wait:14", "describe", "wait:1"],
+                                drive("pdfask-pointer-save", slow_save=6, then=gone_once("saved by SpatiMesh's viewer"))),
+        "pdfask-pointer-discard": (base + ["key:106", "wait:2", "describe"] + press(*discard_at) + ["wait:8", "describe", "wait:1"],
+                                   drive("pdfask-pointer-discard", then=gone_once("its changes let go of"))),
+        "pdfask-pointer-cancel": (base + ["key:106", "wait:2", "describe"] + press(*cancel_at) + ["wait:3", "describe", "wait:4"],
+                                  drive("pdfask-pointer-cancel", then=still_unsaved_in("pdfask-pointer-cancel"))),
     }
     for name, (steps, during) in cases.items():
         if not want(name):

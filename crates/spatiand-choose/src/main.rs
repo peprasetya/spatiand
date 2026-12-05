@@ -335,6 +335,27 @@ impl Chooser {
         }
     }
 
+    /// What the keys do, as the lit button says it: Replace once the name is found taken. Choosing
+    /// several, Enter marks the file it is on (or unmarks it) and goes into a folder, and the
+    /// marked are chosen with Control-Enter (Command-Enter on the Mac), as the button does
+    /// (2026-12-05: the hint said Enter opened, where it only marked) -- without Backspace's Up,
+    /// which the list's own Up line says, so that Escape's Cancel still fits beside the buttons.
+    fn keys_hint(&self, label: &str) -> String {
+        match self.ask.mode {
+            Mode::Save => format!("[Enter] {label}  [Esc] Cancel"),
+            Mode::Folder => "[Enter] Choose this folder  [Esc] Cancel".to_string(),
+            Mode::OpenMultiple => {
+                let enter = match self.targets.get(self.list.cursor) {
+                    Some(Target::File(place)) if self.chosen.contains(place) => "Unmark",
+                    Some(Target::File(_)) => "Mark",
+                    _ => "Open",
+                };
+                format!("[Enter] {enter}  [{}] {label}  [Esc] Cancel", look::chord("Enter"))
+            }
+            Mode::Open => "[Enter] Open  [Backspace] Up  [Esc] Cancel".to_string(),
+        }
+    }
+
     fn wanted(&self, name: &str) -> bool {
         let ending = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
         self.all_kinds || self.ask.accept.is_empty() || self.ask.accept.contains(&ending)
@@ -921,12 +942,7 @@ impl Chooser {
         let cancel = buttons.take_right(Button::width(p, gl, "Cancel").max(180.0));
         self.ok.draw(p, gl, ok, &label);
         self.cancel.draw(p, gl, cancel, "Cancel");
-        // What Enter does, as the lit button says it: Replace once the name is found taken.
-        let keys = match self.ask.mode {
-            Mode::Save => format!("[Enter] {label}  [Esc] Cancel"),
-            Mode::Folder => "[Enter] Choose this folder  [Esc] Cancel".to_string(),
-            _ => "[Enter] Open  [Backspace] Up  [Esc] Cancel".to_string(),
-        };
+        let keys = self.keys_hint(&label);
         look::keys(p, gl, buttons, &keys, 0.0, 0.8);
         self.list.draw(p, gl, inner, &self.rows);
     }
@@ -1212,6 +1228,26 @@ mod tests {
         assert_eq!(c.target(Target::File(local(dir.join("a.png")))), None);
         assert_eq!(c.target(Target::File(local(dir.join("b.txt")))), None);
         assert_eq!(c.ok(), Some(vec![dir.join("a.png"), dir.join("b.txt")]));
+    }
+
+    #[test]
+    fn choosing_several_the_hint_says_enter_marks_and_the_chord_chooses() {
+        let dir = scratch("multihint");
+        let mut c = chooser(Ask { accept: Vec::new(), ..ask(Mode::OpenMultiple, &dir) });
+        c.build();
+        let chord = look::chord("Enter");
+        let file = c.targets.iter().position(|t| *t == Target::File(local(dir.join("a.png")))).unwrap();
+        c.list.cursor = file;
+        assert_eq!(c.keys_hint(&c.ok_label()), format!("[Enter] Mark  [{chord}] Choose  [Esc] Cancel"));
+        assert_eq!(c.enter(false), None, "Enter marks");
+        c.build();
+        c.list.cursor = c.targets.iter().position(|t| *t == Target::File(local(dir.join("a.png")))).unwrap();
+        assert_eq!(c.keys_hint(&c.ok_label()), format!("[Enter] Unmark  [{chord}] Choose 1  [Esc] Cancel"));
+        c.list.cursor = c.targets.iter().position(|t| *t == Target::Go(local(dir.join("folder")))).unwrap();
+        assert_eq!(c.keys_hint(&c.ok_label()), format!("[Enter] Open  [{chord}] Choose 1  [Esc] Cancel"));
+        assert_eq!(c.enter(true), Some(vec![dir.join("a.png")]), "the chord chooses the marked");
+        let single = chooser(ask(Mode::Open, &dir));
+        assert_eq!(single.keys_hint(&single.ok_label()), "[Enter] Open  [Backspace] Up  [Esc] Cancel");
     }
 
     #[test]

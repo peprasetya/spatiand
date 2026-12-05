@@ -190,7 +190,9 @@ Its libc++ is linked in whole (`android-libc/0011`) and it finds its resources b
   chooser, a window of the room carried as `libspatiand-choose.so` and run as a program that writes what was chosen, a
   path a line (`--mode open|open-multiple|folder|save`, `--dir`, `--name`, `--accept`). It is SpatiMesh's picker
   as a program: places, the folder's lines (the cursor starts on them, and finding moves it to the first found, so
-  Enter takes it), a field to find in or type a path into, several marked then chosen, a name to save under (asked
+  Enter takes it), a field to find in or type a path into, several marked then chosen (Enter marks the file it is on,
+  Control-Enter -- Command-Enter on the Mac -- chooses the marked, and the hint under the list says so: "[Enter] Mark",
+  "Unmark", "[Ctrl+Enter] Choose 2"; until 2026-12-05 it said Enter opened), a name to save under (asked
   before writing over a file). Tried in the Mac's snapshot room by script (a file found and taken, a page saved, two
   marked and chosen) and on the Beam Pro from SpatiMesh: its window opened in the room, a choice reached the page,
   closing it was a cancel. Android's own shared storage (Download, Pictures) is offered, and downloads go to its
@@ -458,11 +460,16 @@ pictures): Save over a local file, a link, a read-only one; Save as on a web PDF
 chooser; 26 page-edit steps, each undone and redone, and the saved file checked; a password-locked PDF edited and
 saved, still locked; one edit on 200 pages in 56-71 ms (text) and 197-457 ms (73 MB of scans). Inside SpatiLoupe
 (`tools/spatiloupe-pdf-e2e.py`'s `viewersave`): a remote's PDF turned and saved, no chooser, the copy sent back to
-the remote. Not tried: the Mac and the Beam Pro, "Pages from a file..." through the room's real chooser, a drag with
-the room's own pointer, a real XFA form. The workarounds these two patches were built with, and their gaps of a save
-that kept only permission bits and a Save as... begun in the chooser's own folder, are done properly by patch 0043
-(below). Gaps: inserted pages' form fields and bookmarks are not merged; no password is asked for a locked PDF
-inserted.
+the remote. Through the room's own input (2026-12-05): "Pages from a file..." through the room's chooser
+(`t15_run.sh`, 10 of 10) -- the room's steps type the folder, Enter, find `form`, Enter marks form.pdf, Control-Enter
+chooses it, its pages in -- and the same from a remote, `scratch:Shared/far away.pdf`, fetched by the chooser, the
+browser given its copy; and page 4 dragged above page 1 by the room's own pointer, a ray aimed into the window's
+plane (`t16_run.sh`: `raydown`, `raymove` in ten steps, `rayup`, aimed where a marker the viewer showed was
+photographed by a first run of the room): the order changed, the page selected where it went, the room's pictures
+before and after. Not tried: the Mac and the Beam Pro, a real XFA form. The workarounds these two patches were built
+with, and their gaps of a save that kept only permission bits and a Save as... begun in the chooser's own folder, are
+done properly by patch 0043 (below); their other two -- inserted pages' form fields and bookmarks, and a locked PDF
+inserted -- by patches 0045 and 0046 (below).
 
 **The PDF viewer and the application around it speak of changes not saved (patch 0042; 2026-12-05).** A page
 turned in the viewer inside SpatiLoupe's place and not saved, then SpatiLoupe's arrow key: the room closed
@@ -488,9 +495,12 @@ since 0043 the function's another (`PDFVIEWERPRIVATE_SPATIANDTELLHOST`); `place.
 their own since 0043 (`//chrome/browser/spatiand:place` and `:place_impl`), which the three closes depend on as on any
 other, no `nogncheck` left. Tried
 in the snapshot room with `tools/spatiloupe-pdf-e2e.py`'s `pdfask` cases (`pdfask-closewin`, `-quitmesh`,
-`-quitmesh-readonly` and `-stay` for SpatiMesh's own closes). Gap: SpatiMesh quitting does not bring SpatiLoupe's
-window forward for the question, as Chromium does not for any window's; it waits where the question is. The Mac's wip
-needs `IS_MAC_LINUX_UI` for this patch's `IS_LINUX` conditions, and its `is_linux` sources, at the next Mac build.
+`-quitmesh-readonly` and `-stay` for SpatiMesh's own closes; since 2026-12-05 `pdfask-pointer-save`, `-discard` and
+`-cancel`, the question answered by the room's own pointer -- a ray aimed at SpatiLoupe's Save, Don't save or Cancel,
+pressed and let go, no key after the question -- with the same outcomes as its keys'). Gap: SpatiMesh quitting does
+not bring SpatiLoupe's window forward for the question, as Chromium does not for any window's; it waits where the
+question is. The Mac's wip needs `IS_MAC_LINUX_UI` for this patch's `IS_LINUX` conditions, and its `is_linux`
+sources, at the next Mac build.
 
 **The PDF viewer's Save and page editing, done properly (patch 0043; 2026-12-05).** What 0040-0042 were built
 with as workarounds, and two of their gaps, done the proper way:
@@ -530,12 +540,93 @@ owner's file: written in place, its owner kept); `t11_saveas_start.py` (the choo
 its name with no title, photographed; a web PDF in the downloads folder, then where it was saved; a site's picker
 still warned, its look-alike id beginning nothing of the viewer's; nothing kept in the profile: 14 of 14); t1-t4 and
 t6-t9 as before, t6's pictures in both looks reading the grd's words; SpatiLoupe's rig (`pdfask`, `viewersave`,
-`sendback`): 77 of 77. Not tried: the Mac and the Beam Pro (not built), a disk filling during a write in place, a
-real pointer in the room. A remote's PDF that SpatiLoupe shows is its copy in SpatiLoupe's cache, so its Save as...
+`sendback`): 77 of 77. Since (2026-12-05): a disk filling during a write in place (`t17_run.sh`: SpatiMesh in
+bubblewrap with a file system of 1 MB and no room, the PDF under two names -- which found the reason said wrong,
+patch 0047, below) and the room's own pointer (`t16_run.sh`, and SpatiLoupe's question, above). Not tried: the Mac
+and the Beam Pro (not built). A remote's PDF that SpatiLoupe shows is its copy in SpatiLoupe's cache, so its Save as...
 would begin in that copy's folder: SpatiLoupe marks the folder with the remote's folder it came from
 (`.spatiand-place`, as the chooser marks its own fetches), and the chooser begins where a folder so marked says --
 tried in `tools/spatiloupe-pdf-e2e.py`'s `saveas` cases, which also save as over the remote's file through the
 room's own chooser and then Save again, kept in step by the chooser's sender (above).
+
+**Pages from another PDF keep their form fields and bookmarks (patch 0045, with PDFium's `sub/pdfium/0001`;
+2026-12-05).** Found first, in the snapshot room with the 159 build (`spatimesh-linux-159/test/pdf-edit`,
+`t13_probe.py`): a PDF whose form has a field with widgets below it -- every group of radio buttons -- or a note with
+a pop-up, put in with "Pages from a file...", took the PDF plugin down: the page bar said "Changing the pages…" for
+ever, a sad face where the page was (`out/t13-before-crashed.png`). PDFium's page export (`FPDF_ImportPagesByIndex`)
+leaves an annotation's /Parent naming an object of the source document, and the copy's save followed it into that
+document after it was closed (gdb: `CPDF_Reference::GetDirectInternal` under `GetObjectsWithReferences`,
+`out/t13-gdb-insert-form-before.txt`). A field that is its own widget came over as a widget no field of the form
+reaches -- not a field to other readers -- and the inserted file's bookmarks were dropped. PDFium's public API has no
+way to add a form field or an outline item, so PDFium itself is patched (`third_party/chromium/patches/sub/pdfium/`,
+applied in `third_party/pdfium` as the other `sub/` patches are; `public/fpdf_spatiand.h`,
+`fpdfsdk/fpdf_spatiand.cpp`). `FPDF_SpatiandImportPages` imports the pages as the export does and then takes out every
+/Parent, /Prev and /First the export left naming the source; sets each annotation's /Parent again (a pop-up's to its
+note among those imported); puts the fields the widgets belong to into the document's form, their kids in their order
+(a radio group's /Opt kept to them), a top-level field whose name the document already has renamed "Name_2" (the first
+number free) so that it stays a field of its own, with the source form's default resources (a font under a name the
+document has for another font comes in under one of its own, the default appearances that name it written to match),
+default appearance and alignment where the document's differ, calculation order, need for appearances and signature
+flags; and puts the source's outline under one new closed item named after the file (without ".pdf"), going to the
+first page put in and placed among the top-level items in page order, each destination -- explicit, named or a GoTo
+action's -- made the page it went to. `FPDF_SpatiandDeletePages` deletes pages with the fields whose widgets were all
+on them (a widget of a field with others elsewhere taken out of its /Kids and /Opt) and the outline items that went to
+them, with all below them unless something below one goes to a page kept (then it stays, going nowhere). The editor
+uses both (`pdf/pdfium/spatiand_page_editor.cc`): an insertion's Undo, deleting its pages, takes out what it brought,
+and an insertion now keeps the document before it, as a deletion does, for an Undo that gives it back whole when
+nothing changed since; a deletion undone after a change puts the pages back with their widgets joining their fields
+where they were, top-level fields back in their places and the outline the one before, by page index. As every edit,
+on a copy checked by loading it again: a merge that fails changes nothing. 200 pages put in the middle of a document:
+17 ms in the plugin (text), 129 ms (73 MB of scans). Tried (`t13_fields.py`, 56 of 56, every step read by `pdfobj.py`,
+a reader that is not PDFium -- every field, widget, outline item and page-tree link -- and by poppler): form.pdf
+(`make_forms.py`: Name, Agree, Choice across its two pages, Address.Street and .City, a note and its pop-up; an
+outline with a named destination, a GoTo action and a link) put into formdest.pdf (a Name of its own, an outline):
+every field there, form.pdf's Name as Name_2, every widget reached and every /Parent right; the outline Intro, form
+[Part A [Section A.1], Part B [Web]], End, the same in poppler and in the viewer's own bookmarks
+(`out/t13-02-outline.png`); typing into Name_2 leaves Name alone, a radio button on an inserted page pressed
+(`out/t13-03-typed.png`); Undo after a change (the pages, fields and bookmarks gone, the change kept), Redo, Undo with
+nothing changed; page 3 deleted (Choice keeps its other button, Address and Part B with its link go) and that undone
+after a change: all back in place and order; saved, read by pdfobj, poppler and pdfinfo, opened again; into five.pdf,
+which has neither: both made, both gone at Undo; and form-times.pdf, whose /Helv is Times-Roman: in as /Helv_2, its
+default appearances naming it, its calculation order and need for appearances along; and a deletion in
+inline-outline.pdf, whose outline root is written inline in the catalog (made an object of its own, which its items
+name); and loops.pdf, whose outline loops -- below each of its two items the first of them again -- put in in a
+second, each item once, where it is first met, as poppler and the viewer read it too. Every walk of an outline (copied,
+counted, taken out of) meets each item once, all of one level before any below it: read as written, such an outline is
+a tree of every depth, which the first build walked down to its depth limit (64) at every item -- 2^64 times, copying
+as often (found by reading, 2026-12-05; not run, as it would have taken the machine's memory). The reader's page-tree
+check found a fault of the first build, fixed before the commit: pages put in at the end lost their page tree's /Parent
+(the sweep for the export's stale links reached them through their annotations' /P).
+Not tried: the Mac and the Beam Pro (not built); a source with an XFA form, signed signatures, or scripts that name a
+renamed field (they still name it as it was); a field with a /DR of its own; named destinations and links of other
+pages going to deleted pages (left as PDFium leaves them); a real form of the owner's.
+
+**A locked PDF put in asks for its password (patch 0046; 2026-12-05).** It was refused with a note to save it without
+its password first (`t13_probe.py`). Now, put in through Insert or dropped on the thumbnails, its password is asked as
+the viewer asks for its own document's: `elements/spatiand_password_dialog.ts` is the viewer's password dialog -- its
+look and its words ("Password required", "Incorrect password", "Submit") -- naming the file ("“contract.pdf” is locked
+with a password. Enter it to put its pages in.") and with Cancel. The plugin is asked whether the file opens before
+anything is changed (`spatiandCheckSource`), and with each password given: a wrong one is said and asked again; Cancel
+or Escape puts nothing of that file in (files given with it go in, as one step). Its pages go in readable, the
+document keeping its own lock or none. While it is asked the page bar says what it said before ("Page 2 of 5"); it
+said "Changing the pages…", though nothing had changed yet (patch 0048, 2026-12-05). Tried (`t14_password.py`, 14 of
+14): the dialog and the page bar under it (`out/t14-01-asked.png`), a
+wrong password (`out/t14-02-wrong.png`), the right one: its three pages in, one Undo; Cancel and Escape: nothing in,
+no note; dropped with another PDF and Cancel: the other's pages in; dropped alone with its password: in. Not tried:
+the Mac and the Beam Pro; the room's own keyboard typing into the dialog (DevTools typed).
+
+**A save written in place says when the disk is full (patch 0047; 2026-12-05).** Found by the first test of a disk
+filling during a save written in place (`t17_run.sh`: SpatiMesh in bubblewrap, five.pdf under two names on a file
+system of 1 MB with no room, made larger by two pages and saved): refused rightly, the file as it was, but said as
+"“five.pdf” could not be saved." The file was opened only to write; where `fallocate()` is refused (no room, or a file
+system without it) or not asked (`base::AllocateFileRegion` asks it on Linux and ChromeOS only), that function reads
+each block it adds before writing it, which fails on a file open only to write -- so every save that made a
+hard-linked or another owner's file larger failed outright wherever `fallocate()` is not had, and a full disk was
+never said as one. Opened to read and write now (only to write where reading is not allowed). Tried (`t17_run.sh`, 7
+of 7): "There is no room left to save “five.pdf”. Choose where to save it instead." (`out/t17-1-no-room.png`), both
+names as they were, Save as... asked at once (Escape there changing nothing), then room made and Save: written in
+place, both names the edited document; `t10_keep.py` and `t10b_owner.py` as before. Not tried: a file system without
+`fallocate()`, the Mac, the Beam Pro.
 
 **A right thumb resting no longer throws the page (patch 0011).** Chromium timed each scroll frame
 from the last pointer frame of any kind, so the pointer moving under a resting right thumb made a

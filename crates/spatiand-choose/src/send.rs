@@ -167,13 +167,15 @@ impl Seen {
     }
 }
 
-/// Wait for the program to have written `name` into `folder`, by the [`Rules`].
+/// [`wait_seeing`] with nothing noted and no program known to have asked: the tests' way in.
+#[cfg(test)]
 pub fn wait(folder: &Path, name: &str, rules: &Rules) -> Waited {
     wait_seeing(folder, name, rules, &Seen::default(), None)
 }
 
-/// [`wait`], what was looked at noted in `seen`; given up as soon as the program that asked
-/// (`asker`) has ended with nothing whole written -- it writes nothing more.
+/// Wait for the program to have written `name` into `folder`, by the [`Rules`], what was looked
+/// at noted in `seen`; given up as soon as the program that asked (`asker`) has ended with
+/// nothing whole written -- it writes nothing more.
 pub fn wait_seeing(folder: &Path, name: &str, rules: &Rules, seen: &Seen, asker: Option<i32>) -> Waited {
     let mut last_seen = Instant::now();
     let mut seen_temporary = false;

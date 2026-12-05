@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Sat, 5 Dec 2026 06:52:39 +0700
+Subject: [PATCH] Spatiand: a save written in place says when the disk is
+ full
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Found by test/pdf-edit's t17_run.sh, the first test of a disk filling during a
+save written in place (patch 0043): five.pdf, with a second name so that Save
+writes into the file itself, on a file system of 1 MB with no room left
+(bubblewrap's tmpfs, no root), made larger by two pages and saved -- refused
+rightly, the file as it was, but said as "“five.pdf” could not be saved."
+rather than "There is no room left to save “five.pdf”.". WriteInPlace() opened
+the file only to write. When fallocate() is refused -- for want of room, or by
+a file system without it -- or not asked at all (base::AllocateFileRegion()
+asks it on Linux and ChromeOS only), AllocateFileRegion() reads each block it
+adds before it writes it; on a file open only to write that pread() fails
+(EBADF), and that errno was the one the reason was taken from. So every save
+that made a hard-linked or another owner's file larger failed outright wherever
+fallocate() is not had, and a full disk was never said as one. The file is
+opened to read and write now, only to write where reading is not allowed.
+
+Tested: t17_run.sh, 7 of 7 -- the save refused with "There is no room left to
+save “five.pdf”. Choose where to save it instead.", both names as they were,
+still unsaved, Save as... asked at once in the PDF's folder (Escape there
+changing nothing); room made, Save: written in place, both names the edited
+document. t10_keep.py (a hard link, attributes and an ACL, a folder of mode
+0555) and t10b_owner.py (another owner's file) as before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../pdf_viewer_private/spatiand_save_to_source.cc   | 13 ++++++++++++-
+ 1 file changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/chrome/browser/extensions/api/pdf_viewer_private/spatiand_save_to_source.cc b/chrome/browser/extensions/api/pdf_viewer_private/spatiand_save_to_source.cc
+index 29bc3a5e11..6d285f305c 100644
+--- a/chrome/browser/extensions/api/pdf_viewer_private/spatiand_save_to_source.cc
++++ b/chrome/browser/extensions/api/pdf_viewer_private/spatiand_save_to_source.cc
+@@ -121,7 +121,18 @@ bool WrittenInPlace(const base::FilePath& target, const struct stat& info) {
+ // rename is -- what reads it meanwhile may see some of both.
+ std::string WriteInPlace(const base::FilePath& target,
+                          base::span<const uint8_t> data) {
+-  base::File file(target, base::File::FLAG_OPEN | base::File::FLAG_WRITE);
++  // Open to read as well as to write: where the room is not set aside at once
++  // (fallocate() refused for want of room or by the file system, or a platform
++  // base::AllocateFileRegion() does not ask it on), it reads each block it adds
++  // before it writes it, and on a file open only to write that read fails:
++  // every save that made the file larger failed there, and a full disk was
++  // said as no reason at all. Only to write where reading is not allowed.
++  base::File file(target, base::File::FLAG_OPEN | base::File::FLAG_READ |
++                              base::File::FLAG_WRITE);
++  if (!file.IsValid() &&
++      file.error_details() == base::File::FILE_ERROR_ACCESS_DENIED) {
++    file = base::File(target, base::File::FLAG_OPEN | base::File::FLAG_WRITE);
++  }
+   if (!file.IsValid()) {
+     switch (file.error_details()) {
+       case base::File::FILE_ERROR_NOT_FOUND:

@@ -14,6 +14,9 @@ Chromium runs it, what it writes kept:
     stop       begun in a remote (--dir scratch:Docs), a fetch stopped part way by Escape: back
                to choosing, rclone's job over, nothing of it left; a second Escape a cancel
     folder     a remote's folder typed, gone to and chosen: fetched whole
+    several    several files to choose: Enter marks the file it is on, and the hint says so
+               ("[Enter] Mark", then "Unmark", and the chord with "Choose 1"); Control-Enter
+               chooses the marked, in the order they were marked
     save       begun in a remote (--dir scratch:Docs), a name there already: Replace asked, then
                the outbox's path written; a browser's download written beside it in parts and
                renamed; the sender moves it on, the remote has it byte for byte, and the
@@ -127,7 +130,9 @@ def main():
         # would keep it from being written until the sender was done. The launcher is the
         # chooser's parent, as Chromium is, and stays after it, as a browser does, until the
         # case is over (`<name>.done`): the sender waits for what the program that asked writes
-        # only while that program runs.
+        # only while that program runs. It also ends once the test's folder is gone: a launcher
+        # that came to its last line only after the test had cleaned up (2026-12-05: one waited
+        # two hours for a `.done` taken away with its folder) would otherwise wait for ever.
         open(launcher, "w").write(
             "#!/bin/sh\n"
             f"mkfifo '{work}/{name}.pipe'\n"
@@ -136,7 +141,7 @@ def main():
             f"echo $? > '{work}/{name}.status'\n"
             "wait\n"
             f"mv '{work}/{name}.status' '{work}/{name}.code'\n"
-            f"while [ ! -e '{work}/{name}.done' ]; do sleep 0.2; done\n")
+            f"while [ ! -e '{work}/{name}.done' ] && [ -d '{work}' ]; do sleep 0.2; done\n")
         os.chmod(launcher, 0o755)
         run_env = dict(environment)
         run_env.update({
@@ -226,6 +231,18 @@ def main():
         got = lines[0] if len(lines) == 1 else ""
         check(f"folder: fetched whole into the chooser's own folder ({lines})", got.startswith(fetched_root + "/") and got.endswith("/album"))
         check("folder: what is in it, and in what is in it", os.path.exists(os.path.join(got, "inner", "two.png")) and open(os.path.join(got, "one.png"), "rb").read() == b"one")
+
+        # The hint is read from the pictures by eye; what is checked here is what Enter and
+        # Control-Enter do with it.
+        code, lines = run("several", ["--mode", "open-multiple", "--dir", documents], [
+            "wait:3", "window:Choose files", "type:plan", "wait:0.5", f"dump:{shot('several-mark')}",
+            "key:28", "wait:0.5", f"dump:{shot('several-marked')}",
+            "key:14", "key:14", "key:14", "key:14", "type:letter", "wait:0.5",
+            "key:28", "wait:0.5", "key:ctrl+28", "wait:2",
+        ])
+        check(f"several: chosen (exit {code})", code == "0")
+        check(f"several: both, in the order they were marked ({lines})",
+              lines == [os.path.join(documents, "plan.pdf"), os.path.join(documents, "letter.txt")])
 
         new = b"%PDF the new report, " + bytes(range(256)) * 4000
         sent = os.path.join(remote, "Docs", "report.pdf")
