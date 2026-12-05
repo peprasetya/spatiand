@@ -1,0 +1,2482 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Sat, 5 Dec 2026 20:53:45 +0700
+Subject: [PATCH] Spatiand: a profile is open on one machine at a time,
+ and moves
+
+The owner, 2026-12-05: "If one open a profile, and other device have
+opened profile, it should be closed first. And open the profile in the
+new device. With same tabs. So I can change devices but keep the
+session." His Mac's profile was signed in to several Google accounts, the
+Deck's same profile to one: Google's sign-in is a set of cookies that
+belong together, renewed every few minutes on each machine it is open on,
+and cookie_sync merged the two machines' sets cookie by cookie into a mix
+Google refuses.
+
+profile_hold.cc: the machine whose windows show a profile holds it, said
+in profiles/<id>/hold/<machine>.json (each machine writes only its own),
+with a heartbeat every 5 s. A window of a profile another live machine
+holds waits ("Moving <profile> from <machine>..."); the holder notes its
+windows and tabs (back and forward, the tab in front, pinned tabs, tab
+groups), closes them, writes its last renewed cookies and session.json
+and releases the profile to the asker with the hashes of what it wrote;
+the asker takes the cookies in place of its own once they have arrived
+and opens those windows and tabs. A holder not heard from for 40 s is
+taken over from what it saved last; it lets go when it comes back. A
+start asks before moving a profile held by a live machine; a locked one
+asks its PIN first. A machine another one held a profile after deletes
+its own copy of the profile's cookies as the profile is made, before any
+page of it loads.
+
+cookie_sync.cc: only the holder writes; a site's cookies always as a
+whole set, the newer side winning, never merged cookie by cookie; session
+cookies carried too; each set again from the scheme and port it was set
+from, with its priority. The safeguards stay: a store found mostly empty
+is no logout; logouts and clearings are written.
+
+Tested: test/hold/run.sh, two headless machines over a stand-in for
+spatiand-sync and a sign-in server like Google's: moved there and back,
+a killed holder taken over after 38 s, a restart while held elsewhere
+sending nothing, a locked profile, two profiles on two machines; no mix
+and no old chain sent in the whole run.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ chrome/browser/BUILD.gn                       |    2 +
+ chrome/browser/spatiand/cookie_sync.cc        |  369 ++++-
+ chrome/browser/spatiand/cookie_sync.h         |   54 +-
+ chrome/browser/spatiand/main_parts.cc         |    2 +
+ chrome/browser/spatiand/profile_hold.cc       | 1190 +++++++++++++++++
+ chrome/browser/spatiand/profile_hold.h        |  208 +++
+ .../browser/spatiand/profile_lock_dialog.cc   |  122 ++
+ chrome/browser/spatiand/profile_lock_dialog.h |   21 +
+ chrome/browser/spatiand/profile_service.cc    |   12 +-
+ chrome/browser/spatiand/profile_service.h     |    1 +
+ chrome/browser/spatiand/profiles_sync.cc      |    6 +-
+ chrome/browser/spatiand/shared_folder.cc      |    9 +
+ chrome/browser/spatiand/shared_folder.h       |    2 +
+ 13 files changed, 1945 insertions(+), 53 deletions(-)
+ create mode 100644 chrome/browser/spatiand/profile_hold.cc
+ create mode 100644 chrome/browser/spatiand/profile_hold.h
+
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index 6a786481e3..fab1029e5b 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1944,6 +1944,8 @@ source_set("core") {
+       "spatiand/ocr.cc",
+       "spatiand/ocr.h",
+       "spatiand/profile_lock_dialog.cc",
++      "spatiand/profile_hold.cc",
++      "spatiand/profile_hold.h",
+       "spatiand/profile_lock_dialog.h",
+       "spatiand/profile_service.cc",
+       "spatiand/profile_service.h",
+diff --git a/chrome/browser/spatiand/cookie_sync.cc b/chrome/browser/spatiand/cookie_sync.cc
+index 6359c8c4a2..764272460d 100644
+--- a/chrome/browser/spatiand/cookie_sync.cc
++++ b/chrome/browser/spatiand/cookie_sync.cc
+@@ -8,10 +8,12 @@
+ #include <set>
+ #include <utility>
+ 
++#include "base/files/file.h"
+ #include "base/files/file_util.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/logging.h"
++#include "base/strings/string_number_conversions.h"
+ #include "base/strings/string_util.h"
+ #include "base/time/time.h"
+ #include "chrome/browser/profiles/profile.h"
+@@ -27,6 +29,7 @@
+ #include "net/cookies/cookie_constants.h"
+ #include "net/cookies/cookie_inclusion_status.h"
+ #include "net/cookies/cookie_options.h"
++#include "net/cookies/cookie_partition_key_collection.h"
+ #include "net/cookies/cookie_util.h"
+ #include "url/gurl.h"
+ 
+@@ -35,7 +38,9 @@ namespace spatiand {
+ namespace {
+ 
+ constexpr double kDay = 86400.0;
+-constexpr base::TimeDelta kAfterChange = base::Seconds(10);
++// Soon after a change: a holder that is shut is taken over from what it wrote last, and a renewed
++// sign-in not written is an old one sent from the next machine.
++constexpr base::TimeDelta kAfterChange = base::Seconds(2);
+ constexpr base::TimeDelta kEveryMinute = base::Minutes(1);
+ // How often bounce tracking is asked whether a site was used here: once one was, the day is known;
+ // one not used is asked again sooner, as a login may just have been made.
+@@ -89,7 +94,8 @@ bool Same(const Cookie& a, const Cookie& b) {
+                            : a.expires == b.expires;
+   return expires && a.name == b.name && a.value == b.value && a.domain == b.domain &&
+          a.path == b.path && a.secure == b.secure && a.http_only == b.http_only &&
+-         a.same_site == b.same_site;
++         a.same_site == b.same_site && a.source_scheme == b.source_scheme &&
++         a.source_port == b.source_port && a.priority == b.priority;
+ }
+ 
+ bool Differs(const Jar& a, const Jar& b) {
+@@ -106,10 +112,14 @@ bool Differs(const Jar& a, const Jar& b) {
+ }
+ 
+ // The cookies worth syncing, by site: those that outlive the session and are not over.
+-std::map<std::string, Jar> BySite(const std::vector<Cookie>& cookies, double now) {
++// The cookies worth syncing, by site: those not over; those that last only a session too, unless
++// `persistent_only`.
++std::map<std::string, Jar> BySite(const std::vector<Cookie>& cookies,
++                                  double now,
++                                  bool persistent_only = false) {
+   std::map<std::string, Jar> sites;
+   for (const Cookie& cookie : cookies) {
+-    if (!cookie.expires || *cookie.expires <= now || cookie.name.empty()) {
++    if ((cookie.expires ? *cookie.expires <= now : persistent_only) || cookie.name.empty()) {
+       continue;
+     }
+     const std::string site = SiteOf(cookie.domain);
+@@ -117,7 +127,9 @@ std::map<std::string, Jar> BySite(const std::vector<Cookie>& cookies, double now
+       continue;
+     }
+     Cookie rounded = cookie;
+-    rounded.expires = std::round(*cookie.expires);
++    if (cookie.expires) {
++      rounded.expires = std::round(*cookie.expires);
++    }
+     sites[site].emplace(KeyOf(rounded), std::move(rounded));
+   }
+   return sites;
+@@ -137,6 +149,15 @@ base::DictValue CookieToDict(const Cookie& cookie) {
+   if (!cookie.same_site.empty()) {
+     dict.Set("same_site", cookie.same_site);
+   }
++  if (!cookie.source_scheme.empty()) {
++    dict.Set("source_scheme", cookie.source_scheme);
++  }
++  if (cookie.source_port > 0) {
++    dict.Set("source_port", cookie.source_port);
++  }
++  if (!cookie.priority.empty()) {
++    dict.Set("priority", cookie.priority);
++  }
+   return dict;
+ }
+ 
+@@ -159,6 +180,13 @@ std::optional<Cookie> CookieFromDict(const base::DictValue& dict) {
+   if (const std::string* same_site = dict.FindString("same_site")) {
+     cookie.same_site = *same_site;
+   }
++  if (const std::string* scheme = dict.FindString("source_scheme")) {
++    cookie.source_scheme = *scheme;
++  }
++  cookie.source_port = dict.FindInt("source_port").value_or(0);
++  if (const std::string* priority = dict.FindString("priority")) {
++    cookie.priority = *priority;
++  }
+   return cookie;
+ }
+ 
+@@ -216,6 +244,21 @@ net::CookieSameSite SameSiteOf(const std::string& name) {
+   return net::CookieSameSite::UNSPECIFIED;
+ }
+ 
++// Where the cookie was set from: its scheme and port as Chromium had them (the store gives a cookie
++// set from http://...:80 to an https page all the same, but a cookie set from https keeps that),
++// or, in a file of before, as its `secure` says.
++GURL SourceUrlOf(const Cookie& cookie) {
++  const GURL origin = net::cookie_util::CookieOriginToURL(
++      cookie.domain, cookie.source_scheme.empty() ? cookie.secure : cookie.source_scheme == "https");
++  if (cookie.source_port <= 0 || cookie.source_port > 65535) {
++    return origin;
++  }
++  GURL::Replacements port;
++  const std::string text = base::NumberToString(cookie.source_port);
++  port.SetPortStr(text);
++  return origin.ReplaceComponents(port);
++}
++
+ Cookie FromChromium(const net::CanonicalCookie& canonical) {
+   Cookie cookie;
+   cookie.name = canonical.Name();
+@@ -228,6 +271,30 @@ Cookie FromChromium(const net::CanonicalCookie& canonical) {
+   cookie.secure = canonical.SecureAttribute();
+   cookie.http_only = canonical.IsHttpOnly();
+   cookie.same_site = SameSiteName(canonical.SameSite());
++  switch (canonical.SourceScheme()) {
++    case net::CookieSourceScheme::kSecure:
++      cookie.source_scheme = "https";
++      break;
++    case net::CookieSourceScheme::kNonSecure:
++      cookie.source_scheme = "http";
++      break;
++    default:
++      break;
++  }
++  if (canonical.SourcePort() > 0) {
++    cookie.source_port = canonical.SourcePort();
++  }
++  switch (canonical.Priority()) {
++    case net::COOKIE_PRIORITY_LOW:
++      cookie.priority = "low";
++      break;
++    case net::COOKIE_PRIORITY_HIGH:
++      cookie.priority = "high";
++      break;
++    default:
++      cookie.priority = "medium";
++      break;
++  }
+   return cookie;
+ }
+ 
+@@ -289,7 +356,8 @@ class CookieSync::Files {
+ 
+   ForChromium Merge(std::vector<Cookie> jar,
+                     bool wearer_cleared,
+-                    std::map<std::string, double> activated_here) {
++                    std::map<std::string, double> activated_here,
++                    bool push_all) {
+     // No folder for this profile at all says nothing about its cookies.
+     if (!base::DirectoryExists(dir_.DirName())) {
+       return ForChromium();
+@@ -299,12 +367,13 @@ class CookieSync::Files {
+     // Most of what was agreed gone as the browser starts, or all of it at any time, is no wearer
+     // logging out: that is done in a session, a site at a time, or by clearing browsing data, which
+     // is told apart. It is a store that lost its cookies (the browser killed before it wrote them,
+-    // a key it cannot read them with), and it must not take them from every machine: nothing counts
+-    // as removed here, and they come back.
++    // a key it cannot read them with), and it must not take them from every machine: the folder's
++    // are given back to Chromium, not removed from the folder.
+     size_t known = 0;
+     size_t still_here = 0;
+     for (const auto& [site, cookies] : agreed_) {
+-      const std::map<std::string, Jar> alive = BySite(cookies, now);
++      // A session's cookies end with it: their absence after a start is no loss.
++      const std::map<std::string, Jar> alive = BySite(cookies, now, /*persistent_only=*/true);
+       const auto here = local.find(site);
+       for (const auto& [alive_site, alive_cookies] : alive) {
+         for (const auto& [key, cookie] : alive_cookies) {
+@@ -315,8 +384,9 @@ class CookieSync::Files {
+         }
+       }
+     }
+-    const bool lost = !wearer_cleared && known >= kManyCookies &&
++    const bool lost = !push_all && !wearer_cleared && known >= kManyCookies &&
+                       (first_merge_ ? still_here * 2 < known : still_here == 0);
++    const bool first = first_merge_;
+     first_merge_ = false;
+     if (lost) {
+       LOG(WARNING) << "SpatiMesh: only " << still_here << " of " << known
+@@ -336,7 +406,7 @@ class CookieSync::Files {
+     bool changed = false;
+     for (const std::string& site : sites) {
+       Jar base;
+-      if (const auto it = agreed_.find(site); !lost && it != agreed_.end()) {
++      if (const auto it = agreed_.find(site); it != agreed_.end()) {
+         std::map<std::string, Jar> by_site = BySite(it->second, now);
+         if (auto found = by_site.find(site); found != by_site.end()) {
+           base = std::move(found->second);
+@@ -345,7 +415,11 @@ class CookieSync::Files {
+       Jar shared;
+       double shared_activated = 0;
+       const base::FilePath file = dir_.Append(site + ".json");
++      base::Time file_time;
+       if (std::ranges::contains(shared_sites, site)) {
++        if (base::File::Info info; base::GetFileInfo(file, &info)) {
++          file_time = info.last_modified;
++        }
+         if (std::optional<base::Value> value = ReadJson(file); value && value->is_dict()) {
+           shared_activated = value->GetDict().FindDouble("activated").value_or(0);
+           if (const base::ListValue* cookies = value->GetDict().FindList("cookies")) {
+@@ -361,19 +435,27 @@ class CookieSync::Files {
+         mine = it->second;
+       }
+ 
+-      // Three ways: begin from the file; what changed here since the last agreement goes over
+-      // it, what was removed here goes from it.
+-      Jar result = shared;
+-      for (const auto& [key, cookie] : mine) {
+-        const auto was = base.find(key);
+-        if (was == base.end() || !Same(was->second, cookie)) {
+-          result[key] = cookie;
+-        }
++      // Whole sets, never a mix of two: the newer of the two sides, here being the newer when
++      // both changed. A file is seen to change by its time, from what it was when this browser
++      // last wrote or took it (on the first merge of a run, as it is).
++      if (first && !seen_.contains(site) && !file_time.is_null()) {
++        seen_[site] = file_time;
+       }
+-      for (const auto& [key, cookie] : base) {
+-        if (!mine.contains(key)) {
+-          result.erase(key);
+-        }
++      const auto seen = seen_.find(site);
++      const bool changed_there =
++          seen == seen_.end() ? !file_time.is_null() : seen->second != file_time;
++      const bool changed_here = Differs(mine, base);
++      Jar result;
++      if (push_all) {
++        result = mine;
++      } else if (lost) {
++        result = shared.empty() ? mine : shared;
++      } else if (changed_here) {
++        result = mine;
++      } else if (changed_there) {
++        result = shared;
++      } else {
++        result = mine;
+       }
+ 
+       // The last use anywhere: the file's, or this machine's if it has the site's cookies and used
+@@ -395,21 +477,20 @@ class CookieSync::Files {
+           }
+           WriteJson(file, base::Value(std::move(dict)));
+         }
++        file_time = base::Time();
++        if (base::File::Info info; base::GetFileInfo(file, &info)) {
++          file_time = info.last_modified;
++        }
++      }
++      if (file_time.is_null()) {
++        seen_.erase(site);
++      } else {
++        seen_[site] = file_time;
+       }
+       if (!result.empty() && SignInDue(registrable, shared_activated)) {
+         out.sign_in.insert(registrable);
+       }
+-      for (const auto& [key, cookie] : result) {
+-        const auto have = mine.find(key);
+-        if (have == mine.end() || !Same(have->second, cookie)) {
+-          out.set.push_back(cookie);
+-        }
+-      }
+-      for (const auto& [key, cookie] : mine) {
+-        if (!result.contains(key)) {
+-          out.remove.push_back(cookie);
+-        }
+-      }
++      Tell(result, mine, out);
+       std::vector<Cookie> agreed = ValuesOf(result);
+       const auto old = agreed_.find(site);
+       if (old == agreed_.end() ? !agreed.empty() : old->second != agreed) {
+@@ -428,6 +509,77 @@ class CookieSync::Files {
+     return out;
+   }
+ 
++  // The folder's sites as their files have them, in place of what Chromium has: what to set and
++  // what to delete, and those are agreed on from now.
++  ForChromium Take(std::vector<Cookie> jar, bool with_session) {
++    ForChromium out;
++    if (!base::DirectoryExists(dir_.DirName())) {
++      return out;
++    }
++    const double now = base::Time::Now().InSecondsFSinceUnixEpoch();
++    const std::map<std::string, Jar> local = BySite(jar, now);
++    std::map<std::string, Jar> folder;
++    seen_.clear();
++    for (const std::string& site : ListJson(dir_)) {
++      const base::FilePath file = dir_.Append(site + ".json");
++      if (base::File::Info info; base::GetFileInfo(file, &info)) {
++        seen_[site] = info.last_modified;
++      }
++      std::optional<base::Value> value = ReadJson(file);
++      if (!value || !value->is_dict()) {
++        continue;
++      }
++      if (const base::ListValue* cookies = value->GetDict().FindList("cookies")) {
++        std::map<std::string, Jar> by_site =
++            BySite(CookiesFromList(*cookies), now, /*persistent_only=*/!with_session);
++        if (auto found = by_site.find(site); found != by_site.end()) {
++          folder[site] = std::move(found->second);
++          if (SignInDue(RegistrableOf(site),
++                        value->GetDict().FindDouble("activated").value_or(0))) {
++            out.sign_in.insert(RegistrableOf(site));
++          }
++        }
++      }
++    }
++    std::set<std::string> sites;
++    for (const auto& [site, cookies] : folder) {
++      sites.insert(site);
++    }
++    for (const auto& [site, cookies] : local) {
++      sites.insert(site);
++    }
++    agreed_.clear();
++    size_t taken = 0;
++    for (const std::string& site : sites) {
++      const auto there = folder.find(site);
++      const auto here = local.find(site);
++      Tell(there == folder.end() ? Jar() : there->second,
++           here == local.end() ? Jar() : here->second, out);
++      if (there != folder.end()) {
++        taken += there->second.size();
++        agreed_[site] = ValuesOf(there->second);
++      }
++    }
++    first_merge_ = false;
++    SaveAgreed();
++    SaveSignedIn(out);
++    LOG(WARNING) << "SpatiMesh: the profile's logins taken from the shared folder: " << taken
++                 << " cookies of " << folder.size() << " sites, " << out.set.size()
++                 << " given to Chromium, " << out.remove.size() << " deleted";
++    return out;
++  }
++
++  // What is in the folder, by site: the SHA-256 of each file.
++  base::DictValue Hashes() {
++    base::DictValue hashes;
++    for (const std::string& site : ListJson(dir_)) {
++      if (std::optional<std::string> hash = HashOfFile(dir_.Append(site + ".json"))) {
++        hashes.Set(site, *hash);
++      }
++    }
++    return hashes;
++  }
++
+   // Chromium would not take this one. It is not a cookie removed here, which would remove it on
+   // every machine: it is taken out of what was agreed, and offered again next time.
+   void NotTaken(Cookie cookie) {
+@@ -443,6 +595,21 @@ class CookieSync::Files {
+   }
+ 
+  private:
++  // What Chromium is to be given and to lose for one site to have `result` where it has `mine`.
++  static void Tell(const Jar& result, const Jar& mine, ForChromium& out) {
++    for (const auto& [key, cookie] : result) {
++      const auto have = mine.find(key);
++      if (have == mine.end() || !Same(have->second, cookie)) {
++        out.set.push_back(cookie);
++      }
++    }
++    for (const auto& [key, cookie] : mine) {
++      if (!result.contains(key)) {
++        out.remove.push_back(cookie);
++      }
++    }
++  }
++
+   // Whether bounce tracking is to be told the site is signed in to: the folder says it was used in
+   // the time bounce tracking remembers a use, and since it was last told so here.
+   bool SignInDue(const std::string& registrable, double activated) {
+@@ -484,6 +651,9 @@ class CookieSync::Files {
+   const base::FilePath agreed_file_;
+   const base::FilePath signed_in_file_;
+   std::map<std::string, std::vector<Cookie>> agreed_;
++  // Each site's file as it was when last written or taken here: one changed since was changed
++  // elsewhere.
++  std::map<std::string, base::Time> seen_;
+   std::map<std::string, double> signed_in_;
+   bool signed_in_changed_ = false;
+   bool first_merge_ = true;
+@@ -521,7 +691,7 @@ void CookieSync::Connect() {
+ }
+ 
+ void CookieSync::OnCookieChange(const net::CookieChangeInfo& change) {
+-  if (telling_ == 0 && change.cookie.IsPersistent()) {
++  if (telling_ == 0) {
+     MergeSoon();
+   }
+ }
+@@ -545,8 +715,84 @@ void CookieSync::OnFolderChanged(base::Time changed) {
+   }
+ }
+ 
+-void CookieSync::MergeNow() {
++void CookieSync::SetHeld(bool held, bool push_all) {
++  held_ = held;
++  push_all_ = held && push_all;
++  if (held_) {
++    MergeNow();
++  }
++}
++
++void CookieSync::SaveNow(base::OnceCallback<void(base::DictValue)> done) {
++  saved_.push_back(std::move(done));
++  if (!held_) {
++    files_.AsyncCall(&Files::Hashes).Then(
++        base::BindOnce(&CookieSync::OnHashes, weak_factory_.GetWeakPtr()));
++    return;
++  }
+   if (merging_) {
++    merge_again_ = true;
++  } else {
++    MergeNow();
++  }
++}
++
++void CookieSync::OnHashes(base::DictValue hashes) {
++  std::vector<base::OnceCallback<void(base::DictValue)>> saved = std::move(saved_);
++  saved_.clear();
++  for (auto& done : saved) {
++    std::move(done).Run(hashes.Clone());
++  }
++}
++
++void CookieSync::Take(bool with_session, base::OnceClosure done) {
++  taken_.push_back(std::move(done));
++  profile_->GetDefaultStoragePartition()->GetCookieManagerForBrowserProcess()->GetAllCookies(
++      base::BindOnce(&CookieSync::OnAllCookiesToTake, weak_factory_.GetWeakPtr(), with_session));
++}
++
++void CookieSync::OnAllCookiesToTake(bool with_session, const net::CookieList& cookies) {
++  all_ = cookies;
++  std::vector<Cookie> jar;
++  for (const net::CanonicalCookie& cookie : cookies) {
++    if (!cookie.IsPartitioned()) {
++      jar.push_back(FromChromium(cookie));
++    }
++  }
++  files_.AsyncCall(&Files::Take)
++      .WithArgs(std::move(jar), with_session)
++      .Then(base::BindOnce(
++          [](base::WeakPtr<CookieSync> self, ForChromium out) {
++            if (self) {
++              self->signed_in_ = out.signed_in;
++              self->SignIn(out.sign_in);
++              self->Tell(std::move(out));
++            }
++          },
++          weak_factory_.GetWeakPtr()));
++}
++
++void CookieSync::Clear() {
++  auto filter = network::mojom::CookieDeletionFilter::New();
++  // The unpartitioned ones alone, which are the folder's: one kept per top-level site is that
++  // site's, here, and never crossed.
++  filter->cookie_partition_key_collection = net::CookiePartitionKeyCollection();
++  ++telling_;
++  profile_->GetDefaultStoragePartition()->GetCookieManagerForBrowserProcess()->DeleteCookies(
++      std::move(filter), base::BindOnce(
++                             [](base::WeakPtr<CookieSync> self, uint32_t deleted) {
++                               LOG(WARNING) << "SpatiMesh: " << deleted
++                                            << " cookies deleted here: the profile is held "
++                                               "by another machine";
++                               if (self) {
++                                 self->Merged();
++                               }
++                             },
++                             weak_factory_.GetWeakPtr()));
++}
++
++void CookieSync::MergeNow() {
++  if (merging_ || !held_) {
+     return;
+   }
+   merging_ = true;
+@@ -574,8 +820,9 @@ void CookieSync::OnAllCookies(const net::CookieList& cookies) {
+       profile_->GetPrefs()->GetInt64(browsing_data::prefs::kLastClearBrowsingDataTime));
+   const bool wearer_cleared = base::Time::Now() - cleared < base::Minutes(10);
+   files_.AsyncCall(&Files::Merge)
+-      .WithArgs(std::move(jar), wearer_cleared, activated_here_)
++      .WithArgs(std::move(jar), wearer_cleared, activated_here_, push_all_)
+       .Then(base::BindOnce(&CookieSync::OnMerged, weak_factory_.GetWeakPtr()));
++  push_all_ = false;
+ }
+ 
+ void CookieSync::AskActivations(const std::set<std::string>& sites) {
+@@ -625,19 +872,38 @@ void CookieSync::SignIn(const std::set<std::string>& sites) {
+ }
+ 
+ void CookieSync::OnMerged(ForChromium out) {
+-  signed_in_ = std::move(out.signed_in);
++  signed_in_ = out.signed_in;
+   SignIn(out.sign_in);
++  // No longer held while it was merging: the merge was already written, but nothing is given here.
++  if (held_) {
++    Tell(std::move(out));
++  }
++  merging_ = false;
++  if (merge_again_) {
++    merge_again_ = false;
++    MergeNow();
++  } else if (!saved_.empty()) {
++    files_.AsyncCall(&Files::Hashes).Then(
++        base::BindOnce(&CookieSync::OnHashes, weak_factory_.GetWeakPtr()));
++  }
++}
++
++void CookieSync::Tell(ForChromium out) {
++  // A hold of the count while this is told, so that a take is done only once all of it is.
++  ++telling_;
+   network::mojom::CookieManager* manager =
+       profile_->GetDefaultStoragePartition()->GetCookieManagerForBrowserProcess();
+   for (const Cookie& cookie : out.set) {
+     const base::Time now = base::Time::Now();
+-    const GURL url = net::cookie_util::CookieOriginToURL(cookie.domain, cookie.secure);
++    const net::CookiePriority priority = cookie.priority == "high"  ? net::COOKIE_PRIORITY_HIGH
++                                         : cookie.priority == "low" ? net::COOKIE_PRIORITY_LOW
++                                                                    : net::COOKIE_PRIORITY_MEDIUM;
+     net::CookieInclusionStatus status;
+     std::unique_ptr<net::CanonicalCookie> canonical = net::CanonicalCookie::CreateSanitizedCookie(
+-        url, cookie.name, cookie.value,
++        SourceUrlOf(cookie), cookie.name, cookie.value,
+         cookie.domain.starts_with('.') ? cookie.domain : std::string(), cookie.path, now,
+-        base::Time::FromSecondsSinceUnixEpoch(cookie.expires.value_or(0)), now, cookie.secure,
+-        cookie.http_only, SameSiteOf(cookie.same_site), net::COOKIE_PRIORITY_DEFAULT,
++        cookie.expires ? base::Time::FromSecondsSinceUnixEpoch(*cookie.expires) : base::Time(),
++        now, cookie.secure, cookie.http_only, SameSiteOf(cookie.same_site), priority,
+         /*partition_key=*/std::nullopt, &status);
+     if (!canonical) {
+       files_.AsyncCall(&Files::NotTaken).WithArgs(cookie);
+@@ -645,7 +911,7 @@ void CookieSync::OnMerged(ForChromium out) {
+     }
+     ++telling_;
+     manager->SetCanonicalCookie(
+-        *canonical, url, net::CookieOptions::MakeAllInclusive(),
++        *canonical, SourceUrlOf(cookie), net::CookieOptions::MakeAllInclusive(),
+         base::BindOnce(&CookieSync::OnSet, weak_factory_.GetWeakPtr(), cookie));
+   }
+   for (const Cookie& cookie : out.remove) {
+@@ -667,11 +933,11 @@ void CookieSync::OnMerged(ForChromium out) {
+   }
+   // On disk now rather than within half a minute: what was given here is agreed on already, and if
+   // the browser is killed before it is written, the next start would see it as removed here.
+-  if (!out.set.empty()) {
++  if (!out.set.empty() || !taken_.empty()) {
+     manager->FlushCookieStore(base::DoNothing());
+   }
+   all_.clear();
+-  merging_ = false;
++  Merged();
+ }
+ 
+ void CookieSync::OnSet(Cookie cookie, net::CookieAccessResult result) {
+@@ -683,6 +949,19 @@ void CookieSync::OnSet(Cookie cookie, net::CookieAccessResult result) {
+ 
+ void CookieSync::Merged() {
+   --telling_;
++  if (telling_ == 0 && !taken_.empty()) {
++    std::vector<base::OnceClosure> taken = std::move(taken_);
++    taken_.clear();
++    // Once on disk: a browser killed now finds them at its next start.
++    profile_->GetDefaultStoragePartition()->GetCookieManagerForBrowserProcess()->FlushCookieStore(
++        base::BindOnce(
++            [](std::vector<base::OnceClosure> taken) {
++              for (base::OnceClosure& done : taken) {
++                std::move(done).Run();
++              }
++            },
++            std::move(taken)));
++  }
+ }
+ 
+ }  // namespace spatiand
+diff --git a/chrome/browser/spatiand/cookie_sync.h b/chrome/browser/spatiand/cookie_sync.h
+index 3ee4989382..3ca332a119 100644
+--- a/chrome/browser/spatiand/cookie_sync.h
++++ b/chrome/browser/spatiand/cookie_sync.h
+@@ -17,6 +17,7 @@
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/threading/sequence_bound.h"
+ #include "base/timer/timer.h"
++#include "base/values.h"
+ #include "mojo/public/cpp/bindings/receiver.h"
+ #include "net/cookies/canonical_cookie.h"
+ #include "services/network/public/mojom/cookie_manager.mojom.h"
+@@ -25,13 +26,22 @@ class Profile;
+ 
+ namespace spatiand {
+ 
+-// A profile's logins, the same on every machine: log in on one, be logged in on the others.
++// A profile's logins, carried with it from machine to machine.
+ //
+-// `apps/spatimesh/profiles/<id>/cookies/<site>.json`, a file per site, merged three ways as
+-// `crates/spatimesh/src/cookies.rs` does: what Chromium has, what the file says, and what the two
+-// last agreed on (this browser's own file). A cookie changed here since is written out, one changed
+-// elsewhere is given to Chromium, one gone from either side is gone from both. Only cookies that
+-// outlive the session cross, and an expiry moved by less than a day is not a change.
++// `apps/spatimesh/profiles/<id>/cookies/<site>.json`, a file per site, written only by the machine
++// that holds the profile (profile_hold.h), and **a site's cookies always as a whole**: a site
++// whose cookies changed here since the files and this browser last agreed (its own file) is
++// written out whole, one whose file changed since is taken whole, and with both, here wins (it is
++// the newer). They were merged cookie by cookie until 2026-12-05, and a site such as Google, whose
++// sign-in is a set of cookies that belong together, renewed every few minutes on each machine it
++// was open on, ended with a mix of two machines' sets, which Google refuses: each machine fell
++// back to a sign-in of its own. A cookie that lasts only a session crosses too (the session moves
++// with the profile); an expiry moved by less than a day is not a change. Each is given back as it
++// was set: from https or http, its port, its priority.
++//
++// The profile moving here takes the files as they are in place of what this browser had
++// (`Take`); moving away, or found held elsewhere, this browser keeps none of them (`Clear`), so
++// that nothing stale is sent from here or written back.
+ //
+ // A site's file also says when the wearer last used that site on any machine (`activated`, to the
+ // day, from what bounce tracking recorded there). Bounce tracking counts only what was done on its
+@@ -53,6 +63,23 @@ class CookieSync : public network::mojom::CookieChangeListener {
+   // Looks for what the synchroniser brought.
+   void Poll();
+ 
++  // Whether this machine holds the profile: only then are its logins written to the folder, or the
++  // folder's given to Chromium. `push_all`: every site as Chromium has it, the folder's left aside
++  // (the first hold of a profile no machine held before).
++  void SetHeld(bool held, bool push_all = false);
++  // Every site's logins written now as they are; `done` is given the hashes of the files there, by
++  // site, once they are.
++  void SaveNow(base::OnceCallback<void(base::DictValue)> done);
++  // The folder's logins in place of Chromium's own: every site as its file has it, and none that
++  // has no file. `done` once Chromium has them, on disk.
++  // `with_session`: the cookies that last only a session too; not when the session they were of
++  // ended there (its windows closed, and not to be continued).
++  void Take(bool with_session, base::OnceClosure done);
++  // None of the folder's logins kept here: every unpartitioned cookie deleted, at once,
++  // without asking what there is first, so that it reaches the network service before any page of
++  // a profile just made asks for one.
++  void Clear();
++
+   struct Cookie {
+     Cookie();
+     Cookie(const Cookie&);
+@@ -67,6 +94,12 @@ class CookieSync : public network::mojom::CookieChangeListener {
+     bool secure = false;
+     bool http_only = false;
+     std::string same_site;
++    // Where it was set from, which it is given back with: "https" or "http" and the port (none in
++    // files of before 2026-12-05: then as `secure` says), and how hard the store keeps it ("low",
++    // "medium", "high").
++    std::string source_scheme;
++    int source_port = 0;
++    std::string priority;
+   };
+   struct ForChromium {
+     ForChromium();
+@@ -87,7 +120,10 @@ class CookieSync : public network::mojom::CookieChangeListener {
+   void Connect();
+   void MergeNow();
+   void OnAllCookies(const net::CookieList& cookies);
++  void OnAllCookiesToTake(bool with_session, const net::CookieList& cookies);
+   void OnMerged(ForChromium out);
++  void Tell(ForChromium out);
++  void OnHashes(base::DictValue hashes);
+   void OnSet(Cookie cookie, net::CookieAccessResult result);
+   void Merged();
+   void MergeSoon();
+@@ -105,6 +141,12 @@ class CookieSync : public network::mojom::CookieChangeListener {
+   base::OneShotTimer soon_;
+   base::RepeatingTimer every_minute_;
+   bool merging_ = false;
++  bool held_ = false;
++  bool push_all_ = false;
++  // A merge asked for while one was under way, which may have read Chromium's cookies too early.
++  bool merge_again_ = false;
++  std::vector<base::OnceCallback<void(base::DictValue)>> saved_;
++  std::vector<base::OnceClosure> taken_;
+   // What is being told to Chromium: its own change listener hears that too, and it is no news.
+   int telling_ = 0;
+   base::Time folder_changed_;
+diff --git a/chrome/browser/spatiand/main_parts.cc b/chrome/browser/spatiand/main_parts.cc
+index 3b8eb2609a..097e4c1294 100644
+--- a/chrome/browser/spatiand/main_parts.cc
++++ b/chrome/browser/spatiand/main_parts.cc
+@@ -5,6 +5,7 @@
+ 
+ #include "chrome/browser/spatiand/describe.h"
+ #include "chrome/browser/spatiand/place.h"
++#include "chrome/browser/spatiand/profile_hold.h"
+ #include "chrome/browser/spatiand/profiles_sync.h"
+ #include "chrome/browser/spatiand/spatikey_window.h"
+ 
+@@ -12,6 +13,7 @@ namespace spatiand {
+ 
+ void MainParts::PreProfileInit() {
+   ProfilesSync::Start();
++  ProfileHold::Start();
+   StartDescribe();
+   StartPlaces();
+   ShowSpatiKeyProblems();
+diff --git a/chrome/browser/spatiand/profile_hold.cc b/chrome/browser/spatiand/profile_hold.cc
+new file mode 100644
+index 0000000000..30a0b1ba07
+--- /dev/null
++++ b/chrome/browser/spatiand/profile_hold.cc
+@@ -0,0 +1,1190 @@
++// Copyright 2026 Spatiand. Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/spatiand/profile_hold.h"
++
++#include <unistd.h>
++
++#include <algorithm>
++#include <utility>
++
++#include "base/base64.h"
++#include "base/environment.h"
++#include "base/files/file_enumerator.h"
++#include "base/files/file_util.h"
++#include "base/functional/bind.h"
++#include "base/logging.h"
++#include "base/no_destructor.h"
++#include "base/pickle.h"
++#include "base/strings/string_util.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/task/thread_pool.h"
++#include "base/threading/thread_restrictions.h"
++#include "chrome/browser/browser_process.h"
++#include "chrome/browser/lifetime/application_lifetime_desktop.h"
++#include "chrome/browser/prefs/session_startup_pref.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/profiles/profile_attributes_entry.h"
++#include "chrome/browser/profiles/profile_attributes_storage.h"
++#include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
++#include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
++#include "components/keep_alive_registry/keep_alive_types.h"
++#include "components/keep_alive_registry/scoped_keep_alive.h"
++#include "chrome/browser/spatiand/cookie_sync.h"
++#include "chrome/browser/spatiand/profile_lock_dialog.h"
++#include "chrome/browser/spatiand/shared_folder.h"
++#include "chrome/browser/ui/browser_tabrestore.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
++#include "chrome/browser/ui/browser_window/public/create_browser_window.h"
++#include "chrome/browser/ui/tabs/tab_group_model.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "components/sessions/content/content_serialized_navigation_builder.h"
++#include "components/sessions/core/serialized_navigation_entry.h"
++#include "components/sessions/core/serialized_user_agent_override.h"
++#include "components/tab_groups/tab_group_color.h"
++#include "components/tab_groups/tab_group_id.h"
++#include "components/tab_groups/tab_group_visual_data.h"
++#include "components/tabs/public/tab_group.h"
++#include "content/public/browser/navigation_controller.h"
++#include "content/public/browser/navigation_entry.h"
++#include "content/public/browser/reload_type.h"
++#include "content/public/browser/web_contents.h"
++#include "ui/base/base_window.h"
++
++namespace spatiand {
++
++namespace {
++
++// How often the folder is looked at for what other machines say, and how often a holder says it
++// is there. The folder carries a file to a linked machine in a few seconds: spatiand-sync says
++// what changed every 3 s from a session (every second from a Linux host, every 3 s from the
++// Mac's), the other end asks for it and has it a round trip later, and this browser there sees it
++// at its next look -- so 5 to 10 s, one way.
++constexpr base::TimeDelta kPoll = base::Seconds(2);
++constexpr base::TimeDelta kBeat = base::Seconds(5);
++// A holder not heard from for this long is gone: eight beats, for a beat's way through the folder,
++// a sync that was slow and clocks a few seconds apart.
++constexpr double kStaleMs = 40 * 1000;
++// A holder that is alive but has not answered in this long: offered to be done without.
++constexpr base::TimeDelta kNoAnswer = base::Seconds(45);
++// A question is said again this often while it waits, and is no question after this long.
++constexpr base::TimeDelta kAskAgain = base::Minutes(1);
++constexpr double kAskLastsMs = 3 * 60 * 1000;
++// How often a holder writes its windows and tabs while they change.
++constexpr base::TimeDelta kSaveEvery = base::Seconds(30);
++// How long a take waits for what the other machine wrote to arrive, in looks of 2 s: what has
++// arrived by then is taken.
++constexpr int kFilesTries = 15;
++// Of a tab's back and forward, at most this many: 20 back, the rest forward.
++constexpr int kMostBack = 20;
++constexpr int kMostEntries = 25;
++// How long a holder giving the profile away waits, its windows closed, before it writes the cookies:
++// a renewal on its way back to a page that was just closed lands before them, not after.
++constexpr base::TimeDelta kSettle = base::Milliseconds(1500);
++// A page's state (form fields, scroll) beyond this is left out of an entry.
++constexpr int kMostEntryBytes = 16 * 1024;
++
++constexpr char kHolding[] = "holding";
++constexpr char kAsking[] = "asking";
++constexpr char kReleased[] = "released";
++constexpr char kIdle[] = "idle";
++
++ProfileHold*& Instance() {
++  static ProfileHold* instance = nullptr;
++  return instance;
++}
++
++base::FilePath HoldDir(const std::string& id) {
++  return SharedProfileDir(id).Append("hold");
++}
++
++base::FilePath SessionFile(const std::string& id) {
++  return SharedProfileDir(id).Append("session.json");
++}
++
++std::string MachineName() {
++  std::unique_ptr<base::Environment> env = base::Environment::Create();
++  if (std::optional<std::string> named = env->GetVar("SPATIAND_MACHINE_NAME");
++      named && !named->empty()) {
++    return *named;
++  }
++  char buffer[256] = {};
++  if (gethostname(buffer, sizeof(buffer) - 1) == 0) {
++    std::string host(buffer);
++    host = host.substr(0, host.find('.'));
++    if (!host.empty() && host != "localhost") {
++      return host;
++    }
++  }
++  return std::string();
++}
++
++// This machine's id, as history_sync.cc keeps it: made once, never synced.
++std::string MachineId() {
++  const base::FilePath file = LocalDir().Append("machine.json");
++  if (std::optional<base::Value> value = ReadJson(file); value && value->is_string()) {
++    return value->GetString();
++  }
++  std::string id = NewId();
++  WriteJson(file, base::Value(id));
++  return id;
++}
++
++HoldRecord RecordOf(const base::DictValue& dict) {
++  HoldRecord record;
++  const auto text = [&dict](const char* key) {
++    const std::string* value = dict.FindString(key);
++    return value ? *value : std::string();
++  };
++  record.machine = text("machine");
++  record.name = text("name");
++  record.state = text("state");
++  record.since = dict.FindDouble("since").value_or(0);
++  record.beat = dict.FindDouble("beat").value_or(0);
++  record.ask = text("ask");
++  record.asked = dict.FindDouble("asked").value_or(0);
++  record.to = text("to");
++  record.answers = text("answers");
++  record.at = dict.FindDouble("at").value_or(0);
++  if (const base::DictValue* saved = dict.FindDict("saved")) {
++    record.saved = saved->Clone();
++  }
++  return record;
++}
++
++base::DictValue DictOf(const HoldRecord& record) {
++  base::DictValue dict;
++  dict.Set("machine", record.machine);
++  if (!record.name.empty()) {
++    dict.Set("name", record.name);
++  }
++  dict.Set("state", record.state);
++  if (record.since) {
++    dict.Set("since", record.since);
++  }
++  if (record.beat) {
++    dict.Set("beat", record.beat);
++  }
++  if (!record.ask.empty()) {
++    dict.Set("ask", record.ask);
++    dict.Set("asked", record.asked);
++  }
++  if (record.state == kReleased) {
++    dict.Set("to", record.to);
++    if (!record.answers.empty()) {
++      dict.Set("answers", record.answers);
++    }
++    dict.Set("at", record.at);
++    if (!record.saved.empty()) {
++      dict.Set("saved", record.saved.Clone());
++    }
++  }
++  return dict;
++}
++
++// Every profile's records, by profile and machine.
++std::map<std::string, std::map<std::string, HoldRecord>> ReadAll() {
++  std::map<std::string, std::map<std::string, HoldRecord>> all;
++  base::FileEnumerator folders(SharedDir().Append("profiles"), /*recursive=*/false,
++                               base::FileEnumerator::DIRECTORIES);
++  for (base::FilePath folder = folders.Next(); !folder.empty(); folder = folders.Next()) {
++    const std::string id = folder.BaseName().value();
++    if (id.starts_with('.')) {
++      continue;
++    }
++    for (const std::string& machine : ListJson(folder.Append("hold"))) {
++      std::optional<base::Value> value = ReadJson(folder.Append("hold").Append(machine + ".json"));
++      if (value && value->is_dict()) {
++        HoldRecord record = RecordOf(value->GetDict());
++        record.machine = machine;
++        all[id][machine] = std::move(record);
++      }
++    }
++  }
++  return all;
++}
++
++void WriteRecord(const std::string& id, const std::string& machine, base::DictValue dict) {
++  WriteJson(HoldDir(id).Append(machine + ".json"), base::Value(std::move(dict)));
++}
++
++// Whether what a release says it saved is all here, as it was saved.
++bool SavedHere(const std::string& id, const base::DictValue& saved) {
++  if (const std::string* session = saved.FindString("session")) {
++    if (HashOfFile(SessionFile(id)) != *session) {
++      return false;
++    }
++  }
++  if (const base::DictValue* cookies = saved.FindDict("cookies")) {
++    const base::FilePath dir = SharedProfileDir(id).Append("cookies");
++    std::set<std::string> listed;
++    for (const auto [site, hash] : *cookies) {
++      listed.insert(site);
++      if (!hash.is_string() || HashOfFile(dir.Append(site + ".json")) != hash.GetString()) {
++        return false;
++      }
++    }
++    // And none that the holder had not: a site logged out of there is gone here too.
++    for (const std::string& site : ListJson(dir)) {
++      if (!listed.contains(site)) {
++        return false;
++      }
++    }
++  }
++  return true;
++}
++
++// The windows and tabs written, and the hash of the file then.
++std::string WriteSession(const std::string& id, base::DictValue session) {
++  WriteJson(SessionFile(id), base::Value(std::move(session)));
++  return HashOfFile(SessionFile(id)).value_or(std::string());
++}
++
++std::string Encode(const sessions::SerializedNavigationEntry& entry) {
++  base::Pickle pickle;
++  entry.WriteToPickle(kMostEntryBytes, &pickle);
++  return base::Base64Encode(pickle.AsBytes());
++}
++
++std::optional<sessions::SerializedNavigationEntry> Decode(const std::string& text) {
++  std::optional<std::vector<uint8_t>> bytes = base::Base64Decode(text);
++  if (!bytes) {
++    return std::nullopt;
++  }
++  base::Pickle pickle = base::Pickle::WithData(*bytes);
++  base::PickleIterator iterator(pickle);
++  sessions::SerializedNavigationEntry entry;
++  if (!entry.ReadFromPickle(&iterator)) {
++    return std::nullopt;
++  }
++  return entry;
++}
++
++double Ms(const HoldRecord& record) {
++  // When the record's machine last held or released it.
++  if (record.state == kHolding) {
++    return record.since;
++  }
++  if (record.state == kReleased) {
++    return record.at;
++  }
++  return 0;
++}
++
++}  // namespace
++
++HoldRecord::HoldRecord() = default;
++HoldRecord::HoldRecord(const HoldRecord& other)
++    : machine(other.machine),
++      name(other.name),
++      state(other.state),
++      since(other.since),
++      beat(other.beat),
++      ask(other.ask),
++      asked(other.asked),
++      to(other.to),
++      answers(other.answers),
++      at(other.at),
++      saved(other.saved.Clone()) {}
++HoldRecord& HoldRecord::operator=(const HoldRecord& other) {
++  if (this != &other) {
++    machine = other.machine;
++    name = other.name;
++    state = other.state;
++    since = other.since;
++    beat = other.beat;
++    ask = other.ask;
++    asked = other.asked;
++    to = other.to;
++    answers = other.answers;
++    at = other.at;
++    saved = other.saved.Clone();
++  }
++  return *this;
++}
++HoldRecord::~HoldRecord() = default;
++
++ProfileHold::Entry::Entry() = default;
++ProfileHold::Entry::~Entry() = default;
++
++// static
++void ProfileHold::Start() {
++  DCHECK(!Instance());
++  Instance() = new ProfileHold();
++}
++
++// static
++ProfileHold* ProfileHold::Get() {
++  return Instance();
++}
++
++ProfileHold::ProfileHold()
++    : machine_name_(MachineName()),
++      files_(base::ThreadPool::CreateSequencedTaskRunner(
++          {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
++           base::TaskShutdownBehavior::BLOCK_SHUTDOWN})) {
++  // Read here and now, before any profile is made: a profile held elsewhere must not have its
++  // pages load with this machine's old logins. Startup, before the main loop, a few small files,
++  // as ProfilesSync's first read.
++  {
++    base::ScopedAllowBlockingForTesting allowed;
++    machine_ = MachineId();
++    records_ = ReadAll();
++  }
++  // A question this machine left behind (killed while it waited) is asked no more: a holder
++  // answering it would close its windows for nobody.
++  for (auto& [id, machines] : records_) {
++    if (const auto mine = machines.find(machine_);
++        mine != machines.end() && mine->second.state == kAsking) {
++      HoldRecord idle;
++      idle.name = machine_name_;
++      idle.state = kIdle;
++      WriteMine(id, idle);
++    }
++  }
++  browsers_observation_.Observe(GlobalBrowserCollection::GetInstance());
++  manager_observation_.Observe(g_browser_process->profile_manager());
++  timer_.Start(FROM_HERE, kPoll, base::BindRepeating(&ProfileHold::Poll, base::Unretained(this)));
++}
++
++ProfileHold::~ProfileHold() = default;
++
++ProfileHold::Entry* ProfileHold::Find(const std::string& id) {
++  const auto it = entries_.find(id);
++  return it == entries_.end() ? nullptr : it->second.get();
++}
++
++ProfileHold::Entry* ProfileHold::FindProfile(Profile* profile) {
++  for (auto& [id, entry] : entries_) {
++    if (entry->profile == profile) {
++      return entry.get();
++    }
++  }
++  return nullptr;
++}
++
++std::u16string ProfileHold::NameOf(const Entry& entry) const {
++  if (ProfileAttributesEntry* attributes = g_browser_process->profile_manager()
++                                                ->GetProfileAttributesStorage()
++                                                .GetProfileAttributesWithPath(
++                                                    entry.profile->GetPath())) {
++    return attributes->GetLocalProfileName();
++  }
++  return u"This profile";
++}
++
++std::u16string ProfileHold::MachineNameOf(const std::string& id,
++                                          const std::string& machine) const {
++  if (const auto profile = records_.find(id); profile != records_.end()) {
++    if (const auto record = profile->second.find(machine);
++        record != profile->second.end() && !record->second.name.empty()) {
++      return base::UTF8ToUTF16(record->second.name);
++    }
++  }
++  return u"another machine";
++}
++
++const HoldRecord* ProfileHold::LiveHolder(const std::string& id) const {
++  const auto profile = records_.find(id);
++  if (profile == records_.end()) {
++    return nullptr;
++  }
++  const double now = static_cast<double>(NowMs());
++  const HoldRecord* holder = nullptr;
++  for (const auto& [machine, record] : profile->second) {
++    if (machine != machine_ && record.state == kHolding && now - record.beat < kStaleMs &&
++        (!holder || record.since > holder->since)) {
++      holder = &record;
++    }
++  }
++  // One that held it before this machine took it last is no holder: it has been told.
++  if (holder) {
++    if (const auto mine = profile->second.find(machine_);
++        mine != profile->second.end() && Ms(mine->second) > holder->since) {
++      return nullptr;
++    }
++  }
++  return holder;
++}
++
++const HoldRecord* ProfileHold::Latest(const std::string& id) const {
++  const auto profile = records_.find(id);
++  if (profile == records_.end()) {
++    return nullptr;
++  }
++  const HoldRecord* latest = nullptr;
++  for (const auto& [machine, record] : profile->second) {
++    if (Ms(record) > 0 && (!latest || Ms(record) > Ms(*latest))) {
++      latest = &record;
++    }
++  }
++  return latest;
++}
++
++bool ProfileHold::MineAreNewest(const std::string& id) const {
++  const HoldRecord* latest = Latest(id);
++  return !latest || latest->machine == machine_;
++}
++
++void ProfileHold::ProfileMade(Profile* profile, const std::string& id, CookieSync* cookies) {
++  auto entry = std::make_unique<Entry>();
++  entry->id = id;
++  entry->profile = profile;
++  entry->cookies = cookies;
++  if (!MineAreNewest(id)) {
++    // Another machine held it after this one: what this one has of its logins is old. None of it
++    // is kept, so that no page of its sends it, until it is taken from the folder.
++    const HoldRecord* latest = Latest(id);
++    LOG(WARNING) << "SpatiMesh: profile " << id << " was held by " << latest->name << " ("
++                 << latest->machine << ") after this machine; its logins here are let go";
++    cookies->Clear();
++  }
++  entries_[id] = std::move(entry);
++}
++
++void ProfileHold::ProfileGone(const std::string& id) {
++  Entry* entry = Find(id);
++  if (!entry) {
++    return;
++  }
++  if (entry->dialog) {
++    entry->dialog->Done();
++  }
++  entries_.erase(id);
++}
++
++bool ProfileHold::DeferShow(Profile* profile, base::OnceClosure show) {
++  Entry* entry = FindProfile(profile->GetOriginalProfile());
++  if (!entry) {
++    starting_ = false;
++    return false;
++  }
++  switch (entry->phase) {
++    case Phase::kHeld:
++      starting_ = false;
++      return false;
++    case Phase::kQuestion:
++    case Phase::kAsking:
++    case Phase::kTaking:
++      entry->waiting.push_back(std::move(show));
++      return true;
++    case Phase::kGiving:
++      // Its windows are closing: a new one is not shown, and closes with them.
++      return true;
++    case Phase::kIdle:
++      break;
++  }
++  if (const HoldRecord* holder = LiveHolder(entry->id)) {
++    entry->waiting.push_back(std::move(show));
++    entry->from = holder->machine;
++    if (starting_) {
++      LOG(WARNING) << "SpatiMesh: profile " << entry->id << " is open on " << holder->name
++                   << "; the start asks whether to move it here";
++      entry->phase = Phase::kQuestion;
++      entry->dialog = ShowProfileMoveDialog(
++          NameOf(*entry), MachineNameOf(entry->id, holder->machine), /*ask_first=*/true,
++          base::BindRepeating(&ProfileHold::OnChoice, weak_factory_.GetWeakPtr(), entry->id));
++    } else {
++      Ask(*entry);
++    }
++    return true;
++  }
++  if (MineAreNewest(entry->id)) {
++    Claim(*entry, /*first_ever=*/!Latest(entry->id));
++    starting_ = false;
++    return false;
++  }
++  entry->waiting.push_back(std::move(show));
++  const HoldRecord* latest = Latest(entry->id);
++  BeginTake(*entry, latest,
++            latest->state == kHolding                                  ? From::kGone
++            : latest->state == kReleased && latest->to == machine_     ? From::kHandedOver
++                                                                       : From::kClosed);
++  return true;
++}
++
++void ProfileHold::Ask(Entry& entry) {
++  entry.phase = Phase::kAsking;
++  entry.ask = NewId();
++  entry.asked = base::TimeTicks::Now();
++  HoldRecord mine;
++  mine.machine = machine_;
++  mine.name = machine_name_;
++  mine.state = kAsking;
++  mine.ask = entry.ask;
++  mine.asked = static_cast<double>(NowMs());
++  mine.beat = mine.asked;
++  WriteMine(entry.id, mine);
++  LOG(WARNING) << "SpatiMesh: profile " << entry.id << " asked of " << entry.from;
++  if (!entry.dialog) {
++    entry.dialog = ShowProfileMoveDialog(
++        NameOf(entry), MachineNameOf(entry.id, entry.from), /*ask_first=*/false,
++        base::BindRepeating(&ProfileHold::OnChoice, weak_factory_.GetWeakPtr(), entry.id));
++  }
++}
++
++void ProfileHold::OnChoice(const std::string& id, MoveChoice choice) {
++  Entry* entry = Find(id);
++  if (!entry) {
++    return;
++  }
++  switch (choice) {
++    case MoveChoice::kMove:
++      if (entry->phase == Phase::kQuestion) {
++        Ask(*entry);
++      }
++      return;
++    case MoveChoice::kAnyway:
++      if (entry->phase == Phase::kAsking) {
++        LOG(WARNING) << "SpatiMesh: profile " << id << " opened here without an answer from "
++                     << entry->from;
++        BeginTake(*entry, Latest(id), From::kGone);
++      }
++      return;
++    case MoveChoice::kCancel:
++      if (entry->phase == Phase::kQuestion || entry->phase == Phase::kAsking) {
++        if (entry->phase == Phase::kAsking) {
++          HoldRecord mine;
++          mine.machine = machine_;
++          mine.name = machine_name_;
++          mine.state = kIdle;
++          WriteMine(id, mine);
++        }
++        entry->phase = Phase::kIdle;
++        StopWaiting(*entry);
++      }
++      return;
++  }
++}
++
++void ProfileHold::StopWaiting(Entry& entry) {
++  entry.waiting.clear();
++  if (entry.dialog) {
++    entry.dialog->Done();
++  }
++  // Its windows here were never shown: they go.
++  chrome::CloseAllBrowsersWithProfile(entry.profile, /*skip_beforeunload=*/true);
++}
++
++void ProfileHold::BeginTake(Entry& entry, const HoldRecord* from, From kind) {
++  entry.phase = Phase::kTaking;
++  base::DictValue saved = from ? from->saved.Clone() : base::DictValue();
++  LOG(WARNING) << "SpatiMesh: profile " << entry.id << " being taken from "
++               << (from ? from->name + " (" + from->machine + ", " + from->state + ")"
++                        : std::string("nobody"));
++  FilesHere(entry.id, kind, std::move(saved), 0, false);
++}
++
++void ProfileHold::FilesHere(const std::string& id,
++                            From kind,
++                            base::DictValue saved,
++                            int tries,
++                            bool here) {
++  Entry* entry = Find(id);
++  if (!entry || entry->phase != Phase::kTaking) {
++    return;
++  }
++  if (tries > 0 && !here && tries < kFilesTries) {
++    base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
++        FROM_HERE,
++        base::BindOnce(
++            [](base::WeakPtr<ProfileHold> self, std::string id, From kind,
++               base::DictValue saved, int tries) {
++              if (self) {
++                self->files_->PostTaskAndReplyWithResult(
++                    FROM_HERE, base::BindOnce(&SavedHere, id, saved.Clone()),
++                    base::BindOnce(&ProfileHold::FilesHere, self, id, kind, saved.Clone(),
++                                   tries + 1));
++              }
++            },
++            weak_factory_.GetWeakPtr(), id, kind, std::move(saved), tries),
++        kPoll);
++    return;
++  }
++  if (tries == 0) {
++    files_->PostTaskAndReplyWithResult(
++        FROM_HERE, base::BindOnce(&SavedHere, id, saved.Clone()),
++        base::BindOnce(&ProfileHold::FilesHere, weak_factory_.GetWeakPtr(), id, kind,
++                       saved.Clone(), 1));
++    return;
++  }
++  if (!here) {
++    LOG(WARNING) << "SpatiMesh: profile " << id << ": not all that was saved has come through "
++                 << "the folder; taken as it is";
++  }
++  // A session's cookies come with it when it moves, or was left open by a machine that went; one
++  // whose windows were closed there ended, unless its start continues where it was left.
++  const bool with_session =
++      kind != From::kClosed ||
++      SessionStartupPref::GetStartupPref(entry->profile).ShouldRestoreLastSession();
++  entry->cookies->Take(with_session, base::BindOnce(&ProfileHold::Taken,
++                                                    weak_factory_.GetWeakPtr(), id, kind));
++}
++
++void ProfileHold::Taken(const std::string& id, From kind) {
++  Entry* entry = Find(id);
++  if (!entry || entry->phase != Phase::kTaking) {
++    return;
++  }
++  Claim(*entry, /*first_ever=*/false);
++  // Its windows and tabs as they were there: moved, or left open by a machine that went; a
++  // profile whose windows were closed there opens them as a start of this one would, if its
++  // start continues where it was left.
++  const bool open_session =
++      kind == From::kHandedOver || kind == From::kGone ||
++      (kind == From::kClosed &&
++       SessionStartupPref::GetStartupPref(entry->profile).ShouldRestoreLastSession());
++  files_->PostTaskAndReplyWithResult(
++      FROM_HERE, base::BindOnce(&ReadJson, SessionFile(id)),
++      base::BindOnce(
++          [](base::WeakPtr<ProfileHold> self, std::string id, bool open_session,
++             std::optional<base::Value> session) {
++            if (!self) {
++              return;
++            }
++            Entry* entry = self->Find(id);
++            if (!entry || entry->phase != Phase::kHeld) {
++              return;
++            }
++            const base::ListValue* windows =
++                session && session->is_dict() ? session->GetDict().FindList("windows") : nullptr;
++            if (open_session && windows && !windows->empty()) {
++              self->OpenSession(*entry, session->GetDict());
++            } else {
++              // The windows that waited, with what they show loaded again with the logins.
++              std::vector<base::OnceClosure> waiting = std::move(entry->waiting);
++              entry->waiting.clear();
++              ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
++                  [profile = entry->profile.get()](BrowserWindowInterface* browser) {
++                    if (browser->GetProfile() == profile) {
++                      TabStripModel* tabs = browser->GetTabStripModel();
++                      for (int i = 0; tabs && i < tabs->count(); ++i) {
++                        tabs->GetWebContentsAt(i)->GetController().Reload(
++                            content::ReloadType::NORMAL, false);
++                      }
++                    }
++                    return true;
++                  });
++              for (base::OnceClosure& show : waiting) {
++                std::move(show).Run();
++              }
++            }
++            if (entry->dialog) {
++              entry->dialog->Done();
++            }
++          },
++          weak_factory_.GetWeakPtr(), id, open_session));
++}
++
++void ProfileHold::OpenSession(Entry& entry, const base::DictValue& session) {
++  // The windows that waited here go, for those that come; made first, so that the browser is
++  // never without a window in between.
++  std::vector<BrowserWindowInterface*> old;
++  ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
++      [&old, profile = entry.profile.get()](BrowserWindowInterface* browser) {
++        if (browser->GetProfile() == profile) {
++          old.push_back(browser);
++        }
++        return true;
++      });
++  std::vector<base::OnceClosure> waiting = std::move(entry.waiting);
++  entry.waiting.clear();
++  size_t opened_tabs = 0;
++  size_t opened_windows = 0;
++  for (const base::Value& window : *session.FindList("windows")) {
++    const base::ListValue* tabs = window.is_dict() ? window.GetDict().FindList("tabs") : nullptr;
++    if (!tabs) {
++      continue;
++    }
++    struct Tab {
++      std::vector<sessions::SerializedNavigationEntry> navigations;
++      int selected = 0;
++      bool pinned = false;
++      std::string group;
++    };
++    std::vector<Tab> restored;
++    for (const base::Value& tab : *tabs) {
++      if (!tab.is_dict()) {
++        continue;
++      }
++      Tab one;
++      if (const base::ListValue* entries = tab.GetDict().FindList("entries")) {
++        for (const base::Value& text : *entries) {
++          if (text.is_string()) {
++            if (std::optional<sessions::SerializedNavigationEntry> navigation =
++                    Decode(text.GetString())) {
++              navigation->set_index(static_cast<int>(one.navigations.size()));
++              one.navigations.push_back(std::move(*navigation));
++            }
++          }
++        }
++      }
++      if (one.navigations.empty()) {
++        continue;
++      }
++      one.selected = std::clamp(tab.GetDict().FindInt("index").value_or(0), 0,
++                                static_cast<int>(one.navigations.size()) - 1);
++      one.pinned = tab.GetDict().FindBool("pinned").value_or(false);
++      if (const std::string* group = tab.GetDict().FindString("group")) {
++        one.group = *group;
++      }
++      restored.push_back(std::move(one));
++    }
++    if (restored.empty()) {
++      continue;
++    }
++    const int active = std::clamp(window.GetDict().FindInt("active").value_or(0), 0,
++                                  static_cast<int>(restored.size()) - 1);
++    BrowserWindowInterface* browser =
++        CreateBrowserWindow(BrowserWindowCreateParams(entry.profile.get(), /*from_user_gesture=*/true));
++    if (!browser) {
++      continue;
++    }
++    std::map<std::string, tab_groups::TabGroupId> groups;
++    for (size_t i = 0; i < restored.size(); ++i) {
++      std::optional<tab_groups::TabGroupId> group;
++      if (!restored[i].group.empty() && browser->GetTabStripModel()->SupportsTabGroups()) {
++        auto [it, made] =
++            groups.try_emplace(restored[i].group, tab_groups::TabGroupId::GenerateNew());
++        group = it->second;
++      }
++      chrome::AddRestoredTab(browser, restored[i].navigations, static_cast<int>(i),
++                             restored[i].selected, std::string(), group,
++                             /*select=*/static_cast<int>(i) == active, restored[i].pinned,
++                             base::TimeTicks(), base::Time(), nullptr,
++                             sessions::SerializedUserAgentOverride(), {},
++                             /*from_session_restore=*/false, std::nullopt);
++      ++opened_tabs;
++    }
++    if (const base::DictValue* looks = window.GetDict().FindDict("groups")) {
++      for (const auto& [key, id] : groups) {
++        const base::DictValue* look = looks->FindDict(key);
++        if (!look || !browser->GetTabStripModel()->group_model()->ContainsTabGroup(id)) {
++          continue;
++        }
++        const std::string* title = look->FindString("title");
++        browser->GetTabStripModel()->ChangeTabGroupVisuals(
++            id, tab_groups::TabGroupVisualData(
++                    title ? base::UTF8ToUTF16(*title) : std::u16string(),
++                    static_cast<tab_groups::TabGroupColorId>(look->FindInt("color").value_or(0)),
++                    look->FindBool("collapsed").value_or(false)));
++      }
++    }
++    browser->GetWindow()->Show();
++    // As session restore does once a window shows: its tab in front loads; the others when they
++    // are chosen.
++    if (content::WebContents* front = browser->GetTabStripModel()->GetActiveWebContents()) {
++      front->GetController().LoadIfNecessary();
++    }
++    ++opened_windows;
++  }
++  if (!opened_windows) {
++    // Nothing of it could be read: the windows that waited show instead.
++    for (base::OnceClosure& show : waiting) {
++      std::move(show).Run();
++    }
++    return;
++  }
++  for (BrowserWindowInterface* browser : old) {
++    browser->GetWindow()->Close();
++  }
++  LOG(WARNING) << "SpatiMesh: profile " << entry.id << " opened with " << opened_windows
++               << " window(s), " << opened_tabs << " tab(s) as they were on " << entry.from;
++}
++
++void ProfileHold::Claim(Entry& entry, bool first_ever) {
++  entry.phase = Phase::kHeld;
++  entry.since = static_cast<double>(NowMs());
++  entry.answered.clear();
++  // A question asked before this one held it is none of its business.
++  if (const auto profile = records_.find(entry.id); profile != records_.end()) {
++    for (const auto& [machine, record] : profile->second) {
++      if (record.state == kAsking && record.asked < entry.since) {
++        entry.answered.insert(record.ask);
++      }
++    }
++  }
++  LOG(WARNING) << "SpatiMesh: profile " << entry.id << " held here"
++               << (first_ever ? " (the first machine to hold it: its logins as they are here)"
++                              : "");
++  entry.cookies->SetHeld(true, first_ever);
++  Beat(entry, /*save_session=*/false);
++}
++
++void ProfileHold::Beat(Entry& entry, bool save_session) {
++  entry.last_beat = base::TimeTicks::Now();
++  base::DictValue now = Capture(entry.profile);
++  if (now.FindList("windows") && !now.FindList("windows")->empty()) {
++    entry.session = std::move(now);
++  }
++  HoldRecord mine;
++  mine.machine = machine_;
++  mine.name = machine_name_;
++  mine.state = kHolding;
++  mine.since = entry.since;
++  mine.beat = static_cast<double>(NowMs());
++  WriteMine(entry.id, mine);
++  if (save_session && !entry.session.empty()) {
++    entry.written = base::TimeTicks::Now();
++    files_->PostTask(FROM_HERE,
++                     base::BindOnce(base::IgnoreResult(&WriteSession), entry.id,
++                                    entry.session.Clone()));
++  }
++}
++
++void ProfileHold::WriteMine(const std::string& id, HoldRecord record) {
++  record.machine = machine_;
++  records_[id][machine_] = record;
++  files_->PostTask(FROM_HERE, base::BindOnce(&WriteRecord, id, machine_, DictOf(record)));
++}
++
++base::DictValue ProfileHold::Capture(Profile* profile) const {
++  std::vector<base::Value> windows;
++  ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
++      [&windows, profile](BrowserWindowInterface* browser) {
++        if (browser->GetProfile() != profile ||
++            browser->GetType() != BrowserWindowInterface::TYPE_NORMAL) {
++          return true;
++        }
++        TabStripModel* strip = browser->GetTabStripModel();
++        if (!strip) {
++          return true;
++        }
++        base::ListValue tabs;
++        base::DictValue groups;
++        int active = 0;
++        for (int i = 0; i < strip->count(); ++i) {
++          content::NavigationController& controller = strip->GetWebContentsAt(i)->GetController();
++          const int current = controller.GetLastCommittedEntryIndex();
++          const int count = controller.GetEntryCount();
++          if (current < 0 || count == 0) {
++            continue;
++          }
++          const int first = std::max(0, current - kMostBack);
++          const int last = std::min(count, first + kMostEntries);
++          base::ListValue entries;
++          for (int at = first; at < last; ++at) {
++            content::NavigationEntry* entry = controller.GetEntryAtIndex(at);
++            if (!entry) {
++              continue;
++            }
++            entries.Append(Encode(
++                sessions::ContentSerializedNavigationBuilder::FromNavigationEntry(at, entry)));
++          }
++          base::DictValue tab;
++          tab.Set("entries", std::move(entries));
++          tab.Set("index", current - first);
++          if (strip->IsTabPinned(i)) {
++            tab.Set("pinned", true);
++          }
++          if (std::optional<tab_groups::TabGroupId> group = strip->GetTabGroupForTab(i)) {
++            const std::string key = group->token().ToString();
++            tab.Set("group", key);
++            if (!groups.contains(key) && strip->group_model()) {
++              if (const TabGroup* model = strip->group_model()->GetTabGroup(*group)) {
++                base::DictValue look;
++                look.Set("title", base::UTF16ToUTF8(model->visual_data()->title()));
++                look.Set("color", static_cast<int>(model->visual_data()->color()));
++                look.Set("collapsed", model->visual_data()->is_collapsed());
++                groups.Set(key, std::move(look));
++              }
++            }
++          }
++          if (i == strip->active_index()) {
++            active = static_cast<int>(tabs.size());
++          }
++          tabs.Append(std::move(tab));
++        }
++        if (tabs.empty()) {
++          return true;
++        }
++        base::DictValue window;
++        window.Set("tabs", std::move(tabs));
++        window.Set("active", active);
++        if (!groups.empty()) {
++          window.Set("groups", std::move(groups));
++        }
++        windows.push_back(base::Value(std::move(window)));
++        return true;
++      });
++  // The most recently used last, so that it opens last, on top.
++  base::ListValue list;
++  for (auto it = windows.rbegin(); it != windows.rend(); ++it) {
++    list.Append(std::move(*it));
++  }
++  base::DictValue session;
++  session.Set("windows", std::move(list));
++  session.Set("machine", machine_);
++  return session;
++}
++
++bool ProfileHold::HasWindows(Profile* profile, BrowserWindowInterface* except) const {
++  bool any = false;
++  ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
++      [&any, profile, except](BrowserWindowInterface* browser) {
++        if (browser != except && browser->GetProfile() == profile) {
++          any = true;
++          return false;
++        }
++        return true;
++      });
++  return any;
++}
++
++void ProfileHold::Poll() {
++  if (reading_) {
++    return;
++  }
++  reading_ = true;
++  files_->PostTaskAndReplyWithResult(
++      FROM_HERE, base::BindOnce(&ReadAll),
++      base::BindOnce(&ProfileHold::OnRead, weak_factory_.GetWeakPtr()));
++}
++
++void ProfileHold::OnRead(std::map<std::string, std::map<std::string, HoldRecord>> records) {
++  reading_ = false;
++  // This machine's own as it last wrote them: the folder may not have them yet.
++  for (const auto& [id, machines] : records_) {
++    if (const auto mine = machines.find(machine_); mine != machines.end()) {
++      records[id][machine_] = mine->second;
++    }
++  }
++  records_ = std::move(records);
++  std::vector<std::string> ids;
++  for (const auto& [id, entry] : entries_) {
++    ids.push_back(id);
++  }
++  for (const std::string& id : ids) {
++    if (Entry* entry = Find(id)) {
++      Look(*entry);
++    }
++  }
++}
++
++void ProfileHold::Look(Entry& entry) {
++  const auto profile = records_.find(entry.id);
++  const double now = static_cast<double>(NowMs());
++  switch (entry.phase) {
++    case Phase::kHeld: {
++      if (profile != records_.end()) {
++        // Taken by another machine since: this one was thought gone. It lets go.
++        for (const auto& [machine, record] : profile->second) {
++          if (machine != machine_ && record.state == kHolding && record.since > entry.since) {
++            Yield(entry, record);
++            return;
++          }
++        }
++        // Asked for.
++        for (const auto& [machine, record] : profile->second) {
++          if (machine != machine_ && record.state == kAsking &&
++              !entry.answered.contains(record.ask) && now - record.asked < kAskLastsMs) {
++            Give(entry, record);
++            return;
++          }
++        }
++      }
++      if (base::TimeTicks::Now() - entry.last_beat >= kBeat) {
++        Beat(entry, base::TimeTicks::Now() - entry.written >= kSaveEvery);
++      }
++      return;
++    }
++    case Phase::kAsking: {
++      if (profile != records_.end()) {
++        for (const auto& [machine, record] : profile->second) {
++          if (machine != machine_ && record.state == kReleased && record.to == machine_ &&
++              record.answers == entry.ask) {
++            BeginTake(entry, &record, From::kHandedOver);
++            return;
++          }
++        }
++      }
++      if (!LiveHolder(entry.id)) {
++        const HoldRecord* latest = Latest(entry.id);
++        BeginTake(entry, latest,
++                  latest && latest->state == kHolding ? From::kGone : From::kClosed);
++        return;
++      }
++      if (base::TimeTicks::Now() - entry.asked >= kNoAnswer && entry.dialog) {
++        entry.dialog->OfferAnyway();
++      }
++      if (profile == records_.end()) {
++        return;
++      }
++      if (const auto mine = profile->second.find(machine_);
++          mine != profile->second.end() && now - mine->second.asked >= kAskAgain.InMillisecondsF()) {
++        HoldRecord again = mine->second;
++        again.asked = now;
++        again.beat = now;
++        WriteMine(entry.id, again);
++      }
++      return;
++    }
++    case Phase::kQuestion:
++      if (!LiveHolder(entry.id)) {
++        // Closed there, or gone, while the question was up: nothing to ask any more.
++        const HoldRecord* latest = Latest(entry.id);
++        BeginTake(entry, latest,
++                  latest && latest->state == kHolding ? From::kGone : From::kClosed);
++      }
++      return;
++    case Phase::kIdle:
++    case Phase::kTaking:
++    case Phase::kGiving:
++      return;
++  }
++}
++
++void ProfileHold::Give(Entry& entry, const HoldRecord& to) {
++  entry.phase = Phase::kGiving;
++  entry.answered.insert(to.ask);
++  LOG(WARNING) << "SpatiMesh: profile " << entry.id << " asked for by " << to.name << " ("
++               << to.machine << "): handed over";
++  base::DictValue now = Capture(entry.profile);
++  if (now.FindList("windows") && !now.FindList("windows")->empty()) {
++    entry.session = std::move(now);
++  }
++  // Its windows close first, so that no page renews a login here after the last of them is
++  // written: the other machine is to send the newest, and this one none. The browser and the
++  // profile are kept meanwhile (reusing session restore's origins: moving a session is restoring it
++  // elsewhere; their own would be new values in two enums and their histograms).
++  entry.keep_alive = std::make_unique<ScopedKeepAlive>(KeepAliveOrigin::SESSION_RESTORE,
++                                                       KeepAliveRestartOption::DISABLED);
++  entry.profile_keep_alive = std::make_unique<ScopedProfileKeepAlive>(
++      entry.profile, ProfileKeepAliveOrigin::kSessionRestore);
++  CloseWindows(entry);
++  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
++      FROM_HERE,
++      base::BindOnce(&ProfileHold::Closed, weak_factory_.GetWeakPtr(), entry.id, to.machine,
++                     to.ask),
++      kSettle);
++}
++
++void ProfileHold::Closed(const std::string& id, std::string to, std::string answers) {
++  Entry* entry = Find(id);
++  if (!entry || entry->phase != Phase::kGiving) {
++    return;
++  }
++  entry->cookies->SaveNow(base::BindOnce(&ProfileHold::Gave, weak_factory_.GetWeakPtr(), id,
++                                         std::move(to), std::move(answers)));
++}
++
++void ProfileHold::Gave(const std::string& id,
++                       std::string to,
++                       std::string answers,
++                       base::DictValue cookies) {
++  Entry* entry = Find(id);
++  if (!entry || entry->phase != Phase::kGiving) {
++    return;
++  }
++  files_->PostTaskAndReplyWithResult(
++      FROM_HERE, base::BindOnce(&WriteSession, id, entry->session.Clone()),
++      base::BindOnce(
++          [](base::WeakPtr<ProfileHold> self, std::string id, std::string to,
++             std::string answers, base::DictValue cookies, std::string session) {
++            if (!self) {
++              return;
++            }
++            Entry* entry = self->Find(id);
++            if (!entry || entry->phase != Phase::kGiving) {
++              return;
++            }
++            HoldRecord mine;
++            mine.machine = self->machine_;
++            mine.name = self->machine_name_;
++            mine.state = kReleased;
++            mine.to = to;
++            mine.answers = answers;
++            mine.at = static_cast<double>(NowMs());
++            mine.saved.Set("session", session);
++            mine.saved.Set("cookies", std::move(cookies));
++            self->WriteMine(id, mine);
++            entry->phase = Phase::kIdle;
++            entry->cookies->SetHeld(false);
++            // Its logins are not kept here: they are the other machine's now.
++            entry->cookies->Clear();
++            // Let go once the record is on disk: with no other window the browser may end now.
++            self->files_->PostTaskAndReply(
++                FROM_HERE, base::DoNothing(),
++                base::BindOnce(
++                    [](base::WeakPtr<ProfileHold> self, std::string id) {
++                      if (Entry* entry = self ? self->Find(id) : nullptr) {
++                        entry->profile_keep_alive.reset();
++                        entry->keep_alive.reset();
++                      }
++                    },
++                    self, id));
++          },
++          weak_factory_.GetWeakPtr(), id, std::move(to), std::move(answers), std::move(cookies)));
++}
++
++void ProfileHold::Yield(Entry& entry, const HoldRecord& to) {
++  LOG(WARNING) << "SpatiMesh: profile " << entry.id << " was taken by " << to.name << " ("
++               << to.machine << ") while this machine was not heard; its windows here close";
++  HoldRecord mine;
++  mine.machine = machine_;
++  mine.name = machine_name_;
++  mine.state = kReleased;
++  mine.to = to.machine;
++  mine.at = static_cast<double>(NowMs());
++  WriteMine(entry.id, mine);
++  entry.phase = Phase::kIdle;
++  entry.cookies->SetHeld(false);
++  CloseWindows(entry);
++  entry.cookies->Clear();
++}
++
++void ProfileHold::CloseWindows(Entry& entry) {
++  entry.waiting.clear();
++  if (entry.dialog) {
++    entry.dialog->Done();
++  }
++  chrome::CloseAllBrowsersWithProfile(entry.profile, /*skip_beforeunload=*/true);
++}
++
++void ProfileHold::Release(Entry& entry) {
++  // The last of its windows closed here: released to no one, with what it was. Its logins are in
++  // the folder already (cookie_sync writes them within seconds of a change), and a save of them
++  // now may not finish before the browser does: the taker takes them as it finds them.
++  entry.phase = Phase::kIdle;
++  entry.cookies->SetHeld(false);
++  HoldRecord mine;
++  mine.machine = machine_;
++  mine.name = machine_name_;
++  mine.state = kReleased;
++  mine.at = static_cast<double>(NowMs());
++  LOG(WARNING) << "SpatiMesh: profile " << entry.id << " released: its last window closed";
++  if (entry.session.empty()) {
++    WriteMine(entry.id, mine);
++    return;
++  }
++  records_[entry.id][machine_] = mine;
++  files_->PostTask(FROM_HERE,
++                   base::BindOnce(
++                       [](std::string id, std::string machine, HoldRecord mine,
++                          base::DictValue session) {
++                         mine.saved.Set("session", WriteSession(id, std::move(session)));
++                         WriteRecord(id, machine, DictOf(mine));
++                       },
++                       entry.id, machine_, mine, entry.session.Clone()));
++}
++
++void ProfileHold::OnBrowserClosed(BrowserWindowInterface* browser) {
++  Profile* profile = browser->GetProfile()->GetOriginalProfile();
++  Entry* entry = FindProfile(profile);
++  if (!entry || entry->phase != Phase::kHeld || HasWindows(profile, browser)) {
++    return;
++  }
++  Release(*entry);
++}
++
++void ProfileHold::OnProfileManagerDestroying() {
++  timer_.Stop();
++  weak_factory_.InvalidateWeakPtrs();
++  entries_.clear();
++  browsers_observation_.Reset();
++  manager_observation_.Reset();
++}
++
++}  // namespace spatiand
+diff --git a/chrome/browser/spatiand/profile_hold.h b/chrome/browser/spatiand/profile_hold.h
+new file mode 100644
+index 0000000000..9574ce51e8
+--- /dev/null
++++ b/chrome/browser/spatiand/profile_hold.h
+@@ -0,0 +1,208 @@
++// Copyright 2026 Spatiand. Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_SPATIAND_PROFILE_HOLD_H_
++#define CHROME_BROWSER_SPATIAND_PROFILE_HOLD_H_
++
++#include <map>
++#include <memory>
++#include <optional>
++#include <set>
++#include <string>
++#include <vector>
++
++#include "base/functional/callback.h"
++#include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
++#include "base/scoped_observation.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/time/time.h"
++#include "base/timer/timer.h"
++#include "base/values.h"
++#include "chrome/browser/profiles/profile_manager.h"
++#include "chrome/browser/profiles/profile_manager_observer.h"
++#include "chrome/browser/ui/browser_window/public/browser_collection_observer.h"
++#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
++
++class Profile;
++class ScopedKeepAlive;
++class ScopedProfileKeepAlive;
++
++namespace spatiand {
++
++class CookieSync;
++class ProfileMoveDialog;
++enum class MoveChoice;
++
++// What a machine says of a profile, in `apps/spatimesh/profiles/<id>/hold/<machine>.json`, a file
++// each machine writes only its own of, so that no two machines ever write one file.
++struct HoldRecord {
++  HoldRecord();
++  HoldRecord(const HoldRecord&);
++  HoldRecord& operator=(const HoldRecord&);
++  ~HoldRecord();
++
++  std::string machine;
++  // What the machine is called, to say where a profile is.
++  std::string name;
++  // "holding", "asking", "released" or "idle".
++  std::string state;
++  // Holding since, in ms since 1970; and its heartbeat, every few seconds while it holds.
++  double since = 0;
++  double beat = 0;
++  // Asking: its question, and when it asked.
++  std::string ask;
++  double asked = 0;
++  // Released: to whom (a machine's id, empty for none: its windows were closed), in answer to
++  // which question, and when; and the state it wrote then, which the taker waits for:
++  // {"session": hash, "cookies": {site: hash}} (a release without "cookies" is taken as found).
++  std::string to;
++  std::string answers;
++  double at = 0;
++  base::DictValue saved;
++};
++
++// **A profile is open on one machine at a time** (the owner, 2026-12-05: "If one open a profile,
++// and other device have opened profile, it should be closed first. And open the profile in the new
++// device. With same tabs. So I can change devices but keep the session."). The machine whose
++// windows show a profile holds it: it alone writes the profile's logins to the shared folder
++// (cookie_sync.h), whole sets per site, and says so with a heartbeat every few seconds.
++//
++// A window of a profile held by another machine that is alive waits: this machine asks for it
++// through the folder; the holder writes the profile's logins and its windows and tabs (each tab's
++// back and forward, the selected one, pinned ones, tab groups), releases it to this machine, keeps
++// none of its logins and closes its windows; this machine takes the logins as they are, in place
++// of its own, and opens those windows and tabs, showing "Moving <profile> from <machine>" until
++// then. A holder no longer heard from (shut with the profile open) is taken over from what it
++// saved last, which it does every half minute while it holds. Each profile moves on its own; a
++// locked one asks its PIN here first (profiles_sync.h), before anything is asked of the holder.
++//
++// A start that finds a profile held by a machine that is alive asks before moving it; the profile
++// menu moves it at once. Meanwhile the profile's logins are not kept here, so that a page loading
++// in its waiting window sends none of the old ones.
++class ProfileHold : public BrowserCollectionObserver, public ProfileManagerObserver {
++ public:
++  // On the UI thread, once, before any profile is opened (after ProfilesSync::Start).
++  static void Start();
++  // Null before Start().
++  static ProfileHold* Get();
++
++  ProfileHold(const ProfileHold&) = delete;
++  ProfileHold& operator=(const ProfileHold&) = delete;
++
++  // As a profile is made, before any of its pages loads, and as it goes.
++  void ProfileMade(Profile* profile, const std::string& id, CookieSync* cookies);
++  void ProfileGone(const std::string& id);
++
++  // A window of `profile` about to show: true when it waits, `show` then being run when the
++  // profile is here, or never.
++  bool DeferShow(Profile* profile, base::OnceClosure show);
++
++ private:
++  enum class Phase {
++    // Not held here.
++    kIdle,
++    // A start asking the wearer whether to move it here.
++    kQuestion,
++    // Asked of the machine that holds it.
++    kAsking,
++    // Being taken: the files awaited, the logins given to Chromium, the windows opened.
++    kTaking,
++    kHeld,
++    // Being given to another machine.
++    kGiving,
++  };
++
++  // Where a take comes from.
++  enum class From { kNothing, kHandedOver, kGone, kClosed };
++
++  struct Entry {
++    Entry();
++    ~Entry();
++    std::string id;
++    raw_ptr<Profile> profile = nullptr;
++    raw_ptr<CookieSync> cookies = nullptr;
++    Phase phase = Phase::kIdle;
++    double since = 0;
++    std::string ask;
++    base::TimeTicks asked;
++    std::vector<base::OnceClosure> waiting;
++    base::WeakPtr<ProfileMoveDialog> dialog;
++    // The machine it is coming from, and what it said it saved.
++    std::string from;
++    // The windows and tabs as last seen while held here, and when they were last written.
++    base::DictValue session;
++    std::string session_written;
++    base::TimeTicks written;
++    base::TimeTicks last_beat;
++    // Questions already answered, from other machines.
++    std::set<std::string> answered;
++    // While it is being given: the browser and the profile kept, its windows being gone.
++    std::unique_ptr<ScopedKeepAlive> keep_alive;
++    std::unique_ptr<ScopedProfileKeepAlive> profile_keep_alive;
++  };
++
++  ProfileHold();
++  ~ProfileHold() override;
++
++  Entry* Find(const std::string& id);
++  Entry* FindProfile(Profile* profile);
++  std::u16string NameOf(const Entry& entry) const;
++  std::u16string MachineNameOf(const std::string& id, const std::string& machine) const;
++
++  // The other machine that holds it and is alive, if one does.
++  const HoldRecord* LiveHolder(const std::string& id) const;
++  // Whether this machine's logins of it are the newest: no other machine held or released it
++  // after this one last did.
++  bool MineAreNewest(const std::string& id) const;
++  // The record a take is to be made from: the one that held or released it last.
++  const HoldRecord* Latest(const std::string& id) const;
++
++  void Poll();
++  void OnRead(std::map<std::string, std::map<std::string, HoldRecord>> records);
++  void Look(Entry& entry);
++
++  void Ask(Entry& entry);
++  void OnChoice(const std::string& id, MoveChoice choice);
++  void BeginTake(Entry& entry, const HoldRecord* from, From kind);
++  void FilesHere(const std::string& id, From kind, base::DictValue saved, int tries, bool here);
++  void Taken(const std::string& id, From kind);
++  void OpenSession(Entry& entry, const base::DictValue& session);
++  void Claim(Entry& entry, bool first_ever);
++  void Give(Entry& entry, const HoldRecord& to);
++  void Closed(const std::string& id, std::string to, std::string answers);
++  void Gave(const std::string& id, std::string to, std::string answers, base::DictValue cookies);
++  void Yield(Entry& entry, const HoldRecord& to);
++  void Release(Entry& entry);
++  void StopWaiting(Entry& entry);
++  void CloseWindows(Entry& entry);
++
++  base::DictValue Capture(Profile* profile) const;
++  bool HasWindows(Profile* profile, BrowserWindowInterface* except) const;
++  void Beat(Entry& entry, bool save_session);
++  void WriteMine(const std::string& id, HoldRecord record);
++
++  // BrowserCollectionObserver:
++  void OnBrowserClosed(BrowserWindowInterface* browser) override;
++  // ProfileManagerObserver:
++  void OnProfileManagerDestroying() override;
++
++  std::string machine_;
++  std::string machine_name_;
++  scoped_refptr<base::SequencedTaskRunner> files_;
++  base::RepeatingTimer timer_;
++  bool reading_ = false;
++  // No window has shown yet: this is the start.
++  bool starting_ = true;
++  std::map<std::string, std::map<std::string, HoldRecord>> records_;
++  std::map<std::string, std::unique_ptr<Entry>> entries_;
++
++  base::ScopedObservation<GlobalBrowserCollection, BrowserCollectionObserver> browsers_observation_{
++      this};
++  base::ScopedObservation<ProfileManager, ProfileManagerObserver> manager_observation_{this};
++  base::WeakPtrFactory<ProfileHold> weak_factory_{this};
++};
++
++}  // namespace spatiand
++
++#endif  // CHROME_BROWSER_SPATIAND_PROFILE_HOLD_H_
+diff --git a/chrome/browser/spatiand/profile_lock_dialog.cc b/chrome/browser/spatiand/profile_lock_dialog.cc
+index 3fff4c332a..4a26163098 100644
+--- a/chrome/browser/spatiand/profile_lock_dialog.cc
++++ b/chrome/browser/spatiand/profile_lock_dialog.cc
+@@ -467,6 +467,117 @@ class ProfileLockSettings : public OwnWindowDialog {
+   base::WeakPtrFactory<ProfileLockSettings> weak_factory_{this};
+ };
+ 
++class MoveDialog : public OwnWindowDialog, public ProfileMoveDialog {
++ public:
++  MoveDialog(const std::u16string& profile_name,
++             const std::u16string& machine_name,
++             bool ask_first,
++             base::RepeatingCallback<void(MoveChoice)> choice)
++      : profile_name_(profile_name), machine_name_(machine_name), choice_(std::move(choice)) {
++    SetModalType(ui::mojom::ModalType::kNone);
++    SetShowCloseButton(true);
++    views::View* contents = SetContentsView(std::make_unique<views::View>());
++    contents->SetLayoutManager(std::make_unique<views::BoxLayout>(
++        views::BoxLayout::Orientation::kVertical, gfx::Insets(16), 10));
++    said_ = AddLabel(contents, std::u16string());
++    said_->SetMultiLine(true);
++    said_->SetMaximumWidth(360);
++    SetAcceptCallbackWithClose(base::BindRepeating(&MoveDialog::Accepted, base::Unretained(this)));
++    SetCancelCallback(base::BindOnce(&MoveDialog::Tell, base::Unretained(this), MoveChoice::kCancel));
++    if (ask_first) {
++      asking_ = true;
++      SetTitle(profile_name_ + u" is open on " + machine_name_);
++      SetButtons(static_cast<int>(ui::mojom::DialogButton::kOk) |
++                 static_cast<int>(ui::mojom::DialogButton::kCancel));
++      SetButtonLabel(ui::mojom::DialogButton::kOk, u"Move it here");
++      SetButtonLabel(ui::mojom::DialogButton::kCancel, u"Not now");
++      said_->SetText(u"Move it here? Its windows on " + machine_name_ +
++                     u" close, and open here as they were, signed in as they were.");
++    } else {
++      Waiting();
++    }
++  }
++  ~MoveDialog() override = default;
++
++  using OwnWindowDialog::Open;
++
++  base::WeakPtr<ProfileMoveDialog> GetWeakPtr() { return weak_factory_.GetWeakPtr(); }
++
++  // ProfileMoveDialog:
++  void OfferAnyway() override {
++    if (asking_ || anyway_) {
++      return;
++    }
++    anyway_ = true;
++    SetButtons(static_cast<int>(ui::mojom::DialogButton::kOk) |
++               static_cast<int>(ui::mojom::DialogButton::kCancel));
++    SetButtonLabel(ui::mojom::DialogButton::kOk, u"Open it here anyway");
++    DialogModelChanged();
++    Say(said_, machine_name_ + u" has not answered. Opened here anyway, " + profile_name_ +
++                   u" is as " + machine_name_ + u" last saved it, and its windows there close " +
++                   u"when it is next heard from.");
++  }
++
++  void Done() override {
++    choice_.Reset();
++    if (GetWidget()) {
++      GetWidget()->Close();
++    }
++  }
++
++ private:
++  void Waiting() {
++    asking_ = false;
++    SetTitle(u"Moving " + profile_name_);
++    SetButtons(static_cast<int>(ui::mojom::DialogButton::kCancel));
++    SetButtonLabel(ui::mojom::DialogButton::kCancel, u"Cancel");
++    said_->SetText(u"Moving " + profile_name_ + u" from " + machine_name_ + u"\u2026");
++  }
++
++  bool Accepted() {
++    if (asking_) {
++      Waiting();
++      DialogModelChanged();
++      Refit();
++      Tell(MoveChoice::kMove);
++      return false;
++    }
++    if (anyway_) {
++      Say(said_, u"Opening " + profile_name_ + u" as " + machine_name_ + u" last saved it\u2026");
++      SetButtons(static_cast<int>(ui::mojom::DialogButton::kCancel));
++      DialogModelChanged();
++      Tell(MoveChoice::kAnyway);
++    }
++    return false;
++  }
++
++  void Tell(MoveChoice choice) {
++    // A copy: what it tells may be done with this window.
++    if (base::RepeatingCallback<void(MoveChoice)> told = choice_) {
++      told.Run(choice);
++    }
++  }
++
++  void Closing() override {
++    // However it closes before it is done, the move is not wanted.
++    base::RepeatingCallback<void(MoveChoice)> choice = std::move(choice_);
++    choice_.Reset();
++    weak_factory_.InvalidateWeakPtrs();
++    said_ = nullptr;
++    if (choice) {
++      choice.Run(MoveChoice::kCancel);
++    }
++  }
++
++  const std::u16string profile_name_;
++  const std::u16string machine_name_;
++  base::RepeatingCallback<void(MoveChoice)> choice_;
++  raw_ptr<views::Label> said_ = nullptr;
++  bool asking_ = false;
++  bool anyway_ = false;
++  base::WeakPtrFactory<MoveDialog> weak_factory_{this};
++};
++
+ }  // namespace
+ 
+ void ShowProfileLockDialog(const std::u16string& profile_name,
+@@ -487,4 +598,15 @@ void ShowProfileLockSettings(const std::u16string& profile_name,
+   (new ProfileLockSettings(profile_name, kind, salt, hash, std::move(save)))->Open();
+ }
+ 
++base::WeakPtr<ProfileMoveDialog> ShowProfileMoveDialog(
++    const std::u16string& profile_name,
++    const std::u16string& machine_name,
++    bool ask_first,
++    base::RepeatingCallback<void(MoveChoice)> choice) {
++  auto* dialog = new MoveDialog(profile_name, machine_name, ask_first, std::move(choice));
++  base::WeakPtr<ProfileMoveDialog> weak = dialog->GetWeakPtr();
++  dialog->Open();
++  return weak;
++}
++
+ }  // namespace spatiand
+diff --git a/chrome/browser/spatiand/profile_lock_dialog.h b/chrome/browser/spatiand/profile_lock_dialog.h
+index 3c8938fd50..acf3fe146c 100644
+--- a/chrome/browser/spatiand/profile_lock_dialog.h
++++ b/chrome/browser/spatiand/profile_lock_dialog.h
+@@ -7,6 +7,7 @@
+ #include <string>
+ 
+ #include "base/functional/callback_forward.h"
++#include "base/memory/weak_ptr.h"
+ 
+ namespace spatiand {
+ 
+@@ -33,6 +34,26 @@ void ShowProfileLockSettings(const std::u16string& profile_name,
+                              const std::string& hash,
+                              SaveLock save);
+ 
++// A profile being moved here from the machine that has it open (profile_hold.h): first, at a start,
++// the question whether to (`ask_first`), then the wait while it comes. `choice` is told what the
++// wearer chose, as often as they choose; closing the window is kCancel.
++enum class MoveChoice { kMove, kAnyway, kCancel };
++class ProfileMoveDialog {
++ public:
++  // The machine has not answered: "Open it here anyway" is offered.
++  virtual void OfferAnyway() = 0;
++  // It is here, or it is not coming: the window goes, `choice` no longer told.
++  virtual void Done() = 0;
++
++ protected:
++  virtual ~ProfileMoveDialog() = default;
++};
++base::WeakPtr<ProfileMoveDialog> ShowProfileMoveDialog(
++    const std::u16string& profile_name,
++    const std::u16string& machine_name,
++    bool ask_first,
++    base::RepeatingCallback<void(MoveChoice)> choice);
++
+ }  // namespace spatiand
+ 
+ #endif  // CHROME_BROWSER_SPATIAND_PROFILE_LOCK_DIALOG_H_
+diff --git a/chrome/browser/spatiand/profile_service.cc b/chrome/browser/spatiand/profile_service.cc
+index ba7179d7c4..3fcd7c7016 100644
+--- a/chrome/browser/spatiand/profile_service.cc
++++ b/chrome/browser/spatiand/profile_service.cc
+@@ -9,6 +9,7 @@
+ #include "chrome/browser/history/history_service_factory.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/search_engines/template_url_service_factory.h"
++#include "chrome/browser/spatiand/profile_hold.h"
+ #include "chrome/browser/spatiand/profiles_sync.h"
+ #include "chrome/browser/themes/theme_service_factory.h"
+ #include "extensions/browser/extension_registry_factory.h"
+@@ -34,11 +35,20 @@ ProfileService::ProfileService(Profile* profile)
+   settings_ = std::make_unique<SettingsSync>(profile, id, files_);
+   extensions_ = std::make_unique<ExtensionSync>(profile, id, files_);
+   storage_ = std::make_unique<StorageSync>(profile, id, files_);
++  // Before any of its pages loads: a profile another machine holds keeps none of its logins here.
++  id_ = id;
++  if (ProfileHold* hold = ProfileHold::Get()) {
++    hold->ProfileMade(profile, id, cookies_.get());
++  }
+   timer_.Start(FROM_HERE, kEvery,
+                base::BindRepeating(&ProfileService::Poll, base::Unretained(this)));
+ }
+ 
+-ProfileService::~ProfileService() = default;
++ProfileService::~ProfileService() {
++  if (ProfileHold* hold = ProfileHold::Get(); hold && !id_.empty()) {
++    hold->ProfileGone(id_);
++  }
++}
+ 
+ void ProfileService::Poll() {
+   bookmarks_->Poll();
+diff --git a/chrome/browser/spatiand/profile_service.h b/chrome/browser/spatiand/profile_service.h
+index a290fd02e6..159fa1117d 100644
+--- a/chrome/browser/spatiand/profile_service.h
++++ b/chrome/browser/spatiand/profile_service.h
+@@ -35,6 +35,7 @@ class ProfileService : public KeyedService {
+  private:
+   void Poll();
+ 
++  std::string id_;
+   scoped_refptr<base::SequencedTaskRunner> files_;
+   std::unique_ptr<BookmarkSync> bookmarks_;
+   std::unique_ptr<HistorySync> history_;
+diff --git a/chrome/browser/spatiand/profiles_sync.cc b/chrome/browser/spatiand/profiles_sync.cc
+index 526a369451..e6d1faaea5 100644
+--- a/chrome/browser/spatiand/profiles_sync.cc
++++ b/chrome/browser/spatiand/profiles_sync.cc
+@@ -25,6 +25,7 @@
+ #include "chrome/browser/profiles/profile_attributes_init_params.h"
+ #include "chrome/browser/profiles/profile_manager.h"
+ #include "chrome/browser/profiles/profile_metrics.h"
++#include "chrome/browser/spatiand/profile_hold.h"
+ #include "chrome/browser/spatiand/profile_lock_dialog.h"
+ #include "content/public/browser/web_contents.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+@@ -653,7 +654,10 @@ bool ProfilesSync::DeferShow(Profile* profile, base::OnceClosure show) {
+   const std::string id = KnownIdOf(profile->GetOriginalProfile()->GetPath());
+   const auto it = records_.find(id);
+   if (it == records_.end() || it->second.lock_hash.empty() || unlocked_.contains(id)) {
+-    return false;
++    // Open here: and here, rather than on another machine (profile_hold.h). A locked profile
++    // comes here when its PIN is given, its window shown again.
++    ProfileHold* hold = ProfileHold::Get();
++    return hold && hold->DeferShow(profile, std::move(show));
+   }
+   waiting_[id].push_back(std::move(show));
+   if (!asking_.contains(id)) {
+diff --git a/chrome/browser/spatiand/shared_folder.cc b/chrome/browser/spatiand/shared_folder.cc
+index e9309f81cc..7aa54141c7 100644
+--- a/chrome/browser/spatiand/shared_folder.cc
++++ b/chrome/browser/spatiand/shared_folder.cc
+@@ -18,6 +18,7 @@
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/string_util.h"
+ #include "base/strings/stringprintf.h"
++#include "crypto/hash.h"
+ 
+ namespace spatiand {
+ 
+@@ -211,4 +212,12 @@ double MsOfTime(base::Time time) {
+   return static_cast<double>(time.InMillisecondsSinceUnixEpoch());
+ }
+ 
++std::optional<std::string> HashOfFile(const base::FilePath& path) {
++  std::string bytes;
++  if (!base::ReadFileToString(path, &bytes)) {
++    return std::nullopt;
++  }
++  return base::ToLowerASCII(base::HexEncode(crypto::hash::Sha256(base::as_byte_span(bytes))));
++}
++
+ }  // namespace spatiand
+diff --git a/chrome/browser/spatiand/shared_folder.h b/chrome/browser/spatiand/shared_folder.h
+index 8ef28e4f24..4cafce662a 100644
+--- a/chrome/browser/spatiand/shared_folder.h
++++ b/chrome/browser/spatiand/shared_folder.h
+@@ -39,6 +39,8 @@ bool WriteJson(const base::FilePath& path, const base::Value& value);
+ // another machine wins over this one. Left alone if it is there.
+ bool WriteJsonAsIfLongAgo(const base::FilePath& path, const base::Value& value);
+ void RemovePath(const base::FilePath& path);
++// The SHA-256 of a file, in lower-case hex; nothing if it cannot be read.
++std::optional<std::string> HashOfFile(const base::FilePath& path);
+ 
+ // The names of a folder's `.json` files, without it, hidden ones left out.
+ std::vector<std::string> ListJson(const base::FilePath& dir);

@@ -279,7 +279,8 @@ hooks, reading and writing the shared folder's files, so every machine and spati
 | A profile's lock | the same file (salted hash) | `profile_lock_dialog`: its own window, PIN or password, before any of that profile's windows shows; again after its last window closes |
 | Bookmarks | `profiles/<id>/bookmarks/<id>.json` | `bookmark_sync`: the bookmark bar is the top level, Other bookmarks the folder `other`; fractional order keys as spatiand-host's side makes them |
 | History | `profiles/<id>/history/<machine>-<YYYY-MM>.json`, `forgotten-<machine>.json` | `history_sync`: this browser's own machine id; last 90 days taken in as real visits |
-| Logins | `profiles/<id>/cookies/<site>.json` | `cookie_sync`: a three-way merge, site by site, of the browser's cookies against the files and what the two last agreed on |
+| Where a profile is open | `profiles/<id>/hold/<machine>.json`, `profiles/<id>/session.json` | `profile_hold`: one machine at a time; opening it elsewhere moves it there, windows and tabs included (patch 0049, below) |
+| Logins | `profiles/<id>/cookies/<site>.json` | `cookie_sync`: written by the machine that holds the profile, a site's cookies always as a whole set; taken as they are by the next (until 0049: a three-way merge, cookie by cookie) |
 | Search, zoom, restore, bookmark bar, developer mode | `settings/<name>.json`, `profiles/<id>/settings/` | `settings_sync` |
 | Chrome extensions | `profiles/<id>/extensions/<ext>.json`, `extension-files/<ext>/` | `extension_sync`: a store extension is fetched on the next machine; one loaded from a folder comes with its files if its manifest has a `key` (which is what keeps its id the same) |
 
@@ -646,6 +647,76 @@ Settings.
 killed before it wrote them, a key it cannot read them with) is told apart from a wearer logging out: that
 happens during a session, one site at a time, or by clearing browsing data, which is recorded. The cookies
 come back from the folder instead of being removed from it. A profile with no folder at all changes nothing.
+
+**A profile is open on one machine at a time (patch 0049; the owner, 2026-12-05).** "If one open a profile, and
+other device have opened profile, it should be closed first. And open the profile in the new device. With same
+tabs. So I can change devices but keep the session." Found that day: the Mac's profile was signed in to several
+Google accounts, the Deck's same profile to one. Google's sign-in is a set of cookies that belong together (SID,
+HSID, SSID, APISID, SAPISID, the `__Secure-` ones), some of which Google renews every few minutes on each machine
+it is open on, and the merge cookie by cookie mixed the two machines' sets; Google refused the mix and each
+machine fell back to a sign-in of its own.
+
+* **The machine whose windows show a profile holds it**, and says so in `hold/<machine>.json` (a file each
+  machine writes only its own of: state, since, a heartbeat every 5 s). Only it writes the profile's logins, and
+  a site's cookies only as a whole set: changed here since the last agreement, the whole set is written; its file
+  changed since and nothing here, the whole file is taken; both, here wins. Cookies that last only a session go
+  with them now (the session moves with the profile), and each is set again as it was set: from https or http,
+  its port, its priority (before, every one came back as from `http:80`, priority medium). The old safeguards
+  stay: a store found mostly empty is no logout, and a site logged out of, or browsing data cleared, is written.
+* **Opening a profile another live machine holds** -- from the profile menu, or a link sent to it -- writes a
+  question into this machine's record and shows "Moving <profile> from <machine>…" (Cancel). The holder notes
+  its windows and tabs (each tab's back and forward, at most 20 back and 25 in all, the tab in front, pinned
+  tabs, tab groups with their names and colours), closes those windows (beforeunload not asked), waits 1.5 s so
+  that a renewal already on its way lands, and only then writes the profile's cookies -- the last renewed set --
+  and `session.json`, then its record as released to the asker with the SHA-256 of every file it wrote, and keeps
+  none of the cookies. The browser and the profile are kept meanwhile by keep-alives of session restore's own
+  origins (**a workaround**: the proper way is origins of their own, new values in `KeepAliveOrigin` and
+  `ProfileKeepAliveOrigin` and their histograms' enums). The asker waits until those files have arrived exactly as written (at
+  most 30 s; then as found), takes the cookies in place of its own -- every site as its file has it, none that
+  has no file -- and opens those windows and tabs in place of the one that waited. A holder alive but silent for
+  45 s: the wait offers "Open it here anyway", from what it saved last.
+* **A holder no longer heard from** (heartbeat older than 40 s: the Mac shut with the profile open, a crash)
+  is taken over from what it saved last: its cookies within 2 s of each change, its windows and tabs every
+  30 s. When it comes back it finds the profile taken after it, lets go -- its windows close, its cookies go
+  unwritten -- and its own record says released.
+* **A start** that finds the profile held by a live machine asks first ("<profile> is open on <machine>: Move it
+  here / Not now"); one held by a machine that is gone, or released, opens at once from the folder. A profile
+  whose last window was closed elsewhere opens with those windows only if its start continues where it was left.
+  Whenever another machine held the profile after this one, this browser deletes its own copy of the profile's
+  cookies as the profile is made, before any page of it loads, so nothing old is sent or written back.
+* **A locked profile asks its PIN here first** (patch 0012); nothing is asked of the holder before. Each
+  profile moves on its own; the others stay where they are open.
+* **The first machine to hold a profile** (no record yet, the first start of this build) writes its cookies as
+  they are, the folder's set aside: open the profile first on the machine whose sign-in is to be kept (the Mac's,
+  2026-12-05), and the others take that one.
+
+How fast: `spatiand-sync` says what changed every 3 s from a session, every second from a Linux host and every
+3 s from the Mac's host, and a changed file reaches the other end a round trip later; this browser looks at the
+records every 2 s. A move is therefore one way there and one back, about 5 to 15 s between linked machines,
+from the code (not yet measured between two real machines). Two machines not linked at that moment never hear
+each other: the second takes the profile over once the first's heartbeat is 40 s old, and the first lets go when
+they are linked again; what it changed meanwhile stays on it.
+
+Tested on deepmagpie (2026-12-05; `test/hold/run.sh` in the 159 build's folder): two headless browsers with
+their own config, home and user-data-dir, their shared folders kept in step every 3 s by a stand-in for
+spatiand-sync, and a sign-in server like Google's (four cookies of one family and a PSIDTS renewed on every
+page; each request judged as one family with the newest PSIDTS, an older one, or a mix). Personal with two
+tabs moved from A to B, A's windows closed and its cookies gone, B with both tabs and their back history (3 and
+2 entries) and the same five cookies as a whole set; renewed on B, moved back to A, A sending B's newest
+PSIDTS; A killed, B took it over after 38 s with A's last tabs; A started again on Personal while B held it:
+the question, its five old cookies deleted, not one request sent from it; started on Third and Personal opened
+from there, it moved back; Second, held by B, given a PIN: opened on A, nothing asked of B; Personal and Third on
+A with Second on B, each held where it was. Every request of the run carried one family and the newest PSIDTS:
+no mix and no old chain. Not tried: answering the start's question or the PIN (no input reaches a headless
+window), Cancel and "Open it here anyway", pinned tabs and tab groups, two real machines over spatiand-sync, a
+real Google account.
+
+**Device Bound Session Credentials are off on all three**, in 157 and 159, so a Google session carried to another
+machine needs no key from the first: Chrome's own bound session credentials for Google are compiled out
+(`enable_bound_session_credentials = false` in `args.gn`, and the feature is Windows-only by default anyway),
+and standard DBSC, which 159 turns on by default on Windows and the Mac, is compiled out and turned off by
+Cromite's "Disable device bound session" (`patches/base/0257`: `enable_device_bound_sessions = false`); field
+trials are never fetched (`base/0047`) and the testing config is off. Nothing to carry, and no patch of ours.
 
 **In the room**, Chromium draws every bubble -- the profile menu, the address bar's suggestions, a login
 field's list, the save question, permission questions -- as a Wayland subsurface. The room now draws those
