@@ -1136,12 +1136,12 @@ abs(a.minX - b.minX) < 3 && abs(a.minY - b.minY) < 60 && abs(a.width - b.width) 
     /// The flags a key posted now carries: the real keyboard's (caps lock among them), and the
     /// modifiers the room holds, whoever pressed them. The real keyboard's alone left the
     /// on-screen keyboard's shift and dictation's off every key (2026-11-10: "?" typed as "/").
-    /// The real keyboard's as it is now, not as the tap last heard it: the tap hears nothing
-    /// while the Mac has the keys, so a Control-Option-G back to the Mac left Control and Option
-    /// on every key the room typed after (2026-12-05).
+    /// The real keyboard's as the tap hears it, whoever has the keys (`RoomTap.flags`) -- never
+    /// macOS's HID state, which the keys posted here are part of: read for each key, a Shift
+    /// posted for one capital was still in it when its release was posted, which then carried
+    /// Shift too, and every key dictated after came out shifted ("IT IS NOT FIXED>", 2026-12-05).
     private func keyFlags() -> CGEventFlags {
-        var flags = CGEventSource.flagsState(.hidSystemState)
-            .intersection([.maskAlphaShift, .maskShift, .maskControl, .maskAlternate, .maskCommand, .maskSecondaryFn])
+        var flags = RoomTap.shared.flags
         let held = heldModifiers
         if held.contains(0x38) || held.contains(0x3C) { flags.insert(.maskShift) }
         if held.contains(0x3B) || held.contains(0x3E) { flags.insert(.maskControl) }

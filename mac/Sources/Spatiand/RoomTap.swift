@@ -127,6 +127,15 @@ final class RoomTap {
         // again gives the key the hardware has.
         let up = keysDown.filter { !CGEventSource.keyState(.hidSystemState, key: CGKeyCode(KeyMap.place($0))) }
         keysDown.subtract(up)
+        for code in up {
+            switch KeyMap.place(code) {
+            case 0x38, 0x3C: flagsNow.remove(.maskShift)
+            case 0x3B, 0x3E: flagsNow.remove(.maskControl)
+            case 0x3A, 0x3D: flagsNow.remove(.maskAlternate)
+            case 0x37, 0x36: flagsNow.remove(.maskCommand)
+            default: break
+            }
+        }
         keysLock.unlock()
         for code in up { sp_key(code, false) }
         if !up.isEmpty { print("input: \(up.count) key(s) down in the room but not on the keyboard let go (\(why)): \(up.sorted())") }
@@ -134,8 +143,14 @@ final class RoomTap {
     /// The once-a-second look (`letGoOfWhatIsUp`), while the room has the keys.
     private var lookingAtKeys: DispatchSourceTimer?
     private var buttons: Int32 = 0
-    /// The modifier keys that are down, as the last real event said.
-    private(set) var flags: CGEventFlags = []
+    /// The modifier keys that are down, as the last real key event said -- heard whoever has the
+    /// keys: heard only while the room had them, a Control-Option-G back to the Mac left Control
+    /// and Option in it, and on every key the room typed into a Mac window after (2026-12-05).
+    var flags: CGEventFlags {
+        keysLock.lock(); defer { keysLock.unlock() }
+        return flagsNow
+    }
+    private var flagsNow: CGEventFlags = []
     /// Said, on the main thread, when the room takes or gives back the pointer.
     var onChange: (() -> Void)?
     /// A key that is being held down and repeating, for a window of this Mac's that has the keys.
@@ -756,6 +771,9 @@ final class RoomTap {
         }
         // What Spatiand posted itself is on its way to a window: not the room's.
         if event.getIntegerValueField(.eventSourceUserData) == spatiandEventMark { return pass }
+        if type == .keyDown || type == .keyUp || type == .flagsChanged {
+            keysLock.lock(); flagsNow = event.flags; keysLock.unlock()
+        }
         if type == .keyDown, event.getIntegerValueField(.keyboardEventAutorepeat) == 0, chord(event) { return nil }
         guard holding else { return pass }
         // **A media key is the room's**: whatever is playing there has it, and with nothing
@@ -857,15 +875,12 @@ final class RoomTap {
             let dx = continuous ? event.getDoubleValueField(.scrollWheelEventPointDeltaAxis2) / 15 : event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2)
             sp_pointer(0, 0, buttons, Float(-dx), Float(dy))
         case .keyDown:
-            flags = event.flags
             let code = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
             lastKeyAt = Self.uptime
             if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 { onRepeat?(code) } else { key(code, true) }
         case .keyUp:
-            flags = event.flags
             key(UInt16(event.getIntegerValueField(.keyboardEventKeycode)), false)
         case .flagsChanged:
-            flags = event.flags
             let code = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
             if code == 0x39 {
                 // Caps Lock says only that it is now on or off, and the room's keyboard turns
