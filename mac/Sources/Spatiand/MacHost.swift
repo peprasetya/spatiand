@@ -789,7 +789,7 @@ final class MacHost {
             for (s, share) in zip(windows, shares) where share > 0 {
                 s.lock.lock()
                 if always || sp_host_share_worth_changing(UInt32(s.kbit), share) != 0 {
-                    if s.kbit != Int(share), s.encoder != nil { print("host: window \(s.id) may use \(share) kbit/s of \(ceiling)") }
+                    if s.kbit != Int(share) { print("host: window \(s.id) (\(s.info.app)) may use \(share) kbit/s of \(ceiling)") }
                     s.kbit = Int(share)
                     s.encoder?.setBitrate(Int(share))
                 }
