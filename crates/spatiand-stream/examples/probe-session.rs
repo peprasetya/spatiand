@@ -88,8 +88,11 @@ async fn main() {
         },
     )
     .await;
-    if let Some(app) = value("--launch") {
-        say(&connection, ClientMessage::Launch { app }).await;
+    // (`--launch` may be said more than once: each application's windows are then sent.)
+    for (i, arg) in args.iter().enumerate() {
+        if let ("--launch", Some(app)) = (arg.as_str(), args.get(i + 1)) {
+            say(&connection, ClientMessage::Launch { app: app.clone() }).await;
+        }
     }
 
     let mut file = out.as_ref().map(|path| {

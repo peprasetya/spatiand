@@ -234,7 +234,8 @@ Pro it is a host like the Linux one, with these differences, which are a Mac's:
 * **The wearer's microphone reaches the Mac as a sound device of the Mac's own**, "Headset
   Microphone (Spatiand)", as a Linux host makes it a source in its sound graph (docs/remote.md,
   "The wearer's microphone") -- see "A Mac host beside a Linux host" below for how, and for the
-  one step that takes this Mac's password. Written 2026-12-06, **not built or run on the Mac**.
+  one step that takes this Mac's password. Built and installed 2026-12-06; the driver is carried
+  and not installed, so the microphone itself has not run.
 * The Mac's notifications are sent to the device and shown under its clock, on the same card as
   the device's own; pressing the card there presses the banner here, and the windows of what
   that opens are shown to the device (`ClientMessage::NoticePress`). Read for as long as this Mac
@@ -265,8 +266,9 @@ Pro it is a host like the Linux one, with these differences, which are a Mac's:
 The owner, 2026-12-06, having found a bandwidth setting and the wearer's microphone on
 `spatiand-host` and neither on the Mac: "Do what... Spatiand-host have... and exists in the Mac.
 So, the two and maybe the other." So everything a Linux host does with what a session says, and
-everything its settings let one set, was gone through against `MacHost.swift`. **All of this
-section is written and not yet built or run on a Mac**; what the build has to check is at its end.
+everything its settings let one set, was gone through against `MacHost.swift`. Built and
+installed on littleotter the same day; what was run, and what waits for the owner, is at the end
+of this section.
 
 What a session says (`ClientMessage`):
 
@@ -311,8 +313,9 @@ is nothing of them to match.
 `pw-cat` does for a Linux host: the one way it gives is a driver in user space, an
 AudioServerPlugIn, which coreaudiod loads from `/Library/Audio/Plug-Ins/HAL` and from nowhere a
 user can write without the Mac's password. (AudioDriverKit is for hardware and needs Apple's
-leave; a process tap, which `MacTap` uses, only takes sound that is played. Whether macOS 27 has
-anything newer was not looked up from a Mac: to be checked in its SDK at the build.) So:
+leave; a process tap, which `MacTap` uses, only takes sound that is played. macOS 27.2's SDK
+has nothing newer: the only devices CoreAudio's headers let a program make are still the
+aggregate device and the process tap.) So:
 
 * `mac/microphone/SpatiandMicrophone.c` is that driver, written here and small: one device,
   "Headset Microphone (Spatiand)", 48 kHz, one channel, whose input gives what is played into its
@@ -341,7 +344,8 @@ anything newer was not looked up from a Mac: to be checked in its SDK at the bui
 **The wearer's controller.** `SPVirtualPad` makes a HID gamepad with IOHIDUserDevice, in the Linux
 pad's shape and under its name ("Spatiand Gamepad": eight axes, the D-pad as four buttons), made
 when the Mac begins to be a host; `HostPad` writes the session's reports into it, and the room's
-own reading of controllers passes it over. **macOS is expected to refuse to make it**: a program
+own reading of controllers passes it over. **macOS refuses to make it** (littleotter, macOS
+27.2, 2026-12-06: `IOHIDUserDeviceCreateWithProperties` gives nothing): a program
 that is not root needs the entitlement `com.apple.developer.hid.virtual.device`, which Apple
 grants to a developer account and which the certificate this Mac's Spatiand is signed with cannot
 carry (claiming it without Apple's profile stops the app from starting, so it is not claimed).
@@ -360,24 +364,44 @@ Linux one: a sound *output* device of Spatiand's own, as wide as wanted, that an
 plays into -- the same kind of driver as the microphone's, which would also end the Mac playing
 what the device already hears. Not built.
 
-**What the build on a Mac has to check**, none of it run yet:
+**Run on littleotter, 2026-12-06** (macOS 27.2; the app built by `make-app.sh` and its program
+and the driver put into the installed app). With a test host beside the real one
+(`--serve-host`, port 47650, an identity of its own, started with `open` so that it may capture)
+and `probe-session` from deepmagpie, which has `--refresh`, `--pad`, `--force-quit` and
+`--hold-key` for this:
 
-1. `mac/microphone/build.sh` compiles; installed from the settings, "Headset Microphone
-   (Spatiand)" is in System Settings > Sound > Input and not under Output, and coreaudiod loads a
-   driver signed with this Mac's own certificate.
-2. `Spatiand --selftest-host-mic`: a tone played in as a session's voice comes out of the device
-   (it prints the peak), and nothing is said to be listening once the test's own recording stops.
-3. From a Deck: an application on the Mac recording (QuickTime's audio recording, a call in a
-   browser) makes the Deck send its microphone (both logs say so) and is heard; stopping it
-   stops the Deck sending. Opus through the Mac's decoder is the part most likely to need work
-   (the packets are the encoder's, twenty milliseconds each, with no container).
-4. The Mac's default input is the device while the Deck is attached and its own again after.
-5. `Spatiand --selftest-host-pad` says whether macOS lets the gamepad be made.
-6. A 72 Hz device is sent up to 72 pictures a second, and *Most pictures a second* at 30 halves
-   them; a screen and a small window shown together get shares by size (the log says each
-   window's kbit/s); a new *Port* is listened on after Return.
-7. Force quit from the device's launcher ends the Mac application; a device unplugged with a key
-   or the mouse button down leaves neither down on the Mac.
+* Everything compiled as written but one include (`IOKit/hidsystem/IOHIDUserDevice.h`). The
+  driver builds with clang alone for both kinds of Mac, is signed with the Mac's own certificate
+  and the app verifies with it in its Resources.
+* **The rate**: a session whose `Hello` says 72 Hz is sent "up to 72 pictures a second", one
+  that says 30 Hz up to 30 (the host's log); the owner's Deck, attached to the installed app,
+  logged 72.
+* **Shares**: a Finder window (920x436) and a Notes window (1000x660) together, the first
+  went from the whole 25000 kbit/s to 9450, its part by pixels; the second, within a quarter of
+  its part, was left. A window alone again gets the whole limit.
+* **`Pad`** arrives ("the session is playing here -- buttons 1, sticks (1.0, 0.0)"), and there
+  is no controller to give it to: macOS refused, as above (`--selftest-host-pad` says the same).
+* **`ForceQuit`** ended a Calculator started hidden for the purpose.
+* **A key held when the session left** was let go of ("the session left with 1 key(s) down").
+* `--selftest-host-mic` says the device is not on this Mac, as it is not: the driver is carried
+  and **not installed**, which is the owner's step.
+
+**Not run, and whose it is:**
+
+1. **The owner's: *Add the microphone device*** in the settings (Computers), with this Mac's
+   password. Until then nothing of the microphone has run on a Mac: not coreaudiod loading a
+   driver signed with this Mac's own certificate, not the device's own sound path
+   (`--selftest-host-mic` checks both once it is there), not Opus through the Mac's decoder (the
+   part most likely to need work: the packets are the encoder's, twenty milliseconds each, with
+   no container), not the asking and letting go as an application starts and stops recording.
+2. **The owner's to say yes or no to: the Mac's default input is changed** to the device while a
+   Deck or a Beam Pro is attached, and put back after. Chosen here without asking, as the nearest
+   thing to what a Linux host does; nothing of it happens before the device is installed.
+3. **The owner's to choose: the controller.** An Apple Developer account with the entitlement, a
+   helper run as root, or no controller on a Mac host.
+4. The mouse button held when a session leaves (it would have pressed on the Mac's screen while
+   it was in use), a new *Port*, and *Most pictures a second* changed in the settings while a
+   device is attached: written, not exercised.
 
 ## 2026-11-18: what the Mac does now, and what has not run
 

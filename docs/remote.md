@@ -767,7 +767,7 @@ and a codec on it would cost delay on every window that makes a noise.
 One thing this does not do yet: there is no indicator in the view saying the microphone is
 live — the log says so at both ends, and nothing else does.
 
-**A Mac as the host (2026-12-06, written and not yet built).** The same stream, the same
+**A Mac as the host (2026-12-06, built; its driver not yet installed, so not yet heard).** The same stream, the same
 `HostMessage::Microphone` asked only while an application there records, the same refusal to
 let sound wait and become delay. What differs is the device: macOS has no `pw-cat`, so the
 source is a sound input device made by a driver the Mac app carries, which has to be put in
@@ -835,11 +835,11 @@ Launched applications get `SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD=1` —
 skips that identity — and `..._IGNORE_DEVICES_EXCEPT`, so an application here can never find a
 controller plugged into the host and play with the wrong one.
 
-**A Mac as the host (2026-12-06, written and not yet built)** makes the same pad as a HID device
+**A Mac as the host (2026-12-06)** makes the same pad as a HID device
 (IOHIDUserDevice): the same name, eight axes in the same order, the D-pad as four buttons, made
 when the Mac begins to be a host. macOS lets a program make one only as root or with an
-entitlement Apple grants, so on the owner's Mac it is expected to be refused until he chooses
-one of those; and it has no motors, so a Mac never says `Rumble`. See docs/mac.md, "A Mac host
+entitlement Apple grants, so on the owner's Mac it is refused (seen on littleotter) until he
+chooses one of those; and it has no motors, so a Mac never says `Rumble`. See docs/mac.md, "A Mac host
 beside a Linux host".
 
 **[verified]** the device appears on the host as `Spatiand Gamepad`, `/dev/input/js1`, and
