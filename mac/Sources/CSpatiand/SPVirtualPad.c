@@ -6,7 +6,7 @@
 
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/hid/IOHIDKeys.h>
-#include <IOKit/hid/IOHIDUserDevice.h>
+#include <IOKit/hidsystem/IOHIDUserDevice.h>
 #include <dispatch/dispatch.h>
 #include <mach/mach_time.h>
 #include <string.h>
