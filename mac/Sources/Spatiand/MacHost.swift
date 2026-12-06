@@ -73,7 +73,14 @@ final class MacHost {
     /// The applications a session has launched: their windows are shared, now and when they open.
     private var launched: Set<String> = []
     private var focus: UInt16?
-    private var kbit = 10_000
+    /// What a device using this Mac asked to be held to (the Mac's own "Video limit" does), if any.
+    private var askedKbit: Int?
+    /// The most this Mac sends, over all its windows: its own setting, as a Linux host's is its
+    /// own (host.toml's max_kbit, 25 Mbit/s there too), and less where the device asked for less.
+    private var kbit: Int {
+        let own = Defaults.store.object(forKey: "hostMaxKbit") as? Int ?? 25_000
+        return min(own, askedKbit ?? own)
+    }
     private var poll: Timer?
     private var lastCatalog = ""
     private var held: Set<UInt32> = []
@@ -267,6 +274,8 @@ final class MacHost {
         attached = false
         // The next session is sent the catalogue whatever this one was sent.
         lastCatalog = ""
+        // And is held to what it asks for, not to what this one did.
+        askedKbit = nil
         clipboard.connected = false
         for s in shared.values { s.capture.invalidate(); s.encoder?.invalidate() }
         shared = [:]
@@ -668,6 +677,15 @@ final class MacHost {
 
     private var perWindowKbit: Int { max(1_000, kbit / max(1, shared.count)) }
 
+    /// The limit changed, here in the settings or by the device's word: every window's encoder
+    /// is told. Off the main thread, as `resend` is.
+    func bandwidthChanged() {
+        let each = perWindowKbit
+        for s in shared.values {
+            DispatchQueue.global(qos: .utility).async { s.lock.lock(); s.encoder?.setBitrate(each); s.lock.unlock() }
+        }
+    }
+
     /// A window that is not changing sends nothing; so when a session asks for a picture, encode the last one again.
     /// Not on the main thread, which must never wait for a window's lock: the lock is held while the window's
     /// pictures are encoded, and an encoder that stops answering held it for good (see `HostEncoder.invalidate`).
@@ -778,12 +796,8 @@ final class MacHost {
             menu(body)
         case "Bandwidth":
             if let k = (fields["max_kbit"] as? NSNumber)?.intValue {
-                kbit = min(max(k, 2_000), 40_000)
-                // Off the main thread, as `resend` is.
-                let each = perWindowKbit
-                for s in shared.values {
-                    DispatchQueue.global(qos: .utility).async { s.lock.lock(); s.encoder?.setBitrate(each); s.lock.unlock() }
-                }
+                askedKbit = min(max(k, 2_000), 40_000)
+                bandwidthChanged()
             }
         default:
             break

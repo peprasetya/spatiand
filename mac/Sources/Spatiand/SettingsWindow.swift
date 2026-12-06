@@ -33,6 +33,7 @@ struct SettingsView: View {
     let hotkeyStatus: () -> String
 
     @AppStorage("hostEnabled", store: Defaults.store) private var hostEnabled = false
+    @AppStorage("hostMaxKbit", store: Defaults.store) private var hostMaxKbit = 25_000
     @AppStorage("virtualScreen", store: Defaults.store) private var virtualScreen = "1920x1080"
 
     /// The small print under a setting: wrapped, never cut off.
@@ -147,6 +148,15 @@ struct SettingsView: View {
                 Toggle("Let a paired Deck or Beam Pro use this Mac\u{2019}s windows", isOn: $hostEnabled)
                     .onChange(of: hostEnabled) { on in if on { MacHost.shared.start() } else { MacHost.shared.stop() } }
                 if hostEnabled { note("Reached as \(MacHost.shared.address). Pair a device from the Spatiand menu.") }
+                Picker("Video limit", selection: $hostMaxKbit) {
+                    Text("4 Mbit/s (weak Wi-Fi)").tag(4_000)
+                    Text("8 Mbit/s").tag(8_000)
+                    Text("10 Mbit/s").tag(10_000)
+                    Text("16 Mbit/s").tag(16_000)
+                    Text("25 Mbit/s").tag(25_000)
+                    Text("40 Mbit/s (wired)").tag(40_000)
+                }
+                .onChange(of: hostMaxKbit) { _ in MacHost.shared.bandwidthChanged() }
                 Toggle("Its Control key works as Command here", isOn: $hostControlIsCommand)
             }
         }

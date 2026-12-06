@@ -225,6 +225,17 @@ Pro it is a host like the Linux one, with these differences, which are a Mac's:
   browser's engine draws.
 * A screen is sent at the size it looks, not at the size macOS draws it before scaling it down,
   and with the sound of everything that has no stream of its own.
+* **Its video limit is its own setting**, as a Linux host's is (`host.toml`'s `max_kbit`):
+  *Video limit* under "This Mac, used from another device", 25 Mbit/s unless chosen, shared
+  between the windows shown, changed while a device is attached. A device that asks for less (a
+  Mac's own *Video limit* for the computers it uses) is held to less. Until 2026-12-06 it was
+  10 Mbit/s with nothing to set, for a Deck or a Beam Pro: only a Mac ever asked. Written
+  2026-12-06, **not built or run on the Mac**.
+* **The wearer's microphone does not reach the Mac.** A Linux host puts it in its sound graph as
+  a microphone when an application there listens (docs/remote.md, "The wearer's microphone");
+  the Mac as a host has no such device, so an application on it used from a Deck hears nothing.
+  The room's dictation types into the Mac's windows all the same. The proper way is a sound
+  input device of Spatiand's own on the Mac, fed by the session's microphone: not built.
 * The Mac's notifications are sent to the device and shown under its clock, on the same card as
   the device's own; pressing the card there presses the banner here, and the windows of what
   that opens are shown to the device (`ClientMessage::NoticePress`). Read for as long as this Mac
