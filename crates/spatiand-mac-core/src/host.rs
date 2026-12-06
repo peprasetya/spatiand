@@ -605,10 +605,10 @@ async fn heard(mut stream: quinn::RecvStream, callbacks: Callbacks) {
         listen_control(stream, first[4..].to_vec(), callbacks).await;
         return;
     }
-    // A microphone's sound has nothing to go to here; anything else is one message.
+    // The wearer's microphone: an endless stream, known by its magic, handed to the app a packet
+    // at a time (`sp_host_on_voice`). Anything else is one message.
     if first.len() >= 8 && spatiand_stream::audio::AudioHeader::length(&first[..8].try_into().unwrap()).is_some() {
-        let mut sink = vec![0u8; 8192];
-        while let Ok(Some(_)) = stream.read(&mut sink).await {}
+        voice(stream, &first).await;
         return;
     }
     if let Ok(rest) = stream.read_to_end(64 * 1024).await {
@@ -617,6 +617,84 @@ async fn heard(mut stream: quinn::RecvStream, callbacks: Callbacks) {
             callbacks.say(&to_app_json(&message));
         }
     }
+}
+
+// MARK: the wearer's microphone
+
+/// One piece of the wearer's voice: `coding` 0 for samples (signed 16-bit little-endian,
+/// interleaved) and 1 for one whole Opus packet; a null `data` says the session stopped sending.
+type VoiceFn = extern "C" fn(*mut c_void, i32, u32, u16, *const u8, usize);
+
+/// Who hears the wearer's voice, if the app has said (`sp_host_on_voice`). One for the process:
+/// there is one host in it, and what it is given is a device of this Mac's, not of a session's.
+static VOICE: Mutex<Option<(usize, VoiceFn)>> = Mutex::new(None);
+
+fn voice_heard(coding: i32, rate: u32, channels: u16, bytes: Option<&[u8]>) {
+    let Some((user, heard)) = *VOICE.lock().unwrap() else { return };
+    match bytes {
+        Some(bytes) => heard(user as *mut c_void, coding, rate, channels, bytes.as_ptr(), bytes.len()),
+        None => heard(user as *mut c_void, coding, rate, channels, std::ptr::null(), 0),
+    }
+}
+
+/// The wearer's microphone, come up on a stream of its own (`spatiand_stream::audio`): the same
+/// reading as the Linux host's (`spatiand-host`'s `net::listen`), with the app in the place of
+/// that host's sound graph. Opus is not decoded here: the Mac's own decoder is the app's to use
+/// (AudioToolbox), as the Linux host's is its FFmpeg's, and both are given the packets the
+/// session's encoder made, whole and in order.
+///
+/// Only ever reached for a session that has been let in: a device still proving the code is
+/// read by `prove`, which takes nothing but its pairing messages.
+async fn voice(mut stream: quinn::RecvStream, first: &[u8]) {
+    use spatiand_stream::audio::{AudioHeader, Coding, Packets};
+    let Some(length) = AudioHeader::length(&first[..8].try_into().unwrap()) else { return };
+    let mut body = first[8..].to_vec();
+    while body.len() < length {
+        let mut buffer = vec![0u8; length - body.len()];
+        match stream.read(&mut buffer).await {
+            Ok(Some(n)) => body.extend_from_slice(&buffer[..n]),
+            Ok(None) | Err(_) => return,
+        }
+    }
+    let rest = body.split_off(length);
+    let Some(header) = AudioHeader::decode(&body) else {
+        log::warn!("a session sent a sound stream with an unreadable header");
+        return;
+    };
+    log::info!("microphone: {} at {} Hz x {}", header.app, header.rate, header.channels);
+    let coding = match header.coding {
+        Coding::Pcm => 0,
+        Coding::Opus => 1,
+    };
+    let mut packets = Packets::default();
+    // False once the stream is not what it says it is: there is nothing to find one's place by.
+    let mut put = |bytes: &[u8]| -> bool {
+        if coding == 0 {
+            voice_heard(0, header.rate, header.channels, Some(bytes));
+            return true;
+        }
+        packets.feed(bytes);
+        loop {
+            match packets.next() {
+                Ok(None) => return true,
+                Ok(Some(packet)) => voice_heard(1, header.rate, header.channels, Some(&packet)),
+                Err(e) => {
+                    log::warn!("microphone: {e}");
+                    return false;
+                }
+            }
+        }
+    };
+    let mut going = rest.is_empty() || put(&rest);
+    let mut buffer = vec![0u8; 8192];
+    while going {
+        match stream.read(&mut buffer).await {
+            Ok(Some(n)) => going = put(&buffer[..n]),
+            Ok(None) | Err(_) => break,
+        }
+    }
+    voice_heard(coding, header.rate, header.channels, None);
+    log::info!("microphone: the session stopped sending");
 }
 
 async fn listen_control(mut stream: quinn::RecvStream, rest: Vec<u8>, callbacks: Callbacks) {
@@ -711,6 +789,54 @@ pub extern "C" fn sp_host_audio(core: *mut HostCore, app: *const c_char, channel
     let (Some(core), false, false) = (unsafe { core.as_ref() }, data.is_null(), app.is_null()) else { return };
     let app = unsafe { CStr::from_ptr(app) }.to_string_lossy().into_owned();
     core.audio(app, channels, unsafe { std::slice::from_raw_parts(data, length) }.to_vec());
+}
+
+/// Who is given the wearer's microphone, when a session sends it (it does while this host has
+/// said `Microphone { wanted: true }`): `coding` 0 with samples, signed 16-bit little-endian and
+/// interleaved, or 1 with one whole Opus packet, at `rate` Hz and `channels` wide; a null `data`
+/// when the session stops sending. Called on a thread of the core's own: copy and return. A null
+/// `heard` is nobody.
+#[no_mangle]
+pub extern "C" fn sp_host_on_voice(user: *mut c_void, heard: Option<VoiceFn>) {
+    *VOICE.lock().unwrap() = heard.map(|heard| (user as usize, heard));
+}
+
+/// How this host's limit is shared between the windows it is sending: `spatiand_stream::budget`,
+/// the Linux host's own sum. `count` windows, each `widths[i]` by `heights[i]` pixels; `focused`
+/// the index of the one the session's keys are in, or -1; each one's share is written to
+/// `shares[i]`, in kbit/s.
+#[no_mangle]
+pub extern "C" fn sp_host_shares(
+    ceiling_kbit: u32,
+    widths: *const u32,
+    heights: *const u32,
+    count: usize,
+    focused: i32,
+    shares: *mut u32,
+) {
+    if widths.is_null() || heights.is_null() || shares.is_null() || count == 0 {
+        return;
+    }
+    // SAFETY: three arrays of `count`, by the contract.
+    let (widths, heights, out) = unsafe {
+        (
+            std::slice::from_raw_parts(widths, count),
+            std::slice::from_raw_parts(heights, count),
+            std::slice::from_raw_parts_mut(shares, count),
+        )
+    };
+    let windows: Vec<(spatiand_stream::WindowId, (u32, u32))> =
+        (0..count).map(|i| (spatiand_stream::WindowId(i as u32), (widths[i], heights[i]))).collect();
+    let focused = usize::try_from(focused).ok().filter(|i| *i < count).map(|i| spatiand_stream::WindowId(i as u32));
+    out.copy_from_slice(&spatiand_stream::budget::shares(ceiling_kbit, &windows, focused));
+}
+
+/// Whether a window's stream at `current` kbit/s is worth moving to `wanted`: the Linux host's
+/// own rule (`spatiand_stream::budget::worth_changing`), so that a share that shifts a little
+/// with every window opened is not a new rate every time.
+#[no_mangle]
+pub extern "C" fn sp_host_share_worth_changing(current: u32, wanted: u32) -> i32 {
+    i32::from(spatiand_stream::budget::worth_changing(current, wanted))
 }
 
 /// Let a device that has never been here pair, or stop.
@@ -881,6 +1007,50 @@ mod tests {
         save_paired(&path, &[who]);
         assert_eq!(load_paired(&path), vec![who]);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_limit_is_shared_as_the_linux_host_shares_it() {
+        // A world being used beside a small window: most of the limit, and the other its floor.
+        let (widths, heights) = ([3840u32, 1280], [1080u32, 720]);
+        let mut shares = [0u32; 2];
+        sp_host_shares(25_000, widths.as_ptr(), heights.as_ptr(), 2, 0, shares.as_mut_ptr());
+        let windows = [(spatiand_stream::WindowId(0), (3840, 1080)), (spatiand_stream::WindowId(1), (1280, 720))];
+        assert_eq!(shares.to_vec(), spatiand_stream::budget::shares(25_000, &windows, Some(spatiand_stream::WindowId(0))));
+        assert!(shares[0] > 21_000, "{shares:?}");
+        // Nobody's keys: by pixels alone. And an index that is no window's is nobody's.
+        sp_host_shares(25_000, widths.as_ptr(), heights.as_ptr(), 2, 7, shares.as_mut_ptr());
+        assert_eq!(shares.to_vec(), spatiand_stream::budget::shares(25_000, &windows, None));
+        assert_eq!(sp_host_share_worth_changing(20_000, 22_000), 0);
+        assert_eq!(sp_host_share_worth_changing(12_500, 25_000), 1);
+    }
+
+    #[test]
+    fn the_app_is_told_what_a_session_asks_of_a_host_like_any_other() {
+        // What the Mac's host acts on since 2026-12-06, as the app reads them.
+        let pad = ClientMessage::Pad(spatiand_stream::Pad { buttons: 3, dpad: 1, left: (0.5, -0.5), ..Default::default() });
+        let json = to_app_json(&pad);
+        assert_eq!(json.pointer("/said/Pad/buttons").and_then(Value::as_u64), Some(3));
+        assert_eq!(json.pointer("/said/Pad/left/0").and_then(Value::as_f64), Some(0.5));
+        assert_eq!(json.pointer("/said/Pad/extra").and_then(Value::as_array).map(Vec::len), Some(4));
+        let quit = to_app_json(&ClientMessage::ForceQuit { app: "com.apple.Safari".into() });
+        assert_eq!(json_str(&quit, "/said/ForceQuit/app"), Some("com.apple.Safari"));
+        assert_eq!(to_app_json(&ClientMessage::Detach).pointer("/said").and_then(Value::as_str), Some("Detach"));
+        let hello = to_app_json(&ClientMessage::Hello {
+            version: spatiand_stream::VERSION,
+            codecs: vec![spatiand_stream::Codec::H265],
+            max_size: (3840, 2160),
+            refresh_mhz: 72_000,
+            session: String::new(),
+        });
+        assert_eq!(hello.pointer("/said/Hello/refresh_mhz").and_then(Value::as_u64), Some(72_000));
+        // And what it says back when an application here listens.
+        let wanted = from_app_json(&json!({ "Microphone": { "wanted": true } }).to_string());
+        assert!(matches!(wanted, Ok(HostMessage::Microphone { wanted: true })), "{wanted:?}");
+    }
+
+    fn json_str<'a>(value: &'a Value, at: &str) -> Option<&'a str> {
+        value.pointer(at).and_then(Value::as_str)
     }
 
     #[test]

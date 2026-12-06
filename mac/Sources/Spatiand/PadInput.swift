@@ -69,6 +69,9 @@ final class PadInput {
     }
 
     private func arrived(_ c: GCController) {
+        // The controller this Mac makes for a device that is using it (`HostPad`) is nobody's
+        // hands here: read, it would be the room playing itself with what a session sent.
+        if c.vendorName == HostPad.name { return }
         claimSystemButtons(c, enabled)
         numbers[ObjectIdentifier(c)] = next
         next += 1

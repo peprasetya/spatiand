@@ -9,6 +9,14 @@
 //
 //  Needs Screen Recording (to capture) and Accessibility (to act). One device at a time, the
 //  newest winning, and a device is served nothing until it has been paired.
+//
+//  What a Linux host does with what a session says, this does too (2026-12-06; docs/mac.md, "A
+//  Mac host beside a Linux host", has the whole comparison): its limit is shared between the
+//  windows by the same sum, windows are sent at the device's display's rate up to a limit of
+//  the owner's, the wearer's microphone is a sound device here while an application listens
+//  (`HostMicrophone`), the wearer's controller is one of this Mac's where macOS lets one be
+//  made (`HostPad`), an application can be force-quit, and what the session held is let go of
+//  when it leaves.
 
 import AppKit
 import CSpatiand
@@ -18,8 +26,23 @@ import ScreenCaptureKit
 
 final class MacHost {
     static let shared = MacHost()
-    /// 47600; a test instance beside the real one says another (`SPATIAND_HOST_PORT`).
-    static var port: UInt16 { ProcessInfo.processInfo.environment["SPATIAND_HOST_PORT"].flatMap { UInt16($0) } ?? 47600 }
+    /// Where it listens: 47600 unless the owner chose another (the settings' *Port*, as a Linux
+    /// host's `host.toml` has one); a test instance beside the real one says its own
+    /// (`SPATIAND_HOST_PORT`).
+    static var port: UInt16 {
+        if let test = ProcessInfo.processInfo.environment["SPATIAND_HOST_PORT"].flatMap({ UInt16($0) }) { return test }
+        let chosen = Defaults.store.object(forKey: "hostPort") as? Int ?? 47600
+        return (1024...65535).contains(chosen) ? UInt16(chosen) : 47600
+    }
+    /// The port in the settings changed: listened on from now, which ends the session that is
+    /// in (a Linux host uses a new port when it next starts; this one starts again at once).
+    func portChanged() {
+        guard running, listeningOn != Self.port else { return }
+        print("host: listening on port \(Self.port) from now")
+        stop()
+        start()
+    }
+    private var listeningOn: UInt16 = 0
     /// The protocol's own version, which a session checks.
     private static let protocolVersion = 3
 
@@ -41,9 +64,12 @@ final class MacHost {
         var wantsKey = true
         /// This Mac is locked: no picture of it is encoded or sent (under `lock`).
         var paused = false
-        init(id: UInt16, info: MacWindowInfo) {
+        /// Its share of the host's limit, kbit/s, which its encoder is made with (under `lock`).
+        var kbit: Int
+        init(id: UInt16, info: MacWindowInfo, kbit: Int) {
             self.id = id
             self.info = info
+            self.kbit = kbit
             capture = MacCapture(info)
         }
     }
@@ -81,9 +107,24 @@ final class MacHost {
         let own = Defaults.store.object(forKey: "hostMaxKbit") as? Int ?? 25_000
         return min(own, askedKbit ?? own)
     }
+    /// The device's display's rate, in millihertz, as its `Hello` said: sixty until it says.
+    private var sessionRefreshMhz = 60_000
+    /// **The most pictures a second any window is sent at**: the device's display's rate, or the
+    /// owner's limit where that is lower (the settings' *Most pictures a second*, 72 unless
+    /// chosen) -- a Linux host's `max_fps`, applied the same way (its `pace::Rates::fps`). It was
+    /// sixty whatever the device showed: the glasses' 72 got sixty pictures a second.
+    private var rate: Int {
+        let limit = min(max(Defaults.store.object(forKey: "hostMaxFps") as? Int ?? 72, 10), 120)
+        return max(1, min(Int((Double(sessionRefreshMhz) / 1000).rounded()), limit))
+    }
+    /// `rate`, as the windows' captures and encoders were last told it (read off the main thread).
+    private var rateNow = 60
     private var poll: Timer?
     private var lastCatalog = ""
     private var held: Set<UInt32> = []
+    /// The keys the session has down that were posted as keys (not the modifiers, which ride on
+    /// them), with where each went: let go of when the session leaves with one still down.
+    private var keysDown: [UInt32: (mac: UInt16, pid: pid_t?)] = [:]
     private var pairingTimer: Timer?
     private(set) var pairing = false
     /// The code shown while pairing is open, and the panel it is shown in. Shown here only.
@@ -107,6 +148,14 @@ final class MacHost {
             return
         }
         link = l
+        listeningOn = Self.port
+        // **What an application here is played with and spoken into exists before any session
+        // does**, as on a Linux host: a program reads its lists of controllers and microphones
+        // once. The controller is made now, if macOS allows one (`HostPad`); the microphone is
+        // a device of this Mac's once its driver is installed, and this only begins to hear
+        // what a session sends for it (`HostMicrophone`).
+        HostPad.shared.start()
+        HostMicrophone.shared.start()
         // **A notification on this Mac goes to whoever is looking at it from a room.**
         // Read for as long as this Mac is a host, whether or not its own room is in the glasses
         // (`Notices.Reader`); said only to a session that is attached, and not while this Mac is
@@ -149,6 +198,7 @@ final class MacHost {
         poll = nil
         closePairing()
         detach()
+        HostPad.shared.stop()
         link = nil
         status = "Off"
         onChange?()
@@ -260,6 +310,9 @@ final class MacHost {
         clipboard.connected = true
         link.say(["Welcome": ["version": Self.protocolVersion, "host": Host.current().localizedName ?? ProcessInfo.processInfo.hostName,
                               "reattached": !launched.isEmpty]])
+        // The wearer's microphone is this Mac's while the device is here; the session is asked
+        // to send it once an application records from it (`tick`).
+        HostMicrophone.shared.attached()
         sendCatalog(force: true)
         // Locked: said as a state before anything else is, so the session's launcher and card
         // say what is waited for from the start.
@@ -271,6 +324,13 @@ final class MacHost {
 
     /// The session has gone; the applications stay, and so does what it launched.
     private func detach() {
+        // **Nobody is holding any of it any more**, as on a Linux host (`release_everything`,
+        // `pads.rest()`): a button or a key the session had down when the link went stays down
+        // for the Mac until something lets go of it, and a stick left pushed over walks on.
+        releaseEverything()
+        HostPad.shared.rest()
+        HostMicrophone.shared.detached()
+        sessionRefreshMhz = 60_000
         attached = false
         // The next session is sent the catalogue whatever this one was sent.
         lastCatalog = ""
@@ -283,6 +343,23 @@ final class MacHost {
         sounds = [:]
         held = []
         focus = nil
+    }
+
+    /// Let go of the mouse button and the keys the session has down.
+    private func releaseEverything() {
+        if pressedDown {
+            pressedDown = false
+            let button = pressedButton
+            let type: CGEventType = button == .right ? .rightMouseUp : (button == .center ? .otherMouseUp : .leftMouseUp)
+            // Where the pointer is now: a release is not a reason to move it.
+            let point = CGEvent(source: nil)?.location ?? .zero
+            print("host: the session left with a mouse button down; let go of")
+            MacInput.real.async { MacInput.realMouse(type, button: button, at: point, clicks: 1) }
+        }
+        if !keysDown.isEmpty { print("host: the session left with \(keysDown.count) key(s) down; let go of") }
+        for (_, key) in keysDown { MacInput.key(code: key.mac, flags: [], down: false, pid: key.pid) }
+        keysDown = [:]
+        held = []
     }
 
     // MARK: the catalogue
@@ -427,6 +504,12 @@ final class MacHost {
         }
         sendCatalog(force: false)
         reconcile()
+        // **The wearer's microphone is asked for only while an application here records from
+        // it**, and let go of when the last one stops (`HostMessage::Microphone`), as a Linux
+        // host's graph watcher decides; never while this Mac is locked.
+        if let wanted = HostMicrophone.shared.word(locked: macLocked) { link?.say(["Microphone": ["wanted": wanted]]) }
+        // Each window's share of the limit follows what the windows are now.
+        rebudget()
         // What changed in the settings here, every few seconds, to a session that keeps them.
         if settingsPeer, !Model.shared.connected, Date().timeIntervalSince(settingsLooked) >= 3 {
             settingsLooked = Date()
@@ -593,8 +676,10 @@ final class MacHost {
             id = nextID
             nextID = nextID == UInt16.max ? 1 : nextID + 1
         }
-        let s = Shared(id: id, info: info)
+        // (An even part until its first picture says how big it is: `rebudget`.)
+        let s = Shared(id: id, info: info, kbit: max(1_500, kbit / (shared.count + 1)))
         shared[id] = s
+        s.capture.setRate(rate)
         // A screen's picture is in its own pixels, which are not always two to a point.
         // **A screen is sent at the size it looks**, not at the size macOS draws it before
         // scaling it down: 1792 across and not 3584. That is what is seen on it, at a
@@ -661,10 +746,12 @@ final class MacHost {
         if s.encoder == nil || s.encoder?.width != w || s.encoder?.height != h {
             s.encoder?.invalidate()
             let id = s.id
-            s.encoder = HostEncoder(width: w, height: h, kbit: perWindowKbit) { data, key, us in
+            s.encoder = HostEncoder(width: w, height: h, kbit: s.kbit, fps: rateNow) { data, key, us in
                 link.video(window: id, keyframe: key, capturedMicros: us, data)
             }
             if s.encoder == nil { print("host: the encoder would not start at \(w)x\(h)") }
+            // Its size is known now, and with it its share of the limit.
+            DispatchQueue.main.async { [weak self] in self?.rebudget() }
             s.wantsKey = true
             link.say(["Stream": ["window": Int(id), "codec": "H265", "width": w, "height": h, "eyes": "mono"]])
             // Its pixels are the Retina screen's: the session sizes it by its points.
@@ -675,14 +762,57 @@ final class MacHost {
         s.wantsKey = false
     }
 
-    private var perWindowKbit: Int { max(1_000, kbit / max(1, shared.count)) }
+    /// **The limit is shared by what each window is, now**: by its size in pixels, the one the
+    /// session's keys are in counting three times over, nobody below 1.5 Mbit/s -- the Linux
+    /// host's own sum, asked of the code they share (`sp_host_shares`,
+    /// crates/spatiand-stream/src/budget.rs). It was the limit over the number of windows, fixed
+    /// when a window's encoder was made: a screen shown beside a small window was held to half,
+    /// and stayed there after the small one closed. Looked at every second, and when the limit,
+    /// the focus or a window's size changes; a share that has moved by less than a quarter is
+    /// left as it is. Off the main thread, which must never wait for a window's lock.
+    private func rebudget(always: Bool = false) {
+        let windows = shared.values.sorted { $0.id < $1.id }
+        guard !windows.isEmpty else { return }
+        let ceiling = UInt32(max(1_000, kbit))
+        let focused = Int32(windows.firstIndex { $0.id == focus } ?? -1)
+        budgetQueue.async {
+            // By the size of the pictures it sends; before the first, by its window's.
+            let sizes: [(UInt32, UInt32)] = windows.map { s in
+                s.lock.lock()
+                defer { s.lock.unlock() }
+                if let encoder = s.encoder { return (UInt32(encoder.width), UInt32(encoder.height)) }
+                return (UInt32(max(1, s.info.frame.width * s.capture.scale)), UInt32(max(1, s.info.frame.height * s.capture.scale)))
+            }
+            let widths = sizes.map(\.0), heights = sizes.map(\.1)
+            var shares = [UInt32](repeating: 0, count: windows.count)
+            sp_host_shares(ceiling, widths, heights, windows.count, focused, &shares)
+            for (s, share) in zip(windows, shares) where share > 0 {
+                s.lock.lock()
+                if always || sp_host_share_worth_changing(UInt32(s.kbit), share) != 0 {
+                    if s.kbit != Int(share), s.encoder != nil { print("host: window \(s.id) may use \(share) kbit/s of \(ceiling)") }
+                    s.kbit = Int(share)
+                    s.encoder?.setBitrate(Int(share))
+                }
+                s.lock.unlock()
+            }
+        }
+    }
+    private let budgetQueue = DispatchQueue(label: "host-budget", qos: .utility)
 
     /// The limit changed, here in the settings or by the device's word: every window's encoder
-    /// is told. Off the main thread, as `resend` is.
-    func bandwidthChanged() {
-        let each = perWindowKbit
+    /// is told its share of the new one.
+    func bandwidthChanged() { rebudget(always: true) }
+
+    /// The most pictures a second changed, in the settings or by what the device's display is:
+    /// every window is captured, and its encoder paced, at the new rate.
+    func rateChanged() {
+        let now = rate
+        guard now != rateNow || shared.values.contains(where: { $0.capture.rate != now }) else { return }
+        if now != rateNow { print("host: windows are sent at up to \(now) pictures a second") }
+        rateNow = now
         for s in shared.values {
-            DispatchQueue.global(qos: .utility).async { s.lock.lock(); s.encoder?.setBitrate(each); s.lock.unlock() }
+            s.capture.setRate(now)
+            budgetQueue.async { s.lock.lock(); s.encoder?.setRate(now); s.lock.unlock() }
         }
     }
 
@@ -729,12 +859,35 @@ final class MacHost {
         // **A locked Mac is used from nowhere**: no key, pointer, menu, launch, close, resize or
         // bringing forward from the session, only told that it waits (`Held`) -- as no one at
         // its own keyboard could do any of that before unlocking it.
-        if macLocked, ["Input", "InputAt", "Menu", "Launch", "Close", "Configure", "Focus", "NoticePress"].contains(name) {
+        if macLocked, ["Input", "InputAt", "Menu", "Launch", "Close", "Configure", "Focus", "NoticePress", "ForceQuit", "Pad"].contains(name) {
             if name == "Menu" { link?.say(["Menu": "Done"]) }
+            // (A pad says its whole state many times a second: it is only left at rest.)
+            if name == "Pad" { HostPad.shared.rest(); return }
             if !name.hasPrefix("Input") || !toldLocked { sayHeld() }
             return
         }
         switch name {
+        case "Hello":
+            // **Its display's rate is the rate here**, up to the owner's limit, as on a Linux
+            // host: the device's glasses show 72 pictures a second, and were sent sixty.
+            if let mhz = (fields["refresh_mhz"] as? NSNumber)?.intValue, (24_000...240_000).contains(mhz), mhz != sessionRefreshMhz {
+                sessionRefreshMhz = mhz
+                print("host: the session's display runs at \(Double(mhz) / 1000) Hz")
+            }
+            rateChanged()
+        case "Pad":
+            // The wearer's controller, whole: written into this Mac's own (`HostPad`).
+            HostPad.shared.apply(fields)
+        case "ForceQuit":
+            // The application outright, when asking it to close has not worked: on a Linux host
+            // every process it started, here what macOS's own Force Quit does to it.
+            if let app = fields["app"] as? String { forceQuit(app) }
+        case "Detach":
+            // Goodbye: the applications stay. The link closes next, and `detach` does the rest;
+            // what the session was holding is let go of now.
+            print("host: the session said goodbye")
+            releaseEverything()
+            HostPad.shared.rest()
         case "ConfigSync":
             // Spatiand's applications' settings: handed to the shared logic, and its answers
             // said back. From now on, what changes here is said too (see `tick`).
@@ -779,6 +932,8 @@ final class MacHost {
             }
         case "Focus":
             focus = windowNumber(fields)
+            // The one being used counts for more of the limit.
+            rebudget()
             if let id = focus, let s = shared[id] {
                 if onSharedScreen(s.info) {
                     print("host: \(s.info.app) has the session's keys; it is on a screen the session is shown, so the Mac's front window is left as it is until it is pressed")
@@ -800,8 +955,23 @@ final class MacHost {
                 bandwidthChanged()
             }
         default:
+            // What a session can say that a Mac has nothing to do with, the same as or beyond a
+            // Linux host: `Visibility` (no host acts on it yet, and no session says it),
+            // `Viewport` (a head, for an application that draws the room: a Mac's windows are
+            // its desktop's, none is a world; it comes as a datagram and is dropped in the
+            // transport) and `Glasses` (whether such an application should be the world).
             break
         }
+    }
+
+    /// Every instance of the application ends at once, unsaved work with it (never Spatiand).
+    private func forceQuit(_ bundle: String) {
+        let apps = NSRunningApplication.runningApplications(withBundleIdentifier: bundle).filter { $0 != .current }
+        guard !apps.isEmpty else { print("host: asked to force-quit \(bundle), which is not running"); return }
+        print("host: the session force-quit \(bundle)")
+        for app in apps { app.forceTerminate() }
+        launched.remove(bundle)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.reconcile() }
     }
 
     // MARK: an application's menus
@@ -1003,7 +1173,9 @@ final class MacHost {
             // (As macOS calls the key on this Mac's keyboard: an ISO one has two the other way about.)
             guard let mac = Self.macKey[code].map(KeyMap.place) else { return }
             // A screen's keys go to whatever has the keys on the Mac, as a keyboard's do.
-            MacInput.key(code: mac, flags: NSEvent.ModifierFlags(rawValue: UInt(flags(for: info.bundle).rawValue)), down: down, pid: info.display != nil ? nil : info.pid)
+            let pid: pid_t? = info.display != nil ? nil : info.pid
+            if down { keysDown[code] = (mac, pid) } else { keysDown[code] = nil }
+            MacInput.key(code: mac, flags: NSEvent.ModifierFlags(rawValue: UInt(flags(for: info.bundle).rawValue)), down: down, pid: pid)
         default:
             break
         }

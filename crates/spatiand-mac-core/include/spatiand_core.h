@@ -76,6 +76,21 @@ void sp_host_video(sp_host *host, uint16_t window, int32_t keyframe, uint64_t ca
                    const uint8_t *data, size_t length);
 // A little of one application's sound: signed 16-bit little-endian, interleaved, 48 kHz.
 void sp_host_audio(sp_host *host, const char *app, uint16_t channels, const uint8_t *data, size_t length);
+// The wearer's microphone, which a session sends while this host has said
+// {"Microphone": {"wanted": true}}: `coding` 0 with samples (signed 16-bit little-endian,
+// interleaved) or 1 with one whole Opus packet, at `rate` Hz and `channels` wide; `data` NULL
+// when the session stops sending. On a thread of the core's own: copy and return. One hearer
+// for the process; NULL for none.
+typedef void (*sp_voice_fn)(void *user, int32_t coding, uint32_t rate, uint16_t channels,
+                            const uint8_t *data, size_t length);
+void sp_host_on_voice(void *user, sp_voice_fn heard);
+// How this host's limit is shared between the windows it is sending, as the Linux host shares
+// its own (crates/spatiand-stream/src/budget.rs): `count` windows of widths[i] by heights[i]
+// pixels, `focused` the index of the one with the session's keys or -1; shares[i] is each one's
+// kbit/s. And whether a stream at `current` kbit/s is worth moving to `wanted` (1) or not (0).
+void sp_host_shares(uint32_t ceiling_kbit, const uint32_t *widths, const uint32_t *heights,
+                    size_t count, int32_t focused, uint32_t *shares);
+int32_t sp_host_share_worth_changing(uint32_t current, uint32_t wanted);
 // Let a device that has never been here pair, or stop. Opening returns the fresh six-digit code
 // to show at this Mac (and nowhere else; it is never sent): the device's user types it, and a
 // device that proves it is paired with nobody asked. Free with sp_free_string. Closing returns

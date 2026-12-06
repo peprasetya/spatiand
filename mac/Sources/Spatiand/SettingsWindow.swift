@@ -12,6 +12,25 @@ final class SettingsLocal: ObservableObject {
     @Published var loginProblem = ""
     /// Which page is open; a test may say which to begin on.
     @Published var page = Int(ProcessInfo.processInfo.environment["SPATIAND_SETTINGS_PAGE"] ?? "") ?? 0
+    /// How things stand with the driver of the wearer's microphone (`HostMicrophone`), what
+    /// went wrong the last time it was put on or taken off, and whether that is under way.
+    @Published var microphone = HostMicrophone.shared.presence
+    @Published var microphoneProblem = ""
+    @Published var microphoneBusy = false
+
+    /// Put the microphone's driver on this Mac, or take it off: macOS asks for the password.
+    func changeMicrophone(install: Bool) {
+        guard !microphoneBusy else { return }
+        microphoneBusy = true
+        microphoneProblem = ""
+        let done: (String?) -> Void = { [weak self] problem in
+            self?.microphoneBusy = false
+            self?.microphoneProblem = problem ?? ""
+            self?.microphone = HostMicrophone.shared.presence
+            HostMicrophone.shared.settingChanged(attached: MacHost.shared.attached)
+        }
+        if install { HostMicrophone.shared.install(done: done) } else { HostMicrophone.shared.remove(done: done) }
+    }
 }
 
 struct SettingsView: View {
@@ -34,6 +53,10 @@ struct SettingsView: View {
 
     @AppStorage("hostEnabled", store: Defaults.store) private var hostEnabled = false
     @AppStorage("hostMaxKbit", store: Defaults.store) private var hostMaxKbit = 25_000
+    @AppStorage("hostMaxFps", store: Defaults.store) private var hostMaxFps = 72
+    @AppStorage("hostPort", store: Defaults.store) private var hostPort = 47600
+    @AppStorage("hostMicrophone", store: Defaults.store) private var hostMicrophone = true
+    @AppStorage("hostGamepad", store: Defaults.store) private var hostGamepad = true
     @AppStorage("virtualScreen", store: Defaults.store) private var virtualScreen = "1920x1080"
 
     /// The small print under a setting: wrapped, never cut off.
@@ -157,10 +180,58 @@ struct SettingsView: View {
                     Text("40 Mbit/s (wired)").tag(40_000)
                 }
                 .onChange(of: hostMaxKbit) { _ in MacHost.shared.bandwidthChanged() }
+                Picker("Most pictures a second", selection: $hostMaxFps) {
+                    Text("30").tag(30)
+                    Text("60").tag(60)
+                    Text("72 (the glasses)").tag(72)
+                    Text("90").tag(90)
+                    Text("120").tag(120)
+                }
+                .onChange(of: hostMaxFps) { _ in MacHost.shared.rateChanged() }
+                note("Never more than the device\u{2019}s display shows. A window that is not changing sends nothing at all, whatever these say.")
+                TextField("Port", value: $hostPort, format: .number.grouping(.never))
+                    .onSubmit { MacHost.shared.portChanged() }
+                if (1024...65535).contains(hostPort) {
+                    note("47600 unless another is needed. Press Return to use a new one: a device that is here is cut off, and each device has to be given the new address.")
+                } else {
+                    note("From 1024 to 65535; 47600 is used until it is.", colour: .orange)
+                }
                 Toggle("Its Control key works as Command here", isOn: $hostControlIsCommand)
+            }
+            Section("Played and spoken into from the device") {
+                hostMicrophoneRows
+                Toggle("Applications on this Mac see the wearer\u{2019}s game controller", isOn: $hostGamepad)
+                    .onChange(of: hostGamepad) { _ in HostPad.shared.follow(hosting: MacHost.shared.running) }
+                if hostGamepad { note(HostPad.shared.state, colour: HostPad.shared.refused ? .orange : .secondary) }
             }
         }
         .formStyle(.grouped)
+        // (Looked at again each time the page is shown: it may have been put on or taken off since.)
+        .onAppear { local.microphone = HostMicrophone.shared.presence }
+    }
+
+    /// The wearer's microphone as a sound device of this Mac's: the setting, how things stand
+    /// with its driver, and the button that puts it on or takes it off.
+    @ViewBuilder private var hostMicrophoneRows: some View {
+        Toggle("Applications on this Mac hear the wearer\u{2019}s microphone", isOn: $hostMicrophone)
+            .onChange(of: hostMicrophone) { _ in HostMicrophone.shared.settingChanged(attached: MacHost.shared.attached) }
+        switch local.microphone {
+        case .ready:
+            note("\u{201C}Headset Microphone (Spatiand)\u{201D} is one of this Mac\u{2019}s microphones, and the one it uses while a device is using this Mac; it has its usual one back when the device leaves. The wearer\u{2019}s microphone is opened only while an application here is recording.")
+            Button("Take the microphone device off this Mac\u{2026}") { local.changeMicrophone(install: false) }.disabled(local.microphoneBusy)
+        case .outOfDate:
+            note("This Spatiand has a newer \u{201C}Headset Microphone (Spatiand)\u{201D} than the one on this Mac.", colour: .orange)
+            Button("Update the microphone device\u{2026}") { local.changeMicrophone(install: true) }.disabled(local.microphoneBusy)
+        case .installedNotLoaded:
+            note("\u{201C}Headset Microphone (Spatiand)\u{201D} is on this Mac, and macOS has not taken it up yet: restart this Mac.", colour: .orange)
+            Button("Take the microphone device off this Mac\u{2026}") { local.changeMicrophone(install: false) }.disabled(local.microphoneBusy)
+        case .notInstalled:
+            note("Needs a sound device of Spatiand\u{2019}s own on this Mac, \u{201C}Headset Microphone (Spatiand)\u{201D}, which macOS lets a program add only with this Mac\u{2019}s password: it is copied to /Library/Audio/Plug-Ins/HAL, and every sound on the Mac stops for a second while macOS takes it up. Until then an application here hears nothing of the wearer.")
+            Button("Add the microphone device\u{2026}") { local.changeMicrophone(install: true) }.disabled(local.microphoneBusy)
+        case .notCarried:
+            note("This Spatiand was built without the microphone device, so an application here hears nothing of the wearer.", colour: .orange)
+        }
+        if !local.microphoneProblem.isEmpty { note(local.microphoneProblem, colour: .red) }
     }
 
     private var general: some View {

@@ -20,7 +20,13 @@ final class HostEncoder {
     /// Let go of: nothing more is encoded or given out. See `invalidate`.
     private let retired = OSAllocatedUnfairLock(initialState: false)
 
-    init?(width: Int, height: Int, kbit: Int, output: @escaping (Data, Bool, UInt64) -> Void) {
+    /// What it was last told it may use, kbit/s: the window's share of the host's limit.
+    private(set) var kbit: Int
+
+    /// `fps` is the rate its pictures are expected at, which the rate control divides the bit
+    /// rate by: the device's display's, or the owner's limit where that is lower.
+    init?(width: Int, height: Int, kbit: Int, fps: Int = 60, output: @escaping (Data, Bool, UInt64) -> Void) {
+        self.kbit = kbit
         self.width = width
         self.height = height
         self.output = output
@@ -37,7 +43,7 @@ final class HostEncoder {
         set(kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_HEVC_Main_AutoLevel)
         set(kVTCompressionPropertyKey_AllowFrameReordering, false)
         set(kVTCompressionPropertyKey_MaxKeyFrameInterval, 100_000)
-        set(kVTCompressionPropertyKey_ExpectedFrameRate, 60)
+        set(kVTCompressionPropertyKey_ExpectedFrameRate, fps)
         VTCompressionSessionPrepareToEncodeFrames(made)
         setBitrate(kbit)
     }
@@ -60,9 +66,16 @@ final class HostEncoder {
         }
     }
 
+    /// The rate its pictures are expected at from now on.
+    func setRate(_ fps: Int) {
+        guard let session, !retired.withLock({ $0 }) else { return }
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: fps as CFTypeRef)
+    }
+
     /// What this window may use, in kbit/s, with room for a burst of a quarter of a second's worth.
     func setBitrate(_ kbit: Int) {
         guard let session, !retired.withLock({ $0 }) else { return }
+        self.kbit = kbit
         let bits = max(500, kbit) * 1000
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: bits as CFTypeRef)
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_DataRateLimits,

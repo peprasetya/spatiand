@@ -3,5 +3,6 @@ module CSpatiand {
     header "spatiand_mac.h"
     header "SPVirtualDisplay.h"
     header "SPMultitouch.h"
+    header "SPVirtualPad.h"
     export *
 }

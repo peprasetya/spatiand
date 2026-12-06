@@ -231,11 +231,10 @@ Pro it is a host like the Linux one, with these differences, which are a Mac's:
   Mac's own *Video limit* for the computers it uses) is held to less. Until 2026-12-06 it was
   10 Mbit/s with nothing to set, for a Deck or a Beam Pro: only a Mac ever asked. Written
   2026-12-06, **not built or run on the Mac**.
-* **The wearer's microphone does not reach the Mac.** A Linux host puts it in its sound graph as
-  a microphone when an application there listens (docs/remote.md, "The wearer's microphone");
-  the Mac as a host has no such device, so an application on it used from a Deck hears nothing.
-  The room's dictation types into the Mac's windows all the same. The proper way is a sound
-  input device of Spatiand's own on the Mac, fed by the session's microphone: not built.
+* **The wearer's microphone reaches the Mac as a sound device of the Mac's own**, "Headset
+  Microphone (Spatiand)", as a Linux host makes it a source in its sound graph (docs/remote.md,
+  "The wearer's microphone") -- see "A Mac host beside a Linux host" below for how, and for the
+  one step that takes this Mac's password. Written 2026-12-06, **not built or run on the Mac**.
 * The Mac's notifications are sent to the device and shown under its clock, on the same card as
   the device's own; pressing the card there presses the banner here, and the windows of what
   that opens are shown to the device (`ClientMessage::NoticePress`). Read for as long as this Mac
@@ -260,6 +259,125 @@ Pro it is a host like the Linux one, with these differences, which are a Mac's:
   open, choose a row, back; `HostMessage::Menu` -- a level, done). The host reads and presses
   them through Accessibility with a `RoomMenus` of its own, the window brought forward first so
   that what is chosen is done to it.
+
+### A Mac host beside a Linux host -- 2026-12-06
+
+The owner, 2026-12-06, having found a bandwidth setting and the wearer's microphone on
+`spatiand-host` and neither on the Mac: "Do what... Spatiand-host have... and exists in the Mac.
+So, the two and maybe the other." So everything a Linux host does with what a session says, and
+everything its settings let one set, was gone through against `MacHost.swift`. **All of this
+section is written and not yet built or run on a Mac**; what the build has to check is at its end.
+
+What a session says (`ClientMessage`):
+
+| Message | Linux host | Mac host before | Mac host now |
+|---|---|---|---|
+| `Hello` | its display's rate paces the windows; the session's limit is forgotten | passed over: sixty pictures a second whatever the device showed | the display's rate is the rate, up to the owner's limit (`MacHost.rate`) |
+| `Launch`, `Close`, `Configure`, `Focus`, `WantKeyframe`, `Input`, `InputAt`, `Clipboard`, `ConfigSync`, `NoticePress`, pairing | acted on | acted on | the same |
+| `Bandwidth` | `max_kbit` lowers the host's own limit; its other three numbers are not read | the same since fee93e32 | the same |
+| `Pad` | written into a uinput gamepad made when the host starts | passed over | written into a HID gamepad made when the host starts, **if macOS lets one be made** (below) |
+| `ForceQuit` | every process the application started is killed | passed over | the application is force-quit, as macOS's own Force Quit does |
+| `Detach` | nothing by itself; the link closing lets go of every key, button and stick | the link closing forgot the keys and left a held mouse button held | what is held is let go of, at the word and at the link's closing (`releaseEverything`) |
+| `Show`, `Menu` | not a Linux host's (its windows are its own; menus are in them) | acted on | the same |
+| `Visibility` | nothing: no session says it and `pace::Attention`'s middle two are unwritten | nothing | nothing, for the same reason |
+| `Viewport` (a datagram) | the head, for an application that draws the room (`pose`) | dropped | dropped: a Mac's windows are its desktop's, and none is a world |
+| `Glasses` | whether such an application starts as the world or flat | passed over | passed over, for the same reason |
+| the microphone's stream | decoded and played into the host's source | read and thrown away | handed to the app, decoded and played into the Mac's device (below) |
+
+What a host says (`HostMessage`): `Microphone` is said by a Mac now. `Rumble` is not: the Mac's
+gamepad is a plain HID one with no motors to be asked for. `Layer`, `CursorDrawn` and a `Stream`
+of two eyes belong to an application that draws the room, which a Mac host has none of. `Cursor`
+and `Exited` are said by no host. `Offered`, `OfferedScreen`, `Density`, `Held` and `Menu` are a
+Mac's only; `Notice` is both's.
+
+What a Linux host's settings let one set (`host.toml`, the settings application's *Network*):
+
+| Setting | Linux host | Mac host now |
+|---|---|---|
+| `max_kbit` | the limit, shared between windows by size, the focused one three times over (`budget`) | *Video limit* (fee93e32), and **shared the same way by the same code**: `spatiand_stream::budget`, asked through `sp_host_shares`. It was the limit over the number of windows, fixed when a window's encoder was made |
+| `max_fps` | the most any window is paced at | *Most pictures a second* (`hostMaxFps`, 72 unless chosen): the capture's and the encoder's rate |
+| `port` | where it listens, from its next start | *Port* (`hostPort`): from the moment Return is pressed, which cuts off a device that is here |
+| `idle_fps`, `idle_after_ms` | **read, printed and used by nothing** (`main.rs` logs them; no other line names them) | not offered: a setting that does nothing is not carried over. On both, a window that is not changing sends nothing, whatever these say |
+
+And for each application (`apps.toml`): program, arguments, folder, environment and icon are what a
+Linux host needs to start something; a Mac starts its applications as macOS does, and offers all
+of them. *Window or VR* and *flat or 3D* are for an application that draws the room. *Sound
+layout* is below. *Controller profile* and *what happens when the headset leaves* are written to
+the file and **read by nothing in the Linux host** (its pad is always the eight-axis one, and a
+window nobody is attached to is paced at one picture a second whatever its entry says), so there
+is nothing of them to match.
+
+**The wearer's microphone.** macOS has no way to add a sound device from inside a program, as
+`pw-cat` does for a Linux host: the one way it gives is a driver in user space, an
+AudioServerPlugIn, which coreaudiod loads from `/Library/Audio/Plug-Ins/HAL` and from nowhere a
+user can write without the Mac's password. (AudioDriverKit is for hardware and needs Apple's
+leave; a process tap, which `MacTap` uses, only takes sound that is played. Whether macOS 27 has
+anything newer was not looked up from a Mac: to be checked in its SDK at the build.) So:
+
+* `mac/microphone/SpatiandMicrophone.c` is that driver, written here and small: one device,
+  "Headset Microphone (Spatiand)", 48 kHz, one channel, whose input gives what is played into its
+  output at the same moment of its clock. Nothing else passes between the app and the driver.
+  It says it cannot be the Mac's output, so macOS never plays the Mac's sound into it.
+  `mac/make-app.sh` builds it (clang alone) and carries it in the app's Resources, signed.
+* **Putting it on the Mac takes the Mac's password, once**: *Add the microphone device* in the
+  settings copies it to `/Library/Audio/Plug-Ins/HAL` and has coreaudiod start again (every sound
+  on the Mac stops for a second), through macOS's own password panel (`HostMicrophone.install`).
+  This is the step that is the owner's to decide; without it everything else is as before, and the
+  settings say what is missing. *Take the microphone device off this Mac* undoes it.
+* The session's stream is read by the transport (`crates/spatiand-mac-core/src/host.rs`,
+  `voice`) as the Linux host reads it, and handed up a packet at a time (`sp_host_on_voice`).
+  `HostMicrophone` decodes Opus with the Mac's own decoder (AudioToolbox), as the Linux host does
+  with its FFmpeg, and plays it into the device. At most a tenth of a second waits; more is
+  dropped, not delayed.
+* **The session is asked for the microphone only while an application here records from the
+  device** (`HostMessage::Microphone`): Core Audio says which processes are recording from which
+  devices (macOS 14.2), looked at once a second; never while the Mac is locked.
+* **While a device is using this Mac, the device is the Mac's default input**, and the Mac has its
+  own back when the device leaves (and at Spatiand's next start, had it ended badly). This stands
+  where a Linux host points the applications it starts at its source and moves the ones that
+  choose their own: a Mac's applications are whatever is running, and what most of them follow is
+  the default. One set to a microphone of its own choosing has to be pointed at this one.
+
+**The wearer's controller.** `SPVirtualPad` makes a HID gamepad with IOHIDUserDevice, in the Linux
+pad's shape and under its name ("Spatiand Gamepad": eight axes, the D-pad as four buttons), made
+when the Mac begins to be a host; `HostPad` writes the session's reports into it, and the room's
+own reading of controllers passes it over. **macOS is expected to refuse to make it**: a program
+that is not root needs the entitlement `com.apple.developer.hid.virtual.device`, which Apple
+grants to a developer account and which the certificate this Mac's Spatiand is signed with cannot
+carry (claiming it without Apple's profile stops the app from starting, so it is not claimed).
+Then the settings say so and the session's reports are dropped, as on a Linux host without
+`/dev/uinput`. The two ways it could work are the owner's to choose: an Apple Developer account
+and that entitlement, or a small helper run as root that makes the device for Spatiand. A game
+that knows only Apple's GameController framework may also want the device to be one Apple knows
+(a DualShock 4's reports) and not a plain gamepad; programs that read joysticks themselves (SDL,
+the viewers) take a plain one.
+
+**Sound layouts.** A Linux host gives each application a sink as wide as its entry says (stereo,
+5.1, 7.1, 7.1.4), and an application that mixes for the speakers it is told of fills it. A Mac
+application mixes for the Mac's own output device, and what is captured of it is its stereo mix
+(ScreenCaptureKit gives two channels). So a Mac host sends stereo only. The proper way is the
+Linux one: a sound *output* device of Spatiand's own, as wide as wanted, that an application
+plays into -- the same kind of driver as the microphone's, which would also end the Mac playing
+what the device already hears. Not built.
+
+**What the build on a Mac has to check**, none of it run yet:
+
+1. `mac/microphone/build.sh` compiles; installed from the settings, "Headset Microphone
+   (Spatiand)" is in System Settings > Sound > Input and not under Output, and coreaudiod loads a
+   driver signed with this Mac's own certificate.
+2. `Spatiand --selftest-host-mic`: a tone played in as a session's voice comes out of the device
+   (it prints the peak), and nothing is said to be listening once the test's own recording stops.
+3. From a Deck: an application on the Mac recording (QuickTime's audio recording, a call in a
+   browser) makes the Deck send its microphone (both logs say so) and is heard; stopping it
+   stops the Deck sending. Opus through the Mac's decoder is the part most likely to need work
+   (the packets are the encoder's, twenty milliseconds each, with no container).
+4. The Mac's default input is the device while the Deck is attached and its own again after.
+5. `Spatiand --selftest-host-pad` says whether macOS lets the gamepad be made.
+6. A 72 Hz device is sent up to 72 pictures a second, and *Most pictures a second* at 30 halves
+   them; a screen and a small window shown together get shares by size (the log says each
+   window's kbit/s); a new *Port* is listened on after Return.
+7. Force quit from the device's launcher ends the Mac application; a device unplugged with a key
+   or the mouse button down leaves neither down on the Mac.
 
 ## 2026-11-18: what the Mac does now, and what has not run
 

@@ -467,7 +467,14 @@ any other application, so it arrives in the headset as an ordinary window:
   are chosen with a built-in browser, because a host has no file-chooser service and its screen
   is not where the person choosing is looking.
 * **Network** — the bitrate ceiling (shared between open windows), frame-rate cap, idle rate,
-  port.
+  port. (Found 2026-12-06, going through these for the Mac: **the idle rate and its delay are
+  written to `host.toml`, printed when it is read, and used by nothing** -- a window that is not
+  changing sends nothing whatever they say. The same is true of an application's *controller
+  profile* and *what happens when the headset leaves* in `apps.toml`: the pad is always the
+  eight-axis one, and a window nobody is attached to is paced at one picture a second. They are
+  either to be made to do what they say or taken out of the settings; neither is done. The share
+  of the ceiling each window gets is `spatiand_stream::budget` since that day, where the Mac as a
+  host uses it too.)
 * **Pair a headset** — the same as `spatiand-host --pair`, without a terminal: it shows the code
   to type on the headset (see *Pairing is a code shown at the host* above).
 
@@ -760,6 +767,15 @@ and a codec on it would cost delay on every window that makes a noise.
 One thing this does not do yet: there is no indicator in the view saying the microphone is
 live — the log says so at both ends, and nothing else does.
 
+**A Mac as the host (2026-12-06, written and not yet built).** The same stream, the same
+`HostMessage::Microphone` asked only while an application there records, the same refusal to
+let sound wait and become delay. What differs is the device: macOS has no `pw-cat`, so the
+source is a sound input device made by a driver the Mac app carries, which has to be put in
+`/Library/Audio/Plug-Ins/HAL` with the Mac's password once, and Opus is decoded by the Mac's own
+decoder. And where this host moves an application's capture stream to its source, the Mac makes
+the device its default input for as long as a session is attached. See docs/mac.md, "A Mac host
+beside a Linux host".
+
 ## One sink per application, not per window
 
 Two YouTube videos in two Chrome windows are one sink and so one place in the room: Chrome
@@ -818,6 +834,13 @@ Three more things that had to be right:
 Launched applications get `SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD=1` — without it SDL
 skips that identity — and `..._IGNORE_DEVICES_EXCEPT`, so an application here can never find a
 controller plugged into the host and play with the wrong one.
+
+**A Mac as the host (2026-12-06, written and not yet built)** makes the same pad as a HID device
+(IOHIDUserDevice): the same name, eight axes in the same order, the D-pad as four buttons, made
+when the Mac begins to be a host. macOS lets a program make one only as root or with an
+entitlement Apple grants, so on the owner's Mac it is expected to be refused until he chooses
+one of those; and it has no motors, so a Mac never says `Rumble`. See docs/mac.md, "A Mac host
+beside a Linux host".
 
 **[verified]** the device appears on the host as `Spatiand Gamepad`, `/dev/input/js1`, and
 `/proc/bus/input/devices` says it publishes X, Y, Z, RX, RY, RZ, RUDDER, WHEEL and no hat —

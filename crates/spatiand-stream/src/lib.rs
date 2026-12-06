@@ -35,6 +35,7 @@
 //! [`video`] the second; which transport provides them is the caller's business.
 
 pub mod audio;
+pub mod budget;
 pub mod catalog;
 pub mod clipboard;
 pub mod control;

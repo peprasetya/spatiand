@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleExecutable</key><string>SpatiandMicrophone</string>
+    <key>CFBundleIdentifier</key><string>com.peprasetya.spatiand.microphone</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundleName</key><string>SpatiandMicrophone</string>
+    <key>CFBundlePackageType</key><string>BNDL</string>
+    <key>CFBundleShortVersionString</key><string>1.0</string>
+    <!-- Counted up whenever the driver changes: HostMicrophone.swift installs the one in the app
+         over an older one that is installed. -->
+    <key>CFBundleVersion</key><string>1</string>
+    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <!-- The factory, and the kind of plug-in it makes: an AudioServerPlugIn
+         (kAudioServerPlugInTypeUUID, 443ABAB8-E7B3-491A-B985-BEB9187030DB). -->
+    <key>CFPlugInFactories</key>
+    <dict>
+        <key>6E1D3C0A-52B7-4E0F-9A4E-5B1F3A7C2D90</key><string>SpatiandMicrophone_Create</string>
+    </dict>
+    <key>CFPlugInTypes</key>
+    <dict>
+        <key>443ABAB8-E7B3-491A-B985-BEB9187030DB</key>
+        <array>
+            <string>6E1D3C0A-52B7-4E0F-9A4E-5B1F3A7C2D90</string>
+        </array>
+    </dict>
+</dict>
+</plist>

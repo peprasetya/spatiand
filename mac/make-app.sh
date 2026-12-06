@@ -87,6 +87,16 @@ if [ -f Resources/hrtf/libmysofa.1.dylib ]; then
   cp Resources/hrtf/libmysofa.1.dylib "$app/Contents/Frameworks/"
   cp Resources/hrtf/default.sofa Resources/hrtf/NOTICE.txt "$app/Contents/Resources/"
 fi
+# The wearer's microphone as a sound device of this Mac's, for a Deck or a Beam Pro using this
+# Mac (microphone/SpatiandMicrophone.c): the driver, carried in the app. It does nothing there;
+# it is copied to /Library/Audio/Plug-Ins/HAL only when the owner says so in the settings
+# (HostMicrophone.swift), with this Mac's password.
+if microphone/build.sh; then
+  mkdir -p "$app/Contents/Resources"
+  ditto --noextattr --norsrc microphone/out/SpatiandMicrophone.driver "$app/Contents/Resources/SpatiandMicrophone.driver"
+else
+  echo "warning: the microphone device did not build; applications on this Mac will hear nothing of a device's wearer"
+fi
 # What the compositor draws with and types with: ANGLE (OpenGL ES on Metal) beside the program,
 # and the keyboard layouts libxkbcommon reads.
 mkdir -p "$app/Contents/Frameworks" "$app/Contents/Resources"
@@ -179,6 +189,11 @@ if [ -n "$IDENTITY" ]; then
   # What is inside is signed first, with the same certificate.
   for lib in "$app"/Contents/Frameworks/*.dylib; do [ -f "$lib" ] && codesign --force --sign "$IDENTITY" "$lib" >/dev/null 2>&1; done
   for own in $OWN; do [ -f "$app/Contents/MacOS/$own" ] && codesign --force --sign "$IDENTITY" "$app/Contents/MacOS/$own" >/dev/null 2>&1; done
+  # The microphone device: coreaudiod loads no driver that is not signed.
+  if [ -d "$app/Contents/Resources/SpatiandMicrophone.driver" ]; then
+    codesign --force --sign "$IDENTITY" "$app/Contents/Resources/SpatiandMicrophone.driver" >/dev/null 2>&1 \
+      || echo "warning: the microphone device could not be signed"
+  fi
   # SpatiMesh from the inside out: its loose libraries, then the app with everything in it.
   if [ -d "$app/Contents/Helpers/SpatiMesh.app" ]; then
     find "$app/Contents/Helpers/SpatiMesh.app" -name "*.dylib" -type f -exec codesign --force --sign "$IDENTITY" {} \; >/dev/null 2>&1
@@ -191,6 +206,9 @@ if [ -n "$IDENTITY" ]; then
 else
   for lib in "$app"/Contents/Frameworks/*.dylib; do [ -f "$lib" ] && codesign --force --sign - "$lib" >/dev/null 2>&1; done
   for own in $OWN; do [ -f "$app/Contents/MacOS/$own" ] && codesign --force --sign - "$app/Contents/MacOS/$own" >/dev/null 2>&1; done
+  if [ -d "$app/Contents/Resources/SpatiandMicrophone.driver" ]; then
+    codesign --force --sign - "$app/Contents/Resources/SpatiandMicrophone.driver" >/dev/null 2>&1 || true
+  fi
   if [ -d "$app/Contents/Helpers/SpatiMesh.app" ]; then
     find "$app/Contents/Helpers/SpatiMesh.app" -name "*.dylib" -type f -exec codesign --force --sign - {} \; >/dev/null 2>&1
     codesign --force --deep --sign - "$app/Contents/Helpers/SpatiMesh.app" >/dev/null 2>&1

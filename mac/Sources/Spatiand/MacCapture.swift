@@ -266,6 +266,19 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     /// A screen's picture at the size it looks rather than in every pixel it is drawn with.
     var pointsOnly = false
 
+    /// The most pictures a second this is captured at. Sixty for the room, which draws what it
+    /// is given; this Mac as a host sets what the device's display and the owner's setting come
+    /// to (`MacHost.rate`), before the capture starts or while it runs.
+    private(set) var rate = 60
+    func setRate(_ fps: Int) {
+        let fps = min(max(fps, 1), 120)
+        guard fps != rate else { return }
+        rate = fps
+        guard let config, let stream else { return }
+        config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(fps))
+        stream.updateConfiguration(config) { _ in }
+    }
+
     /// Whether a screen's picture has the Mac's pointer in it. Taken out while the Mac's
     /// pointer trails the room's -- the hand moving, the head having moved the room's on --
     /// and put back once it is under it again: two pointers, one following the other, were
@@ -302,7 +315,7 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         config.pixelFormat = kCVPixelFormatType_32BGRA
         config.showsCursor = true
         config.queueDepth = 3
-        config.minimumFrameInterval = CMTime(value: 1, timescale: 60)
+        config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(rate))
         self.config = config
         configuredSize = CGDisplayBounds(id).size
         let s = SCStream(filter: filter, configuration: config, delegate: self)
@@ -334,7 +347,7 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         // Where a window has something beside it there are corners that are neither: left clear.
         config.backgroundColor = .clear
         config.queueDepth = 3
-        config.minimumFrameInterval = CMTime(value: 1, timescale: 60)
+        config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(rate))
         self.config = config
         configuredSize = window.frame.size
         let s = SCStream(filter: filter, configuration: config, delegate: self)

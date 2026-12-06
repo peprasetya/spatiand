@@ -1526,6 +1526,26 @@ if CommandLine.arguments.contains("--selftest-local") {
     exit(LocalTests.run())
 }
 
+if CommandLine.arguments.contains("--selftest-host-mic") {
+    // The wearer's microphone as a device of this Mac's, with no session: a tone is played into
+    // it as a session's voice is, and what an application would record from it is measured
+    // (`HostMicrophone.selfTest`). The device has to be on this Mac first (Spatiand's settings).
+    exit(HostMicrophone.selfTest() ? 0 : 1)
+}
+
+if CommandLine.arguments.contains("--selftest-host-pad") {
+    // The controller this Mac makes for a device that is using it: whether macOS lets it be
+    // made, and, made, a button pressed and a stick pushed for a few seconds for a program that
+    // lists controllers to see.
+    HostPad.shared.start()
+    guard HostPad.shared.exists else { print("host pad: \(HostPad.shared.state)"); exit(1) }
+    print("host pad: made; pressing A and pushing the left stick right for five seconds")
+    HostPad.shared.apply(["buttons": 1, "dpad": 0, "left": [1.0, 0.0], "right": [0.0, 0.0], "triggers": [0.0, 0.0], "extra": [0.0, 0.0, 0.0, 0.0]])
+    Thread.sleep(forTimeInterval: 5)
+    HostPad.shared.stop()
+    exit(0)
+}
+
 if let at = CommandLine.arguments.firstIndex(of: "--serve-host") {
     // --serve-host <seconds>: this Mac as a host and nothing else, for another program to connect to.
     let seconds = Double(CommandLine.arguments.dropFirst(at + 1).first ?? "") ?? 60
