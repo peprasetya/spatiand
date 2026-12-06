@@ -8,7 +8,15 @@
 //!
 //! ```text
 //! probe-session <host:port> <fingerprint> [--launch chrome] [--out /tmp/seen.hevc] [--seconds 20] [--menu [--menu-window n]]
+//!               [--refresh 72000] [--pad] [--force-quit <app>] [--hold-key <evdev code>]
 //! ```
+//!
+//! The last four are what a host does besides windows, said as a session says them and to be
+//! read in the host's log: `--refresh` is the display's rate in the `Hello`, in millihertz;
+//! `--pad` holds a button and a stick three seconds in and lets go a second later;
+//! `--force-quit` asks for that application to be killed five seconds in; `--hold-key` presses
+//! a key in the first window shown, five seconds in, and leaves without letting go of it --
+//! which the host has to do.
 //!
 //! The fingerprint is the host's, from `spatiand-host --fingerprint`. This probe's own
 //! fingerprint is printed when it starts, which is what a host pairs with.
@@ -75,7 +83,7 @@ async fn main() {
             version: spatiand_stream::VERSION,
             codecs: vec![spatiand_stream::Codec::H265],
             max_size: (3840, 2160),
-            refresh_mhz: 72_000,
+            refresh_mhz: value("--refresh").and_then(|v| v.parse().ok()).unwrap_or(72_000),
             session: "probe".into(),
         },
     )
@@ -99,6 +107,11 @@ async fn main() {
         Some((w.parse().ok()?, h.parse().ok()?))
     });
     let mut asked_resize = false;
+    let flag = |name: &str| args.iter().any(|a| a == name);
+    let mut pad_step = if flag("--pad") { 0 } else { 2 };
+    let mut force_quit = value("--force-quit");
+    let mut hold_key: Option<u32> = value("--hold-key").and_then(|v| v.parse().ok());
+    let mut first_window: Option<spatiand_stream::WindowId> = None;
     let mut menu_step = 0;
     let mut said = Instant::now();
     // Sound, counted per application as it arrives on its own streams.
@@ -113,6 +126,9 @@ async fn main() {
                 match message {
                     Some((message, rest)) => {
                         println!("{message:?}");
+                        if let HostMessage::Opened(info) = &message {
+                            first_window.get_or_insert(info.window);
+                        }
                         // `--show-screens` asks for every screen the host offers, to prove one
                         // can be had: its pictures are then counted with the rest.
                         if let (HostMessage::OfferedScreen { window, .. }, true) = (&message, args.iter().any(|a| a == "--show-screens")) {
@@ -213,6 +229,30 @@ async fn main() {
                     height,
                 })
                 .await;
+            }
+        }
+
+        let at = started.elapsed();
+        if pad_step == 0 && at > Duration::from_secs(3) {
+            pad_step = 1;
+            println!("pad: A held, the left stick pushed right");
+            let held = spatiand_stream::Pad { buttons: 1, left: (1.0, 0.0), ..Default::default() };
+            say(&connection, ClientMessage::Pad(held)).await;
+        } else if pad_step == 1 && at > Duration::from_secs(4) {
+            pad_step = 2;
+            println!("pad: at rest");
+            say(&connection, ClientMessage::Pad(spatiand_stream::Pad::default())).await;
+        }
+        if at > Duration::from_secs(5) {
+            if let Some(app) = force_quit.take() {
+                println!("asking for {app} to be force-quit");
+                say(&connection, ClientMessage::ForceQuit { app }).await;
+            }
+            if let (Some(code), Some(window)) = (hold_key, first_window) {
+                hold_key = None;
+                println!("pressing key {code} in window {}, and not letting go", window.0);
+                let input = spatiand_stream::Input::Key { code, pressed: true };
+                say(&connection, ClientMessage::Input { window, input }).await;
             }
         }
 
