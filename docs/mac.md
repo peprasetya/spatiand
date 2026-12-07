@@ -124,6 +124,15 @@ not connect to hosts. `--selftest-click` moves the real pointer: not while the M
   Checked: such a panel (a plain `CFUserNotification`) is listed and captured alone. Not checked:
   a click answering it from the glasses, and typing into SecurityAgent, which keeps its keyboard
   to itself.
+* **The Mac's print panel comes into the room** (2026-12-07, written, NOT BUILT OR RUN YET): SpatiMesh's
+  "Print using system dialog" opens macOS's own print panel -- where a printer's own options are, an
+  accounting code among them -- as a panel of SpatiMesh's at layer 8. It was on the Mac's screen and in
+  no list (seen there: window owner SpatiMesh, layer 8, 516x837), so in the glasses nothing happened.
+  A panel between the ordinary windows and the menus (layer 1 to 19) of a program inside
+  `Spatiand.app/Contents/Helpers` is now taken as a question is: out at once, gone when answered
+  (`MacWindows.isOwnPanel`). This is a window of the Mac's for an application that is otherwise
+  Wayland's, kept because a printer driver's panes exist only in that panel; the alternative is
+  Chromium's own print preview, which prints through CUPS with none of them.
 * **Screens** are in the same list, above the applications: each display the Mac has but the
   glasses, and a virtual one. A screen is a window whose picture is everything on that display
   and whose pointer is the Mac's real one. The virtual screen is a `CGVirtualDisplay`

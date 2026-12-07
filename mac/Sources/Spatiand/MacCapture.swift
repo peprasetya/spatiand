@@ -212,8 +212,23 @@ enum MacWindows {
         layer > 0 && layer < 1000 && promptAgents.contains(bundle)
     }
 
+    /// Whether a window is a panel the Mac itself put up for one of Spatiand's own applications:
+    /// the Mac's print panel, which SpatiMesh opens for "Print using system dialog" (a printer's
+    /// own options -- an accounting code, trays, finishing -- are in that panel and nowhere
+    /// else). Such an application's windows are Wayland's and in the room already; this one is
+    /// the Mac's, above the ordinary windows where nothing looked for it, so a wearer who asked
+    /// to print saw nothing happen. Known by where the program is, inside this application; and
+    /// below the level of menus, so that the panel's own pop-up lists are not taken for panels.
+    static func isOwnPanel(pid: pid_t, layer: Int) -> Bool {
+        guard layer > 0, layer < 20,
+              let program = NSRunningApplication(processIdentifier: pid)?.executableURL?.resolvingSymlinksInPath().path else { return false }
+        let helpers = Bundle.main.bundleURL.resolvingSymlinksInPath().appendingPathComponent("Contents/Helpers").path
+        return program.hasPrefix(helpers + "/")
+    }
+
     /// The windows worth offering: ordinary, on screen, big enough to be a window and not one of
-    /// Spatiand's own; and macOS's questions, which sit above the ordinary windows.
+    /// Spatiand's own; and macOS's questions, which sit above the ordinary windows, with the
+    /// panels macOS puts up for Spatiand's own applications.
     static func list() async -> [MacWindowInfo] {
         guard let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true) else { return [] }
         let mine = ProcessInfo.processInfo.processIdentifier
@@ -224,6 +239,12 @@ enum MacWindows {
             if let only, app.bundleIdentifier != only { return nil }
             if isPrompt(bundle: app.bundleIdentifier, layer: w.windowLayer), w.frame.width >= 60, w.frame.height >= 40 {
                 var info = MacWindowInfo(windowID: w.windowID, pid: app.processID, bundle: app.bundleIdentifier, app: "macOS asks",
+                                         title: w.title ?? "", frame: w.frame)
+                info.prompt = true
+                return info
+            }
+            if w.windowLayer != 0, w.frame.width >= 160, w.frame.height >= 100, isOwnPanel(pid: app.processID, layer: w.windowLayer) {
+                var info = MacWindowInfo(windowID: w.windowID, pid: app.processID, bundle: app.bundleIdentifier, app: app.applicationName,
                                          title: w.title ?? "", frame: w.frame)
                 info.prompt = true
                 return info
