@@ -19,8 +19,8 @@ impl AdbKey {
     /// A 2048-bit RSA private key in PKCS#8 DER: what Java's `KeyPairGenerator` encodes, and
     /// what adb keeps (base64, as PEM) in `~/.android/adbkey`.
     pub fn from_pkcs8(der: &[u8]) -> Result<AdbKey, String> {
-        let pair = ring::rsa::KeyPair::from_pkcs8(der).map_err(|e| format!("not an RSA key adb can use: {e}"))?;
-        let parts = ring::rsa::PublicKeyComponents::<Vec<u8>>::from(pair.public());
+        let pair = aws_lc_rs::rsa::KeyPair::from_pkcs8(der).map_err(|e| format!("not an RSA key adb can use: {e}"))?;
+        let parts = aws_lc_rs::rsa::PublicKeyComponents::<Vec<u8>>::from(aws_lc_rs::signature::KeyPair::public_key(&pair));
         let modulus: Vec<u8> = parts.n.iter().copied().skip_while(|b| *b == 0).collect();
         if modulus.len() != MODULUS_BYTES {
             return Err(format!("adb's keys are 2048 bits; this one is {}", modulus.len() * 8));

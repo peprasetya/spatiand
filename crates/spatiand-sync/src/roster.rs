@@ -20,7 +20,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use ring::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
+use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
 use serde::{Deserialize, Serialize};
 
 const KEY_FILE: &str = "user.key";
@@ -145,7 +145,7 @@ impl Roster {
 
     fn new_key(&self) -> Option<Vec<u8>> {
         let mut seed = [0u8; 32];
-        ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut seed).ok()?;
+        aws_lc_rs::rand::SecureRandom::fill(&aws_lc_rs::rand::SystemRandom::new(), &mut seed).ok()?;
         write_private(&self.dir.join(KEY_FILE), hex(&seed).as_bytes()).ok()?;
         Some(seed.to_vec())
     }

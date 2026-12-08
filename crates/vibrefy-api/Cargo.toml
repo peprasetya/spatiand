@@ -12,10 +12,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }
 thiserror = { workspace = true }
-# ureq without its own choice of TLS crypto: since 3.6 that is aws-lc-rs, a C library built with
-# cmake. Every agent is given ring, the crypto the rest of Spatiand has (spatiand-stream), by name.
-ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip", "json"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+ureq = { version = "3.6", features = ["json"] }
 # The PIN's hash. Its default features bring password-hash's PHC strings and its salts from
 # the system's randomness (getrandom).
 argon2 = "0.6"

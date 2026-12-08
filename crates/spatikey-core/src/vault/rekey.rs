@@ -33,7 +33,7 @@
 
 use std::collections::HashSet;
 
-use ring::hmac;
+use aws_lc_rs::hmac;
 use serde::{Deserialize, Serialize};
 
 use super::*;

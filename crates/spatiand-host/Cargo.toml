@@ -26,7 +26,7 @@ log.workspace = true
 env_logger.workspace = true
 libc = "0.2"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time", "io-util"] }
-quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
 # The VA-API encoders, and nothing else from it. Built against the system's libavcodec while
 # iterating; the release tarball carries its own minimal build, because libavcodec has no
 # opinion about the machine it runs on. libva is the opposite and always comes from the system:

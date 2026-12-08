@@ -39,8 +39,8 @@
 
 use std::time::{Duration, Instant};
 
-use ring::hmac;
-use ring::rand::{SecureRandom, SystemRandom};
+use aws_lc_rs::hmac;
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use spake2::{Ed25519Group, Identity as SpakeIdentity, Password, Spake2};
 
 use crate::transport::Fingerprint;

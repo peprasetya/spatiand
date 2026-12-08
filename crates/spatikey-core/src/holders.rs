@@ -15,10 +15,10 @@
 //! which never leaves its Secure Enclave or Keystore: that is the platform's half
 //! (`SpatiKeyGuard.swift`, `KeyGuard.java`), and it is what asks for the finger.
 
-use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM, NONCE_LEN};
-use ring::agreement::{self, EphemeralPrivateKey, UnparsedPublicKey, ECDH_P256};
-use ring::hkdf;
-use ring::rand::SystemRandom;
+use aws_lc_rs::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM, NONCE_LEN};
+use aws_lc_rs::agreement::{self, EphemeralPrivateKey, UnparsedPublicKey, ECDH_P256};
+use aws_lc_rs::hkdf;
+use aws_lc_rs::rand::SystemRandom;
 use serde::{Deserialize, Serialize};
 
 use crate::vault::{fill_random, VaultKey};
@@ -96,10 +96,10 @@ pub(crate) fn wrap_as(key: &VaultKey, public: &[u8], aad: &[u8]) -> Result<Vec<u
     let ephemeral = EphemeralPrivateKey::generate(&ECDH_P256, &rng).map_err(|_| "could not make an ephemeral key")?;
     let ephemeral_public = ephemeral.compute_public_key().map_err(|_| "could not make an ephemeral key")?;
     let ephemeral_public = ephemeral_public.as_ref().to_vec();
-    let sealing = agreement::agree_ephemeral(ephemeral, &UnparsedPublicKey::new(&ECDH_P256, public), |shared| {
+    // (aws-lc-rs takes what to say of a point that is not one, and the key's own error is the same kind.)
+    let sealing = agreement::agree_ephemeral(ephemeral, &UnparsedPublicKey::new(&ECDH_P256, public), "that is not a point on P-256".to_string(), |shared| {
         sealing_key(shared, &ephemeral_public, public)
-    })
-    .map_err(|_| "that is not a point on P-256".to_string())??;
+    })?;
     let mut nonce = [0u8; NONCE_LEN];
     fill_random(&mut nonce);
     let mut sealed = zeroize::Zeroizing::new(Vec::with_capacity(32 + 16));
@@ -153,7 +153,7 @@ pub fn code(vault: &str, device: &str, public: &str) -> String {
         text.extend_from_slice(&(part.len() as u32).to_be_bytes());
         text.extend_from_slice(part.as_bytes());
     }
-    let digest = ring::digest::digest(&ring::digest::SHA256, &text);
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &text);
     let n = u32::from_be_bytes([digest.as_ref()[0], digest.as_ref()[1], digest.as_ref()[2], digest.as_ref()[3]]) % 1_000_000;
     format!("{:03} {:03}", n / 1000, n % 1000)
 }

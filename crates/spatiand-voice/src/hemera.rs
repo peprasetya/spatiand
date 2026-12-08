@@ -322,8 +322,6 @@ impl Cancel {
 /// request's connection, and hemera stops its work when its connection closes.
 fn agent(idle: usize) -> ureq::Agent {
     ureq::Agent::config_builder()
-        // ring, by name: see Cargo.toml.
-        .tls_config(ureq::tls::TlsConfig::builder().unversioned_rustls_crypto_provider(std::sync::Arc::new(rustls::crypto::ring::default_provider())).build())
         // Not reachable in this long is not reachable: away from home without Tailscale.
         .timeout_connect(Some(Duration::from_secs(3)))
         .max_idle_connections_per_host(idle)

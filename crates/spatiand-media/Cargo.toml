@@ -13,7 +13,7 @@ description = "What a film is and how it is played: FFmpeg, each platform's deco
 # `cargo test -p spatiand-media --no-default-features`.
 [features]
 default = ["engine"]
-engine = ["sound", "dep:rsmpeg", "dep:spatiand-app", "dep:ureq", "dep:rustls"]
+engine = ["sound", "dep:rsmpeg", "dep:spatiand-app", "dep:ureq"]
 # Only the sound out, handed to the room under a name (`SoundGroup::keyed`): no FFmpeg. The
 # assistant speaks through it.
 sound = []
@@ -26,10 +26,7 @@ spatiand-app = { path = "../spatiand-app", optional = true }
 # The same binding, pinned the same way, as `spatiand-video`: the FFmpeg Spatiand ships
 # (third_party/ffmpeg, 9.1).
 # Films on web servers, fetched in pieces (`fetch`).
-# ureq without its own choice of TLS crypto: since 3.6 that is aws-lc-rs, a C library built with
-# cmake. Every agent is given ring, the crypto the rest of Spatiand has (spatiand-stream), by name.
-ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"], optional = true }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"], optional = true }
+ureq = { version = "3.6", optional = true }
 rsmpeg = { version = "0.18", default-features = false, features = ["ffmpeg8", "link_system_ffmpeg"], optional = true }
 
 # The sound device, where there is one to open: a Mac's, a phone's. On the Deck sound goes to

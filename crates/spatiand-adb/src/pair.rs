@@ -12,7 +12,7 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::time::Duration;
 
-use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_128_GCM};
+use aws_lc_rs::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_128_GCM};
 
 use crate::key::AdbKey;
 use crate::spake2::{Role, Spake2};
@@ -46,7 +46,7 @@ pub fn pair(address: SocketAddr, code: &str, key: &AdbKey, name: &str) -> Result
     let mut password = code.trim().as_bytes().to_vec();
     password.extend_from_slice(&exported);
     let mut random = [0u8; 64];
-    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut random).map_err(|_| "no randomness")?;
+    aws_lc_rs::rand::SecureRandom::fill(&aws_lc_rs::rand::SystemRandom::new(), &mut random).map_err(|_| "no randomness")?;
     let spake = Spake2::new(Role::Alice, CLIENT_NAME, SERVER_NAME, &password, &random);
 
     send(&mut tls, SPAKE2_MSG, &spake.message())?;
@@ -103,13 +103,13 @@ struct Cipher {
 impl Cipher {
     fn new(shared: &[u8]) -> Result<Cipher, String> {
         struct Len(usize);
-        impl ring::hkdf::KeyType for Len {
+        impl aws_lc_rs::hkdf::KeyType for Len {
             fn len(&self) -> usize {
                 self.0
             }
         }
         let mut key = [0u8; 16];
-        ring::hkdf::Salt::new(ring::hkdf::HKDF_SHA256, &[])
+        aws_lc_rs::hkdf::Salt::new(aws_lc_rs::hkdf::HKDF_SHA256, &[])
             .extract(shared)
             .expand(&[HKDF_INFO], Len(16))
             .and_then(|okm| okm.fill(&mut key))

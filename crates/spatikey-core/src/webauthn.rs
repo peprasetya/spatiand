@@ -1,8 +1,8 @@
 //! The authenticator: making passkeys and signing with them (WebAuthn Level 3, ES256, "none"
 //! attestation, synced-passkey flags).
 
-use ring::rand::{SecureRandom, SystemRandom};
-use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
+use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
 use zeroize::Zeroizing;
 
 use crate::b64;
@@ -69,7 +69,7 @@ pub fn create(request: &PasskeyCreate) -> Result<Created, Refusal> {
     let rng = SystemRandom::new();
     let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng)
         .map_err(|_| failed("could not make a key"))?;
-    let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng)
+    let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref())
         .map_err(|_| failed("could not read the key just made"))?;
     // 0x04, then x and y, 32 bytes each.
     let point = pair.public_key().as_ref();
@@ -150,7 +150,7 @@ pub fn assert(passkey: &Passkey, client_data_hash: &[u8]) -> Result<AssertedAnsw
         b64::decode_url(&passkey.user_handle).map_err(|_| failed("the passkey's user handle is damaged"))?;
     let pkcs8 = Zeroizing::new(b64::decode(&passkey.key).map_err(|_| failed("the passkey's key is damaged"))?);
     let rng = SystemRandom::new();
-    let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &pkcs8, &rng)
+    let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &pkcs8)
         .map_err(|_| failed("the passkey's key is damaged"))?;
 
     let mut authenticator_data = Vec::with_capacity(37);
@@ -204,7 +204,7 @@ fn json_string(text: &str) -> String {
 
 /// SHA-256 of an rp id.
 pub fn rp_id_hash(rp_id: &str) -> [u8; 32] {
-    let digest = ring::digest::digest(&ring::digest::SHA256, rp_id.as_bytes());
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, rp_id.as_bytes());
     let mut out = [0u8; 32];
     out.copy_from_slice(digest.as_ref());
     out
@@ -216,7 +216,7 @@ fn failed(message: &str) -> Refusal {
 
 #[cfg(test)]
 mod tests {
-    use ring::signature::{UnparsedPublicKey, ECDSA_P256_SHA256_ASN1};
+    use aws_lc_rs::signature::{UnparsedPublicKey, ECDSA_P256_SHA256_ASN1};
 
     use super::*;
 
@@ -239,7 +239,7 @@ mod tests {
     }
 
     fn sha256(bytes: &[u8]) -> Vec<u8> {
-        ring::digest::digest(&ring::digest::SHA256, bytes).as_ref().to_vec()
+        aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, bytes).as_ref().to_vec()
     }
 
     #[test]
@@ -304,7 +304,7 @@ mod tests {
         assert_eq!((passkey.alg, passkey.sign_count), (-7, 0));
         // PKCS#8 in standard base64, and a key ring reads back.
         let pkcs8 = b64::decode(&passkey.key).unwrap();
-        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &pkcs8, &SystemRandom::new()).unwrap();
+        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &pkcs8).unwrap();
     }
 
     #[test]

@@ -10,10 +10,10 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, CHACHA20_POLY1305, NONCE_LEN};
-use ring::hkdf;
-use ring::hmac;
-use ring::rand::{SecureRandom, SystemRandom};
+use aws_lc_rs::aead::{Aad, LessSafeKey, Nonce, UnboundKey, CHACHA20_POLY1305, NONCE_LEN};
+use aws_lc_rs::hkdf;
+use aws_lc_rs::hmac;
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -818,7 +818,7 @@ mod tests {
     #[test]
     fn the_entry_key_is_hkdf_sha256_as_documented() {
         // HKDF by hand (RFC 5869) with HMAC-SHA256: PRK = HMAC(salt, IKM), T(1) = HMAC(PRK, info ‖ 1).
-        use ring::hmac;
+        use aws_lc_rs::hmac;
         let key = VaultKey::from_bytes(&[7u8; 32]).unwrap();
         let prk = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, b"0123456789abcdef"), key.bytes());
         let mut block = ENTRY_INFO.to_vec();

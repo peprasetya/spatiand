@@ -54,7 +54,7 @@ impl ServerCertVerifier for AnyPhone {
 
 /// The client side of an adb TLS connection, presenting `key`.
 pub(crate) fn client(key: &AdbKey) -> Result<Arc<ClientConfig>, String> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let schemes = provider.signature_verification_algorithms.supported_schemes();
     let (cert, private) = key.certificate()?;
     let config = ClientConfig::builder_with_provider(provider)

@@ -28,5 +28,5 @@ log.workspace = true
 env_logger.workspace = true
 libc = "0.2"
 # Random numbers for a new password, from the system; already in every build through rustls.
-ring = "0.17"
+aws-lc-rs = "1"
 zeroize = "1"

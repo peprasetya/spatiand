@@ -13,7 +13,7 @@
 //! **Version 1** had Argon2id's key wrap the vault key itself: nothing but the code can make such
 //! a wrap for another vault key. Still read; never written any more.
 
-use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, CHACHA20_POLY1305, NONCE_LEN};
+use aws_lc_rs::aead::{Aad, LessSafeKey, Nonce, UnboundKey, CHACHA20_POLY1305, NONCE_LEN};
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -266,7 +266,7 @@ fn code_key(code: &str, salt: &[u8], cost: (u32, u32, u32)) -> Result<p256::Secr
         text.extend_from_slice(b"spatikey recovery key v2");
         text.push(count);
         text.extend_from_slice(&seed[..]);
-        let digest = ring::digest::digest(&ring::digest::SHA256, &text);
+        let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &text);
         if let Ok(secret) = p256::SecretKey::from_slice(digest.as_ref()) {
             return Ok(secret);
         }

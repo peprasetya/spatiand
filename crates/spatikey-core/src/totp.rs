@@ -7,7 +7,7 @@
 use std::sync::OnceLock;
 
 use data_encoding::{Encoding, BASE32_NOPAD};
-use ring::hmac;
+use aws_lc_rs::hmac;
 use zeroize::Zeroizing;
 
 use crate::entry::Totp;

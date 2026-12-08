@@ -14,10 +14,7 @@ spatiand-ai = { path = "../spatiand-ai" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }
-# ureq without its own choice of TLS crypto: since 3.6 that is aws-lc-rs, a C library built with
-# cmake. Every agent is given ring, the crypto the rest of Spatiand has (spatiand-stream), by name.
-ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip", "json"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+ureq = { version = "3.6", features = ["json"] }
 
 [dev-dependencies]
 env_logger = { workspace = true }

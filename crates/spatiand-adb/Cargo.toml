@@ -11,8 +11,8 @@ log.workspace = true
 # adb's pairing is BoringSSL's SPAKE2 over edwards25519; dalek has the group, the rest is here.
 curve25519-dalek = "5"
 sha2 = "0.11"
-ring = "0.17"
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
-rcgen = "0.14"
+aws-lc-rs = "1"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
 base64 = "0.23"
 num-bigint = "0.5"

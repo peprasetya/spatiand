@@ -6,7 +6,7 @@
 //! symbols printed on its keys -- but not the space, which some sites trim off. At least one of
 //! each kind is in it, since many sites still insist on that.
 
-use ring::rand::{SecureRandom, SystemRandom};
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use zeroize::Zeroizing;
 
 /// Every character the room's US keyboard types but the space: every printable ASCII

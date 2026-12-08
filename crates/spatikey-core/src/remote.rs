@@ -184,7 +184,7 @@ pub fn pairing_code(device: &Fingerprint, mac: &Fingerprint, device_nonce: &[u8;
 }
 
 fn sha256(parts: &[&[u8]]) -> [u8; 32] {
-    let mut context = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut context = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256);
     for part in parts {
         context.update(part);
     }
@@ -194,9 +194,9 @@ fn sha256(parts: &[&[u8]]) -> [u8; 32] {
 /// 32 random bytes for a pairing. None when the system's randomness fails: a pairing never goes
 /// on with a number someone could guess.
 fn pairing_nonce() -> Option<[u8; 32]> {
-    use ring::rand::SecureRandom;
+    use aws_lc_rs::rand::SecureRandom;
     let mut bytes = [0u8; 32];
-    ring::rand::SystemRandom::new().fill(&mut bytes).ok()?;
+    aws_lc_rs::rand::SystemRandom::new().fill(&mut bytes).ok()?;
     Some(bytes)
 }
 
@@ -1848,9 +1848,9 @@ fn not_found(failure: Option<String>, otherwise: &str) -> Refusal {
 
 /// 16 random hex characters: what ties a Mac's answer to the broadcast it answers.
 fn nonce() -> String {
-    use ring::rand::SecureRandom;
+    use aws_lc_rs::rand::SecureRandom;
     let mut bytes = [0u8; 8];
-    if ring::rand::SystemRandom::new().fill(&mut bytes).is_err() {
+    if aws_lc_rs::rand::SystemRandom::new().fill(&mut bytes).is_err() {
         // It matches an answer, and is never trusted for more; the clock will do.
         bytes = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

@@ -13,10 +13,7 @@ description = "How a Spatiand application reaches the storage service: rclone's 
 log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-# ureq without its own choice of TLS crypto: since 3.6 that is aws-lc-rs, a C library built with
-# cmake. Every agent is given ring, the crypto the rest of Spatiand has (spatiand-stream), by name.
-ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip", "json"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+ureq = { version = "3.6", features = ["json"] }
 base64 = "0.23"
 libc = "0.2"
 
