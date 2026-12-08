@@ -114,6 +114,8 @@ mod sidecar;
 mod state;
 #[path = "../../spatiand/src/status.rs"]
 mod status;
+#[path = "../../spatiand/src/typed_text.rs"]
+mod typed_text;
 #[path = "../../spatiand/src/system.rs"]
 mod system;
 #[path = "../../spatiand/src/media_keys.rs"]

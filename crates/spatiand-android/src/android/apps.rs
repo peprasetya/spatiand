@@ -740,6 +740,9 @@ fn pass_on(entry: &mut Entry, input: Input) {
             0,
         ),
         Input::ScrollStop => {}
+        // Not typed: Android takes injected keys, and no key is an emoji. (The way in would be
+        // an input method of Spatiand's own, which the phone would have to be set to use.)
+        Input::Text { character } => log::info!("{}: {character:?} is not typed into an Android app", entry.label),
         Input::Key { code, pressed } => {
             let Some(key) = super::keys::to_android(code) else { return };
             entry.meta = meta_after(entry.meta, key, pressed);

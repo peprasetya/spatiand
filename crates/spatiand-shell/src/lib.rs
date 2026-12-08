@@ -22,6 +22,7 @@ pub mod files;
 pub mod grid;
 pub mod hosts;
 pub mod hud;
+pub mod emoji_table;
 pub mod keyboard;
 pub mod launcher;
 pub mod switcher;

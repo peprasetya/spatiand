@@ -799,6 +799,33 @@ fn typed_by(code: u32, shift: bool) -> Option<&'static str> {
         .filter(|face| face.chars().count() == 1)
 }
 
+/// An emoji's key of the on-screen keyboard pressed: its text typed -- into the shell's own field
+/// or the launcher's filter where one is open, else into whatever has the keyboard
+/// ([`crate::typed_text`]) -- and counted among the ones used most, which is kept. Whether `key`
+/// was an emoji's; any other key is the caller's still.
+pub fn press_emoji(
+    state: &mut crate::state::Spatiand,
+    shell: &mut Shell,
+    keyboard: &mut spatiand_shell::Keyboard,
+    prefs: &mut crate::prefs::Prefs,
+    key: &spatiand_shell::Key,
+    time_ms: u32,
+) -> bool {
+    let Some(text) = keyboard.text_of(key) else { return false };
+    keyboard.press(key);
+    if shell.wants_text() {
+        shell.type_text(text);
+    } else if shell.searches() {
+        shell.type_query(text);
+    } else if let Some(seat_keyboard) = state.seat.get_keyboard() {
+        state.attention.stir();
+        crate::typed_text::type_text(&seat_keyboard, state, text, time_ms);
+    }
+    prefs.emoji_frequent = keyboard.frequent();
+    prefs.save();
+    true
+}
+
 /// Whether the on-screen keyboard has the pointer although a menu is open: while the launcher is
 /// ([`Shell::searches`]) with the keyboard up, where what is typed narrows its bubbles.
 ///
@@ -836,7 +863,10 @@ pub fn press_keyboard_in_launcher(
     if key.role == kb::Role::Dictate {
         return None;
     }
-    if let Some(stroke) = keyboard.press(key) {
+    if let Some(text) = keyboard.text_of(key) {
+        // (Not counted among the ones used most: there is no file to keep it in from here.)
+        shell.type_query(text);
+    } else if let Some(stroke) = keyboard.press(key) {
         events.extend(stroke_in_launcher(shell, key, &stroke));
     }
     keyboard.after_press(key);

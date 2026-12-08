@@ -510,7 +510,7 @@ pub struct Scene {
     /// What the face was drawn for, as `(shift, ctrl, alt, click)`. A modifier that is on and
     /// drawn as off types the wrong character and reads as a broken keymap; a sound toggle
     /// drawn the wrong way round reads as a control that does not work.
-    keys_latches: (bool, bool, bool, bool, spatiand_shell::keyboard::Dictating),
+    keys_latches: (bool, bool, bool, bool, spatiand_shell::keyboard::Dictating, u32),
     keys_built: bool,
 
     /// The status bar, rebuilt when its text changes.
@@ -878,7 +878,7 @@ impl Scene {
             titles_let_go: Vec::new(),
             key_caps: std::collections::HashMap::new(),
             keys: None,
-            keys_latches: (false, false, false, false, spatiand_shell::keyboard::Dictating::Off),
+            keys_latches: (false, false, false, false, spatiand_shell::keyboard::Dictating::Off, 0),
             keys_built: false,
             status: None,
             status_text: String::new(),
@@ -1538,7 +1538,7 @@ impl Scene {
         // The sound toggle is drawn on the face too, so it belongs in what the cache is
         // keyed on. Left out, the speaker would keep the picture it had when the face was last
         // rebuilt and only change the next time a modifier happened to be pressed.
-        let latches = (keyboard.shift, keyboard.ctrl, keyboard.alt, keyboard.click, keyboard.dictating);
+        let latches = (keyboard.shift, keyboard.ctrl, keyboard.alt, keyboard.click, keyboard.dictating, keyboard.emoji_stamp);
         if self.keys_built && self.keys_latches == latches {
             return Ok(());
         }
@@ -1816,7 +1816,7 @@ impl Scene {
         // rounded outline is transparent.
         let normal = facing * Vec3::X;
         let grow = 1.0 + 2.0 * crate::keyboard_face::CAP_MARGIN;
-        for (key, rect) in spatiand_shell::keyboard::layout() {
+        for (key, rect) in keyboard.layout() {
             // A press beats a hover, because the finger is on the key either way and what
             // matters at that moment is that it went down.
             let lift = if pressed.iter().any(|k| k.code == key.code) {

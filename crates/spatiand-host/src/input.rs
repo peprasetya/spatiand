@@ -424,6 +424,15 @@ pub fn apply(host: &mut Host, window: WindowId, input: Input, time_ms: u32) {
             pointer.axis(host, frame);
             pointer.frame(host);
         }
+        Input::Text { character } => {
+            let Some(keyboard) = host.seat.get_keyboard() else {
+                return;
+            };
+            // Typed as the session's own room types it into a program of its own: on a spare
+            // key of the keymap, made to mean this character (`typed_text`).
+            focus_keyboard(host, &target, surface);
+            crate::typed_text::type_text(&keyboard, host, &character.to_string(), time_ms);
+        }
         Input::Key { code, pressed } => {
             let Some(keyboard) = host.seat.get_keyboard() else {
                 return;

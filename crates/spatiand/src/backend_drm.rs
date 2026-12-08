@@ -298,6 +298,7 @@ pub fn run(
         click: prefs.keyboard_click,
         ..Default::default()
     };
+    keyboard.set_frequent(&prefs.emoji_frequent);
     // The keyboard's mic key: what is said is typed (`crate::dictate`).
     let mut dictation = crate::dictate::Dictation::default();
     // The sound a key makes. Nothing is started here: the first press opens the stream, so a
@@ -3405,6 +3406,8 @@ pub fn run(
                                     }
                                     if key.role == spatiand_shell::keyboard::Role::Dictate {
                                         dictation.press(&runtime.state);
+                                    } else if crate::input_map::press_emoji(&mut runtime.state, &mut shell, &mut keyboard, &mut prefs, key, time_ms) {
+                                        // An emoji: typed as the text it is.
                                     } else if let Some(stroke) = keyboard.press(key) {
                                         if shell.wants_text() {
                                             typed_event = typed_event
@@ -4142,6 +4145,8 @@ pub fn run(
                                     }
                                     if key.role == spatiand_shell::keyboard::Role::Dictate {
                                         dictation.press(&runtime.state);
+                                    } else if crate::input_map::press_emoji(&mut runtime.state, &mut shell, &mut keyboard, &mut prefs, key, time_ms) {
+                                        // An emoji: typed as the text it is.
                                     } else if let Some(stroke) = keyboard.press(key) {
                                         if shell.wants_text() {
                                             typed_event = typed_event

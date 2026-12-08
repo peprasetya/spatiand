@@ -25,6 +25,10 @@ use serde::{Deserialize, Serialize};
 pub struct Prefs {
     /// Whether the on-screen keyboards make a sound. See [`crate::click`].
     pub keyboard_click: bool,
+    /// The emoji typed most on the on-screen keyboard, the most first, each with how much it
+    /// counts (`spatiand_shell::Keyboard::frequent`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub emoji_frequent: Vec<(String, f32)>,
     /// Whether each window's sound is placed where the window is.
     ///
     /// On by default, because it is the point. Off is a real choice rather than a fallback:
@@ -177,6 +181,7 @@ impl Default for Prefs {
         // file behaves exactly like one whose file says what the defaults are.
         Self {
             keyboard_click: spatiand_shell::Keyboard::default().click,
+            emoji_frequent: Vec::new(),
             spatial_audio: true,
             audio_directness_centred: DEFAULT_DIRECTNESS.centred,
             audio_directness_off_axis: DEFAULT_DIRECTNESS.off_axis,
@@ -461,6 +466,7 @@ mod toml_files {
     fn chosen() -> Prefs {
         Prefs {
             keyboard_click: false,
+            emoji_frequent: Vec::new(),
             spatial_audio: false,
             audio_directness_centred: 0.4,
             audio_directness_off_axis: 0.15,

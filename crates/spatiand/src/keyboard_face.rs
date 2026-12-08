@@ -11,7 +11,7 @@
 //! to press, only characters arranged in a grid.
 
 use spatiand_render::{TextImage, TextRenderer};
-use spatiand_shell::keyboard::{layout, Key, KeyRect, Keyboard, Role};
+use spatiand_shell::keyboard::{Key, KeyRect, Keyboard, Role};
 
 /// Gap between neighbouring keycaps, as a fraction of a cell's shorter side.
 ///
@@ -100,7 +100,11 @@ pub fn face(text: &mut TextRenderer, keyboard: &Keyboard, width_px: u32) -> Text
         ]);
     }
 
-    for (key, rect) in layout() {
+    // Which emoji this machine's font has is asked the first time they are shown, and not again.
+    if keyboard.emoji.is_some() {
+        keyboard.emoji_drawn(|emoji| text.sets_as_one(emoji));
+    }
+    for (key, rect) in keyboard.layout() {
         let cap = cap_rect(&rect, width, height);
         let (fill, ink) = appearance(keyboard, key);
         let radius = cap.2.min(cap.3) * RADIUS;
@@ -165,7 +169,19 @@ pub fn face(text: &mut TextRenderer, keyboard: &Keyboard, width_px: u32) -> Text
 /// symbol used as an icon is not. The sidecar holds its header symbols to the same rule.
 pub fn is_icon(label: &str) -> bool {
     let mut chars = label.chars();
-    matches!((chars.next(), chars.next()), (Some(c), None) if !c.is_ascii())
+    matches!((chars.next(), chars.next()), (Some(c), None) if !c.is_ascii()) || is_emoji(label)
+}
+
+/// Whether a label is an emoji of more than one character: a flag's two letters, a face and what
+/// joins it to another, a digit in its keycap. A picture, alone in its cap, as an icon is.
+fn is_emoji(label: &str) -> bool {
+    label.chars().count() > 1 && label.chars().any(|c| c as u32 >= 0x1F000 || matches!(c as u32, 0xFE0F | 0x20E3 | 0x200D))
+}
+
+/// Whether a label is a coloured picture from the machine's emoji font, which is drawn larger
+/// than type: it fills its em square, where a letter fills half of its own.
+fn is_picture(label: &str) -> bool {
+    !is_drawn_symbol(label) && label.chars().next().is_some_and(|c| c as u32 >= 0x1F000 || matches!(c as u32, 0x203C | 0x2049 | 0x2122 | 0x2139 | 0x2194..=0x21AA | 0x231A..=0x23FF | 0x24C2 | 0x25AA..=0x25FE | 0x2600..=0x27BF | 0x2934 | 0x2935 | 0x2B05..=0x2B55 | 0x3030 | 0x303D | 0x3297 | 0x3299 | 0x00A9 | 0x00AE) && (is_emoji(label) || matches!(c as u32, 0x231A | 0x231B | 0x23E9..=0x23F3 | 0x25FD | 0x25FE | 0x2614 | 0x2615 | 0x2648..=0x2653 | 0x267F | 0x2693 | 0x26A1 | 0x26AA | 0x26AB | 0x26BD | 0x26BE | 0x26C4 | 0x26C5 | 0x26CE | 0x26D4 | 0x26EA | 0x26F2 | 0x26F3 | 0x26F5 | 0x26FA | 0x26FD | 0x2705 | 0x270A | 0x270B | 0x2728 | 0x274C | 0x274E | 0x2753..=0x2755 | 0x2757 | 0x2795..=0x2797 | 0x27B0 | 0x27BF | 0x2B1B | 0x2B1C | 0x2B50 | 0x2B55)))
 }
 
 /// Whether a label is one of the symbols the text renderer draws itself -- the microphone and
@@ -210,7 +226,7 @@ pub fn cap(
     width_px: u32,
     lift: Lift,
 ) -> TextImage {
-    let Some((_, cell)) = layout().into_iter().find(|(k, _)| k.code == key.code) else {
+    let Some((_, cell)) = keyboard.layout().into_iter().find(|(k, _)| k.code == key.code && k.width == key.width) else {
         return TextImage {
             width: 0,
             height: 0,
@@ -290,8 +306,9 @@ pub fn cap_id(keyboard: &Keyboard, key: &Key, lift: Lift) -> String {
     // The toggle is not a key and never rises, so it is deliberately not part of this. What
     // *does* depend on it is the face, whose cache lives in `Scene::sync_keyboard`.
     format!(
-        "{}|{}|{}|{lift:?}",
+        "{}|{}|{}|{}|{lift:?}",
         key.code,
+        key.width,
         keyboard.label(key),
         keyboard.is_latched(key)
     )
@@ -306,7 +323,8 @@ fn appearance(keyboard: &Keyboard, key: &Key) -> ([f32; 4], [u8; 4]) {
         // Lit like a latched shift while the microphone is open: it is the one thing on the
         // face that says the room is listening.
         (true, _) => (CAP_LATCHED, INK_LATCHED),
-        (false, Role::Modifier(_) | Role::Dictate) => (CAP_MODIFIER, INK_MODIFIER),
+        (false, Role::Modifier(_) | Role::Dictate | Role::EmojiToggle | Role::EmojiGroup(_) | Role::EmojiTurn(_)) => (CAP_MODIFIER, INK_MODIFIER),
+        (false, Role::Emoji) => (CAP, INK),
         (false, Role::Normal) => (
             CAP,
             if key.label.len() > 1 {
@@ -348,14 +366,22 @@ fn fit_label(
     // it touches the cap's rounded corners. A drawn symbol gets a larger em: it is the only
     // thing on its key, in the strip's shorter caps, and a microphone has to read at a glance.
     let room_w = cap_w * 0.82;
-    let room_h = cap_h * if is_drawn_symbol(label) { 0.62 } else { 0.54 };
-    let first = text.render(label, room_h, room_w.max(8.0) as u32, ink);
+    let room_h = cap_h * if is_picture(label) { 0.66 } else if is_drawn_symbol(label) { 0.62 } else { 0.54 };
+    // An emoji from the machine's own coloured emoji font, whatever other font has its outline.
+    let mut render = |size: f32| {
+        if is_picture(label) {
+            text.render_emoji(label, size, room_w.max(8.0) as u32)
+        } else {
+            text.render(label, size, room_w.max(8.0) as u32, ink)
+        }
+    };
+    let first = render(room_h);
     let fitted = if first.width as f32 <= room_w || first.width == 0 {
         first
     } else {
         // Too wide: shrink by exactly the overshoot rather than by a guess.
         let shrink = (room_w / first.width as f32).clamp(0.25, 1.0);
-        text.render(label, room_h * shrink, room_w.max(8.0) as u32, ink)
+        render(room_h * shrink)
     };
     // `render` crops to the ink horizontally but keeps the full line-height box vertically.
     // For type that box is exactly what is wanted -- it is the same height for every label, so
@@ -680,7 +706,7 @@ mod tests {
     #[test]
     fn what_counts_as_an_icon_is_exactly_the_symbols_and_none_of_the_type() {
         let keyboard = Keyboard::default();
-        for (key, _) in layout() {
+        for (key, _) in spatiand_shell::keyboard::layout() {
             let label = keyboard.label(key);
             let expected = matches!(label, "\u{2190}" | "\u{2191}" | "\u{2193}" | "\u{2192}") || label == spatiand_shell::keyboard::MIC;
             assert_eq!(is_icon(label), expected, "is_icon({label:?}) is wrong");

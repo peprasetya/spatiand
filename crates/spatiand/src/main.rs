@@ -74,6 +74,7 @@ mod spatikey;
 mod state;
 mod status;
 mod system;
+mod typed_text;
 mod media_keys;
 mod volume_keys;
 mod volume_shown;

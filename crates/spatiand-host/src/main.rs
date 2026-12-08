@@ -47,6 +47,8 @@ mod state;
 // does and watches the bus where a desktop has the name, and what is on its card is said to the
 // session (`HostMessage::Notice`), which shows it on its own -- as a Mac host says its banners.
 #[allow(dead_code)]
+#[path = "../../spatiand/src/typed_text.rs"]
+mod typed_text;
 #[path = "../../spatiand/src/notices.rs"]
 mod notices;
 #[allow(dead_code)]

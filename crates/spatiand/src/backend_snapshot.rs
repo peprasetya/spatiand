@@ -1400,7 +1400,7 @@ pub fn run(
     let key_named = |var: &str| -> Vec<&'static spatiand_shell::keyboard::Key> {
         match std::env::var(var) {
             Ok(want) if !want.is_empty() => {
-                spatiand_shell::keyboard::layout().into_iter().map(|(k, _)| k).find(|k| k.label == want).into_iter().collect()
+                keyboard.layout().into_iter().map(|(k, _)| k).find(|k| k.label == want).into_iter().collect()
             }
             _ => Vec::new(),
         }
@@ -2533,7 +2533,7 @@ impl Session {
             }
             Aimed::Key(label) => {
                 let quad = room.scene.keyboard_quad(room.windows, head, self.fov(), room.keyboard.scale);
-                let key = spatiand_shell::keyboard::layout().into_iter().find(|(k, _)| k.label == *label);
+                let key = room.keyboard.layout().into_iter().find(|(k, _)| k.label == *label);
                 match (room.keyboard.open, key) {
                     (false, _) => {
                         log::warn!("roomkey: the keyboard is not up");
@@ -2622,6 +2622,41 @@ impl Session {
                 }
             }
             log::info!("{what}: on {on}; {}", launcher_now(room.shell));
+        } else if let Some(hit) = (room.keyboard.open)
+            .then(|| room.scene.keyboard_quad(room.windows, self.head(), self.fov(), room.keyboard.scale))
+            .and_then(|quad| spatiand_render::intersect_quad(&ray, &quad))
+        {
+            // The on-screen keyboard, with no menu open: the key under the ray, pressed as every
+            // room loop presses it -- an emoji typed as its text, a key's stroke sent, a
+            // modifier or the emoji's own keys latched and turned.
+            let key = match room.keyboard.target_at(hit.u, hit.v) {
+                Some(spatiand_shell::keyboard::Target::Key(key)) => Some(key),
+                _ => None,
+            };
+            self.hover.clear();
+            self.hover.extend(key);
+            if let (true, Some(key)) = (press, key) {
+                if let Some(text) = room.keyboard.text_of(key) {
+                    room.keyboard.press(key);
+                    if let Some(seat_keyboard) = room.state.seat.get_keyboard() {
+                        crate::typed_text::type_text(&seat_keyboard, room.state, text, time);
+                    }
+                } else if let Some(stroke) = room.keyboard.press(key) {
+                    let held: Vec<u32> = [(stroke.ctrl, 29), (stroke.alt, 56), (stroke.shift, 42)].iter().filter(|(on, _)| *on).map(|(_, code)| *code).collect();
+                    for m in &held {
+                        key_event(room.state, *m, true);
+                    }
+                    key_event(room.state, stroke.code, true);
+                    key_event(room.state, stroke.code, false);
+                    for m in held.iter().rev() {
+                        key_event(room.state, *m, false);
+                    }
+                }
+                room.keyboard.after_press(key);
+                self.struck.retain(|(k, _)| k.code != key.code);
+                self.struck.push((key, std::time::Instant::now()));
+            }
+            log::info!("{what}: on {}", key.map_or_else(|| "the on-screen keyboard, on no key".to_string(), |key| format!("the key {:?} of the on-screen keyboard", key.label)));
         } else {
             let aim = crate::pointer::aim(ray, room.windows);
             let on = aim

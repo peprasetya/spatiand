@@ -685,7 +685,7 @@ impl Sidecar {
     /// Which key is under a point in landscape pixels.
     pub fn key_at(&self, x: f32, y: f32) -> Option<&'static spatiand_shell::keyboard::Key> {
         let (u, v) = self.face_at(x, y)?;
-        spatiand_shell::Keyboard::default().key_at(u, v)
+        spatiand_shell::Keyboard { emoji_key: false, ..Default::default() }.key_at(u, v)
     }
 
     /// Whether a point in landscape pixels is on the sound toggle.

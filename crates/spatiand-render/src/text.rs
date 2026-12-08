@@ -255,6 +255,10 @@ pub struct TextRenderer {
     swash_cache: SwashCache,
     /// What text is set in from now: the room's own sans serif unless told otherwise.
     face: TextFace,
+    /// The machine's coloured emoji font, looked for once: see [`Self::render_emoji`].
+    emoji: Option<Option<String>>,
+    /// Set while an emoji is being set: its font asked for by name.
+    in_emoji: Option<String>,
 }
 
 impl TextRenderer {
@@ -263,6 +267,8 @@ impl TextRenderer {
             font_system: font_system(),
             swash_cache: SwashCache::new(),
             face: TextFace::default(),
+            emoji: None,
+            in_emoji: None,
         }
     }
 
@@ -348,6 +354,54 @@ impl TextRenderer {
         out
     }
 
+    /// The machine's own coloured emoji font, by its family's name: Apple's on a Mac, Noto's on
+    /// Linux and Android (there the one with bitmaps, the only one loaded: [`font_system`]).
+    fn emoji_family(&mut self) -> Option<String> {
+        if self.emoji.is_none() {
+            const KNOWN: [&str; 6] = ["Apple Color Emoji", "Noto Color Emoji", "Segoe UI Emoji", "Twemoji", "JoyPixels", "Twitter Color Emoji"];
+            let db = self.font_system.db();
+            let named = |name: &str| db.faces().any(|f| f.families.iter().any(|(n, _)| n == name));
+            let found = KNOWN.iter().find(|name| named(name)).map(|name| name.to_string()).or_else(|| {
+                db.faces().flat_map(|f| f.families.iter()).map(|(n, _)| n.clone()).find(|n| n.to_ascii_lowercase().contains("color emoji"))
+            });
+            self.emoji = Some(found);
+        }
+        self.emoji.clone().flatten()
+    }
+
+    /// As [`Self::render`], for an emoji: set in the machine's coloured emoji font, asked for
+    /// by name. Left to the usual search, a face is found first in whichever font has a plain
+    /// outline of it (DejaVu, Noto's symbols), and a keyboard of emoji came out part coloured
+    /// pictures and part line drawings, with a flag as its two letters (deepmagpie, 2026-12-08).
+    pub fn render_emoji(&mut self, text: &str, size_px: f32, max_width: u32) -> TextImage {
+        self.in_emoji = self.emoji_family();
+        let image = self.render_inner(text, size_px, max_width, [255; 4], false, TextAlign::Center);
+        self.in_emoji = None;
+        image
+    }
+
+    /// Whether `text` is set as one glyph that a font here has: an emoji this machine can draw.
+    /// One made of several joined (a family, a flag) that its emoji font does not have comes out
+    /// as its parts, and one no font has as the font's "no such character" box. Shaped only.
+    /// Asked of the machine's coloured emoji font, as [`Self::render_emoji`] draws with.
+    pub fn sets_as_one(&mut self, text: &str) -> bool {
+        let metrics = Metrics::new(16.0, 22.0);
+        let family = self.emoji_family();
+        let mut buffer = Buffer::new(&mut self.font_system, metrics);
+        let attrs = match &family {
+            Some(name) => Attrs::new().family(Family::Name(name)),
+            None => self.face.attrs(),
+        };
+        {
+            let mut b = buffer.borrow_with(&mut self.font_system);
+            b.set_size(None, None);
+            b.set_text(text, &attrs, Shaping::Advanced, Some(Align::Left));
+            b.shape_until_scroll(false);
+        }
+        let mut glyphs = buffer.layout_runs().flat_map(|run| run.glyphs.iter());
+        matches!((glyphs.next(), glyphs.next()), (Some(glyph), None) if glyph.glyph_id != 0)
+    }
+
     fn render_inner(
         &mut self,
         text: &str,
@@ -361,7 +415,11 @@ impl TextRenderer {
         // lines, and tight leading reads as cramped in a way it does not on a monitor.
         let metrics = Metrics::new(size_px, size_px * 1.4);
         let mut buffer = Buffer::new(&mut self.font_system, metrics);
-        let attrs = self.face.attrs();
+        let emoji = self.in_emoji.clone();
+        let attrs = match &emoji {
+            Some(name) => Attrs::new().family(Family::Name(name)),
+            None => self.face.attrs(),
+        };
         // The room's own symbols are shaped as a stand-in and painted where it lands, so they
         // are the same picture on every platform: see [`crate::symbols`].
         let stand_ins = crate::symbols::stand_ins(text);

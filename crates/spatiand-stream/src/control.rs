@@ -385,6 +385,11 @@ pub enum Input {
     FingerScroll { horizontal: f64, vertical: f64 },
     /// The finger has left the pad: the scroll carries on by its own momentum, as a touchpad's.
     ScrollStop,
+    /// A character typed that no key of the session's keyboard stands for: an emoji from its
+    /// on-screen keyboard, one character of it at a time. The one thing sent as what is typed
+    /// and not as a key, because there is no key; the host types it as its own system can. (At
+    /// the end, as above: a host older than this skips it.)
+    Text { character: char },
 }
 
 /// A session's event times, turned into this machine's with the gaps between them kept.

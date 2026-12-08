@@ -39,6 +39,14 @@ pub enum Role {
     /// Starts and stops dictation: what is said is typed (`docs/ai-integrations.md`). Sends
     /// nothing itself.
     Dictate,
+    /// Turns the keys into the emoji and back ([`EMOJI_KEY`] in the strip, `abc` among the emoji).
+    EmojiToggle,
+    /// An emoji: typed as the text it is ([`Keyboard::text_of`]), since no key code stands for one.
+    Emoji,
+    /// A tab above the emoji: 0 the ones used most, then Unicode's groups in its order.
+    EmojiGroup(u8),
+    /// The emoji before these (false) or after them (true).
+    EmojiTurn(bool),
 }
 
 /// Where dictation is, for the mic key to show.
@@ -162,6 +170,86 @@ pub const MIC_KEY: Key = Key {
     width: TOGGLE_UNITS as u8,
     role: Role::Dictate,
 };
+
+/// The emoji key: in the strip beside the mic key, to its left (the owner, 2026-12-08: "the
+/// area use the keyboard, so may be add button at the side of dictation button"). Its face is an
+/// emoji of the machine's own, as every emoji on the keyboard is.
+pub const EMOJI_KEY: Key = Key {
+    label: "\u{1F600}",
+    shifted: "\u{1F600}",
+    code: EMOJI_CODES - 1,
+    width: TOGGLE_UNITS as u8,
+    role: Role::EmojiToggle,
+};
+
+/// The codes the emoji's own keys are told apart by, none of them a key code that is ever sent:
+/// each emoji's is this plus its place in [`EMOJI`](crate::emoji_table::EMOJI), and the tabs and
+/// the bottom row's keys are below it.
+pub const EMOJI_CODES: u32 = 0x1_0000;
+
+/// How many emoji a row holds, and how many rows of them: each the size of a letter's key.
+pub const EMOJI_ACROSS: usize = (ROW_UNITS / UNIT as u16) as usize;
+pub const EMOJI_ROWS: usize = 3;
+const EMOJI_SHOWN: usize = EMOJI_ACROSS * EMOJI_ROWS;
+/// How many emoji the "used most" tab keeps: what it shows at once.
+const FREQUENT: usize = EMOJI_SHOWN;
+/// What every other emoji's count is worth after one more is typed: one used daily a month ago
+/// gives way to what is used now.
+const FADE: f32 = 0.97;
+
+/// Every emoji as a key.
+pub static EMOJI_KEYS: [Key; crate::emoji_table::EMOJI.len()] = {
+    let mut keys = [key("", "", 0); crate::emoji_table::EMOJI.len()];
+    let mut at = 0;
+    while at < keys.len() {
+        keys[at] = Key {
+            label: crate::emoji_table::EMOJI[at],
+            shifted: crate::emoji_table::EMOJI[at],
+            code: EMOJI_CODES + at as u32,
+            width: UNIT,
+            role: Role::Emoji,
+        };
+        at += 1;
+    }
+    keys
+};
+
+const fn tab(label: &'static str, group: u8) -> Key {
+    Key { label, shifted: label, code: EMOJI_CODES - 0x100 + group as u32, width: 6, role: Role::EmojiGroup(group) }
+}
+
+/// The tabs above the emoji: a clock for the ones used most, then one emoji of each of
+/// Unicode's groups. Each a single character every emoji font has had from the first.
+pub static EMOJI_TABS: [Key; 10] = [
+    tab("\u{1F552}", 0),
+    tab("\u{1F600}", 1),
+    tab("\u{1F44B}", 2),
+    tab("\u{1F43B}", 3),
+    tab("\u{1F354}", 4),
+    tab("\u{1F697}", 5),
+    tab("\u{26BD}", 6),
+    tab("\u{1F4A1}", 7),
+    tab("\u{1F523}", 8),
+    tab("\u{1F3C1}", 9),
+];
+
+/// The row under the emoji: back to the letters, the emoji before and after, and the keys that
+/// are wanted between emoji without going back for them.
+pub static EMOJI_BOTTOM: [Key; 6] = [
+    Key { label: "abc", shifted: "abc", code: EMOJI_CODES - 2, width: 8, role: Role::EmojiToggle },
+    Key { label: "←", shifted: "←", code: EMOJI_CODES - 4, width: 6, role: Role::EmojiTurn(false) },
+    wide("space", KEY_SPACE, 24),
+    Key { label: "→", shifted: "→", code: EMOJI_CODES - 3, width: 6, role: Role::EmojiTurn(true) },
+    wide("back", KEY_BACKSPACE, 8),
+    wide("enter", KEY_ENTER, 8),
+];
+
+/// Which emoji are on show: a tab ([`Role::EmojiGroup`]) and how many screens into it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EmojiPage {
+    pub group: usize,
+    pub page: usize,
+}
 
 /// The rows, top to bottom.
 pub const ROWS: &[&[Key]] = &[
@@ -362,7 +450,27 @@ pub fn face_fraction() -> (f64, f64) {
     (face_w / (face_w + border * 2.0), 1.0 / (1.0 + border * 2.0))
 }
 
-/// Every key with the cell it occupies: the rows', then the strip's.
+/// Where the emoji key sits: beside the mic key, to its left.
+pub fn emoji_rect() -> KeyRect {
+    let mic = mic_rect();
+    let w = EMOJI_KEY.width as f64 / ROW_UNITS as f64;
+    KeyRect { u: mic.u - mic.half_u - w * 0.5, v: mic.v, half_u: w * 0.5, half_v: mic.half_v }
+}
+
+/// One row's keys with their cells: `row` of `rows`, under the strip.
+fn row_cells(keys: impl Iterator<Item = &'static Key>, row: usize, out: &mut Vec<(&'static Key, KeyRect)>) {
+    let top = chrome_fraction();
+    let row_h = (1.0 - top) / ROWS.len() as f64;
+    let mut x = 0.0f64;
+    for k in keys {
+        let w = k.width as f64 / ROW_UNITS as f64;
+        out.push((k, KeyRect { u: x + w * 0.5, v: top + (row as f64 + 0.5) * row_h, half_u: w * 0.5, half_v: row_h * 0.5 }));
+        x += w;
+    }
+}
+
+/// Every key of the letters with the cell it occupies: the rows', then the strip's mic. What the
+/// Deck's own panel shows, which has no emoji; the room's keyboard is [`Keyboard::layout`].
 pub fn layout() -> Vec<(&'static Key, KeyRect)> {
     let rows = ROWS.len() as f64;
     let total = ROW_UNITS as f64;
@@ -432,6 +540,22 @@ pub struct Keyboard {
     pub click: bool,
     /// Dictation, as the mic key shows it. The compositor's to set: the keyboard only draws it.
     pub dictating: Dictating,
+    /// Whether there is an emoji key. Not on the Deck's own panel, which draws the letters alone.
+    pub emoji_key: bool,
+    /// The emoji on show in place of the letters, if they are.
+    pub emoji: Option<EmojiPage>,
+    /// Which emoji this machine's own font draws, by group, as places in
+    /// [`EMOJI`](crate::emoji_table::EMOJI): asked once, by whoever draws the keyboard, the first
+    /// time the emoji are shown ([`Keyboard::emoji_drawn`]). Until then, all of them.
+    pub drawable: std::sync::OnceLock<Vec<Vec<u16>>>,
+    /// The emoji typed most, with how much each counts, the most first. Kept between sessions
+    /// by the compositor ([`Keyboard::frequent`], [`Keyboard::set_frequent`]).
+    pub frequent_counts: Vec<(u16, f32)>,
+    /// What the "used most" tab shows: as it was when the tab was last come to, so that the
+    /// emoji do not change places under the pointer as they are typed.
+    pub frequent_shown: Vec<u16>,
+    /// Counts every change to what the emoji keys show, for whoever keeps a picture of the face.
+    pub emoji_stamp: u32,
 }
 
 impl Default for Keyboard {
@@ -444,21 +568,136 @@ impl Default for Keyboard {
             scale: 1.0,
             click: true,
             dictating: Dictating::Off,
+            emoji_key: true,
+            emoji: None,
+            drawable: std::sync::OnceLock::new(),
+            frequent_counts: Vec::new(),
+            frequent_shown: Vec::new(),
+            emoji_stamp: 0,
         }
     }
 }
 
 impl Keyboard {
+    /// Every key now on the face with the cell it occupies: the letters or the emoji, then the
+    /// strip's keys.
+    pub fn layout(&self) -> Vec<(&'static Key, KeyRect)> {
+        let mut out = match self.emoji {
+            None => {
+                let mut out = layout();
+                out.pop();
+                out
+            }
+            Some(at) => {
+                let mut out = Vec::new();
+                row_cells(EMOJI_TABS.iter(), 0, &mut out);
+                let shown = self.emoji_in(at.group);
+                for row in 0..EMOJI_ROWS {
+                    let from = at.page * EMOJI_SHOWN + row * EMOJI_ACROSS;
+                    row_cells(shown.iter().skip(from).take(EMOJI_ACROSS).map(|&e| &EMOJI_KEYS[e as usize]), 1 + row, &mut out);
+                }
+                row_cells(EMOJI_BOTTOM.iter(), 1 + EMOJI_ROWS, &mut out);
+                out
+            }
+        };
+        if self.emoji_key {
+            out.push((&EMOJI_KEY, emoji_rect()));
+        }
+        out.push((&MIC_KEY, mic_rect()));
+        out
+    }
+
+    /// The emoji a tab holds, as places in [`EMOJI`](crate::emoji_table::EMOJI): the ones used
+    /// most, or one of Unicode's groups -- those of them this machine draws.
+    pub fn emoji_in(&self, group: usize) -> Vec<u16> {
+        if group == 0 {
+            return self.frequent_shown.clone();
+        }
+        match self.drawable.get() {
+            Some(drawable) => drawable.get(group - 1).cloned().unwrap_or_default(),
+            None => crate::emoji_table::GROUPS.get(group - 1).map(|&(_, from, to)| (from as u16..to as u16).collect()).unwrap_or_default(),
+        }
+    }
+
+    /// Say which emoji this machine draws, once: `draws` is asked of each. Whoever draws the
+    /// keyboard calls this before the emoji are first drawn; the shell has no fonts of its own.
+    pub fn emoji_drawn(&self, mut draws: impl FnMut(&str) -> bool) {
+        self.drawable.get_or_init(|| {
+            crate::emoji_table::GROUPS
+                .iter()
+                .map(|&(_, from, to)| (from..to).filter(|&at| draws(crate::emoji_table::EMOJI[at])).map(|at| at as u16).collect())
+                .collect()
+        });
+    }
+
+    fn draws(&self, emoji: u16) -> bool {
+        self.drawable.get().is_none_or(|groups| groups.iter().any(|g| g.binary_search(&emoji).is_ok()))
+    }
+
+    fn show_frequent(&mut self) {
+        let shown: Vec<u16> = self.frequent_counts.iter().map(|&(e, _)| e).filter(|&e| self.draws(e)).take(FREQUENT).collect();
+        self.frequent_shown = shown;
+    }
+
+    /// The emoji typed most, the most first, each with how much it counts: for keeping.
+    pub fn frequent(&self) -> Vec<(String, f32)> {
+        self.frequent_counts.iter().map(|&(e, count)| (crate::emoji_table::EMOJI[e as usize].to_string(), count)).collect()
+    }
+
+    /// The emoji typed most, as kept from a session before. What is no longer an emoji offered
+    /// is let go of.
+    pub fn set_frequent(&mut self, kept: &[(String, f32)]) {
+        self.frequent_counts = kept
+            .iter()
+            .filter_map(|(emoji, count)| Some((crate::emoji_table::EMOJI.iter().position(|e| e == emoji)? as u16, *count)))
+            .filter(|(_, count)| count.is_finite() && *count > 0.0)
+            .collect();
+        self.frequent_counts.sort_by(|a, b| b.1.total_cmp(&a.1));
+        self.show_frequent();
+        self.emoji_stamp = self.emoji_stamp.wrapping_add(1);
+    }
+
+    fn used(&mut self, emoji: u16) {
+        for (_, count) in &mut self.frequent_counts {
+            *count *= FADE;
+        }
+        match self.frequent_counts.iter_mut().find(|(e, _)| *e == emoji) {
+            Some((_, count)) => *count += 1.0,
+            None => self.frequent_counts.push((emoji, 1.0)),
+        }
+        self.frequent_counts.sort_by(|a, b| b.1.total_cmp(&a.1));
+        // Twice what is shown is kept, so that one just out of sight can come back.
+        self.frequent_counts.truncate(FREQUENT * 2);
+    }
+
+    /// How many screens of emoji a tab has; one at least, though it be empty.
+    fn emoji_pages(&self, group: usize) -> usize {
+        self.emoji_in(group).len().div_ceil(EMOJI_SHOWN).max(1)
+    }
+
+    /// The text a key types that no key code stands for: an emoji's own. `None` for every other key.
+    pub fn text_of(&self, k: &Key) -> Option<&'static str> {
+        (k.role == Role::Emoji).then_some(k.label)
+    }
+
     /// Which key is at a point on the **face**, in 0..1 face coordinates.
     pub fn key_at(&self, u: f64, v: f64) -> Option<&'static Key> {
         if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
             return None;
         }
-        // The strip above the keys has one key, the mic at its right end. The rest of it is
-        // not a key, which is why `target_at` asks about the toggle before it asks about this.
+        // The strip above the keys has two keys, the emoji key and the mic at its right end.
+        // The rest of it is not a key, which is why `target_at` asks about the toggle before
+        // it asks about this.
         let top = chrome_fraction();
         if v < top {
+            if self.emoji_key && emoji_rect().contains(u, v) {
+                return Some(&EMOJI_KEY);
+            }
             return mic_rect().contains(u, v).then_some(&MIC_KEY);
+        }
+        if self.emoji.is_some() {
+            // Where a screen of emoji ends short of its rows there is no key.
+            return self.layout().into_iter().find(|(_, cell)| cell.contains(u, v)).map(|(k, _)| k);
         }
         let v = (v - top) / (1.0 - top);
         let rows = ROWS.len();
@@ -511,6 +750,57 @@ impl Keyboard {
                 alt: self.alt,
             }),
             Role::Dictate => None,
+            Role::EmojiToggle => {
+                self.emoji = match self.emoji {
+                    Some(_) => None,
+                    None => {
+                        // A latch is the letters': not carried into the emoji and back out.
+                        (self.shift, self.ctrl, self.alt) = (false, false, false);
+                        self.show_frequent();
+                        // The ones used most first, once there are any.
+                        Some(EmojiPage { group: if self.frequent_shown.is_empty() { 1 } else { 0 }, page: 0 })
+                    }
+                };
+                self.emoji_stamp = self.emoji_stamp.wrapping_add(1);
+                None
+            }
+            Role::EmojiGroup(group) => {
+                if group == 0 {
+                    self.show_frequent();
+                }
+                self.emoji = Some(EmojiPage { group: group as usize, page: 0 });
+                self.emoji_stamp = self.emoji_stamp.wrapping_add(1);
+                None
+            }
+            Role::EmojiTurn(on) => {
+                if let Some(at) = self.emoji {
+                    let groups = EMOJI_TABS.len();
+                    // Past a tab's last screen is the next tab's first, and back likewise.
+                    let next = if on && at.page + 1 < self.emoji_pages(at.group) {
+                        EmojiPage { group: at.group, page: at.page + 1 }
+                    } else if on {
+                        EmojiPage { group: (at.group + 1) % groups, page: 0 }
+                    } else if at.page > 0 {
+                        EmojiPage { group: at.group, page: at.page - 1 }
+                    } else {
+                        let group = (at.group + groups - 1) % groups;
+                        if group == 0 {
+                            self.show_frequent();
+                        }
+                        EmojiPage { group, page: self.emoji_pages(group) - 1 }
+                    };
+                    if next.group == 0 && at.group != 0 {
+                        self.show_frequent();
+                    }
+                    self.emoji = Some(next);
+                    self.emoji_stamp = self.emoji_stamp.wrapping_add(1);
+                }
+                None
+            }
+            Role::Emoji => {
+                self.used((k.code - EMOJI_CODES) as u16);
+                None
+            }
         }
     }
 
@@ -530,7 +820,9 @@ impl Keyboard {
             Role::Modifier(Modifier::Ctrl) => self.ctrl,
             Role::Modifier(Modifier::Alt) => self.alt,
             Role::Dictate => self.dictating != Dictating::Off,
-            Role::Normal => false,
+            Role::EmojiToggle => self.emoji.is_some() && k.code == EMOJI_KEY.code,
+            Role::EmojiGroup(group) => self.emoji.is_some_and(|at| at.group == group as usize),
+            Role::Normal | Role::Emoji | Role::EmojiTurn(_) => false,
         }
     }
 
@@ -602,6 +894,123 @@ mod tests {
         assert!(!kb.is_latched(mic));
         kb.dictating = Dictating::Listening;
         assert!(kb.is_latched(mic));
+    }
+
+    fn press_named(kb: &mut Keyboard, label: &str) -> &'static Key {
+        let (key, _) = kb.layout().into_iter().find(|(k, _)| k.label == label).unwrap_or_else(|| panic!("no key {label}"));
+        assert_eq!(kb.press(key), None);
+        kb.after_press(key);
+        key
+    }
+
+    #[test]
+    fn the_emoji_key_turns_the_keys_into_emoji_and_back() {
+        let mut kb = Keyboard::default();
+        let emoji = emoji_rect();
+        // Beside the mic, to its left, in the strip; and not on a keyboard that has none.
+        assert_eq!(kb.key_at(emoji.u, emoji.v).unwrap().role, Role::EmojiToggle);
+        assert!(emoji.u + emoji.half_u <= mic_rect().u - mic_rect().half_u + 1e-9);
+        assert_eq!(Keyboard { emoji_key: false, ..Default::default() }.key_at(emoji.u, emoji.v), None);
+        assert!(layout().iter().all(|(k, _)| k.role != Role::EmojiToggle), "the panel's letters have no emoji key");
+
+        kb.shift = true;
+        let stamp = kb.emoji_stamp;
+        press_named(&mut kb, EMOJI_KEY.label);
+        // Nothing used yet: the first of Unicode's groups, and no latch carried in.
+        assert_eq!(kb.emoji, Some(EmojiPage { group: 1, page: 0 }));
+        assert!(!kb.shift && kb.emoji_stamp != stamp);
+        assert!(kb.is_latched(&EMOJI_KEY) && kb.is_latched(&EMOJI_TABS[1]) && !kb.is_latched(&EMOJI_TABS[0]));
+        // Every row of the emoji is as wide as the face, as the letters' rows are.
+        assert_eq!(EMOJI_TABS.iter().map(|k| k.width as u16).sum::<u16>(), ROW_UNITS);
+        assert_eq!(EMOJI_BOTTOM.iter().map(|k| k.width as u16).sum::<u16>(), ROW_UNITS);
+        assert_eq!(EMOJI_ACROSS as u16 * UNIT as u16, ROW_UNITS);
+        // The first emoji is under the tabs at the left; the mic is still where it was.
+        let first_row = chrome_fraction() + (1.0 - chrome_fraction()) * 0.3;
+        let grinning = kb.key_at(0.01, first_row).unwrap();
+        assert_eq!((grinning.label, kb.text_of(grinning)), ("\u{1F600}", Some("\u{1F600}")));
+        assert_eq!(kb.key_at(0.99, 0.01).unwrap().role, Role::Dictate);
+        assert_eq!(kb.key_at(0.01, 0.99).unwrap().label, "abc");
+        // No two keys on show share a code, which is what a raised cap is told apart by.
+        let mut codes: Vec<u32> = kb.layout().iter().map(|(k, _)| k.code).collect();
+        codes.sort_unstable();
+        assert!(codes.windows(2).all(|w| w[0] != w[1]));
+        // `abc` is the way back, and the letters are the letters again.
+        press_named(&mut kb, "abc");
+        assert_eq!(kb.emoji, None);
+        assert_eq!(kb.key_at(0.01, 0.99).unwrap().label, "ctrl");
+        assert_eq!(kb.text_of(kb.key_at(0.01, 0.52).unwrap()), None);
+    }
+
+    #[test]
+    fn the_emoji_turn_through_every_group_and_round_again() {
+        let mut kb = Keyboard::default();
+        press_named(&mut kb, EMOJI_KEY.label);
+        // Forward through every screen of every tab, back to where it began: every emoji seen once.
+        let mut seen = std::collections::HashSet::new();
+        let mut turns = 0;
+        loop {
+            for (key, _) in kb.layout() {
+                if key.role == Role::Emoji {
+                    assert!(seen.insert(key.code), "{} shown twice", key.label);
+                }
+            }
+            press_named(&mut kb, "→");
+            turns += 1;
+            assert!(turns < 200);
+            if kb.emoji == Some(EmojiPage { group: 1, page: 0 }) {
+                break;
+            }
+        }
+        assert_eq!(seen.len(), crate::emoji_table::EMOJI.len());
+        // And one back from the first is the last tab's last screen; with nothing used yet the
+        // tab before the first group is empty, and has its one screen all the same.
+        press_named(&mut kb, "←");
+        assert_eq!(kb.emoji, Some(EmojiPage { group: 0, page: 0 }));
+        press_named(&mut kb, "←");
+        assert_eq!(kb.emoji.unwrap().group, EMOJI_TABS.len() - 1);
+        assert!(kb.emoji.unwrap().page > 0);
+    }
+
+    #[test]
+    fn only_the_emoji_this_machine_draws_are_shown() {
+        let mut kb = Keyboard::default();
+        // A machine whose font has no flags and nothing joined from several.
+        kb.emoji_drawn(|emoji| emoji.chars().count() == 1);
+        press_named(&mut kb, EMOJI_KEY.label);
+        press_named(&mut kb, EMOJI_TABS[9].label);
+        assert!(kb.layout().iter().filter(|(k, _)| k.role == Role::Emoji).all(|(k, _)| k.label.chars().count() == 1));
+        // Asked once: a second answer changes nothing.
+        kb.emoji_drawn(|_| true);
+        assert!(kb.emoji_in(9).len() < 20, "{}", kb.emoji_in(9).len());
+    }
+
+    #[test]
+    fn the_emoji_used_most_come_first_and_are_kept() {
+        let mut kb = Keyboard::default();
+        press_named(&mut kb, EMOJI_KEY.label);
+        let (joy, heart) = ("\u{1F602}", "\u{1F970}");
+        press_named(&mut kb, heart);
+        press_named(&mut kb, joy);
+        press_named(&mut kb, joy);
+        // On its own tab, the most used first -- and they stay put while more are typed there.
+        press_named(&mut kb, EMOJI_TABS[0].label);
+        let shown = |kb: &Keyboard| kb.layout().into_iter().filter(|(k, _)| k.role == Role::Emoji).map(|(k, _)| k.label).collect::<Vec<_>>();
+        assert_eq!(shown(&kb), [joy, heart]);
+        for _ in 0..3 {
+            press_named(&mut kb, heart);
+        }
+        assert_eq!(shown(&kb), [joy, heart]);
+        press_named(&mut kb, EMOJI_TABS[0].label);
+        assert_eq!(shown(&kb), [heart, joy]);
+        // Kept, and given to the next session's keyboard, which opens on them.
+        let kept = kb.frequent();
+        assert_eq!(kept.iter().map(|(e, _)| e.as_str()).collect::<Vec<_>>(), [heart, joy]);
+        let mut next = Keyboard::default();
+        next.set_frequent(&kept);
+        next.set_frequent(&[kept[0].clone(), kept[1].clone(), ("not an emoji".into(), 9.0), (joy.into(), f32::NAN)]);
+        press_named(&mut next, EMOJI_KEY.label);
+        assert_eq!(next.emoji, Some(EmojiPage { group: 0, page: 0 }));
+        assert_eq!(shown(&next), [heart, joy]);
     }
 
     #[test]

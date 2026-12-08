@@ -1173,8 +1173,17 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Client {
                 key,
                 state: pressed,
                 time,
-                ..
+                serial,
             } => {
+                // A character with no key of its own, which the room typed on a spare one
+                // (`crate::typed_text`): passed on as the character, the key itself not at all --
+                // its code means nothing to a host, a Mac or a phone.
+                if let Some((character, press)) = crate::typed_text::character(serial) {
+                    if let (true, Some(id)) = (press, state.keyboard_on) {
+                        state.told(id, Input::Text { character }, Some(time));
+                    }
+                    return;
+                }
                 if let Some(id) = state.keyboard_on {
                     let pressed = matches!(
                         pressed,

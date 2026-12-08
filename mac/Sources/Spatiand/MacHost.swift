@@ -1172,6 +1172,13 @@ final class MacHost {
                 if again, info.display == nil { MacInput.bringForward(info, at: point, others: others) }
                 MacInput.pad.moved(at: point, window: info.windowID)
             }
+        case "Text":
+            // A character the session's keyboard has no key for (an emoji from its on-screen
+            // keyboard): typed as Unicode, as SpatiKey's typing is, into what has the Mac's keys
+            // -- which the session's focus has made this window.
+            guard let character = fields["character"] as? String, !character.isEmpty,
+                  let source = CGEventSource(stateID: .hidSystemState) else { return }
+            MacInput.real.async { SpatiKeyTyping.post(text: character, source: source) }
         case "Key":
             guard let code = (fields["code"] as? NSNumber)?.uint32Value, let down = fields["pressed"] as? Bool else { return }
             if down { held.insert(code) } else { held.remove(code) }

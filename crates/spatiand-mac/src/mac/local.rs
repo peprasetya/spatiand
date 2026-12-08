@@ -300,6 +300,13 @@ fn run(stream: std::os::unix::net::UnixStream, inbox: Receiver<Command>) {
                         ffi::tell_window(Asked::WindowScroll, window, horizontal, vertical, 0.0)
                     }
                     Input::ScrollStop => {}
+                    Input::Text { character } => {
+                        // As SpatiKey types into a window of this Mac's: the character itself,
+                        // as Unicode, while that window has the Mac's keys. (Number 0: nobody
+                        // waits for the answer.)
+                        let text = serde_json::json!({ "window": window, "steps": [{ "text": character.to_string() }] }).to_string();
+                        ffi::call_text(Asked::TypeText, 0, 0.0, 0.0, 0.0, &text)
+                    }
                     Input::Key { code, pressed } => {
                         // As the Mac's own key code, which is what the app posts.
                         let mac = super::keycodes::mac_of(code).map(|m| m as f64).unwrap_or(-1.0);
