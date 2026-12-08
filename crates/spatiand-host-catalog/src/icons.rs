@@ -243,7 +243,7 @@ fn render_svg(path: &Path) -> Result<image::RgbaImage, String> {
 }
 
 fn render_svg_data(data: &[u8], what: &str) -> Result<image::RgbaImage, String> {
-    let tree = resvg::usvg::Tree::from_data(data, &resvg::usvg::Options::default())
+    let tree = resvg::usvg::Tree::from_data(data, &resvg::usvg::Options::default(), &resvg::usvg::Resolvers::default())
         .map_err(|e| format!("{what}: {e}"))?;
     let size = tree.size();
     let scale = SIZE as f32 / size.width().max(size.height());

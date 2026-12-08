@@ -65,8 +65,8 @@ thiserror = "2"
 libc = "0.2"
 x11rb = "0.13"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
-resvg = "0.50"
-usvg = "0.50"
+resvg = "0.51"
+usvg = "0.51"
 tiny-skia = "0.12"
 
 # The Deck's features less what needs the Deck: no scanout, GBM, libinput, logind or winit.

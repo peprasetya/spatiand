@@ -25,7 +25,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 # FSEvents on the Mac, behind one interface.
 notify = "9"
 # Applications' icons, which are SVG as often as not on Linux.
-resvg = "0.50"
+resvg = "0.51"
 
 # Windows made up for the tests of how tabs go between them (`WindowId::numbered`), and a storage
 # service of a test's making (`Storage::at`).

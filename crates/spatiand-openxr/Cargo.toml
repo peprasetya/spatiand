@@ -11,7 +11,7 @@ description = "An OpenXR runtime for Spatiand: the loader finds it, and its fram
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-openxr-sys = "0.14"
+openxr-sys = "0.15"
 libc = "0.2"
 log = { workspace = true }
 glam = { workspace = true }
@@ -21,4 +21,4 @@ wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
 
 [build-dependencies]
-naga = { version = "30", features = ["glsl-in", "spv-out"] }
+naga = { version = "31", features = ["glsl-in", "spv-out"] }

@@ -622,29 +622,32 @@ fn settle_families(db: &mut resvg::usvg::fontdb::Database) {
 /// How a drawing is read: with the machine's fonts, and the pictures it names from its own
 /// folder -- `folder`, or none if it has none -- or below it, and nowhere else (usvg would read
 /// any file it named, from where SpatiLoupe was started if the name was relative).
-fn drawing_options(folder: Option<&Path>) -> resvg::usvg::Options<'static> {
+/// (usvg 0.51 keeps what finds fonts and pictures beside the options, in `Resolvers`.)
+fn drawing_options(folder: Option<&Path>) -> (resvg::usvg::Options, resvg::usvg::Resolvers<'static>) {
+    static FONT: std::sync::OnceLock<resvg::usvg::FontdbResolver> = std::sync::OnceLock::new();
     let own = folder.map(|f| if f.as_os_str().is_empty() { Path::new(".") } else { f }).and_then(|f| f.canonicalize().ok());
-    let mut options = resvg::usvg::Options { resources_dir: own.clone(), fontdb: fonts(), ..Default::default() };
+    let options = resvg::usvg::Options { resources_dir: own.clone(), ..Default::default() };
+    let mut resolvers = resvg::usvg::Resolvers { font: FONT.get_or_init(|| resvg::usvg::FontdbResolver::new(fonts)), ..Default::default() };
     let read = resvg::usvg::ImageHrefResolver::default_string_resolver();
-    options.image_href_resolver.resolve_string = Box::new(move |href: &str, options: &resvg::usvg::Options| {
+    resolvers.image_href.resolve_string = Box::new(move |href: &str, options: &resvg::usvg::Options, resolvers: &resvg::usvg::Resolvers| {
         let own = own.as_ref()?;
         let at = own.join(href).canonicalize().ok().filter(|at| at.starts_with(own) && at.is_file());
         match at {
-            Some(at) => read(at.to_str()?, options),
+            Some(at) => read(at.to_str()?, options, resolvers),
             None => {
                 log::warn!("a drawing names {href}, which is not a picture in its folder: left out");
                 None
             }
         }
     });
-    options
+    (options, resolvers)
 }
 
 /// An SVG, drawn so its longer side is `largest`, or its own size if that is smaller and it
 /// has one worth keeping. `folder` is where the pictures it names are.
 fn drawn(bytes: &[u8], largest: u32, folder: Option<&Path>) -> Result<Picture, String> {
-    let options = drawing_options(folder);
-    let tree = resvg::usvg::Tree::from_data(bytes, &options).map_err(|e| e.to_string())?;
+    let (options, resolvers) = drawing_options(folder);
+    let tree = resvg::usvg::Tree::from_data(bytes, &options, &resolvers).map_err(|e| e.to_string())?;
     let size = tree.size();
     let longest = size.width().max(size.height()).max(1.0);
     // Drawn generously: a drawing is as sharp as it is drawn, and it is drawn once.

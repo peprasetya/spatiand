@@ -22,7 +22,10 @@ env_logger.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # The same client the Vibrefy crate uses, for Jellyfin, Emby and DLNA.
-ureq = { version = "3", features = ["json"] }
+# ureq without its own choice of TLS crypto: since 3.6 that is aws-lc-rs, a C library built with
+# cmake. Every agent is given ring, the crypto the rest of Spatiand has (spatiand-stream), by name.
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip", "json"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 # Posters, as servers send them.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 # What a DLNA server says is XML.

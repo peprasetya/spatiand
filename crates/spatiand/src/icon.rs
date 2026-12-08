@@ -45,9 +45,11 @@ fn load_svg(path: &Path, size: u32) -> Option<TextImage> {
     let mut options = usvg::Options::default();
     // Some icons reference their own directory for embedded images.
     options.resources_dir = path.parent().map(|p| p.to_path_buf());
-    options.fontdb = fonts();
+    // (usvg 0.51: fonts are found through a resolver beside the options, no longer inside them.)
+    static FONT: OnceLock<usvg::FontdbResolver> = OnceLock::new();
+    let resolvers = usvg::Resolvers { font: FONT.get_or_init(|| usvg::FontdbResolver::new(fonts)), ..Default::default() };
 
-    let tree = usvg::Tree::from_data(&data, &options).ok()?;
+    let tree = usvg::Tree::from_data(&data, &options, &resolvers).ok()?;
     let tree_size = tree.size();
     if tree_size.width() <= 0.0 || tree_size.height() <= 0.0 {
         return None;

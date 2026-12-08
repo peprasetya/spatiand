@@ -418,6 +418,8 @@ impl Remote {
         }
         let headers = headers(options)?;
         let agent: ureq::Agent = ureq::Agent::config_builder()
+            // ring, by name: see Cargo.toml.
+            .tls_config(ureq::tls::TlsConfig::builder().unversioned_rustls_crypto_provider(std::sync::Arc::new(rustls::crypto::ring::default_provider())).build())
             .timeout_connect(Some(Duration::from_secs(10)))
             // Each read of the socket (ureq 2's `timeout_read`), never the whole answer: a film's
             // stretch is many megabytes over a slow line.

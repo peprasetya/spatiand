@@ -17,8 +17,8 @@
 # `configh_data`, and run generate-parser.sh. New layouts: change XKB_DATA and XKB_DATA_SHA, and
 # MainActivity.java's XKB_VERSION, so the phone unpacks them again.
 
-XKB_VERSION=1.13.2   # 2026-05-30
-XKB_SHA=acc4d5f7c3cbba5f9f8d08d8bdbeede84ecede46792f47929aa9321873385528
+XKB_VERSION=1.13.3   # 2026-12-07
+XKB_SHA=b50339154ec5351fe985cfa874cd3367e1e656b2688a1f23f3ed856fbb94d6f2
 XKB_URL=https://github.com/xkbcommon/libxkbcommon/archive/refs/tags/xkbcommon-$XKB_VERSION.tar.gz
 # The layouts are Debian's xkb-data, taken out of the package, because xkeyboard-config's own
 # release needs a Python build step to produce the rules files.

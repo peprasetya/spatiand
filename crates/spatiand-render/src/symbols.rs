@@ -98,7 +98,7 @@ impl Symbol {
     /// pixel, row by row. `None` only if the outline could not be drawn at all.
     pub fn coverage(self, size: u32) -> Option<Vec<u8>> {
         let size = size.max(1);
-        let tree = usvg::Tree::from_str(self.svg(), &usvg::Options::default()).ok()?;
+        let tree = usvg::Tree::from_str(self.svg(), &usvg::Options::default(), &usvg::Resolvers::default()).ok()?;
         let mut pixmap = tiny_skia::Pixmap::new(size, size)?;
         let scale = size as f32 / 24.0;
         resvg::render(

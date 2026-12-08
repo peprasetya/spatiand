@@ -154,6 +154,8 @@ impl VibrefyClient {
             base_url,
             host,
             agent: ureq::Agent::config_builder()
+                // ring, by name: see Cargo.toml.
+                .tls_config(ureq::tls::TlsConfig::builder().unversioned_rustls_crypto_provider(std::sync::Arc::new(rustls::crypto::ring::default_provider())).build())
                 .timeout_connect(Some(Duration::from_secs(10)))
                 // Each read of the socket, not the whole answer: ureq 2's `timeout_read`.
                 .timeout_per_read(Some(Duration::from_secs(30)))

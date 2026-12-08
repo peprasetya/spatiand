@@ -493,6 +493,10 @@ mod tests {
         std::fs::write(dir_a.join("apps/some/thing.json"), b"precious").unwrap();
         converse(&mut a, &mut b);
         assert!(dir_b.join("apps/some/thing.json").exists());
+        // A deletion is timed to the millisecond it is noticed in, and at the very millisecond
+        // the file was written the file is the newer of the two: as fast as this test runs
+        // on a warm machine, which failed it about every other run.
+        std::thread::sleep(std::time::Duration::from_millis(3));
         std::fs::remove_file(dir_a.join("apps/some/thing.json")).unwrap();
         converse(&mut a, &mut b);
         assert!(!dir_b.join("apps/some/thing.json").exists());

@@ -316,6 +316,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("socket");
         let listener = UnixListener::bind(&path).unwrap();
+        // The user's alone, as the service makes its own, whatever this shell's umask is.
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
         let server = std::thread::spawn(move || {
             let mut accepted = 0;
             for stream in listener.incoming().take(2) {
@@ -356,6 +358,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("socket");
         let listener = UnixListener::bind(&path).unwrap();
+        // The user's alone, as the service makes its own, whatever this shell's umask is.
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
         let made = std::sync::Arc::new(AtomicUsize::new(0));
         let count = made.clone();
         std::thread::spawn(move || {

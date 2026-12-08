@@ -90,7 +90,7 @@ pub fn picture_file(path: &Path, size: u32) -> Option<(u32, u32, Vec<u8>)> {
     let ending = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     if ending == "svg" || ending == "svgz" {
         let data = std::fs::read(path).ok()?;
-        let tree = resvg::usvg::Tree::from_data(&data, &resvg::usvg::Options::default()).ok()?;
+        let tree = resvg::usvg::Tree::from_data(&data, &resvg::usvg::Options::default(), &resvg::usvg::Resolvers::default()).ok()?;
         let (w, h) = (tree.size().width(), tree.size().height());
         let scale = size as f32 / w.max(h).max(1.0);
         let mut pixmap = resvg::tiny_skia::Pixmap::new(size, size)?;

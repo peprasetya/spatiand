@@ -31,6 +31,8 @@ use spatiand_media::VideoLayout;
 /// five); ureq 3 left to itself follows ten.
 fn agent(connect: Duration, read: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
+        // ring, by name: see Cargo.toml.
+        .tls_config(ureq::tls::TlsConfig::builder().unversioned_rustls_crypto_provider(std::sync::Arc::new(rustls::crypto::ring::default_provider())).build())
         .timeout_connect(Some(connect))
         .timeout_per_read(Some(read))
         .max_redirects(4)

@@ -51,8 +51,8 @@ libc = "0.2"
 # module is shared.
 x11rb = "0.13"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
-resvg = "0.50"
-usvg = "0.50"
+resvg = "0.51"
+usvg = "0.51"
 tiny-skia = "0.12"
 
 # What only this library needs: the JNI calls, and Android's windows and buffers.
