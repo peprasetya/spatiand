@@ -265,7 +265,12 @@ final class RoomWindows {
             insideLock.unlock()
             guard let info else { return }
             let scale = NSScreen.main?.backingScaleFactor ?? 2
-            MacWindows.resize(info, toPoints: CGSize(width: width / scale, height: height / scale))
+            let size = CGSize(width: width / scale, height: height / scale)
+            // On a screen that is in the room it is the wearer's to put and size as on any Mac.
+            // Anywhere else it is given as near as the pointer can then use all of:
+            // `MacWindows.keepWithinReach`.
+            if queue.sync(execute: { onScreenInRoom(info) }) { MacWindows.resize(info, toPoints: size) }
+            else { MacWindows.keepWithinReach(info, wanted: size, besides: Room.shared.screen.display) }
         }
     }
 
@@ -443,6 +448,16 @@ final class RoomWindows {
                     } else {
                         print("windows: the Mac brought \(entry.info.app) \u{201C}\(entry.info.title)\u{201D} to the front; it comes out")
                         sp_window_show(id)
+                    }
+                }
+                // **Every window on show is kept where the pointer can use all of it**
+                // (`MacWindows.keepWithinReach`): one may have been put or sized past its screen's
+                // edge or under the Dock by its application, by macOS as the screens changed, or
+                // on the screen before it came into the room. Not while a button is down in one,
+                // nor one on a screen that is in the room, where it is the wearer's to put.
+                if down.isEmpty {
+                    for entry in entries.values where entry.capture != nil && entry.info.display == nil && !onScreenInRoom(entry.info) {
+                        MacWindows.keepWithinReach(entry.info, besides: glasses)
                     }
                 }
                 macFront = front

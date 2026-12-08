@@ -47,31 +47,94 @@ enum MacWindows {
         return false
     }
 
-    /// A window reaching past the screens is slid back onto them. It stays where it was when the
-    /// display it was on goes, as the glasses' does when unplugged: its picture and keys still come
-    /// and go, and the real pointer, which clicks and scrolls need, cannot reach the part outside.
-    /// Whether it moved.
+    /// The part of a display a window can be used on, in the screen's own (top-left) points: below
+    /// the menu bar and clear of the Dock, wherever the Dock is.
+    static func usable(_ display: CGDirectDisplayID) -> CGRect {
+        let bounds = CGDisplayBounds(display)
+        guard let primary = NSScreen.screens.first,
+              let screen = NSScreen.screens.first(where: { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == display }) else { return bounds }
+        let visible = screen.visibleFrame
+        let part = CGRect(x: visible.minX, y: primary.frame.height - visible.maxY, width: visible.width, height: visible.height).intersection(bounds)
+        return part.isNull || part.width < 200 || part.height < 200 ? bounds : part
+    }
+
+    /// **A window used from somewhere else is kept where the Mac's real pointer can use all of
+    /// it**: wholly on one screen, below the menu bar and clear of the Dock, and no larger than
+    /// that. Its picture and its keys come and go wherever it is, but a click or a scroll is the
+    /// real pointer's, which cannot go past a screen's edge and under the Dock presses the Dock.
+    /// The owner, 2026-12-08: a window resized in the room reached past the virtual screen with
+    /// its text field in the part outside, which "can't be click and not interactive, until i open
+    /// the virtual screen move" it; and "should not pass the app bar at the bottom ... and also then
+    /// there is maximum resize of the mac app".
+    ///
+    /// `wanted` is a size asked for (a drag by the window's corner): given as near as fits. The
+    /// window is slid as little as will do; one that will not be made small enough keeps its top
+    /// left on the screen. `besides` is the glasses' display, which is no place for a window. One
+    /// that fills its screen by its own choice (full screen) is left alone. Whether anything was done.
+    private static let leftLock = NSLock()
+    private static var leftAsItIs: [CGWindowID: CGRect] = [:]
+
     @discardableResult
-    static func bringOntoScreen(_ info: MacWindowInfo, frame: CGRect) -> Bool {
+    static func keepWithinReach(_ info: MacWindowInfo, wanted: CGSize? = nil, besides glasses: CGDirectDisplayID? = nil) -> Bool {
+        guard info.display == nil, let frame = bounds(info.windowID), frame.width > 0, frame.height > 0 else {
+            if let wanted { return resize(info, toPoints: wanted) }
+            return false
+        }
         var count: UInt32 = 0
-        var displays = [CGDirectDisplayID](repeating: 0, count: 16)
-        guard CGGetActiveDisplayList(16, &displays, &count) == .success, count > 0, frame.width > 0 else { return false }
-        let screens = displays.prefix(Int(count)).map { CGDisplayBounds($0) }
-        func shown(_ screen: CGRect) -> CGFloat {
-            let part = screen.intersection(frame)
+        var ids = [CGDirectDisplayID](repeating: 0, count: 16)
+        guard CGGetActiveDisplayList(16, &ids, &count) == .success else { return false }
+        let displays = ids.prefix(Int(count)).filter { $0 != glasses }
+        func shown(_ display: CGDirectDisplayID) -> CGFloat {
+            let part = CGDisplayBounds(display).intersection(frame)
             return part.isNull ? 0 : part.width * part.height
         }
-        guard screens.map(shown).reduce(0, +) < frame.width * frame.height * 0.99 else { return false }
-        let screen = screens.max { shown($0) < shown($1) } ?? CGDisplayBounds(CGMainDisplayID())
-        // Slid as little as fits; one taller or wider than the screen keeps its top left there.
-        var origin = CGPoint(x: min(max(frame.minX, screen.minX), max(screen.minX, screen.maxX - frame.width)),
-                             y: min(max(frame.minY, screen.minY), max(screen.minY, screen.maxY - frame.height)))
-        // macOS holds windows below the menu bar, which this does not know the height of.
-        guard abs(origin.x - frame.minX) > 2 || abs(origin.y - frame.minY) > 40, let window = axWindow(info) else { return false }
-        if abs(origin.y - frame.minY) <= 40 { origin.y = frame.minY }
-        guard let value = AXValueCreate(.cgPoint, &origin) else { return false }
-        print("host: \(info.app) reached past the screens at \(Int(frame.minX)),\(Int(frame.minY)): brought back")
-        return AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, value) == .success
+        // The screen most of it is on; on none, the main one (or what there is besides the glasses).
+        guard let display = displays.max(by: { shown($0) < shown($1) }).flatMap({ shown($0) > 0 ? $0 : nil })
+                ?? (displays.contains(CGMainDisplayID()) ? CGMainDisplayID() : displays.first) else { return false }
+        let room = usable(display)
+        func placed(_ size: CGSize) -> CGRect {
+            let size = CGSize(width: min(size.width, room.width), height: min(size.height, room.height))
+            return CGRect(x: min(max(frame.minX, room.minX), room.maxX - size.width), y: min(max(frame.minY, room.minY), room.maxY - size.height),
+                          width: size.width, height: size.height)
+        }
+        // One that would not be moved or made smaller is not asked again until it is somewhere else.
+        leftLock.lock()
+        let left = leftAsItIs[info.windowID]
+        leftLock.unlock()
+        if wanted == nil, left == frame { return false }
+        let to = placed(wanted ?? frame.size)
+        let moves = abs(to.minX - frame.minX) > 2 || abs(to.minY - frame.minY) > 2
+        let sizes = abs(to.width - frame.width) > 2 || abs(to.height - frame.height) > 2
+        guard moves || sizes, let window = axWindow(info) else { return false }
+        var full: CFTypeRef?
+        if AXUIElementCopyAttributeValue(window, "AXFullScreen" as CFString, &full) == .success, (full as? Bool) == true { return false }
+        func put(_ point: CGPoint) -> Bool {
+            var point = point
+            guard let value = AXValueCreate(.cgPoint, &point) else { return false }
+            return AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, value) == .success
+        }
+        var done = false
+        // Moved before it is made larger, so that there is room for the size where it then is.
+        if moves { done = put(to.origin) || done }
+        if sizes {
+            var size = to.size
+            if let value = AXValueCreate(.cgSize, &size) { done = AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, value) == .success || done }
+            // A window has limits of its own: placed again by the size it took.
+            var v: CFTypeRef?
+            var took = CGSize.zero
+            if AXUIElementCopyAttributeValue(window, kAXSizeAttribute as CFString, &v) == .success, let v, CFGetTypeID(v) == AXValueGetTypeID(),
+               AXValueGetValue(v as! AXValue, .cgSize, &took), abs(took.width - to.width) > 2 || abs(took.height - to.height) > 2 {
+                let again = placed(took)
+                if abs(again.minX - to.minX) > 2 || abs(again.minY - to.minY) > 2 { done = put(again.origin) || done }
+            }
+        }
+        leftLock.lock()
+        if leftAsItIs.count > 200 { leftAsItIs.removeAll() }
+        leftAsItIs[info.windowID] = bounds(info.windowID)
+        leftLock.unlock()
+        let asked = wanted.map { " (asked to be \(Int($0.width))x\(Int($0.height)))" } ?? ""
+        print("windows: \(info.app) (\(info.windowID)) was \(Int(frame.width))x\(Int(frame.height)) at \(Int(frame.minX)),\(Int(frame.minY))\(asked), past where the pointer can use it on its screen (\(Int(room.width))x\(Int(room.height)) at \(Int(room.minX)),\(Int(room.minY))): now \(Int(to.width))x\(Int(to.height)) at \(Int(to.minX)),\(Int(to.minY))\(done ? "" : " -- refused")")
+        return done
     }
 
     /// The accessibility element of a window, for closing it and sizing it. Needs Accessibility.

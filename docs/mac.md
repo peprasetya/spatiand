@@ -124,6 +124,18 @@ not connect to hosts. `--selftest-click` moves the real pointer: not while the M
   Checked: such a panel (a plain `CFUserNotification`) is listed and captured alone. Not checked:
   a click answering it from the glasses, and typing into SecurityAgent, which keeps its keyboard
   to itself.
+* **A Mac window in the room stays where the pointer can use all of it** (2026-12-08, written, NOT BUILT
+  OR RUN YET): a window that is not Spatiand's own lives on a screen of the Mac's (the virtual one, on a
+  Mac whose only screen is the glasses); its picture and keys come from anywhere, but a click or a scroll
+  is the real pointer's, which cannot go past the screen's edge and under the Dock presses the Dock.
+  `MacWindows.keepWithinReach` keeps every window on show (every two seconds, and at each resize from the
+  room) wholly on its screen below the menu bar and clear of the Dock (`NSScreen.visibleFrame`), slid as
+  little as will do, and no larger than that part: so a Mac window's largest size in the room is its
+  screen's, and a larger virtual screen (Spatiand's settings) is how to have it larger. Not a full-screen
+  window, nor one on a screen that is itself in the room. The same for a window shared from this Mac as a
+  host (it replaces `bringOntoScreen`, which knew neither the Dock nor a size). **Open:** a window of
+  another application that floats above all others (always on top) still takes the clicks meant for what
+  lies under it; see the owner's choices.
 * **The Mac's print panel comes into the room** (2026-12-07, written, NOT BUILT OR RUN YET): SpatiMesh's
   "Print using system dialog" opens macOS's own print panel -- where a printer's own options are, an
   accounting code among them -- as a panel of SpatiMesh's at layer 8. It was on the Mac's screen and in

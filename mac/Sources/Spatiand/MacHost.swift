@@ -500,7 +500,7 @@ final class MacHost {
         guard attached else { return }
         // (Not one on a screen the session is shown: there it can be reached wherever it is put.)
         for s in shared.values where s.info.display == nil && !onSharedScreen(s.info) {
-            MacWindows.bringOntoScreen(s.info, frame: s.capture.frame())
+            MacWindows.keepWithinReach(s.info)
         }
         sendCatalog(force: false)
         reconcile()
@@ -1050,7 +1050,8 @@ final class MacHost {
         let scale = s.capture.scale
         let info = s.info
         sizes.want(UInt32(truncatingIfNeeded: info.windowID)) {
-            MacWindows.resize(info, toPoints: CGSize(width: pixelsWide / scale, height: high / scale))
+            // (Given as near as fits its screen below the menu bar and clear of the Dock.)
+            MacWindows.keepWithinReach(info, wanted: CGSize(width: pixelsWide / scale, height: high / scale))
         }
     }
 
