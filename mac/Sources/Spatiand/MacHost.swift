@@ -498,10 +498,6 @@ final class MacHost {
     private func tick() {
         followRoster()
         guard attached else { return }
-        // (Not one on a screen the session is shown: there it can be reached wherever it is put.)
-        for s in shared.values where s.info.display == nil && !onSharedScreen(s.info) {
-            MacWindows.keepWithinReach(s.info)
-        }
         sendCatalog(force: false)
         reconcile()
         // **The wearer's microphone is asked for only while an application here records from
@@ -700,6 +696,16 @@ final class MacHost {
             self.frame(s, pixels, micros)
         }
         s.capture.onEnded = { [weak self] in DispatchQueue.main.async { self?.reconcile() } }
+        // Moved or sized, and stopped: kept where the pointer can use all of it. (Not one on a
+        // screen the session is shown: there it can be reached wherever it is put.)
+        if info.display == nil {
+            s.capture.onSettled = { [weak self] in
+                DispatchQueue.main.async {
+                    guard let self, self.attached, !self.onSharedScreen(info) else { return }
+                    MacWindows.keepWithinReach(info)
+                }
+            }
+        }
         Task { [weak self] in
             do { try await s.capture.start() } catch {
                 await MainActor.run {

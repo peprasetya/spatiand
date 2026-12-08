@@ -128,8 +128,9 @@ not connect to hosts. `--selftest-click` moves the real pointer: not while the M
   OR RUN YET): a window that is not Spatiand's own lives on a screen of the Mac's (the virtual one, on a
   Mac whose only screen is the glasses); its picture and keys come from anywhere, but a click or a scroll
   is the real pointer's, which cannot go past the screen's edge and under the Dock presses the Dock.
-  `MacWindows.keepWithinReach` keeps every window on show (every two seconds, and at each resize from the
-  room) wholly on its screen below the menu bar and clear of the Dock (`NSScreen.visibleFrame`), slid as
+  `MacWindows.keepWithinReach` keeps every window on show (when it has been moved or sized and has stopped --
+  said by its capture, which looks at the window twice a second anyway, so no timer of its own -- and at
+  each resize from the room) wholly on its screen below the menu bar and clear of the Dock (`NSScreen.visibleFrame`), slid as
   little as will do, and no larger than that part: so a Mac window's largest size in the room is its
   screen's, and a larger virtual screen (Spatiand's settings) is how to have it larger. Not a full-screen
   window, nor one on a screen that is itself in the room. The same for a window shared from this Mac as a

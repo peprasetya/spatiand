@@ -450,16 +450,6 @@ final class RoomWindows {
                         sp_window_show(id)
                     }
                 }
-                // **Every window on show is kept where the pointer can use all of it**
-                // (`MacWindows.keepWithinReach`): one may have been put or sized past its screen's
-                // edge or under the Dock by its application, by macOS as the screens changed, or
-                // on the screen before it came into the room. Not while a button is down in one,
-                // nor one on a screen that is in the room, where it is the wearer's to put.
-                if down.isEmpty {
-                    for entry in entries.values where entry.capture != nil && entry.info.display == nil && !onScreenInRoom(entry.info) {
-                        MacWindows.keepWithinReach(entry.info, besides: glasses)
-                    }
-                }
                 macFront = front
                 scanned = true
                 seen.formUnion(all.map(\.windowID))
@@ -656,6 +646,7 @@ abs(a.minX - b.minX) < 3 && abs(a.minY - b.minY) < 60 && abs(a.width - b.width) 
             sp_window_picture(id, Unmanaged.passUnretained(surface).toOpaque(), UInt32(max(0, c.minX)), UInt32(max(0, c.minY)), UInt32(max(0, c.width)), UInt32(max(0, c.height)))
         }
         capture.onEnded = { [weak self] in self?.gone(id) }
+        if info.display == nil { capture.onSettled = { [weak self] in self?.queue.async { self?.keepWithinReach(id) } } }
         entry.capture = capture
         entries[id] = entry
         publish()
@@ -666,6 +657,23 @@ abs(a.minX - b.minX) < 3 && abs(a.minY - b.minY) < 60 && abs(a.width - b.width) 
             }
         }
         print("windows: \(info.app) \u{201C}\(info.title)\u{201D} is on show as \(id)")
+    }
+
+    /// **A window on show is kept where the pointer can use all of it**
+    /// (`MacWindows.keepWithinReach`), when it has been moved or sized and has stopped, and when it
+    /// comes out: it may have been put past its screen's edge or under the Dock by its
+    /// application, by macOS as the screens changed, or before it came into the room. Said by its
+    /// capture, which looks at the window anyway; no timer of its own. Not while a button is down
+    /// in one (looked at again a second later), nor on a screen that is in the room, where it
+    /// is the wearer's to put.
+    private func keepWithinReach(_ id: UInt32) {
+        guard let entry = entries[id], entry.capture != nil, entry.info.display == nil else { return }
+        if !down.isEmpty {
+            queue.asyncAfter(deadline: .now() + 1) { [self] in keepWithinReach(id) }
+            return
+        }
+        if onScreenInRoom(entry.info) { return }
+        MacWindows.keepWithinReach(entry.info, besides: Room.shared.screen.display)
     }
 
     /// Put away: nothing needs its picture.

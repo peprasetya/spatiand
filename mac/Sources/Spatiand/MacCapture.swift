@@ -334,6 +334,12 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     /// Said, off the main thread, when the first picture and each change of size arrives.
     var onSize: ((CGSize) -> Void)?
     var onEnded: (() -> Void)?
+    /// The window is somewhere else, or another size, and has stopped changing; and once when the
+    /// capture has begun. From the look this capture takes at its window anyway: nothing more is
+    /// asked of the Mac for it. Not for a screen.
+    var onSettled: (() -> Void)?
+    private var settledAt: CGRect?
+    private var settling = false
     /// Every complete picture, off the main thread, with its time in microseconds.
     var onFrame: ((CVPixelBuffer, UInt64) -> Void)?
     private var config: SCStreamConfiguration?
@@ -455,6 +461,15 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
                 self.extentSize = .zero
             }
             self.followResize()
+            // The same look says when the window has been moved or sized, and has stopped.
+            let now = self.windowFrame()
+            if now != self.settledAt {
+                self.settledAt = now
+                self.settling = true
+            } else if self.settling {
+                self.settling = false
+                self.onSettled?()
+            }
         }
         timer.resume()
         watch = timer
