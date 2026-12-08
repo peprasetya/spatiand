@@ -187,7 +187,7 @@ impl<D: SeatHandler + 'static> KeyboardTarget<D> for WlSurface {
         text_input.set_focus(Some(self.clone()));
 
         // Only notify on `enter` once we have an actual IME.
-        if input_method.has_instance() {
+        if input_method.has_instance() || text_input.own_method() {
             text_input.enter();
         }
     }
@@ -200,6 +200,8 @@ impl<D: SeatHandler + 'static> KeyboardTarget<D> for WlSurface {
 
         if input_method.has_instance() {
             input_method.deactivate_input_method(state);
+            text_input.leave();
+        } else if text_input.own_method() {
             text_input.leave();
         }
 

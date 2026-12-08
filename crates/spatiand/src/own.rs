@@ -143,6 +143,7 @@ fn chromium_spatimesh() -> Option<String> {
         // own and on by default only where it is built as Linux, so it is named.
         return Some(format!(
             "\"{}\" --user-data-dir=\"{}\" --class=spatimesh-chromium --no-first-run --no-default-browser-check \
+             --enable-wayland-ime --wayland-text-input-version=3 \
              --enable-features=EnableExtensionAutoupdate,PdfInk2:text-annotations/true,ProfilesReordering,TouchpadOverscrollHistoryNavigation,WaylandWindowDecorations \
              --disable-features=SigninPromoOnAvatarPill",
             program.display(),

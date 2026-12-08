@@ -346,6 +346,11 @@ impl Spatiand {
         seat.add_keyboard(Default::default(), delay, rate)
             .expect("failed to create keyboard");
         seat.add_pointer();
+        // Text handed to a program as text (`zwp_text_input_v3`), for what no key stands for: an
+        // emoji from the on-screen keyboard (`crate::typed_text`). The room is its own input
+        // method; no other is let in.
+        smithay::wayland::text_input::TextInputManagerState::new::<Self>(&dh);
+        smithay::wayland::text_input::TextInputSeat::text_input(&seat).set_own_method(true);
 
         // Stereo, head-locked and immersive surfaces. Binding it says nothing and changes
         // nothing: an application that ignores it is an ordinary window, which is the whole
@@ -2170,6 +2175,7 @@ delegate_shm!(Spatiand);
 delegate_xdg_shell!(Spatiand);
 delegate_xdg_decoration!(Spatiand);
 delegate_seat!(Spatiand);
+smithay::delegate_text_input_manager!(Spatiand);
 delegate_output!(Spatiand);
 delegate_presentation!(Spatiand);
 delegate_viewporter!(Spatiand);

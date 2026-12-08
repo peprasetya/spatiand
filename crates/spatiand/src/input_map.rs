@@ -817,9 +817,10 @@ pub fn press_emoji(
         shell.type_text(text);
     } else if shell.searches() {
         shell.type_query(text);
-    } else if let Some(seat_keyboard) = state.seat.get_keyboard() {
+    } else {
         state.attention.stir();
-        crate::typed_text::type_text(&seat_keyboard, state, text, time_ms);
+        let seat = state.seat.clone();
+        crate::typed_text::type_text(&seat, state, text, time_ms);
     }
     prefs.emoji_frequent = keyboard.frequent();
     prefs.save();

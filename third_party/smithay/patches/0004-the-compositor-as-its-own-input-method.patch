@@ -1,0 +1,78 @@
+diff --git a/src/wayland/seat/keyboard.rs b/src/wayland/seat/keyboard.rs
+index 71ade865..34c62d11 100644
+--- a/src/wayland/seat/keyboard.rs
++++ b/src/wayland/seat/keyboard.rs
+@@ -187,7 +187,7 @@ impl<D: SeatHandler + 'static> KeyboardTarget<D> for WlSurface {
+         text_input.set_focus(Some(self.clone()));
+ 
+         // Only notify on `enter` once we have an actual IME.
+-        if input_method.has_instance() {
++        if input_method.has_instance() || text_input.own_method() {
+             text_input.enter();
+         }
+     }
+@@ -201,6 +201,8 @@ impl<D: SeatHandler + 'static> KeyboardTarget<D> for WlSurface {
+         if input_method.has_instance() {
+             input_method.deactivate_input_method(state);
+             text_input.leave();
++        } else if text_input.own_method() {
++            text_input.leave();
+         }
+ 
+         text_input.set_focus(None);
+diff --git a/src/wayland/text_input/mod.rs b/src/wayland/text_input/mod.rs
+index fe707df9..2e3c5e9b 100644
+--- a/src/wayland/text_input/mod.rs
++++ b/src/wayland/text_input/mod.rs
+@@ -160,7 +160,7 @@ where
+                     },
+                 );
+                 handle.add_instance(&instance);
+-                if input_method_handle.has_instance() {
++                if input_method_handle.has_instance() || handle.own_method() {
+                     handle.enter();
+                 }
+             }
+diff --git a/src/wayland/text_input/text_input_handle.rs b/src/wayland/text_input/text_input_handle.rs
+index 4b4ccd7e..56d121a2 100644
+--- a/src/wayland/text_input/text_input_handle.rs
++++ b/src/wayland/text_input/text_input_handle.rs
+@@ -19,6 +19,8 @@ pub(crate) struct TextInput {
+     instances: Vec<Instance>,
+     focus: Option<WlSurface>,
+     active_text_input_id: Option<ObjectId>,
++    /// The compositor commits text itself (Spatiand, PATCHES.md 0004).
++    own_method: bool,
+ }
+ 
+ impl TextInput {
+@@ -97,6 +99,20 @@ impl TextInputHandle {
+         self.inner.lock().unwrap().focus.clone()
+     }
+ 
++    /// Say that the compositor is its own input method: it commits text to the active text
++    /// input itself ([`Self::with_active_text_input`], [`Self::done`]), with no
++    /// `zwp_input_method_v2` client. Text inputs are then told `enter` and `leave` and their
++    /// requests kept, which is otherwise done only while an input method is running.
++    /// (Spatiand, PATCHES.md 0004.)
++    pub fn set_own_method(&self, own: bool) {
++        self.inner.lock().unwrap().own_method = own;
++    }
++
++    /// Whether the compositor is its own input method ([`Self::set_own_method`]).
++    pub fn own_method(&self) -> bool {
++        self.inner.lock().unwrap().own_method
++    }
++
+     /// Advance the focus for the client to `surface`.
+     ///
+     /// This doesn't send any 'enter' or 'leave' events.
+@@ -210,7 +226,7 @@ where
+         }
+ 
+         // Discard requsets without any active input method instance.
+-        if !data.input_method_handle.has_instance() {
++        if !data.input_method_handle.has_instance() && !data.handle.own_method() {
+             debug!("discarding text-input request without IME running");
+             return;
+         }

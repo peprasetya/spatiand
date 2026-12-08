@@ -19,6 +19,8 @@ pub(crate) struct TextInput {
     instances: Vec<Instance>,
     focus: Option<WlSurface>,
     active_text_input_id: Option<ObjectId>,
+    /// The compositor commits text itself (Spatiand, PATCHES.md 0004).
+    own_method: bool,
 }
 
 impl TextInput {
@@ -95,6 +97,20 @@ impl TextInputHandle {
     /// Return the currently focused surface.
     pub fn focus(&self) -> Option<WlSurface> {
         self.inner.lock().unwrap().focus.clone()
+    }
+
+    /// Say that the compositor is its own input method: it commits text to the active text
+    /// input itself ([`Self::with_active_text_input`], [`Self::done`]), with no
+    /// `zwp_input_method_v2` client. Text inputs are then told `enter` and `leave` and their
+    /// requests kept, which is otherwise done only while an input method is running.
+    /// (Spatiand, PATCHES.md 0004.)
+    pub fn set_own_method(&self, own: bool) {
+        self.inner.lock().unwrap().own_method = own;
+    }
+
+    /// Whether the compositor is its own input method ([`Self::set_own_method`]).
+    pub fn own_method(&self) -> bool {
+        self.inner.lock().unwrap().own_method
     }
 
     /// Advance the focus for the client to `surface`.
@@ -210,7 +226,7 @@ where
         }
 
         // Discard requsets without any active input method instance.
-        if !data.input_method_handle.has_instance() {
+        if !data.input_method_handle.has_instance() && !data.handle.own_method() {
             debug!("discarding text-input request without IME running");
             return;
         }

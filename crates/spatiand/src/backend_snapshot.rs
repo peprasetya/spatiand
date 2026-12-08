@@ -2638,9 +2638,8 @@ impl Session {
             if let (true, Some(key)) = (press, key) {
                 if let Some(text) = room.keyboard.text_of(key) {
                     room.keyboard.press(key);
-                    if let Some(seat_keyboard) = room.state.seat.get_keyboard() {
-                        crate::typed_text::type_text(&seat_keyboard, room.state, text, time);
-                    }
+                    let seat = room.state.seat.clone();
+                    crate::typed_text::type_text(&seat, room.state, text, time);
                 } else if let Some(stroke) = room.keyboard.press(key) {
                     let held: Vec<u32> = [(stroke.ctrl, 29), (stroke.alt, 56), (stroke.shift, 42)].iter().filter(|(on, _)| *on).map(|(_, code)| *code).collect();
                     for m in &held {

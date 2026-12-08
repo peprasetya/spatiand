@@ -193,10 +193,16 @@ asked once when the emoji are first opened (44 ms on deepmagpie; a quarter of a 
 Pro, which draws 1871). The ones used most are counted with older uses fading, kept in the room's
 preferences (`emoji_frequent`), and do not change places while that tab is on show.
 
-*Typing one*: no key code stands for an emoji, so the room's keymap is sent again with a spare,
-unprinted key made to mean each character and that key pressed (`crate::typed_text`; a character
-keeps its key while there is one to spare). Every Wayland client types it with nothing asked of it:
-the room's applications, SpatiMesh, X11 programs. A window that is not a Wayland program's is told
+*Typing one* (`crate::typed_text`), two ways. A program that takes text as text
+(`zwp_text_input_v3`, with a field of its own in use) is handed the emoji whole: the room is its own
+input method (smithay's patch 0004). That is SpatiMesh, started with `--enable-wayland-ime
+--wayland-text-input-version=3` on all three (run.sh, run-android.sh, own.rs) -- it has to be:
+Chromium carries what a key types in sixteen bits, and typed U+1F602 on a key wrote U+F602. Any
+other program is typed it on keys: the room's keymap is sent again with a spare key made to mean
+each character (F13 to F24 and the keys only a Japanese or Korean keyboard has -- keys a program
+knows the place of, since Chromium drops one it does not), and that key pressed; a character keeps
+its key while there is one to spare. So the room's own applications and X11 programs type it with
+nothing asked of them. A window that is not a Wayland program's is told
 the character itself (`Input::Text`, by the key press's serial): a Mac's own window types it as
 Unicode, as SpatiKey types; a Linux host types it into its own programs the same way the room does,
 a Mac host as Unicode. **Not typed into the Beam Pro's own Android apps**: Android takes injected
@@ -206,8 +212,9 @@ search by name.
 
 Seen in the snapshot room on deepmagpie (`command:keyboard`, `roomkey:<label>`, `roomclick`, which
 now presses the on-screen keyboard with no menu open): the tabs, faces, flags, people, the ones used
-most, and SpatiQuill typed into. Not yet run: a Mac's window, a host of either kind, SpatiMesh, the
-glasses on any of the three.
+most; SpatiQuill typed into on keys; and the 159 build's Chromium, a page's text field given faces
+and flags whole, a flag taken back by one Backspace, letters before and after. Not yet run: a Mac's
+window, a host of either kind, the installed (157) SpatiMesh, the glasses on any of the three.
 
 **Windows.** Real Wayland clients as quads on a sphere, facing the viewer in yaw and pitch.
 Title bar drag to move, left thumb for depth, two-thumb gesture to move and scale, D-pad to

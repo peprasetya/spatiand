@@ -1,8 +1,8 @@
 //! Text typed that no key of the keyboard stands for: an emoji from the on-screen keyboard.
 //!
 //! A Wayland keyboard sends keys, not characters; what a key types is the keymap's to say. So a
-//! character with no key is given one: the room's keymap has a few keys nothing is printed on
-//! and no machine's keyboard has, and one of them is made to mean the character -- the keymap
+//! character with no key is given one: the room's keymap has a few keys no keyboard used here
+//! has ([`KEYS`]), and one of them is made to mean the character -- the keymap
 //! sent again with that one line changed -- and then pressed. Every client reads the keymap with
 //! libxkbcommon and types what it says, so this reaches all of them with nothing asked of any:
 //! SpatiMesh, the room's own applications, an X11 program through XWayland. (`wtype` types so,
@@ -20,12 +20,12 @@
 use std::sync::Mutex;
 
 use smithay::backend::input::KeyState;
-use smithay::input::keyboard::{xkb, FilterResult, KeyboardHandle, Keycode};
-use smithay::input::SeatHandler;
+use smithay::input::keyboard::{xkb, FilterResult, Keycode};
+use smithay::input::{Seat, SeatHandler};
 use smithay::utils::SERIAL_COUNTER;
 
-/// How many spare keys are used at most. More than any one emoji has characters.
-const SPARE: usize = 24;
+/// How many spare keys there are. More than any one emoji has characters.
+const SPARE: usize = 22;
 /// How many presses back [`character`] can be asked about.
 const REMEMBERED: usize = 256;
 
@@ -51,35 +51,43 @@ struct Base {
 
 static TYPING: Mutex<Typing> = Mutex::new(Typing { base: None, meaning: Vec::new(), presses: 0, sent: std::collections::VecDeque::new() });
 
-/// The keys of a keymap that are named and mean nothing: `(name, evdev code)`, and where its
-/// symbols end. Keycodes below 256 only, which is as far as X11 counts.
+/// The keys given over to typed text, by evdev code: F13 to F24, and the keys only a Japanese or
+/// Korean keyboard has (Henkan, Muhenkan, Katakana/Hiragana, Katakana, Hiragana, Ro, Yen,
+/// Hangul, Hanja, the keypad's Japanese comma). Keys no keyboard used here has -- and keys a
+/// program knows the place of all the same, which is why not ones the keymap leaves unnamed:
+/// Chromium asks where on a keyboard a key is before it asks what it types, and a key it has no
+/// place for it drops unread (`WaylandKeyboard`, `DomCode::NONE`: SpatiMesh typed none of the
+/// first emoji, 2026-12-08). All below 248, so X11 programs have them too.
+const KEYS: [u32; SPARE] = [183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 92, 94, 93, 90, 91, 89, 124, 122, 123, 95];
+
+/// A keymap with the spare keys' own meanings (F13's "Tools" and the rest) taken out, the keys'
+/// names in it, and where its symbols end.
 fn spare_keys(keymap: &str) -> Option<Base> {
     let types = keymap.find("xkb_types")?;
-    let symbols = keymap.find("xkb_symbols")?;
-    let end = keymap.rfind("};")?;
-    let symbols_end = keymap[..end].rfind("};")?;
-    if symbols_end < symbols {
-        return None;
-    }
-    let meanings = &keymap[symbols..symbols_end];
     let mut keys = Vec::new();
     for line in keymap[..types].lines() {
-        // `<I240> = 240;` -- and not an `alias`, which is a second name for a key that has one.
+        // `<FK13> = 191;` -- and not an `alias`, which is a second name for a key that has one.
         let line = line.trim();
         let Some((name, code)) = line.strip_suffix(';').and_then(|l| l.split_once('=')) else { continue };
         let (name, Ok(code)) = (name.trim(), code.trim().parse::<u32>()) else { continue };
-        if !name.starts_with('<') || !name.ends_with('>') || !(100..256).contains(&code) {
-            continue;
+        if name.starts_with('<') && name.ends_with('>') && code >= 8 && KEYS.contains(&(code - 8)) {
+            keys.push((name.to_string(), code - 8));
         }
-        if meanings.contains(&format!("key {name}")) || meanings.contains(&format!("key {name:>6}")) {
-            continue;
-        }
-        keys.push((name.to_string(), code - 8));
     }
-    // From the top: the highest codes are the ones least likely to be a key of anything's.
-    keys.reverse();
-    keys.truncate(SPARE);
-    (keys.len() >= 4).then(|| Base { text: keymap.to_string(), keys, symbols_end })
+    // In the order above: the function keys first.
+    keys.sort_by_key(|(_, code)| KEYS.iter().position(|k| k == code));
+    let mut text = keymap.to_string();
+    let symbols = text.find("xkb_symbols")?;
+    for (name, _) in &keys {
+        // `key <FK13> { [ XF86Tools ] };`, over however many lines.
+        let Some(at) = text[symbols..].find(&format!("key {name}")).map(|at| symbols + at) else { continue };
+        let end = at + text[at..].find("};")? + 2;
+        let line = text[..at].rfind('\n').map_or(at, |n| n + 1);
+        text.replace_range(line..(end + 1).min(text.len()), "");
+    }
+    let end = text.rfind("};")?;
+    let symbols_end = text[..end].rfind("};")?;
+    (keys.len() >= 4 && symbols_end > symbols).then_some(Base { text, keys, symbols_end })
 }
 
 /// The keymap with each spare key meaning what `meaning` says.
@@ -91,8 +99,35 @@ fn keymap_with(base: &Base, meaning: &[(char, u64)]) -> String {
     format!("{}{}{}", &base.text[..base.symbols_end], added, &base.text[base.symbols_end..])
 }
 
-/// Type `text` into whatever has the keyboard, a character at a time. Whether it could be.
-pub fn type_text<D: SeatHandler + 'static>(keyboard: &KeyboardHandle<D>, data: &mut D, text: &str, time_ms: u32) -> bool {
+/// Hand `text` to the program that has the keyboard as text, if it has asked for text so: it
+/// speaks `zwp_text_input_v3` and has a field of its own in use. Whether it was handed over.
+///
+/// The way for a program that cannot be typed an emoji on a key: Chromium carries what a key
+/// types in sixteen bits, and an emoji is more (SpatiMesh, typed U+1F602 on a spare key, wrote
+/// U+F602: 2026-12-08). It asks for text this way when started with `--enable-wayland-ime
+/// --wayland-text-input-version=3`, as SpatiMesh is.
+fn commit<D: SeatHandler + 'static>(seat: &Seat<D>, text: &str) -> bool {
+    use smithay::wayland::text_input::TextInputSeat;
+    let input = seat.text_input();
+    let mut handed = false;
+    input.with_active_text_input(|field, _| {
+        field.commit_string(Some(text.to_string()));
+        handed = true;
+    });
+    if handed {
+        input.done(false);
+    }
+    handed
+}
+
+/// Type `text` into whatever has the keyboard: as text where the program takes text
+/// ([`commit`]), else on spare keys, a character at a time. Whether it could be.
+pub fn type_text<D: SeatHandler + 'static>(seat: &Seat<D>, data: &mut D, text: &str, time_ms: u32) -> bool {
+    if commit(seat, text) {
+        return true;
+    }
+    let Some(keyboard) = seat.get_keyboard() else { return false };
+    let keyboard = &keyboard;
     let mut typing = TYPING.lock().unwrap();
     if typing.base.is_none() {
         let keymap = keyboard.with_xkb_state(data, |context| {
@@ -184,6 +219,8 @@ mod tests {
         for ((_, code), (c, _)) in base.keys.iter().zip(&meaning) {
             assert_eq!(state.key_get_utf8(Keycode::new(code + 8)), c.to_string(), "key {code}");
         }
+        // The keys are the ones chosen, with places a program knows: F13 first.
+        assert_eq!((base.keys[0].1, base.keys.len()), (183, SPARE));
         // `a` is still `a`, and a spare key given no meaning types nothing.
         assert_eq!(state.key_get_utf8(Keycode::new(30 + 8)), "a");
         assert_eq!(state.key_get_utf8(Keycode::new(base.keys[meaning.len()].1 + 8)), "");

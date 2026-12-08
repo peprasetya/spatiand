@@ -254,6 +254,10 @@ impl Host {
             );
         }
         seat.add_pointer();
+        // Text handed to a program as text, for a character a session's keyboard has no key
+        // for (`typed_text`).
+        smithay::wayland::text_input::TextInputManagerState::new::<Self>(&dh);
+        smithay::wayland::text_input::TextInputSeat::text_input(&seat).set_own_method(true);
 
         // Clients need an output to be told about; frame callbacks reference one. Its refresh
         // is a placeholder until a session says what its display does, because pacing
@@ -965,6 +969,7 @@ fn server_side(toplevel: &ToplevelSurface) {
     }
 }
 delegate_seat!(Host);
+smithay::delegate_text_input_manager!(Host);
 delegate_output!(Host);
 delegate_data_device!(Host);
 
