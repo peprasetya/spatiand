@@ -52,7 +52,7 @@ SpatiandOS; that is far off and not a goal here.
 - Audio-track choice, playback speed, sync offsets for sound and subtitles.
 
 ### SpatiLoupe — media viewer
-- Like Preview on a Mac: PDF, JPEG, PNG, HEIF, JPEG 2000, GLB — any still media that is not
+- Like Preview on a Mac: PDF, JPEG, PNG, HEIF, JPEG 2000, GLB, STL, 3MF, OBJ — any still media that is not
   video or audio.
 - Markup, as Preview's: crop, words, a box, a circle, an arrow, on pictures, saved over the file
   (asked first) or as a copy beside it (2026-11-19; see below), with Chromium's pen, highlighter
@@ -242,6 +242,16 @@ SpatiLoupe with a GLB in both eyes, HEIC and a PDF, SpatiShelf with pictures.
 * SpatiShelf: opening in Android's own applications.
 * SpatiLoupe: Apple's spatial HEIC (two images in one file) shows its first eye only; glTF
   animation and skinning are not played.
+* SpatiLoupe opens **STL, 3MF and OBJ** (2026-12-08, `crates/spatiloupe/src/model/mesh.rs`), in the
+  renderer its glTF is drawn by, both eyes in the room. STL binary or written; 3MF's objects,
+  components and build with their placings, base materials and colour groups by triangle and corner,
+  and models in several parts (the production extension, as Bambu Studio and Orca write); OBJ with
+  polygons, its `.mtl` (colour, see-through, shine, a picture) and corner colours, files beside it
+  only. Where a file gives no normals they are made: smooth below 40 degrees, sharp above. STL and
+  3MF are turned from the bed's z-up to stand upright. Not read: a 3MF's textures, beam lattices,
+  slices and booleans (drawn plain or left out); zips past 4 GB; more than 16 million triangles.
+  Checked on deepmagpie in the snapshot room with Blender's STL and OBJ, seven of the 3MF
+  consortium's samples and sixteen printer STLs of the owner's; not yet opened on a device.
 * SpatiReel's own browsing of remotes (it opens what SpatiShelf hands it).
 
 ## 2026-10-27: SpatiShelf as a file manager; dragging between windows

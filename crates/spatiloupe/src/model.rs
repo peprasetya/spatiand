@@ -1,4 +1,5 @@
-//! 3D objects: glTF and GLB, drawn with the materials they were made with.
+//! 3D objects: glTF and GLB, drawn with the materials they were made with; and STL, 3MF and OBJ,
+//! which are a surface and little more ([`mesh`]).
 //!
 //! A small renderer of its own (docs/spatiand-apps.md): glTF's metallic-roughness materials --
 //! base colour, metal and roughness, normal map, occlusion, emission, cut-out and see-through
@@ -12,6 +13,8 @@
 //! between them.
 
 use std::path::Path;
+
+mod mesh;
 
 use glam::{Mat3, Mat4, Quat, Vec3, Vec4};
 use spatiand_app::glow::{self, HasContext};
@@ -215,6 +218,13 @@ fn import(path: &Path) -> Result<(gltf::Document, Vec<gltf::buffer::Data>, Vec<g
 
 impl Scene {
     pub fn read(path: &Path) -> Result<Scene, String> {
+        // A surface with no more to it -- a printer's STL or 3MF, an OBJ -- is read by `mesh`.
+        match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+            Some("stl") => return mesh::stl(&crate::place::read(path)?),
+            Some("3mf") => return mesh::threemf(&crate::place::read(path)?),
+            Some("obj") => return mesh::obj(path, &crate::place::read(path)?),
+            _ => {}
+        }
         // A remote's object is read whole and taken apart in memory: a GLB carries everything
         // it needs; a .gltf that points at other files can only be opened from this machine.
         let (document, buffers, images) = import(path)?;

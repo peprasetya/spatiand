@@ -9,8 +9,8 @@ description = "SpatiLoupe: Spatiand's viewer, for pictures, stereo photographs, 
 
 # See docs/spatiand-apps.md. Pictures by the `image` crate, and what it cannot read (HEIF,
 # AVIF, JPEG 2000) by FFmpeg through `spatiand-media`; PDFs by SpatiMesh's own viewer, inside
-# SpatiLoupe's window (the room's web view), so nothing here reads one; glTF by a small renderer
-# of its own.
+# SpatiLoupe's window (the room's web view), so nothing here reads one; glTF, STL, 3MF and OBJ by a small
+# renderer of its own.
 [dependencies]
 libc = "0.2"
 spatiand-app = { path = "../spatiand-app" }
@@ -35,6 +35,10 @@ spatiand-render = { path = "../spatiand-render" }
 cosmic-text = "0.19"
 gltf = { version = "1.4", default-features = false, features = ["import", "utils", "names", "KHR_materials_emissive_strength", "KHR_texture_transform", "KHR_materials_unlit", "extensions"] }
 glam = "0.34"
+# A 3MF is a zip of XML: unpacked by the library `image`'s PNG already has here, and read as it
+# comes by the XML reader the Wayland bindings are generated with.
+flate2 = "1"
+quick-xml = "0.41"
 # The folder on show listed again when it changes, as SpatiShelf's are: inotify on Linux and
 # Android, FSEvents on the Mac.
 notify = "9"

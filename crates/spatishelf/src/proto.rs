@@ -191,7 +191,7 @@ impl Kind {
             "mp4" | "m4v" | "mkv" | "webm" | "mov" | "avi" | "ts" | "m2ts" | "mts" | "mpg" | "mpeg" | "wmv" | "flv" | "ogv" | "3gp" | "vob" | "h264" | "264" | "h265" | "265" | "hevc" | "m2v" | "ivf" | "obu" | "strm" => Kind::Film,
             "mp3" | "flac" | "m4a" | "aac" | "ogg" | "opus" | "wav" | "aiff" | "aif" | "wma" | "alac" => Kind::Music,
             "pdf" => Kind::Pdf,
-            "glb" | "gltf" | "vrm" | "obj" | "stl" | "fbx" | "usdz" => Kind::Model,
+            "glb" | "gltf" | "vrm" | "obj" | "stl" | "3mf" | "fbx" | "usdz" => Kind::Model,
             "txt" | "md" | "doc" | "docx" | "odt" | "rtf" | "pages" | "xls" | "xlsx" | "ods" | "csv" | "ppt" | "pptx" | "odp" | "key" | "numbers" | "epub" => Kind::Document,
             "zip" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "7z" | "rar" | "zst" | "dmg" | "iso" | "apk" | "deb" | "rpm" | "pkg" => Kind::Archive,
             "rs" | "c" | "h" | "cpp" | "hpp" | "py" | "js" | "tsx" | "jsx" | "go" | "java" | "kt" | "swift" | "sh" | "zsh" | "toml" | "json" | "yaml" | "yml" | "xml" | "html" | "css" | "lua" | "rb" | "php" | "sql" => Kind::Code,

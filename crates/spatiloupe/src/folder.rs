@@ -35,7 +35,7 @@ pub fn kind_of(path: &Path) -> Option<Kind> {
         Some(Kind::Picture)
     } else if ending == "pdf" {
         Some(Kind::Pdf)
-    } else if ending == "glb" || ending == "gltf" || ending == "vrm" {
+    } else if ["glb", "gltf", "vrm", "stl", "3mf", "obj"].contains(&ending.as_str()) {
         Some(Kind::Model)
     } else {
         None
