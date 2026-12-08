@@ -124,8 +124,9 @@ not connect to hosts. `--selftest-click` moves the real pointer: not while the M
   Checked: such a panel (a plain `CFUserNotification`) is listed and captured alone. Not checked:
   a click answering it from the glasses, and typing into SecurityAgent, which keeps its keyboard
   to itself.
-* **A Mac window in the room stays where the pointer can use all of it** (2026-12-08, written, NOT BUILT
-  OR RUN YET): a window that is not Spatiand's own lives on a screen of the Mac's (the virtual one, on a
+* **A Mac window in the room stays where the pointer can use all of it** (2026-12-08; built and installed on
+  littleotter at bc4474a0, NOT YET SEEN WORKING: the virtual screen was on show in the room then, and a
+  window on it is left alone): a window that is not Spatiand's own lives on a screen of the Mac's (the virtual one, on a
   Mac whose only screen is the glasses); its picture and keys come from anywhere, but a click or a scroll
   is the real pointer's, which cannot go past the screen's edge and under the Dock presses the Dock.
   `MacWindows.keepWithinReach` keeps every window on show (when it has been moved or sized and has stopped --
