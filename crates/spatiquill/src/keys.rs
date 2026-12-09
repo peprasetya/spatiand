@@ -217,6 +217,44 @@ fn modifier(shift: bool, alt: bool, control: bool) -> u8 {
     1 + shift as u8 + (alt as u8) * 2 + (control as u8) * 4
 }
 
+/// What a key does to the line being typed at a prompt, where it is one of the keys every
+/// text field knows (the owner, 2026-12-09: "on modifier shift or ctrl or alt... with arrow keys
+/// give different act like move cursor between words, go to home or end... use common hotkeys
+/// for terminal"). `key` is [`number`]'s; `command` is the right Control, a Mac's Command.
+///
+/// An xterm sends these keys as sequences (Control-Right is `ESC [ 1 ; 5 C`) that bash knows
+/// and zsh, Android's sh and most other line readers do not: there they typed `;5C`. So what
+/// goes out is what every line reader has understood since Emacs, as a Mac's terminals send:
+///
+/// * Control or Alt with Left and Right: a word back and on (`ESC b`, `ESC f`).
+/// * Home and End, and Command with Left and Right: the line's start and end (Control-A, -E).
+/// * Control or Alt with Backspace and Delete: the word before and after rubbed out
+///   (`ESC DEL`, `ESC d`); Command with Backspace: the line up to the cursor (Control-U).
+///
+/// `None` for every other key, and with Shift held (Shift with Home, End and the page keys is
+/// the window's own, for what has scrolled away). Only asked at a prompt: a full-screen program
+/// (the other screen, or the cursor keys' other form) gets the xterm's sequences, which it reads.
+pub fn line(key: u8, shift: bool, control: bool, alt: bool, command: bool) -> Option<Vec<u8>> {
+    if shift {
+        return None;
+    }
+    // (A Mac's Command is told as the right Control, so Control is held with it.)
+    let word = (control || alt) && !command;
+    let bytes: &[u8] = match key {
+        7 if command => b"\x01",
+        8 if command => b"\x05",
+        3 if command => b"\x15",
+        7 if word => b"\x1bb",
+        8 if word => b"\x1bf",
+        3 if word => b"\x1b\x7f",
+        4 if word => b"\x1bd",
+        11 if !control && !alt => b"\x01",
+        12 if !control && !alt => b"\x05",
+        _ => return None,
+    };
+    Some(bytes.to_vec())
+}
+
 /// The bytes for a key. `app_cursor` is the program's asking for the cursor keys' other form
 /// (`TermMode::APP_CURSOR`), which full-screen programs do.
 pub fn bytes(key: u8, code: u32, text: &str, shift: bool, control: bool, alt: bool, app_cursor: bool) -> Vec<u8> {
@@ -325,6 +363,25 @@ mod tests {
         assert!(bytes(0, 29, "", false, true, false, false).is_empty());
         assert!(bytes(0, RIGHT_CONTROL, "", false, true, false, false).is_empty());
         assert!(bytes(0, 56, "", false, false, true, false).is_empty());
+    }
+
+    #[test]
+    fn at_a_prompt_the_arrows_with_a_modifier_edit_the_line() {
+        // Control and Alt: by words.
+        assert_eq!(line(7, false, true, false, false).unwrap(), b"\x1bb");
+        assert_eq!(line(8, false, false, true, false).unwrap(), b"\x1bf");
+        assert_eq!(line(3, false, true, false, false).unwrap(), b"\x1b\x7f");
+        assert_eq!(line(4, false, false, true, false).unwrap(), b"\x1bd");
+        // Home, End and a Mac's Command (the right Control, so Control with it): the whole line.
+        assert_eq!(line(11, false, false, false, false).unwrap(), [1]);
+        assert_eq!(line(12, false, false, false, false).unwrap(), [5]);
+        assert_eq!(line(7, false, true, false, true).unwrap(), [1]);
+        assert_eq!(line(8, false, true, false, true).unwrap(), [5]);
+        assert_eq!(line(3, false, true, false, true).unwrap(), [0x15]);
+        // The rest are the xterm's: plain arrows, Up and Down, anything with Shift, a letter.
+        for (key, shift, control) in [(7, false, false), (9, false, true), (10, false, true), (7, true, true), (11, true, false), (15, false, true), (3, false, false)] {
+            assert_eq!(line(key, shift, control, false, false), None, "{key} {shift} {control}");
+        }
     }
 
     fn held(shift: bool, control: bool, alt: bool, logo: bool) -> Modifiers {

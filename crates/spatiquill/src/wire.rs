@@ -75,7 +75,7 @@ pub enum ToTab {
     /// `key` is spatiand_app's key, by number (see `keys.rs`); `code` the evdev code.
     /// `copy_first`: if something is selected, the key is not sent; what is selected is
     /// copied ([`FromTab::Copied`]) and the selection cleared instead (Control-C).
-    Key { key: u8, code: u32, text: String, shift: bool, control: bool, alt: bool, copy_first: bool },
+    Key { key: u8, code: u32, text: String, shift: bool, control: bool, alt: bool, command: bool, copy_first: bool },
     /// Bytes, not text: a dropped file's name is its own bytes, UTF-8 or not.
     Paste(Vec<u8>),
     Resize { cols: u16, rows: u16, cell_w: u16, cell_h: u16 },
@@ -174,10 +174,10 @@ impl ToTab {
     pub fn encode(&self) -> Vec<u8> {
         let mut b = Vec::new();
         let tag = match self {
-            ToTab::Key { key, code, text, shift, control, alt, copy_first } => {
+            ToTab::Key { key, code, text, shift, control, alt, command, copy_first } => {
                 b.push(*key);
                 put_u32(&mut b, *code);
-                b.push(*shift as u8 | (*control as u8) << 1 | (*alt as u8) << 2 | (*copy_first as u8) << 3);
+                b.push(*shift as u8 | (*control as u8) << 1 | (*alt as u8) << 2 | (*copy_first as u8) << 3 | (*command as u8) << 4);
                 put_str(&mut b, text);
                 b'K'
             }
@@ -235,7 +235,7 @@ impl ToTab {
                 let key = b.u8()?;
                 let code = b.u32()?;
                 let m = b.u8()?;
-                ToTab::Key { key, code, shift: m & 1 != 0, control: m & 2 != 0, alt: m & 4 != 0, copy_first: m & 8 != 0, text: b.str()? }
+                ToTab::Key { key, code, shift: m & 1 != 0, control: m & 2 != 0, alt: m & 4 != 0, copy_first: m & 8 != 0, command: m & 16 != 0, text: b.str()? }
             }
             b'P' => ToTab::Paste(b.bytes()?.to_vec()),
             b'R' => ToTab::Resize { cols: b.u16()?, rows: b.u16()?, cell_w: b.u16()?, cell_h: b.u16()? },
@@ -460,8 +460,8 @@ mod tests {
         assert_eq!(gather.next(), None);
 
         let asked = [
-            ToTab::Key { key: 3, code: 30, text: "é".into(), shift: true, control: false, alt: true, copy_first: false },
-            ToTab::Key { key: 15, code: 46, text: "c".into(), shift: false, control: true, alt: false, copy_first: true },
+            ToTab::Key { key: 3, code: 30, text: "é".into(), shift: true, control: false, alt: true, command: true, copy_first: false },
+            ToTab::Key { key: 15, code: 46, text: "c".into(), shift: false, control: true, alt: false, command: false, copy_first: true },
             ToTab::Scroll(-5),
             ToTab::Paste(b"'/tmp/caf\xe9.txt' ".to_vec()),
             ToTab::Select(None),

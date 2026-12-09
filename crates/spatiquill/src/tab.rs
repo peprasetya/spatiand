@@ -372,7 +372,7 @@ pub fn run() -> io::Result<()> {
             Ok(Heard::Asked(message)) => {
                 dirty = true;
                 match message {
-                    ToTab::Key { key, code, text, shift, control, alt, copy_first } => {
+                    ToTab::Key { key, code, text, shift, control, alt, command, copy_first } => {
                         let mut term = reading_term.lock();
                         // Control-C with something selected: a copy, and the program hears nothing.
                         // The selection goes, so a second Control-C is the interrupt.
@@ -387,7 +387,13 @@ pub fn run() -> io::Result<()> {
                             }
                         }
                         let app_cursor = term.mode().contains(TermMode::APP_CURSOR);
-                        let bytes = crate::keys::bytes(key, code, &text, shift, control, alt, app_cursor);
+                        // At a prompt the arrows with a modifier edit the line (`keys::line`); a
+                        // full-screen program gets the keys as an xterm sends them.
+                        let at_a_line = !app_cursor && !term.mode().contains(TermMode::ALT_SCREEN);
+                        let bytes = Some(at_a_line)
+                            .filter(|at| *at)
+                            .and_then(|_| crate::keys::line(key, shift, control, alt, command))
+                            .unwrap_or_else(|| crate::keys::bytes(key, code, &text, shift, control, alt, app_cursor));
                         // A key that sends nothing -- Control, Shift, Command on their own, on the
                         // way to a chord -- leaves the selection and the view as they are: pressing
                         // Control for Control-C cleared what it was to copy.

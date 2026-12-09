@@ -1092,7 +1092,7 @@ impl Quill {
             Key::Char(c) if text.is_empty() && (m.control || m.alt) => c.to_string(),
             _ => text,
         };
-        t.tell(&ToTab::Key { key: keys::number(key), code, text, shift: m.shift, control: m.control, alt: m.alt, copy_first });
+        t.tell(&ToTab::Key { key: keys::number(key), code, text, shift: m.shift, control: m.control, alt: m.alt, command: m.command, copy_first });
     }
 
     /// A press held still on the text opens the menu where it is; letting go then chooses
