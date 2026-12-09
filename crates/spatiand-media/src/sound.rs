@@ -62,6 +62,10 @@ struct Inner {
     /// Where the sound was going has gone (the room's socket closed, `pw-cat` gone, the device
     /// unplugged): nothing is heard any more, so the film keeps time by the wall instead.
     dead: AtomicBool,
+    /// Rung when room is made for more, when what waits is thrown away, and when the voice
+    /// dies, is made again or leaves the mix: the decoder waits on it for room. Every voice a
+    /// sound is given in turn has the same one, so a decoder waiting on the old voice is told.
+    bell: std::sync::Arc<crate::bell::Bell>,
 }
 
 pub(crate) struct Sound {
@@ -171,6 +175,7 @@ impl Bus {
         self.dead.store(true, Ordering::Relaxed);
         for voice in self.voices.lock().unwrap().iter() {
             voice.dead.store(true, Ordering::Relaxed);
+            voice.bell.ring();
         }
     }
 }
@@ -230,7 +235,7 @@ impl Drop for Going {
 }
 
 impl Sound {
-    fn inner(rate: u32, channels: u16) -> std::sync::Arc<Inner> {
+    fn inner(rate: u32, channels: u16, bell: std::sync::Arc<crate::bell::Bell>) -> std::sync::Arc<Inner> {
         std::sync::Arc::new(Inner {
             waiting: Mutex::new(Waiting::default()),
             heard: Mutex::new(None),
@@ -242,6 +247,7 @@ impl Sound {
             rate,
             channels,
             dead: AtomicBool::new(false),
+            bell,
         })
     }
 
@@ -280,7 +286,7 @@ impl Sound {
             }
         }
         let rate = out.as_ref().map_or(old.rate, |(_, rate, _)| *rate);
-        let new = Sound::inner(rate, own);
+        let new = Sound::inner(rate, own, old.bell.clone());
         new.volume.store(old.volume.load(Ordering::Relaxed), Ordering::Relaxed);
         new.speed.store(old.speed.load(Ordering::Relaxed), Ordering::Relaxed);
         new.paused.store(old.paused.load(Ordering::Relaxed), Ordering::Relaxed);
@@ -290,6 +296,8 @@ impl Sound {
             voices.push(new.clone());
         }
         *self.inner.lock().unwrap() = new;
+        // A block made for the old voice is now refused at once rather than waited with.
+        old.bell.ring();
         Ok(())
     }
 
@@ -330,7 +338,7 @@ impl Sound {
             Some((going, _, channels)) if going.is_device() => *channels,
             _ => own,
         };
-        let inner = Sound::inner(rate, own);
+        let inner = Sound::inner(rate, own, Default::default());
         bus.voices.lock().unwrap().push(inner.clone());
         drop(out);
         Ok(Sound { inner: Mutex::new(inner), bus })
@@ -524,7 +532,7 @@ impl Sound {
     #[cfg(test)]
     pub(crate) fn unpulled(wanted: u16) -> Sound {
         let bus = std::sync::Arc::new(Bus::default());
-        let inner = Sound::inner(48_000, crate::audio::nearest_placeable(wanted.max(1)));
+        let inner = Sound::inner(48_000, crate::audio::nearest_placeable(wanted.max(1)), Default::default());
         bus.voices.lock().unwrap().push(inner.clone());
         Sound { inner: Mutex::new(inner), bus }
     }
@@ -576,6 +584,15 @@ impl Sound {
         true
     }
 
+    /// Offer a block, waiting while there is no room for it -- until the output has made some,
+    /// or `given_up` says the block is no longer wanted. Nothing here wakes on a clock: what
+    /// could change the answer rings the voice's bell, and `given_up`'s own causes (the film
+    /// stopping, a seek) are rung by [`Sound::clear`] and [`Sound::stop`], which come with them.
+    pub(crate) fn offer_waiting(&self, block: &Block, mut given_up: impl FnMut() -> bool) {
+        let bell = self.voice().bell.clone();
+        bell.wait_while(|| !self.offer(block) && !given_up());
+    }
+
     pub(crate) fn clear(&self) {
         let voice = self.voice();
         *voice.waiting.lock().unwrap() = Waiting::default();
@@ -583,6 +600,8 @@ impl Sound {
         if let Some(heard) = heard.as_mut() {
             heard.running = false;
         }
+        drop(heard);
+        voice.bell.ring();
     }
 
     pub(crate) fn empty(&self) -> bool {
@@ -648,6 +667,7 @@ impl Sound {
             drop(voices);
             out.take();
         }
+        voice.bell.ring();
     }
 }
 
@@ -695,6 +715,11 @@ impl Inner {
             }
         }
         out[written..].fill(0.0);
+        // Room made: a decoder waiting for it is told. Only then, and only if one waits -- this
+        // is the output's own call, which must not be kept.
+        if written > 0 {
+            self.bell.ring_if_waited();
+        }
         let mut heard = self.heard.lock().unwrap();
         match first {
             Some((time, serial)) => *heard = Some(Heard { time, at, serial, running: true, through: through.unwrap_or(time) }),
@@ -783,7 +808,7 @@ mod tests {
     #[test]
     fn a_voice_is_mixed_only_into_the_channels_there_are() {
         let bus = Bus::default();
-        let voice = Sound::inner(48_000, 6);
+        let voice = Sound::inner(48_000, 6, Default::default());
         {
             let mut waiting = voice.waiting.lock().unwrap();
             let samples = vec![0.5f32; 6 * 64];

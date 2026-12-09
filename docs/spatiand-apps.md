@@ -1137,7 +1137,12 @@ Still waking, paused in SpatiReel: spatiand-media's player, not the application 
 8 ms at a time while it holds enough of the film (`read`, some 120 a second) and its picture decoder
 waits for room in 20 ms turns (`decode_pictures`, some 50 a second), paused or playing. The proper
 way is a condition the reader and the decoder wait on, told when a packet or a picture is taken
-(and at a seek, a pause, a stop): not done here, as the player is the room's too. The same rig shows
+(and at a seek, a pause, a stop): not done here, as the player is the room's too. *Done on
+2026-12-10*: the reader rests on a bell (`crates/spatiand-media/src/bell.rs`) rung when a packet is
+taken, at a seek, a pause or playing on, and at the close; the picture decoder waits for room with no
+timeout, the decoders for a packet likewise, and the sound decoder for room in the sound on a bell the
+output rings. SpatiReel paused, the same rig: 1743 wakes in 10 s before, 9 after, none of them the
+player's (`cargo test -p spatiand-media`, `a_paused_film_does_not_wake...`, counts none). The same rig shows
 the look (prefs.toml written beside and moved over, light to dark) followed by SpatiLoupe and
 SpatiShelf while they slept, and SpatiPal following `ai.json` rewritten.
 

@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 
 use rsmpeg::ffi;
 
+use crate::bell::Bell;
 use crate::hints::{ContainerHints, ContainerStereo};
 use crate::sound::{Block, Sound};
 use crate::subs::{self, Cue, Words};
@@ -271,7 +272,10 @@ impl Drop for Packet {
 /// Packets waiting for a decoder. `None` is the end of the file: drain what is in hand.
 #[derive(Default)]
 struct Queue {
-    packets: Mutex<(VecDeque<(Option<Packet>, u64)>, usize)>,
+    /// The packets, their bytes, and whether the film is closing: a decoder waiting for a
+    /// packet is let go then. Kept under the same lock as the packets so that the word is not
+    /// given between a decoder's look and its sleep, and missed.
+    packets: Mutex<(VecDeque<(Option<Packet>, u64)>, usize, bool)>,
     /// The film's time of each packet in `packets`, in the same order: NaN where it has none.
     times: Mutex<VecDeque<f64>>,
     arrived: Condvar,
@@ -320,16 +324,27 @@ impl Queue {
         self.packets.lock().unwrap().0.len()
     }
 
-    /// The next packet, waiting a little for one: `Err` is "nothing yet".
-    fn pop(&self) -> Result<(Option<Packet>, u64), ()> {
+    /// The next packet, waiting for one as long as it takes: `Err` is "none, and the film is
+    /// closing". It waited a fiftieth of a second at a time, and each decoder with nothing to do
+    /// woke fifty times a second. The reader is told a packet was taken (`taken`): there is
+    /// room now.
+    fn pop(&self, taken: &Bell) -> Result<(Option<Packet>, u64), ()> {
         let mut held = self.packets.lock().unwrap();
-        if held.0.is_empty() {
-            held = self.arrived.wait_timeout(held, Duration::from_millis(20)).unwrap().0;
+        if held.0.is_empty() && !held.2 {
+            held = self.arrived.wait(held).unwrap();
         }
         let (packet, serial) = held.0.pop_front().ok_or(())?;
         held.1 = held.1.saturating_sub(packet.as_ref().map_or(0, |p| unsafe { (*p.0).size.max(0) as usize }));
         self.times.lock().unwrap().pop_front();
+        drop(held);
+        taken.ring_if_waited();
         Ok((packet, serial))
+    }
+
+    /// The film is closing: every decoder waiting for a packet is let go, and none waits again.
+    fn close(&self) {
+        self.packets.lock().unwrap().2 = true;
+        self.arrived.notify_all();
     }
 }
 
@@ -347,8 +362,16 @@ struct Shared {
     video: Queue,
     audio: Queue,
     pictures: Mutex<VecDeque<Picture>>,
-    /// A picture was taken, or everything was thrown away: the decoder may make another.
+    /// A picture was taken, or everything was thrown away, or the film is closing, or the
+    /// decoder is no longer the one: the decoder may make another, or go. Each of these is
+    /// changed, or followed, under `pictures`' lock, so the decoder's look before it sleeps
+    /// cannot miss one.
     room: Condvar,
+    /// Rung for the reader, resting with enough in hand or the file read to its end, when that
+    /// may have changed: a packet taken, a seek asked for, the film paused or played on (which
+    /// changes how much is enough), the film closing. It slept 8 ms at a time instead, and a
+    /// paused film's reader woke 125 times a second to find nothing changed.
+    reader: Bell,
     sound: Option<Arc<Sound>>,
     wall: Mutex<Wall>,
     /// Where the reader has been asked to go.
@@ -851,6 +874,7 @@ impl Player {
                 audio: Queue::default(),
                 pictures: Mutex::new(VecDeque::new()),
                 room: Condvar::new(),
+                reader: Bell::default(),
                 sound: sound.filter(|_| audio_stream.is_some()),
                 wall: Mutex::new(Wall { time: 0.0, since: Instant::now() }),
                 seek: Mutex::new(None),
@@ -966,6 +990,8 @@ impl Player {
         if let Some(sound) = self.shared.sound.as_ref() {
             sound.set_paused(paused);
         }
+        // Paused, less is read ahead; played on, more: the reader looks again.
+        self.shared.reader.ring();
     }
 
     /// Where the film is, in seconds.
@@ -1075,6 +1101,8 @@ impl Player {
         let mut seek = self.shared.seek.lock().unwrap();
         self.shared.asked.fetch_add(1, Ordering::Relaxed);
         *seek = Some((seconds - before).max(0.0));
+        drop(seek);
+        self.shared.reader.ring();
     }
 
     /// Play another of the file's sound tracks, by its place in [`Info::audio`].
@@ -1191,12 +1219,21 @@ impl Player {
     fn watch_decoder(&mut self) {
         let Some((stream, start, thread)) = self.hardware.as_ref().map(|(s, st, t)| (s.0, *st, *t)) else { return };
         let stuck = self.shared.video_alive.lock().unwrap().elapsed() > Duration::from_millis(1500);
-        if !stuck || self.shared.video.len() == 0 {
+        // A decoder with every picture there is room for made is waiting for room, not stuck,
+        // however long ago it last made one: a film paused for a minute is not to be taken
+        // from its decoder when it plays on. (It marked itself alive every fiftieth of a second
+        // while it waited, waking for nothing else.)
+        let waiting = self.shared.pictures.lock().unwrap().len() >= PICTURES_AHEAD;
+        if !stuck || waiting || self.shared.video.len() == 0 {
             return;
         }
         log::warn!("the platform's decoder has stopped making pictures; decoding in software from here");
         self.hardware = None;
         let generation = self.shared.video_generation.fetch_add(1, Ordering::Relaxed) + 1;
+        // The old decoder, should it come back and wait for room, is let go. (It is inside the
+        // platform's decoder, not waiting for a packet: one there would have taken one.)
+        drop(self.shared.pictures.lock().unwrap());
+        self.shared.room.notify_all();
         // Its thread is not waited for: it may never come back. Told it is not the one, it
         // ends if it does.
         if thread < self.threads.len() {
@@ -1238,6 +1275,7 @@ impl Player {
         let shared = &self.shared;
         let now = self.position() - self.lip;
         let mut fresh = None;
+        let mut taken = false;
         // Until the reader has made a seek asked for, every picture in hand is from before
         // it. One of them at or after where the seek was going (a move backwards) was taken
         // for the first picture after it: the clock was set by it, and the film then ran
@@ -1251,6 +1289,7 @@ impl Player {
             while let Some(next) = pictures.front() {
                 if next.serial != serial {
                     pictures.pop_front();
+                    taken = true;
                     continue;
                 }
                 // The first picture after a seek is shown whatever the clock says, so that a
@@ -1265,6 +1304,7 @@ impl Player {
                         }
                     }
                     fresh = pictures.pop_front();
+                    taken = true;
                     if first {
                         break;
                     }
@@ -1272,7 +1312,12 @@ impl Player {
                     break;
                 }
             }
-            shared.room.notify_all();
+            drop(pictures);
+            // Room made (or a stale picture thrown away): the decoder may make another. Not
+            // when nothing was taken, so that asking wakes no one for nothing.
+            if taken {
+                shared.room.notify_all();
+            }
         }
         let new = fresh.is_some();
         if let Some(picture) = fresh {
@@ -1290,10 +1335,15 @@ impl Drop for Player {
         if let Some(remote) = self.remote.as_ref() {
             remote.close();
         }
+        // Each waiting thread is let go: the decoders waiting for room or for a packet, the
+        // reader resting. The pictures' lock is taken so the word is not given between the
+        // decoder's look at `stop` and its sleep.
+        drop(self.shared.pictures.lock().unwrap());
         self.shared.room.notify_all();
-        self.shared.video.arrived.notify_all();
-        self.shared.audio.arrived.notify_all();
-        self.shared.subtitle.arrived.notify_all();
+        self.shared.video.close();
+        self.shared.audio.close();
+        self.shared.subtitle.close();
+        self.shared.reader.ring();
         if let Some(sound) = self.shared.sound.as_ref() {
             sound.stop();
         }
@@ -1557,7 +1607,12 @@ fn read(source: Source, shared: Arc<Shared>) {
             // Waiting to judge a seek, more is wanted whatever is in hand.
             let held = waiting.is_none() && enough(&shared, video_stream.is_some());
             if shared.read_out.load(Ordering::Relaxed) || held {
-                std::thread::sleep(Duration::from_millis(8));
+                // Rest until that may have changed: whatever changes it rings `shared.reader`.
+                shared.reader.wait_while(|| {
+                    !shared.stop.load(Ordering::Relaxed)
+                        && shared.seek.lock().unwrap().is_none()
+                        && (shared.read_out.load(Ordering::Relaxed) || waiting.is_none() && enough(&shared, video_stream.is_some()))
+                });
                 continue;
             }
             let serial = shared.serial.load(Ordering::Relaxed);
@@ -1916,7 +1971,7 @@ fn decode_pictures(decoder: Decoder, stream: SendPointer<ffi::AVStream>, _on_gpu
         let mut lost = false;
         let mine = || shared.video_generation.load(Ordering::Relaxed) == generation;
         while !shared.stop.load(Ordering::Relaxed) && mine() {
-            let Ok((packet, packet_serial)) = shared.video.pop() else { continue };
+            let Ok((packet, packet_serial)) = shared.video.pop(&shared.reader) else { continue };
             *shared.video_alive.lock().unwrap() = Instant::now();
             if packet_serial != shared.serial.load(Ordering::Relaxed) {
                 continue;
@@ -2056,11 +2111,11 @@ fn decode_pictures(decoder: Decoder, stream: SendPointer<ffi::AVStream>, _on_gpu
                     #[cfg(target_os = "android")]
                     image,
                 };
+                // Waiting for room is not being stuck: `Player::watch_decoder` sees it waits.
+                // Whatever ends the wait is notified on `room` (see `Shared::room`).
                 let mut pictures = shared.pictures.lock().unwrap();
-                while pictures.len() >= PICTURES_AHEAD && !shared.stop.load(Ordering::Relaxed) && serial == shared.serial.load(Ordering::Relaxed) {
-                    // Waiting for room is not being stuck.
-                    *shared.video_alive.lock().unwrap() = Instant::now();
-                    pictures = shared.room.wait_timeout(pictures, Duration::from_millis(20)).unwrap().0;
+                while pictures.len() >= PICTURES_AHEAD && !shared.stop.load(Ordering::Relaxed) && serial == shared.serial.load(Ordering::Relaxed) && mine() {
+                    pictures = shared.room.wait(pictures).unwrap();
                 }
                 if serial == shared.serial.load(Ordering::Relaxed) && mine() {
                     pictures.push_back(picture);
@@ -2118,7 +2173,7 @@ fn decode_sound(streams: Vec<SendPointer<ffi::AVStream>>, start: f64, shared: Ar
                     ffi::av_channel_layout_default(&mut to, channels);
                 }
             }
-            let Ok((packet, packet_serial)) = shared.audio.pop() else { continue };
+            let Ok((packet, packet_serial)) = shared.audio.pop(&shared.reader) else { continue };
             if packet_serial != shared.serial.load(Ordering::Relaxed) {
                 continue;
             }
@@ -2218,12 +2273,10 @@ fn decode_sound(streams: Vec<SendPointer<ffi::AVStream>>, start: f64, shared: Ar
                     (out, at)
                 };
                 let block = Block { samples, channels: channels as u16, time, serial };
-                while !sound.offer(&block) {
-                    if shared.stop.load(Ordering::Relaxed) || serial != shared.serial.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(8));
-                }
+                // Waits on the sound's bell, which the output rings as it makes room, and which
+                // a seek (`Sound::clear`) and the film closing (`Sound::stop`) ring after
+                // changing what is looked at here.
+                sound.offer_waiting(&block, || shared.stop.load(Ordering::Relaxed) || serial != shared.serial.load(Ordering::Relaxed));
             }
             if ending {
                 ffi::avcodec_flush_buffers(decoder.context);
@@ -2246,7 +2299,7 @@ fn decode_words(streams: Vec<SendPointer<ffi::AVStream>>, start: f64, frame: (u3
     unsafe {
         let mut decoder: Option<(u64, Decoder)> = None;
         while !shared.stop.load(Ordering::Relaxed) {
-            let Ok((packet, serial)) = shared.subtitle.pop() else { continue };
+            let Ok((packet, serial)) = shared.subtitle.pop(&shared.reader) else { continue };
             let Some(packet) = packet else { continue };
             if serial != shared.serial.load(Ordering::Relaxed) {
                 continue;
@@ -2505,6 +2558,106 @@ mod tests {
             assert!((1.2..1.9).contains(&ended), "{heard}: ended {ended:.2} s later");
         }
         let _ = std::fs::remove_dir_all(song.parent().unwrap());
+    }
+
+    /// The context switches of this process's film threads so far, and how many there are.
+    #[cfg(target_os = "linux")]
+    fn film_switches() -> (u64, usize) {
+        let (mut switches, mut threads) = (0, 0);
+        for task in std::fs::read_dir("/proc/self/task").unwrap().flatten() {
+            let comm = std::fs::read_to_string(task.path().join("comm")).unwrap_or_default();
+            if !comm.starts_with("film-") {
+                continue;
+            }
+            threads += 1;
+            let status = std::fs::read_to_string(task.path().join("status")).unwrap_or_default();
+            for line in status.lines().filter(|l| l.contains("ctxt_switches:")) {
+                switches += line.split_whitespace().last().and_then(|n| n.parse::<u64>().ok()).unwrap_or(0);
+            }
+        }
+        (switches, threads)
+    }
+
+    /// A paused film's threads -- the reader, and the decoders of its pictures, its sound and
+    /// its words -- sleep until something happens, and do not wake at all while nothing does:
+    /// they woke about 170 times a second, sleeping a few milliseconds at a time. And waiting so,
+    /// a move, playing on and closing the film are done at once. Run in a process of its own,
+    /// so the threads counted are this film's alone.
+    #[test]
+    fn a_paused_film_does_not_wake_and_is_moved_played_on_and_closed_at_once() {
+        const ALONE: &str = "SPATIAND_TEST_PAUSED_FILM_ALONE";
+        const NAME: &str = "player::tests::a_paused_film_does_not_wake_and_is_moved_played_on_and_closed_at_once";
+        if std::env::var_os(ALONE).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", NAME, "--test-threads=1", "--nocapture"]).env(ALONE, "1").output().unwrap();
+            let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("spatiand-player-paused-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("own.srt"), "1\n00:00:01,000 --> 00:00:03,000\none\n\n2\n00:00:12,000 --> 00:00:14,000\ntwo\n").unwrap();
+        let Some(film) = made(
+            "paused",
+            "film.mkv",
+            &[
+                "-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=30", "-f", "lavfi", "-i", "sine=frequency=440:duration=30", "-i", "own.srt",
+                "-map", "0", "-map", "1", "-map", "2", "-c:v", "mpeg4", "-c:a", "flac", "-c:s", "srt",
+            ],
+        ) else {
+            return;
+        };
+        let mut player = open(&film, Heard::Unpulled);
+        let sound = player.shared.sound.clone().expect("a voice");
+        // Heard as an output hears it, a hundredth of a second at a time.
+        let play = |player: &mut Player, until: &dyn Fn(&mut Player) -> bool, most: Duration| -> Duration {
+            let started = Instant::now();
+            while started.elapsed() < most && !until(player) {
+                sound.pull(0.01, Instant::now());
+                player.picture();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            started.elapsed()
+        };
+        play(&mut player, &|_| false, Duration::from_secs(1));
+        player.set_paused(true);
+        // What was on its way is made, and every thread comes to rest.
+        std::thread::sleep(Duration::from_millis(700));
+
+        #[cfg(target_os = "linux")]
+        {
+            let (before, threads) = film_switches();
+            assert!(threads >= 4, "{threads} film threads: the reader and three decoders were expected");
+            std::thread::sleep(Duration::from_secs(2));
+            let (after, _) = film_switches();
+            assert_eq!(after - before, 0, "the paused film's {threads} threads woke {} times in two seconds", after - before);
+        }
+
+        // Moved while every thread waits: its picture there comes at once.
+        let started = Instant::now();
+        player.seek(12.0);
+        let mut there = false;
+        while started.elapsed() < Duration::from_secs(3) && !there {
+            there = player.picture().0.is_some_and(|p| p.time >= 11.9 && p.time < 12.5);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(there && started.elapsed() < Duration::from_millis(1500), "the picture at 12 s took {:.2} s", started.elapsed().as_secs_f64());
+        assert!(player.paused());
+
+        // Played on from there: the film goes on at once.
+        player.set_paused(false);
+        let took = play(&mut player, &|p| p.position() > 12.3, Duration::from_secs(3));
+        assert!(player.position() > 12.3 && took < Duration::from_millis(1500), "at {:.2} s {:.2} s after playing on", player.position(), took.as_secs_f64());
+
+        // Closed while paused and waiting: every thread ends, and the closing does not wait for
+        // the second it gives a thread that does not.
+        player.set_paused(true);
+        std::thread::sleep(Duration::from_millis(300));
+        let started = Instant::now();
+        drop(player);
+        assert!(started.elapsed() < Duration::from_millis(500), "closing took {:.2} s", started.elapsed().as_secs_f64());
+        #[cfg(target_os = "linux")]
+        assert_eq!(film_switches().1, 0, "film threads were left behind");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A web server for `file` that gives no more than its first `given` bytes, whatever is

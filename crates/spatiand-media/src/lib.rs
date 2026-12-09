@@ -10,6 +10,8 @@
 
 mod address;
 pub mod audio;
+#[cfg(feature = "sound")]
+mod bell;
 pub mod hints;
 pub mod layout;
 pub mod mediacodec;
