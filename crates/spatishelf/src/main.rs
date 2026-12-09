@@ -45,6 +45,9 @@ const BAR: f32 = 66.0;
 const SIDE: f32 = 350.0;
 const TILE: f32 = 176.0;
 const ROW: f32 = 54.0;
+/// How long a trouble and a note are said at the foot of the window.
+const TROUBLE_SHOWN: Duration = Duration::from_secs(8);
+const NOTE_SHOWN: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum View {
@@ -764,6 +767,9 @@ struct Shelf {
     /// Where a job on a thread of its own answers (`long_job`): to `done`, as the worker's do.
     answer: Sender<Done>,
     done: Receiver<Done>,
+    /// Wakes the loop when an answer is sent to `done` from a thread of its own (`long_job`); the
+    /// worker's own answers wake it likewise. None in tests, which have no room.
+    waker: Option<spatiand_app::Waker>,
     side_rows: Vec<SideRow>,
     /// Files copied or cut, for pasting in another folder, tab or window.
     clipboard: Option<(Vec<Place>, bool)>,
@@ -806,14 +812,17 @@ type Job = Box<dyn FnOnce() -> Done + Send>;
 /// The worker every window's quick jobs are done on, one after another: the kinds of remote,
 /// the remotes listed, an import, one forgotten, the Trash counted, applications' pictures for
 /// "Open with". Where it sends its answers, for a job on a thread of its own to send its answer
-/// too (`Shelf::long_job`); and where they come.
-fn worker() -> (Sender<Job>, Sender<Done>, Receiver<Done>) {
+/// too (`Shelf::long_job`); and where they come. Each answer sent wakes the loop (`wake`), which
+/// sleeps until something happens rather than looking at `done` four times a second.
+fn worker(wake: impl Fn() + Send + 'static) -> (Sender<Job>, Sender<Done>, Receiver<Done>) {
     let (jobs, queue) = channel::<Job>();
     let (done, answers) = channel();
     let answer = done.clone();
     std::thread::spawn(move || {
         for job in queue {
-            if done.send(job()).is_err() {
+            let sent = done.send(job());
+            wake();
+            if sent.is_err() {
                 return;
             }
         }
@@ -1294,6 +1303,9 @@ impl Shelf {
         let (hidden, sort, nested) = (self.hidden, self.sort, self.view == View::List);
         let mut finished = Vec::new();
         let mut listed = Vec::new();
+        // Whether any tab said anything: only then is the window drawn again. It was drawn again
+        // at every round of the loop, which woke four times a second for nothing.
+        let mut heard = false;
         for tab in self.win.tabs.iter_mut() {
             if tab.crashed.is_some() {
                 continue;
@@ -1304,13 +1316,18 @@ impl Shelf {
                 match tab.stdout.read(&mut buffer) {
                     Ok(0) => {
                         gone = true;
+                        heard = true;
                         break;
                     }
-                    Ok(n) => tab.gather.push(&buffer[..n]),
+                    Ok(n) => {
+                        heard = true;
+                        tab.gather.push(&buffer[..n]);
+                    }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(_) => {
                         gone = true;
+                        heard = true;
                         break;
                     }
                 }
@@ -1424,7 +1441,9 @@ impl Shelf {
                 tab.tell(&ToTab::Refresh);
             }
         }
-        self.win.dirty = true;
+        if heard {
+            self.win.dirty = true;
+        }
     }
 
     fn answers(&mut self) {
@@ -1846,9 +1865,12 @@ impl Shelf {
     /// every window's jobs waited behind it, and a window's add-remote screen stayed loading, its
     /// "Empty the Trash?" never came and "Open with" had no pictures until it was done.
     fn long_job(&self, job: Job) {
-        let answer = self.answer.clone();
+        let (answer, waker) = (self.answer.clone(), self.waker.clone());
         std::thread::spawn(move || {
             let _ = answer.send(job());
+            if let Some(waker) = waker {
+                waker.wake();
+            }
         });
     }
 
@@ -2908,13 +2930,13 @@ impl Shelf {
             return;
         }
         if let Some((what, at)) = &self.win.trouble {
-            if at.elapsed() < Duration::from_secs(8) {
+            if at.elapsed() < TROUBLE_SHOWN {
                 look::status(p, gl, foot, what, true);
                 return;
             }
         }
         if let Some((what, at)) = &self.win.note {
-            if at.elapsed() < Duration::from_secs(5) {
+            if at.elapsed() < NOTE_SHOWN {
                 look::status(p, gl, foot, what, false);
                 return;
             }
@@ -3026,11 +3048,57 @@ impl Shelf {
         }
     }
 
+    /// How long the loop may sleep: a tab in flight is looked at often, a folder loading or
+    /// something being done is drawn as it goes, a press, a drag or a rename waits on time; else
+    /// until a trouble or a note goes from the foot, or a remote folder on show is listed again
+    /// (no remote tells of its changes); else until something happens. What happens wakes it: the
+    /// room, a tab's process (its output, watched), a later start (its socket, watched), and every
+    /// answer of the worker's or of a long job's (the SDK's waker). It woke four times a second for
+    /// nothing, and drew the window again each time (the owner saw it on 2026-12-04).
+    fn next_wait(&self) -> Option<Duration> {
+        if self.in_flight.is_some() {
+            return Some(TabFlight::WAKE);
+        }
+        let animating = self.wins().any(|w| w.tabs.iter().any(|t| matches!(t.state, State::Loading(_)) || !t.doing.is_empty()) || w.waiting());
+        if animating {
+            return Some(Duration::from_millis(33));
+        }
+        let now = Instant::now();
+        let mut due: Option<Instant> = None;
+        let mut at = |when: Instant| due = Some(due.map_or(when, |d| d.min(when)));
+        for w in self.wins() {
+            for (shown, (_, since)) in [(TROUBLE_SHOWN, &w.trouble), (NOTE_SHOWN, &w.note)].into_iter().filter_map(|(f, s)| s.as_ref().map(|s| (f, s))) {
+                if *since + shown > now {
+                    at(*since + shown);
+                }
+            }
+            let tab = &w.tabs[w.active];
+            if matches!(tab.place, Place::Remote(..)) && matches!(tab.state, State::Ready) {
+                at(tab.polled + watch::REMOTE_EVERY);
+            }
+        }
+        // A millisecond over, so that what is due is due when the wait ends.
+        due.map(|at| at.saturating_duration_since(now) + Duration::from_millis(1))
+    }
+
+    /// A trouble or a note whose time at the foot is over goes, and the window is drawn again
+    /// without it: the loop woke for that moment (`next_wait`).
+    fn run_out(&mut self) {
+        let now = Instant::now();
+        if self.win.trouble.as_ref().is_some_and(|(_, at)| now >= *at + TROUBLE_SHOWN) {
+            self.win.trouble = None;
+            self.win.dirty = true;
+        }
+        if self.win.note.as_ref().is_some_and(|(_, at)| now >= *at + NOTE_SHOWN) {
+            self.win.note = None;
+            self.win.dirty = true;
+        }
+    }
+
     fn run(&mut self) -> Result<(), String> {
         loop {
-            let animating = self.wins().any(|w| w.tabs.iter().any(|t| matches!(t.state, State::Loading(_)) || !t.doing.is_empty()) || w.waiting());
-            let wait = if self.in_flight.is_some() { TabFlight::WAKE } else if animating { Duration::from_millis(33) } else { Duration::from_millis(250) };
-            for event in self.app().wait(Some(wait))? {
+            let wait = self.next_wait();
+            for event in self.app().wait(wait)? {
                 if !self.handle(event) || self.quitting {
                     log::info!("quit");
                     return Ok(());
@@ -3046,6 +3114,7 @@ impl Shelf {
             for window in self.window_ids() {
                 if self.bring(window) {
                     self.tick();
+                    self.run_out();
                 }
             }
             self.flight();
@@ -3249,7 +3318,11 @@ fn main() {
     };
     let run = || -> Result<(), String> {
         let mut app = App::connect("id.prasetya.spatiand.spatishelf")?;
-        let (jobs, answer, done) = worker();
+        let waker = app.waker();
+        let (jobs, answer, done) = {
+            let waker = waker.clone();
+            worker(move || waker.wake())
+        };
         let tab = ShelfTab::spawn(1, start)?;
         app.watch(tab.stdout.as_raw_fd());
         if let Some(fd) = listener.as_ref().map(instance::Listener::fd) {
@@ -3272,6 +3345,7 @@ fn main() {
             jobs,
             answer,
             done,
+            waker: Some(waker),
             side_rows: Vec::new(),
             clipboard: None,
             next_op: 1,
@@ -3369,6 +3443,7 @@ mod window_tests {
             jobs,
             answer,
             done,
+            waker: None,
             side_rows: Vec::new(),
             clipboard: None,
             next_op: 1,
@@ -3683,6 +3758,36 @@ mod window_tests {
         end(shelf);
     }
 
+    /// The loop sleeps until something happens: a job's answer wakes it, as it is sent; with
+    /// nothing to show changing, it sleeps for ever (it woke four times a second and drew the
+    /// window each time); a trouble at the foot is a moment to wake for, and goes then.
+    #[test]
+    fn an_answer_wakes_the_loop_and_an_idle_shelf_sleeps() {
+        let (woke, woken) = channel();
+        let (jobs, _, done) = worker(move || {
+            let _ = woke.send(());
+        });
+        jobs.send(Box::new(|| Done::Remotes(Ok(Vec::new())))).unwrap();
+        woken.recv_timeout(Duration::from_secs(5)).expect("the answer woke the loop");
+        assert!(matches!(done.try_recv(), Ok(Done::Remotes(Ok(_)))), "and was there to be had when it did");
+        let mut shelf = shelf(vec![vec![tab(1, "/a")]]);
+        shelf.win.tabs[0].state = State::Ready;
+        assert_eq!(shelf.next_wait(), None, "nothing due: no timeout at all");
+        // Nothing heard from the tab: the window is not drawn again for it.
+        shelf.win.dirty = false;
+        shelf.hear();
+        assert!(!shelf.win.dirty, "drawn again with nothing heard");
+        shelf.fail("The folder could not be read.");
+        let wait = shelf.next_wait().expect("the trouble's end is due");
+        assert!(wait > TROUBLE_SHOWN - Duration::from_secs(1) && wait <= TROUBLE_SHOWN + Duration::from_millis(1), "{wait:?}");
+        shelf.win.trouble.as_mut().unwrap().1 -= TROUBLE_SHOWN;
+        shelf.win.dirty = false;
+        shelf.run_out();
+        assert!(shelf.win.trouble.is_none() && shelf.win.dirty, "the trouble went, and the foot is drawn without it");
+        assert_eq!(shelf.next_wait(), None);
+        end(shelf);
+    }
+
     /// Adding a remote waits as long as its server takes -- a browser's sign-in ten minutes, an
     /// address 45 s -- and every window's other jobs waited behind it on the one worker: another
     /// window's add-remote screen stayed loading, its "Empty the Trash?" never came. Here the
@@ -3692,7 +3797,7 @@ mod window_tests {
     fn a_remote_being_added_keeps_no_other_job_waiting() {
         let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let mut shelf = shelf(vec![vec![tab(1, "/a")], vec![tab(2, "/b")]]);
-        (shelf.jobs, shelf.answer, shelf.done) = worker();
+        (shelf.jobs, shelf.answer, shelf.done) = worker(|| {});
         shelf.storage = Some(Storage::at(silent.local_addr().unwrap().port(), "token"));
         shelf.win.overlay = Overlay::Setup(Box::new(Setup::new()));
         let address = spatiand_storage::address::Address::parse("smb://nas/share").unwrap();
