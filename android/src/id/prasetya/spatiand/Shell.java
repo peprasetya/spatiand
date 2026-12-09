@@ -47,6 +47,16 @@ final class Shell {
         context = c.getApplicationContext();
     }
 
+    /**
+     * The room says the phone's screen has something new: the status line changed, or a
+     * recording is finished for the app to publish. From the room's threads, through JNI; the
+     * activity redraws on its own thread.
+     */
+    static void screenChanged() {
+        MainActivity main = MainActivity.running;
+        if (main != null) main.ui.post(main.refresh);
+    }
+
     /** The room wants an app and there is no helper: start one (AdbStarter), from any thread. */
     static void startHelper() {
         Context c = context;
@@ -72,6 +82,10 @@ final class Shell {
             }
             if (code == ShellHelper.TOLD_EMPTY) {
                 Native.appGone(data.readInt());
+                return true;
+            }
+            if (code == ShellHelper.TOLD_CLIP) {
+                PhoneClipboard.changed();
                 return true;
             }
             if (code == ShellHelper.TOLD_SECURE) {
@@ -113,6 +127,8 @@ final class Shell {
             return true;
         }
         Native.shellReady(true);
+        // What was copied while there was no helper to say so.
+        PhoneClipboard.changed();
         return true;
     }
 

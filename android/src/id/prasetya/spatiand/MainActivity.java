@@ -228,8 +228,8 @@ public class MainActivity extends Activity implements SensorEventListener {
         takeGlasses(true);
         showReminder();
         ui.post(refresh);
-        ui.post(rumbler);
         startBuzzer();
+        startRumbler();
     }
 
     /**
@@ -762,6 +762,8 @@ public class MainActivity extends Activity implements SensorEventListener {
     public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
         if (focused) capturePadTouchpad();
+        // Something may have been copied in another app while Spatiand had not the focus.
+        if (focused) PhoneClipboard.changed();
     }
 
     final InputManager.InputDeviceListener padsListener = new InputManager.InputDeviceListener() {
@@ -808,29 +810,43 @@ public class MainActivity extends Activity implements SensorEventListener {
         public void onInputDeviceChanged(int id) {}
     };
 
-    /** A game's rumble, played on every pad that has motors. */
-    final Runnable rumbler = new Runnable() {
-        @Override
-        public void run() {
-            long r = Native.rumble();
-            if (r >= 0) {
-                int strong = (int) ((r >> 16) & 0xffff), weak = (int) (r & 0xffff);
-                int amplitude = Math.max(strong, weak) / 257;
-                for (int id : padGyros.keySet()) {
-                    InputDevice d = InputDevice.getDevice(id);
-                    if (d == null) continue;
-                    VibratorManager motors = d.getVibratorManager();
-                    if (amplitude == 0) {
-                        motors.cancel();
-                    } else {
-                        motors.vibrate(CombinedVibration.createParallel(
-                                VibrationEffect.createOneShot(500, Math.max(1, Math.min(255, amplitude)))));
-                    }
-                }
+    static boolean rumblerStarted;
+
+    /**
+     * A thread that waits on the session for a game's rumble, as the buzzer waits for buzzes:
+     * it sleeps until a game asks, where a look every 30 ms on the UI thread was before. One for
+     * the process, playing through whichever activity there is.
+     */
+    static synchronized void startRumbler() {
+        if (rumblerStarted) return;
+        rumblerStarted = true;
+        Thread t = new Thread(() -> {
+            while (true) {
+                long r = Native.nextRumble();
+                MainActivity now = running;
+                if (r >= 0 && now != null) now.ui.post(() -> now.rumble(r));
             }
-            ui.postDelayed(this, 30);
+        }, "spatiand-rumble");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** A game's rumble, played on every pad that has motors. On the UI thread. */
+    void rumble(long r) {
+        int strong = (int) ((r >> 16) & 0xffff), weak = (int) (r & 0xffff);
+        int amplitude = Math.max(strong, weak) / 257;
+        for (int id : padGyros.keySet()) {
+            InputDevice d = InputDevice.getDevice(id);
+            if (d == null) continue;
+            VibratorManager motors = d.getVibratorManager();
+            if (amplitude == 0) {
+                motors.cancel();
+            } else {
+                motors.vibrate(CombinedVibration.createParallel(
+                        VibrationEffect.createOneShot(500, Math.max(1, Math.min(255, amplitude)))));
+            }
         }
-    };
+    }
 
     /**
      * The keyboard layouts the compositor's keyboard is made from, out of the APK and into the
@@ -939,7 +955,8 @@ public class MainActivity extends Activity implements SensorEventListener {
     AudioDeviceInfo[] outs = new AudioDeviceInfo[0], ins = new AudioDeviceInfo[0];
     /** The device chosen on each picker, by Android's id for it; 0 for Android's own choice. */
     int outputId, inputId;
-    boolean soundWatched;
+    /** Told when a sound device comes or goes; let go of in onDestroy, or it keeps this activity. */
+    android.media.AudioDeviceCallback soundWatcher;
 
     /**
      * The pickers at the top, filled with what the phone can play to and listen with, again
@@ -949,9 +966,8 @@ public class MainActivity extends Activity implements SensorEventListener {
      */
     void fillSoundPickers() {
         AudioManager audio = getSystemService(AudioManager.class);
-        if (!soundWatched) {
-            soundWatched = true;
-            audio.registerAudioDeviceCallback(new android.media.AudioDeviceCallback() {
+        if (soundWatcher == null) {
+            soundWatcher = new android.media.AudioDeviceCallback() {
                 @Override
                 public void onAudioDevicesAdded(AudioDeviceInfo[] added) {
                     fillSoundPickers();
@@ -961,7 +977,8 @@ public class MainActivity extends Activity implements SensorEventListener {
                 public void onAudioDevicesRemoved(AudioDeviceInfo[] removed) {
                     fillSoundPickers();
                 }
-            }, ui);
+            };
+            audio.registerAudioDeviceCallback(soundWatcher, ui);
         }
         outs = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS);
         ins = audio.getDevices(AudioManager.GET_DEVICES_INPUTS);
@@ -1090,7 +1107,10 @@ public class MainActivity extends Activity implements SensorEventListener {
         if (running == this) running = null;
         endFlat();
         ui.removeCallbacks(refresh);
-        ui.removeCallbacks(rumbler);
+        if (soundWatcher != null) {
+            getSystemService(AudioManager.class).unregisterAudioDeviceCallback(soundWatcher);
+            soundWatcher = null;
+        }
         getSystemService(InputManager.class).unregisterInputDeviceListener(padsListener);
         // Each pad's gyro stops reporting to an activity that is gone.
         for (Map.Entry<Integer, SensorEventListener> pad : padGyros.entrySet()) {
@@ -1134,6 +1154,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         Log.i(TAG, "lending the glasses to " + label + ", flat");
         flatFrom = appDisplay;
         flatLabel = label;
+        ui.post(refresh);
         Native.flat(true);
         closeGlassesWindow();
         lendWhenMono();
@@ -1164,6 +1185,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         Shell.moveApp(flatOn, flatFrom);
         flatFrom = -1;
         flatOn = -1;
+        ui.post(refresh);
         Native.flat(false);
         showOnGlasses();
     }
@@ -1444,15 +1466,20 @@ public class MainActivity extends Activity implements SensorEventListener {
 
     // ------------------------------------------------------------------ the phone's screen
 
+    /**
+     * The status line and any finished recording, when the room says one changed or one is
+     * finished ({@code Shell.screenChanged}), and when an app is lent the glasses or given them
+     * back; never on a timer (it looked every second until 2026-12-09).
+     */
     final Runnable refresh = new Runnable() {
         @Override
         public void run() {
             status.setText(flatFrom >= 0
                     ? flatLabel + " is on the glasses, flat. Touch here to use it; B is Back, ⋯ returns to the room."
                     : Native.status());
-            String recording = Native.takeRecording();
-            if (recording != null) publish(recording);
-            ui.postDelayed(this, 1000);
+            for (String recording = Native.takeRecording(); recording != null; recording = Native.takeRecording()) {
+                publish(recording);
+            }
         }
     };
 }

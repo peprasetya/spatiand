@@ -88,6 +88,8 @@ public final class ShellHelper extends Binder {
     // What this tells the app, on the Binder the app gave when it attached.
     static final int TOLD_EMPTY = 1;
     static final int TOLD_SECURE = 2;
+    /** The clipboard has changed (since version 5): the app looks, if it may not itself. */
+    static final int TOLD_CLIP = 3;
 
     /**
      * Every app's display: its own picture, its own touch and focus, and its apps closed with it.
@@ -349,6 +351,7 @@ public final class ShellHelper extends Binder {
                 }
             }
             log("attached to the app, uid " + appUid);
+            watchClipboard();
             return true;
         } catch (Exception e) {
             Throwable cause = e instanceof java.lang.reflect.InvocationTargetException ? e.getCause() : e;
@@ -1014,6 +1017,23 @@ public final class ShellHelper extends Binder {
                     .newInstance(c, new android.os.Handler(Looper.getMainLooper()));
         }
         return clipboard;
+    }
+
+    boolean clipWatched;
+
+    /**
+     * Tell the app whenever the clipboard changes, one way: the shell is told even while another
+     * app has the focus, and the app is not, so it would otherwise have to ask (it asked every
+     * 0.4 s until 2026-12-09). Once, on the first attach; told on the main thread's Looper.
+     */
+    synchronized void watchClipboard() {
+        if (clipWatched) return;
+        try {
+            clipboard().addPrimaryClipChangedListener(() -> tell(TOLD_CLIP, 0));
+            clipWatched = true;
+        } catch (Exception e) {
+            log("cannot watch the clipboard: " + e);
+        }
     }
 
     /** When the clip on the clipboard was put there; 0 for none. Reading this shows no toast. */

@@ -23,8 +23,11 @@ import java.io.InputStream;
  * apps, and the other way round -- as the Mac's pasteboard is joined (mac/.../Clipboard.swift).
  *
  * <p>This end only reads and writes Android's clipboard; what to offer and what to put is the
- * room's. Twice a second it looks whether the clipboard has changed (its description's
- * timestamp), and if so says what it holds: text, or a picture as PNG.
+ * room's. When the clipboard may have changed it looks (its description's timestamp), and if it
+ * has, says what it holds: text, or a picture as PNG. It is told so by Android while Spatiand has
+ * the focus (a clip-changed listener), by the activity when it gains the focus (a copy made in
+ * another app meanwhile), and by the shell helper while it has not (the helper's own listener,
+ * {@code ShellHelper.TOLD_CLIP}). Until 2026-12-09 it looked every 0.4 s, as the Mac's does.
  *
  * <p>Android lets an app read the clipboard only while it has the focus (Android 10 and later).
  * Spatiand has it while its touch area is on the phone's screen, which is while the room is in
@@ -34,8 +37,6 @@ import java.io.InputStream;
  */
 final class PhoneClipboard {
     static final String TAG = "spatiand";
-    /** How often the clipboard is looked at: the Mac's 0.4 s. */
-    static final long EVERY_MS = 400;
     /** The largest picture taken from the clipboard: the room's eager limit (local_board.rs). */
     static final int LARGEST_PICTURE = 8 << 20;
 
@@ -59,6 +60,14 @@ final class PhoneClipboard {
         thread.start();
         handler = new Handler(thread.getLooper());
         handler.post(this::look);
+        // Android calls this only while Spatiand may read the clipboard: while it has the focus.
+        board.addPrimaryClipChangedListener(PhoneClipboard::changed);
+    }
+
+    /** The clipboard may have changed: looked at on the clipboard's thread. From any thread. */
+    static void changed() {
+        PhoneClipboard c = running;
+        if (c != null) c.handler.post(c::look);
     }
 
     /** Whether this app may read the clipboard itself now: its activity has the focus. */
@@ -77,7 +86,6 @@ final class PhoneClipboard {
         } catch (Exception e) {
             Log.w(TAG, "clipboard: " + e);
         }
-        handler.postDelayed(this::look, EVERY_MS);
     }
 
     /** When the clip on the clipboard was put there; 0 for none, -1 when that cannot be found out. */

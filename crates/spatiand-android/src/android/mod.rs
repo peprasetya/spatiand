@@ -75,6 +75,60 @@ impl Slot {
     }
 }
 
+/// The line for the phone's screen. Written as a `Mutex<String>` is (`*status.lock().unwrap() =
+/// ...`, which `backend.rs` does as on the Mac), and when a write changes it the app is told
+/// ([`screen_changed`]): the phone's screen is redrawn then, not looked at every second.
+#[derive(Default)]
+pub struct StatusLine(Mutex<String>);
+
+/// The line while it is held; the app is told on letting go, if it changed.
+pub struct StatusGuard<'a> {
+    guard: Option<std::sync::MutexGuard<'a, String>>,
+    before: String,
+}
+
+impl StatusLine {
+    /// Never fails: a panic while it was held leaves a line still worth showing.
+    pub fn lock(&self) -> Result<StatusGuard<'_>, std::convert::Infallible> {
+        let guard = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let before = guard.clone();
+        Ok(StatusGuard { guard: Some(guard), before })
+    }
+}
+
+impl std::ops::Deref for StatusGuard<'_> {
+    type Target = String;
+    fn deref(&self) -> &String {
+        self.guard.as_ref().unwrap()
+    }
+}
+
+impl std::ops::DerefMut for StatusGuard<'_> {
+    fn deref_mut(&mut self) -> &mut String {
+        self.guard.as_mut().unwrap()
+    }
+}
+
+impl Drop for StatusGuard<'_> {
+    fn drop(&mut self) {
+        let changed = self.guard.as_ref().is_some_and(|line| **line != self.before);
+        // Let go first: the app reads the line back on its own thread.
+        self.guard = None;
+        if changed {
+            screen_changed();
+        }
+    }
+}
+
+/// Tell the app something on the phone's screen has changed -- the status line, or a recording
+/// finished for it to publish -- so it redraws it now (`Shell.screenChanged`). From any thread.
+pub fn screen_changed() {
+    jni::with_shell(|env, class| unsafe {
+        let Some(method) = jni::shell_method(env, class, c"screenChanged", c"()V") else { return };
+        ((**env).v1_1.CallStaticVoidMethodA)(env, class, method, std::ptr::null());
+    });
+}
+
 /// What the app and the compositor's thread share.
 #[derive(Default)]
 pub struct Shared {
@@ -86,8 +140,8 @@ pub struct Shared {
     pub usb: Mutex<Option<OwnedFd>>,
     /// Set when the glasses have been let go of, so an open handle is closed.
     pub usb_gone: AtomicBool,
-    /// A line for the phone's screen.
-    pub status: Mutex<String>,
+    /// A line for the phone's screen; the app is told when it changes.
+    pub status: StatusLine,
     pub running: AtomicBool,
     /// Whether the glasses' display is the stand-in tools/beam-stand-in makes: a display with no
     /// glasses behind it, for testing the room on the phone alone.

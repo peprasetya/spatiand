@@ -96,13 +96,13 @@ final class Native {
      *  and the wheel in notches. */
     static native void mouse(float dx, float dy, int buttons, float wheelUp, float wheelRight);
 
-    /** What a game asked the pad's motors to do: strong << 16 | weak, or -1 for nothing new. */
-    static native long rumble();
+    /** What a game asks the pad's motors to do: strong << 16 | weak; waits until it asks. */
+    static native long nextRumble();
 
-    /** The next buzz for the phone: 0 click, 1 tick, 2 alert; waits up to a second, -1 for none. */
+    /** The next buzz for the phone: 0 click, 1 tick, 2 alert; waits until there is one. */
     static native int nextBuzz();
 
-    /** A line for the phone's screen. */
+    /** A line for the phone's screen; read when Shell.screenChanged says it changed. */
     static native String status();
 
     /**

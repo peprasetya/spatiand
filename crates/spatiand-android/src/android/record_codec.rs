@@ -40,6 +40,8 @@ pub fn publish(path: String) {
     if let Ok(mut done) = finished_list().lock() {
         done.push(path);
     }
+    // The app takes it when told, not at a look every second.
+    super::screen_changed();
 }
 
 /// A recording, finished.

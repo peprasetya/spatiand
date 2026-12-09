@@ -8,7 +8,7 @@
 //! button is STEAM, its D-pad and face buttons work the menus, its touchpad is the right
 //! trackpad, and a remote game is played with it through the layout.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Mutex;
 
 use spatiand_input::gamepad::{external, GamepadState, Touchpad};
 
@@ -134,19 +134,23 @@ pub fn gone(id: i32) {
     }
 }
 
-/// What a game asked the motors to do, strong and weak, for the app to play on the pad.
-static RUMBLE: AtomicU32 = AtomicU32::new(0);
-static RUMBLE_NEW: AtomicU32 = AtomicU32::new(0);
+/// What a game asked the motors to do, strong << 16 | weak, not yet played; and the app's thread
+/// waiting for it (`MainActivity.startRumbler`), woken when it is set.
+static RUMBLE: (Mutex<Option<u32>>, std::sync::Condvar) = (Mutex::new(None), std::sync::Condvar::new());
 
+/// A game's rumble for the app to play on the pads. The newest wins: two before the app has
+/// taken the first are played as the second.
 pub fn set_rumble(strong: u16, weak: u16) {
-    RUMBLE.store(((strong as u32) << 16) | weak as u32, Ordering::Relaxed);
-    RUMBLE_NEW.store(1, Ordering::Relaxed);
+    if let Ok(mut pending) = RUMBLE.0.lock() {
+        *pending = Some(((strong as u32) << 16) | weak as u32);
+        RUMBLE.1.notify_one();
+    }
 }
 
-/// The rumble asked for since the last look, packed strong << 16 | weak, or −1 for none.
-pub fn take_rumble() -> i64 {
-    if RUMBLE_NEW.swap(0, Ordering::Relaxed) == 0 {
-        return -1;
-    }
-    RUMBLE.load(Ordering::Relaxed) as i64
+/// The next rumble to play, packed strong << 16 | weak, waiting with no time limit until a game
+/// asks for one: the app's own thread sits here, rather than looking every 30 ms.
+pub fn next_rumble() -> i64 {
+    let Ok(pending) = RUMBLE.0.lock() else { return -1 };
+    let Ok(mut pending) = RUMBLE.1.wait_while(pending, |p| p.is_none()) else { return -1 };
+    pending.take().map_or(-1, i64::from)
 }

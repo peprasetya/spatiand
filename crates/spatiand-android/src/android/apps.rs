@@ -25,7 +25,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -310,6 +310,9 @@ struct Entry {
 
 struct Windows {
     commands: Sender<Command>,
+    /// Written to after each command: the windows' thread sleeps in `poll` on this and on its
+    /// Wayland connection, so a command wakes it at once and nothing wakes it otherwise.
+    wake: std::os::unix::net::UnixStream,
     /// Which surface is which window, and what is wanted of each, for the frame loop.
     shown: Mutex<HashMap<u32, (u32, bool)>>,
 }
@@ -318,7 +321,10 @@ static WINDOWS: OnceLock<Windows> = OnceLock::new();
 
 fn send(command: Command) {
     if let Some(windows) = WINDOWS.get() {
-        let _ = windows.commands.send(command);
+        if windows.commands.send(command).is_ok() {
+            // Never waits: the socket is non-blocking, and a full one has woken the thread already.
+            let _ = std::io::Write::write(&mut &windows.wake, &[1]);
+        }
     }
 }
 
@@ -335,20 +341,32 @@ pub fn attach(display: &mut DisplayHandle) -> Result<(), String> {
         .insert_client(server, Arc::new(ClientState::default()))
         .map_err(|e| format!("could not attach the phone's apps: {e}"))?;
     let (commands, inbox) = channel();
+    let (wake, woken) =
+        std::os::unix::net::UnixStream::pair().map_err(|e| format!("could not make a socket pair: {e}"))?;
+    wake.set_nonblocking(true).map_err(|e| format!("could not make the wake socket non-blocking: {e}"))?;
+    woken.set_nonblocking(true).map_err(|e| format!("could not make the wake socket non-blocking: {e}"))?;
     std::thread::Builder::new()
         .name("android-apps".into())
         .spawn(move || {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(stream, inbox)));
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(stream, inbox, woken)));
             if result.is_err() {
                 log::error!("the phone's apps' windows died; see the panic above");
             }
         })
         .map_err(|e| format!("could not start the phone's apps' windows: {e}"))?;
-    let _ = WINDOWS.set(Windows { commands, shown: Mutex::default() });
+    let _ = WINDOWS.set(Windows { commands, wake, shown: Mutex::default() });
     Ok(())
 }
 
-fn run(stream: std::os::unix::net::UnixStream, inbox: Receiver<Command>) {
+/// The windows' thread: it sleeps until the compositor says something or a command comes, and
+/// does nothing in between (no look every few milliseconds, as it did until 2026-12-09, for as
+/// long as Spatiand ran, apps open or not).
+fn run(stream: std::os::unix::net::UnixStream, inbox: Receiver<Command>, woken: std::os::unix::net::UnixStream) {
+    // The connection's socket, to sleep on: a second descriptor of it, as the client keeps its own.
+    let wayland = match stream.try_clone() {
+        Ok(s) => s,
+        Err(e) => return log::error!("the phone's apps: could not keep the connection's socket: {e}"),
+    };
     let (mut client, mut queue) = match Client::new(stream) {
         Ok(pair) => pair,
         Err(e) => return log::error!("the phone's apps: {e}"),
@@ -356,13 +374,12 @@ fn run(stream: std::os::unix::net::UnixStream, inbox: Receiver<Command>) {
     let mut entries: HashMap<u32, Entry> = HashMap::new();
     let mut next_id = 1u32;
     loop {
-        // A few milliseconds at most between looks at the compositor: how long a click waits.
-        let first = match inbox.recv_timeout(Duration::from_millis(3)) {
-            Ok(command) => Some(command),
-            Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => return,
-        };
-        for command in first.into_iter().chain(inbox.try_iter()) {
+        loop {
+            let command = match inbox.try_recv() {
+                Ok(command) => command,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => return,
+            };
             match command {
                 Command::Open { component, label, data } => {
                     if let Some(entry) = entries.values_mut().find(|e| same_window(&e.component, &component)) {
@@ -414,21 +431,31 @@ fn run(stream: std::os::unix::net::UnixStream, inbox: Receiver<Command>) {
                 }
             }
         }
-        if let Err(e) = client::pump(&mut client, &mut queue) {
-            return log::error!("the phone's apps: {e}");
-        }
-        for (id, width, height) in std::mem::take(&mut client.resized) {
-            if let Some(entry) = entries.get_mut(&id) {
-                resize(&mut client, id, entry, width, height);
+        // Until a pump brings nothing to act on: what acting on it asked of the compositor (a
+        // new picture after a resize, a window closed) is sent by the next pump, before sleeping.
+        loop {
+            if let Err(e) = client::pump(&mut client, &mut queue) {
+                return log::error!("the phone's apps: {e}");
             }
-        }
-        for id in std::mem::take(&mut client.closing) {
-            close(&mut client, &mut entries, id);
-        }
-        for told in std::mem::take(&mut client.input) {
-            if let Told::Input { window, input, .. } = told {
-                if let Some(entry) = entries.get_mut(&window) {
-                    pass_on(entry, input);
+            let resized = std::mem::take(&mut client.resized);
+            let closing = std::mem::take(&mut client.closing);
+            let input = std::mem::take(&mut client.input);
+            if resized.is_empty() && closing.is_empty() && input.is_empty() {
+                break;
+            }
+            for (id, width, height) in resized {
+                if let Some(entry) = entries.get_mut(&id) {
+                    resize(&mut client, id, entry, width, height);
+                }
+            }
+            for id in closing {
+                close(&mut client, &mut entries, id);
+            }
+            for told in input {
+                if let Told::Input { window, input, .. } = told {
+                    if let Some(entry) = entries.get_mut(&window) {
+                        pass_on(entry, input);
+                    }
                 }
             }
         }
@@ -446,7 +473,35 @@ fn run(stream: std::os::unix::net::UnixStream, inbox: Receiver<Command>) {
                 }
             }
         }
+        if !sleep(&wayland, &woken) {
+            return log::error!("the phone's apps: the compositor has closed the connection");
+        }
     }
+}
+
+/// Sleep until the compositor has something to say or a command has come (`send` writes to
+/// `woken`'s other end), with no time limit. False when the connection has gone.
+fn sleep(wayland: &std::os::unix::net::UnixStream, woken: &std::os::unix::net::UnixStream) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut fds = [
+        libc::pollfd { fd: wayland.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+        libc::pollfd { fd: woken.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+    ];
+    loop {
+        let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) };
+        if n >= 0 {
+            break;
+        }
+        if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            log::warn!("the phone's apps: poll: {}", std::io::Error::last_os_error());
+            break;
+        }
+    }
+    // Every wake read off at once: the commands themselves are in the channel.
+    let mut bytes = [0u8; 64];
+    while matches!(std::io::Read::read(&mut &*woken, &mut bytes), Ok(n) if n > 0) {}
+    // Data still to read comes first: the pump reads it and notices the end itself after.
+    fds[0].revents & libc::POLLIN != 0 || fds[0].revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) == 0
 }
 
 /// A new reader the window's size, a display drawing into it, and the app started there.

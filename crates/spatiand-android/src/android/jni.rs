@@ -384,11 +384,11 @@ pub extern "system" fn Java_id_prasetya_spatiand_Native_padGone(_env: *mut JNIEn
     super::pads::gone(device);
 }
 
-/// `Native.rumble()`: what a game asked the pad's motors to do since the last look, packed
-/// strong << 16 | weak, 0..65535 each; −1 for nothing new.
+/// `Native.nextRumble()`: what a game asked the pad's motors to do, packed strong << 16 | weak,
+/// 0..65535 each, waiting with no time limit until it asks. From a thread of the app's own.
 #[no_mangle]
-pub extern "system" fn Java_id_prasetya_spatiand_Native_rumble(_env: *mut JNIEnv, _class: jclass) -> jni_sys::jlong {
-    super::pads::take_rumble()
+pub extern "system" fn Java_id_prasetya_spatiand_Native_nextRumble(_env: *mut JNIEnv, _class: jclass) -> jni_sys::jlong {
+    super::pads::next_rumble()
 }
 
 /// `Native.recordingsDir(path)`: where recordings are written before the app publishes them.
@@ -418,11 +418,11 @@ pub extern "system" fn Java_id_prasetya_spatiand_Native_finishRecordings(_env: *
     super::record::wait_finished(std::time::Duration::from_millis(ms.max(0) as u64)) as jboolean
 }
 
-/// `Native.nextBuzz()`: the next buzz for the phone -- 0 click, 1 tick, 2 alert -- waiting up
-/// to a second for one; −1 for none. Called from a thread of the app's own.
+/// `Native.nextBuzz()`: the next buzz for the phone -- 0 click, 1 tick, 2 alert -- waiting with
+/// no time limit for one. Called from a thread of the app's own.
 #[no_mangle]
 pub extern "system" fn Java_id_prasetya_spatiand_Native_nextBuzz(_env: *mut JNIEnv, _class: jclass) -> jint {
-    super::phone::next_buzz(std::time::Duration::from_secs(1))
+    super::phone::next_buzz()
 }
 
 /// `Native.audioInput(id)`: record the microphone sent to hosts from this Android audio
@@ -432,7 +432,8 @@ pub extern "system" fn Java_id_prasetya_spatiand_Native_audioInput(_env: *mut JN
     spatiand_audio::server::set_input_device(id);
 }
 
-/// `Native.status()`: a line for the phone's screen.
+/// `Native.status()`: a line for the phone's screen. Read when the app is told it changed
+/// (`super::screen_changed`).
 #[no_mangle]
 pub extern "system" fn Java_id_prasetya_spatiand_Native_status(env: *mut JNIEnv, _class: jclass) -> jstring {
     let line = shared().status.lock().unwrap().clone();

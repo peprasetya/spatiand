@@ -329,15 +329,13 @@ pub fn buzz(feel: spatiand_input::Feel) {
     }
 }
 
-/// The next buzz to play, waiting up to `timeout` for one; −1 for none.
+/// The next buzz to play, waiting with no time limit until there is one.
 ///
 /// The app's own thread sits here, so a key's buzz is played the moment it is pressed rather
-/// than at the next look of a timer.
-pub fn next_buzz(timeout: std::time::Duration) -> i32 {
+/// than at the next look of a timer; and it sleeps until then, without waking every second.
+pub fn next_buzz() -> i32 {
     let Ok(pending) = BUZZ.0.lock() else { return -1 };
-    let Ok((mut pending, _)) = BUZZ.1.wait_timeout_while(pending, timeout, |p| p.is_none()) else {
-        return -1;
-    };
+    let Ok(mut pending) = BUZZ.1.wait_while(pending, |p| p.is_none()) else { return -1 };
     pending.take().unwrap_or(-1)
 }
 
