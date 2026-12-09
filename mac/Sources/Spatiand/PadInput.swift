@@ -1,7 +1,7 @@
 //  PadInput.swift — game controllers, handed to the room.
 //
 //  Whatever GameController finds -- a DualShock 4 on a cable or over Bluetooth, an Xbox pad, a
-//  DualSense -- is read a hundred and twenty times a second and told to the compositor as it is:
+//  DualSense -- is read a hundred and twenty times a second, while one is connected, and told to the compositor as it is:
 //  buttons, sticks, triggers, a PlayStation pad's touchpad and gyro. What a button *does* is not
 //  decided here. The compositor runs the pad through the same layouts as the Deck: its home
 //  button is the settings, its D-pad and face buttons work the menus, its touchpad is the
@@ -16,6 +16,8 @@ final class PadInput {
     static let shared = PadInput()
 
     private var timer: Timer?
+    /// Whether the room wants the pads: the reading itself runs only while one is connected.
+    private var running = false
     /// Each controller's number for the compositor, and the buttons it last had down.
     private var numbers: [ObjectIdentifier: Int32] = [:]
     private var held: [Int32: UInt32] = [:]
@@ -37,7 +39,8 @@ final class PadInput {
     }
 
     func start() {
-        guard timer == nil else { return }
+        guard !running else { return }
+        running = true
         PadTouchpad.shared.start()
         // The room is for the glasses, and the Mac is not looking at Spatiand while they are on.
         GCController.shouldMonitorBackgroundEvents = true
@@ -49,15 +52,31 @@ final class PadInput {
             if let c = n.object as? GCController { self?.left(c) }
         }
         for c in GCController.controllers() { arrived(c) }
-        let t = Timer(timeInterval: 1.0 / 120.0, repeats: true) { [weak self] _ in self?.tick() }
-        RunLoop.main.add(t, forMode: .common)
-        timer = t
+        readWhileAPadIsHere()
     }
 
     func stop() {
+        running = false
         for c in GCController.controllers() { claimSystemButtons(c, false) }
-        timer?.invalidate()
-        timer = nil
+        readWhileAPadIsHere()
+    }
+
+    /// **The pads are read 120 times a second only while there is one to read**: with none, the
+    /// reading ran on the main thread for the room's whole life and found nothing (the owner,
+    /// 2026-12-08: no work on a timer that an event can start). Started and stopped as
+    /// GameController says a pad connected or went.
+    private func readWhileAPadIsHere() {
+        let want = running && !numbers.isEmpty
+        if want, timer == nil {
+            let t = Timer(timeInterval: 1.0 / 120.0, repeats: true) { [weak self] _ in self?.tick() }
+            RunLoop.main.add(t, forMode: .common)
+            timer = t
+            print("pad: read while a pad is connected")
+        } else if !want, let t = timer {
+            t.invalidate()
+            timer = nil
+            print("pad: no pad connected, none read")
+        }
     }
 
     /// macOS gives a pad's PS or Home button to Game Center (and its Share button to the screen
@@ -78,6 +97,7 @@ final class PadInput {
         names.append(c.vendorName ?? "controller")
         print("pad: \(c.vendorName ?? "a controller") arrived, motion \(c.motion != nil)")
         c.motion?.sensorsActive = true
+        readWhileAPadIsHere()
     }
 
     private func left(_ c: GCController) {
@@ -90,6 +110,7 @@ final class PadInput {
         engines[key] = nil
         players[key] = nil
         print("pad: \(c.vendorName ?? "a controller") left")
+        readWhileAPadIsHere()
     }
 
     private func tick() {

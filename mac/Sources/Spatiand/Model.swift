@@ -63,13 +63,7 @@ final class Model {
             } else if keyframe {
                 earlyKeyframes[window] = (codec, captured, data)
             }
-        }
-        // Until a picture has been shown, ask again every second.
-        watchdog = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [unowned self] _ in
             tellConfig()
-            for (id, surface) in windows where surface.view.pictures == 0 {
-                link.say(["WantKeyframe": ["window": Int(id)]])
-            }
         }
         link.onAudio = { [unowned self] app, channels, data in
             audioHeard += data.count
@@ -165,6 +159,7 @@ final class Model {
             clipboard.connected = true
             sendGlasses()
             sendBandwidth()
+            tellConfig()
             if let app = pendingLaunch { pendingLaunch = nil; link.launch(app.id) }
         case "disconnected":
             connected = false
@@ -213,6 +208,12 @@ final class Model {
     private var configLooked = Date.distantPast
     /// What changed in the settings here, to the host; the Mac's host gets the same (it does its
     /// own telling only while this is not connected: what changed is said once).
+    ///
+    /// **Looked at on what the link hears** -- a message or a picture from the host -- at most
+    /// every three seconds, and when the link comes up. It rode on a timer that ran every second
+    /// for as long as the app did (the owner, 2026-12-08: checks on events, no timer of their
+    /// own). What is given up: a setting changed here while the host sends nothing at all is told
+    /// with the next thing it sends (a pointer's shape, a picture, a window).
     private func tellConfig() {
         guard connected, Date().timeIntervalSince(configLooked) >= 3, let text = sp_settings_changed() else { return }
         configLooked = Date()
@@ -226,6 +227,7 @@ final class Model {
 
     private func handle(_ message: [String: Any]) {
         guard let (name, body) = message.first else { return }
+        defer { tellConfig() }
         if debug, name != "Catalog", name != "Cursor" { print("host: \(name) \(body)") }
         let fields = body as? [String: Any] ?? [:]
         func window() -> UInt16? { (fields["window"] as? NSNumber).map { UInt16(truncatingIfNeeded: $0.intValue) } }
@@ -302,6 +304,7 @@ final class Model {
         }
         windows[id] = remote
         feedEarly(id)
+        askUntilPictures()
         remote.show()
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -319,6 +322,7 @@ final class Model {
         popup.view.needKeyframe = { [unowned self] in link.say(["WantKeyframe": ["window": Int(id)]]) }
         windows[id] = popup
         feedEarly(id)
+        askUntilPictures()
         popup.show()
     }
 
@@ -340,6 +344,23 @@ final class Model {
         let picture = NSImage(cgImage: image, size: size)
         let cursor = NSCursor(image: picture, hotSpot: NSPoint(x: hot[0].doubleValue / scale, y: hot[1].doubleValue / scale))
         for surface in windows.values { surface.view.cursor = cursor }
+    }
+
+    /// **A window with no picture yet is asked for one every second, until every window has one.**
+    /// A window that is not changing sends nothing by itself, and the first ask can be lost
+    /// (sent before the host's encoder was ready). The asking starts as a window opens and stops
+    /// once none is black: it ran every second for as long as the app did, with nothing to ask.
+    private func askUntilPictures() {
+        guard watchdog == nil else { return }
+        watchdog = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [unowned self] _ in
+            let black = windows.filter { $0.value.view.pictures == 0 }.map(\.key)
+            if black.isEmpty {
+                watchdog?.invalidate()
+                watchdog = nil
+                return
+            }
+            for id in black { link.say(["WantKeyframe": ["window": Int(id)]]) }
+        }
     }
 
     private func feedEarly(_ id: UInt16) {
