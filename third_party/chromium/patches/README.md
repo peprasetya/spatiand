@@ -12,9 +12,10 @@ waits for one. Applied by `../build.sh <work> patch`, in this order:
 
 After them, for its target only: `../android-libc/` (Termux's changes and ours for Android's libc)
 and `../mac/` (the Mac's two patches and its port, `mac/wip/`). `mac/wip/shared/` holds shared fixes
-found on the Mac and not yet folded in here: at Chromium 159 (2026-12-09) two fixups of 0034 (the
-room's chooser with no D-Bus, and a page's Save as through it, which ended the browser on every
-system), to be folded into 0034 when the Linux and Android trees have them.
+found on the Mac and not yet folded in here, when there are any: none since 2026-12-09, when 159's
+two (fixups of 0034: the room's chooser with no D-Bus, and a page's Save as through it, which ended
+the browser on every system) were folded into 0034 and the Mac tree's `refs/mac/written-back` moved
+over them.
 
 `../args.gn` is Cromite's GN arguments, likewise taken over.
 

@@ -392,7 +392,8 @@ Spatiand.app.
 **The tree's shared stack** is `refs/mac/written-back` in the Mac tree (the commit equal to
 patches/ as last written back); what the Mac's tests found in shared code is committed above it,
 beneath the port, with `mac/commit-patch.sh <patch>`, and `save-wip.sh` writes those commits to
-`mac/wip/shared/` until they are folded into patches/ (then move the ref). At 159 two, both
+`mac/wip/shared/` until they are folded into patches/ (then move the ref). At 159 two (folded into
+0034 on 2026-12-09, the ref moved to 57ba41558e, `mac/wip/shared/` empty again), both
 fixups of 0034, found by a page's Save as (Ctrl+S): without D-Bus (the Mac, Android's libc) 0034
 handed the request to LinuxUi, which there is `FallbackLinuxUi` and gives no dialog (nullptr), and
 the browser ended when the room's chooser was not in `SPATIAND_APPS_DIR`; and the chooser answered

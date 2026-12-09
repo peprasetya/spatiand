@@ -14,12 +14,19 @@ there, as spatiand-choose or, in an APK's library folder, libspatiand-choose.so;
 desktop's own, as before. It starts where the page asked, else where the last choice was, else
 Downloads, else Android's own Download folder where Spatiand may read it. Replaces android-libc/0019
 and the Mac port's copy.
+
+Found on the Mac (2026-12-09, a page's Save as, Ctrl+S) and folded in for every system: without
+D-Bus (Android's libc, the Mac) the room's chooser is asked even where LinuxUi exists, as that is
+the fallback one, whose dialog is nullptr (the browser ended in SelectFileDialog::SelectFile when
+the chooser was not in SPATIAND_APPS_DIR); and a choice is answered with the type the caller
+offered first, 1-based, not 0, which SavePackageFilePicker reads as no kind of page (a CHECK in
+GetMimeTypeForSaveType ended the browser on every system, the Deck's room too).
 ---
  ui/shell_dialogs/BUILD.gn                     |   2 +
- .../select_file_dialog_linux_spatiand.cc      | 225 ++++++++++++++++++
- .../select_file_dialog_linux_spatiand.h       |  58 +++++
- ui/shell_dialogs/shell_dialog_linux.cc        |  10 +-
- 4 files changed, 294 insertions(+), 1 deletion(-)
+ .../select_file_dialog_linux_spatiand.cc      | 229 ++++++++++++++++++
+ .../select_file_dialog_linux_spatiand.h       |  62 +++++
+ ui/shell_dialogs/shell_dialog_linux.cc        |  16 +-
+ 4 files changed, 304 insertions(+), 5 deletions(-)
  create mode 100644 ui/shell_dialogs/select_file_dialog_linux_spatiand.cc
  create mode 100644 ui/shell_dialogs/select_file_dialog_linux_spatiand.h
 
@@ -38,10 +45,10 @@ index 088708fefa..2da5d8bcdc 100644
      deps += [ "//ui/linux:linux_ui" ]
 diff --git a/ui/shell_dialogs/select_file_dialog_linux_spatiand.cc b/ui/shell_dialogs/select_file_dialog_linux_spatiand.cc
 new file mode 100644
-index 0000000000..d26501a1e5
+index 0000000000..e7bbdc8570
 --- /dev/null
 +++ b/ui/shell_dialogs/select_file_dialog_linux_spatiand.cc
-@@ -0,0 +1,225 @@
+@@ -0,0 +1,229 @@
 +// Copyright 2026 Spatiand. Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
@@ -237,10 +244,12 @@ index 0000000000..d26501a1e5
 +      {base::MayBlock(), base::TaskPriority::USER_BLOCKING,
 +       base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
 +      base::BindOnce(&RunChooser, std::move(asked)),
-+      base::BindOnce(&SelectFileDialogLinuxSpatiand::Chosen, weak_factory_.GetWeakPtr(), type));
++      base::BindOnce(&SelectFileDialogLinuxSpatiand::Chosen, weak_factory_.GetWeakPtr(), type,
++                     file_types ? file_type_index : 0));
 +}
 +
 +void SelectFileDialogLinuxSpatiand::Chosen(Type type,
++                                           int file_type_index,
 +                                           std::optional<std::vector<base::FilePath>> paths) {
 +  running_ = false;
 +  if (!listener_) {
@@ -263,16 +272,18 @@ index 0000000000..d26501a1e5
 +    listener_->MultiFilesSelected(files);
 +    return;
 +  }
-+  listener_->FileSelected(SelectedFileInfo(paths->front()), 0);
++  // The index of the type, 1-based as every dialog gives it (0: none): a page's Save as reads its
++  // kind from it (SavePackageFilePicker), and 0 there is no kind, which ended the browser.
++  listener_->FileSelected(SelectedFileInfo(paths->front()), file_type_index);
 +}
 +
 +}  // namespace ui
 diff --git a/ui/shell_dialogs/select_file_dialog_linux_spatiand.h b/ui/shell_dialogs/select_file_dialog_linux_spatiand.h
 new file mode 100644
-index 0000000000..8cacc4bfed
+index 0000000000..4adb73f566
 --- /dev/null
 +++ b/ui/shell_dialogs/select_file_dialog_linux_spatiand.h
-@@ -0,0 +1,58 @@
+@@ -0,0 +1,62 @@
 +// Copyright 2026 Spatiand. Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
@@ -322,7 +333,11 @@ index 0000000000..8cacc4bfed
 +  bool HasMultipleFileTypeChoicesImpl() override;
 +
 + private:
-+  void Chosen(Type type, std::optional<std::vector<base::FilePath>> paths);
++  // `file_type_index` is the type the caller offered first, which is the one chosen: the
++  // chooser offers no choice of type.
++  void Chosen(Type type,
++              int file_type_index,
++              std::optional<std::vector<base::FilePath>> paths);
 +
 +  bool running_ = false;
 +  base::WeakPtrFactory<SelectFileDialogLinuxSpatiand> weak_factory_{this};
@@ -332,7 +347,7 @@ index 0000000000..8cacc4bfed
 +
 +#endif  // UI_SHELL_DIALOGS_SELECT_FILE_DIALOG_LINUX_SPATIAND_H_
 diff --git a/ui/shell_dialogs/shell_dialog_linux.cc b/ui/shell_dialogs/shell_dialog_linux.cc
-index 154651427f..9ef2563027 100644
+index 154651427f..de6eb79ef4 100644
 --- a/ui/shell_dialogs/shell_dialog_linux.cc
 +++ b/ui/shell_dialogs/shell_dialog_linux.cc
 @@ -6,6 +6,7 @@
@@ -343,7 +358,7 @@ index 154651427f..9ef2563027 100644
  #include "ui/shell_dialogs/select_file_policy.h"
  
  #if BUILDFLAG(USE_DBUS)
-@@ -17,6 +18,11 @@ namespace ui {
+@@ -17,14 +18,19 @@ namespace ui {
  SelectFileDialog* CreateSelectFileDialog(
      SelectFileDialog::Listener* listener,
      std::unique_ptr<SelectFilePolicy> policy) {
@@ -355,13 +370,15 @@ index 154651427f..9ef2563027 100644
  #if BUILDFLAG(USE_DBUS)
    return new SelectFileDialogLinuxPortal(listener, std::move(policy));
  #else
-@@ -24,7 +30,9 @@ SelectFileDialog* CreateSelectFileDialog(
-   if (linux_ui) {
-     return linux_ui->CreateSelectFileDialog(listener, std::move(policy));
-   }
+-  const LinuxUi* linux_ui = LinuxUi::instance();
+-  if (linux_ui) {
+-    return linux_ui->CreateSelectFileDialog(listener, std::move(policy));
+-  }
 -  return nullptr;
-+  // No desktop's dialog to be had either (Android's libc, the Mac): the room's chooser all the
-+  // same, which says it was not found and cancels -- no dialog at all would be called on.
++  // No D-Bus, so no portal: Android's libc and the Mac, which build no toolkit either. Their
++  // LinuxUi is the fallback one, whose dialog is none (nullptr) -- which every caller calls on:
++  // Save as ended the Mac's browser so when the chooser was not where the room keeps its
++  // programs. The room's chooser all the same, which says it was not found and cancels.
 +  return new SelectFileDialogLinuxSpatiand(listener, std::move(policy));
  #endif
  }

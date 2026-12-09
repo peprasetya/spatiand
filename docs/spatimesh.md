@@ -343,6 +343,13 @@ libc, the Mac), the room's chooser all the same, which cancels when it is not fo
 be called on. It replaced android-libc/0019 (the Beam Pro's) and the Mac port's own copy (mac/wip/linux-ui.patch
 keeps only its BUILD.gn conditions); until then the Deck's SpatiMesh asked the desktop portal. Tried in
 the Deck build's test room: the file input opened the chooser and the page got the file typed into it.
+Two fixes found on the Mac (2026-12-09) and folded into 0034 the same day: with no D-Bus the room's chooser
+is asked even where a LinuxUi exists, as that is the fallback one whose dialog is nullptr (Save as ended the
+Mac's browser when the chooser was not in `SPATIAND_APPS_DIR`); and a choice is answered with the file type
+the caller offered first (1-based), not 0, which a page's Save as (Ctrl+S) reads as no kind of page
+(`SAVE_PAGE_TYPE_UNKNOWN`, a CHECK in `GetMimeTypeForSaveType`) -- that one ended the browser on every
+system, the Deck in the room too. Tried with the Deck build of 159 in deepmagpie's test room: Save as
+through the chooser wrote the page, and a file input got the file typed (`spatimesh-159/test/stable58/final.txt`).
 
 **A page inside another application's window (patch 0035; 2026-11-27).** The owner: "the build true webview,
 spatiloupe use webview for chromium best for. this can be useful in future". The room keeps places in its
