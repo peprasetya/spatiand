@@ -377,7 +377,7 @@ impl Storage {
             416 => return Ok((Vec::new(), header("content-range").and_then(|r| r.rsplit_once('/').and_then(|(_, total)| total.trim().parse().ok())))),
             200 if start == 0 => header("content-length").and_then(|l| l.trim().parse().ok()),
             200 => return Err("the storage service would not read part of a file".into()),
-            _ => return Err(format!("the storage service answered {status}")),
+            _ => return Err(refused(status, "read", remote)),
         };
         let mut bytes = Vec::new();
         std::io::Read::read_to_end(&mut std::io::Read::take(response.into_body().into_reader(), len), &mut bytes).map_err(|e| e.to_string())?;
@@ -392,7 +392,7 @@ impl Storage {
         let response = within(request, Duration::from_secs(600)).config().http_status_as_error(false).build().send(bytes).map_err(|e| words(&e))?;
         match response.status().as_u16() {
             200..=299 => Ok(()),
-            status => Err(format!("the storage service answered {status}")),
+            status => Err(refused(status, "write", remote)),
         }
     }
 
@@ -526,6 +526,25 @@ const JSON_LIMIT: u64 = 256 * 1024 * 1024;
 
 fn json_of(response: ureq::http::Response<ureq::Body>) -> Result<Value, ureq::Error> {
     response.into_body().into_with_config().limit(JSON_LIMIT).read_json()
+}
+
+/// What a refusal by the service's WebDAV means, in words a person can act on: the wearer saw
+/// "the storage service answered 405" where the remote would not take the file. The number is
+/// kept in the log, for whoever looks into it.
+fn refused(status: u16, doing: &str, remote: &str) -> String {
+    log::warn!("the storage service answered {status} to a {doing} on {remote}");
+    match status {
+        401 => "the storage service would not let this application in".to_string(),
+        403 | 405 if doing == "write" => format!("{remote} does not allow writing there (it is read-only, or the file is not yours to change)"),
+        403 | 405 => format!("{remote} does not allow that file to be read"),
+        404 | 409 | 410 if doing == "write" => format!("the folder is not there any more on {remote}"),
+        404 | 410 => format!("the file is not there any more on {remote}"),
+        413 | 507 => format!("there is no space left on {remote}"),
+        423 => "the file is locked by someone else on the remote".to_string(),
+        429 => format!("{remote} is asking for fewer requests; try again in a while"),
+        502..=504 => format!("{remote} could not be reached"),
+        _ => format!("the storage service refused it (it answered {status})"),
+    }
 }
 
 /// ureq's error in words fit to show: a socket's own error without the "io: " ureq 3 puts in
@@ -781,7 +800,7 @@ mod tests {
         });
         let bytes: Vec<u8> = (0..100_000u32).map(|i| (i % 253) as u8).collect();
         storage.write("My Drive", "Photos/a (edited).jpg", &bytes).unwrap();
-        assert_eq!(storage.write("My Drive", "elsewhere.jpg", b"x").unwrap_err(), "the storage service answered 403");
+        assert_eq!(storage.write("My Drive", "elsewhere.jpg", b"x").unwrap_err(), "My Drive does not allow writing there (it is read-only, or the file is not yours to change)");
         assert!(storage.exists("My Drive", "Photos/there.jpg").unwrap());
         assert!(!storage.exists("My Drive", "Photos/not.jpg").unwrap());
         storage.rename("My Drive", "Photos/.a.tmp", "Photos/a.jpg").unwrap();

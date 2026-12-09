@@ -123,6 +123,13 @@ pub enum Sent {
     Changed,
 }
 
+/// When a copy is next sent: see [`Copies::pending`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Pending {
+    Now,
+    At(Instant),
+}
+
 /// The remotes' copies opened since SpatiLoupe started, and those an earlier one left unsent.
 #[derive(Debug, Default)]
 pub struct Copies {
@@ -200,6 +207,19 @@ impl Copies {
                 c.seen = Some(stamp);
                 c.check = Some(now + RETRY);
             }
+        }
+    }
+
+    /// When a copy's changes go to its remote next, as far as is known: now -- being sent, or
+    /// due -- or at a moment to come (a retry after a send failed), or `None` with nothing
+    /// pending. What the wearer is told when a copy is shown with changes not sent.
+    pub fn pending(&self, copy: &Path, now: Instant) -> Option<Pending> {
+        let c = self.list.iter().find(|c| c.copy == copy)?;
+        match c.check {
+            _ if c.sending => Some(Pending::Now),
+            Some(at) if at <= now => Some(Pending::Now),
+            Some(at) => Some(Pending::At(at)),
+            None => None,
         }
     }
 

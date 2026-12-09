@@ -246,6 +246,10 @@ struct Loupe {
     /// copies are looked at when it comes, and not otherwise.
     copy_changed: (Tell<()>, Receiver<()>),
     copy_watch: Option<notify::RecommendedWatcher>,
+    /// The copy whose view was told it is shown with changes not yet on its remote: the send's
+    /// result, when it comes, says that too, rather than putting it out of sight within the
+    /// second with a line of its own.
+    unsent_said: Option<PathBuf>,
 }
 
 /// Something to say when the folder at `path`, on this machine, changes: what is in it, not what
@@ -468,7 +472,16 @@ impl Loupe {
     fn sent(&mut self, due: sendback::Due, result: Result<sendback::Sent, String>) {
         let name = place::name(&due.remote);
         let there = place::parent(&due.remote).map_or_else(|| due.remote.display().to_string(), |p| p.display().to_string());
+        // The copy's view was told it is shown with changes from before: one line says both.
+        let shown = self.unsent_said.as_ref() == Some(&due.copy) && !matches!(result, Ok(sendback::Sent::Changed));
+        if shown {
+            self.unsent_said = None;
+        }
         let said = match &result {
+            Ok(sendback::Sent::Replaced(_)) if shown => {
+                log::info!("{}: sent to {}", due.copy.display(), due.remote.display());
+                Some(format!("{name} is shown with changes of yours that were not saved to its remote before. They are saved to {there} now."))
+            }
             Ok(sendback::Sent::Replaced(_)) => {
                 log::info!("{}: sent to {}", due.copy.display(), due.remote.display());
                 Some(format!("Saved {name} to {there}."))
@@ -480,6 +493,13 @@ impl Loupe {
             }
             // Changed again since it was found: looked at again, and sent then.
             Ok(sendback::Sent::Changed) => None,
+            Err(e) if shown => {
+                log::warn!("{}: not sent to {}: {e}", due.copy.display(), due.remote.display());
+                Some(format!(
+                    "{name} is shown with changes of yours that were not saved to its remote before, and they could not be saved to {there} now either: {}. SpatiLoupe tries again in a minute.",
+                    e.trim_end_matches('.')
+                ))
+            }
             Err(e) => {
                 log::warn!("{}: not sent to {}: {e}", due.copy.display(), due.remote.display());
                 Some(format!("{name} could not be saved to {there}: {}. SpatiLoupe tries again in a minute.", e.trim_end_matches('.')))
@@ -760,16 +780,34 @@ impl Loupe {
                 Done::Fetched { ticket, result } => {
                     // The copy SpatiMesh is to be given, which its viewer's Save writes over:
                     // watched from now, its changes sent back to the remote.
+                    let mut pending = None;
                     if let (Ok(Some(fetched)), Some(remote)) = (&result, self.view.as_ref().filter(|v| v.ticket == ticket).map(|v| v.entry.path.clone())) {
                         self.keep_copy(fetched.copy.clone(), remote, fetched.was.clone(), fetched.unsent);
+                        if fetched.unsent {
+                            pending = self.copies.pending(&fetched.copy, Instant::now()).map(|p| (fetched.copy.clone(), p));
+                        }
                     }
                     if let Some(view) = self.view.as_mut().filter(|v| v.ticket == ticket) {
                         // Stopped, it is no longer looked at: nothing to say.
                         if let Some(result) = result.transpose() {
                             // A copy kept from before with changes its remote has not got is
                             // shown with them, and the wearer told that it is.
+                            // Said as it is: being sent now (the send's result then says this
+                            // too: see `sent`), or to be tried again later -- an earlier send
+                            // failed, at this start or before -- and when.
                             if result.as_ref().is_ok_and(|fetched| fetched.unsent) {
-                                view.say(format!("{} is shown with changes of yours that were not saved to its remote before. SpatiLoupe saves them there now.", view.entry.name));
+                                let name = &view.entry.name;
+                                match pending {
+                                    Some((copy, sendback::Pending::Now)) => {
+                                        view.say(format!("{name} is shown with changes of yours that were not saved to its remote before. SpatiLoupe is sending them there."));
+                                        self.unsent_said = Some(copy);
+                                    }
+                                    Some((_, sendback::Pending::At(at))) => {
+                                        let seconds = at.saturating_duration_since(Instant::now()).as_secs().max(1);
+                                        view.say(format!("{name} is shown with changes of yours that were not saved to its remote before. Sending them failed; SpatiLoupe tries again in {seconds} s."));
+                                    }
+                                    None => view.say(format!("{name} is shown with changes of yours that were not saved to its remote before.")),
+                                }
                             }
                             view.fetched(result.map(|fetched| fetched.copy));
                         }
@@ -1221,6 +1259,7 @@ fn main() {
             copies: Default::default(),
             copy_changed: told(&wake),
             copy_watch: None,
+            unsent_said: None,
         };
         loupe.send_left();
         match asked {

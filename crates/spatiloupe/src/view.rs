@@ -1955,6 +1955,19 @@ impl View {
     }
 
     fn about(&self) -> Vec<(String, String)> {
+        /// A number with its thousands marked, to be read at a glance.
+        fn grouped(n: u32) -> String {
+            let digits = n.to_string();
+            let mut out = String::new();
+            for (i, c) in digits.chars().enumerate() {
+                if i > 0 && (digits.len() - i) % 3 == 0 {
+                    out.push(',');
+                }
+                out.push(c);
+            }
+            out
+        }
+
         let mut rows = vec![("Name".to_string(), self.entry.name.clone())];
         if let Some(folder) = crate::place::parent(&self.entry.path) {
             rows.push(("Folder".to_string(), folder.display().to_string()));
@@ -1963,7 +1976,17 @@ impl View {
         match &self.doc {
             Doc::Picture(shown) => {
                 let (w, h) = shown.picture.original;
-                rows.push(("Pixels".to_string(), format!("{w} \u{d7} {h}  ({:.1} megapixels)", w as f64 * h as f64 / 1e6)));
+                // A drawing has no pixels of its own: it is drawn at a size that fits (no side
+                // over 4096), and its own size is only what it states, in its own units -- which
+                // may be anything. Given as pixels, one that says it is thirty million across was
+                // "30000000 x 30000000 (900000000.0 megapixels)".
+                let drawing = self.entry.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+                if drawing {
+                    rows.push(("Drawn at".to_string(), format!("{} \u{d7} {} pixels", shown.picture.width, shown.picture.height)));
+                    rows.push(("Drawing's size".to_string(), format!("{} \u{d7} {}, as it states it", grouped(w), grouped(h))));
+                } else {
+                    rows.push(("Pixels".to_string(), format!("{w} \u{d7} {h}  ({:.1} megapixels)", w as f64 * h as f64 / 1e6)));
+                }
                 rows.push(("Eyes".to_string(), shown.eyes().name().to_string()));
                 rows.extend(shown.picture.about.iter().cloned());
             }
@@ -3003,6 +3026,23 @@ mod tests {
         let mut view = View::new(entry, at, 1, (0..files).collect());
         view.pictured(Ok(picture(2000, 1500)));
         view
+    }
+
+    /// A drawing's info says the size it was drawn at, and its own size as a number that can be
+    /// read, not as millions of megapixels.
+    #[test]
+    fn a_drawing_says_what_it_was_drawn_at_and_its_own_size_readably() {
+        let entry = Entry { name: "huge.svg".into(), path: PathBuf::from("/nowhere/huge.svg"), kind: Kind::Picture, size: 1, modified: String::new() };
+        let mut view = View::new(entry, 0, 1, vec![0]);
+        let mut drawn = picture(64, 32);
+        drawn.original = (30_000_000, 15_000_000);
+        view.pictured(Ok(drawn));
+        let about = view.about();
+        assert!(about.iter().any(|(what, value)| what == "Drawn at" && value == "64 \u{d7} 32 pixels"), "{about:?}");
+        assert!(about.iter().any(|(what, value)| what == "Drawing's size" && value == "30,000,000 \u{d7} 15,000,000, as it states it"), "{about:?}");
+        assert!(!about.iter().any(|(what, _)| what == "Pixels"), "{about:?}");
+        let photo = viewing(1, 0);
+        assert!(photo.about().iter().any(|(what, value)| what == "Pixels" && value.starts_with("2000 \u{d7} 1500")));
     }
 
     #[test]
