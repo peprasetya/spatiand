@@ -94,8 +94,7 @@ final class Shell {
         // Older than this APK's helper (ShellHelper.VERSION): replaced too, wherever it came from.
         if (c != null && (otherApk || version < ShellHelper.VERSION)) {
             Log.i(TAG, "a shell helper from before Spatiand was updated (" + version + "): replacing it");
-            new android.os.Handler(android.os.Looper.getMainLooper())
-                    .postDelayed(() -> AdbStarter.start(c, true), 1500);
+            replaceHelper(c);
             return false;
         }
         helper = binder;
@@ -115,6 +114,15 @@ final class Shell {
         }
         Native.shellReady(true);
         return true;
+    }
+
+    /**
+     * A helper from before an update is going: one is started from this APK, in a moment, so the
+     * old one has gone first. Through Wireless debugging, quietly: nothing is said if it cannot be.
+     */
+    static void replaceHelper(Context c) {
+        new android.os.Handler(android.os.Looper.getMainLooper())
+                .postDelayed(() -> AdbStarter.start(c, true), 1500);
     }
 
     static boolean ready() {

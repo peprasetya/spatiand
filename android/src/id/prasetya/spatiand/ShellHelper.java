@@ -52,12 +52,17 @@ import java.util.Map;
  * started this way.
  */
 public final class ShellHelper extends Binder {
-    /** Told to the app on attaching; the app starts a new helper when its own is newer. */
-    static final int VERSION = 4;
+    /**
+     * Told to the app on attaching; the app starts a new helper when its own is newer. 5: it
+     * hands itself only to the APK it was started from, and types text (2026-12-09).
+     */
+    static final int VERSION = 5;
     static final String TAG = "spatiand-shell";
     static final String PACKAGE = "id.prasetya.spatiand";
     static final String AUTHORITY = PACKAGE + ".shell";
     static final String LOCK = "spatiand-shell";
+    /** The APK this was started from, as the command that started it named it. */
+    static final String APK = System.getenv("CLASSPATH");
 
     // What the app asks; the numbers are the wire, shared with Shell.java.
     static final int CREATE_DISPLAY = 1;
@@ -234,6 +239,9 @@ public final class ShellHelper extends Binder {
     void keepAttached() {
         int seenPid = -1;
         while (true) {
+            // Spatiand updated or removed: attach says so to whatever now has the authority, if
+            // it is Spatiand, and goes.
+            if (!apkThere()) attach();
             int pid = appPid();
             IBinder current = app;
             if (pid > 0 && (pid != seenPid || current == null || !current.isBinderAlive())) {
@@ -262,27 +270,62 @@ public final class ShellHelper extends Binder {
         return -1;
     }
 
-    /** Call the app's ShellProvider with this Binder; it answers with its own and its uid. */
+    static boolean apkThere() {
+        return APK != null && new File(APK).exists();
+    }
+
+    /** Log why, and end: nothing this holds is handed to anyone. */
+    static void going(String why) {
+        log(why + ": going");
+        System.exit(0);
+    }
+
+    /**
+     * Call the app's ShellProvider with this Binder; it answers with its own.
+     *
+     * <p>Only to the APK this was started from. The helper outlives the app's removal (it lives
+     * as long as adbd does), and any app installed after could claim the authority, or take the
+     * package's name, and so be handed the shell's hands: so the provider must be the package's,
+     * from this very APK, and the uid answered is the one Android gives that APK, not the one the
+     * reply names. When Spatiand has been updated it runs from another APK: its provider is told
+     * so ("replace", with nothing of this in it) and starts a helper from its own APK, as it did
+     * when this handed itself over and was told to go.
+     */
     boolean attach() {
+        boolean apkThere = apkThere();
         Binder token = new Binder();
         try {
             Method get = activityManager.getClass().getMethod("getContentProviderExternal",
                     String.class, int.class, IBinder.class, String.class);
             Object holder = get.invoke(activityManager, AUTHORITY, 0, token, TAG);
             if (holder == null) {
+                if (!apkThere) going("Spatiand has been removed (" + APK + " is gone)");
                 log("no " + AUTHORITY + ": is Spatiand installed?");
                 return false;
             }
+            android.content.pm.ProviderInfo info =
+                    (android.content.pm.ProviderInfo) holder.getClass().getField("info").get(holder);
             Object provider = holder.getClass().getField("provider").get(holder);
-            Bundle extras = new Bundle();
-            extras.putBinder("helper", this);
-            extras.putInt("version", VERSION);
-            // Which APK this runs from: the app replaces a helper left from before an update.
-            extras.putString("apk", System.getenv("CLASSPATH"));
+            if (info == null || info.applicationInfo == null || !PACKAGE.equals(info.packageName)) {
+                going(AUTHORITY + " is not Spatiand's but " + (info == null ? "unknown" : info.packageName) + "'s");
+            }
             AttributionSource source = new AttributionSource.Builder(android.os.Process.myUid())
                     .setPackageName("com.android.shell").build();
             Method call = provider.getClass().getMethod("call", AttributionSource.class, String.class,
                     String.class, String.class, Bundle.class);
+            if (!apkThere || !APK.equals(info.applicationInfo.sourceDir)) {
+                try {
+                    call.invoke(provider, source, AUTHORITY, "replace", null, null);
+                } catch (Exception e) {
+                    log("could not tell Spatiand to start a helper of its own: " + e);
+                }
+                going("Spatiand runs from " + info.applicationInfo.sourceDir + " now, not from " + APK);
+            }
+            Bundle extras = new Bundle();
+            extras.putBinder("helper", this);
+            extras.putInt("version", VERSION);
+            // Which APK this runs from: the app replaces a helper left from before an update.
+            extras.putString("apk", APK);
             Bundle reply = (Bundle) call.invoke(provider, source, AUTHORITY, "attach", null, extras);
             activityManager.getClass().getMethod("removeContentProviderExternalAsUser",
                     String.class, IBinder.class, int.class).invoke(activityManager, AUTHORITY, token, 0);
@@ -294,7 +337,7 @@ public final class ShellHelper extends Binder {
             IBinder before = app, now = reply.getBinder("app");
             // A new process of the app knows nothing of what the one before it asked for.
             if (before != null && !before.equals(now)) releaseAll("the app's process is new");
-            appUid = reply.getInt("uid", -1);
+            appUid = info.applicationInfo.uid;
             app = now;
             if (now != null) {
                 try {

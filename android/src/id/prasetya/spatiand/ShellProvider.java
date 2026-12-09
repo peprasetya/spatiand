@@ -32,6 +32,14 @@ public final class ShellProvider extends ContentProvider {
             throw new SecurityException("only Spatiand's shell helper may call this");
         }
         if ("open".equals(method) || "tap".equals(method)) return asked(method, arg);
+        if ("replace".equals(method)) {
+            // A helper started from an APK that is no longer Spatiand's (it was updated) says so
+            // and goes, without handing over its Binder (ShellHelper.attach): one is started
+            // from this APK in its place.
+            Shell.init(getContext());
+            Shell.replaceHelper(Shell.context);
+            return null;
+        }
         if (!"attach".equals(method) || extras == null) return null;
         IBinder helper = extras.getBinder("helper");
         if (helper == null) return null;

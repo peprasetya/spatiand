@@ -293,10 +293,16 @@ final class AdbStarter {
         public void onReceive(Context context, Intent intent) {
             Context c = context.getApplicationContext();
             if (ACTION_AUTO.equals(intent.getAction())) {
-                prefs(c).edit().putBoolean("auto", true).apply();
-                Shell.grantSecureSettings();
-                tell(c, "Spatiand's helper", "After a restart, Spatiand turns Wireless debugging on by itself when it "
-                        + "needs its helper, on a Wi-Fi network Wireless debugging has been allowed on.", null);
+                // Off the main thread: it may start the helper, and the grant is a Binder call
+                // that waits for pm.
+                PendingResult pending = goAsync();
+                new Thread(() -> {
+                    try {
+                        turnOnByItself(c);
+                    } finally {
+                        pending.finish();
+                    }
+                }, "helper-auto").start();
                 return;
             }
             Bundle results = RemoteInput.getResultsFromIntent(intent);
@@ -311,6 +317,30 @@ final class AdbStarter {
                     pending.finish();
                 }
             }, "pairing").start();
+        }
+    }
+
+    /**
+     * The wearer said "Do that by itself": the helper grants WRITE_SECURE_SETTINGS, and only once
+     * the app holds it is that remembered and said. The helper may have gone since the
+     * notification was posted (the app's process restarted, Wireless debugging dropped): it is
+     * started first. Until 2026-12-09 the wish was saved before the grant and the grant's failure
+     * not looked at, so a grant that never happened was recorded as done and never offered again.
+     */
+    static void turnOnByItself(Context c) {
+        if (!Shell.ready()) startNow(c, true);
+        Shell.grantSecureSettings();
+        if (c.checkSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS)
+                == PackageManager.PERMISSION_GRANTED) {
+            prefs(c).edit().putBoolean("auto", true).apply();
+            tell(c, "Spatiand's helper", "After a restart, Spatiand turns Wireless debugging on by itself when it "
+                    + "needs its helper, on a Wi-Fi network Wireless debugging has been allowed on.", null);
+        } else {
+            Log.w(TAG, "WRITE_SECURE_SETTINGS was not granted" + (Shell.ready() ? "" : ": no helper"));
+            tell(c, "Spatiand's helper", "Spatiand could not be allowed to turn Wireless debugging on by itself"
+                    + (Shell.ready() ? "" : ": its helper is not running. Turn Wireless debugging on and open "
+                    + "one of the phone's apps in the room") + ". It is offered again the next time the helper starts.",
+                    null);
         }
     }
 
@@ -536,9 +566,13 @@ final class AdbStarter {
             return;
         }
         Log.i(TAG, "shell helper started");
+        // Asked for before and not held (an earlier grant failed, or the app was installed
+        // again): asked of this helper.
+        if (prefs(c).getBoolean("auto", false) && !mayTurnOn(c)) Shell.grantSecureSettings();
         // Glasses plugged into a phone whose Nebula is off, not yet Spatiand's for good.
         if (!nebulaTakes(c)) grantGlasses(c, port);
-        if (!quiet && !prefs(c).getBoolean("auto", false)) {
+        // Offered for as long as Spatiand may not do it, whatever was answered before.
+        if (!quiet && !mayTurnOn(c)) {
             PendingIntent yes = PendingIntent.getBroadcast(c, 1, new Intent(ACTION_AUTO).setClass(c, Typed.class),
                     PendingIntent.FLAG_IMMUTABLE);
             tell(c, "Android apps are ready in the room",
