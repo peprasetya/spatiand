@@ -471,7 +471,7 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
             if skipped > 0 && last.get("error").is_none() {
                 last["skipped"] = json!(skipped);
                 last["note"] = json!(format!("{skipped} of the characters could not be typed: the rest was."));
-                return answer_of(last, format!("typed ({skipped} characters could not be)"));
+                return answer_of(last, if skipped == 1 { "typed (1 character could not be)".to_string() } else { format!("typed ({skipped} characters could not be)") });
             }
             answer_of(last, "typed".into())
         }
@@ -569,6 +569,11 @@ fn pieces(text: &str, most: usize) -> Vec<&str> {
 /// Whether the room says a window asked to close is still open.
 pub fn still_open(answer: &Value) -> bool {
     answer.get("still_open").and_then(Value::as_bool) == Some(true)
+}
+
+/// How many characters the room could not type, by its answer.
+pub fn skipped(answer: &Value) -> u64 {
+    answer.get("skipped").and_then(Value::as_u64).unwrap_or(0)
 }
 
 /// How far ahead a reminder may be: about ten years. Further, and it was kept for ever and named

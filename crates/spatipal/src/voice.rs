@@ -28,7 +28,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use spatiand_voice::echo::Played;
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use spatiand_voice::hemera::Cancel;
@@ -110,9 +110,12 @@ struct Shared {
     /// What it said, or was about to, the last half minute: the ears check what they heard over
     /// it against this, in case it was its own voice after all.
     said: Mutex<std::collections::VecDeque<(Instant, String)>>,
-    /// Held by the one making a described voice (`one_voice`), the voice's own threads alone:
-    /// one maker at a time, without the window's thread ever waiting on hemera for it.
-    making: Mutex<()>,
+    /// A described voice is being made (`make`), on a voice thread of its own: one maker at a
+    /// time, and neither the window's thread nor a sentence waiting for it -- which a hush lets go
+    /// of -- waits on hemera.
+    making: Mutex<bool>,
+    /// Told when a making ends, and on a hush: a sentence waiting for its voice looks again.
+    made_turn: Condvar,
     /// The sentence being made now, to be called off by a hush ([`Voice::hush`]).
     saying: Mutex<Option<Cancel>>,
     /// What wakes the window's thread when the voice starts or stops being heard, or has nothing
@@ -157,7 +160,8 @@ impl Voice {
             made: Mutex::new(None),
             unmade: Mutex::new(None),
             said: Mutex::new(std::collections::VecDeque::new()),
-            making: Mutex::new(()),
+            making: Mutex::new(false),
+            made_turn: Condvar::new(),
             saying: Mutex::new(None),
             wake: Mutex::new(None),
         });
@@ -221,6 +225,12 @@ impl Voice {
         if let Some(saying) = self.shared.saying.lock().unwrap().as_ref() {
             saying.cancel();
         }
+        // And a sentence still waiting for its voice to be made stops waiting: the making goes on
+        // on its own thread, for the sentences after. (It held the voice busy -- Stop shown, every
+        // phrase heard let go -- for as long as hemera took to make it, minutes with its speech
+        // stalled: the room test of 2026-12-09.) Told under the lock the waiter looks under.
+        let _making = self.shared.making.lock().unwrap();
+        self.shared.made_turn.notify_all();
         let _ = self.sounds.send(Sound::Cut(cut));
     }
 
@@ -325,7 +335,8 @@ impl Voice {
             made: Mutex::new(None),
             unmade: Mutex::new(None),
             said: Mutex::new(std::collections::VecDeque::new()),
-            making: Mutex::new(()),
+            making: Mutex::new(false),
+            made_turn: Condvar::new(),
             saying: Mutex::new(None),
             wake: Mutex::new(None),
         });
@@ -369,12 +380,14 @@ fn speak(lines: Receiver<Line>, sounds: Sender<Sound>, shared: Arc<Shared>) {
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 let hemera = shared.hemera.lock().unwrap().clone();
-                let voice = one_voice(&shared, &hemera);
                 // Cut while it waited, or while its voice was being made: not begun.
-                if cut_since(cut) {
-                    shared.said_one();
-                    continue;
-                }
+                let voice = match sentence_voice(&shared, &hemera, &|| cut_since(cut)) {
+                    Some(voice) if !cut_since(cut) => voice,
+                    _ => {
+                        shared.said_one();
+                        continue;
+                    }
+                };
                 let said = spoken_form(&text);
                 sentences += 1;
                 log::info!(
@@ -428,43 +441,100 @@ fn speak(lines: Receiver<Line>, sounds: Sender<Sound>, shared: Arc<Shared>) {
 /// what came of it is stored after. Held across the asking -- a look in the library, then up to
 /// two minutes of speech and a minute's upload -- the window waited for it at every start with a
 /// described voice, and on every change of the settings (`Voice::set_voice`).
-fn one_voice(shared: &Shared, hemera: &Hemera) -> Spoken {
-    let mut voice = shared.voice.lock().unwrap().clone();
-    let Some(described) = voice.described.clone().filter(|d| !d.trim().is_empty() && voice.name.as_deref().unwrap_or("").is_empty()) else {
-        return voice;
-    };
-    // Made already, or failed a moment ago: the name, or `Some(None)`. `None`: to be made.
-    let known = || -> Option<Option<String>> {
-        if let Some((model, from, name)) = shared.made.lock().unwrap().as_ref() {
-            if *model == voice.model && *from == described {
-                return Some(Some(name.clone()));
-            }
+fn one_voice(shared: &Arc<Shared>, hemera: &Hemera) -> Spoken {
+    loop {
+        let (voice, made) = known(shared);
+        if let Some(voice) = made {
+            return voice;
         }
-        let unmade = shared.unmade.lock().unwrap();
-        unmade.as_ref().is_some_and(|(model, from, at)| *model == voice.model && *from == described && at.elapsed() < MAKE_AGAIN).then_some(None)
-    };
-    if let Some(name) = known() {
-        voice.name = name;
-        return voice;
+        let mut making = shared.making.lock().unwrap();
+        if !*making {
+            *making = true;
+            drop(making);
+            make(shared, hemera, &voice);
+            continue;
+        }
+        // Another is making it: its turn ends, and then it is looked at again.
+        while *making {
+            making = shared.made_turn.wait(making).unwrap();
+        }
     }
-    let _making = shared.making.lock().unwrap();
-    // Made, or given up on, by the other voice thread while this one waited its turn.
-    if let Some(name) = known() {
-        voice.name = name;
-        return voice;
+}
+
+/// The voice a sentence is said in, as [`one_voice`] -- but a voice to be made is made on a thread
+/// of its own, and waited for only until `cut` (a hush): `None` then.
+fn sentence_voice(shared: &Arc<Shared>, hemera: &Hemera, cut: &dyn Fn() -> bool) -> Option<Spoken> {
+    loop {
+        let (voice, made) = known(shared);
+        if made.is_some() {
+            return made;
+        }
+        let mut making = shared.making.lock().unwrap();
+        if !*making {
+            *making = true;
+            drop(making);
+            let (s, h, v) = (shared.clone(), hemera.clone(), voice.clone());
+            if std::thread::Builder::new().name("voice-make".into()).spawn(move || make(&s, &h, &v)).is_err() {
+                *shared.making.lock().unwrap() = false;
+                // No thread to make it on: this sentence in the voice described, as when it
+                // cannot be made.
+                return Some(voice);
+            }
+            making = shared.making.lock().unwrap();
+        }
+        while *making {
+            if cut() {
+                return None;
+            }
+            making = shared.made_turn.wait(making).unwrap();
+        }
+    }
+}
+
+/// The voice as chosen, and -- for a described one -- what is known of it: the voice with the
+/// name it was made into, or without one when it failed a moment ago; `None` when it is to be
+/// made. Looked at and let go of.
+fn known(shared: &Shared) -> (Spoken, Option<Spoken>) {
+    let voice = shared.voice.lock().unwrap().clone();
+    let Some(described) = voice.described.clone().filter(|d| !d.trim().is_empty() && voice.name.as_deref().unwrap_or("").is_empty()) else {
+        return (voice.clone(), Some(voice));
+    };
+    if let Some((model, from, name)) = shared.made.lock().unwrap().as_ref() {
+        if *model == voice.model && *from == described {
+            return (voice.clone(), Some(Spoken { name: Some(name.clone()), ..voice }));
+        }
+    }
+    let failed = shared.unmade.lock().unwrap().as_ref().is_some_and(|(model, from, at)| *model == voice.model && *from == described && at.elapsed() < MAKE_AGAIN);
+    (voice.clone(), failed.then_some(voice))
+}
+
+/// Make the described `voice` into a voice in hemera's library, the turn to make it taken
+/// (`making` set): what came of it is stored, and the turn given back.
+fn make(shared: &Shared, hemera: &Hemera, voice: &Spoken) {
+    /// The turn given back however the making ends.
+    struct Turn<'a>(&'a Shared);
+    impl Drop for Turn<'_> {
+        fn drop(&mut self) {
+            *self.0.making.lock().unwrap() = false;
+            self.0.made_turn.notify_all();
+        }
+    }
+    let _turn = Turn(shared);
+    let described = voice.described.clone().unwrap_or_default();
+    // Made, or given up on, by another while this one waited its turn.
+    if known(shared).1.is_some() {
+        return;
     }
     match speech::made_voice(hemera, &voice.model, &described) {
         Ok(name) => {
-            *shared.made.lock().unwrap() = Some((voice.model.clone(), described, name.clone()));
+            *shared.made.lock().unwrap() = Some((voice.model.clone(), described, name));
             *shared.unmade.lock().unwrap() = None;
-            voice.name = Some(name);
         }
         Err(why) => {
             log::warn!("voice: the voice described could not be made ({why}); until it can be (tried again in a minute), each sentence gets a voice of its own, which may not be the last one's");
             *shared.unmade.lock().unwrap() = Some((voice.model.clone(), described, Instant::now()));
         }
     }
-    voice
 }
 
 /// Text as it is to be said: what is only for reading -- code marks, bullets, links -- left out.
@@ -717,6 +787,33 @@ mod tests {
         assert!(changed.elapsed() < Duration::from_millis(500), "{:?}", changed.elapsed());
         // (The making goes on, waiting on the slow library; it is not waited for.)
         drop(making);
+    }
+
+    #[test]
+    fn a_hush_does_not_wait_for_the_voice_being_made() {
+        // A library that takes its time to answer: the voice being made waits on it, and the
+        // sentence that wants it waits for that.
+        let server = crate::brain::turns::stand_in(|_| vec![(3000, String::new())]);
+        let voice = Voice::unheard(true);
+        *voice.shared.voice.lock().unwrap() = Spoken { model: "a-speech-model".into(), name: None, described: Some("A calm voice.".into()) };
+        let waiting = {
+            let shared = voice.shared.clone();
+            let hemera = Hemera::new(&server);
+            std::thread::spawn(move || {
+                let cut = shared.cuts.load(Ordering::Relaxed);
+                let began = Instant::now();
+                let voice = sentence_voice(&shared, &hemera, &|| shared.cuts.load(Ordering::Relaxed) != cut);
+                (voice, began.elapsed())
+            })
+        };
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(*voice.shared.making.lock().unwrap(), "being made");
+        voice.hush();
+        let (got, waited) = waiting.join().unwrap();
+        assert_eq!(got, None);
+        assert!(waited < Duration::from_millis(1500), "{waited:?}");
+        // The making goes on for the sentences after; it is not called off.
+        assert!(*voice.shared.making.lock().unwrap());
     }
 
     #[test]

@@ -225,26 +225,20 @@ fn think(turns: Receiver<Turn>, room: Room, voice: Voice, told: Sender<(u64, Tol
                     let mut failed = Vec::new();
                     // A window asked to close that is still there (asking something first): not "Done."
                     let mut still_open = false;
+                    // Characters the room could not type: not "Done." either.
+                    let mut skipped = 0;
                     for one in &h {
                         let done = tools::run_held(one, &room);
                         log::info!("brain: the wearer agreed to {}: {}", one.what, done.content);
                         if done.content.starts_with("That did not work") {
                             failed.push(done.content.clone());
                         }
-                        still_open |= serde_json::from_str::<Value>(&done.content).is_ok_and(|a| tools::still_open(&a));
+                        let answer = serde_json::from_str::<Value>(&done.content).unwrap_or(Value::Null);
+                        still_open |= tools::still_open(&answer);
+                        skipped += tools::skipped(&answer);
                         did.extend(done.did);
                     }
-                    let words = if !failed.is_empty() {
-                        failed.join(" ")
-                    } else if still_open && indonesian {
-                        "Sudah saya minta tutup; jendelanya menanyakan sesuatu dulu.".to_string()
-                    } else if still_open {
-                        "I asked it to close; it is asking something first.".to_string()
-                    } else if indonesian {
-                        "Oke, sudah.".to_string()
-                    } else {
-                        "Done.".to_string()
-                    };
+                    let words = agreed_words(&failed, still_open, skipped, indonesian);
                     voice.say(&words);
                     let said = Said { role: "assistant".into(), text: words, did, at: crate::store::now(), ..Default::default() };
                     say(Told::Done(said));
@@ -332,6 +326,30 @@ fn think(turns: Receiver<Turn>, room: Room, voice: Voice, told: Sender<(u64, Tol
                 say(Told::Trouble(why));
             }
         }
+    }
+}
+
+/// What is said when the wearer's yes has been acted on: what did not work, a window still asking
+/// something first, characters that could not be typed -- each said, not "Done.". Typing held for
+/// a yes that skipped a character the room has no way to type was answered "Done." aloud, the
+/// skipped count only in the line under it (the room test of 2026-12-09).
+fn agreed_words(failed: &[String], still_open: bool, skipped: u64, indonesian: bool) -> String {
+    if !failed.is_empty() {
+        failed.join(" ")
+    } else if still_open && indonesian {
+        "Sudah saya minta tutup; jendelanya menanyakan sesuatu dulu.".to_string()
+    } else if still_open {
+        "I asked it to close; it is asking something first.".to_string()
+    } else if skipped > 0 && indonesian {
+        format!("Sudah, tapi {skipped} karakter tidak bisa diketik.")
+    } else if skipped == 1 {
+        "Done, but one character could not be typed.".to_string()
+    } else if skipped > 0 {
+        format!("Done, but {skipped} characters could not be typed.")
+    } else if indonesian {
+        "Oke, sudah.".to_string()
+    } else {
+        "Done.".to_string()
     }
 }
 
@@ -2042,6 +2060,15 @@ pub(crate) mod turns {
                 assert_eq!((answer.as_str(), done.lock().unwrap().len()), ("Something else.", 0));
             }
         }
+    }
+
+    #[test]
+    fn a_yes_that_typed_less_than_all_says_so() {
+        assert_eq!(agreed_words(&[], false, 0, false), "Done.");
+        assert_eq!(agreed_words(&[], false, 1, false), "Done, but one character could not be typed.");
+        assert_eq!(agreed_words(&[], false, 3, true), "Sudah, tapi 3 karakter tidak bisa diketik.");
+        assert_eq!(agreed_words(&[], true, 3, false), "I asked it to close; it is asking something first.");
+        assert_eq!(agreed_words(&["That did not work: no such window".into()], true, 3, false), "That did not work: no such window");
     }
 
     #[test]
