@@ -714,6 +714,22 @@ impl View {
         }
     }
 
+    /// The folder was listed again while this file is looked at: it is at `index` in the folder
+    /// now, and the folder's files are `files`. Its place among them, the strip's and the bar's
+    /// count, and how far the carousel may go either way are worked out afresh -- left as they
+    /// were they named the files of the listing before, and the next file was whatever now
+    /// stood where the old next one had.
+    pub fn relisted(&mut self, index: usize, files: Vec<usize>) {
+        self.index = index;
+        self.place = files.iter().position(|&i| i == index).unwrap_or(0);
+        self.files = files;
+        self.carousel.set_reach(Reach { before: self.place, after: self.files.len().saturating_sub(self.place + 1) });
+        // A file jumped to, or come to rest on, was named by its place in the old list.
+        self.jump = None;
+        self.arrived = None;
+        self.strip.cursor = self.place_of(self.strip_page).unwrap_or(self.place);
+    }
+
     // --- markup ---
 
     /// Whether markup can draw on what is shown: a still flat picture. Not an object, a stereo
@@ -2981,6 +2997,28 @@ mod tests {
         let mut view = View::new(entry, at, 1, (0..files).collect());
         view.pictured(Ok(picture(2000, 1500)));
         view
+    }
+
+    #[test]
+    fn a_folder_listed_again_under_a_file_gives_it_its_new_place_and_neighbours() {
+        // The third of five files, the folder's entries 0 to 4.
+        let mut view = viewing(5, 2);
+        assert_eq!((view.index, view.place, view.strip.cursor), (2, 2, 2));
+        // Two files came before it and a folder among them: it is entry 5 now, the fourth file
+        // of seven.
+        view.relisted(5, vec![0, 1, 3, 5, 6, 7, 8]);
+        assert_eq!((view.index, view.place, view.strip.cursor), (5, 3, 3));
+        // The next and the one before are its neighbours in the new list, by their new entries.
+        assert_eq!(view.place_of(1).and_then(|place| view.files.get(place).copied()), Some(6));
+        assert_eq!(view.place_of(-1).and_then(|place| view.files.get(place).copied()), Some(3));
+        // As far as the list goes either way, and no further.
+        assert_eq!((view.place_of(-3), view.place_of(-4), view.place_of(3), view.place_of(4)), (Some(0), None, Some(6), None));
+        // Resting where it is opens nothing.
+        view.arrived = view.place_of(0);
+        assert!(matches!(view.arrival(), Want::Nothing));
+        // The others gone: alone, with nowhere to slide to.
+        view.relisted(0, vec![0]);
+        assert_eq!((view.index, view.place, view.strip.cursor, view.place_of(1), view.place_of(-1)), (0, 0, 0, None, None));
     }
 
     fn zoom(view: &View) -> Option<f32> {

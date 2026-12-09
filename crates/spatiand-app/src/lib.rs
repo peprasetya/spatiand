@@ -767,6 +767,13 @@ impl App {
         let _ = self.queue.flush();
     }
 
+    /// Send what has been said to the room and not yet sent, without waiting for anything: before
+    /// work that takes a while with no [`App::wait`] in it -- a window closed, to be gone while
+    /// the application finishes what it has to.
+    pub fn flush(&mut self) {
+        let _ = self.queue.flush();
+    }
+
     /// The application's GL context, made the first time it is wanted.
     pub fn gl(&mut self) -> Result<&Gl, String> {
         if self.gl.is_none() {

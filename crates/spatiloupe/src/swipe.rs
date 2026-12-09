@@ -282,6 +282,11 @@ impl Carousel {
         Carousel { reach, offset: 0.0, hand: Hand::Idle, settle: None, glide: None }
     }
 
+    /// How many files are either side now: the folder was listed again under the one looked at.
+    pub fn set_reach(&mut self, reach: Reach) {
+        self.reach = reach;
+    }
+
     /// Where the picture is, slid from its place: what is drawn.
     pub fn offset(&self) -> f32 {
         self.offset

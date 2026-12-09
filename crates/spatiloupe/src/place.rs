@@ -153,12 +153,21 @@ pub fn replace(path: &Path, bytes: &[u8]) -> Result<(), String> {
         Some((r, p)) => {
             let storage = storage()?;
             let part = remote(&beside(path)).map(|(_, p)| p).ok_or("not a remote's")?;
-            storage.write(&r, &part, bytes)?;
+            // (A write that failed part way may have left what it wrote: taken away, as after
+            // a move that failed.)
+            storage.write(&r, &part, bytes).inspect_err(|_| {
+                let _ = storage.delete(&r, &part);
+            })?;
             storage.rename(&r, &part, &p).inspect_err(|_| {
                 let _ = storage.delete(&r, &part);
             })
         }
         None => {
+            // A link is written through, to the file it names: the new file is made beside
+            // that one and takes its place, the link left a link. (Renamed over the link's own
+            // name, the new file took the link's place, and the file it named stayed as it was.)
+            let whole = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+            let path = whole.as_path();
             let part = write_beside(path, bytes, Some(path))?;
             std::fs::rename(&part, path).map_err(|e| {
                 let _ = std::fs::remove_file(&part);
@@ -168,6 +177,27 @@ pub fn replace(path: &Path, bytes: &[u8]) -> Result<(), String> {
             Ok(())
         }
     }
+}
+
+/// Whether the process `pid` of this machine is running, as far as can be told: one that may not
+/// be asked about is.
+fn running(pid: i32) -> bool {
+    pid > 0 && (unsafe { libc::kill(pid, 0) } == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
+}
+
+/// How long a part-written file is left alone whoever's it seems to be: one on a shared disk may
+/// be another machine's SpatiLoupe's, being written now, whose process is not one of this machine's.
+const PART_LEFT_FOR: Duration = Duration::from_secs(600);
+
+/// Whether `name`, last changed `modified`, is a file SpatiLoupe was writing beside another
+/// ([`beside`]) when it ended -- killed, or the machine switched off: named as those are, by a
+/// process that is not running, and not written to for a while. Such a file is no one's any more.
+fn left_part(name: &str, modified: Option<SystemTime>) -> bool {
+    let Some(pid) = name.strip_suffix(".part").filter(|_| name.starts_with('.')).and_then(|n| n.rsplit_once(".spatiloupe-")).and_then(|(_, tail)| tail.split_once('-')).and_then(|(pid, count)| count.parse::<u32>().ok().and(pid.parse::<i32>().ok())) else {
+        return false;
+    };
+    let old = modified.and_then(|t| SystemTime::now().duration_since(t).ok()).is_some_and(|age| age > PART_LEFT_FOR);
+    old && !running(pid)
 }
 
 /// Write `bytes` as a new file at `path`, not over anything there: whole, or not at all.
@@ -329,6 +359,12 @@ pub fn list(folder: &Path) -> Result<Vec<(String, PathBuf, bool, u64, String)>, 
                 .filter_map(|entry| {
                     let path = entry.path();
                     let meta = std::fs::metadata(&path).ok()?;
+                    // What a SpatiLoupe that was killed left half-written here is taken away
+                    // as the folder is listed: nothing else ever would.
+                    if meta.is_file() && left_part(&entry.file_name().to_string_lossy(), meta.modified().ok()) {
+                        let _ = std::fs::remove_file(&path);
+                        return None;
+                    }
                     Some((entry.file_name().to_string_lossy().into_owned(), path, meta.is_dir(), meta.len(), modified(&meta)))
                 })
                 .collect())
@@ -573,6 +609,58 @@ mod tests {
         sweep(&root, Duration::from_millis(1));
         assert!(!root.join(&key).exists());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_file_written_over_through_a_link_is_the_file_the_link_names() {
+        let dir = std::env::temp_dir().join(format!("spatiloupe-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("real")).unwrap();
+        let (real, link) = (dir.join("real/a.png"), dir.join("b.png"));
+        std::fs::write(&real, b"old").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        replace(&link, b"new").unwrap();
+        assert!(link.symlink_metadata().unwrap().file_type().is_symlink(), "the link is still a link");
+        assert_eq!(std::fs::read(&real).unwrap(), b"new");
+        assert_eq!(std::fs::read(&link).unwrap(), b"new");
+        // Nothing left beside either.
+        let names = |folder: &Path| std::fs::read_dir(folder).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>();
+        assert_eq!(names(&dir.join("real")), ["a.png"]);
+        assert_eq!(names(&dir).len(), 2);
+        // A file that is no link as before.
+        replace(&real, b"newer").unwrap();
+        assert_eq!(std::fs::read(&real).unwrap(), b"newer");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_a_killed_spatiloupe_left_half_written_is_taken_away_as_its_folder_is_listed() {
+        let dir = std::env::temp_dir().join(format!("spatiloupe-parts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let long_ago = SystemTime::now() - Duration::from_secs(3600);
+        let aged = |name: &str, when: SystemTime| {
+            std::fs::write(dir.join(name), b"half").unwrap();
+            std::fs::File::options().write(true).open(dir.join(name)).unwrap().set_modified(when).unwrap();
+        };
+        // A dead SpatiLoupe's, old; a dead one's, written just now (another machine's, it may
+        // be); this process's own, old; a file only named something like one; a picture.
+        let dead = format!(".a.jpg.spatiloupe-{}-0.part", i32::MAX);
+        let fresh = format!(".b.jpg.spatiloupe-{}-3.part", i32::MAX);
+        let own = format!(".c.jpg.spatiloupe-{}-1.part", std::process::id());
+        aged(&dead, long_ago);
+        aged(&fresh, SystemTime::now());
+        aged(&own, long_ago);
+        aged(".d.jpg.spatiloupe-notes.part", long_ago);
+        aged("e.spatiloupe-1-1.part", long_ago);
+        aged("a.jpg", long_ago);
+        let mut names: Vec<String> = list(&dir).unwrap().into_iter().map(|e| e.0).collect();
+        names.sort();
+        let mut kept = vec![fresh.clone(), own.clone(), ".d.jpg.spatiloupe-notes.part".to_string(), "a.jpg".to_string(), "e.spatiloupe-1-1.part".to_string()];
+        kept.sort();
+        assert_eq!(names, kept);
+        assert!(!dir.join(&dead).exists() && dir.join(&fresh).exists() && dir.join(&own).exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

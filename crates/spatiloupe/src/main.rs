@@ -260,8 +260,32 @@ impl Loupe {
         self.ask_listing(ticket, self.folder.path.clone());
     }
 
+    /// The folder was listed again while a file is looked at -- asked before the file was opened,
+    /// and come after: the view is told where its file is in the new list, and which files are
+    /// beside it, or its place, its strip and its next and last would be the old list's. A file
+    /// no longer listed stays on show, kept among the folder's as one opened by name is, until
+    /// the folder is gone back to and listed again.
+    fn relisted_under_view(&mut self) {
+        let Some(entry) = self.view.as_ref().map(|v| v.entry.clone()) else { return };
+        let index = match self.folder.entries.iter().position(|e| e.path == entry.path) {
+            Some(index) => index,
+            None => self.folder.add(entry),
+        };
+        let files = self.folder.entries.iter().enumerate().filter(|(_, e)| e.kind != Kind::Folder).map(|(i, _)| i).collect();
+        if let Some(view) = self.view.as_mut() {
+            view.relisted(index, files);
+        }
+        // A picture read ahead was named by its place in the old list.
+        self.ahead = None;
+        self.ahead_ticket.store(0, Ordering::Relaxed);
+    }
+
     fn open(&mut self, index: usize) {
         let Some(entry) = self.folder.entries.get(index).cloned() else { return };
+        // A folder is gone into, not looked at: nothing of what is on show is given up for it.
+        if entry.kind == Kind::Folder {
+            return;
+        }
         // A picture read ahead for this, or being read: that reading, not a second.
         let ahead = self.ahead.take().filter(|a| a.index == index);
         let ticket = match &ahead {
@@ -314,7 +338,7 @@ impl Loupe {
             // copied onto this machine first ([`Loupe::keep_fetch`]), SpatiMesh being given only
             // this machine's files.
             Kind::Pdf => view.open_pdf(),
-            Kind::Folder => return,
+            Kind::Folder => {}
         }
         self.app.set_title(self.window, &format!("{} \u{2014} SpatiLoupe", entry.name));
         self.view = Some(view);
@@ -390,10 +414,16 @@ impl Loupe {
         }
     }
 
-    /// SpatiLoupe going: the copies being sent waited for, then those saved and not yet sent --
-    /// failed ones too -- sent now: a minute at most, the window gone meanwhile being no reason to
-    /// lose a save.
+    /// SpatiLoupe going: its window taken away first -- what follows may take a minute, and a
+    /// window that stays, answering nothing, looks like one that hangs -- then the copies being
+    /// sent waited for, and those saved and not yet sent -- failed ones too -- sent now: a minute
+    /// at most.
     fn finish_sending(&mut self) {
+        if let Some(place) = self.place.take() {
+            self.let_go(place);
+        }
+        self.app.close(self.window);
+        self.app.flush();
         let until = Instant::now() + Duration::from_secs(60);
         while self.copies.sending() && Instant::now() < until {
             match self.done.recv_timeout(until.saturating_duration_since(Instant::now())) {
@@ -402,8 +432,9 @@ impl Loupe {
                 Err(_) => break,
             }
         }
-        // A copy written again while it was read is read again: a few times, not for ever.
-        for _ in 0..3 {
+        // A copy written again while it was read is read again: a few times, a moment apart (it
+        // is being written), not for ever.
+        for round in 0..3 {
             let mut again = false;
             for due in self.copies.unsent(sendback::stamp) {
                 log::info!("{}: sending it to {} before SpatiLoupe goes", due.copy.display(), due.remote.display());
@@ -411,9 +442,10 @@ impl Loupe {
                 again |= matches!(result, Ok(false));
                 self.sent(due, result);
             }
-            if !again || Instant::now() >= until {
+            if !again || round == 2 || Instant::now() >= until {
                 break;
             }
+            std::thread::sleep(Duration::from_millis(300));
         }
         if self.copies.sending() {
             log::warn!("SpatiLoupe went before a saved PDF was sent to its remote");
@@ -589,7 +621,11 @@ impl Loupe {
                     if ticket != self.folder.ticket {
                         continue;
                     }
+                    let listed = result.is_ok();
                     self.folder.listed(result);
+                    if self.opening.is_none() && listed {
+                        self.relisted_under_view();
+                    }
                     if let Some(path) = self.opening.take() {
                         match self.folder.entries.iter().position(|e| e.path == path) {
                             Some(index) => self.open(index),
