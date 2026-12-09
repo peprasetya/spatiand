@@ -25,8 +25,6 @@ mod voice;
 mod warm;
 mod watch;
 
-use std::io::{Read, Write};
-use std::os::fd::AsRawFd;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -56,29 +54,6 @@ const UNREAD: &str = "The usual ones are used for now, and nothing is saved over
 const HELD_SHOWN: Duration = Duration::from_secs(180);
 /// The trouble line when the brain's thread has gone.
 const BRAIN_GONE: &str = "Its answering stopped with a fault: quit SpatiPal and start it again.";
-
-/// Something to wake the window's thread with, from any other: a byte down a pipe it watches.
-#[derive(Clone)]
-struct Waker(Arc<std::fs::File>);
-
-impl Waker {
-    fn wake(&self) {
-        let _ = (&*self.0).write(&[1]);
-    }
-}
-
-fn pipe() -> (std::fs::File, std::fs::File) {
-    use std::os::fd::FromRawFd;
-    let mut ends = [0i32; 2];
-    unsafe {
-        libc::pipe(ends.as_mut_ptr());
-        for fd in ends {
-            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
-            libc::fcntl(fd, libc::F_SETFL, libc::fcntl(fd, libc::F_GETFL) | libc::O_NONBLOCK);
-        }
-        (std::fs::File::from_raw_fd(ends[0]), std::fs::File::from_raw_fd(ends[1]))
-    }
-}
 
 struct Pal {
     app: App,
@@ -138,8 +113,8 @@ struct Pal {
     /// being dismissed). Kept apart from the setting, which is the wearer's and is what is saved.
     deaf: bool,
     name: Arc<Mutex<String>>,
-    waker: Waker,
-    woken: std::fs::File,
+    /// Wakes the window's thread from any other: the SDK's ([`App::waker`]), which `wait` sleeps on.
+    waker: spatiand_app::Waker,
     /// Where later starts in this room ask it for its window (`spatiand_app::instance`).
     listener: Option<instance::Listener>,
     /// When the next reminder is due, in seconds since 1970, as the reminders were last read.
@@ -1238,7 +1213,6 @@ impl Pal {
     }
 
     fn run(&mut self) -> Result<(), String> {
-        self.app.watch(self.woken.as_raw_fd());
         if let Some(l) = &self.listener {
             self.app.watch(l.fd());
         }
@@ -1268,8 +1242,6 @@ impl Pal {
                 self.reminders_stale = true;
                 self.look_at_pack();
             }
-            let mut drained = [0u8; 64];
-            while (&self.woken).read(&mut drained).is_ok_and(|n| n > 0) {}
             for (json, reply) in self.room_asks.try_iter().collect::<Vec<_>>() {
                 let asked: Value = serde_json::from_str(&json).unwrap_or_default();
                 if asked.get("do").and_then(Value::as_str) == Some("appearance") {
@@ -1556,8 +1528,7 @@ fn main() {
         let settings = saved.clone();
         // The room's AI settings: carried over from this app's older files the first time.
         let ai = spatiand_app::ai::settings();
-        let (woken, wake_end) = pipe();
-        let waker = Waker(Arc::new(wake_end));
+        let waker = app.waker();
         let voice = Voice::start(Hemera::new(&ai.hemera), spoken_voice(&settings), settings.spoken);
         let w = waker.clone();
         voice.set_waker(move || w.wake());
@@ -1609,7 +1580,6 @@ fn main() {
             deaf: false,
             name,
             waker,
-            woken,
             listener,
             next_reminder: None,
             reminders_stale: true,
