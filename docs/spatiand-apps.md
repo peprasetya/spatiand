@@ -974,6 +974,92 @@ The window's 186 are its cursor's nineteen blinks, each a picture drawn and hand
 second suspend character); the glasses; a mount that has really stopped answering; a shell outside
 the list (the rule is unit-tested); the pointer's fewer drawings counted in a room (read only).
 
+## 2026-12-09: SpatiPal after a hunt -- a yes to what was shown, arguments that will not do, closes that are asked, and nothing on a timer
+
+A hunt through SpatiPal (read only, 18 findings) and what was done about each. One room side change
+with it: `crates/spatiand/src/assist.rs`.
+
+**What waits for a yes** (`tools.rs`, `brain.rs`; the full list of what is held is in
+docs/ai-integrations.md, "Built so far"):
+
+- A window's title went raw into the room's note every turn: a page titled `x]` and a line's end
+  closed the note and its next line read as the wearer's words. Titles (and application names) are
+  cleaned (`tools::clean_title`: no control characters, line ends or square brackets; cut to 80
+  characters), the note carrying the title of any window but SpatiPal's own and the one looked at
+  counts as a read for the guard, and so does `list_windows`.
+- `agreement` is given what is held: "close"/"tutup" are a yes only to closes, "press"/"tekan"/
+  "enter" only to keys and typing; "please", "go", "do", "now", "it" are no yes by themselves ("do
+  it", "go ahead", "go on" and every plain yes in both languages still are). "close it" said over a
+  held Enter pressed the Enter.
+- The brain keeps nothing a stopped turn held, and a turn is an answer to what is held only when the
+  window was showing it as it was asked (`Turn::may_agree`). A reminder said lets go of it.
+- Control-Q, Command-Q, Control-W (with Shift too), Alt-F4, and Control-D in a terminal, are held as
+  closes; Control-O in a terminal as Enter (bash's and zsh's line editors run the line with it). A
+  window with no application id is taken for a terminal.
+- The bar shows what is typed, quoted, with its line ends (80 characters). Several actions held in one
+  answer ("close both terminals") are all kept, shown a line each, and a yes does them in order.
+
+**A call whose arguments will not do is answered "That did not work: ...; call it again"**: not an
+object (a long `type_text` cut off by the answer's length), a window that is not a number, a click's
+or drag's places that are not fractions from 0 to 1, a scroll with no direction, empty text. They
+were done with stand-ins: nothing typed and "typed" said, a click in the middle of the window, a page
+scrolled down, the window looked at instead of the one named as `"5"`. Numbers written as text are
+read. A reminder more than ten years ahead is asked again (`in_minutes: 1e18` was kept for ever and
+named a day in 1969).
+
+**Turns.** A streamed answer that ends with neither `[DONE]` nor a `finish_reason` is an error
+(`spatiand-voice`'s `chat.rs`: hemera dying with its connection closed cleanly left half a sentence
+as the answer, and half-written calls were run); a call's index over 64 is not a call. A turn that
+fails midway keeps what it said and did in the chat, as a cut one does: the question went to the
+model again with the next one, and what had been done was done again.
+
+**Closing, typing** (the room, `assist.rs`). A close was answered done the moment it was asked: the
+room now answers when the window has gone, or after two seconds with `asked` and `still_open`
+(SpatiQuill asks "Close this window?" while a program runs); the closes waiting are looked at as the
+room answers each frame, each with its own deadline. SpatiPal then says "I asked it to close; it is
+asking something first", and what it did is told as closed, hid, focused, showed, pinned, unpinned.
+What has no key is typed through the on-screen keyboard's emoji path (`typed_text::type_text`:
+text-input, else spare keys), so "日本語" and "ß€" are typed; only what even that cannot type is
+answered as `skipped`, and said. SpatiPal sends text in pieces of 3000 bytes, cut between characters
+(1500 Chinese characters went over the 4096-byte Wayland message). The snapshot room carries out the
+assistant's close, focus, hide and pin, as the nested room does (it only logged them).
+
+**Voice and start-up.** Making a described voice held the locks the window's thread takes to change
+the voice, across a look in hemera's library and up to three minutes of speech and upload: SpatiPal
+started late and froze on a settings change. The making is now under a lock of the voice threads'
+own. A sentence being made is called off by a hush at once (`speech::say_until`, a `Cancel` per
+sentence): a stalled speech model kept the voice busy, and every phrase heard ignored, for up to two
+minutes. SpatiPal is one process per room through `spatiand_app::instance` (its own socket was per
+user -- a test room's SpatiPal opened the real session's window -- and read nothing on the Mac). With
+no `XDG_RUNTIME_DIR`, that socket and the room's own icons go in `spatiand-<uid>` in the temporary
+folder, 0700 and checked, never under a fixed name straight in /tmp.
+
+**Nothing on a timer** (the owner, 2026-12-08).
+
+| | Before | Now |
+|---|---|---|
+| The window's loop | woke every 250 ms, every 33 ms while answering | waits for the earliest real deadline (`Pal::next_due`: warming, the microphone again, a trouble line, the held bar, the figure's smile and its listening for more, the voice falling quiet, the next reminder, a pose held too long, "Copied"); woken by the room, the brain, the ears, the voice, a move made, a later start, a folder changed |
+| Reminders | `reminders.json` read every 10 s | read when SpatiPal's folder changes (watched: `watch.rs`, the `notify` crate as SpatiShelf's), a turn ends, the window opens, or the next is due |
+| The pal's files | stat'ed every 10 s | on a change of their folders, and when the window or its settings open |
+| The voice's player | woke every 10 ms | waits on its messages when nothing is to be played; the thinking tone's switching on sends one |
+| The brain during a turn | looked for a stop every 40 ms | `Brain::stop` sends word where it waits |
+| The chat while an answer comes | copied and measured whole each frame | heights kept until the chat changes; blocks made only for what is in view |
+
+The SDK's `App::wait` still wakes every application once a second; that is the SDK's matter.
+
+**Tried on deepmagpie.** `cargo test -p spatipal` (91; new: agreement per held kind, closing
+chords and Control-O, titles cleaned and the note's guard, argument refusal, a yes only to what the
+window showed and nothing held by a stopped turn -- both with a stand-in model and room --, what
+was done kept on trouble, pieces by bytes, a window still open and characters skipped, the huge
+reminder, a settings change during a voice's making, a hush calling off, the folder watch);
+`cargo test -p spatiand-voice` (a broken-off stream, an index out of reason, a stalled sentence
+called off); `cargo test -p spatiand-app` (the private socket folder); the room's tests of the close's
+answers, the pieces typed and the icons' folder; `cargo check -p spatiand`; `cargo ndk -t arm64-v8a
+-P 34 check -p spatipal`.
+
+**Not tried:** any of it in a room or with a model (a room test is to follow); the Mac and the Beam Pro (type-checked for Android only); `click`, `drag` and
+`room_control` after a read are not guarded -- the owner's choice to make.
+
 ## 2026-11-17: SpatiReel's controls go away while paused too
 
 The owner: "When paused, the control panel does not go hidden... sometimes there is something I want

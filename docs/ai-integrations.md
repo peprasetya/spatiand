@@ -114,7 +114,8 @@ where); work a window like a hand: scroll, click, right-click, double-click, dra
 it, type text, press keys and shortcuts; recentre; change a setting (look, pinned windows' corner
 and size, spatial sound, keyboard click, environment, sound devices); reminders (set, list,
 cancel; spoken by the avatar when due, with a card); hand over to the larger model. Closing
-windows, pressing Enter in a terminal and anything that sends or deletes ask first.
+windows, pressing Enter in a terminal and anything that sends or deletes ask first (what the app
+itself holds for a yes: "Built so far", SpatiPal).
 
 ### Hearing and speaking
 
@@ -167,7 +168,21 @@ Later the same day:
   the last reply as "The pal's last reply to the wearer" (as "Your last answer" the small model
   took it for its own last decision). A turn hemera fails before a word of is asked again once.
   **Closing a window and Enter in a terminal are held by the app until the wearer says yes**:
-  the model, given a `confirmed` flag, was seen to set it itself and press Enter. Speech a
+  the model, given a `confirmed` flag, was seen to set it itself and press Enter. As they stand
+  since 2026-12-09 (`tools.rs`, `brain.rs`; docs/spatiand-apps.md, "SpatiPal after a hunt"):
+  held are `window close`; the chords that close or quit (Control- or Command-Q, -W, with Shift
+  too, Alt-F4, and Control-D in a terminal); Enter, a line's end typed, Control-M, -J and -O in a
+  terminal (a window with no application id counts as one); and, once a window's words or picture
+  have reached the model in the turn -- read, looked at, the list of windows, or another window's
+  title in the room's note -- typing and Enter into any window but the one the wearer was looking
+  at when they asked. Titles go to the model cleaned (no line ends, control characters or square
+  brackets; 80 characters), so a page's title cannot end the note and pose as the wearer. The bar
+  shows each action held, what is typed quoted, and a yes does them all in order. **A yes is an
+  answer only to what the window showed**: a turn cut short keeps nothing held, a reminder said
+  lets go of what was, and a word that names an action ("close", "tutup"; "press", "tekan",
+  "enter") is a yes only to an action of that kind -- "please", "go", "do", "now", "it" alone are
+  no yes at all. Not guarded, the owner's open choice: `click`, `drag` and `room_control` after a
+  read. Speech a
   sentence at a time, paced into the room (`voice.rs`); never code. Ears (`ears.rs`): the room's
   microphone, name or follow-up.
 - **`spatiand_assist_v1`** (`crates/spatiand/src/assist.rs`): offered to all, answered for the one
