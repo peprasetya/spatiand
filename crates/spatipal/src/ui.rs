@@ -39,8 +39,9 @@ pub struct View<'a> {
     pub look: bool,
     pub status: &'a str,
     pub trouble: Option<&'a str>,
-    /// What waits for the wearer's yes, if anything does: shown over the field, with Yes and No.
-    pub held: Option<&'a str>,
+    /// What waits for the wearer's yes, if anything does: shown over the field, with Yes and No,
+    /// one line for each action held.
+    pub held: Option<&'a [String]>,
     /// Voices fetched from hemera's library, for the choice of one.
     pub voices: &'a [String],
     pub characters: &'a [String],
@@ -254,24 +255,34 @@ impl Window {
         // Yes and No: the model is asked to put the question, and a small one has answered that
         // it had done the thing -- which was held all the while, and a later "okay" then did it.
         // The same yes and no as said or typed (`Want::Ask`).
-        self.held_shown = view.held.is_some() && !busy;
-        if let (Some(what), true) = (view.held, self.held_shown) {
+        self.held_shown = view.held.is_some_and(|h| !h.is_empty()) && !busy;
+        if let (Some(held), true) = (view.held, self.held_shown) {
             let mut line = all.take_bottom(Button::HEIGHT);
             all.take_bottom(12.0);
             let no = line.take_right(Button::width(p, gl, "No"));
             line.take_right(gap);
             let yes = line.take_right(Button::width(p, gl, "Yes"));
             line.take_right(gap * 2.0);
-            let [r, g, b, _] = look::TEAL;
-            p.fill(gl, line, 12.0, [r, g, b, 0.16]);
-            let within = Rect { x: line.x + 16.0, w: (line.w - 32.0).max(0.0), ..line };
-            let mut words = held_line(what);
-            // Cut to the line: the name of a window can be long.
-            while words.chars().count() > 24 && p.measure(gl, &words, TEXT_EM, 100_000.0).0 > within.w {
-                let kept: String = words.trim_end_matches('\u{2026}').chars().collect::<Vec<_>>().split_last().map(|(_, rest)| rest.iter().collect()).unwrap_or_default();
-                words = format!("{}\u{2026}", kept.trim_end());
+            // Every action a yes would do, each on a line of its own, the last beside Yes and No.
+            let lines = held_lines(held);
+            let mut rows = vec![line];
+            for _ in 1..lines.len() {
+                let mut above = all.take_bottom(Button::HEIGHT * 0.8);
+                above.w = line.w;
+                rows.push(above);
             }
-            p.label(gl, &words, within, TEXT_EM, theme::ink(), 0.0);
+            let [r, g, b, _] = look::TEAL;
+            for (words, row) in lines.iter().rev().zip(&rows) {
+                p.fill(gl, *row, 12.0, [r, g, b, 0.16]);
+                let within = Rect { x: row.x + 16.0, w: (row.w - 32.0).max(0.0), ..*row };
+                let mut words = words.clone();
+                // Cut to the line: the name of a window can be long.
+                while words.chars().count() > 24 && p.measure(gl, &words, TEXT_EM, 100_000.0).0 > within.w {
+                    let kept: String = words.trim_end_matches('\u{2026}').chars().collect::<Vec<_>>().split_last().map(|(_, rest)| rest.iter().collect()).unwrap_or_default();
+                    words = format!("{}\u{2026}", kept.trim_end());
+                }
+                p.label(gl, &words, within, TEXT_EM, theme::ink(), 0.0);
+            }
             self.yes.draw(p, gl, yes, "Yes");
             self.no.draw(p, gl, no, "No");
         }
@@ -660,10 +671,17 @@ impl Window {
 }
 
 /// The one after `now` in `choices`, round again at the end.
-/// What waits for the wearer's yes, as the window says it: "Waiting for your yes: typing into
-/// SpatiQuill".
-fn held_line(what: &str) -> String {
-    format!("Waiting for your yes: {what}")
+/// What waits for the wearer's yes, as the window says it, a line each: "Waiting for your yes:
+/// typing into SpatiQuill", then "and: closing SpatiMesh". At most four lines; the rest counted.
+fn held_lines(held: &[String]) -> Vec<String> {
+    const MOST: usize = 4;
+    let mut lines: Vec<String> = held.iter().take(MOST).enumerate().map(|(i, what)| if i == 0 { format!("Waiting for your yes: {what}") } else { format!("and: {what}") }).collect();
+    if held.len() > MOST {
+        if let Some(last) = lines.last_mut() {
+            last.push_str(&format!(" (and {} more)", held.len() - MOST));
+        }
+    }
+    lines
 }
 
 fn next<S: AsRef<str>>(choices: &[S], now: &str) -> String {

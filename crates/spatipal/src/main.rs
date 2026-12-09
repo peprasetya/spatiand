@@ -51,6 +51,8 @@ const WINDOW: (u32, u32) = (1500, 1000);
 const LISTEN_AGAIN: Duration = Duration::from_secs(30);
 /// What follows "The settings in assistant.json could not be read."
 const UNREAD: &str = "The usual ones are used for now, and nothing is saved over them.";
+/// How long what waits for a yes is shown: as long as the brain keeps it.
+const HELD_SHOWN: Duration = Duration::from_secs(180);
 /// The trouble line when the brain's thread has gone.
 const BRAIN_GONE: &str = "Its answering stopped with a fault: quit SpatiPal and start it again.";
 
@@ -110,7 +112,7 @@ struct Pal {
     /// What waits for the wearer's yes, in the brain's words, and since when: shown in the
     /// window with Yes and No for as long as the brain keeps it (three minutes), and gone with
     /// the next thing asked, which settles it there one way or another.
-    held: Option<(String, Instant)>,
+    held: Option<(Vec<String>, Instant)>,
     voice: Voice,
     brain: Brain,
     told: Receiver<(u64, Told)>,
@@ -174,7 +176,7 @@ macro_rules! view {
             look: $pal.look,
             status: status($pal.state, $pal.settings.listening && !$pal.deaf),
             trouble: $pal.trouble.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(8)).map(|(t, _)| t.as_str()),
-            held: $pal.held.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(180)).map(|(t, _)| t.as_str()),
+            held: $pal.held.as_ref().filter(|(_, at)| at.elapsed() < HELD_SHOWN).map(|(t, _)| t.as_slice()),
             voices: &$pal.voices,
             characters: &$pal.characters,
             pack: &$pal.pack,
@@ -460,7 +462,10 @@ impl Pal {
         // The chat just talked in is the most recent: at the top, as the list read again has it.
         to_top(&mut self.chats, &chat_id);
         let looks = self.pack.note();
-        let turn = Turn { number: 0, text, history, look: std::mem::take(&mut self.look), settings: self.settings.clone(), ai: self.pal_ai(), appearance: self.appearance(), looks, ended };
+        // An answer to what waits for a yes only if the window was showing it: what a turn cut
+        // short held, unseen, is not agreed to by the next "ok" (the brain lets it go).
+        let may_agree = self.held.as_ref().is_some_and(|(_, at)| at.elapsed() < HELD_SHOWN);
+        let turn = Turn { number: 0, text, history, look: std::mem::take(&mut self.look), settings: self.settings.clone(), ai: self.pal_ai(), appearance: self.appearance(), looks, ended, may_agree };
         // Whatever waited for a yes is settled by this turn: done, let go, or dropped for it.
         self.held = None;
         self.answering = self.brain.ask(turn).map(|turn| Answering { turn, chat: chat_id, ..Default::default() });
@@ -1113,6 +1118,13 @@ impl Pal {
                 return;
             }
         };
+        if !due.is_empty() {
+            // A reminder said opens the conversation, and "ok thanks" after it is not a yes to
+            // whatever was waiting for one.
+            self.brain.let_go();
+            self.held = None;
+            self.dirty = true;
+        }
         for line in due {
             log::info!("{}", store::quoted(&line));
             self.voice.say(&line);
