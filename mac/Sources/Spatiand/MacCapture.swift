@@ -326,6 +326,13 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     private var stream: SCStream?
     private let samples = DispatchQueue(label: "spatiand.maccapture", qos: .userInteractive)
     private var watch: DispatchSourceTimer?
+    /// **Invalidated, maybe before `start` is done.** Starting awaits ScreenCaptureKit for
+    /// hundreds of milliseconds; a window put away or closed meanwhile was invalidated with no
+    /// stream or look yet to stop, and the start then made both on an object nobody held: a
+    /// capture and a look twice a second for ever, its pictures still sent for a window not on
+    /// show. `stream` and `watch` are taken under `life`, and not at all once this is set.
+    private var ended = false
+    private let life = NSLock()
     private let lock = NSLock()
     private var newest: CVPixelBuffer?
     private var generation = 0
@@ -393,6 +400,7 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             try await Task.sleep(nanoseconds: 200_000_000)
         }
         guard let found, let all else { throw CaptureError.gone }
+        if isEnded { return }
         display = id
         let mine = all.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
         let filter = SCContentFilter(display: found, excludingApplications: mine, exceptingWindows: [])
@@ -411,7 +419,7 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         let s = SCStream(filter: filter, configuration: config, delegate: self)
         try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: samples)
         try await s.startCapture()
-        stream = s
+        guard adopt(s) else { try? await s.stopCapture(); return }
         print("capture: the screen \(info.title), display \(id), \(Int(pixels.width))x\(Int(pixels.height))")
         // Looked at twice a second, as a window is: a screen given another size (in macOS's
         // Displays settings, or Spatiand's) is captured at that size, picture coming or not.
@@ -419,12 +427,13 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         timer.schedule(deadline: .now() + 0.5, repeating: 0.5)
         timer.setEventHandler { [weak self] in self?.followResize() }
         timer.resume()
-        watch = timer
+        adopt(timer)
     }
 
     func start() async throws {
         if let wanted = info.display { return try await startScreen(wanted) }
         let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
+        if isEnded { return }
         guard let window = content.windows.first(where: { $0.windowID == info.windowID }) else { throw CaptureError.gone }
         let screenScale = NSScreen.screens.first { $0.frame.intersects(window.frame) }?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
         scale = screenScale
@@ -443,7 +452,7 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         let s = SCStream(filter: filter, configuration: config, delegate: self)
         try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: samples)
         try await s.startCapture()
-        stream = s
+        guard adopt(s) else { try? await s.stopCapture(); return }
         // **Looked at twice a second whether or not a picture comes.** The capture is made to
         // fit when the window changes size, or something hangs beside it, or stops hanging --
         // and that was done only as pictures arrived. A page that is still sends none: so a
@@ -472,17 +481,52 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             }
         }
         timer.resume()
-        watch = timer
+        adopt(timer)
     }
 
     enum CaptureError: Error { case gone }
 
+    private var isEnded: Bool {
+        life.lock(); defer { life.unlock() }
+        return ended
+    }
+
+    /// The stream just started, kept unless the capture was invalidated meanwhile (then the
+    /// caller stops it). Not an error: whoever invalidated it wanted it gone.
+    private func adopt(_ s: SCStream) -> Bool {
+        life.lock(); defer { life.unlock() }
+        if ended { return false }
+        stream = s
+        return true
+    }
+
+    /// The look at the window, kept unless the capture was invalidated meanwhile.
+    private func adopt(_ timer: DispatchSourceTimer) {
+        life.lock()
+        let keep = !ended
+        if keep { watch = timer }
+        life.unlock()
+        if !keep { timer.cancel() }
+    }
+
     func invalidate() {
-        watch?.cancel()
+        life.lock()
+        ended = true
+        let w = watch
         watch = nil
         let s = stream
         stream = nil
+        life.unlock()
+        w?.cancel()
         Task { try? await s?.stopCapture() }
+        // Nothing more is said for it: a picture already on its way is not sent for a window
+        // put away. Cleared on the queues that read them.
+        samples.async { [self] in
+            onFrame = nil
+            onSettled = nil
+            onSize = nil
+        }
+        DispatchQueue.main.async { [self] in onEnded = nil }
     }
 
     func current() -> (CVPixelBuffer, Int)? {
