@@ -869,8 +869,29 @@ fn start_own(room: &mut spatiand_app::App, program: &str, mut command: Command) 
 /// the environment of what it starts (`spatiand_audio::server::ROUTING_ENV`, `PULSE_ROUTING_ENV`).
 const ROUTING: [&str; 2] = ["PIPEWIRE_PROPS", "PULSE_SINK"];
 
+/// Start `command` on its own, its output into the apps' log as the room's launcher sends what
+/// it starts (`spatiand_platform::launch::open_app_log`): sent to /dev/null, an application
+/// started from SpatiShelf that crashed left no trace anywhere.
 fn detached(mut command: Command) -> Result<(), String> {
-    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let program = std::path::Path::new(command.get_program()).file_name().map_or_else(|| "a program".to_string(), |n| n.to_string_lossy().into_owned());
+    let log = spatiand_platform::launch::open_app_log(&program).and_then(|out| out.try_clone().ok().map(|err| (out, err)));
+    match log {
+        Some((out, err)) => command.stdout(out).stderr(err),
+        None => command.stdout(Stdio::null()).stderr(Stdio::null()),
+    };
+    spawn_detached(command)
+}
+
+/// Start `command` on its own with its output thrown away: for a command that carries a
+/// password in what it is given (the storage service's token, mounting the remotes' network
+/// folder), whose complaints may repeat it, and which is not to be written to a log.
+fn detached_unlogged(mut command: Command) -> Result<(), String> {
+    command.stdout(Stdio::null()).stderr(Stdio::null());
+    spawn_detached(command)
+}
+
+fn spawn_detached(mut command: Command) -> Result<(), String> {
+    command.stdin(Stdio::null());
     use std::os::unix::process::CommandExt;
     command.process_group(0);
     let mut child = command.spawn().map_err(|e| e.to_string())?;
@@ -3266,6 +3287,11 @@ fn kind_word(kind: &str) -> String {
 
 /// Open with whatever this machine opens it with.
 fn native_open(what: &str) -> Result<(), String> {
+    native_open_as(what, true)
+}
+
+/// As [`native_open`], its output logged or not (see [`detached_unlogged`]).
+fn native_open_as(what: &str, logged: bool) -> Result<(), String> {
     let mut command = if cfg!(target_os = "macos") {
         Command::new("open")
     } else if cfg!(target_os = "android") {
@@ -3274,7 +3300,11 @@ fn native_open(what: &str) -> Result<(), String> {
         Command::new("xdg-open")
     };
     command.arg(what);
-    detached(command)
+    if logged {
+        detached(command)
+    } else {
+        detached_unlogged(command)
+    }
 }
 
 /// Put the remotes' network folder in the native file manager.
@@ -3283,10 +3313,10 @@ fn connect_network_folder(url: &str, user: &str, token: &str) -> Result<(), Stri
         let script = format!("tell application \"Finder\" to mount volume \"{url}\" as user name \"{user}\" with password \"{token}\"");
         let mut command = Command::new("osascript");
         command.args(["-e", &script]);
-        return detached(command);
+        return detached_unlogged(command);
     }
     let address = url.replacen("http://", &format!("webdav://{user}:{token}@"), 1);
-    native_open(&address)
+    native_open_as(&address, false)
 }
 
 thread_local! {
@@ -3400,6 +3430,45 @@ mod tests {
         assert_eq!(order(SortBy::Name), ["z", "a", "big"]);
         assert_eq!(order(SortBy::Size), ["z", "big", "a"]);
         assert_eq!(order(SortBy::Modified), ["z", "a", "big"]);
+    }
+
+    /// What SpatiShelf starts on its own says what it says into the apps' log, under its name:
+    /// a crash of it leaves a trace. One with a password in what it is given says nothing there.
+    /// Run in a process of its own, with a home of its own (the log is found by `HOME`).
+    #[test]
+    fn a_started_programs_output_goes_to_the_apps_log() {
+        const ALONE: &str = "SPATISHELF_TEST_DETACHED_HOME";
+        let Some(home) = std::env::var_os(ALONE).map(PathBuf::from) else {
+            let home = std::env::temp_dir().join(format!("spatishelf-detached-{}", std::process::id()));
+            std::fs::create_dir_all(&home).unwrap();
+            let out = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "tests::a_started_programs_output_goes_to_the_apps_log", "--test-threads=1"])
+                .env(ALONE, &home)
+                .env("HOME", &home)
+                .output()
+                .unwrap();
+            let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            let _ = std::fs::remove_dir_all(&home);
+            assert!(out.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        };
+        let mut command = Command::new("sh");
+        command.args(["-c", "echo out-of-the-child; echo complaint-of-the-child >&2"]);
+        detached(command).unwrap();
+        let mut quiet = Command::new("sh");
+        quiet.args(["-c", "echo secret-of-the-child >&2"]);
+        detached_unlogged(quiet).unwrap();
+        let log = home.join(".local/share/spatiand-apps.log");
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut text = String::new();
+        while std::time::Instant::now() < until && !text.contains("complaint-of-the-child") {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            text = std::fs::read_to_string(&log).unwrap_or_default();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let text = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(text.contains("=== sh ===") && text.contains("out-of-the-child") && text.contains("complaint-of-the-child"), "{text}");
+        assert!(!text.contains("secret-of-the-child"), "{text}");
     }
 }
 

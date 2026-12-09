@@ -83,7 +83,10 @@ fn app_log_path() -> Option<PathBuf> {
 /// Returns `None` rather than failing the launch. Losing the diagnostics is a worse session;
 /// refusing to start the application because we could not open a log file would be a broken
 /// one, and the wearer did not ask for a log.
-fn open_app_log(program: &str) -> Option<std::fs::File> {
+///
+/// Public so that an application starting another (SpatiShelf's "Open with") sends its output
+/// to the same place, and a crash of what it started leaves a trace there too.
+pub fn open_app_log(program: &str) -> Option<std::fs::File> {
     let path = app_log_path()?;
     if std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) > APP_LOG_LIMIT {
         let _ = std::fs::remove_file(&path);

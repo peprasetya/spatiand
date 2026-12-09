@@ -12,6 +12,9 @@ description = "SpatiShelf: Spatiand's file manager"
 # file that crashes a decoder takes only its own tab. Remotes are the storage service's
 # (`spatiand-storage`): places like any other, with nothing mounted.
 [dependencies]
+# The apps' log, which what SpatiShelf starts writes to as what the room starts does; and on
+# Linux, "Open with": the room's own reading of an Exec line and of the icon theme.
+spatiand-platform = { path = "../spatiand-platform" }
 spatiand-app = { path = "../spatiand-app" }
 spatiand-media = { path = "../spatiand-media" }
 spatiand-storage = { path = "../spatiand-storage" }
@@ -32,10 +35,6 @@ resvg = "0.51"
 [dev-dependencies]
 spatiand-app = { path = "../spatiand-app", features = ["testing"] }
 spatiand-storage = { path = "../spatiand-storage", features = ["testing"] }
-
-# Linux's "Open with": the room's own reading of an Exec line and of the icon theme.
-[target.'cfg(not(any(target_os = "macos", target_os = "android")))'.dependencies]
-spatiand-platform = { path = "../spatiand-platform" }
 
 # The Mac's own pieces: Finder's trash, and Launch Services' applications for a file, their
 # icons drawn into a bitmap of the size shown.
