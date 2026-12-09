@@ -1767,9 +1767,11 @@ into the wearer's cache folder on the disk -- `~/.cache/spatiloupe/remote/<key>/
 `~/Library/Caches/...`, Android's runtime folder, which is the app's `files/run` on the disk there (the
 chooser's own rule, `spatiand-choose`'s `own::base`) -- "Copying it here from <remote>… 40%" said
 meanwhile, and stopped if the wearer moves on. It is made in a folder of its own and moved into place
-whole; keyed by the remote's path and its size and time as listed, so that the same file opened again is
-not fetched again; kept a day from its last opening, swept at the next copy. The info pane says where the
-copy is. Its folder is marked with the remote's folder it came from (`.spatiand-place`, as the room's
+whole; keyed by the remote's path and its size and time, so that the same file opened again is
+not fetched again -- since 2026-12-09 its size and time as the remote says them when it is opened
+(`place::stamp_of`, rclone's `operations/stat`), not as the folder's listing said them a while before;
+kept a day from its last opening, swept at the next copy -- never one that holds changes not sent, nor
+one open now. The info pane says where the copy is. Its folder is marked with the remote's folder it came from (`.spatiand-place`, as the room's
 chooser marks what it fetches; `spatiand_storage::mark_stands_for`, a copy kept from before marked as it is
 opened again): SpatiMesh's Save as... begins in the folder of the file it was given (patch 0043), and the
 room's chooser, asked to begin in the copy's folder, begins in that remote's folder instead (2026-12-05).
@@ -1783,6 +1785,39 @@ its remote by choosing that remote's folder there; the copy in the cache is not 
 Saved over on the remote, the PDF is another size or time, and SpatiLoupe fetches it anew next time.
 *(So until 2026-12-04: since then the viewer's Save writes over the file it was given, patch 0040, and
 SpatiLoupe sends a remote's copy back to its remote, `sendback.rs`.)*
+
+**A remote's copy sent back** (`sendback.rs`; so since 2026-12-09, after a hunt through SpatiLoupe found
+a save lost three ways).
+* *Looked at when something happens.* The copies' folders are watched (`notify`, as the folder on show
+  is), and the viewer's own `{"pdf":"saved"}` and `{"pdf":"clean"}` are heard: a copy is looked at then,
+  once more a second later to see that it has stopped changing (`sendback::SETTLE`, one moment asked for
+  each time, which the loop wakes for), and then sent. Until then every copy was looked at once a second
+  for as long as SpatiLoupe ran. A send that failed is tried again a minute later, each failure asking
+  for the one next try.
+* *A change not sent is kept.* A copy found changed is marked in its folder (`.unsent`: the process that
+  is to send it, and the remote's file) until it is on its remote. So marked it is never swept from the
+  cache, and is shown again with its changes rather than fetched over ("<name> is shown with changes of
+  yours that were not saved to its remote before. SpatiLoupe saves them there now."). What cannot be
+  sent before SpatiLoupe goes -- the remote away -- stays in the cache, said in the log with where it is,
+  and **the next SpatiLoupe to start sends it** (`place::unsent_left`; one marked by a SpatiLoupe still
+  running is that one's), saying "Saved <name> to <folder>." at the folder's foot. Before, the edited
+  copy was shown at the next start as if it were saved, never sent, and swept after a day.
+* *Nothing on the remote is written over unseen.* What the remote's file was when the copy was fetched,
+  or last sent, is kept (and written beside the copy, `.fetched`). A send asks the remote what its file
+  is now and writes over it only if it is still that; one **changed elsewhere meanwhile is left as it
+  is, and the copy is saved beside it as "<stem> (edited).pdf"** ("(edited 2)" and on), said in the bar:
+  "<name> was changed in <folder> since it was opened here. Your changes are saved beside it, as <name>
+  (edited).pdf." Later saves of that copy go to the "(edited)" file. A remote's file that is gone is
+  written where it was.
+* SpatiLoupe going takes its window away first, then sends what is unsent (a minute at most).
+
+*Checked* by SpatiLoupe's tests, and through a storage service of the test's own over an alias remote
+(`SPATILOUPE_REMOTE_PDF=remote:folder/file.pdf cargo test -p spatiloupe there_and_back -- --ignored`:
+fetched, saved and sent, shown again unsent, changed there and saved beside). *Not tried:* a real cloud
+remote -- whether every kind says the same time for a file at two asks (one that does not would have
+each save written beside as "(edited)", never lost) -- and the whole of it in a room with SpatiMesh's
+viewer saving (`tools/spatiloupe-pdf-e2e.py` is the rig; its sendback cases waited on the once-a-second
+look, and may need their waits looked at).
 
 **Leaving a PDF with changes not saved (2026-12-05, patch 0042).** The viewer tells SpatiLoupe when it
 has changes not saved, and when it has none, through the room (`post_to_host`, `Event::EmbedMessage`;

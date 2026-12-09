@@ -421,7 +421,7 @@ def main():
         check(f"sendback-quit: saved again and again until the end ({len(versions)} saves), not sent while it kept changing",
               len(versions) > 5 and "saved by SpatiMesh's viewer; sending it" not in said("sendback-quit"))
         check(f"sendback-quit: sent as SpatiLoupe went ({which})", "before SpatiLoupe goes" in said("sendback-quit") and which)
-        check("sendback-quit: nothing left unsent", "went before a saved PDF was sent" not in said("sendback-quit"))
+        check("sendback-quit: nothing left unsent", "was not saved to its remote before SpatiLoupe went" not in said("sendback-quit"))
 
     if "viewersave" in logs:
         drove = json.loads(open(os.path.join(work, "viewersave-said.json")).read())
@@ -672,8 +672,9 @@ def sendback_case(run, work, home, conf, runtime):
             write_pdf(saved, ORANGE, "Saved by the viewer")
             save_over(copy, saved)
 
-    # The steps begin once SpatiLoupe has drawn; a look is once a second, a copy sent once it is
-    # the same at two: written every 0.4 s it never is, until SpatiLoupe is quit with Ctrl+Q.
+    # The steps begin once SpatiLoupe has drawn; a copy found changed is looked at again a second
+    # later and sent if it is the same then: written every 0.4 s it never is, until SpatiLoupe is
+    # quit with Ctrl+Q.
     def save_again_and_again(env, mesh):
         copy = the_copy()
         if not copy:

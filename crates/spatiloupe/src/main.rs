@@ -53,10 +53,10 @@ enum Done {
     /// A remote's PDF coming onto this machine, for SpatiMesh to show: how far.
     Fetching { ticket: u64, done: u64, total: u64 },
     /// It has come -- where its copy is -- or why not; `None`, stopped, the wearer having moved on.
-    Fetched { ticket: u64, result: Result<Option<PathBuf>, String> },
-    /// A remote's copy, saved by SpatiMesh's viewer, sent back to the remote (`sendback`): whether
-    /// it was -- `false`, it had changed again since it was found, and is sent at a later look.
-    Sent { due: sendback::Due, result: Result<bool, String> },
+    Fetched { ticket: u64, result: Result<Option<place::Fetched>, String> },
+    /// A remote's copy, saved by SpatiMesh's viewer, sent back to the remote (`sendback`): what
+    /// came of it -- over the remote's file, beside it, or not yet, having changed again.
+    Sent { due: sendback::Due, result: Result<sendback::Sent, String> },
 }
 
 /// The place in the window that SpatiMesh's viewer of the PDF looked at is in
@@ -206,8 +206,10 @@ struct Loupe {
     fetching: Option<(u64, u32)>,
     /// The remotes' PDFs copied here, sent back once SpatiMesh's viewer saves them (`sendback`).
     copies: sendback::Copies,
-    /// When they were last looked at: once a second.
-    copies_looked: Instant,
+    /// Word that something in a copy's folder changed, from the watcher of those folders: the
+    /// copies are looked at when it comes, and not otherwise.
+    copy_changed: (Sender<()>, Receiver<()>),
+    copy_watch: Option<notify::RecommendedWatcher>,
 }
 
 /// Something to say when the folder at `path`, on this machine, changes: what is in it, not what
@@ -217,15 +219,18 @@ fn watch(path: &Path, changed: Sender<()>) -> Option<notify::RecommendedWatcher>
     if place::remote(path).is_some() {
         return None;
     }
-    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+    let mut watcher = watcher(changed).map_err(|e| log::warn!("{}: not watched: {e}", path.display())).ok()?;
+    watcher.watch(path, notify::RecursiveMode::NonRecursive).map_err(|e| log::warn!("{}: not watched: {e}", path.display())).ok()?;
+    Some(watcher)
+}
+
+/// Something that says on `changed` when what it is set to watch changes: not when it is only read.
+fn watcher(changed: Sender<()>) -> notify::Result<notify::RecommendedWatcher> {
+    notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         if event.is_ok_and(|e| !matches!(e.kind, notify::EventKind::Access(_))) {
             let _ = changed.send(());
         }
     })
-    .map_err(|e| log::warn!("{}: not watched: {e}", path.display()))
-    .ok()?;
-    watcher.watch(path, notify::RecursiveMode::NonRecursive).map_err(|e| log::warn!("{}: not watched: {e}", path.display())).ok()?;
-    Some(watcher)
 }
 
 impl Loupe {
@@ -357,13 +362,15 @@ impl Loupe {
         self.fetching = Some((view.ticket, tries));
         let (path, size, modified, ticket) = (view.entry.path.clone(), view.entry.size, view.entry.modified.clone(), view.ticket);
         let (tell, current) = (self.tell.clone(), self.current.clone());
+        // The copies open now, which the fetch's sweep of old ones leaves be.
+        let held = self.copies.folders();
         let _ = std::thread::Builder::new().name("fetch".into()).spawn(move || {
             let wanted = || current.load(Ordering::Relaxed) == ticket;
             let going = |done, total| {
                 let _ = tell.send(Done::Fetching { ticket, done, total });
                 wanted()
             };
-            let result = place::fetched(&path, size, &modified, going);
+            let result = place::fetched(&path, size, &modified, &held, going);
             if let Err(e) = &result {
                 log::warn!("{}: not copied here: {e}", path.display());
             }
@@ -371,14 +378,47 @@ impl Loupe {
         });
     }
 
-    /// The remotes' copies SpatiMesh's viewer has saved, sent back to their remotes: looked at once
-    /// a second, each sent on a thread of its own once it has stayed as it is for a look.
+    /// A copy of a remote's PDF kept account of from now (`sendback`): its changes sent back to
+    /// its remote, and its folder watched, so that SpatiLoupe hears of a save rather than looking
+    /// for one. Where the folder cannot be watched the viewer's own word that it saved is still
+    /// heard ([`Loupe::viewer_said`]), and what is unsent is looked for as SpatiLoupe goes.
+    fn keep_copy(&mut self, copy: PathBuf, remote: PathBuf, was: Option<place::Was>, unsent: bool) {
+        use notify::Watcher;
+        if self.copy_watch.is_none() {
+            self.copy_watch = watcher(self.copy_changed.0.clone()).map_err(|e| log::warn!("the copies of remotes' PDFs are not watched: {e}")).ok();
+        }
+        if let (Some(watch), Some(folder)) = (self.copy_watch.as_mut(), copy.parent()) {
+            if let Err(e) = watch.watch(folder, notify::RecursiveMode::NonRecursive) {
+                log::warn!("{}: not watched: {e}", folder.display());
+            }
+        }
+        let current = sendback::stamp(&copy);
+        self.copies.watch(copy, remote, was, current, unsent, Instant::now());
+    }
+
+    /// The copies an earlier SpatiLoupe left with changes their remotes have not got -- it could
+    /// not send them before it went, or was killed: sent now, as SpatiLoupe starts.
+    fn send_left(&mut self) {
+        for left in place::unsent_left() {
+            log::info!("{}: left unsent by an earlier SpatiLoupe; sending it to {}", left.copy.display(), left.remote.display());
+            self.keep_copy(left.copy, left.remote, left.was, true);
+        }
+    }
+
+    /// The remotes' copies SpatiMesh's viewer has saved, sent back to their remotes, each on a
+    /// thread of its own. The copies are looked at only when something happened: their folders'
+    /// watcher said so, the viewer said it saved ([`Loupe::viewer_said`]), or the one moment a
+    /// copy asked to be looked at again has come ([`sendback::Copies::next_check`], which the
+    /// loop wakes for). With none of those this is two comparisons, however long SpatiLoupe runs.
     fn keep_sending(&mut self) {
-        if self.copies_looked.elapsed() < Duration::from_secs(1) {
+        let now = Instant::now();
+        if self.copy_changed.1.try_iter().count() > 0 {
+            self.copies.changed(now, sendback::stamp);
+        }
+        if self.copies.next_check().is_none_or(|at| at > now) {
             return;
         }
-        self.copies_looked = Instant::now();
-        for due in self.copies.due(Instant::now(), sendback::stamp) {
+        for due in self.copies.due(now, sendback::stamp) {
             log::info!("{}: saved by SpatiMesh's viewer; sending it to {}", due.copy.display(), due.remote.display());
             let tell = self.tell.clone();
             let _ = std::thread::Builder::new().name("send".into()).spawn(move || {
@@ -389,22 +429,27 @@ impl Loupe {
     }
 
     /// A copy sent back to its remote, or why not: said where the wearer is looking.
-    fn sent(&mut self, due: sendback::Due, result: Result<bool, String>) {
+    fn sent(&mut self, due: sendback::Due, result: Result<sendback::Sent, String>) {
         let name = place::name(&due.remote);
         let there = place::parent(&due.remote).map_or_else(|| due.remote.display().to_string(), |p| p.display().to_string());
         let said = match &result {
-            Ok(true) => {
+            Ok(sendback::Sent::Replaced(_)) => {
                 log::info!("{}: sent to {}", due.copy.display(), due.remote.display());
                 Some(format!("Saved {name} to {there}."))
             }
-            // Changed again since it was found: sent at a later look.
-            Ok(false) => None,
+            // The remote's file is not the one that was opened any more: theirs left as it is.
+            Ok(sendback::Sent::Beside(beside, _)) => {
+                log::warn!("{}: {} changed since it was opened; sent beside it as {}", due.copy.display(), due.remote.display(), beside.display());
+                Some(format!("{name} was changed in {there} since it was opened here. Your changes are saved beside it, as {}.", place::name(beside)))
+            }
+            // Changed again since it was found: looked at again, and sent then.
+            Ok(sendback::Sent::Changed) => None,
             Err(e) => {
                 log::warn!("{}: not sent to {}: {e}", due.copy.display(), due.remote.display());
                 Some(format!("{name} could not be saved to {there}: {}. SpatiLoupe tries again in a minute.", e.trim_end_matches('.')))
             }
         };
-        self.copies.finished(&due.copy, due.stamp, sendback::Outcome::of(&result), Instant::now());
+        self.copies.finished(&due.copy, due.stamp, &result, Instant::now());
         if let Some(said) = said {
             match self.view.as_mut() {
                 Some(view) => view.say(said),
@@ -417,7 +462,8 @@ impl Loupe {
     /// SpatiLoupe going: its window taken away first -- what follows may take a minute, and a
     /// window that stays, answering nothing, looks like one that hangs -- then the copies being
     /// sent waited for, and those saved and not yet sent -- failed ones too -- sent now: a minute
-    /// at most.
+    /// at most. What is still unsent then is not lost: it stays in the cache, marked, and the
+    /// next SpatiLoupe to start sends it ([`Loupe::send_left`]); where it is is said in the log.
     fn finish_sending(&mut self) {
         if let Some(place) = self.place.take() {
             self.let_go(place);
@@ -439,7 +485,7 @@ impl Loupe {
             for due in self.copies.unsent(sendback::stamp) {
                 log::info!("{}: sending it to {} before SpatiLoupe goes", due.copy.display(), due.remote.display());
                 let result = sendback::send(&due);
-                again |= matches!(result, Ok(false));
+                again |= matches!(result, Ok(sendback::Sent::Changed));
                 self.sent(due, result);
             }
             if !again || round == 2 || Instant::now() >= until {
@@ -447,8 +493,8 @@ impl Loupe {
             }
             std::thread::sleep(Duration::from_millis(300));
         }
-        if self.copies.sending() {
-            log::warn!("SpatiLoupe went before a saved PDF was sent to its remote");
+        for (copy, remote) in self.copies.left(sendback::stamp) {
+            log::warn!("{} was not saved to its remote before SpatiLoupe went. Your changes are kept in {}, and SpatiLoupe sends them when it is next started.", remote.display(), copy.display());
         }
     }
 
@@ -676,13 +722,18 @@ impl Loupe {
                 Done::Fetched { ticket, result } => {
                     // The copy SpatiMesh is to be given, which its viewer's Save writes over:
                     // watched from now, its changes sent back to the remote.
-                    if let (Ok(Some(copy)), Some(view)) = (&result, self.view.as_ref().filter(|v| v.ticket == ticket)) {
-                        self.copies.watch(copy.clone(), view.entry.path.clone(), sendback::stamp(copy));
+                    if let (Ok(Some(fetched)), Some(remote)) = (&result, self.view.as_ref().filter(|v| v.ticket == ticket).map(|v| v.entry.path.clone())) {
+                        self.keep_copy(fetched.copy.clone(), remote, fetched.was.clone(), fetched.unsent);
                     }
                     if let Some(view) = self.view.as_mut().filter(|v| v.ticket == ticket) {
                         // Stopped, it is no longer looked at: nothing to say.
                         if let Some(result) = result.transpose() {
-                            view.fetched(result);
+                            // A copy kept from before with changes its remote has not got is
+                            // shown with them, and the wearer told that it is.
+                            if result.as_ref().is_ok_and(|fetched| fetched.unsent) {
+                                view.say(format!("{} is shown with changes of yours that were not saved to its remote before. SpatiLoupe saves them there now.", view.entry.name));
+                            }
+                            view.fetched(result.map(|fetched| fetched.copy));
                         }
                     }
                 }
@@ -746,6 +797,11 @@ impl Loupe {
         let Some(view) = self.view.as_mut().filter(|v| v.ticket == ticket) else { return true };
         log::info!("SpatiMesh's viewer says {message}");
         let want = view.viewer_said(message);
+        // It saved, or has no changes left: its file is as it is going to be. (Heard from the
+        // copies' folders too, where they can be watched.)
+        if message.contains("\"saved\"") || message.contains("\"clean\"") {
+            self.copies.changed(Instant::now(), sendback::stamp);
+        }
         self.act(want)
     }
 
@@ -999,6 +1055,10 @@ impl Loupe {
             if let Some(next) = next {
                 wait = wait.min(next.max(Duration::from_millis(4)));
             }
+            // The one moment a changed copy asked to be looked at again, if there is one.
+            if let Some(check) = self.copies.next_check() {
+                wait = wait.min(check.saturating_duration_since(Instant::now()).max(Duration::from_millis(4)));
+            }
             for event in self.app.wait(Some(wait))? {
                 if !self.handle(event) {
                     self.finish_sending();
@@ -1104,8 +1164,10 @@ fn main() {
             commit_due: false,
             fetching: None,
             copies: Default::default(),
-            copies_looked: Instant::now(),
+            copy_changed: channel(),
+            copy_watch: None,
         };
+        loupe.send_left();
         match asked {
             Some(Asked::Folder(path)) => loupe.list(path, None),
             Some(Asked::File(path)) => {

@@ -82,6 +82,23 @@ pub fn exists(path: &Path) -> bool {
     }
 }
 
+/// A file's size and when it was last changed, as its remote says them now (rclone's own words
+/// for the time, only to be compared): whether the file there is still the one that was fetched.
+pub type Was = (u64, String);
+
+/// What is at `path` now, asked of the remote itself, not taken from a listing made a while ago:
+/// `None` if nothing is. (A file of this machine by its own size and time.)
+pub fn stamp_of(path: &Path) -> Result<Option<Was>, String> {
+    match remote(path) {
+        Some((r, p)) => Ok(storage()?.stat(&r, &p)?.filter(|e| !e.is_dir).map(|e| (e.size.max(0) as u64, e.modified))),
+        None => match std::fs::metadata(path) {
+            Ok(meta) => Ok(meta.is_file().then(|| (meta.len(), modified(&meta)))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.to_string()),
+        },
+    }
+}
+
 /// A name for a file being written beside `path`, before it takes its place: hidden, and this
 /// program's.
 fn beside(path: &Path) -> PathBuf {
@@ -424,9 +441,9 @@ pub fn copies() -> PathBuf {
 /// what it fetched.
 const KEPT_FOR: Duration = Duration::from_secs(24 * 3600);
 
-/// The name a copy is kept under: the place it is a copy of, and its size and time as the remote's
-/// listing gave them -- another file there since is another copy. FNV-1a, which is the same from
-/// one build to the next.
+/// The name a copy is kept under: the place it is a copy of, and its size and time as the remote
+/// says them -- another file there since is another copy. FNV-1a, which is the same from one
+/// build to the next.
 fn copy_key(path: &Path, size: u64, modified: &str) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     let said = format!("{}\0{size}\0{modified}", path.to_string_lossy());
@@ -435,6 +452,98 @@ fn copy_key(path: &Path, size: u64, modified: &str) -> String {
         hash = hash.wrapping_mul(0x0100_0000_01b3);
     }
     format!("{hash:016x}")
+}
+
+/// In a copy's folder while the copy holds changes its remote has not got: SpatiMesh's viewer
+/// saved it and it is not sent yet, or could not be. The process that is to send it, then the
+/// remote's file it is a copy of. A copy so marked is never swept away, is shown again as it is
+/// rather than fetched over, and is sent by the next SpatiLoupe to start if this one goes first.
+const UNSENT_FILE: &str = ".unsent";
+
+/// In a copy's folder: the remote's file as it was when the copy was fetched from it, or last
+/// sent to it -- its size, then its time. What a send compares the remote's file with, so that
+/// one changed there meanwhile is not written over.
+const FETCHED_FILE: &str = ".fetched";
+
+/// The copy marked as holding changes not sent to `remote`, to be sent by this process.
+pub fn mark_unsent(copy: &Path, remote: &Path) {
+    let Some(folder) = copy.parent() else { return };
+    if let Err(e) = std::fs::write(folder.join(UNSENT_FILE), format!("{}\n{}", std::process::id(), remote.to_string_lossy())) {
+        log::warn!("{}: not marked as unsent: {e}", copy.display());
+    }
+}
+
+/// The copy's changes are on its remote: its mark taken away.
+pub fn unmark_unsent(copy: &Path) {
+    if let Some(folder) = copy.parent() {
+        let _ = std::fs::remove_file(folder.join(UNSENT_FILE));
+    }
+}
+
+/// Whose a folder's unsent copy is and what it is a copy of, if it is marked so.
+fn unsent_in(folder: &Path) -> Option<(i32, PathBuf)> {
+    let said = std::fs::read_to_string(folder.join(UNSENT_FILE)).ok()?;
+    let (pid, remote) = said.split_once('\n')?;
+    Some((pid.trim().parse().ok()?, PathBuf::from(remote)))
+}
+
+/// What the remote's file was when `copy` was fetched from it or last sent to it, written down
+/// beside the copy; `None`, not known any more, and nothing is then written over it.
+pub fn note_fetched(copy: &Path, was: Option<&Was>) {
+    let Some(folder) = copy.parent() else { return };
+    let done = match was {
+        Some((size, modified)) => std::fs::write(folder.join(FETCHED_FILE), format!("{size}\n{modified}")),
+        None => match std::fs::remove_file(folder.join(FETCHED_FILE)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            other => other,
+        },
+    };
+    if let Err(e) = done {
+        log::warn!("{}: what it was fetched as not written down: {e}", copy.display());
+    }
+}
+
+/// What [`note_fetched`] wrote down beside `copy`.
+pub fn fetched_as(copy: &Path) -> Option<Was> {
+    let said = std::fs::read_to_string(copy.parent()?.join(FETCHED_FILE)).ok()?;
+    let (size, modified) = said.split_once('\n')?;
+    Some((size.trim().parse().ok()?, modified.to_string()))
+}
+
+/// A copy left with changes its remote has not got.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Left {
+    pub copy: PathBuf,
+    pub remote: PathBuf,
+    /// The remote's file as the copy was fetched, if that is still known.
+    pub was: Option<Was>,
+}
+
+/// The copies in `root` marked unsent whose SpatiLoupe is gone -- it could not send them before
+/// it went, or was killed: each taken as this process's to send. One marked by a SpatiLoupe still
+/// running is that one's.
+fn unsent_left_in(root: &Path) -> Vec<Left> {
+    let Ok(read) = std::fs::read_dir(root) else { return Vec::new() };
+    let mut left = Vec::new();
+    for entry in read.flatten() {
+        let folder = entry.path();
+        let Some((pid, remote)) = unsent_in(&folder) else { continue };
+        if pid != std::process::id() as i32 && running(pid) {
+            continue;
+        }
+        let copy = folder.join(name(&remote));
+        if !copy.is_file() {
+            continue;
+        }
+        mark_unsent(&copy, &remote);
+        left.push(Left { was: fetched_as(&copy), copy, remote });
+    }
+    left
+}
+
+/// The same, of SpatiLoupe's own copies ([`copies`]): looked for once, as SpatiLoupe starts.
+pub fn unsent_left() -> Vec<Left> {
+    unsent_left_in(&copies())
 }
 
 /// The copy `name` in `root`'s folder `key`, if it is there whole: as long as the remote said
@@ -452,25 +561,40 @@ fn kept_copy(root: &Path, key: &str, name: &str, size: u64) -> Option<PathBuf> {
     Some(file)
 }
 
+/// The copy `name` in `root`'s folder `key` if it holds changes not sent: whatever its size.
+fn unsent_copy(root: &Path, key: &str, name: &str) -> Option<PathBuf> {
+    let file = root.join(key).join(name);
+    (root.join(key).join(UNSENT_FILE).is_file() && file.is_file()).then_some(file)
+}
+
 /// The copies in `root` last used longer than `kept` ago, taken away: a folder's own time is when
 /// something last arrived in it (a copy, or its `.used`). Half-made ones too (`.<key>-...`), left
-/// by a SpatiLoupe that ended while it copied.
-fn sweep(root: &Path, kept: Duration) {
+/// by a SpatiLoupe that ended while it copied. Never one that holds changes not sent (a save
+/// written in place does not change its folder's time, and what it holds is nowhere else), nor
+/// one of `held`, the folders of the copies this SpatiLoupe has open -- for more than a day, it
+/// may be.
+fn sweep(root: &Path, kept: Duration, held: &[PathBuf]) {
     let Ok(read) = std::fs::read_dir(root) else { return };
     let now = SystemTime::now();
     for entry in read.flatten() {
+        let folder = entry.path();
+        if folder.join(UNSENT_FILE).exists() || held.contains(&folder) {
+            continue;
+        }
         let old = entry.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| now.duration_since(t).ok()).is_some_and(|age| age > kept);
         if old {
-            let _ = std::fs::remove_dir_all(entry.path());
+            let _ = std::fs::remove_dir_all(folder);
         }
     }
 }
 
 /// A copy made in `root` as `key`/`name` by `fetch`, which is given the folder to write `name` into
 /// and says whether it finished (false: it was stopped). Made in a folder of its own and moved
-/// into its place whole, so that a copy there is never half one; another SpatiLoupe's that got
-/// there first is taken.
-fn make_copy(root: &Path, key: &str, name: &str, fetch: impl FnOnce(&Path) -> Result<bool, String>) -> Result<Option<PathBuf>, String> {
+/// into its place whole, so that a copy there is never half one. One there already is taken in
+/// its stead only if it is as long as the remote says its file is (`size`, where it said) --
+/// another SpatiLoupe's that got there first -- or holds changes not sent; any other is not the
+/// remote's file, and the one just fetched takes its place.
+fn make_copy(root: &Path, key: &str, name: &str, size: u64, fetch: impl FnOnce(&Path) -> Result<bool, String>) -> Result<Option<PathBuf>, String> {
     use std::os::unix::fs::DirBuilderExt;
     use std::sync::atomic::{AtomicU32, Ordering};
     static COUNT: AtomicU32 = AtomicU32::new(0);
@@ -487,28 +611,43 @@ fn make_copy(root: &Path, key: &str, name: &str, fetch: impl FnOnce(&Path) -> Re
         };
     }
     let place = root.join(key);
-    // One there already, whole, is as good; one that is not is made way for.
-    if place.join(name).is_file() {
+    let there = place.join(name);
+    let as_good = std::fs::metadata(&there).is_ok_and(|m| m.is_file() && (size == 0 || m.len() == size));
+    if as_good || unsent_copy(root, key, name).is_some() {
         let _ = std::fs::remove_dir_all(&making);
-        return Ok(Some(place.join(name)));
+        return Ok(Some(there));
     }
     let _ = std::fs::remove_dir_all(&place);
-    if std::fs::rename(&making, &place).is_err() && !place.join(name).is_file() {
+    if std::fs::rename(&making, &place).is_err() && !there.is_file() {
         let _ = std::fs::remove_dir_all(&making);
         return Err("the copy could not be put in its place".into());
     }
     let _ = std::fs::remove_dir_all(&making);
-    Ok(Some(place.join(name)))
+    Ok(Some(there))
+}
+
+/// A remote's file as it is on this machine for SpatiMesh.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fetched {
+    pub copy: PathBuf,
+    /// The remote's file as it was when the copy was fetched (or last sent, for a copy kept with
+    /// changes): what a send compares the remote's with.
+    pub was: Option<Was>,
+    /// The copy is one kept from before with changes its remote has not got: shown as it is.
+    pub unsent: bool,
 }
 
 /// A remote's file copied onto this machine, for SpatiMesh, which is given only this machine's
 /// files: into SpatiLoupe's folder in the wearer's cache ([`copies`]) by the storage service's
 /// rclone, as the room's chooser fetches (`operations/copyfile`), told how far it has come
-/// (`going(done, total)`) and stopped when that says no. `size` and `modified` are what the
-/// remote's listing said of it: a copy of the same, made in the last day, is opened again rather
-/// than fetched again. `None` if it was stopped. The copy's folder is marked with the remote's
-/// folder it came from ([`mark_copy`]).
-pub fn fetched(path: &Path, size: u64, modified: &str, mut going: impl FnMut(u64, u64) -> bool) -> Result<Option<PathBuf>, String> {
+/// (`going(done, total)`) and stopped when that says no. The remote is asked what the file is
+/// now, its size and time -- `size` and `modified`, what the folder's listing said, may be from a
+/// while ago, and stand in only if the remote will not say: a copy of the same, made in the last
+/// day, is opened again rather than fetched again, and one kept with changes not sent is shown
+/// with them. `None` if it was stopped. `held` are the folders of the copies open now, which are
+/// not swept away. The copy's folder is marked with the remote's folder it came from
+/// ([`mark_copy`]) and what the remote's file was ([`note_fetched`]).
+pub fn fetched(path: &Path, size: u64, modified: &str, held: &[PathBuf], mut going: impl FnMut(u64, u64) -> bool) -> Result<Option<Fetched>, String> {
     let (remote, inside) = remote(path).ok_or("it is not a remote's")?;
     let name = self::name(path);
     if name.is_empty() || name == "." || name == ".." || name.contains('/') {
@@ -517,22 +656,35 @@ pub fn fetched(path: &Path, size: u64, modified: &str, mut going: impl FnMut(u64
     let inside = inside.trim_matches('/');
     let (dir, leaf) = inside.rsplit_once('/').unwrap_or(("", inside));
     let root = copies();
-    let key = copy_key(path, size, modified);
+    let (size, modified) = match stamp_of(path) {
+        Ok(Some(now)) => now,
+        _ => (size, modified.to_string()),
+    };
+    let key = copy_key(path, size, &modified);
+    let now = (size, modified);
+    if let Some(copy) = unsent_copy(&root, &key, &name) {
+        mark_copy(&copy, &remote, dir);
+        return Ok(Some(Fetched { was: fetched_as(&copy), copy, unsent: true }));
+    }
     let copy = match kept_copy(&root, &key, &name, size) {
         Some(kept) => Some(kept),
         None => {
-            sweep(&root, KEPT_FOR);
+            sweep(&root, KEPT_FOR, held);
             let storage = storage()?;
-            make_copy(&root, &key, &name, |into| {
+            make_copy(&root, &key, &name, size, |into| {
                 let asked = serde_json::json!({ "srcFs": format!("{remote}:{dir}"), "srcRemote": leaf, "dstFs": into.to_string_lossy(), "dstRemote": name });
                 storage.job("operations/copyfile", asked, Duration::from_millis(250), |p| going(p.done, p.total.max(size)))
             })?
         }
     };
-    if let Some(copy) = &copy {
-        mark_copy(copy, &remote, dir);
+    let Some(copy) = copy else { return Ok(None) };
+    mark_copy(&copy, &remote, dir);
+    // (Another SpatiLoupe's, come first and changed there already, is told by its mark.)
+    let unsent = unsent_copy(&root, &key, &name).is_some();
+    if !unsent {
+        note_fetched(&copy, Some(&now));
     }
-    Ok(copy)
+    Ok(Some(Fetched { was: if unsent { fetched_as(&copy) } else { Some(now) }, copy, unsent }))
 }
 
 /// The folder of `copy` marked as standing for `dir` in `remote`, where the copy came from, as
@@ -579,17 +731,17 @@ mod tests {
         assert_ne!(key, copy_key(Path::new("Drive:Docs/report.pdf"), 10, "2026-11-27T10:00:00Z"));
         assert_eq!(kept_copy(&root, &key, "report.pdf", 9), None);
         // Stopped part way: nothing of it left.
-        let stopped = make_copy(&root, &key, "report.pdf", |into| {
+        let stopped = make_copy(&root, &key, "report.pdf", 8, |into| {
             std::fs::write(into.join("report.pdf"), b"%PDF").unwrap();
             Ok(false)
         });
         assert_eq!(stopped, Ok(None));
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0, "no half copy left");
         // Failed: said, and nothing left either.
-        assert_eq!(make_copy(&root, &key, "report.pdf", |_| Err("the remote is gone".into())), Err("the remote is gone".to_string()));
+        assert_eq!(make_copy(&root, &key, "report.pdf", 8, |_| Err("the remote is gone".into())), Err("the remote is gone".to_string()));
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
         // Made: in its place, under its own name, whole.
-        let made = make_copy(&root, &key, "report.pdf", |into| {
+        let made = make_copy(&root, &key, "report.pdf", 8, |into| {
             std::fs::write(into.join("report.pdf"), b"%PDF-1.7").unwrap();
             Ok(true)
         });
@@ -603,11 +755,91 @@ mod tests {
         assert_eq!(kept_copy(&root, &key, "report.pdf", 0), Some(file.clone()), "a size not known");
         assert_eq!(kept_copy(&root, &key, "report.pdf", 9), None);
         // A day old: swept away. A fresh one stays.
-        sweep(&root, Duration::from_secs(3600));
+        sweep(&root, Duration::from_secs(3600), &[]);
         assert!(file.is_file());
         std::thread::sleep(Duration::from_millis(20));
-        sweep(&root, Duration::from_millis(1));
+        sweep(&root, Duration::from_millis(1), &[]);
         assert!(!root.join(&key).exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_copy_with_changes_not_sent_or_open_now_is_never_swept_away() {
+        let root = std::env::temp_dir().join(format!("spatiloupe-unswept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let copy = |key: &str| {
+            let made = make_copy(&root, key, "report.pdf", 0, |into| {
+                std::fs::write(into.join("report.pdf"), b"%PDF-1.7").unwrap();
+                Ok(true)
+            });
+            made.unwrap().unwrap()
+        };
+        let (unsent, open, plain) = (copy("unsent"), copy("open"), copy("plain"));
+        mark_unsent(&unsent, Path::new("Drive:Docs/report.pdf"));
+        std::thread::sleep(Duration::from_millis(20));
+        // Old, all three: the one with changes not sent stays, and the one open; the third goes.
+        sweep(&root, Duration::from_millis(1), &[root.join("open")]);
+        assert!(unsent.is_file() && open.is_file() && !plain.exists());
+        // Sent, and no longer open: swept as any other.
+        unmark_unsent(&unsent);
+        std::thread::sleep(Duration::from_millis(20));
+        sweep(&root, Duration::from_millis(1), &[]);
+        assert!(!unsent.exists() && !open.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_copy_that_is_not_the_remote_s_file_makes_way_for_it_unless_it_has_changes_not_sent() {
+        let root = std::env::temp_dir().join(format!("spatiloupe-fresh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let fetch = |bytes: &'static [u8]| move |into: &Path| std::fs::write(into.join("report.pdf"), bytes).map(|_| true).map_err(|e| e.to_string());
+        let file = make_copy(&root, "k", "report.pdf", 8, fetch(b"%PDF-1.7")).unwrap().unwrap();
+        // Another SpatiLoupe got there first with the same file: its copy is as good.
+        std::fs::write(&file, b"%PDF-one").unwrap();
+        assert_eq!(make_copy(&root, "k", "report.pdf", 8, fetch(b"%PDF-two")), Ok(Some(file.clone())));
+        assert_eq!(std::fs::read(&file).unwrap(), b"%PDF-one");
+        // One of another length is not the remote's file: the one fetched takes its place.
+        std::fs::write(&file, b"%PDF-1.7 with a note").unwrap();
+        assert_eq!(kept_copy(&root, "k", "report.pdf", 8), None);
+        assert_eq!(make_copy(&root, "k", "report.pdf", 8, fetch(b"%PDF-new")), Ok(Some(file.clone())));
+        assert_eq!(std::fs::read(&file).unwrap(), b"%PDF-new");
+        // But not one that holds changes its remote has not got: that one is kept, and found.
+        std::fs::write(&file, b"%PDF-1.7 with a note").unwrap();
+        mark_unsent(&file, Path::new("Drive:Docs/report.pdf"));
+        assert_eq!(unsent_copy(&root, "k", "report.pdf"), Some(file.clone()));
+        assert_eq!(make_copy(&root, "k", "report.pdf", 8, fetch(b"%PDF-new")), Ok(Some(file.clone())));
+        assert_eq!(std::fs::read(&file).unwrap(), b"%PDF-1.7 with a note");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn copies_left_unsent_by_a_spatiloupe_that_is_gone_are_taken_and_a_running_one_s_are_not() {
+        let root = std::env::temp_dir().join(format!("spatiloupe-left-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let copy = |key: &str, name: &str| {
+            let made = make_copy(&root, key, name, 0, |into| std::fs::write(into.join(name), b"%PDF-1.7 edited").map(|_| true).map_err(|e| e.to_string()));
+            made.unwrap().unwrap()
+        };
+        let (gone, _running, _sent, lost) = (copy("gone", "a.pdf"), copy("running", "b.pdf"), copy("sent", "c.pdf"), copy("lost", "d.pdf"));
+        // One whose SpatiLoupe is gone (no process has a number this high), with what it was
+        // fetched as; one whose SpatiLoupe is running (this test's parent); one with no mark; and
+        // a mark whose copy is gone.
+        std::fs::write(root.join("gone").join(UNSENT_FILE), format!("{}\nDrive:Docs/2024/a.pdf", i32::MAX)).unwrap();
+        note_fetched(&gone, Some(&(8, "2026-12-09T10:00:00Z".to_string())));
+        std::fs::write(root.join("running").join(UNSENT_FILE), format!("{}\nDrive:b.pdf", std::os::unix::process::parent_id())).unwrap();
+        std::fs::write(root.join("lost").join(UNSENT_FILE), format!("{}\nDrive:d.pdf", i32::MAX)).unwrap();
+        std::fs::remove_file(&lost).unwrap();
+        let left = unsent_left_in(&root);
+        assert_eq!(left, [Left { copy: gone.clone(), remote: "Drive:Docs/2024/a.pdf".into(), was: Some((8, "2026-12-09T10:00:00Z".into())) }]);
+        // It is this process's now, and found again by this one (a second look in the same run).
+        assert_eq!(unsent_in(&root.join("gone")), Some((std::process::id() as i32, PathBuf::from("Drive:Docs/2024/a.pdf"))));
+        assert_eq!(unsent_left_in(&root).len(), 1);
+        // What it was fetched as, written down and let go of.
+        note_fetched(&gone, None);
+        assert_eq!(fetched_as(&gone), None);
+        note_fetched(&gone, None);
+        unmark_unsent(&gone);
+        assert!(unsent_left_in(&root).is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -627,9 +859,11 @@ mod tests {
         let names = |folder: &Path| std::fs::read_dir(folder).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>();
         assert_eq!(names(&dir.join("real")), ["a.png"]);
         assert_eq!(names(&dir).len(), 2);
-        // A file that is no link as before.
+        // A file that is no link as before; and what the remote's stamp is of a file here.
         replace(&real, b"newer").unwrap();
         assert_eq!(std::fs::read(&real).unwrap(), b"newer");
+        assert_eq!(stamp_of(&real).unwrap().map(|(size, _)| size), Some(5));
+        assert_eq!(stamp_of(&dir.join("nothing.png")), Ok(None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -668,7 +902,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("spatiloupe-marked-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let key = copy_key(Path::new("Drive:Docs/2024/report.pdf"), 8, "2026-12-05T04:00:00Z");
-        let made = make_copy(&root, &key, "report.pdf", |into| {
+        let made = make_copy(&root, &key, "report.pdf", 8, |into| {
             std::fs::write(into.join("report.pdf"), b"%PDF-1.7").unwrap();
             Ok(true)
         });
