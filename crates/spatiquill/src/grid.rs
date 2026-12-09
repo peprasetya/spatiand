@@ -129,6 +129,11 @@ pub struct Grid {
     pub cell: (f32, f32),
     baseline: f32,
     vertices: Vec<f32>,
+    /// Whether a glyph that finds the atlas full may start it again, and whether one has since
+    /// this was last cleared: every glyph set before that is gone from it, and a quad made for
+    /// one shows whatever is in its place now.
+    may_restart: bool,
+    restarted: bool,
 }
 
 /// The monospaced faces worth having, best first; the first this machine has is used.
@@ -197,6 +202,8 @@ impl Grid {
                 cell: (px * 0.6, px * 1.3),
                 baseline: px,
                 vertices: Vec::new(),
+                may_restart: true,
+                restarted: false,
             };
             grid.set_size(gl, px);
             Ok(grid)
@@ -271,9 +278,16 @@ fn attrs(family: &str, style: u8) -> Attrs<'_> {
         let mut buffer = [0u8; 4];
         let text = cluster.as_deref().unwrap_or_else(|| c.encode_utf8(&mut buffer));
         let mut made = self.make(gl, text, style);
-        // The atlas is full: start it again, and set this one first.
+        // The atlas is full: start it again, and set this one first. Said (`restarted`), since
+        // whoever holds glyphs from before holds places in it that are something else now.
         if made.is_none() && self.pen.1 >= ATLAS - 4 {
+            if !self.may_restart {
+                // Not twice for one screen: left out this once, and not remembered as a
+                // character with no glyph.
+                return None;
+            }
             self.forget_glyphs(gl);
+            self.restarted = true;
             made = self.make(gl, text, style);
         }
         match cluster {
@@ -356,6 +370,46 @@ fn attrs(family: &str, style: u8) -> Attrs<'_> {
     /// draws the cursor solid and `blink_on` says whether it is in the lit half of its blink.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(&mut self, gl: &Gl, view: (u32, u32), x: f32, y: f32, screen: &Screen, focused: bool, blink_on: bool, cursor_colour: [f32; 4], selection: [f32; 4]) {
+        (self.may_restart, self.restarted) = (true, false);
+        self.lay(gl, x, y, screen, focused, blink_on, cursor_colour, selection);
+        if self.restarted {
+            // The atlas filled in the middle of the screen and was started again: the glyphs
+            // laid before that are no longer where their quads say (they drew as blanks and as
+            // other characters, until the next output). Laid once more from the start, into an
+            // atlas that has only this screen's glyphs in it. A screen with more glyphs than
+            // the whole atlas holds -- none can at any size the text is set in -- is drawn
+            // without the ones over, rather than started again for ever.
+            log::info!("the glyph atlas filled in the middle of a screen: started again, and the screen laid again");
+            (self.may_restart, self.restarted) = (false, false);
+            self.lay(gl, x, y, screen, focused, blink_on, cursor_colour, selection);
+            self.may_restart = true;
+        }
+        if self.vertices.is_empty() {
+            return;
+        }
+        let g = gl.api();
+        unsafe {
+            g.use_program(Some(self.program));
+            g.uniform_2_f32(g.get_uniform_location(self.program, "u_view").as_ref(), view.0 as f32, view.1 as f32);
+            g.uniform_1_i32(g.get_uniform_location(self.program, "u_atlas").as_ref(), 0);
+            g.active_texture(glow::TEXTURE0);
+            g.bind_texture(glow::TEXTURE_2D, Some(self.atlas));
+            g.enable(glow::BLEND);
+            g.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
+            g.bind_vertex_array(Some(self.vao));
+            g.bind_buffer(glow::ARRAY_BUFFER, Some(self.vbo));
+            let bytes = std::slice::from_raw_parts(self.vertices.as_ptr() as *const u8, self.vertices.len() * 4);
+            g.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::STREAM_DRAW);
+            g.draw_arrays(glow::TRIANGLES, 0, (self.vertices.len() / 9) as i32);
+            g.bind_vertex_array(None);
+            g.use_program(None);
+        }
+    }
+
+    /// Every quad of `screen` into `vertices`: the backgrounds, the characters, the lines under
+    /// and through them, the cursor. Sets whatever glyphs are not yet in the atlas.
+    #[allow(clippy::too_many_arguments)]
+    fn lay(&mut self, gl: &Gl, x: f32, y: f32, screen: &Screen, focused: bool, blink_on: bool, cursor_colour: [f32; 4], selection: [f32; 4]) {
         self.vertices.clear();
         let (cw, ch) = self.cell;
         let cols = screen.cols as usize;
@@ -442,26 +496,6 @@ fn attrs(family: &str, style: u8) -> Attrs<'_> {
                 }
                 _ => {}
             }
-        }
-        if self.vertices.is_empty() {
-            return;
-        }
-        let g = gl.api();
-        unsafe {
-            g.use_program(Some(self.program));
-            g.uniform_2_f32(g.get_uniform_location(self.program, "u_view").as_ref(), view.0 as f32, view.1 as f32);
-            g.uniform_1_i32(g.get_uniform_location(self.program, "u_atlas").as_ref(), 0);
-            g.active_texture(glow::TEXTURE0);
-            g.bind_texture(glow::TEXTURE_2D, Some(self.atlas));
-            g.enable(glow::BLEND);
-            g.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
-            g.bind_vertex_array(Some(self.vao));
-            g.bind_buffer(glow::ARRAY_BUFFER, Some(self.vbo));
-            let bytes = std::slice::from_raw_parts(self.vertices.as_ptr() as *const u8, self.vertices.len() * 4);
-            g.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::STREAM_DRAW);
-            g.draw_arrays(glow::TRIANGLES, 0, (self.vertices.len() / 9) as i32);
-            g.bind_vertex_array(None);
-            g.use_program(None);
         }
     }
 }
