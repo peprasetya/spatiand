@@ -15,7 +15,11 @@
 
 /// End this process when `parent`, this one's parent now, ends.
 pub(crate) fn end_with(parent: libc::pid_t) {
-    let exit = || std::process::exit(0);
+    // At once, without the process's exit handlers: the main thread is usually ending too -- the
+    // room that went closed its socket -- and its GL being let go of while exit's handlers tore
+    // the driver down under it panicked in eglDestroyContext (seen in SpatiQuill's room test,
+    // 2026-12-09, once the parent's end was told at once rather than half a second later).
+    let exit = || unsafe { libc::_exit(0) };
     match on_exit_of(parent, exit) {
         Ok(()) => {
             // The parent may have ended before the watch on it was set: the watch is then on
