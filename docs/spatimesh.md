@@ -764,7 +764,7 @@ lets only listed downloads out; the spell-check dictionary is listed now, so it 
 
 ## The monthly update (from 2026-11-14)
 
-**SpatiMesh's patches are for Chromium 159.0.8154.58 (`CHROMIUM_VERSION`, written back 2026-12-09; built that day on all three, installed on none yet: the installed ones are 157.0.8103.78), and they are Spatiand's own**
+**SpatiMesh's patches are for Chromium 159.0.8154.58 (`CHROMIUM_VERSION`, written back 2026-12-09; built that day on all three; installed that night on the Mac and the Beam Pro, and in the public release of 2026-12-09 for the Mac and the Beam Pro; the Deck still runs 157.0.8103.78 until its owner is back), and they are Spatiand's own**
 (the owner, 2026-11-13: Cromite had stopped at 153 on 2026-09-15, and he would not wait for it;
 meanwhile 157 mended a hole in use against people, CVE-2026-125350). What was taken over from
 Cromite, what was left, and how the patches are kept: `third_party/chromium/patches/README.md`.
