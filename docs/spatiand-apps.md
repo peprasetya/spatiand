@@ -910,9 +910,9 @@ background").
 | The window's loop | woke every 265 ms with a window focused, every second without -- with the cursor hidden, scrolled away or the tab stopped too | waits until something is due (`Quill::next_due`): the next turn of a blink, only for a focused window whose tab shows a cursor; a press held for the menu; a bell's mark (3 s) or a "would not start" note (8 s) going out; a tab let go of. Otherwise with no timeout of its own |
 | A pointer moving over the window | drew the window again for every motion (in the room the pointer is the head's, and moves all the while) | draws again when what it is over changes, while a tab or a selection is dragged, or under a menu or a question |
 
-The SDK's own `App::wait` still wakes every application once a second (it reads the look and the AI
-settings then); that is the SDK's matter, for all of them, and when it goes SpatiQuill's window
-sleeps as its tabs do.
+The SDK's own `App::wait` woke every application once a second (it read the look and the AI
+settings then); since the same day it does not, and SpatiQuill's window sleeps as its tabs do: see
+"every application sleeps" below.
 
 **The names in the folder, for dictation,** are read by the tab's process at each of its looks, on a
 thread of their own (150 at most, none hidden, of the folder's first 4096 entries), and sent with the
@@ -1048,7 +1048,8 @@ folder, 0700 and checked, never under a fixed name straight in /tmp.
 | The brain during a turn | looked for a stop every 40 ms | `Brain::stop` sends word where it waits |
 | The chat while an answer comes | copied and measured whole each frame | heights kept until the chat changes; blocks made only for what is in view |
 
-The SDK's `App::wait` still wakes every application once a second; that is the SDK's matter.
+The SDK's `App::wait` woke every application once a second; since the same day it does not (see
+the next section).
 
 **Tried on deepmagpie.** `cargo test -p spatipal` (91; new: agreement per held kind, closing
 chords and Control-O, titles cleaned and the note's guard, argument refusal, a yes only to what the
@@ -1078,6 +1079,80 @@ which is held.
 
 **Not tried:** the Mac and the Beam Pro (type-checked for Android only); `click`, `drag` and
 `room_control` after a read are not guarded -- the owner's choice to make.
+
+## 2026-12-09: every application sleeps when nothing happens -- `App::wait` and the waker
+
+The owner, 2026-12-08: "I just do not like something run in background ... could it just check
+event based?" The SDK itself woke every application, whatever the application did:
+
+| | Before | Now |
+|---|---|---|
+| `App::wait` | slept a second at most, then read prefs.toml and kdeglobals (dark or light) and `ai.json` again | the folders of those files are watched (`wake.rs`, the `notify` crate: inotify on Linux and Android, FSEvents on the Mac, where the event is cfprefsd rewriting `~/Library/Preferences/.GlobalPreferences.plist` and the look is still read through CFPreferences), from the first wait on; an event for any other file wakes nothing. Where they cannot be watched (the system's watches all taken) the old once a second is kept, and logged |
+| An application's threads | each app had its own pipe to wake its loop (SpatiPal, SpatiKey) or a timeout to look at its channels (SpatiLoupe 120 ms, SpatiShelf 250, SpatiReel 120 and 250 paused, SpatiKey 250) | `App::waker()`: a `Send + Clone` handle on a pipe `wait` polls with the room's socket; a thread calls `wake()` after sending on its channel and `wait` returns (with no events). `clipboard::copy` from another thread wakes the first `App` too |
+| `end_with_parent` | `getppid` every 500 ms, in every application | a thread asleep on a pidfd of the parent (`pidfd_open`, Linux 5.3 on) or, on a Mac, a kqueue (`EVFILT_PROC`/`NOTE_EXIT`); looked at once after arming, for a parent gone before. A kernel before 5.3: `PR_SET_PDEATHSIG` (SIGTERM; it fires at the end of the parent's *thread*); only where even that is refused, the old look (`parent.rs`) |
+
+So `wait(None)` sleeps until the room says something, a descriptor given to `App::watch` is
+readable, a waker wakes it, one of those files changes, or a held key repeats. An application's
+loop gives a timeout only for what is really due -- an animation's next frame, a line said going,
+a press held for a menu -- and otherwise `None`:
+
+- **SpatiLoupe** (`Loupe::next_wait`): every channel the loop reads is sent on through `Tell`, which
+  wakes it (the workers, a remote PDF's fetch, the sends back, the folders' watchers); due are a
+  frame while something moves, `View::next_wake`/`Folder::next_wake`, `Copies::next_check`, a
+  folder change waiting out its once-a-second listing, and SpatiMesh not come into its place.
+- **SpatiShelf** (`Shelf::next_wait`): it drew its window four times a second -- `hear()` marked it
+  dirty at every round, a tab having said something or not (seen 12-04); now only when a tab spoke.
+  Due: a tab in flight, loading, something being done, a press, a drag, a rename; a trouble (8 s) or a
+  note (5 s) at the foot going (`run_out`); a remote folder on show listed again every 15 s, since no
+  remote tells of its changes. The worker's and the long jobs' answers wake it.
+- **SpatiReel**: `Work` wakes the loop with each answer. Paused, it waits only for the controls'
+  clock, the paused frame's text, and the picture of a move made while paused
+  (`Player::picture_due`, spatiand-media, at most 3 s after the move); off a film, a moving screen's
+  frame and a tile's `DWELL` (`Screen::next_wake`). Playing is unchanged.
+- **SpatiKey** (`SpatiKey::next_wait`): a frame while waiting, 250 ms while a one-time code counts
+  down; else when unused it shuts, the service is told it is used, the looks again for the Mac (15 s,
+  locked on another device), for being added or for devices asking (3 s, on those screens), a line
+  going. Its pipe is the SDK's waker.
+- **SpatiPal**'s own pipe is the SDK's waker; SpatiQuill and spatiand-choose needed nothing more.
+- **The rooms' own windows threads**: the phone's (`android/apps.rs`, 2f746e9b) and now the Mac's
+  (`mac/local.rs`) sleep in poll on their Wayland socket and a wake socket instead of looking every
+  3 ms (the Mac's not yet compiled there).
+
+**Measured** in the snapshot room on deepmagpie (`tools/idle-wakes-e2e.py`, `IWE_BEFORE=` the
+programs of 984eb9c7): how often every thread of the application went to sleep and was woken
+(voluntary context switches) in ten seconds with nothing on its screen changing.
+
+| | Before | Now |
+|---|---|---|
+| SpatiQuill, window (cursor hidden) / tab | 30 / 0 | 0 / 0 |
+| SpatiPal, no window | 30 | 0 |
+| SpatiLoupe, a folder | 110 | 0 |
+| SpatiLoupe, a picture (controls gone) | 110 | 0 |
+| SpatiShelf, a folder: window / tab | 5369 (four frames a second, on four threads) / 0 | 0 / 0 |
+| SpatiReel, its start | 110 | 0 |
+| SpatiReel, paused on a film: its loop | 66 | 5 |
+| SpatiReel, paused: the player's threads | 1981 | 1734 |
+
+Still waking, paused in SpatiReel: spatiand-media's player, not the application -- its reader sleeps
+8 ms at a time while it holds enough of the film (`read`, some 120 a second) and its picture decoder
+waits for room in 20 ms turns (`decode_pictures`, some 50 a second), paused or playing. The proper
+way is a condition the reader and the decoder wait on, told when a packet or a picture is taken
+(and at a seek, a pause, a stop): not done here, as the player is the room's too. The same rig shows
+the look (prefs.toml written beside and moved over, light to dark) followed by SpatiLoupe and
+SpatiShelf while they slept, and SpatiPal following `ai.json` rewritten.
+
+**Tests:** `cargo test -p spatiand-app` (a wake ends a wait with no timeout; prefs.toml, kdeglobals
+renamed into place and ai.json each wake, another file, a read and the folder below do not; a
+process's end ends the wait for it; a child of a child ends when its parent does). The parent's end
+is acted on with `_exit`, not `exit`: told at once, `exit`'s handlers tore the GL driver down while
+the main thread, its room's socket closed too, let go of its GL context, and SpatiQuill panicked in
+`eglDestroyContext` as the test room went (`tools/spatiquill-e2e.py`, idle). The rooms' rigs run
+again after: SpatiQuill's 17 checks, SpatiPal's 62 (stand-in model), SpatiLoupe's files 21, SpatiLoupe's (a
+worker's answer and a watcher's word wake the loop), SpatiShelf's (an answer wakes it, an idle shelf
+has no timeout, nothing heard draws nothing, a trouble's end is due), SpatiReel's (`Work` wakes);
+type-checked for Android. **Not tried:** the Mac (`mac/local.rs` and the kqueue are uncompiled here;
+whether cfprefsd rewrites the plist at once when Appearance changes is to be seen), the Beam Pro at
+run time (pidfd on its kernel; Android 14's seccomp allows `pidfd_open`).
 
 ## 2026-11-17: SpatiReel's controls go away while paused too
 
