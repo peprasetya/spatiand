@@ -191,16 +191,23 @@ fn think(turns: Receiver<Turn>, room: Room, voice: Voice, told: Sender<(u64, Tol
                     // All of them, in the order they were held; what did not work is said.
                     let mut did = Vec::new();
                     let mut failed = Vec::new();
+                    // A window asked to close that is still there (asking something first): not "Done."
+                    let mut still_open = false;
                     for one in &h {
                         let done = tools::run_held(one, &room);
                         log::info!("brain: the wearer agreed to {}: {}", one.what, done.content);
                         if done.content.starts_with("That did not work") {
                             failed.push(done.content.clone());
                         }
+                        still_open |= serde_json::from_str::<Value>(&done.content).is_ok_and(|a| tools::still_open(&a));
                         did.extend(done.did);
                     }
                     let words = if !failed.is_empty() {
                         failed.join(" ")
+                    } else if still_open && indonesian {
+                        "Sudah saya minta tutup; jendelanya menanyakan sesuatu dulu.".to_string()
+                    } else if still_open {
+                        "I asked it to close; it is asking something first.".to_string()
                     } else if indonesian {
                         "Oke, sudah.".to_string()
                     } else {

@@ -338,8 +338,23 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
             if action == "close" && !agreed {
                 return held(call, format!("closing {}", window_name(room, window())), window(), HeldKind::Close);
             }
-            let answer = room.ask(with_window(json!({"do": action})));
-            answer_of(answer, format!("{action} a window"))
+            let mut answer = room.ask(with_window(json!({"do": action})));
+            // A close is a request the window may answer with a question of its own ("Close this
+            // window? A program is still running"): the room says when it is still open.
+            if still_open(&answer) {
+                answer["note"] = json!("The window was asked to close and is still open: it is asking the wearer something first, or would not close. Say so; do not say it is closed.");
+                return done(answer.to_string(), Some("asked a window to close".into()));
+            }
+            let did = match action.as_str() {
+                "focus" => "focused",
+                "hide" => "hid",
+                "show" => "showed",
+                "pin" => "pinned",
+                "unpin" => "unpinned",
+                "close" => "closed",
+                other => other,
+            };
+            answer_of(answer, format!("{did} a window"))
         }
         "read_window" => {
             let mut answer = room.ask(with_window(json!({"do": "describe"})));
@@ -443,13 +458,20 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
                 return held(call, format!("typing {} into {}", shown_typed(&text), window_name(room, window())), window(), HeldKind::Keys);
             }
             // The room's messages are small: long text goes in pieces.
-            let chunks: Vec<String> = text.chars().collect::<Vec<_>>().chunks(1500).map(|c| c.iter().collect()).collect();
             let mut last = json!({});
-            for chunk in chunks {
-                last = room.ask(with_window(json!({"do": "type", "text": chunk})));
+            let mut skipped = 0;
+            for piece in pieces(&text, PIECE) {
+                last = room.ask(with_window(json!({"do": "type", "text": piece})));
                 if last.get("error").is_some() {
                     break;
                 }
+                skipped += last.get("skipped").and_then(Value::as_u64).unwrap_or(0);
+            }
+            // What the room could not type at all is said, to the model and the wearer.
+            if skipped > 0 && last.get("error").is_none() {
+                last["skipped"] = json!(skipped);
+                last["note"] = json!(format!("{skipped} of the characters could not be typed: the rest was."));
+                return answer_of(last, format!("typed ({skipped} characters could not be)"));
             }
             answer_of(last, "typed".into())
         }
@@ -518,6 +540,35 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
         }
         other => done(format!("There is no tool {other:?}."), None),
     }
+}
+
+/// The most of a text to type sent in one request, in bytes: a request to the room is one
+/// Wayland message, 4096 bytes at most with its JSON around it. (Cut by characters, 1500 of
+/// Chinese, three bytes each, went over it, and the typing failed as too long.)
+const PIECE: usize = 3000;
+
+/// `text` in pieces of at most `most` bytes, each cut between two characters.
+fn pieces(text: &str, most: usize) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let mut cut = most.min(rest.len());
+        while !rest.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        // A character longer than a piece (never, at 3000 bytes): whole, rather than none.
+        if cut == 0 {
+            cut = rest.chars().next().map_or(rest.len(), char::len_utf8);
+        }
+        out.push(&rest[..cut]);
+        rest = &rest[cut..];
+    }
+    out
+}
+
+/// Whether the room says a window asked to close is still open.
+pub fn still_open(answer: &Value) -> bool {
+    answer.get("still_open").and_then(Value::as_bool) == Some(true)
 }
 
 /// How far ahead a reminder may be: about ten years. Further, and it was kept for ever and named
@@ -785,6 +836,49 @@ mod tests {
         assert_eq!(asked.lock().unwrap()[0], json!({"do": "click", "x": 0.3, "y": 0.4, "button": "left", "count": 1, "window": 5}));
         assert!(run(&call("scroll", json!({"direction": "Up", "window": null})), &page).did.is_some());
         assert_eq!(asked.lock().unwrap()[1]["window"], 3);
+    }
+
+    #[test]
+    fn text_goes_in_pieces_by_bytes_cut_between_characters() {
+        let cjk = "\u{65e5}".repeat(1500);
+        let p = pieces(&cjk, PIECE);
+        assert_eq!(p.len(), 2);
+        assert!(p.iter().all(|p| p.len() <= PIECE));
+        assert_eq!(p.concat(), cjk);
+        let mixed = format!("a{}", "\u{1f600}".repeat(1000));
+        assert!(pieces(&mixed, PIECE).iter().all(|p| p.len() <= PIECE && !p.is_empty()));
+        assert_eq!(pieces(&mixed, PIECE).concat(), mixed);
+        assert_eq!(pieces("", PIECE), Vec::<&str>::new());
+        assert_eq!(pieces("\u{e9}", 1), ["\u{e9}"]);
+        // Each piece and the JSON around it is one Wayland message, 4096 bytes at most.
+        for piece in p {
+            assert!(json!({"do": "type", "text": piece, "window": 1234567}).to_string().len() < 4096);
+        }
+    }
+
+    #[test]
+    fn what_could_not_be_typed_and_a_window_still_open_are_said() {
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(0));
+        let a = asked.clone();
+        let room = room(move |what| match what["do"].as_str() {
+            Some("target") => json!({"window": 3}),
+            Some("windows") => json!({"windows": [{"window": 3, "app": "spatimesh", "focused": true}]}),
+            Some("type") => {
+                *a.lock().unwrap() += 1;
+                json!({"done": "type", "skipped": 2})
+            }
+            Some("hide") => json!({"done": "hide", "window": 3}),
+            _ => json!({"done": "close", "window": 3, "asked": true, "still_open": true}),
+        });
+        let typed = run(&call("type_text", json!({"text": "\u{7}x".repeat(1600)})), &room);
+        assert_eq!(*asked.lock().unwrap(), 2);
+        assert_eq!(typed.did.as_deref(), Some("typed (4 characters could not be)"));
+        assert!(typed.content.contains("could not be typed"));
+        let held = run(&call("window", json!({"action": "close"})), &room).held.unwrap();
+        let closed = run_held(&held, &room);
+        assert!(still_open(&serde_json::from_str(&closed.content).unwrap()));
+        assert_eq!(closed.did.as_deref(), Some("asked a window to close"));
+        assert_eq!(run(&call("window", json!({"action": "hide"})), &room).did.as_deref(), Some("hid a window"));
     }
 
     #[test]

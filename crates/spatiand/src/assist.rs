@@ -81,6 +81,16 @@ impl Asked {
 
 static ASKED: Mutex<Vec<Asked>> = Mutex::new(Vec::new());
 
+/// Closes asked for and not yet answered: the question, the window, and when it was asked. A
+/// close is a request to the window (`xdg_toplevel.close`), which may ask something first or
+/// refuse -- SpatiQuill asks "Close this window?" while a program runs in it -- so it is answered
+/// once the window has gone, or, still there after [`CLOSE_WAIT`], as asked and still open.
+/// Answered "done" the moment it was asked, the assistant said "Done." of a window still there.
+static CLOSING: Mutex<Vec<(Asked, usize, std::time::Instant)>> = Mutex::new(Vec::new());
+
+/// How long a window asked to close is given before the assistant is told it is still open.
+const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// The assistant's resources, to be told what happens.
 static LISTENERS: Mutex<Vec<SpatiandAssistV1>> = Mutex::new(Vec::new());
 
@@ -337,6 +347,7 @@ pub fn serve(
 ) -> Vec<ShellEvent> {
     tend_ears();
     tend_view_owed();
+    tend_closing(state);
     let mut events = Vec::new();
     if let Some(shell) = shell {
         events.extend(keep_running(state, shell));
@@ -397,7 +408,11 @@ pub fn serve(
                     "pin" => ShellEvent::PinWindow { id, pinned: true },
                     _ => ShellEvent::PinWindow { id, pinned: false },
                 });
-                asked.answer(json!({ "done": what, "window": id }));
+                if what == "close" {
+                    CLOSING.lock().unwrap().push((asked, id, std::time::Instant::now()));
+                } else {
+                    asked.answer(json!({ "done": what, "window": id }));
+                }
             }
             "recentre" => {
                 events.push(ShellEvent::Hud(spatiand_shell::HudAction::Recentre));
@@ -539,12 +554,26 @@ pub fn serve(
                 state.focus_window(&window);
                 if what == "type" {
                     let text = crate::dictate::typeable(asked.str("text"));
-                    for c in text.chars() {
-                        if let Some(stroke) = spatiand_shell::keyboard::stroke_for(c) {
-                            stroke_keys(state, stroke.code, stroke.shift, false, false, false, time_ms);
+                    let mut skipped = 0;
+                    for piece in typing(&text) {
+                        match piece {
+                            Typed::Key(stroke) => stroke_keys(state, stroke.code, stroke.shift, false, false, false, time_ms),
+                            Typed::Text(text) => {
+                                let seat = state.seat.clone();
+                                if !crate::typed_text::type_text(&seat, state, &text, time_ms) {
+                                    skipped += text.chars().count();
+                                }
+                            }
+                            Typed::Skipped(n) => skipped += n,
                         }
                     }
-                    asked.answer(json!({ "done": "type" }));
+                    // What could not be typed is said: "typed" of "日本語" that typed nothing
+                    // was taken as done.
+                    let mut answer = json!({ "done": "type" });
+                    if skipped > 0 {
+                        answer["skipped"] = json!(skipped);
+                    }
+                    asked.answer(answer);
                 } else {
                     match keys_of(asked.str("keys")) {
                         Some((code, shift, ctrl, alt, logo)) => {
@@ -677,6 +706,67 @@ pub fn notice_pressed() -> bool {
         tell(json!({ "notice_pressed": true }));
     }
     had
+}
+
+/// The closes asked for, answered once their window has gone, or once it has had
+/// [`CLOSE_WAIT`] to go and has not. Looked at as the room answers its questions, each frame:
+/// a deadline of each close's own, not a timer.
+fn tend_closing(state: &Spatiand) {
+    let mut closing = CLOSING.lock().unwrap();
+    if closing.is_empty() {
+        return;
+    }
+    for (asked, id, at) in std::mem::take(&mut *closing) {
+        let gone = !state.space.elements().any(|w| state.layout.id_of(w) == Some(id));
+        match close_answer(id, gone, at.elapsed()) {
+            Some(answer) => asked.answer(answer),
+            None => closing.push((asked, id, at)),
+        }
+    }
+}
+
+/// What a close is answered, the window `gone` or not after `waited`: done once it has gone; asked
+/// and still open once it has had [`CLOSE_WAIT`]; nothing yet before.
+fn close_answer(id: usize, gone: bool, waited: std::time::Duration) -> Option<Value> {
+    if gone {
+        Some(json!({ "done": "close", "window": id }))
+    } else if waited >= CLOSE_WAIT {
+        Some(json!({ "done": "close", "window": id, "asked": true, "still_open": true }))
+    } else {
+        None
+    }
+}
+
+/// A piece of text as the assistant's typing types it.
+#[derive(Debug, PartialEq)]
+enum Typed {
+    /// On the keyboard's own key.
+    Key(spatiand_shell::keyboard::Stroke),
+    /// Characters no key types -- "日本語", an emoji, "ß" -- given as text, as the on-screen
+    /// keyboard's emoji are (`crate::typed_text`).
+    Text(String),
+    /// Control characters, which nothing types.
+    Skipped(usize),
+}
+
+/// `text` in the pieces it is typed in, in its order. A line's end of a carriage return, alone
+/// or before a line feed, is one Enter.
+fn typing(text: &str) -> Vec<Typed> {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut pieces = Vec::new();
+    for c in text.chars() {
+        let piece = match spatiand_shell::keyboard::stroke_for(c) {
+            Some(stroke) => Typed::Key(stroke),
+            None if c.is_control() => Typed::Skipped(1),
+            None => Typed::Text(c.to_string()),
+        };
+        match (pieces.last_mut(), piece) {
+            (Some(Typed::Text(run)), Typed::Text(more)) => run.push_str(&more),
+            (Some(Typed::Skipped(n)), Typed::Skipped(more)) => *n += more,
+            (_, piece) => pieces.push(piece),
+        }
+    }
+    pieces
 }
 
 /// The windows in the room, as the assistant is told them.
@@ -1228,7 +1318,8 @@ fn encode(image: image::RgbaImage, largest: u32) -> Result<(Vec<u8>, u32, u32), 
 
 #[cfg(test)]
 mod tests {
-    use super::{hello, keys_of, on_show, secret_by, Hello, Sight};
+    use super::{close_answer, hello, keys_of, on_show, secret_by, typing, Hello, Sight, Typed, CLOSE_WAIT};
+    use serde_json::json;
 
     /// The first assistant keeps the room while it is connected; a second saying the key is
     /// refused, and is the assistant only once the first has gone.
@@ -1309,6 +1400,25 @@ mod tests {
         let far = shown.iter().find(|s| s.quad == 0);
         let near = shown.iter().find(|s| s.quad == 1).unwrap();
         assert!(near.centre && far.is_none_or(|f| f.share < near.share / 3.0), "{shown:?}");
+    }
+
+    #[test]
+    fn what_has_no_key_is_typed_as_text_and_only_what_nothing_types_is_skipped() {
+        use spatiand_shell::keyboard::stroke_for;
+        let key = |c| Typed::Key(stroke_for(c).unwrap());
+        assert_eq!(typing("a\u{65e5}\u{672c}\u{8a9e}b"), [key('a'), Typed::Text("\u{65e5}\u{672c}\u{8a9e}".into()), key('b')]);
+        assert_eq!(typing("\u{df}\u{20ac}\u{7}\u{1b}x"), [Typed::Text("\u{df}\u{20ac}".into()), Typed::Skipped(2), key('x')]);
+        // A carriage return is a line's end, once.
+        assert_eq!(typing("ls\r\n"), [key('l'), key('s'), key('\n')]);
+        assert_eq!(typing("\r"), [key('\n')]);
+    }
+
+    #[test]
+    fn a_close_is_answered_when_the_window_goes_or_says_it_is_still_open() {
+        use std::time::Duration;
+        assert_eq!(close_answer(4, false, Duration::from_millis(300)), None);
+        assert_eq!(close_answer(4, true, Duration::from_millis(300)), Some(json!({"done": "close", "window": 4})));
+        assert_eq!(close_answer(4, false, CLOSE_WAIT), Some(json!({"done": "close", "window": 4, "asked": true, "still_open": true})));
     }
 
     #[test]

@@ -1069,8 +1069,40 @@ pub fn run(
                                     orientation: DQuat::from_axis_angle(DVec3::Z, yaw_deg.to_radians()) * DQuat::from_axis_angle(DVec3::Y, pitch_deg.to_radians()),
                                     stereo: StereoConfig { per_eye: (width, height), ..Default::default() },
                                 };
+                                // What the assistant asks of a window is done here as the other
+                                // rooms' shells do it (`backend_winit`), so a rig can see it done:
+                                // a close asked for is then answered when the window goes. The
+                                // rest needs a shell this room has not.
                                 for event in crate::assist::serve(&mut runtime.state, None, &windows, &mut renderer, 0, Some(&sight)) {
-                                    log::info!("assist: the shell would be asked {event:?}");
+                                    let window_of = |state: &Spatiand, id: usize| state.space.elements().find(|w| state.layout.id_of(w) == Some(id)).cloned();
+                                    match event {
+                                        spatiand_shell::ShellEvent::CloseWindow(id) => {
+                                            if let Some(window) = window_of(&runtime.state, id) {
+                                                runtime.state.close_window(&window);
+                                            }
+                                        }
+                                        spatiand_shell::ShellEvent::FocusWindow(id) => {
+                                            if let Some(window) = window_of(&runtime.state, id) {
+                                                runtime.state.show_window(&window);
+                                                runtime.state.focus_window(&window);
+                                            }
+                                        }
+                                        spatiand_shell::ShellEvent::HideWindow { id, hidden } => {
+                                            if let Some(window) = window_of(&runtime.state, id) {
+                                                if hidden {
+                                                    runtime.state.hide_window(&window);
+                                                } else {
+                                                    runtime.state.show_window(&window);
+                                                }
+                                            }
+                                        }
+                                        spatiand_shell::ShellEvent::PinWindow { id, pinned } => {
+                                            if let Some(window) = window_of(&runtime.state, id) {
+                                                runtime.state.pin_window(&window, pinned);
+                                            }
+                                        }
+                                        event => log::info!("assist: the shell would be asked {event:?}"),
+                                    }
                                 }
                                 if let Some(said) = dictation.tick() {
                                     log::info!("dictate: typing {said:?}");
