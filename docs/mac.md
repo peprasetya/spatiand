@@ -472,6 +472,69 @@ test.
   the proper cure is an ANGLE built without the shim. `sp_pointer_speed` and `sp_key_evdev`,
   which the app no longer called, are gone from the library (9bca750).
 
+## 2026-12-09: the Mac hunt's fixes -- compiled on littleotter, NOT YET TRIED on the machine
+
+Found by a read-only hunt of the Mac side, fixed on deepmagpie and compiled on littleotter
+with the Mac crate, the Swift app and every own application; nothing was installed and nothing was
+run with glasses. Each is to be tried by hand.
+
+* **Text typed as Unicode reaches a Mac window** (cc553a20): an emoji from the room's keyboard, the
+  assistant's or dictation's text, SpatiKey's typing and a host's `Text` are posted with Spatiand's
+  mark. Unmarked, the room's own tap took each as the A key it is posted on, and the window got an "a".
+* **The room's buttons are let go of with the hold** (cc553a20): giving the mouse back or taking it
+  ends a three-finger drag, macOS's own drag press, a two-finger scroll and its glide, on the
+  pointer's thread; when macOS turns the tap back on, a button the hardware has up is let go in the
+  room as keys already were. Before, after a three-finger drag cut by Control-Option-G every
+  movement could be a drag until the next full click.
+* **The stuck-key look has no timer** (cc553a20): the keys the room has down and the keyboard has
+  not are let go when the room takes the keys, when the tap is back, and on any event the tap hears
+  while a key is down (at most once a second). Missed: a release under secure input followed by
+  dictation alone, with no pointer movement or key.
+* **A trackpad that connects after the room took the mouse** gives its own frames from its first
+  one (cc553a20); before, its fingers came through macOS's gestures for the whole hold.
+* **A replug leaves no dead event tap** (cc553a20).
+* **A capture put away while still starting is stopped** (4974b8a8): a window shown and put away at
+  once, tabs changed quickly, a session leaving just after a window was shared left a capture and a
+  look twice a second running for good.
+* **A button down in a window whose picture goes is let go of** where the real cursor is
+  (f962301c), and keeping a window within reach while a button is down waits for its release (it
+  was a retry every second, one more each time the window settled).
+* **Pads and the 2D viewer** (f8a979c7): pads are read at 120 Hz only while one is connected
+  (GameController's connect and disconnect start and stop it); a window from a host is asked for a
+  picture every second only until every window has one, and the settings changed here are told on
+  the link's own messages and pictures (at most every 3 s) -- one changed while the host sends
+  nothing is told with the next thing it sends.
+
+Found while compiling and testing on littleotter the same day, and fixed:
+
+* **An application's socket to the room never waits** (76b3e34e): wayland-rs sends with
+  `MSG_DONTWAIT`, which macOS does not honour on a Unix socket, so an application whose room fell
+  behind reading it stood still in `send` (the SDK's test of it hung); the SDK now makes the socket
+  non-blocking itself, as it in effect is on Linux and Android.
+* **SpatiQuill names a tab `~` in a home reached through a link** (c4372cc8; a home under `/var`,
+  which the kernel names `/private/var`). Its pasted-Control-C test uses zsh on the Mac: the Mac's
+  `/bin/bash` 3.2 brackets no paste, so a Control-C pasted into it interrupts and the next line is
+  typed, as in Terminal.
+* **SpatiQuill's Command-Backspace in zsh** sends Control-U, which zsh's line editor takes as the
+  whole line (`kill-whole-line`), not the part before the cursor as bash does; zsh binds nothing to
+  only that part by default (probe with `zsh -f` on littleotter). Left so; the owner's choice.
+* **A SpatiQuill tab on a Mac cannot say its shell's exit status**: the shell is under `login`, as
+  Terminal's is, and `login` ends with 0 whatever the shell's status was.
+* Tests only: the typed-text tests name the app's keyboard layouts on a Mac (7f6cb950), tests that
+  link FFmpeg find it at this Cargo's test depth, SpatiPal's watch test lets FSEvents' replay of
+  what was made just before the watch pass (bb559851), and spatiand-app's, SpatiQuill's and
+  SpatiLoupe's tests no longer ask of a Mac what it has not got: a 103-byte socket path, a
+  non-UTF-8 name on APFS, `/var` named as the kernel names it (772cf0f6).
+  `crates/spatiand-mac`'s `cargo test --lib` fails four tests there by nature, not three: the
+  /proc walk `audio::tests::a_real_process_twelve_levels_down_finds_the_launch_and_its_environment`
+  (2026-11-17) joins the three already known (the click-timing one passes now and then). Once in six
+  runs that day the test program ended on SIGTRAP mid-run, with no crash report; four runs after
+  it did not repeat it.
+
+The other periodic work the hunt listed (window rescans, the captures' look, the glasses' checks,
+the host's tick, sound, notices, clipboard, dictation) is unchanged: replacing it needs the owner at
+the machine.
+
 ## Tests that need no glasses
 
 All are modes of the app itself; what they print is in `~/Library/Logs/Spatiand/spatiand.log`
