@@ -283,8 +283,9 @@ impl Prefs {
         }
         // Written beside and moved over, never written in place: a session killed, or the
         // power lost, part of the way through leaves the old file whole rather than an empty
-        // or half one -- and an empty one reads as "no hosts paired". The applications read
-        // this file every second for the look, and see the old or the new, never a part.
+        // or half one -- and an empty one reads as "no hosts paired". The applications watch
+        // this file's folder for the look (spatiand-app's wake.rs) and read it when it is
+        // renamed into place, so they see the old or the new, never a part.
         let beside = path.with_extension("toml.tmp");
         let written = (|| {
             use std::io::Write;
