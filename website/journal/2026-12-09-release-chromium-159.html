@@ -1,0 +1,26 @@
+---
+title: The 2026-12-09 release: Chromium 159, PDFs you can edit, and a package for hosts
+head: Spatiand 2026-12-09: Chromium 159 for XREAL glasses on the Beam Pro and the Mac, and spatiand-host for Linux
+date: 2026-12-09
+section: news
+summary: A new snapshot for the Beam Pro and the Mac, with SpatiMesh on Chromium 159, PDFs saved and edited in place, emoji on the room's keyboard, and spatiand-host as a package for any Linux computer. The Steam Deck's package follows.
+---
+<p>There is a new release on <a href="https://github.com/peprasetya/spatiand/releases/tag/2026-12-09">GitHub</a>, three weeks after the first. Like that one it is a snapshot of the project on its date, built and tried on its author's own machines. It works for him. It may not for you, and if it does not, <a href="/testers/">that is worth hearing</a>.</p>
+
+<h2>What there is to download</h2>
+<ul>
+<li><strong>For the XREAL Beam Pro:</strong> one <code>.apk</code>, with the room, the seven applications and the browser inside. It is signed with the same key as the first release, so it updates that one in place.</li>
+<li><strong>For a Mac with Apple silicon:</strong> a <code>.zip</code> holding Spatiand.app. It is not notarised by Apple, so macOS has to be told once, under Privacy &amp; Security, that it may open it.</li>
+<li><strong>For another Linux computer:</strong> <code>spatiand-host</code>, as a package for the first time. A host puts that computer's applications in your glasses, each as a window of its own, and keeps your settings the same on every device you have paired. It runs on any 64-bit Linux from Ubuntu 22.04 on, and installs without a password. Without a GPU that encodes video it shows no applications, but it still keeps your settings in step, which is reason enough on a machine that is always on.</li>
+<li><strong>For the Steam Deck:</strong> the package follows. It is built on a Deck, and the Deck was away on the day. Until it is added, the <a href="https://github.com/peprasetya/spatiand/releases/tag/2026-11-20">2026-11-20</a> package is the newest for the Deck.</li>
+<li><strong>SpatiQuake</strong>, Quake in the room, has its own package on <a href="https://github.com/peprasetya/SpatiQuake/releases">its own releases page</a>. <strong>SpatiWorld</strong>, the Second Life viewer that is the room, has none yet.</li>
+</ul>
+<p><a href="/install/#downloads">The install page</a> says which file is for which machine, and how each one is installed.</p>
+
+<h2>What changed</h2>
+<p><a href="/apps/spatimesh/">SpatiMesh</a>, the browser, is now Chromium 159, the stable version of the week before, with the project's own patches carried over. Its PDF viewer saves: over the file it opened, or with Save as, and it edits pages the way Preview does on a Mac, adding, turning, moving and removing them. <a href="/apps/spatiloupe/">SpatiLoupe</a> shows its PDFs through that same viewer and asks before a changed one is closed. A browser profile is now open on one machine at a time, and opening it on another moves it there, sign-ins and tabs included.</p>
+<p>The room's on-screen keyboard has emoji. SpatiLoupe opens STL, 3MF and OBJ models. SpatiQuill moves by words at a prompt. SpatiPal asks before it closes a window or presses Enter in a terminal, and shows what it is waiting for in its own window. All of the applications now sleep when nothing is happening, rather than waking several times a second to check.</p>
+<p>Most of the rest is fixes. In the last two weeks every application, the room, the Mac side and the Beam Pro side had a bug hunt, and what was found was fixed: files that could crash a viewer, keys and buttons that stayed held down, a tab that kept a processor core busy, a server's key that could end up in a log.</p>
+
+<h2>What has not been tried</h2>
+<p>The release notes have the full list. The fixes on the Mac have been built and are running, but not yet checked by hand with the glasses on. On the Beam Pro, emoji typed into the phone's own apps have not yet been seen arriving in a text field. WebGPU finds no graphics adapter on the Beam Pro yet. And if you use SpatiMesh on more than one machine, open your profile on one of them first after updating, and let it settle before you open it on the others.</p>

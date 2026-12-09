@@ -12,7 +12,7 @@ nav: install
 
 <div class="wrap doc">
 <aside aria-label="On this page">
-  <a href="#first">Before you begin</a><a href="#need">What you need</a><a href="#ai-help">Install with an AI</a><a href="#deck">Steam Deck</a><a href="#linux">Other Linux</a><a href="#beam">XREAL Beam Pro</a><a href="#mac">Mac</a><a href="#host">A host computer</a><a href="#spatimesh">SpatiMesh</a><a href="#openxr">OpenXR</a><a href="#worlds">SpatiWorld, SpatiQuake</a><a href="#hemera">hemera, for AI</a><a href="#wrong">When it goes wrong</a>
+  <a href="#first">Before you begin</a><a href="#downloads">Which download</a><a href="#need">What you need</a><a href="#ai-help">Install with an AI</a><a href="#deck">Steam Deck</a><a href="#linux">Other Linux</a><a href="#beam">XREAL Beam Pro</a><a href="#mac">Mac</a><a href="#host">A host computer</a><a href="#spatimesh">SpatiMesh</a><a href="#openxr">OpenXR</a><a href="#worlds">SpatiWorld, SpatiQuake</a><a href="#hemera">hemera, for AI</a><a href="#wrong">When it goes wrong</a>
 </aside>
 <div>
 
@@ -30,6 +30,20 @@ nav: install
   </div>
 </section>
 
+<section id="downloads">
+  <h2>Which download is for you</h2><hr class="rule">
+  <p>Every package is on the project's <a href="https://github.com/peprasetya/spatiand/releases/latest">GitHub releases page</a>, with a checksum for each file. The newest release is <a href="https://github.com/peprasetya/spatiand/releases/tag/2026-12-09">2026-12-09</a>: Spatiand with SpatiMesh on Chromium 159, PDFs you can edit and save, emoji on the room's keyboard, and the fixes of two weeks of bug hunts. Its notes say what is new and what has not been tried.</p>
+  <div class="table-wrap glass"><table>
+    <tr><th>File</th><th>What it is</th><th>Put it on</th><th>How</th></tr>
+    <tr><td><code>spatiand-&lt;date&gt;-beam-pro.apk</code></td><td>Spatiand for Android: the room, the seven applications and SpatiMesh in one app</td><td>An XREAL Beam Pro (Android 14)</td><td>Open it on the phone and allow the install. Signed with the project's own key, so a newer one updates it in place. <a href="#beam">Below</a></td></tr>
+    <tr><td><code>Spatiand-&lt;date&gt;-mac.zip</code></td><td>Spatiand for the Mac: a menu-bar app with the room, the applications and SpatiMesh inside</td><td>An Apple silicon Mac, macOS 14 or newer</td><td>Unzip, move to Applications, and allow it once under Privacy &amp; Security (it is not notarised). <a href="#mac">Below</a></td></tr>
+    <tr><td><code>spatiand-&lt;date&gt;-steamdeck.tar.gz</code></td><td>Spatiand for SteamOS: the room as a session at the login screen, its applications, SpatiMesh</td><td>A Steam Deck; other Linux with care</td><td>Unpack in desktop mode and double-click Install Spatiand. <a href="#deck">Below</a>. The Deck package of 2026-12-09 follows; until then the <a href="https://github.com/peprasetya/spatiand/releases/tag/2026-11-20">2026-11-20</a> one is the newest for the Deck</td></tr>
+    <tr><td><code>spatiand-&lt;date&gt;-host-linux-x86_64.tar.gz</code></td><td><strong>spatiand-host</strong>: makes another computer one of your Spatiand machines. Its applications open in your glasses as windows of their own, and your settings are kept in step between your devices</td><td>Any 64-bit Linux PC or server with glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora, Arch). A GPU that encodes HEVC (Intel or AMD with Mesa) to show applications; without one it still keeps settings in step</td><td>Unpack and run <code>./install.sh</code> as yourself; no password. <a href="#host">Below</a></td></tr>
+    <tr><td><code>SpatiQuake-&lt;version&gt;.spatiapp</code></td><td><strong>SpatiQuake</strong>: Quake (vkQuake with LibreQuake's free game data) in the room, through Spatiand's OpenXR runtime</td><td>A Steam Deck or a Linux host</td><td>Drag the file into the room and press the card that asks. From <a href="https://github.com/peprasetya/SpatiQuake/releases">its own releases page</a>. <a href="#worlds">Below</a></td></tr>
+    <tr><td>SpatiWorld</td><td>A Second Life viewer (a Firestorm fork) that is the room: the world in stereo around you</td><td>A Linux host, or the Deck</td><td>No package yet: build it from <a href="https://github.com/peprasetya/SpatiWorld">its source</a>. A download is coming</td></tr>
+  </table></div>
+</section>
+
 <section id="need">
   <h2>What you need</h2><hr class="rule">
   <div class="table-wrap glass"><table>
@@ -38,7 +52,7 @@ nav: install
     <tr><td>Run it on a Steam Deck</td><td>A Deck (LCD tested), SteamOS 3.8, a password set for the user (<code>passwd</code> in Konsole)</td><td><span class="pill ok"><i></i>Packaged</span></td></tr>
     <tr><td>Run it on a Beam Pro</td><td>XREAL Beam Pro (X4000, Android 14); a computer with adb, once, to switch XREAL's Nebula off</td><td><span class="pill ok"><i></i>Packaged</span></td></tr>
     <tr><td>Run it on a Mac</td><td>Apple silicon, macOS 14 or newer (tested on 27). Intel: from the source, with Xcode's command-line tools and Rust</td><td><span class="pill ok"><i></i>Packaged</span></td></tr>
-    <tr><td>Use applications from another computer</td><td>A Linux machine with a GPU that encodes video (VA-API), or a Mac</td><td><span class="pill part"><i></i>Optional, from source</span></td></tr>
+    <tr><td>Use applications from another computer</td><td>A Linux machine with a GPU that encodes video (VA-API), or a Mac</td><td><span class="pill part"><i></i>Optional, packaged for Linux</span></td></tr>
     <tr><td>Dictation, SpatiPal, Live Text</td><td><a href="#hemera">hemera</a> on a machine of yours</td><td><span class="pill part"><i></i>Optional</span></td></tr>
   </table></div>
   <p class="small muted" style="margin-top:12px">The full list of hardware it was built and tested on is under <a href="/systems/#hardware">Systems</a>.</p>
@@ -59,7 +73,7 @@ needs my password or changes the system outside my home folder.</code></pre>
 
 <section id="deck">
   <h2>Steam Deck</h2><hr class="rule">
-  <div class="note"><p><strong>A release is a snapshot.</strong> The <a href="https://github.com/peprasetya/spatiand/releases/latest">newest one on GitHub</a> is the project as it stood on its date, with packages for the Deck, the Beam Pro and the Mac. What this site describes may be newer than it: build from the source (below) for the current state.</p></div>
+  <div class="note"><p><strong>A release is a snapshot.</strong> The <a href="https://github.com/peprasetya/spatiand/releases/latest">newest one on GitHub</a> is the project as it stood on its date, with packages for the Beam Pro, the Mac and a Linux host; the Deck's package of 2026-12-09 follows, and until it is there the <a href="https://github.com/peprasetya/spatiand/releases/tag/2026-11-20">2026-11-20</a> release has the newest one for the Deck. What this site describes may be newer than it: build from the source (below) for the current state.</p></div>
   <h3>From a release</h3>
   <ol class="steps">
     <li>In desktop mode, download a release from <a href="https://github.com/peprasetya/spatiand/releases">GitHub</a> and unpack it anywhere (in Dolphin: right-click, Extract, Extract archive here).</li>
@@ -167,7 +181,16 @@ android/setup.sh                 <span class="c"># once, with the glasses plugge
 
 <section id="host">
   <h2>A host computer</h2><hr class="rule">
-  <p>To use <a href="/remote/">applications from another computer</a>, that computer runs <code>spatiand-host</code>. On Linux it needs FFmpeg, VA-API, PipeWire and their development packages to build; the tested host is Ubuntu 26.04 with an AMD GPU. There is no package: it is one program, copied into place.</p>
+  <p>To use <a href="/remote/">applications from another computer</a>, that computer runs <code>spatiand-host</code>. It also keeps your settings in step between your devices, so a computer that is always on is worth making a host even with nothing to show. The tested host is Ubuntu 26.04 with an AMD GPU.</p>
+  <h3>From a release (Linux)</h3>
+  <ol class="steps">
+    <li>Download <code>spatiand-…-host-linux-x86_64.tar.gz</code> from <a href="https://github.com/peprasetya/spatiand/releases/latest">GitHub</a> onto the computer and unpack it. It runs on any 64-bit Linux with glibc 2.35 or newer.</li>
+    <li>In the folder, as yourself: <code>./install.sh</code>. It asks for no password, puts the programs in <code>~/.local/share/spatiand-host</code>, says what this computer can do, and, where your account has systemd, starts the host now and at every login.</li>
+    <li>Pair it (below). Let UDP port 47600 in if a firewall is on.</li>
+  </ol>
+  <p>To show applications it needs a GPU whose driver encodes HEVC through VA-API (Intel and AMD with Mesa; on Fedora, <code>mesa-va-drivers-freeworld</code>), PipeWire for sound, and Xwayland for X11 programs. The package of 2026-12-09 was installed and started in clean Ubuntu 22.04 and 24.04, Debian 13, Fedora 43 and Arch containers. To keep it running when nobody is logged in: <code>sudo loginctl enable-linger $USER</code>, once.</p>
+  <h3>From the source</h3>
+  <p>On Linux it needs FFmpeg, VA-API, PipeWire and their development packages to build.</p>
 <pre><code>cargo build -p spatiand-host --release
 cp target/release/spatiand-host ~/.local/bin/
 cp crates/spatiand-host/dist/spatiand-host.service ~/.config/systemd/user/
@@ -190,7 +213,7 @@ sudo loginctl enable-linger $USER   <span class="c"># so it outlives your loggin
 <pre><code>third_party/chromium/build.sh &lt;work folder&gt; all                       <span class="c"># Deck and Linux</span>
 CHROMIUM_TARGET=android third_party/chromium/build.sh &lt;work folder&gt; all
 CHROMIUM_TARGET=mac     third_party/chromium/build.sh &lt;work folder&gt; all   <span class="c"># on the Mac</span></code></pre>
-  <p>The steps are <code>fetch</code>, <code>patch</code>, <code>build</code> and <code>package</code>, and can be run one at a time. It is pinned to one Chromium version (157 as this is written) and moved to the newest stable every month. As built, SpatiMesh is distributed under the GPL-3.0.</p>
+  <p>The steps are <code>fetch</code>, <code>patch</code>, <code>build</code> and <code>package</code>, and can be run one at a time. It is pinned to one Chromium version (159 as this is written) and moved to the newest stable every month. As built, SpatiMesh is distributed under the GPL-3.0.</p>
 </section>
 
 <section id="openxr">
@@ -204,8 +227,8 @@ tools/install-openxr.sh --default    <span class="c"># make it the system's Open
   <h2>SpatiWorld and SpatiQuake</h2><hr class="rule">
   <p>Both live in repositories of their own and run on a host or, for SpatiQuake, on the Deck.</p>
   <ul>
-    <li><strong><a href="https://github.com/peprasetya/SpatiWorld">SpatiWorld</a></strong> is built in an Ubuntu 22.04 root so that it loads on SteamOS, and is added to a host's applications as one that is the room.</li>
-    <li><strong><a href="https://github.com/peprasetya/SpatiQuake">SpatiQuake</a></strong> is packaged as one <code>.spatiapp</code> file. Drag it into the room and press the card that asks, or run <code>spatiand --install SpatiQuake.spatiapp</code>. It has not yet been played in the glasses.</li>
+    <li><strong><a href="https://github.com/peprasetya/SpatiWorld">SpatiWorld</a></strong> is a Second Life viewer, a fork of Firestorm, that is the room: the world in stereo around you, its panels at two depths. It is built in an Ubuntu 22.04 root so that it loads on SteamOS, and is added to a host's applications as one that is the room. There is no download yet; one is coming.</li>
+    <li><strong><a href="https://github.com/peprasetya/SpatiQuake">SpatiQuake</a></strong> is vkQuake in the room through Spatiand's OpenXR runtime, with LibreQuake's free game data. It is packaged as one <code>.spatiapp</code> file on <a href="https://github.com/peprasetya/SpatiQuake/releases">its own releases page</a>. Drag it into the room and press the card that asks, or run <code>spatiand --install SpatiQuake-….spatiapp</code>; on a host, its <code>add-to-host.sh</code> lists it among the host's applications. It is built and tested by its project's checks on a GitHub machine; it has not yet been played in the glasses, nor its package tried on SteamOS.</li>
   </ul>
 </section>
 
