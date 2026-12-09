@@ -6,36 +6,39 @@
 #   third_party/chromium/mac/save-wip.sh        run on deepmagpie; commits nothing itself
 #
 # wip/linux-ui.patch      Chromium's own files changed and the new files of the port, as one
-#                         diff against the patched tree (patches 0001-0023, mac/0001-0002)
+#                         diff against the patched tree (the shared patches, mac/0001-0002)
 # wip/libwayland.patch    third_party/wayland/src, which Chromium's DEPS leaves out of a Mac
 #                         checkout and was copied from the Deck's tree: its macOS changes, as a
 #                         diff against the Deck's copy
+# wip/shared/*.patch      shared fixes found on the Mac and committed in its tree beneath the port
+#                         (commit-patch.sh) that patches/ does not have yet: the commits after
+#                         refs/mac/written-back, the Mac tree's commit equal to patches/ as last
+#                         written back. Empty once they are folded into patches/ and that ref moved.
 #
-# Applied again with `git apply` in the Mac tree (and `patch -p1` in third_party/wayland/src).
+# Applied again in the Mac tree after the shared patches and mac/0001-0002: `git am wip/shared/*`,
+# then `git apply wip/linux-ui.patch` (and `patch -p1` in third_party/wayland/src).
 set -eu
 cd "$(dirname "$0")"
-MAC=Developer/spatimesh-mac/chromium/src
-DECK=/media/shared/Linux/App/spatimesh-linux/chromium/src
+MAC=Developer/spatimesh-mac-159/chromium/src
+DECK=/media/shared/Linux/App/spatimesh-159/chromium/src
 mkdir -p wip
 
-# The port's new files, which git does not know of yet, said by name: the tree has other
-# untracked files (its FFmpeg) that are not the port's.
-NEW="ui/events/platform/wayland/wayland_event_watcher_mac.h
-ui/events/platform/wayland/wayland_event_watcher_mac.cc
-ui/ozone/platform/wayland/common/wayland_shm_mapping.h
-ui/ozone/platform/wayland/common/wayland_shm_mapping.cc
-third_party/spatiand_mac
-chrome/browser/shell_integration_linux_ui_mac.cc
-media/audio/spatiand
-ui/ozone/platform/wayland/host/spatiand_iosurface_handover.h
-ui/ozone/platform/wayland/host/spatiand_iosurface_handover.cc
-third_party/spatiand_surfaces
-third_party/spatiand_xkbcommon/include
-chrome/app/app-linux-ui-Info.plist
-ui/shell_dialogs/select_file_dialog_linux_spatiand.h
-ui/shell_dialogs/select_file_dialog_linux_spatiand.cc"
-ssh littleotter "cd $MAC && git add -N $(echo $NEW | tr '\n' ' ') && git diff --binary && git reset -q -- $(echo $NEW | tr '\n' ' ')" > wip/linux-ui.patch.new
+# Everything the tree has beyond its commits (the shared patches, mac/0001-0002, wip/shared): the port's changes
+# and its new files, which are in the index since the carry to 159 (applyeach.py --index). The
+# dependencies that are repositories of their own are left out (their commits are the shared
+# patches'), and so are the untracked FFmpeg and xkbcommon libraries, which builds stage.
+ssh littleotter "cd $MAC && git diff HEAD --binary --ignore-submodules=all" > wip/linux-ui.patch.new
 mv wip/linux-ui.patch.new wip/linux-ui.patch
+
+# The shared fixes beneath the port that patches/ has not got yet, one file each.
+rm -rf wip/shared; mkdir -p wip/shared
+ssh littleotter "cd $MAC && git rev-parse -q --verify refs/mac/written-back >/dev/null && git format-patch -q --stdout --zero-commit -N refs/mac/written-back..HEAD" > wip/shared/all.mbox || true
+if [ -s wip/shared/all.mbox ]; then
+    (cd wip/shared && git mailsplit -o. all.mbox >/dev/null && for f in [0-9]*; do
+        n=$(sed -n 's/^Subject: \(\[PATCH\] \)\{0,1\}//p' "$f" | head -1 | tr -cs 'A-Za-z0-9\n' '-' | sed 's/-$//' | cut -c1-60)
+        mv "$f" "$f-$n.patch"; done)
+fi
+rm -f wip/shared/all.mbox
 
 # libwayland: each file of it that differs from the Deck's copy.
 tmp=$(mktemp -d)
@@ -47,4 +50,4 @@ for f in src/wayland-os.c src/connection.c src/wayland-client.c; do
     scp -q "littleotter:$MAC/third_party/wayland/src/$f" "$tmp/b/$f"
 done
 (cd "$tmp" && diff -ru a b || true) > wip/libwayland.patch
-echo "saved: $(grep -c '^diff --git' wip/linux-ui.patch) files in wip/linux-ui.patch, $(grep -c '^diff -ru' wip/libwayland.patch) in wip/libwayland.patch"
+echo "saved: $(grep -c '^diff --git' wip/linux-ui.patch) files in wip/linux-ui.patch, $(grep -c '^diff -ru' wip/libwayland.patch) in wip/libwayland.patch, $(ls wip/shared | wc -l) shared fixes in wip/shared"

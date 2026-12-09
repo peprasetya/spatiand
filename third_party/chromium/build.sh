@@ -325,7 +325,9 @@ gn gen --args="target_os = \"mac\" $ARGS target_cpu = \"arm64\" enable_pdf = tru
 # get macOS's stub, which looks for one in Xcode, and Xcode has none.
 export PATH="$CR/chromium/src/third_party/cpython3/host/bin:$PATH"
 # -k 0: on with everything else past a failure, so that a port sees all of what fails at once.
-nice -n 10 python3 $CR/depot_tools/siso.py ninja -C out/mac -k 0 chrome --offline
+# Ten jobs at most, of every kind (mac/ozbuild.sh says why: unlimited, siso's would-be remote steps
+# filled the Mac's memory and macOS panicked, 2026-12-09).
+SISO_LIMITS=local=10,remote=10,step=20 nice -n 10 python3 $CR/depot_tools/siso.py ninja -C out/mac -k 0 -local_jobs 10 chrome --offline
 echo "$CHROMIUM_VERSION" > out/mac/RELEASE
 EOF
 }

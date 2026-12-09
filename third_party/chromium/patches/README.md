@@ -11,7 +11,10 @@ waits for one. Applied by `../build.sh <work> patch`, in this order:
 | `sub/<name>/` | Those of `base/` that reach into a dependency which is a repository of its own (V8, DevTools' frontend, BoringSSL; Skia's two went with the fingerprinting patches at 159), applied and committed in the folder the `PATH` file names. Cromite folded those repositories into Chromium's own, after which `gclient` could never sync the tree again; kept apart, the same tree is synced to the next version. Spatiand's own in such a dependency go there too: `sub/pdfium/0001` (2026-12-05), PDFium's half of patch 0045 -- pages imported and deleted with their form fields and outline items (`public/fpdf_spatiand.h`), which PDFium's public API cannot do. Carried at the monthly update as the others in `sub/` are. |
 
 After them, for its target only: `../android-libc/` (Termux's changes and ours for Android's libc)
-and `../mac/` (the Mac's two patches and its port, `mac/wip/`).
+and `../mac/` (the Mac's two patches and its port, `mac/wip/`). `mac/wip/shared/` holds shared fixes
+found on the Mac and not yet folded in here: at Chromium 159 (2026-12-09) two fixups of 0034 (the
+room's chooser with no D-Bus, and a page's Save as through it, which ended the browser on every
+system), to be folded into 0034 when the Linux and Android trees have them.
 
 `../args.gn` is Cromite's GN arguments, likewise taken over.
 

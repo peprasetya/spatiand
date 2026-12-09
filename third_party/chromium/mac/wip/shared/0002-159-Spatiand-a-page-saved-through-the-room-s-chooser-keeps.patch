@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Wed, 9 Dec 2026 21:28:04 +0700
+Subject: [PATCH] 159: Spatiand: a page saved through the room's chooser keeps 
+ its kind
+
+Found on the Mac (2026-12-09, the test room), shared by every system: a page's Save as (Ctrl+S),
+a place chosen in the room's chooser and its Save pressed, ended the browser (EXC_BREAKPOINT in
+content::GetMimeTypeForSaveType from SavePackage::Init). SelectFileDialogLinuxSpatiand (patch 0034)
+answered every choice with the type index 0, "no type", and SavePackageFilePicker reads the page's
+kind from that index (its save_types_[0] is SAVE_PAGE_TYPE_UNKNOWN, which has no MIME type). The
+chooser offers no choice of type, so it answers with the type the caller offered first, 1-based as
+every dialog does; 0 still where the caller offered none. A fixup of 0034.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ui/shell_dialogs/select_file_dialog_linux_spatiand.cc | 8 ++++++--
+ ui/shell_dialogs/select_file_dialog_linux_spatiand.h  | 6 +++++-
+ 2 files changed, 11 insertions(+), 3 deletions(-)
+
+diff --git a/ui/shell_dialogs/select_file_dialog_linux_spatiand.cc b/ui/shell_dialogs/select_file_dialog_linux_spatiand.cc
+index d26501a1e5..e7bbdc8570 100644
+--- a/ui/shell_dialogs/select_file_dialog_linux_spatiand.cc
++++ b/ui/shell_dialogs/select_file_dialog_linux_spatiand.cc
+@@ -193,10 +193,12 @@ void SelectFileDialogLinuxSpatiand::SelectFileImpl(
+       {base::MayBlock(), base::TaskPriority::USER_BLOCKING,
+        base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
+       base::BindOnce(&RunChooser, std::move(asked)),
+-      base::BindOnce(&SelectFileDialogLinuxSpatiand::Chosen, weak_factory_.GetWeakPtr(), type));
++      base::BindOnce(&SelectFileDialogLinuxSpatiand::Chosen, weak_factory_.GetWeakPtr(), type,
++                     file_types ? file_type_index : 0));
+ }
+ 
+ void SelectFileDialogLinuxSpatiand::Chosen(Type type,
++                                           int file_type_index,
+                                            std::optional<std::vector<base::FilePath>> paths) {
+   running_ = false;
+   if (!listener_) {
+@@ -219,7 +221,9 @@ void SelectFileDialogLinuxSpatiand::Chosen(Type type,
+     listener_->MultiFilesSelected(files);
+     return;
+   }
+-  listener_->FileSelected(SelectedFileInfo(paths->front()), 0);
++  // The index of the type, 1-based as every dialog gives it (0: none): a page's Save as reads its
++  // kind from it (SavePackageFilePicker), and 0 there is no kind, which ended the browser.
++  listener_->FileSelected(SelectedFileInfo(paths->front()), file_type_index);
+ }
+ 
+ }  // namespace ui
+diff --git a/ui/shell_dialogs/select_file_dialog_linux_spatiand.h b/ui/shell_dialogs/select_file_dialog_linux_spatiand.h
+index 8cacc4bfed..4adb73f566 100644
+--- a/ui/shell_dialogs/select_file_dialog_linux_spatiand.h
++++ b/ui/shell_dialogs/select_file_dialog_linux_spatiand.h
+@@ -47,7 +47,11 @@ class SelectFileDialogLinuxSpatiand : public SelectFileDialogLinux {
+   bool HasMultipleFileTypeChoicesImpl() override;
+ 
+  private:
+-  void Chosen(Type type, std::optional<std::vector<base::FilePath>> paths);
++  // `file_type_index` is the type the caller offered first, which is the one chosen: the
++  // chooser offers no choice of type.
++  void Chosen(Type type,
++              int file_type_index,
++              std::optional<std::vector<base::FilePath>> paths);
+ 
+   bool running_ = false;
+   base::WeakPtrFactory<SelectFileDialogLinuxSpatiand> weak_factory_{this};
+-- 
+2.54.0 (Apple Git-157)
+

@@ -375,3 +375,86 @@ accelerated*, and its table lists H.264 baseline to high, VP9 profiles 0 and 2, 
 main, main 10 and range extensions. `VideoToolboxVideoDecoder` asks VideoToolbox to require its
 hardware decoder (`media/gpu/mac/video_toolbox_decompression_session_manager.mm`), so the name is
 the hardware. Nothing falls to software, and nothing was changed.
+
+## Chromium 159 (2026-12-09)
+
+The port was carried from the 157 tree (`~/Developer/spatimesh-mac`, left as it was) to Chromium
+159.0.8154.58 in an APFS clone, **`~/Developer/spatimesh-mac-159`** on littleotter: the shared stack
+of the Linux tree (patches/ as written back for 159: Cromite's 265, ours to 0053, `sub/`), `mac/0001`
+and `mac/0002`, then `mac/wip/linux-ui.patch` file by file with a three-way merge
+(`mac/applyeach.py`; 44 files in conflict, each resolved and kept in the work folder's
+`logs/autores159.log`), and `mac/wip/libwayland.patch` on the Deck tree's 159 libwayland. The work
+folder's `logs/carry159.log` (copied to deepmagpie's `spatimesh-159/logs/mac-carry.log`) says every
+file. Built with `mac/ozbuild.sh` (a full pass: 1 h 24 min at ten jobs), run and tested in the
+snapshot room twice (the second round: `spatimesh-159/logs/mac-test2.txt`), and carried in
+Spatiand.app.
+
+**The tree's shared stack** is `refs/mac/written-back` in the Mac tree (the commit equal to
+patches/ as last written back); what the Mac's tests found in shared code is committed above it,
+beneath the port, with `mac/commit-patch.sh <patch>`, and `save-wip.sh` writes those commits to
+`mac/wip/shared/` until they are folded into patches/ (then move the ref). At 159 two, both
+fixups of 0034, found by a page's Save as (Ctrl+S): without D-Bus (the Mac, Android's libc) 0034
+handed the request to LinuxUi, which there is `FallbackLinuxUi` and gives no dialog (nullptr), and
+the browser ended when the room's chooser was not in `SPATIAND_APPS_DIR`; and the chooser answered
+every choice with the file type index 0, which a page's Save as reads as "no kind"
+(`SAVE_PAGE_TYPE_UNKNOWN`, a CHECK in `GetMimeTypeForSaveType`) -- **every system's**: the Deck in
+the room too.
+
+**Traps of the 159 carry:**
+
+- **gclient's full history.** `gclient sync --no-history` in a cloned tree whose dependencies are
+  shallow clones fetched each dependency's whole history: 26 GB in ten minutes, the disk down to
+  14 GB. Stopped; `mac/shallow159.sh` instead brings each git dependency to the revision of
+  `gclient revinfo` (`logs/revinfo159.txt`) with `git fetch --depth 1`, checks it out, makes it
+  shallow there and gc-s it (59 shrunk; 28 GB free again); then `gclient sync` has nothing to fetch
+  and `gclient runhooks` runs. Next month: the same, with that month's revinfo.
+- **siso's job limit.** The first build pass, `siso ninja ... --offline` with no limit, ended in a
+  **kernel panic** of littleotter (07:35, "watchdog timeout: no checkins from watchdogd in 93
+  seconds"; the report counted 161 python3 processes, 15 MB free of 32 GB, 16 GB compressed).
+  With `--offline` siso runs its would-be remote steps on the machine under its remote limit, which
+  is in the hundreds. `mac/ozbuild.sh` (and build.sh's `build_mac`) now give it ten jobs of every
+  kind (`SISO_LIMITS=local=10,remote=10,step=20`, `-local_jobs 10`; `-remote_jobs` is refused
+  without a remote service). **Never run siso unlimited on the Mac.** `mac/idle-run.sh` runs a pass:
+  it stops the build under 25 % free memory (`memory_pressure`) and, unless `IDLE_BUSY=0
+  IDLE_FIRST=0` (the owner allowed building while he uses the Mac on 2026-12-09), while the Mac is
+  in use; `mac/diskguard.sh` stops it under 5 GB of disk.
+- **New Linux-UI branches upstream.** The wip knows only the switches of the Chromium it was made
+  on. `mac/bsdnew.py` lists the widenings to BSD that the newer FreeBSD port (www/chromium 158 at
+  this carry) has and the older one (156) had not, placed as `bsd-map.py` places them, only on a
+  line that is still exactly Linux's; and `mac/gated.py <tag>` lists each C++ line added since a
+  tag (here Spatiand's patches newer than the wip: 0035-0049) under an `IS_LINUX` condition without
+  `IS_MAC_LINUX_UI`. Eleven upstream lines were widened (enterprise release notes in the app menu,
+  the omnibox-everywhere drag, document PiP, a detached tab's size cap, the native theme before
+  Init, accessibility announcements) and Spatiand's place, Live Text, Translate, Saved in and the
+  close asking; left Linux's on purpose: per-profile .desktop files, fontconfig, VA-API flags.
+- **The Wayland clock check.** 159 made `WaylandConnection::OnClockId`'s check that TimeTicks is
+  Linux's `CLOCK_MONOTONIC` a CHECK (reported now, fatal from M163): every start logged "Check
+  failed ... LINUX_CLOCK_MONOTONIC (3 vs. 1)". Not for Apple: TimeTicks is mach time there and
+  `ConvertPresentationTime()` converts from the server's clock (in the wip, `#if
+  !BUILDFLAG(IS_APPLE)`).
+- Link-time leftovers of 159 (all Mac-only, in the wip): a second
+  `ResetKeepAliveWhileHidden` call in the app shim manager, the omnibox-everywhere Cocoa helpers,
+  `shell_integration_linux`'s per-profile desktop entry (answered "none" on the Mac, as Linux with
+  the feature off), the unexportable keys page and the web app notification recovery controller
+  built for the Linux UI too.
+
+**FFmpeg.** One build of Spatiand's FFmpeg for the Mac, `third_party/ffmpeg/out/mac` of the
+Spatiand checkout, against **this month's tree's BoringSSL** (`third_party/ffmpeg/versions.sh`
+names `~/Developer/spatimesh-mac-159`): `mac/make-app.sh` puts it in Spatiand.app's
+`Contents/Frameworks` for SpatiReel, SpatiLoupe and SpatiShelf, and `mac/ozbuild.sh` stages the
+same build into the tree (`third_party/spatiand_ffmpeg`, by its stamp) and into SpatiMesh's
+framework `Libraries`. SpatiMesh still carries its own copy there (one copy for both is the larger
+unification, not done). Built again each month after the tree moves.
+
+**Tested on 159** (snapshot room; `spatimesh-159/logs/mac-test2.txt` and the first round in
+`mac-carry.log`): start, pages, 21 Settings pages, H.264/HEVC/VP9/AV1 on VideoToolbox (AV1 claimed:
+the hardware decodes it), keys, Ctrl+L and typing, Ctrl+click, the page and text menus, the app
+and profile menus (SpatiMesh, Ctrl shortcuts, Exit), an emoji from the room's keyboard
+(text-input-v3), a page's sound placed at its window, the room's chooser from a file input and
+Save as (after the two fixes), a download, Translate (says no translator is set where none is),
+the PDF viewer's page bar and Save, the profile lock with the fingerprint through a stand-in
+SpatiKey, SpatiKey's bar, the profile hold between two rooms (two "machines"), an unpacked
+extension, chrome://gpu (all hardware, no GPU process crash). chrome://settings/syncSetup logs a
+console "Assertion failed" and lands on "Your profile" -- the same on Linux 159: shared, not the
+Mac's. Not tried: Live Text's reading, "Saved in" a remote, the place's asks with SpatiLoupe,
+Translate with a translator.
