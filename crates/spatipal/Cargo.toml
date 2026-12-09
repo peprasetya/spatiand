@@ -20,3 +20,6 @@ serde_json = { workspace = true, features = ["raw_value"] }
 log.workspace = true
 env_logger.workspace = true
 libc = "0.2"
+# The shared folder (reminders) and the pal's files watched for a change, as SpatiShelf watches its
+# folders: inotify on Linux and Android, FSEvents on the Mac, behind one interface.
+notify = "9"

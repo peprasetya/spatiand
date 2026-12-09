@@ -29,8 +29,8 @@
 //! when asked for.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
-use std::sync::Arc;
+use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -88,6 +88,10 @@ pub enum Told {
     Held(Vec<String>),
 }
 
+/// What the brain's thread waits for while an answer is made: the answer, or word that a turn
+/// was stopped (`None`).
+type Outcome = Option<(Result<Said, String>, Vec<Held>)>;
+
 pub struct Brain {
     turns: Sender<Turn>,
     /// The last turn asked for.
@@ -96,6 +100,8 @@ pub struct Brain {
     stopped: Arc<AtomicU64>,
     /// What waits for the wearer's yes is to be let go before the next turn.
     let_go: Arc<AtomicBool>,
+    /// Where the brain's thread waits for the answer being made: told of a stop there.
+    waiting: Arc<Mutex<Option<Sender<Outcome>>>>,
 }
 
 impl Brain {
@@ -107,11 +113,13 @@ impl Brain {
         let stopped = stop.clone();
         let let_go = Arc::new(AtomicBool::new(false));
         let gone = let_go.clone();
+        let answering = Arc::new(Mutex::new(None));
+        let told_of_stops = answering.clone();
         std::thread::Builder::new()
             .name("brain".into())
-            .spawn(move || think(waiting, room, voice, told, stopped, gone))
+            .spawn(move || think(waiting, room, voice, told, stopped, gone, told_of_stops))
             .expect("a thread for the brain");
-        Brain { turns, asked: AtomicU64::new(0), stopped: stop, let_go }
+        Brain { turns, asked: AtomicU64::new(0), stopped: stop, let_go, waiting: answering }
     }
 
     /// Ask for a turn; its number, or `None` when the brain has gone (its thread ended).
@@ -125,6 +133,10 @@ impl Brain {
     /// is not stopped by it.
     pub fn stop(&self) {
         self.stopped.fetch_max(self.asked.load(Ordering::Relaxed), Ordering::Relaxed);
+        // Told where the brain waits for the answer, which then gives it up at once.
+        if let Some(waiting) = self.waiting.lock().unwrap().as_ref() {
+            let _ = waiting.send(None);
+        }
     }
 
     /// Forget what waits for the wearer's yes: told to be quiet, Stop pressed, spoken over -- a
@@ -134,7 +146,27 @@ impl Brain {
     }
 }
 
-fn think(turns: Receiver<Turn>, room: Room, voice: Voice, told: Sender<(u64, Told)>, stop: Arc<AtomicU64>, let_go: Arc<AtomicBool>) {
+/// Sends the answer's outcome when it is dropped without having sent it: its thread ended with a
+/// fault, and the brain is not left waiting.
+struct Finish(Option<Sender<Outcome>>);
+
+impl Finish {
+    fn send(mut self, outcome: (Result<Said, String>, Vec<Held>)) {
+        if let Some(tx) = self.0.take() {
+            let _ = tx.send(Some(outcome));
+        }
+    }
+}
+
+impl Drop for Finish {
+    fn drop(&mut self) {
+        if let Some(tx) = self.0.take() {
+            let _ = tx.send(Some((Err(ANSWER_FAULT.to_string()), Vec::new())));
+        }
+    }
+}
+
+fn think(turns: Receiver<Turn>, room: Room, voice: Voice, told: Sender<(u64, Told)>, stop: Arc<AtomicU64>, let_go: Arc<AtomicBool>, waiting: Arc<Mutex<Option<Sender<Outcome>>>>) {
     // What waits for the wearer's yes, and since when.
     let mut held: Option<(Vec<Held>, std::time::Instant)> = None;
     // One client for every turn, so its connections to hemera are kept from one to the next.
@@ -237,34 +269,43 @@ fn think(turns: Receiver<Turn>, room: Room, voice: Voice, told: Sender<(u64, Tol
         // ends at once wherever it is -- waiting for its first piece or its next -- and hemera,
         // its connection closed, stops its work; nothing more is asked for that turn. A fault
         // while answering ends the answer's thread, not this one.
+        //
+        // A stop is a message where the brain waits (`Brain::stop`), beside the answer's own:
+        // nothing is looked at on a timer meanwhile.
         let cancel = Cancel::new();
-        let (finished, outcome) = channel();
+        let (finished, outcome) = channel::<Outcome>();
+        *waiting.lock().unwrap() = Some(finished.clone());
         let work = {
             let (hemera, room, voice, say, stopped, cancel) = (hemera.clone(), room.clone(), voice.clone(), say.clone(), stopped.clone(), cancel.clone());
+            let finish = Finish(Some(finished));
             move || {
                 // Nothing is held when an answer begins: what was is taken above.
                 let mut held = Vec::new();
                 let answered = answer(&turn, &hemera, &room, &voice, &say, &stopped, &cancel, &mut held);
-                let _ = finished.send((answered, held));
+                finish.send((answered, held));
             }
         };
         if let Err(e) = std::thread::Builder::new().name("answer".into()).spawn(work) {
+            *waiting.lock().unwrap() = None;
             say(Told::Trouble(format!("The answer could not be begun ({e}).")));
             continue;
         }
         let outcome = loop {
-            match outcome.recv_timeout(Duration::from_millis(40)) {
-                Ok(outcome) => break Some(outcome),
-                Err(RecvTimeoutError::Timeout) if stopped() => {
-                    cancel.cancel();
-                    break None;
-                }
-                Err(RecvTimeoutError::Timeout) => {}
-                // Its thread ended without an answer -- a fault in answering: this turn's trouble,
-                // said in the window, and the brain is there for the next.
-                Err(RecvTimeoutError::Disconnected) => break Some((Err(ANSWER_FAULT.to_string()), Vec::new())),
+            // Stopped -- before the answer began, or since: given up at once.
+            if stopped() {
+                cancel.cancel();
+                break None;
+            }
+            match outcome.recv() {
+                Ok(Some(outcome)) => break Some(outcome),
+                // A stop: looked at above.
+                Ok(None) => {}
+                // (Never: a sender is kept with `waiting`, and the answer's thread sends a fault
+                // as it ends without an answer.)
+                Err(_) => break Some((Err(ANSWER_FAULT.to_string()), Vec::new())),
             }
         };
+        *waiting.lock().unwrap() = None;
         // A stopped turn's answer touches neither the voice's waiting for the model nor the
         // thinking tone (it may end long after, in the next turn's time): ended here, given up
         // or come to its own end, before the next turn begins.

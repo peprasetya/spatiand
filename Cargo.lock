@@ -5414,6 +5414,7 @@ dependencies = [
  "env_logger",
  "libc",
  "log",
+ "notify",
  "serde",
  "serde_json",
  "spatiand-app",

@@ -360,6 +360,14 @@ impl Pack {
         files
     }
 
+    /// The folders its files are in: watched for a change (`crate::watch`).
+    pub fn watched_folders(&self) -> Vec<PathBuf> {
+        let mut folders: Vec<PathBuf> = self.files().iter().filter_map(|f| f.parent().map(PathBuf::from)).collect();
+        folders.sort();
+        folders.dedup();
+        folders
+    }
+
     fn stamps_now(&self) -> Vec<Option<SystemTime>> {
         self.files().iter().map(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok()).collect()
     }

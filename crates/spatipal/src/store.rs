@@ -16,7 +16,8 @@ pub fn shared() -> PathBuf {
     spatiand_app::config::shared()
 }
 
-fn folder() -> PathBuf {
+/// SpatiPal's own folder in the shared one: its chats, and its reminders.
+pub fn folder() -> PathBuf {
     let dir = shared().join("assistant");
     let _ = std::fs::create_dir_all(dir.join("chats"));
     dir

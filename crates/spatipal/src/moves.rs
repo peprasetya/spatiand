@@ -134,14 +134,23 @@ impl Making {
 }
 
 /// Start making it: asked of hemera at `hemera`, kept on `shelf` (a folder in the pal's) by
-/// `name`.
-pub fn start(hemera: &str, ask: Ask, name: String, kind: Kind, shelf: PathBuf) -> Making {
+/// `name`. `wake` is called once it is made, or could not be -- the window's thread is woken
+/// for it, and does not look on a timer.
+pub fn start(hemera: &str, ask: Ask, name: String, kind: Kind, shelf: PathBuf, wake: impl Fn() + Send + 'static) -> Making {
     let (tx, rx) = channel();
     let (base, kept_as) = (hemera.to_string(), name.clone());
     let pal = shelf.parent().map(PathBuf::from).unwrap_or_default();
+    /// Calls its waker as it goes, the thread's end with a fault too.
+    struct WakeAtEnd<F: Fn()>(F);
+    impl<F: Fn()> Drop for WakeAtEnd<F> {
+        fn drop(&mut self) {
+            (self.0)();
+        }
+    }
     std::thread::Builder::new()
         .name("move".into())
         .spawn(move || {
+            let _wake = WakeAtEnd(wake);
             let made = motion::make(&Hemera::new(&base), &ask, |_| {}).and_then(|m| Shelf { dir: shelf }.keep(&kept_as, &ask, &m));
             let _ = tx.send(made);
         })
@@ -220,7 +229,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("spatipal-moves-test-{}", std::process::id()));
         let (ask, name, kind) = made(json!({"words": "a person waves", "name": "wave"}));
         // Nothing listens there.
-        let making = start("http://127.0.0.1:9", ask, name, kind, dir.clone());
+        let (woke, woken) = channel();
+        let making = start("http://127.0.0.1:9", ask, name, kind, dir.clone(), move || {
+            let _ = woke.send(());
+        });
         // Kept for the pal whose folder holds the shelf, and taken over nothing yet.
         assert_eq!((making.pal.as_path(), making.held_then.as_str(), making.forget, making.take), (std::env::temp_dir().as_path(), "", false, true));
         let since = Instant::now();
@@ -232,6 +244,8 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         };
         assert!(done.unwrap_err().contains("could not be reached"));
+        // The window's thread was woken for it.
+        woken.recv_timeout(std::time::Duration::from_secs(1)).expect("woken");
         assert!(!dir.join("wave.json").exists());
         assert!(begun("twirl", Kind::Move).contains("appearance, move twirl") && begun("twirl", Kind::Move).contains("Not ready yet"));
         assert!(begun("one_leg", Kind::Pose).contains("appearance, pose one_leg"));

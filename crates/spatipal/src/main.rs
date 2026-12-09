@@ -23,6 +23,7 @@ mod tools;
 mod ui;
 mod voice;
 mod warm;
+mod watch;
 
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
@@ -95,8 +96,8 @@ struct Pal {
     /// The pal it is -- Pixel, built in, or the one chosen -- and the pals installed.
     pack: pack::Pack,
     pals: Vec<String>,
-    /// When the pal's files were last looked at for a change.
-    pack_looked: Instant,
+    /// The folders of the pal's files and of the reminders, watched: a change wakes the window.
+    folders: watch::Folders,
     /// A move being made from words (`crate::moves`).
     /// Moves being made, each on a thread of its own, in the order asked.
     making: Vec<moves::Making>,
@@ -141,7 +142,13 @@ struct Pal {
     woken: std::fs::File,
     /// Where later starts in this room ask it for its window (`spatiand_app::instance`).
     listener: Option<instance::Listener>,
-    reminders_looked: Instant,
+    /// When the next reminder is due, in seconds since 1970, as the reminders were last read.
+    next_reminder: Option<u64>,
+    /// The reminders are to be read again: their folder changed, a turn ended, it started.
+    reminders_stale: bool,
+    /// When the window's thread was last to wake by itself, with nothing happening: it is drawn
+    /// again once that has come (a line that was shown for a while goes).
+    due_at: Option<Instant>,
     voices: Vec<String>,
     characters: Vec<String>,
     /// hemera's voices, as they come.
@@ -219,6 +226,9 @@ impl Pal {
         if self.window.is_some() {
             return;
         }
+        // The pal's files and the reminders as they are now.
+        self.look_at_pack();
+        self.reminders_stale = true;
         let window = self.app.open(&self.settings.name, WINDOW);
         self.window = Some(window);
         self.ready = false;
@@ -498,6 +508,8 @@ impl Pal {
             }
             Told::Held(what) => self.held = Some((what, Instant::now())),
             Told::Done(said) => {
+                // A turn may have set or cancelled one (the folder's change says so too).
+                self.reminders_stale = true;
                 let chat = std::mem::take(&mut a.chat);
                 self.answering = None;
                 self.conversation.touch();
@@ -621,6 +633,7 @@ impl Pal {
             }
             Want::Settings => {
                 self.ui.page = Page::Settings;
+                self.look_at_pack();
                 // As they are now: another machine may have changed them.
                 self.read_settings();
                 self.fetch_lists();
@@ -817,16 +830,20 @@ impl Pal {
         };
         store::set_private(self.pack.about.private);
         self.settings = self.pack.over(&self.saved);
-        self.pack_looked = Instant::now();
+        self.watch_folders();
+    }
+
+    /// Watch the folders whose changes matter: SpatiPal's own (the reminders) and the pal's.
+    fn watch_folders(&mut self) {
+        let mut folders = self.pack.watched_folders();
+        folders.push(store::folder());
+        self.folders.watch_only(folders);
     }
 
     /// The pal's files, edited (here, or on another machine): read again, and what changed told.
-    /// A pal that cannot be read now (a file half synchronised) stays as it was.
+    /// A pal that cannot be read now (a file half synchronised) stays as it was. Looked at when a
+    /// folder of theirs changes, and when the window or its settings open -- not on a timer.
     fn look_at_pack(&mut self) {
-        if self.pack_looked.elapsed() < Duration::from_secs(10) {
-            return;
-        }
-        self.pack_looked = Instant::now();
         if !self.pack.changed() {
             return;
         }
@@ -901,7 +918,8 @@ impl Pal {
                     return json!({"error": format!("its folder could not be made: {e}")});
                 }
                 let shelf = if kind == moves::Kind::Pose { p.pose_shelf() } else { p.shelf() };
-                let mut making = moves::start(&self.ai.hemera, ask, name.clone(), kind, shelf.dir);
+                let waker = self.waker.clone();
+                let mut making = moves::start(&self.ai.hemera, ask, name.clone(), kind, shelf.dir, move || waker.wake());
                 making.held_then = p.look.holding();
                 // A pose or move asked for after a pose still being made is what is wanted now: that
                 // pose is kept, not taken (2026-11-20: "Forget that, I don't want it. Do a little
@@ -1091,14 +1109,17 @@ impl Pal {
         });
     }
 
-    /// Reminders that are due: said, and shown on the room's card.
+    /// Reminders that are due: said, and shown on the room's card. **Read when there is reason
+    /// to**: the next one's time has come, or they may have changed -- their folder changed (one
+    /// set or cancelled, here or on another machine), a turn ended, it started. Read every ten
+    /// seconds before, for the life of the process.
     fn look_at_reminders(&mut self) {
-        if self.reminders_looked.elapsed() < Duration::from_secs(10) {
+        let now = store::now();
+        if !std::mem::take(&mut self.reminders_stale) && self.next_reminder.is_none_or(|due| due > now) {
             return;
         }
-        self.reminders_looked = Instant::now();
-        let now = store::now();
         // Marked said and saved first, under the reminders' lock: the brain may be setting one.
+        let mut next = None;
         let due = store::change_reminders(|all| {
             let mut due = Vec::new();
             for r in all.iter_mut().filter(|r| !r.done && r.due <= now) {
@@ -1107,8 +1128,10 @@ impl Pal {
                 let late = now - r.due > 600;
                 due.push(if late { format!("A reminder I could not give earlier: {}", r.text) } else { format!("Reminder: {}", r.text) });
             }
+            next = all.iter().filter(|r| !r.done).map(|r| r.due).min();
             due
         });
+        self.next_reminder = next;
         let due = match due {
             Ok(due) => due,
             Err(why) => {
@@ -1226,11 +1249,24 @@ impl Pal {
         // Its figure in the room, as chosen.
         self.tell_figure();
         loop {
-            let wait = if self.answering.is_some() { 33 } else { 250 };
-            for event in self.app.wait(Some(Duration::from_millis(wait)))? {
+            // **Woken by what happens**: the room, a word from the brain, the ears, the voice, a
+            // move made, a later start, a folder changed -- each wakes this thread (`Waker`) --
+            // or by the next moment something is due. Not every 250 ms (33 while answering), for
+            // the life of the process.
+            self.due_at = self.next_due();
+            let wait = self.due_at.map(|at| at.saturating_duration_since(Instant::now()));
+            for event in self.app.wait(wait)? {
                 if !self.handle(event) {
                     return Ok(());
                 }
+            }
+            // Woken by the time something was due: drawn again, for what has changed by it.
+            if self.due_at.is_some_and(|at| Instant::now() >= at) {
+                self.dirty = true;
+            }
+            if self.folders.changed() {
+                self.reminders_stale = true;
+                self.look_at_pack();
             }
             let mut drained = [0u8; 64];
             while (&self.woken).read(&mut drained).is_ok_and(|n| n > 0) {}
@@ -1286,7 +1322,6 @@ impl Pal {
                 self.warm(true);
             }
             self.look_at_reminders();
-            self.look_at_pack();
             self.look_at_moves();
             self.tend_pose();
             self.tend_mood();
@@ -1310,6 +1345,38 @@ fn so_far(a: Answering) -> (String, Said) {
         at: store::now(),
     };
     (a.chat, said)
+}
+
+impl Pal {
+    /// The next moment something is due that nothing else will wake the window for: models to
+    /// warm, the microphone to ask for again, a line shown for a while, the figure's smile or its
+    /// listening for more to end, the voice to fall quiet, a reminder, a pose held too long.
+    fn next_due(&self) -> Option<Instant> {
+        let now = Instant::now();
+        let after = |at: Instant, d: Duration| at + d;
+        let reminder = self.next_reminder.map(|due| now + Duration::from_secs(due.saturating_sub(store::now())));
+        let heard_out = self.finished_at.map(|at| self.voice.quiet_at().map_or(at, |q| q.max(at)));
+        let quiet = self.voice.quiet_at();
+        let open = self.ears.as_ref().and_then(|_| self.conversation.open_until(&self.voice));
+        let pose = self.stirred.filter(|_| self.pack.holds()).map(|at| after(at, pack::HELD_FOR));
+        [
+            self.warm_due,
+            self.listen_again,
+            self.trouble.as_ref().map(|(_, at)| after(*at, Duration::from_secs(8))),
+            self.held.as_ref().map(|(_, at)| after(*at, HELD_SHOWN)),
+            heard_out.map(|at| after(at, Duration::from_millis(1200))),
+            quiet,
+            quiet.map(|at| after(at, Duration::from_millis(350))),
+            open,
+            reminder,
+            pose,
+            self.ui.next_change(),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|at| *at > now)
+        .min()
+    }
 }
 
 /// Which of `chats` a turn goes on in (`Pal::chat_for_turn`), if any: `None` for a new one.
@@ -1492,6 +1559,8 @@ fn main() {
         let (woken, wake_end) = pipe();
         let waker = Waker(Arc::new(wake_end));
         let voice = Voice::start(Hemera::new(&ai.hemera), spoken_voice(&settings), settings.spoken);
+        let w = waker.clone();
+        voice.set_waker(move || w.wake());
         let (asks_tx, room_asks) = channel();
         let w = waker.clone();
         let room = Room { ask: asks_tx, wake: Arc::new(move || w.wake()) };
@@ -1512,7 +1581,10 @@ fn main() {
             settings,
             saved,
             pals: pack::folders(),
-            pack_looked: Instant::now(),
+            folders: {
+                let waker = waker.clone();
+                watch::Folders::new(move || waker.wake())
+            },
             making: Vec::new(),
             ai,
             chats: Vec::new(),
@@ -1539,7 +1611,9 @@ fn main() {
             waker,
             woken,
             listener,
-            reminders_looked: Instant::now() - Duration::from_secs(60),
+            next_reminder: None,
+            reminders_stale: true,
+            due_at: None,
             voices: Vec::new(),
             characters: store::characters(),
             lists,

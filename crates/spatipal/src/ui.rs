@@ -150,7 +150,13 @@ pub struct Window {
     copy: Button,
     copy_text: Option<String>,
     copied: Option<(std::time::Instant, String)>,
+    /// The heights of the open chat's messages as last measured, and what they were measured
+    /// for: the chat, how many messages, when it changed, and the width.
+    heights: (Heights, Vec<f32>),
 }
+
+/// What a chat's measured heights hold for: measured again when any of it changes.
+type Heights = (String, usize, u64, u32);
 
 impl Window {
     pub fn new() -> Window {
@@ -176,6 +182,7 @@ impl Window {
             held_shown: false,
             scroll: 0.0,
             tall: 0.0,
+            heights: Default::default(),
             talk: Rect::default(),
             lines: List::default(),
             editing: None,
@@ -320,33 +327,51 @@ impl Window {
         // The conversation, its foot at the field.
         self.talk = all;
         let width = (all.w - 40.0).min(1100.0);
-        let said: Vec<Said> = view.current.and_then(|i| view.chats.get(i)).map(|c| c.said.clone()).unwrap_or_default();
-        let mut blocks: Vec<Block> = said.iter().map(Block::of).collect();
+        // **The chat is lent, not copied, and measured once**: its messages' heights are kept
+        // until it changes, and a message is made into a block to draw only when it is in view.
+        // Copied and measured whole for every frame while an answer came (30 a second), a long
+        // chat cost more with every message.
+        let chat = view.current.and_then(|i| view.chats.get(i));
+        let said: &[Said] = chat.map(|c| c.said.as_slice()).unwrap_or(&[]);
+        let measured_for: Heights = chat.map(|c| (c.id.clone(), c.said.len(), c.updated, width.to_bits())).unwrap_or_default();
+        if self.heights.0 != measured_for || self.heights.1.len() != said.len() {
+            let heights = said.iter().map(|s| Block::of(s).height(p, gl, width)).collect();
+            self.heights = (measured_for, heights);
+        }
+        let mut heights = self.heights.1.clone();
         // The answer coming, in the chat it was asked in: another chat opened meanwhile is shown
         // as it is (Stop is still offered, whichever is open).
-        if let Some(a) = view.coming() {
-            blocks.push(Block {
-                mine: false,
-                text: if a.text.is_empty() && a.thinking.is_empty() { "\u{2026}".into() } else { shown(&a.text) },
-                thinking: a.thinking.clone(),
-                did: a.did.clone(),
-                model: if a.handed_over { a.model.clone() } else { String::new() },
-            });
+        let coming = view.coming().map(|a| Block {
+            mine: false,
+            text: if a.text.is_empty() && a.thinking.is_empty() { "\u{2026}".into() } else { shown(&a.text) },
+            thinking: a.thinking.clone(),
+            did: a.did.clone(),
+            model: if a.handed_over { a.model.clone() } else { String::new() },
+        });
+        if let Some(b) = &coming {
+            heights.push(b.height(p, gl, width));
         }
-        if blocks.is_empty() {
+        if heights.is_empty() {
             look::message(p, gl, all, &format!("Say \u{201C}{}\u{201D}, or type below.", view.settings.name), theme::ink_hint());
             self.tall = 0.0;
             return;
         }
-        let heights: Vec<f32> = blocks.iter().map(|b| b.height(p, gl, width)).collect();
-        let tall: f32 = heights.iter().sum::<f32>() + 18.0 * blocks.len() as f32;
+        let tall: f32 = heights.iter().sum::<f32>() + 18.0 * heights.len() as f32;
         self.tall = tall;
         self.scroll = self.scroll.clamp(0.0, (tall - all.h).max(0.0));
         p.clip(gl, all);
         let mut y = all.bottom() - tall + self.scroll;
         let mut answers = Vec::new();
-        for (block, h) in blocks.iter().zip(heights) {
+        for (i, h) in heights.iter().copied().enumerate() {
             if y + h >= all.y && y <= all.bottom() {
+                let made;
+                let block = match said.get(i) {
+                    Some(s) => {
+                        made = Block::of(s);
+                        &made
+                    }
+                    None => coming.as_ref().expect("the answer coming is the last"),
+                };
                 let bubble = block.draw(p, gl, Rect::new(all.x, y, all.w, h), width);
                 if !block.mine && !block.text.is_empty() && block.text != "\u{2026}" {
                     answers.push((bubble, block.text.clone()));
@@ -667,6 +692,14 @@ impl Window {
                 Some(Want::Keep(s))
             }
         }
+    }
+}
+
+impl Window {
+    /// When what is drawn changes by itself, with nothing happening: "Copied" going back to the
+    /// Copy button. The window is drawn again then.
+    pub fn next_change(&self) -> Option<std::time::Instant> {
+        self.copied.as_ref().map(|(at, _)| *at + std::time::Duration::from_secs(2))
     }
 }
 

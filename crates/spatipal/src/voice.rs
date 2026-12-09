@@ -57,6 +57,9 @@ enum Sound {
     /// this cut (its number) that is still on its way. Sent by [`Voice::hush`] itself, so that
     /// it is heard at once, whatever the sentences' thread is waiting on.
     Cut(u64),
+    /// Look again: the thinking tone was switched on. The player waits for what is sent to it
+    /// when it has nothing to play, rather than waking every 10 ms for the life of the process.
+    Wake,
 }
 
 /// How long after a described voice could not be made it is tried again.
@@ -112,6 +115,26 @@ struct Shared {
     making: Mutex<()>,
     /// The sentence being made now, to be called off by a hush ([`Voice::hush`]).
     saying: Mutex<Option<Cancel>>,
+    /// What wakes the window's thread when the voice starts or stops being heard, or has nothing
+    /// more waiting to be said: its Stop and its figure's state follow that, and nothing else
+    /// would wake it then.
+    wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+}
+
+impl Shared {
+    fn wake(&self) {
+        let wake = self.wake.lock().unwrap().clone();
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+
+    /// One sentence less waiting to be said: the window is woken when it was the last.
+    fn said_one(&self) {
+        if self.waiting.fetch_sub(1, Ordering::Relaxed) == 1 {
+            self.wake();
+        }
+    }
 }
 
 impl Voice {
@@ -136,6 +159,7 @@ impl Voice {
             said: Mutex::new(std::collections::VecDeque::new()),
             making: Mutex::new(()),
             saying: Mutex::new(None),
+            wake: Mutex::new(None),
         });
         let s = shared.clone();
         let to_player = sounds.clone();
@@ -221,6 +245,15 @@ impl Voice {
     /// A soft tone while the larger model thinks, when nothing is being said.
     pub fn set_thinking(&self, on: bool) {
         self.shared.thinking.store(on, Ordering::Relaxed);
+        if on {
+            let _ = self.sounds.send(Sound::Wake);
+        }
+    }
+
+    /// Have `wake` called when the voice starts or stops being heard, or has said all it was
+    /// asked to: the window's thread, which waits for something to happen.
+    pub fn set_waker(&self, wake: impl Fn() + Send + Sync + 'static) {
+        *self.shared.wake.lock().unwrap() = Some(Arc::new(wake));
     }
 
     pub fn set_spoken(&self, on: bool) {
@@ -294,6 +327,7 @@ impl Voice {
             said: Mutex::new(std::collections::VecDeque::new()),
             making: Mutex::new(()),
             saying: Mutex::new(None),
+            wake: Mutex::new(None),
         });
         Voice { lines, sounds, shared }
     }
@@ -327,7 +361,7 @@ fn speak(lines: Receiver<Line>, sounds: Sender<Sound>, shared: Arc<Shared>) {
         match line {
             Line::Say(text, cut) => {
                 if cut_since(cut) {
-                    shared.waiting.fetch_sub(1, Ordering::Relaxed);
+                    shared.said_one();
                     continue;
                 }
                 let asked = Instant::now();
@@ -338,7 +372,7 @@ fn speak(lines: Receiver<Line>, sounds: Sender<Sound>, shared: Arc<Shared>) {
                 let voice = one_voice(&shared, &hemera);
                 // Cut while it waited, or while its voice was being made: not begun.
                 if cut_since(cut) {
-                    shared.waiting.fetch_sub(1, Ordering::Relaxed);
+                    shared.said_one();
                     continue;
                 }
                 let said = spoken_form(&text);
@@ -375,7 +409,7 @@ fn speak(lines: Receiver<Line>, sounds: Sender<Sound>, shared: Arc<Shared>) {
                 if let Err(why) = result {
                     log::warn!("voice: {why}");
                 }
-                shared.waiting.fetch_sub(1, Ordering::Relaxed);
+                shared.said_one();
             }
         }
     }
@@ -488,7 +522,29 @@ fn play(heard: Receiver<Sound>, shared: Arc<Shared>) {
     // The last cut: what was made before it is not played.
     let mut cut_at = 0u64;
     loop {
-        match heard.recv_timeout(Duration::from_millis(10)) {
+        // **Waiting for nothing when there is nothing to do**: what is made and the cuts come as
+        // messages, and the thinking tone's switching on sends one (`Sound::Wake`). Only sound
+        // still to hand over, the tone's next notes, or a sentence that may run dry at
+        // `heard_by`, wants a look before the next message.
+        let now = Instant::now();
+        let thinking = shared.thinking.load(Ordering::Relaxed);
+        let next = if !waiting.is_empty() {
+            Some(Duration::from_millis(10))
+        } else if thinking {
+            // The next soft tone, once what is playing has been heard.
+            Some(next_tone.max(heard_by).saturating_duration_since(now))
+        } else if !all_came && !holding && now < heard_by {
+            Some(heard_by - now)
+        } else {
+            None
+        };
+        let got = match next {
+            Some(wait) => heard.recv_timeout(wait),
+            None => heard.recv().map_err(|_| std::sync::mpsc::RecvTimeoutError::Disconnected),
+        };
+        let was_heard = now < heard_by;
+        match got {
+            Ok(Sound::Wake) => {}
             Ok(Sound::Begin(_, n) | Sound::Pcm(_, n) | Sound::End(n)) if n < cut_at => {}
             Ok(Sound::Begin(seconds, _)) => {
                 (expected, came, first_came, all_came) = (seconds, 0.0, None, false);
@@ -519,6 +575,7 @@ fn play(heard: Receiver<Sound>, shared: Arc<Shared>) {
                 holding = true;
                 all_came = true;
                 shared.quiet_at.store(heard_by.saturating_duration_since(shared.epoch).as_millis() as u64, Ordering::Relaxed);
+                shared.wake();
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
@@ -555,6 +612,11 @@ fn play(heard: Receiver<Sound>, shared: Arc<Shared>) {
         if heard_by > shared.epoch {
             let at = heard_by + Duration::from_secs_f32(seconds_of(waiting.len()));
             shared.quiet_at.store(at.saturating_duration_since(shared.epoch).as_millis() as u64, Ordering::Relaxed);
+        }
+        // Begun to be heard after a silence: the window shows it speaking (it is woken again
+        // for its end by the time it knows, `quiet_at`).
+        if !was_heard && Instant::now() < heard_by && !shared.thinking.load(Ordering::Relaxed) {
+            shared.wake();
         }
         if waiting.is_empty() && shared.thinking.load(Ordering::Relaxed) && shared.waiting.load(Ordering::Relaxed) == 0 && now >= next_tone && now >= heard_by {
             let tone = thinking_tone();
