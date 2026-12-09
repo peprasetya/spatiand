@@ -90,6 +90,8 @@ pub(crate) struct Window {
     next_key: u32,
     /// A frame callback is outstanding, so another need not be asked for.
     frame_asked: bool,
+    /// The title the compositor was last told, so that it is told only another.
+    title: String,
 }
 
 pub(crate) struct Wire {
@@ -192,6 +194,114 @@ mod assist_key_tests {
         std::env::set_var("SPATIAND_ASSIST_KEY", "");
         assert_eq!(super::take_assist_key(), None);
         assert_eq!(std::env::var_os("SPATIAND_ASSIST_KEY"), None, "an empty one goes too");
+    }
+}
+
+/// The most bytes a string in a request may have. A Wayland message is 4096 bytes at most, the
+/// room's server reading into a buffer of that size and this side writing from one: a request
+/// with a longer string is not sent short, it ends the connection -- and with it the application
+/// and every window of it (a program's window title of 5000 bytes closed every tab of
+/// SpatiQuill). Under that by the rest of the longest request a string is in.
+pub(crate) const STRING_MOST: usize = 4000;
+
+/// The most bytes of a window's title, or an application's name, that are sent: more than any
+/// bar shows.
+const TITLE_MOST: usize = 1024;
+
+/// `text`, or as much of its beginning as is `most` bytes, ending between two characters.
+fn cut(text: &str, most: usize) -> &str {
+    if text.len() <= most {
+        return text;
+    }
+    let mut end = most;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// Whether a string that means nothing cut short (a message's JSON, a form's name) can be sent
+/// at all; said in the log when it cannot, as `what`.
+pub(crate) fn fits(what: &str, text: &str) -> bool {
+    if text.len() > STRING_MOST {
+        log::warn!("{what} of {} bytes is more than a request to the room can hold ({STRING_MOST}): not sent", text.len());
+        return false;
+    }
+    true
+}
+
+#[cfg(test)]
+mod string_tests {
+    use super::*;
+
+    #[test]
+    fn a_title_is_cut_between_characters() {
+        assert_eq!(cut("vim", 1024), "vim");
+        assert_eq!(cut(&"a".repeat(5000), TITLE_MOST).len(), 1024);
+        // Three bytes each: 1024 is in the middle of the 342nd.
+        let long = "\u{65e5}".repeat(2000);
+        let short = cut(&long, TITLE_MOST);
+        assert_eq!(short.len(), 1023);
+        assert!(long.starts_with(short));
+        assert_eq!(cut("\u{1f600}", 2), "");
+    }
+
+    #[test]
+    fn what_cannot_be_cut_is_sent_whole_or_not_at_all() {
+        assert!(fits("a message", &"x".repeat(STRING_MOST)));
+        assert!(!fits("a message", &"x".repeat(STRING_MOST + 1)));
+        // The longest request a string is in, with all that is sent beside it, is a message
+        // the room can read: its header, a serial, the string's length, the string and its end.
+        assert!(8 + 4 + 4 + (STRING_MOST + 1).next_multiple_of(4) <= 4096);
+    }
+
+    /// The requests as they are written to the room: the one with the longest string let
+    /// through is a message a room reads (4096 bytes at most; wayland-backend's server, which
+    /// is smithay's, drops a client that sends more), and one with a program's 5000 is not --
+    /// which this side writes all the same, so it is this side that must not.
+    #[test]
+    fn the_longest_string_let_through_makes_a_message_the_room_reads() {
+        use wayland_client::protocol::wl_registry;
+        struct Nobody;
+        impl Dispatch<wl_registry::WlRegistry, ()> for Nobody {
+            fn event(_: &mut Self, _: &wl_registry::WlRegistry, _: wl_registry::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+        }
+        impl Dispatch<wl_data_device_manager::WlDataDeviceManager, ()> for Nobody {
+            fn event(_: &mut Self, _: &wl_data_device_manager::WlDataDeviceManager, _: wl_data_device_manager::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+        }
+        impl Dispatch<wl_data_source::WlDataSource, ()> for Nobody {
+            fn event(_: &mut Self, _: &wl_data_source::WlDataSource, _: wl_data_source::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+        }
+        // The size of the largest message written for a request with a string of `bytes`
+        // (`wl_data_source.offer`; `set_title` is the same on the wire).
+        let largest = |bytes: usize| -> usize {
+            let (ours, room) = UnixStream::pair().unwrap();
+            let connection = Connection::from_socket(ours).unwrap();
+            let queue = connection.new_event_queue::<Nobody>();
+            let handle = queue.handle();
+            let registry = connection.display().get_registry(&handle, ());
+            let manager: wl_data_device_manager::WlDataDeviceManager = registry.bind(1, 1, &handle, ());
+            let source = manager.create_data_source(&handle, ());
+            source.offer("x".repeat(bytes));
+            connection.flush().unwrap();
+            // All that was written, which is there to read by now: the socket is a pair's.
+            room.set_nonblocking(true).unwrap();
+            let (mut written, mut buffer) = (Vec::new(), [0u8; 8192]);
+            while let Ok(n @ 1..) = std::io::Read::read(&mut &room, &mut buffer) {
+                written.extend_from_slice(&buffer[..n]);
+            }
+            // Each message: the object, then its size in the upper half of the next word.
+            let (mut at, mut most) = (0, 0);
+            while at + 8 <= written.len() {
+                let size = (u32::from_ne_bytes(written[at + 4..at + 8].try_into().unwrap()) >> 16) as usize;
+                most = most.max(size);
+                at += size.max(8);
+            }
+            most
+        };
+        assert_eq!(largest(100), 8 + 4 + 104);
+        assert!(largest(STRING_MOST) <= 4096);
+        assert!(largest(5000) > 4096);
     }
 }
 
@@ -311,8 +421,9 @@ impl Wire {
         let surface = self.compositor.create_surface(&self.handle, ());
         let xdg = self.shell.get_xdg_surface(&surface, &self.handle, id);
         let toplevel = xdg.get_toplevel(&self.handle, id);
-        toplevel.set_app_id(app_id.to_string());
-        toplevel.set_title(title.to_string());
+        let title = cut(title, TITLE_MOST).to_string();
+        toplevel.set_app_id(cut(app_id, TITLE_MOST).to_string());
+        toplevel.set_title(title.clone());
         let decoration = self.decorations.as_ref().map(|decorations| {
             let decoration = decorations.get_toplevel_decoration(&toplevel, &self.handle, ());
             decoration.set_mode(zxdg_toplevel_decoration_v1::Mode::ServerSide);
@@ -348,6 +459,7 @@ impl Wire {
                 foreign: HashMap::new(),
                 next_key: 0,
                 frame_asked: false,
+                title,
             },
         );
         // A room that can ask a window what it shows (`describe`, since 9) can only ask one
@@ -399,7 +511,11 @@ impl Wire {
     }
 
     pub(crate) fn set_title(&mut self, id: WindowId, title: &str) {
-        if let Some(window) = self.windows.get(&id) {
+        // Cut to what a request can hold and a bar could show, and said only when it has
+        // changed: an application may set it with every picture it draws.
+        let title = cut(title, TITLE_MOST);
+        if let Some(window) = self.windows.get_mut(&id).filter(|w| w.title != title) {
+            window.title = title.to_string();
             window.toplevel.set_title(title.to_string());
         }
     }
@@ -497,7 +613,7 @@ impl Wire {
     pub(crate) fn set_sound_key(&mut self, id: WindowId, key: &str) {
         if let Some(xr) = self.xr_of(id) {
             // Not to a room older than this request: it would end the connection.
-            if xr.version() >= 8 {
+            if xr.version() >= 8 && fits("a sound key", key) {
                 xr.set_sound_key(key.to_string());
             }
         }
@@ -607,7 +723,7 @@ impl Wire {
     }
 
     pub(crate) fn embed_send(&mut self, embed: crate::EmbedId, message: &str) {
-        if let Some(e) = self.embeds.get(&embed) {
+        if let Some(e) = self.embeds.get(&embed).filter(|_| fits("a message to an embedded window", message)) {
             e.object.send(message.to_string());
         }
     }
@@ -627,6 +743,9 @@ impl Wire {
     /// Say something to the window this one is the inside of.
     pub(crate) fn post_to_host(&mut self, window: WindowId, message: &str) {
         if self.xr.as_ref().is_none_or(|xr| xr.version() < 13) {
+            return;
+        }
+        if !fits("a message to the window around this one", message) {
             return;
         }
         if let Some(xr) = self.xr_of(window) {
@@ -847,7 +966,7 @@ impl Wire {
         }
         let data = std::sync::Arc::new(data);
         let source = manager.create_data_source(&self.handle, data.clone());
-        for (form, _) in &data.forms {
+        for (form, _) in data.forms.iter().filter(|(form, _)| fits("a dragged form's name", form)) {
             source.offer(form.clone());
         }
         if source.version() >= 3 {
@@ -892,6 +1011,8 @@ impl Wire {
     pub(crate) fn accept_drag(&mut self, form: Option<&str>, moving: bool) {
         let Some(over) = self.over.as_ref() else { return };
         let Some(offer) = over.offer.as_ref() else { return };
+        // A form whose name is too long to say back is not taken.
+        let form = form.filter(|form| fits("a dragged form's name", form));
         offer.accept(over.serial, form.map(str::to_string));
         if offer.version() >= 3 {
             use wl_data_device_manager::DndAction;
@@ -911,6 +1032,9 @@ impl Wire {
             }
         }
         let Some(offer) = self.over.as_ref().and_then(|o| o.offer.as_ref()) else { return DropRead::Nothing };
+        if !fits("a dragged form's name", form) {
+            return DropRead::Nothing;
+        }
         let mut fds = [0i32; 2];
         if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
             return DropRead::Nothing;
@@ -1067,7 +1191,7 @@ impl Wire {
 
     /// Ask the room: the answer is read from the returned end.
     pub(crate) fn assist_ask(&mut self, json: &str) -> Option<std::os::fd::OwnedFd> {
-        let assist = self.assist.as_ref()?;
+        let assist = self.assist.as_ref().filter(|_| fits("a question to the room", json))?;
         let (read, write) = pipe()?;
         assist.ask(json.to_string(), std::os::fd::AsFd::as_fd(&write));
         Some(read)
@@ -1076,7 +1200,7 @@ impl Wire {
     /// Ask the room what only it can ask the system (`spatiand_xr_v1.ask_system`): the answer
     /// is read from the returned end. None from a room too old to be asked.
     pub(crate) fn ask_system(&mut self, json: &str) -> Option<std::os::fd::OwnedFd> {
-        let xr = self.xr.as_ref().filter(|xr| xr.version() >= 11)?;
+        let xr = self.xr.as_ref().filter(|xr| xr.version() >= 11 && fits("a question to the room", json))?;
         let (read, write) = pipe()?;
         xr.ask_system(json.to_string(), std::os::fd::AsFd::as_fd(&write));
         Some(read)

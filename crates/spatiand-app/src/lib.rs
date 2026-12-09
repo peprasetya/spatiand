@@ -542,6 +542,11 @@ impl App {
     /// JSON, is sent on `reply` when it comes, from a thread of its own; an error is
     /// `{"error": "..."}`. The question goes when the application next waits or draws.
     pub fn room_ask(&mut self, json: &str, reply: std::sync::mpsc::Sender<String>) {
+        // Too long for a request: said, rather than sent and the room lost by it.
+        if json.len() > wire::STRING_MOST {
+            let _ = reply.send("{\"error\":\"that is too long to ask the room\"}".into());
+            return;
+        }
         let Some(read) = self.wire.assist_ask(json) else {
             let _ = reply.send("{\"error\":\"this is not the room's assistant\"}".into());
             return;
@@ -667,6 +672,11 @@ impl App {
     /// object, `{"do": ...}`; the answer is JSON, `{"error": "..."}` where the room cannot or
     /// will not, waited for as long as `wait` at most.
     pub fn ask_system(&mut self, json: &str, wait: std::time::Duration) -> Result<String, String> {
+        // Too long for a request (a link of four thousand bytes): said, rather than sent and the
+        // room lost by it.
+        if json.len() > wire::STRING_MOST {
+            return Err("That is too long to ask the room.".into());
+        }
         let read = self.wire.ask_system(json).ok_or("This room cannot be asked that.")?;
         let _ = self.queue.flush();
         use std::os::fd::AsRawFd;
