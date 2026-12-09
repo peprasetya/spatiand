@@ -247,12 +247,37 @@ pub fn run_held(held: &Held, room: &Room) -> Done {
     run_as(&held.call, room, true, Guard::default())
 }
 
+/// What a call whose arguments will not do is answered: the model is to call it again. **Never
+/// done with stand-ins** -- arguments cut off by the answer's length were read as none, and
+/// typing typed nothing and said "typed", a click clicked the middle of the window, a scroll went
+/// a page down, and a window's number written as text acted on the window looked at instead.
+fn unreadable(why: &str) -> Done {
+    done(format!("That did not work: {why}; call it again"), None)
+}
+
+/// A number given as a number or as text ("0.3", "5"), as models write them.
+fn number(v: &Value) -> Option<f64> {
+    v.as_f64().or_else(|| v.as_str()?.trim().parse().ok()).filter(|n: &f64| n.is_finite())
+}
+
 fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
-    let args: Value = serde_json::from_str(&call.arguments).unwrap_or_else(|_| json!({}));
+    let args: Value = match serde_json::from_str::<Value>(&call.arguments) {
+        Ok(args) if args.is_object() => args,
+        _ => return unreadable("the call's arguments were not readable"),
+    };
     let get = |k: &str| args.get(k).cloned().unwrap_or(Value::Null);
+    // A place on the window, if it was given as one: a fraction from 0 to 1.
+    let place = |k: &str| number(args.get(k)?).filter(|n| (0.0..=1.0).contains(n));
+    let given = |k: &str| !args.get(k).unwrap_or(&Value::Null).is_null();
     // The window acted on: the one named, or the one the room would choose -- the wearer's, never
     // this chat's own -- asked once and used for every step of the call.
-    let named = args.get("window").and_then(Value::as_u64);
+    let named = match args.get("window").filter(|w| !w.is_null()) {
+        None => None,
+        Some(w) => match number(w).filter(|n| *n >= 0.0 && n.fract() == 0.0) {
+            Some(n) => Some(n as u64),
+            None => return unreadable("window is a window's number, from the list of windows"),
+        },
+    };
     let resolved = std::cell::OnceCell::new();
     let window = || *resolved.get_or_init(|| named.or_else(|| room.ask(json!({"do": "target"})).get("window").and_then(Value::as_u64)));
     let with_window = |mut what: Value| {
@@ -370,29 +395,43 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
             }
         }
         "click" => {
+            let (Some(x), Some(y)) = (place("x"), place("y")) else { return unreadable("click needs x and y, each a fraction of the window from 0 to 1") };
             let button = get("button").as_str().unwrap_or("left").to_string();
-            let what = with_window(json!({"do": "click", "x": get("x"), "y": get("y"), "button": button, "count": get("count").as_u64().unwrap_or(1)}));
+            let what = with_window(json!({"do": "click", "x": x, "y": y, "button": button, "count": get("count").as_u64().unwrap_or(1)}));
             answer_of(room.ask(what), if button == "right" { "right-clicked".into() } else { "clicked".into() })
         }
         "scroll" => {
             // A page is most of the window's height; the room scrolls in pixels.
+            let direction = get("direction").as_str().map(|d| d.trim().to_lowercase()).unwrap_or_default();
+            if !matches!(direction.as_str(), "up" | "down" | "left" | "right") {
+                return unreadable("scroll needs a direction: up, down, left or right");
+            }
+            if (given("x") && place("x").is_none()) || (given("y") && place("y").is_none()) {
+                return unreadable("x and y are each a fraction of the window from 0 to 1");
+            }
             let size = window_size(room, window());
-            let pages = get("pages").as_f64().unwrap_or(1.0).clamp(0.1, 20.0);
-            let (dx, dy) = match get("direction").as_str().unwrap_or("down") {
+            let pages = number(&get("pages")).unwrap_or(1.0).clamp(0.1, 20.0);
+            let (dx, dy) = match direction.as_str() {
                 "up" => (0.0, -pages * size.1 * 0.8),
                 "left" => (-pages * size.0 * 0.8, 0.0),
                 "right" => (pages * size.0 * 0.8, 0.0),
                 _ => (0.0, pages * size.1 * 0.8),
             };
-            let what = with_window(json!({"do": "scroll", "x": get("x").as_f64().unwrap_or(0.5), "y": get("y").as_f64().unwrap_or(0.5), "dx": dx, "dy": dy}));
+            let what = with_window(json!({"do": "scroll", "x": place("x").unwrap_or(0.5), "y": place("y").unwrap_or(0.5), "dx": dx, "dy": dy}));
             answer_of(room.ask(what), "scrolled".into())
         }
         "drag" => {
-            let what = with_window(json!({"do": "drag", "x": get("x"), "y": get("y"), "to_x": get("to_x"), "to_y": get("to_y")}));
+            let (Some(x), Some(y), Some(to_x), Some(to_y)) = (place("x"), place("y"), place("to_x"), place("to_y")) else {
+                return unreadable("drag needs x, y, to_x and to_y, each a fraction of the window from 0 to 1");
+            };
+            let what = with_window(json!({"do": "drag", "x": x, "y": y, "to_x": to_x, "to_y": to_y}));
             answer_of(room.ask(what), "dragged".into())
         }
         "type_text" => {
             let text = get("text").as_str().unwrap_or_default().to_string();
+            if text.is_empty() {
+                return unreadable("there is no text to type");
+            }
             // A line's end typed is Enter pressed (the room types '\n' as Enter): in a terminal it
             // runs what was typed, so it waits for the wearer's yes as Enter does.
             // What is typed is in the words held: a command typed into a terminal is not on screen
@@ -481,15 +520,21 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
     }
 }
 
+/// How far ahead a reminder may be: about ten years. Further, and it was kept for ever and named
+/// a day in 1969 (`in_minutes: 1e18` overflowed the clock's own count) -- it is asked again.
+const FURTHEST: u64 = 10 * 366 * 24 * 3600;
+
 /// When a reminder is due: in a number of minutes, or at a time. Minutes of 0 or less beside a
-/// time are the model filling in both: the time is meant.
+/// time are the model filling in both: the time is meant. None for no time, or one further
+/// ahead than [`FURTHEST`].
 fn due(in_minutes: Option<f64>, at: Option<&str>, now: u64) -> Option<u64> {
-    match (in_minutes, at) {
-        (Some(m), _) if m > 0.0 => Some(now.saturating_add((m * 60.0) as u64)),
+    let due = match (in_minutes, at) {
+        (Some(m), _) if m > 0.0 => (m * 60.0 <= FURTHEST as f64).then(|| now + (m * 60.0) as u64),
         (_, Some(at)) => crate::time::parse_local(at, now),
         (Some(_), None) => Some(now),
         (None, None) => None,
-    }
+    };
+    due.filter(|due| due.saturating_sub(now) <= FURTHEST)
 }
 
 /// A window by the name the wearer knows it by: its application and title.
@@ -642,8 +687,12 @@ mod tests {
     fn a_reminder_is_due_when_it_was_asked_for() {
         let now = 1_000_000;
         assert_eq!(due(Some(10.0), None, now), Some(now + 600));
-        // Huge minutes: as late as can be, not an overflow.
-        assert_eq!(due(Some(1e300), None, now), Some(u64::MAX));
+        // More than about ten years ahead: asked again, not kept for ever and named in 1969.
+        assert_eq!(due(Some(1e300), None, now), None);
+        assert_eq!(due(Some(1e18), None, now), None);
+        assert_eq!(due(Some(f64::INFINITY), None, now), None);
+        assert_eq!(due(Some(9.0 * 365.0 * 24.0 * 60.0), None, now), Some(now + 9 * 365 * 24 * 3600));
+        assert_eq!(due(None, Some("9999-01-01 08:00"), now), None);
         // in_minutes 0 beside a time: the time.
         assert_eq!(due(Some(0.0), Some("20:00"), now), crate::time::parse_local("20:00", now));
         assert_eq!(due(Some(0.0), None, now), Some(now));
@@ -694,6 +743,48 @@ mod tests {
         // Typed without a line's end, it is typed.
         assert!(run(&call("type_text", json!({"text": "ls"})), &terminal).held.is_none());
         assert_eq!(typed.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_call_whose_arguments_will_not_do_is_refused_not_guessed() {
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let a = asked.clone();
+        let page = room(move |what| match what["do"].as_str() {
+            Some("target") => json!({"window": 3}),
+            Some("windows") => json!({"windows": [{"window": 3, "app": "spatimesh", "focused": true}, {"window": 5, "app": "spatimesh"}]}),
+            _ => {
+                a.lock().unwrap().push(what.clone());
+                json!({"done": "ok"})
+            }
+        });
+        let raw = |name: &str, arguments: &str| ToolCall { id: "1".into(), name: name.into(), arguments: arguments.into() };
+        for c in [
+            // Cut off by the answer's length.
+            raw("type_text", r#"{"text": "Dear Sir, I am wri"#),
+            raw("click", "[0.3, 0.4]"),
+            raw("click", "null"),
+            call("click", json!({})),
+            call("click", json!({"x": 0.3})),
+            call("click", json!({"x": "left", "y": 0.5})),
+            call("click", json!({"x": 1.5, "y": 0.5})),
+            call("drag", json!({"x": 0.1, "y": 0.1})),
+            call("scroll", json!({})),
+            call("scroll", json!({"direction": "down", "x": 7})),
+            call("type_text", json!({"text": ""})),
+            call("type_text", json!({})),
+            call("click", json!({"x": 0.5, "y": 0.5, "window": "the page"})),
+            call("press_keys", json!({"keys": "down", "window": 2.5})),
+        ] {
+            let done = run(&c, &page);
+            assert!(done.content.starts_with("That did not work") && done.content.ends_with("call it again"), "{}({}): {}", c.name, c.arguments, done.content);
+            assert!(done.did.is_none());
+        }
+        assert!(asked.lock().unwrap().is_empty(), "nothing was done");
+        // As models write them: numbers as text, a window's number as text.
+        assert!(run(&call("click", json!({"x": "0.3", "y": 0.4, "window": "5"})), &page).did.is_some());
+        assert_eq!(asked.lock().unwrap()[0], json!({"do": "click", "x": 0.3, "y": 0.4, "button": "left", "count": 1, "window": 5}));
+        assert!(run(&call("scroll", json!({"direction": "Up", "window": null})), &page).did.is_some());
+        assert_eq!(asked.lock().unwrap()[1]["window"], 3);
     }
 
     #[test]

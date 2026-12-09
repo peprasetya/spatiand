@@ -115,9 +115,18 @@ fn request(ask: &Ask) -> Value {
     request
 }
 
+/// How many tool calls one answer may make, by the index the server gives each: a larger index
+/// is not a call (`"index": 4000000000` would have been as many calls made, and the memory
+/// for them).
+const MOST_CALLS: usize = 64;
+
 /// The answer read as it is written, piece by piece, until hemera says it is done, `heard` stops
 /// it, or it is `called_off` -- which shuts its connection, so that reading breaks off or ends:
 /// what had come by then is the answer, `cut`.
+///
+/// **An answer that simply stops is not whole**: with neither `[DONE]` nor a reason it finished,
+/// the server went in the middle (hemera died, its connection closed cleanly), and the half
+/// sentence was kept as the answer with no trouble said, and tool calls half written were run.
 fn read(reply: Box<dyn std::io::Read + Send + Sync>, mut heard: impl FnMut(&Piece) -> bool, called_off: &dyn Fn() -> bool) -> Result<Answer, String> {
     let mut answer = Answer::default();
     let mut calls: Vec<ToolCall> = Vec::new();
@@ -127,6 +136,7 @@ fn read(reply: Box<dyn std::io::Read + Send + Sync>, mut heard: impl FnMut(&Piec
         Ok(answer)
     };
     let mut done = false;
+    let mut finished = false;
     for line in BufReader::new(reply).lines() {
         let line = match line {
             Ok(line) => line,
@@ -142,6 +152,7 @@ fn read(reply: Box<dyn std::io::Read + Send + Sync>, mut heard: impl FnMut(&Piec
         if let Some(error) = event.get("error") {
             return Err(error.as_str().map(str::to_string).unwrap_or_else(|| error.to_string()));
         }
+        finished |= event.pointer("/choices/0/finish_reason").is_some_and(|r| !r.is_null());
         let Some(delta) = event.pointer("/choices/0/delta") else { continue };
         let mut pieces = Vec::new();
         if let Some(t) = delta.get("reasoning_content").and_then(Value::as_str).filter(|t| !t.is_empty()) {
@@ -153,7 +164,11 @@ fn read(reply: Box<dyn std::io::Read + Send + Sync>, mut heard: impl FnMut(&Piec
             pieces.push(Piece::Text(t.to_string()));
         }
         for call in delta.get("tool_calls").and_then(Value::as_array).into_iter().flatten() {
-            let index = call.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let index = call.get("index").and_then(Value::as_u64).unwrap_or(0);
+            if index >= MOST_CALLS as u64 {
+                continue;
+            }
+            let index = index as usize;
             while calls.len() <= index {
                 calls.push(ToolCall::default());
             }
@@ -178,6 +193,9 @@ fn read(reply: Box<dyn std::io::Read + Send + Sync>, mut heard: impl FnMut(&Piec
     // Its connection shut by calling it off, the answer can end as if the server had ended it.
     if !done && called_off() {
         return cut(answer, calls);
+    }
+    if !done && !finished {
+        return Err("hemera's answer broke off before its end".to_string());
     }
     // A model that wrote its tool call as text, `<tool_call>{...}</tool_call>`, as small ones
     // sometimes do, meant it all the same.
@@ -311,6 +329,38 @@ mod tests {
         assert!(answer.cut, "called off is cut, as a stop between pieces is");
         assert_eq!(answer.text, "Hello, ", "what had come by then is kept");
         assert_eq!(told.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), "hung up", "hemera's end saw its connection close");
+    }
+
+    /// What `events` read as an answer, as a server would send them, `[DONE]` or not after.
+    fn read_events(events: &[Value], done: bool) -> Result<Answer, String> {
+        let mut body: String = events.iter().map(|e| format!("data: {e}\n\n")).collect();
+        if done {
+            body.push_str("data: [DONE]\n\n");
+        }
+        read(Box::new(std::io::Cursor::new(body.into_bytes())), |_| true, &|| false)
+    }
+
+    #[test]
+    fn an_answer_that_breaks_off_is_trouble_not_an_answer() {
+        let half = [json!({"choices": [{"delta": {"content": "The capital of"}}]}), json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c", "function": {"name": "type_text", "arguments": "{\"text\": \"rm"}}]}}]})];
+        assert!(read_events(&half, false).unwrap_err().contains("broke off"));
+        // Ended by [DONE], or by a reason it finished: whole.
+        assert_eq!(read_events(&half[..1], true).unwrap().text, "The capital of");
+        let finished = [half[0].clone(), json!({"choices": [{"delta": {}, "finish_reason": "stop"}]})];
+        assert_eq!(read_events(&finished, false).unwrap().text, "The capital of");
+        // A finish_reason of null, as every piece before the last carries, is not the end.
+        let going = [json!({"choices": [{"delta": {"content": "Hi"}, "finish_reason": null}]})];
+        assert!(read_events(&going, false).is_err());
+    }
+
+    #[test]
+    fn a_call_s_index_out_of_reason_is_not_a_call() {
+        let events = [
+            json!({"choices": [{"delta": {"tool_calls": [{"index": 4000000000u64, "id": "x", "function": {"name": "recentre", "arguments": "{}"}}]}}]}),
+            json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c", "function": {"name": "list_apps", "arguments": "{}"}}]}}]}),
+        ];
+        let answer = read_events(&events, true).unwrap();
+        assert_eq!(answer.calls.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["list_apps"]);
     }
 
     #[test]

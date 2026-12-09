@@ -390,18 +390,8 @@ impl Pal {
     fn cut_answer(&mut self) {
         self.brain.stop();
         let Some(a) = self.answering.take() else { return };
-        let said = Said {
-            role: "assistant".into(),
-            text: a.text,
-            thinking: a.thinking,
-            did: a.did,
-            // Cut: what it did is told with its words, as a note (`brain::conversation`).
-            calls: Vec::new(),
-            model: if a.handed_over { a.model } else { String::new() },
-            at: store::now(),
-        };
-        let a = Answering { chat: a.chat, ..Default::default() };
-        self.keep_answer(&a.chat, said);
+        let (chat, said) = so_far(a);
+        self.keep_answer(&chat, said);
     }
 
     /// An answer, into the chat it was asked in -- by its id, whichever chat is open now. A chat
@@ -494,8 +484,15 @@ impl Pal {
                 a.handed_over = true;
                 a.model = model;
             }
+            // **What it had done is kept**, as a cut answer's is: a turn that failed midway --
+            // hemera restarted, its stream broken -- after opening SpatiQuill and typing into it
+            // left only the question in the chat, which went with the next one as unanswered,
+            // and the model opened and typed again.
             Told::Trouble(why) => {
-                self.answering = None;
+                if let Some(a) = self.answering.take() {
+                    let (chat, said) = so_far(a);
+                    self.keep_answer(&chat, said);
+                }
                 self.say_trouble(&why);
             }
             Told::Held(what) => self.held = Some((what, Instant::now())),
@@ -1302,6 +1299,23 @@ impl Pal {
     }
 }
 
+/// An answer that ended before its end -- cut, or failed -- as it is kept: what it said and what
+/// it did, by the chat it was asked in. Its calls are not kept (what it did is told with its words,
+/// as a note: `brain::conversation`); nothing said and nothing done is not kept at all
+/// (`Pal::keep_answer`).
+fn so_far(a: Answering) -> (String, Said) {
+    let said = Said {
+        role: "assistant".into(),
+        text: a.text,
+        thinking: a.thinking,
+        did: a.did,
+        calls: Vec::new(),
+        model: if a.handed_over { a.model } else { String::new() },
+        at: store::now(),
+    };
+    (a.chat, said)
+}
+
 /// Which of `chats` a turn goes on in (`Pal::chat_for_turn`), if any: `None` for a new one.
 fn chat_to_go_on(chats: &[Chat], open: Option<usize>, spoken: Option<bool>, continue_hours: u32, now: u64) -> Option<usize> {
     let hours = continue_hours as u64 * 3600;
@@ -1386,6 +1400,15 @@ mod tests {
         assert_eq!((ids(&chats), current), (vec!["c".to_string(), "b".to_string()], None));
         let (chats, current) = chats_read_again(held, vec![kept("c")], None);
         assert_eq!((ids(&chats), current), (vec!["c".to_string()], None));
+    }
+
+    #[test]
+    fn an_answer_that_failed_midway_keeps_what_it_did() {
+        let a = Answering { turn: 4, chat: "c".into(), text: "Opening it".into(), did: vec!["opened SpatiQuill".into(), "typed".into()], ..Default::default() };
+        let (chat, said) = so_far(a);
+        assert_eq!((chat.as_str(), said.role.as_str(), said.text.as_str()), ("c", "assistant", "Opening it"));
+        assert_eq!(said.did, ["opened SpatiQuill", "typed"]);
+        assert!(said.calls.is_empty(), "what it did goes back as a note with its words");
     }
 
     #[test]
