@@ -423,6 +423,9 @@ struct Shared {
     pictured: bool,
     /// Its sound has been found gone, and the wall took the time over from what was heard last.
     deaf: AtomicBool,
+    /// A film of sound alone whose track cannot be decoded: over, failed (`cannot_be_heard`).
+    /// Forgotten at a seek, which another track chosen comes with.
+    soundless: AtomicBool,
 }
 
 impl Shared {
@@ -904,6 +907,7 @@ impl Player {
                 failed: Mutex::new(None),
                 pictured: video_stream.is_some_and(|index| (*streams[index]).disposition & ffi::AV_DISPOSITION_ATTACHED_PIC as c_int == 0),
                 deaf: AtomicBool::new(false),
+                soundless: AtomicBool::new(false),
             });
 
             let mut threads = Vec::new();
@@ -1193,6 +1197,10 @@ impl Player {
     /// The film has been played to its end.
     pub fn ended(&self) -> bool {
         let shared = &self.shared;
+        // Sound alone, and it cannot be decoded: nothing to play. [`Player::failed`] says why.
+        if shared.soundless.load(Ordering::Relaxed) {
+            return true;
+        }
         // Nothing to see and nothing heard: the wall keeps the time, and the film is over when
         // that reaches its end. Ended when the reader had read it all -- which, the sound having
         // nowhere to go, took no time at all -- a song whose output went played to its end at
@@ -1433,6 +1441,7 @@ fn start_afresh(shared: &Shared, video: bool) {
     }
     shared.read_out.store(false, Ordering::Relaxed);
     *shared.failed.lock().unwrap() = None;
+    shared.soundless.store(false, Ordering::Relaxed);
     shared.video_out.store(!video, Ordering::Relaxed);
     shared.audio_out.store(shared.audio_stream.load(Ordering::Relaxed) == NO_STREAM, Ordering::Relaxed);
 }
@@ -2137,13 +2146,24 @@ fn decode_pictures(decoder: Decoder, stream: SendPointer<ffi::AVStream>, _on_gpu
     }
 }
 
+/// The sound's track cannot be decoded. A film with pictures plays on without it, keeping time
+/// by the wall; a file of sound alone has nothing else to play, and is over, failed, with why:
+/// counted done, its one track let the reader rest with enough in hand, the file was never read
+/// to its end, and the song sat "playing" with nothing, for ever.
+fn cannot_be_heard(shared: &Shared, why: &str) {
+    if shared.pictured || shared.soundless.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    *shared.failed.lock().unwrap() = Some(format!("its sound cannot be decoded: {why}"));
+}
+
 fn decode_sound(streams: Vec<SendPointer<ffi::AVStream>>, start: f64, shared: Arc<Shared>) {
     let Some(sound) = shared.sound.clone() else { return };
     unsafe {
         let mut frame = ffi::av_frame_alloc();
         let mut decoder: Option<(u64, Decoder)> = None;
-        // The track whose sound cannot be made, if one has been found so.
-        let mut broken: Option<u64> = None;
+        // The track whose sound cannot be made, if one has been found so, and why.
+        let mut broken: Option<(u64, String)> = None;
         let mut resampler: *mut ffi::SwrContext = ptr::null_mut();
         // What the resampler was made for: a track may change its mind part way through.
         let mut made_for = (0, 0, 0);
@@ -2179,25 +2199,29 @@ fn decode_sound(streams: Vec<SendPointer<ffi::AVStream>>, start: f64, shared: Ar
             }
             // The decoder is for whichever stream is chosen, made when its first packet comes.
             let wanted = shared.audio_stream.load(Ordering::Relaxed);
-            if broken != Some(wanted) && decoder.as_ref().map(|(stream, _)| *stream) != Some(wanted) {
+            let is_broken = |broken: &Option<(u64, String)>| broken.as_ref().is_some_and(|(stream, _)| *stream == wanted);
+            if !is_broken(&broken) && decoder.as_ref().map(|(stream, _)| *stream) != Some(wanted) {
+                let mut why = String::from("it has no such track");
                 decoder = streams.get(wanted as usize).and_then(|stream| match open_decoder(stream.0, false) {
                     Ok((decoder, _)) => Some((wanted, decoder)),
                     Err(e) => {
                         log::warn!("no sound from this track: {e}; the film keeps time without it");
+                        why = e;
                         None
                     }
                 });
                 if decoder.is_none() {
-                    broken = Some(wanted);
+                    broken = Some((wanted, why));
                 }
             }
             // A track that cannot be heard is asked again of nobody, and is done with at once:
             // waited for, its end never came and the film stood still at its first picture.
             let decoder = match decoder.as_ref() {
-                Some((_, decoder)) if broken != Some(wanted) => decoder,
+                Some((_, decoder)) if !is_broken(&broken) => decoder,
                 _ => {
                     if packet_serial == shared.serial.load(Ordering::Relaxed) {
                         shared.audio_out.store(true, Ordering::Relaxed);
+                        cannot_be_heard(&shared, broken.as_ref().map_or("", |(_, why)| why.as_str()));
                     }
                     continue;
                 }
@@ -2228,10 +2252,12 @@ fn decode_sound(streams: Vec<SendPointer<ffi::AVStream>>, start: f64, shared: Ar
                         log::warn!("no sound from this track: it cannot be resampled ({} Hz, {} channels); the film keeps time without it", shape.1, shape.2);
                         ffi::swr_free(&mut resampler);
                         ffi::av_frame_unref(frame);
-                        broken = Some(wanted);
+                        let why = format!("its sound is of a shape nothing can be made of ({} Hz, {} channels)", shape.1, shape.2);
                         if serial == shared.serial.load(Ordering::Relaxed) {
                             shared.audio_out.store(true, Ordering::Relaxed);
+                            cannot_be_heard(&shared, &why);
                         }
+                        broken = Some((wanted, why));
                         break;
                     }
                     made_for = shape;
@@ -2557,6 +2583,25 @@ mod tests {
             let ended = ended.unwrap_or_else(|| panic!("{heard}: not ended, at {at:.2} s"));
             assert!((1.2..1.9).contains(&ended), "{heard}: ended {ended:.2} s later");
         }
+        let _ = std::fs::remove_dir_all(song.parent().unwrap());
+    }
+
+    /// A song whose one track has no decoder -- a codec this FFmpeg does not have -- ends at once,
+    /// and says why: it sat "playing" with nothing, for ever, the reader resting with its one
+    /// track counted done and never reading to the end of the file.
+    #[test]
+    fn a_song_whose_sound_cannot_be_decoded_ends_and_says_why() {
+        let Some(song) = made("undecodable", "song.mka", &["-f", "lavfi", "-i", "sine=frequency=440:duration=20", "-c:a", "pcm_s16le"]) else { return };
+        let mut bytes = std::fs::read(&song).unwrap();
+        let at = bytes.windows(13).position(|w| w == b"A_PCM/INT/LIT").expect("the track's codec named in the file");
+        bytes[at..at + 13].copy_from_slice(b"A_XYZ/INT/LIT");
+        std::fs::write(&song, &bytes).unwrap();
+        let mut player = open(&song, Heard::Unpulled);
+        let (_, ended) = play_for(&mut player, 3.0);
+        let ended = ended.expect("the song never ended");
+        assert!(ended < 1.0, "ended only after {ended:.2} s");
+        let why = player.failed().expect("ended with nothing said");
+        assert!(why.contains("cannot be decoded"), "{why}");
         let _ = std::fs::remove_dir_all(song.parent().unwrap());
     }
 
