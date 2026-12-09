@@ -7,4 +7,7 @@ rustflags = [
     "-C", "link-arg=-Wl,-rpath,@executable_path/../Frameworks",
     "-C", "link-arg=-Wl,-rpath,@executable_path/../../third_party/ffmpeg/out/mac/lib",
     "-C", "link-arg=-Wl,-rpath,@executable_path/../../../third_party/ffmpeg/out/mac/lib",
+    # Where this Cargo (1.100 on littleotter) puts a test: target/debug/build/<package>/<hash>/out,
+    # six folders down. Without it no test of a program that links FFmpeg started on the Mac.
+    "-C", "link-arg=-Wl,-rpath,@executable_path/../../../../../../third_party/ffmpeg/out/mac/lib",
 ]

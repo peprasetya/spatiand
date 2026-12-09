@@ -83,6 +83,11 @@ mod tests {
             let _ = woke.send(());
         });
         folders.watch_only(vec![dir.clone()]);
+        // FSEvents also tells what was made in the folder just before the watch began (seen on
+        // the Mac, 2026-12-09: the folder, the one below and the file, created a moment before):
+        // let that pass first. inotify tells nothing of it.
+        while woken.recv_timeout(Duration::from_millis(700)).is_ok() {}
+        let _ = folders.changed();
         // Read, and written in the folder below: nothing.
         let _ = std::fs::read(dir.join("reminders.json")).unwrap();
         std::fs::write(dir.join("below").join("chat.json"), b"{}").unwrap();
