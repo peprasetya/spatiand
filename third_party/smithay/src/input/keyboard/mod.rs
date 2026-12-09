@@ -771,6 +771,16 @@ impl<D: SeatHandler + 'static> KeyboardHandle<D> {
         let mut internal = self.arc.internal.lock().unwrap();
 
         let mut state = xkb::State::new(&keymap);
+        // Locked modifiers (Caps Lock, Num Lock) and the locked layout are carried over from the
+        // state being replaced: a new keymap that only adds keys must not switch Caps Lock off
+        // under the user's hands. They are set before the held keys are replayed, so a held
+        // modifier is added on top of them.
+        {
+            let old = internal.xkb.lock().unwrap();
+            let locked = old.state.serialize_mods(xkb::STATE_MODS_LOCKED);
+            let layout = old.state.serialize_layout(xkb::STATE_LAYOUT_LOCKED);
+            state.update_mask(0, 0, locked, 0, 0, layout);
+        }
         for key in &internal.pressed_keys {
             state.update_key(*key, xkb::KeyDirection::Down);
         }

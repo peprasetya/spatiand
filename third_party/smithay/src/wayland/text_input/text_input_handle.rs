@@ -264,12 +264,23 @@ where
             zwp_text_input_v3::Request::SetSurroundingText { text, cursor, anchor } => {
                 pending_state.surrounding_text = Some((text, cursor as u32, anchor as u32));
             }
+            // A value the protocol does not define arrives as `WEnum::Unknown`. It is let go
+            // rather than unwrapped: with the compositor as its own input method these requests
+            // are read with no input method running, and one bad value from a client would
+            // otherwise end the compositor.
             zwp_text_input_v3::Request::SetTextChangeCause { cause } => {
-                pending_state.text_change_cause = Some(cause.into_result().unwrap());
+                let Ok(cause) = cause.into_result() else {
+                    debug!("discarding text-input change cause the protocol does not define");
+                    return;
+                };
+                pending_state.text_change_cause = Some(cause);
             }
             zwp_text_input_v3::Request::SetContentType { hint, purpose } => {
-                pending_state.content_type =
-                    Some((hint.into_result().unwrap(), purpose.into_result().unwrap()));
+                let (Ok(hint), Ok(purpose)) = (hint.into_result(), purpose.into_result()) else {
+                    debug!("discarding text-input content type the protocol does not define");
+                    return;
+                };
+                pending_state.content_type = Some((hint, purpose));
             }
             zwp_text_input_v3::Request::SetCursorRectangle { x, y, width, height } => {
                 pending_state.cursor_rectangle = Some(Rectangle::new((x, y).into(), (width, height).into()));

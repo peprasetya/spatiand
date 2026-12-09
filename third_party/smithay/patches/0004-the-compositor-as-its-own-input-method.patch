@@ -1,5 +1,5 @@
 diff --git a/src/wayland/seat/keyboard.rs b/src/wayland/seat/keyboard.rs
-index 71ade865..34c62d11 100644
+index 71ade86..34c62d1 100644
 --- a/src/wayland/seat/keyboard.rs
 +++ b/src/wayland/seat/keyboard.rs
 @@ -187,7 +187,7 @@ impl<D: SeatHandler + 'static> KeyboardTarget<D> for WlSurface {
@@ -21,7 +21,7 @@ index 71ade865..34c62d11 100644
  
          text_input.set_focus(None);
 diff --git a/src/wayland/text_input/mod.rs b/src/wayland/text_input/mod.rs
-index fe707df9..2e3c5e9b 100644
+index fe707df..2e3c5e9 100644
 --- a/src/wayland/text_input/mod.rs
 +++ b/src/wayland/text_input/mod.rs
 @@ -160,7 +160,7 @@ where
@@ -34,7 +34,7 @@ index fe707df9..2e3c5e9b 100644
                  }
              }
 diff --git a/src/wayland/text_input/text_input_handle.rs b/src/wayland/text_input/text_input_handle.rs
-index 4b4ccd7e..56d121a2 100644
+index 4b4ccd7..f0e8f02 100644
 --- a/src/wayland/text_input/text_input_handle.rs
 +++ b/src/wayland/text_input/text_input_handle.rs
 @@ -19,6 +19,8 @@ pub(crate) struct TextInput {
@@ -76,3 +76,30 @@ index 4b4ccd7e..56d121a2 100644
              debug!("discarding text-input request without IME running");
              return;
          }
+@@ -248,12 +264,23 @@ where
+             zwp_text_input_v3::Request::SetSurroundingText { text, cursor, anchor } => {
+                 pending_state.surrounding_text = Some((text, cursor as u32, anchor as u32));
+             }
++            // A value the protocol does not define arrives as `WEnum::Unknown`. It is let go
++            // rather than unwrapped: with the compositor as its own input method these requests
++            // are read with no input method running, and one bad value from a client would
++            // otherwise end the compositor.
+             zwp_text_input_v3::Request::SetTextChangeCause { cause } => {
+-                pending_state.text_change_cause = Some(cause.into_result().unwrap());
++                let Ok(cause) = cause.into_result() else {
++                    debug!("discarding text-input change cause the protocol does not define");
++                    return;
++                };
++                pending_state.text_change_cause = Some(cause);
+             }
+             zwp_text_input_v3::Request::SetContentType { hint, purpose } => {
+-                pending_state.content_type =
+-                    Some((hint.into_result().unwrap(), purpose.into_result().unwrap()));
++                let (Ok(hint), Ok(purpose)) = (hint.into_result(), purpose.into_result()) else {
++                    debug!("discarding text-input content type the protocol does not define");
++                    return;
++                };
++                pending_state.content_type = Some((hint, purpose));
+             }
+             zwp_text_input_v3::Request::SetCursorRectangle { x, y, width, height } => {
+                 pending_state.cursor_rectangle = Some(Rectangle::new((x, y).into(), (width, height).into()));
