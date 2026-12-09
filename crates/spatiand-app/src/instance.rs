@@ -34,12 +34,35 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Where `app` listens for its later starts in this room: one socket for each room, by its
-/// socket's name.
-pub fn socket_path(app: &str) -> PathBuf {
-    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+/// socket's name. `None` when there is no folder of this user's own to put it in.
+pub fn socket_path(app: &str) -> Option<PathBuf> {
+    let dir = match std::env::var_os("XDG_RUNTIME_DIR") {
+        Some(dir) => PathBuf::from(dir),
+        None => private_dir(&std::env::temp_dir())?,
+    };
     let display = std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-0".into());
     let display = display.rsplit('/').next().unwrap_or("wayland").to_string();
-    dir.join(format!("{app}-{display}.sock"))
+    Some(dir.join(format!("{app}-{display}.sock")))
+}
+
+/// **A folder of this user's alone in `base`** (the system's temporary folder, shared by every
+/// user), for a session with no runtime folder of its own -- a bare Linux session may set no
+/// `XDG_RUNTIME_DIR`; Android and the Mac do. Made if it is not there, and then taken only if it
+/// is a folder (not a link to one), this user's, and closed to everyone else: a socket put
+/// straight into /tmp under a name anyone can guess could be another user's listening there,
+/// told every start and keeping the application from running, and not removable in a sticky
+/// folder. `None` when it is someone else's or open to others.
+pub fn private_dir(base: &Path) -> Option<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+    let uid = unsafe { libc::getuid() };
+    let dir = base.join(format!("spatiand-{uid}"));
+    let _ = std::fs::DirBuilder::new().mode(0o700).create(&dir);
+    let meta = std::fs::symlink_metadata(&dir).ok()?;
+    let own = meta.file_type().is_dir() && meta.uid() == uid && meta.mode() & 0o077 == 0;
+    if !own {
+        log::warn!("{} is not a folder of this user's alone: no socket is put there", dir.display());
+    }
+    own.then_some(dir)
 }
 
 /// What a start of an application in this room is.
@@ -56,7 +79,10 @@ pub enum Start {
 /// given (a folder, a file: the application's to read) -- or else be it, listening for the
 /// starts after this one.
 pub fn start(app: &str, place: Option<&OsStr>) -> Start {
-    start_at(&socket_path(app), place)
+    match socket_path(app) {
+        Some(path) => start_at(&path, place),
+        None => Start::Runs(None),
+    }
 }
 
 /// How many times a start asks before it runs itself: the one running may go without taking the
@@ -309,6 +335,33 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         all
+    }
+
+    #[test]
+    fn a_folder_for_sockets_in_a_shared_one_is_this_user_s_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = Scratch::new("private");
+        let uid = unsafe { libc::getuid() };
+        let dir = scratch.0.join(format!("spatiand-{uid}"));
+        // Not there: made, closed to others.
+        assert_eq!(private_dir(&scratch.0), Some(dir.clone()));
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        // There already, and as it should be: taken.
+        assert_eq!(private_dir(&scratch.0), Some(dir.clone()));
+        // Open to others: not taken.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(private_dir(&scratch.0), None);
+        std::fs::remove_dir(&dir).unwrap();
+        // A link to a folder of this user's own, put there by someone: not taken.
+        let elsewhere = scratch.0.join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &dir).unwrap();
+        assert_eq!(private_dir(&scratch.0), None);
+        std::fs::remove_file(&dir).unwrap();
+        // A file in its place: not taken.
+        std::fs::write(&dir, b"").unwrap();
+        assert_eq!(private_dir(&scratch.0), None);
     }
 
     /// From SpatiQuill, whose starts this was (its `asking_tests`).

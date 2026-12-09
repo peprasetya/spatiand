@@ -13,7 +13,7 @@
 //! folders in `~/.local/share/spatiand/apps`, put there from a `.spatiapp` dropped into the room),
 //! read again each time the launcher opens.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use spatiand_shell::AppEntry;
 
@@ -180,13 +180,36 @@ fn program(own: &Own) -> Option<PathBuf> {
 /// An icon as a file, which is how the launcher's icons are all loaded. Written where the
 /// session keeps its sockets, once, and written again by the next session.
 fn icon_file(name: &str, svg: &str) -> Option<String> {
-    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("spatiand-own-icons");
+    let runtime = match std::env::var_os("XDG_RUNTIME_DIR") {
+        Some(dir) => PathBuf::from(dir),
+        None => private_dir(&std::env::temp_dir())?,
+    };
+    let dir = runtime.join("spatiand-own-icons");
     std::fs::create_dir_all(&dir).ok()?;
     let path = dir.join(format!("{name}.svg"));
     if std::fs::read_to_string(&path).ok().as_deref() != Some(svg) {
         std::fs::write(&path, svg).ok()?;
     }
     Some(path.to_string_lossy().into_owned())
+}
+
+/// **A folder of this user's alone in `base`** (the system's temporary folder, shared by every
+/// user), for a session with no runtime folder of its own: made if it is not there, and taken
+/// only if it is a folder (not a link to one), this user's, and closed to everyone else. Straight
+/// in /tmp under a name anyone can guess, another user could have made the icons' folder first,
+/// with links in it where the icons are written, and had the room write over files of the
+/// wearer's. (The same as `spatiand_app::instance::private_dir`, which the room does not link.)
+fn private_dir(base: &Path) -> Option<PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    let uid = unsafe { libc::getuid() };
+    let dir = base.join(format!("spatiand-{uid}"));
+    let _ = std::fs::DirBuilder::new().mode(0o700).create(&dir);
+    let meta = std::fs::symlink_metadata(&dir).ok()?;
+    let own = meta.file_type().is_dir() && meta.uid() == uid && meta.mode() & 0o077 == 0;
+    if !own {
+        log::warn!("{} is not a folder of this user's alone: nothing is written there", dir.display());
+    }
+    own.then_some(dir)
 }
 
 /// The applications that are here to run, in the launcher's order: Spatiand's own, then the
@@ -991,6 +1014,22 @@ pub mod mic {
 #[cfg(test)]
 mod assistant_tests {
     use super::*;
+
+    #[test]
+    fn the_icons_folder_in_a_shared_one_is_this_user_s_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("spatiand-own-private-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let dir = private_dir(&base).expect("made");
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert_eq!(private_dir(&base), None, "open to others");
+        std::fs::remove_dir(&dir).unwrap();
+        std::os::unix::fs::symlink(&base, &dir).unwrap();
+        assert_eq!(private_dir(&base), None, "a link");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     /// What another application asks the room to open is each argument as it was, read back by
     /// the launch's own reading of a command line, whatever is in its name; and nothing a

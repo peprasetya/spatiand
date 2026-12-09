@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::hemera::Hemera;
+use crate::hemera::{Cancel, Hemera};
 
 /// The rate speech comes at.
 pub const SPEECH_RATE: u32 = 24_000;
@@ -23,14 +23,46 @@ pub struct Voice {
 }
 
 /// Say `text`: `heard` is given the sound as it is made, and stops it by returning `false`.
-pub fn say(hemera: &Hemera, voice: &Voice, text: &str, mut heard: impl FnMut(&[i16]) -> bool) -> Result<(), String> {
+pub fn say(hemera: &Hemera, voice: &Voice, text: &str, heard: impl FnMut(&[i16]) -> bool) -> Result<(), String> {
+    let reply = hemera.post_stream("/v1/audio/speech", &speech_request(voice, text), Duration::from_secs(120))?;
+    read_speech(reply, heard)
+}
+
+/// As [`say`], and called off by `cancel` from another thread, at once: `heard` stops it only
+/// when a piece of sound arrives, and a speech model stalled sends none -- a hush then left the
+/// sentence being made, and the voice busy, for up to the request's two minutes. Called off, its
+/// connection (its own) is shut, wherever the request is, and hemera stops its work.
+pub fn say_until(hemera: &Hemera, voice: &Voice, text: &str, cancel: &Cancel, heard: impl FnMut(&[i16]) -> bool) -> Result<(), String> {
+    if cancel.cancelled() {
+        return Ok(());
+    }
+    let reply = match hemera.post_stream_until("/v1/audio/speech", &speech_request(voice, text), Duration::from_secs(120), cancel) {
+        Ok(reply) => reply,
+        Err(_) if cancel.cancelled() => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let said = read_speech(reply, heard);
+    cancel.release();
+    // Its connection shut by calling it off, the reading broke off: that is the end asked for.
+    if cancel.cancelled() {
+        return Ok(());
+    }
+    said
+}
+
+/// What is asked of hemera's speech for `text` in `voice`.
+fn speech_request(voice: &Voice, text: &str) -> Value {
     let mut request = json!({"model": voice.model, "input": text, "stream_format": "sse"});
     if let Some(name) = voice.name.as_ref().filter(|n| !n.is_empty()) {
         request["voice"] = json!(name);
     } else if let Some(described) = voice.described.as_ref().filter(|d| !d.is_empty()) {
         request["instructions"] = json!(described);
     }
-    let reply = hemera.post_stream("/v1/audio/speech", &request, Duration::from_secs(120))?;
+    request
+}
+
+/// The sound of a speech request as it comes, to `heard`, until it is done or `heard` stops it.
+fn read_speech(reply: Box<dyn std::io::Read + Send + Sync>, mut heard: impl FnMut(&[i16]) -> bool) -> Result<(), String> {
     for line in BufReader::new(reply).lines() {
         let line = line.map_err(|e| format!("hemera's voice broke off: {e}"))?;
         let Some(data) = line.strip_prefix("data:").map(str::trim) else { continue };
@@ -176,6 +208,53 @@ pub fn sentence_end(text: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A speech server that sends the head of its answer and one piece of sound, and then
+    /// nothing until the other end goes: a speech model stalled. It says when that end went.
+    fn stalled() -> (String, std::sync::mpsc::Receiver<()>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let (hung, hung_up) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let hung = hung.clone();
+                std::thread::spawn(move || {
+                    let mut buffer = [0u8; 65536];
+                    let _ = stream.read(&mut buffer);
+                    let piece = json!({"type": "speech.audio.delta", "audio": encode_base64(&[0, 0, 0, 0])});
+                    let _ = stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {piece}\n\n").as_bytes());
+                    let _ = stream.flush();
+                    while matches!(stream.read(&mut buffer), Ok(n) if n > 0) {}
+                    let _ = hung.send(());
+                });
+            }
+        });
+        (address, hung_up)
+    }
+
+    #[test]
+    fn a_sentence_being_made_is_called_off_at_once() {
+        let (base, hung_up) = stalled();
+        let cancel = Cancel::new();
+        let (heard, first) = std::sync::mpsc::channel();
+        let saying = {
+            let cancel = cancel.clone();
+            std::thread::spawn(move || {
+                say_until(&Hemera::new(&base), &Voice { model: "a-speech-model".into(), ..Default::default() }, "Hello there.", &cancel, |_| {
+                    let _ = heard.send(());
+                    true
+                })
+            })
+        };
+        first.recv_timeout(Duration::from_secs(5)).expect("the first sound");
+        std::thread::sleep(Duration::from_millis(200));
+        let called_off = std::time::Instant::now();
+        cancel.cancel();
+        assert_eq!(saying.join().unwrap(), Ok(()), "called off is no trouble");
+        assert!(called_off.elapsed() < Duration::from_secs(1), "{:?}", called_off.elapsed());
+        hung_up.recv_timeout(Duration::from_secs(5)).expect("hemera's end saw its connection close");
+    }
 
     #[test]
     fn base64_goes_both_ways() {

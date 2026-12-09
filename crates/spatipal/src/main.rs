@@ -26,13 +26,13 @@ mod warm;
 
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use spatiand_app::ai::AiSettings;
+use spatiand_app::instance;
 use spatiand_app::ui::{theme, Input, Painter};
 use spatiand_app::{App, Event, WindowId};
 use spatiand_voice::speech::Voice as Spoken;
@@ -139,7 +139,8 @@ struct Pal {
     name: Arc<Mutex<String>>,
     waker: Waker,
     woken: std::fs::File,
-    listener: Option<UnixListener>,
+    /// Where later starts in this room ask it for its window (`spatiand_app::instance`).
+    listener: Option<instance::Listener>,
     reminders_looked: Instant,
     voices: Vec<String>,
     characters: Vec<String>,
@@ -1216,7 +1217,7 @@ impl Pal {
     fn run(&mut self) -> Result<(), String> {
         self.app.watch(self.woken.as_raw_fd());
         if let Some(l) = &self.listener {
-            self.app.watch(l.as_raw_fd());
+            self.app.watch(l.fd());
         }
         self.tend_ears();
         if self.warmed.is_none() {
@@ -1268,16 +1269,11 @@ impl Pal {
                 self.voices = voices;
                 self.dirty = true;
             }
-            if let Some(l) = &self.listener {
-                if let Ok((mut stream, _)) = l.accept() {
-                    let mut asked = String::new();
-                    let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
-                    let _ = stream.read_to_string(&mut asked);
-                    if asked.trim() == "window" {
-                        self.come_back();
-                        self.open_window();
-                    }
-                }
+            // Started again: the one running shows its window.
+            let asked = self.listener.as_ref().map(instance::Listener::asked).unwrap_or_default();
+            if !asked.is_empty() {
+                self.come_back();
+                self.open_window();
             }
             if self.leaving && self.answering.is_none() && !self.voice.busy() && !self.leave() {
                 return Ok(());
@@ -1472,27 +1468,19 @@ fn spoken_voice(s: &Settings) -> Spoken {
     }
 }
 
-/// Where the one SpatiPal of this session listens for another start.
-fn socket_path() -> std::path::PathBuf {
-    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    dir.join(format!("spatipal-{}.sock", unsafe { libc::getuid() }))
-}
-
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let background = std::env::var("SPATIPAL_BACKGROUND").as_deref() == Ok("1") || std::env::args().any(|a| a == "--background");
-    // Another start: the one running shows its window, and this one goes.
-    let path = socket_path();
-    if let Ok(mut other) = UnixStream::connect(&path) {
-        let _ = other.write_all(b"window");
-        return;
-    }
-    let _ = std::fs::remove_file(&path);
-    let listener = UnixListener::bind(&path).ok();
-    if let Some(l) = &listener {
-        let _ = l.set_nonblocking(true);
-    }
-    let run = || -> Result<(), String> {
+    // Another start in this room: the one running shows its window, and this one goes. The SDK's
+    // one process for each room (`spatiand_app::instance`), as SpatiQuill's and SpatiShelf's: a
+    // socket of SpatiPal's own, for each user and not each room, had a SpatiPal started in a test
+    // room open the real session's window and go; on the Mac a start's word was read as nothing
+    // and no window opened; and with no runtime folder the socket was in /tmp for anyone to take.
+    let listener = match instance::start("spatipal", None) {
+        instance::Start::HandedOver => return,
+        instance::Start::Runs(listener) => listener,
+    };
+    let run = move || -> Result<(), String> {
         let app = App::connect(APP_ID)?;
         if !app.assisting() {
             log::warn!("not started by the room as its assistant: the room will refuse what it is asked");
@@ -1579,8 +1567,8 @@ fn main() {
         }
         pal.run()
     };
+    // (The listener goes with the Pal, its socket with it if it is still its own.)
     let result = run();
-    let _ = std::fs::remove_file(&path);
     if let Err(e) = result {
         log::error!("{e}");
         std::process::exit(1);
