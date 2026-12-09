@@ -7,8 +7,9 @@
 
 use std::collections::HashMap;
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{Event, EventListener, Notify, WindowSize};
@@ -47,12 +48,55 @@ pub const PALETTE: [[u8; 3]; 16] = [
 pub const FOREGROUND: [u8; 3] = [0xd6, 0xdc, 0xe8];
 pub const BACKGROUND: [u8; 3] = [0x0b, 0x0d, 0x13];
 
+/// What the tab's loop waits for. The window's asking and the terminal's saying come on one
+/// channel, so that the loop sleeps until either has something and wakes at once for it: waiting
+/// on the terminal alone and looking at the window's side every 50 ms made a key typed wait up
+/// to that long, and an idle tab wake twenty times a second.
+enum Heard {
+    /// The window asked something.
+    Asked(ToTab),
+    /// The terminal said something.
+    Said(Event),
+    /// The thread reading the terminal has ended -- by a panic, if so.
+    Ended { panicked: bool },
+}
+
 #[derive(Clone)]
-struct Listener(Sender<Event>);
+struct Listener(Sender<Heard>);
 
 impl EventListener for Listener {
     fn send_event(&self, event: Event) {
-        let _ = self.0.send(event);
+        // For the tests: a panic in the thread that reads the terminal, where this is called
+        // from, when a program rings the bell.
+        #[cfg(debug_assertions)]
+        if matches!(event, Event::Bell) && std::env::var_os("SPATIQUILL_TEST_PANIC").is_some() {
+            panic!("a panic asked for by SPATIQUILL_TEST_PANIC");
+        }
+        let _ = self.0.send(Heard::Said(event));
+    }
+}
+
+/// How long after the terminal's last output the tab looks at what runs in it and where: a
+/// prompt follows every `cd` and every program's end, so one look once the output has stopped
+/// sees them all -- where there was a look every second for as long as the tab lived.
+const QUIET: Duration = Duration::from_millis(200);
+/// How long after Return is sent the tab looks: a program that goes on writing (a build, `top`)
+/// is never quiet, and is named by this look.
+const AFTER_RETURN: Duration = Duration::from_millis(250);
+/// The most characters of a title a program set that are passed on: more than a bar shows, and
+/// a title of thousands (a program can set one of any length) is nobody's name for a tab.
+const TITLE_MOST: usize = 256;
+
+/// A program's title for the tab, no longer than [`TITLE_MOST`] characters.
+fn title_kept(title: &str) -> String {
+    title.chars().take(TITLE_MOST).collect()
+}
+
+/// The earlier of two times that may not be set.
+fn sooner(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
     }
 }
 
@@ -247,7 +291,7 @@ fn select_to<T>(term: &mut Term<T>, col: u16, row: u16, right: bool) {
 
 pub fn run() -> io::Result<()> {
     let mut input = io::stdin();
-    let output = Arc::new(std::sync::Mutex::new(io::stdout()));
+    let output = Arc::new(Mutex::new(io::stdout()));
     // The first thing a window says is how big the tab is.
     let (cols, rows, mut cell_w, mut cell_h) = loop {
         match wire::read_to_tab(&mut input)? {
@@ -257,7 +301,7 @@ pub fn run() -> io::Result<()> {
         }
     };
     let (events, heard) = channel();
-    let listener = Listener(events);
+    let listener = Listener(events.clone());
     let size = Size { cols: cols as usize, rows: rows as usize };
     let term = Arc::new(FairMutex::new(Term::new(Config::default(), &size, listener.clone())));
     let home = std::env::var_os("SPATIQUILL_FOLDER").or_else(|| std::env::var_os("HOME")).map(std::path::PathBuf::from);
@@ -276,27 +320,41 @@ pub fn run() -> io::Result<()> {
     let event_loop = EventLoop::new(term.clone(), listener, pty, true, false)?;
     let loop_tx = event_loop.channel();
     let notifier = Notifier(loop_tx.clone());
-    let _io = event_loop.spawn();
+    let reading = event_loop.spawn();
+    // The thread that reads the terminal, waited for: when it ends the loop below is told. A
+    // panic in it (the emulator's, on something a program wrote) ended that thread alone, and
+    // left the tab on show as if it ran, deaf to every key.
+    let ended = events.clone();
+    std::thread::spawn(move || {
+        let panicked = reading.join().is_err();
+        let _ = ended.send(Heard::Ended { panicked });
+    });
 
     // What the window says, on a thread of its own: typing, resizing, the mouse.
     let reading_term = term.clone();
     let reading_output = output.clone();
-    let (asked_tx, asked) = channel::<ToTab>();
     std::thread::spawn(move || {
         while let Ok(Some(message)) = wire::read_to_tab(&mut input) {
-            if asked_tx.send(message).is_err() {
+            if events.send(Heard::Asked(message)).is_err() {
                 return;
             }
         }
-        let _ = asked_tx.send(ToTab::Quit);
+        let _ = events.send(Heard::Asked(ToTab::Quit));
     });
 
     let mut dirty = true;
     // The title the program set, if it set one; the tab is named by what is running otherwise.
     let mut set_title = false;
     let mut named = String::new();
-    let mut folder = String::new();
-    let mut looked = Instant::now() - Duration::from_secs(5);
+    // The folder and the names in it as the window was last told, and whether they are being
+    // read now: on a thread of their own, since a folder on a mount that has stopped answering
+    // would hold this loop -- the tab's screen and its keys -- for as long.
+    let told: Arc<Mutex<Option<(String, Vec<String>)>>> = Arc::new(Mutex::new(None));
+    let listing = Arc::new(AtomicBool::new(false));
+    // When to look at what runs here and where: once the output has been quiet, and a moment
+    // after Return. Neither set, and no screen owed, the loop waits for as long as nothing
+    // happens.
+    let (mut look_quiet, mut look_return): (Option<Instant>, Option<Instant>) = (None, None);
     let mut last_sent = Instant::now() - Duration::from_secs(1);
     let mut last_screen: Option<Screen> = None;
     let send = |message: FromTab| -> bool {
@@ -304,126 +362,142 @@ pub fn run() -> io::Result<()> {
         wire::send(&mut *out, &message.encode()).is_ok()
     };
     loop {
-        // Whatever the window has asked, then whatever the terminal has said.
-        while let Ok(message) = asked.try_recv() {
-            dirty = true;
-            match message {
-                ToTab::Key { key, code, text, shift, control, alt, copy_first } => {
-                    let mut term = reading_term.lock();
-                    // Control-C with something selected: a copy, and the program hears nothing.
-                    // The selection goes, so a second Control-C is the interrupt.
-                    if copy_first {
-                        if let Some(selected) = term.selection_to_string().filter(|s| !s.is_empty()) {
-                            term.selection = None;
-                            drop(term);
-                            if !send(FromTab::Copied(selected)) {
-                                return Ok(());
+        // A screen at most every eight milliseconds, however fast the program writes.
+        let owed = dirty.then(|| last_sent + Duration::from_millis(8));
+        let next = match sooner(owed, sooner(look_quiet, look_return)) {
+            Some(at) => heard.recv_timeout(at.saturating_duration_since(Instant::now())),
+            None => heard.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        match next {
+            Ok(Heard::Asked(message)) => {
+                dirty = true;
+                match message {
+                    ToTab::Key { key, code, text, shift, control, alt, copy_first } => {
+                        let mut term = reading_term.lock();
+                        // Control-C with something selected: a copy, and the program hears nothing.
+                        // The selection goes, so a second Control-C is the interrupt.
+                        if copy_first {
+                            if let Some(selected) = term.selection_to_string().filter(|s| !s.is_empty()) {
+                                term.selection = None;
+                                drop(term);
+                                if !send(FromTab::Copied(selected)) {
+                                    return Ok(());
+                                }
+                                continue;
                             }
+                        }
+                        let app_cursor = term.mode().contains(TermMode::APP_CURSOR);
+                        let bytes = crate::keys::bytes(key, code, &text, shift, control, alt, app_cursor);
+                        // A key that sends nothing -- Control, Shift, Command on their own, on the
+                        // way to a chord -- leaves the selection and the view as they are: pressing
+                        // Control for Control-C cleared what it was to copy.
+                        if bytes.is_empty() {
                             continue;
                         }
-                    }
-                    let app_cursor = term.mode().contains(TermMode::APP_CURSOR);
-                    let bytes = crate::keys::bytes(key, code, &text, shift, control, alt, app_cursor);
-                    // A key that sends nothing -- Control, Shift, Command on their own, on the
-                    // way to a chord -- leaves the selection and the view as they are: pressing
-                    // Control for Control-C cleared what it was to copy.
-                    if bytes.is_empty() {
-                        continue;
-                    }
-                    // Typing brings the view back down to where the typing is.
-                    if term.grid().display_offset() != 0 {
-                        term.scroll_display(Scroll::Bottom);
-                    }
-                    term.selection = None;
-                    drop(term);
-                    notifier.notify(bytes);
-                }
-                ToTab::Paste(text) => {
-                    let mut term = reading_term.lock();
-                    let bracketed = term.mode().contains(TermMode::BRACKETED_PASTE);
-                    // A paste is typing: the view comes down to the prompt it goes into.
-                    if term.grid().display_offset() != 0 {
-                        term.scroll_display(Scroll::Bottom);
-                    }
-                    drop(term);
-                    notifier.notify(crate::keys::paste_bytes(&text, bracketed));
-                }
-                ToTab::Resize { cols, rows, cell_w: w, cell_h: h } => {
-                    // The cell's size kept for a program asking the text area's size in pixels.
-                    (cell_w, cell_h) = (w, h);
-                    let size = WindowSize { num_lines: rows.max(1), num_cols: cols.max(2), cell_width: w, cell_height: h };
-                    reading_term.lock().resize(Size { cols: size.num_cols as usize, rows: size.num_lines as usize });
-                    let _ = loop_tx.send(Msg::Resize(size));
-                }
-                ToTab::Scroll(lines) => {
-                    let mut term = reading_term.lock();
-                    if lines == i32::MIN {
-                        term.scroll_display(Scroll::Bottom);
-                    } else {
-                        term.scroll_display(Scroll::Delta(lines));
-                    }
-                }
-                ToTab::Mouse { button, pressed, motion, col, row } => {
-                    let mode = *reading_term.lock().mode();
-                    if let Some(bytes) = mouse_report(mode, button, pressed, motion, col, row) {
+                        // Typing brings the view back down to where the typing is.
+                        if term.grid().display_offset() != 0 {
+                            term.scroll_display(Scroll::Bottom);
+                        }
+                        term.selection = None;
+                        drop(term);
+                        if bytes.contains(&b'\r') {
+                            look_return = Some(Instant::now() + AFTER_RETURN);
+                        }
                         notifier.notify(bytes);
-                    } else if button >= 64 && mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
-                        // A full-screen program that did not ask for the mouse is given the
-                        // wheel as the arrow keys, which is what less and man want.
-                        let arrow = if button == 64 { "A" } else { "B" };
-                        let app = mode.contains(TermMode::APP_CURSOR);
-                        let seq = if app { format!("\x1bO{arrow}") } else { format!("\x1b[{arrow}") };
-                        notifier.notify(seq.repeat(3).into_bytes());
                     }
-                }
-                ToTab::Select(range) => {
-                    let mut term = reading_term.lock();
-                    let offset = term.grid().display_offset() as i32;
-                    term.selection = range.map(|((c0, r0), (c1, r1))| {
-                        let at = |c: u16, r: u16| Point::new(Line(r as i32 - offset), Column(c as usize));
-                        let (a, b) = if (r0, c0) <= (r1, c1) { (at(c0, r0), at(c1, r1)) } else { (at(c1, r1), at(c0, r0)) };
-                        let mut selection = Selection::new(SelectionType::Simple, a, Side::Left);
-                        selection.update(b, Side::Right);
-                        selection
-                    });
-                }
-                ToTab::SelectFrom { col, row, right } => select_from(&mut reading_term.lock(), col, row, right),
-                ToTab::SelectTo { col, row, right } => select_to(&mut reading_term.lock(), col, row, right),
-                ToTab::Copy => {
-                    let text = reading_term.lock().selection_to_string().unwrap_or_default();
-                    if !send(FromTab::Copied(text)) {
+                    ToTab::Paste(text) => {
+                        let mut term = reading_term.lock();
+                        let bracketed = term.mode().contains(TermMode::BRACKETED_PASTE);
+                        // A paste is typing: the view comes down to the prompt it goes into.
+                        if term.grid().display_offset() != 0 {
+                            term.scroll_display(Scroll::Bottom);
+                        }
+                        drop(term);
+                        let bytes = crate::keys::paste_bytes(&text, bracketed, &crate::proc::acted_on(master));
+                        if bytes.contains(&b'\r') {
+                            look_return = Some(Instant::now() + AFTER_RETURN);
+                        }
+                        notifier.notify(bytes);
+                    }
+                    ToTab::Resize { cols, rows, cell_w: w, cell_h: h } => {
+                        // The cell's size kept for a program asking the text area's size in pixels.
+                        (cell_w, cell_h) = (w, h);
+                        let size = WindowSize { num_lines: rows.max(1), num_cols: cols.max(2), cell_width: w, cell_height: h };
+                        reading_term.lock().resize(Size { cols: size.num_cols as usize, rows: size.num_lines as usize });
+                        let _ = loop_tx.send(Msg::Resize(size));
+                    }
+                    ToTab::Scroll(lines) => {
+                        let mut term = reading_term.lock();
+                        if lines == i32::MIN {
+                            term.scroll_display(Scroll::Bottom);
+                        } else {
+                            term.scroll_display(Scroll::Delta(lines));
+                        }
+                    }
+                    ToTab::Mouse { button, pressed, motion, col, row } => {
+                        let mode = *reading_term.lock().mode();
+                        if let Some(bytes) = mouse_report(mode, button, pressed, motion, col, row) {
+                            notifier.notify(bytes);
+                        } else if button >= 64 && mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
+                            // A full-screen program that did not ask for the mouse is given the
+                            // wheel as the arrow keys, which is what less and man want.
+                            let arrow = if button == 64 { "A" } else { "B" };
+                            let app = mode.contains(TermMode::APP_CURSOR);
+                            let seq = if app { format!("\x1bO{arrow}") } else { format!("\x1b[{arrow}") };
+                            notifier.notify(seq.repeat(3).into_bytes());
+                        }
+                    }
+                    ToTab::Select(range) => {
+                        let mut term = reading_term.lock();
+                        let offset = term.grid().display_offset() as i32;
+                        term.selection = range.map(|((c0, r0), (c1, r1))| {
+                            let at = |c: u16, r: u16| Point::new(Line(r as i32 - offset), Column(c as usize));
+                            let (a, b) = if (r0, c0) <= (r1, c1) { (at(c0, r0), at(c1, r1)) } else { (at(c1, r1), at(c0, r0)) };
+                            let mut selection = Selection::new(SelectionType::Simple, a, Side::Left);
+                            selection.update(b, Side::Right);
+                            selection
+                        });
+                    }
+                    ToTab::SelectFrom { col, row, right } => select_from(&mut reading_term.lock(), col, row, right),
+                    ToTab::SelectTo { col, row, right } => select_to(&mut reading_term.lock(), col, row, right),
+                    ToTab::Copy => {
+                        let text = reading_term.lock().selection_to_string().unwrap_or_default();
+                        if !send(FromTab::Copied(text)) {
+                            return Ok(());
+                        }
+                    }
+                    ToTab::SelectAll => {
+                        let mut term = reading_term.lock();
+                        let (top, mut bottom, last) = (term.topmost_line(), term.bottommost_line(), term.last_column());
+                        // To the last line with something on it, not the empty screen under it.
+                        let blank = |term: &Term<Listener>, line: Line| (0..=last.0).all(|c| term.grid()[line][Column(c)].c == ' ');
+                        while bottom > top && blank(&term, bottom) {
+                            bottom = Line(bottom.0 - 1);
+                        }
+                        let mut selection = Selection::new(SelectionType::Simple, Point::new(top, Column(0)), Side::Left);
+                        selection.update(Point::new(bottom, last), Side::Right);
+                        term.selection = Some(selection);
+                    }
+                    ToTab::Focus(on) => {
+                        let mode = *reading_term.lock().mode();
+                        if mode.contains(TermMode::FOCUS_IN_OUT) {
+                            notifier.notify(if on { b"\x1b[I".to_vec() } else { b"\x1b[O".to_vec() });
+                        }
+                    }
+                    // The window is being asked what it shows: a look now, for what it says next.
+                    ToTab::Look => look_quiet = Some(Instant::now()),
+                    ToTab::Quit => {
+                        let _ = loop_tx.send(Msg::Shutdown);
                         return Ok(());
                     }
                 }
-                ToTab::SelectAll => {
-                    let mut term = reading_term.lock();
-                    let (top, mut bottom, last) = (term.topmost_line(), term.bottommost_line(), term.last_column());
-                    // To the last line with something on it, not the empty screen under it.
-                    let blank = |term: &Term<Listener>, line: Line| (0..=last.0).all(|c| term.grid()[line][Column(c)].c == ' ');
-                    while bottom > top && blank(&term, bottom) {
-                        bottom = Line(bottom.0 - 1);
-                    }
-                    let mut selection = Selection::new(SelectionType::Simple, Point::new(top, Column(0)), Side::Left);
-                    selection.update(Point::new(bottom, last), Side::Right);
-                    term.selection = Some(selection);
-                }
-                ToTab::Focus(on) => {
-                    let mode = *reading_term.lock().mode();
-                    if mode.contains(TermMode::FOCUS_IN_OUT) {
-                        notifier.notify(if on { b"\x1b[I".to_vec() } else { b"\x1b[O".to_vec() });
-                    }
-                }
-                ToTab::Quit => {
-                    let _ = loop_tx.send(Msg::Shutdown);
-                    return Ok(());
-                }
             }
-        }
-        // A screen at most every eight milliseconds, however fast the program writes.
-        let wait = if dirty { Duration::from_millis(8).saturating_sub(last_sent.elapsed()) } else { Duration::from_millis(50) };
-        match heard.recv_timeout(wait) {
-            Ok(event) => match event {
-                Event::Wakeup | Event::MouseCursorDirty | Event::CursorBlinkingChange => dirty = true,
+            Ok(Heard::Said(event)) => match event {
+                Event::Wakeup => {
+                    dirty = true;
+                    look_quiet = Some(Instant::now() + QUIET);
+                }
+                Event::MouseCursorDirty | Event::CursorBlinkingChange => dirty = true,
                 Event::Title(title) => {
                     set_title = !title.trim().is_empty();
                     // An empty title hands the name back to what is running: sent again at the
@@ -431,7 +505,7 @@ pub fn run() -> io::Result<()> {
                     if !set_title {
                         named.clear();
                     }
-                    if !send(FromTab::Title(title)) {
+                    if !send(FromTab::Title(title_kept(&title))) {
                         return Ok(());
                     }
                 }
@@ -477,12 +551,24 @@ pub fn run() -> io::Result<()> {
                     return Ok(());
                 }
             },
+            // The terminal is no longer read, and the shell's end was not what ended it (that
+            // is `ChildExit`, heard before this): the tab ends as one that crashed, which is
+            // how its window then shows it, with what was last on its screen.
+            Ok(Heard::Ended { panicked }) => {
+                let screen = snapshot(&reading_term.lock());
+                let _ = send(FromTab::Screen(screen));
+                let why = if panicked { "the emulator panicked" } else { "the terminal could no longer be read" };
+                return Err(io::Error::other(why));
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
         }
-        // Once a second, what is running in front and where, for a tab no program has named.
-        if looked.elapsed() >= Duration::from_secs(1) {
-            looked = Instant::now();
+        // What is running in front and where, for a tab no program has named, once the output
+        // has stopped or Return has had its moment.
+        let now = Instant::now();
+        if look_quiet.is_some_and(|at| at <= now) || look_return.is_some_and(|at| at <= now) {
+            // Both: the look is the same one. Output still coming sets the quiet one again.
+            (look_quiet, look_return) = (None, None);
             if !set_title {
                 let name = crate::proc::describe(master, shell_pid);
                 if !name.is_empty() && name != named {
@@ -492,12 +578,33 @@ pub fn run() -> io::Result<()> {
                     }
                 }
             }
-            // Where it is, for the room's dictation to lean towards the names there.
+            // Where it is and what is there, for the room's dictation to lean towards the
+            // names: told when either has changed.
             let here = crate::proc::folder(master, shell_pid).map(|f| f.display().to_string()).unwrap_or_default();
-            if here != folder {
-                folder = here.clone();
-                if !send(FromTab::Folder(here)) {
-                    return Ok(());
+            if !listing.swap(true, Ordering::SeqCst) {
+                let (told, listing, output) = (told.clone(), listing.clone(), output.clone());
+                std::thread::spawn(move || {
+                    let names = if here.is_empty() { Vec::new() } else { crate::proc::names_in(std::path::Path::new(&here)) };
+                    let now = Some((here, names));
+                    let mut told = told.lock().unwrap();
+                    if *told != now {
+                        *told = now;
+                        if let Some((folder, names)) = told.clone() {
+                            let _ = wire::send(&mut *output.lock().unwrap(), &FromTab::Folder { folder, names }.encode());
+                        }
+                    }
+                    drop(told);
+                    listing.store(false, Ordering::SeqCst);
+                });
+            } else {
+                // The last folder's names are still being read (a mount that does not answer):
+                // the folder alone, if it is another.
+                let mut told = told.lock().unwrap();
+                if told.as_ref().map(|(folder, _)| folder.as_str()) != Some(here.as_str()) {
+                    *told = Some((here.clone(), Vec::new()));
+                    if !send(FromTab::Folder { folder: here, names: Vec::new() }) {
+                        return Ok(());
+                    }
                 }
             }
         }
@@ -526,6 +633,31 @@ mod tests {
         assert_eq!(indexed(231, &colours), [255, 255, 255]);
         assert_eq!(indexed(196, &colours), [255, 0, 0]);
         assert_eq!(indexed(232, &colours), [8, 8, 8]);
+    }
+
+    #[test]
+    fn a_title_of_thousands_is_kept_to_what_a_bar_could_show() {
+        // What a program's title of 5000 bytes comes to in the terminal, and what is passed on.
+        let (events, heard) = channel();
+        let mut term = Term::new(Config::default(), &Size { cols: 6, rows: 2 }, Listener(events));
+        let mut parser = alacritty_terminal::vte::ansi::Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new();
+        parser.advance(&mut term, format!("\x1b]0;{}\x07", "a".repeat(5000)).as_bytes());
+        let title = heard.try_iter().find_map(|h| if let Heard::Said(Event::Title(title)) = h { Some(title) } else { None }).unwrap();
+        assert!(title.len() > 4096);
+        assert_eq!(title_kept(&title), "a".repeat(TITLE_MOST));
+        // By characters, whole ones; a short title as it is.
+        assert_eq!(title_kept(&"\u{65e5}".repeat(300)).chars().count(), TITLE_MOST);
+        assert_eq!(title_kept("vim notes.txt"), "vim notes.txt");
+    }
+
+    #[test]
+    fn the_loop_waits_for_the_sooner_of_what_is_due_or_for_nothing() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(1);
+        assert_eq!(sooner(None, None), None);
+        assert_eq!(sooner(Some(later), None), Some(later));
+        assert_eq!(sooner(None, Some(now)), Some(now));
+        assert_eq!(sooner(Some(later), Some(now)), Some(now));
     }
 
     #[test]

@@ -43,7 +43,81 @@ fn folder_of(pid: i32) -> Option<std::path::PathBuf> {
     std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
 }
 
-const SHELLS: &[&str] = &["zsh", "bash", "sh", "fish", "dash", "ksh", "tcsh", "nu", "login", "mksh"];
+/// The bytes the terminal's driver acts on itself, as it is set now, rather than hand them to
+/// the program reading: the ones that make a signal (interrupt, quit, suspend) while it makes
+/// signals, and the ones that stop and start output while it does that. Read off the terminal
+/// each time, since `stty` and every program change them. For a paste, which leaves them out
+/// between its brackets (`keys::paste_bytes`).
+pub fn acted_on(master: i32) -> Vec<u8> {
+    // SAFETY: tcgetattr fills the whole of what it is given, or says it did not.
+    let mut set: libc::termios = unsafe { std::mem::zeroed() };
+    if unsafe { libc::tcgetattr(master, &mut set) } != 0 {
+        return Vec::new();
+    }
+    let mut bytes = Vec::new();
+    if set.c_lflag & libc::ISIG != 0 {
+        bytes.extend([set.c_cc[libc::VINTR], set.c_cc[libc::VQUIT], set.c_cc[libc::VSUSP]]);
+        // The second suspend (Control-Y), which only these systems' drivers have.
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+        bytes.push(set.c_cc[libc::VDSUSP]);
+    }
+    if set.c_iflag & libc::IXON != 0 {
+        bytes.extend([set.c_cc[libc::VSTOP], set.c_cc[libc::VSTART]]);
+    }
+    // A character switched off is this value (none on Linux, 255 on a Mac), not a byte to drop.
+    bytes.retain(|&b| b != libc::_POSIX_VDISABLE);
+    bytes
+}
+
+const SHELLS: &[&str] = &["zsh", "bash", "sh", "fish", "dash", "ksh", "tcsh", "csh", "ash", "nu", "login", "mksh"];
+
+/// The shell this person's terminals start, by its program's name: `$SHELL`'s, or the one their
+/// account names. A shell the list above does not have (xonsh, elvish, pwsh) is a shell here all
+/// the same: without this every close asked "xonsh is still running", and the tab was named
+/// after the shell rather than the folder it is in.
+fn own_shell() -> Option<&'static str> {
+    static OWN: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    OWN.get_or_init(|| {
+        let path = std::env::var_os("SHELL").filter(|s| !s.is_empty()).map(std::path::PathBuf::from).or_else(account_shell)?;
+        Some(path.file_name()?.to_string_lossy().into_owned())
+    })
+    .as_deref()
+}
+
+/// The shell the account names, where the environment names none.
+fn account_shell() -> Option<std::path::PathBuf> {
+    // SAFETY: getpwuid's answer is read at once, before anything else here could ask again.
+    unsafe {
+        let entry = libc::getpwuid(libc::getuid());
+        if entry.is_null() || (*entry).pw_shell.is_null() {
+            return None;
+        }
+        let shell = std::ffi::CStr::from_ptr((*entry).pw_shell).to_bytes();
+        (!shell.is_empty()).then(|| std::path::PathBuf::from(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(shell)))
+    }
+}
+
+/// Whether a process by this name is a shell: one of those known, or this person's own. `own`
+/// is that shell's name. The kernel keeps fifteen bytes of a name, so a longer shell's is known
+/// by its beginning.
+fn is_shell(name: &str, own: Option<&str>) -> bool {
+    SHELLS.contains(&name) || own.is_some_and(|own| !name.is_empty() && (name == own || (name.len() == 15 && own.starts_with(name))))
+}
+
+/// The most names of a folder told to the room's dictation, and the most of its entries read
+/// to find them (a folder of a million hidden files is not read to its end).
+pub const NAMES_MOST: usize = 150;
+const ENTRIES_MOST: usize = 4096;
+
+/// The names in a folder for the room's dictation to lean towards: not the hidden ones, in
+/// order, [`NAMES_MOST`] at most. Reads the folder, which on a mount that has stopped answering
+/// does not come back: called from a thread that can be left waiting.
+pub fn names_in(folder: &std::path::Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(folder) else { return Vec::new() };
+    let mut names: Vec<String> = entries.take(ENTRIES_MOST).flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| !n.starts_with('.')).take(NAMES_MOST).collect();
+    names.sort();
+    names
+}
 
 /// The folder of what is in front on the terminal, or of the shell.
 pub fn folder(master: i32, shell: i32) -> Option<std::path::PathBuf> {
@@ -55,7 +129,7 @@ pub fn describe(master: i32, shell: i32) -> String {
     let front = foreground(master).unwrap_or(shell);
     let name = name_of(front).unwrap_or_default();
     let name = name.trim_start_matches('-').to_string();
-    if !name.is_empty() && !SHELLS.contains(&name.as_str()) {
+    if !name.is_empty() && !is_shell(&name, own_shell()) {
         // tmux names its client "tmux: client (/tmp/...)": the tab is named tmux.
         return known(&name, NOT_ASKED_FOR).unwrap_or(&name).to_string();
     }
@@ -122,7 +196,7 @@ pub fn running(tab: i32) -> Vec<String> {
         }
         let name = name_of(shell).unwrap_or_default().trim_start_matches('-').to_string();
         // The shell replaced by a program (`exec`), or something that is no shell at all.
-        if !name.is_empty() && name != "login" && !SHELLS.contains(&name.as_str()) {
+        if !name.is_empty() && !is_shell(&name, own_shell()) {
             names.push(name);
             continue;
         }
@@ -188,6 +262,63 @@ mod tests {
         assert_eq!(known("tmuxinator", NOT_ASKED_FOR), None);
         assert_eq!(known("screenfetch", NOT_ASKED_FOR), None);
         assert_eq!(known("vim", NOT_ASKED_FOR), None);
+    }
+
+    #[test]
+    fn what_the_terminals_driver_acts_on_is_read_off_it() {
+        let (mut master, mut slave) = (0, 0);
+        assert_eq!(unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null(), std::ptr::null()) }, 0);
+        // As a terminal starts: Control-C, Control-\, Control-Z, Control-S and Control-Q.
+        let bytes = acted_on(master);
+        for b in [0x03, 0x1c, 0x1a, 0x13, 0x11] {
+            assert!(bytes.contains(&b), "{b:#x} of {bytes:x?}");
+        }
+        assert!(!bytes.contains(&b'a') && !bytes.contains(&0x0d));
+        // As `stty intr x -ixon` leaves it, and then as a program reading raw does.
+        let mut set: libc::termios = unsafe { std::mem::zeroed() };
+        unsafe { libc::tcgetattr(slave, &mut set) };
+        set.c_cc[libc::VINTR] = b'x';
+        set.c_iflag &= !libc::IXON;
+        unsafe { libc::tcsetattr(slave, libc::TCSANOW, &set) };
+        let bytes = acted_on(master);
+        assert!(bytes.contains(&b'x') && !bytes.contains(&0x03) && !bytes.contains(&0x13), "{bytes:x?}");
+        set.c_lflag &= !libc::ISIG;
+        unsafe { libc::tcsetattr(slave, libc::TCSANOW, &set) };
+        assert!(acted_on(master).is_empty());
+        unsafe {
+            libc::close(master);
+            libc::close(slave);
+        }
+        assert!(acted_on(-1).is_empty());
+    }
+
+    #[test]
+    fn a_persons_own_shell_is_a_shell() {
+        assert!(is_shell("zsh", None));
+        assert!(is_shell("csh", None) && is_shell("ash", None) && is_shell("login", None));
+        assert!(!is_shell("xonsh", None));
+        assert!(is_shell("xonsh", Some("xonsh")));
+        assert!(!is_shell("vim", Some("xonsh")));
+        // A name longer than the kernel keeps: known by its first fifteen bytes, and only then.
+        assert!(is_shell("my-very-long-sh", Some("my-very-long-shell")));
+        assert!(!is_shell("my", Some("my-very-long-shell")));
+        assert!(!is_shell("", Some("xonsh")));
+    }
+
+    #[test]
+    fn a_folders_names_are_the_ones_on_show_in_order_and_not_without_end() {
+        let folder = std::env::temp_dir().join(format!("spatiquill-names-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("src")).unwrap();
+        for name in ["b.txt", ".hidden", "a.txt"] {
+            std::fs::write(folder.join(name), b"").unwrap();
+        }
+        assert_eq!(names_in(&folder), ["a.txt", "b.txt", "src"]);
+        for n in 0..NAMES_MOST + 20 {
+            std::fs::write(folder.join(format!("file-{n:04}")), b"").unwrap();
+        }
+        assert_eq!(names_in(&folder).len(), NAMES_MOST);
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(names_in(&folder).is_empty());
     }
 
     #[test]

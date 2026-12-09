@@ -153,10 +153,22 @@ pub fn own(key: Key, code: u32, m: Modifiers) -> Option<Own> {
 }
 
 /// What a paste sends the program: lines ended as Return ends them, and, for a program that
-/// asked for bracketed paste (`TermMode::BRACKETED_PASTE`), between its brackets -- with any
-/// Escape taken out, so pasted text cannot end the bracket early and be run as typed.
+/// asked for bracketed paste (`TermMode::BRACKETED_PASTE`), between its brackets -- with
+/// whatever would end the bracket early taken out, so that pasted text cannot be run as typed:
+///
+/// * any Escape, which is how the bracket's own end begins;
+/// * any Control-C: the terminal's driver makes an interrupt of it before the program reads it,
+///   a shell's line editor drops the paste it was in, and the lines after it in the paste are
+///   then typed lines, and run. Always, whatever the driver's settings are now: an editor that
+///   reads its keys raw takes a pasted Control-C for its own;
+/// * `acted_on`: the other bytes the driver acts on itself rather than hands the program, as it
+///   is set at this moment (`proc::acted_on`: quit, suspend, stop and start -- or whatever
+///   `stty` has made them).
+///
+/// A paste that is not bracketed is typing, as it has always been, and goes as it is: the
+/// program asked for no more.
 /// Bytes, not text: what is pasted need not be UTF-8 (a dropped file's name).
-pub fn paste_bytes(text: &[u8], bracketed: bool) -> Vec<u8> {
+pub fn paste_bytes(text: &[u8], bracketed: bool, acted_on: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(text.len() + 12);
     if bracketed {
         out.extend_from_slice(b"\x1b[200~");
@@ -166,7 +178,8 @@ pub fn paste_bytes(text: &[u8], bracketed: bool) -> Vec<u8> {
         match b {
             b'\r' if bytes.peek() == Some(&b'\n') => {}
             b'\n' => out.push(b'\r'),
-            0x1b if bracketed => {}
+            0x1b | 0x03 if bracketed => {}
+            b if bracketed && acted_on.contains(&b) => {}
             b => out.push(b),
         }
     }
@@ -502,12 +515,19 @@ mod tests {
 
     #[test]
     fn a_paste_is_bracketed_when_the_program_asked() {
-        assert_eq!(paste_bytes(b"ls\npwd\r\n", false), b"ls\rpwd\r");
-        assert_eq!(paste_bytes(b"ls\n", true), b"\x1b[200~ls\r\x1b[201~");
+        assert_eq!(paste_bytes(b"ls\npwd\r\n", false, &[]), b"ls\rpwd\r");
+        assert_eq!(paste_bytes(b"ls\n", true, &[]), b"\x1b[200~ls\r\x1b[201~");
         // An Escape in the text cannot close the bracket early.
-        assert_eq!(paste_bytes(b"a\x1b[201~rm", true), b"\x1b[200~a[201~rm\x1b[201~");
+        assert_eq!(paste_bytes(b"a\x1b[201~rm", true, &[]), b"\x1b[200~a[201~rm\x1b[201~");
+        // Nor a Control-C, which the terminal's driver makes an interrupt of: the line after it
+        // stays inside the brackets, text and not a command.
+        assert_eq!(paste_bytes(b"echo safe\x03\ntouch pwned\n", true, &[]), b"\x1b[200~echo safe\rtouch pwned\r\x1b[201~");
+        // Nor what else the driver would act on as it is set now: quit, suspend, stop.
+        assert_eq!(paste_bytes(b"a\x1cb\x1ac\x13d\x0ce", true, &[0x1c, 0x1a, 0x13, 0x11]), b"\x1b[200~abcd\x0ce\x1b[201~");
+        // A paste the program did not ask to have bracketed is typing, as it is.
+        assert_eq!(paste_bytes(b"a\x03b\x1b", false, &[0x1c]), b"a\x03b\x1b");
         // A lone Return stays one; bytes that are not UTF-8 go as they are.
-        assert_eq!(paste_bytes(b"a\rb\r\n", false), b"a\rb\r");
-        assert_eq!(paste_bytes(b"caf\xe9", true), b"\x1b[200~caf\xe9\x1b[201~");
+        assert_eq!(paste_bytes(b"a\rb\r\n", false, &[]), b"a\rb\r");
+        assert_eq!(paste_bytes(b"caf\xe9", true, &[]), b"\x1b[200~caf\xe9\x1b[201~");
     }
 }

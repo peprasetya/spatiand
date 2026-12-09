@@ -1,0 +1,304 @@
+//! A tab's process (`spatiquill --tab`) as its window has it: started for real, with a shell in
+//! a home of the test's own, spoken to over its standard input and output in the words of
+//! `src/wire.rs` (written out here by hand: this is the other end of them).
+
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{channel, Receiver};
+use std::time::{Duration, Instant};
+
+/// What a tab says, as far as these tests read it.
+#[derive(Debug, Clone, PartialEq)]
+enum Said {
+    /// The screen's rows as text.
+    Screen(Vec<String>),
+    Title(String),
+    Folder(String, Vec<String>),
+    Bell,
+    Exited(i32),
+    Other(u8),
+}
+
+struct Tab {
+    child: Child,
+    stdin: ChildStdin,
+    said: Receiver<Said>,
+    home: PathBuf,
+    /// The last of each kind heard.
+    screen: Vec<String>,
+    titles: Vec<String>,
+    folder: Option<(String, Vec<String>)>,
+    exited: Option<i32>,
+}
+
+fn u16_at(b: &[u8], at: usize) -> usize {
+    u16::from_le_bytes([b[at], b[at + 1]]) as usize
+}
+fn u32_at(b: &[u8], at: usize) -> usize {
+    u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]) as usize
+}
+fn text_at(b: &[u8], at: &mut usize) -> String {
+    let n = u32_at(b, *at);
+    let text = String::from_utf8_lossy(&b[*at + 4..*at + 4 + n]).into_owned();
+    *at += 4 + n;
+    text
+}
+
+fn decode(tag: u8, b: &[u8]) -> Said {
+    match tag {
+        b'F' => {
+            let (cols, rows) = (u16_at(b, 0), u16_at(b, 2));
+            let cells = &b[18..];
+            let rows = (0..rows)
+                .map(|row| {
+                    let line: String = (0..cols).map(|col| char::from_u32(u32_at(cells, (row * cols + col) * 12) as u32).unwrap_or(' ')).collect();
+                    line.trim_end().to_string()
+                })
+                .collect();
+            Said::Screen(rows)
+        }
+        b'T' => Said::Title(text_at(b, &mut 0)),
+        b'D' => {
+            let mut at = 0;
+            let folder = text_at(b, &mut at);
+            let n = u32_at(b, at);
+            at += 4;
+            Said::Folder(folder, (0..n).map(|_| text_at(b, &mut at)).collect())
+        }
+        b'B' => Said::Bell,
+        b'E' => Said::Exited(u32_at(b, 0) as i32),
+        other => Said::Other(other),
+    }
+}
+
+fn frame(tag: u8, body: &[u8]) -> Vec<u8> {
+    [&[tag][..], &(body.len() as u32).to_le_bytes(), body].concat()
+}
+
+impl Tab {
+    /// A tab with `shell` in a home of its own, 80 by 24.
+    fn start(name: &str, shell: &str, env: &[(&str, &str)]) -> Tab {
+        let home = std::env::temp_dir().join(format!("spatiquill-tab-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join("sub")).unwrap();
+        std::fs::write(home.join("sub").join("a.txt"), b"").unwrap();
+        std::fs::write(home.join("notes.txt"), b"").unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_spatiquill"));
+        command.arg("--tab").env("HOME", &home).env("SHELL", shell).env("PS1", "$ ").env_remove("ENV").env_remove("SPATIQUILL_FOLDER").env_remove("SPATIQUILL_TEST_PANIC").env_remove("PROMPT_COMMAND");
+        for (key, value) in env {
+            command.env(key, value);
+        }
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let mut stdout = child.stdout.take().unwrap();
+        let (tx, said) = channel();
+        std::thread::spawn(move || loop {
+            let mut head = [0u8; 5];
+            if stdout.read_exact(&mut head).is_err() {
+                return;
+            }
+            let mut body = vec![0u8; u32_at(&head, 1)];
+            if stdout.read_exact(&mut body).is_err() || tx.send(decode(head[0], &body)).is_err() {
+                return;
+            }
+        });
+        let mut tab = Tab { child, stdin, said, home, screen: Vec::new(), titles: Vec::new(), folder: None, exited: None };
+        tab.tell(b'R', &[80u16.to_le_bytes(), 24u16.to_le_bytes(), 12u16.to_le_bytes(), 26u16.to_le_bytes()].concat());
+        tab
+    }
+
+    fn tell(&mut self, tag: u8, body: &[u8]) {
+        let _ = self.stdin.write_all(&frame(tag, body));
+        let _ = self.stdin.flush();
+    }
+
+    /// Text pasted, as `ToTab::Paste`: typed, where the shell asked for no brackets.
+    fn paste(&mut self, text: &[u8]) {
+        self.tell(b'P', &[&(text.len() as u32).to_le_bytes()[..], text].concat());
+    }
+
+    /// A key that is a character, with Control held or not, as `ToTab::Key`.
+    fn key(&mut self, c: char, control: bool) {
+        let text = c.to_string();
+        let body = [&[15u8][..], &0u32.to_le_bytes(), &[(control as u8) << 1], &(text.len() as u32).to_le_bytes(), text.as_bytes()].concat();
+        self.tell(b'K', &body);
+    }
+
+    /// Hear the tab for `for_long`, or until `done` says so of what has been heard.
+    fn hear(&mut self, for_long: Duration, done: impl Fn(&Tab) -> bool) -> bool {
+        let until = Instant::now() + for_long;
+        loop {
+            if done(self) {
+                return true;
+            }
+            match self.said.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                Ok(Said::Screen(rows)) => self.screen = rows,
+                Ok(Said::Title(title)) => self.titles.push(title),
+                Ok(Said::Folder(folder, names)) => self.folder = Some((folder, names)),
+                Ok(Said::Exited(code)) => self.exited = Some(code),
+                Ok(_) => {}
+                Err(_) => return done(self),
+            }
+        }
+    }
+
+    fn shows(&self, text: &str) -> bool {
+        self.screen.iter().any(|row| row.contains(text))
+    }
+
+    fn title(&self) -> &str {
+        self.titles.last().map_or("", String::as_str)
+    }
+
+    /// How often the kernel has let any thread of the tab's process run, by its own count:
+    /// each time a thread that waited was woken, and each time one was made to give way.
+    #[cfg(target_os = "linux")]
+    fn switches(&self) -> u64 {
+        let mut all = 0;
+        for task in std::fs::read_dir(format!("/proc/{}/task", self.child.id())).unwrap().flatten() {
+            let status = std::fs::read_to_string(task.path().join("status")).unwrap_or_default();
+            for line in status.lines().filter(|l| l.contains("ctxt_switches")) {
+                all += line.rsplit(char::is_whitespace).next().and_then(|n| n.parse::<u64>().ok()).unwrap_or(0);
+            }
+        }
+        all
+    }
+}
+
+impl Drop for Tab {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.home);
+    }
+}
+
+const LONG: Duration = Duration::from_secs(10);
+
+#[test]
+fn a_tab_runs_what_is_typed_and_says_where_it_is_when_that_changes() {
+    let mut tab = Tab::start("where", "/bin/sh", &[]);
+    let home = tab.home.display().to_string();
+    // At its first prompt: named by its folder, home, with the names in it.
+    assert!(tab.hear(LONG, |t| t.title() == "~" && t.folder.is_some()), "{:?} {:?}", tab.titles, tab.screen);
+    assert_eq!(tab.folder, Some((home.clone(), vec!["notes.txt".to_string(), "sub".to_string()])));
+    tab.paste(b"echo $((6*7))-ok\n");
+    assert!(tab.hear(LONG, |t| t.shows("42-ok")), "{:?}", tab.screen);
+    // Into another folder: said after the prompt that follows, with no look every second.
+    tab.paste(b"cd sub\n");
+    assert!(tab.hear(LONG, |t| t.title() == "sub" && t.folder.as_ref().is_some_and(|f| f.0.ends_with("/sub"))), "{:?} {:?}", tab.titles, tab.folder);
+    assert_eq!(tab.folder, Some((format!("{home}/sub"), vec!["a.txt".to_string()])));
+    // A program that goes on: named a moment after Return, though it writes nothing.
+    tab.paste(b"sleep 30\n");
+    assert!(tab.hear(LONG, |t| t.title() == "sleep"), "{:?}", tab.titles);
+    tab.key('c', true);
+    assert!(tab.hear(LONG, |t| t.title() == "sub"), "{:?}", tab.titles);
+    // A file made by a command is among the names once its prompt is back.
+    tab.paste(b"touch b.txt\n");
+    assert!(tab.hear(LONG, |t| t.folder.as_ref().is_some_and(|f| f.1 == ["a.txt", "b.txt"])), "{:?}", tab.folder);
+    // And one made behind its back is there after a look is asked for (the window asks when it
+    // is asked what it shows).
+    std::fs::write(tab.home.join("sub").join("c.txt"), b"").unwrap();
+    tab.tell(b'L', &[]);
+    assert!(tab.hear(LONG, |t| t.folder.as_ref().is_some_and(|f| f.1 == ["a.txt", "b.txt", "c.txt"])), "{:?}", tab.folder);
+    // The shell's end is the tab's, said.
+    tab.paste(b"exit 3\n");
+    assert!(tab.hear(LONG, |t| t.exited.is_some()));
+    assert_eq!(tab.exited, Some(3));
+}
+
+#[test]
+fn a_programs_title_of_any_length_is_passed_on_short() {
+    let mut tab = Tab::start("title", "/bin/sh", &[]);
+    assert!(tab.hear(LONG, |t| t.title() == "~"));
+    tab.paste(b"printf '\\033]0;%s\\007' \"$(head -c 5000 /dev/zero | tr '\\0' a)\"\n");
+    assert!(tab.hear(LONG, |t| t.title().starts_with("aaaa")), "{:?}", tab.titles);
+    assert_eq!(tab.title(), "a".repeat(256));
+    // And the tab goes on.
+    tab.paste(b"echo still-$((1+1))\n");
+    assert!(tab.hear(LONG, |t| t.shows("still-2")));
+}
+
+/// A tab with nothing happening in it does nothing at all: no thread of it runs, by the
+/// kernel's count, over three seconds. (It woke twenty times a second to look whether the window
+/// had said something, and read what runs in it and where every second.)
+#[cfg(target_os = "linux")]
+#[test]
+fn an_idle_tab_sleeps() {
+    let mut tab = Tab::start("idle", "/bin/sh", &[]);
+    assert!(tab.hear(LONG, |t| t.title() == "~" && t.folder.is_some()));
+    tab.paste(b"echo ready\n");
+    assert!(tab.hear(LONG, |t| t.shows("ready")));
+    // Past the look that follows the output, and whatever the shell does at its prompt.
+    tab.hear(Duration::from_secs(1), |_| false);
+    let before = tab.switches();
+    tab.hear(Duration::from_secs(3), |_| false);
+    let woken = tab.switches() - before;
+    assert_eq!(woken, 0, "the tab's threads ran {woken} times in three idle seconds");
+    // And it is awake at once for a key: of five typed, each into a tab gone idle again, the
+    // middle one's echo is on the screen inside 20 ms (a key waited up to 50 ms, 25 at the
+    // middle).
+    let mut took = Vec::new();
+    for n in 1..=5 {
+        tab.key('x', false);
+        let typed = Instant::now();
+        let line = format!("$ {}", "x".repeat(n));
+        assert!(tab.hear(LONG, |t| t.screen.iter().any(|row| row.ends_with(&line))), "{:?}", tab.screen);
+        took.push(typed.elapsed());
+        tab.hear(Duration::from_millis(400), |_| false);
+    }
+    took.sort();
+    assert!(took[2] < Duration::from_millis(20), "keys took {took:?} to show");
+}
+
+/// A panic in the thread that reads the terminal ends the tab's process, which its window
+/// shows as a tab that stopped: it was left on show as if it ran, hearing no key.
+#[test]
+fn a_panic_in_the_emulators_thread_ends_the_tab() {
+    let mut tab = Tab::start("panic", "/bin/sh", &[("SPATIQUILL_TEST_PANIC", "1")]);
+    assert!(tab.hear(LONG, |t| t.title() == "~"));
+    tab.paste(b"printf '\\a'\n");
+    let until = Instant::now() + LONG;
+    let status = loop {
+        match tab.child.try_wait().unwrap() {
+            Some(status) => break status,
+            None if Instant::now() > until => panic!("the tab is still running, ten seconds after its emulator panicked"),
+            None => std::thread::sleep(Duration::from_millis(20)),
+        }
+    };
+    // Not as a shell that finished: no word of an exit, and a status that is not success.
+    tab.hear(Duration::from_millis(300), |_| false);
+    assert_eq!(tab.exited, None);
+    assert!(!status.success(), "{status:?}");
+}
+
+/// A paste with a Control-C in it, into a shell that brackets pastes: nothing of it runs. (The
+/// terminal's driver made an interrupt of the Control-C, the shell's line editor left the paste,
+/// and the line after it was run.)
+#[test]
+fn a_pasted_control_c_runs_nothing() {
+    if !Path::new("/bin/bash").exists() {
+        return;
+    }
+    let mut tab = Tab::start("paste", "/bin/bash", &[]);
+    assert!(tab.hear(LONG, |t| t.shows("$")), "{:?}", tab.screen);
+    tab.hear(Duration::from_millis(500), |_| false);
+    let made = tab.home.join("pwned");
+    tab.paste(format!("echo safe\x03\ntouch {}\n", made.display()).as_bytes());
+    // On the line, as text.
+    assert!(tab.hear(LONG, |t| t.shows("echo safe") && t.shows("touch ")), "{:?}", tab.screen);
+    tab.hear(Duration::from_secs(1), |_| false);
+    assert!(!made.exists(), "the paste's second line was run: {:?}", tab.screen);
+    // And the same of the other bytes the driver acts on: quit, suspend, stop.
+    tab.key('c', true);
+    let made = tab.home.join("pwned-2");
+    tab.paste(format!("echo safe\x1c\x1a\x13\ntouch {}\n", made.display()).as_bytes());
+    tab.hear(Duration::from_secs(1), |_| false);
+    assert!(!made.exists(), "{:?}", tab.screen);
+    // The shell is there still, and not stopped: it runs what is typed.
+    tab.key('c', true);
+    tab.paste(b"echo alive-$((2+3))");
+    tab.key('\r', false);
+    assert!(tab.hear(LONG, |t| t.shows("alive-5")), "{:?}", tab.screen);
+}

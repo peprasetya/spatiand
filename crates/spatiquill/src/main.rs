@@ -38,6 +38,46 @@ const MARGIN: f32 = 18.0;
 /// How long a press held still on the text opens the menu (as `spatishelf`'s does).
 const HOLD_FOR_MENU: Duration = Duration::from_millis(800);
 const TEXT_PX: f32 = 24.0;
+/// How long a tab's mark on the bar is lit after its bell rang, and how long the note of a tab
+/// or a window that would not start stays.
+const BELL_SHOWN: Duration = Duration::from_secs(3);
+const FAILED_SHOWN: Duration = Duration::from_secs(8);
+/// The cursor's blink: lit for this long after a key, then dark and lit by turns of the half.
+const BLINK_AFTER_KEY: Duration = Duration::from_millis(900);
+const BLINK_HALF: Duration = Duration::from_millis(530);
+
+/// Whether the cursor is in the lit half of its blink, this long after the last key.
+fn blink_lit(since_key: Duration) -> bool {
+    since_key < BLINK_AFTER_KEY || (since_key.as_millis() / BLINK_HALF.as_millis()) % 2 == 0
+}
+
+/// How long after the last key the blink next turns, this long after it: what the window's
+/// loop waits for, rather than looking four times a second whether it has. (The time after a
+/// key ends in a dark half, so the first turn is to dark.)
+fn blink_turns(since_key: Duration) -> Duration {
+    if since_key < BLINK_AFTER_KEY {
+        return BLINK_AFTER_KEY;
+    }
+    BLINK_HALF * ((since_key.as_millis() / BLINK_HALF.as_millis()) as u32 + 1)
+}
+
+#[cfg(test)]
+mod blink_tests {
+    use super::*;
+
+    #[test]
+    fn the_blink_turns_when_it_is_said_to() {
+        // From any moment, the cursor is as it is until the turn, and the other way from it.
+        let ms = Duration::from_millis;
+        for at in (0..5000).step_by(37).map(ms) {
+            let turn = blink_turns(at);
+            assert!(turn > at, "{at:?}");
+            assert_eq!(blink_lit(turn - ms(1)), blink_lit(at), "{at:?}");
+            assert_ne!(blink_lit(turn), blink_lit(at), "{at:?}");
+        }
+        assert!(blink_lit(ms(0)) && blink_lit(ms(899)) && !blink_lit(ms(900)));
+    }
+}
 
 enum TabState {
     Running,
@@ -52,8 +92,9 @@ struct Tab {
     gather: Gather,
     screen: Screen,
     title: String,
-    /// The folder its shell is in, as the tab last said.
+    /// The folder its shell is in, and the names in it, as the tab last said.
     folder: String,
+    names: Vec<String>,
     state: TabState,
     /// The size it was last told, so that it is told only when that changes.
     told: (u16, u16, u16, u16),
@@ -81,7 +122,7 @@ impl Tab {
             let fd = stdout.as_raw_fd();
             libc::fcntl(fd, libc::F_SETFL, libc::fcntl(fd, libc::F_GETFL) | libc::O_NONBLOCK);
         }
-        Ok(Tab { child, stdin, stdout, gather: Gather::default(), screen: Screen::default(), title: String::new(), folder: String::new(), state: TabState::Running, told: (0, 0, 0, 0), rang: None })
+        Ok(Tab { child, stdin, stdout, gather: Gather::default(), screen: Screen::default(), title: String::new(), folder: String::new(), names: Vec::new(), state: TabState::Running, told: (0, 0, 0, 0), rang: None })
     }
 
     fn tell(&mut self, message: &ToTab) {
@@ -459,7 +500,7 @@ impl Quill {
                 match message {
                     FromTab::Screen(screen) => tab.screen = screen,
                     FromTab::Title(title) => tab.title = title,
-                    FromTab::Folder(folder) => tab.folder = folder,
+                    FromTab::Folder { folder, names } => (tab.folder, tab.names) = (folder, names),
                     FromTab::Copied(text) => copied = Some(text),
                     FromTab::Bell => tab.rang = Some(Instant::now()),
                     FromTab::Exited(_) => exited = true,
@@ -486,9 +527,7 @@ impl Quill {
             }
         }
         for win in &mut self.wins {
-            // A tab's mark on the bar is lit for three seconds after it rang.
-            let ringing = win.tabs.iter().filter_map(|t| self.tabs.get(t)).any(|t| t.rang.is_some_and(|at| at.elapsed() < Duration::from_millis(3300)));
-            if ringing || win.tabs.iter().any(|t| changed.contains(t)) {
+            if win.tabs.iter().any(|t| changed.contains(t)) {
                 win.dirty = true;
             }
         }
@@ -585,7 +624,13 @@ impl Quill {
         }
         let Some(id) = event.window() else { return true };
         let Some(w) = self.win_index(id) else { return true };
-        self.wins[w].dirty = true;
+        // Drawn again for whatever happened in it -- but not for a pointer that only moved,
+        // which in the room it does all the while (it is the head's): that draws again when
+        // what it is over changes (`pointer`), or under a menu or a question, which light up
+        // what it is on.
+        if !matches!(event, Event::PointerMoved { .. }) || self.wins[w].asking.is_some() || self.wins[w].menu.is_some() {
+            self.wins[w].dirty = true;
+        }
         // A question over the window has its input until it is answered; it stays through
         // another Quit, or another close.
         if self.wins[w].asking.is_some() {
@@ -639,6 +684,11 @@ impl Quill {
             Event::Describe { .. } => {
                 let description = self.description(w);
                 self.app.describe(id, &description);
+                // Answered at once, from what the tab last said of its folder; and the tab
+                // looks again now, for a folder that has changed without a word on the screen.
+                if let Some(t) = self.active_tab(w).and_then(|t| self.tabs.get_mut(&t)) {
+                    t.tell(&ToTab::Look);
+                }
             }
             Event::Key { key, code, pressed: true, repeat, text, modifiers, .. } => {
                 self.typed_at = Instant::now();
@@ -680,9 +730,14 @@ impl Quill {
             let place = self.wins[w].bar.drop_place(x);
             let to = self.wins[w].id;
             self.move_tab(flight.tab, to, place);
+            self.wins[w].dirty = true;
             return;
         }
         let win = &mut self.wins[w];
+        // A tab dragged, or a press on the text taken across it: drawn as it goes.
+        if win.bar.held().is_some() || win.pressed_in_text {
+            win.dirty = true;
+        }
         if let Some((_, from)) = win.held {
             if (x - from.0).powi(2) + (y - from.1).powi(2) > ui::DRAG_AFTER * ui::DRAG_AFTER {
                 win.held = None;
@@ -697,7 +752,11 @@ impl Quill {
             }
             return;
         }
-        win.hover = hover_at(win, x, y);
+        let hover = hover_at(win, x, y);
+        if hover != win.hover {
+            win.hover = hover;
+            win.dirty = true;
+        }
         // Dragging across the terminal: a selection, or the program's own mouse.
         if win.pressed_in_text {
             let tab = self.active_tab(w);
@@ -848,21 +907,16 @@ impl Quill {
         };
         let lines = screen_lines(&tab.screen);
         let commands: Vec<String> = lines.iter().filter_map(|l| command_on(l)).collect();
-        let home = std::env::var("HOME").unwrap_or_default();
-        let directory = match tab.folder.strip_prefix(&home) {
-            Some(rest) if !home.is_empty() => format!("~{rest}"),
-            _ => tab.folder.clone(),
-        };
-        let mut vocabulary: Vec<String> = std::fs::read_dir(&tab.folder)
-            .map(|entries| entries.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| !n.starts_with('.')).take(150).collect())
-            .unwrap_or_default();
-        vocabulary.sort();
+        let directory = home_as_tilde(&tab.folder, std::env::var_os("HOME").as_deref().map(Path::new));
+        // The names in the folder as the tab last read them (`proc::names_in`, at each look of
+        // its own): read here, a folder on a mount that had stopped answering held every
+        // window of SpatiQuill until it did.
         spatiand_app::Description {
             kind: "terminal".into(),
             app: "SpatiQuill".into(),
             title: tab.label(),
             text: lines.join("\n"),
-            vocabulary,
+            vocabulary: tab.names.clone(),
             directory,
             commands,
         }
@@ -1129,11 +1183,7 @@ impl Quill {
     }
 
     fn draw(&mut self) -> Result<(), String> {
-        let blink_on = self.typed_at.elapsed() < Duration::from_millis(900) || (self.typed_at.elapsed().as_millis() / 530) % 2 == 0;
-        if self.failed.as_ref().is_some_and(|(_, at)| at.elapsed() >= Duration::from_secs(8)) {
-            self.failed = None;
-            self.wins.iter_mut().for_each(|w| w.dirty = true);
-        }
+        let blink_on = blink_lit(self.typed_at.elapsed());
         let failed = self.failed.clone();
         for w in 0..self.wins.len() {
             if !self.wins[w].ready {
@@ -1141,7 +1191,7 @@ impl Quill {
             }
             // Nothing new in it, and its cursor where its blink had it: drawn as it was. Every
             // window was drawn whenever any tab of any window showed something.
-            let blinks = self.wins[w].focused && blink_on != self.wins[w].blink_drawn;
+            let blinks = self.cursor_blinks(w) && blink_on != self.wins[w].blink_drawn;
             if !self.wins[w].dirty && !blinks && self.grid.is_some() && !self.resize_text {
                 continue;
             }
@@ -1239,17 +1289,68 @@ impl Quill {
         Ok(())
     }
 
+    /// Whether a window's cursor is blinking: it has the keys, and its tab runs and shows a
+    /// cursor (not one a program has hidden, nor one scrolled out of view).
+    fn cursor_blinks(&self, w: usize) -> bool {
+        let win = &self.wins[w];
+        win.ready && win.focused && self.active_tab(w).and_then(|t| self.tabs.get(&t)).is_some_and(|t| matches!(t.state, TabState::Running) && t.screen.cursor_shape != wire::Cursor::Hidden)
+    }
+
+    /// When something is next due with nothing having happened: a blink of a cursor on show, a
+    /// press held long enough for the menu, a bell's mark or a note going out, a tab let go of
+    /// waiting to land. None of them, and the loop waits for as long as nothing happens --
+    /// where it woke four times a second with a window focused and every second without.
+    fn next_due(&self) -> Option<Instant> {
+        let mut due: Option<Instant> = None;
+        let mut at = |when: Instant| due = Some(due.map_or(when, |d| d.min(when)));
+        if (0..self.wins.len()).any(|w| self.cursor_blinks(w)) {
+            at(self.typed_at + blink_turns(self.typed_at.elapsed()));
+        }
+        for win in &self.wins {
+            if let Some((since, _)) = win.held {
+                at(since + HOLD_FOR_MENU);
+            }
+        }
+        for tab in self.tabs.values() {
+            if let Some(rang) = tab.rang {
+                at(rang + BELL_SHOWN);
+            }
+        }
+        if let Some((_, since)) = &self.failed {
+            at(*since + FAILED_SHOWN);
+        }
+        if self.in_flight.is_some() {
+            at(Instant::now() + TabFlight::WAKE);
+        }
+        due
+    }
+
+    /// What has run its time: a bell's mark and the note of something that would not start go
+    /// out, and their windows are drawn again without them.
+    fn run_out(&mut self) {
+        for (id, tab) in self.tabs.iter_mut() {
+            if tab.rang.is_some_and(|at| at.elapsed() >= BELL_SHOWN) {
+                tab.rang = None;
+                self.wins.iter_mut().filter(|w| w.tabs.contains(id)).for_each(|w| w.dirty = true);
+            }
+        }
+        if self.failed.as_ref().is_some_and(|(_, at)| at.elapsed() >= FAILED_SHOWN) {
+            self.failed = None;
+            self.wins.iter_mut().for_each(|w| w.dirty = true);
+        }
+    }
+
     fn run(&mut self) -> Result<(), String> {
         loop {
-            let blinking = self.wins.iter().any(|w| w.focused);
-            let holding = self.wins.iter().any(|w| w.held.is_some());
-            let wait = if self.in_flight.is_some() { TabFlight::WAKE } else if holding { Duration::from_millis(100) } else if blinking { Duration::from_millis(265) } else { Duration::from_millis(1000) };
-            for event in self.app.wait(Some(wait))? {
+            // A millisecond over, so that what is due is due when the wait ends.
+            let wait = self.next_due().map(|at| at.saturating_duration_since(Instant::now()) + Duration::from_millis(1));
+            for event in self.app.wait(wait)? {
                 if !self.handle(event) {
                     return Ok(());
                 }
             }
             self.hear();
+            self.run_out();
             self.open_held_menus();
             self.tell_focus();
             // A tab let go of that no window claimed becomes a window of its own.
@@ -1324,7 +1425,7 @@ fn draw_tabs(p: &mut Painter, gl: &spatiand_app::Gl, win: &mut Win, tabs: &HashM
             let Some(tab) = tabs.get(id) else { return TabLook { id: *id, label: String::new(), dot: theme::ink_hint() } };
             let dot = match tab.state {
                 TabState::Crashed(_) => look::trouble(),
-                TabState::Running if tab.rang.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) => look::AMBER,
+                TabState::Running if tab.rang.is_some_and(|t| t.elapsed() < BELL_SHOWN) => look::AMBER,
                 TabState::Running => if index == win.active { look::TEAL } else { theme::ink_hint() },
             };
             TabLook { id: *id, label: tab.label(), dot }
@@ -1587,6 +1688,16 @@ mod drop_tests {
     }
 }
 
+/// A folder as it is said: the home folder as `~`, and what is in it from there. By whole
+/// names: `/home/deck2/x` is not in `/home/deck` (it was said as `~2/x`).
+fn home_as_tilde(folder: &str, home: Option<&Path>) -> String {
+    match home.filter(|h| !h.as_os_str().is_empty()).and_then(|h| Path::new(folder).strip_prefix(h).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_string(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => folder.to_string(),
+    }
+}
+
 /// A screen's rows as text, the empty ones at the end left off.
 fn screen_lines(screen: &Screen) -> Vec<String> {
     let cols = screen.cols.max(1) as usize;
@@ -1641,6 +1752,20 @@ mod describe_tests {
         let cell = |c: char| wire::Cell { c, fg: [0; 3], bg: [0; 3], flags: 0 };
         let screen = Screen { cols: 4, rows: 1, cells: "cafe".chars().map(cell).collect(), marks: vec![(3, "\u{301}".into())], ..Screen::default() };
         assert_eq!(screen_lines(&screen), vec!["cafe\u{301}".to_string()]);
+    }
+
+    #[test]
+    fn the_home_folder_is_a_tilde_by_whole_names() {
+        let home = Some(Path::new("/home/deck"));
+        assert_eq!(home_as_tilde("/home/deck", home), "~");
+        assert_eq!(home_as_tilde("/home/deck/", home), "~");
+        assert_eq!(home_as_tilde("/home/deck/spatiand/crates", home), "~/spatiand/crates");
+        // Another home that begins the same is not in this one.
+        assert_eq!(home_as_tilde("/home/deck2/x", home), "/home/deck2/x");
+        assert_eq!(home_as_tilde("/tmp", home), "/tmp");
+        assert_eq!(home_as_tilde("/tmp", None), "/tmp");
+        assert_eq!(home_as_tilde("/tmp", Some(Path::new(""))), "/tmp");
+        assert_eq!(home_as_tilde("", home), "");
     }
 
     #[test]

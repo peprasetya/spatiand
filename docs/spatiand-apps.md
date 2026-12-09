@@ -206,7 +206,7 @@ snapshot backend, pictures going over as dmabufs.
 | `crates/spatiand-storage` | Its Rust client. `remote:path` is a **virtual place** to every application; files stream by URL (FFmpeg) or are read into memory. |
 | `crates/spatishelf` | **Every tab a process** (`spatishelf --tab`): it lists, makes pictures (images, film frames, HEIF; remote pictures read into memory) and copies. Sidebar of places (per platform; `/sdcard` places on Android) and remotes; tiles or a list; several chosen (click with Control/Shift, Space, Control-A); path bar; back, forward, up; type to jump, Control-F to filter; copy, cut, paste (local by itself, anything with a remote through rclone, as a job with a progress bar); rename, new folder, the trash (see "2026-11-15" below: each system's own, a Trash place, put back, empty; remotes delete after asking); a menu on the right button; open with SpatiLoupe, SpatiReel, SpatiQuill (folders) or any of the platform's applications ("Open with", 2026-11-15). **Add remote**: every kind rclone has, searchable, its main options as a form, then rclone's own questions one at a time (OAuth kinds open the browser and wait). "Other apps": the WebDAV address, name and password, and a button that mounts it in Finder (Mac) or opens it in the file manager (Linux). Since 2026-12-03 one process holds every window, a second start opens a window in it, and tabs are dragged along the bar, **off the window into a window of their own, or onto another SpatiShelf window**, as SpatiQuill's (see that day's section below). |
 | `crates/spatiloupe` | Pictures by the `image` crate, and HEIF (a phone's tile grid put together), AVIF, JPEG 2000 and JPEG XL (libjxl's decoder inside Spatiand's FFmpeg, 2026-12-03) by FFmpeg; SVG by resvg; moving GIF, APNG, WebP; EXIF shown; zoom about the pointer, pan, rotate, a strip of the folder's other files, an info pane; controls on glass that fade. **Stereo photographs**: MPO pairs, side by side, crossed, over and under, told by name (`_sbs`, `.jps`...) or by the picture itself (the two halves' detail compared), squeezed pairs recognised by a film's shape; in the room each eye is given its view, flat the left one; the packing can be changed, eyes swapped, depth moved (`,` `.`). **PDF** by PDFium (`tools/fetch-pdfium.sh`, shipped beside the programs): pages down a column drawn at the size shown, search with the results marked, the outline *(so until 2026-11-27; since then SpatiMesh's viewer shows them inside SpatiLoupe's window, and PDFium is gone: "2026-11-27: SpatiLoupe's PDFs, shown by SpatiMesh's viewer" below)*. **glTF/GLB** by its own renderer: metallic-roughness PBR (base colour, metal-rough, normal, occlusion, emission, cut-out and see-through), lit by three lights and a studio sky, a soft shadow, 4x MSAA; in the room drawn for each eye with off-axis frusta; drag to turn, scroll to near. Remote files (`remote:path`) and folders open as local ones do. |
-| `crates/spatiquill` | **Every tab a process** (`spatiquill --tab`) holding a pseudo-terminal and alacritty's emulator (`alacritty_terminal` 0.26), sending its screen to the window; one process holds every window, and a second start opens a window in it. Glyphs from the platform's monospaced face through cosmic-text into one atlas, the whole screen one draw: colour (16, 256, true), bold, italic, underline, emoji, wide CJK. Tabs named by the running program or the folder; dragged along the bar to reorder, **off the window into a window of its own, or onto another SpatiQuill window**. Copy and paste by keys, through the room's clipboard (see "SpatiQuill's copy and paste" below); scrollback with a marker; mouse to programs that ask for it; a crashed tab offers a new shell and the others go on. |
+| `crates/spatiquill` | **Every tab a process** (`spatiquill --tab`) holding a pseudo-terminal and alacritty's emulator (`alacritty_terminal` 0.26), sending its screen to the window; one process holds every window, and a second start opens a window in it. Glyphs from the platform's monospaced face through cosmic-text into one atlas, the whole screen one draw: colour (16, 256, true), bold, italic, underline, emoji, wide CJK. Tabs named by the running program or the folder (looked at when the terminal's output stops, not on a timer: "2026-12-09: SpatiQuill after a hunt" below); dragged along the bar to reorder, **off the window into a window of its own, or onto another SpatiQuill window**. Copy and paste by keys, through the room's clipboard (see "SpatiQuill's copy and paste" below); scrollback with a marker; mouse to programs that ask for it; a crashed tab offers a new shell and the others go on. |
 | SDK | `App::watch(fd)`: an application woken for its own files. `ui::look` (backdrop, rule, glass, chip) shared by all four. |
 | Snapshot backend | `SPATIAND_STEPS`: clicks, drags (past the window's edge too), clicks through the room's own pointer under a trembling aim (`shaky:u,v,degrees,clicks`), scrolls, keys with modifiers (`rctrl` the right Control, which is how a Mac's Command reaches the clients), typed text, waits, `window:<title>`, `dump:<png>` of the window's own picture at any point, and `clipboard`, which logs what is on the room's clipboard -- how all of the above was driven. |
 | Packaging | **Mac**: `mac/make-app.sh` puts all four, the storage service and PDFium in the bundle. **Deck**: all four build in the `holo` container; PDFium and the storage service are copied beside them. **Beam Pro**: `android/build.sh` builds FFmpeg 7.1 for Android (`android/ffmpeg/`, MediaCodec), the four as `lib<name>.so`, PDFium and the storage service into the APK; the compositor finds them in the APK's library folder and gives them `LD_LIBRARY_PATH`; `android/setup.sh` grants all-files access and switches the phantom-process monitor off. *(PDFium is in no package since 2026-11-27.)* |
@@ -869,6 +869,110 @@ Control-Q and Command-Q each cancelled (exit status 1). **Not checked**: Command
 the Beam Pro (the same code; the apps type-checked for Android, SpatiQuill -- whose `proc_listchildpids`
 is the Mac's own -- for aarch64-apple-darwin), a real copy of a large file (the FIFO stands in for one), SpatiKey
 against the real service (the demo stand-in answers `close`).
+
+## 2026-12-09: SpatiQuill after a hunt -- nothing a program writes ends it, a paste runs nothing, and an idle terminal sleeps
+
+A hunt through SpatiQuill (read only, each finding with a probe) and what was done about each.
+
+**A string too long for the room.** A Wayland message is 4096 bytes at most: the room's server
+(smithay's, wayland-backend's own) reads into a buffer of that size and drops a client that sends
+more. A program's window title is as long as it likes (`printf '\033]0;%s\007'` with 5000 bytes), it
+went whole into `xdg_toplevel.set_title`, and SpatiQuill was dropped: every tab closed. Now:
+
+- the SDK (`crates/spatiand-app/src/wire.rs`) cuts a title and an application's name at 1024 bytes,
+  between two characters, and tells the room a title only when it is another;
+- what means nothing cut short is not sent when it is over 4000 bytes, and said in the log:
+  `App::embed_send`, `App::post_to_host`, a sound key, a dragged form's name (offered, accepted or
+  asked for). `App::ask_system` (and so `open_link`, `show_page`, `notify`, `open_own`) and
+  `App::room_ask` answer with an error instead ("That is too long to ask the room.") -- a link of
+  four thousand bytes is not opened, where it ended the application. *The proper way for those is the
+  one `describe` already has -- the text written to a pipe, not put in the request -- which is a
+  change to `spatiand_xr_v1` and to every client's copy of it; not made here.*
+- a tab passes on 256 characters of a program's title at most (`tab.rs`, `title_kept`).
+
+**A paste.** A program that asked for bracketed paste gets the text between the brackets with every
+Escape taken out, as before, and now every Control-C: the terminal's driver made an interrupt of one,
+bash's line editor dropped the paste, and the lines after it in the paste were run as typed. Also
+left out are the other bytes the driver itself acts on **as it is set at that moment**
+(`proc::acted_on`, read off the terminal with `tcgetattr` for each paste): quit and suspend while it
+makes signals, stop and start while it does flow control, a Mac's second suspend -- or whatever
+`stty` has made them. Left in: every other control character (a form feed in a source file is
+pasted), and everything in a paste that is not bracketed, which is typing and always was. A dropped
+file's path goes the same way.
+
+**Nothing in the background** (the owner, 2026-12-08: "I just do not like something run in
+background").
+
+| | Before | Now |
+|---|---|---|
+| A tab's loop | waited on the terminal with a 50 ms timeout and looked at the window's side in between: a key waited up to 50 ms, an idle tab woke 20 times a second | one channel for the window's asking and the terminal's saying (`tab.rs`, `Heard`); waits with no timeout unless a screen is owed (8 ms) or a look is due |
+| What runs in a tab, and where (the tab's name, dictation's folder) | read from `/proc` (libproc on a Mac) every second | one look 200 ms after the terminal's output stops -- a prompt follows every `cd` and every program's end -- one 250 ms after Return is sent (a program that never stops writing), and one when the window is asked what it shows (`ToTab::Look`) |
+| The window's loop | woke every 265 ms with a window focused, every second without -- with the cursor hidden, scrolled away or the tab stopped too | waits until something is due (`Quill::next_due`): the next turn of a blink, only for a focused window whose tab shows a cursor; a press held for the menu; a bell's mark (3 s) or a "would not start" note (8 s) going out; a tab let go of. Otherwise with no timeout of its own |
+| A pointer moving over the window | drew the window again for every motion (in the room the pointer is the head's, and moves all the while) | draws again when what it is over changes, while a tab or a selection is dragged, or under a menu or a question |
+
+The SDK's own `App::wait` still wakes every application once a second (it reads the look and the AI
+settings then); that is the SDK's matter, for all of them, and when it goes SpatiQuill's window
+sleeps as its tabs do.
+
+**The names in the folder, for dictation,** are read by the tab's process at each of its looks, on a
+thread of their own (150 at most, none hidden, of the folder's first 4096 entries), and sent with the
+folder (`FromTab::Folder`); the window answers `describe` from what it was last told. It read the
+folder itself at each `describe`, on the thread that draws every window: a shell in a mount that had
+stopped answering froze all of SpatiQuill. The home folder is said as `~` by whole names
+(`/home/deck2/x` was said as `~2/x`).
+
+**Glyphs.** The atlas (2048 by 2048) filling in the middle of a screen was started again there, and
+the glyphs already laid for that screen drew as blanks or as other characters until the next output.
+The screen is now laid again from the start, once. How much it holds, measured: at the size text
+starts at (24 px) some 10,000 CJK characters (16 by 22 each) or 4,800 emoji in colour (the font's
+bitmap comes from swash already at the text's size, 29 by 28 -- not at its own 136); at the largest
+(64 px) some 1,200 CJK characters or 650 emoji. A screen holds far fewer at either size, so one more
+laying always has room; the bitmaps are not stored smaller.
+
+**Shells.** A tab whose shell is not one of the known names (xonsh, elvish, pwsh) is a shell all the
+same: `$SHELL`'s name, or the account's (`proc::own_shell`). Every close asked "xonsh is still
+running", and the tab was named after the shell. `csh` and `ash` are known by name.
+
+**A panic in the emulator's thread** (alacritty's, which reads the terminal) ended that thread alone:
+the tab stayed on show as if it ran, and heard no key. The thread is now waited for, and its end --
+by a panic, or because the terminal could no longer be read -- ends the tab's process, which the
+window shows as a tab that stopped, with Enter for a new shell.
+
+**Tried on deepmagpie.** `cargo test -p spatiquill`: 40 in the program and 5 new ones that start a
+real tab (`crates/spatiquill/tests/tab.rs`: what is typed runs, and the name, the folder and its
+names follow a `cd`, a program started, a file made, a look asked for; a title of 5000 bytes arrives
+as 256 characters; **an idle tab's threads are not run once in three seconds**, by the kernel's
+count, and of five keys typed into it the middle one's echo is on the screen inside 20 ms; a panic asked for in the emulator's thread
+(`SPATIQUILL_TEST_PANIC`, in builds with debug assertions only) ends the process; a paste with a
+Control-C, and one with quit, suspend and stop, into bash runs nothing -- the last two fail with the
+fix taken out). `cargo test -p spatiand-app` (84). Type-checked for Android (`cargo ndk -t arm64-v8a
+-P 34 check -p spatiquill`, `android/build.sh`'s settings).
+
+In the snapshot room (`tools/spatiquill-e2e.py`; bash in a home of the test's own, no headset, no
+input devices; the pictures looked at): a command typed and its output; the folder and its names as
+`describe` gives them, at home and after `cd`; **the 5000-byte title** -- the build of 12-04 was
+dropped by the room ("lost Spatiand: Connection reset by peer"), this one runs the next command, its
+tab named by 256 a's; **a paste with a Control-C** put on the clipboard by OSC 52 -- the build of
+12-04 ran the line after it, this one leaves both on the line; **emoji from the room's on-screen
+keyboard** reaching bash whole; **eighteen pages of characters never shown before at the largest
+text**, each page as first drawn the same picture as when drawn again, the atlas filling once on the
+way (with the second laying taken out, the page it filled on was drawn with its first glyphs blank:
+85,089 pixels apart); and **how often the two processes are woken in ten idle seconds**, by the
+kernel's count:
+
+| | 12-04's build | now |
+|---|---|---|
+| The tab's process, cursor blinking | 206 | 0 |
+| The tab's process, cursor hidden | 200 | 0 |
+| The window's process, focused, cursor blinking | 191 | 186 |
+| The window's process, focused, cursor hidden | 236 | 32 |
+
+The window's 186 are its cursor's nineteen blinks, each a picture drawn and handed to the room; its
+32 are the SDK's wake each second.
+
+**Not tried:** the Mac and the Beam Pro (not built there; the Mac's one line of its own here is the
+second suspend character); the glasses; a mount that has really stopped answering; a shell outside
+the list (the rule is unit-tested); the pointer's fewer drawings counted in a room (read only).
 
 ## 2026-11-17: SpatiReel's controls go away while paused too
 

@@ -98,6 +98,9 @@ pub enum ToTab {
     /// Select everything: the history and the screen.
     SelectAll,
     Focus(bool),
+    /// Look now at what runs in the tab and where, and say what has changed ([`FromTab::Title`],
+    /// [`FromTab::Folder`]): the window is being asked what it shows.
+    Look,
     Quit,
 }
 
@@ -106,8 +109,9 @@ pub enum ToTab {
 pub enum FromTab {
     Screen(Screen),
     Title(String),
-    /// The folder the shell, or what runs in front of it, is in: for the room's dictation.
-    Folder(String),
+    /// The folder the shell, or what runs in front of it, is in, and the names in it (not the
+    /// hidden ones, in order, [`crate::proc::NAMES_MOST`] at most): for the room's dictation.
+    Folder { folder: String, names: Vec<String> },
     Copied(String),
     Bell,
     /// The shell has gone, with this status.
@@ -218,6 +222,7 @@ impl ToTab {
                 b.push(*on as u8);
                 b'F'
             }
+            ToTab::Look => b'L',
             ToTab::Quit => b'Q',
         };
         frame(tag, &b)
@@ -252,6 +257,7 @@ impl ToTab {
             b'C' => ToTab::Copy,
             b'A' => ToTab::SelectAll,
             b'F' => ToTab::Focus(b.u8()? != 0),
+            b'L' => ToTab::Look,
             b'Q' => ToTab::Quit,
             _ => return None,
         })
@@ -294,8 +300,12 @@ impl FromTab {
                 put_str(&mut b, t);
                 b'T'
             }
-            FromTab::Folder(t) => {
-                put_str(&mut b, t);
+            FromTab::Folder { folder, names } => {
+                put_str(&mut b, folder);
+                put_u32(&mut b, names.len() as u32);
+                for name in names {
+                    put_str(&mut b, name);
+                }
                 b'D'
             }
             FromTab::Copied(t) => {
@@ -347,7 +357,14 @@ impl FromTab {
                 FromTab::Screen(Screen { cols, rows, cursor: (cx, cy), cursor_shape, scrolled, history, mouse: m & 1 != 0, alternate: m & 2 != 0, cells, marks })
             }
             b'T' => FromTab::Title(b.str()?),
-            b'D' => FromTab::Folder(b.str()?),
+            b'D' => {
+                let folder = b.str()?;
+                let mut names = Vec::new();
+                for _ in 0..b.u32()? {
+                    names.push(b.str()?);
+                }
+                FromTab::Folder { folder, names }
+            }
             b'C' => FromTab::Copied(b.str()?),
             b'B' => FromTab::Bell,
             b'E' => FromTab::Exited(b.u32()? as i32),
@@ -431,13 +448,15 @@ mod tests {
         assert_eq!(screen.marks_at(0), Some("\u{fe0f}"));
         assert_eq!(screen.marks_at(1), None);
         let mut gather = Gather::default();
-        let bytes = [FromTab::Screen(screen.clone()).encode(), FromTab::Title("vim".into()).encode()].concat();
+        let folder = FromTab::Folder { folder: "/home/me/caf\u{e9}".into(), names: vec!["Cargo.toml".into(), "src".into()] };
+        let bytes = [FromTab::Screen(screen.clone()).encode(), FromTab::Title("vim".into()).encode(), folder.encode()].concat();
         // Arriving in pieces, as a pipe gives them.
         for piece in bytes.chunks(7) {
             gather.push(piece);
         }
         assert_eq!(gather.next(), Some(FromTab::Screen(screen)));
         assert_eq!(gather.next(), Some(FromTab::Title("vim".into())));
+        assert_eq!(gather.next(), Some(folder));
         assert_eq!(gather.next(), None);
 
         let asked = [
@@ -449,6 +468,7 @@ mod tests {
             ToTab::SelectFrom { col: 3, row: 7, right: true },
             ToTab::SelectTo { col: 300, row: 1, right: false },
             ToTab::SelectAll,
+            ToTab::Look,
             ToTab::Resize { cols: 80, rows: 24, cell_w: 12, cell_h: 26 },
         ];
         let bytes: Vec<u8> = asked.iter().flat_map(|m| m.encode()).collect();
