@@ -8,9 +8,11 @@
 //! its own ([`Work::alone`]): a long film's index may take many seconds to fetch.
 //!
 //! Nothing here may wait on the main loop: while it is not reading what the room sends, the
-//! room may give up on it.
+//! room may give up on it. Each answer sent wakes the main loop (`wake`, the SDK's waker), which
+//! sleeps until something happens rather than looking at the channel every 120 ms.
 
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
 
 use spatiand_media::still::Still;
 
@@ -46,15 +48,20 @@ pub struct Work {
     pictures: Sender<Job>,
     reports: Sender<Job>,
     answers: Sender<Done>,
+    wake: Wake,
     pub done: Receiver<Done>,
 }
 
-fn worker(name: &str, done: Sender<Done>) -> Sender<Job> {
+type Wake = Arc<dyn Fn() + Send + Sync>;
+
+fn worker(name: &str, done: Sender<Done>, wake: Wake) -> Sender<Job> {
     let (jobs, queue) = channel::<Job>();
     let _ = std::thread::Builder::new().name(name.into()).spawn(move || {
         for job in queue {
             if let Some(answer) = job() {
-                if done.send(answer).is_err() {
+                let sent = done.send(answer);
+                wake();
+                if sent.is_err() {
                     return;
                 }
             }
@@ -64,17 +71,27 @@ fn worker(name: &str, done: Sender<Done>) -> Sender<Job> {
 }
 
 impl Work {
-    pub fn new() -> Work {
+    /// `wake` is called after each answer is sent, from the thread that sent it.
+    pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Work {
+        let wake: Wake = Arc::new(wake);
         let (done, answers) = channel();
-        Work { calls: worker("calls", done.clone()), pictures: worker("pictures", done.clone()), reports: worker("reports", done.clone()), answers: done, done: answers }
+        Work {
+            calls: worker("calls", done.clone(), wake.clone()),
+            pictures: worker("pictures", done.clone(), wake.clone()),
+            reports: worker("reports", done.clone(), wake.clone()),
+            answers: done,
+            wake,
+            done: answers,
+        }
     }
 
     /// A job on a thread of its own, waiting behind nothing and holding nothing up.
     pub fn alone(&self, job: impl FnOnce() -> Option<Done> + Send + 'static) {
-        let answers = self.answers.clone();
+        let (answers, wake) = (self.answers.clone(), self.wake.clone());
         let _ = std::thread::Builder::new().name("opening".into()).spawn(move || {
             if let Some(answer) = job() {
                 let _ = answers.send(answer);
+                wake();
             }
         });
     }
@@ -110,5 +127,31 @@ impl Work {
             job();
             None
         }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// The loop sleeps until something happens: each answer wakes it as it is sent, from a worker
+    /// and from a thread of its own (it looked every 120 ms before).
+    #[test]
+    fn an_answer_wakes_the_loop() {
+        let (woke, woken) = channel();
+        let woke = std::sync::Mutex::new(woke);
+        let work = Work::new(move || {
+            let _ = woke.lock().unwrap().send(());
+        });
+        work.call(|| Some(Done::Found(Vec::new())));
+        woken.recv_timeout(Duration::from_secs(5)).expect("woken by the worker");
+        assert!(matches!(work.done.try_recv(), Ok(Done::Found(_))));
+        work.alone(|| Some(Done::Found(Vec::new())));
+        woken.recv_timeout(Duration::from_secs(5)).expect("woken by the thread of its own");
+        assert!(matches!(work.done.try_recv(), Ok(Done::Found(_))));
+        // A job with no answer wakes nothing.
+        work.report(|| {});
+        assert!(woken.recv_timeout(Duration::from_millis(300)).is_err());
     }
 }

@@ -827,13 +827,14 @@ impl Reel {
 
     fn turn(&mut self) -> Result<(), String> {
         loop {
-            // While a film plays there is a next picture to be on time for; otherwise a look
-            // now and then for what the threads have brought back.
+            // While a film plays there is a next picture to be on time for; otherwise what is
+            // due, or nothing: the threads wake the loop when they bring something back (`Work`).
             let wait = match self.playing.as_ref() {
                 Some((playing, _)) => playing.next_wake(),
-                None => Duration::from_millis(if self.screen.animating() { 33 } else { 120 }),
+                None if self.screen.animating() => Some(Duration::from_millis(33)),
+                None => self.screen.next_wake(),
             };
-            for event in self.app.wait(Some(wait))? {
+            for event in self.app.wait(wait)? {
                 if !self.handle(event) {
                     return Ok(());
                 }
@@ -852,12 +853,13 @@ fn main() {
         let store = Arc::new(Mutex::new(Store::load()));
         let mut app = App::connect("id.prasetya.spatiand.spatireel")?;
         let window = app.open("SpatiReel", WINDOW);
+        let waker = app.waker();
         let local: Arc<dyn Source> = Arc::new(Local::new(library::home()));
         let mut reel = Reel {
             app,
             window,
             painter: None,
-            work: Work::new(),
+            work: Work::new(move || waker.wake()),
             store,
             sources: vec![Entry { source: local.clone(), kind: Kind::Local }],
             found: Vec::new(),

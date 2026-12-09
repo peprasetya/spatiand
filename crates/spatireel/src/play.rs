@@ -592,19 +592,20 @@ impl Playing {
     }
 
     /// When this next needs to be drawn whether or not anything happens: the next picture,
-    /// or the controls' clock running out.
-    pub fn next_wake(&self) -> Duration {
-        if self.skipping.is_some() {
-            return Duration::from_millis(8);
+    /// or the controls' clock running out. Paused, with nothing due, `None`: the application
+    /// sleeps until something happens. It woke four times a second for as long as a film was
+    /// paused (the owner, 2026-12-08: checks on events, nothing on a timer).
+    pub fn next_wake(&self) -> Option<Duration> {
+        if self.skipping.is_some() || !self.player.paused() {
+            return Some(Duration::from_millis(8));
         }
-        if !self.player.paused() {
-            Duration::from_millis(8)
-        } else {
-            let most = Duration::from_millis(250);
-            let wake = self.clock.left(Instant::now()).map_or(most, |left| (left + Duration::from_millis(5)).min(most));
-            // The paused frame's text: read once it has stayed, a press held, a translation.
-            self.text_wake().map_or(wake, |text| wake.min(text.max(Duration::from_millis(4))))
-        }
+        // Moved while paused: the picture where it was moved to is on its way, and shown when it
+        // comes (the decoder has no word of its own to wake the window with).
+        let picture = self.player.picture_due().then(|| Duration::from_millis(8));
+        let controls = self.clock.left(Instant::now()).map(|left| left + Duration::from_millis(5));
+        // The paused frame's text: read once it has stayed, a press held, a translation.
+        let text = self.text_wake().map(|text| text.max(Duration::from_millis(4)));
+        [picture, controls, text].into_iter().flatten().min()
     }
 
     /// How the picture is turned to be the right way up: as its film's display matrix says, for

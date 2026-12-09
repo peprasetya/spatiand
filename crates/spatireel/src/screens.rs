@@ -133,6 +133,15 @@ impl Screen {
         matches!(self, Screen::Add(add) if add.waiting == Some(ticket))
     }
 
+    /// When the screen next has something to do though nothing happens: a tile's picture to ask
+    /// for once it has been on show for a moment (`DWELL`).
+    pub fn next_wake(&self) -> Option<Duration> {
+        match self {
+            Screen::Browse(browse) => browse.next_wake(),
+            _ => None,
+        }
+    }
+
     /// Whether the screen moves by itself, and so wants drawing though nothing happened.
     pub fn animating(&self) -> bool {
         match self {
@@ -593,6 +602,16 @@ impl Browse {
                 self.state = State::Ready;
             }
         }
+    }
+
+    /// When a tile on show will have been there long enough for its picture to be asked for.
+    fn next_wake(&self) -> Option<Duration> {
+        let now = Instant::now();
+        (0..self.items.len())
+            .filter(|&index| self.items[index].pictured && !self.asked[index])
+            .filter_map(|index| self.since.get(&self.origin[index]))
+            .map(|since| (*since + DWELL).saturating_duration_since(now) + Duration::from_millis(1))
+            .min()
     }
 
     /// The pictures of the tiles that have been on show for a moment, each asked for once.

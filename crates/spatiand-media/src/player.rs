@@ -1219,6 +1219,19 @@ impl Player {
         self.seek(at);
     }
 
+    /// Whether a picture is on its way that [`Player::picture`] will show whatever the clock says:
+    /// the first after a seek, which a paused film shows where it has been moved to. A paused
+    /// film is otherwise still, and its application need not wake for it until this has come.
+    /// Not for longer than three seconds after the move: a picture that never comes (a move past
+    /// the film's last) is not waited for at a frame's pace for ever, and one slower than that is
+    /// shown with the next thing that happens.
+    pub fn picture_due(&self) -> bool {
+        let shared = &self.shared;
+        let moving = shared.moved.load(Ordering::Relaxed) != shared.asked.load(Ordering::Relaxed);
+        let due = shared.pictured && (moving || shared.seek.lock().unwrap().is_some() || !shared.target.lock().unwrap().1);
+        due && shared.wall.lock().unwrap().since.elapsed() < Duration::from_secs(3)
+    }
+
     pub fn picture(&mut self) -> (Option<Arc<Picture>>, bool) {
         self.watch_decoder();
         self.learn_length();
