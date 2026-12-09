@@ -93,6 +93,9 @@ final class RoomWindows {
     /// Where the pointer is in each window, in its pixels, as last said.
     private var at: [UInt32: CGPoint] = [:]
     private var down: Set<UInt32> = []
+    /// Windows to be kept within reach once the button is let go (`keepWithinReach`): one each,
+    /// however often they settled while it was down.
+    private var reachAfterRelease: Set<UInt32> = []
     /// A drag begun in one of these windows that has gone on over another of them: the one it
     /// is over now (`dragOver`). Nil while it is in the window the button went down in.
     private var dragRef: UInt32?
@@ -664,12 +667,13 @@ abs(a.minX - b.minX) < 3 && abs(a.minY - b.minY) < 60 && abs(a.width - b.width) 
     /// comes out: it may have been put past its screen's edge or under the Dock by its
     /// application, by macOS as the screens changed, or before it came into the room. Said by its
     /// capture, which looks at the window anyway; no timer of its own. Not while a button is down
-    /// in one (looked at again a second later), nor on a screen that is in the room, where it
-    /// is the wearer's to put.
+    /// in one (looked at again when it is let go: a retry each second, one more for every time
+    /// the window settled meanwhile, never ended while a release went missing), nor on a screen
+    /// that is in the room, where it is the wearer's to put.
     private func keepWithinReach(_ id: UInt32) {
         guard let entry = entries[id], entry.capture != nil, entry.info.display == nil else { return }
         if !down.isEmpty {
-            queue.asyncAfter(deadline: .now() + 1) { [self] in keepWithinReach(id) }
+            reachAfterRelease.insert(id)
             return
         }
         if onScreenInRoom(entry.info) { return }
@@ -679,6 +683,7 @@ abs(a.minX - b.minX) < 3 && abs(a.minY - b.minY) < 60 && abs(a.width - b.width) 
     /// Put away: nothing needs its picture.
     private func hidden(_ id: UInt32) {
         screenIn(id)
+        letGoOfPress(in: id)
         guard let capture = entries[id]?.capture else { return }
         capture.invalidate()
         entries[id]?.capture = nil
@@ -697,11 +702,39 @@ abs(a.minX - b.minX) < 3 && abs(a.minY - b.minY) < 60 && abs(a.width - b.width) 
             publish()
             at[id] = nil
             setInside(!at.isEmpty)
-            down.remove(id)
+            letGoOfPress(in: id)
+            reachAfterRelease.remove(id)
             if focused == id { focused = 0 }
             if raiseDue == id { raiseDue = nil }
             sp_window_close(id)
         }
+    }
+
+    /// **A window put away or gone with the button down in it is let go of here.** Its picture
+    /// going and the room's release come from different threads, and when the picture went first
+    /// the release found no place in the window and was dropped: the Mac was left with a press
+    /// and no release, and the window kept as the one the drag was in until the next click.
+    /// Let go where the real cursor is; the room's own release, when it comes, finds nothing down.
+    private func letGoOfPress(in id: UInt32) {
+        guard down.contains(id) else { return }
+        down.remove(id)
+        noteDrag(nil)
+        setDragOff(false)
+        pressedInScreenAt = nil
+        let p = CGEvent(source: nil)?.location ?? .zero
+        let event = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: p, mouseButton: .left)
+        event?.setIntegerValueField(.mouseEventClickState, value: Int64(lastClick.2))
+        post(event)
+        print("windows: the button down in \(id) is let go of, as its picture goes")
+        reachOnRelease()
+    }
+
+    /// What waited for the button to be let go (`keepWithinReach`), after what is being done now.
+    private func reachOnRelease() {
+        guard down.isEmpty, !reachAfterRelease.isEmpty else { return }
+        let due = reachAfterRelease
+        reachAfterRelease.removeAll()
+        queue.async { [self] in for id in due { keepWithinReach(id) } }
     }
 
     /// Everything out of the room, as the session ends.
@@ -1069,7 +1102,13 @@ abs(a.minX - b.minX) < 3 && abs(a.minY - b.minY) < 60 && abs(a.width - b.width) 
     }
 
     private func button(_ id: UInt32, code: Int, pressed: Bool) {
-        guard let p = point(id) else { return }
+        // **A release is never dropped**: with the window's picture gone there is no place in it,
+        // and it is let go where the real cursor is -- unless it was let go of already, as the
+        // picture went (`letGoOfPress`).
+        let found = point(id)
+        let left = code != 0x111 && code != 0x112
+        if found == nil, pressed || (left && down.isEmpty) { return }
+        guard let p = found ?? CGEvent(source: nil)?.location else { return }
         let (button, downType, upType): (CGMouseButton, CGEventType, CGEventType)
         switch code {
         case 0x111: (button, downType, upType) = (.right, .rightMouseDown, .rightMouseUp)
@@ -1137,6 +1176,7 @@ abs(a.minX - b.minX) < 3 && abs(a.minY - b.minY) < 60 && abs(a.width - b.width) 
                 // Let go of over another window: the room says where its pointer is afresh.
                 if let over = dragRef { dragRef = nil; at[over] = nil; notePointer(over, nil) }
                 setDragOff(false)
+                reachOnRelease()
             }
             rescanSoon()
             // Let go where the real cursor is, which is where the drag has taken it.
