@@ -86,6 +86,9 @@ enum SpatiKeyTyping {
                 if let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down) {
                     event.flags = []
                     piece.withUnsafeMutableBufferPointer { event.keyboardSetUnicodeString(stringLength: $0.count, unicodeString: $0.baseAddress) }
+                    // Marked as the room's own, or the room's tap takes it while it holds the keys
+                    // and reads it as the A key it is posted on.
+                    event.setIntegerValueField(.eventSourceUserData, value: spatiandEventMark)
                     event.post(tap: .cghidEventTap)
                 }
             }
@@ -99,6 +102,7 @@ enum SpatiKeyTyping {
         for down in [true, false] {
             if let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down) {
                 event.flags = []
+                event.setIntegerValueField(.eventSourceUserData, value: spatiandEventMark)
                 event.post(tap: .cghidEventTap)
             }
         }

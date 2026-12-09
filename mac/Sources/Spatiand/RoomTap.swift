@@ -120,7 +120,9 @@ final class RoomTap {
     /// good: a Control, Option or Shift held on every key of every window, the on-screen
     /// keyboard's and dictation's too (2026-12-05: "the modifier keys is sim press"; macOS's own
     /// state had none down). The keyboard's own state is the hardware's, which no tap stands in
-    /// front of. Looked at once a second while the room has the keys, and when the tap is back.
+    /// front of. Looked at when the room takes the keys, when the tap is back, and on the room's
+    /// own events while a key is down, at most once a second (`lookAtKeysOnEvent`): a stuck key
+    /// matters only at the next input, and no input reaches the room without an event here.
     private func letGoOfWhatIsUp(_ why: String) {
         keysLock.lock()
         // `keysDown` has the keys as placed for this keyboard; placing is a swap, so placing
@@ -140,8 +142,23 @@ final class RoomTap {
         for code in up { sp_key(code, false) }
         if !up.isEmpty { print("input: \(up.count) key(s) down in the room but not on the keyboard let go (\(why)): \(up.sorted())") }
     }
-    /// The once-a-second look (`letGoOfWhatIsUp`), while the room has the keys.
-    private var lookingAtKeys: DispatchSourceTimer?
+    /// When the keys were last looked at on an event (uptime, s; the tap's thread only).
+    private var keysLookedAt = 0.0
+    /// The look at what is down (`letGoOfWhatIsUp`), on an event the tap hears anyway, at most
+    /// once a second and only while the room has a key down. It was a timer firing every second
+    /// for as long as the room had the keys (the owner, 2026-12-08: checks ride on events, never
+    /// a timer of their own). A release missed under secure input is still caught at the next
+    /// pointer movement, which the tap hears even then.
+    private func lookAtKeysOnEvent() {
+        let now = Self.uptime
+        guard now - keysLookedAt >= 1 else { return }
+        keysLock.lock()
+        let any = !keysDown.isEmpty
+        keysLock.unlock()
+        guard any else { return }
+        keysLookedAt = now
+        letGoOfWhatIsUp("the keyboard has them up")
+    }
     private var buttons: Int32 = 0
     /// The modifier keys that are down, as the last real key event said -- heard whoever has the
     /// keys: heard only while the room had them, a Control-Option-G back to the Mac left Control
@@ -679,6 +696,8 @@ final class RoomTap {
         if let source, let tapLoop { CFRunLoopRemoveSource(tapLoop, source, .commonModes) }
         if let tapLoop { CFRunLoopStop(tapLoop) }
         tapLoop = nil
+        // Invalidated, not only dropped: each glasses replug left a dead tap behind.
+        if let tap { CFMachPortInvalidate(tap) }
         tap = nil
         source = nil
     }
@@ -705,14 +724,26 @@ final class RoomTap {
         }
         hideCursor(on)
         if on { lastRawAt = Self.uptime; rawLookedAt = lastRawAt; startRawFingers() } else { sp_multitouch_stop(); rawFingers = false }
-        lookingAtKeys?.cancel()
-        lookingAtKeys = nil
-        if on {
-            let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
-            timer.schedule(deadline: .now() + 1, repeating: 1, leeway: .milliseconds(250))
-            timer.setEventHandler { [weak self] in self?.letGoOfWhatIsUp("the keyboard has them up") }
-            timer.resume()
-            lookingAtKeys = timer
+        if on { letGoOfWhatIsUp("the keyboard has them up") }
+        // **What the fingers and macOS's own drag were doing is ended with the hold**, either
+        // way: a three-finger drag going on as the mouse was given back left `systemPressed` set,
+        // so the next real click's release was dropped and every movement after was a drag; and
+        // `dragging` outlived the `buttons = 0` above, so the next drag moved with no button.
+        // Done on the pointer's thread, which owns this state.
+        let endGestures = { [self] in
+            systemPressed = false
+            dragging = false
+            threeDown = nil
+            dragLift += 1
+            two = nil
+            steering = nil
+            stopGlide()
+        }
+        if let tapLoop {
+            CFRunLoopPerformBlock(tapLoop, CFRunLoopMode.commonModes.rawValue, endGestures)
+            CFRunLoopWakeUp(tapLoop)
+        } else {
+            endGestures()
         }
         if !on {
             keysLock.lock()
@@ -767,6 +798,20 @@ final class RoomTap {
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
             // What was let go while it was off was never heard.
             letGoOfWhatIsUp(type == .tapDisabledByTimeout ? "the tap was off, too slow for macOS" : "the tap was off for secure input")
+            // And a button let go while it was off was never heard either: the room kept it down
+            // and every movement after was a drag. The buttons the hardware has up are let go
+            // (the left one not while three fingers drag, which is the room's own press).
+            let left = CGEventSource.buttonState(.hidSystemState, button: .left)
+            if !left { systemPressed = false }
+            var kept = buttons
+            if !left, !dragging { kept &= ~1 }
+            if !CGEventSource.buttonState(.hidSystemState, button: .right) { kept &= ~2 }
+            if !CGEventSource.buttonState(.hidSystemState, button: .center) { kept &= ~4 }
+            if kept != buttons {
+                buttons = kept
+                if holding { sp_pointer(0, 0, buttons, 0, 0) }
+                print("input: a button let go while the tap was off is let go in the room")
+            }
             return pass
         }
         // What Spatiand posted itself is on its way to a window: not the room's.
@@ -776,6 +821,7 @@ final class RoomTap {
         }
         if type == .keyDown, event.getIntegerValueField(.keyboardEventAutorepeat) == 0, chord(event) { return nil }
         guard holding else { return pass }
+        lookAtKeysOnEvent()
         // **A media key is the room's**: whatever is playing there has it, and with nothing
         // playing Play starts SpatiReel (`crate::media_keys`). Not passed on: the Mac would
         // start Music at every press. The volume and brightness keys, which come the same
@@ -1080,7 +1126,14 @@ final class RoomTap {
     private func rawFrame(_ frame: Fingers) {
         guard let loop = tapLoop else { return }
         CFRunLoopPerformBlock(loop, CFRunLoopMode.commonModes.rawValue) { [self] in
-            guard holding, rawFingers else { return }
+            guard holding else { return }
+            // **A trackpad that connected after the room took the mouse** sends its frames too
+            // (the framework's watch starts it): from its first frame the fingers come from here,
+            // not from macOS's gestures on the main thread.
+            if !rawFingers {
+                rawFingers = true
+                print("input: a trackpad's fingers now come from the trackpad itself, on the pointer's thread")
+            }
             lastRawAt = Self.uptime
             if !frame.all.isEmpty { warpLock.lock(); touchedAt = Self.uptime; warpLock.unlock() }
             if rawFramesSeen < 12 { rawFramesSeen += 1; gestureLog("pointer thread: raw frame, %ld fingers", frame.all.count) }
