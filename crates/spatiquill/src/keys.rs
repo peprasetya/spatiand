@@ -229,7 +229,10 @@ fn modifier(shift: bool, alt: bool, control: bool) -> u8 {
 /// * Control or Alt with Left and Right: a word back and on (`ESC b`, `ESC f`).
 /// * Home and End, and Command with Left and Right: the line's start and end (Control-A, -E).
 /// * Control or Alt with Backspace and Delete: the word before and after rubbed out
-///   (`ESC DEL`, `ESC d`); Command with Backspace: the line up to the cursor (Control-U).
+///   (`ESC DEL`, `ESC d`); Command with Backspace: Control-U, which is the line up to the cursor
+///   in bash but the whole line in zsh (`kill-whole-line`, seen on the Mac's zsh 5.9 with `zsh -f`,
+///   2026-12-09), as with a Mac's own terminals: zsh binds nothing to `backward-kill-line` by
+///   default, so no key sequence does only that in both.
 ///
 /// `None` for every other key, and with Shift held (Shift with Home, End and the page keys is
 /// the window's own, for what has scrolled away). Only asked at a prompt: a full-screen program

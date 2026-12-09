@@ -308,7 +308,23 @@ pub fn character(serial: u32) -> Option<(char, bool)> {
 mod tests {
     use super::*;
 
+    /// **On a Mac the keyboard layouts are the app's own** (mac/xkbcommon/out/xkb), which the app
+    /// names at its start (`spatiand-mac`'s `mac::mod`) and a test does not: without this, both
+    /// tests that need the default keymap failed there with no layout to read.
+    fn layouts_here() {
+        #[cfg(target_os = "macos")]
+        {
+            static ONCE: std::sync::Once = std::sync::Once::new();
+            ONCE.call_once(|| {
+                if std::env::var_os("XKB_CONFIG_ROOT").is_none() {
+                    std::env::set_var("XKB_CONFIG_ROOT", concat!(env!("CARGO_MANIFEST_DIR"), "/../../mac/xkbcommon/out/xkb"));
+                }
+            });
+        }
+    }
+
     fn default_keymap() -> String {
+        layouts_here();
         let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
         xkb::Keymap::new_from_names(&context, "", "", "", "", None, xkb::KEYMAP_COMPILE_NO_FLAGS)
             .expect("this machine's default keymap")
@@ -359,6 +375,7 @@ mod tests {
     }
 
     fn room() -> (Room, Seat<Room>) {
+        layouts_here();
         let mut seats = smithay::input::SeatState::new();
         let mut seat = seats.new_seat("test");
         seat.add_keyboard(Default::default(), 200, 25).expect("a keyboard on the default keymap");
