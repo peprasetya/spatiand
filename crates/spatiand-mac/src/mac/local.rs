@@ -12,9 +12,8 @@
 //! fed by the app instead of a host.
 
 use std::collections::HashMap;
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
 
 use smithay::reexports::wayland_server::DisplayHandle;
 use spatiand_shell::AppEntry;
@@ -101,6 +100,9 @@ struct Entry {
 
 struct Windows {
     commands: Sender<Command>,
+    /// Written to after each command: the windows' thread sleeps in `poll` on this and on its
+    /// Wayland connection, so a command wakes it at once and nothing wakes it otherwise.
+    wake: std::os::unix::net::UnixStream,
     entries: Mutex<HashMap<u32, Entry>>,
     /// Which were on show last frame, to say when that changes.
     visible: Mutex<std::collections::HashSet<u32>>,
@@ -121,22 +123,29 @@ pub fn attach(display: &mut DisplayHandle) -> Result<(), String> {
         .insert_client(server, Arc::new(ClientState::default()))
         .map_err(|e| format!("could not attach the Mac's windows: {e}"))?;
     let (commands, inbox) = channel();
+    let (wake, woken) =
+        std::os::unix::net::UnixStream::pair().map_err(|e| format!("could not make a socket pair: {e}"))?;
+    wake.set_nonblocking(true).map_err(|e| format!("could not make the wake socket non-blocking: {e}"))?;
+    woken.set_nonblocking(true).map_err(|e| format!("could not make the wake socket non-blocking: {e}"))?;
     std::thread::Builder::new()
         .name("mac-windows".into())
         .spawn(move || {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(stream, inbox)));
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(stream, inbox, woken)));
             if result.is_err() {
                 log::error!("the Mac's windows died; see the panic above");
             }
         })
         .map_err(|e| format!("could not start the Mac's windows: {e}"))?;
-    let _ = WINDOWS.set(Windows { commands, entries: Mutex::default(), visible: Mutex::default() });
+    let _ = WINDOWS.set(Windows { commands, wake, entries: Mutex::default(), visible: Mutex::default() });
     Ok(())
 }
 
 fn send(command: Command) {
     if let Some(windows) = WINDOWS.get() {
-        let _ = windows.commands.send(command);
+        if windows.commands.send(command).is_ok() {
+            // Never waits: the socket is non-blocking, and a full one has woken the thread already.
+            let _ = std::io::Write::write(&mut &windows.wake, &[1]);
+        }
     }
 }
 
@@ -232,20 +241,26 @@ pub fn close(id: u32) {
     send(Command::Close { id });
 }
 
-fn run(stream: std::os::unix::net::UnixStream, inbox: Receiver<Command>) {
+/// The windows' thread: it sleeps until the compositor says something or a command comes, and
+/// does nothing in between (no look every 3 ms, as it did until 2026-12-09, for as long as
+/// Spatiand ran, windows shown or not). As the phone's apps' thread (`android/apps.rs`).
+fn run(stream: std::os::unix::net::UnixStream, inbox: Receiver<Command>, woken: std::os::unix::net::UnixStream) {
+    // The connection's socket, to sleep on: a second descriptor of it, as the client keeps its own.
+    let wayland = match stream.try_clone() {
+        Ok(s) => s,
+        Err(e) => return log::error!("the Mac's windows: could not keep the connection's socket: {e}"),
+    };
     let (mut client, mut queue) = match Client::new(stream) {
         Ok(pair) => pair,
         Err(e) => return log::error!("the Mac's windows: {e}"),
     };
     loop {
-        // A few milliseconds at most between looks at the compositor: this is how long a
-        // click waits to be passed on.
-        let first = match inbox.recv_timeout(Duration::from_millis(3)) {
-            Ok(command) => Some(command),
-            Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => return,
-        };
-        for command in first.into_iter().chain(inbox.try_iter()) {
+        loop {
+            let command = match inbox.try_recv() {
+                Ok(command) => command,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => return,
+            };
             match command {
                 Command::Open { id, bundle, title, size } => {
                     client.open(id, &app_id(&bundle), &title);
@@ -278,42 +293,85 @@ fn run(stream: std::os::unix::net::UnixStream, inbox: Receiver<Command>) {
                 Command::Close { id } => client.close(id),
             }
         }
-        if let Err(e) = client::pump(&mut client, &mut queue) {
-            return log::error!("the Mac's windows: {e}");
-        }
-        for (id, width, height) in std::mem::take(&mut client.resized) {
-            ffi::tell_window(Asked::WindowResize, id, width as f64, height as f64, 0.0);
-        }
-        for id in std::mem::take(&mut client.closing) {
-            ffi::tell_window(Asked::WindowClose, id, 0.0, 0.0, 0.0);
-        }
-        for told in std::mem::take(&mut client.input) {
-            match told {
-                Told::Focus(window) => ffi::tell_window(Asked::WindowFocus, window.unwrap_or(0), 0.0, 0.0, 0.0),
-                Told::Input { window, input, .. } => match input {
-                    Input::Motion { x, y } => ffi::tell_window(Asked::WindowMotion, window, x, y, 0.0),
-                    Input::Leave => ffi::tell_window(Asked::WindowLeave, window, 0.0, 0.0, 0.0),
-                    Input::Button { button, pressed } => {
-                        ffi::tell_window(Asked::WindowButton, window, button as f64, pressed as u8 as f64, 0.0)
-                    }
-                    Input::Scroll { horizontal, vertical } | Input::FingerScroll { horizontal, vertical } => {
-                        ffi::tell_window(Asked::WindowScroll, window, horizontal, vertical, 0.0)
-                    }
-                    Input::ScrollStop => {}
-                    Input::Text { character } => {
-                        // As SpatiKey types into a window of this Mac's: the character itself,
-                        // as Unicode, while that window has the Mac's keys. (Number 0: nobody
-                        // waits for the answer.)
-                        let text = serde_json::json!({ "window": window, "steps": [{ "text": character.to_string() }] }).to_string();
-                        ffi::call_text(Asked::TypeText, 0, 0.0, 0.0, 0.0, &text)
-                    }
-                    Input::Key { code, pressed } => {
-                        // As the Mac's own key code, which is what the app posts.
-                        let mac = super::keycodes::mac_of(code).map(|m| m as f64).unwrap_or(-1.0);
-                        ffi::tell_window(Asked::WindowKey, window, mac, pressed as u8 as f64, code as f64)
-                    }
-                },
+        // Until a pump brings nothing to act on: what acting on it asked of the compositor is sent
+        // by the next pump, before sleeping.
+        loop {
+            if let Err(e) = client::pump(&mut client, &mut queue) {
+                return log::error!("the Mac's windows: {e}");
             }
+            let resized = std::mem::take(&mut client.resized);
+            let closing = std::mem::take(&mut client.closing);
+            let input = std::mem::take(&mut client.input);
+            if resized.is_empty() && closing.is_empty() && input.is_empty() {
+                break;
+            }
+            tell(resized, closing, input);
+        }
+        if !sleep(&wayland, &woken) {
+            return log::error!("the Mac's windows: the compositor has closed the connection");
+        }
+    }
+}
+
+/// Sleep until the compositor has something to say or a command has come (`send` writes to
+/// `woken`'s other end), with no time limit. False when the connection has gone.
+fn sleep(wayland: &std::os::unix::net::UnixStream, woken: &std::os::unix::net::UnixStream) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut fds = [
+        libc::pollfd { fd: wayland.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+        libc::pollfd { fd: woken.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+    ];
+    loop {
+        let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) };
+        if n >= 0 {
+            break;
+        }
+        if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            log::warn!("the Mac's windows: poll: {}", std::io::Error::last_os_error());
+            break;
+        }
+    }
+    // Every wake read off at once: the commands themselves are in the channel.
+    let mut bytes = [0u8; 64];
+    while matches!(std::io::Read::read(&mut &*woken, &mut bytes), Ok(n) if n > 0) {}
+    // Data still to read comes first: the pump reads it and notices the end itself after.
+    fds[0].revents & libc::POLLIN != 0 || fds[0].revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) == 0
+}
+
+/// What the compositor said of the Mac's windows, passed on to the app.
+fn tell(resized: Vec<(u32, i32, i32)>, closing: Vec<u32>, input: Vec<Told>) {
+    for (id, width, height) in resized {
+        ffi::tell_window(Asked::WindowResize, id, width as f64, height as f64, 0.0);
+    }
+    for id in closing {
+        ffi::tell_window(Asked::WindowClose, id, 0.0, 0.0, 0.0);
+    }
+    for told in input {
+        match told {
+            Told::Focus(window) => ffi::tell_window(Asked::WindowFocus, window.unwrap_or(0), 0.0, 0.0, 0.0),
+            Told::Input { window, input, .. } => match input {
+                Input::Motion { x, y } => ffi::tell_window(Asked::WindowMotion, window, x, y, 0.0),
+                Input::Leave => ffi::tell_window(Asked::WindowLeave, window, 0.0, 0.0, 0.0),
+                Input::Button { button, pressed } => {
+                    ffi::tell_window(Asked::WindowButton, window, button as f64, pressed as u8 as f64, 0.0)
+                }
+                Input::Scroll { horizontal, vertical } | Input::FingerScroll { horizontal, vertical } => {
+                    ffi::tell_window(Asked::WindowScroll, window, horizontal, vertical, 0.0)
+                }
+                Input::ScrollStop => {}
+                Input::Text { character } => {
+                    // As SpatiKey types into a window of this Mac's: the character itself,
+                    // as Unicode, while that window has the Mac's keys. (Number 0: nobody
+                    // waits for the answer.)
+                    let text = serde_json::json!({ "window": window, "steps": [{ "text": character.to_string() }] }).to_string();
+                    ffi::call_text(Asked::TypeText, 0, 0.0, 0.0, 0.0, &text)
+                }
+                Input::Key { code, pressed } => {
+                    // As the Mac's own key code, which is what the app posts.
+                    let mac = super::keycodes::mac_of(code).map(|m| m as f64).unwrap_or(-1.0);
+                    ffi::tell_window(Asked::WindowKey, window, mac, pressed as u8 as f64, code as f64)
+                }
+            },
         }
     }
 }
