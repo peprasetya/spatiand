@@ -52,6 +52,8 @@ mod keys;
 pub mod live_text;
 pub mod pose;
 pub mod ui;
+mod parent;
+mod wake;
 mod wire;
 
 pub use describe::Description;
@@ -59,6 +61,7 @@ pub use keys::chord_char;
 pub use gl::Gl;
 pub use glow;
 pub use pose::{HeadPose, Poses};
+pub use wake::Waker;
 
 /// One of an application's windows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -209,7 +212,8 @@ pub enum Event {
     /// whatever is drawn in the theme's colours is to be drawn again.
     Look { dark: bool },
     /// The AI settings changed -- on the room's AI card, or on another machine and synchronised
-    /// here: [`ai::settings`] has them as they are now. Looked for each second, as the look is.
+    /// here: [`ai::settings`] has them as they are now. Told by the file's own events, as the
+    /// look is: nothing is looked at on a timer.
     AiSettings,
     /// The wearer's hands did something -- a pad, a mouse, a button, a key -- and not the head:
     /// what controls an application fades itself are to wake on. Pointer motion over a window
@@ -346,11 +350,19 @@ pub struct App {
     gl: Option<Gl>,
     /// Each window's size, and what it is drawn into once it has been drawn.
     windows: HashMap<WindowId, ((u32, u32), Option<gl::Target>)>,
-    /// Files whose being readable is a reason to wake: see [`App::watch`].
+    /// Files whose being readable is a reason to wake: see [`App::watch`]. The waker's end is
+    /// always among them.
     watched: Vec<i32>,
-    /// When the platform's dark or light was last looked at.
+    /// What [`App::waker`] wakes: the end of its pipe that `wait` sleeps on.
+    waker: Waker,
+    woken: wake::Woken,
+    /// The files the look and the AI settings are read from, watched from the first `wait` on:
+    /// their change wakes it.
+    settings: Option<wake::Watched>,
+    /// When the look was last looked at, only where those files cannot be watched: then once a
+    /// second, as before.
     look_checked: Instant,
-    /// The AI settings' file, looked at as the look is: [`Event::AiSettings`].
+    /// The AI settings' file, read again when it changed: [`Event::AiSettings`].
     ai: ai::Watch,
 }
 
@@ -371,7 +383,10 @@ impl App {
         };
         std::env::set_var("SPATIAND_APP_ID", &app_id);
         let ai = ai::Watch::new(&config::shared());
-        let mut app = App { app_id, wire, queue, gl: None, windows: HashMap::new(), watched: Vec::new(), look_checked: Instant::now(), ai };
+        let (waker, woken) = wake::pair()?;
+        wake::set_first(&waker);
+        let watched = vec![woken.fd()];
+        let mut app = App { app_id, wire, queue, gl: None, windows: HashMap::new(), watched, waker, woken, settings: None, look_checked: Instant::now(), ai };
         ui::theme::set_dark(look::platform_dark());
         // Once round, so the mode is the compositor's word and not this crate's guess by the
         // time anything is decided on it.
@@ -915,30 +930,56 @@ impl App {
     }
 
     pub fn unwatch(&mut self, fd: i32) {
-        self.watched.retain(|&w| w != fd);
+        if fd != self.woken.fd() {
+            self.watched.retain(|&w| w != fd);
+        }
     }
 
-    /// Wait for something to happen, for at most `timeout`, and say what did. Sends whatever
-    /// the application has said since the last call, so nothing reaches the room until this is
-    /// called.
+    /// Something any thread may wake [`App::wait`] with: a worker that has sent its answer on a
+    /// channel wakes the loop with it, which then looks at the channel. With it, a loop needs no
+    /// timeout to see what its threads have done -- it sleeps until there is something.
+    pub fn waker(&self) -> Waker {
+        self.waker.clone()
+    }
+
+    /// Wait for something to happen, for at most `timeout` (`None`: until something does), and
+    /// say what did. Sends whatever the application has said since the last call, so nothing
+    /// reaches the room until this is called.
+    ///
+    /// What wakes it: the room; a file given to [`App::watch`]; a [`Waker`]'s wake (which returns
+    /// with no events, for the loop to look at its channels); a change of the look or of the AI
+    /// settings; a held key's next repeat. Nothing else: with none of those, an application
+    /// sleeps however long it is left.
     pub fn wait(&mut self, timeout: Option<Duration>) -> Result<Vec<Event>, String> {
         if let Some(text) = clipboard::take_wanted() {
             self.wire.copy(text);
         }
+        // The look's and the AI settings' files watched from the first wait, and looked at once
+        // then, for what changed while the application started.
+        if self.settings.is_none() {
+            self.settings = Some(wake::Watched::new(look::files(), self.waker.clone()));
+            self.look_checked = Instant::now() - look::EVERY;
+        }
+        let watching = self.settings.as_ref().is_some_and(|s| s.watching());
         let now = Instant::now();
         let deadline = timeout.map(|t| now + t);
         // A held key repeats on this side of the wire, so its next repeat is a reason to wake.
-        let wake = match (deadline, self.wire.next_repeat()) {
+        let mut wake = match (deadline, self.wire.next_repeat()) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
-        // The platform's dark or light is looked at each second, as a page's is.
-        let look_due = self.look_checked + look::EVERY;
-        let wake = Some(wake.map_or(look_due, |at| at.min(look_due)));
+        // Only where the files cannot be watched: the look is looked at each second, as before.
+        if !watching {
+            let look_due = self.look_checked + look::EVERY;
+            wake = Some(wake.map_or(look_due, |at| at.min(look_due)));
+        }
         wire::pump(&mut self.wire, &mut self.queue, wake.map(|at| at.saturating_duration_since(now)), &self.watched)?;
+        self.woken.drain();
         self.wire.repeat(Instant::now());
         let mut events = std::mem::take(&mut self.wire.events);
-        if self.look_checked.elapsed() >= look::EVERY {
+        let changed = self.settings.as_ref().is_some_and(|s| s.changed());
+        let due = self.look_checked.elapsed() >= look::EVERY;
+        if changed || due {
             self.look_checked = Instant::now();
             let dark = look::platform_dark();
             if ui::theme::set_dark(dark) {
@@ -956,7 +997,26 @@ impl App {
 /// scheme where there is one (KDE's, as on the Deck's desktop); dark where there is none, as in
 /// the Deck's game mode and on the Beam Pro, which is the room's own look.
 mod look {
+    use std::path::PathBuf;
+
+    /// How often the look is looked at where its files cannot be watched (`wake::Watched`).
     pub const EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+
+    /// The files the look and the AI settings are read from, whose change is told to the
+    /// application: Spatiand's prefs.toml, the platform's own (KDE's kdeglobals; a Mac's global
+    /// preferences, which System Settings' Appearance is kept in), and the AI settings' file.
+    pub fn files() -> Vec<PathBuf> {
+        let mut files = vec![crate::config::shared().join(spatiand_ai::FILE)];
+        if let Some(config) = config_home() {
+            files.push(config.join("spatiand/prefs.toml"));
+        }
+        files.extend(platform::file());
+        files
+    }
+
+    fn config_home() -> Option<PathBuf> {
+        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+    }
 
     /// `SPATIAND_LOOK=light` or `dark` holds it so, whatever the platform says; then the
     /// wearer's choice in Spatiand's settings (`look` in its prefs.toml); then the platform.
@@ -971,9 +1031,7 @@ mod look {
 
     /// `look = "..."` in Spatiand's prefs.toml (`crates/spatiand/src/prefs.rs`).
     fn chosen_look() -> Option<String> {
-        let config = std::env::var_os("XDG_CONFIG_HOME")
-            .map(std::path::PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))?;
+        let config = config_home()?;
         let text = std::fs::read_to_string(config.join("spatiand/prefs.toml")).ok()?;
         text.lines().find_map(|l| {
             let (key, value) = l.split_once('=')?;
@@ -997,6 +1055,13 @@ mod look {
             fn CFRelease(cf: *const c_void);
         }
         const UTF8: u32 = 0x0800_0100;
+
+        /// Where cfprefsd keeps the global preferences, Appearance among them: rewritten when it
+        /// changes, which is the event the look is read again on. CFPreferences is still what
+        /// reads it (`dark`), as before.
+        pub fn file() -> Option<std::path::PathBuf> {
+            std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join("Library/Preferences/.GlobalPreferences.plist"))
+        }
 
         pub fn dark() -> bool {
             unsafe {
@@ -1024,11 +1089,13 @@ mod look {
 
     #[cfg(not(target_os = "macos"))]
     mod platform {
+        /// KDE's settings, its colour scheme among them (the Deck's desktop).
+        pub fn file() -> Option<std::path::PathBuf> {
+            super::config_home().map(|c| c.join("kdeglobals"))
+        }
+
         pub fn dark() -> bool {
-            let config = std::env::var_os("XDG_CONFIG_HOME")
-                .map(std::path::PathBuf::from)
-                .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")));
-            let Some(text) = config.and_then(|c| std::fs::read_to_string(c.join("kdeglobals")).ok()) else { return true };
+            let Some(text) = file().and_then(|f| std::fs::read_to_string(f).ok()) else { return true };
             // KDE's scheme by its name (BreezeDark, BreezeLight, ...): dark unless it says light.
             let scheme = text.lines().find_map(|l| l.trim().strip_prefix("ColorScheme=")).unwrap_or("");
             !scheme.to_ascii_lowercase().contains("light")
@@ -1037,16 +1104,12 @@ mod look {
 }
 
 /// Ends this process when the one that started it is gone, as a child of a Spatiand that has quit
-/// or been restarted would otherwise go on, orphaned, for as long as the Mac is up.
+/// or been restarted would otherwise go on, orphaned, for as long as the Mac is up. The parent's
+/// end is waited for as an event the system tells (see `parent.rs`), not looked for on a timer.
 pub fn end_with_parent() {
     let parent = unsafe { libc::getppid() };
     if parent <= 1 {
         return;
     }
-    std::thread::spawn(move || loop {
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        if unsafe { libc::getppid() } != parent {
-            std::process::exit(0);
-        }
-    });
+    parent::end_with(parent);
 }

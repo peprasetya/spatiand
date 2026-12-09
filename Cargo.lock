@@ -5032,6 +5032,7 @@ dependencies = [
  "libloading 0.8.9",
  "log",
  "memmap2",
+ "notify",
  "png",
  "resvg",
  "serde_json",

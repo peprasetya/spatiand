@@ -33,6 +33,10 @@ libloading = "0.8"
 spatiand-surfaces = { path = "../spatiand-surfaces" }
 # The AI settings every application shares, as the room's AI card keeps them (`ai`).
 spatiand-ai = { path = "../spatiand-ai" }
+# The look's and the AI settings' files watched, so that App::wait sleeps until one changes rather
+# than reading them each second: inotify on Linux and Android, FSEvents on the Mac, as SpatiShelf's
+# folders are watched.
+notify = "9"
 # Live Text (`live_text`): hemera's reading of a picture's text and its translation, the client
 # beside dictation's; a picture's characters as a reader counts them (extended grapheme clusters);
 # a film's frame or a page sent as a PNG.

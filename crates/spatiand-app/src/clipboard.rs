@@ -7,7 +7,7 @@
 //! paste is never a wait: [`text`] answers at once with what was last read.
 //!
 //! [`copy`] may be called from anywhere -- a field in the middle of handling a key -- and takes
-//! effect at the application's next [`crate::App::wait`].
+//! effect at the application's next [`crate::App::wait`], which it wakes.
 
 use std::sync::Mutex;
 
@@ -35,6 +35,10 @@ pub fn copy(text: impl Into<String>) {
     board.generation += 1;
     board.held = Some(text.clone());
     board.wanted = Some(text);
+    drop(board);
+    // Copied from a worker thread, it is sent with the next wait: woken for it, or it would wait
+    // for whatever next wakes the application.
+    crate::wake::wake_first();
 }
 
 pub(crate) fn take_wanted() -> Option<String> {
