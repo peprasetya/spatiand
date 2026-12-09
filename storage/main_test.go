@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,9 @@ import (
 	goruntime "runtime"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/rclone/rclone/fs/rc"
 )
 
 // A file a browser runs script in comes sandboxed, and nothing comes to be sniffed: a page kept
@@ -134,5 +138,59 @@ func TestWhereTheServiceIsIsThisUsersAlone(t *testing.T) {
 	os.Symlink(file, link)
 	if _, err := readOwn(link, me); err == nil {
 		t.Error("a link is read")
+	}
+}
+
+// A control call its caller names can be called off: it ends at once with the context's error,
+// and /call-off says it found it; a call by another name, or none, is not touched.
+func TestANamedControlCallIsCalledOff(t *testing.T) {
+	rc.Add(rc.Call{Path: "spatiand/test-wait", Fn: func(ctx context.Context, in rc.Params) (rc.Params, error) {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(20 * time.Second):
+			return rc.Params{"waited": true}, nil
+		}
+	}})
+	s := &service{token: "t"}
+	ask := func(path, body, call string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", path, strings.NewReader(body))
+		r.SetBasicAuth("spatiand", "t")
+		r.Header.Set("Content-Type", "application/json")
+		if call != "" {
+			r.Header.Set("Spatiand-Call", call)
+		}
+		recorder := httptest.NewRecorder()
+		s.ServeHTTP(recorder, r)
+		return recorder
+	}
+	done := make(chan *httptest.ResponseRecorder)
+	started := time.Now()
+	go func() { done <- ask("/rc/spatiand/test-wait", "{}", "add-1") }()
+	for i := 0; i < 100; i++ {
+		if _, ok := s.calls.Load("add-1"); ok {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if other := ask("/call-off", `{"call":"add-2"}`, ""); !strings.Contains(other.Body.String(), `"called_off":false`) {
+		t.Errorf("another name called something off: %s", other.Body.String())
+	}
+	if off := ask("/call-off", `{"call":"add-1"}`, ""); !strings.Contains(off.Body.String(), `"called_off":true`) {
+		t.Errorf("the call was not found: %s", off.Body.String())
+	}
+	select {
+	case answer := <-done:
+		if answer.Code != http.StatusInternalServerError || !strings.Contains(answer.Body.String(), "context canceled") {
+			t.Errorf("called off, it answered %d %s", answer.Code, answer.Body.String())
+		}
+		if took := time.Since(started); took > 5*time.Second {
+			t.Errorf("it ended only after %v", took)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the call was not called off")
+	}
+	if _, ok := s.calls.Load("add-1"); ok {
+		t.Error("an ended call is still kept")
 	}
 }

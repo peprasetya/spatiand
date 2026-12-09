@@ -16,6 +16,43 @@ use base64::Engine;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+/// What an attempt called off answers ([`Storage::rc_in`]).
+pub const CALLED_OFF: &str = "called off";
+
+/// An attempt of one or more of the service's calls -- adding a remote -- that another thread
+/// may call off ([`Storage::call_off`]): named, so that the service knows which of its running
+/// calls it is.
+#[derive(Debug, Clone)]
+pub struct Call {
+    id: String,
+    off: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Call {
+    pub fn new() -> Call {
+        static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        Call { id: format!("{}-{at}-{made}", std::process::id()), off: Default::default() }
+    }
+
+    /// Whether it has been called off.
+    pub fn is_off(&self) -> bool {
+        self.off.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Whether `other` is this same attempt.
+    pub fn is(&self, other: &Call) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Default for Call {
+    fn default() -> Call {
+        Call::new()
+    }
+}
+
 /// Where the service is, as it wrote it down.
 #[derive(Debug, Clone, Deserialize)]
 struct Place {
@@ -309,8 +346,40 @@ impl Storage {
 
     /// The same, waiting as long as `timeout` -- signing in through a browser is minutes.
     pub fn rc_waiting(&self, method: &str, input: Value, timeout: Duration) -> Result<Value, String> {
+        self.rc_named(None, method, input, timeout)
+    }
+
+    /// One of rclone's calls made as part of `call`, which another thread may call off
+    /// ([`Storage::call_off`]): refused at once once it has been, and given up at once if it is
+    /// while the service runs it.
+    pub fn rc_in(&self, call: &Call, method: &str, input: Value, timeout: Duration) -> Result<Value, String> {
+        if call.is_off() {
+            return Err(CALLED_OFF.into());
+        }
+        let answer = self.rc_named(Some(&call.id), method, input, timeout);
+        if call.is_off() {
+            return Err(CALLED_OFF.into());
+        }
+        answer
+    }
+
+    /// Call off `call`: what of it the service is running is ended (a sign-in through the
+    /// browser it waits for, too), and nothing more of it is asked. Its thread is told at once
+    /// ([`Call::is_off`]); the service is asked on this thread, briefly.
+    pub fn call_off(&self, call: &Call) {
+        call.off.store(true, std::sync::atomic::Ordering::SeqCst);
+        let request = agent().post(&format!("{}/call-off", self.base())).header("Authorization", &self.auth());
+        if let Err(e) = within(request, Duration::from_secs(5)).send_json(json!({"call": call.id})) {
+            log::warn!("the storage service was not reached to call an attempt off: {}", words(&e));
+        }
+    }
+
+    fn rc_named(&self, call: Option<&str>, method: &str, input: Value, timeout: Duration) -> Result<Value, String> {
         // A refusal's body says why, so a 4xx or 5xx is an answer to read here, not ureq's error.
-        let request = agent().post(&format!("{}/rc/{method}", self.base())).header("Authorization", &self.auth());
+        let mut request = agent().post(&format!("{}/rc/{method}", self.base())).header("Authorization", &self.auth());
+        if let Some(call) = call {
+            request = request.header("Spatiand-Call", call);
+        }
         let answer = within(request, timeout).config().http_status_as_error(false).build().send_json(input);
         match answer {
             Ok(response) if response.status().as_u16() >= 400 => {
@@ -715,6 +784,59 @@ mod tests {
             }
         });
         (Storage { port, token: "t0k".into() }, seen)
+    }
+
+    /// Adding a remote by its address, called off while the service tries the address: the
+    /// service is told which call to end, the attempt answers "called off" at once, and the
+    /// remote is never made.
+    #[test]
+    fn an_address_being_tried_is_called_off_and_nothing_is_made() {
+        let ended = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let told = ended.clone();
+        let (storage, seen) = serve(move |request| {
+            let path = request.split_whitespace().nth(1).unwrap_or("");
+            match path {
+                "/rc/config/dump" => reply("200 OK", b"{}"),
+                // The service trying the address, until it is called off.
+                "/rc/operations/list" => {
+                    let (lock, changed) = &*told;
+                    let mut off = lock.lock().unwrap();
+                    let until = Instant::now() + Duration::from_secs(20);
+                    while !*off && Instant::now() < until {
+                        off = changed.wait_timeout(off, Duration::from_millis(100)).unwrap().0;
+                    }
+                    reply("500 Internal Server Error", br#"{"error":"context canceled"}"#)
+                }
+                "/call-off" => {
+                    *told.0.lock().unwrap() = true;
+                    told.1.notify_all();
+                    reply("200 OK", br#"{"called_off":true}"#)
+                }
+                _ => reply("200 OK", b"{}"),
+            }
+        });
+        let storage = std::sync::Arc::new(storage);
+        let call = Call::new();
+        let address = address::Address::parse("smb://me@192.168.1.10/share").unwrap();
+        let attempt = {
+            let (storage, call) = (storage.clone(), call.clone());
+            std::thread::spawn(move || storage.add_address_in(&call, "share", &address))
+        };
+        let until = Instant::now() + Duration::from_secs(5);
+        while !seen.lock().unwrap().iter().any(|r| r.starts_with("POST /rc/operations/list")) {
+            assert!(Instant::now() < until, "the address was never tried");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let asked = Instant::now();
+        storage.call_off(&call);
+        assert_eq!(attempt.join().unwrap(), Err(CALLED_OFF.to_string()));
+        assert!(asked.elapsed() < Duration::from_secs(3), "called off only after {:?}", asked.elapsed());
+        let seen = seen.lock().unwrap();
+        let list = seen.iter().find(|r| r.starts_with("POST /rc/operations/list")).unwrap();
+        let off = seen.iter().find(|r| r.starts_with("POST /call-off")).unwrap();
+        let id = list.lines().find_map(|l| l.strip_prefix("spatiand-call: ").or_else(|| l.strip_prefix("Spatiand-Call: "))).expect("the call named").trim();
+        assert!(off.contains(&format!("\"{id}\"")), "{off}");
+        assert!(!seen.iter().any(|r| r.contains("config/create")), "the remote was made");
     }
 
     fn reply(status: &str, body: &[u8]) -> Vec<u8> {

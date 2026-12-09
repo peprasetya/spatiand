@@ -460,7 +460,8 @@ enum Done {
     Providers(WindowId, u64, Result<Vec<setup::Provider>, String>),
     /// What rclone said to a creation or an answer for the add-remote screen `screen`, of the
     /// remote called `name`: done, a question, or a refusal.
-    Configured { window: WindowId, screen: u64, name: String, result: Result<Option<(String, setup::Question)>, String> },
+    /// What came of an attempt (`call`) of the add-remote screen numbered `screen`.
+    Configured { window: WindowId, screen: u64, call: spatiand_storage::Call, name: String, result: Result<Option<(String, setup::Question)>, String> },
     Imported(WindowId, Result<Vec<String>, String>),
     /// An application's picture, for "Open with", by its id.
     AppPicture(String, Option<(u32, u32, Vec<u8>)>),
@@ -1509,7 +1510,7 @@ impl Shelf {
                         }
                     }
                 }
-                Done::Configured { screen, name, result, .. } => self.configured(screen, name, result),
+                Done::Configured { screen, call, name, result, .. } => self.configured(screen, call, name, result),
                 Done::Imported(_, Ok(names)) => {
                     if names.is_empty() {
                         self.say("Those remotes are here already.");
@@ -1541,7 +1542,19 @@ impl Shelf {
     /// touched, nor is whatever else is open, nor the tab: the remote made is said to be ready,
     /// by its own name. (The screen open was closed, and its name or none said: "<the other
     /// remote typed> is ready.", " is ready.")
-    fn configured(&mut self, screen: u64, name: String, result: Result<Option<(String, setup::Question)>, String>) {
+    ///
+    /// An attempt called off (Cancel while it waited) is no one's: its screen is at its form,
+    /// or at another attempt since, and is not touched.
+    fn configured(&mut self, screen: u64, call: spatiand_storage::Call, name: String, result: Result<Option<(String, setup::Question)>, String>) {
+        if call.is_off() {
+            log::info!("{name}: an attempt called off has ended ({})", if result.is_ok() { "done before it was" } else { "ended" });
+            return;
+        }
+        if let Some(s) = self.setup_screen(screen) {
+            if s.call.as_ref().is_some_and(|c| c.is(&call)) {
+                s.call = None;
+            }
+        }
         let open = self.setup_screen(screen).is_some();
         match result {
             Ok(None) => {
@@ -1899,8 +1912,25 @@ impl Shelf {
         let Some(storage) = self.storage.clone() else { return };
         // The add-remote screen is this window's: its answer comes back to it, by its number.
         let window = self.win.window;
-        let Overlay::Setup(open) = &self.win.overlay else { return };
+        let Overlay::Setup(open) = &mut self.win.overlay else { return };
         let screen = open.serial;
+        // Called off: the service told on a thread of its own, the screen already at its form.
+        if let setup::Want::CallOff(call) = &want {
+            let call = call.clone();
+            log::info!("an attempt to add a remote is called off");
+            std::thread::spawn(move || storage.call_off(&call));
+            return;
+        }
+        // Each attempt its own, which Cancel calls off: what it made (a remote of a name that
+        // was not taken, made or begun before the word reached it) is taken away again.
+        let call = spatiand_storage::Call::new();
+        open.call = Some(call.clone());
+        let fresh = |name: &str| !open.taken.iter().any(|t| t.eq_ignore_ascii_case(name));
+        let undo = |storage: &Storage, call: &spatiand_storage::Call, name: &str, fresh: bool| {
+            if call.is_off() && fresh {
+                let _ = storage.rc("config/delete", json!({"name": name}));
+            }
+        };
         let result = |answer: Result<serde_json::Value, String>| -> Result<Option<(String, setup::Question)>, String> {
             let answer = answer?;
             let error = answer.get("Error").and_then(|e| e.as_str()).unwrap_or("");
@@ -1915,26 +1945,30 @@ impl Shelf {
             Ok(Some((state, question)))
         };
         match want {
-            setup::Want::Nothing => {}
+            setup::Want::Nothing | setup::Want::CallOff(_) => {}
             setup::Want::Cancel => self.win.overlay = Overlay::None,
             setup::Want::Create { name, kind, answers } => {
                 let parameters: serde_json::Map<String, serde_json::Value> = answers.into_iter().map(|(k, v)| (k, json!(v))).collect();
+                let fresh = fresh(&name);
                 self.long_job(Box::new(move || {
-                    let result = result(storage.rc_waiting("config/create", json!({"name": name, "type": kind, "parameters": parameters, "opt": {"nonInteractive": true, "obscure": true}}), Duration::from_secs(600)));
-                    Done::Configured { window, screen, name, result }
+                    let result = result(storage.rc_in(&call, "config/create", json!({"name": name, "type": kind, "parameters": parameters, "opt": {"nonInteractive": true, "obscure": true}}), Duration::from_secs(600)));
+                    undo(&storage, &call, &name, fresh);
+                    Done::Configured { window, screen, call, name, result }
                 }));
             }
             // By its address: tried and then kept, as one entry (`spatiand_storage::address`).
             setup::Want::Connect { name, address } => {
                 self.long_job(Box::new(move || {
-                    let result = storage.add_address(&name, &address).map(|()| None);
-                    Done::Configured { window, screen, name, result }
+                    let result = storage.add_address_in(&call, &name, &address).map(|()| None);
+                    Done::Configured { window, screen, call, name, result }
                 }));
             }
             setup::Want::Answer { name, kind, state, answer } => {
+                let fresh = fresh(&name);
                 self.long_job(Box::new(move || {
-                    let result = result(storage.rc_waiting("config/create", json!({"name": name, "type": kind, "parameters": {}, "opt": {"nonInteractive": true, "obscure": true, "continue": true, "state": state, "result": answer}}), Duration::from_secs(600)));
-                    Done::Configured { window, screen, name, result }
+                    let result = result(storage.rc_in(&call, "config/create", json!({"name": name, "type": kind, "parameters": {}, "opt": {"nonInteractive": true, "obscure": true, "continue": true, "state": state, "result": answer}}), Duration::from_secs(600)));
+                    undo(&storage, &call, &name, fresh);
+                    Done::Configured { window, screen, call, name, result }
                 }));
             }
         }
@@ -3285,13 +3319,9 @@ fn kind_word(kind: &str) -> String {
     .to_string()
 }
 
-/// Open with whatever this machine opens it with.
-fn native_open(what: &str) -> Result<(), String> {
-    native_open_as(what, true)
-}
-
-/// As [`native_open`], its output logged or not (see [`detached_unlogged`]).
-fn native_open_as(what: &str, logged: bool) -> Result<(), String> {
+/// Open with whatever this machine opens it with, its output logged or not (see
+/// [`detached_unlogged`]).
+fn native_open(what: &str, logged: bool) -> Result<(), String> {
     let mut command = if cfg!(target_os = "macos") {
         Command::new("open")
     } else if cfg!(target_os = "android") {
@@ -3316,7 +3346,7 @@ fn connect_network_folder(url: &str, user: &str, token: &str) -> Result<(), Stri
         return detached_unlogged(command);
     }
     let address = url.replacen("http://", &format!("webdav://{user}:{token}@"), 1);
-    native_open_as(&address, false)
+    native_open(&address, false)
 }
 
 thread_local! {
@@ -3892,7 +3922,7 @@ mod window_tests {
         shelf.done = done;
         shelf.storage = Some(Storage::at(1, "token"));
         let listed_again = |queue: &Receiver<Job>| queue.try_iter().count();
-        let configured = |window: WindowId, screen: u64, name: &str, result: Result<Option<(String, setup::Question)>, String>| Done::Configured { window, screen, name: name.into(), result };
+        let configured = |window: WindowId, screen: u64, name: &str, result: Result<Option<(String, setup::Question)>, String>| Done::Configured { window, screen, call: spatiand_storage::Call::new(), name: name.into(), result };
         let said = |shelf: &Shelf| win(shelf, 2).note.as_ref().map(|(said, _)| said.clone());
         // For a window gone: the remotes listed again all the same.
         tell.send(configured(window(9), 1, "nas", Ok(None))).unwrap();
@@ -3927,6 +3957,14 @@ mod window_tests {
         tell.send(Done::Providers(window(2), open, Ok(Vec::new()))).unwrap();
         shelf.answers();
         assert!(matches!(&win(&shelf, 2).overlay, Overlay::Setup(s) if matches!(s.step, setup::Step::Choose)));
+        // An attempt of its called off (Cancel while it waited): what comes of it, even made,
+        // is no one's -- the screen stays at what it is at, and nothing is said.
+        let off = spatiand_storage::Call::new();
+        shelf.storage.as_ref().unwrap().call_off(&off);
+        tell.send(Done::Configured { window: window(2), screen: open, call: off, name: "films".into(), result: Ok(None) }).unwrap();
+        shelf.answers();
+        assert!(matches!(&win(&shelf, 2).overlay, Overlay::Setup(s) if matches!(s.step, setup::Step::Choose)));
+        assert_eq!(said(&shelf).as_deref(), Some("nas is ready."));
         tell.send(configured(window(2), open, "films", Ok(None))).unwrap();
         shelf.answers();
         assert!(matches!(win(&shelf, 2).overlay, Overlay::None));

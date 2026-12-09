@@ -49,6 +49,8 @@ import (
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/cache"
 	"github.com/rclone/rclone/fs/config"
+	"github.com/rclone/rclone/fs/rc"
+	"github.com/rclone/rclone/fs/rc/jobs"
 	"github.com/rclone/rclone/librclone/librclone"
 	"github.com/rclone/rclone/vfs"
 	"github.com/rclone/rclone/vfs/vfscommon"
@@ -317,6 +319,15 @@ type service struct {
 	token string
 	vfses vfses
 	locks webdav.LockSystem
+	// The control calls running that their caller named (the Spatiand-Call header), by that
+	// name: what /call-off can stop. A *running each.
+	calls sync.Map
+}
+
+// A control call that can be called off: its context's cancel, and which call it is.
+type running struct {
+	cancel context.CancelFunc
+	method string
 }
 
 func (s *service) authorised(r *http.Request) bool {
@@ -390,7 +401,7 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// The control calls are asked as Spatiand's own programs ask them: POSTed, as JSON. A page
 	// elsewhere can make a browser that knows the password send a GET or a form's POST here,
 	// but not JSON without the browser asking first, which this service never answers.
-	if (r.URL.Path == "/import" || strings.HasPrefix(r.URL.Path, "/rc/")) && !postedJSON(r) {
+	if (r.URL.Path == "/import" || r.URL.Path == "/call-off" || strings.HasPrefix(r.URL.Path, "/rc/")) && !postedJSON(r) {
 		http.Error(w, "the control calls are POSTed as JSON", http.StatusMethodNotAllowed)
 		return
 	}
@@ -415,6 +426,20 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			copied = []string{}
 		}
 		json.NewEncoder(w).Encode(map[string][]string{"copied": copied})
+	case r.URL.Path == "/call-off":
+		var asked struct {
+			Call string `json:"call"`
+		}
+		json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&asked)
+		found, _ := s.calls.Load(asked.Call)
+		if call, ok := found.(*running); ok && asked.Call != "" {
+			call.cancel()
+			if call.method == "config/create" {
+				callOffSignIn()
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]bool{"called_off": found != nil})
 	case strings.HasPrefix(r.URL.Path, "/rc/"):
 		method := strings.TrimPrefix(r.URL.Path, "/rc/")
 		body, _ := io.ReadAll(io.LimitReader(r.Body, 16<<20))
@@ -422,7 +447,16 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if input == "" {
 			input = "{}"
 		}
-		out, status := librclone.RPC(method, input)
+		// Called off when its caller goes (the connection closed) or asks (/call-off), as a
+		// remote being added is when its screen's Cancel is pressed: librclone.RPC gives every
+		// call a context nothing ends, and a mistyped address's attempt ran on to its end.
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		if call := r.Header.Get("Spatiand-Call"); call != "" {
+			s.calls.Store(call, &running{cancel: cancel, method: method})
+			defer s.calls.Delete(call)
+		}
+		out, status := rpc(ctx, method, input)
 		// A remote set up, changed or deleted: what was made of the old list is stale.
 		if strings.HasPrefix(method, "config/") && method != "config/listremotes" && method != "config/providers" && method != "config/dump" && method != "config/get" {
 			s.vfses.forget()
@@ -456,6 +490,57 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // postedJSON says whether a request is a POST of JSON, as every control call of Spatiand's own
 // programs is.
+// rpc is librclone.RPC with the call's own context, which librclone gives none: the same parsing,
+// the same job, the same answer and errors (as rclone's rc server writes them).
+func rpc(ctx context.Context, method string, input string) (output string, status int) {
+	in := make(rc.Params)
+	failed := func(err error, status int) (string, int) {
+		var w strings.Builder
+		rc.WriteJSON(&w, rc.Params{"error": err.Error(), "input": in, "status": status, "path": method})
+		return w.String(), status
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			output, status = failed(fmt.Errorf("panic: %v", r), http.StatusInternalServerError)
+		}
+	}()
+	if err := json.NewDecoder(strings.NewReader(input)).Decode(&in); err != nil {
+		return failed(fmt.Errorf("failed to read input JSON: %w", err), http.StatusBadRequest)
+	}
+	call := rc.Calls.Get(method)
+	if call == nil {
+		return failed(fmt.Errorf("couldn't find method %q", method), http.StatusNotFound)
+	}
+	if call.NeedsRequest || call.NeedsResponse {
+		return failed(fmt.Errorf("method %q needs the request or the response, not supported", method), http.StatusNotFound)
+	}
+	_, out, err := jobs.NewJob(ctx, call.Fn, in)
+	if err != nil {
+		return failed(err, http.StatusInternalServerError)
+	}
+	if out == nil {
+		out = make(rc.Params)
+	}
+	var w strings.Builder
+	if err := rc.WriteJSON(&w, out); err != nil {
+		return failed(err, http.StatusInternalServerError)
+	}
+	return w.String(), http.StatusOK
+}
+
+// callOffSignIn ends a sign-in through the browser that a config/create is waiting for: rclone
+// waits for its own local page to be visited by the provider's redirect, on nothing else -- not
+// the call's context -- so it is visited as a provider visits it when the user refuses
+// ("error=access_denied"), and the call ends with that. A workaround: rclone's sign-in has no
+// way to be stopped from outside; the proper one is for it to watch the context (rclone's
+// lib/oauthutil). Nothing listens there when no sign-in is waiting, and nothing is changed.
+func callOffSignIn() {
+	client := http.Client{Timeout: 2 * time.Second}
+	if response, err := client.Get("http://127.0.0.1:53682/?error=access_denied&error_description=called+off"); err == nil {
+		response.Body.Close()
+	}
+}
+
 func postedJSON(r *http.Request) bool {
 	kind, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";")
 	return r.Method == http.MethodPost && strings.EqualFold(strings.TrimSpace(kind), "application/json")

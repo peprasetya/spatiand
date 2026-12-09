@@ -534,11 +534,20 @@ impl Storage {
     /// or folder. The connection is tried first -- the folder is listed -- and nothing is kept
     /// unless that worked, so a wrong address leaves no dead entry. Errors are plain words.
     pub fn add_address(&self, name: &str, address: &Address) -> Result<(), String> {
+        self.add_address_in(&crate::Call::new(), name, address)
+    }
+
+    /// [`Storage::add_address`] as `call`, which another thread may call off: the attempt to
+    /// reach the address is then ended, and the remote is not made.
+    pub fn add_address_in(&self, call: &crate::Call, name: &str, address: &Address) -> Result<(), String> {
         if !name_is_usable(name) {
             return Err(NAME_RULE.into());
         }
         if address.needs_user() && address.user.is_none() {
             return Err("A user name is needed.".into());
+        }
+        if call.is_off() {
+            return Err(crate::CALLED_OFF.into());
         }
         if self.remotes()?.iter().any(|r| r.name.eq_ignore_ascii_case(name)) {
             return Err(format!("There is a remote called {name} already: give this one another name."));
@@ -549,14 +558,26 @@ impl Storage {
             password = Some("anonymous".into());
         }
         let obscured = match &password {
-            Some(clear) => Some(self.rc("core/obscure", json!({"clear": clear}))?.get("obscured").and_then(|o| o.as_str()).map(str::to_string).ok_or("the storage service did not hide the password")?),
+            Some(clear) => Some(self.rc_in(call, "core/obscure", json!({"clear": clear}), Duration::from_secs(60))?.get("obscured").and_then(|o| o.as_str()).map(str::to_string).ok_or("the storage service did not hide the password")?),
             None => None,
         };
         let target = address.target(obscured.as_deref());
         // Not rclone's patience: a minute to connect and ten tries is a long wait to be told an
         // address was mistyped.
-        self.rc_waiting("operations/list", json!({"fs": target, "remote": "", "_config": {"ConnectTimeout": "10s", "LowLevelRetries": 1}}), Duration::from_secs(45)).map_err(|e| address.trouble(&e))?;
-        self.rc("config/create", json!({"name": name, "type": "alias", "parameters": {"remote": target}, "opt": {"nonInteractive": true, "obscure": false}})).map_err(|e| scrub(&e))?;
+        self.rc_in(call, "operations/list", json!({"fs": target, "remote": "", "_config": {"ConnectTimeout": "10s", "LowLevelRetries": 1}}), Duration::from_secs(45))
+            .map_err(|e| if e == crate::CALLED_OFF { e } else { address.trouble(&e) })?;
+        if call.is_off() {
+            return Err(crate::CALLED_OFF.into());
+        }
+        let made = self.rc_named(Some(&call.id), "config/create", json!({"name": name, "type": "alias", "parameters": {"remote": target}, "opt": {"nonInteractive": true, "obscure": false}}), Duration::from_secs(60));
+        // Called off as it was being made: made, it is taken away again -- called off is not made.
+        if call.is_off() {
+            if made.is_ok() {
+                let _ = self.rc("config/delete", json!({"name": name}));
+            }
+            return Err(crate::CALLED_OFF.into());
+        }
+        made.map_err(|e| scrub(&e))?;
         Ok(())
     }
 }

@@ -97,6 +97,8 @@ pub enum Step {
 pub enum Want {
     Nothing,
     Cancel,
+    /// Call off the attempt being waited for (`Setup::call`): the screen is back at its form.
+    CallOff(spatiand_storage::Call),
     /// Make the remote: its name, kind and the answers.
     Create { name: String, kind: String, answers: Vec<(String, String)> },
     /// Answer rclone's question.
@@ -131,6 +133,9 @@ pub struct Setup {
     back: Button,
     pub trouble: Option<String>,
     scroll: f32,
+    /// The attempt being waited for -- trying an address, making the remote, a sign-in in the
+    /// browser -- which Cancel calls off. Its answer is this screen's only while it is this.
+    pub call: Option<spatiand_storage::Call>,
 }
 
 impl Setup {
@@ -142,7 +147,7 @@ impl Setup {
         list.focused = true;
         static SCREENS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let serial = SCREENS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Setup { serial, step: Step::Loading, providers: Vec::new(), filter, list, shown: Vec::new(), chosen: None, typed: None, address: None, taken: Vec::new(), name: Field::default(), fields: Vec::new(), focus: 0, answer: Field::default(), choices: List::default(), go: Button::default(), back: Button::default(), trouble: None, scroll: 0.0 }
+        Setup { serial, step: Step::Loading, providers: Vec::new(), filter, list, shown: Vec::new(), chosen: None, typed: None, address: None, taken: Vec::new(), name: Field::default(), fields: Vec::new(), focus: 0, answer: Field::default(), choices: List::default(), go: Button::default(), back: Button::default(), trouble: None, scroll: 0.0, call: None }
     }
 
     pub fn loaded(&mut self, providers: Vec<Provider>) {
@@ -322,6 +327,17 @@ impl Setup {
     pub fn input(&mut self, input: &Input) -> Want {
         if self.back.input(input) || matches!(input, Input::Key { key: Key::Escape, .. }) {
             return match self.step {
+                // Waiting: the attempt is called off and the form is back at once, as it was
+                // filled in. (The screen closed, and the attempt went on: a remote was made, or an
+                // address tried for 45 s, after its Cancel.)
+                Step::Waiting(_) => {
+                    self.step = Step::Form;
+                    self.trouble = Some("Called off.".into());
+                    match self.call.take() {
+                        Some(call) => Want::CallOff(call),
+                        None => Want::Nothing,
+                    }
+                }
                 Step::Form => {
                     self.step = Step::Choose;
                     self.trouble = None;
@@ -602,6 +618,26 @@ mod tests {
         assert_eq!(name, "secret 2");
         assert_eq!((address.domain.as_deref(), address.user.as_deref(), address.password.as_deref(), address.path.as_str()), (Some("OFFICE"), Some("me"), Some(" p w "), "secret$"));
         assert!(matches!(&setup.step, Step::Waiting(what) if what == "Connecting to 192.168.1.10\u{2026}"));
+    }
+
+    /// Escape while it connects calls the attempt off and is back at the form at once, as it was
+    /// filled in; Escape there goes back to the kinds as ever.
+    #[test]
+    fn escape_while_connecting_calls_it_off_and_is_back_at_the_form() {
+        let mut setup = Setup::new();
+        setup.loaded(providers(&serde_json::json!({"providers": [{"Name": "smb", "Description": "SMB / CIFS", "Options": []}]})));
+        typed(&mut setup, "smb://me@192.168.1.10/share");
+        let Some(Ok(address)) = setup.typed.clone() else { panic!("not taken as an address") };
+        setup.connect(address);
+        assert!(matches!(setup.submit_form(), Want::Connect { .. }));
+        let call = spatiand_storage::Call::new();
+        setup.call = Some(call.clone());
+        let escape = Input::Key { key: Key::Escape, text: None, modifiers: Default::default(), letter: None };
+        let Want::CallOff(off) = setup.input(&escape) else { panic!("not called off") };
+        assert!(off.is(&call) && setup.call.is_none());
+        assert!(matches!(setup.step, Step::Form) && setup.trouble.as_deref() == Some("Called off."));
+        assert_eq!(setup.remote_name(), "share");
+        assert!(matches!(setup.input(&escape), Want::Nothing) && matches!(setup.step, Step::Choose));
     }
 
     #[test]
