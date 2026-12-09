@@ -1813,11 +1813,36 @@ a save lost three ways).
 
 *Checked* by SpatiLoupe's tests, and through a storage service of the test's own over an alias remote
 (`SPATILOUPE_REMOTE_PDF=remote:folder/file.pdf cargo test -p spatiloupe there_and_back -- --ignored`:
-fetched, saved and sent, shown again unsent, changed there and saved beside). *Not tried:* a real cloud
-remote -- whether every kind says the same time for a file at two asks (one that does not would have
-each save written beside as "(edited)", never lost) -- and the whole of it in a room with SpatiMesh's
-viewer saving (`tools/spatiloupe-pdf-e2e.py` is the rig; its sendback cases waited on the once-a-second
-look, and may need their waits looked at).
+fetched, saved and sent, shown again unsent, changed there and saved beside). And in deepmagpie's
+snapshot room, with the 159 build's SpatiMesh and a storage service of the test's own over an alias
+remote (`tools/spatiloupe-pdf-e2e.py`, 2026-12-09: its 146 checks of before pass as they were, the
+sendback cases with no wait changed -- a save is sent within the second after it settles -- and 28
+more): `unsent` -- the remote's folder made read-only, the copy saved: "could not be saved to
+scratch:Shared", the copy marked `.unsent`, the remote as it was; gone on from and come back to, "shown
+with changes of yours"; quit, tried once more and left; opened again by a new SpatiLoupe, tried and said
+again and shown with the changes, not fetched over; the folder writable again and SpatiLoupe started on
+a folder of this machine: sent as it starts, "Saved far away.pdf to scratch:Shared." at the folder's
+foot, the mark gone -- and `conflict`: the remote's file changed behind SpatiLoupe after the fetch, then
+the copy saved: theirs untouched, "far away (edited).pdf" beside it, said, and the next save going to
+that file. *Not tried:* a real cloud remote -- whether every kind says the same time for a file at two
+asks (one that does not would have each save written beside as "(edited)", never lost). *Seen there and
+left:* what a remote that refuses the write says is the service's number ("the storage service answered
+405"), not a reason; and a new SpatiLoupe that tries a left copy as it starts says what came of that
+over "shown with changes of yours", which is then never read.
+
+**A folder that changes under the file looked at** (2026-12-09). The folder on show is listed again
+when its watcher says it changed while a file is looked at too, not only on coming back: the view is
+told its new place and neighbours (`Loupe::relisted_under_view`, `View::relisted`). Left for coming
+back, as it was, the arrow keys went by the listing of when the file was opened: onto a file deleted
+meanwhile ("This picture would not open: No such file or directory") and past files that had come --
+found by `tools/spatiloupe-files-e2e.py`'s `listing`, which adds a picture just before and just after
+the open one and deletes the one before it, then walks Left and Right. A file that would not open is
+now also *described* by why (`View::describe`): the room's speech was told its name and size only.
+The same rig's `probes` is the hunt's files in the room: the folder of them shows its tiles (an object's
+tile is its cube, the huge drawing's is drawn), a drawing with a viewBox of thirty million a side is
+drawn, an STL with corners 6e38 apart and a 3MF of four million items are refused in words, an OBJ
+naming its `.mtl` forty times is drawn, and a 3MF's block beside its mirrored self is lit alike (with
+`front_of` made to answer one way the mirrored block's upper faces go dark, and the check fails).
 
 **Leaving a PDF with changes not saved (2026-12-05, patch 0042).** The viewer tells SpatiLoupe when it
 has changes not saved, and when it has none, through the room (`post_to_host`, `Event::EmbedMessage`;

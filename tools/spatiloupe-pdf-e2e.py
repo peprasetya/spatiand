@@ -36,6 +36,16 @@ picture along the way (dump:):
     sendback  with a storage service: the copy written over as SpatiMesh's viewer saves it (a new
               file renamed over it), sent back to the remote and said; and a copy saved again and
               again up to the moment SpatiLoupe is quit (Ctrl+Q): sent before it goes
+    unsent    with a storage service: the copy saved while its remote cannot be written (its folder
+              made read-only): said; gone on from and come back to, shown as it was saved and
+              said to be; and SpatiLoupe quit: kept in the cache marked `.unsent`, the remote as it
+              was. unsent-again: the PDF opened again by a new SpatiLoupe, the remote still not to
+              be written: tried, said, and shown with the changes, not fetched over. unsent-sent: the remote
+              to be written again and SpatiLoupe started on a folder of this machine: the copy
+              sent as it starts, said at the folder's foot, the mark gone
+    conflict  with a storage service: the remote's file changed behind SpatiLoupe after it was
+              fetched, then the copy saved: the remote's file left as it is, the copy written
+              beside it as "far away (edited).pdf", and said; a second save goes to that file
     viewersave  with a storage service and a SpatiMesh with the viewer's own Save (patches
               0040/0041, Chromium 159) driven over DevTools: page 1 of the remote's PDF turned with
               the viewer's page bar, its Save pressed -- the copy written, sent to the remote, said.
@@ -303,7 +313,7 @@ def main():
                         "click:0.5,0.585", wait_mesh]
         run("closed", first, closed_steps, during=end_mesh)
 
-    if storage and (want("remote") or want("sendback") or want("viewersave") or want("saveas") or want("pdfask")):
+    if storage and (want("remote") or want("sendback") or want("unsent") or want("conflict") or want("viewersave") or want("saveas") or want("pdfask")):
         remote_case(run, storage, work, home, remote_root, out, want)
     if want("pdfask"):
         local_ask_cases(run, work, home, target, out, want)
@@ -422,6 +432,52 @@ def main():
               len(versions) > 5 and "saved by SpatiMesh's viewer; sending it" not in said("sendback-quit"))
         check(f"sendback-quit: sent as SpatiLoupe went ({which})", "before SpatiLoupe goes" in said("sendback-quit") and which)
         check("sendback-quit: nothing left unsent", "was not saved to its remote before SpatiLoupe went" not in said("sendback-quit"))
+
+    def read(name):
+        path = os.path.join(work, name)
+        return open(path, "rb").read() if os.path.exists(path) else None
+
+    if "unsent" in logs:
+        saved, original = read("unsent-saved.pdf"), read("far away.original.pdf")
+        marks = json.loads(read("unsent-marks.json") or b"{}")
+        check("unsent: the save could not be sent, and SpatiLoupe said so in its window",
+              "not sent to scratch:Shared/far away.pdf" in said("unsent") and "far away.pdf could not be saved to scratch:Shared" in room_said("unsent"))
+        check("unsent: tried again as SpatiLoupe went, and what is left said in its log",
+              "before SpatiLoupe goes" in said("unsent") and "scratch:Shared/far away.pdf was not saved to its remote before SpatiLoupe went" in said("unsent"))
+        check("unsent: gone on from and come back to, it is shown as it was saved, and said to be",
+              "far away.pdf is shown with changes of yours that were not saved to its remote before." in room_said("unsent"))
+        check(f"unsent: the copy kept with the save in it, its folder marked .unsent ({marks.get('unsent')})",
+              marks.get("unsent", {}).get("marked") is True and read("unsent-copy.pdf") == saved and saved is not None)
+        check("unsent: the remote's file as it was", read("remote-after-unsent.pdf") == original)
+    if "unsent-again" in logs:
+        marks = json.loads(read("unsent-marks.json") or b"{}")
+        orange, green = counted("unsent-again", ORANGE), counted("unsent-again", GREEN)
+        check(f"unsent-again: opened again, shown with the changes ({orange} orange pixels), not the remote's ({green} green)", orange > 20000 and green < 2000)
+        check("unsent-again: tried as SpatiLoupe started, and said that it could not be saved",
+              "left unsent by an earlier SpatiLoupe; sending it to scratch:Shared/far away.pdf" in said("unsent-again")
+              and "far away.pdf could not be saved to scratch:Shared" in room_said("unsent-again"))
+        check(f"unsent-again: still marked, the copy as it was saved, the remote as it was ({marks.get('unsent-again')})",
+              marks.get("unsent-again", {}).get("marked") is True and read("unsent-again-copy.pdf") == read("unsent-saved.pdf")
+              and read("remote-after-unsent-again.pdf") == read("far away.original.pdf"))
+    if "unsent-sent" in logs:
+        marks = json.loads(read("unsent-marks.json") or b"{}")
+        check("unsent-sent: the next SpatiLoupe to start, on a folder of this machine, sends what was left",
+              "left unsent by an earlier SpatiLoupe; sending it to scratch:Shared/far away.pdf" in said("unsent-sent") and "sent to scratch:Shared/far away.pdf" in said("unsent-sent"))
+        check("unsent-sent: and says so at the folder's foot", "Saved far away.pdf to scratch:Shared." in room_said("unsent-sent"))
+        check("unsent-sent: the remote has the change", read("remote-after-unsent-sent.pdf") == read("unsent-saved.pdf") and read("unsent-saved.pdf") is not None)
+        check(f"unsent-sent: the mark gone ({marks.get('unsent-sent')})", marks.get("unsent-sent", {}).get("marked") is False)
+
+    if "conflict" in logs:
+        d = json.loads(read("conflict-said.json") or b"{}")
+        check(f"conflict: the remote's file, changed elsewhere after it was fetched, is left as it is ({d.get('beside')})", read("conflict-remote.pdf") == read("conflict-elsewhere.pdf") and read("conflict-elsewhere.pdf") is not None)
+        check("conflict: the copy saved beside it as far away (edited).pdf",
+              d.get("beside") == ["far away (edited).pdf", "far away.pdf", "near.png"] and "changed since it was opened; sent beside it as scratch:Shared/far away (edited).pdf" in said("conflict"))
+        check("conflict: and said so in the window",
+              "far away.pdf was changed in scratch:Shared since it was opened here. Your changes are saved beside it, as far away (edited).pdf." in room_said("conflict"))
+        check("conflict: a second save goes to that file, and is said",
+              read("conflict-edited.pdf") == read("conflict-saved-2.pdf") and read("conflict-saved-2.pdf") is not None
+              and "sent to scratch:Shared/far away (edited).pdf" in said("conflict") and "Saved far away (edited).pdf to scratch:Shared." in room_said("conflict"))
+        check(f"conflict: nothing left marked unsent ({d.get('marked')})", d.get("marked") is False)
 
     if "viewersave" in logs:
         drove = json.loads(open(os.path.join(work, "viewersave-said.json")).read())
@@ -628,6 +684,10 @@ def remote_case(run, storage, work, home, remote_root, out, want):
                 shutil.copytree(copies, os.path.join(work, "copies-after-remote"))
         if want("sendback"):
             sendback_case(run, work, home, conf, runtime)
+        if want("unsent"):
+            unsent_case(run, work, home, conf, runtime)
+        if want("conflict"):
+            conflict_case(run, work, home, conf, runtime)
         if want("viewersave"):
             viewer_save_case(run, work, home, conf, runtime)
         if want("saveas"):
@@ -704,6 +764,139 @@ def sendback_case(run, work, home, conf, runtime):
         during=save_again_and_again, environment={"SPATIAND_STORAGE_CONFIG": conf}, runtime=runtime)
     # The remote's file as this run left it, for its checks: the runs after it put it back.
     shutil.copy(original, os.path.join(work, "remote-after-sendback-quit.pdf"))
+
+
+def copy_of(home, within=40):
+    """A remote's far away.pdf as SpatiLoupe has copied it into its cache, once it is there."""
+    copies = os.path.join(home, ".cache", "spatiloupe", "remote")
+    for _ in range(within * 10):
+        keys = [k for k in (os.listdir(copies) if os.path.isdir(copies) else []) if not k.startswith(".")]
+        found = [os.path.join(copies, k, "far away.pdf") for k in keys if os.path.isfile(os.path.join(copies, k, "far away.pdf"))]
+        if found:
+            return found[0]
+        time.sleep(0.1)
+    return None
+
+
+def save_over(copy, source):
+    """As SpatiMesh's viewer saves: a new file beside the copy, renamed over it."""
+    part = os.path.join(os.path.dirname(copy), ".far away.pdf.part")
+    shutil.copy(source, part)
+    os.replace(part, copy)
+
+
+def unsent_case(run, work, home, conf, runtime):
+    """A save that cannot reach its remote is kept, and sent by the next SpatiLoupe to start. The
+    remote is an alias over a folder of the test's: made read-only, nothing can be written into
+    it, while what is there can still be asked about and read."""
+    copies = os.path.join(home, ".cache", "spatiloupe", "remote")
+    shared = os.path.join(work, "remote", "Shared")
+    original = os.path.join(shared, "far away.pdf")
+    kept = os.path.join(work, "far away.original.pdf")
+    if not os.path.exists(kept):
+        shutil.copy(original, kept)
+    shutil.rmtree(copies, ignore_errors=True)
+    shutil.copy(kept, original)
+    saved = os.path.join(work, "unsent-saved.pdf")
+    write_pdf(saved, ORANGE, "Saved while the remote was away")
+    marks = {}
+    environment = {"SPATIAND_STORAGE_CONFIG": conf}
+    quit_keys = ["keydown:29", "key:16", "keyup:29", "wait:6"]
+
+    def after(name):
+        """How the cache and the remote were left by the run `name`."""
+        copy = copy_of(home, within=1)
+        marks[name] = {"marked": bool(copy) and os.path.exists(os.path.join(os.path.dirname(copy), ".unsent")),
+                       "folder": sorted(os.listdir(os.path.dirname(copy))) if copy else None}
+        if copy:
+            shutil.copy(copy, os.path.join(work, f"{name}-copy.pdf"))
+        shutil.copy(original, os.path.join(work, f"remote-after-{name}.pdf"))
+        open(os.path.join(work, "unsent-marks.json"), "w").write(json.dumps(marks))
+
+    def save_unreachable(env, mesh):
+        copy = copy_of(home)
+        if copy:
+            time.sleep(4)
+            os.chmod(shared, 0o555)
+            save_over(copy, saved)
+
+    try:
+        # Saved 4 s after the copy came; found, a second later tried and refused; said for five
+        # seconds. Then on to the next file and back, within the minute before the next try: the
+        # copy is shown as it was saved, and said to be. Then Control-Q, which tries once more
+        # before it goes.
+        run("unsent", "scratch:Shared/far away.pdf", ["wait:3", "window:SpatiLoupe"] + ["describe", "wait:1.5"] * 10
+            + ["key:106", "wait:3", "key:105", "wait:1"] + ["describe", "wait:1"] * 3 + ["wait:8"] + quit_keys,
+            during=save_unreachable, environment=environment, runtime=runtime)
+        os.chmod(shared, 0o555)
+        after("unsent")
+        # Opened again by a new SpatiLoupe, its remote still not to be written: tried as it
+        # starts, which is said (for five seconds from then: asked at once), and shown with the
+        # changes.
+        run("unsent-again", "scratch:Shared/far away.pdf", ["window:SpatiLoupe"] + ["describe", "wait:1"] * 4 + ["wait:16"],
+            environment=environment, runtime=runtime)
+        after("unsent-again")
+        # The remote can be written again: the next SpatiLoupe to start sends it, whatever it
+        # was started on.
+        os.chmod(shared, 0o755)
+        run("unsent-sent", os.path.join(home, "Docs"), ["window:SpatiLoupe"] + ["describe", "wait:1"] * 6,
+            environment=environment, runtime=runtime)
+        after("unsent-sent")
+    finally:
+        os.chmod(shared, 0o755)
+        shutil.rmtree(copies, ignore_errors=True)
+        shutil.copy(kept, original)
+
+
+def conflict_case(run, work, home, conf, runtime):
+    """The remote's file changed by someone else between SpatiLoupe's fetching it and the viewer's
+    saving the copy: theirs is not written over."""
+    copies = os.path.join(home, ".cache", "spatiloupe", "remote")
+    shared = os.path.join(work, "remote", "Shared")
+    original, edited = os.path.join(shared, "far away.pdf"), os.path.join(shared, "far away (edited).pdf")
+    kept = os.path.join(work, "far away.original.pdf")
+    if not os.path.exists(kept):
+        shutil.copy(original, kept)
+    shutil.rmtree(copies, ignore_errors=True)
+    shutil.copy(kept, original)
+    elsewhere, first, second = (os.path.join(work, f"conflict-{n}.pdf") for n in ("elsewhere", "saved-1", "saved-2"))
+    write_pdf(elsewhere, VIOLET, "Changed on another machine meanwhile", pages=4)
+    write_pdf(first, ORANGE, "Saved here")
+    write_pdf(second, ORANGE, "Saved here a second time")
+    said = {}
+
+    def change_then_save(env, mesh):
+        copy = copy_of(home)
+        if not copy:
+            return
+        time.sleep(4)
+        shutil.copy(elsewhere, original)
+        time.sleep(1)
+        save_over(copy, first)
+        for _ in range(200):
+            if os.path.exists(edited):
+                break
+            time.sleep(0.1)
+        said["first"] = os.path.exists(edited) and open(edited, "rb").read() == open(first, "rb").read()
+        time.sleep(3)
+        save_over(copy, second)
+
+    try:
+        run("conflict", "scratch:Shared/far away.pdf", ["wait:3", "window:SpatiLoupe"] + ["describe", "wait:1.5"] * 14 + ["wait:3"],
+            during=change_then_save, environment={"SPATIAND_STORAGE_CONFIG": conf}, runtime=runtime)
+        said["beside"] = sorted(os.listdir(shared))
+        copy = copy_of(home, within=1)
+        said["marked"] = os.path.exists(os.path.join(os.path.dirname(copy), ".unsent")) if copy else None
+        shutil.copy(original, os.path.join(work, "conflict-remote.pdf"))
+        if os.path.exists(edited):
+            shutil.copy(edited, os.path.join(work, "conflict-edited.pdf"))
+        open(os.path.join(work, "conflict-said.json"), "w").write(json.dumps(said))
+    finally:
+        for name in os.listdir(shared):
+            if name.startswith("far away ("):
+                os.remove(os.path.join(shared, name))
+        shutil.rmtree(copies, ignore_errors=True)
+        shutil.copy(kept, original)
 
 
 def viewer_save_case(run, work, home, conf, runtime):

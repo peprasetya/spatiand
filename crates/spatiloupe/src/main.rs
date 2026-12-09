@@ -265,11 +265,11 @@ impl Loupe {
         self.ask_listing(ticket, self.folder.path.clone());
     }
 
-    /// The folder was listed again while a file is looked at -- asked before the file was opened,
-    /// and come after: the view is told where its file is in the new list, and which files are
-    /// beside it, or its place, its strip and its next and last would be the old list's. A file
-    /// no longer listed stays on show, kept among the folder's as one opened by name is, until
-    /// the folder is gone back to and listed again.
+    /// The folder was listed again while a file is looked at -- it changed under the file, or the
+    /// listing was asked before the file was opened and came after: the view is told where its
+    /// file is in the new list, and which files are beside it, or its place, its strip and its
+    /// next and last would be the old list's. A file no longer listed stays on show, kept among
+    /// the folder's as one opened by name is (after the others: the last of them is before it).
     fn relisted_under_view(&mut self) {
         let Some(entry) = self.view.as_ref().map(|v| v.entry.clone()) else { return };
         let index = match self.folder.entries.iter().position(|e| e.path == entry.path) {
@@ -652,11 +652,13 @@ impl Loupe {
 
     /// What came while the window was not being worked: `false` when SpatiLoupe is to end.
     fn answers(&mut self) -> bool {
-        // The folder on show changed: listed again, unless a file is being looked at, whose place
-        // among the folder's would move under it -- it is listed again on coming back.
+        // The folder on show changed: listed again -- under a file being looked at too, which is
+        // then told its new place and the files beside it now ([`Loupe::relisted_under_view`]):
+        // left for coming back, the arrow keys went to the files of the old listing, one deleted
+        // meanwhile among them ("This picture would not open"), and past the ones that had come.
         // At most once a second: a folder being copied into says so with every file.
         self.change_due |= self.changed.1.try_iter().count() > 0;
-        if self.change_due && self.view.is_none() && matches!(self.folder.state, folder::State::Ready) && self.relisted.elapsed() > Duration::from_secs(1) {
+        if self.change_due && matches!(self.folder.state, folder::State::Ready) && self.relisted.elapsed() > Duration::from_secs(1) {
             self.change_due = false;
             self.relist();
         }

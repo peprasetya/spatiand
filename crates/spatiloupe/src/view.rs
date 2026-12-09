@@ -1904,7 +1904,8 @@ impl View {
 
     /// What this shows, for the room's speech (`Event::Describe`): for a PDF, that it is one and
     /// shown by SpatiMesh's viewer (whose window inside this one is no window of the room's to be
-    /// asked), and its name; what is known of a picture or an object.
+    /// asked), and its name; what is known of a picture or an object; of a file that would not
+    /// open, why.
     pub fn describe(&mut self) -> (String, String) {
         let title = self.title_words().0;
         let text = match &self.doc {
@@ -1919,6 +1920,11 @@ impl View {
                 }
             }
             _ => self.about().into_iter().map(|(what, value)| format!("{what}: {value}")).collect::<Vec<_>>().join("\n"),
+        };
+        // A file that would not open: why, as the window says it in the file's stead.
+        let text = match &self.doc {
+            Doc::Failed(why) => format!("{why}\n\n{text}"),
+            _ => text,
         };
         // The text read in the picture, or in a scanned page: what is printed on it, for the room's
         // speech to answer from rather than read it again off the picture.
@@ -2997,6 +3003,16 @@ mod tests {
         let mut view = View::new(entry, at, 1, (0..files).collect());
         view.pictured(Ok(picture(2000, 1500)));
         view
+    }
+
+    #[test]
+    fn a_file_that_would_not_open_is_described_by_why() {
+        // What the window says in the file's stead is what the room's speech is told first.
+        let entry = Entry { name: "huge.stl".into(), path: PathBuf::from("/nowhere/huge.stl"), kind: Kind::Model, size: 184, modified: String::new() };
+        let mut view = View::new(entry, 0, 1, vec![0]);
+        view.modelled(Err("it is too large to show".into()));
+        let said = view.describe().1;
+        assert!(said.starts_with("This object would not open: it is too large to show\n\nName: huge.stl\n"), "{said}");
     }
 
     #[test]
