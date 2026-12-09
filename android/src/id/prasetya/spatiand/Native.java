@@ -149,6 +149,8 @@ final class Native {
 
     /** A click at x,y in the newest of the phone's apps' windows, through the room's own input. */
     static native void appsTap(int x, int y);
+    /** Text typed into the newest app's window as the room types it; for adb's test (ShellProvider). */
+    static native void appsType(String text);
 
     /** A word for the wearer about the phone's apps: "Android apps", a line break, then what. */
     static native void appsSay(String text);

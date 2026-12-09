@@ -115,6 +115,20 @@
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
+        <!-- Spatiand's own input method (RoomInput): what commits text no key makes (an emoji,
+             CJK) into the phone's apps shown in the room. No keyboard of its own; selected by
+             Spatiand's helper only while it is needed, the wearer's own given back after.
+             Bound by the system alone (BIND_INPUT_METHOD). -->
+        <service
+            android:name=".RoomInput"
+            android:label="Spatiand"
+            android:exported="true"
+            android:permission="android.permission.BIND_INPUT_METHOD">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data android:name="android.view.im" android:resource="@xml/method" />
+        </service>
         <!-- Files SpatiShelf hands to the phone's own apps ("Open with"), and a picture copied in
              the room put on the phone's clipboard (PhoneClipboard): read only, and only by an
              app granted the one address (OpenFiles, Shell.askSystem). -->

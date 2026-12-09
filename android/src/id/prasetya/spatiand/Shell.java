@@ -486,8 +486,12 @@ final class Shell {
         }, null, 0);
     }
 
-    /** The window is closed: the display goes, and the app's activities on it with it. */
+    /**
+     * The window is closed: the display goes, and the app's activities on it with it. The helper
+     * gives the wearer's input method back if Spatiand's was selected for it.
+     */
     static void closeApp(int display) {
+        RoomInput.closed(display);
         call(ShellHelper.RELEASE_DISPLAY, data -> data.writeInt(display), reply -> 0, 0);
     }
 
@@ -507,8 +511,17 @@ final class Shell {
         }, null, 0);
     }
 
-    /** A key, by KeyEvent code, with its meta state, on a display. */
+    /**
+     * A key, by KeyEvent code, with its meta state, on a display. Held back, in its place, while
+     * text typed before it waits for Spatiand's input method to reach the app's field
+     * ({@link RoomInput#holdKey}): an Enter after an emoji is pressed after it.
+     */
     static void appKey(int display, int action, int keyCode, int meta, long downTime) {
+        if (RoomInput.holdKey(display, action, keyCode, meta, downTime)) return;
+        injectKey(display, action, keyCode, meta, downTime);
+    }
+
+    static void injectKey(int display, int action, int keyCode, int meta, long downTime) {
         call(ShellHelper.KEY, data -> {
             data.writeInt(display);
             data.writeInt(action);
@@ -518,12 +531,58 @@ final class Shell {
         }, null, 0);
     }
 
-    /** Text typed into a display's focused window, as the keys that make it. */
+    /**
+     * Text typed into a display's focused window: committed into its text field by Spatiand's
+     * input method when no key makes it (an emoji, CJK) or that method is in use for the display
+     * already ({@link RoomInput#type}); otherwise as the keys that make it, by the helper, which
+     * counts what no key makes.
+     */
     static void appText(int display, String text) {
+        if (RoomInput.type(display, text)) return;
+        typeByKeys(display, text);
+    }
+
+    static void typeByKeys(int display, String text) {
         call(ShellHelper.TEXT, data -> {
             data.writeInt(display);
             data.writeString(text);
         }, null, 0);
+    }
+
+    /**
+     * The room's keyboard has moved: to the app on this display, or (-1) off the phone's apps.
+     * Spatiand's input method is given up once the app it was selected for has lost the keys.
+     */
+    static void appFocus(int display) {
+        RoomInput.focus(display);
+    }
+
+    /**
+     * Spatiand's input method selected for the app on a display, which is made the focused one
+     * (ShellHelper.imeOn): 3 when nothing had to change, less when something did, -1 when it
+     * could not be (no helper, or one from before version 6).
+     */
+    static int imeOn(int display) {
+        if (helperVersion < 6) return -1;
+        Integer said = call(ShellHelper.IME_ON, data -> data.writeInt(display), Parcel::readInt, -1);
+        return said == null ? -1 : said;
+    }
+
+    /** The wearer's own input method given back; false when there is no helper to do it. */
+    static boolean imeOff() {
+        if (!ready() || helperVersion < 6) return false;
+        call(ShellHelper.IME_OFF, data -> {}, reply -> 0, 0);
+        return true;
+    }
+
+    /** Whether a field of this package given to the input method is on this room's display. */
+    static boolean imeTarget(int display, String pkg) {
+        if (helperVersion < 6) return false;
+        Integer said = call(ShellHelper.IME_TARGET, data -> {
+            data.writeInt(display);
+            data.writeString(pkg);
+        }, Parcel::readInt, 0);
+        return said != null && said == 1;
     }
 
     // --- the launcher's list ---

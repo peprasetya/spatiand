@@ -244,6 +244,13 @@ pub fn tap(x: f64, y: f64) {
     send(Command::Tap { x, y });
 }
 
+/// Text typed into the newest app's window as the room types it -- each character as
+/// `Input::Text`, which is what a character on a spare key reaches an app as, a line's end as
+/// the Enter key: for trying typing with no glasses (ShellProvider's `type`, adb's alone).
+pub fn type_in(text: &str) {
+    send(Command::Type { text: text.to_string() });
+}
+
 /// The helper says an app has begun, or stopped, hiding its picture (a FLAG_SECURE window).
 pub fn protected(display: i32, on: bool) {
     send(Command::Protected { display, on });
@@ -282,6 +289,7 @@ enum Command {
     Gone { display: i32 },
     HelperGone,
     Tap { x: f64, y: f64 },
+    Type { text: String },
     Protected { display: i32, on: bool },
 }
 
@@ -417,6 +425,18 @@ fn run(stream: std::os::unix::net::UnixStream, inbox: Receiver<Command>, woken: 
                         pass_on(entry, Input::Button { button: 0x110, pressed: false });
                     }
                 }
+                Command::Type { text } => {
+                    if let Some(entry) = entries.iter_mut().max_by_key(|(id, _)| **id).map(|(_, e)| e) {
+                        for character in text.chars() {
+                            if character == '\n' {
+                                pass_on(entry, Input::Key { code: 28, pressed: true });
+                                pass_on(entry, Input::Key { code: 28, pressed: false });
+                            } else {
+                                pass_on(entry, Input::Text { character });
+                            }
+                        }
+                    }
+                }
                 Command::Protected { display, on } => {
                     if let Some((id, entry)) = entries.iter_mut().find(|(_, e)| e.display == display) {
                         protect(&mut client, *id, entry, on);
@@ -452,10 +472,15 @@ fn run(stream: std::os::unix::net::UnixStream, inbox: Receiver<Command>, woken: 
                 close(&mut client, &mut entries, id);
             }
             for told in input {
-                if let Told::Input { window, input, .. } = told {
-                    if let Some(entry) = entries.get_mut(&window) {
-                        pass_on(entry, input);
+                match told {
+                    Told::Input { window, input, .. } => {
+                        if let Some(entry) = entries.get_mut(&window) {
+                            pass_on(entry, input);
+                        }
                     }
+                    // Spatiand's input method, selected for an app's text field, is given up
+                    // when the room's keyboard leaves that app (Shell.appFocus, RoomInput).
+                    Told::Focus(window) => java_focus(window.and_then(|w| entries.get(&w)).map_or(-1, |e| e.display)),
                 }
             }
         }
@@ -800,10 +825,10 @@ fn pass_on(entry: &mut Entry, input: Input) {
             0,
         ),
         Input::ScrollStop => {}
-        // Typed as the keys Android's virtual keyboard makes it with (the helper's `text`), as
-        // the Mac and a host type the same character. What no key makes -- an emoji, CJK -- the
-        // helper leaves out and says so: the way in for those would be an input method of
-        // Spatiand's own, which the phone would have to be set to use.
+        // Typed whole, as the Mac and a host type the same character: as the keys Android's
+        // virtual keyboard makes it with (the helper's `text`), or -- what no key makes, an
+        // emoji, CJK -- committed into the app's text field by Spatiand's own input method
+        // (RoomInput), selected for it while it is needed.
         Input::Text { character } => java_text(display, &character.to_string()),
         Input::Key { code, pressed } => {
             let Some(key) = super::keys::to_android(code) else { return };
@@ -991,6 +1016,14 @@ fn java_text(display: i32, text: &str) {
     jni::with_shell(|env, class| unsafe {
         let Some(method) = jni::shell_method(env, class, c"appText", c"(ILjava/lang/String;)V") else { return };
         let args = [jvalue { i: display }, jvalue { l: jni::new_string(env, text) }];
+        ((**env).v1_1.CallStaticVoidMethodA)(env, class, method, args.as_ptr());
+    });
+}
+
+fn java_focus(display: i32) {
+    jni::with_shell(|env, class| unsafe {
+        let Some(method) = jni::shell_method(env, class, c"appFocus", c"(I)V") else { return };
+        let args = [jvalue { i: display }];
         ((**env).v1_1.CallStaticVoidMethodA)(env, class, method, args.as_ptr());
     });
 }

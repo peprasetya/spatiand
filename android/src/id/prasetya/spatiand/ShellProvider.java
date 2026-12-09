@@ -18,10 +18,12 @@ import android.os.Process;
  * <pre>
  *   content call --uri content://id.prasetya.spatiand.shell --method open --arg pkg/activity
  *   content call --uri content://id.prasetya.spatiand.shell --method tap --arg x,y
+ *   content call --uri content://id.prasetya.spatiand.shell --method type --arg text
  * </pre>
  *
  * the first opens an app in the room as its launcher does, the second clicks at x,y (its own
- * pixels) in the newest app's window through the room's own input path. Both only while
+ * pixels) in the newest app's window through the room's own input path, and the third types
+ * text there as the room types a character with no key (a line's end as Enter). All only while
  * Spatiand is open. Nobody but the shell user (or root) is answered.
  */
 public final class ShellProvider extends ContentProvider {
@@ -31,7 +33,7 @@ public final class ShellProvider extends ContentProvider {
         if (caller != Process.SHELL_UID && caller != Process.ROOT_UID) {
             throw new SecurityException("only Spatiand's shell helper may call this");
         }
-        if ("open".equals(method) || "tap".equals(method)) return asked(method, arg);
+        if ("open".equals(method) || "tap".equals(method) || "type".equals(method)) return asked(method, arg);
         if ("replace".equals(method)) {
             // A helper started from an APK that is no longer Spatiand's (it was updated) says so
             // and goes, without handing over its Binder (ShellHelper.attach): one is started
@@ -68,6 +70,12 @@ public final class ShellProvider extends ContentProvider {
             done = arg != null && android.content.ComponentName.unflattenFromString(arg) != null;
             if (done) main.runOnUiThread(() -> main.openAsked(arg));
             else reply.putString("why", "not package/activity");
+        } else if ("type".equals(method)) {
+            // As the room types: each character as one with no key of the room's layout, a
+            // line's end as Enter. Nothing of it is logged.
+            done = arg != null && !arg.isEmpty();
+            if (done) Native.appsType(arg);
+            else reply.putString("why", "no text");
         } else {
             done = arg != null && arg.matches("\\d{1,6},\\d{1,6}");
             if (done) {

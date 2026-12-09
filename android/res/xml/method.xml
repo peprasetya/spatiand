@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Spatiand's own input method (RoomInput): no keyboard, no settings, no subtypes. Selected by
+     Spatiand's helper only while the room types what no key makes into one of the phone's apps,
+     and so kept out of the input method picker. -->
+<input-method xmlns:android="http://schemas.android.com/apk/res/android"
+    android:isDefault="false"
+    android:supportsSwitchingToNextInputMethod="false"
+    android:showInInputMethodPicker="false" />

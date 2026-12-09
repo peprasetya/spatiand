@@ -54,9 +54,11 @@ import java.util.Map;
 public final class ShellHelper extends Binder {
     /**
      * Told to the app on attaching; the app starts a new helper when its own is newer. 5: it
-     * hands itself only to the APK it was started from, and types text (2026-12-09).
+     * hands itself only to the APK it was started from, and types text (2026-12-09). 6: it
+     * selects Spatiand's own input method for text no key types, and gives the wearer's own back
+     * (2026-12-09).
      */
-    static final int VERSION = 5;
+    static final int VERSION = 6;
     static final String TAG = "spatiand-shell";
     static final String PACKAGE = "id.prasetya.spatiand";
     static final String AUTHORITY = PACKAGE + ".shell";
@@ -84,12 +86,25 @@ public final class ShellHelper extends Binder {
     static final int CLIP_TEXT = 19;
     static final int BLUETOOTH = 20;
     static final int SEND_INTENT = 21;
+    // Since version 6.
+    static final int IME_ON = 22;
+    static final int IME_OFF = 23;
+    static final int IME_TARGET = 24;
 
     // What this tells the app, on the Binder the app gave when it attached.
     static final int TOLD_EMPTY = 1;
     static final int TOLD_SECURE = 2;
     /** The clipboard has changed (since version 5): the app looks, if it may not itself. */
     static final int TOLD_CLIP = 3;
+
+    /** Spatiand's own input method ({@code RoomInput}), as Android names an input method. */
+    static final String IME = PACKAGE + "/.RoomInput";
+    /**
+     * The input method the wearer had before Spatiand's was selected, kept until it is given back:
+     * a file of the shell's own, so that a helper started after one that died -- killed, or gone
+     * with adbd -- finds it and gives it back at its start.
+     */
+    static final File IME_BEFORE = new File("/data/local/tmp/spatiand-ime-before");
 
     /**
      * Every app's display: its own picture, its own touch and focus, and its apps closed with it.
@@ -156,6 +171,9 @@ public final class ShellHelper extends Binder {
         } catch (Exception e) {
             log("no system context yet: " + e);
         }
+        // A helper before this one died with Spatiand's input method selected: the wearer's own
+        // back, before anything else.
+        helper.imeOff("left selected by a helper before this one");
         Thread keeper = new Thread(helper::keepAttached, "attach");
         keeper.setDaemon(true);
         keeper.start();
@@ -338,16 +356,23 @@ public final class ShellHelper extends Binder {
             }
             IBinder before = app, now = reply.getBinder("app");
             // A new process of the app knows nothing of what the one before it asked for.
-            if (before != null && !before.equals(now)) releaseAll("the app's process is new");
+            if (before != null && !before.equals(now)) {
+                releaseAll("the app's process is new");
+                imeOff("the app's process is new");
+            }
             appUid = info.applicationInfo.uid;
             app = now;
             if (now != null) {
                 try {
                     now.linkToDeath(() -> {
-                        if (app == now) releaseAll("the app's process has ended");
+                        if (app == now) {
+                            releaseAll("the app's process has ended");
+                            imeOff("the app's process has ended");
+                        }
                     }, 0);
                 } catch (RemoteException gone) {
                     releaseAll("the app's process has ended");
+                    imeOff("the app's process has ended");
                 }
             }
             log("attached to the app, uid " + appUid);
@@ -536,10 +561,23 @@ public final class ShellHelper extends Binder {
                     answer(reply, sendIntent(id, intent));
                     return true;
                 }
+                case IME_ON:
+                    answer(reply, imeOn(data.readInt()));
+                    return true;
+                case IME_OFF:
+                    imeOff("asked by the app");
+                    answer(reply);
+                    return true;
+                case IME_TARGET: {
+                    int id = data.readInt();
+                    answer(reply, imeTarget(id, data.readString()) ? 1 : 0);
+                    return true;
+                }
                 case QUIT:
                     answer(reply);
                     log("asked to go");
                     for (Display d : displays.values().toArray(new Display[0])) releaseDisplay(d.id);
+                    imeOff("the helper was asked to go");
                     new Thread(() -> {
                         SystemClock.sleep(100);
                         System.exit(0);
@@ -631,6 +669,7 @@ public final class ShellHelper extends Binder {
         stopSound(d);
         releaseVirtualDisplay.invoke(displayManager, d.callback);
         log("display " + id + " released");
+        if (imeDisplay == id) imeOff("display " + id + " is closed");
     }
 
     /**
@@ -1118,6 +1157,176 @@ public final class ShellHelper extends Binder {
         return 0;
     }
 
+    // --- Spatiand's own input method ---
+
+    static final String DEFAULT_IME = "default_input_method";
+    static final String ENABLED_IMES = "enabled_input_methods";
+    static final String IME_SUBTYPE = "selected_input_method_subtype";
+
+    /** The room's display Spatiand's input method was last selected for; -1 for none. */
+    volatile int imeDisplay = -1;
+
+    /**
+     * Select Spatiand's input method ({@code RoomInput}) for text the room types into the app on
+     * one of its displays that no key of Android's makes (an emoji, CJK). Android gives an input
+     * method only the focused window of the focused display, so that display is made the
+     * focused one first; and the wearer's own input method, its subtype and whether Spatiand's
+     * was enabled are kept in {@link #IME_BEFORE}, for {@link #imeOff} to put back. As the
+     * Settings app selects one: in the secure settings Android's input method service watches,
+     * which the shell may write.
+     *
+     * <p>Answers 1 + 2 when nothing had to change (Spatiand's was selected, and the display was
+     * the focused one), less when something did and the input method will be told of the field
+     * anew, and -1 for a display that is not one of the room's.
+     */
+    synchronized int imeOn(int display) throws Exception {
+        if (!displays.containsKey(display)) return -1;
+        int said = 0;
+        if (focusedDisplay() == display) {
+            said |= 2;
+        } else {
+            activityTaskManager.getClass().getMethod("focusTopTask", int.class).invoke(activityTaskManager, display);
+        }
+        String current = secure(DEFAULT_IME);
+        if (IME.equals(current)) {
+            said |= 1;
+        } else {
+            String enabled = secure(ENABLED_IMES);
+            boolean was = hasIme(enabled, IME);
+            String subtype = secure(IME_SUBTYPE);
+            java.util.Properties before = new java.util.Properties();
+            before.setProperty("default", current == null ? "" : current);
+            before.setProperty("subtype", subtype == null ? "" : subtype);
+            before.setProperty("enabled", was ? "yes" : "no");
+            File part = new File(IME_BEFORE.getPath() + ".part");
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(part)) {
+                before.store(out, "the wearer's input method, given back when Spatiand's is not needed");
+            }
+            // The shell's alone, as everything it keeps in /data/local/tmp should be.
+            part.setReadable(false, false);
+            part.setWritable(false, false);
+            part.setReadable(true, true);
+            part.setWritable(true, true);
+            if (!part.renameTo(IME_BEFORE)) throw new java.io.IOException("could not keep " + IME_BEFORE);
+            if (!was) putSecure(ENABLED_IMES, enabled == null || enabled.isEmpty() ? IME : enabled + ":" + IME);
+            putSecure(DEFAULT_IME, IME);
+            log("Spatiand's input method selected for display " + display);
+        }
+        imeDisplay = display;
+        return said;
+    }
+
+    /**
+     * Give the wearer's own input method back, if Spatiand's was selected for the room: its
+     * subtype first (Android takes the subtype from it as the method changes), then the method,
+     * and Spatiand's taken off the enabled ones unless it was on them before. Left as it is if
+     * something else was selected since. The record is kept when this fails, to be tried again
+     * on the next occasion -- at the latest the next helper's start.
+     */
+    synchronized void imeOff(String why) {
+        imeDisplay = -1;
+        if (!IME_BEFORE.exists()) return;
+        try {
+            java.util.Properties before = new java.util.Properties();
+            try (java.io.FileInputStream in = new java.io.FileInputStream(IME_BEFORE)) {
+                before.load(in);
+            }
+            if (IME.equals(secure(DEFAULT_IME))) {
+                putSecure(IME_SUBTYPE, emptyAsNull(before.getProperty("subtype")));
+                putSecure(DEFAULT_IME, emptyAsNull(before.getProperty("default")));
+            }
+            if (!"yes".equals(before.getProperty("enabled"))) {
+                String enabled = secure(ENABLED_IMES);
+                String without = withoutIme(enabled, IME);
+                if (enabled != null && !enabled.equals(without)) putSecure(ENABLED_IMES, without);
+            }
+            IME_BEFORE.delete();
+            log("the wearer's own input method is back: " + why);
+        } catch (Exception e) {
+            Throwable cause = e instanceof java.lang.reflect.InvocationTargetException ? e.getCause() : e;
+            log("could not give the wearer's input method back (" + why + "): " + cause);
+        }
+    }
+
+    /**
+     * Whether a text field of {@code pkg} that the input method has been given is one on this
+     * room's display: the display is the focused one -- the only one whose window Android gives
+     * an input method -- and that package has an activity on it. So text meant for an app in
+     * the room never goes into a field on the phone's own screen.
+     */
+    boolean imeTarget(int display, String pkg) throws Exception {
+        synchronized (this) {
+            if (!displays.containsKey(display)) return false;
+        }
+        if (pkg == null || focusedDisplay() != display) return false;
+        Method all = activityTaskManager.getClass().getMethod("getAllRootTaskInfosOnDisplay", int.class);
+        for (Object task : (java.util.List<?>) all.invoke(activityTaskManager, display)) {
+            for (String field : new String[] {"topActivity", "baseActivity"}) {
+                Object name = task.getClass().getField(field).get(task);
+                if (name instanceof ComponentName && pkg.equals(((ComponentName) name).getPackageName())) return true;
+            }
+        }
+        return false;
+    }
+
+    /** The display of the focused task, which Android's input methods serve; -1 for none. */
+    int focusedDisplay() throws Exception {
+        Object info = activityTaskManager.getClass().getMethod("getFocusedRootTaskInfo").invoke(activityTaskManager);
+        return info == null ? -1 : info.getClass().getField("displayId").getInt(info);
+    }
+
+    static String emptyAsNull(String s) {
+        return s == null || s.isEmpty() ? null : s;
+    }
+
+    /** Whether an enabled_input_methods list ("id;subtype;subtype:id...") names this method. */
+    static boolean hasIme(String list, String ime) {
+        return list != null && !list.equals(withoutIme(list, ime));
+    }
+
+    static String withoutIme(String list, String ime) {
+        if (list == null) return null;
+        StringBuilder kept = new StringBuilder();
+        for (String entry : list.split(":")) {
+            if (entry.isEmpty() || entry.split(";", 2)[0].equals(ime)) continue;
+            if (kept.length() > 0) kept.append(':');
+            kept.append(entry);
+        }
+        return kept.toString();
+    }
+
+    /** A secure setting, read as the shell through the settings provider. */
+    String secure(String name) throws Exception {
+        Bundle reply = settings("GET_secure", name, new Bundle());
+        return reply == null ? null : reply.getString("value");
+    }
+
+    /** A secure setting written as the shell (WRITE_SECURE_SETTINGS); null takes it away. */
+    void putSecure(String name, String value) throws Exception {
+        Bundle extras = new Bundle();
+        extras.putString("value", value);
+        settings(value == null ? "DELETE_secure" : "PUT_secure", name, extras);
+    }
+
+    /** One call on the settings provider, for the phone's user, as `settings` itself makes it. */
+    Bundle settings(String method, String name, Bundle extras) throws Exception {
+        extras.putInt("_user", 0);
+        Binder token = new Binder();
+        Object holder = activityManager.getClass().getMethod("getContentProviderExternal",
+                String.class, int.class, IBinder.class, String.class).invoke(activityManager, "settings", 0, token, TAG);
+        if (holder == null) throw new IllegalStateException("no settings provider");
+        try {
+            Object provider = holder.getClass().getField("provider").get(holder);
+            AttributionSource source = new AttributionSource.Builder(android.os.Process.myUid())
+                    .setPackageName("com.android.shell").build();
+            return (Bundle) provider.getClass().getMethod("call", AttributionSource.class, String.class,
+                    String.class, String.class, Bundle.class).invoke(provider, source, "settings", method, name, extras);
+        } finally {
+            activityManager.getClass().getMethod("removeContentProviderExternalAsUser",
+                    String.class, IBinder.class, int.class).invoke(activityManager, "settings", token, 0);
+        }
+    }
+
     // --- input ---
 
     /** A finger, as a touchscreen's, on a display: for an app shown flat on the glasses. */
@@ -1173,8 +1382,7 @@ public final class ShellHelper extends Binder {
      * never the text, which may be a password.
      */
     void text(int display, String text) throws Exception {
-        KeyEvent[] events = characters.getEvents(text.toCharArray());
-        if (events == null) events = deadKeys(text);
+        KeyEvent[] events = keysFor(characters, text);
         if (events == null) {
             log("no keys type the " + text.length() + " character(s) asked on display " + display);
             return;
@@ -1182,8 +1390,18 @@ public final class ShellHelper extends Binder {
         for (KeyEvent e : events) inject(e, display);
     }
 
+    /**
+     * The keys that type {@code text} on {@code characters}, as they are or as dead keys; null when
+     * no key makes some of it. Also what the app asks before it hands text to its input method
+     * instead ({@code RoomInput}).
+     */
+    static KeyEvent[] keysFor(KeyCharacterMap characters, String text) {
+        KeyEvent[] events = characters.getEvents(text.toCharArray());
+        return events != null ? events : deadKeys(characters, text);
+    }
+
     /** The keys for text taken apart into letters and their accents, accents first; or null. */
-    KeyEvent[] deadKeys(String text) {
+    static KeyEvent[] deadKeys(KeyCharacterMap characters, String text) {
         String apart = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFD);
         if (apart.equals(text)) return null;
         java.util.List<KeyEvent> all = new java.util.ArrayList<>();

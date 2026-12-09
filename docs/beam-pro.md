@@ -215,6 +215,44 @@ its own, framed and moved like any other. What it takes:
     SPAKE2 is checked against BoringSSL itself, both roles (`agrees_with_boringssl`, a
     BoringSSL peer built from Chromium's copy), and its public key against adb's own
     `adbkey.pub` (`matches_adbs_own`).
+- **Text no key makes** -- an emoji, CJK, anything Android's virtual keyboard has no key for --
+  is committed into the app's text field by **Spatiand's own input method** (`RoomInput.java`,
+  since 2026-12-09); everything else is typed as keys by the helper, as before.
+  - *What it is:* an `InputMethodService` in the APK with no keyboard of its own (no input view,
+    no full-screen editor, never shown on any screen: the room has the on-screen keyboard), no
+    settings and no subtypes, kept out of the input method picker. It only commits what the
+    room typed, plainly (`commitText`, never composing); a line's end is the field's own action
+    (Search, Send, Done) where it has one, else Enter. It logs how many characters, never what.
+  - *When it is selected:* only when the room types such text into one of the phone's apps that
+    has the room's keyboard. The app asks the helper (`IME_ON`), which, as the shell, makes that
+    app's display the focused one (`IActivityTaskManager.focusTopTask`: Android gives an input
+    method only the focused window of the focused display), keeps the wearer's own method, its
+    subtype and whether Spatiand's was enabled in `/data/local/tmp/spatiand-ime-before`, and
+    writes `enabled_input_methods` and `default_input_method` through the settings provider, as
+    the Settings app selects one. No command is run for it.
+  - *How text reaches it:* the room's `Input::Text` → JNI `Shell.appText` → `RoomInput`, in the
+    same process. It waits there, with the keys typed after it, until Android hands the method
+    the app's field (`onStartInput`) and the helper confirms that field is on the room's display
+    (`IME_TARGET`: that display is the focused one and the field's package has an activity on it);
+    then it is committed, keys in their places. Text never goes into a field on the phone's own
+    screen. If the method cannot be selected (no helper, or one older than version 6), or nothing
+    took the text within two seconds -- looked at when the next thing is typed, the keyboard moves
+    or the window closes, never on a clock -- it goes to the helper's keys, which count and leave
+    out what no key makes.
+  - *When the wearer's own is given back:* as soon as the room's keyboard leaves that app (to
+    another window or none), its window closes, the app's process ends or is new, the helper is
+    told to go, or a field of another app is given to the method with nothing waiting (the wearer
+    typing on the phone's own screen). A helper that died with it selected leaves the record, and
+    the next helper gives the wearer's back at its start; with no helper at all, the method
+    switches back by itself (`switchToPreviousInputMethod`) the first time a field is given to it
+    that the room did not ask for. Spatiand's is taken off the enabled methods again unless the
+    wearer had enabled it himself.
+  - *What it never does:* stay selected while the room is not typing into an app, show a
+    keyboard on the phone's screen or the glasses, read a field's text, or log what is typed.
+  - *To try it with no glasses:* `content call --uri content://id.prasetya.spatiand.shell
+    --method type --arg 'text'` types into the newest app's window as the room does (each
+    character as one with no key of the room's layout, a line's end as Enter);
+    `settings get secure default_input_method` shows which method is selected.
 - **An app that hides its picture** (a `FLAG_SECURE` window: banking apps, Authy, incognito
   tabs) is black in the room: only a SECURE display shows it, and only system apps may make
   one. The helper reads the windows' flags every two seconds and the room puts a note in the
@@ -329,9 +367,11 @@ and the debug APK built with `android/build.sh`) and **none has been run on the 
   offered again).
 * **Typed characters reach the phone's apps**: a spare-key character (`Input::Text`) goes to the
   helper's text call, which types it with the keys of Android's virtual keyboard, or as an
-  accent's dead key and its letter. **Still open:** emoji and CJK, which no key makes; the way in
-  is an input method of Spatiand's own (the phone would be set to use it), not done. The helper
-  logs only how many characters it could not type, no longer the text.
+  accent's dead key and its letter. Emoji, CJK and the like, which no key makes, are committed by
+  Spatiand's own input method, selected only while it is needed (above, "Text no key makes";
+  helper version 6). € is one of those: Android's virtual keyboard map has no key for it (seen on
+  the phone, 2026-12-09), so it goes through the input method; é goes as the acute accent's dead key
+  and e. The helper logs only how many characters it could not type, no longer the text.
 * **An app's sound after a failed take**: the AudioPolicy is let go of on any failure after it was
   registered, and one that finishes after the app's five-second wait is let go of when it does
   (the app was mute until the helper ended).
@@ -359,3 +399,18 @@ itself" with the helper gone; é and € typed into an Android app's text field;
 with Spatiand open (one "glasses on USB", one start of the glasses in the log); copying both ways,
 Spatiand focused and not; a game's rumble on a pad; the status line and a recording published;
 an app's sound after a failed take.
+
+**Seen on the phone, 2026-12-09 evening** (debug build of these commits, locked phone, stand-in
+rig, typed with ShellProvider's `type`): an update over a running helper -- version 4 and version
+6 alike -- had the old one go and the updated app start and attach a new one without a tap (once
+the app's first start of it "was started but has not answered", the 11-09 trap; the next start
+worked). Spatiand's input method was selected on the first emoji, CJK character or € typed into
+an app's window (the wearer's Gboard, its subtype and the enabled list kept, the record readable by
+the shell alone), with nothing shown on the phone's screen (`mInputShown=false`, the method's
+window invisible), and the wearer's own was back, the settings exactly as before, when the room's
+keyboard moved to another app's window, when the window closed (its app stopped), when the app's
+process was killed, and when the helper was killed and a new one started. No typed text in logcat
+or the helper's log. **Not seen:** the text arriving in a field -- a locked phone covers every
+app's display with its lock, and the phone stayed locked; with it unlocked: open Settings in the
+room, click its search field (`--method tap`), `--method type --arg 'héllo € 日本語 😂👍🏽'` and
+a line's end, and read the field back with `uiautomator dump --display <id>`.

@@ -526,6 +526,14 @@ pub extern "system" fn Java_id_prasetya_spatiand_Native_appsTap(_env: *mut JNIEn
     super::apps::tap(x as f64, y as f64);
 }
 
+/// `Native.appsType(text)`: text typed into the newest of the phone's apps' windows.
+#[no_mangle]
+pub extern "system" fn Java_id_prasetya_spatiand_Native_appsType(env: *mut JNIEnv, _class: jclass, text: jstring) {
+    if let Some(text) = unsafe { java_string(env, text) } {
+        super::apps::type_in(&text);
+    }
+}
+
 /// `Native.appsSay(text)`: the app's word about the phone's apps, for the wearer: "Android
 /// apps", a line break, then what is the matter.
 #[no_mangle]
