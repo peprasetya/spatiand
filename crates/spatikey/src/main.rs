@@ -23,9 +23,6 @@ mod locked;
 mod open;
 mod ui;
 
-use std::io::{Read, Write};
-use std::os::fd::AsRawFd;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
@@ -63,21 +60,6 @@ const LOOK_FOR_ASKING: Duration = Duration::from_secs(3);
 /// shortest time it may be set to stay open.
 const KEEP_OPEN: Duration = Duration::from_secs(5);
 
-/// Something to wake the window's loop with from the asking thread: a byte down a pipe it watches.
-fn pipe() -> (std::fs::File, std::fs::File) {
-    use std::os::fd::FromRawFd;
-    let mut ends = [0i32; 2];
-    // SAFETY: pipe fills both descriptors, which are then this process's alone to own.
-    unsafe {
-        libc::pipe(ends.as_mut_ptr());
-        for fd in ends {
-            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
-            libc::fcntl(fd, libc::F_SETFL, libc::fcntl(fd, libc::F_GETFL) | libc::O_NONBLOCK);
-        }
-        (std::fs::File::from_raw_fd(ends[0]), std::fs::File::from_raw_fd(ends[1]))
-    }
-}
-
 struct SpatiKey {
     app: App,
     window: WindowId,
@@ -89,8 +71,8 @@ struct SpatiKey {
     asker_gone: bool,
     /// What asks: `--demo`'s scenario, or None for the service.
     demo: Option<String>,
-    woken: std::fs::File,
-    wake: Arc<std::fs::File>,
+    /// Wakes the window's loop from the asking thread: the SDK's ([`App::waker`]).
+    wake: spatiand_app::Waker,
     status: StatusAnswer,
     /// The Mac that opens the vault, by name, as the status has it.
     mac: String,
@@ -151,7 +133,7 @@ macro_rules! view {
 
 /// The thread that asks: the service, or `--demo`'s stand-in for it. `wake` is nudged after each
 /// answer.
-fn start_asking(demo: &Option<String>, wake: Arc<std::fs::File>) -> Asker {
+fn start_asking(demo: &Option<String>, wake: spatiand_app::Waker) -> Asker {
     let service: Box<dyn ask::Service> = match demo {
         Some(scenario) => {
             log::info!("a demonstration: nothing in this SpatiKey is real");
@@ -159,9 +141,7 @@ fn start_asking(demo: &Option<String>, wake: Arc<std::fs::File>) -> Asker {
         }
         None => Box::new(ask::Socket::new()),
     };
-    Asker::start(service, move || {
-        let _ = (&*wake).write(&[1]);
-    })
+    Asker::start(service, move || wake.wake())
 }
 
 /// The Mac that opens the vault, by name: this one on a Mac, else the paired Mac on this network
@@ -1007,18 +987,56 @@ impl SpatiKey {
         true
     }
 
+    /// How long the loop may sleep: a frame while something is waited for on screen, a quarter
+    /// of a second while a one-time code counts down; else until the next thing `tick` does with
+    /// time alone -- shutting when unused, telling the service it is used, the looks again for
+    /// the Mac, for being added, for devices asking -- or a line said going; else until something
+    /// happens: the room, or an answer from the asking thread (which wakes it). It woke four times
+    /// a second for as long as it ran (the owner, 2026-12-08: checks on events, nothing on a timer).
+    fn next_wait(&self) -> Option<Duration> {
+        if self.animating() {
+            return Some(Duration::from_millis(33));
+        }
+        if self.screen.ticking() {
+            return Some(Duration::from_millis(250));
+        }
+        let now = Instant::now();
+        let open_for = Duration::from_secs(self.settings.open_secs.max(30));
+        let code_shown = matches!(self.screen, Screen::Code(_));
+        let mut due: Vec<Instant> = Vec::new();
+        if self.session.is_some() && !code_shown || self.session.is_none() && self.kept_edit.is_some() {
+            due.push(self.used + open_for);
+        }
+        if self.session.is_some() && !code_shown {
+            if self.used > self.kept {
+                due.push(self.kept + KEEP_OPEN);
+            }
+            if matches!(&self.screen, Screen::Settings(page) if !page.confirming()) && self.asker.out == 0 {
+                due.push(self.looked + LOOK_FOR_ASKING);
+            }
+        } else if self.session.is_none() && self.asker.out == 0 {
+            if matches!(self.screen, Screen::Locked(_)) && !self.on_mac() {
+                due.push(self.looked + LOOK_FOR_MAC);
+            } else if matches!(self.screen, Screen::Join(_)) && !self.status.request_code.is_empty() {
+                due.push(self.looked + LOOK_FOR_ADDED);
+            }
+        }
+        if let Some((_, until)) = &self.said {
+            due.push(*until);
+        }
+        // A millisecond over, so that what is due is due when the wait ends.
+        due.into_iter().min().map(|at| at.saturating_duration_since(now) + Duration::from_millis(1))
+    }
+
     fn run(&mut self) -> Result<(), String> {
-        self.app.watch(self.woken.as_raw_fd());
         self.route();
         loop {
-            let wait = Duration::from_millis(if self.animating() { 33 } else { 250 });
-            for event in self.app.wait(Some(wait))? {
+            let wait = self.next_wait();
+            for event in self.app.wait(wait)? {
                 if !self.handle(event) {
                     return Ok(());
                 }
             }
-            let mut drained = [0u8; 64];
-            while (&self.woken).read(&mut drained).is_ok_and(|n| n > 0) {}
             match self.asker.answers() {
                 Some(answers) => {
                     for answer in answers {
@@ -1052,8 +1070,7 @@ fn main() {
     let run = || -> Result<(), String> {
         let mut app = App::connect(APP_ID)?;
         let window = app.open(TITLE, WINDOW);
-        let (woken, wake) = pipe();
-        let wake = Arc::new(wake);
+        let wake = app.waker();
         let asker = start_asking(&demo, wake.clone());
         let mut key = SpatiKey {
             app,
@@ -1064,7 +1081,6 @@ fn main() {
             asker,
             asker_gone: false,
             demo,
-            woken,
             wake,
             status: StatusAnswer::default(),
             mac: "a device that opens SpatiKey".into(),
