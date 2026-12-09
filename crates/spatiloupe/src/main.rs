@@ -76,6 +76,10 @@ struct Place {
 /// which opens the PDF in a window of its own, the room says at once (`Event::EmbedRefused`).
 const NOT_COME: Duration = Duration::from_secs(60);
 
+/// The folder on show is listed again at most once in this long: one being copied into says so
+/// with every file.
+const RELIST_EVERY: Duration = Duration::from_secs(1);
+
 /// A picture read before it is looked at: the one the carousel is heading for.
 struct Ahead {
     /// Its place in the folder.
@@ -109,10 +113,42 @@ fn panic_words(panic: &(dyn std::any::Any + Send)) -> String {
     format!("SpatiLoupe failed reading it ({})", said.unwrap_or_else(|| "a panic".into()))
 }
 
+/// What wakes the window's loop: the SDK's waker ([`App::waker`]), or nothing in a test.
+type Wake = Arc<dyn Fn() + Send + Sync>;
+
+/// A channel's sending end that wakes the window's loop as it sends. The loop sleeps in
+/// `App::wait` until something happens -- the room, a worker's answer, a folder's change -- or the
+/// next thing is due, rather than looking at its channels every 120 ms (the owner, 2026-12-08:
+/// checks on events, nothing on a timer).
+struct Tell<T> {
+    tx: Sender<T>,
+    wake: Wake,
+}
+
+impl<T> Clone for Tell<T> {
+    fn clone(&self) -> Tell<T> {
+        Tell { tx: self.tx.clone(), wake: self.wake.clone() }
+    }
+}
+
+impl<T> Tell<T> {
+    fn send(&self, said: T) -> Result<(), std::sync::mpsc::SendError<T>> {
+        let sent = self.tx.send(said);
+        (self.wake)();
+        sent
+    }
+}
+
+/// A channel whose sending end wakes the loop.
+fn told<T>(wake: &Wake) -> (Tell<T>, Receiver<T>) {
+    let (tx, rx) = channel();
+    (Tell { tx, wake: wake.clone() }, rx)
+}
+
 /// A thread doing jobs one after another. A job that panics -- a decoder's bug on a strange file
 /// -- is answered with what its job says, and the thread goes on to the next: one bad file does
 /// not leave every later one unread, without a word.
-fn worker(name: &str, done: Sender<Done>) -> Sender<Job> {
+fn worker(name: &str, done: Tell<Done>) -> Sender<Job> {
     let (jobs, queue) = channel::<Job>();
     let _ = std::thread::Builder::new().name(name.into()).spawn(move || {
         for Job { run, failed } in queue {
@@ -172,7 +208,7 @@ struct Loupe {
     calls: Sender<Job>,
     pictures: Sender<Job>,
     /// What threads of their own answer on: a remote's PDF being copied here.
-    tell: Sender<Done>,
+    tell: Tell<Done>,
     done: Receiver<Done>,
     folder: Folder,
     view: Option<View>,
@@ -192,7 +228,7 @@ struct Loupe {
     /// Which of the folder's tiles the viewer's strip was last made from (`Folder::generation`).
     strip: Option<u64>,
     /// Word that the folder on show has changed, from its watcher, kept while it is on show.
-    changed: (Sender<()>, Receiver<()>),
+    changed: (Tell<()>, Receiver<()>),
     watched: Option<notify::RecommendedWatcher>,
     change_due: bool,
     relisted: std::time::Instant,
@@ -208,13 +244,13 @@ struct Loupe {
     copies: sendback::Copies,
     /// Word that something in a copy's folder changed, from the watcher of those folders: the
     /// copies are looked at when it comes, and not otherwise.
-    copy_changed: (Sender<()>, Receiver<()>),
+    copy_changed: (Tell<()>, Receiver<()>),
     copy_watch: Option<notify::RecommendedWatcher>,
 }
 
 /// Something to say when the folder at `path`, on this machine, changes: what is in it, not what
 /// is in the folders in it. `None` for a remote's, or where it cannot be watched.
-fn watch(path: &Path, changed: Sender<()>) -> Option<notify::RecommendedWatcher> {
+fn watch(path: &Path, changed: Tell<()>) -> Option<notify::RecommendedWatcher> {
     use notify::Watcher;
     if place::remote(path).is_some() {
         return None;
@@ -225,7 +261,7 @@ fn watch(path: &Path, changed: Sender<()>) -> Option<notify::RecommendedWatcher>
 }
 
 /// Something that says on `changed` when what it is set to watch changes: not when it is only read.
-fn watcher(changed: Sender<()>) -> notify::Result<notify::RecommendedWatcher> {
+fn watcher(changed: Tell<()>) -> notify::Result<notify::RecommendedWatcher> {
     notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         if event.is_ok_and(|e| !matches!(e.kind, notify::EventKind::Access(_))) {
             let _ = changed.send(());
@@ -658,7 +694,7 @@ impl Loupe {
         // meanwhile among them ("This picture would not open"), and past the ones that had come.
         // At most once a second: a folder being copied into says so with every file.
         self.change_due |= self.changed.1.try_iter().count() > 0;
-        if self.change_due && matches!(self.folder.state, folder::State::Ready) && self.relisted.elapsed() > Duration::from_secs(1) {
+        if self.change_due && matches!(self.folder.state, folder::State::Ready) && self.relisted.elapsed() > RELIST_EVERY {
             self.change_due = false;
             self.relist();
         }
@@ -1046,22 +1082,35 @@ impl Loupe {
         Ok(())
     }
 
+    /// How long the loop may sleep: until the next frame while something moves, else until the
+    /// earliest moment something is due -- a moving picture's next frame, what is said going, the
+    /// carousel letting go, a copy to look at again, the folder's change to be listed (at most once
+    /// a second), SpatiMesh given up on -- or, with none, until something happens. What happens
+    /// wakes it: the room, and every worker, fetch, send and watcher through `Tell`.
+    fn next_wait(&self) -> Option<Duration> {
+        let now = Instant::now();
+        let animating = self.view.as_ref().map_or(self.folder.animating(), |v| v.animating());
+        let frame = animating.then(|| Duration::from_millis(16));
+        let next = match self.view.as_ref() {
+            Some(view) => view.next_wake(),
+            None => self.folder.next_wake(),
+        };
+        let next = next.map(|n| n.max(Duration::from_millis(4)));
+        // The one moment a changed copy asked to be looked at again, if there is one.
+        let check = self.copies.next_check().map(|at| at.saturating_duration_since(now).max(Duration::from_millis(4)));
+        // A change of the folder heard within a second of the last listing waits for that second.
+        let relist = (self.change_due && matches!(self.folder.state, folder::State::Ready)).then(|| (self.relisted + RELIST_EVERY).saturating_duration_since(now) + Duration::from_millis(1));
+        // SpatiMesh asked and not come: given up on at NOT_COME, if the PDF is on show then (one
+        // slid away from is let go of anyway, and once that moment has passed, what brings it back
+        // on show is an event of its own).
+        let not_come = self.place.as_ref().filter(|p| !p.attached).map(|p| p.asked + NOT_COME).filter(|at| *at > now).map(|at| at - now + Duration::from_millis(1));
+        [frame, next, check, relist, not_come].into_iter().flatten().min()
+    }
+
     fn run(&mut self) -> Result<(), String> {
         loop {
-            let animating = self.view.as_ref().map_or(self.folder.animating(), |v| v.animating());
-            let mut wait = Duration::from_millis(if animating { 16 } else { 120 });
-            let next = match self.view.as_ref() {
-                Some(view) => view.next_wake(),
-                None => self.folder.next_wake(),
-            };
-            if let Some(next) = next {
-                wait = wait.min(next.max(Duration::from_millis(4)));
-            }
-            // The one moment a changed copy asked to be looked at again, if there is one.
-            if let Some(check) = self.copies.next_check() {
-                wait = wait.min(check.saturating_duration_since(Instant::now()).max(Duration::from_millis(4)));
-            }
-            for event in self.app.wait(Some(wait))? {
+            let wait = self.next_wait();
+            for event in self.app.wait(wait)? {
                 if !self.handle(event) {
                     self.finish_sending();
                     return Ok(());
@@ -1133,7 +1182,11 @@ fn main() {
     let run = || -> Result<(), String> {
         let mut app = App::connect("id.prasetya.spatiand.spatiloupe")?;
         let window = app.open("SpatiLoupe", WINDOW);
-        let (done, answers) = channel();
+        let wake: Wake = {
+            let waker = app.waker();
+            Arc::new(move || waker.wake())
+        };
+        let (done, answers) = told(&wake);
         let mut loupe = Loupe {
             current: Default::default(),
             ahead_ticket: Default::default(),
@@ -1157,7 +1210,7 @@ fn main() {
             opening: None,
             left: Vec::new(),
             strip: None,
-            changed: channel(),
+            changed: told(&wake),
             watched: None,
             change_due: false,
             relisted: std::time::Instant::now(),
@@ -1166,7 +1219,7 @@ fn main() {
             commit_due: false,
             fetching: None,
             copies: Default::default(),
-            copy_changed: channel(),
+            copy_changed: told(&wake),
             copy_watch: None,
         };
         loupe.send_left();
@@ -1193,7 +1246,7 @@ mod tests {
 
     #[test]
     fn a_job_that_panics_is_answered_and_the_worker_goes_on() {
-        let (done, answers) = channel();
+        let (done, answers) = told(&(Arc::new(|| {}) as Wake));
         let jobs = worker("test", done);
         jobs.send(Job::new(|| panic!("a decoder's bug")).or(|e| Done::Listed { ticket: 1, result: Err(e) })).unwrap();
         jobs.send(Job::new(|| Some(Done::Listed { ticket: 2, result: Ok(Vec::new()) }))).unwrap();
@@ -1205,6 +1258,27 @@ mod tests {
         assert_eq!(ticket, 1);
         assert!(result.is_err_and(|e| e.contains("a decoder's bug")));
         assert_eq!(answer(&answers), (2, Ok(0)));
+    }
+
+    /// The loop sleeps until something happens: a worker's answer wakes it as it is sent, and is
+    /// there to be had when it does (it looked every 120 ms before).
+    #[test]
+    fn a_worker_s_answer_wakes_the_loop() {
+        let (woke, woken) = channel();
+        let woke = std::sync::Mutex::new(woke);
+        let wake: Wake = Arc::new(move || {
+            let _ = woke.lock().unwrap().send(());
+        });
+        let (done, answers) = told(&wake);
+        let jobs = worker("test", done);
+        jobs.send(Job::new(|| Some(Done::Listed { ticket: 7, result: Ok(Vec::new()) }))).unwrap();
+        woken.recv_timeout(Duration::from_secs(5)).expect("woken");
+        assert!(matches!(answers.try_recv(), Ok(Done::Listed { ticket: 7, .. })));
+        // A watcher's word wakes it too.
+        let (changed, heard) = told::<()>(&wake);
+        changed.send(()).unwrap();
+        woken.recv_timeout(Duration::from_secs(5)).expect("woken");
+        assert!(heard.try_recv().is_ok());
     }
 
     #[test]
