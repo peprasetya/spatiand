@@ -144,7 +144,7 @@ fn chromium_spatimesh() -> Option<String> {
         return Some(format!(
             "\"{}\" --user-data-dir=\"{}\" --class=spatimesh-chromium --no-first-run --no-default-browser-check \
              --enable-wayland-ime --wayland-text-input-version=3 \
-             --enable-features=EnableExtensionAutoupdate,PdfInk2:text-annotations/true,ProfilesReordering,TouchpadOverscrollHistoryNavigation,WaylandWindowDecorations \
+             --enable-features=EnableExtensionAutoupdate,ProfilesReordering,TouchpadOverscrollHistoryNavigation,WaylandWindowDecorations \
              --disable-features=SigninPromoOnAvatarPill",
             program.display(),
             data.display()

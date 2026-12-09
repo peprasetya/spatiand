@@ -26,17 +26,14 @@ export GLIBC_TUNABLES=glibc.rtld.dynamic_sort=1
 # (zwp_text_input_v3), which is how an emoji from the room's on-screen keyboard arrives: Chromium
 # carries what a key types in sixteen bits, and an emoji is more (crates/spatiand/src/typed_text.rs).
 # The same two switches are in run-android.sh and, for the Mac, in crates/spatiand/src/own.rs.
-# PdfInk2:text-annotations/true: the PDF viewer's "Text" tool beside its pen and highlighter --
-# words typed onto a page, in a font, size and colour, which is how a form is filled in (the owner
-# in SpatiLoupe, 2026-12-04: "I have tools pen and highlighter... but I do not have add text").
-# Chromium has it built and off by default in 157; the same switch is in run-android.sh and, for
-# the Mac, in crates/spatiand/src/own.rs. At a Chromium build the default itself is to be set in
-# pdf/pdf_features.cc by a patch of ours, and these three switches dropped.
+# The PDF viewer's "Text" tool (words typed onto a page, which is how a form is filled in) is on
+# by default since Chromium 159 (kPdfInk2TextAnnotations, pdf/pdf_features.cc); the 157 build
+# needed PdfInk2:text-annotations/true here, in run-android.sh and in crates/spatiand/src/own.rs.
 exec "$here/spatimesh" --ozone-platform=wayland --user-data-dir="$HOME/.config/spatiand-chromium" \
     --class=spatimesh-chromium \
     --password-store=basic --no-first-run --no-default-browser-check \
     --overscroll-history-navigation=0 \
     --enable-wayland-ime --wayland-text-input-version=3 \
-    --enable-features=AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL,EnableExtensionAutoupdate,PdfInk2:text-annotations/true,ProfilesReordering,VaapiIgnoreDriverChecks,WaylandWindowDecorations \
+    --enable-features=AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL,EnableExtensionAutoupdate,ProfilesReordering,VaapiIgnoreDriverChecks,WaylandWindowDecorations \
     --disable-features=SigninPromoOnAvatarPill \
     "$@"

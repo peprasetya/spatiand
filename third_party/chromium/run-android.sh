@@ -38,6 +38,6 @@ exec "$SPATIAND_APPS_DIR/libspatimesh_chromium.so" --ozone-platform=wayland --us
     --password-store=basic --no-first-run --no-default-browser-check \
     --overscroll-history-navigation=0 --use-angle=vulkan --disable-setuid-sandbox --disable-partial-raster \
     --enable-wayland-ime --wayland-text-input-version=3 \
-    --enable-features=EnableExtensionAutoupdate,PdfInk2:text-annotations/true,ProfilesReordering,WaylandWindowDecorations \
+    --enable-features=EnableExtensionAutoupdate,ProfilesReordering,WaylandWindowDecorations \
     --disable-features=SigninPromoOnAvatarPill \
     "$@"
