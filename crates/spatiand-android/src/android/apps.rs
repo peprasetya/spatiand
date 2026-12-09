@@ -456,7 +456,12 @@ fn open(client: &mut Client, id: u32, component: &str, label: &str, data: Option
     let display = java_open(component, window, size, data).ok_or("the helper could not put it on a display")?;
     client.open(id, &app_id(package_of(component)), label);
     let surface = client.windows.get(&id).map(|w| wayland_client::Proxy::id(&w.surface).protocol_id());
-    client.show(id, Converted::of(output.clone(), size))?;
+    if let Err(e) = client.show(id, Converted::of(output.clone(), size)) {
+        // The display and its app are made already: not left running where nobody sees them.
+        java_close(display);
+        client.close(id);
+        return Err(e);
+    }
     log::info!("{label} is on display {display}, window {id}");
     hear(display, package_of(component));
     Ok(Entry {
@@ -740,9 +745,11 @@ fn pass_on(entry: &mut Entry, input: Input) {
             0,
         ),
         Input::ScrollStop => {}
-        // Not typed: Android takes injected keys, and no key is an emoji. (The way in would be
-        // an input method of Spatiand's own, which the phone would have to be set to use.)
-        Input::Text { character } => log::info!("{}: {character:?} is not typed into an Android app", entry.label),
+        // Typed as the keys Android's virtual keyboard makes it with (the helper's `text`), as
+        // the Mac and a host type the same character. What no key makes -- an emoji, CJK -- the
+        // helper leaves out and says so: the way in for those would be an input method of
+        // Spatiand's own, which the phone would have to be set to use.
+        Input::Text { character } => java_text(display, &character.to_string()),
         Input::Key { code, pressed } => {
             let Some(key) = super::keys::to_android(code) else { return };
             entry.meta = meta_after(entry.meta, key, pressed);
@@ -921,6 +928,14 @@ fn java_motion(display: i32, action: i32, buttons: i32, action_button: i32, at: 
             jvalue { f: scroll.1 },
             jvalue { j: down_time },
         ];
+        ((**env).v1_1.CallStaticVoidMethodA)(env, class, method, args.as_ptr());
+    });
+}
+
+fn java_text(display: i32, text: &str) {
+    jni::with_shell(|env, class| unsafe {
+        let Some(method) = jni::shell_method(env, class, c"appText", c"(ILjava/lang/String;)V") else { return };
+        let args = [jvalue { i: display }, jvalue { l: jni::new_string(env, text) }];
         ((**env).v1_1.CallStaticVoidMethodA)(env, class, method, args.as_ptr());
     });
 }

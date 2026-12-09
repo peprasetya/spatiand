@@ -473,8 +473,29 @@ public final class ShellHelper extends Binder {
                     // On the main thread: an AudioPolicy wants a Looper, which Binder's have not.
                     java.util.concurrent.FutureTask<ParcelFileDescriptor> made =
                             new java.util.concurrent.FutureTask<>(() -> sound(id, uid));
-                    new android.os.Handler(Looper.getMainLooper()).post(made);
-                    ParcelFileDescriptor pipe = made.get(5, java.util.concurrent.TimeUnit.SECONDS);
+                    android.os.Handler main = new android.os.Handler(Looper.getMainLooper());
+                    main.post(made);
+                    ParcelFileDescriptor pipe;
+                    try {
+                        pipe = made.get(5, java.util.concurrent.TimeUnit.SECONDS);
+                    } catch (java.util.concurrent.TimeoutException late) {
+                        // It still finishes, later, with the sound taken and nobody to read it:
+                        // let go of then, on the main thread, after it.
+                        log("display " + id + ": taking its sound took too long; let go of when done");
+                        main.post(() -> {
+                            try {
+                                ParcelFileDescriptor unread = made.get();
+                                if (unread != null) unread.close();
+                            } catch (Exception ignored) {
+                                // It failed, and let go of what it had itself.
+                            }
+                            synchronized (ShellHelper.this) {
+                                Display d = displays.get(id);
+                                if (d != null) stopSound(d);
+                            }
+                        });
+                        throw late;
+                    }
                     if (reply != null) {
                         reply.writeNoException();
                         reply.writeInt(pipe != null ? 1 : 0);
@@ -747,12 +768,22 @@ public final class ShellHelper extends Binder {
             log("display " + id + ": no sound policy (" + registered + ")");
             return null;
         }
-        AudioRecord record = (AudioRecord) audioPolicy.getClass().getMethod("createAudioRecordSink", audioMix.getClass())
-                .invoke(audioPolicy, audioMix);
-        record.startRecording();
+        // Kept at once: from here a failure must unregister it, or that uid's sound stays looped
+        // back to a recorder nobody reads, the app mute until the helper ends.
         d.policy = audioPolicy;
-        d.record = record;
-        ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createPipe();
+        ParcelFileDescriptor[] pipe;
+        AudioRecord record;
+        try {
+            record = (AudioRecord) audioPolicy.getClass().getMethod("createAudioRecordSink", audioMix.getClass())
+                    .invoke(audioPolicy, audioMix);
+            d.record = record;
+            record.startRecording();
+            pipe = ParcelFileDescriptor.createPipe();
+        } catch (Exception e) {
+            log("display " + id + ": its sound could not be taken: " + e);
+            stopSound(d);
+            throw e;
+        }
         ParcelFileDescriptor write = pipe[1];
         Thread pump = new Thread(() -> {
             byte[] chunk = new byte[48000 / 100 * 4 * 2]; // 20 ms
@@ -1114,12 +1145,42 @@ public final class ShellHelper extends Binder {
         inject(event, display);
     }
 
+    /**
+     * Text typed into a display's focused window, as the keys Android's virtual keyboard makes it
+     * with; a letter with an accent that no key makes alone, as its accent's dead key and then
+     * the letter (é as the acute accent and e), which a text field puts together as it does from
+     * a keyboard. What no key makes -- an emoji, CJK -- is left out: only its length is logged,
+     * never the text, which may be a password.
+     */
     void text(int display, String text) throws Exception {
         KeyEvent[] events = characters.getEvents(text.toCharArray());
+        if (events == null) events = deadKeys(text);
         if (events == null) {
-            log("no keys type \"" + text + "\"");
+            log("no keys type the " + text.length() + " character(s) asked on display " + display);
             return;
         }
         for (KeyEvent e : events) inject(e, display);
+    }
+
+    /** The keys for text taken apart into letters and their accents, accents first; or null. */
+    KeyEvent[] deadKeys(String text) {
+        String apart = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFD);
+        if (apart.equals(text)) return null;
+        java.util.List<KeyEvent> all = new java.util.ArrayList<>();
+        int i = 0;
+        while (i < apart.length()) {
+            int letter = i++;
+            int marks = i;
+            while (i < apart.length() && Character.getType(apart.charAt(i)) == Character.NON_SPACING_MARK) i++;
+            for (int m = marks; m < i; m++) {
+                KeyEvent[] accent = characters.getEvents(new char[] {apart.charAt(m)});
+                if (accent == null) return null;
+                java.util.Collections.addAll(all, accent);
+            }
+            KeyEvent[] base = characters.getEvents(new char[] {apart.charAt(letter)});
+            if (base == null) return null;
+            java.util.Collections.addAll(all, base);
+        }
+        return all.toArray(new KeyEvent[0]);
     }
 }

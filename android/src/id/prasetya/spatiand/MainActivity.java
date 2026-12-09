@@ -88,6 +88,14 @@ public class MainActivity extends Activity implements SensorEventListener {
     WindowManager overlayManager;
     int presentationDisplay = -1;
     UsbDeviceConnection connection;
+    /**
+     * The USB name of the glasses {@code connection} is open on. Plugging them in is heard up to
+     * three times -- the registered receiver, the manifest's {@code Plugged} starting this
+     * activity again, and its own intent filter -- and each opened them anew: the room let go of
+     * them and set them up a second time. A re-plug gets a new name, so a stale connection is
+     * still replaced.
+     */
+    String connectionName;
     SensorManager sensors;
     /** Each gamepad's gyro listener, so it can be let go of when the pad goes. */
     final Map<Integer, SensorEventListener> padGyros = new HashMap<>();
@@ -1055,7 +1063,8 @@ public class MainActivity extends Activity implements SensorEventListener {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        // Plugged in again while already running.
+        // Plugged in again while already running: taken if they are not held already (the
+        // registered receiver usually has them by now; takeGlasses leaves them be then).
         if (UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(intent.getAction())) takeGlasses(true);
     }
 
@@ -1368,15 +1377,21 @@ public class MainActivity extends Activity implements SensorEventListener {
             usb.requestPermission(d, PendingIntent.getBroadcast(this, 0, reply, PendingIntent.FLAG_MUTABLE));
             return;
         }
+        if (connection != null && d.getDeviceName().equals(connectionName)) {
+            Log.i(TAG, "the glasses are open already");
+            return;
+        }
         if (connection != null) {
             Native.stop();
             connection.close();
         }
         connection = usb.openDevice(d);
         if (connection == null) {
+            connectionName = null;
             Log.w(TAG, "could not open the glasses");
             return;
         }
+        connectionName = d.getDeviceName();
         Native.start(connection.getFileDescriptor());
         showReminder();
     }
