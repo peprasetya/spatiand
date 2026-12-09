@@ -324,6 +324,7 @@ impl Wire {
                 .map_err(|e| format!("could not speak to Spatiand: {e}"))?,
             None => Connection::connect_to_env().map_err(|e| format!("Spatiand is not running here: {e}"))?,
         };
+        never_waits(&connection);
         let (globals, queue): (GlobalList, EventQueue<Wire>) =
             registry_queue_init(&connection).map_err(|e| format!("could not read Spatiand's globals: {e}"))?;
         let handle = queue.handle();
@@ -1135,6 +1136,23 @@ pub(crate) fn flush<T>(queue: &EventQueue<T>) -> Result<bool, wayland_client::ba
     }
 }
 
+/// **The socket to the room never waits.** wayland-rs sends with `MSG_DONTWAIT`, which macOS does
+/// not honour on a Unix socket: there a send into a full socket blocked, and an application whose
+/// room fell behind reading it stood still instead of going on (seen on littleotter, 2026-12-09:
+/// `a_room_slow_to_read_is_not_a_room_lost` hung in `send`). Made non-blocking itself, a full
+/// socket is `WouldBlock` everywhere, which [`flush`] and [`pump`] already answer. Reads are made
+/// only after `poll` says there is something, so they are not changed by it.
+pub(crate) fn never_waits(connection: &Connection) {
+    let fd = connection.as_fd().as_raw_fd();
+    // SAFETY: the connection's own descriptor, only its flags changed.
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        if flags >= 0 {
+            libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+        }
+    }
+}
+
 /// Send what is pending, and wait up to `timeout` for the compositor to say something -- or,
 /// with what is pending not all sent, for its socket to take more.
 pub(crate) fn pump(wire: &mut Wire, queue: &mut EventQueue<Wire>, timeout: Option<Duration>, watched: &[i32]) -> Result<(), String> {
@@ -1779,6 +1797,7 @@ mod flush_tests {
         // full, as a room fallen behind leaves it.
         let (ours, room) = UnixStream::pair().unwrap();
         let connection = Connection::from_socket(ours).unwrap();
+        never_waits(&connection);
         let queue = connection.new_event_queue::<Nobody>();
         let handle = queue.handle();
         let display = connection.display();
