@@ -87,6 +87,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             source.resume()
             signalSources.append(source)
         }
+        // SIGUSR1 and SIGUSR2 are the room's, as on the Deck: a screenshot and a recording asked
+        // for from outside (`kill -USR1 $(pgrep -x Spatiand)`), handled in Rust and left alone here.
+        sp_catch_requests()
     }
 
     func applicationDidFinishLaunching(_ note: Notification) {

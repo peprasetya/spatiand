@@ -125,6 +125,9 @@ void sp_recentre(void);
 // Close the window that has the keyboard.
 void sp_close_window(void);
 void sp_screenshot(void);
+// From the app's start: kill -USR1 asks for a screenshot and kill -USR2 starts or stops a
+// recording, as on the Deck, instead of ending the app.
+void sp_catch_requests(void);
 // Start recording what the glasses show and hear (~/Movies/Spatiand), or stop.
 void sp_record(void);
 

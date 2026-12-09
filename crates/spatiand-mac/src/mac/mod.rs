@@ -150,6 +150,35 @@ pub fn screenshot_requested() -> &'static AtomicBool {
     &REQUESTED
 }
 
+/// **`kill -USR1` asks for a picture and `kill -USR2` starts or stops a recording**, as on the
+/// Deck (`spatiand::shutdown`): a way to see what the glasses show from outside, over ssh, with
+/// no one wearing them. Before this, SIGUSR1 to the Mac's room had no handler and ended it.
+///
+///     kill -USR1 $(pgrep -x Spatiand)
+///
+/// Installed as the app starts (`sp_catch_requests`, from main.swift's `handleSignals`) and again
+/// as the room does (`prepare`), so a request is never the app's end whether or not the room is
+/// up; one asked for while no frame is drawn waits for the next. The handlers only store to an
+/// atomic, which is async-signal-safe, and stay installed: these are asked for again and again.
+pub fn catch_requests() {
+    extern "C" fn picture(_: libc::c_int) {
+        screenshot_requested().store(true, Ordering::SeqCst);
+    }
+    extern "C" fn recording(_: libc::c_int) {
+        record::toggle_asked().store(true, Ordering::SeqCst);
+    }
+    logging::init();
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // SAFETY: both handlers do nothing but an atomic store.
+        unsafe {
+            libc::signal(libc::SIGUSR1, picture as extern "C" fn(libc::c_int) as libc::sighandler_t);
+            libc::signal(libc::SIGUSR2, recording as extern "C" fn(libc::c_int) as libc::sighandler_t);
+        }
+        log::info!("kill -USR1 asks for a screenshot, -USR2 starts or stops a recording");
+    });
+}
+
 pub fn shared() -> &'static Arc<Shared> {
     static SHARED: OnceLock<Arc<Shared>> = OnceLock::new();
     SHARED.get_or_init(|| {
@@ -331,6 +360,7 @@ pub fn prepare() {
     // main.swift's handleSignals): here as well, for every way in.
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
     logging::init();
+    catch_requests();
     // Applications' pictures come in private, from Spatiand's own children (spatiand-surfaces):
     // before any is started, so that each is told where.
     if !spatiand_surfaces::listen() {

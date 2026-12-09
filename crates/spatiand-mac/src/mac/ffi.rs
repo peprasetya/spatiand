@@ -593,6 +593,13 @@ pub extern "C" fn sp_screenshot() {
     super::screenshot_requested().store(true, Ordering::SeqCst);
 }
 
+/// `kill -USR1` and `kill -USR2` as the Deck's: a picture, a recording (`super::catch_requests`).
+/// From the app's start, so neither signal ends it before the room is up.
+#[no_mangle]
+pub extern "C" fn sp_catch_requests() {
+    super::catch_requests();
+}
+
 /// Start recording what the glasses show and hear, or stop, as the settings' Record row does.
 #[no_mangle]
 pub extern "C" fn sp_record() {
