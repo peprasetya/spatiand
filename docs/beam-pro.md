@@ -189,7 +189,11 @@ its own, framed and moved like any other. What it takes:
   -- user activity on that display, a wake key, a screen wake lock on it with
   ACQUIRE_CAUSES_WAKEUP -- woke or held it, so the app would have stayed dark.
   It hands the app its Binder through `ShellProvider` (a content provider only the shell is
-  answered by) and answers no uid but the app's. One runs at a time.
+  answered by) and answers no uid but the app's. Since 2026-12-09 it hands it only to the
+  provider of Spatiand's package from the very APK it was started from, with the uid Android
+  gives that APK (not one the reply names), and goes when that APK is gone: it outlives
+  Spatiand's removal, and any app installed after could otherwise claim the authority and be
+  given the shell's hands. One runs at a time.
 - **The room** (`crates/spatiand-android/src/android/apps.rs`) makes each window through the
   same in-process Wayland client as a host's windows (`crate::remote::client`), the way the
   Mac shows its own apps. The display draws into an `AImageReader`; its newest buffer reaches
@@ -250,7 +254,7 @@ platform layer:
 
 | Feature | Core (shared, tested) | Android's layer |
 |---|---|---|
-| Clipboard joined to the room's | `remote/local_board.rs`: the Mac's `ClipboardSync` rules (text eager to 256 KiB, PNG fetched up to 8 MiB, no echo) | `android/clipboard.rs` as a `LocalClipboard` peer named `android`; `PhoneClipboard.java` reads Android's clipboard every 0.4 s (its description's timestamp) while Spatiand has the focus, else through the helper (`CLIP_STAMP`, `CLIP_TEXT`: the shell may read in the background; text only, as a picture's address is granted to whoever reads it); a picture put there is a file of the app's cache handed out by `OpenFiles` |
+| Clipboard joined to the room's | `remote/local_board.rs`: the Mac's `ClipboardSync` rules (text eager to 256 KiB, PNG fetched up to 8 MiB, no echo) | `android/clipboard.rs` as a `LocalClipboard` peer named `android`; `PhoneClipboard.java` reads Android's clipboard when told it may have changed (its description's timestamp tells whether it has): by Android's clip-changed listener while Spatiand has the focus, on gaining the focus, and by the helper's own listener otherwise (`TOLD_CLIP`, since 2026-12-09; it looked every 0.4 s before); without the focus it reads through the helper (`CLIP_STAMP`, `CLIP_TEXT`: the shell may read in the background; text only, as a picture's address is granted to whoever reads it); a picture put there is a file of the app's cache handed out by `OpenFiles` |
 | "Leave Spatiand" | the HUD row, as before | the glasses let go of (back to 2D), then `MainActivity.leave`: the task removed and the process ended, taking the phone's apps' displays (the helper lets go of them) and Spatiand's own apps with it; the next start is a new session |
 | The phone's name | `system::machine_name`, with `DEVICE_NAME` where the host name is "localhost" | `Native.deviceName`: Settings' device name, else `Build.MODEL` |
 | Notifications on the card | `notices.rs`, the one card of all three (the Deck's D-Bus server `notifications.rs` and the Mac's banners use it too): once per notification, app then title and text (markup out, lines cut), 8 s here, pressed opens it; under SpatiKey's, dictation's, the assistant's and the install card | `Notices.java`, a notification listener the wearer allows once (a button and a question on the phone's screen); not Spatiand's own, ongoing, group summaries, silent (below `IMPORTANCE_DEFAULT`) or held back by Do Not Disturb; bound only while the room runs. Pressed: the notification's own intent sent by the helper onto a display of the room's (`SEND_INTENT`), in its app's window |
@@ -306,3 +310,52 @@ are checked by `cargo ndk check` and tests, not seen on the device:
   marked sensitive (d701ba7). **Steadiness** and the press that goes down where the pointer rested
   apply here as on the Deck (docs/state.md). SpatiKey holds the vault on a phone with a strong
   fingerprint or face (docs/spatikey.md); the Beam Pro has no sensor, so it stays a forwarder.
+
+## 2026-12-09: the Android hunt's fixes — compiled, not yet tried on the phone
+
+A read-only hunt of the Android side found these; each fix is compiled (`cargo ndk check`, javac,
+and the debug APK built with `android/build.sh`) and **none has been run on the Beam Pro yet**
+(no adb, by instruction). Commits 443bee0f, 04076c5f, 2f746e9b.
+
+* **The helper hands itself only to its own Spatiand** (above, helper version 5). An update makes
+  Spatiand run from another APK: the old helper finds its APK gone (checked at each of its rounds)
+  or the provider's `sourceDir` not its own, tells the provider `replace` -- nothing of the helper
+  in it -- and goes; the updated app starts a helper from its own APK (`Shell.replaceHelper`, as
+  the old helper's `attach` and `go` did before). Removed and not installed again: it just goes.
+* **"Do that by itself"** is kept only once `WRITE_SECURE_SETTINGS` is held: the helper is started
+  first if it has gone since the notification, the grant is off the main thread, a helper started
+  later grants it when it was wished and is missing, and the offer is shown while Spatiand may not
+  turn Wireless debugging on (it was saved before a grant that could fail silently, and never
+  offered again).
+* **Typed characters reach the phone's apps**: a spare-key character (`Input::Text`) goes to the
+  helper's text call, which types it with the keys of Android's virtual keyboard, or as an
+  accent's dead key and its letter. **Still open:** emoji and CJK, which no key makes; the way in
+  is an input method of Spatiand's own (the phone would be set to use it), not done. The helper
+  logs only how many characters it could not type, no longer the text.
+* **An app's sound after a failed take**: the AudioPolicy is let go of on any failure after it was
+  registered, and one that finishes after the app's five-second wait is let go of when it does
+  (the app was mute until the helper ended).
+* **A window that fails after its display was made** closes the display and the app on it.
+* **Glasses plugged in with Spatiand running** are opened once: `takeGlasses` leaves glasses it
+  has open under the same USB name alone (the receiver, `Plugged` and the activity's own intent
+  filter each opened them anew, and the room set them up again).
+* **The sound-device callback** is unregistered in `onDestroy`.
+* **No timers where an event will do** (the owner's rule of 2026-12-08): the apps' windows
+  thread sleeps in `poll` on its Wayland connection and a wake socket (it looked every 3 ms for
+  as long as Spatiand ran); the buzzer waits without a limit (it woke every second); a game's
+  rumble is waited for by a thread of its own (it was asked for every 30 ms on the UI thread);
+  the phone's screen is redrawn when the status line changes or a recording is finished
+  (`Shell.screenChanged`; it was every second -- the line with the frame rate still changes every
+  five seconds while glasses are on); the clipboard as in the table above.
+  **Left as they were, to be checked on the phone first:** the helper's `keepAttached` (every
+  1.5 s, reads `/proc`) and `watchDisplays` (every second while a display exists, `dumpsys
+  window` every two): their events (`IActivityManager.registerProcessObserver` or
+  `registerUidObserver`, `IActivityTaskManager.registerTaskStackListener`) need the phone to show
+  whether the shell may register them.
+
+To try on the phone: an update over a running helper and an uninstall with one running
+(`logcat -s spatiand-shell`: "going", then a new helper attached after the update); "Do that by
+itself" with the helper gone; é and € typed into an Android app's text field; glasses plugged in
+with Spatiand open (one "glasses on USB", one start of the glasses in the log); copying both ways,
+Spatiand focused and not; a game's rumble on a pad; the status line and a recording published;
+an app's sound after a failed take.
