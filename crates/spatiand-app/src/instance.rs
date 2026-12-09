@@ -301,7 +301,10 @@ mod tests {
 
     impl Scratch {
         fn new(name: &str) -> Scratch {
-            let dir = std::env::temp_dir().join(format!("spatiand-app-instance-{name}-{}", std::process::id()));
+            // Short: a socket's path has room for 103 bytes on a Mac, whose temporary folder
+            // takes 49 of them (/var/folders/../T/); with the longer name every start there ran
+            // without listening (littleotter, 2026-12-09).
+            let dir = std::env::temp_dir().join(format!("sai-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             Scratch(dir)

@@ -1232,7 +1232,10 @@ mod tests {
         std::env::set_current_dir(dir.join("trip")).unwrap();
         let relative = (asked_place("x:y.jpg".into()), asked_place("real".into()), asked_place(".".into()));
         std::env::set_current_dir(cwd).unwrap();
-        assert_eq!(relative, (Asked::File(dir.join("trip/x:y.jpg")), Asked::Folder(dir.join("trip/real")), Asked::Folder(dir.join("trip"))));
+        // From the working folder, which is the folder as the kernel names it: on a Mac the
+        // temporary folder under /var is /private/var.
+        let real = dir.canonicalize().unwrap();
+        assert_eq!(relative, (Asked::File(real.join("trip/x:y.jpg")), Asked::Folder(real.join("trip/real")), Asked::Folder(real.join("trip"))));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

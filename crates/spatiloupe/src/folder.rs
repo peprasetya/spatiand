@@ -578,7 +578,9 @@ mod tests {
         assert_eq!(is_package("v1.app"), cfg!(target_os = "macos"));
     }
 
-    #[cfg(unix)]
+    // Not on a Mac: APFS refuses a name that is not UTF-8 (EILSEQ, "Illegal byte sequence"), so
+    // there is no such file to list in its temporary folder.
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn a_name_that_is_not_utf8_is_listed_where_it_is() {
         use std::os::unix::ffi::OsStrExt;
