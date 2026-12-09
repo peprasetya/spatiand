@@ -117,6 +117,8 @@ fn no_connection(error: &ureq::Error) -> bool {
 fn reason(error: &ureq::Error) -> String {
     match error {
         ureq::Error::Io(e) => e.to_string(),
+        // ureq's own words for it carry the address, session and all.
+        ureq::Error::BadUri(_) => "the address is not one that can be asked".to_string(),
         ureq::Error::Timeout(_) => format!("no answer in time ({error})"),
         other => other.to_string(),
     }
@@ -266,7 +268,7 @@ impl VibrefyClient {
             }
             Err(e) => {
                 return Err(ApiError::Unreachable {
-                    url,
+                    url: shown(&url),
                     source: Box::new(e),
                 })
             }
@@ -428,11 +430,11 @@ impl VibrefyClient {
                 .with_config()
                 .limit(TEXT_LIMIT)
                 .read_to_string()
-                .map_err(|_| ApiError::Unreadable(url.to_string()))?,
+                .map_err(|_| ApiError::Unreadable(shown(url)))?,
             Err(ureq::Error::StatusCode(_)) => return Ok(None),
             Err(e) => {
                 return Err(ApiError::Unreachable {
-                    url: url.to_string(),
+                    url: shown(url),
                     source: Box::new(e),
                 })
             }
@@ -469,7 +471,7 @@ impl VibrefyClient {
             Err(ureq::Error::StatusCode(_)) => return Ok(None),
             Err(e) => {
                 return Err(ApiError::Unreachable {
-                    url: url.to_string(),
+                    url: shown(url),
                     source: Box::new(e),
                 })
             }
@@ -490,7 +492,7 @@ impl VibrefyClient {
             .into_body()
             .into_reader()
             .read_to_end(&mut bytes)
-            .map_err(|_| ApiError::Unreadable(url.to_string()))?;
+            .map_err(|_| ApiError::Unreadable(shown(url)))?;
         Ok(Some(bytes))
     }
 
@@ -617,6 +619,30 @@ fn normalize(base_url: &str) -> String {
     }
 }
 
+/// The commands whose next folder is a session's number ([`VibrefyClient::session_url`]).
+const SESSION_COMMANDS: [&str; 4] = ["stream", "subtitle", "subtitles", "medialist"];
+
+/// **An address as an error shows it**: without a user name and password, a query or a
+/// fragment, and with the session's number in its path -- which lets anyone who has it in, with
+/// no cookie -- as "…". The errors are shown on the screen and written to the apps' log, a file
+/// anyone with the wearer's files may read; `get_json_array`'s showed the whole session address.
+/// As `spatiand_media`'s `address::shown` shows a film's.
+fn shown(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.split(['?', '#']).next().unwrap_or_default().to_string();
+    };
+    let rest = rest.split(['?', '#']).next().unwrap_or_default();
+    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    let folders: Vec<&str> = path.split('/').collect();
+    let path: Vec<&str> = folders
+        .iter()
+        .enumerate()
+        .map(|(at, folder)| if at > 0 && SESSION_COMMANDS.contains(&folders[at - 1]) && at + 1 < folders.len() { "\u{2026}" } else { folder })
+        .collect();
+    format!("{scheme}://{host}{}", path.join("/"))
+}
+
 /// The host a URL addresses, for pinning the cookie jar to.
 fn host_of(url: &str) -> String {
     url.split("://")
@@ -637,6 +663,19 @@ fn host_of(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An error names the server and what was asked, never the session that lets one in.
+    #[test]
+    fn an_address_in_an_error_carries_no_session_and_no_query() {
+        assert_eq!(shown("https://media.example.com/medialist/abc123SESSION/Films/a.mkv"), "https://media.example.com/medialist/\u{2026}/Films/a.mkv");
+        assert_eq!(shown("https://u:p@media.example.com/vibrefy/subtitle/SESSION/a.mkv?track=2#x"), "https://media.example.com/vibrefy/subtitle/\u{2026}/a.mkv");
+        assert_eq!(shown("https://media.example.com/pair"), "https://media.example.com/pair");
+        // And so the error itself, of a server that cannot be reached.
+        let client = VibrefyClient::new("http://127.0.0.1:9/");
+        *client.session_id.lock().unwrap() = Some("SECRETSESSION".into());
+        let said = client.sibling_media("Films/a.mkv").unwrap_err().to_string();
+        assert!(said.contains("127.0.0.1:9/medialist/\u{2026}/Films") && !said.contains("SECRETSESSION"), "{said}");
+    }
 
     #[test]
     fn a_base_url_always_ends_in_a_slash() {
