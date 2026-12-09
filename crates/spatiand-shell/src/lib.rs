@@ -484,6 +484,18 @@ impl Shell {
         self.mode != Mode::World
     }
 
+    /// Put away whatever menu is up, for a picture of the room to be taken without it (the
+    /// owner, 2026-12-09: "on take screenshot, close the menu first... I already take 2
+    /// screenshot with the setting menu is there"). The menu's own row for a picture has
+    /// closed it already; the button for one found it open. The controller's editor is not
+    /// a menu and stays: it has changes of its own to keep or drop.
+    pub fn put_away(&mut self) -> Option<ShellEvent> {
+        match self.mode {
+            Mode::World | Mode::Controller => None,
+            _ => self.enter(Mode::World),
+        }
+    }
+
     /// The editor has closed itself; go back to the world.
     pub fn close_controller(&mut self) -> Option<ShellEvent> {
         if self.mode == Mode::Controller {
@@ -798,6 +810,18 @@ mod tests {
             WindowEntry { id: 3, title: "a".into(), current: true, hidden: false, pinned: false, room: false, ..Default::default() },
             WindowEntry { id: 7, title: "b".into(), current: false, hidden, pinned: false, room: false, ..Default::default() },
         ]
+    }
+
+    #[test]
+    fn a_menu_is_put_away_for_a_picture_and_the_world_and_the_editor_are_left() {
+        let mut s = Shell::new(vec![], DesktopPanels::ALL, true);
+        assert_eq!(s.put_away(), None);
+        s.handle(Intent::ToggleHud);
+        assert_eq!(s.mode(), Mode::Hud);
+        assert_eq!(s.put_away(), Some(ShellEvent::ModeChanged(Mode::World)));
+        assert_eq!(s.mode(), Mode::World);
+        s.handle(Intent::ToggleLauncher);
+        assert_eq!(s.put_away(), Some(ShellEvent::ModeChanged(Mode::World)));
     }
 
     #[test]

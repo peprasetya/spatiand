@@ -1401,6 +1401,10 @@ pub fn run(
                         None
                     }
                     Effect::Screenshot => {
+                        // A picture of the room, not of the menu that happened to be up.
+                        if let Some(event) = shell.put_away() {
+                            shell_events.push(event);
+                        }
                         screenshot = true;
                         None
                     }
