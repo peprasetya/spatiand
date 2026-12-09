@@ -485,6 +485,15 @@ impl Reel {
                             None
                         }
                     });
+                    // Offered only where it is the server's own https page: see
+                    // `sign_in_link_allowed`.
+                    let link = link.filter(|link| match vibrefy::sign_in_link_allowed(&link.url, client.base_url()) {
+                        Ok(()) => true,
+                        Err(why) => {
+                            log::warn!("the sign-in link the server gave is not opened: {why}; the code is the way");
+                            false
+                        }
+                    });
                     if let Some(link) = &link {
                         screens::show_link(ticket, &link.url);
                     }

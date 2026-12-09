@@ -204,9 +204,69 @@ impl Source for Server {
     }
 }
 
+/// The host of `url` if it is an address of `schemes` that names nothing but a host (and a
+/// port) before its path: no user name -- "https://server@elsewhere/" goes elsewhere -- and no
+/// spaces, backslashes or control characters anywhere, which browsers read in ways of their own.
+fn host_of(url: &str, schemes: &[&str]) -> Option<String> {
+    if url.chars().any(|c| c.is_whitespace() || c.is_control() || c == '\\') {
+        return None;
+    }
+    let (scheme, rest) = url.split_once("://")?;
+    if !schemes.iter().any(|s| s.eq_ignore_ascii_case(scheme)) {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.contains('@') {
+        return None;
+    }
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split_once(']')?.0,
+        None => authority.rsplit_once(':').map_or(authority, |(host, _)| host),
+    };
+    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+}
+
+/// Whether the sign-in link a Vibrefy server gave (`request_pairing_link`) may be opened in
+/// SpatiMesh: an https address on the host of the server the wearer is pairing with
+/// (`server`, the client's address). It comes from the server and was opened unlooked at: any
+/// address it said -- another site, a page of the wearer's own machine, a `file:` -- was opened
+/// in a browser holding the wearer's sign-ins. Anything else is refused, said in the log, and the
+/// code shown beside it stays the way to pair.
+pub fn sign_in_link_allowed(link: &str, server: &str) -> Result<(), String> {
+    let expected = host_of(server, &["http", "https"]).ok_or_else(|| format!("the server's address {server} names no host"))?;
+    match host_of(link, &["https"]) {
+        Some(host) if host == expected => Ok(()),
+        Some(host) => Err(format!("its host {host} is not the server's, {expected}")),
+        None => Err("it is not an https address of a host alone".to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only an https link on the server's own host is opened; another host, http, a user name in
+    /// front of another host, a `file:` or `javascript:` address are not.
+    #[test]
+    fn only_the_servers_own_https_sign_in_link_is_opened() {
+        let server = "https://Media.Example.com/";
+        assert_eq!(sign_in_link_allowed("https://media.example.com/pairlink/abc", server), Ok(()));
+        assert_eq!(sign_in_link_allowed("https://media.example.com:8443/pairlink/abc", "http://media.example.com:8080/"), Ok(()));
+        for refused in [
+            "http://media.example.com/pairlink/abc",
+            "https://evil.example.net/pairlink/abc",
+            "https://media.example.com@evil.example.net/pairlink",
+            "https://media.example.com.evil.example.net/",
+            "https://evil.example.net\\@media.example.com/",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "https://media.example.com /x",
+            "",
+        ] {
+            assert!(sign_in_link_allowed(refused, server).is_err(), "{refused} was let through");
+        }
+        assert_eq!(sign_in_link_allowed("https://[::1]:8443/p", "https://[::1]/"), Ok(()));
+    }
 
     #[test]
     fn a_film_is_in_the_folder_its_library_path_names() {
