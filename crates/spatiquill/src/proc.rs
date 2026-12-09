@@ -267,7 +267,7 @@ mod tests {
     #[test]
     fn what_the_terminals_driver_acts_on_is_read_off_it() {
         let (mut master, mut slave) = (0, 0);
-        assert_eq!(unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null(), std::ptr::null()) }, 0);
+        assert_eq!(unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) }, 0);
         // As a terminal starts: Control-C, Control-\, Control-Z, Control-S and Control-Q.
         let bytes = acted_on(master);
         for b in [0x03, 0x1c, 0x1a, 0x13, 0x11] {
