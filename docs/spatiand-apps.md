@@ -1057,7 +1057,23 @@ called off); `cargo test -p spatiand-app` (the private socket folder); the room'
 answers, the pieces typed and the icons' folder; `cargo check -p spatiand`; `cargo ndk -t arm64-v8a
 -P 34 check -p spatipal`.
 
-**Not tried:** any of it in a room or with a model (a room test is to follow); the Mac and the Beam Pro (type-checked for Android only); `click`, `drag` and
+**The room test, the same day** (`tools/spatipal-e2e.py`: the snapshot room on deepmagpie, SpatiQuill
+and SpatiMesh beside SpatiPal, hemera a stand-in that answers with the tool calls each case needs;
+`SPP_MODEL=real` hands the requests to the real hemera's small model instead). All fifteen of the
+fix's list were shown, the stand-in for every one, the small model too for the six about consent.
+Two faults it found, both fixed: a hush while a described voice was being made did not stop -- the
+sentence waited on the making's lock, Stop shown, until hemera had made it (minutes with its speech
+stalled); the sentence now waits on a condition a hush wakes, and the voice is made on its own
+thread for the sentences after (`voice.rs`, `sentence_voice`). And typing agreed to with a yes that
+skipped a character said "Done." aloud, the count only in the line under it: it now says "Done, but
+one character could not be typed." Idle with no window, ten seconds: the window's thread is woken
+10 times (the SDK's second), against 40 before and the voice's player 995 before, none now; the
+SDK's watch on its parent (`end_with_parent`, every 500 ms) wakes 20 times besides, in every
+application. The small model, asked in words, sometimes says it did what is only held ("I pressed
+Ctrl+Q... shall I go ahead?"), and pressed Control-C and Control-Alt-Delete unasked, neither of
+which is held.
+
+**Not tried:** the Mac and the Beam Pro (type-checked for Android only); `click`, `drag` and
 `room_control` after a read are not guarded -- the owner's choice to make.
 
 ## 2026-11-17: SpatiReel's controls go away while paused too
