@@ -2271,6 +2271,9 @@ fn key_event(state: &mut Spatiand, code: u32, pressed: bool) {
     if crate::media_keys::key(state, code, pressed) {
         return;
     }
+    // As a session's loop takes a real key: a spare key of typed text means its own again.
+    let seat = state.seat.clone();
+    crate::typed_text::real_key(&seat, state, code, pressed);
     use smithay::backend::input::KeyState;
     use smithay::input::keyboard::{FilterResult, Keycode};
     use smithay::utils::SERIAL_COUNTER;

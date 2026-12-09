@@ -783,7 +783,7 @@ impl Spatiand {
 
     /// What the seat should be given for a window: the window inside one of its places when the
     /// wearer last pressed there (`crate::embed`), else the window itself.
-    fn keyboard_target_for(&self, window: &smithay::desktop::Window) -> Option<KeyboardFocus> {
+    pub(crate) fn keyboard_target_for(&self, window: &smithay::desktop::Window) -> Option<KeyboardFocus> {
         use smithay::wayland::seat::WaylandFocus;
         if let Some(inside) = window.wl_surface().and_then(|s| crate::embed::keyboard_inside(self, &s)) {
             return Some(KeyboardFocus::Wayland(inside));
@@ -1262,6 +1262,7 @@ impl CompositorHandler for Spatiand {
                 .cloned()
             {
                 window.on_commit();
+                crate::sidecar::committed(&root);
                 if self.layout.is_focused(&window) {
                     self.cadence.drew(&root, std::time::Instant::now());
                 }

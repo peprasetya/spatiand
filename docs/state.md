@@ -202,8 +202,15 @@ other program is typed it on keys: the room's keymap is sent again with a spare 
 each character (F13 to F24 and the keys only a Japanese or Korean keyboard has -- keys a program
 knows the place of, since Chromium drops one it does not), and that key pressed; a character keeps
 its key while there is one to spare. So the room's own applications and X11 programs type it with
-nothing asked of them. A window that is not a Wayland program's is told
-the character itself (`Input::Text`, by the key press's serial): a Mac's own window types it as
+nothing asked of them. Since 2026-12-09: a new keymap keeps Caps Lock, Num Lock and the locked layout
+(smithay's patch 0005); a spare key pressed on a real keyboard (an Apple keyboard's F13 to F19, a
+Japanese one's Yen) is given its own meaning back before the press (`typed_text::real_key`, every
+loop's key path and the host's); a program that speaks text input with no field in use is not typed
+a character above U+FFFF on a key (it is counted as not typed); and a client's text-input request
+with a value the protocol does not define is let go of (patch 0004; it ended the room). A window that is not a Wayland program's is told
+the character itself (`Input::Text`, by the key press's serial; the last 8192 key events are
+remembered, twice the longest text the assistant can send, and a spare key standing for a character
+is never passed on as a key): a Mac's own window types it as
 Unicode, as SpatiKey types; a Linux host types it into its own programs the same way the room does,
 a Mac host as Unicode. **Not typed into the Beam Pro's own Android apps**: Android takes injected
 keys only, and the way in would be an input method of Spatiand's, which the phone would have to be
@@ -232,7 +239,9 @@ brightness bars are touchable (below).
 the Deck's too (2026-11-17): where sound comes out and which microphone listens, from PipeWire
 through the mixer's thread (`volume_keys::Mixer`, `wpctl`, the sidecar picker's lists), chosen
 with A; the tick moves at once and the list is read again when PipeWire says something changed
-(`volume_keys::watch`; every two seconds where there is no `pw-mon`).
+(`volume_keys::watch`). Nothing is read on a clock (2026-12-09): where there is no `pw-mon`, the
+volume and lists are read on the room's own changes and when a list opens; a `pw-mon` that keeps
+ending is started again after a wait that doubles up to five minutes.
 Offered where there is a `wpctl`. `SPATIAND_VIEW=audio` photographs it.
 
 **Notifications.** The room answers `org.freedesktop.Notifications` on the session bus
@@ -249,13 +258,15 @@ looking through, as large as fits and in its own shape, on black, live; chosen a
 (*Stop showing on the screen*), or the window closed, the screen is its own again. For a QR code
 in the glasses that a phone must scan, and for somebody without the glasses. One drawing for all
 three (`sidecar::Shown`, `Sidecar::draw_shown`): the Deck's panel in place of its dashboard, whose
-touches do nothing meanwhile (`backend_drm`); the Beam Pro's touch area, still the pad, thirty
-times a second (`draw_phone`); on a Mac a monitor beside the glasses -- neither the glasses nor
+touches do nothing meanwhile (`backend_drm`); the Beam Pro's touch area, still the pad, drawn
+again when the window has a new picture -- a commit, or a decoder's picture -- not on a clock
+(`sidecar::screen_due`, since 2026-12-09; it was thirty times a second) (`draw_phone`); on a Mac a monitor beside the glasses -- neither the glasses nor
 the virtual screen -- in a window the app makes when asked and closes after
 (`OwnScreen.swift`, `sp_screen`, `SP_SCREEN_SHOW`/`HIDE`). `SPATIAND_VIEW=sidecar
 SPATIAND_ON_SCREEN=1` with `SPATIAND_CLIENT` photographs the Deck's. Not in it: a window's menus
 and pop-ups (they are surfaces of their own), touches on the screen reaching the window, more
-than one window.
+than one window. With the glasses gone the Mac and the phone stop showing it (2026-12-09: on a Mac
+the monitor stayed covered until they came back).
 
 **The volume, shown when it changes (2026-11-29, all three).** One place every platform tells
 "the output's volume is now this, muted or not" (`crates/spatiand/src/volume_shown.rs`), and the

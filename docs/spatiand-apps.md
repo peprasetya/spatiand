@@ -1020,7 +1020,10 @@ room answers each frame, each with its own deadline. SpatiPal then says "I asked
 asking something first", and what it did is told as closed, hid, focused, showed, pinned, unpinned.
 What has no key is typed through the on-screen keyboard's emoji path (`typed_text::type_text`:
 text-input, else spare keys), so "日本語" and "ß€" are typed; only what even that cannot type is
-answered as `skipped`, and said. SpatiPal sends text in pieces of 3000 bytes, cut between characters
+answered as `skipped`, and said. Into a window just given the keyboard, text with no key waits up
+to 150 ms on the room's own turns for the window to name its field (text input), and the answer
+comes once it is typed: before 2026-12-09 an emoji typed so into SpatiMesh's field arrived as U+F602
+(`tools/spatipal-e2e.py`, case `wide`). SpatiPal sends text in pieces of 3000 bytes, cut between characters
 (1500 Chinese characters went over the 4096-byte Wayland message). The snapshot room carries out the
 assistant's close, focus, hide and pin, as the nested room does (it only logged them).
 

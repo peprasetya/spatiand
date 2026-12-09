@@ -499,12 +499,53 @@ pub struct Shown {
     pub pixels: (u32, u32),
     /// Which part of the texture is the window, as `(u0, u1, v0, v1)`.
     pub crop: [f32; 4],
+    /// How many pictures the window has had: its commits, and on a Mac or the phone the pictures
+    /// its decoder or capture gave it with none. A screen that shows the window is drawn again
+    /// when this changes, and not on a clock: the owner, 2026-12-08, nothing redrawn in the
+    /// background on a timer.
+    pub picture: u64,
 }
 
 impl Shown {
     pub fn of(window: &crate::scene::WindowQuad) -> Shown {
-        Shown { texture: window.texture, pixels: window.pixels, crop: window.crop }
+        #[allow(unused_mut)]
+        let mut picture = commits_of(&window.surface);
+        #[cfg(target_os = "android")]
+        {
+            picture += crate::android::remote_video::pictures_of(&window.surface);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            picture += crate::mac::remote_video::pictures_of(&window.surface);
+        }
+        Shown { texture: window.texture, pixels: window.pixels, crop: window.crop, picture }
     }
+}
+
+/// A window's commits, counted on its root surface: see [`Shown::picture`].
+struct Commits(std::sync::atomic::AtomicU64);
+
+/// A window's root surface has committed.
+pub fn committed(root: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface) {
+    smithay::wayland::compositor::with_states(root, |states| {
+        states.data_map.insert_if_missing_threadsafe(|| Commits(Default::default()));
+        if let Some(commits) = states.data_map.get::<Commits>() {
+            commits.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
+}
+
+fn commits_of(root: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface) -> u64 {
+    smithay::wayland::compositor::with_states(root, |states| {
+        states.data_map.get::<Commits>().map_or(0, |commits| commits.0.load(std::sync::atomic::Ordering::Relaxed))
+    })
+}
+
+/// Whether a screen beside the glasses (the phone's touch area, a Mac's monitor) is to be drawn
+/// this turn: what it shows changed -- a window shown, a new picture of it, or no window any
+/// more -- or its own ground is due, once a `ground_every`.
+pub fn screen_due(shown: Option<Shown>, drawn: Option<Shown>, since_drawn: std::time::Duration, ground_every: std::time::Duration) -> bool {
+    shown != drawn || since_drawn >= ground_every
 }
 
 /// The sidecar's own textures.
@@ -1973,6 +2014,24 @@ impl Sidecar {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_on_the_screen_is_drawn_again_for_a_new_picture_and_not_on_a_clock() {
+        use std::time::Duration;
+        let every = Duration::from_secs(1);
+        let window = Shown { texture: 7, pixels: (800, 600), crop: [0.0, 1.0, 0.0, 1.0], picture: 3 };
+        let soon = Duration::from_millis(40);
+        // The same picture, drawn 40 ms ago: nothing to do -- where it used to be drawn again.
+        assert!(!screen_due(Some(window), Some(window), soon, every));
+        // A commit (or a decoder's picture): at once.
+        assert!(screen_due(Some(Shown { picture: 4, ..window }), Some(window), soon, every));
+        // Shown, or no longer shown: at once.
+        assert!(screen_due(Some(window), None, soon, every));
+        assert!(screen_due(None, Some(window), soon, every));
+        // The ground, as before, once a second.
+        assert!(!screen_due(None, None, soon, every));
+        assert!(screen_due(None, None, every, every));
+    }
 
     #[test]
     fn the_rooms_sound_list_is_outputs_then_microphones_and_a_row_is_its_device() {

@@ -45,6 +45,9 @@ struct Slot {
     showing: Option<Showing>,
     /// Frames this slot was asked for last, so one nobody asks for any more can go.
     last_used: u64,
+    /// How many pictures it has been given: what says a window shown on a monitor beside the
+    /// glasses has a new one to show there ([`pictures_of`]).
+    pictures: u64,
 }
 
 #[derive(Default)]
@@ -204,7 +207,7 @@ pub fn substitute(renderer: &mut GlesRenderer, surface: &WlSurface, texture: u32
             let slot = pictures.slots.entry(token).or_insert_with(|| {
                 let mut id = 0u32;
                 gl.GenTextures(1, &mut id);
-                Slot { texture: id, size: (0, 0), showing: None, last_used: frame_no }
+                Slot { texture: id, size: (0, 0), showing: None, last_used: frame_no, pictures: 0 }
             });
             slot.last_used = frame_no;
             if let Some(frame) = fresh {
@@ -227,6 +230,7 @@ pub fn substitute(renderer: &mut GlesRenderer, surface: &WlSurface, texture: u32
                                 gl.TexParameteri(ffi::TEXTURE_2D, name, value as i32);
                             }
                             slot.size = frame.surface.size();
+                            slot.pictures += 1;
                             if let Some(old) = slot.showing.replace(Showing { frame, pbuffer }) {
                                 pictures.retired.push_back((old, frame_no));
                             }
@@ -247,6 +251,13 @@ pub fn substitute(renderer: &mut GlesRenderer, surface: &WlSurface, texture: u32
         });
         drawn.ok().flatten().unwrap_or(texture)
     })
+}
+
+/// How many pictures this surface has been given in place of its placeholder; nought for an
+/// ordinary surface. A new one is a new picture with no commit of the surface's.
+pub fn pictures_of(surface: &WlSurface) -> u64 {
+    let Some(key) = source_of(surface).map(|source| source.key()) else { return 0 };
+    PICTURES.with(|pictures| pictures.borrow().slots.get(&key).map_or(0, |slot| slot.pictures))
 }
 
 /// Which part of the picture being shown for this surface is picture, where it is not all of

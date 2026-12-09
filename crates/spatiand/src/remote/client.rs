@@ -1184,6 +1184,13 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Client {
                     }
                     return;
                 }
+                // A spare key that stands for a character, whose serial is not known: never
+                // passed on as the key -- a Mac would press F13, a host Henkan. (A real F13 is
+                // given its own meaning back before it is pressed, `typed_text::real_key`, and
+                // so is passed on.)
+                if crate::typed_text::spare_in_use(key) {
+                    return;
+                }
                 if let Some(id) = state.keyboard_on {
                     let pressed = matches!(
                         pressed,

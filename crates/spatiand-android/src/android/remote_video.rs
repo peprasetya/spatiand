@@ -81,6 +81,9 @@ struct Slot {
     showing: Option<Showing>,
     /// Frames this slot was asked for last, so one nobody asks for any more can go.
     last_used: u64,
+    /// How many of the decoder's pictures it has taken: what says a window shown on the phone's
+    /// own screen has a new one to show there ([`pictures_of`]).
+    pictures: u64,
 }
 
 struct Blit {
@@ -166,6 +169,7 @@ pub fn substitute(renderer: &mut GlesRenderer, surface: &WlSurface, texture: u32
                     external: ids[1],
                     showing: None,
                     last_used: frame_no,
+                    pictures: 0,
                 }
             });
             slot.last_used = frame_no;
@@ -228,6 +232,7 @@ pub fn substitute(renderer: &mut GlesRenderer, surface: &WlSurface, texture: u32
                     gl.BindFramebuffer(ffi::FRAMEBUFFER, 0);
                     gl.BindTexture(GL_TEXTURE_EXTERNAL_OES, 0);
 
+                    slot.pictures += 1;
                     if let Some(old) = slot.showing.replace(Showing { frame, image }) {
                         pictures.retired.push_back((old, frame_no));
                     }
@@ -237,6 +242,13 @@ pub fn substitute(renderer: &mut GlesRenderer, surface: &WlSurface, texture: u32
         });
         drawn.ok().flatten().unwrap_or(texture)
     })
+}
+
+/// How many of its decoder's pictures this surface has been given, if it is a remote window's
+/// placeholder; nought otherwise. A new one is a new picture with no commit of the surface's.
+pub fn pictures_of(surface: &WlSurface) -> u64 {
+    let Some(token) = token_of(surface) else { return 0 };
+    PICTURES.with(|pictures| pictures.borrow().slots.get(&token).map_or(0, |slot| slot.pictures))
 }
 
 /// Once a frame, after it is drawn: pictures off screen long enough go back to their decoders,

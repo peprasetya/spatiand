@@ -64,10 +64,9 @@ const GESTURE_ENDS_AFTER: Duration = Duration::from_millis(250);
 const IMU_SILENCE_TIMEOUT: Duration = Duration::from_secs(3);
 /// See `backend_drm`'s.
 const POLL_STALL_FORGIVENESS: Duration = Duration::from_millis(500);
-/// How often the phone's touch area is redrawn: it only needs to be there.
+/// How often the phone's touch area is redrawn: it only needs to be there. A window shown on it
+/// is drawn again when it has a new picture (`sidecar::screen_due`), not on a clock.
 const PANEL_EVERY: Duration = Duration::from_secs(1);
-/// How often it is redrawn while it shows a window: thirty times a second.
-const SHOWN_EVERY: Duration = Duration::from_millis(33);
 /// What the display the glasses are on is refreshed at. The Beam Pro draws every display at the
 /// phone's 60 Hz.
 const REFRESH_MHZ: i32 = super::REFRESH_MHZ;
@@ -162,6 +161,8 @@ pub fn run(
     // beside the glasses), if one is: see `crate::sidecar::Shown`.
     let mut on_screen: Option<smithay::desktop::Window> = None;
     let mut shown: Option<crate::sidecar::Shown> = None;
+    // What the device's own screen was last drawn with.
+    let mut shown_drawn: Option<crate::sidecar::Shown> = None;
     let mut last_prompt = String::new();
     let mut last_status_update = Instant::now();
     let mut last_poll_attempt = Instant::now();
@@ -419,6 +420,15 @@ pub fn run(
             }
         }
         let Some(output) = glasses.as_ref() else {
+            // A window shown on the device's own screen is shown no longer: with the glasses gone
+            // nothing draws it there, and on a Mac the monitor beside them would stay covered by
+            // the app's window for it (black, over everything, the mouse going through) until the
+            // glasses came back and "Stop showing" was pressed. The Deck's `on_screen` goes with
+            // its output; here it outlives the glasses, so it is let go of by hand.
+            if on_screen.take().is_some() {
+                shell.set_on_screen(false);
+                super::screen_show(false);
+            }
             // Nowhere to draw the world. Keep the clients answered and the panel drawn -- and on
             // a Mac in 2D mode, the windows shown on its desktop (`super::desk_tick`).
             if let Some(p) = phone.as_mut() {
@@ -2399,9 +2409,10 @@ pub fn run(
             }
             remote_video::end_frame(&mut renderer);
 
-            // The phone's touch area, now and then; with a window shown on it, as a picture
-            // that moves is.
-            if panel_drawn.elapsed() >= if shown.is_some() { SHOWN_EVERY } else { PANEL_EVERY } {
+            // The phone's touch area, now and then; with a window shown on it, whenever the
+            // window has a new picture -- a commit, or a decoder's picture -- and at once when it
+            // is shown or no longer is.
+            if crate::sidecar::screen_due(shown, shown_drawn, panel_drawn.elapsed(), PANEL_EVERY) {
                 panel_drawn = Instant::now();
                 phone = output_for(&shared.phone, &egl_display, renderer.egl_context(), phone.take());
                 // Offered where there is such a screen, and not where there is none.
@@ -2422,6 +2433,7 @@ pub fn run(
                         super::screen_drawn();
                     }
                 }
+                shown_drawn = shown;
             }
 
             // Every callback that asked for this frame has now been shown.
@@ -2606,6 +2618,10 @@ fn send_key_state(state: &mut Spatiand, evdev_code: u32, pressed: bool, time_ms:
     if crate::media_keys::key(state, evdev_code, pressed) {
         return;
     }
+    // A spare key of typed text pressed on a real keyboard means what it says on it again
+    // (`crate::typed_text::real_key`).
+    let seat = state.seat.clone();
+    crate::typed_text::real_key(&seat, state, evdev_code, pressed);
     let Some(keyboard) = state.seat.get_keyboard() else { return };
     let code = smithay::input::keyboard::Keycode::new(evdev_code + 8);
     let key_state = if pressed {

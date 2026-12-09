@@ -352,8 +352,13 @@ pub fn serve(
     if let Some(shell) = shell {
         events.extend(keep_running(state, shell));
     }
-    let asked: Vec<Asked> = std::mem::take(&mut *ASKED.lock().unwrap());
-    for asked in asked {
+    // Typing waiting for its window's field goes first, and what was asked after it waits
+    // behind it: a key or a click asked next is for the text already typed.
+    if !tend_typing(state, time_ms) {
+        return events;
+    }
+    let mut queue: std::collections::VecDeque<Asked> = std::mem::take(&mut *ASKED.lock().unwrap()).into();
+    while let Some(asked) = queue.pop_front() {
         let what = asked.str("do").to_string();
         match what.as_str() {
             "windows" => {
@@ -551,29 +556,32 @@ pub fn serve(
                     asked.refuse(NOT_WORKED);
                     continue;
                 }
+                let had_keys = state.seat.get_keyboard().and_then(|k| k.current_focus());
                 state.focus_window(&window);
                 if what == "type" {
                     let text = crate::dictate::typeable(asked.str("text"));
-                    let mut skipped = 0;
-                    for piece in typing(&text) {
-                        match piece {
-                            Typed::Key(stroke) => stroke_keys(state, stroke.code, stroke.shift, false, false, false, time_ms),
-                            Typed::Text(text) => {
-                                let seat = state.seat.clone();
-                                if !crate::typed_text::type_text(&seat, state, &text, time_ms) {
-                                    skipped += text.chars().count();
-                                }
-                            }
-                            Typed::Skipped(n) => skipped += n,
-                        }
+                    let pieces = typing(&text);
+                    // A window just given the keyboard has not yet said which of its fields is
+                    // in use (its text input's `enable`, answered to the `enter` it was just
+                    // sent), and until it has, text it is given goes on spare keys -- where
+                    // SpatiMesh wrote U+F602 for 😂. So text with no key waits for that, as long
+                    // as `TEXT_INPUT_WAIT` and no longer, on the room's own turns.
+                    let moved = state.seat.get_keyboard().and_then(|k| k.current_focus()) != had_keys;
+                    let seat = state.seat.clone();
+                    if moved && pieces.iter().any(|p| matches!(p, Typed::Text(_))) && !crate::typed_text::takes_text(&seat) {
+                        OWED_TYPING.with(|owed| {
+                            *owed.borrow_mut() = Some(OwedTyping { asked, window, pieces, until: std::time::Instant::now() + TEXT_INPUT_WAIT });
+                        });
+                        // Nothing more is done until it is typed: what was asked after it waits
+                        // behind it, before anything asked since.
+                        let mut waiting = ASKED.lock().unwrap();
+                        let since = std::mem::take(&mut *waiting);
+                        waiting.extend(queue.drain(..));
+                        waiting.extend(since);
+                        break;
                     }
-                    // What could not be typed is said: "typed" of "日本語" that typed nothing
-                    // was taken as done.
-                    let mut answer = json!({ "done": "type" });
-                    if skipped > 0 {
-                        answer["skipped"] = json!(skipped);
-                    }
-                    asked.answer(answer);
+                    let skipped = type_pieces(state, pieces, time_ms);
+                    asked.answer(typed_answer(skipped));
                 } else {
                     match keys_of(asked.str("keys")) {
                         Some((code, shift, ctrl, alt, logo)) => {
@@ -735,6 +743,78 @@ fn close_answer(id: usize, gone: bool, waited: std::time::Duration) -> Option<Va
     } else {
         None
     }
+}
+
+/// How long typing waits for a window just given the keyboard to say which of its fields is in
+/// use. Chromium says so within a frame or two of being told it has the keyboard.
+const TEXT_INPUT_WAIT: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// Typing asked for into a window just given the keyboard, waiting for its field
+/// ([`TEXT_INPUT_WAIT`]).
+struct OwedTyping {
+    asked: Asked,
+    window: smithay::desktop::Window,
+    pieces: Vec<Typed>,
+    until: std::time::Instant,
+}
+
+thread_local! {
+    // The room's loop's own: it holds a window.
+    static OWED_TYPING: std::cell::RefCell<Option<OwedTyping>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The typing that waits for its window's field, typed and answered once the field is in use
+/// or the wait is over -- looked at as the room answers its questions, each turn: a deadline of
+/// its own, not a timer. False while it still waits.
+fn tend_typing(state: &mut Spatiand, time_ms: u32) -> bool {
+    let Some(owed) = OWED_TYPING.with(|owed| owed.borrow_mut().take()) else { return true };
+    let seat = state.seat.clone();
+    let there = state.space.elements().any(|w| *w == owed.window);
+    let has_keys = state.keyboard_target_for(&owed.window).is_some_and(|target| seat.get_keyboard().and_then(|k| k.current_focus()) == Some(target));
+    if !there {
+        owed.asked.refuse("the window went before the text could be typed");
+        return true;
+    }
+    if !has_keys {
+        owed.asked.refuse("the window lost the keyboard before the text could be typed");
+        return true;
+    }
+    if !crate::typed_text::takes_text(&seat) && std::time::Instant::now() < owed.until {
+        OWED_TYPING.with(|slot| *slot.borrow_mut() = Some(owed));
+        return false;
+    }
+    // Its field in use, or the wait over: what cannot then be typed whole -- a character above
+    // U+FFFF, to a program that speaks text input with no field in use -- is counted, not typed
+    // wrongly (`typed_text::type_text_counted`).
+    let skipped = type_pieces(state, owed.pieces, time_ms);
+    owed.asked.answer(typed_answer(skipped));
+    true
+}
+
+/// Type the pieces into whatever has the keyboard. How many characters were not typed.
+fn type_pieces(state: &mut Spatiand, pieces: Vec<Typed>, time_ms: u32) -> usize {
+    let mut skipped = 0;
+    for piece in pieces {
+        match piece {
+            Typed::Key(stroke) => stroke_keys(state, stroke.code, stroke.shift, false, false, false, time_ms),
+            Typed::Text(text) => {
+                let seat = state.seat.clone();
+                skipped += crate::typed_text::type_text_counted(&seat, state, &text, time_ms);
+            }
+            Typed::Skipped(n) => skipped += n,
+        }
+    }
+    skipped
+}
+
+/// What typing is answered: what could not be typed is said -- "typed" of "日本語" that typed
+/// nothing was taken as done.
+fn typed_answer(skipped: usize) -> Value {
+    let mut answer = json!({ "done": "type" });
+    if skipped > 0 {
+        answer["skipped"] = json!(skipped);
+    }
+    answer
 }
 
 /// A piece of text as the assistant's typing types it.

@@ -111,6 +111,17 @@ const POPUP_LIFT_M: f32 = 0.001;
 /// directly, it costs a texture a few hundred pixels across, and it is only built when the
 /// pointer first crosses onto that key.
 const KEY_CAP_PX: u32 = 384;
+/// How many raised key caps are kept before those of keys no longer on the face are let go of.
+/// More than a face holds at both lifts, so a face's own are never what is pruned.
+const KEY_CAPS_KEPT: usize = 256;
+
+/// Which of the raised caps `ids` are of no key on `keyboard`'s face as it is now, at either lift.
+fn stale_key_caps<'a>(ids: impl Iterator<Item = &'a String>, keyboard: &spatiand_shell::keyboard::Keyboard) -> Vec<String> {
+    use crate::keyboard_face::{cap_id, Lift};
+    let current: std::collections::HashSet<String> =
+        keyboard.layout().into_iter().flat_map(|(key, _)| [cap_id(keyboard, key, Lift::Hover), cap_id(keyboard, key, Lift::Press)]).collect();
+    ids.filter(|id| !current.contains(*id)).cloned().collect()
+}
 /// Half the width of a full launcher row, in degrees, for placing the page dots just outside
 /// it. Mirrors `spatiand_shell::launcher::COLUMN_SPACING_DEG` and is kept here so the scene
 /// does not have to reach into the shell's layout arithmetic.
@@ -503,8 +514,12 @@ pub struct Scene {
     /// rebuilding a 1792-pixel face with sixty labels on it every time the ray crosses a key
     /// would be a visible hitch for something that has to feel immediate. Keyed by
     /// [`crate::keyboard_face::cap_id`], so the whole board costs at most a few dozen small
-    /// textures and shift's alternates are simply more of them.
+    /// textures and shift's alternates are simply more of them. The emoji's pages are not a few
+    /// dozen (nearly two thousand, two lifts each), so caps of keys no longer on the face are let
+    /// go of when the emoji on show change, and whenever the map passes [`KEY_CAPS_KEPT`].
     key_caps: std::collections::HashMap<String, Texture>,
+    /// The keyboard's `emoji_stamp` when `key_caps` was last pruned to the keys on the face.
+    key_caps_stamp: u32,
     /// The keyboard face, rebuilt when anything drawn on it changes.
     keys: Option<Texture>,
     /// What the face was drawn for, as `(shift, ctrl, alt, click)`. A modifier that is on and
@@ -877,6 +892,7 @@ impl Scene {
             titles: std::collections::HashMap::new(),
             titles_let_go: Vec::new(),
             key_caps: std::collections::HashMap::new(),
+            key_caps_stamp: 0,
             keys: None,
             keys_latches: (false, false, false, false, spatiand_shell::keyboard::Dictating::Off, 0),
             keys_built: false,
@@ -1544,6 +1560,10 @@ impl Scene {
         }
         self.keys_latches = latches;
         self.keys_built = true;
+        if self.key_caps_stamp != keyboard.emoji_stamp {
+            self.key_caps_stamp = keyboard.emoji_stamp;
+            self.prune_key_caps(renderer, keyboard);
+        }
 
         let image = crate::keyboard_face::face(text, keyboard, KEYBOARD_FACE_PX);
         let old = self.keys.take();
@@ -1585,6 +1605,9 @@ impl Scene {
         if image.is_empty() {
             return Ok(());
         }
+        if self.key_caps.len() >= KEY_CAPS_KEPT {
+            self.prune_key_caps(renderer, keyboard);
+        }
         let texture = renderer
             .with_context(|gl| unsafe {
                 Texture {
@@ -1595,6 +1618,20 @@ impl Scene {
             .map_err(|e| format!("no GL context: {e}"))?;
         self.key_caps.insert(id, texture);
         Ok(())
+    }
+
+    /// Delete the raised caps of keys not on the keyboard's face as it is now: an emoji page
+    /// turned away from, a label shift no longer shows. They are drawn again if they come back.
+    fn prune_key_caps(&mut self, renderer: &mut smithay::backend::renderer::gles::GlesRenderer, keyboard: &spatiand_shell::keyboard::Keyboard) {
+        let stale = stale_key_caps(self.key_caps.keys(), keyboard);
+        if stale.is_empty() {
+            return;
+        }
+        let ids: Vec<u32> = stale.iter().filter_map(|id| self.key_caps.remove(id)).map(|t| t.id).collect();
+        log::debug!("let go of {} raised key caps, {} kept", ids.len(), self.key_caps.len());
+        if let Err(e) = renderer.with_context(|gl| unsafe { gl.DeleteTextures(ids.len() as i32, ids.as_ptr()) }) {
+            log::warn!("raised key caps could not be deleted: {e}");
+        }
     }
 
     /// The keyboard's plate as something a ray can meet, where [`Self::keyboard_placement`] puts
@@ -5237,6 +5274,27 @@ pub fn window_quad(placement: &crate::window::Placement, aspect: f64) -> Quad {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn raised_caps_of_an_emoji_page_turned_away_from_are_let_go_of() {
+        use crate::keyboard_face::{cap_id, Lift};
+        use spatiand_shell::keyboard::{EmojiPage, Keyboard};
+        let mut keyboard = Keyboard::default();
+        keyboard.emoji = Some(EmojiPage { group: 1, page: 0 });
+        let first: Vec<String> = keyboard.layout().into_iter().flat_map(|(k, _)| [cap_id(&keyboard, k, Lift::Hover), cap_id(&keyboard, k, Lift::Press)]).collect();
+        // Every cap of the page on show is kept.
+        assert!(stale_key_caps(first.iter(), &keyboard).is_empty());
+        assert!(first.len() < KEY_CAPS_KEPT, "a face's own caps ({}) fit under the cap", first.len());
+        // The next page: its emoji's caps go, the letters' and the tabs' that stay on show do not.
+        keyboard.emoji = Some(EmojiPage { group: 1, page: 1 });
+        let stale = stale_key_caps(first.iter(), &keyboard);
+        let emoji_on_first: Vec<&String> = first.iter().filter(|id| !keyboard.layout().into_iter().any(|(k, _)| [cap_id(&keyboard, k, Lift::Hover), cap_id(&keyboard, k, Lift::Press)].contains(id))).collect();
+        assert!(!stale.is_empty(), "the first page's emoji are stale");
+        assert_eq!(stale.len(), emoji_on_first.len());
+        for (key, _) in keyboard.layout() {
+            assert!(!stale.contains(&cap_id(&keyboard, key, Lift::Hover)), "{} is on the face", key.label);
+        }
+    }
 
     use super::*;
 

@@ -22,6 +22,9 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
     typing    日本語 and ß€ typed into a page's field (text-input) and into SpatiQuill; a control
               character is said as skipped
     long      1500 Chinese characters typed: whole, in two requests
+    wide      typed while SpatiPal has the keyboard: 300 Chinese characters and an emoji into
+              SpatiQuill, all of them arriving; an emoji into a page's field, arriving whole and
+              not as U+F602 (the room waits for the field the page names when given the keys)
     stop      Stop pressed while the answer that held a close is still coming; then "ok": nothing
     trouble   hemera goes in the middle of the answer after a window was pinned: trouble said, the
               pin kept in the chat, and not done again
@@ -615,6 +618,29 @@ def main():
         typed = [l for l in r["pal"].splitlines() if "-> spatiand_assist_v1" in l and '\\"do\\":\\"type\\"' in l]
         sizes = [len(l.encode()) for l in typed]
         check(f"long: typed in two requests ({len(typed)}, {sizes} bytes as logged)", len(typed) == 2)
+
+    # ---- 8b: what has no key, typed while SpatiPal has the keyboard (the room's fix of 12-09).
+    if want("wide"):
+        page = os.path.join(work, "wide.html")
+        open(page, "w").write('<!doctype html><html><head><title>field</title></head><body><input id=f autofocus style="font-size:40px;width:90%" '
+                              'oninput="document.title=\'v:\'+this.value+\':\'+[...this.value].map(c=>c.codePointAt(0).toString(16)).join(\',\')"></body></html>')
+        cjk = "".join(chr(0x4E00 + i) for i in range(300))
+        run("wide", start + ["wait:6"] + talk("type it into the terminal", 6) + talk("type a laugh in the browser", 5) + talk("yes", 4) + talk("what is open", 4)
+            + ["window:Pixel", f"dump:{p('wide', 'pal')}", "window:field", f"dump:{p('wide', 'page')}", "window:SpatiQuill", ENTER, "wait:2", "describe", f"dump:{p('wide', 'quill')}"],
+            clients=(f"mesh:{page}", "quill"),
+            script=[lambda m: [call("type_text", window=quill_n(m), text=f"echo {cjk}\U0001F602 | wc -m")],
+                    lambda m: [call("type_text", window=window_of(m, "field"), text="\U0001F602")]])
+        r = results["wide"]
+        last = r["requests"][-1]["messages"] if r["requests"] else []
+        page_title = [t for _, (a, t) in windows_in(last).items() if t.startswith("v:")]
+        check(f"wide: the page's field holds the emoji whole, U+1F602 ({page_title})", any(t.startswith("v:\U0001F602:1f602 ") for t in page_title))
+        said = described("wide") + [{}]
+        lines = said[0].get("text", "").splitlines()
+        check(f"wide: the terminal was given every character: 300, the emoji and the line's end ({[l for l in lines if l.strip().isdigit()]})", any(l.strip() == "302" for l in lines))
+        tools_said = [m.get("content", "") for q in r["requests"] for m in q["messages"] if m.get("role") == "tool"]
+        agreed = [l.split("the wearer agreed to ")[1] for l in pal_lines("wide", "the wearer agreed to")]
+        check(f"wide: nothing said as skipped ({[t for t in tools_said if 'type' in t][:2]}, {agreed})",
+              any('"done":"type"' in t for t in tools_said) and not any("skipped" in t for t in tools_said + agreed))
 
     # ---- 9: Stop while the answer that held a close is still coming; then "ok".
     if want("stop"):

@@ -32,8 +32,9 @@ pub fn head_locked_panel_sized(orientation: DQuat, width: f32, height: f32, port
     Mat4::from_quat(orientation.as_quat()) * roll * basis
 }
 
-/// Android draws the phone's touch area here. The Mac has no second screen of its own to draw.
+/// Android draws the phone's touch area here. The Mac has no touch area: what it draws on a
+/// monitor beside the glasses is a window shown there, which `draw_phone` draws after this.
 ///
 /// # Safety
-/// Never called: the Mac's `Shared::phone` holds no window.
+/// Called with the monitor's window current while a window is shown on it, and does nothing.
 pub unsafe fn draw(_gl: &smithay::backend::renderer::gles::ffi::Gles2, _size: (u32, u32)) {}

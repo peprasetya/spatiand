@@ -595,7 +595,13 @@ pub fn run(
         // that as fatal ended the whole session - which is exactly the opposite of what
         // unplugging should do. Whatever went wrong, the right answer is to wait and look
         // again.
-        let Some((connector_info, crtc, mode)) = pick_output(&drm, spatiand_hmd::is_present()) else {
+        // Whether the headset is on the USB bus is read once, here, for both the connector
+        // chosen and the baseline the presence check below compares with
+        // (`built_with_glasses`): read twice, a cable pulled between the two kept the glasses'
+        // connector yet set the baseline to "absent", so the check saw nothing change and the
+        // waiting screen stayed on a dead connector.
+        let glasses_on_usb = spatiand_hmd::is_present();
+        let Some((connector_info, crtc, mode)) = pick_output(&drm, glasses_on_usb) else {
             log::warn!("no usable connector right now; waiting for one");
             std::thread::sleep(Duration::from_millis(500));
             event_loop.dispatch(Some(Duration::from_millis(50)), runtime)?;
@@ -1055,7 +1061,7 @@ pub fn run(
         // forever, and rebuilt the output every time round. Each rebuild tears down and
         // recreates the surfaces for *both* connectors, so the Deck's own panel flickered once
         // per cycle, and the session never settled long enough to draw anything.
-        let built_with_glasses = spatiand_hmd::is_present();
+        let built_with_glasses = glasses_on_usb;
         let mut last_presence_check = std::time::Instant::now();
         // Whether a headset on the bus has already been said not to open, so it is said once.
         let mut reopen_failed = false;
@@ -2715,6 +2721,7 @@ pub fn run(
             if shell.menu_is_open() && !shell.wants_text() {
                 keyboard_hover.clear();
                 keyboard_reach = [None, None];
+                keyboard_border_hot = false;
             }
             if let Some(hit) = menu_on_keys {
                 if let Some(spatiand_shell::keyboard::Target::Key(key)) = keyboard.target_at(hit.u, hit.v) {
@@ -5332,6 +5339,10 @@ fn send_key_state(state: &mut Spatiand, evdev_code: u32, pressed: bool, time_ms:
     if crate::media_keys::key(state, evdev_code, pressed) {
         return;
     }
+    // A spare key of typed text pressed on a real keyboard means what it says on it again
+    // (`crate::typed_text::real_key`).
+    let seat = state.seat.clone();
+    crate::typed_text::real_key(&seat, state, evdev_code, pressed);
     let Some(keyboard) = state.seat.get_keyboard() else {
         return;
     };

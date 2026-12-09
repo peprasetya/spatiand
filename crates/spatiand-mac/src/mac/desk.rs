@@ -479,6 +479,10 @@ fn key(state: &mut crate::Spatiand, code: u32, pressed: bool, time: u32) {
     if crate::media_keys::key(state, code, pressed) {
         return;
     }
+    // A spare key of typed text pressed on the Mac's keyboard (an Apple keyboard has F13 to
+    // F19) means what it says on it again (`crate::typed_text::real_key`).
+    let seat = state.seat.clone();
+    crate::typed_text::real_key(&seat, state, code, pressed);
     let Some(keyboard) = state.seat.get_keyboard() else { return };
     let key_state = if pressed { KeyState::Pressed } else { KeyState::Released };
     keyboard.input::<(), _>(state, Keycode::new(code + 8), key_state, SERIAL_COUNTER.next_serial(), time, |_, _, _| FilterResult::Forward);

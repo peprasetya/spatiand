@@ -439,6 +439,10 @@ pub fn apply(host: &mut Host, window: WindowId, input: Input, time_ms: u32) {
             // Focus follows the keys as well as `ClientMessage::Focus`: a key is never meant
             // for any other window, whatever the session has or has not said.
             focus_keyboard(host, &target, surface);
+            // A spare key of the text this host was given to type (an F13 or a Yen pressed in
+            // the session) means what it says on it again (`typed_text::real_key`).
+            let seat = host.seat.clone();
+            crate::typed_text::real_key(&seat, host, code, pressed);
             let serial = SERIAL_COUNTER.next_serial();
             keyboard.input::<(), _>(
                 host,
