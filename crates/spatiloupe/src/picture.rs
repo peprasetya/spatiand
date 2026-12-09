@@ -303,14 +303,17 @@ fn boxes(body: &[u8]) -> Vec<([u8; 4], &[u8])> {
         let kind: [u8; 4] = body[at + 4..at + 8].try_into().unwrap();
         let (header, size) = match size {
             0 => (8, body.len() - at),
-            1 if at + 16 <= body.len() => (16, u64::from_be_bytes(body[at + 8..at + 16].try_into().unwrap()) as usize),
+            1 if at + 16 <= body.len() => (16, usize::try_from(u64::from_be_bytes(body[at + 8..at + 16].try_into().unwrap())).unwrap_or(usize::MAX)),
             _ => (8, size),
         };
-        if size < header || at + size > body.len() {
+        // (A size of 64 bits may say anything: one that runs past the end of what can be
+        // counted is past the end of the body too.)
+        let Some(end) = at.checked_add(size) else { break };
+        if size < header || end > body.len() {
             break;
         }
-        out.push((kind, &body[at + header..at + size]));
-        at += size;
+        out.push((kind, &body[at + header..end]));
+        at = end;
     }
     out
 }
@@ -651,8 +654,17 @@ fn drawn(bytes: &[u8], largest: u32, folder: Option<&Path>) -> Result<Picture, S
     let size = tree.size();
     let longest = size.width().max(size.height()).max(1.0);
     // Drawn generously: a drawing is as sharp as it is drawn, and it is drawn once.
-    let scale = (largest.min(4096) as f32 / longest).max(0.01);
-    let (w, h) = (((size.width() * scale).ceil() as u32).max(1), ((size.height() * scale).ceil() as u32).max(1));
+    let largest = largest.clamp(1, 4096);
+    let scale = largest as f32 / longest;
+    // No side longer than asked, whatever the drawing says its size is: one that says it is
+    // thirty million across, with no floor under the scale, is drawn as small as the rest, not
+    // asked of the machine as 300,000 pixels a side (a floor of a hundredth did that, and the
+    // allocation ended SpatiLoupe, from a folder's tile as well).
+    let side = |length: f32| ((length * scale).ceil() as u32).clamp(1, largest);
+    let (w, h) = (side(size.width()), side(size.height()));
+    if w as u64 * h as u64 * 4 > STILL_BYTES {
+        return Err(format!("it is {w} x {h}, too large to show"));
+    }
     let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h).ok_or("an empty drawing")?;
     resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
     // tiny-skia's pixels are multiplied by alpha; everything else here is not.
@@ -832,6 +844,52 @@ mod tests {
     }
 
     /// A GIF of two frames, `width` by `height`.
+    #[test]
+    fn a_drawing_that_says_it_is_enormous_is_drawn_no_larger_than_asked() {
+        // Thirty million across: a tile's 360, and the window's largest, not 300,000 pixels a side.
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30000000 30000000"><rect width="10" height="10"/></svg>"#;
+        for largest in [360, LARGEST] {
+            let picture = drawn(svg, largest, None).unwrap();
+            assert_eq!((picture.width, picture.height), (largest.min(4096), largest.min(4096)));
+        }
+        // One long and thin keeps a pixel of its short side.
+        let thin = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30000000 1"><rect width="10" height="1"/></svg>"#;
+        let picture = drawn(thin, 360, None).unwrap();
+        assert_eq!((picture.width, picture.height), (360, 1));
+        // And an ordinary one is as it was.
+        let small = br#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20"/></svg>"#;
+        let picture = drawn(small, 400, None).unwrap();
+        assert_eq!((picture.width, picture.height, picture.original), (400, 200, (40, 20)));
+    }
+
+    #[test]
+    fn a_box_that_says_it_is_longer_than_can_be_counted_ends_the_list() {
+        let mut body = Vec::new();
+        body.extend(12u32.to_be_bytes());
+        body.extend(b"good");
+        body.extend([1, 2, 3, 4]);
+        // A size of 1 says "see the 64 bits after the name": here, all of them set.
+        body.extend(1u32.to_be_bytes());
+        body.extend(b"huge");
+        body.extend(u64::MAX.to_be_bytes());
+        body.extend([0u8; 8]);
+        let read = boxes(&body);
+        assert_eq!(read.len(), 1);
+        assert_eq!((&read[0].0, read[0].1), (b"good", &[1u8, 2, 3, 4][..]));
+        // A 64-bit size that is right is still read, and one smaller than its own header is not.
+        let mut body = Vec::new();
+        body.extend(1u32.to_be_bytes());
+        body.extend(b"wide");
+        body.extend(18u64.to_be_bytes());
+        body.extend([7, 8]);
+        body.extend(1u32.to_be_bytes());
+        body.extend(b"tiny");
+        body.extend(3u64.to_be_bytes());
+        let read = boxes(&body);
+        assert_eq!(read.len(), 1);
+        assert_eq!((&read[0].0, read[0].1), (b"wide", &[7u8, 8][..]));
+    }
+
     fn gif(width: u32, height: u32) -> Vec<u8> {
         let mut out = Vec::new();
         {

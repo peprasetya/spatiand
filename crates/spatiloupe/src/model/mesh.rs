@@ -21,7 +21,7 @@ use std::path::Path;
 use glam::{Mat3, Mat4, Vec3, Vec4};
 use spatiand_app::glow;
 
-use super::{Image, Material, Piece, Scene, NODE_DEPTH, NODE_VISITS};
+use super::{Bounds, Image, Material, Piece, Scene, NODE_DEPTH, NODE_VISITS};
 
 /// The most triangles drawn of one file: each is up to three corners of 64 bytes.
 const TRIANGLES: usize = 16_000_000;
@@ -35,6 +35,15 @@ const MODEL_PARTS: usize = 4096;
 /// The most a file an OBJ names beside itself may be, and a picture's longest side.
 const BESIDE_BYTES: u64 = 512 << 20;
 const PICTURE_SIDE: u32 = 8192;
+/// The most an OBJ's pictures may come to, decoded, all together; the most material files it may
+/// name, and materials they may make. What is past these is left out, and the object still drawn.
+const PICTURE_BYTES: u64 = 1 << 30;
+const MATERIAL_FILES: usize = 256;
+const MATERIALS: usize = 100_000;
+/// The most objects a 3MF may list, and the most corners and colours: three to a triangle is
+/// every corner with a place and a colour of its own.
+const OBJECTS: usize = 1_000_000;
+const CORNERS: usize = TRIANGLES * 3;
 
 fn plain(base: Vec4) -> Material {
     Material {
@@ -82,17 +91,6 @@ struct Surface {
     normals: Option<Vec<[[f32; 3]; 3]>>,
     uvs: Option<Vec<[[f32; 2]; 3]>>,
     colours: Option<Vec<[[f32; 4]; 3]>>,
-}
-
-struct Bounds {
-    low: Vec3,
-    high: Vec3,
-}
-
-impl Bounds {
-    fn new() -> Bounds {
-        Bounds { low: Vec3::splat(f32::MAX), high: Vec3::splat(f32::MIN) }
-    }
 }
 
 /// A normal for each corner of each triangle: the faces round the corner that are part of the
@@ -180,9 +178,7 @@ fn piece(positions: &[[f32; 3]], surface: &Surface, material: usize, world: Mat4
             let key = (at, n.map(|v| (v.clamp(-1.0, 1.0) * 32767.0) as i16), uv.map(f32::to_bits), colour.map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8));
             let index = *seen.entry(key).or_insert_with(|| {
                 let p = positions[at as usize];
-                let there = world.transform_point3(Vec3::from(p));
-                bounds.low = bounds.low.min(there);
-                bounds.high = bounds.high.max(there);
+                bounds.add(world.transform_point3(Vec3::from(p)));
                 vertices.extend_from_slice(&p);
                 vertices.extend_from_slice(&n);
                 vertices.extend_from_slice(&uv);
@@ -201,8 +197,7 @@ fn scene(pieces: Vec<Piece>, materials: Vec<Material>, images: Vec<Image>, bound
         return Err("there is nothing in it to draw".into());
     }
     let triangles = pieces.iter().map(|p| p.indices.len() / 3).sum();
-    let centre = (bounds.low + bounds.high) * 0.5;
-    let radius = ((bounds.high - bounds.low).length() * 0.5).max(1e-6);
+    let (centre, radius) = bounds.extent()?;
     Ok(Scene { pieces, materials, images, centre, radius, floor: bounds.low.y, triangles, name: None })
 }
 
@@ -297,7 +292,8 @@ fn beside(object: &Path, name: &str) -> Option<Vec<u8>> {
     }
     let folder = crate::place::parent(object)?;
     if crate::place::remote(object).is_some() {
-        let bytes = crate::place::read(&crate::place::join(&folder, &name)).ok()?;
+        // No more of it fetched than may be kept, and a byte: one longer is known by that byte.
+        let bytes = crate::place::read_most(&crate::place::join(&folder, &name), BESIDE_BYTES + 1).ok()?;
         return (bytes.len() as u64 <= BESIDE_BYTES).then_some(bytes);
     }
     let folder = if folder.as_os_str().is_empty() { Path::new(".").to_path_buf() } else { folder };
@@ -320,30 +316,61 @@ fn file_named(rest: &str) -> &str {
     }
 }
 
-fn picture(bytes: &[u8]) -> Option<Image> {
+/// A picture decoded, if it is no more than `most` bytes then.
+fn picture(bytes: &[u8], most: u64) -> Option<Image> {
     let mut read = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
     let mut limits = image::Limits::default();
-    limits.max_alloc = Some(1 << 30);
+    limits.max_alloc = Some(most.min(1 << 30));
     read.limits(limits);
     let mut decoded = read.decode().ok()?;
     if decoded.width().max(decoded.height()) > PICTURE_SIDE {
         decoded = decoded.thumbnail(PICTURE_SIDE, PICTURE_SIDE);
     }
+    if decoded.width() as u64 * decoded.height() as u64 * 4 > most {
+        return None;
+    }
     let rgba = decoded.to_rgba8();
     Some(Image { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw(), colour: true, repeat: (glow::REPEAT, glow::REPEAT) })
 }
 
+/// What an OBJ's `.mtl` files have come to so far: its materials by name, their pictures, and
+/// which files and pictures were read already -- an OBJ may name its `.mtl` on every other line,
+/// and a `.mtl` one picture for every material, and each is read once.
+struct Look {
+    materials: Vec<Material>,
+    names: HashMap<String, usize>,
+    images: Vec<Image>,
+    files: std::collections::HashSet<String>,
+    pictures: HashMap<String, Option<usize>>,
+    /// How much the pictures decoded so far come to.
+    picture_bytes: u64,
+}
+
+impl Look {
+    fn new() -> Look {
+        Look { materials: vec![plain(GREY)], names: HashMap::new(), images: Vec::new(), files: Default::default(), pictures: HashMap::new(), picture_bytes: 0 }
+    }
+}
+
 /// An OBJ's materials, by name: what a `.mtl` says of colour, see-through, shine and a picture.
-fn materials_of(object: &Path, file: &str, materials: &mut Vec<Material>, names: &mut HashMap<String, usize>, images: &mut Vec<Image>) {
+fn materials_of(object: &Path, file: &str, look: &mut Look) {
+    if look.files.len() >= MATERIAL_FILES || !look.files.insert(file.trim().replace('\\', "/")) {
+        return;
+    }
     let Some(bytes) = beside(object, file) else { return };
     let text = String::from_utf8_lossy(&bytes);
-    let mut pictures: HashMap<String, Option<usize>> = HashMap::new();
+    let Look { materials, names, images, pictures, picture_bytes, .. } = look;
     let mut current: Option<usize> = None;
     for line in text.lines() {
         let line = line.trim();
         let (word, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
         let mut numbers = rest.split_ascii_whitespace().map(|w| number(Some(w)));
         if word == "newmtl" {
+            if materials.len() >= MATERIALS {
+                // No more than these: what is said next is of a material not kept.
+                current = None;
+                continue;
+            }
             materials.push(plain(GREY));
             names.insert(rest.trim().to_string(), materials.len() - 1);
             current = Some(materials.len() - 1);
@@ -387,7 +414,8 @@ fn materials_of(object: &Path, file: &str, materials: &mut Vec<Material>, names:
             "map_Kd" => {
                 let name = file_named(rest).to_string();
                 let at = *pictures.entry(name.clone()).or_insert_with(|| {
-                    let image = beside(object, &name).and_then(|bytes| picture(&bytes))?;
+                    let image = beside(object, &name).and_then(|bytes| picture(&bytes, PICTURE_BYTES.saturating_sub(*picture_bytes)))?;
+                    *picture_bytes += image.rgba.len() as u64;
                     images.push(image);
                     Some(images.len() - 1)
                 });
@@ -435,9 +463,7 @@ pub fn obj(path: &Path, bytes: &[u8]) -> Result<Scene, String> {
     let mut coloured = false;
     let mut normals: Vec<[f32; 3]> = Vec::new();
     let mut uvs: Vec<[f32; 2]> = Vec::new();
-    let mut materials = vec![plain(GREY)];
-    let mut names: HashMap<String, usize> = HashMap::new();
-    let mut images = Vec::new();
+    let mut look = Look::new();
     let mut groups: Vec<Group> = vec![Group::default()];
     let mut by_material: HashMap<usize, usize> = HashMap::from([(0, 0)]);
     let mut group = 0;
@@ -500,9 +526,9 @@ pub fn obj(path: &Path, bytes: &[u8]) -> Result<Scene, String> {
                     g.colours.push(three.map(|c| colours[c[0].unwrap_or(0) as usize]));
                 }
             }
-            "mtllib" => materials_of(path, file_named(rest), &mut materials, &mut names, &mut images),
+            "mtllib" => materials_of(path, file_named(rest), &mut look),
             "usemtl" => {
-                let material = names.get(rest.trim()).copied().unwrap_or(0);
+                let material = look.names.get(rest.trim()).copied().unwrap_or(0);
                 group = *by_material.entry(material).or_insert_with(|| {
                     groups.push(Group::default());
                     groups.len() - 1
@@ -526,7 +552,7 @@ pub fn obj(path: &Path, bytes: &[u8]) -> Result<Scene, String> {
         };
         pieces.extend(piece(&positions, &surface, material_of[at], Mat4::IDENTITY, &mut bounds));
     }
-    scene(pieces, materials, images, bounds)
+    scene(pieces, look.materials, look.images, bounds)
 }
 
 // MARK: 3MF
@@ -634,9 +660,19 @@ struct Parts {
     objects: HashMap<(String, u32), Object>,
     colours: HashMap<(String, u32), Vec<[f32; 4]>>,
     items: Vec<(String, u32, Mat4)>,
-    /// Parts named and not yet read.
+    /// Parts named and not yet read, and every part named so far: each is wanted once.
     wanted: Vec<String>,
+    named: std::collections::HashSet<String>,
     triangles: usize,
+    /// How many corners, colours and components have been read, in all the parts.
+    corners: usize,
+    colours_read: usize,
+    components: usize,
+}
+
+/// What is said of a 3MF whose objects are more than can be gone through.
+fn never_ends() -> String {
+    "its objects never end: one is inside itself, or they are shared over and over".into()
 }
 
 impl Parts {
@@ -699,6 +735,10 @@ impl Parts {
                         return Err(malformed());
                     }
                     if let Some((_, o)) = &mut object {
+                        self.corners += 1;
+                        if self.corners > CORNERS {
+                            return Err(format!("it has more than {} million corners", CORNERS / 1_000_000));
+                        }
                         o.positions.push(p);
                     }
                 }
@@ -743,6 +783,11 @@ impl Parts {
                         b"type" => o.drawn = !matches!(value.trim(), "support" | "other"),
                         _ => {}
                     });
+                    // (An object with nothing in it is a few bytes of the file and a few
+                    // hundred here: a file of nothing but those is not kept.)
+                    if self.objects.len() >= OBJECTS {
+                        return Err(format!("it has more than {} million objects", OBJECTS / 1_000_000));
+                    }
                     if empty {
                         self.objects.insert((part.to_string(), id), o);
                     } else {
@@ -759,12 +804,21 @@ impl Parts {
                         b"path" => other = part_name(value),
                         _ => {}
                     });
-                    if other != part {
+                    if other != part && self.named.insert(other.clone()) {
                         self.wanted.push(other.clone());
                     }
+                    // No more of either than are gone through when it is built: more is a file
+                    // that would be refused then, after every one of them had been kept.
                     if name.as_ref() == b"item" {
+                        if self.items.len() >= NODE_VISITS {
+                            return Err(never_ends());
+                        }
                         self.items.push((other, id, to));
                     } else if let Some((_, o)) = &mut object {
+                        self.components += 1;
+                        if self.components > NODE_VISITS {
+                            return Err(never_ends());
+                        }
                         o.components.push((other, id, to));
                     }
                 }
@@ -787,6 +841,10 @@ impl Parts {
                         }
                     });
                     if let Some((_, g)) = &mut group {
+                        self.colours_read += 1;
+                        if self.colours_read > CORNERS {
+                            return Err(format!("it has more than {} million colours", CORNERS / 1_000_000));
+                        }
                         g.push(colour);
                     }
                 }
@@ -818,11 +876,9 @@ pub fn threemf(bytes: &[u8]) -> Result<Scene, String> {
     let mut parts = Parts::default();
     let mut read: Vec<String> = Vec::new();
     let mut left = UNPACKED_BYTES;
+    parts.named.insert(root.clone());
     parts.wanted.push(root.clone());
     while let Some(part) = parts.wanted.pop() {
-        if read.contains(&part) {
-            continue;
-        }
         if read.len() >= MODEL_PARTS {
             return Err("it is in too many parts".into());
         }
@@ -842,15 +898,15 @@ pub fn threemf(bytes: &[u8]) -> Result<Scene, String> {
     let mut stack: Vec<(String, u32, Mat4, usize)> = parts.items.iter().map(|(part, id, to)| (part.clone(), *id, *to, 0)).collect();
     // (A file with nothing built is every object that no other is made of, as it lies.)
     if stack.is_empty() {
-        let inside: Vec<(String, u32)> = parts.objects.values().flat_map(|o| o.components.iter().map(|c| (c.0.clone(), c.1))).collect();
-        stack = parts.objects.keys().filter(|key| !inside.contains(key)).map(|(part, id)| (part.clone(), *id, Mat4::IDENTITY, 0)).collect();
+        let inside: std::collections::HashSet<(&str, u32)> = parts.objects.values().flat_map(|o| o.components.iter().map(|c| (c.0.as_str(), c.1))).collect();
+        stack = parts.objects.keys().filter(|key| !inside.contains(&(key.0.as_str(), key.1))).map(|(part, id)| (part.clone(), *id, Mat4::IDENTITY, 0)).collect();
     }
     let mut visits = 0;
     let mut drawn = 0usize;
     while let Some((part, id, to, depth)) = stack.pop() {
         visits += 1;
         if depth > NODE_DEPTH || visits > NODE_VISITS {
-            return Err("its objects never end: one is inside itself, or they are shared over and over".into());
+            return Err(never_ends());
         }
         let Some(object) = parts.objects.get(&(part.clone(), id)) else { continue };
         for (other, id, inner) in &object.components {
@@ -971,6 +1027,14 @@ mod tests {
         assert!(stl(b"solid nothing\nendsolid nothing\n").is_err());
         assert!(stl(&binary_stl(&cube(1.0))[..200]).is_err());
         assert!(stl(b"").is_err());
+    }
+
+    #[test]
+    fn an_stl_with_corners_too_far_apart_to_measure_is_refused_in_words() {
+        // Numbers a float holds, further apart than one holds: once a radius that was not a
+        // number, and an empty window.
+        let far = [[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], [[3e38, 0.0, 0.0], [3e38, 1.0, 0.0], [-3e38, 0.0, 1.0]]];
+        assert_eq!(stl(&binary_stl(&far)).map(|s| s.triangles), Err("it is too large to show".to_string()));
     }
 
     #[test]
@@ -1143,6 +1207,48 @@ mod tests {
         assert!(threemf(&zipped(&[("3D/3dmodel.model", "<model><resources><object id=\"1\"><mesh><vertices><vertex x=\"0\" y=\"0\"/>")], false)).is_err());
         let astray = r#"<model><resources><object id="1"><mesh><vertices><vertex x="0" y="0" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object></resources><build><item objectid="1"/></build></model>"#;
         assert!(threemf(&zipped(&[("3D/3dmodel.model", astray)], false)).is_err());
+    }
+
+    #[test]
+    fn a_3mf_of_endless_items_objects_or_parts_is_refused_before_they_are_kept() {
+        let object = format!(r#"<object id="1">{}</object>"#, tetrahedron(""));
+        // More items than are ever gone through.
+        let items = format!(r#"<model><resources>{object}</resources><build>{}</build></model>"#, r#"<item objectid="1"/>"#.repeat(NODE_VISITS + 1));
+        let read = threemf(&zipped(&[("3D/3dmodel.model", &items)], true)).map(|s| s.triangles);
+        assert!(read.as_ref().is_err_and(|e| e.contains("never end")), "{read:?}");
+        // And components, in one object or over many.
+        let components = format!(r#"<model><resources>{object}<object id="2"><components>{}</components></object></resources><build><item objectid="2"/></build></model>"#, r#"<component objectid="1"/>"#.repeat(NODE_VISITS + 1));
+        let read = threemf(&zipped(&[("3D/3dmodel.model", &components)], true)).map(|s| s.triangles);
+        assert!(read.as_ref().is_err_and(|e| e.contains("never end")), "{read:?}");
+        // Objects with nothing in them, a million and one.
+        let objects: String = (0..=OBJECTS).map(|id| format!(r#"<object id="{id}"/>"#)).collect();
+        let empty = format!(r#"<model><resources>{objects}</resources><build/></model>"#);
+        let read = threemf(&zipped(&[("3D/3dmodel.model", &empty)], true)).map(|s| s.triangles);
+        assert!(read.as_ref().is_err_and(|e| e.contains("million objects")), "{read:?}");
+        // A part named by many is wanted once.
+        let mut parts = Parts::default();
+        let many = format!(r#"<model><resources><object id="2"><components>{}</components></object></resources></model>"#, r#"<component path="/3D/other.model" objectid="1"/>"#.repeat(50));
+        parts.read("3d/3dmodel.model", many.as_bytes()).unwrap();
+        assert_eq!(parts.wanted, ["3d/other.model"]);
+    }
+
+    #[test]
+    fn an_obj_s_materials_and_pictures_are_each_read_once_and_only_so_many() {
+        let dir = folder("mtl");
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 255, 0, 255])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        std::fs::write(dir.join("t.png"), &png).unwrap();
+        std::fs::write(dir.join("m.mtl"), "newmtl a\nmap_Kd t.png\n").unwrap();
+        std::fs::write(dir.join("n.mtl"), "newmtl b\nmap_Kd t.png\n").unwrap();
+        // The .mtl named forty times, and another naming the same picture.
+        let text = "mtllib m.mtl\n".repeat(40) + "mtllib n.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl a\nf 1 2 3\n";
+        let scene = obj(&dir.join("many.obj"), text.as_bytes()).unwrap();
+        assert_eq!((scene.materials.len(), scene.images.len()), (3, 1));
+        assert!(scene.materials[1].base_texture == Some(0) && scene.materials[2].base_texture == Some(0));
+        // A picture past what is left for pictures is left out; one within it is read.
+        assert!(picture(&png, 63).is_none());
+        assert!(picture(&png, 64).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Every object in the folder `SPATILOUPE_MODELS` names, read: for files from elsewhere.

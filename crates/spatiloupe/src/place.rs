@@ -60,6 +60,20 @@ pub fn read(path: &Path) -> Result<Vec<u8>, String> {
     }
 }
 
+/// A file into memory, no more than `most` bytes of it: what a file names beside itself, which
+/// may be any length, and a remote's is not fetched further than is kept.
+pub fn read_most(path: &Path, most: u64) -> Result<Vec<u8>, String> {
+    match remote(path) {
+        Some((r, p)) => storage()?.read(&r, &p, most),
+        None => {
+            use std::io::Read;
+            let mut bytes = Vec::new();
+            std::fs::File::open(path).and_then(|file| file.take(most).read_to_end(&mut bytes)).map_err(|e| e.to_string())?;
+            Ok(bytes)
+        }
+    }
+}
+
 /// Whether there is something at `path`.
 pub fn exists(path: &Path) -> bool {
     match remote(path) {

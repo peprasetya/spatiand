@@ -105,6 +105,63 @@ pub struct Scene {
     pub name: Option<String>,
 }
 
+/// The largest an object may be, as half its box's diagonal in its own units: past this the
+/// numbers that bring it to the window's size are too small for a GPU to count with.
+const LARGEST_RADIUS: f32 = 1e15;
+
+/// The box round an object's corners, as they are read.
+struct Bounds {
+    low: Vec3,
+    high: Vec3,
+}
+
+impl Bounds {
+    fn new() -> Bounds {
+        Bounds { low: Vec3::splat(f32::MAX), high: Vec3::splat(f32::MIN) }
+    }
+
+    /// Widened to hold `corner`, if it is somewhere: one a file's own numbers put at no place
+    /// (a transform of numbers too large, or not numbers) is not what the object's size is.
+    fn add(&mut self, corner: Vec3) {
+        if corner.is_finite() {
+            self.low = self.low.min(corner);
+            self.high = self.high.max(corner);
+        }
+    }
+
+    /// The box's middle and half its diagonal, counted in twice the width: two corners far
+    /// enough apart are further apart than a float holds, and a radius that is not a number
+    /// is an empty window with no word why.
+    fn extent(&self) -> Result<(Vec3, f32), String> {
+        if self.low.cmpgt(self.high).any() {
+            return Err("none of its corners is at a place that can be drawn".into());
+        }
+        let (low, high) = (self.low.as_dvec3(), self.high.as_dvec3());
+        let centre = ((low + high) * 0.5).as_vec3();
+        let radius = ((high - low).length() * 0.5) as f32;
+        if !centre.is_finite() || !radius.is_finite() || radius > LARGEST_RADIUS || centre.abs().max_element() > LARGEST_RADIUS {
+            return Err("it is too large to show".into());
+        }
+        Ok((centre, radius.max(1e-6)))
+    }
+}
+
+/// See-through pieces from the back forwards: the further of two distances first. Every float
+/// has its place in this order -- one that is not a number too, which a comparison that calls
+/// such a pair equal has not, and the standard sort ends the program over.
+fn further_first(a: f32, b: f32) -> std::cmp::Ordering {
+    b.total_cmp(&a)
+}
+
+/// Which way round a piece's triangles face the eye: a mirrored node turns them inside out.
+fn front_of(world: Mat4) -> u32 {
+    if world.determinant() < 0.0 {
+        glow::CW
+    } else {
+        glow::CCW
+    }
+}
+
 fn wrap(mode: gltf::texture::WrappingMode) -> u32 {
     match mode {
         gltf::texture::WrappingMode::ClampToEdge => glow::CLAMP_TO_EDGE,
@@ -313,7 +370,7 @@ impl Scene {
             .collect();
 
         let mut pieces = Vec::new();
-        let (mut low, mut high) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+        let mut bounds = Bounds::new();
         let scene = document.default_scene().or_else(|| document.scenes().next()).ok_or("there is nothing in it")?;
         let mut stack: Vec<(gltf::Node, Mat4, usize)> = scene.nodes().map(|n| (n, Mat4::IDENTITY, 0)).collect();
         let mut visits = 0usize;
@@ -350,9 +407,7 @@ impl Scene {
                 let mut vertices = Vec::with_capacity(count * 16);
                 for i in 0..count {
                     let p = positions[i];
-                    let corner = world.transform_point3(Vec3::from(p));
-                    low = low.min(corner);
-                    high = high.max(corner);
+                    bounds.add(world.transform_point3(Vec3::from(p)));
                     vertices.extend_from_slice(&p);
                     vertices.extend_from_slice(normals.get(i).unwrap_or(&[0.0, 1.0, 0.0]));
                     vertices.extend_from_slice(uvs.get(i).unwrap_or(&[0.0, 0.0]));
@@ -367,10 +422,9 @@ impl Scene {
             return Err("there is nothing in it to draw".into());
         }
         let triangles = pieces.iter().map(|p| p.indices.len() / 3).sum();
-        let centre = (low + high) * 0.5;
-        let radius = ((high - low).length() * 0.5).max(1e-6);
+        let (centre, radius) = bounds.extent()?;
         let name = scene.name().map(str::to_string).filter(|n| !n.is_empty() && n != "Scene");
-        Ok(Scene { pieces, materials, images, centre, radius, floor: low.y, triangles, name })
+        Ok(Scene { pieces, materials, images, centre, radius, floor: bounds.low.y, triangles, name })
     }
 }
 
@@ -706,10 +760,14 @@ impl Renderer {
                 let step = (n / 64).max(1);
                 let (mut middle, mut counted) = (Vec3::ZERO, 0usize);
                 for i in (0..n).step_by(step) {
-                    middle += Vec3::new(piece.vertices[i * 16], piece.vertices[i * 16 + 1], piece.vertices[i * 16 + 2]);
-                    counted += 1;
+                    // (A corner that is nowhere would make the middle nowhere too.)
+                    let corner = Vec3::new(piece.vertices[i * 16], piece.vertices[i * 16 + 1], piece.vertices[i * 16 + 2]);
+                    if corner.is_finite() {
+                        middle += corner;
+                        counted += 1;
+                    }
                 }
-                let middle = piece.world.transform_point3(middle / counted.max(1) as f32);
+                let middle = Some(piece.world.transform_point3(middle / counted.max(1) as f32)).filter(|m| m.is_finite()).unwrap_or(scene.centre);
                 pieces.push(GpuPiece { vao, buffers, count: piece.indices.len() as i32, material: piece.material, world: piece.world, has_tangents: piece.has_tangents, middle });
             }
             // A square on the floor, a little wider than the object.
@@ -837,11 +895,8 @@ impl Renderer {
         // Opaque first, then see-through from the back forwards.
         let mut order: Vec<&GpuPiece> = self.pieces.iter().filter(|p| self.materials[p.material].alpha != 2).collect();
         let mut clear: Vec<&GpuPiece> = self.pieces.iter().filter(|p| self.materials[p.material].alpha == 2).collect();
-        clear.sort_by(|a, b| {
-            let da = (fit.transform_point3(a.middle) - at).length_squared();
-            let db = (fit.transform_point3(b.middle) - at).length_squared();
-            db.partial_cmp(&da).unwrap_or(std::cmp::Ordering::Equal)
-        });
+        let away = |piece: &GpuPiece| (fit.transform_point3(piece.middle) - at).length_squared();
+        clear.sort_by(|a, b| further_first(away(a), away(b)));
         let opaque_count = order.len();
         order.extend(clear);
         for (index, piece) in order.into_iter().enumerate() {
@@ -852,7 +907,10 @@ impl Renderer {
             }
             let m = &self.materials[piece.material];
             let model = fit * piece.world;
-            let normal = Mat3::from_mat4(model).inverse().transpose();
+            // Which way a normal points is the piece's own doing: the fit only makes it smaller
+            // or larger, evenly, and of a very large object so much smaller that its inverse is
+            // no number. (The shader makes each normal one long.)
+            let normal = Mat3::from_mat4(piece.world).inverse().transpose();
             g.uniform_matrix_4_f32_slice(uniform("u_model").as_ref(), false, &model.to_cols_array());
             g.uniform_matrix_3_f32_slice(uniform("u_normal_matrix").as_ref(), false, &normal.to_cols_array());
             g.uniform_4_f32(uniform("u_base").as_ref(), m.base.x, m.base.y, m.base.z, m.base.w);
@@ -869,13 +927,15 @@ impl Renderer {
             g.uniform_1_f32(uniform("u_cutoff").as_ref(), m.cutoff);
             let uv: Vec<f32> = m.uv.iter().flat_map(|t| t.to_cols_array()).collect();
             g.uniform_matrix_3_f32_slice(uniform("u_uv").as_ref(), false, &uv);
+            // A mirrored node turns its triangles inside out. Said for every piece, two-sided
+            // ones too: their backs are lit as backs (`gl_FrontFacing`), and what one piece set
+            // would otherwise stay for the next.
+            g.front_face(front_of(piece.world));
             if m.two_sided {
                 g.disable(glow::CULL_FACE);
             } else {
                 g.enable(glow::CULL_FACE);
                 g.cull_face(glow::BACK);
-                // A mirrored node turns its triangles inside out.
-                g.front_face(if model.determinant() < 0.0 { glow::CW } else { glow::CCW });
             }
             g.bind_vertex_array(Some(piece.vao));
             g.draw_elements(glow::TRIANGLES, piece.count, glow::UNSIGNED_INT, 0);
@@ -1011,6 +1071,60 @@ mod tests {
             assert!(read.is_err(), "{uri}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn see_through_pieces_are_put_in_order_whatever_their_distances_are() {
+        // Distances of every kind, some not numbers: sorted without a panic (the standard sort
+        // panics on an order that is not one), the numbers among them from the furthest.
+        for n in [21usize, 30, 64, 200] {
+            for seed in 0..200u64 {
+                let mut x = seed * 2654435761 + 1;
+                let mut distances: Vec<f32> = (0..n)
+                    .map(|i| {
+                        x ^= x << 13;
+                        x ^= x >> 7;
+                        x ^= x << 17;
+                        match x % 7 {
+                            0 => f32::NAN,
+                            1 => f32::INFINITY,
+                            _ => (x % 1000) as f32 + i as f32 * 0.001,
+                        }
+                    })
+                    .collect();
+                distances.sort_by(|a, b| further_first(*a, *b));
+                let numbers: Vec<f32> = distances.into_iter().filter(|d| !d.is_nan()).collect();
+                assert!(numbers.windows(2).all(|w| w[0] >= w[1]));
+            }
+        }
+    }
+
+    #[test]
+    fn an_object_s_size_is_its_corners_that_are_somewhere_and_one_too_large_is_refused() {
+        let mut bounds = Bounds::new();
+        assert!(bounds.extent().is_err(), "no corner at all");
+        for corner in [Vec3::new(0.0, 0.0, 0.0), Vec3::new(f32::NAN, 1.0, 1.0), Vec3::new(2.0, 4.0, 4.0), Vec3::new(f32::INFINITY, 0.0, 0.0)] {
+            bounds.add(corner);
+        }
+        assert_eq!(bounds.extent(), Ok((Vec3::new(1.0, 2.0, 2.0), 3.0)));
+        // Corners at the two ends of what a float holds: their distance is not a float's, and
+        // the object is refused in words rather than drawn as nothing.
+        let mut far = Bounds::new();
+        far.add(Vec3::new(3e38, 0.0, 0.0));
+        far.add(Vec3::new(-3e38, 1.0, 1.0));
+        assert_eq!(far.extent(), Err("it is too large to show".to_string()));
+        // A large one that can be drawn is: a planet in millimetres.
+        let mut planet = Bounds::new();
+        planet.add(Vec3::splat(-6.4e9));
+        planet.add(Vec3::splat(6.4e9));
+        assert!(planet.extent().is_ok_and(|(centre, radius)| centre == Vec3::ZERO && radius > 1e10));
+    }
+
+    #[test]
+    fn a_mirrored_piece_faces_the_other_way_round() {
+        assert_eq!(front_of(Mat4::IDENTITY), glow::CCW);
+        assert_eq!(front_of(Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0))), glow::CW);
+        assert_eq!(front_of(Mat4::from_scale(Vec3::new(-2.0, -2.0, 1.0)) * Mat4::from_rotation_y(1.0)), glow::CCW);
     }
 
     #[test]
