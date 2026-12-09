@@ -57,12 +57,15 @@
 //! of the daemon's package, prints each node and device as it is added, changed or removed, and
 //! a volume or a mute set by anything is a node changed. So another program's change shows
 //! within [`SETTLE`], a headset plugged in is in the lists as soon, and nothing is read while
-//! nothing changes -- on the Deck `pw-mon` says nothing for as long as nothing does. Until
-//! 2026-12-01 the volume was read every two seconds for as long as the session lasted, changed
-//! or not; that clock is still the way where there is no `pw-mon` or it has stopped
-//! ([`POLL_EVERY`]), and a slow one ([`POLL_WATCHED`]) is kept behind the watch for what
-//! `pw-mon` does not print: which output is the default, changed by another program with no
-//! node coming or going.
+//! nothing changes -- on the Deck `pw-mon` says nothing for as long as nothing does. Besides
+//! that, it is read once at the start, after a change made here (a key, the slider, a device
+//! chosen) and when a list is opened ([`Mixer::look_now`]); never on a clock. The owner,
+//! 2026-12-08: checks on events, nothing run in the background on a timer. Until 2026-12-01 the
+//! volume was read every two seconds; until 2026-12-09 that clock stayed where there is no
+//! `pw-mon`, and a thirty-second one behind the watch. So where there is no `pw-mon` (it is
+//! looked for once), a change made by another program shows at the room's next change of its
+//! own; and an output made the default by another program with no node coming or going, which
+//! `pw-mon` does not print, shows at the next change of anything.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -86,37 +89,24 @@ const REPEAT_DELAY: Duration = Duration::from_millis(400);
 /// wondering whether it is working, slow enough to let go on the level wanted.
 const REPEAT_EVERY: Duration = Duration::from_millis(80);
 
-/// How long the worker waits, after the last thing it was asked to do, before reading the
-/// volume and the device lists again for the sidecar.
-///
-/// Soon enough that a headset plugged in, or a volume changed by something else, shows up
-/// while the wearer is still looking for it. Counted from the last change rather than kept to
-/// a clock, so nothing is read back in the middle of a slider drag: the finger is ahead of
-/// the sound server there, and a reading would drag the handle back to where it had been.
-const POLL_EVERY: Duration = Duration::from_secs(2);
-
-/// The same wait while the sound server is being watched ([`watch`]) and so says when to read.
-const POLL_WATCHED: Duration = Duration::from_secs(30);
+/// How long `pw-mon` is waited for again after it ended, the first time: it ends when the sound
+/// server restarts, which takes a moment. Doubled at each end that follows soon after the last
+/// start, up to [`WATCH_AGAIN_AT_MOST`], so a `pw-mon` that cannot stay up is not started every
+/// two seconds for as long as the session lasts.
+const WATCH_AGAIN: Duration = Duration::from_secs(2);
+/// The longest wait before `pw-mon` is started again.
+const WATCH_AGAIN_AT_MOST: Duration = Duration::from_secs(300);
+/// A `pw-mon` that ran this long ended for a reason of the moment: the next wait is the first.
+const WATCH_RAN_WELL: Duration = Duration::from_secs(60);
 
 /// How long after the sound server says something changed the reading is taken: its changes
 /// come several at once (a device plugged in is a dozen), and one reading does for all.
 const SETTLE: Duration = Duration::from_millis(150);
 
 /// How long after a change made here the sound server's word of a change is taken for that
-/// change's own echo. The reading waits this long, for the reason [`POLL_EVERY`] gives: in
-/// the middle of a slider drag the finger is ahead of the sound server.
+/// change's own echo. The reading waits this long: in the middle of a slider drag the finger is
+/// ahead of the sound server, and a reading would drag the handle back to where it had been.
 const OWN_ECHO: Duration = Duration::from_millis(300);
-
-/// Whether [`watch`] has a `pw-mon` running.
-static WATCHED: AtomicBool = AtomicBool::new(false);
-
-fn poll_wait() -> Duration {
-    if WATCHED.load(Ordering::Relaxed) {
-        POLL_WATCHED
-    } else {
-        POLL_EVERY
-    }
-}
 
 /// Evdev codes, from `linux/input-event-codes.h`.
 const KEY_MUTE: u32 = 113;
@@ -315,7 +305,7 @@ impl Mixer {
             .name("volume-watch".into())
             .spawn(move || watch(&changed));
         if let Err(e) = watching {
-            log::warn!("no thread to watch the sound server ({e}); the volume is read every {POLL_EVERY:?}");
+            log::warn!("no thread to watch the sound server ({e}); the volume is read only on the room's own changes");
         }
         if let Err(e) = spawned {
             log::warn!(
@@ -370,7 +360,7 @@ impl Mixer {
     /// Also what keeps them being read. The sidecar calls this every frame it is up; with no
     /// sidecar nothing does, and the worker stops asking the sound server for lists nobody
     /// will see -- otherwise a session without a second screen would run `wpctl` twice more
-    /// every two seconds for as long as it lasted. (The volume it reads regardless: the room
+    /// at every change the sound server tells of. (The volume it reads regardless: the room
     /// shows a change of it, sidecar or none.)
     pub fn take_devices(&self) -> Option<crate::sidecar::Audio> {
         self.shared.watching.store(true, Ordering::Relaxed);
@@ -378,22 +368,27 @@ impl Mixer {
     }
 }
 
-/// The worker: jobs as they arrive, and a poll once it has been [`POLL_EVERY`] since the last.
+/// The worker: jobs as they arrive, and a reading when one is due -- at the start, and soon
+/// after the sound server said something changed. Nothing is read on a clock.
 fn work(from: &mpsc::Receiver<Job>, shared: &Shared) {
     let mut backlog: Vec<Job> = Vec::new();
-    // Due straight away, so the sidecar has a volume and its lists before its first frame
-    // rather than two seconds into the session.
-    let mut next_poll = Instant::now();
+    // Due straight away, so the sidecar has a volume and its lists before its first frame.
+    let mut next_poll = Some(Instant::now());
     // When a change was last made here: the sound server's word of it follows.
     let mut own_change: Option<Instant> = None;
     loop {
         if backlog.is_empty() {
-            match from.recv_timeout(next_poll.saturating_duration_since(Instant::now())) {
+            let job = match next_poll {
+                Some(due) => from.recv_timeout(due.saturating_duration_since(Instant::now())),
+                // Nothing due: wait for something to do, however long that is.
+                None => from.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+            };
+            match job {
                 Ok(job) => backlog.push(job),
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     let lists = shared.watching.swap(false, Ordering::Relaxed);
                     poll(from, shared, &mut backlog, lists);
-                    next_poll = Instant::now() + poll_wait();
+                    next_poll = None;
                     continue;
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
@@ -403,7 +398,8 @@ fn work(from: &mpsc::Receiver<Job>, shared: &Shared) {
         // than a change of our own has had its echo. It moves the reading up, never back.
         if backlog.first() == Some(&Job::Changed) {
             backlog.remove(0);
-            next_poll = next_poll.min(read_after(Instant::now(), own_change));
+            let after = read_after(Instant::now(), own_change);
+            next_poll = Some(next_poll.map_or(after, |due| due.min(after)));
             continue;
         }
         // Everything that queued up while the last job was being done, in one go. A held
@@ -441,7 +437,8 @@ fn work(from: &mpsc::Receiver<Job>, shared: &Shared) {
             }
             own_change = Some(Instant::now());
         }
-        next_poll = Instant::now() + poll_wait();
+        // What was just done was read back as it was done (a level set, a device chosen and
+        // read); what the sound server makes of it, it says itself.
     }
 }
 
@@ -510,14 +507,21 @@ impl Events {
 
 /// Watch the sound server for as long as the session lasts, and say when something changed.
 ///
-/// `pw-mon` is run, and run again when it ends (the sound server restarted); what it prints
-/// when it starts -- everything there is, as added -- is one change like any other. Told at
-/// most once in half of [`SETTLE`]: the volume thread reads once, that long after the first.
+/// `pw-mon` is run, and run again when it ends (the sound server restarted), after a wait that
+/// grows while it keeps ending ([`watch_again_after`]); what it prints when it starts --
+/// everything there is, as added -- is one change like any other. Told at most once in half of
+/// [`SETTLE`]: the volume thread reads once, that long after the first. Where there is no
+/// `pw-mon` at all the watch ends at once: it would not be there two seconds later either.
 fn watch(to: &mpsc::Sender<Job>) {
+    watch_with("pw-mon", to);
+}
+
+/// [`watch`], with the program to run named: a test names one that is not there.
+fn watch_with(program: &str, to: &mpsc::Sender<Job>) {
     use std::io::BufRead;
-    let mut said_why = false;
+    let mut wait = None;
     loop {
-        let mut command = std::process::Command::new("pw-mon");
+        let mut command = std::process::Command::new(program);
         command
             .args(["--no-colors", "--hide-props", "--hide-params"])
             .stdin(std::process::Stdio::null())
@@ -537,9 +541,9 @@ fn watch(to: &mpsc::Sender<Job>) {
             }
         }
         let child = command.spawn();
+        let started = Instant::now();
         match child {
             Ok(mut child) => {
-                WATCHED.store(true, Ordering::Relaxed);
                 log::info!("watching the sound server for changes (pw-mon)");
                 let mut events = Events::default();
                 let mut told: Option<Instant> = None;
@@ -556,22 +560,32 @@ fn watch(to: &mpsc::Sender<Job>) {
                         }
                     }
                 }
-                WATCHED.store(false, Ordering::Relaxed);
                 let _ = child.kill();
                 let _ = child.wait();
             }
-            Err(e) => {
-                if !said_why {
-                    log::warn!("the sound server is not watched (pw-mon: {e}); the volume is read every {POLL_EVERY:?}");
-                    said_why = true;
-                }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                log::warn!("the sound server is not watched (no pw-mon); the volume is read only on the room's own changes");
+                return;
             }
+            Err(e) => log::warn!("the sound server is not watched for now (pw-mon: {e})"),
         }
         // The session over: nobody to tell.
         if to.send(Job::Changed).is_err() {
             return;
         }
-        std::thread::sleep(POLL_EVERY);
+        let next = watch_again_after(started.elapsed(), wait);
+        wait = Some(next);
+        log::info!("pw-mon ended; watched again in {next:?}");
+        std::thread::sleep(next);
+    }
+}
+
+/// How long to wait before starting `pw-mon` again, after one that ran for `ran` and ended,
+/// the wait before it having been `previous` (none the first time).
+fn watch_again_after(ran: Duration, previous: Option<Duration>) -> Duration {
+    match previous {
+        Some(previous) if ran < WATCH_RAN_WELL => (previous * 2).min(WATCH_AGAIN_AT_MOST),
+        _ => WATCH_AGAIN,
     }
 }
 
@@ -699,6 +713,32 @@ mod tests {
         assert_eq!(worth("removed:\n\tid: 44\n"), 1);
         assert_eq!(worth("removed:\n\tid: 44\n"), 0);
         assert_eq!(worth("removed:\n\tid: 63\n"), 1);
+    }
+
+    #[test]
+    fn with_no_pw_mon_the_watch_ends_and_says_nothing() {
+        let (to, from) = mpsc::channel::<Job>();
+        let began = Instant::now();
+        watch_with("spatiand-no-such-program", &to);
+        assert!(began.elapsed() < Duration::from_secs(1), "the watch returned at once");
+        drop(to);
+        assert!(from.recv().is_err(), "nothing was said");
+    }
+
+    #[test]
+    fn a_pw_mon_that_keeps_ending_is_started_again_ever_later() {
+        let quick = Duration::from_millis(50);
+        let mut wait = watch_again_after(quick, None);
+        assert_eq!(wait, WATCH_AGAIN);
+        let mut seen = vec![wait];
+        for _ in 0..12 {
+            wait = watch_again_after(quick, Some(wait));
+            seen.push(wait);
+        }
+        assert_eq!(&seen[..4], &[WATCH_AGAIN, WATCH_AGAIN * 2, WATCH_AGAIN * 4, WATCH_AGAIN * 8]);
+        assert_eq!(wait, WATCH_AGAIN_AT_MOST);
+        // One that ran a good while ended for a reason of its moment: the first wait again.
+        assert_eq!(watch_again_after(WATCH_RAN_WELL, Some(WATCH_AGAIN_AT_MOST)), WATCH_AGAIN);
     }
 
     /// With a real PipeWire: `cargo test -p spatiand the_watch_hears -- --ignored`. Plays
