@@ -838,6 +838,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // Not on a Mac: APFS refuses a name that is not UTF-8 (EILSEQ, "Illegal byte sequence"), so
+    // there is no such file to make in its temporary folder.
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn names_not_utf8_are_listed_and_worked_on_by_their_own_bytes() {
         use std::os::unix::ffi::OsStrExt;
