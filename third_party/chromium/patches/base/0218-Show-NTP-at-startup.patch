@@ -26,10 +26,10 @@ FILE:Show-NTP-at-startup.patch
  create mode 100644 cromite_flags/chrome/browser/flags/android/chrome_feature_list_h/show-ntp-at-startup.inc
 
 diff --git a/chrome/app/settings_strings.grdp b/chrome/app/settings_strings.grdp
-index 05f9f4d815..1cbee60222 100644
+index 7c2c80602b..3a4fa1871d 100644
 --- a/chrome/app/settings_strings.grdp
 +++ b/chrome/app/settings_strings.grdp
-@@ -1053,7 +1053,7 @@
+@@ -1112,7 +1112,7 @@
        Open a specific page or set of pages
      </message>
      <message name="IDS_SETTINGS_ON_STARTUP_CONTINUE_AND_OPEN_SPECIFIC" desc="Radio button option to continue where you left off and open a specific set of pages.">
@@ -39,10 +39,10 @@ index 05f9f4d815..1cbee60222 100644
      <message name="IDS_SETTINGS_ON_STARTUP_USE_CURRENT" desc="Button to use current pages.">
        Use current pages
 diff --git a/chrome/browser/performance_manager/policies/background_tab_loading_policy.cc b/chrome/browser/performance_manager/policies/background_tab_loading_policy.cc
-index 5af2184d71..a0865f9730 100644
+index 4feb0778e1..70acda9427 100644
 --- a/chrome/browser/performance_manager/policies/background_tab_loading_policy.cc
 +++ b/chrome/browser/performance_manager/policies/background_tab_loading_policy.cc
-@@ -400,6 +400,7 @@ base::DictValue BackgroundTabLoadingPolicy::DescribeSystemNodeData(
+@@ -408,6 +408,7 @@ base::DictValue BackgroundTabLoadingPolicy::DescribeSystemNodeData(
  
  bool BackgroundTabLoadingPolicy::ShouldLoad(
      const PageNodeToLoadData& page_node_data) {
@@ -50,7 +50,7 @@ index 5af2184d71..a0865f9730 100644
    if (tab_loads_started_ < min_tabs_to_load_) {
      return true;
    }
-@@ -595,6 +596,7 @@ void BackgroundTabLoadingPolicy::MaybeLoadSomeTabs() {
+@@ -605,6 +606,7 @@ void BackgroundTabLoadingPolicy::MaybeLoadSomeTabs() {
    // Continue to load tabs while possible. This is in a loop with a
    // recalculation of GetMaxNewTabLoads() as reentrancy can cause conditions
    // to change as each tab load is initiated.
@@ -59,7 +59,7 @@ index 5af2184d71..a0865f9730 100644
      LoadNextTab();
    }
 diff --git a/chrome/browser/resources/settings/on_startup_page/on_startup_page.ts b/chrome/browser/resources/settings/on_startup_page/on_startup_page.ts
-index 5f3a324970..b10d54d49a 100644
+index 0d789d686d..5d7f55858e 100644
 --- a/chrome/browser/resources/settings/on_startup_page/on_startup_page.ts
 +++ b/chrome/browser/resources/settings/on_startup_page/on_startup_page.ts
 @@ -113,6 +113,7 @@ export class SettingsOnStartupPageElement extends
@@ -71,10 +71,10 @@ index 5f3a324970..b10d54d49a 100644
        return false;
      }
 diff --git a/chrome/browser/sessions/session_restore.cc b/chrome/browser/sessions/session_restore.cc
-index 816c2a017b..a438c5c95a 100644
+index 88f54cfd36..576e188cfe 100644
 --- a/chrome/browser/sessions/session_restore.cc
 +++ b/chrome/browser/sessions/session_restore.cc
-@@ -1098,6 +1098,13 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+@@ -1111,6 +1111,13 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
        // be selected as ShowBrowser() will load the selected tab.
        bool is_selected_tab =
            (initial_tab_count == 0) && (i == selected_tab_index);
@@ -88,7 +88,7 @@ index 816c2a017b..a438c5c95a 100644
  
        // Convert the last active time because WebContents needs a TimeTicks.
        const base::TimeTicks last_active_time_ticks =
-@@ -1460,6 +1467,7 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+@@ -1488,6 +1495,7 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
      }
      if (last_normal_browser && !normal_startup_tabs.empty()) {
        AppendURLsToBrowser(last_normal_browser, normal_startup_tabs);
@@ -97,10 +97,10 @@ index 816c2a017b..a438c5c95a 100644
      if (!startup_tabs_from_last_and_urls_pref.empty()) {
        BrowserWindowCreateParams params(profile_, /*from_user_gesture=*/false);
 diff --git a/chrome/browser/ui/browser_tabrestore.cc b/chrome/browser/ui/browser_tabrestore.cc
-index 6aca93a450..d4dc8248a4 100644
+index f2a9542aea..b37ff4a939 100644
 --- a/chrome/browser/ui/browser_tabrestore.cc
 +++ b/chrome/browser/ui/browser_tabrestore.cc
-@@ -244,7 +244,7 @@ WebContents* AddRestoredTabImpl(std::unique_ptr<WebContents> web_contents,
+@@ -247,7 +247,7 @@ WebContents* AddRestoredTabImpl(std::unique_ptr<WebContents> web_contents,
  
    // Immediate load if the browser activeness is true or unknown. That is, do
    // not do immediate load for browsers that are known to be inactive.
@@ -110,10 +110,10 @@ index 6aca93a450..d4dc8248a4 100644
  // On OS_MAC, `LoadRestoredTabIfVisible` by default so that its tab loading
  // behaves like other platforms to make FirstWebContentsProfiler wor
 diff --git a/chrome/browser/ui/startup/startup_browser_creator_impl.cc b/chrome/browser/ui/startup/startup_browser_creator_impl.cc
-index 1e34f398af..2541d5f5bd 100644
+index 76fae29e58..adacea2767 100644
 --- a/chrome/browser/ui/startup/startup_browser_creator_impl.cc
 +++ b/chrome/browser/ui/startup/startup_browser_creator_impl.cc
-@@ -721,6 +721,14 @@ StartupBrowserCreatorImpl::DetermineStartupTabs(
+@@ -722,6 +722,14 @@ StartupBrowserCreatorImpl::DetermineStartupTabs(
      if (prefs_tabs_originally_empty) {
        AppendTabs(provider.GetNewTabPageTabs(*command_line_, profile_), &tabs);
      }
@@ -129,10 +129,10 @@ index 1e34f398af..2541d5f5bd 100644
  
    // Maybe add any tabs which the user has previously pinned.
 diff --git a/chrome/browser/ui/tabs/tab_strip_model.cc b/chrome/browser/ui/tabs/tab_strip_model.cc
-index c8c7e12466..0a5c77814e 100644
+index 071f220548..5af349e10c 100644
 --- a/chrome/browser/ui/tabs/tab_strip_model.cc
 +++ b/chrome/browser/ui/tabs/tab_strip_model.cc
-@@ -5915,11 +5915,27 @@ std::optional<int> TabStripModel::DetermineNewSelectedIndex(
+@@ -6278,11 +6278,27 @@ std::optional<int> TabStripModel::DetermineNewSelectedIndex(
  
      // Third preference is the block's opener.
      for (size_t i = block_tabs.start(); i < block_tabs.end(); ++i) {

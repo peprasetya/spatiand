@@ -28,10 +28,10 @@ FILE:autofill-miscellaneous.patch
  12 files changed, 9 insertions(+), 108 deletions(-)
 
 diff --git a/chrome/browser/password_manager/chrome_password_manager_client.cc b/chrome/browser/password_manager/chrome_password_manager_client.cc
-index 1e708412d6..8bff35e4b7 100644
+index 22ae6c2dab..5bfb17c6fe 100644
 --- a/chrome/browser/password_manager/chrome_password_manager_client.cc
 +++ b/chrome/browser/password_manager/chrome_password_manager_client.cc
-@@ -1176,10 +1176,6 @@ ChromePasswordManagerClient::GetHttpAuthManager() {
+@@ -1167,10 +1167,6 @@ ChromePasswordManagerClient::GetHttpAuthManager() {
  
  autofill::AutofillCrowdsourcingManager*
  ChromePasswordManagerClient::GetAutofillCrowdsourcingManager() {
@@ -43,10 +43,10 @@ index 1e708412d6..8bff35e4b7 100644
  }
  
 diff --git a/chrome/browser/ui/autofill/chrome_autofill_client.cc b/chrome/browser/ui/autofill/chrome_autofill_client.cc
-index 202324256c..16ea5c50f4 100644
+index 9afc7ce950..f1f7d8c0e3 100644
 --- a/chrome/browser/ui/autofill/chrome_autofill_client.cc
 +++ b/chrome/browser/ui/autofill/chrome_autofill_client.cc
-@@ -445,15 +445,6 @@ ChromeAutofillClient::GetURLLoaderFactory() {
+@@ -466,15 +466,6 @@ ChromeAutofillClient::GetURLLoaderFactory() {
        ->GetURLLoaderFactoryForBrowserProcess();
  }
  
@@ -63,10 +63,10 @@ index 202324256c..16ea5c50f4 100644
    return votes_uploader_;
  }
 diff --git a/chrome/browser/ui/autofill/chrome_autofill_client.h b/chrome/browser/ui/autofill/chrome_autofill_client.h
-index c27f484c3d..b4eef5f592 100644
+index a4fbc53605..2d9e71970a 100644
 --- a/chrome/browser/ui/autofill/chrome_autofill_client.h
 +++ b/chrome/browser/ui/autofill/chrome_autofill_client.h
-@@ -148,7 +148,6 @@ class ChromeAutofillClient : public ContentAutofillClient {
+@@ -154,7 +154,6 @@ class ChromeAutofillClient : public ContentAutofillClient {
    const subscription_eligibility::SubscriptionEligibilityService*
    GetSubscriptionEligibilityService() const final;
    scoped_refptr<network::SharedURLLoaderFactory> GetURLLoaderFactory() final;
@@ -75,10 +75,10 @@ index c27f484c3d..b4eef5f592 100644
    AutofillOptimizationGuideDecider* GetAutofillOptimizationGuideDecider()
        const final;
 diff --git a/components/android_autofill/browser/android_autofill_client.cc b/components/android_autofill/browser/android_autofill_client.cc
-index feba681847..dc1029ca82 100644
+index e4c5a31b9d..a230fca741 100644
 --- a/components/android_autofill/browser/android_autofill_client.cc
 +++ b/components/android_autofill/browser/android_autofill_client.cc
-@@ -101,17 +101,6 @@ AndroidAutofillClient::GetURLLoaderFactory() {
+@@ -103,17 +103,6 @@ AndroidAutofillClient::GetURLLoaderFactory() {
        ->GetURLLoaderFactoryForBrowserProcess();
  }
  
@@ -97,10 +97,10 @@ index feba681847..dc1029ca82 100644
    return votes_uploader_;
  }
 diff --git a/components/android_autofill/browser/android_autofill_client.h b/components/android_autofill/browser/android_autofill_client.h
-index 4c324a0eb7..0026692d38 100644
+index 36022bfbc0..1fb2f8eadc 100644
 --- a/components/android_autofill/browser/android_autofill_client.h
 +++ b/components/android_autofill/browser/android_autofill_client.h
-@@ -95,7 +95,6 @@ class AndroidAutofillClient : public autofill::ContentAutofillClient,
+@@ -100,7 +100,6 @@ class AndroidAutofillClient : public autofill::ContentAutofillClient,
    const std::string& GetAppLocale() const final;
    bool IsOffTheRecord() const final;
    scoped_refptr<network::SharedURLLoaderFactory> GetURLLoaderFactory() final;
@@ -109,10 +109,10 @@ index 4c324a0eb7..0026692d38 100644
    bool HasPersonalDataManager() const final;
    autofill::PersonalDataManager& GetPersonalDataManager() final;
 diff --git a/components/autofill/core/browser/crowdsourcing/autofill_crowdsourcing_manager.cc b/components/autofill/core/browser/crowdsourcing/autofill_crowdsourcing_manager.cc
-index d2dd91b943..7d4fcfbd32 100644
+index 9633eabfcf..a33a034289 100644
 --- a/components/autofill/core/browser/crowdsourcing/autofill_crowdsourcing_manager.cc
 +++ b/components/autofill/core/browser/crowdsourcing/autofill_crowdsourcing_manager.cc
-@@ -520,33 +520,6 @@ std::optional<std::string> GetUploadPayloadForApi(
+@@ -519,33 +519,6 @@ std::optional<std::string> GetUploadPayloadForApi(
    return std::move(payload);
  }
  
@@ -146,7 +146,7 @@ index d2dd91b943..7d4fcfbd32 100644
  // Gets HTTP body payload for API POST request.
  std::optional<std::string> GetAPIBodyPayload(std::string payload,
                                               CrowdsourcingRequestType type) {
-@@ -578,15 +551,7 @@ std::optional<std::string> GetAPIQueryPayload(
+@@ -577,15 +550,7 @@ std::optional<std::string> GetAPIQueryPayload(
  }
  
  std::string GetAPIKeyForUrl(version_info::Channel channel) {
@@ -163,7 +163,7 @@ index d2dd91b943..7d4fcfbd32 100644
  }
  
  std::optional<std::vector<variations::VariationID>>& GetActiveExperiments() {
-@@ -913,31 +878,13 @@ size_t AutofillCrowdsourcingManager::GetPayloadLength(
+@@ -911,31 +876,13 @@ size_t AutofillCrowdsourcingManager::GetPayloadLength(
  
  std::tuple<GURL, std::string> AutofillCrowdsourcingManager::GetRequestURLAndMethod(
      const FormRequestData& request_data) const {
@@ -200,7 +200,7 @@ index d2dd91b943..7d4fcfbd32 100644
    // RenderFrameHostImpl::DidCommitNavigation() is called, in which case
    // AutofillDriver::IsolationInfo() may crash because there is no committing
 diff --git a/components/autofill/core/browser/crowdsourcing/autofill_crowdsourcing_manager.h b/components/autofill/core/browser/crowdsourcing/autofill_crowdsourcing_manager.h
-index 94b6b0c766..21892ac679 100644
+index 78aeb6c554..3b5ebbbc0b 100644
 --- a/components/autofill/core/browser/crowdsourcing/autofill_crowdsourcing_manager.h
 +++ b/components/autofill/core/browser/crowdsourcing/autofill_crowdsourcing_manager.h
 @@ -41,8 +41,6 @@ namespace autofill {
@@ -213,10 +213,10 @@ index 94b6b0c766..21892ac679 100644
  // experiments do not interfere with one another.
  struct ScopedActiveAutofillExperiments {
 diff --git a/components/autofill/core/browser/crowdsourcing/votes_uploader.cc b/components/autofill/core/browser/crowdsourcing/votes_uploader.cc
-index d4b4ae06ac..233a4c63b0 100644
+index e4c70fcd9d..9a99abaad5 100644
 --- a/components/autofill/core/browser/crowdsourcing/votes_uploader.cc
 +++ b/components/autofill/core/browser/crowdsourcing/votes_uploader.cc
-@@ -468,9 +468,6 @@ void VotesUploader::UploadVote(
+@@ -460,9 +460,6 @@ void VotesUploader::UploadVote(
          client_->GetUkmRecorder(), ukm_source_id, *submitted_form,
          submission_timestamp);
    }
@@ -227,10 +227,10 @@ index d4b4ae06ac..233a4c63b0 100644
  
  }  // namespace autofill
 diff --git a/components/autofill/core/browser/foundations/autofill_client.h b/components/autofill/core/browser/foundations/autofill_client.h
-index 7e68fab402..c3b7d84a5a 100644
+index 9df9256f57..f15a4b49cb 100644
 --- a/components/autofill/core/browser/foundations/autofill_client.h
 +++ b/components/autofill/core/browser/foundations/autofill_client.h
-@@ -414,10 +414,6 @@ class AutofillClient {
+@@ -412,10 +412,6 @@ class AutofillClient {
    // Returns the VotesUploader.
    virtual VotesUploader& GetVotesUploader() = 0;
  
@@ -242,10 +242,10 @@ index 7e68fab402..c3b7d84a5a 100644
    //
    // TODO(crbug.com/455121491) This is a temporary fix to avoid crashes when
 diff --git a/components/autofill/core/browser/foundations/autofill_manager.cc b/components/autofill/core/browser/foundations/autofill_manager.cc
-index 451ff61424..66c3d7c3a1 100644
+index 4c07d5a04d..c1f7acec01 100644
 --- a/components/autofill/core/browser/foundations/autofill_manager.cc
 +++ b/components/autofill/core/browser/foundations/autofill_manager.cc
-@@ -348,12 +348,6 @@ void AutofillManager::QueryServerPredictions(
+@@ -341,12 +341,6 @@ void AutofillManager::QueryServerPredictions(
    // StartQueryRequest() expects to include the queried forms. This would allow
    // StartQueryRequest() to provide the queried forms to the callback
    // automatically, instead of passing them in separately here.
@@ -259,7 +259,7 @@ index 451ff61424..66c3d7c3a1 100644
  
  void AutofillManager::OnFormsParsed(const std::vector<FormData>& forms) {
 diff --git a/components/autofill/core/common/autofill_prefs.cc b/components/autofill/core/common/autofill_prefs.cc
-index 65f5face93..99790b967f 100644
+index 7220f12bf6..9b613ea1e9 100644
 --- a/components/autofill/core/common/autofill_prefs.cc
 +++ b/components/autofill/core/common/autofill_prefs.cc
 @@ -42,7 +42,7 @@ constexpr char kAutofillAiSyncedOptInStatusDeprecated[] =
@@ -294,10 +294,10 @@ index 65f5face93..99790b967f 100644
  #if BUILDFLAG(IS_ANDROID)
    registry->RegisterBooleanPref(kFacilitatedPaymentsPixAccountLinkingDeprecated,
 diff --git a/components/password_manager/core/browser/password_generation_frame_helper.cc b/components/password_manager/core/browser/password_generation_frame_helper.cc
-index 71119e9945..76d02c0df8 100644
+index 9fed71adc2..2da4a41a0b 100644
 --- a/components/password_manager/core/browser/password_generation_frame_helper.cc
 +++ b/components/password_manager/core/browser/password_generation_frame_helper.cc
-@@ -103,7 +103,6 @@ void PasswordGenerationFrameHelper::ProcessPasswordRequirements(
+@@ -104,7 +104,6 @@ void PasswordGenerationFrameHelper::ProcessPasswordRequirements(
  // In order for password generation to be enabled, we need to make sure:
  // (1) Password sync is enabled, and
  // (2) Password saving is enabled
@@ -305,7 +305,7 @@ index 71119e9945..76d02c0df8 100644
  bool PasswordGenerationFrameHelper::IsGenerationEnabled(
      bool log_debug_data) const {
    std::unique_ptr<Logger> logger;
-@@ -113,10 +112,6 @@ bool PasswordGenerationFrameHelper::IsGenerationEnabled(
+@@ -114,10 +113,6 @@ bool PasswordGenerationFrameHelper::IsGenerationEnabled(
    }
  
    GURL url = driver_->GetLastCommittedURL();

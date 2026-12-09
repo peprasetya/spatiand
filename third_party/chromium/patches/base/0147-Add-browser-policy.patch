@@ -15,12 +15,12 @@ FILE:add-browser-policy.patch
  .../throttled_gaia_auth_fetcher.cc            |   5 +
  chrome/browser/signin/chrome_signin_client.cc |   7 +-
  .../browser/signin/dice_response_handler.cc   |   2 +-
- .../ui/webui/policy/policy_ui_handler.cc      | 104 ++++++++++++-
+ .../ui/webui/policy/policy_ui_handler.cc      | 104 +++++++++++++-
  .../ui/webui/policy/policy_ui_handler.h       |   2 +
- .../commerce/core/commerce_feature_list.cc    |  56 +------
+ .../commerce/core/commerce_feature_list.cc    |  56 +-------
  .../core/browser/browser_policy_connector.cc  |   3 +
  .../common/command_line_policy_provider.cc    |   3 +
- .../core/common/policy_loader_command_line.cc | 137 ++++++++++++++++--
+ .../core/common/policy_loader_command_line.cc | 135 +++++++++++++++---
  .../policy/core/common/policy_pref_names.h    |   3 +
  .../policy/core/common/policy_service_impl.cc |   3 +
  .../policy/core/common/policy_switches.cc     |   2 +
@@ -36,10 +36,10 @@ FILE:add-browser-policy.patch
  .../gaia_cookie_manager_service.cc            |   4 +
  google_apis/gaia/gaia_auth_fetcher.cc         |   1 +
  net/socket/ssl_client_socket_impl.cc          |   1 +
- 30 files changed, 313 insertions(+), 86 deletions(-)
+ 30 files changed, 311 insertions(+), 86 deletions(-)
 
 diff --git a/chrome/browser/metrics/chrome_feature_list_creator.cc b/chrome/browser/metrics/chrome_feature_list_creator.cc
-index f45f66f62c..d547122fae 100644
+index dbf10a26ea..9288c8c2c5 100644
 --- a/chrome/browser/metrics/chrome_feature_list_creator.cc
 +++ b/chrome/browser/metrics/chrome_feature_list_creator.cc
 @@ -42,6 +42,8 @@
@@ -72,10 +72,10 @@ index f45f66f62c..d547122fae 100644
          policy::ManagementServiceFactory::GetForPlatform();
      platform_management_service->UsePrefStoreAsCache(local_state_pref_store);
 diff --git a/chrome/browser/navigation_predictor/search_engine_preconnector.cc b/chrome/browser/navigation_predictor/search_engine_preconnector.cc
-index 0b665fddd4..005fde9bcc 100644
+index dd3e9d0c81..3ec06e9174 100644
 --- a/chrome/browser/navigation_predictor/search_engine_preconnector.cc
 +++ b/chrome/browser/navigation_predictor/search_engine_preconnector.cc
-@@ -146,6 +146,9 @@ namespace features {
+@@ -149,6 +149,9 @@ namespace features {
  BASE_FEATURE(kPreconnectFromKeyedService, base::FEATURE_ENABLED_BY_DEFAULT);
  BASE_FEATURE(kPreconnectToSearch, base::FEATURE_ENABLED_BY_DEFAULT);
  
@@ -86,10 +86,10 @@ index 0b665fddd4..005fde9bcc 100644
  // preconnect. This will trigger the destruction of the previous receiver
  // (and also the remote), and also the re-creation of the observer.
 diff --git a/chrome/browser/policy/chrome_browser_policy_connector.cc b/chrome/browser/policy/chrome_browser_policy_connector.cc
-index c8b09c3b15..b6a7e7449b 100644
+index 539da5d78f..6fd5962222 100644
 --- a/chrome/browser/policy/chrome_browser_policy_connector.cc
 +++ b/chrome/browser/policy/chrome_browser_policy_connector.cc
-@@ -138,9 +138,6 @@ bool ChromeBrowserPolicyConnector::HasMachineLevelPolicies() {
+@@ -147,9 +147,6 @@ bool ChromeBrowserPolicyConnector::HasMachineLevelPolicies() {
      return true;
    }
  #endif  // !BUILDFLAG(IS_CHROMEOS)
@@ -100,10 +100,10 @@ index c8b09c3b15..b6a7e7449b 100644
  }
  
 diff --git a/chrome/browser/policy/configuration_policy_handler_list_factory.cc b/chrome/browser/policy/configuration_policy_handler_list_factory.cc
-index 177ea2abc6..2899603358 100644
+index 341d7a449f..7598798d05 100644
 --- a/chrome/browser/policy/configuration_policy_handler_list_factory.cc
 +++ b/chrome/browser/policy/configuration_policy_handler_list_factory.cc
-@@ -2616,9 +2616,9 @@ bool AreFuturePoliciesEnabledByDefault() {
+@@ -2614,9 +2614,9 @@ bool AreFuturePoliciesEnabledByDefault() {
    if (base::CommandLine::ForCurrentProcess()->HasSwitch(switches::kTestType)) {
      return true;
    }
@@ -117,10 +117,10 @@ index 177ea2abc6..2899603358 100644
  
  bool AreCloudOnlyPoliciesAllowed() {
 diff --git a/chrome/browser/signin/account_consistency_mode_manager.cc b/chrome/browser/signin/account_consistency_mode_manager.cc
-index 7d4c893cbc..7fe77123dd 100644
+index 04b273a20e..157e79650b 100644
 --- a/chrome/browser/signin/account_consistency_mode_manager.cc
 +++ b/chrome/browser/signin/account_consistency_mode_manager.cc
-@@ -93,7 +93,8 @@ signin::AccountConsistencyMethod ComputeAccountConsistencyMethod(
+@@ -94,7 +94,8 @@ signin::AccountConsistencyMethod ComputeAccountConsistencyMethod(
  #endif
  
  #if BUILDFLAG(ENABLE_MIRROR)
@@ -130,7 +130,7 @@ index 7d4c893cbc..7fe77123dd 100644
  #elif BUILDFLAG(ENABLE_DICE_SUPPORT)
    if (!profile->GetPrefs()->GetBoolean(prefs::kSigninAllowed)) {
      VLOG(1) << "Desktop Identity Consistency disabled as sign-in to Chrome "
-@@ -101,7 +102,7 @@ signin::AccountConsistencyMethod ComputeAccountConsistencyMethod(
+@@ -102,7 +103,7 @@ signin::AccountConsistencyMethod ComputeAccountConsistencyMethod(
      return AccountConsistencyMethod::kDisabled;
    }
  
@@ -139,7 +139,7 @@ index 7d4c893cbc..7fe77123dd 100644
  #else
    NOTREACHED();
  #endif
-@@ -195,7 +196,7 @@ void AccountConsistencyModeManager::SetIgnoreMissingOAuthClientForTesting() {
+@@ -197,7 +198,7 @@ void AccountConsistencyModeManager::SetIgnoreMissingOAuthClientForTesting() {
  // static
  bool AccountConsistencyModeManager::ShouldBuildServiceForProfile(
      Profile* profile) {
@@ -149,7 +149,7 @@ index 7d4c893cbc..7fe77123dd 100644
  
  AccountConsistencyMethod
 diff --git a/chrome/browser/signin/account_consistency_mode_manager_factory.cc b/chrome/browser/signin/account_consistency_mode_manager_factory.cc
-index e82da56a71..215f66f9d4 100644
+index a65e8e734c..612461b153 100644
 --- a/chrome/browser/signin/account_consistency_mode_manager_factory.cc
 +++ b/chrome/browser/signin/account_consistency_mode_manager_factory.cc
 @@ -52,5 +52,5 @@ void AccountConsistencyModeManagerFactory::RegisterProfilePrefs(
@@ -202,7 +202,7 @@ index 01d9d79496..64baebaa59 100644
 +#endif
  }
 diff --git a/chrome/browser/signin/chrome_signin_client.cc b/chrome/browser/signin/chrome_signin_client.cc
-index 6c5a1358db..a9d48f3086 100644
+index 945dce01b9..a7604c2cdc 100644
 --- a/chrome/browser/signin/chrome_signin_client.cc
 +++ b/chrome/browser/signin/chrome_signin_client.cc
 @@ -325,7 +325,9 @@ void ChromeSigninClient::DoFinalInit() {
@@ -216,7 +216,7 @@ index 6c5a1358db..a9d48f3086 100644
  }
  
  PrefService* ChromeSigninClient::GetPrefs() {
-@@ -443,6 +445,9 @@ bool ChromeSigninClient::AreNetworkCallsDelayed() {
+@@ -442,6 +444,9 @@ bool ChromeSigninClient::AreNetworkCallsDelayed() {
  }
  
  void ChromeSigninClient::DelayNetworkCall(base::OnceClosure callback) {
@@ -227,7 +227,7 @@ index 6c5a1358db..a9d48f3086 100644
  }
  
 diff --git a/chrome/browser/signin/dice_response_handler.cc b/chrome/browser/signin/dice_response_handler.cc
-index 9dbed8b5f8..d413dee5ad 100644
+index 1de812934b..2ca4b370bc 100644
 --- a/chrome/browser/signin/dice_response_handler.cc
 +++ b/chrome/browser/signin/dice_response_handler.cc
 @@ -55,7 +55,7 @@ namespace {
@@ -240,7 +240,7 @@ index 9dbed8b5f8..d413dee5ad 100644
  const char kDiceEnableSyncHeaderAccountInfoIsPresent[] =
      "Signin.DiceEnableSyncHeaderAccountInfoIsPresent";
 diff --git a/chrome/browser/ui/webui/policy/policy_ui_handler.cc b/chrome/browser/ui/webui/policy/policy_ui_handler.cc
-index 8fd92af7e1..c01aeb44dd 100644
+index d7d40b9f35..87b74af7db 100644
 --- a/chrome/browser/ui/webui/policy/policy_ui_handler.cc
 +++ b/chrome/browser/ui/webui/policy/policy_ui_handler.cc
 @@ -27,6 +27,7 @@
@@ -259,7 +259,7 @@ index 8fd92af7e1..c01aeb44dd 100644
  #include "components/policy/core/common/policy_scheduler.h"
  #include "components/policy/core/common/policy_types.h"
  #include "components/policy/core/common/policy_utils.h"
-@@ -272,6 +274,10 @@ void PolicyUIHandler::RegisterMessages() {
+@@ -273,6 +275,10 @@ void PolicyUIHandler::RegisterMessages() {
        "getPoliciesJson",
        base::BindRepeating(&PolicyUIHandler::HandleGetPoliciesJson,
                            base::Unretained(this)));
@@ -270,7 +270,7 @@ index 8fd92af7e1..c01aeb44dd 100644
  #if !BUILDFLAG(IS_CHROMEOS)
    web_ui()->RegisterMessageCallback(
        "uploadReport", base::BindRepeating(&PolicyUIHandler::HandleUploadReport,
-@@ -555,9 +561,103 @@ void PolicyUIHandler::SendPolicies() {
+@@ -567,9 +573,103 @@ void PolicyUIHandler::SendPolicies() {
          "policies-updated",
          base::Value(
              policy_value_and_status_aggregator_->GetAggregatedPolicyNames()),
@@ -377,18 +377,18 @@ index 8fd92af7e1..c01aeb44dd 100644
  
  void PolicyUIHandler::SendStatus() {
 diff --git a/chrome/browser/ui/webui/policy/policy_ui_handler.h b/chrome/browser/ui/webui/policy/policy_ui_handler.h
-index d8e275b10f..3d98652d0c 100644
+index 8fcd89d971..c60f36156d 100644
 --- a/chrome/browser/ui/webui/policy/policy_ui_handler.h
 +++ b/chrome/browser/ui/webui/policy/policy_ui_handler.h
-@@ -95,6 +95,8 @@ class PolicyUIHandler : public content::WebUIMessageHandler,
-                        GetPoliciesJsonCallback callback) override;
+@@ -102,6 +102,8 @@ class PolicyUIHandler : public content::WebUIMessageHandler,
+   void SendInitialState(const base::ListValue& args = base::ListValue());
  
   private:
 +  void HandleSetEnabledPolicy(const base::ListValue& args);
 +  base::DictValue GetPolicyValues();
-   void HandleListenPoliciesUpdates(const base::ListValue& args);
    void HandleReloadPolicies(const base::ListValue& args);
    void HandleSetLocalTestPolicies(const base::ListValue& args);
+   void HandleRevertLocalTestPolicies(const base::ListValue& args);
 diff --git a/components/commerce/core/commerce_feature_list.cc b/components/commerce/core/commerce_feature_list.cc
 index 82daeb85e1..ed3bfc754b 100644
 --- a/components/commerce/core/commerce_feature_list.cc
@@ -517,7 +517,7 @@ index 6530afe51a..f1eeb6b5af 100644
    if (channel == version_info::Channel::STABLE ||
        channel == version_info::Channel::BETA) {
 diff --git a/components/policy/core/common/policy_loader_command_line.cc b/components/policy/core/common/policy_loader_command_line.cc
-index 59be16d5a4..0c2ee84875 100644
+index 59be16d5a4..b36d3e5340 100644
 --- a/components/policy/core/common/policy_loader_command_line.cc
 +++ b/components/policy/core/common/policy_loader_command_line.cc
 @@ -11,6 +11,31 @@
@@ -552,7 +552,7 @@ index 59be16d5a4..0c2ee84875 100644
  
  namespace policy {
  
-@@ -21,25 +46,105 @@ PolicyLoaderCommandLine::~PolicyLoaderCommandLine() = default;
+@@ -21,25 +46,103 @@ PolicyLoaderCommandLine::~PolicyLoaderCommandLine() = default;
  
  PolicyBundle PolicyLoaderCommandLine::Load() {
    PolicyBundle bundle;
@@ -584,8 +584,6 @@ index 59be16d5a4..0c2ee84875 100644
 +  base::ListValue enabled_future_policies;
 +
 +  AddPolicy(disabled_policies_list, policy_map, policy::key::kSafeBrowsingEnabled, base::Value(false));
-+
-+  AddPolicy(disabled_policies_list, policy_map, policy::key::kScrollToTextFragmentEnabled, base::Value(false));
 +
 +#if BUILDFLAG(IS_ANDROID)
 +  AddPolicy(disabled_policies_list, policy_map, policy::key::kContextualSearchEnabled, base::Value(false));
@@ -675,7 +673,7 @@ index 59be16d5a4..0c2ee84875 100644
  }
  
 diff --git a/components/policy/core/common/policy_pref_names.h b/components/policy/core/common/policy_pref_names.h
-index 04522708a9..2463c5d247 100644
+index 4ccff5be07..c8cb86fc57 100644
 --- a/components/policy/core/common/policy_pref_names.h
 +++ b/components/policy/core/common/policy_pref_names.h
 @@ -125,6 +125,9 @@ inline constexpr char kNativeWindowOcclusionEnabled[] =
@@ -689,7 +687,7 @@ index 04522708a9..2463c5d247 100644
  // Boolean policy preference to disable the BackForwardCache feature.
  inline constexpr char kBackForwardCacheEnabled[] =
 diff --git a/components/policy/core/common/policy_service_impl.cc b/components/policy/core/common/policy_service_impl.cc
-index 87ae1a9509..dcf32c7818 100644
+index c26c6484ab..5f56eb072b 100644
 --- a/components/policy/core/common/policy_service_impl.cc
 +++ b/components/policy/core/common/policy_service_impl.cc
 @@ -56,6 +56,9 @@ namespace {
@@ -764,19 +762,19 @@ index 19c8e1b088..5f8315aa88 100644
  - filtering
  - google-sharing
 diff --git a/components/policy/resources/webui/mojom/policy.mojom b/components/policy/resources/webui/mojom/policy.mojom
-index db76896b90..2f0ccf2465 100644
+index a7fe73f9af..c2ae017a7e 100644
 --- a/components/policy/resources/webui/mojom/policy.mojom
 +++ b/components/policy/resources/webui/mojom/policy.mojom
-@@ -83,6 +83,9 @@ struct Policy {
+@@ -105,6 +105,9 @@ struct Policy {
    // Name of the policy.
    string name;
  
 +  // Cromite: true if the user disabled this default policy in chrome://policy.
 +  bool disabled = false;
 +
-   // Enforcement level of this policy, can be "recommended" or "mandatory".
-   // TODO(crbug.com/40897784): This should be an enum or a bool.
-   string level;
+   // Enforcement level of this policy.
+   PolicyLevel level;
+ 
 diff --git a/components/policy/resources/webui/policy_row.html.ts b/components/policy/resources/webui/policy_row.html.ts
 index 5982600aae..1fb7c22e1a 100644
 --- a/components/policy/resources/webui/policy_row.html.ts
@@ -792,10 +790,10 @@ index 5982600aae..1fb7c22e1a 100644
      </a>
    </div>
 diff --git a/components/policy/resources/webui/policy_row.ts b/components/policy/resources/webui/policy_row.ts
-index 7fc0175893..a3a8ade140 100644
+index a7b9543724..56833ecfba 100644
 --- a/components/policy/resources/webui/policy_row.ts
 +++ b/components/policy/resources/webui/policy_row.ts
-@@ -86,6 +86,15 @@ export class PolicyRowElement extends CrLitElement {
+@@ -87,6 +87,15 @@ export class PolicyRowElement extends CrLitElement {
      }
    }
  
@@ -812,10 +810,10 @@ index 7fc0175893..a3a8ade140 100644
      return loadTimeData.getString(this.expanded ? 'showLess' : 'showMore');
    }
 diff --git a/components/policy_strings.grdp b/components/policy_strings.grdp
-index b58401400b..6bd695601e 100644
+index edce526830..05f0c01092 100644
 --- a/components/policy_strings.grdp
 +++ b/components/policy_strings.grdp
-@@ -708,8 +708,8 @@ Additional details:
+@@ -729,8 +729,8 @@ Additional details:
    <message name="IDS_POLICY_SOURCE_DEFAULT" desc="Indicates that a policy is set by default and can be overridden.">
      Default
    </message>
@@ -827,7 +825,7 @@ index b58401400b..6bd695601e 100644
    <message name="IDS_POLICY_SOURCE_CLOUD" desc="Indicates that the policy originates from the cloud.">
      Cloud
 diff --git a/components/search/ntp_features.cc b/components/search/ntp_features.cc
-index 5951c9cca6..79ef7a7840 100644
+index 80efc290d4..88c8acadf3 100644
 --- a/components/search/ntp_features.cc
 +++ b/components/search/ntp_features.cc
 @@ -95,6 +95,7 @@ BASE_FEATURE(kNtpChromeCartModule,
@@ -836,8 +834,8 @@ index 5951c9cca6..79ef7a7840 100644
  #endif
 +SET_CROMITE_FEATURE_DISABLED(kNtpChromeCartModule);
  
- // If enabled, customization of Chrome will be promoted on the NTP.
- BASE_FEATURE(kNtpCustomizeChromeAutoOpen, base::FEATURE_ENABLED_BY_DEFAULT);
+ // If enabled, loads the experimental NTP component extension, which overrides
+ // chrome://newtab.
 diff --git a/components/signin/features.gni b/components/signin/features.gni
 index cbd5ae2384..530259b72e 100644
 --- a/components/signin/features.gni
@@ -886,10 +884,10 @@ index d0d556de9c..e422abba05 100644
        " ",  // To force an HTTP POST.
        kFormEncodedContentType, headers, list_accounts_gurl_,
 diff --git a/net/socket/ssl_client_socket_impl.cc b/net/socket/ssl_client_socket_impl.cc
-index 4d8eb32ff3..17b43c108b 100644
+index 327c189c1e..8de5b6c9b1 100644
 --- a/net/socket/ssl_client_socket_impl.cc
 +++ b/net/socket/ssl_client_socket_impl.cc
-@@ -828,6 +828,7 @@ int SSLClientSocketImpl::Init() {
+@@ -825,6 +825,7 @@ int SSLClientSocketImpl::Init() {
      return ERR_UNEXPECTED;
    }
  

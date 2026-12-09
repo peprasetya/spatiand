@@ -13,10 +13,10 @@ FILE:Media-fingerprinting-mitigations.patch
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/third_party/blink/renderer/modules/webcodecs/video_decoder.cc b/third_party/blink/renderer/modules/webcodecs/video_decoder.cc
-index 99864431eb..7b413e14cc 100644
+index 12a8eaa37d..4ff529f353 100644
 --- a/third_party/blink/renderer/modules/webcodecs/video_decoder.cc
 +++ b/third_party/blink/renderer/modules/webcodecs/video_decoder.cc
-@@ -300,7 +300,7 @@ ScriptPromise<VideoDecoderSupport> VideoDecoder::isConfigSupported(
+@@ -301,7 +301,7 @@ ScriptPromise<VideoDecoderSupport> VideoDecoder::isConfigSupported(
    auto* config_copy = CopyConfig(*config);
  
    // Run the "Check Configuration Support" algorithm.

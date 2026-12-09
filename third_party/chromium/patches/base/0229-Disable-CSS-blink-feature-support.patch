@@ -127,7 +127,7 @@ index 0da3497ae8..b9441e4eb5 100644
          MakeGarbageCollected<CSSParserContext>(*execution_context);
      for (auto* raw_selector : raw_selectors) {
 diff --git a/third_party/blink/renderer/platform/BUILD.gn b/third_party/blink/renderer/platform/BUILD.gn
-index aa4c805bb2..aeb96b9328 100644
+index cab74e32a4..16cd820a90 100644
 --- a/third_party/blink/renderer/platform/BUILD.gn
 +++ b/third_party/blink/renderer/platform/BUILD.gn
 @@ -47,6 +47,23 @@ make_names("font_family_names") {
@@ -162,7 +162,7 @@ index aa4c805bb2..aeb96b9328 100644
      ":runtime_feature_state_override_context",
      "//third_party/blink/public:buildflags",
      "//third_party/blink/public/common:buildflags",
-@@ -1769,6 +1787,9 @@ component("platform") {
+@@ -1745,6 +1763,9 @@ component("platform") {
        sources += [ _output ]
      }
    }

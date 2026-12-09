@@ -20,10 +20,10 @@ FILE:Re-introduce-modal-dialog-flag-to-close-all-tabs.patch
  create mode 100644 cromite_flags/chrome/browser/flags/android/chrome_feature_list_h/Re-introduce-modal-dialog-flag-to-close-all-tabs.inc
 
 diff --git a/chrome/browser/flags/android/chrome_feature_list.cc b/chrome/browser/flags/android/chrome_feature_list.cc
-index 92372bf808..2943bb5c80 100644
+index 629ca0b1e7..854c37e250 100644
 --- a/chrome/browser/flags/android/chrome_feature_list.cc
 +++ b/chrome/browser/flags/android/chrome_feature_list.cc
-@@ -382,6 +382,7 @@ const base::Feature* const kFeaturesExposedToJava[] = {
+@@ -390,6 +390,7 @@ const base::Feature* const kFeaturesExposedToJava[] = {
      &kClankStartupTabOptimizations,
      &kClankWhatsNew,
      &kClearIntentWhenRecreated,

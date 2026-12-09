@@ -7,12 +7,12 @@ Android has no D-Bus: libdbus looked for a system bus under the path it was buil
 try and every unanswered call was logged. Connecting to the system or session bus fails at once,
 and calls without a bus are not logged.
 ---
- dbus/bus.cc          | 10 ++++++++++
- dbus/object_proxy.cc |  7 +++++++
+ dbus/bus.cc          |   10 ++++++++++
+ dbus/object_proxy.cc |    7 +++++++
  2 files changed, 17 insertions(+)
 
 diff --git a/dbus/bus.cc b/dbus/bus.cc
-index 06ce79c788..9939ef21da 100644
+index 8e0644e540..94712fb45e 100644
 --- a/dbus/bus.cc
 +++ b/dbus/bus.cc
 @@ -385,6 +385,16 @@ bool Bus::Connect() {
@@ -33,7 +33,7 @@ index 06ce79c788..9939ef21da 100644
    if (bus_type_ == CUSTOM_ADDRESS) {
      if (connection_type_ == PRIVATE) {
 diff --git a/dbus/object_proxy.cc b/dbus/object_proxy.cc
-index a29cccd304..b2cb812cfb 100644
+index 87244c8c7d..e532136515 100644
 --- a/dbus/object_proxy.cc
 +++ b/dbus/object_proxy.cc
 @@ -554,6 +554,13 @@ void ObjectProxy::LogMethodCallFailure(

@@ -9,11 +9,10 @@ Subject: [PATCH 2/3] Enables deactivation of the js debugger statement
  src/debug/debug-interface.cc            |  5 +++++
  src/debug/debug-interface.h             |  3 +++
  src/debug/debug.h                       |  5 +++++
- src/execution/messages.cc               |  1 +
  src/inspector/v8-debugger-agent-impl.cc |  8 ++++++++
  src/inspector/v8-debugger-agent-impl.h  |  1 +
  src/runtime/runtime-debug.cc            | 17 +++++++++++++++--
- 9 files changed, 43 insertions(+), 2 deletions(-)
+ 8 files changed, 42 insertions(+), 2 deletions(-)
 
 diff --git a/include/js_protocol.pdl b/include/js_protocol.pdl
 index 7f1e0829..b766b7a0 100644
@@ -31,10 +30,10 @@ index 7f1e0829..b766b7a0 100644
    command setAsyncCallStackDepth
      parameters
 diff --git a/src/common/message-template.h b/src/common/message-template.h
-index 4b47483f..e91c772f 100644
+index 13d9a3fe..a0bbec2c 100644
 --- a/src/common/message-template.h
 +++ b/src/common/message-template.h
-@@ -779,6 +779,7 @@ namespace internal {
+@@ -769,6 +769,7 @@ namespace internal {
    /* AggregateError */                                                         \
    T(AllPromisesRejected, "All promises were rejected")                         \
    T(CannotDeepFreezeObject, "Cannot DeepFreeze object of type %")              \
@@ -43,10 +42,10 @@ index 4b47483f..e91c772f 100644
    /* SuppressedError */                                                        \
    T(SuppressedErrorDuringDisposal, "An error was suppressed during disposal")  \
 diff --git a/src/debug/debug-interface.cc b/src/debug/debug-interface.cc
-index 60ad0de1..577d56de 100644
+index fd24867c..0f204ca2 100644
 --- a/src/debug/debug-interface.cc
 +++ b/src/debug/debug-interface.cc
-@@ -1108,6 +1108,11 @@ void SetAsyncEventDelegate(Isolate* v8_isolate, AsyncEventDelegate* delegate) {
+@@ -1153,6 +1153,11 @@ void SetAsyncEventDelegate(Isolate* v8_isolate, AsyncEventDelegate* delegate) {
    reinterpret_cast<i::Isolate*>(v8_isolate)->set_async_event_delegate(delegate);
  }
  
@@ -59,10 +58,10 @@ index 60ad0de1..577d56de 100644
    i::Isolate* isolate = reinterpret_cast<i::Isolate*>(v8_isolate);
    EnterV8NoScriptNoExceptionScope api_scope(isolate);
 diff --git a/src/debug/debug-interface.h b/src/debug/debug-interface.h
-index 9e4522f2..33b7a269 100644
+index 7eb61ebc..8c7114b9 100644
 --- a/src/debug/debug-interface.h
 +++ b/src/debug/debug-interface.h
-@@ -351,6 +351,9 @@ class AsyncEventDelegate {
+@@ -363,6 +363,9 @@ class AsyncEventDelegate {
  V8_EXPORT_PRIVATE void SetAsyncEventDelegate(Isolate* isolate,
                                               AsyncEventDelegate* delegate);
  
@@ -73,10 +72,10 @@ index 9e4522f2..33b7a269 100644
                                 v8::Local<debug::Script> script);
  
 diff --git a/src/debug/debug.h b/src/debug/debug.h
-index cf2b8fc0..b924e763 100644
+index ddf9b459..575926d0 100644
 --- a/src/debug/debug.h
 +++ b/src/debug/debug.h
-@@ -444,6 +444,9 @@ class V8_EXPORT_PRIVATE Debug {
+@@ -449,6 +449,9 @@ class V8_EXPORT_PRIVATE Debug {
    void set_break_points_active(bool v) { break_points_active_ = v; }
    bool break_points_active() const { return break_points_active_; }
  
@@ -86,7 +85,7 @@ index cf2b8fc0..b924e763 100644
    StackFrameId break_frame_id() { return thread_local_.break_frame_id_; }
  
    Handle<Object> return_value_handle();
-@@ -643,6 +646,8 @@ class V8_EXPORT_PRIVATE Debug {
+@@ -659,6 +662,8 @@ class V8_EXPORT_PRIVATE Debug {
    // Termination exception because side effect check has failed.
    bool side_effect_check_failed_;
  
@@ -95,23 +94,11 @@ index cf2b8fc0..b924e763 100644
    // List of active debug info objects.
    DebugInfoCollection debug_infos_;
  
-diff --git a/src/execution/messages.cc b/src/execution/messages.cc
-index e5f9140b..31eb582c 100644
---- a/src/execution/messages.cc
-+++ b/src/execution/messages.cc
-@@ -495,6 +495,7 @@ MaybeHandle<String> MessageFormatter::TryFormat(
-       MessageTemplate::kUndefinedOrNullToObject,
-       MessageTemplate::kUnexpectedStrictReserved,
-       MessageTemplate::kUnexpectedTokenIdentifier,
-+      MessageTemplate::kDebuggerStatementSuppressed,
-       MessageTemplate::kWeakRefsCleanupMustBeCallable};
- 
-   base::Vector<const DirectHandle<String>> remaining_args = args;
 diff --git a/src/inspector/v8-debugger-agent-impl.cc b/src/inspector/v8-debugger-agent-impl.cc
-index eb5621c4..ea43e108 100644
+index 7fb12722..637cb3ec 100644
 --- a/src/inspector/v8-debugger-agent-impl.cc
 +++ b/src/inspector/v8-debugger-agent-impl.cc
-@@ -1808,6 +1808,14 @@ Response V8DebuggerAgentImpl::setAsyncCallStackDepth(int depth) {
+@@ -1824,6 +1824,14 @@ Response V8DebuggerAgentImpl::setAsyncCallStackDepth(int depth) {
    return Response::Success();
  }
  
@@ -139,10 +126,10 @@ index ef1cb281..8695499a 100644
        std::unique_ptr<protocol::Array<String16>> patterns,
        std::optional<bool> skipAnonymous) override;
 diff --git a/src/runtime/runtime-debug.cc b/src/runtime/runtime-debug.cc
-index ba422260..7069bffb 100644
+index 9e22a846..030d1912 100644
 --- a/src/runtime/runtime-debug.cc
 +++ b/src/runtime/runtime-debug.cc
-@@ -176,9 +176,10 @@ RUNTIME_FUNCTION(Runtime_DebugBreakAtEntry) {
+@@ -170,9 +170,10 @@ RUNTIME_FUNCTION(Runtime_DebugBreakAtEntry) {
  }
  
  RUNTIME_FUNCTION(Runtime_HandleDebuggerStatement) {
@@ -155,7 +142,7 @@ index ba422260..7069bffb 100644
      isolate->debug()->HandleDebugBreak(
          kIgnoreIfTopFrameBlackboxed,
          v8::debug::BreakReasons({v8::debug::BreakReason::kDebuggerStatement}));
-@@ -186,6 +187,18 @@ RUNTIME_FUNCTION(Runtime_HandleDebuggerStatement) {
+@@ -180,6 +181,18 @@ RUNTIME_FUNCTION(Runtime_HandleDebuggerStatement) {
        return isolate->TerminateExecution();
      }
    }

@@ -16,10 +16,10 @@ FILE:Immediately-destroy-shared-workers-when-closing-the-page.patch
  1 file changed, 1 insertion(+), 22 deletions(-)
 
 diff --git a/content/browser/worker_host/shared_worker_host.cc b/content/browser/worker_host/shared_worker_host.cc
-index dcbf9f96ec..d8827174c6 100644
+index bff93b8183..3fa12072b8 100644
 --- a/content/browser/worker_host/shared_worker_host.cc
 +++ b/content/browser/worker_host/shared_worker_host.cc
-@@ -75,7 +75,7 @@ namespace {
+@@ -76,7 +76,7 @@ namespace {
  // TODO(crbug.com/400473072): revisit the duration.
  // Also, we may want to use the same constant we use for service workers.
  // Current value come from `ServiceWorkerVersion::kRequestTimeout`.
@@ -28,7 +28,7 @@ index dcbf9f96ec..d8827174c6 100644
  
  // These values are persisted to logs. Entries should not be renumbered and
  // numeric values should never be reused.
-@@ -1201,16 +1201,6 @@ void SharedWorkerHost::OnClientStateChanged() {
+@@ -1194,16 +1194,6 @@ void SharedWorkerHost::OnClientStateChanged() {
      worker_->Resume();
      is_frozen_ = false;
    } else if (!is_frozen_ && !has_active_client) {
@@ -45,7 +45,7 @@ index dcbf9f96ec..d8827174c6 100644
      worker_->Freeze();
      is_frozen_ = true;
    }
-@@ -1265,17 +1255,6 @@ void SharedWorkerHost::OnClientConnectionLost() {
+@@ -1258,17 +1248,6 @@ void SharedWorkerHost::OnClientConnectionLost() {
      // the freeze state to freeze the worker if no active clients remain.
      OnClientStateChanged();
    }

@@ -66,7 +66,7 @@ index 81eb2b7c64..d0e845b8b1 100644
  
  }  // namespace
 diff --git a/content/browser/declarative_performance_observer/declarative_performance_observer.cc b/content/browser/declarative_performance_observer/declarative_performance_observer.cc
-index 156586c157..97cf958685 100644
+index 1496317ab5..c298d25c13 100644
 --- a/content/browser/declarative_performance_observer/declarative_performance_observer.cc
 +++ b/content/browser/declarative_performance_observer/declarative_performance_observer.cc
 @@ -26,8 +26,10 @@
@@ -80,7 +80,7 @@ index 156586c157..97cf958685 100644
  }  // namespace
  
  DeclarativePerformanceObserver::DeclarativePerformanceObserver(
-@@ -264,6 +266,7 @@ StoragePartition* DeclarativePerformanceObserver::GetStoragePartition() const {
+@@ -269,6 +271,7 @@ void DeclarativePerformanceObserver::QueueAndSendReport(const GURL& url,
  }
  
  void DeclarativePerformanceObserver::FlushMetrics() {
@@ -88,24 +88,24 @@ index 156586c157..97cf958685 100644
    if (buffered_entries_.empty()) {
      return;
    }
-@@ -281,6 +284,7 @@ void DeclarativePerformanceObserver::FlushMetrics() {
-         committed_url_, reporting_source_, network_anonymization_key_,
-         std::move(body));
-   }
+@@ -279,6 +282,7 @@ void DeclarativePerformanceObserver::FlushMetrics() {
+   current_buffer_bytes_ = 0;
+ 
+   QueueAndSendReport(committed_url_, std::move(body));
 +#endif
  }
  
  void DeclarativePerformanceObserver::AppendSessionEndEntry() {
-@@ -512,6 +516,7 @@ void DeclarativePerformanceObserver::OnEarlyFailureReportsTaken(
-   if (!storage_partition) {
-     return;
-   }
+@@ -506,6 +510,7 @@ void DeclarativePerformanceObserver::RecordEarlyNavigationFailure(
+ 
+ void DeclarativePerformanceObserver::OnEarlyFailureReportsTaken(
+     base::ListValue reports) {
 +#if BUILDFLAG(ENABLE_REPORTING)
    for (auto& val : reports) {
      if (val.is_dict()) {
        base::DictValue entry = std::move(val).TakeDict();
-@@ -530,6 +535,7 @@ void DeclarativePerformanceObserver::OnEarlyFailureReportsTaken(
-           std::move(report_body));
+@@ -525,6 +530,7 @@ void DeclarativePerformanceObserver::OnEarlyFailureReportsTaken(
+       QueueAndSendReport(failed_url, std::move(report_body));
      }
    }
 +#endif
@@ -113,10 +113,10 @@ index 156586c157..97cf958685 100644
  
  DOCUMENT_USER_DATA_KEY_IMPL(DeclarativePerformanceObserver);
 diff --git a/content/browser/devtools/protocol/network_handler.cc b/content/browser/devtools/protocol/network_handler.cc
-index ce934ba394..a73c1d856e 100644
+index 51fec1d94a..ecc76b8d83 100644
 --- a/content/browser/devtools/protocol/network_handler.cc
 +++ b/content/browser/devtools/protocol/network_handler.cc
-@@ -1490,6 +1490,7 @@ String BuildReportStatus(const net::ReportingReport::Status status) {
+@@ -1488,6 +1488,7 @@ String BuildReportStatus(const net::ReportingReport::Status status) {
    }
  }
  
@@ -124,7 +124,7 @@ index ce934ba394..a73c1d856e 100644
  std::vector<GURL> ComputeReportingURLs(RenderFrameHostImpl* frame_host) {
    std::vector<GURL> urls;
    frame_host->ForEachRenderFrameHostImplWithAction(
-@@ -1503,6 +1504,7 @@ std::vector<GURL> ComputeReportingURLs(RenderFrameHostImpl* frame_host) {
+@@ -1501,6 +1502,7 @@ std::vector<GURL> ComputeReportingURLs(RenderFrameHostImpl* frame_host) {
        });
    return urls;
  }
@@ -199,10 +199,10 @@ index f0ff2981d4..c0bd4f3ae7 100644
  
    const ChildProcessId render_process_id_;
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index 11eb261a67..fbc3875616 100644
+index e1e301c646..cdb7b23859 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
-@@ -17242,12 +17242,6 @@ void RenderFrameHostImpl::MaybeGenerateCrashReport(
+@@ -17940,12 +17940,6 @@ void RenderFrameHostImpl::MaybeGenerateCrashReport(
        }
      }
    }
@@ -216,7 +216,7 @@ index 11eb261a67..fbc3875616 100644
  
  base::DictValue RenderFrameHostImpl::ReadCrashReportAPIBody() {
 diff --git a/content/browser/security/coop/cross_origin_opener_policy_reporter.cc b/content/browser/security/coop/cross_origin_opener_policy_reporter.cc
-index 8a12136485..db70aee407 100644
+index 481097536f..68c8e905fa 100644
 --- a/content/browser/security/coop/cross_origin_opener_policy_reporter.cc
 +++ b/content/browser/security/coop/cross_origin_opener_policy_reporter.cc
 @@ -18,25 +18,17 @@
@@ -262,7 +262,7 @@ index 8a12136485..db70aee407 100644
  
  FrameTreeNode* TopLevelOpener(FrameTreeNode* frame) {
    FrameTreeNode* opener =
-@@ -233,6 +227,7 @@ void CrossOriginOpenerPolicyReporter::QueueAccessReport(
+@@ -229,6 +223,7 @@ void CrossOriginOpenerPolicyReporter::QueueAccessReport(
      network::mojom::SourceLocationPtr source_location,
      const std::string& reported_window_url,
      const std::string& initial_popup_url) const {
@@ -270,7 +270,7 @@ index 8a12136485..db70aee407 100644
    // Cross-Origin-Opener-Policy-Report-Only is not required to provide
    // endpoints.
    if (!coop_.report_only_reporting_endpoint)
-@@ -281,12 +276,14 @@ void CrossOriginOpenerPolicyReporter::QueueAccessReport(
+@@ -277,12 +272,14 @@ void CrossOriginOpenerPolicyReporter::QueueAccessReport(
    storage_partition_->GetNetworkContext()->QueueReport(
        "coop", endpoint, context_url_, reporting_source_,
        network_anonymization_key_, std::move(body));
@@ -285,7 +285,7 @@ index 8a12136485..db70aee407 100644
    body.Set(kDisposition,
             is_report_only ? kDispositionReporting : kDispositionEnforce);
    body.Set(kEffectivePolicy,
-@@ -294,6 +291,7 @@ void CrossOriginOpenerPolicyReporter::QueueNavigationReport(
+@@ -290,6 +287,7 @@ void CrossOriginOpenerPolicyReporter::QueueNavigationReport(
    storage_partition_->GetNetworkContext()->QueueReport(
        "coop", endpoint, context_url_, reporting_source_,
        network_anonymization_key_, std::move(body));
@@ -294,7 +294,7 @@ index 8a12136485..db70aee407 100644
  
  }  // namespace content
 diff --git a/content/browser/security/dip/document_isolation_policy_reporter.cc b/content/browser/security/dip/document_isolation_policy_reporter.cc
-index 8b3d2987af..7dd3eec916 100644
+index 21f2d6ba40..6a2327d1a8 100644
 --- a/content/browser/security/dip/document_isolation_policy_reporter.cc
 +++ b/content/browser/security/dip/document_isolation_policy_reporter.cc
 @@ -7,6 +7,7 @@
@@ -305,7 +305,7 @@ index 8b3d2987af..7dd3eec916 100644
  #include "content/public/browser/storage_partition.h"
  #include "services/network/public/cpp/request_destination.h"
  #include "services/network/public/cpp/url_util.h"
-@@ -88,11 +89,13 @@ void DocumentIsolationPolicyReporter::QueueAndNotify(
+@@ -93,11 +94,13 @@ void DocumentIsolationPolicyReporter::QueueAndNotify(
      }
      body_to_pass.Set("disposition", disposition);
  
@@ -339,7 +339,7 @@ index 8972f669e8..7e5c3184ed 100644
  
  }  // namespace
 diff --git a/content/public/common/content_switch_dependent_feature_overrides.cc b/content/public/common/content_switch_dependent_feature_overrides.cc
-index fd5ad02d62..603ef7bdd4 100644
+index 6ace4cbc5e..418f174522 100644
 --- a/content/public/common/content_switch_dependent_feature_overrides.cc
 +++ b/content/public/common/content_switch_dependent_feature_overrides.cc
 @@ -8,6 +8,7 @@
@@ -359,10 +359,10 @@ index 0000000000..2951f3d90e
 +SET_CROMITE_FEATURE_DISABLED(kNetworkErrorLogging);
 +SET_CROMITE_FEATURE_DISABLED(kReporting);
 diff --git a/net/reporting/reporting_header_parser.cc b/net/reporting/reporting_header_parser.cc
-index 3bc8f7bfe3..a42f7728d7 100644
+index c1dbfeb9e4..691d4d47bd 100644
 --- a/net/reporting/reporting_header_parser.cc
 +++ b/net/reporting/reporting_header_parser.cc
-@@ -347,6 +347,7 @@ void ReportingHeaderParser::ProcessParsedReportingEndpointsHeader(
+@@ -328,6 +328,7 @@ void ReportingHeaderParser::ProcessParsedReportingEndpointsHeader(
      const NetworkAnonymizationKey& network_anonymization_key,
      const url::Origin& origin,
      base::flat_map<std::string, std::string> header) {
@@ -388,10 +388,10 @@ index 4683751ce9..d9e3f40c4a 100644
      context_->cache()->AddReport(
          reporting_source, network_anonymization_key, sanitized_url, user_agent,
 diff --git a/services/network/network_context.h b/services/network/network_context.h
-index c2525a0ded..d07161f627 100644
+index 3b9f6050b8..deb50c837c 100644
 --- a/services/network/network_context.h
 +++ b/services/network/network_context.h
-@@ -543,14 +543,14 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
+@@ -572,14 +572,14 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
        const GURL& url,
        const std::optional<base::UnguessableToken>& reporting_source,
        const net::NetworkAnonymizationKey& network_anonymization_key,
@@ -422,22 +422,22 @@ index 25796f03f6..e00a2aaeee 100644
            headers->GetNormalizedHeader("Reporting-Endpoints")) {
      parsed_headers->reporting_endpoints =
 diff --git a/services/network/public/mojom/BUILD.gn b/services/network/public/mojom/BUILD.gn
-index 79817b8276..dff740a012 100644
+index ead4a4e977..bfcc26b3b9 100644
 --- a/services/network/public/mojom/BUILD.gn
 +++ b/services/network/public/mojom/BUILD.gn
-@@ -2042,7 +2042,6 @@ mojom("mojom") {
-     export_define_blink = "BLINK_PLATFORM_IMPLEMENTATION=1"
-     export_header_blink = "third_party/blink/public/platform/web_common.h"
-     if (enable_reporting) {
--      enabled_features += [ "enable_reporting" ]
-     }
+@@ -2049,7 +2049,6 @@ mojom("mojom") {
    }
  
+   if (enable_reporting) {
+-    enabled_features += [ "enable_reporting" ]
+   }
+ 
+   if (is_linux) {
 diff --git a/services/network/public/mojom/network_context.mojom b/services/network/public/mojom/network_context.mojom
-index ba22365134..9085c1b5e9 100644
+index 13555304ff..59a5258709 100644
 --- a/services/network/public/mojom/network_context.mojom
 +++ b/services/network/public/mojom/network_context.mojom
-@@ -1403,6 +1403,7 @@ interface NetworkContext {
+@@ -1413,6 +1413,7 @@ interface NetworkContext {
    // provided `network_anonymization_key`.
    //
    // Spec: https://w3c.github.io/reporting/#concept-reports
@@ -445,7 +445,7 @@ index ba22365134..9085c1b5e9 100644
    QueueReport(string type,
                string group,
                url.mojom.Url url,
-@@ -1410,6 +1411,7 @@ interface NetworkContext {
+@@ -1420,6 +1421,7 @@ interface NetworkContext {
                NetworkAnonymizationKey network_anonymization_key,
                mojo_base.mojom.DictionaryValue body);
  
@@ -453,7 +453,7 @@ index ba22365134..9085c1b5e9 100644
    QueueEnterpriseReport(string type,
                          string group,
                          url.mojom.Url url,
-@@ -1420,6 +1422,7 @@ interface NetworkContext {
+@@ -1430,6 +1432,7 @@ interface NetworkContext {
    // Note that this queued report will never be delivered if no reporting
    // endpoint matching is registered for with the provided
    // `network_anonymization_key`.
@@ -462,7 +462,7 @@ index ba22365134..9085c1b5e9 100644
                              NetworkAnonymizationKey network_anonymization_key);
  
 diff --git a/third_party/blink/renderer/core/frame/csp/content_security_policy.cc b/third_party/blink/renderer/core/frame/csp/content_security_policy.cc
-index 241f7a99d2..56d8d16039 100644
+index 2cbcdc690d..668f216041 100644
 --- a/third_party/blink/renderer/core/frame/csp/content_security_policy.cc
 +++ b/third_party/blink/renderer/core/frame/csp/content_security_policy.cc
 @@ -31,6 +31,7 @@
@@ -473,7 +473,7 @@ index 241f7a99d2..56d8d16039 100644
  #include "base/debug/dump_without_crashing.h"
  #include "base/feature_list.h"
  #include "base/metrics/histogram_functions.h"
-@@ -1426,6 +1427,7 @@ void ContentSecurityPolicy::ReportViolation(
+@@ -1466,6 +1467,7 @@ void ContentSecurityPolicy::LogToConsoleAndReportViolation(
        !ShouldBypassContentSecurityPolicy(relevant_delegate->Url())) {
      return;
    }
@@ -481,7 +481,7 @@ index 241f7a99d2..56d8d16039 100644
    PostViolationReport(violation_data, context_frame, report_endpoints,
                        use_reporting_api);
  
-@@ -1433,6 +1435,7 @@ void ContentSecurityPolicy::ReportViolation(
+@@ -1473,6 +1475,7 @@ void ContentSecurityPolicy::LogToConsoleAndReportViolation(
    // `context_frame` (i.e. we're not processing 'frame-ancestors').
    if (delegate_ && !context_frame)
      delegate_->DispatchViolationEvent(*violation_data, element);
@@ -490,7 +490,7 @@ index 241f7a99d2..56d8d16039 100644
    AuditsIssue audits_issue = AuditsIssue::CreateContentSecurityPolicyIssue(
        *violation_data, header_type == ContentSecurityPolicyType::kReport,
 diff --git a/third_party/blink/renderer/core/frame/local_frame.cc b/third_party/blink/renderer/core/frame/local_frame.cc
-index 2b3f3b004c..87d8658811 100644
+index bb610e56e5..59b159a7cb 100644
 --- a/third_party/blink/renderer/core/frame/local_frame.cc
 +++ b/third_party/blink/renderer/core/frame/local_frame.cc
 @@ -52,6 +52,7 @@
@@ -501,7 +501,7 @@ index 2b3f3b004c..87d8658811 100644
  #include "services/network/public/cpp/features.h"
  #include "services/network/public/mojom/content_security_policy.mojom-blink.h"
  #include "services/network/public/mojom/source_location.mojom-blink.h"
-@@ -3040,9 +3041,11 @@ DocumentResourceCoordinator* LocalFrame::GetDocumentResourceCoordinator() {
+@@ -3036,9 +3037,11 @@ DocumentResourceCoordinator* LocalFrame::GetDocumentResourceCoordinator() {
    return CHECK_DEREF(GetDocument()).GetResourceCoordinator();
  }
  
@@ -514,7 +514,7 @@ index 2b3f3b004c..87d8658811 100644
  mojom::blink::DevicePostureProvider* LocalFrame::GetDevicePostureProvider() {
    return mojo_handler_->DevicePostureProvider();
 diff --git a/third_party/blink/renderer/core/frame/local_frame.h b/third_party/blink/renderer/core/frame/local_frame.h
-index 68130b23d9..fc1bb89344 100644
+index e0244fb02f..4467166cd4 100644
 --- a/third_party/blink/renderer/core/frame/local_frame.h
 +++ b/third_party/blink/renderer/core/frame/local_frame.h
 @@ -40,6 +40,7 @@
@@ -525,7 +525,7 @@ index 68130b23d9..fc1bb89344 100644
  #include "net/storage_access_api/status.h"
  #include "services/metrics/public/cpp/ukm_source_id.h"
  #include "services/network/public/mojom/fetch_api.mojom-blink-forward.h"
-@@ -695,7 +696,9 @@ class CORE_EXPORT LocalFrame final
+@@ -698,7 +699,9 @@ class CORE_EXPORT LocalFrame final
      return client_hints_preferences_;
    }
  

@@ -1,0 +1,22 @@
+Dawn takes the system's Vulkan by Android's name, libvulkan.so, where the libc is Android's
+(__ANDROID__): Chromium's Linux code built for it is not Dawn's "Android", so Dawn asked for
+libvulkan.so.1, which Android has not got, and found no adapter -- WebGPU on the Beam Pro said it
+was on and gave none (159.0.8154.58, 2026-12-09).
+
+diff --git a/third_party/dawn/src/dawn/native/vulkan/BackendVk.cpp b/third_party/dawn/src/dawn/native/vulkan/BackendVk.cpp
+index f55dc878f..60f75eee1 100644
+--- a/third_party/dawn/src/dawn/native/vulkan/BackendVk.cpp
++++ b/third_party/dawn/src/dawn/native/vulkan/BackendVk.cpp
+@@ -58,7 +58,11 @@ constexpr char kSwiftshaderLibName[] = "libvk_swiftshader.dylib";
+ #endif
+ 
+ #if DAWN_PLATFORM_IS(LINUX)
+-#if DAWN_PLATFORM_IS(ANDROID)
++// Spatiand: Chromium's Linux code built for Android's libc is not Dawn's
++// "Android", but the system's Vulkan is Android's all the same, under its name
++// there. With the other name no adapter was found: WebGPU on the Beam Pro said
++// it was on and gave none (159.0.8154.58, 2026-12-09).
++#if DAWN_PLATFORM_IS(ANDROID) || defined(__ANDROID__)
+ constexpr char kVulkanLibName[] = "libvulkan.so";
+ #else
+ constexpr char kVulkanLibName[] = "libvulkan.so.1";

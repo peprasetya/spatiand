@@ -11,10 +11,10 @@ FILE:Remove-auth-header-upon-cross-origin-redirect.patch
  2 files changed, 7 insertions(+)
 
 diff --git a/third_party/blink/renderer/platform/loader/fetch/resource_loader.cc b/third_party/blink/renderer/platform/loader/fetch/resource_loader.cc
-index e725681416..5e2eea9c59 100644
+index 239c797930..0e15fc412d 100644
 --- a/third_party/blink/renderer/platform/loader/fetch/resource_loader.cc
 +++ b/third_party/blink/renderer/platform/loader/fetch/resource_loader.cc
-@@ -536,6 +536,9 @@ bool ResourceLoader::WillFollowRedirect(
+@@ -557,6 +557,9 @@ bool ResourceLoader::WillFollowRedirect(
                                       new_url)) {
      fetcher_->GetUseCounter().CountUse(
          mojom::WebFeature::kAuthorizationCrossOrigin);
@@ -25,10 +25,10 @@ index e725681416..5e2eea9c59 100644
  
    // TODO(https://crbug.com/471397, https://crbug.com/1406737): Reconsider
 diff --git a/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context.cc b/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context.cc
-index 0bac72cb7e..8530c40352 100644
+index a4fb749f57..988cbbb5ea 100644
 --- a/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context.cc
 +++ b/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context.cc
-@@ -200,6 +200,10 @@ void SyncLoadContext::FollowRedirect(std::vector<std::string> removed_headers,
+@@ -211,6 +211,10 @@ void SyncLoadContext::FollowRedirect(std::vector<std::string> removed_headers,
      return;
    }
  
@@ -36,6 +36,6 @@ index 0bac72cb7e..8530c40352 100644
 +    removed_headers.push_back(net::HttpRequestHeaders::kAuthorization);
 +  }
 +
-   response_->redirect_info = net::RedirectInfo();
+   response_->redirect_info.reset();
    *context_for_redirect_ = nullptr;
    std::move(follow_redirect_callback_)

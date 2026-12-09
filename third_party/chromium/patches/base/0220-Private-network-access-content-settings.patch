@@ -23,10 +23,10 @@ FILE:Private-network-access-content-settings.patch
  create mode 100644 cromite_flags/services/network/public/cpp/features_cc/Private-network-access-content-settings.inc
 
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index 521d5076bf..e819bcd2dc 100644
+index 320dd18dbd..d76a047512 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -4210,6 +4210,31 @@ bool ShouldPromptOnMultipleMatchingCertificates(const Profile* profile) {
+@@ -4240,6 +4240,31 @@ bool ShouldPromptOnMultipleMatchingCertificates(const Profile* profile) {
    return false;
  }
  
@@ -58,7 +58,7 @@ index 521d5076bf..e819bcd2dc 100644
  }  // namespace
  
  base::OnceClosure ChromeContentBrowserClient::SelectClientCertificate(
-@@ -8343,12 +8368,17 @@ content::ContentBrowserClient::LocalNetworkAccessRequestPolicyOverride
+@@ -8524,12 +8549,17 @@ content::ContentBrowserClient::LocalNetworkAccessRequestPolicyOverride
  ChromeContentBrowserClient::ShouldOverrideLocalNetworkAccessRequestPolicy(
      content::BrowserContext* browser_context,
      const url::Origin& origin) {
@@ -144,10 +144,10 @@ index 0000000000..2ce46008d1
 +  // See also: https://wicg.github.io/cors-rfc1918
 +  INSECURE_PRIVATE_NETWORK,
 diff --git a/content/browser/renderer_host/local_network_access_util.cc b/content/browser/renderer_host/local_network_access_util.cc
-index ec46534489..b0a7171a0e 100644
+index 185fe49af6..a8700c9372 100644
 --- a/content/browser/renderer_host/local_network_access_util.cc
 +++ b/content/browser/renderer_host/local_network_access_util.cc
-@@ -121,13 +121,13 @@ Policy DerivePolicyForNonSecureContext(
+@@ -125,13 +125,13 @@ Policy DerivePolicyForNonSecureContext(
        // Requests from the `unknown` address space are controlled separately
        // because it is unclear why they happen in the first place. The goal is
        // to reduce instances of this happening before enabling this feature.
@@ -163,7 +163,7 @@ index ec46534489..b0a7171a0e 100644
      case AddressSpace::kPublic:
      case AddressSpace::kLoopback:
        // Private network requests from non secure contexts are blocked if the
-@@ -137,7 +137,7 @@ Policy DerivePolicyForNonSecureContext(
+@@ -141,7 +141,7 @@ Policy DerivePolicyForNonSecureContext(
        // has no effect. Indeed, requests initiated from the local address space
        // are never considered private network requests - they cannot target
        // more-private address spaces.
@@ -181,10 +181,10 @@ index 0000000000..1eb8b66b49
 +SET_CROMITE_FEATURE_ENABLED(kLocalNetworkAccessChecks);
 +SET_CROMITE_FEATURE_ENABLED(kLocalNetworkAccessChecksWebRTC);
 diff --git a/services/network/public/cpp/features.cc b/services/network/public/cpp/features.cc
-index 7694362310..b94672b020 100644
+index 3031712942..5c0a82b0ba 100644
 --- a/services/network/public/cpp/features.cc
 +++ b/services/network/public/cpp/features.cc
-@@ -227,7 +227,7 @@ BASE_FEATURE_PARAM(bool,
+@@ -214,7 +214,7 @@ BASE_FEATURE_PARAM(bool,
                     kLocalNetworkAccessChecksWarn,
                     &kLocalNetworkAccessChecks,
                     /*name=*/"LocalNetworkAccessChecksWarn",

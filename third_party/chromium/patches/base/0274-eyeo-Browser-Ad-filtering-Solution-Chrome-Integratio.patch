@@ -10,7 +10,7 @@ Pre-requisites: eyeo Browser Ad filtering Solution: Base Module
 FILE:eyeo-133.0.6943.49-chrome_integration.patch
 ---
  chrome/app/chrome_main_delegate.cc            |  7 ++++-
- chrome/browser/BUILD.gn                       |  7 +++++
+ chrome/browser/BUILD.gn                       |  6 ++++
  chrome/browser/adblock/README.md              |  3 ++
  .../adblock_chrome_content_browser_client.cc  | 27 ++++++++++++++++
  .../adblock_chrome_content_browser_client.h   | 31 +++++++++++++++++++
@@ -21,16 +21,16 @@ FILE:eyeo-133.0.6943.49-chrome_integration.patch
  chrome/browser/resources/BUILD.gn             |  5 +++
  chrome/browser/ui/BUILD.gn                    |  3 ++
  chrome/browser/ui/prefs/pref_watcher.cc       | 13 ++++++++
- chrome/browser/ui/tab_helpers.cc              | 12 +++++++
+ chrome/browser/ui/tabs/tab_features.cc        | 16 ++++++++++
  chrome/chrome_paks.gni                        |  5 +++
  chrome/common/BUILD.gn                        |  3 ++
- 15 files changed, 160 insertions(+), 1 deletion(-)
+ 15 files changed, 163 insertions(+), 1 deletion(-)
  create mode 100644 chrome/browser/adblock/README.md
  create mode 100644 chrome/browser/adblock/adblock_chrome_content_browser_client.cc
  create mode 100644 chrome/browser/adblock/adblock_chrome_content_browser_client.h
 
 diff --git a/chrome/app/chrome_main_delegate.cc b/chrome/app/chrome_main_delegate.cc
-index 0ca4f22bed..0492b797e0 100644
+index c690d66c72..73bac3a162 100644
 --- a/chrome/app/chrome_main_delegate.cc
 +++ b/chrome/app/chrome_main_delegate.cc
 @@ -1,6 +1,10 @@
@@ -52,7 +52,7 @@ index 0ca4f22bed..0492b797e0 100644
  #include "chrome/common/buildflags.h"
  #include "chrome/common/channel_info.h"
  #include "chrome/common/chrome_constants.h"
-@@ -1898,7 +1903,7 @@ content::ContentBrowserClient*
+@@ -1931,7 +1936,7 @@ content::ContentBrowserClient*
  ChromeMainDelegate::CreateContentBrowserClient() {
  #if !defined(BUILDING_CHROME_RENDERER)
    chrome_content_browser_client_ =
@@ -62,7 +62,7 @@ index 0ca4f22bed..0492b797e0 100644
    // Android does this in `ChromeMainDelegateAndroid::PreSandboxStartup`.
    CHECK(sampling_profiler_);
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 34b9bf448d..04d78bac9e 100644
+index f693bc54d8..d229649c0b 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
 @@ -1,6 +1,9 @@
@@ -75,7 +75,7 @@ index 34b9bf448d..04d78bac9e 100644
  
  import("//base/allocator/allocator.gni")
  import("//build/buildflag_header.gni")
-@@ -999,6 +1002,8 @@ source_set("process_singleton_internal") {
+@@ -996,6 +999,8 @@ source_set("process_singleton_internal") {
  source_set("core") {
    sources = [
      "about_flags.cc",
@@ -84,22 +84,14 @@ index 34b9bf448d..04d78bac9e 100644
      "after_startup_task_utils.cc",
      "browser_about_handler.cc",
      "browser_process_impl.cc",
-@@ -2600,6 +2605,7 @@ source_set("browser") {
-     "//chrome/browser/visited_url_ranking:impl",
-     "//chrome/browser/vr",
-     "//chrome/browser/vr:impl",
+@@ -2698,6 +2703,7 @@ source_set("browser") {
+     "//components/autofill/core/common:credit_card_number_validation",
+     "//components/breadcrumbs/core:status",
+     "//components/captive_portal/content",
 +    "//components/adblock/content:browser",
      "//components/certificate_transparency",
      "//components/certificate_transparency:proto",
-     "//components/collaboration/internal",
-@@ -5327,6 +5333,7 @@ group("browser_public_dependencies") {
-     "//chrome/common/compose:mojo_bindings",
-     "//chrome/services/file_util/public/mojom",
-     "//components/account_id",
-+    "//components/adblock/content:browser",
-     "//components/autofill/content/browser",
-     "//components/autofill/core/browser",
-     "//components/compose/core/browser:mojo_bindings",
+     "//components/client_hints/browser",
 diff --git a/chrome/browser/adblock/README.md b/chrome/browser/adblock/README.md
 new file mode 100644
 index 0000000000..d096ec3e2d
@@ -180,7 +172,7 @@ index 0000000000..a93a0ffa98
 +
 +#endif  // CHROME_BROWSER_ADBLOCK_ADBLOCK_CHROME_CONTENT_BROWSER_CLIENT_H_
 diff --git a/chrome/browser/chrome_browser_main.cc b/chrome/browser/chrome_browser_main.cc
-index b1127d38e3..6dcbe8c190 100644
+index bca3160556..3b4b01ad28 100644
 --- a/chrome/browser/chrome_browser_main.cc
 +++ b/chrome/browser/chrome_browser_main.cc
 @@ -1,6 +1,10 @@
@@ -194,7 +186,7 @@ index b1127d38e3..6dcbe8c190 100644
  
  #include "chrome/browser/chrome_browser_main.h"
  
-@@ -93,6 +97,7 @@
+@@ -94,6 +98,7 @@
  #include "chrome/common/profiler/thread_profiler_configuration.h"
  #include "chrome/grit/branded_strings.h"
  #include "chrome/installer/util/google_update_settings.h"
@@ -202,7 +194,7 @@ index b1127d38e3..6dcbe8c190 100644
  #include "components/color/color_mixers.h"
  #include "components/device_event_log/device_event_log.h"
  #include "components/embedder_support/origin_trials/component_updater_utils.h"
-@@ -1903,8 +1908,11 @@ int ChromeBrowserMainParts::PreMainMessageLoopRunImpl() {
+@@ -1938,8 +1943,11 @@ int ChromeBrowserMainParts::PreMainMessageLoopRunImpl() {
    // Register WebUI configs before profile creation, so that profile-level
    // prewarming has access to registered WebUI data sources. Also login manager
    // on CrOS is called inside `PostProfileInit()`.
@@ -215,7 +207,7 @@ index b1127d38e3..6dcbe8c190 100644
    RegisterChromeUntrustedWebUIConfigs();
  
 diff --git a/chrome/browser/preferences/BUILD.gn b/chrome/browser/preferences/BUILD.gn
-index 785dd414fb..c06504600d 100644
+index 94a47597a5..990ae88ffd 100644
 --- a/chrome/browser/preferences/BUILD.gn
 +++ b/chrome/browser/preferences/BUILD.gn
 @@ -1,6 +1,9 @@
@@ -228,8 +220,8 @@ index 785dd414fb..c06504600d 100644
  
  import("//build/config/android/rules.gni")
  import("//third_party/jni_zero/jni_zero.gni")
-@@ -54,6 +57,7 @@ java_cpp_strings("java_pref_names_srcjar") {
-     "//chrome/browser/new_tab_page/prefs/ntp_pref_names.h",
+@@ -55,6 +58,7 @@ java_cpp_strings("java_pref_names_srcjar") {
+     "//chrome/browser/ttc/core/prefs.h",
      "//chrome/browser/ui/safety_hub/safety_hub_prefs.h",
      "//chrome/common/pref_names.h",
 +    "//components/adblock/core/common/adblock_prefs.cc",
@@ -237,7 +229,7 @@ index 785dd414fb..c06504600d 100644
      "//components/bookmarks/common/bookmark_pref_names.h",
      "//components/commerce/core/pref_names.h",
 diff --git a/chrome/browser/prefs/chrome_pref_service_factory.cc b/chrome/browser/prefs/chrome_pref_service_factory.cc
-index 3c4ee9442d..35eeab2d5f 100644
+index 49b3aa0da9..7a9ea57b74 100644
 --- a/chrome/browser/prefs/chrome_pref_service_factory.cc
 +++ b/chrome/browser/prefs/chrome_pref_service_factory.cc
 @@ -1,6 +1,10 @@
@@ -259,10 +251,10 @@ index 3c4ee9442d..35eeab2d5f 100644
  #include "components/component_updater/pref_names.h"
  #include "components/policy/core/browser/configuration_policy_pref_store.h"
  #include "components/pref_registry/pref_registry_syncable.h"
-@@ -196,6 +201,12 @@ const auto kTrackedPrefs = std::to_array<prefs::TrackedPreferenceMetadata>({
+@@ -226,6 +231,12 @@ const auto kTrackedPrefs = std::to_array<prefs::TrackedPreferenceMetadata>({
+     {45, "profile.default_content_setting_values.file_system_write_guard",
       EnforcementLevel::ENFORCE_ON_LOAD, PrefTrackingStrategy::ATOMIC,
       ValueType::IMPERSONAL},
- #endif
 +    {100, adblock::common::prefs::kSubscriptionSignatures,
 +     EnforcementLevel::ENFORCE_ON_LOAD, PrefTrackingStrategy::SPLIT,
 +     ValueType::IMPERSONAL},
@@ -273,7 +265,7 @@ index 3c4ee9442d..35eeab2d5f 100644
      // See note at top, new items added here also need to be added to
      // histograms.xml's TrackedPreference enum.
 diff --git a/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc b/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc
-index c3c4d89fd2..550df9671c 100644
+index bf037c226a..857f44ff80 100644
 --- a/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc
 +++ b/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc
 @@ -1,6 +1,10 @@
@@ -287,7 +279,7 @@ index c3c4d89fd2..550df9671c 100644
  
  #include "chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.h"
  
-@@ -299,6 +303,15 @@
+@@ -298,6 +302,15 @@
  #include "chrome/browser/webid/federated_identity_permission_context_factory.h"
  #include "chrome/common/buildflags.h"
  #include "chrome/common/chrome_features.h"
@@ -303,7 +295,7 @@ index c3c4d89fd2..550df9671c 100644
  #include "components/autofill/content/browser/autofill_log_router_factory.h"
  #include "components/breadcrumbs/core/breadcrumbs_status.h"
  #include "components/captive_portal/core/buildflags.h"
-@@ -1036,6 +1049,15 @@ void ChromeBrowserMainExtraPartsProfiles::
+@@ -1044,6 +1057,15 @@ void ChromeBrowserMainExtraPartsProfiles::
    FederatedIdentityApiPermissionContextFactory::GetInstance();
    FederatedIdentityAutoReauthnPermissionContextFactory::GetInstance();
    FederatedIdentityPermissionContextFactory::GetInstance();
@@ -320,7 +312,7 @@ index c3c4d89fd2..550df9671c 100644
    feed::FeedServiceFactory::GetInstance();
  #endif
 diff --git a/chrome/browser/resources/BUILD.gn b/chrome/browser/resources/BUILD.gn
-index b0e80f7a4d..22ead749dc 100644
+index 51c10fac38..a7d3757daa 100644
 --- a/chrome/browser/resources/BUILD.gn
 +++ b/chrome/browser/resources/BUILD.gn
 @@ -1,6 +1,9 @@
@@ -333,7 +325,7 @@ index b0e80f7a4d..22ead749dc 100644
  
  import("//build/config/chrome_build.gni")
  import("//chrome/browser/buildflags.gni")
-@@ -437,6 +440,7 @@ group("dev_ui_resources") {
+@@ -443,6 +446,7 @@ group("dev_ui_resources") {
      "subresource_filter:resources",
      "suggest_internals:resources",
      "usb_internals:resources",
@@ -341,7 +333,7 @@ index b0e80f7a4d..22ead749dc 100644
      "//components/actor/core/internals/resources",
      "//components/autofill/core/browser/autofill_and_password_manager_internals:resources",
      "//components/commerce/core/internals/resources",
-@@ -530,6 +534,7 @@ repack("dev_ui_paks") {
+@@ -532,6 +536,7 @@ repack("dev_ui_paks") {
      "$root_gen_dir/chrome/subresource_filter_internals_resources.pak",
      "$root_gen_dir/chrome/suggest_internals_resources.pak",
      "$root_gen_dir/chrome/usb_internals_resources.pak",
@@ -350,7 +342,7 @@ index b0e80f7a4d..22ead749dc 100644
      "$root_gen_dir/components/autofill_and_password_manager_internals_resources.pak",
      "$root_gen_dir/components/commerce_internals_resources.pak",
 diff --git a/chrome/browser/ui/BUILD.gn b/chrome/browser/ui/BUILD.gn
-index a1b3ac5a15..d7183a1924 100644
+index bab01cadf0..06d6744dcc 100644
 --- a/chrome/browser/ui/BUILD.gn
 +++ b/chrome/browser/ui/BUILD.gn
 @@ -1,6 +1,9 @@
@@ -364,7 +356,7 @@ index a1b3ac5a15..d7183a1924 100644
  import("//build/config/buildflags_paint_preview.gni")
  import("//build/config/chrome_build.gni")
 diff --git a/chrome/browser/ui/prefs/pref_watcher.cc b/chrome/browser/ui/prefs/pref_watcher.cc
-index 6f0d75db4a..3de4c7e6a0 100644
+index 68794adcd0..06fbbb0504 100644
 --- a/chrome/browser/ui/prefs/pref_watcher.cc
 +++ b/chrome/browser/ui/prefs/pref_watcher.cc
 @@ -1,6 +1,10 @@
@@ -401,45 +393,49 @@ index 6f0d75db4a..3de4c7e6a0 100644
  };
  
  }  // namespace
-diff --git a/chrome/browser/ui/tab_helpers.cc b/chrome/browser/ui/tab_helpers.cc
-index 9725e8f2f9..4c3b87ffb5 100644
---- a/chrome/browser/ui/tab_helpers.cc
-+++ b/chrome/browser/ui/tab_helpers.cc
-@@ -1,6 +1,10 @@
- // Copyright 2014 The Chromium Authors
- // Use of this source code is governed by a BSD-style license that can be
- // found in the LICENSE file.
-+//
-+// This source code is a part of eyeo Chromium SDK.
-+// Use of this source code is governed by the GPLv3 that can be found in the
-+// components/adblock/LICENSE file.
- 
- #include "chrome/browser/ui/tab_helpers.h"
- 
-@@ -30,6 +34,8 @@
- #include "chrome/common/buildflags.h"
- #include "chrome/common/chrome_features.h"
- #include "chrome/common/chrome_switches.h"
+diff --git a/chrome/browser/ui/tabs/tab_features.cc b/chrome/browser/ui/tabs/tab_features.cc
+index 6bc254bb30..85ca2ef987 100644
+--- a/chrome/browser/ui/tabs/tab_features.cc
++++ b/chrome/browser/ui/tabs/tab_features.cc
+@@ -200,6 +200,8 @@
+ #include "chrome/browser/ui/web_applications/pwa_install_page_action.h"
+ #include "chrome/browser/ui/webui/webui_embedding_context.h"
+ #include "chrome/browser/ui/webui_browser/webui_browser.h"
 +#include "components/adblock/content/browser/adblock_webcontents_observer.h"
 +#include "components/adblock/content/browser/factories/embedding_utils.h"
- #include "components/dom_distiller/core/dom_distiller_features.h"
- #include "components/enterprise/buildflags/buildflags.h"
- #include "components/infobars/content/content_infobar_manager.h"
-@@ -101,6 +107,12 @@ void TabHelpers::AttachTabHelpers(WebContents* web_contents,
-       Profile::FromBrowserContext(web_contents->GetBrowserContext());
+ #include "components/autofill/content/browser/content_autofill_client.h"
+ #include "components/autofill/core/common/autofill_payments_features.h"
+ #include "components/contextual_tasks/public/features.h"
+@@ -448,6 +450,13 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
+   LastTabStandingTrackerTabHelper::CreateForWebContents(tab.GetContents());
+   ChromePasswordManagerClient::CreateForWebContents(tab.GetContents());
  
-   // --- Section 1: Common tab helpers ---
++  {
++    auto* original_profile = profile->GetOriginalProfile();
++    adblock::EnsureBackgroundServicesStarted(original_profile);
++    adblock::RegisterAdblockWebContentObserver<
++        adblock::AdblockWebContentObserver>(tab.GetContents(), original_profile);
++  }
 +
-+  auto* original_profile = profile->GetOriginalProfile();
-+  adblock::EnsureBackgroundServicesStarted(original_profile);
-+  adblock::RegisterAdblockWebContentObserver<
-+      adblock::AdblockWebContentObserver>(web_contents, original_profile);
+   CreateSubresourceFilterWebContentsHelper(tab.GetContents());
+ 
+   ChromeTranslateClient::CreateForWebContents(tab.GetContents());
+@@ -1534,6 +1543,13 @@ void TabFeatures::WillDiscardContents(tabs::TabInterface* tab,
+   LastTabStandingTrackerTabHelper::CreateForWebContents(new_contents);
+   ChromePasswordManagerClient::CreateForWebContents(new_contents);
+ 
++  {
++    auto* original_profile = profile->GetOriginalProfile();
++    adblock::EnsureBackgroundServicesStarted(original_profile);
++    adblock::RegisterAdblockWebContentObserver<
++        adblock::AdblockWebContentObserver>(new_contents, original_profile);
++  }
 +
-   // AutofillClientProvider initializes ContentAutofillClient for web_contents,
-   // which is gated by enable_browser_autofill.
-   if (enable_browser_autofill) {
+   CreateSubresourceFilterWebContentsHelper(new_contents);
+ 
+   ChromeTranslateClient::CreateForWebContents(new_contents);
 diff --git a/chrome/chrome_paks.gni b/chrome/chrome_paks.gni
-index 1ecc282a88..378a50efcb 100644
+index dbcb883edc..c51a0652ed 100644
 --- a/chrome/chrome_paks.gni
 +++ b/chrome/chrome_paks.gni
 @@ -1,6 +1,9 @@
@@ -452,7 +448,7 @@ index 1ecc282a88..378a50efcb 100644
  
  import("//ash/ambient/resources/resources.gni")
  import("//build/config/chrome_build.gni")
-@@ -130,6 +133,7 @@ template("chrome_extra_paks") {
+@@ -146,6 +149,7 @@ template("chrome_extra_paks") {
        "$root_gen_dir/chrome/glic_experimental_opt_in_resources.pak",
        "$root_gen_dir/chrome/glic_resources.pak",
        "$root_gen_dir/chrome/saved_tab_groups_unsupported_resources.pak",
@@ -460,7 +456,7 @@ index 1ecc282a88..378a50efcb 100644
        "$root_gen_dir/components/autofill/core/browser/geo/autofill_address_rewriter_resources.pak",
        "$root_gen_dir/components/autofill/core/browser/geo/autofill_alternative_state_name_map_resources.pak",
        "$root_gen_dir/components/chrome_urls_resources.pak",
-@@ -177,6 +181,7 @@ template("chrome_extra_paks") {
+@@ -193,6 +197,7 @@ template("chrome_extra_paks") {
        "//chrome/browser/glic/resources:browser_resources",
        "//chrome/browser/resources",
        "//chrome/common:resources",
@@ -469,7 +465,7 @@ index 1ecc282a88..378a50efcb 100644
        "//content:content_resources",
        "//content/browser/resources",
 diff --git a/chrome/common/BUILD.gn b/chrome/common/BUILD.gn
-index cb68f1cb0c..90ee1e0fe4 100644
+index 5558d793c0..db81990388 100644
 --- a/chrome/common/BUILD.gn
 +++ b/chrome/common/BUILD.gn
 @@ -1,6 +1,9 @@

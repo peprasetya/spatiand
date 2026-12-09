@@ -55,10 +55,10 @@ FILE:Chrome-web-store-protection.patch
  create mode 100644 cromite_flags/chrome/browser/about_flags_cc/Webstore-protection.inc
 
 diff --git a/chrome/app/extensions_strings.grdp b/chrome/app/extensions_strings.grdp
-index 93ef8c153e..f83c63e258 100644
+index ca3344d954..2cf41c5536 100644
 --- a/chrome/app/extensions_strings.grdp
 +++ b/chrome/app/extensions_strings.grdp
-@@ -79,6 +79,12 @@
+@@ -82,6 +82,12 @@
    <message name="IDS_EXTENSIONS_DISABLED_UNSUPPORTED_DEVELOPER_MODE_TOAST" desc="Text displayed in a toast popup message when extensions are disabled due to unsupported developer mode.">
      Developer Mode Off. Some extensions were disabled.
    </message>
@@ -72,7 +72,7 @@ index 93ef8c153e..f83c63e258 100644
      This extension is outdated and disabled by enterprise policy. It might become enabled automatically when a newer version is available.
    </message>
 diff --git a/chrome/browser/extensions/api/developer_private/developer_private_api.cc b/chrome/browser/extensions/api/developer_private/developer_private_api.cc
-index 023a3d09c8..16519c8a6c 100644
+index 4947930ac3..3221656fbe 100644
 --- a/chrome/browser/extensions/api/developer_private/developer_private_api.cc
 +++ b/chrome/browser/extensions/api/developer_private/developer_private_api.cc
 @@ -28,6 +28,12 @@
@@ -132,10 +132,10 @@ index 7a3dc30fd7..30066a1b14 100644
    static DeveloperPrivateAPI* Get(content::BrowserContext* context);
  
 diff --git a/chrome/browser/extensions/api/developer_private/developer_private_functions.cc b/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
-index d77921a19c..fbfad825b2 100644
+index 163b6cc69e..206f2b8290 100644
 --- a/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
 +++ b/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
-@@ -455,6 +455,7 @@ ExtensionFunction::ResponseAction DeveloperPrivateAutoUpdateFunction::Run() {
+@@ -454,6 +454,7 @@ ExtensionFunction::ResponseAction DeveloperPrivateAutoUpdateFunction::Run() {
      ExtensionUpdater::CheckParams params;
      params.fetch_priority = DownloadFetchPriority::kForeground;
      params.install_immediately = true;
@@ -143,7 +143,7 @@ index d77921a19c..fbfad825b2 100644
      params.callback =
          base::BindOnce(&DeveloperPrivateAutoUpdateFunction::OnComplete, this);
      updater->CheckNow(std::move(params));
-@@ -594,7 +595,7 @@ DeveloperPrivateUpdateProfileConfigurationFunction::Run() {
+@@ -595,7 +596,7 @@ DeveloperPrivateUpdateProfileConfigurationFunction::Run() {
    Profile* profile = Profile::FromBrowserContext(browser_context());
    CHECK(profile);
  
@@ -152,7 +152,7 @@ index d77921a19c..fbfad825b2 100644
      if (supervised_user::AreExtensionsPermissionsEnabled(profile)) {
        return RespondNow(Error(kCannotUpdateChildAccountProfileSettingsError));
      }
-@@ -613,6 +614,11 @@ DeveloperPrivateUpdateProfileConfigurationFunction::Run() {
+@@ -614,6 +615,11 @@ DeveloperPrivateUpdateProfileConfigurationFunction::Run() {
          ->MarkNoticeAsAcknowledgedGlobally();
    }
  
@@ -212,10 +212,10 @@ index e9a9cec0ae..8843b56096 100644
  
  bool CWSInfoServiceFactory::ServiceIsCreatedWithBrowserContext() const {
 diff --git a/chrome/browser/extensions/extension_management.cc b/chrome/browser/extensions/extension_management.cc
-index b15e80f839..ee455994ed 100644
+index 1245788078..980bae64df 100644
 --- a/chrome/browser/extensions/extension_management.cc
 +++ b/chrome/browser/extensions/extension_management.cc
-@@ -424,6 +424,7 @@ bool ExtensionManagement::IsAllowedManifestType(
+@@ -423,6 +423,7 @@ bool ExtensionManagement::IsAllowedManifestType(
  
  bool ExtensionManagement::IsAllowedByUnpublishedAvailabilityPolicy(
      const Extension* extension) {
@@ -238,10 +238,10 @@ index 5e61e9e45c..49d4b412e9 100644
    if (unpublished_only) {
      if (valid_cws_info && cws_info->unpublished_long_ago) {
 diff --git a/chrome/browser/extensions/extension_service.cc b/chrome/browser/extensions/extension_service.cc
-index 2d3c496c7c..775c32ae60 100644
+index 10fe5fdef1..3aa8f64736 100644
 --- a/chrome/browser/extensions/extension_service.cc
 +++ b/chrome/browser/extensions/extension_service.cc
-@@ -255,9 +255,6 @@ ExtensionService::ExtensionService(
+@@ -254,9 +254,6 @@ ExtensionService::ExtensionService(
    UpgradeDetector::GetInstance()->AddObserver(this);
  #endif
  
@@ -251,7 +251,7 @@ index 2d3c496c7c..775c32ae60 100644
    ExtensionManagementFactory::GetForBrowserContext(profile_)->AddObserver(this);
  
    if (auto* extension_install_policy_service =
-@@ -772,7 +769,7 @@ void ExtensionService::OnExtensionManagementSettingsChanged() {
+@@ -775,7 +772,7 @@ void ExtensionService::OnExtensionManagementSettingsChanged() {
    // unpublished extensions should not be enabled. This update allows
    // unpublished extensions to be disabled sooner rather than waiting till the
    // next regularly scheduled fetch.
@@ -566,18 +566,18 @@ index 598455a84e..c1e192fd24 100644
    ]
  }
 diff --git a/chrome/browser/ui/webui/extensions/extensions_ui.cc b/chrome/browser/ui/webui/extensions/extensions_ui.cc
-index 0513e23fd1..60ec82463e 100644
+index 94c66bc85e..f23ee16300 100644
 --- a/chrome/browser/ui/webui/extensions/extensions_ui.cc
 +++ b/chrome/browser/ui/webui/extensions/extensions_ui.cc
-@@ -16,6 +16,7 @@
- #include "base/values.h"
+@@ -19,6 +19,7 @@
  #include "build/build_config.h"
  #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/enterprise/isolated_mode/isolated_mode_settings_service_factory.h"
 +#include "chrome/browser/extensions/api/developer_private/developer_private_api.h"
  #include "chrome/browser/extensions/permissions_url_constants.h"
  #include "chrome/browser/profiles/profile.h"
  #include "chrome/browser/ui/ui_features.h"
-@@ -392,6 +393,8 @@ content::WebUIDataSource* CreateAndAddExtensionsSource(Profile* profile,
+@@ -398,6 +399,8 @@ content::WebUIDataSource* CreateAndAddExtensionsSource(Profile* profile,
        {"itemSuspiciousInstallLearnMore",
         IDS_EXTENSIONS_ADDED_WITHOUT_KNOWLEDGE_LEARN_MORE},
        {"toolbarDevMode", IDS_EXTENSIONS_DEVELOPER_MODE},
@@ -586,7 +586,7 @@ index 0513e23fd1..60ec82463e 100644
        {"toolbarLoadUnpacked", IDS_EXTENSIONS_TOOLBAR_LOAD_UNPACKED},
        {"toolbarLoadUnpackedDone", IDS_EXTENSIONS_TOOLBAR_LOAD_UNPACKED_DONE},
        {"toolbarPack", IDS_EXTENSIONS_TOOLBAR_PACK},
-@@ -477,6 +480,8 @@ content::WebUIDataSource* CreateAndAddExtensionsSource(Profile* profile,
+@@ -490,6 +493,8 @@ content::WebUIDataSource* CreateAndAddExtensionsSource(Profile* profile,
        "hostPermissionsLearnMoreLink",
        extension_permissions_constants::kRuntimeHostPermissionsHelpURL);
    source->AddBoolean(kInDevModeKey, in_dev_mode);
@@ -618,7 +618,7 @@ index c397eaf149..37f23da63d 100644
  
  // static
 diff --git a/chrome/common/extensions/api/developer_private.webidl b/chrome/common/extensions/api/developer_private.webidl
-index 7969e26c3b..e83f4d54cb 100644
+index d9b76df495..6a246dfff8 100644
 --- a/chrome/common/extensions/api/developer_private.webidl
 +++ b/chrome/common/extensions/api/developer_private.webidl
 @@ -267,6 +267,7 @@ dictionary ProfileInfo {
@@ -633,7 +633,7 @@ index 7969e26c3b..e83f4d54cb 100644
    boolean inDeveloperMode;
    boolean isMv2DeprecationNoticeDismissed;
    boolean extensionsPinnedByDefault;
-+  boolean? isExtensionAutoupdateEnabled;
++  boolean isExtensionAutoupdateEnabled;
  };
  
  dictionary ExtensionCommandUpdate {
@@ -686,28 +686,28 @@ index 0000000000..680629c6b0
 +
 +#endif // ifdef FLAG_SECTION
 diff --git a/extensions/browser/api/management/management_api.cc b/extensions/browser/api/management/management_api.cc
-index ef9c8e58e1..3e60f78f58 100644
+index 07e7e01fb5..68e6fc8bb7 100644
 --- a/extensions/browser/api/management/management_api.cc
 +++ b/extensions/browser/api/management/management_api.cc
-@@ -27,6 +27,9 @@
- #include "components/supervised_user/core/common/buildflags.h"
+@@ -29,6 +29,9 @@
  #include "components/supervised_user/core/common/features.h"
  #include "content/public/browser/browser_context.h"
+ #include "content/public/common/url_constants.h"
 +#include "content/public/browser/render_frame_host.h"
 +#include "content/public/browser/web_contents.h"
 +#include "content/public/common/url_constants.h"
  #include "extensions/browser/api/extensions_api_client.h"
  #include "extensions/browser/api/management/management_api_constants.h"
- #include "extensions/browser/disable_reason.h"
-@@ -45,6 +48,7 @@
- #include "extensions/common/api/management.h"
+ #include "extensions/browser/blocklist_extension_prefs.h"
+@@ -49,6 +52,7 @@
  #include "extensions/common/error_utils.h"
+ #include "extensions/common/event_args.h"
  #include "extensions/common/extension.h"
 +#include "extensions/common/extension_features.h"
  #include "extensions/common/extension_id.h"
+ #include "extensions/common/extension_set.h"
  #include "extensions/common/extension_urls.h"
- #include "extensions/common/icons/extension_icon_set.h"
-@@ -108,6 +112,29 @@ std::vector<std::string> CreateWarningsList(const Extension* extension) {
+@@ -115,6 +119,29 @@ std::vector<std::string> CreateWarningsList(const Extension* extension) {
    return warnings_list;
  }
  
@@ -737,7 +737,7 @@ index ef9c8e58e1..3e60f78f58 100644
  std::vector<management::LaunchType> GetAvailableLaunchTypes(
      const Extension& extension) {
    std::vector<management::LaunchType> launch_type_list;
-@@ -283,6 +310,8 @@ void AddExtensionInfo(const Extension* source_extension,
+@@ -290,6 +317,8 @@ void AddExtensionInfo(const Extension* source_extension,
                        const ExtensionSet& extensions,
                        ExtensionInfoList* extension_list,
                        content::BrowserContext* context) {
@@ -746,7 +746,7 @@ index ef9c8e58e1..3e60f78f58 100644
    for (ExtensionSet::const_iterator iter = extensions.begin();
         iter != extensions.end(); ++iter) {
      const Extension& extension = **iter;
-@@ -316,10 +345,9 @@ ExtensionFunction::ResponseAction ManagementGetFunction::Run() {
+@@ -323,10 +352,9 @@ ExtensionFunction::ResponseAction ManagementGetFunction::Run() {
    std::optional<management::Get::Params> params =
        management::Get::Params::Create(args());
    EXTENSION_FUNCTION_VALIDATE(params);
@@ -758,7 +758,7 @@ index ef9c8e58e1..3e60f78f58 100644
    if (!target_extension) {
      return RespondNow(Error(keys::kNoExtensionError, params->id));
    }
-@@ -340,8 +368,7 @@ ManagementGetPermissionWarningsByIdFunction::Run() {
+@@ -347,8 +375,7 @@ ManagementGetPermissionWarningsByIdFunction::Run() {
    EXTENSION_FUNCTION_VALIDATE(params);
  
    const Extension* extension =
@@ -768,7 +768,7 @@ index ef9c8e58e1..3e60f78f58 100644
    if (!extension) {
      return RespondNow(Error(keys::kNoExtensionError, params->id));
    }
-@@ -396,8 +423,7 @@ ExtensionFunction::ResponseAction ManagementLaunchAppFunction::Run() {
+@@ -403,8 +430,7 @@ ExtensionFunction::ResponseAction ManagementLaunchAppFunction::Run() {
    }
  
    const Extension* extension =
@@ -778,7 +778,7 @@ index ef9c8e58e1..3e60f78f58 100644
    if (!extension) {
      return RespondNow(Error(keys::kNoExtensionError, params->id));
    }
-@@ -555,8 +581,8 @@ void ManagementSetEnabledFunction::CheckPermissionsIncrease() {
+@@ -582,8 +608,8 @@ void ManagementSetEnabledFunction::CheckPermissionsIncrease() {
    // Extension could have been uninstalled externally while previous check was
    // happening.
    const Extension* extension =
@@ -789,7 +789,7 @@ index ef9c8e58e1..3e60f78f58 100644
    if (!extension) {
      FinishEnable(Error(keys::kNoExtensionError));
      return;
-@@ -599,8 +625,8 @@ void ManagementSetEnabledFunction::CheckManifestV2Deprecation() {
+@@ -626,8 +652,8 @@ void ManagementSetEnabledFunction::CheckManifestV2Deprecation() {
    // Extension can be uninstalled externally while the previous check was
    // happening async.
    const Extension* extension =
@@ -800,7 +800,7 @@ index ef9c8e58e1..3e60f78f58 100644
    if (!extension) {
      FinishEnable(Error(keys::kNoExtensionError));
      return;
-@@ -710,8 +736,8 @@ void ManagementSetEnabledFunction::OnSupervisedExtensionApprovalDone(
+@@ -737,8 +763,8 @@ void ManagementSetEnabledFunction::OnSupervisedExtensionApprovalDone(
  }
  
  const Extension* ManagementSetEnabledFunction::GetExtension() {
@@ -811,7 +811,7 @@ index ef9c8e58e1..3e60f78f58 100644
  }
  
  ManagementUninstallFunctionBase::ManagementUninstallFunctionBase() = default;
-@@ -736,8 +762,7 @@ ExtensionFunction::ResponseAction ManagementUninstallFunctionBase::Uninstall(
+@@ -763,8 +789,7 @@ ExtensionFunction::ResponseAction ManagementUninstallFunctionBase::Uninstall(
                                                ->GetDelegate();
    target_extension_id_ = target_extension_id;
    const Extension* target_extension =
@@ -821,7 +821,7 @@ index ef9c8e58e1..3e60f78f58 100644
                               ExtensionRegistry::EVERYTHING);
    if (!target_extension || !ShouldExposeViaManagementAPI(*target_extension)) {
      return RespondNow(Error(keys::kNoExtensionError, target_extension_id_));
-@@ -802,8 +827,7 @@ void ManagementUninstallFunctionBase::UninstallExtension() {
+@@ -829,8 +854,7 @@ void ManagementUninstallFunctionBase::UninstallExtension() {
    // The extension can be uninstalled in another window while the UI was
    // showing. Do nothing in that case.
    const Extension* target_extension =
@@ -831,7 +831,7 @@ index ef9c8e58e1..3e60f78f58 100644
                               ExtensionRegistry::EVERYTHING);
    std::string error;
    bool success = false;
-@@ -887,8 +911,7 @@ ExtensionFunction::ResponseAction ManagementCreateAppShortcutFunction::Run() {
+@@ -914,8 +938,7 @@ ExtensionFunction::ResponseAction ManagementCreateAppShortcutFunction::Run() {
        management::CreateAppShortcut::Params::Create(args());
    EXTENSION_FUNCTION_VALIDATE(params);
    const Extension* extension =
@@ -841,7 +841,7 @@ index ef9c8e58e1..3e60f78f58 100644
    if (!extension) {
      return RespondNow(Error(
          ErrorUtils::FormatErrorMessage(keys::kNoExtensionError, params->id)));
-@@ -942,8 +965,7 @@ ExtensionFunction::ResponseAction ManagementSetLaunchTypeFunction::Run() {
+@@ -969,8 +992,7 @@ ExtensionFunction::ResponseAction ManagementSetLaunchTypeFunction::Run() {
        management::SetLaunchType::Params::Create(args());
    EXTENSION_FUNCTION_VALIDATE(params);
    const Extension* extension =
@@ -852,10 +852,10 @@ index ef9c8e58e1..3e60f78f58 100644
                                                ->Get(browser_context())
                                                ->GetDelegate();
 diff --git a/extensions/browser/api/webstore_private/webstore_private_api.cc b/extensions/browser/api/webstore_private/webstore_private_api.cc
-index f6c467f4b7..07515ba8fc 100644
+index 67f640a769..ed875bb41c 100644
 --- a/extensions/browser/api/webstore_private/webstore_private_api.cc
 +++ b/extensions/browser/api/webstore_private/webstore_private_api.cc
-@@ -302,6 +302,10 @@ content::BrowserContext* GetContextForAlwaysIncognito(
+@@ -301,6 +301,10 @@ content::BrowserContext* GetContextForAlwaysIncognito(
  // there was previously stored data, or an empty string otherwise. The Set will
  // overwrite any previous login.
  std::string GetWebstoreLogin(content::BrowserContext* browser_context) {
@@ -866,7 +866,7 @@ index f6c467f4b7..07515ba8fc 100644
    PrefService* prefs = user_prefs::UserPrefs::Get(browser_context);
    if (prefs->HasPrefPath(kWebstoreLogin)) {
      return prefs->GetString(kWebstoreLogin);
-@@ -311,11 +315,19 @@ std::string GetWebstoreLogin(content::BrowserContext* browser_context) {
+@@ -310,11 +314,19 @@ std::string GetWebstoreLogin(content::BrowserContext* browser_context) {
  
  void SetWebstoreLogin(content::BrowserContext* browser_context,
                        const std::string& login) {
@@ -886,7 +886,7 @@ index f6c467f4b7..07515ba8fc 100644
    switch (status) {
      case kCanRequest:
        return api::webstore_private::ExtensionInstallStatus::kCanRequest;
-@@ -1434,6 +1446,8 @@ WebstorePrivateIsInIncognitoModeFunction::Run() {
+@@ -1433,6 +1445,8 @@ WebstorePrivateIsInIncognitoModeFunction::Run() {
    content::BrowserContext* original_context =
        ExtensionsBrowserClient::Get()->GetOriginalContext(effective_context);
    return RespondNow(ArgumentList(IsInIncognitoMode::Results::Create(
@@ -895,7 +895,7 @@ index f6c467f4b7..07515ba8fc 100644
        effective_context != original_context)));
  }
  
-@@ -1535,11 +1549,17 @@ WebstorePrivateGetReferrerChainFunction::Run() {
+@@ -1534,11 +1548,17 @@ WebstorePrivateGetReferrerChainFunction::Run() {
    request.mutable_referrer_chain_options()->set_recent_navigations_to_collect(
        recent_navigations_to_collect);
  
@@ -915,10 +915,10 @@ index f6c467f4b7..07515ba8fc 100644
    return RespondNow(ArgumentList(
        api::webstore_private::GetReferrerChain::Results::Create("")));
 diff --git a/extensions/browser/updater/extension_downloader.cc b/extensions/browser/updater/extension_downloader.cc
-index 46befddae8..10168fa81c 100644
+index 765a97141f..7d943f15c9 100644
 --- a/extensions/browser/updater/extension_downloader.cc
 +++ b/extensions/browser/updater/extension_downloader.cc
-@@ -486,8 +486,8 @@ void ExtensionDownloader::CreateManifestLoader() {
+@@ -489,8 +489,8 @@ void ExtensionDownloader::CreateManifestLoader() {
    std::vector<std::string_view> id_vector(extension_ids.begin(),
                                            extension_ids.end());
    std::string id_list = base::JoinString(id_vector, ",");
@@ -929,7 +929,7 @@ index 46befddae8..10168fa81c 100644
            << (active_request->foreground_check()
                    ? kUpdateInteractivityForeground
                    : kUpdateInteractivityBackground);
-@@ -512,7 +512,7 @@ void ExtensionDownloader::CreateManifestLoader() {
+@@ -515,7 +515,7 @@ void ExtensionDownloader::CreateManifestLoader() {
            destination: WEBSITE
          }
          policy {
@@ -938,7 +938,7 @@ index 46befddae8..10168fa81c 100644
            cookies_store: "user"
            setting:
              "This feature cannot be disabled. It is only enabled when the user "
-@@ -529,6 +529,7 @@ void ExtensionDownloader::CreateManifestLoader() {
+@@ -532,6 +532,7 @@ void ExtensionDownloader::CreateManifestLoader() {
    auto resource_request = std::make_unique<network::ResourceRequest>();
    resource_request->url = active_request->full_url(),
    resource_request->load_flags = net::LOAD_DISABLE_CACHE;
@@ -946,7 +946,7 @@ index 46befddae8..10168fa81c 100644
  
    if (active_request->fetch_priority() == DownloadFetchPriority::kForeground) {
      resource_request->priority = net::MEDIUM;
-@@ -537,10 +538,6 @@ void ExtensionDownloader::CreateManifestLoader() {
+@@ -540,10 +541,6 @@ void ExtensionDownloader::CreateManifestLoader() {
    // Send traffic-management headers to the webstore, and omit credentials.
    // https://bugs.chromium.org/p/chromium/issues/detail?id=647516
    if (extension_urls::IsWebstoreUpdateUrl(active_request->full_url())) {
@@ -957,7 +957,7 @@ index 46befddae8..10168fa81c 100644
      resource_request->headers.SetHeader(kUpdateAppIdHeader, id_list);
      resource_request->headers.SetHeader(
          kUpdateUpdaterHeader,
-@@ -825,20 +822,6 @@ void ExtensionDownloader::HandleManifestResults(
+@@ -828,20 +825,6 @@ void ExtensionDownloader::HandleManifestResults(
          update.second->info);
    }
  
@@ -978,7 +978,7 @@ index 46befddae8..10168fa81c 100644
    ExtensionIdSet extension_ids_with_errors;
    for (const auto& failure : failures)
      extension_ids_with_errors.insert(failure.first.id);
-@@ -861,7 +844,7 @@ ExtensionDownloader::GetUpdateAvailability(
+@@ -864,7 +847,7 @@ ExtensionDownloader::GetUpdateAvailability(
      // extensions that have already existed in the system.
      if (!delegate_->GetExtensionExistingVersion(extension_id,
                                                  &extension_version)) {
@@ -987,7 +987,7 @@ index 46befddae8..10168fa81c 100644
        return UpdateAvailability::kBadUpdateSpecification;
      }
      VLOG(2) << extension_id << " is at '" << extension_version << "'";
-@@ -872,11 +855,11 @@ ExtensionDownloader::GetUpdateAvailability(
+@@ -875,11 +858,11 @@ ExtensionDownloader::GetUpdateAvailability(
      const std::string& update_version_str = update->version;
      if (VLOG_IS_ON(2)) {
        if (update_version_str.empty())
@@ -1001,7 +1001,7 @@ index 46befddae8..10168fa81c 100644
                  << " latest version is '" << update_version_str << "'";
      }
  
-@@ -886,14 +869,14 @@ ExtensionDownloader::GetUpdateAvailability(
+@@ -889,14 +872,14 @@ ExtensionDownloader::GetUpdateAvailability(
        // we don't want it.
        if (update_version_str.empty()) {
          // If update manifest doesn't have version number => no update.
@@ -1018,7 +1018,7 @@ index 46befddae8..10168fa81c 100644
                  << update_version_str << "'";
          continue;
        }
-@@ -921,7 +904,7 @@ ExtensionDownloader::GetUpdateAvailability(
+@@ -924,7 +907,7 @@ ExtensionDownloader::GetUpdateAvailability(
              update->browser_min_version)) {
        // TODO(asargent) - We may want this to show up in the extensions UI
        // eventually. (http://crbug.com/12547).
@@ -1027,7 +1027,7 @@ index 46befddae8..10168fa81c 100644
                      << " available, but requires chrome version "
                      << update->browser_min_version;
        has_noupdate = true;
-@@ -929,7 +912,9 @@ ExtensionDownloader::GetUpdateAvailability(
+@@ -932,7 +915,9 @@ ExtensionDownloader::GetUpdateAvailability(
      }
  
      // Stop checking as soon as an update for |extension_id| is found.
@@ -1038,7 +1038,7 @@ index 46befddae8..10168fa81c 100644
      *update_result_out = const_cast<UpdateManifestResult*>(update);
      return UpdateAvailability::kAvailable;
    }
-@@ -1175,7 +1160,7 @@ void ExtensionDownloader::CreateExtensionLoader() {
+@@ -1194,7 +1179,7 @@ void ExtensionDownloader::CreateExtensionLoader() {
    int load_flags = net::LOAD_DISABLE_CACHE;
    bool is_secure = fetch->url.SchemeIsCryptographic();
    extension_loader_resource_request_->load_flags = load_flags;
@@ -1047,7 +1047,7 @@ index 46befddae8..10168fa81c 100644
      extension_loader_resource_request_->credentials_mode =
          network::mojom::CredentialsMode::kOmit;
    } else {
-@@ -1183,7 +1168,7 @@ void ExtensionDownloader::CreateExtensionLoader() {
+@@ -1202,7 +1187,7 @@ void ExtensionDownloader::CreateExtensionLoader() {
          net::SiteForCookies::FromUrl(fetch->url);
    }
  
@@ -1056,7 +1056,7 @@ index 46befddae8..10168fa81c 100644
        is_secure) {
      if (access_token_.empty()) {
        // We should try OAuth2, but we have no token cached. This
-@@ -1206,7 +1191,7 @@ void ExtensionDownloader::CreateExtensionLoader() {
+@@ -1225,7 +1210,7 @@ void ExtensionDownloader::CreateExtensionLoader() {
          base::StringPrintf("Bearer %s", access_token_.c_str()));
    }
  
@@ -1065,7 +1065,7 @@ index 46befddae8..10168fa81c 100644
  
    StartExtensionLoader();
  }
-@@ -1228,7 +1213,7 @@ void ExtensionDownloader::StartExtensionLoader() {
+@@ -1247,7 +1232,7 @@ void ExtensionDownloader::StartExtensionLoader() {
            destination: WEBSITE
          }
          policy {
@@ -1074,7 +1074,7 @@ index 46befddae8..10168fa81c 100644
            cookies_store: "user"
            setting:
              "This feature cannot be disabled. It is only enabled when the user "
-@@ -1310,6 +1295,7 @@ void ExtensionDownloader::OnExtensionLoadComplete(base::FilePath crx_path) {
+@@ -1329,6 +1314,7 @@ void ExtensionDownloader::OnExtensionLoadComplete(base::FilePath crx_path) {
      RETRY_HISTOGRAM("CrxFetchSuccess",
                      extensions_queue_.active_request_failure_count(),
                      url);
@@ -1082,7 +1082,7 @@ index 46befddae8..10168fa81c 100644
      std::unique_ptr<ExtensionFetch> fetch_data =
          std::move(extensions_queue_.reset_active_request().fetch);
      delegate_->OnExtensionDownloadStageChanged(
-@@ -1330,7 +1316,7 @@ void ExtensionDownloader::OnExtensionLoadComplete(base::FilePath crx_path) {
+@@ -1349,7 +1335,7 @@ void ExtensionDownloader::OnExtensionLoadComplete(base::FilePath crx_path) {
    } else {
      const std::set<int> request_ids = active_request.GetRequestIds();
      const ExtensionDownloaderDelegate::PingResult& ping = ping_results_[id];
@@ -1091,7 +1091,7 @@ index 46befddae8..10168fa81c 100644
              << "' response code:" << response_code;
      if (ShouldRetryRequest(extension_loader_.get()) &&
          extensions_queue_.active_request_failure_count() < kMaxRetries) {
-@@ -1424,6 +1410,7 @@ void ExtensionDownloader::NotifyExtensionsDownloadFailedWithList(
+@@ -1443,6 +1429,7 @@ void ExtensionDownloader::NotifyExtensionsDownloadFailedWithList(
  bool ExtensionDownloader::IterateFetchCredentialsAfterFailure(
      ExtensionFetch* fetch,
      int response_code) {
@@ -1112,7 +1112,7 @@ index f5092c0961..38c1cd4e7f 100644
  
    // Set backoff policy for manifest and extension queue. Set `std::nullopt` to
 diff --git a/extensions/browser/updater/manifest_fetch_data.cc b/extensions/browser/updater/manifest_fetch_data.cc
-index 931fc6e64b..eaf1bce343 100644
+index c162e6c835..b0307b0100 100644
 --- a/extensions/browser/updater/manifest_fetch_data.cc
 +++ b/extensions/browser/updater/manifest_fetch_data.cc
 @@ -107,7 +107,7 @@ ManifestFetchData::ManifestFetchData(const GURL& update_url,
@@ -1144,7 +1144,7 @@ index 931fc6e64b..eaf1bce343 100644
  
    // Append brand code, rollcall and active ping parameters.
 diff --git a/extensions/browser/updater/safe_manifest_parser.cc b/extensions/browser/updater/safe_manifest_parser.cc
-index 7148e294a4..f3b0f94f8e 100644
+index e76def9bdf..50216b15b4 100644
 --- a/extensions/browser/updater/safe_manifest_parser.cc
 +++ b/extensions/browser/updater/safe_manifest_parser.cc
 @@ -202,6 +202,7 @@ void ParseXmlDone(ParseUpdateManifestCallback callback,
@@ -1182,12 +1182,12 @@ index fd67930f53..c2491b2558 100644
          download_url_,
          content::Referrer(controller.GetVisibleEntry()->GetURL(),
 diff --git a/extensions/common/extension_features.cc b/extensions/common/extension_features.cc
-index 3ba59b778d..4082c14124 100644
+index 6b015bca61..51e1177d31 100644
 --- a/extensions/common/extension_features.cc
 +++ b/extensions/common/extension_features.cc
-@@ -268,4 +268,12 @@ BASE_FEATURE(kOptimizeWebRequestProxy, base::FEATURE_ENABLED_BY_DEFAULT);
- 
- BASE_FEATURE(kUseSha256ForExtensionHashes, base::FEATURE_DISABLED_BY_DEFAULT);
+@@ -298,4 +298,12 @@ BASE_FEATURE(kRestrictGeneratedPathsInWebAccessibleResources,
+ BASE_FEATURE(kRestrictMessagingReceiverFramesToExtensionProcesses,
+              base::FEATURE_ENABLED_BY_DEFAULT);
  
 +CROMITE_FEATURE(kEnableExtensionAutoupdate,
 +                "EnableExtensionAutoupdate",
@@ -1199,10 +1199,10 @@ index 3ba59b778d..4082c14124 100644
 +
  }  // namespace extensions_features
 diff --git a/extensions/common/extension_features.h b/extensions/common/extension_features.h
-index 439829f8e6..81b080707a 100644
+index 59c184de2e..0ab98bc1f2 100644
 --- a/extensions/common/extension_features.h
 +++ b/extensions/common/extension_features.h
-@@ -348,6 +348,17 @@ BASE_DECLARE_FEATURE(kWebRequestSecurityInfo);
+@@ -397,6 +397,17 @@ BASE_DECLARE_FEATURE(kWebRequestSecurityInfo);
  // optimizations like preconnect.
  BASE_DECLARE_FEATURE(kOptimizeWebRequestProxy);
  

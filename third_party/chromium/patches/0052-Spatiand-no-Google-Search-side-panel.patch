@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Wed, 9 Dec 2026 03:27:00 +0700
+Subject: [PATCH] Spatiand: no Google Search side panel
+
+Chromium 159 has kContextualTasksSidePanel on by default on desktop: the side panel of Google
+Search (AI Mode's, and the one Lens' results open in, kLensSidePanelUnification allowing it
+signed out). With it Settings > Appearance > Side panel position gets a "Google Search" row
+(side_panel_prefs.cc, GetConfigurableSidePanelAlignments) and the browser a
+kActionSidePanelShowContextualTasks action. The owner, 2026-12-02: Google is treated as any
+other search engine. The feature is off by default, as Chromium has it on Android: then
+IsContextualTasksUIEnabled() is false, the action is not made, the row is not listed, and Lens
+keeps to its own panel (LensSearchController::ShouldEnableContextualTasksRouting). kContextualTasks
+itself was off already; chrome://flags can still turn either on.
+---
+ components/contextual_tasks/public/features.cc | 11 ++++-------
+ 1 file changed, 4 insertions(+), 7 deletions(-)
+
+diff --git a/components/contextual_tasks/public/features.cc b/components/contextual_tasks/public/features.cc
+index 5ff3ac40ef..3c27c51e4e 100644
+--- a/components/contextual_tasks/public/features.cc
++++ b/components/contextual_tasks/public/features.cc
+@@ -42,13 +42,10 @@ BASE_FEATURE(kContextualTasksPrivateApiNoAnimation,
+ 
+ // Enables the contextual tasks side panel infrastructure without full product
+ // capabilities.
+-BASE_FEATURE(kContextualTasksSidePanel,
+-#if BUILDFLAG(IS_ANDROID)
+-             base::FEATURE_DISABLED_BY_DEFAULT
+-#else
+-             base::FEATURE_ENABLED_BY_DEFAULT
+-#endif
+-);
++// Spatiand: off. It is Google Search's own side panel (AI Mode, and Lens'
++// results once unified with it): with it on, Settings > Appearance > Side panel
++// position has a "Google Search" row, and no other search engine has one.
++BASE_FEATURE(kContextualTasksSidePanel, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ // Aligns the contextual tasks side panel to the right hand side by default.
+ BASE_FEATURE(kContextualTasksSidePanelDefaultRight,

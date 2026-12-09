@@ -6,10 +6,10 @@ Subject: [PATCH] Spatiand: built for Android libc: Bluetooth through the
 
 Chromium's Linux build reaches Bluetooth through BlueZ on D-Bus, which Android has not got. On Android's libc its adapter is Android's Bluetooth LE instead, reached through the Spatiand app's bridge (android/src/id/prasetya/spatiand/BluetoothBridge.java): an abstract socket, spatiand-bluetooth, for the app's own processes, one JSON object a line each way (device/bluetooth/spatiand). Low energy, central, GATT client: scanning, connecting, services, characteristics and descriptors read and written, notifications; what Web Bluetooth asks for. Web Bluetooth stays as on Linux: behind experimental web platform features, and a site asks only once allowed to (Cromite).
 ---
- device/bluetooth/BUILD.gn                     |   10 +-
- .../bluetooth/spatiand/bluetooth_spatiand.cc  | 1153 +++++++++++++++++
- .../bluetooth/spatiand/bluetooth_spatiand.h   |  364 ++++++
- 3 files changed, 1526 insertions(+), 1 deletion(-)
+ device/bluetooth/BUILD.gn                       |   12 
+ device/bluetooth/spatiand/bluetooth_spatiand.cc | 1153 +++++++++++++++++++++++
+ device/bluetooth/spatiand/bluetooth_spatiand.h  |  364 +++++++
+ 3 files changed, 1528 insertions(+), 1 deletion(-)
  create mode 100644 device/bluetooth/spatiand/bluetooth_spatiand.cc
  create mode 100644 device/bluetooth/spatiand/bluetooth_spatiand.h
 

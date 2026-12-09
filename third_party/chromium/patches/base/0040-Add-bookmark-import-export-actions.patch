@@ -36,10 +36,10 @@ FILE:Add-bookmark-import-export-actions.patch
  create mode 100644 cromite_flags/chrome/browser/flags/android/chrome_feature_list_h/add-bookmark-import-export-actions.inc
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index da5a3743cc..975574458f 100644
+index 968282130a..fc468613f9 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1038,6 +1038,13 @@ source_set("core") {
+@@ -1035,6 +1035,13 @@ source_set("core") {
      "universal_web_contents_observers.cc",
    ]
  
@@ -54,7 +54,7 @@ index da5a3743cc..975574458f 100644
    defines = [ "ZLIB_CONST" ]
  
 diff --git a/chrome/browser/bookmarks/android/bookmark_bridge.cc b/chrome/browser/bookmarks/android/bookmark_bridge.cc
-index b94692c5ba..5883247804 100644
+index 56d5fa58e0..69e5dbace7 100644
 --- a/chrome/browser/bookmarks/android/bookmark_bridge.cc
 +++ b/chrome/browser/bookmarks/android/bookmark_bridge.cc
 @@ -65,6 +65,28 @@
@@ -97,7 +97,7 @@ index b94692c5ba..5883247804 100644
  }
  
  void BookmarkBridge::Destroy(JNIEnv* env) {
-@@ -859,6 +885,173 @@ int32_t BookmarkBridge::GetTotalBookmarkCount(JNIEnv* env,
+@@ -861,6 +887,173 @@ int32_t BookmarkBridge::GetTotalBookmarkCount(JNIEnv* env,
    return count;
  }
  
@@ -457,10 +457,10 @@ index 23af76dec6..8cbc9290cb 100644
  };
  
 diff --git a/components/user_data_importer/content/content_bookmark_parser_utils.cc b/components/user_data_importer/content/content_bookmark_parser_utils.cc
-index f6f8396c67..7b4088669d 100644
+index 32f47d1d93..9b39f7d2a5 100644
 --- a/components/user_data_importer/content/content_bookmark_parser_utils.cc
 +++ b/components/user_data_importer/content/content_bookmark_parser_utils.cc
-@@ -138,6 +138,7 @@ std::optional<bool> GetBoolAttribute(std::string_view attribute_list,
+@@ -137,6 +137,7 @@ std::optional<bool> GetBoolAttribute(std::string_view attribute_list,
  
  // Given the URL of a page and a favicon data URL, adds an appropriate record
  // to the given favicon usage vector.
@@ -468,7 +468,7 @@ index f6f8396c67..7b4088669d 100644
  void DataURLToFaviconUsage(const GURL& link_url,
                             const GURL& favicon_data,
                             favicon_base::FaviconUsageDataList* favicons) {
-@@ -495,9 +496,11 @@ BookmarkParser::ParsedBookmarks ParseBookmarksUnsafe(
+@@ -494,9 +495,11 @@ BookmarkParser::ParsedBookmarks ParseBookmarksUnsafe(
        }
        parsing_result.bookmarks.push_back(std::move(entry));
  
@@ -529,10 +529,10 @@ index 12a514b89c..8a0e30de6b 100644
    friend class base::RefCountedThreadSafe<SelectFileDialog>;
  
 diff --git a/ui/shell_dialogs/select_file_dialog_android.cc b/ui/shell_dialogs/select_file_dialog_android.cc
-index 26121305e3..b885479f16 100644
+index cd1c2b40be..66ebdfec37 100644
 --- a/ui/shell_dialogs/select_file_dialog_android.cc
 +++ b/ui/shell_dialogs/select_file_dialog_android.cc
-@@ -204,6 +204,12 @@ void SelectFileDialogImpl::SelectFileImpl(Type type,
+@@ -216,6 +216,12 @@ void SelectFileDialogImpl::SelectFileImpl(Type type,
        owning_window->GetJavaObject());
  }
  

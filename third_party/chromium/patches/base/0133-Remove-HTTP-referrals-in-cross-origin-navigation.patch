@@ -16,7 +16,7 @@ FILE:Remove-HTTP-referrals-in-cross-origin-navigation.patch
  .../api/settings_private/prefs_util.cc        |  5 +++
  .../net/system_network_context_manager.cc     |  4 ++
  chrome/browser/renderer_preferences_util.cc   |  1 +
- .../settings/privacy_page/privacy_page.html   | 14 +++++-
+ .../privacy_page/privacy_page.html.ts         | 10 +++++
  .../settings/privacy_page/privacy_page.ts     | 45 +++++++++++--------
  chrome/browser/ui/prefs/pref_watcher.cc       |  2 +
  chrome/browser/ui/prefs/prefs_tab_helper.cc   |  2 +
@@ -27,14 +27,14 @@ FILE:Remove-HTTP-referrals-in-cross-origin-navigation.patch
  .../renderer_host/navigation_request.cc       |  9 ++++
  .../network/public/cpp/resource_request.h     |  2 +-
  .../renderer_preferences.h                    |  1 +
- 14 files changed, 98 insertions(+), 22 deletions(-)
+ 14 files changed, 96 insertions(+), 20 deletions(-)
  create mode 100644 components/cromite_components_strings_grd/Remove-HTTP-referrals-in-cross-origin-navigation.grdp
 
 diff --git a/chrome/browser/extensions/api/settings_private/prefs_util.cc b/chrome/browser/extensions/api/settings_private/prefs_util.cc
-index 2304eb1c54..804504dd81 100644
+index e4b4e304fa..950e5b1d6d 100644
 --- a/chrome/browser/extensions/api/settings_private/prefs_util.cc
 +++ b/chrome/browser/extensions/api/settings_private/prefs_util.cc
-@@ -319,6 +319,11 @@ const PrefsUtil::TypedPrefMap& PrefsUtil::GetAllowlistedKeys() {
+@@ -320,6 +320,11 @@ const PrefsUtil::TypedPrefMap& PrefsUtil::GetAllowlistedKeys() {
    (*s_allowlist)[::prefs::kExpireDaysThreshold] =
        settings_api::PrefType::kNumber;
  
@@ -47,10 +47,10 @@ index 2304eb1c54..804504dd81 100644
    (*s_allowlist)[::prefs::kCtrlTabMru] = settings_api::PrefType::kBoolean;
    (*s_allowlist)[::prefs::kCurrentThemeID] = settings_api::PrefType::kString;
 diff --git a/chrome/browser/net/system_network_context_manager.cc b/chrome/browser/net/system_network_context_manager.cc
-index df8469f863..ad24272e00 100644
+index dd0e5ac752..7d12653adf 100644
 --- a/chrome/browser/net/system_network_context_manager.cc
 +++ b/chrome/browser/net/system_network_context_manager.cc
-@@ -693,6 +693,9 @@ SystemNetworkContextManager::SystemNetworkContextManager(
+@@ -691,6 +691,9 @@ SystemNetworkContextManager::SystemNetworkContextManager(
        base::BindRepeating(&SystemNetworkContextManager::UpdateReferrersEnabled,
                            base::Unretained(this)));
  
@@ -60,7 +60,7 @@ index df8469f863..ad24272e00 100644
    pref_change_registrar_.Add(
        prefs::kExplicitlyAllowedNetworkPorts,
        base::BindRepeating(
-@@ -776,6 +779,7 @@ void SystemNetworkContextManager::RegisterPrefs(PrefRegistrySimple* registry) {
+@@ -780,6 +783,7 @@ void SystemNetworkContextManager::RegisterPrefs(PrefRegistrySimple* registry) {
    // the system NetworkContext, and the per-profile pref values are used for
    // the profile NetworkContexts.
    registry->RegisterBooleanPref(prefs::kEnableReferrers, true);
@@ -69,10 +69,10 @@ index df8469f863..ad24272e00 100644
    registry->RegisterBooleanPref(prefs::kQuickCheckEnabled, true);
  
 diff --git a/chrome/browser/renderer_preferences_util.cc b/chrome/browser/renderer_preferences_util.cc
-index 680a3df2d5..29afa0a564 100644
+index 8a64a3bcb6..68ab8b4e4d 100644
 --- a/chrome/browser/renderer_preferences_util.cc
 +++ b/chrome/browser/renderer_preferences_util.cc
-@@ -153,6 +153,7 @@ void UpdateFromSystemSettings(blink::RendererPreferences* prefs,
+@@ -154,6 +154,7 @@ void UpdateFromSystemSettings(blink::RendererPreferences* prefs,
    prefs->caret_blink_interval =
        ui::NativeTheme::GetInstanceForNativeUi()->caret_blink_interval();
    prefs->enable_referrers = pref_service->GetBoolean(prefs::kEnableReferrers);
@@ -80,33 +80,29 @@ index 680a3df2d5..29afa0a564 100644
    prefs->enable_do_not_track =
        pref_service->GetBoolean(prefs::kEnableDoNotTrack);
    // TODO(crbug.com/40745270): Clean up kGlobalPrivacyControlForce &
-diff --git a/chrome/browser/resources/settings/privacy_page/privacy_page.html b/chrome/browser/resources/settings/privacy_page/privacy_page.html
-index fb69dc0a9c..cce403896c 100644
---- a/chrome/browser/resources/settings/privacy_page/privacy_page.html
-+++ b/chrome/browser/resources/settings/privacy_page/privacy_page.html
-@@ -47,8 +47,18 @@
-         $i18n{expireHistory}
-       </div>
-       <settings-dropdown-menu id="expireDaysThreshold" label="$i18n{expireHistory}"
--          pref="{{prefs.history.expire_days_threshold}}"
--          menu-options="[[historyExpireDaysThresholdOptions_]]">
-+          pref-key="history.expire_days_threshold"
-+          .menuOptions="${this.historyExpireDaysThresholdOptions_}">
-+      </settings-dropdown-menu>
+diff --git a/chrome/browser/resources/settings/privacy_page/privacy_page.html.ts b/chrome/browser/resources/settings/privacy_page/privacy_page.html.ts
+index c8b4bf9abb..49f006b711 100644
+--- a/chrome/browser/resources/settings/privacy_page/privacy_page.html.ts
++++ b/chrome/browser/resources/settings/privacy_page/privacy_page.html.ts
+@@ -59,6 +59,16 @@ export function getHtml(this: SettingsPrivacyPageElement) {
+         .menuOptions="${this.historyExpireDaysThresholdOptions_}">
+     </settings-dropdown-menu>
+   </div>
++  <div class="cr-row">
++    <div class="flex cr-padded-text" aria-hidden="true">
++      $i18n{referersPolicyTitle}
 +    </div>
-+    <div class="cr-row">
-+      <div class="flex cr-padded-text" aria-hidden="true">
-+        $i18n{referersPolicyTitle}
-+      </div>
-+      <settings-dropdown-menu id="referersPolicy" label="$i18n{referersPolicyTitle}"
-+          pref-key="referrers_policy"
-+          .menuOptions="${this.referersPolicyOptions_}"
-+          @settings-control-change="${this.onReferersPolicyChanged_}">
-       </settings-dropdown-menu>
-     </div>
-     <cr-toast id="deleteBrowsingDataToast" duration="5000">
++    <settings-dropdown-menu id="referersPolicy" label="$i18n{referersPolicyTitle}"
++        pref-key="referrers_policy"
++        .menuOptions="${this.referersPolicyOptions_}"
++        @settings-control-change="${this.onReferersPolicySettingsControlChange_}">
++    </settings-dropdown-menu>
++  </div>
+   <cr-toast id="deleteBrowsingDataToast" duration="5000">
+     <div>${this.dbdDeletionConfirmationToastLabel_}</div>
+   </cr-toast>
 diff --git a/chrome/browser/resources/settings/privacy_page/privacy_page.ts b/chrome/browser/resources/settings/privacy_page/privacy_page.ts
-index 41b621d917..076541edde 100644
+index 1359a3aea4..98b444ff52 100644
 --- a/chrome/browser/resources/settings/privacy_page/privacy_page.ts
 +++ b/chrome/browser/resources/settings/privacy_page/privacy_page.ts
 @@ -16,6 +16,7 @@ import '../privacy_icons.html.js';
@@ -128,7 +124,7 @@ index 41b621d917..076541edde 100644
  import type {MetricsBrowserProxy} from '../metrics_browser_proxy.js';
  import {MetricsBrowserProxyImpl, PrivacyGuideInteractions} from '../metrics_browser_proxy.js';
  import {routes} from '../route.js';
-@@ -75,26 +76,11 @@ export class SettingsPrivacyPageElement extends SettingsPrivacyPageElementBase {
+@@ -73,26 +74,11 @@ export class SettingsPrivacyPageElement extends SettingsPrivacyPageElementBase {
  
    static override get properties() {
      return {
@@ -157,7 +153,7 @@ index 41b621d917..076541edde 100644
        // The label of the confirmation toast that is displayed after deletion
        // from 'Delete Browsing data' is completed.
        dbdDeletionConfirmationToastLabel_: {type: String},
-@@ -105,7 +91,22 @@ export class SettingsPrivacyPageElement extends SettingsPrivacyPageElementBase {
+@@ -103,7 +89,22 @@ export class SettingsPrivacyPageElement extends SettingsPrivacyPageElementBase {
      };
    }
  
@@ -181,11 +177,11 @@ index 41b621d917..076541edde 100644
    protected accessor showClearBrowsingDataDialog_: boolean = false;
    protected accessor showPrivacyGuideDialog_: boolean = false;
    protected accessor dbdDeletionConfirmationToastLabel_: string = '';
-@@ -146,6 +147,12 @@ export class SettingsPrivacyPageElement extends SettingsPrivacyPageElementBase {
+@@ -144,6 +145,12 @@ export class SettingsPrivacyPageElement extends SettingsPrivacyPageElementBase {
      Router.getInstance().navigateTo(routes.COOKIES);
    }
  
-+  protected onReferersPolicyChanged_(e: Event) {
++  protected onReferersPolicySettingsControlChange_(e: Event) {
 +    const policy =
 +        Number((e.target as SettingsDropdownMenuElement).getSelectedValue());
 +    PrefService.getInstance().setPrefValue('enable_referrers', policy !== 0);
@@ -195,7 +191,7 @@ index 41b621d917..076541edde 100644
      Router.getInstance().navigateTo(routes.CLEAR_BROWSER_DATA.parent!);
  
 diff --git a/chrome/browser/ui/prefs/pref_watcher.cc b/chrome/browser/ui/prefs/pref_watcher.cc
-index 1974afa754..3bed2a37ab 100644
+index 27243c7416..d9780ccbf1 100644
 --- a/chrome/browser/ui/prefs/pref_watcher.cc
 +++ b/chrome/browser/ui/prefs/pref_watcher.cc
 @@ -139,6 +139,8 @@ PrefWatcher::PrefWatcher(Profile* profile) : profile_(profile) {
@@ -208,23 +204,23 @@ index 1974afa754..3bed2a37ab 100644
                                       renderer_callback);
    profile_pref_change_registrar_.Add(prefs::kWebRTCIPHandlingPolicy,
 diff --git a/chrome/browser/ui/prefs/prefs_tab_helper.cc b/chrome/browser/ui/prefs/prefs_tab_helper.cc
-index 66eede68f0..5421cb6e7b 100644
+index a53a335cd1..b1573ce77f 100644
 --- a/chrome/browser/ui/prefs/prefs_tab_helper.cc
 +++ b/chrome/browser/ui/prefs/prefs_tab_helper.cc
-@@ -388,6 +388,8 @@ void PrefsTabHelper::RegisterProfilePrefs(
+@@ -421,6 +421,8 @@ void PrefsTabHelper::RegisterProfilePrefs(
    registry->RegisterBooleanPref(
        prefs::kEnableReferrers,
        !base::FeatureList::IsEnabled(features::kNoReferrers));
 +  registry->RegisterIntegerPref(
 +      prefs::kReferrersPolicy, 2); // NoCrossOriginReferer
    registry->RegisterBooleanPref(prefs::kEnableEncryptedMedia, true);
-   registry->RegisterBooleanPref(prefs::kScrollToTextFragmentEnabled, false);
+   registry->RegisterBooleanPref(prefs::kScrollToTextFragmentEnabled, true);
  #if BUILDFLAG(IS_ANDROID)
 diff --git a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
-index a0b236d045..5764c33b63 100644
+index ab17da5d92..b09dc4e860 100644
 --- a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
 +++ b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
-@@ -2712,6 +2712,10 @@ void AddPrivacyStrings(content::WebUIDataSource* html_source,
+@@ -2761,6 +2761,10 @@ void AddPrivacyStrings(content::WebUIDataSource* html_source,
        {"dayHistory", IDS_SETTINGS_DAY_HISTORY_DESCRIPTION},
        {"daysHistory", IDS_SETTINGS_DAYS_HISTORY_DESCRIPTION},
        {"foreverHistory", IDS_SETTINGS_FOREVER_HISTORY_DESCRIPTION},
@@ -236,10 +232,10 @@ index a0b236d045..5764c33b63 100644
        {"safeBrowsingStandardDescProxy",
         IDS_SETTINGS_SAFEBROWSING_STANDARD_DESC_PROXY},
 diff --git a/chrome/common/pref_names.h b/chrome/common/pref_names.h
-index 5fa8d8b23b..fde03e39d4 100644
+index 23627eb518..6cf2ba114a 100644
 --- a/chrome/common/pref_names.h
 +++ b/chrome/common/pref_names.h
-@@ -910,6 +910,9 @@ inline constexpr char kEnableDoNotTrack[] = "enable_do_not_track";
+@@ -779,6 +779,9 @@ inline constexpr char kEnableDoNotTrack[] = "enable_do_not_track";
  inline constexpr char kEnableEncryptedMedia[] =
      "webkit.webprefs.encrypted_media_enabled";
  
@@ -274,7 +270,7 @@ index 0000000000..379e4f09d8
 +  </message>
 +</grit-part>
 diff --git a/components/download/content/internal/context_menu_download.cc b/components/download/content/internal/context_menu_download.cc
-index 55f56605e5..6cb1a5fce0 100644
+index c4780e7301..de9d8f9566 100644
 --- a/components/download/content/internal/context_menu_download.cc
 +++ b/components/download/content/internal/context_menu_download.cc
 @@ -14,6 +14,8 @@
@@ -302,10 +298,10 @@ index 55f56605e5..6cb1a5fce0 100644
    dl_params->set_referrer_policy(
        content::Referrer::ReferrerPolicyForUrlRequest(referrer.policy));
 diff --git a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
-index dbf2dad75a..b7f06ce38c 100644
+index 91551c3dfc..c2e8c9786b 100644
 --- a/content/browser/renderer_host/navigation_request.cc
 +++ b/content/browser/renderer_host/navigation_request.cc
-@@ -425,6 +425,15 @@ void AddAdditionalRequestHeaders(
+@@ -431,6 +431,15 @@ void AddAdditionalRequestHeaders(
          blink::mojom::Referrer(GURL(), network::mojom::ReferrerPolicy::kNever);
    }
  
@@ -322,10 +318,10 @@ index dbf2dad75a..b7f06ce38c 100644
    std::optional<std::string> existing_origin =
        headers->GetHeader(net::HttpRequestHeaders::kOrigin);
 diff --git a/services/network/public/cpp/resource_request.h b/services/network/public/cpp/resource_request.h
-index 684b6e2f5b..8c31c71be4 100644
+index 045121cc67..a60f2c44f4 100644
 --- a/services/network/public/cpp/resource_request.h
 +++ b/services/network/public/cpp/resource_request.h
-@@ -215,7 +215,7 @@ struct COMPONENT_EXPORT(NETWORK_CPP_BASE) ResourceRequest {
+@@ -211,7 +211,7 @@ struct COMPONENT_EXPORT(NETWORK_CPP_BASE) ResourceRequest {
    std::vector<GURL> navigation_redirect_chain;
  
    GURL referrer;

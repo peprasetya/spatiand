@@ -54,10 +54,10 @@ index 0000000000..2b29f58950
 @@ -0,0 +1 @@
 +BLINK_COMMON_EXPORT BASE_DECLARE_FEATURE(kAudioContextShuffleEnabled);
 diff --git a/third_party/blink/renderer/modules/webaudio/audio_buffer.cc b/third_party/blink/renderer/modules/webaudio/audio_buffer.cc
-index 7a899b0d8c..8a17d3c976 100644
+index 9a66186d8e..81faa9abc0 100644
 --- a/third_party/blink/renderer/modules/webaudio/audio_buffer.cc
 +++ b/third_party/blink/renderer/modules/webaudio/audio_buffer.cc
-@@ -202,6 +202,20 @@ AudioBuffer::AudioBuffer(AudioBus* bus)
+@@ -201,6 +201,20 @@ AudioBuffer::AudioBuffer(AudioBus* bus)
    }
  }
  
@@ -92,10 +92,10 @@ index 0dd11f830e..d12aa9f97b 100644
    bool CreatedSuccessfully(unsigned desired_number_of_channels) const;
  
 diff --git a/third_party/blink/renderer/modules/webaudio/audio_context.cc b/third_party/blink/renderer/modules/webaudio/audio_context.cc
-index 1b7598ba43..c82e484c0b 100644
+index 2640cbbe2d..1b9a185d0e 100644
 --- a/third_party/blink/renderer/modules/webaudio/audio_context.cc
 +++ b/third_party/blink/renderer/modules/webaudio/audio_context.cc
-@@ -1307,7 +1307,9 @@ double AudioContext::baseLatency() const {
+@@ -1415,7 +1415,9 @@ double AudioContext::baseLatency() const {
    DCHECK_CALLED_ON_VALID_SEQUENCE(main_thread_sequence_checker_);
    DCHECK(destinationNode());
  
@@ -107,7 +107,7 @@ index 1b7598ba43..c82e484c0b 100644
  
  double AudioContext::outputLatency() const {
 diff --git a/third_party/blink/renderer/modules/webaudio/base_audio_context.cc b/third_party/blink/renderer/modules/webaudio/base_audio_context.cc
-index c6b7e3f599..57b68346b3 100644
+index a54f7344c5..c25af403a1 100644
 --- a/third_party/blink/renderer/modules/webaudio/base_audio_context.cc
 +++ b/third_party/blink/renderer/modules/webaudio/base_audio_context.cc
 @@ -26,8 +26,10 @@
@@ -121,7 +121,7 @@ index c6b7e3f599..57b68346b3 100644
  #include "third_party/blink/public/mojom/devtools/console_message.mojom-blink.h"
  #include "third_party/blink/public/mojom/frame/lifecycle.mojom-shared.h"
  #include "third_party/blink/public/platform/platform.h"
-@@ -790,6 +792,17 @@ LocalDOMWindow* BaseAudioContext::GetWindow() const {
+@@ -789,6 +791,17 @@ LocalDOMWindow* BaseAudioContext::GetWindow() const {
    return To<LocalDOMWindow>(GetExecutionContext());
  }
  
@@ -140,10 +140,10 @@ index c6b7e3f599..57b68346b3 100644
    DCHECK(IsMainThread());
    DeferredTaskHandler::GraphAutoLocker locker(GetDeferredTaskHandler());
 diff --git a/third_party/blink/renderer/modules/webaudio/base_audio_context.h b/third_party/blink/renderer/modules/webaudio/base_audio_context.h
-index 6e7fba4123..ec89018d04 100644
+index b77a86c4c9..ebfbb233c3 100644
 --- a/third_party/blink/renderer/modules/webaudio/base_audio_context.h
 +++ b/third_party/blink/renderer/modules/webaudio/base_audio_context.h
-@@ -325,6 +325,8 @@ class MODULES_EXPORT BaseAudioContext
+@@ -321,6 +321,8 @@ class MODULES_EXPORT BaseAudioContext
    // if the execution context does not exist.
    bool CheckExecutionContextAndThrowIfNecessary(ExceptionState&);
  
@@ -153,10 +153,10 @@ index 6e7fba4123..ec89018d04 100644
      return pending_promise_resolvers_.size();
    }
 diff --git a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
-index 7ae88d3b2d..cde1f7b6e1 100644
+index 3200c4522c..fd85af3f6c 100644
 --- a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
 +++ b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
-@@ -638,6 +638,7 @@ void OfflineAudioContext::FireCompletionEvent(AudioBuffer* rendered_buffer) {
+@@ -650,6 +650,7 @@ void OfflineAudioContext::FireCompletionEvent(AudioBuffer* rendered_buffer) {
      if (!rendered_buffer) {
        return;
      }

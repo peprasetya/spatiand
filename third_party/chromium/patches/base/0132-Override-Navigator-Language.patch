@@ -10,14 +10,14 @@ Original License: GPL-2.0-or-later - https://spdx.org/licenses/GPL-2.0-or-later.
 License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
 FILE:Override-Navigator-Language.patch
 ---
- content/browser/renderer_host/render_process_host_impl.cc | 6 +++++-
- 1 file changed, 5 insertions(+), 1 deletion(-)
+ .../browser/renderer_host/render_process_host_impl.cc  | 10 +++++++---
+ 1 file changed, 7 insertions(+), 3 deletions(-)
 
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index 7089a3e315..200e0ab673 100644
+index d0141c8bed..55d60c2158 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
-@@ -77,6 +77,7 @@
+@@ -78,6 +78,7 @@
  #include "components/input/features.h"
  #include "components/input/utils.h"
  #include "components/metrics/histogram_controller.h"
@@ -25,16 +25,19 @@ index 7089a3e315..200e0ab673 100644
  #include "components/metrics/single_sample_metrics.h"
  #include "components/services/storage/privileged/mojom/indexed_db_control.mojom.h"
  #include "components/services/storage/public/cpp/buckets/bucket_id.h"
-@@ -3839,8 +3840,11 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
+@@ -3870,9 +3871,12 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
    PropagateBrowserCommandLineToRenderer(browser_command_line, command_line);
  
    // Pass on the browser locale.
--  const std::string locale =
-+  std::string locale =
-       GetContentClient()->browser()->GetApplicationLocale();
+-  const base::i18n::LanguageTag locale =
+-      GetContentClient()->browser()->GetApplicationLocale();
+-  command_line->AppendSwitchASCII(switches::kLang, locale.tag_string());
++  std::string locale(
++      GetContentClient()->browser()->GetApplicationLocale().tag_string());
 +  const std::string accept_langs = GetContentClient()->browser()->GetAcceptLangs(browser_context_);
 +  if (!accept_langs.empty())
 +    locale = language::GetFirstLanguage(accept_langs);
-   command_line->AppendSwitchASCII(switches::kLang, locale);
++  command_line->AppendSwitchASCII(switches::kLang, locale);
  
    // A non-empty RendererCmdPrefix implies that Zygote is disabled.
+   if (!base::CommandLine::ForCurrentProcess()

@@ -9,7 +9,6 @@ License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
 FILE:Restore-Simplified-NTP-launch.patch
 ---
  chrome/browser/engagement/important_sites_util.cc    |  2 +-
- chrome/browser/flags/android/chrome_feature_list.cc  |  1 +
  .../ntp_tiles/chrome_most_visited_sites_factory.cc   |  4 ----
  .../history/core/browser/top_sites_constants.h       |  2 +-
  components/ntp_tiles/custom_links_store.cc           |  2 --
@@ -18,7 +17,7 @@ FILE:Restore-Simplified-NTP-launch.patch
  .../about_flags_cc/Restore-Simplified-NTP-launch.inc | 12 ++++++++++++
  .../Restore-Simplified-NTP-launch.inc                |  3 +++
  .../Restore-Simplified-NTP-launch.inc                |  1 +
- 10 files changed, 23 insertions(+), 10 deletions(-)
+ 9 files changed, 22 insertions(+), 10 deletions(-)
  create mode 100644 cromite_flags/chrome/browser/about_flags_cc/Restore-Simplified-NTP-launch.inc
  create mode 100644 cromite_flags/chrome/browser/flags/android/chrome_feature_list_cc/Restore-Simplified-NTP-launch.inc
  create mode 100644 cromite_flags/chrome/browser/flags/android/chrome_feature_list_h/Restore-Simplified-NTP-launch.inc
@@ -36,23 +35,11 @@ index 533cbf1fca..1ebd61adf2 100644
  
  void RecordIgnore(base::DictValue& dict) {
    int times_ignored = dict.FindInt(kNumTimesIgnoredName).value_or(0);
-diff --git a/chrome/browser/flags/android/chrome_feature_list.cc b/chrome/browser/flags/android/chrome_feature_list.cc
-index 6a42738615..92372bf808 100644
---- a/chrome/browser/flags/android/chrome_feature_list.cc
-+++ b/chrome/browser/flags/android/chrome_feature_list.cc
-@@ -452,6 +452,7 @@ const base::Feature* const kFeaturesExposedToJava[] = {
-     &kInterruptiveIphCooldownGroup,
-     &kKeyboardEscBackNavigation,
-     &kLensOnQuickActionSearchWidget,
-+    &kSimplifiedNTP,
-     &kLinkHoverStatusBar,
-     &kLoadAllTabsAtStartup,
-     &kLockTopControlsOnLargeTabletsV2,
 diff --git a/chrome/browser/ntp_tiles/chrome_most_visited_sites_factory.cc b/chrome/browser/ntp_tiles/chrome_most_visited_sites_factory.cc
-index e97af3e79b..b2d47c38ba 100644
+index 146ea52abf..121b8fbed3 100644
 --- a/chrome/browser/ntp_tiles/chrome_most_visited_sites_factory.cc
 +++ b/chrome/browser/ntp_tiles/chrome_most_visited_sites_factory.cc
-@@ -79,10 +79,6 @@ ChromeMostVisitedSitesFactory::NewForProfile(Profile* profile) {
+@@ -68,10 +68,6 @@ ChromeMostVisitedSitesFactory::NewForProfile(Profile* profile) {
  
    std::unique_ptr<data_decoder::DataDecoder> data_decoder;
  
@@ -90,10 +77,10 @@ index c0f292fe51..bdfd20e60f 100644
  
    return links;
 diff --git a/components/omnibox/common/omnibox_features.cc b/components/omnibox/common/omnibox_features.cc
-index 5f7afdbfc7..8df5d367d8 100644
+index 809e80c224..4fb515673d 100644
 --- a/components/omnibox/common/omnibox_features.cc
 +++ b/components/omnibox/common/omnibox_features.cc
-@@ -375,6 +375,7 @@ BASE_FEATURE(kOmniboxDebounceKeyboardVisibility, ENABLED);
+@@ -393,6 +393,7 @@ BASE_FEATURE(kOmniboxSkipRedundantLocationBarUpdates, ENABLED);
  BASE_FEATURE(kDefaultTypedNavigationsToHttps,
               "OmniboxDefaultTypedNavigationsToHttps",
               enable_if(IS_IOS));
@@ -101,14 +88,14 @@ index 5f7afdbfc7..8df5d367d8 100644
  
  // Override the delay to create a spare renderer when the omnibox is focused
  // on Android.
-@@ -475,6 +476,7 @@ BASE_FEATURE(kOmniboxMobileParityUpdate, ENABLED);
+@@ -507,6 +508,7 @@ BASE_FEATURE(kOmniboxMobileParityUpdate, ENABLED);
  // Updates various NTP/Omnibox assets and descriptions for visual alignment on
  // Android and iOS, V2.
  BASE_FEATURE(kOmniboxMobileParityUpdateV2, ENABLED);
 +SET_CROMITE_FEATURE_DISABLED(kOmniboxMobileParityUpdateV2);
  
- // If enabled, the X-Geo header will include permission granularity.
- BASE_FEATURE(kOmniboxXGeoPermissionGranularity, ENABLED);
+ // Kill switch. If enabled, the Android X-Geo header is dropped when the device
+ // hands back a precise fix for a site that only holds approximate location
 diff --git a/components/search_engines/template_url.h b/components/search_engines/template_url.h
 index ba68f265ce..968b40bc62 100644
 --- a/components/search_engines/template_url.h

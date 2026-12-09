@@ -33,10 +33,10 @@ index a312b04c07..0959cb38cf 100644
        # (crbug.com/762629). Enabling frame pointers grows the code size slightly
        # but overall shrinks binaries considerably by avoiding huge unwind
 diff --git a/chrome/app/chrome_main_delegate.cc b/chrome/app/chrome_main_delegate.cc
-index 641ec29b5a..0ca4f22bed 100644
+index 7f490ebd8e..c690d66c72 100644
 --- a/chrome/app/chrome_main_delegate.cc
 +++ b/chrome/app/chrome_main_delegate.cc
-@@ -2004,7 +2004,7 @@ void ChromeMainDelegate::InitializeMemorySystem() {
+@@ -2037,7 +2037,7 @@ void ChromeMainDelegate::InitializeMemorySystem() {
    const std::string process_type =
        command_line->GetSwitchValueASCII(switches::kProcessType);
    const bool is_browser_process = process_type.empty();
@@ -95,7 +95,7 @@ index a5ad2091e4..01c4f59772 100644
 +
  DEFINE_JNI(PlatformUtil)
 diff --git a/components/gwp_asan/client/gwp_asan.cc b/components/gwp_asan/client/gwp_asan.cc
-index 0209929898..96643279a4 100644
+index 27d7224f35..32d3667e3c 100644
 --- a/components/gwp_asan/client/gwp_asan.cc
 +++ b/components/gwp_asan/client/gwp_asan.cc
 @@ -93,21 +93,21 @@ constexpr int kDefaultMaxMetadata = 210;
@@ -123,7 +123,7 @@ index 0209929898..96643279a4 100644
  #endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) ||
          // BUILDFLAG(IS_FUCHSIA)
  constexpr int kDefaultProcessSamplingBoost2 = 10;
-@@ -540,8 +540,8 @@ void EnableForMalloc(bool boost_sampling, std::string_view process_type) {
+@@ -573,8 +573,8 @@ void EnableForMalloc(bool boost_sampling, std::string_view process_type) {
    std::ignore = init_once;
  #else
    std::ignore = internal::kGwpAsanMalloc;
@@ -134,7 +134,7 @@ index 0209929898..96643279a4 100644
  #endif  // PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
  }
  
-@@ -572,7 +572,8 @@ void EnableForPartitionAlloc(bool boost_sampling,
+@@ -605,7 +605,8 @@ void EnableForPartitionAlloc(bool boost_sampling,
    std::ignore = init_once;
  #else
    std::ignore = internal::kGwpAsanPartitionAlloc;

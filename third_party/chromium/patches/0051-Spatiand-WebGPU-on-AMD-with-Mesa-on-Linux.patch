@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Wed, 9 Dec 2026 03:25:49 +0700
+Subject: [PATCH] Spatiand: WebGPU on AMD with Mesa on Linux
+
+Chromium's software rendering list, entry 186 ("Disable webgpu on vk via gl interop",
+crbug 442791440 and 475935650), turns the feature webgpu_on_vk_via_gl_interop off on every Linux
+but Intel of generation 12 and later on Mesa 22.0 and later, and NVIDIA from driver 535.183.01:
+on the Steam Deck (AMD, Mesa's RADV) WebGPU so gets no adapter. The owner, 2026-12-02:
+SpatiMesh overrides that. A third exception in that entry: vendor 0x1002 with Mesa 22.0 or
+later, the floor the Intel exception has. No entry is added or removed, and nothing else in the
+list is touched.
+---
+ gpu/config/software_rendering_list.json | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/gpu/config/software_rendering_list.json b/gpu/config/software_rendering_list.json
+index 4361199ee1..09cee4d4de 100644
+--- a/gpu/config/software_rendering_list.json
++++ b/gpu/config/software_rendering_list.json
+@@ -1470,6 +1470,14 @@
+             "op": ">=",
+             "value": "535.183.01"
+           }
++        },
++        {
++          "vendor_id": "0x1002",
++          "driver_vendor": "Mesa",
++          "driver_version": {
++            "op": ">=",
++            "value": "22.0"
++          }
+         }
+       ],
+       "features": [

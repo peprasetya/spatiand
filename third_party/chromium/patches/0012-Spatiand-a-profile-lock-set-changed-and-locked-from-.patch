@@ -7,20 +7,20 @@ Subject: [PATCH 292/310] Spatiand: a profile lock set, changed and locked from
 ---
  chrome/app/settings_strings.grdp              |   2 +-
  chrome/browser/BUILD.gn                       |   1 +
- chrome/browser/profiles/profile_manager.cc    |  20 +-
- .../settings/people_page/people_page.html.ts  |  89 +---
+ chrome/browser/profiles/profile_manager.cc    |  21 +-
+ .../settings/people_page/people_page.html.ts  |  79 +---
  .../browser/spatiand/profile_lock_dialog.cc   | 408 ++++++++++++++++--
  chrome/browser/spatiand/profile_lock_dialog.h |  18 +-
  chrome/browser/spatiand/profiles_sync.cc      | 222 +++++++++-
  chrome/browser/spatiand/profiles_sync.h       |  32 ++
  .../ui/views/profiles/profile_menu_view.cc    |  30 ++
- 9 files changed, 704 insertions(+), 118 deletions(-)
+ 9 files changed, 705 insertions(+), 108 deletions(-)
 
 diff --git a/chrome/app/settings_strings.grdp b/chrome/app/settings_strings.grdp
-index a803c69e26..acb5857c52 100644
+index 01c6f289d0..1317327cd9 100644
 --- a/chrome/app/settings_strings.grdp
 +++ b/chrome/app/settings_strings.grdp
-@@ -3650,7 +3650,7 @@ Please note that it only applies to the states of California (under CCPA and CPR
+@@ -3556,7 +3556,7 @@ Please note that it only applies to the states of California (under CCPA and CPR
  
      <!-- Sync / People Page -->
      <message name="IDS_SETTINGS_PEOPLE" desc="Name of the settings page which manages the user's relationship to Google.">
@@ -30,10 +30,10 @@ index a803c69e26..acb5857c52 100644
      <message name="IDS_SETTINGS_CHANGE_PICTURE_PROFILE_PHOTO" desc="The text on the Google profile photo of the user.">
        Google Profile photo
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 0a379630b4..4aa5d41e98 100644
+index d0decf6156..318a16fa07 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1414,6 +1414,7 @@ source_set("core") {
+@@ -1428,6 +1428,7 @@ source_set("core") {
      "//components/site_engagement/core/mojom:mojo_bindings",
      "//components/site_isolation",
      "//components/skills:features",
@@ -42,10 +42,10 @@ index 0a379630b4..4aa5d41e98 100644
      "//components/spellcheck/browser",
      "//components/spellcheck/common",
 diff --git a/chrome/browser/profiles/profile_manager.cc b/chrome/browser/profiles/profile_manager.cc
-index 2e44109433..a50797232f 100644
+index b79fe1c443..111fa4b40b 100644
 --- a/chrome/browser/profiles/profile_manager.cc
 +++ b/chrome/browser/profiles/profile_manager.cc
-@@ -108,6 +108,10 @@
+@@ -109,6 +109,10 @@
  #include "google_apis/gaia/gaia_auth_util.h"
  #include "ui/base/l10n/l10n_util.h"
  
@@ -56,7 +56,7 @@ index 2e44109433..a50797232f 100644
  #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
  #include "extensions/browser/api/management/management_api.h"
  #include "extensions/browser/extension_system.h"
-@@ -181,6 +185,18 @@ using content::BrowserThread;
+@@ -182,6 +186,18 @@ using content::BrowserThread;
  
  namespace {
  
@@ -75,7 +75,7 @@ index 2e44109433..a50797232f 100644
  const void* const kProfileDestructionObserverKey =
      &kProfileDestructionObserverKey;
  
-@@ -2163,6 +2179,7 @@ void ProfileManager::SaveActiveProfiles() {
+@@ -2164,6 +2180,7 @@ void ProfileManager::SaveActiveProfiles() {
      // never get a browser.
      if (!IsRegisteredAsEphemeral(&GetProfileAttributesStorage(),
                                   (*it)->GetPath()) &&
@@ -83,139 +83,129 @@ index 2e44109433..a50797232f 100644
          profile_paths.find(profile_path) == profile_paths.end() &&
          profile_path != base::FilePath(chrome::kSystemProfileDir)) {
        profile_paths.insert(profile_path);
-@@ -2249,7 +2266,8 @@ void ProfileManager::SetProfileAsLastUsed(Profile* last_active) {
+@@ -2249,7 +2266,9 @@ void ProfileManager::SetProfileAsLastUsed(Profile* last_active) {
+   // Also never consider the SystemProfile as "active".
    if (profiles_info_.find(last_active->GetPath()) != profiles_info_.end() &&
        !last_active->IsSystemProfile()) {
-     base::FilePath profile_path_base = last_active->GetBaseName();
--    if (profile_path_base != GetLastUsedProfileBaseName()) {
-+    if (profile_path_base != GetLastUsedProfileBaseName() &&
-+        !HasSpatiandLock(last_active->GetPath())) {
-       profiles::SetLastUsedProfile(profile_path_base);
-     }
+-    profiles::SetLastUsedProfile(last_active->GetBaseName());
++    if (!HasSpatiandLock(last_active->GetPath())) {
++      profiles::SetLastUsedProfile(last_active->GetBaseName());
++    }
  
+     ProfileAttributesEntry* entry =
+         GetProfileAttributesStorage().GetProfileAttributesWithPath(
 diff --git a/chrome/browser/resources/settings/people_page/people_page.html.ts b/chrome/browser/resources/settings/people_page/people_page.html.ts
-index b3303085ac..40179b1d95 100644
+index 62ecdd2164..57427f3d39 100644
 --- a/chrome/browser/resources/settings/people_page/people_page.html.ts
 +++ b/chrome/browser/resources/settings/people_page/people_page.html.ts
-@@ -4,8 +4,6 @@
+@@ -3,7 +3,6 @@
+ // found in the LICENSE file.
  
  import {html} from '//resources/lit/v3_0/lit.rollup.js';
- 
 -import {ChromeSigninAccessPoint} from '/shared/settings/people_page/sync_browser_proxy.js';
--
+ 
  import type {SettingsPeoplePageElement} from './people_page.js';
  
- export function getHtml(this: SettingsPeoplePageElement) {
-@@ -13,42 +11,6 @@ export function getHtml(this: SettingsPeoplePageElement) {
+@@ -12,38 +11,6 @@ export function getHtml(this: SettingsPeoplePageElement) {
  <settings-section page-title="$i18n{peoplePageTitle}">
-       <div>
+   <div>
  
 -<if expr="not is_chromeos">
--        ${this.shouldShowSyncAccountControl_() ? html`
--          <settings-sync-account-control
--              .syncStatus="${this.syncStatus!}"
--              promo-label-with-account="$i18n{peopleSignInPrompt}"
--              promo-label-with-no-account="$i18n{peopleSignInPrompt}"
--              promo-secondary-label-with-account=
--                  "$i18n{peopleSignInPromptSecondaryWithAccount}"
--              promo-secondary-label-with-no-account=
--                  "$i18n{peopleSignInPromptSecondaryWithNoAccount}"
--              .accessPoint="${ChromeSigninAccessPoint.SETTINGS}">
--          </settings-sync-account-control>
--        ` : ''}
+-    ${this.shouldShowSyncAccountControl_() ? html`
+-      <settings-sync-account-control .syncStatus="${this.syncStatus!}"
+-          promo-label-with-account="$i18n{peopleSignInPrompt}"
+-          promo-label-with-no-account="$i18n{peopleSignInPrompt}"
+-          promo-secondary-label-with-account="$i18n{peopleSignInPromptSecondaryWithAccount}"
+-          promo-secondary-label-with-no-account="$i18n{peopleSignInPromptSecondaryWithNoAccount}"
+-          .accessPoint="${ChromeSigninAccessPoint.SETTINGS}">
+-      </settings-sync-account-control>
+-    ` : ''}
 -
--        ${this.shouldLinkToProfileRow_() ? html`
--          <div id="profile-row" class="cr-row first two-line"
--              ?actionable="${this.isProfileActionable_}"
--              @click="${this.onProfileClick_}">
--            ${this.syncStatus ? html`
--              <div id="profile-icon"
--                  style="background-image: ${this.getIconImageSet_(
--                      this.profileIconUrl_)}">
--              </div>
--              <div class="flex cr-row-gap cr-padded-text text-elide">
--                <span id="profile-name">${this.profileName_}</span>
--              </div>
--              <cr-icon-button class="subpage-arrow"
--                  aria-label="$i18n{editPerson}"
--                  aria-describedby="profile-name"
--                  aria-roledescription="$i18n{subpageArrowRoleDescription}">
--              </cr-icon-button>
--            ` : ''}
+-    ${this.shouldLinkToProfileRow_() ? html`
+-      <div id="profile-row" class="cr-row first two-line"
+-          ?actionable="${this.isProfileActionable_}"
+-          @click="${this.onProfileClick_}">
+-        ${this.syncStatus ? html`
+-          <div id="profile-icon"
+-              style="background-image: ${
+-                  this.getIconImageSet_(this.profileIconUrl_)}">
 -          </div>
+-          <div class="flex cr-row-gap cr-padded-text text-elide">
+-            <span id="profile-name">${this.profileName_}</span>
+-          </div>
+-          <cr-icon-button class="subpage-arrow" aria-label="$i18n{editPerson}"
+-              aria-describedby="profile-name"
+-              aria-roledescription="$i18n{subpageArrowRoleDescription}">
+-          </cr-icon-button>
 -        ` : ''}
+-      </div>
+-    ` : ''}
 -</if>
 -
  <if expr="is_chromeos">
-         ${!this.shouldLinkToAccountSettingsPage_() ? html`
-           <div id="profile-row" class="cr-row first two-line"
-@@ -76,62 +38,19 @@ export function getHtml(this: SettingsPeoplePageElement) {
-         ` : ''}
+     ${!this.shouldLinkToAccountSettingsPage_() ? html`
+       <div id="profile-row" class="cr-row first two-line"
+@@ -70,56 +37,18 @@ export function getHtml(this: SettingsPeoplePageElement) {
+     ` : ''}
  </if>
  
--        <!-- Shared Elements -->
--        <cr-link-row id="account-subpage-row" class="cr-row first"
--            @click="${this.onAccountClick_}"
--            .label="${this.primaryAccountName_}"
--            .subLabel="${this.getAccountRowSubtitle_()}"
--            role-description="$i18n{subpageArrowRoleDescription}"
--            button-aria-description="$i18n{accountPageTitle}"
--            ?hidden="${!this.shouldLinkToAccountSettingsPage_()}">
--          <div id="profile-icon"
--              style="background-image: ${this.getIconImageSet_(
--                  this.primaryAccountIconUrl_)}">
--          </div>
--        </cr-link-row>
--
--        <cr-link-row id="sync-setup"
--            label="$i18n{syncAndNonPersonalizedServices}"
--            .subLabel="${this.getSyncAndNonPersonalizedServicesSubtext_()}"
--            @click="${this.onSyncClick_}"
--            role-description="$i18n{subpageArrowRoleDescription}"
--            ?hidden="${this.shouldHideSyncSetupLinkRow_()}">
--        </cr-link-row>
+-    <!-- Shared Elements -->
+-    <cr-link-row id="account-subpage-row" class="cr-row first"
+-        @click="${this.onAccountClick_}" .label="${this.primaryAccountName_}"
+-        .subLabel="${this.getAccountRowSubtitle_()}"
+-        role-description="$i18n{subpageArrowRoleDescription}"
+-        button-aria-description="$i18n{accountPageTitle}"
+-        ?hidden="${!this.shouldLinkToAccountSettingsPage_()}">
+-      <div id="profile-icon"
+-          style="background-image: ${
+-              this.getIconImageSet_(this.primaryAccountIconUrl_)}">
+-      </div>
+-    </cr-link-row>
  
--        <cr-link-row id="google-services"
--            label="$i18n{googleServicesPageTitle}"
--            @click="${this.onGoogleServicesClick_}"
--            role-description="$i18n{subpageArrowRoleDescription}"
--            ?hidden="${!this.shouldHideSyncSetupLinkRow_()}">
--        </cr-link-row>
+-    <cr-link-row id="sync-setup" label="$i18n{syncAndNonPersonalizedServices}"
+-        .subLabel="${this.getSyncAndNonPersonalizedServicesSubtext_()}"
+-        @click="${this.onSyncClick_}"
+-        role-description="$i18n{subpageArrowRoleDescription}"
+-        ?hidden="${this.shouldHideSyncSetupLinkRow_()}">
+-    </cr-link-row>
+-
+-    <cr-link-row id="google-services" label="$i18n{googleServicesPageTitle}"
+-        @click="${this.onGoogleServicesClick_}"
+-        role-description="$i18n{subpageArrowRoleDescription}"
+-        ?hidden="${!this.shouldHideSyncSetupLinkRow_()}">
+-    </cr-link-row>
  
  <if expr="not is_chromeos">
--        ${this.signinAllowed_ ? html`
--          <cr-link-row id="manage-google-account"
--              label="$i18n{manageGoogleAccount}"
--              ?hidden="${!this.shouldShowGoogleAccount_}"
--              @click="${this.onGoogleAccountClick_}" external>
--          </cr-link-row>
+-    ${this.signinAllowed_ ? html`
+-      <cr-link-row id="manage-google-account" label="$i18n{manageGoogleAccount}"
+-          ?hidden="${!this.shouldShowGoogleAccount_}"
+-          @click="${this.onGoogleAccountClick_}" external>
+-      </cr-link-row>
 -
--          <cr-link-row id="edit-profile"
--              label="$i18n{profileNameAndPicture}"
--              @click="${this.onProfileClick_}">
--          </cr-link-row>
--        ` : ''}
-+        <cr-link-row id="edit-profile" class="first"
-+            label="$i18n{profileNameAndPicture}"
-+            @click="${this.onProfileClick_}">
-+        </cr-link-row>
+-      <cr-link-row id="edit-profile" label="$i18n{profileNameAndPicture}"
+-          @click="${this.onProfileClick_}">
+-      </cr-link-row>
+-    ` : ''}
++    <cr-link-row id="edit-profile" class="first"
++        label="$i18n{profileNameAndPicture}"
++        @click="${this.onProfileClick_}">
++    </cr-link-row>
  
-         <cr-link-row id="importDataDialogTrigger"
-             label="$i18n{importTitle}"
-             @click="${this.onImportDataClick_}">
-         </cr-link-row>
+     <cr-link-row id="importDataDialogTrigger" label="$i18n{importTitle}"
+         @click="${this.onImportDataClick_}">
+     </cr-link-row>
  
--        ${this.isDasherlessProfile_ ? html`
--          <div id="sync-not-allowed" class="cr-row continuation">
--            <cr-icon id="info-icon" icon="cr:info"></cr-icon>
--            <div id="sync-not-allowed-text" class="flex cr-padded-text">
--              $i18n{syncUnavailableForNonGoogleAccount}
--            </div>
--          </div>
--        ` : ''}
+-    ${this.isDasherlessProfile_ ? html`
+-      <div id="sync-not-allowed" class="cr-row continuation">
+-        <cr-icon id="info-icon" icon="cr:info"></cr-icon>
+-        <div id="sync-not-allowed-text" class="flex cr-padded-text">
+-          $i18n{syncUnavailableForNonGoogleAccount}
+-        </div>
+-      </div>
+-    ` : ''}
  </if>
  
-       </div>
+   </div>
 diff --git a/chrome/browser/spatiand/profile_lock_dialog.cc b/chrome/browser/spatiand/profile_lock_dialog.cc
 index 2acc69b61a..3fff4c332a 100644
 --- a/chrome/browser/spatiand/profile_lock_dialog.cc
@@ -1146,7 +1136,7 @@ index 464c9166ca..8f909196b1 100644
        this};
    base::WeakPtrFactory<ProfilesSync> weak_factory_{this};
 diff --git a/chrome/browser/ui/views/profiles/profile_menu_view.cc b/chrome/browser/ui/views/profiles/profile_menu_view.cc
-index d30e925c6b..b7c8117181 100644
+index f74a6ede32..df6ddd468e 100644
 --- a/chrome/browser/ui/views/profiles/profile_menu_view.cc
 +++ b/chrome/browser/ui/views/profiles/profile_menu_view.cc
 @@ -4,6 +4,8 @@
@@ -1158,7 +1148,7 @@ index d30e925c6b..b7c8117181 100644
  #include <algorithm>
  #include <optional>
  #include <string>
-@@ -1226,6 +1228,20 @@ void ProfileMenuView::BuildFeatureButtons() {
+@@ -1196,6 +1198,20 @@ void ProfileMenuView::BuildFeatureButtons() {
    BuildAutofillSettingsButton();
    MaybeBuildManageGoogleAccountButton();
    BuildCustomizeProfileButton();
@@ -1179,7 +1169,7 @@ index d30e925c6b..b7c8117181 100644
    (!identity_manager ||
     !identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSync))
        ? MaybeBuildChromeAccountSettingsButton()
-@@ -1381,4 +1397,18 @@ void ProfileMenuView::BuildProfileManagementFeatureButtons() {
+@@ -1350,4 +1366,18 @@ void ProfileMenuView::BuildProfileManagementFeatureButtons() {
        l10n_util::GetStringUTF16(IDS_PROFILE_MENU_MANAGE_PROFILES),
        base::BindRepeating(&ProfileMenuView::OnManageProfilesButtonClicked,
                            base::Unretained(this)));

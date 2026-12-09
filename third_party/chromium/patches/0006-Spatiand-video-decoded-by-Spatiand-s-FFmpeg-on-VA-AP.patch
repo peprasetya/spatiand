@@ -19,7 +19,7 @@ nothing copied. H.264, HEVC (8 and 10 bit), VP8, VP9 and AV1, as far as the GPU 
  create mode 100644 media/gpu/vaapi/spatiand_video_decoder.h
 
 diff --git a/media/gpu/chromeos/video_decoder_pipeline.cc b/media/gpu/chromeos/video_decoder_pipeline.cc
-index 0b9f7f4642..5a167e2c52 100644
+index 7452bce1c4..a4d9f08445 100644
 --- a/media/gpu/chromeos/video_decoder_pipeline.cc
 +++ b/media/gpu/chromeos/video_decoder_pipeline.cc
 @@ -38,6 +38,7 @@
@@ -30,7 +30,7 @@ index 0b9f7f4642..5a167e2c52 100644
  #include "media/gpu/vaapi/vaapi_video_decoder.h"
  #endif  // BUILDFLAG(USE_VAAPI)
  
-@@ -245,8 +246,9 @@ std::unique_ptr<VideoDecoder> VideoDecoderPipeline::Create(
+@@ -249,8 +250,9 @@ std::unique_ptr<VideoDecoder> VideoDecoderPipeline::Create(
      DCHECK(frame_pool);
      switch (ActiveLinuxVideoDecoderType()) {
  #if BUILDFLAG(USE_VAAPI)
@@ -42,7 +42,7 @@ index 0b9f7f4642..5a167e2c52 100644
  #endif  // BUILDFLAG(USE_VAAPI)
  #if BUILDFLAG(USE_V4L2_CODEC)
 diff --git a/media/gpu/vaapi/BUILD.gn b/media/gpu/vaapi/BUILD.gn
-index 0dae890813..43736ea341 100644
+index 9853222271..d390919faa 100644
 --- a/media/gpu/vaapi/BUILD.gn
 +++ b/media/gpu/vaapi/BUILD.gn
 @@ -51,6 +51,8 @@ source_set("vaapi") {
@@ -805,10 +805,10 @@ index 0000000000..c2308da2f2
 +
 +#endif  // MEDIA_GPU_VAAPI_SPATIAND_VIDEO_DECODER_H_
 diff --git a/media/gpu/vaapi/vaapi_wrapper.h b/media/gpu/vaapi/vaapi_wrapper.h
-index 8c5c3482ae..acfbf7ca83 100644
+index 93f4eee19d..c5eb7e2808 100644
 --- a/media/gpu/vaapi/vaapi_wrapper.h
 +++ b/media/gpu/vaapi/vaapi_wrapper.h
-@@ -471,6 +471,10 @@ class MEDIA_GPU_EXPORT VaapiWrapper
+@@ -476,6 +476,10 @@ class MEDIA_GPU_EXPORT VaapiWrapper
    // between contexts.
    [[nodiscard]] bool SyncSurface(VASurfaceID va_surface_id);
  

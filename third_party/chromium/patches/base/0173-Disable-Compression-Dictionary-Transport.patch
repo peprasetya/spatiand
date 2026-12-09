@@ -12,10 +12,10 @@ FILE:Disable-Compression-Dictionary-Transport.patch
  create mode 100644 cromite_flags/services/network/public/cpp/features_cc/Disable-Compression-Dictionary-Transport.inc
 
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index 5a31c47091..4ab002ddac 100644
+index b0f6b1b1e8..43154d0e0d 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -1678,8 +1678,7 @@ void ChromeContentBrowserClient::RegisterProfilePrefs(
+@@ -1672,8 +1672,7 @@ void ChromeContentBrowserClient::RegisterProfilePrefs(
    registry->RegisterBooleanPref(prefs::kSandboxExternalProtocolBlocked, true);
    registry->RegisterBooleanPref(prefs::kSSLErrorOverrideAllowed, true);
    registry->RegisterListPref(prefs::kSSLErrorOverrideAllowedForOrigins);

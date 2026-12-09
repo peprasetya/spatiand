@@ -11,10 +11,10 @@ FILE:eyeo-133.0.6943.49-extension_api.patch
 ---
  chrome/browser/extensions/BUILD.gn            |  10 +
  chrome/browser/extensions/api/BUILD.gn        |   4 +
- .../adblock_private/adblock_private_api.cc    | 693 +++++++++++++++
+ .../adblock_private/adblock_private_api.cc    | 704 +++++++++++++++
  .../api/adblock_private/adblock_private_api.h | 360 ++++++++
  ...browser_context_keyed_service_factories.cc |   8 +
- .../eyeo_filtering_private_api.cc             | 819 ++++++++++++++++++
+ .../eyeo_filtering_private_api.cc             | 830 ++++++++++++++++++
  .../eyeo_filtering_private_api.h              | 392 +++++++++
  .../common/extensions/api/_api_features.json  |  22 +
  .../extensions/api/_permission_features.json  |  18 +
@@ -27,7 +27,7 @@ FILE:eyeo-133.0.6943.49-extension_api.patch
  tools/metrics/histograms/enums.xml            |   3 +
  .../definitions/adblock_private.d.ts          | 182 ++++
  .../definitions/eyeo_filtering_private.d.ts   | 266 ++++++
- 18 files changed, 3189 insertions(+), 1 deletion(-)
+ 18 files changed, 3211 insertions(+), 1 deletion(-)
  create mode 100644 chrome/browser/extensions/api/adblock_private/adblock_private_api.cc
  create mode 100644 chrome/browser/extensions/api/adblock_private/adblock_private_api.h
  create mode 100644 chrome/browser/extensions/api/eyeo_filtering_private/eyeo_filtering_private_api.cc
@@ -38,10 +38,10 @@ FILE:eyeo-133.0.6943.49-extension_api.patch
  create mode 100644 tools/typescript/definitions/eyeo_filtering_private.d.ts
 
 diff --git a/chrome/browser/extensions/BUILD.gn b/chrome/browser/extensions/BUILD.gn
-index 5a913bb3f0..da5411c916 100644
+index 98d4104877..a8687ac294 100644
 --- a/chrome/browser/extensions/BUILD.gn
 +++ b/chrome/browser/extensions/BUILD.gn
-@@ -654,6 +654,16 @@ source_set("extensions") {
+@@ -655,6 +655,16 @@ source_set("extensions") {
      "//ui/native_window_tracker",
      "//ui/shell_dialogs",
    ]
@@ -59,7 +59,7 @@ index 5a913bb3f0..da5411c916 100644
      "//chrome/browser/extensions/api/messaging",
      "//chrome/browser/media/webrtc",
 diff --git a/chrome/browser/extensions/api/BUILD.gn b/chrome/browser/extensions/api/BUILD.gn
-index 42589c0e84..8dc5028111 100644
+index e69ce8e284..146b28d319 100644
 --- a/chrome/browser/extensions/api/BUILD.gn
 +++ b/chrome/browser/extensions/api/BUILD.gn
 @@ -1,6 +1,9 @@
@@ -72,7 +72,7 @@ index 42589c0e84..8dc5028111 100644
  
  import("//chrome/common/extensions/api/api_sources.gni")
  import("//chrome/common/features.gni")
-@@ -218,6 +221,7 @@ function_registration("api_registration") {
+@@ -195,6 +198,7 @@ function_registration("api_registration") {
      # include generated headers from these targets.
      # TODO(brettw) this should be made unnecessary if possible.
      "//chrome/common/extensions/api",
@@ -82,10 +82,10 @@ index 42589c0e84..8dc5028111 100644
      "//third_party/metrics_proto",
 diff --git a/chrome/browser/extensions/api/adblock_private/adblock_private_api.cc b/chrome/browser/extensions/api/adblock_private/adblock_private_api.cc
 new file mode 100644
-index 0000000000..b0ce7b8b7c
+index 0000000000..64e91a3534
 --- /dev/null
 +++ b/chrome/browser/extensions/api/adblock_private/adblock_private_api.cc
-@@ -0,0 +1,693 @@
+@@ -0,0 +1,704 @@
 +// This file is part of eyeo Chromium SDK,
 +// Copyright (C) 2006-present eyeo GmbH
 +//
@@ -103,6 +103,7 @@ index 0000000000..b0ce7b8b7c
 +
 +#include "chrome/browser/extensions/api/adblock_private/adblock_private_api.h"
 +
++#include "base/memory/scoped_refptr.h"
 +#include "base/containers/flat_map.h"
 +#include "base/i18n/time_formatting.h"
 +#include "base/logging.h"
@@ -280,12 +281,14 @@ index 0000000000..b0ce7b8b7c
 +    if (match_result == adblock::FilterMatchResult::kBlockRule) {
 +      event = std::make_unique<Event>(
 +          events::EYEO_EVENT, api::adblock_private::OnAdBlocked::kEventName,
-+          api::adblock_private::OnAdBlocked::Create(info));
++          base::MakeRefCounted<extensions::EventArgs>(
++            api::adblock_private::OnAdBlocked::Create(info)));
 +    } else {
 +      DCHECK(match_result == adblock::FilterMatchResult::kAllowRule);
 +      event = std::make_unique<Event>(
 +          events::EYEO_EVENT, api::adblock_private::OnAdAllowed::kEventName,
-+          api::adblock_private::OnAdAllowed::Create(info));
++          base::MakeRefCounted<extensions::EventArgs>(
++            api::adblock_private::OnAdAllowed::Create(info)));
 +    }
 +
 +    extensions::EventRouter::Get(context_)->BroadcastEvent(std::move(event));
@@ -302,7 +305,8 @@ index 0000000000..b0ce7b8b7c
 +
 +    std::unique_ptr<Event> event = std::make_unique<Event>(
 +        events::EYEO_EVENT, api::adblock_private::OnPageAllowed::kEventName,
-+        api::adblock_private::OnPageAllowed::Create(info));
++        base::MakeRefCounted<extensions::EventArgs>(
++            api::adblock_private::OnPageAllowed::Create(info)));
 +
 +    extensions::EventRouter::Get(context_)->BroadcastEvent(std::move(event));
 +  }
@@ -322,12 +326,14 @@ index 0000000000..b0ce7b8b7c
 +    if (match_result == adblock::FilterMatchResult::kBlockRule) {
 +      event = std::make_unique<Event>(
 +          events::EYEO_EVENT, api::adblock_private::OnPopupBlocked::kEventName,
-+          api::adblock_private::OnPopupBlocked::Create(info));
++          base::MakeRefCounted<extensions::EventArgs>(
++            api::adblock_private::OnPopupBlocked::Create(info)));
 +    } else {
 +      DCHECK(match_result == adblock::FilterMatchResult::kAllowRule);
 +      event = std::make_unique<Event>(
 +          events::EYEO_EVENT, api::adblock_private::OnPopupAllowed::kEventName,
-+          api::adblock_private::OnPopupAllowed::Create(info));
++          base::MakeRefCounted<extensions::EventArgs>(
++            api::adblock_private::OnPopupAllowed::Create(info)));
 +    }
 +
 +    extensions::EventRouter::Get(context_)->BroadcastEvent(std::move(event));
@@ -338,7 +344,8 @@ index 0000000000..b0ce7b8b7c
 +    std::unique_ptr<Event> event = std::make_unique<Event>(
 +        events::EYEO_EVENT,
 +        api::adblock_private::OnSubscriptionUpdated::kEventName,
-+        api::adblock_private::OnSubscriptionUpdated::Create(url.spec()));
++        base::MakeRefCounted<extensions::EventArgs>(
++            api::adblock_private::OnSubscriptionUpdated::Create(url.spec())));
 +    extensions::EventRouter::Get(context_)->BroadcastEvent(std::move(event));
 +  }
 +
@@ -347,7 +354,8 @@ index 0000000000..b0ce7b8b7c
 +    std::unique_ptr<Event> event = std::make_unique<Event>(
 +        events::EYEO_EVENT,
 +        api::adblock_private::OnEnabledStateChanged::kEventName,
-+        api::adblock_private::OnEnabledStateChanged::Create());
++        base::MakeRefCounted<extensions::EventArgs>(
++            api::adblock_private::OnEnabledStateChanged::Create()));
 +    extensions::EventRouter::Get(context_)->BroadcastEvent(std::move(event));
 +  }
 +
@@ -355,7 +363,8 @@ index 0000000000..b0ce7b8b7c
 +    std::unique_ptr<Event> event = std::make_unique<Event>(
 +        events::EYEO_EVENT,
 +        api::adblock_private::OnFilterListsChanged::kEventName,
-+        api::adblock_private::OnFilterListsChanged::Create());
++        base::MakeRefCounted<extensions::EventArgs>(
++            api::adblock_private::OnFilterListsChanged::Create()));
 +    extensions::EventRouter::Get(context_)->BroadcastEvent(std::move(event));
 +  }
 +
@@ -364,7 +373,8 @@ index 0000000000..b0ce7b8b7c
 +    std::unique_ptr<Event> event = std::make_unique<Event>(
 +        events::EYEO_EVENT,
 +        api::adblock_private::OnAllowedDomainsChanged::kEventName,
-+        api::adblock_private::OnAllowedDomainsChanged::Create());
++        base::MakeRefCounted<extensions::EventArgs>(
++            api::adblock_private::OnAllowedDomainsChanged::Create()));
 +    extensions::EventRouter::Get(context_)->BroadcastEvent(std::move(event));
 +  }
 +
@@ -373,7 +383,8 @@ index 0000000000..b0ce7b8b7c
 +    std::unique_ptr<Event> event = std::make_unique<Event>(
 +        events::EYEO_EVENT,
 +        api::adblock_private::OnCustomFiltersChanged::kEventName,
-+        api::adblock_private::OnCustomFiltersChanged::Create());
++        base::MakeRefCounted<extensions::EventArgs>(
++            api::adblock_private::OnCustomFiltersChanged::Create()));
 +    extensions::EventRouter::Get(context_)->BroadcastEvent(std::move(event));
 +  }
 +
@@ -1146,7 +1157,7 @@ index 0000000000..a1f1bab92b
 +
 +#endif  // CHROME_BROWSER_EXTENSIONS_API_ADBLOCK_PRIVATE_ADBLOCK_PRIVATE_API_H_
 diff --git a/chrome/browser/extensions/api/api_browser_context_keyed_service_factories.cc b/chrome/browser/extensions/api/api_browser_context_keyed_service_factories.cc
-index 9758702292..2fc89e4b1d 100644
+index b23167f742..b252b289f1 100644
 --- a/chrome/browser/extensions/api/api_browser_context_keyed_service_factories.cc
 +++ b/chrome/browser/extensions/api/api_browser_context_keyed_service_factories.cc
 @@ -1,6 +1,10 @@
@@ -1160,7 +1171,7 @@ index 9758702292..2fc89e4b1d 100644
  
  #include "build/build_config.h"
  #include "chrome/browser/extensions/api/bookmarks/bookmarks_api.h"
-@@ -34,10 +38,12 @@
+@@ -35,10 +39,12 @@
  #if BUILDFLAG(ENABLE_EXTENSIONS)
  #include "build/chromeos_buildflags.h"
  #include "chrome/browser/extensions/api/activity_log_private/activity_log_private_api.h"
@@ -1170,10 +1181,10 @@ index 9758702292..2fc89e4b1d 100644
  #include "chrome/browser/extensions/api/braille_display_private/braille_display_private_api.h"
  #include "chrome/browser/extensions/api/enterprise_reporting_private/enterprise_reporting_private_event_router.h"
 +#include "chrome/browser/extensions/api/eyeo_filtering_private/eyeo_filtering_private_api.h"
- #include "chrome/browser/extensions/api/image_writer_private/operation_manager.h"
  #include "chrome/browser/extensions/api/language_settings_private/language_settings_private_delegate_factory.h"
  #include "chrome/browser/extensions/api/networking_private/networking_private_ui_delegate_factory_impl.h"
-@@ -109,6 +115,8 @@ void EnsureApiBrowserContextKeyedServiceFactoriesBuilt() {
+ #include "chrome/browser/extensions/api/passwords_private/passwords_private_delegate_factory.h"
+@@ -110,6 +116,8 @@ void EnsureApiBrowserContextKeyedServiceFactoriesBuilt() {
  
  #if BUILDFLAG(ENABLE_EXTENSIONS)
    extensions::ActivityLogAPI::GetFactoryInstance();
@@ -1184,10 +1195,10 @@ index 9758702292..2fc89e4b1d 100644
    extensions::BluetoothLowEnergyAPI::GetFactoryInstance();
 diff --git a/chrome/browser/extensions/api/eyeo_filtering_private/eyeo_filtering_private_api.cc b/chrome/browser/extensions/api/eyeo_filtering_private/eyeo_filtering_private_api.cc
 new file mode 100644
-index 0000000000..33e5d57abf
+index 0000000000..2fc68ae3ca
 --- /dev/null
 +++ b/chrome/browser/extensions/api/eyeo_filtering_private/eyeo_filtering_private_api.cc
-@@ -0,0 +1,819 @@
+@@ -0,0 +1,830 @@
 +// This file is part of eyeo Chromium SDK,
 +// Copyright (C) 2006-present eyeo GmbH
 +//
@@ -1205,6 +1216,7 @@ index 0000000000..33e5d57abf
 +
 +#include "chrome/browser/extensions/api/eyeo_filtering_private/eyeo_filtering_private_api.h"
 +
++#include "base/memory/scoped_refptr.h"
 +#include "base/containers/flat_map.h"
 +#include "base/i18n/time_formatting.h"
 +#include "base/logging.h"
@@ -1379,13 +1391,15 @@ index 0000000000..33e5d57abf
 +      event = std::make_unique<Event>(
 +          events::EYEO_EVENT,
 +          api::eyeo_filtering_private::OnRequestBlocked::kEventName,
-+          api::eyeo_filtering_private::OnRequestBlocked::Create(info));
++          base::MakeRefCounted<extensions::EventArgs>(
++            api::eyeo_filtering_private::OnRequestBlocked::Create(info)));
 +    } else {
 +      DCHECK(match_result == adblock::FilterMatchResult::kAllowRule);
 +      event = std::make_unique<Event>(
 +          events::EYEO_EVENT,
 +          api::eyeo_filtering_private::OnRequestAllowed::kEventName,
-+          api::eyeo_filtering_private::OnRequestAllowed::Create(info));
++          base::MakeRefCounted<extensions::EventArgs>(
++            api::eyeo_filtering_private::OnRequestAllowed::Create(info)));
 +    }
 +
 +    extensions::EventRouter::Get(context_)->BroadcastEvent(std::move(event));
@@ -1403,7 +1417,8 @@ index 0000000000..33e5d57abf
 +    std::unique_ptr<Event> event = std::make_unique<Event>(
 +        events::EYEO_EVENT,
 +        api::eyeo_filtering_private::OnPageAllowed::kEventName,
-+        api::eyeo_filtering_private::OnPageAllowed::Create(info));
++        base::MakeRefCounted<extensions::EventArgs>(
++            api::eyeo_filtering_private::OnPageAllowed::Create(info)));
 +
 +    extensions::EventRouter::Get(context_)->BroadcastEvent(std::move(event));
 +  }
@@ -1424,13 +1439,15 @@ index 0000000000..33e5d57abf
 +      event = std::make_unique<Event>(
 +          events::EYEO_EVENT,
 +          api::eyeo_filtering_private::OnPopupBlocked::kEventName,
-+          api::eyeo_filtering_private::OnPopupBlocked::Create(info));
++          base::MakeRefCounted<extensions::EventArgs>(
++            api::eyeo_filtering_private::OnPopupBlocked::Create(info)));
 +    } else {
 +      DCHECK(match_result == adblock::FilterMatchResult::kAllowRule);
 +      event = std::make_unique<Event>(
 +          events::EYEO_EVENT,
 +          api::eyeo_filtering_private::OnPopupAllowed::kEventName,
-+          api::eyeo_filtering_private::OnPopupAllowed::Create(info));
++          base::MakeRefCounted<extensions::EventArgs>(
++            api::eyeo_filtering_private::OnPopupAllowed::Create(info)));
 +    }
 +
 +    extensions::EventRouter::Get(context_)->BroadcastEvent(std::move(event));
@@ -1441,7 +1458,8 @@ index 0000000000..33e5d57abf
 +    std::unique_ptr<Event> event = std::make_unique<Event>(
 +        events::EYEO_EVENT,
 +        api::eyeo_filtering_private::OnSubscriptionUpdated::kEventName,
-+        api::eyeo_filtering_private::OnSubscriptionUpdated::Create(url.spec()));
++        base::MakeRefCounted<extensions::EventArgs>(
++            api::eyeo_filtering_private::OnSubscriptionUpdated::Create(url.spec())));
 +    extensions::EventRouter::Get(context_)->BroadcastEvent(std::move(event));
 +  }
 +
@@ -1455,8 +1473,9 @@ index 0000000000..33e5d57abf
 +    std::unique_ptr<Event> event = std::make_unique<Event>(
 +        events::EYEO_EVENT,
 +        api::eyeo_filtering_private::OnEnabledStateChanged::kEventName,
-+        api::eyeo_filtering_private::OnEnabledStateChanged::Create(
-+            config->GetName()));
++        base::MakeRefCounted<extensions::EventArgs>(
++            api::eyeo_filtering_private::OnEnabledStateChanged::Create(
++            config->GetName())));
 +    extensions::EventRouter::Get(context_)->BroadcastEvent(std::move(event));
 +  }
 +
@@ -1464,8 +1483,9 @@ index 0000000000..33e5d57abf
 +    std::unique_ptr<Event> event = std::make_unique<Event>(
 +        events::EYEO_EVENT,
 +        api::eyeo_filtering_private::OnFilterListsChanged::kEventName,
-+        api::eyeo_filtering_private::OnFilterListsChanged::Create(
-+            config->GetName()));
++        base::MakeRefCounted<extensions::EventArgs>(
++            api::eyeo_filtering_private::OnFilterListsChanged::Create(
++            config->GetName())));
 +    extensions::EventRouter::Get(context_)->BroadcastEvent(std::move(event));
 +  }
 +
@@ -1474,8 +1494,9 @@ index 0000000000..33e5d57abf
 +    std::unique_ptr<Event> event = std::make_unique<Event>(
 +        events::EYEO_EVENT,
 +        api::eyeo_filtering_private::OnAllowedDomainsChanged::kEventName,
-+        api::eyeo_filtering_private::OnAllowedDomainsChanged::Create(
-+            config->GetName()));
++        base::MakeRefCounted<extensions::EventArgs>(
++            api::eyeo_filtering_private::OnAllowedDomainsChanged::Create(
++            config->GetName())));
 +    extensions::EventRouter::Get(context_)->BroadcastEvent(std::move(event));
 +  }
 +
@@ -1484,8 +1505,9 @@ index 0000000000..33e5d57abf
 +    std::unique_ptr<Event> event = std::make_unique<Event>(
 +        events::EYEO_EVENT,
 +        api::eyeo_filtering_private::OnCustomFiltersChanged::kEventName,
-+        api::eyeo_filtering_private::OnCustomFiltersChanged::Create(
-+            config->GetName()));
++        base::MakeRefCounted<extensions::EventArgs>(
++            api::eyeo_filtering_private::OnCustomFiltersChanged::Create(
++            config->GetName())));
 +    extensions::EventRouter::Get(context_)->BroadcastEvent(std::move(event));
 +  }
 +
@@ -2406,7 +2428,7 @@ index 0000000000..4add7f11d9
 +
 +#endif  // CHROME_BROWSER_EXTENSIONS_API_EYEO_FILTERING_PRIVATE_EYEO_FILTERING_PRIVATE_API_H_
 diff --git a/chrome/common/extensions/api/_api_features.json b/chrome/common/extensions/api/_api_features.json
-index 340a5e03ac..9d4b5d310f 100644
+index 61dc6790bb..3d7a979811 100644
 --- a/chrome/common/extensions/api/_api_features.json
 +++ b/chrome/common/extensions/api/_api_features.json
 @@ -1,6 +1,10 @@
@@ -2420,7 +2442,7 @@ index 340a5e03ac..9d4b5d310f 100644
  
  // This features file defines extension APIs implemented under src/chrome.
  // See chrome/common/extensions/api/_features.md to understand this file, as
-@@ -70,6 +74,16 @@
+@@ -73,6 +77,16 @@
      "dependencies": ["permission:glicPrivate"],
      "feature_flag": "ApiGlicPrivate"
    },
@@ -2437,7 +2459,7 @@ index 340a5e03ac..9d4b5d310f 100644
    "glicPrivate.invoke": {
      "dependencies": ["permission:glicPrivate.invoke"]
    },
-@@ -521,6 +535,14 @@
+@@ -516,6 +530,14 @@
      "channel": "stable",
      "contexts": []
    },
@@ -2449,11 +2471,11 @@ index 340a5e03ac..9d4b5d310f 100644
 +    "dependencies": [],
 +    "matches": ["chrome://settings/*"]
 +  }],
-   "fileBrowserHandler": {
-     "dependencies": ["permission:fileBrowserHandler"],
-     "contexts": ["privileged_extension"],
+   "fontSettings": {
+     "dependencies": ["permission:fontSettings"],
+     "contexts": ["privileged_extension"]
 diff --git a/chrome/common/extensions/api/_permission_features.json b/chrome/common/extensions/api/_permission_features.json
-index 525d17692f..0137bf8c4b 100644
+index 76e228b040..6756aad1cf 100644
 --- a/chrome/common/extensions/api/_permission_features.json
 +++ b/chrome/common/extensions/api/_permission_features.json
 @@ -1,6 +1,10 @@
@@ -2481,7 +2503,7 @@ index 525d17692f..0137bf8c4b 100644
    "autofillPrivate": {
      "channel": "trunk",
      "extension_types": ["extension", "platform_app"],
-@@ -511,6 +522,13 @@
+@@ -506,6 +517,13 @@
        ]
      }
    ],
@@ -2682,7 +2704,7 @@ index 0000000000..6cad537a20
 +
 +};
 diff --git a/chrome/common/extensions/api/api_sources.gni b/chrome/common/extensions/api/api_sources.gni
-index acdc60b675..21d769f919 100644
+index 60af02a129..4f21ee9801 100644
 --- a/chrome/common/extensions/api/api_sources.gni
 +++ b/chrome/common/extensions/api/api_sources.gni
 @@ -1,6 +1,9 @@
@@ -2695,7 +2717,7 @@ index acdc60b675..21d769f919 100644
  
  import("//chrome/common/features.gni")
  import("//components/guest_view/buildflags/buildflags.gni")
-@@ -41,6 +44,8 @@ schema_sources_ = [
+@@ -42,6 +45,8 @@ schema_sources_ = [
    "tab_groups.json",
    "tabs.json",
    "web_navigation.json",
@@ -2918,7 +2940,7 @@ index 0000000000..ed4c740b99
 +  };
 +};
 diff --git a/chrome/common/extensions/permissions/chrome_api_permissions.cc b/chrome/common/extensions/permissions/chrome_api_permissions.cc
-index 0d023d0e80..7df8bd0124 100644
+index cfe3f43a94..c8c83b8dad 100644
 --- a/chrome/common/extensions/permissions/chrome_api_permissions.cc
 +++ b/chrome/common/extensions/permissions/chrome_api_permissions.cc
 @@ -1,6 +1,10 @@
@@ -2951,7 +2973,7 @@ index 0d023d0e80..7df8bd0124 100644
       APIPermissionInfo::kFlagDoesNotRequireManagedSessionFullLoginWarning},
      {APIPermissionID::kEnterpriseWebrtc, "enterprise.webrtc",
 diff --git a/extensions/browser/extension_event_histogram_value.h b/extensions/browser/extension_event_histogram_value.h
-index b37ab6716f..33fdfa2c75 100644
+index 103a7200e6..87e4e28b6f 100644
 --- a/extensions/browser/extension_event_histogram_value.h
 +++ b/extensions/browser/extension_event_histogram_value.h
 @@ -1,6 +1,10 @@
@@ -3000,7 +3022,7 @@ index 6552fb8834..0476d08f4d 100644
    // Add new entries at the end of the enum and be sure to update the
    // "ExtensionPermission3" enum in
 diff --git a/tools/metrics/histograms/enums.xml b/tools/metrics/histograms/enums.xml
-index 9fe34f92b0..48fab27a8d 100644
+index b527c8e034..e7313821e6 100644
 --- a/tools/metrics/histograms/enums.xml
 +++ b/tools/metrics/histograms/enums.xml
 @@ -17,6 +17,9 @@ https://chromium.googlesource.com/chromium/src.git/+/HEAD/tools/metrics/histogra

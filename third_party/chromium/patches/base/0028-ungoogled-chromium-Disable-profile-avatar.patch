@@ -14,10 +14,10 @@ FILE:ungoogled-chromium-Disable-profile-avatar.patch
  3 files changed, 1 insertion(+), 11 deletions(-)
 
 diff --git a/chrome/browser/profiles/BUILD.gn b/chrome/browser/profiles/BUILD.gn
-index f569264cf0..75afd49aa2 100644
+index b4ba2767a9..be12e26a33 100644
 --- a/chrome/browser/profiles/BUILD.gn
 +++ b/chrome/browser/profiles/BUILD.gn
-@@ -48,8 +48,6 @@ source_set("misc") {
+@@ -49,8 +49,6 @@ source_set("misc") {
      "incognito_helpers.cc",
      "off_the_record_profile_impl.cc",
      "off_the_record_profile_impl.h",
@@ -27,10 +27,10 @@ index f569264cf0..75afd49aa2 100644
      "profile_impl.h",
      "profile_key.cc",
 diff --git a/chrome/browser/profiles/profile_attributes_entry.cc b/chrome/browser/profiles/profile_attributes_entry.cc
-index eb94d4a8ce..a6dccad977 100644
+index 687bbe669b..ca5098ca13 100644
 --- a/chrome/browser/profiles/profile_attributes_entry.cc
 +++ b/chrome/browser/profiles/profile_attributes_entry.cc
-@@ -370,14 +370,6 @@ ProfileAttributesEntry::GetAvatarIconWithType(
+@@ -367,14 +367,6 @@ ProfileAttributesEntry::GetAvatarIconWithType(
      int size_for_placeholder_avatar,
      bool use_high_res_file,
      const PlaceholderAvatarIconParams& icon_params) const {
@@ -46,10 +46,10 @@ index eb94d4a8ce..a6dccad977 100644
    // TODO(crbug.com/40138086): After launch, remove the treatment of placeholder
    // avatars from GetHighResAvatar() and from any other places.
 diff --git a/chrome/browser/profiles/profile_attributes_storage.cc b/chrome/browser/profiles/profile_attributes_storage.cc
-index bba21bed41..15c0d376c1 100644
+index e0faf368d4..f0fae10f21 100644
 --- a/chrome/browser/profiles/profile_attributes_storage.cc
 +++ b/chrome/browser/profiles/profile_attributes_storage.cc
-@@ -1001,7 +1001,7 @@ void ProfileAttributesStorage::DownloadHighResAvatarIfNeeded(
+@@ -1012,7 +1012,7 @@ void ProfileAttributesStorage::DownloadHighResAvatarIfNeeded(
  void ProfileAttributesStorage::DownloadHighResAvatar(
      size_t icon_index,
      const base::FilePath& profile_path) {
@@ -57,4 +57,4 @@ index bba21bed41..15c0d376c1 100644
 +#if false
    const char* file_name =
        profiles::GetDefaultAvatarIconFileNameAtIndex(icon_index);
-   DCHECK(file_name);
+   CHECK(file_name, base::NotFatalUntil::M162);

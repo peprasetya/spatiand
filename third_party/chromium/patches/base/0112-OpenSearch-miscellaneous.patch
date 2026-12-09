@@ -21,7 +21,7 @@ FILE:OpenSearch-miscellaneous.patch
  6 files changed, 67 insertions(+), 24 deletions(-)
 
 diff --git a/chrome/browser/ui/search_engines/search_engine_tab_helper.cc b/chrome/browser/ui/search_engines/search_engine_tab_helper.cc
-index 6be6ddd1db..d0c5676b39 100644
+index 5c15dfcd69..8a37ee52f9 100644
 --- a/chrome/browser/ui/search_engines/search_engine_tab_helper.cc
 +++ b/chrome/browser/ui/search_engines/search_engine_tab_helper.cc
 @@ -6,6 +6,7 @@
@@ -154,7 +154,7 @@ index 6be6ddd1db..d0c5676b39 100644
      return;
    }
 diff --git a/chrome/renderer/chrome_render_frame_observer.cc b/chrome/renderer/chrome_render_frame_observer.cc
-index f773945b67..54dbf7737c 100644
+index 0cd3d2a1fb..272e0f823f 100644
 --- a/chrome/renderer/chrome_render_frame_observer.cc
 +++ b/chrome/renderer/chrome_render_frame_observer.cc
 @@ -16,6 +16,7 @@
@@ -299,10 +299,10 @@ index 31238edfe8..9811628b1a 100644
                         return nullptr;
                       });
 diff --git a/components/search_engines/template_url_service.h b/components/search_engines/template_url_service.h
-index a8f5bddd41..1ecc359213 100644
+index 308b85d4f0..a416384c9b 100644
 --- a/components/search_engines/template_url_service.h
 +++ b/components/search_engines/template_url_service.h
-@@ -392,7 +392,10 @@ class TemplateURLService final : public WebDataServiceConsumer,
+@@ -396,7 +396,10 @@ class TemplateURLService final : public WebDataServiceConsumer,
    void UpdateProviderFavicons(const GURL& potential_search_url,
                                const GURL& favicon_url);
  
@@ -314,7 +314,7 @@ index a8f5bddd41..1ecc359213 100644
    // regardless of |url| if the default search provider is managed by policy or
    // controlled by an extension.
    bool CanMakeDefault(const TemplateURL* url) const;
-@@ -833,9 +836,6 @@ class TemplateURLService final : public WebDataServiceConsumer,
+@@ -819,9 +822,6 @@ class TemplateURLService final : public WebDataServiceConsumer,
    // SetKeywordSearchTermsForURL is invoked.
    void UpdateKeywordSearchTermsForURL(const URLVisitedDetails& details);
  

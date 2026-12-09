@@ -18,7 +18,7 @@ FILE:Modify-default-preferences.patch
  components/bookmarks/browser/bookmark_utils.cc | 10 +++++-----
  components/bookmarks/browser/features.cc       | 17 +++++++++++++++++
  components/bookmarks/browser/features.h        | 18 ++++++++++++++++++
- .../core/browser/content_settings_registry.cc  |  8 ++++----
+ .../core/browser/content_settings_registry.cc  |  6 +++---
  .../core/browser/cookie_settings.cc            |  2 +-
  components/payments/core/payment_prefs.cc      |  2 +-
  .../core/common/safe_browsing_prefs.cc         |  4 ++--
@@ -26,17 +26,17 @@ FILE:Modify-default-preferences.patch
  .../primary_account_manager.cc                 |  2 +-
  .../Modify-default-preferences.inc             |  8 ++++++++
  .../features_cc/Modify-default-preferences.inc |  1 +
- 20 files changed, 70 insertions(+), 22 deletions(-)
+ 20 files changed, 69 insertions(+), 21 deletions(-)
  create mode 100644 components/bookmarks/browser/features.cc
  create mode 100644 components/bookmarks/browser/features.h
  create mode 100755 cromite_flags/chrome/browser/about_flags_cc/Modify-default-preferences.inc
  create mode 100755 cromite_flags/third_party/blink/common/features_cc/Modify-default-preferences.inc
 
 diff --git a/chrome/browser/about_flags.cc b/chrome/browser/about_flags.cc
-index 5c43440bf9..1d51eabb21 100644
+index 7822fe9771..c37267f8d1 100644
 --- a/chrome/browser/about_flags.cc
 +++ b/chrome/browser/about_flags.cc
-@@ -91,6 +91,7 @@
+@@ -94,6 +94,7 @@
  #include "components/autofill/core/common/autofill_payments_features.h"
  #include "components/autofill/core/common/autofill_switches.h"
  #include "components/autofill/core/common/autofill_util.h"
@@ -45,23 +45,23 @@ index 5c43440bf9..1d51eabb21 100644
  #include "components/browser_actuator/public/features.h"
  #include "components/browser_sync/browser_sync_switches.h"
 diff --git a/chrome/browser/background/extensions/background_mode_manager.cc b/chrome/browser/background/extensions/background_mode_manager.cc
-index 51016cd766..ac5a39b10e 100644
+index 390acb7688..90f16ca71d 100644
 --- a/chrome/browser/background/extensions/background_mode_manager.cc
 +++ b/chrome/browser/background/extensions/background_mode_manager.cc
-@@ -351,7 +351,7 @@ BackgroundModeManager::~BackgroundModeManager() {
+@@ -358,7 +358,7 @@ BackgroundModeManager::~BackgroundModeManager() {
  
  // static
  void BackgroundModeManager::RegisterPrefs(PrefRegistrySimple* registry) {
 -  registry->RegisterBooleanPref(prefs::kBackgroundModeEnabled, true);
 +  registry->RegisterBooleanPref(prefs::kBackgroundModeEnabled, false);
- }
- 
- void BackgroundModeManager::RegisterProfile(Profile* profile) {
+ #if BUILDFLAG(IS_LINUX) && BUILDFLAG(USE_DBUS)
+   registry->RegisterBooleanPref(prefs::kBackgroundModePortalAutostartGranted,
+                                 false);
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index 1defcfa514..367b22e567 100644
+index 2437a87460..d82d0bbd42 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -1650,7 +1650,7 @@ void ChromeContentBrowserClient::RegisterLocalStatePrefs(
+@@ -1644,7 +1644,7 @@ void ChromeContentBrowserClient::RegisterLocalStatePrefs(
  void ChromeContentBrowserClient::RegisterProfilePrefs(
      user_prefs::PrefRegistrySyncable* registry) {
    registry->RegisterBooleanPref(prefs::kDisable3DAPIs, false);
@@ -71,10 +71,10 @@ index 1defcfa514..367b22e567 100644
    // user policy in addition to the same named ones in Local State (which are
    // used for mapping the command-line flags).
 diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browser_prefs.cc
-index 55900e6aa3..7a6cebc49f 100644
+index a33dd3e163..d066c610b9 100644
 --- a/chrome/browser/prefs/browser_prefs.cc
 +++ b/chrome/browser/prefs/browser_prefs.cc
-@@ -1301,7 +1301,7 @@ void RegisterProfilePrefsForMigration(
+@@ -1376,7 +1376,7 @@ void RegisterProfilePrefsForMigration(
    registry->RegisterTimePref(kMerchantTrustPageInfoLastOpenTime, base::Time());
  
    // Deprecated 12/2025.
@@ -97,10 +97,10 @@ index 0c128f1c54..62051e917d 100644
  
  // Enum representing possible values of the Preload Pages opt-in state. These
 diff --git a/chrome/browser/profiles/profile.cc b/chrome/browser/profiles/profile.cc
-index f5c9ae68aa..59493a21d7 100644
+index dbd3336c4d..a468802f04 100644
 --- a/chrome/browser/profiles/profile.cc
 +++ b/chrome/browser/profiles/profile.cc
-@@ -329,7 +329,7 @@ const char Profile::kProfileKey[] = "__PROFILE__";
+@@ -332,7 +332,7 @@ const char Profile::kProfileKey[] = "__PROFILE__";
  void Profile::RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
    registry->RegisterBooleanPref(
        prefs::kSearchSuggestEnabled,
@@ -110,10 +110,10 @@ index f5c9ae68aa..59493a21d7 100644
  #if BUILDFLAG(IS_ANDROID)
    registry->RegisterStringPref(
 diff --git a/chrome/browser/resources/settings/reset_page/reset_profile_dialog.html.ts b/chrome/browser/resources/settings/reset_page/reset_profile_dialog.html.ts
-index 158cc88454..8322d7a327 100644
+index d3beac2f59..e4d3b49e26 100644
 --- a/chrome/browser/resources/settings/reset_page/reset_profile_dialog.html.ts
 +++ b/chrome/browser/resources/settings/reset_page/reset_profile_dialog.html.ts
-@@ -33,7 +33,7 @@ export function getHtml(this: SettingsResetProfileDialogElement) {
+@@ -32,7 +32,7 @@ export function getHtml(this: SettingsResetProfileDialogElement) {
      </cr-button>
    </div>
    <div slot="footer">
@@ -145,7 +145,7 @@ index d2264ce903..8225381592 100644
    registry->RegisterBooleanPref(
        prefs::kHttpsFirstBalancedMode, false,
 diff --git a/components/bookmarks/browser/BUILD.gn b/components/bookmarks/browser/BUILD.gn
-index 9cd4d5dfea..8a392f7a61 100644
+index 75e59bfc3a..ba30aaedff 100644
 --- a/components/bookmarks/browser/BUILD.gn
 +++ b/components/bookmarks/browser/BUILD.gn
 @@ -25,6 +25,7 @@ static_library("browser") {
@@ -165,7 +165,7 @@ index 9cd4d5dfea..8a392f7a61 100644
      "scoped_group_bookmark_actions.cc",
      "titled_url_index.cc",
 diff --git a/components/bookmarks/browser/bookmark_utils.cc b/components/bookmarks/browser/bookmark_utils.cc
-index 0e37a3aff2..74e218c930 100644
+index c7719aecb7..c2b2271814 100644
 --- a/components/bookmarks/browser/bookmark_utils.cc
 +++ b/components/bookmarks/browser/bookmark_utils.cc
 @@ -27,6 +27,7 @@
@@ -176,7 +176,7 @@ index 0e37a3aff2..74e218c930 100644
  #include "components/bookmarks/browser/scoped_group_bookmark_actions.h"
  #include "components/bookmarks/common/bookmark_bar_visibility_state.h"
  #include "components/bookmarks/common/bookmark_pref_names.h"
-@@ -451,17 +452,16 @@ bool DoesBookmarkContainWords(const std::u16string& title,
+@@ -449,17 +450,16 @@ bool DoesBookmarkContainWords(const std::u16string& title,
  
  void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
    registry->RegisterBooleanPref(
@@ -246,7 +246,7 @@ index 0000000000..b19f9f0385
 +
 +#endif  // COMPONENTS_BOOKMARKS_BROWSER_FEATURES_H_
 diff --git a/components/content_settings/core/browser/content_settings_registry.cc b/components/content_settings/core/browser/content_settings_registry.cc
-index 53b0e2ca55..9ef0c605b0 100644
+index 7857beaf61..d9b1f20d16 100644
 --- a/components/content_settings/core/browser/content_settings_registry.cc
 +++ b/components/content_settings/core/browser/content_settings_registry.cc
 @@ -156,7 +156,7 @@ void ContentSettingsRegistry::Init() {
@@ -276,15 +276,6 @@ index 53b0e2ca55..9ef0c605b0 100644
             /*allowlisted_primary_schemes=*/{},
             /*valid_settings=*/{CONTENT_SETTING_ALLOW, CONTENT_SETTING_BLOCK},
             WebsiteSettingsInfo::TOP_ORIGIN_ONLY_SCOPE,
-@@ -338,7 +338,7 @@ void ContentSettingsRegistry::Init() {
-   // TODO(crbug.com/40602007): Update this to "SECURE_ONLY" once
-   // DeviceOrientationEvents and DeviceMotionEvents are only fired in secure
-   // contexts.
--  Register(ContentSettingsType::SENSORS, "sensors", CONTENT_SETTING_ALLOW,
-+  Register(ContentSettingsType::SENSORS, "sensors", CONTENT_SETTING_BLOCK,
-            WebsiteSettingsInfo::UNSYNCABLE, /*allowlisted_primary_schemes=*/{},
-            /*valid_settings=*/
-            {CONTENT_SETTING_ALLOW, CONTENT_SETTING_BLOCK, CONTENT_SETTING_ASK},
 diff --git a/components/content_settings/core/browser/cookie_settings.cc b/components/content_settings/core/browser/cookie_settings.cc
 index 183e84960d..45db717221 100644
 --- a/components/content_settings/core/browser/cookie_settings.cc
@@ -312,10 +303,10 @@ index d42858bde4..a632291402 100644
  }
  
 diff --git a/components/safe_browsing/core/common/safe_browsing_prefs.cc b/components/safe_browsing/core/common/safe_browsing_prefs.cc
-index ed4747e5ff..cb5a91fe37 100644
+index 71ef1f8222..e976ed0110 100644
 --- a/components/safe_browsing/core/common/safe_browsing_prefs.cc
 +++ b/components/safe_browsing/core/common/safe_browsing_prefs.cc
-@@ -270,13 +270,13 @@ void RegisterProfilePrefs(PrefRegistrySimple* registry) {
+@@ -356,13 +356,13 @@ void RegisterProfilePrefs(PrefRegistrySimple* registry) {
    registry->RegisterBooleanPref(
        prefs::kSafeBrowsingSawInterstitialScoutReporting, false);
    registry->RegisterBooleanPref(
@@ -344,10 +335,10 @@ index e3549745e7..41471cc248 100644
  BASE_FEATURE(kInsecureFormNavigationThrottleForPrerender,
               base::FEATURE_ENABLED_BY_DEFAULT);
 diff --git a/components/signin/internal/identity_manager/primary_account_manager.cc b/components/signin/internal/identity_manager/primary_account_manager.cc
-index cb7399be2c..1739d4477e 100644
+index a8e83d9cf9..d6f6e0aaa4 100644
 --- a/components/signin/internal/identity_manager/primary_account_manager.cc
 +++ b/components/signin/internal/identity_manager/primary_account_manager.cc
-@@ -391,7 +391,7 @@ void PrimaryAccountManager::RegisterProfilePrefs(PrefRegistrySimple* registry) {
+@@ -343,7 +343,7 @@ void PrimaryAccountManager::RegisterProfilePrefs(PrefRegistrySimple* registry) {
        prefs::kGoogleServicesSyncingUsernameMigratedToSignedIn, std::string());
    registry->RegisterIntegerPref(prefs::kGoogleServicesSyncingUserMigrationType,
                                  /*SyncToSigninMigrationType::kUnknown=*/0);

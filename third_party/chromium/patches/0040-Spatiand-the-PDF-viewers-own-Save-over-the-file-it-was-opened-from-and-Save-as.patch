@@ -1418,10 +1418,10 @@ index 863815ce07..2871901504 100644
  
    interface Events {
 diff --git a/content/browser/file_system_access/file_system_access_manager_impl.cc b/content/browser/file_system_access/file_system_access_manager_impl.cc
-index 494de82d1b..899e821899 100644
+index e499bc7cc3..c0595a6d9e 100644
 --- a/content/browser/file_system_access/file_system_access_manager_impl.cc
 +++ b/content/browser/file_system_access/file_system_access_manager_impl.cc
-@@ -932,7 +932,14 @@ void FileSystemAccessManagerImpl::SetDefaultPathAndShowPicker(
+@@ -935,7 +935,14 @@ void FileSystemAccessManagerImpl::SetDefaultPathAndShowPicker(
      }
    }
  

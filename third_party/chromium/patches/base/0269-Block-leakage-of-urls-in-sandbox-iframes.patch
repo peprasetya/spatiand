@@ -25,10 +25,10 @@ FILE:Block-leakage-of-urls-in-sandbox-iframes.patch
  create mode 100644 cromite_flags/third_party/blink/common/features_h/Block-url-leakage-sandbox-iframe.inc
 
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index c15bc79223..1cb8919df8 100644
+index 32403be5a8..24f3f35d53 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
-@@ -5553,7 +5553,17 @@ void RenderFrameHostImpl::SetLastCommittedOrigin(const url::Origin& origin) {
+@@ -5842,7 +5842,17 @@ void RenderFrameHostImpl::SetLastCommittedOrigin(const url::Origin& origin) {
  }
  
  void RenderFrameHostImpl::SetInheritedBaseUrl(const GURL& inherited_base_url) {
@@ -116,10 +116,10 @@ index 69e701eef7..abb20c44c1 100644
            frame->GetSecurityContext()->GetSecurityOrigin()->ToString());
      }
 diff --git a/third_party/blink/renderer/core/loader/document_loader.cc b/third_party/blink/renderer/core/loader/document_loader.cc
-index 661a3ef4c1..a643d5245f 100644
+index 03e96a21f8..19020de313 100644
 --- a/third_party/blink/renderer/core/loader/document_loader.cc
 +++ b/third_party/blink/renderer/core/loader/document_loader.cc
-@@ -887,6 +887,11 @@ WebString DocumentLoader::HttpMethod() const {
+@@ -902,6 +902,11 @@ WebString DocumentLoader::HttpMethod() const {
  }
  
  const AtomicString& DocumentLoader::GetReferrer() const {
@@ -131,7 +131,7 @@ index 661a3ef4c1..a643d5245f 100644
    return referrer_;
  }
  
-@@ -3153,6 +3158,13 @@ void DocumentLoader::CommitNavigation() {
+@@ -3193,6 +3198,13 @@ void DocumentLoader::CommitNavigation() {
          response_.HttpHeaderField(http_names::kDocumentPolicyReportOnly));
    }
  
@@ -146,10 +146,10 @@ index 661a3ef4c1..a643d5245f 100644
        mojom::blink::DocumentPolicyFeature::kForceLoadAtTop);
  
 diff --git a/third_party/blink/renderer/core/loader/document_loader.h b/third_party/blink/renderer/core/loader/document_loader.h
-index 462358cb17..710f65634d 100644
+index de83c37e34..a6c73b59a7 100644
 --- a/third_party/blink/renderer/core/loader/document_loader.h
 +++ b/third_party/blink/renderer/core/loader/document_loader.h
-@@ -837,7 +837,7 @@ class CORE_EXPORT DocumentLoader : public GarbageCollected<DocumentLoader>,
+@@ -841,7 +841,7 @@ class CORE_EXPORT DocumentLoader : public GarbageCollected<DocumentLoader>,
    // |archive_|, but won't have |loading_main_document_from_mhtml_archive_| set.
    bool loading_main_document_from_mhtml_archive_ = false;
    const bool loading_srcdoc_ = false;

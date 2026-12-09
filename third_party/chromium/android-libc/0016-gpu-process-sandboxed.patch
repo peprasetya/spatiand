@@ -18,10 +18,10 @@ it, with the boot id it reads to make that name), in which the codec service tak
 input and its message queues: without it every decoder failed to start (NO_MEMORY) and every film
 was decoded in software (2026-11-17).
 ---
- content/common/gpu_pre_sandbox_hook_linux.cc  | 46 +++++++++++++++++++
- content/gpu/gpu_main.cc                       | 25 ++++++++++++++++
- .../seccomp-bpf-helpers/baseline_policy.cc    | 17 +++++++++++
- sandbox/linux/services/proc_util.cc           |  8 +++++
+ content/common/gpu_pre_sandbox_hook_linux.cc       |   46 ++++++++++++++++++++
+ content/gpu/gpu_main.cc                            |   25 +++++++++++
+ .../linux/seccomp-bpf-helpers/baseline_policy.cc   |   17 +++++++
+ sandbox/linux/services/proc_util.cc                |    8 +++
  4 files changed, 96 insertions(+)
 
 diff --git a/content/common/gpu_pre_sandbox_hook_linux.cc b/content/common/gpu_pre_sandbox_hook_linux.cc
@@ -100,7 +100,7 @@ index 2e53794fa3..07f1f924a4 100644
      // Permissions are additive, there can be multiple GPUs in the system.
      AddStandardChromeOsPermissions(&permissions);
 diff --git a/content/gpu/gpu_main.cc b/content/gpu/gpu_main.cc
-index 4dafd53f61..076e23b480 100644
+index 3448a2c75b..592e2af1f6 100644
 --- a/content/gpu/gpu_main.cc
 +++ b/content/gpu/gpu_main.cc
 @@ -2,6 +2,7 @@
@@ -111,7 +111,7 @@ index 4dafd53f61..076e23b480 100644
  #include <fcntl.h>
  #include <stddef.h>
  #include <stdlib.h>
-@@ -201,6 +202,24 @@ class ContentSandboxHelper : public gpu::GpuSandboxHelper {
+@@ -212,6 +213,24 @@ class ContentSandboxHelper : public gpu::GpuSandboxHelper {
      // On Linux, reading system memory doesn't work through the GPU sandbox.
      // This value is cached, so access it here to populate the cache.
      base::SysInfo::AmountOfTotalPhysicalMemory();
@@ -136,7 +136,7 @@ index 4dafd53f61..076e23b480 100644
    }
  
    bool EnsureSandboxInitialized(gpu::GpuWatchdogThread* watchdog_thread,
-@@ -547,6 +566,12 @@ bool StartSandboxLinux(gpu::GpuWatchdogThread* watchdog_thread,
+@@ -573,6 +592,12 @@ bool StartSandboxLinux(gpu::GpuWatchdogThread* watchdog_thread,
    }
    sandbox_options.accelerated_video_decode_enabled =
        !gpu_prefs.disable_accelerated_video_decode;
@@ -150,7 +150,7 @@ index 4dafd53f61..076e23b480 100644
        !gpu_prefs.disable_accelerated_video_encode;
  
 diff --git a/sandbox/linux/seccomp-bpf-helpers/baseline_policy.cc b/sandbox/linux/seccomp-bpf-helpers/baseline_policy.cc
-index 4a7d0aca03..7f6cd0fc04 100644
+index bc54371699..05aeb4c3e3 100644
 --- a/sandbox/linux/seccomp-bpf-helpers/baseline_policy.cc
 +++ b/sandbox/linux/seccomp-bpf-helpers/baseline_policy.cc
 @@ -121,6 +121,23 @@ ResultExpr EvaluateSyscallImpl(int fs_denied_errno,
@@ -178,10 +178,10 @@ index 4a7d0aca03..7f6cd0fc04 100644
    if (SyscallSets::IsPrctl(sysno)) {
      return Allow();
 diff --git a/sandbox/linux/services/proc_util.cc b/sandbox/linux/services/proc_util.cc
-index a5a2d543ad..cb68fc68c4 100644
+index 7cebb06360..e4f5be3964 100644
 --- a/sandbox/linux/services/proc_util.cc
 +++ b/sandbox/linux/services/proc_util.cc
-@@ -111,6 +111,14 @@ bool ProcUtil::HasOpenDirectory(int proc_fd) {
+@@ -112,6 +112,14 @@ bool ProcUtil::HasOpenDirectory(int proc_fd) {
          continue;
        }
      }

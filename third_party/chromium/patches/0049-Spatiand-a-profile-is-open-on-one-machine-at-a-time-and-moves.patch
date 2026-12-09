@@ -60,10 +60,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 chrome/browser/spatiand/profile_hold.h
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 6a786481e3..fab1029e5b 100644
+index 3f04d8f207..fcbc658c04 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1944,6 +1944,8 @@ source_set("core") {
+@@ -1943,6 +1943,8 @@ source_set("core") {
        "spatiand/ocr.cc",
        "spatiand/ocr.h",
        "spatiand/profile_lock_dialog.cc",

@@ -24,7 +24,7 @@ FILE:Enable-Certificate-Transparency.patch
  create mode 100644 cromite_flags/chrome/common/chrome_features_cc/Enable-Certificate-Transparency.inc
 
 diff --git a/chrome/browser/browser_features.h b/chrome/browser/browser_features.h
-index 5238641d26..bca321129f 100644
+index e706ee2d79..253ede4cd5 100644
 --- a/chrome/browser/browser_features.h
 +++ b/chrome/browser/browser_features.h
 @@ -36,6 +36,7 @@ BASE_DECLARE_FEATURE(kAutocompleteActionPredictorConfidenceCutoff);
@@ -36,10 +36,10 @@ index 5238641d26..bca321129f 100644
  BASE_DECLARE_FEATURE(kCertVerificationNetworkTime);
  BASE_DECLARE_FEATURE(kClearUserDataUponProfileDestruction);
 diff --git a/chrome/browser/net/system_network_context_manager.cc b/chrome/browser/net/system_network_context_manager.cc
-index 3df824b5c9..df8469f863 100644
+index 354b52af50..dd0e5ac752 100644
 --- a/chrome/browser/net/system_network_context_manager.cc
 +++ b/chrome/browser/net/system_network_context_manager.cc
-@@ -1184,7 +1184,7 @@ bool SystemNetworkContextManager::IsCertificateTransparencyEnabled() {
+@@ -1185,7 +1185,7 @@ bool SystemNetworkContextManager::IsCertificateTransparencyEnabled() {
    //   - on an opt-in basis for other builds and embedders, controlled with the
    //     kCertificateTransparencyAskBeforeEnabling flag
    return base::FeatureList::IsEnabled(
@@ -49,10 +49,10 @@ index 3df824b5c9..df8469f863 100644
  
  network::mojom::NetworkContextParamsPtr
 diff --git a/chrome/browser/ssl/sct_reporting_service.cc b/chrome/browser/ssl/sct_reporting_service.cc
-index 790be3f7d5..7e60d7e06c 100644
+index a3756c2d45..5c6bc5ae9d 100644
 --- a/chrome/browser/ssl/sct_reporting_service.cc
 +++ b/chrome/browser/ssl/sct_reporting_service.cc
-@@ -215,6 +215,10 @@ SCTReportingService::SCTReportingService(
+@@ -218,6 +218,10 @@ SCTReportingService::SCTReportingService(
  SCTReportingService::~SCTReportingService() = default;
  
  network::mojom::SCTAuditingMode SCTReportingService::GetReportingMode() {
@@ -98,10 +98,10 @@ index 0000000000..fdd01d2983
 @@ -0,0 +1 @@
 +SET_CROMITE_FEATURE_DISABLED(kSCTAuditingHashdance);
 diff --git a/net/http/transport_security_state.cc b/net/http/transport_security_state.cc
-index 9b72d333c3..e8c5bd0853 100644
+index e90254f2f8..16f1f7a7b9 100644
 --- a/net/http/transport_security_state.cc
 +++ b/net/http/transport_security_state.cc
-@@ -179,6 +179,7 @@ class HSTSPreloadDecoder : public extras::PreloadDecoder {
+@@ -161,6 +161,7 @@ class HSTSPreloadDecoder : public extras::PreloadDecoder {
  
  bool DecodeHSTSPreload(std::string_view search_hostname, PreloadResult* out) {
  #if !BUILDFLAG(INCLUDE_TRANSPORT_SECURITY_STATE_PRELOAD_LIST)

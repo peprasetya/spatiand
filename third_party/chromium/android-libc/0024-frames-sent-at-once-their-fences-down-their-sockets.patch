@@ -6,12 +6,12 @@ Subject: [PATCH] Spatiand: built for Android libc: frames sent at once, their
 
 Each frame copied into its hardware buffer goes to the room at once, its fence (a sync file, EGL_ANDROID_native_fence_sync) sent just before down the socket the buffer came through, which the room keeps; the room's GPU waits for it before drawing (android/eglshim in Spatiand). The fence was looked at on the GPU main thread, behind tile raster, and a scrolled frame went out up to 13 ms after it was drawn: scrolling Wikipedia by script went from 32 to 52 frames a second on the Beam Pro. Chromium speaks no other way of giving the room a fence here: its Wayland host knows only wp_linux_drm_syncobj_v1, which needs DRM. A buffer whose socket takes no fence waits for its GPU here, as before.
 ---
- .../gpu/gl_surface_egl_readback_wayland.cc    | 73 +++++++++++++++++--
- .../gpu/gl_surface_egl_readback_wayland.h     | 13 +++-
+ .../wayland/gpu/gl_surface_egl_readback_wayland.cc |   73 ++++++++++++++++++--
+ .../wayland/gpu/gl_surface_egl_readback_wayland.h  |   13 +++-
  2 files changed, 75 insertions(+), 11 deletions(-)
 
 diff --git a/ui/ozone/platform/wayland/gpu/gl_surface_egl_readback_wayland.cc b/ui/ozone/platform/wayland/gpu/gl_surface_egl_readback_wayland.cc
-index 28bedcffca..06d0888538 100644
+index 85785b6429..7523e62248 100644
 --- a/ui/ozone/platform/wayland/gpu/gl_surface_egl_readback_wayland.cc
 +++ b/ui/ozone/platform/wayland/gpu/gl_surface_egl_readback_wayland.cc
 @@ -2,6 +2,11 @@
@@ -25,8 +25,8 @@ index 28bedcffca..06d0888538 100644
 +
  #include "ui/ozone/platform/wayland/gpu/gl_surface_egl_readback_wayland.h"
  
- #include "base/memory/shared_memory_mapping.h"
-@@ -14,10 +19,12 @@
+ #include <utility>
+@@ -16,10 +21,12 @@
  #include <algorithm>
  #include <dlfcn.h>
  #include <drm_fourcc.h>
@@ -39,7 +39,7 @@ index 28bedcffca..06d0888538 100644
  #include "base/time/time.h"
  #include "base/task/single_thread_task_runner.h"
  #include "base/functional/bind.h"
-@@ -185,9 +192,22 @@ void GLSurfaceEglReadbackWayland::SwapBuffersAsync(
+@@ -187,9 +194,22 @@ void GLSurfaceEglReadbackWayland::SwapBuffersAsync(
  #if defined(__TERMUX__)
    if (next_buffer->framebuffer_) {
      CommitNow();
@@ -64,7 +64,7 @@ index 28bedcffca..06d0888538 100644
      CommitWhenDrawn();
      return;
    }
-@@ -350,8 +370,8 @@ bool GLSurfaceEglReadbackWayland::CreateHardwareBuffers(const gfx::Size& size) {
+@@ -353,8 +373,8 @@ bool GLSurfaceEglReadbackWayland::CreateHardwareBuffers(const gfx::Size& size) {
      if (ok && socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0,
                           sockets) == 0) {
        base::ScopedFD reader(sockets[0]);
@@ -73,9 +73,9 @@ index 28bedcffca..06d0888538 100644
 +      buffer->fence_socket_.reset(sockets[1]);
 +      ok = calls.send(buffer->hardware_buffer_, buffer->fence_socket_.get()) == 0;
        if (ok) {
-         buffer_manager_->CreateDmabufBasedBuffer(
-             std::move(reader), size, {description.stride * 4}, {0},
-@@ -387,7 +407,7 @@ bool GLSurfaceEglReadbackWayland::CreateHardwareBuffers(const gfx::Size& size) {
+         // One file, the socket, for the buffer's one plane (159: a file a
+         // plane).
+@@ -394,7 +414,7 @@ bool GLSurfaceEglReadbackWayland::CreateHardwareBuffers(const gfx::Size& size) {
    return true;
  }
  
@@ -84,7 +84,7 @@ index 28bedcffca..06d0888538 100644
    const gfx::Size size = GetSize();
    GLint draw_framebuffer = 0;
    GLint read_framebuffer = 0;
-@@ -406,10 +426,47 @@ void* GLSurfaceEglReadbackWayland::CopyIntoHardwareBuffer(PixelBuffer* buffer) {
+@@ -413,10 +433,47 @@ void* GLSurfaceEglReadbackWayland::CopyIntoHardwareBuffer(PixelBuffer* buffer) {
    if (scissor) {
      glEnable(GL_SCISSOR_TEST);
    }

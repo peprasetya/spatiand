@@ -15,10 +15,10 @@ FILE:Disable-GetInstalledRelatedApps-API.patch
  create mode 100644 cromite_flags/content/public/common/content_features_cc/Disable-GetInstalledRelatedApps-API.inc
 
 diff --git a/content/browser/installedapp/installed_app_provider_impl.cc b/content/browser/installedapp/installed_app_provider_impl.cc
-index 4c0e69daca..3548f9c4fa 100644
+index b836294dcc..76aa019055 100644
 --- a/content/browser/installedapp/installed_app_provider_impl.cc
 +++ b/content/browser/installedapp/installed_app_provider_impl.cc
-@@ -62,7 +62,7 @@ void InstalledAppProviderImpl::FilterInstalledApps(
+@@ -63,7 +63,7 @@ void InstalledAppProviderImpl::FilterInstalledApps(
      bool add_saved_related_applications,
      FilterInstalledAppsCallback callback) {
    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -49,10 +49,10 @@ index 0000000000..a1aba02023
 +SET_CROMITE_FEATURE_DISABLED(kInstalledApp);
 +SET_CROMITE_FEATURE_DISABLED(kInstalledAppProvider);
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 57159fe5d2..ca38d0858d 100644
+index acca9c6116..c856c3afa0 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -3970,9 +3970,8 @@
+@@ -4066,9 +4066,8 @@
        status: "stable",
      },
      {

@@ -16,10 +16,10 @@ FILE:Lock-Profile-Cookie-Database.patch
  create mode 100644 cromite_flags/chrome/browser/browser_features_h/Lock-Profile-Cookie-Database.inc
 
 diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/browser/net/profile_network_context_service.cc
-index a38b75523d..2e67dc3abd 100644
+index 5aa507552a..c9b7ae3652 100644
 --- a/chrome/browser/net/profile_network_context_service.cc
 +++ b/chrome/browser/net/profile_network_context_service.cc
-@@ -1419,6 +1419,14 @@ void ProfileNetworkContextService::ConfigureNetworkContextParamsInternal(
+@@ -1414,6 +1414,14 @@ void ProfileNetworkContextService::ConfigureNetworkContextParamsInternal(
      network_context_params->file_paths->cookie_database_name =
          base::FilePath(chrome::kCookieFilename);
  
@@ -59,10 +59,10 @@ index 0000000000..263a50a7c1
 +
 +#endif
 diff --git a/services/network/network_context.cc b/services/network/network_context.cc
-index d6fdf88f24..84e3b98461 100644
+index 2c2268bf65..e5792b7a33 100644
 --- a/services/network/network_context.cc
 +++ b/services/network/network_context.cc
-@@ -3482,7 +3482,7 @@ NetworkContext::MakeSessionCleanupCookieStore() const {
+@@ -3959,7 +3959,7 @@ NetworkContext::MakeSessionCleanupCookieStore() const {
  
  #if BUILDFLAG(IS_WIN)
    const bool enable_exclusive_access =
@@ -72,10 +72,10 @@ index d6fdf88f24..84e3b98461 100644
    const bool enable_exclusive_access = false;
  #endif  // BUILDFLAG(IS_WIN)
 diff --git a/services/network/public/mojom/network_context.mojom b/services/network/public/mojom/network_context.mojom
-index eca3de7d32..5c287bf5d1 100644
+index 9d869eab0b..5c837eac43 100644
 --- a/services/network/public/mojom/network_context.mojom
 +++ b/services/network/public/mojom/network_context.mojom
-@@ -395,6 +395,14 @@ struct NetworkContextParams {
+@@ -401,6 +401,14 @@ struct NetworkContextParams {
    // If true, cookies will be stored encrypted.
    bool enable_encrypted_cookies = true;
  

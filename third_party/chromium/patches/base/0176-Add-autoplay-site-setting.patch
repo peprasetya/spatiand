@@ -63,7 +63,7 @@ index 0000000000..8d7a0eb1a4
 +    .set_blocked_exceptions_ui(IDS_SETTINGS_SITE_SETTINGS_AUTOPLAY_BLOCKED_EXCEPTIONS)
 +    .set_mid_sentence_ui(IDS_AUTOPLAY_PERMISSION_TITLE);
 diff --git a/components/content_settings/core/browser/content_settings_registry.cc b/components/content_settings/core/browser/content_settings_registry.cc
-index 6ca9372c4e..0b6f22471a 100644
+index cded468ab0..963958d0df 100644
 --- a/components/content_settings/core/browser/content_settings_registry.cc
 +++ b/components/content_settings/core/browser/content_settings_registry.cc
 @@ -254,7 +254,7 @@ void ContentSettingsRegistry::Init() {

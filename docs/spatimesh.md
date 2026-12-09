@@ -108,8 +108,9 @@ Its libc++ is linked in whole (`android-libc/0011`) and it finds its resources b
   read back as at first, 23 read back as RGBA, 55 to 57 in hardware buffers with the room presenting 60. Scrolling
   Wikipedia by script, 32 frames a second while Chromium waited for its own fence (on its GPU process's main thread,
   behind 10 ms of tile raster), 52 with the fence handed to the room; by wheel, about 43. What is left is that
-  raster: the Beam Pro's GPU paints new tiles slower than the Deck's. WebGPU is off as on every platform (Cromite's
-  `Disable-WebGPU`, its runtime feature forced off).
+  raster: the Beam Pro's GPU paints new tiles slower than the Deck's. WebGPU is on since 159 (Cromite's
+  `Disable-WebGPU` dropped), and Dawn reaches Adreno's Vulkan in the GPU sandbox (`android-libc/0030`, `0031`), but
+  pages get no adapter yet: Chromium's Linux rule takes Dawn's Vulkan only with Vulkan-GL interop, off for Qualcomm.
 * **The GPU process is sandboxed too** (`android-libc/0016`): Chromium's Linux GPU sandbox gave up because Adreno's
   driver has started threads by then; here the filter goes on every thread at once (TSYNC), the broker is given
   what the driver, Android's Vulkan loader and MediaCodec open as they run, binder (which works only for the process
@@ -169,9 +170,9 @@ Its libc++ is linked in whole (`android-libc/0011`) and it finds its resources b
   descriptors read and written, notifications: what Web Bluetooth asks for). Web Bluetooth stays as on the Deck:
   behind "Experimental Web Platform features" (Linux has it as experimental; `--enable-blink-features=WebBluetooth`
   turns it on alone), and a site may ask only once allowed to (Cromite's site setting, blocked by default). **The
-  owner's decision (2026-11-09):** Chromium's default for now; at the next monthly update, Web Bluetooth on by
-  default on all three platforms (stable in Blink on Linux, Cromite's setting asking; the Mac's when its SpatiMesh is
-  Chromium), noted beside the pinned versions in `third_party/chromium/build.sh`. Tried on the Beam
+  owner's decision (2026-11-09):** Chromium's default for now; at the next monthly update (done at 157, 2026-11-14),
+  Web Bluetooth on by default on all three platforms (stable in Blink on Linux, Cromite's setting asking; the Mac's when its SpatiMesh is
+  Chromium). Tried on the Beam
   Pro with both on: `navigator.bluetooth.getAvailability()` is true, and the bridge asks Android for its Bluetooth
   permission (BLUETOOTH_SCAN and BLUETOOTH_CONNECT, not for location), which the wearer answers on the phone once.
   With it answered, `requestDevice()` scans through Android (its log: a scan started for `id.prasetya.spatiand`)
@@ -323,7 +324,8 @@ same bit as Chrome's `DATA_TYPE_HISTORY`, and bounce tracking adds it to every c
 hourly, as soon as a site was due, usually just after a start. History has no per-site filter, so each one emptied the
 profile's history and wrote an all-time entry to `forgotten-<machine>.json`. Such entries are from `-9.2e18` to `9.2e18`;
 a person clearing all history writes `from` 0. To reproduce, age `timer_last_fired` and the `bounces` times in a copy
-of the profile's `DIPS` database and start it: the cleanup runs within seconds.
+of the profile's `DIPS` database and start it: the cleanup runs within seconds. Since Chromium 159 (2026-12-09)
+the patch that brought the bit, Cromite's base/0152, is dropped altogether, and the mend with it.
 
 **WebGL is allowed by default (patch 0032; 2026-11-20).** Cromite's "Add webGL site setting" (in
 `patches/base`) blocks WebGL for every site unless allowed one by one, so a page asking for a context
@@ -755,7 +757,7 @@ lets only listed downloads out; the spell-check dictionary is listed now, so it 
 
 ## The monthly update (from 2026-11-14)
 
-**SpatiMesh is on Chromium 157.0.8103.78 on all three systems, and its patches are Spatiand's own**
+**SpatiMesh's patches are for Chromium 159.0.8154.58 (`CHROMIUM_VERSION`, written back 2026-12-09; built that day on all three, installed on none yet: the installed ones are 157.0.8103.78), and they are Spatiand's own**
 (the owner, 2026-11-13: Cromite had stopped at 153 on 2026-09-15, and he would not wait for it;
 meanwhile 157 mended a hole in use against people, CVE-2026-125350). What was taken over from
 Cromite, what was left, and how the patches are kept: `third_party/chromium/patches/README.md`.
@@ -806,3 +808,17 @@ pages; Chromium 157 reads a kind of HDR metadata track (ITU-T T.35) through an F
 Spatiand's 9.0.2, so that track is skipped; 157's on-device model switch is one with its
 server-side one, so Cromite's line that turned the first off is gone with the feature it named;
 HEVC goes to VA-API on the Deck on both versions, which is as the owner wants it (video decoded by the hardware, whichever way; `run.sh` said otherwise and was corrected).
+
+**The second carry, 157 to 159.0.8154.58 (2026-12-01 to 12-09):** carried first onto 159's beta, then onto
+stable in memory (`git merge-tree`, no working tree), Termux's 158 set for Android's libc. Dropped on the
+owner's word: base/0152 (clear data on exit, the history wipe), his picks of 2026-11-23 (0150, 0083, 0169,
+0156, 0247, 0230: back/forward cache, text fragments, WebGPU, keyboard and timer protection, sessions across
+an IP change as in Chromium; WebRTC and sensors allowed by default), canvas and font fingerprinting (0037 with
+its Skia half, 0155, 0240: they broke sites) and Cromite's extensions for Chrome's Android app (0279). New:
+0050 to 0053 (a build fix for 159, WebGPU on AMD with Mesa, no Google Search side panel, AV1 claimed only
+with a hardware decoder), and for the Beam Pro android-libc 0029 to 0031. The PDF viewer's Text tool is
+Chromium's default in 159, so its switch left the launch lines. Written back by folding every fixup into its
+patch with plumbing alone (`git merge-tree --write-tree`, `git commit-tree`), three mends a carried revert had
+held given to the patches they mend; the files applied to the clean tag (`git apply --cached` on a scratch
+index) give the built tree exactly, as do the dependencies' and, through `patch -F 3` as `build.sh` does it,
+the Beam Pro's.

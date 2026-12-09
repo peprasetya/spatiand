@@ -16,15 +16,15 @@ FILE:Add-a-flag-to-disable-GamePad-API.patch
  create mode 100644 cromite_flags/chrome/browser/about_flags_cc/Add-a-flag-to-disable-GamePad-API.inc
 
 diff --git a/content/child/runtime_features.cc b/content/child/runtime_features.cc
-index b82ab5e52f..94a8fbf694 100644
+index aa814f8cb7..c838180b4d 100644
 --- a/content/child/runtime_features.cc
 +++ b/content/child/runtime_features.cc
-@@ -191,6 +191,8 @@ void SetRuntimeFeaturesFromChromiumFeatures() {
+@@ -187,6 +187,8 @@ void SetRuntimeFeaturesFromChromiumFeatures() {
             media::kMediaEngagementBypassAutoplayPolicies},
            {wf::EnablePaymentApp, features::kServiceWorkerPaymentApps},
            {wf::EnablePeriodicBackgroundSync, features::kPeriodicBackgroundSync},
 +          {wf::EnableRestrictGamepadAccess,
-+           raw_ref(features::kRestrictGamepadAccess)},
++           features::kRestrictGamepadAccess},
            {wf::EnableSecurePaymentConfirmation,
             features::kSecurePaymentConfirmation},
            {wf::EnableSecurePaymentConfirmationDebug,
@@ -79,7 +79,7 @@ index e5dc4babae..f5f7d0566e 100644
  }  // namespace features
  
 diff --git a/third_party/blink/renderer/modules/gamepad/navigator_gamepad.cc b/third_party/blink/renderer/modules/gamepad/navigator_gamepad.cc
-index cce530646b..0244f3b70a 100644
+index 46becb0d45..167c8c54e5 100644
 --- a/third_party/blink/renderer/modules/gamepad/navigator_gamepad.cc
 +++ b/third_party/blink/renderer/modules/gamepad/navigator_gamepad.cc
 @@ -28,6 +28,7 @@
@@ -90,7 +90,7 @@ index cce530646b..0244f3b70a 100644
  #include "third_party/blink/public/mojom/frame/user_activation_notification_type.mojom-blink.h"
  #include "third_party/blink/public/platform/task_type.h"
  #include "third_party/blink/renderer/bindings/modules/v8/v8_gamepad_mapping_type.h"
-@@ -89,6 +90,9 @@ NavigatorGamepad& NavigatorGamepad::From(Navigator& navigator) {
+@@ -90,6 +91,9 @@ NavigatorGamepad& NavigatorGamepad::From(Navigator& navigator) {
  HeapVector<Member<Gamepad>> NavigatorGamepad::getGamepads(
      Navigator& navigator,
      ExceptionState& exception_state) {
@@ -100,7 +100,7 @@ index cce530646b..0244f3b70a 100644
    if (!navigator.DomWindow()) {
      // Using an existing NavigatorGamepad if one exists, but don't create one
      // for a detached window, as its subclasses depend on a non-null window.
-@@ -440,6 +444,8 @@ void NavigatorGamepad::MaybeDispatchGamepadEvents(
+@@ -446,6 +450,8 @@ void NavigatorGamepad::MaybeDispatchGamepadEvents(
  void NavigatorGamepad::DispatchGamepadConnectionChangedEvent(
      const AtomicString& event_name,
      Gamepad* gamepad) {

@@ -11,10 +11,10 @@ FILE:kill-Location-fall-back-to-system.patch
  2 files changed, 2 insertions(+), 2 deletions(-)
 
 diff --git a/services/device/geolocation/BUILD.gn b/services/device/geolocation/BUILD.gn
-index 870d9f9464..44485d8841 100644
+index 728b9707f4..38fefe24f7 100644
 --- a/services/device/geolocation/BUILD.gn
 +++ b/services/device/geolocation/BUILD.gn
-@@ -159,7 +159,6 @@ if (is_android) {
+@@ -157,7 +157,6 @@ if (is_android) {
        "android/java/src/org/chromium/device/geolocation/LocationProviderAdapter.java",
        "android/java/src/org/chromium/device/geolocation/LocationProviderAndroid.java",
        "android/java/src/org/chromium/device/geolocation/LocationProviderFactory.java",
@@ -23,7 +23,7 @@ index 870d9f9464..44485d8841 100644
  
      deps = [
 diff --git a/services/device/public/cpp/device_features.cc b/services/device/public/cpp/device_features.cc
-index e2313bd66c..176556afa5 100644
+index 9719aa98bc..1212ac9242 100644
 --- a/services/device/public/cpp/device_features.cc
 +++ b/services/device/public/cpp/device_features.cc
 @@ -119,6 +119,7 @@ BASE_FEATURE(kLocationProviderManager, base::FEATURE_ENABLED_BY_DEFAULT);
@@ -34,7 +34,7 @@ index e2313bd66c..176556afa5 100644
  
  #if BUILDFLAG(IS_ANDROID)
  // Enables registering & unregistering of the Battery Status Manager broadcast
-@@ -172,7 +173,7 @@ const base::FeatureParam<device::mojom::LocationProviderManagerMode>
+@@ -170,7 +171,7 @@ const base::FeatureParam<device::mojom::LocationProviderManagerMode>
  const base::FeatureParam<device::mojom::LocationProviderManagerMode>
      kLocationProviderManagerParam{
          &kLocationProviderManager, "LocationProviderManagerMode",

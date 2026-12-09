@@ -30,10 +30,10 @@ FILE:Disable-speechSynthesis-getVoices-API.patch
  create mode 100644 cromite_flags/third_party/blink/common/features_h/Disable-speechSynthesis-getVoices-API.inc
 
 diff --git a/chrome/renderer/chrome_content_renderer_client.cc b/chrome/renderer/chrome_content_renderer_client.cc
-index 2eb7c46932..cf5fde9f76 100644
+index 3bde8e6bec..0c6bdbd832 100644
 --- a/chrome/renderer/chrome_content_renderer_client.cc
 +++ b/chrome/renderer/chrome_content_renderer_client.cc
-@@ -1503,7 +1503,7 @@ ChromeContentRendererClient::CreateWorkerContentSettingsClient(
+@@ -1521,7 +1521,7 @@ ChromeContentRendererClient::CreateWorkerContentSettingsClient(
  std::unique_ptr<media::SpeechRecognitionClient>
  ChromeContentRendererClient::CreateSpeechRecognitionClient(
      content::RenderFrame* render_frame) {
@@ -43,10 +43,10 @@ index 2eb7c46932..cf5fde9f76 100644
  #endif  // BUILDFLAG(ENABLE_SPEECH_SERVICE)
  
 diff --git a/components/content_settings/renderer/content_settings_agent_impl.cc b/components/content_settings/renderer/content_settings_agent_impl.cc
-index 371380b920..0041bbd1b8 100644
+index effb609849..71dad1f9fe 100644
 --- a/components/content_settings/renderer/content_settings_agent_impl.cc
 +++ b/components/content_settings/renderer/content_settings_agent_impl.cc
-@@ -526,6 +526,14 @@ void ContentSettingsAgentImpl::ClearBlockedContentSettings() {
+@@ -528,6 +528,14 @@ void ContentSettingsAgentImpl::ClearBlockedContentSettings() {
    cached_script_permissions_.clear();
  }
  
@@ -61,7 +61,7 @@ index 371380b920..0041bbd1b8 100644
  bool ContentSettingsAgentImpl::UpdateOverrides() {
    // Evaluate the content setting rules
    ContentSetting setting = CONTENT_SETTING_ALLOW;
-@@ -536,7 +544,6 @@ bool ContentSettingsAgentImpl::UpdateOverrides() {
+@@ -538,7 +546,6 @@ bool ContentSettingsAgentImpl::UpdateOverrides() {
    }
    return UpdateTimeZoneOverride(
        setting, content_setting_rules_->timezone_override_value);
@@ -70,10 +70,10 @@ index 371380b920..0041bbd1b8 100644
  
  bool ContentSettingsAgentImpl::UpdateTimeZoneOverride(
 diff --git a/components/content_settings/renderer/content_settings_agent_impl.h b/components/content_settings/renderer/content_settings_agent_impl.h
-index 72aa13e315..b671342163 100644
+index 40808f027f..e5967156b6 100644
 --- a/components/content_settings/renderer/content_settings_agent_impl.h
 +++ b/components/content_settings/renderer/content_settings_agent_impl.h
-@@ -113,6 +113,8 @@ class ContentSettingsAgentImpl
+@@ -114,6 +114,8 @@ class ContentSettingsAgentImpl
    void SetRendererContentSettingRulesForTest(
        const RendererContentSettingRules& rules);
  
@@ -147,7 +147,7 @@ index 47c4364698..3df601b85c 100644
  };
  
 diff --git a/third_party/blink/renderer/modules/speech/speech_synthesis.cc b/third_party/blink/renderer/modules/speech/speech_synthesis.cc
-index 891a81543b..ab44139bc9 100644
+index 6c5b40a313..8665a372d8 100644
 --- a/third_party/blink/renderer/modules/speech/speech_synthesis.cc
 +++ b/third_party/blink/renderer/modules/speech/speech_synthesis.cc
 @@ -28,9 +28,11 @@

@@ -16,7 +16,7 @@ FILE:Add-flag-for-save-data-header.patch
  create mode 100644 cromite_flags/services/network/public/cpp/features_h/Add-flag-for-save-data-header.inc
 
 diff --git a/content/browser/loader/browser_initiated_resource_request.cc b/content/browser/loader/browser_initiated_resource_request.cc
-index 5615000e36..34245cc82e 100644
+index 78ef11c156..8c466850b9 100644
 --- a/content/browser/loader/browser_initiated_resource_request.cc
 +++ b/content/browser/loader/browser_initiated_resource_request.cc
 @@ -4,6 +4,9 @@
@@ -29,12 +29,12 @@ index 5615000e36..34245cc82e 100644
  #include "content/public/browser/browser_context.h"
  #include "content/public/browser/browser_thread.h"
  #include "content/public/browser/content_browser_client.h"
-@@ -51,8 +54,13 @@ void UpdateAdditionalHeadersForBrowserInitiatedRequest(
+@@ -62,8 +65,13 @@ void UpdateAdditionalHeadersForBrowserInitiatedRequest(
    // Save-Data was previously included in hints for workers, thus we cannot
    // remove it for the time being. If you're reading this, consider building
    // permissions policies for workers and/or deprecating this inclusion.
 +  bool setHeader = false;
-   if (is_for_worker_script &&
+   if (request_source == BrowserInitiatedRequestSource::kWorkerScript &&
        GetContentClient()->browser()->IsDataSaverEnabled(browser_context)) {
 +    setHeader = true;
 +  }

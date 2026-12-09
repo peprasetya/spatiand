@@ -15,10 +15,10 @@ FILE:Keep-flag-to-allow-screenshots-in-Incognito-mode.patch
  1 file changed, 3 insertions(+), 3 deletions(-)
 
 diff --git a/chrome/browser/flag-metadata.json b/chrome/browser/flag-metadata.json
-index df0e082780..91593e7785 100644
+index e8ed4adb86..2b2c39f3fd 100644
 --- a/chrome/browser/flag-metadata.json
 +++ b/chrome/browser/flag-metadata.json
-@@ -6316,10 +6316,10 @@
+@@ -6378,10 +6378,10 @@
      "expiry_milestone": 160
    },
    {

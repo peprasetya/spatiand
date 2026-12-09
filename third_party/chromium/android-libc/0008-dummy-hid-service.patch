@@ -1,11 +1,11 @@
 diff --git a/services/device/hid/hid_service.cc b/services/device/hid/hid_service.cc
-index dafb581a5e..c65359481c 100644
+index 7f37eeded0..996812a89c 100644
 --- a/services/device/hid/hid_service.cc
 +++ b/services/device/hid/hid_service.cc
 @@ -26,6 +26,39 @@
+ #include "services/device/hid/hid_service_mac.h"
+ #elif BUILDFLAG(IS_WIN)
  #include "services/device/hid/hid_service_win.h"
- #elif BUILDFLAG(IS_FUCHSIA)
- #include "services/device/hid/hid_service_fuchsia.h"
 +#elif defined(__TERMUX__)
 +
 +// Spatiand: no HID devices on Android's libc, where there is no udev (Termux's 1019, for 153).
@@ -39,15 +39,15 @@ index dafb581a5e..c65359481c 100644
 +};
 +
 +}  // namespace device
- #endif
- 
- namespace device {
-@@ -74,6 +107,8 @@ std::unique_ptr<HidService> HidService::Create() {
-   return std::make_unique<HidServiceWin>();
  #elif BUILDFLAG(IS_FUCHSIA)
-   return std::make_unique<HidServiceFuchsia>();
+ #include "services/device/hid/hid_service_fuchsia.h"
+ #elif BUILDFLAG(IS_ANDROID)
+@@ -74,6 +107,8 @@ std::unique_ptr<HidService> HidService::Create() {
+   return std::make_unique<HidServiceLinux>();
+ #elif BUILDFLAG(IS_MAC)
+   return std::make_unique<HidServiceMac>();
 +#elif defined(__TERMUX__)
 +  return std::make_unique<HidServiceDummy>();
- #else
-   return nullptr;
- #endif
+ #elif BUILDFLAG(IS_WIN)
+   return std::make_unique<HidServiceWin>();
+ #elif BUILDFLAG(IS_FUCHSIA)

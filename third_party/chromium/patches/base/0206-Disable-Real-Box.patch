@@ -13,10 +13,10 @@ FILE:Disable-Real-Box.patch
  4 files changed, 7 insertions(+), 30 deletions(-)
 
 diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browser_prefs.cc
-index c3f2767753..b0ea874b49 100644
+index a888ff6d3f..b853d04b27 100644
 --- a/chrome/browser/prefs/browser_prefs.cc
 +++ b/chrome/browser/prefs/browser_prefs.cc
-@@ -2442,7 +2442,7 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
+@@ -2567,7 +2567,7 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
        user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
  #endif
  #if BUILDFLAG(ENABLE_LENS_DESKTOP) || BUILDFLAG(ENABLE_WEBUI_NTP)
@@ -26,10 +26,10 @@ index c3f2767753..b0ea874b49 100644
  
    registry->RegisterBooleanPref(prefs::kDisableScreenshots, false);
 diff --git a/chrome/browser/resources/new_tab_page/app.html b/chrome/browser/resources/new_tab_page/app.html
-index c26a80fee1..b7c5e7fe29 100644
+index 67705458c2..a8cb02d46c 100644
 --- a/chrome/browser/resources/new_tab_page/app.html
 +++ b/chrome/browser/resources/new_tab_page/app.html
-@@ -44,27 +44,7 @@ import {SubmitButtonIconType} from '//resources/cr_components/composebox/compose
+@@ -48,27 +48,7 @@ import {SubmitButtonIconType} from 'chrome://resources/cr_components/composebox/
        <div id="searchboxContainer"
            @focusin="${this.onSearchboxContainerFocusin_}"
            @focusout="${this.onSearchboxContainerFocusout_}">
@@ -59,23 +59,23 @@ index c26a80fee1..b7c5e7fe29 100644
          ${this.showComposebox_ ? html`
            <div id="composeboxDialog">
 diff --git a/chrome/browser/ui/webui/cr_components/searchbox/searchbox_handler.cc b/chrome/browser/ui/webui/cr_components/searchbox/searchbox_handler.cc
-index d817230d7e..28f72e77b4 100644
+index 7e0b794dfe..667d510aa4 100644
 --- a/chrome/browser/ui/webui/cr_components/searchbox/searchbox_handler.cc
 +++ b/chrome/browser/ui/webui/cr_components/searchbox/searchbox_handler.cc
-@@ -328,6 +328,8 @@ bool SearchboxHandler::GetVoiceSearchCoherenceAnySearchboxExperimentEnabled() {
- base::DictValue SearchboxHandler::GetWebUIDataSourceDict(
-     Profile* profile,
-     WebUIDataSourceOptions options) {
+@@ -368,6 +368,8 @@ base::DictValue SearchboxHandler::GetWebUIDataSourceDict(
+ // static
+ base::DictValue SearchboxHandler::GetProfileIndependentWebUIDataSourceDict(
+     ProfileIndependentWebUIDataSourceOptions options) {
 +  options.enable_lens_search = false;
 +  options.enable_voice_search = false;
    base::DictValue dict;
  
    // The WebUI Omnibox code will override this to `true` to adjust various
 diff --git a/components/search/ntp_features.cc b/components/search/ntp_features.cc
-index 79ef7a7840..527d75dac6 100644
+index 88c8acadf3..ba717a2f31 100644
 --- a/components/search/ntp_features.cc
 +++ b/components/search/ntp_features.cc
-@@ -140,7 +140,7 @@ BASE_FEATURE(kNtpGoogleLogo26, base::FEATURE_DISABLED_BY_DEFAULT);
+@@ -146,7 +146,7 @@ BASE_FEATURE(kNtpGoogleLogo26, base::FEATURE_ENABLED_BY_DEFAULT);
  
  // If enabled, logo will be shown.
  // This is a kill switch. Keep indefinitely.
@@ -84,7 +84,7 @@ index 79ef7a7840..527d75dac6 100644
  
  // If enabled, middle slot promo will be shown.
  // This is a kill switch. Keep indefinitely.
-@@ -173,14 +173,9 @@ BASE_FEATURE(kNtpModulesLoad, base::FEATURE_DISABLED_BY_DEFAULT);
+@@ -174,14 +174,9 @@ BASE_FEATURE(kNtpModulesLoadedWithOtherModulesMaxInstanceCount,
  // requirement for all modules.
  BASE_FEATURE(kNtpModuleSignInRequirement, base::FEATURE_ENABLED_BY_DEFAULT);
  

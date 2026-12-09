@@ -16,8 +16,8 @@ FILE:Restore-LastTabStandingTracker.patch
  .../last_tab_standing_tracker_tab_helper.cc   | 46 +++++++++++++++
  .../last_tab_standing_tracker_tab_helper.h    | 37 ++++++++++++
  ...hrome_browser_main_extra_parts_profiles.cc |  2 +
- chrome/browser/ui/tab_helpers.cc              |  2 +
- 11 files changed, 295 insertions(+)
+ chrome/browser/ui/tabs/tab_features.cc        |  3 +
+ 11 files changed, 296 insertions(+)
  create mode 100644 chrome/browser/permissions/last_tab_standing_tracker.cc
  create mode 100644 chrome/browser/permissions/last_tab_standing_tracker.h
  create mode 100644 chrome/browser/permissions/last_tab_standing_tracker_factory.cc
@@ -27,10 +27,10 @@ FILE:Restore-LastTabStandingTracker.patch
  create mode 100644 chrome/browser/permissions/last_tab_standing_tracker_tab_helper.h
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 2aad2bbf53..67253ff2ca 100644
+index 5ce70fb2bc..19df41b799 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1036,6 +1036,13 @@ source_set("core") {
+@@ -1033,6 +1033,13 @@ source_set("core") {
      "unexpire_flags.cc",
      "unexpire_flags.h",
      "universal_web_contents_observers.cc",
@@ -45,7 +45,7 @@ index 2aad2bbf53..67253ff2ca 100644
  
    if (is_android) {
 diff --git a/chrome/browser/content_settings/host_content_settings_map_factory.cc b/chrome/browser/content_settings/host_content_settings_map_factory.cc
-index dc5898b7d0..630240e1df 100644
+index eca4669846..e96d822b48 100644
 --- a/chrome/browser/content_settings/host_content_settings_map_factory.cc
 +++ b/chrome/browser/content_settings/host_content_settings_map_factory.cc
 @@ -11,6 +11,7 @@
@@ -389,7 +389,7 @@ index 0000000000..e282172d0d
 +
 +#endif  // CHROME_BROWSER_PERMISSIONS_LAST_TAB_STANDING_TRACKER_TAB_HELPER_H_
 diff --git a/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc b/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc
-index 77632fa020..f857d3c6ca 100644
+index 1023ec042e..21011c2114 100644
 --- a/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc
 +++ b/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc
 @@ -176,6 +176,7 @@
@@ -400,7 +400,7 @@ index 77632fa020..f857d3c6ca 100644
  #include "chrome/browser/permissions/notifications_engagement_service_factory.h"
  #include "chrome/browser/permissions/one_time_permissions_tracker_factory.h"
  #include "chrome/browser/permissions/origin_keyed_permission_action_service_factory.h"
-@@ -1227,6 +1228,7 @@ void ChromeBrowserMainExtraPartsProfiles::
+@@ -1228,6 +1229,7 @@ void ChromeBrowserMainExtraPartsProfiles::
  #if BUILDFLAG(ENABLE_ON_DEVICE_TRANSLATION)
    on_device_translation::ServiceControllerManagerFactory::GetInstance();
  #endif
@@ -408,23 +408,31 @@ index 77632fa020..f857d3c6ca 100644
    OnDeviceTailModelServiceFactory::GetInstance();
  #if BUILDFLAG(ENABLE_WEBUI_NTP)
    OneGoogleBarServiceFactory::GetInstance();
-diff --git a/chrome/browser/ui/tab_helpers.cc b/chrome/browser/ui/tab_helpers.cc
-index 8dccf1cf05..9725e8f2f9 100644
---- a/chrome/browser/ui/tab_helpers.cc
-+++ b/chrome/browser/ui/tab_helpers.cc
-@@ -18,6 +18,7 @@
- #include "chrome/browser/buildflags.h"
- #include "chrome/browser/chrome_content_browser_client.h"
- #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+diff --git a/chrome/browser/ui/tabs/tab_features.cc b/chrome/browser/ui/tabs/tab_features.cc
+index 5b566f28e6..6bc254bb30 100644
+--- a/chrome/browser/ui/tabs/tab_features.cc
++++ b/chrome/browser/ui/tabs/tab_features.cc
+@@ -81,6 +81,7 @@
+ #include "chrome/browser/page_load_metrics/page_load_metrics_initialize.h"
+ #include "chrome/browser/password_manager/chrome_password_manager_client.h"
+ #include "chrome/browser/payments/web_payments_observer.h"
 +#include "chrome/browser/permissions/last_tab_standing_tracker_tab_helper.h"
- #include "chrome/browser/profiles/profile.h"
- #include "chrome/browser/profiles/profile_key.h"
- #include "chrome/browser/search_engines/template_url_service_factory.h"
-@@ -107,6 +108,7 @@ void TabHelpers::AttachTabHelpers(WebContents* web_contents,
-         autofill::AutofillClientProviderFactory::GetForProfile(profile);
-     autofill_client_provider.CreateClientForWebContents(web_contents);
-   }
-+  LastTabStandingTrackerTabHelper::CreateForWebContents(web_contents);
+ #include "chrome/browser/permissions/one_time_permissions_tracker_helper.h"
+ #include "chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.h"
+ #include "chrome/browser/predictors/loading_predictor_factory.h"
+@@ -444,6 +445,7 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
+   autofill::AutofillClientProvider& autofill_client_provider =
+       autofill::AutofillClientProviderFactory::GetForProfile(profile);
+   autofill_client_provider.CreateClientForWebContents(tab.GetContents());
++  LastTabStandingTrackerTabHelper::CreateForWebContents(tab.GetContents());
+   ChromePasswordManagerClient::CreateForWebContents(tab.GetContents());
  
-   // NO! Do not just add your tab helper here. This is a large alphabetized
-   // block; please insert your tab helper above in alphabetical order.
+   CreateSubresourceFilterWebContentsHelper(tab.GetContents());
+@@ -1529,6 +1531,7 @@ void TabFeatures::WillDiscardContents(tabs::TabInterface* tab,
+   autofill::AutofillClientProvider& autofill_client_provider =
+       autofill::AutofillClientProviderFactory::GetForProfile(profile);
+   autofill_client_provider.CreateClientForWebContents(new_contents);
++  LastTabStandingTrackerTabHelper::CreateForWebContents(new_contents);
+   ChromePasswordManagerClient::CreateForWebContents(new_contents);
+ 
+   CreateSubresourceFilterWebContentsHelper(new_contents);

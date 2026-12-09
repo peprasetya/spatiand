@@ -9,14 +9,14 @@ surface is Ozone's readback one, as for software GL: drawn by the GPU, read back
 compositor as wl_shm. With angle_use_custom_libvulkan = false ANGLE takes Android's own Vulkan
 loader, which reaches the GPU's driver.
 ---
- ui/ozone/platform/wayland/gpu/wayland_surface_factory.cc | 7 +++++++
+ .../wayland/gpu/wayland_surface_factory.cc         |    7 +++++++
  1 file changed, 7 insertions(+)
 
 diff --git a/ui/ozone/platform/wayland/gpu/wayland_surface_factory.cc b/ui/ozone/platform/wayland/gpu/wayland_surface_factory.cc
-index 2605b0e267..14b9d230ea 100644
+index 8248b6c7ff..9cee505e65 100644
 --- a/ui/ozone/platform/wayland/gpu/wayland_surface_factory.cc
 +++ b/ui/ozone/platform/wayland/gpu/wayland_surface_factory.cc
-@@ -115,7 +115,14 @@ scoped_refptr<gl::GLSurface> GLOzoneEGLWayland::CreateViewGLSurface(
+@@ -114,7 +114,14 @@ scoped_refptr<gl::GLSurface> GLOzoneEGLWayland::CreateViewGLSurface(
      gfx::AcceleratedWidget widget) {
    // If we run with software GL implementation, use GLSurface which will read
    // pixels back and present via shared memory.

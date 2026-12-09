@@ -73,10 +73,10 @@ index 0000000000..23333c500f
 +    .set_blocked_exceptions_ui(IDS_WEBSITE_SETTINGS_ADD_SITE_DESCRIPTION_JAVASCRIPT_JIT_BLOCK)
 +    .set_mid_sentence_ui(IDS_JAVASCRIPT_JIT_PERMISSION_TITLE);
 diff --git a/components/content_settings/core/browser/content_settings_registry.cc b/components/content_settings/core/browser/content_settings_registry.cc
-index e822af4b1d..94175212f8 100644
+index c765dda946..ffb37c1b5d 100644
 --- a/components/content_settings/core/browser/content_settings_registry.cc
 +++ b/components/content_settings/core/browser/content_settings_registry.cc
-@@ -559,7 +559,7 @@ void ContentSettingsRegistry::Init() {
+@@ -549,7 +549,7 @@ void ContentSettingsRegistry::Init() {
             PermissionSettingsInfo::EXCEPTIONS_ON_SECURE_ORIGINS_ONLY);
  
    Register(ContentSettingsType::JAVASCRIPT_JIT, "javascript-jit",
@@ -86,10 +86,10 @@ index e822af4b1d..94175212f8 100644
             /*valid_settings=*/{CONTENT_SETTING_ALLOW, CONTENT_SETTING_BLOCK},
             WebsiteSettingsInfo::TOP_ORIGIN_ONLY_SCOPE,
 diff --git a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
-index b7f06ce38c..fdd3bc8f72 100644
+index c2e8c9786b..9dd6c0f402 100644
 --- a/content/browser/renderer_host/navigation_request.cc
 +++ b/content/browser/renderer_host/navigation_request.cc
-@@ -4721,11 +4721,17 @@ UrlInfo NavigationRequest::GetUrlInfo() {
+@@ -4923,11 +4923,17 @@ UrlInfo NavigationRequest::GetUrlInfo() {
    // Compute the WebExposedIsolationInfo that will be bundled into UrlInfo.
    auto web_exposed_isolation_info = ComputeWebExposedIsolationInfo();
  
@@ -107,12 +107,12 @@ index b7f06ce38c..fdd3bc8f72 100644
 +      .WithTopOrigin(top_origin);
  
    if (base::FeatureList::IsEnabled(features::kExcludeAdsFromOriginIsolation)) {
-     // When excluding ads from origin isolation, an ad navigation is treated as
+     // After the final response, use the decision from
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index 048e8a4168..c545e964e2 100644
+index 3006add070..1f370fe30b 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
-@@ -3857,6 +3857,9 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
+@@ -3888,6 +3888,9 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
    if (IsJitDisabled()) {
      AppendToCommaSeparatedSwitch(
          command_line, blink::switches::kJavaScriptFlags, "--jitless");
@@ -123,10 +123,10 @@ index 048e8a4168..c545e964e2 100644
      AppendToCommaSeparatedSwitch(command_line,
                                   blink::switches::kJavaScriptFlags,
 diff --git a/content/browser/site_info.cc b/content/browser/site_info.cc
-index c74fd50570..d8aa05d792 100644
+index 9769cfc31d..494e1d7507 100644
 --- a/content/browser/site_info.cc
 +++ b/content/browser/site_info.cc
-@@ -350,6 +350,13 @@ SiteInfo SiteInfo::Create(const IsolationContext& isolation_context,
+@@ -357,6 +357,13 @@ SiteInfo SiteInfo::Create(const IsolationContext& isolation_context,
    is_jitless =
        is_jitless || GetContentClient()->browser()->IsJitDisabledForSite(
                          browser_context, agent_cluster_url_or_default);

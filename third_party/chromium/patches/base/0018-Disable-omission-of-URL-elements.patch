@@ -14,10 +14,10 @@ FILE:Disable-omission-of-URL-elements.patch
  3 files changed, 38 insertions(+), 35 deletions(-)
 
 diff --git a/chrome/browser/ui/toolbar/chrome_location_bar_model_delegate.cc b/chrome/browser/ui/toolbar/chrome_location_bar_model_delegate.cc
-index 4e23238dea..4d0ba90b38 100644
+index 321aabc9b2..dd898073cf 100644
 --- a/chrome/browser/ui/toolbar/chrome_location_bar_model_delegate.cc
 +++ b/chrome/browser/ui/toolbar/chrome_location_bar_model_delegate.cc
-@@ -316,5 +316,5 @@ TemplateURLService* ChromeLocationBarModelDelegate::GetTemplateURLService() {
+@@ -311,5 +311,5 @@ TemplateURLService* ChromeLocationBarModelDelegate::GetTemplateURLService() {
  // static
  void ChromeLocationBarModelDelegate::RegisterProfilePrefs(
      user_prefs::PrefRegistrySyncable* registry) {
@@ -25,10 +25,10 @@ index 4e23238dea..4d0ba90b38 100644
 +  registry->RegisterBooleanPref(omnibox::kPreventUrlElisionsInOmnibox, true);
  }
 diff --git a/chrome/browser/ui/views/page_info/page_info_main_view.cc b/chrome/browser/ui/views/page_info/page_info_main_view.cc
-index 877b22f596..7cb610624d 100644
+index c479b2de38..8dc9c71156 100644
 --- a/chrome/browser/ui/views/page_info/page_info_main_view.cc
 +++ b/chrome/browser/ui/views/page_info/page_info_main_view.cc
-@@ -689,39 +689,42 @@ void PageInfoMainView::ChildPreferredSizeChanged(views::View* child) {
+@@ -698,39 +698,42 @@ void PageInfoMainView::ChildPreferredSizeChanged(views::View* child) {
  }
  
  std::unique_ptr<views::View> PageInfoMainView::CreateBubbleHeaderView() {

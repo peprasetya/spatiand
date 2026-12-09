@@ -109,10 +109,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 ui/platform_window/spatiand_place.h
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index d296221979..ea60b65bfa 100644
+index 2c3c78eb3c..c3a0025182 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1943,6 +1943,8 @@ source_set("core") {
+@@ -1942,6 +1942,8 @@ source_set("core") {
        "spatiand/main_parts.h",
        "spatiand/ocr.cc",
        "spatiand/ocr.h",
@@ -1043,10 +1043,10 @@ index 0000000000..bdced6dd40
 +
 +#endif  // CHROME_BROWSER_SPATIAND_PLACE_H_
 diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
-index b89a449b1c..8747d20221 100644
+index f36f7bd328..a3572ba66a 100644
 --- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
 +++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
-@@ -124,6 +124,10 @@
+@@ -125,6 +125,10 @@
  #include "ui/display/types/display_constants.h"
  #endif  // BUILDFLAG(IS_MAC)
  
@@ -1057,10 +1057,10 @@ index b89a449b1c..8747d20221 100644
  DEFINE_USER_DATA(BrowserWebContentsDelegate);
  
  namespace {
-@@ -1181,6 +1185,14 @@ void BrowserWebContentsDelegate::RendererResponsive(
- content::JavaScriptDialogManager*
- BrowserWebContentsDelegate::GetJavaScriptDialogManager(
-     content::WebContents* source) {
+@@ -1186,6 +1190,14 @@ BrowserWebContentsDelegate::GetJavaScriptDialogManager(
+           actor::JavaScriptDialogInterceptor::MaybeGetForWebContents(source)) {
+     return interceptor;
+   }
 +#if BUILDFLAG(IS_LINUX)
 +  // Spatiand: a window that is the inside of a place in another application's
 +  // window asks nothing that would hold its close unseen.

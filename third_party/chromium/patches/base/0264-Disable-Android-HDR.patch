@@ -11,10 +11,10 @@ FILE:Disable-Android-HDR.patch
  2 files changed, 2 insertions(+), 1 deletion(-)
 
 diff --git a/content/browser/renderer_host/render_widget_host_impl.cc b/content/browser/renderer_host/render_widget_host_impl.cc
-index 4b2fbef868..22f00d28ed 100644
+index 6f98b9114e..ab8f285ee7 100644
 --- a/content/browser/renderer_host/render_widget_host_impl.cc
 +++ b/content/browser/renderer_host/render_widget_host_impl.cc
-@@ -1094,7 +1094,7 @@ blink::VisualProperties RenderWidgetHostImpl::GetVisualProperties() {
+@@ -1111,7 +1111,7 @@ blink::VisualProperties RenderWidgetHostImpl::GetVisualProperties() {
    // If hardware acceleration is disabled then do not report the display as
    // HDR or high bit depth because it is too resource intensive to run on the
    // CPU.
@@ -24,7 +24,7 @@ index 4b2fbef868..22f00d28ed 100644
        display::DisplayUtil::DisableHdrAndHighBitDepth(&screen_info);
      }
 diff --git a/ui/android/ui_android_features.cc b/ui/android/ui_android_features.cc
-index d8523daeb1..4f8bbdafa8 100644
+index fc7d958062..eb6685d7a9 100644
 --- a/ui/android/ui_android_features.cc
 +++ b/ui/android/ui_android_features.cc
 @@ -9,6 +9,7 @@
@@ -33,5 +33,5 @@ index d8523daeb1..4f8bbdafa8 100644
  BASE_FEATURE(kAndroidHDR, base::FEATURE_ENABLED_BY_DEFAULT);
 +SET_CROMITE_FEATURE_DISABLED(kAndroidHDR);
  
- BASE_FEATURE(kAndroidResourceMemoryOptimization,
-              base::FEATURE_DISABLED_BY_DEFAULT);
+ BASE_FEATURE(kAndroidPreserveStatusBarInsetsWhenUnfocused,
+              base::FEATURE_ENABLED_BY_DEFAULT);

@@ -252,10 +252,10 @@ index 79092a2937..6568080e50 100644
 +  return std::make_unique<OneTimePermissionsTracker>(context);
  }
 diff --git a/chrome/browser/ui/views/permissions/chip/chip_controller.cc b/chrome/browser/ui/views/permissions/chip/chip_controller.cc
-index 55afd0d348..aabb3da140 100644
+index 223b7d39bb..41ba9f6391 100644
 --- a/chrome/browser/ui/views/permissions/chip/chip_controller.cc
 +++ b/chrome/browser/ui/views/permissions/chip/chip_controller.cc
-@@ -214,7 +214,7 @@ void ChipController::OnWidgetDestroyed(views::Widget* widget) {
+@@ -219,7 +219,7 @@ void ChipController::OnWidgetDestroyed(views::Widget* widget) {
        break;
      case permissions::PermissionAction::GRANTED_ONCE:
        active_chip_permission_request_manager_.value()->AcceptThisTime(
@@ -265,10 +265,10 @@ index 55afd0d348..aabb3da140 100644
      case permissions::PermissionAction::DENIED:
        active_chip_permission_request_manager_.value()->Deny(
 diff --git a/chrome/browser/ui/views/permissions/embedded_permission_prompt.cc b/chrome/browser/ui/views/permissions/embedded_permission_prompt.cc
-index d0d9322965..da90767dd0 100644
+index a788499564..c696dd5215 100644
 --- a/chrome/browser/ui/views/permissions/embedded_permission_prompt.cc
 +++ b/chrome/browser/ui/views/permissions/embedded_permission_prompt.cc
-@@ -175,7 +175,7 @@ void EmbeddedPermissionPrompt::AllowThisTime() {
+@@ -174,7 +174,7 @@ void EmbeddedPermissionPrompt::AllowThisTime() {
    CHECK_NE(delegate()->Requests()[0]->GetContentSettingsType(),
             ContentSettingsType::GEOLOCATION_WITH_OPTIONS);
  
@@ -278,7 +278,7 @@ index d0d9322965..da90767dd0 100644
  
  void EmbeddedPermissionPrompt::Dismiss() {
 diff --git a/chrome/browser/ui/views/permissions/exclusive_access_permission_prompt_view.cc b/chrome/browser/ui/views/permissions/exclusive_access_permission_prompt_view.cc
-index feff83f60c..2d2203cf2b 100644
+index 08a60a2a17..ebab1fddef 100644
 --- a/chrome/browser/ui/views/permissions/exclusive_access_permission_prompt_view.cc
 +++ b/chrome/browser/ui/views/permissions/exclusive_access_permission_prompt_view.cc
 @@ -115,7 +115,7 @@ void ExclusiveAccessPermissionPromptView::RunButtonCallback(int button_id) {
@@ -291,10 +291,10 @@ index feff83f60c..2d2203cf2b 100644
      delegate_->Accept(/*prompt_options=*/std::monostate());
    } else if (button == ButtonType::kNeverAllow) {
 diff --git a/chrome/browser/ui/views/permissions/permission_prompt_bubble_base_view.cc b/chrome/browser/ui/views/permissions/permission_prompt_bubble_base_view.cc
-index 29130687fb..6ee55af48a 100644
+index eb6dc01caf..8a1417e04c 100644
 --- a/chrome/browser/ui/views/permissions/permission_prompt_bubble_base_view.cc
 +++ b/chrome/browser/ui/views/permissions/permission_prompt_bubble_base_view.cc
-@@ -321,7 +321,7 @@ void PermissionPromptBubbleBaseView::RunButtonCallback(int button_id) {
+@@ -323,7 +323,7 @@ void PermissionPromptBubbleBaseView::RunButtonCallback(int button_id) {
        delegate_->Accept(/*prompt_options=*/std::monostate());
        return;
      case PermissionDialogButton::kAcceptOnce:
@@ -302,7 +302,7 @@ index 29130687fb..6ee55af48a 100644
 +      delegate_->AcceptThisTime(/*prompt_options=*/std::monostate(), content_settings::mojom::LifetimeMode::ONLY_THIS_TIME);
        return;
      case PermissionDialogButton::kDeny:
- #if BUILDFLAG(IS_CHROMEOS)
+ #if BUILDFLAG(ENABLE_SMART_CARD)
 diff --git a/components/content_settings/core/browser/content_settings_utils.cc b/components/content_settings/core/browser/content_settings_utils.cc
 index 78ca81660b..802fcb3e96 100644
 --- a/components/content_settings/core/browser/content_settings_utils.cc
@@ -410,10 +410,10 @@ index a89fcd8ffa..64e4ac0e63 100644
  // GENERATED_JAVA_ENUM_PACKAGE: org.chromium.components.content_settings
  // GENERATED_JAVA_CLASS_NAME_OVERRIDE: ProviderType
 diff --git a/components/page_info/android/page_info_controller_android.cc b/components/page_info/android/page_info_controller_android.cc
-index 4c7bf5a6b0..13c042ca2e 100644
+index 2fcf8ec7d6..b11233bd06 100644
 --- a/components/page_info/android/page_info_controller_android.cc
 +++ b/components/page_info/android/page_info_controller_android.cc
-@@ -258,6 +258,8 @@ void PageInfoControllerAndroid::SetPermissionInfo(
+@@ -254,6 +254,8 @@ void PageInfoControllerAndroid::SetPermissionInfo(
    // being requested. This is needed for the Clapper experiment
    // (crbug.com/458351800) and (crbug.com/463333225).
    bool requested_notifications = false;
@@ -422,7 +422,7 @@ index 4c7bf5a6b0..13c042ca2e 100644
  
    for (const auto& permission : permission_info_list) {
      if (std::ranges::contains(permissions_to_display, permission.type)) {
-@@ -270,6 +272,8 @@ void PageInfoControllerAndroid::SetPermissionInfo(
+@@ -266,6 +268,8 @@ void PageInfoControllerAndroid::SetPermissionInfo(
  
          user_specified_settings_to_display[permission.type] =
              info->delegate().IsAnyPermissionAllowed(*setting_to_display);
@@ -431,7 +431,7 @@ index 4c7bf5a6b0..13c042ca2e 100644
        }
  
        // It might be that we decided to show a Notification permission entry
-@@ -299,7 +303,8 @@ void PageInfoControllerAndroid::SetPermissionInfo(
+@@ -295,7 +299,8 @@ void PageInfoControllerAndroid::SetPermissionInfo(
            ConvertUTF16ToJavaString(env, setting_title_mid_sentence),
            static_cast<int32_t>(permission),
            user_specified_settings_to_display[permission],
@@ -441,7 +441,7 @@ index 4c7bf5a6b0..13c042ca2e 100644
      }
    }
  
-@@ -312,7 +317,8 @@ void PageInfoControllerAndroid::SetPermissionInfo(
+@@ -308,7 +313,8 @@ void PageInfoControllerAndroid::SetPermissionInfo(
          env, controller_jobject_, ConvertUTF16ToJavaString(env, object_title),
          ConvertUTF16ToJavaString(env, object_title),
          static_cast<int32_t>(chosen_object->ui_info->content_settings_type),
@@ -452,10 +452,10 @@ index 4c7bf5a6b0..13c042ca2e 100644
  
    Java_PageInfoController_updatePermissionDisplay(env, controller_jobject_);
 diff --git a/components/page_info/page_info.cc b/components/page_info/page_info.cc
-index e56071dd2f..a8402e7de8 100644
+index 929a3b29ee..653427b048 100644
 --- a/components/page_info/page_info.cc
 +++ b/components/page_info/page_info.cc
-@@ -1338,6 +1338,8 @@ void PageInfo::PopulatePermissionInfo(PermissionInfo& permission_info,
+@@ -1339,6 +1339,8 @@ void PageInfo::PopulatePermissionInfo(PermissionInfo& permission_info,
    permission_info.is_one_time =
        (info.metadata.session_model() ==
         content_settings::mojom::SessionModel::ONE_TIME);
@@ -465,7 +465,7 @@ index e56071dd2f..a8402e7de8 100644
    auto* setting_info =
        content_settings::PermissionSettingsRegistry::GetInstance()->Get(
 diff --git a/components/page_info/page_info.h b/components/page_info/page_info.h
-index 51bebfa22e..d51418f939 100644
+index 4972c46b29..a18badd859 100644
 --- a/components/page_info/page_info.h
 +++ b/components/page_info/page_info.h
 @@ -151,6 +151,7 @@ class PageInfo : private content_settings::CookieControlsObserver,
@@ -508,10 +508,10 @@ index c8e4597dcf..5f5b5f481b 100644
    void Deny(const PromptOptions& prompt_options) override;
    void Resumed() override;
 diff --git a/components/permissions/android/permission_prompt/permission_dialog_delegate.cc b/components/permissions/android/permission_prompt/permission_dialog_delegate.cc
-index 77d56280ff..f1a8ed0420 100644
+index 56f5e69cf9..ec2115ec9a 100644
 --- a/components/permissions/android/permission_prompt/permission_dialog_delegate.cc
 +++ b/components/permissions/android/permission_prompt/permission_dialog_delegate.cc
-@@ -137,6 +137,11 @@ void PermissionDialogJavaDelegate::UpdateDialog() {
+@@ -146,6 +146,11 @@ void PermissionDialogJavaDelegate::UpdateDialog() {
        static_cast<int>(permission_prompt_->GetEmbeddedPromptVariant()));
  }
  
@@ -523,7 +523,7 @@ index 77d56280ff..f1a8ed0420 100644
  // static
  std::unique_ptr<PermissionDialogDelegate> PermissionDialogDelegate::Create(
      content::WebContents* web_contents,
-@@ -165,12 +170,22 @@ PermissionDialogDelegate::CreateForTesting(
+@@ -174,12 +179,22 @@ PermissionDialogDelegate::CreateForTesting(
  
  void PermissionDialogDelegate::Accept(JNIEnv* env) {
    CHECK(permission_prompt_);
@@ -547,7 +547,7 @@ index 77d56280ff..f1a8ed0420 100644
  }
  
  void PermissionDialogDelegate::Acknowledge(JNIEnv* env) {
-@@ -180,6 +195,13 @@ void PermissionDialogDelegate::Acknowledge(JNIEnv* env) {
+@@ -189,6 +204,13 @@ void PermissionDialogDelegate::Acknowledge(JNIEnv* env) {
  
  void PermissionDialogDelegate::Deny(JNIEnv* env) {
    CHECK(permission_prompt_);
@@ -562,7 +562,7 @@ index 77d56280ff..f1a8ed0420 100644
  }
  
 diff --git a/components/permissions/android/permission_prompt/permission_dialog_delegate.h b/components/permissions/android/permission_prompt/permission_dialog_delegate.h
-index 8c05ee62f7..da88618521 100644
+index f626f11e71..db36c7dee5 100644
 --- a/components/permissions/android/permission_prompt/permission_dialog_delegate.h
 +++ b/components/permissions/android/permission_prompt/permission_dialog_delegate.h
 @@ -46,6 +46,7 @@ class PermissionDialogJavaDelegate {
@@ -977,10 +977,10 @@ index a126ac33eb..b63ae81846 100644
      virtual void Ignore(const PromptOptions& prompt_options) = 0;
      virtual void SwitchToLoudPrompt() = 0;
 diff --git a/components/permissions/permission_request.cc b/components/permissions/permission_request.cc
-index 4cd16d3755..af14b5d86b 100644
+index e021114a22..8ea36bba8d 100644
 --- a/components/permissions/permission_request.cc
 +++ b/components/permissions/permission_request.cc
-@@ -49,6 +49,16 @@ PermissionRequest::PermissionRequest(
+@@ -50,6 +50,16 @@ PermissionRequest::PermissionRequest(
        request_finished_callback_(std::move(request_finished_callback)),
        uses_automatic_embargo_(uses_automatic_embargo) {}
  
@@ -997,7 +997,7 @@ index 4cd16d3755..af14b5d86b 100644
  PermissionRequest::~PermissionRequest() {
    std::move(request_finished_callback_).Run();
  }
-@@ -510,7 +520,19 @@ PermissionRequest::GetGeolocationPromptType() const {
+@@ -518,7 +528,19 @@ PermissionRequest::GetGeolocationPromptType() const {
  }
  
  void PermissionRequest::PermissionGranted(const PromptOptions& prompt_options,
@@ -1018,7 +1018,7 @@ index 4cd16d3755..af14b5d86b 100644
    std::move(permission_decided_callback_)
        .Run(PermissionPromptDecision{.overall_decision =
                                          is_one_time
-@@ -521,7 +543,16 @@ void PermissionRequest::PermissionGranted(const PromptOptions& prompt_options,
+@@ -529,7 +551,16 @@ void PermissionRequest::PermissionGranted(const PromptOptions& prompt_options,
             /*request_data=*/*data_);
  }
  
@@ -1036,7 +1036,7 @@ index 4cd16d3755..af14b5d86b 100644
    std::move(permission_decided_callback_)
        .Run(PermissionPromptDecision{.overall_decision =
                                          PermissionDecision::kDeny,
-@@ -531,6 +562,14 @@ void PermissionRequest::PermissionDenied() {
+@@ -539,6 +570,14 @@ void PermissionRequest::PermissionDenied() {
  }
  
  void PermissionRequest::Cancelled(bool is_final_decision) {
@@ -1052,7 +1052,7 @@ index 4cd16d3755..af14b5d86b 100644
      permission_decided_callback_.Run(
          PermissionPromptDecision{.overall_decision = PermissionDecision::kNone,
 diff --git a/components/permissions/permission_request.h b/components/permissions/permission_request.h
-index 528d64f665..032a9eb8c4 100644
+index 721eff44fd..80b4ad66bb 100644
 --- a/components/permissions/permission_request.h
 +++ b/components/permissions/permission_request.h
 @@ -55,6 +55,11 @@ class PermissionRequest {
@@ -1079,7 +1079,7 @@ index 528d64f665..032a9eb8c4 100644
    PermissionRequest(const PermissionRequest&) = delete;
    PermissionRequest& operator=(const PermissionRequest&) = delete;
  
-@@ -189,10 +199,10 @@ class PermissionRequest {
+@@ -202,10 +212,10 @@ class PermissionRequest {
    // If |is_one_time| is true the permission will last until all tabs of
    // |origin| are closed or navigated away from, and then the permission will
    // automatically expire after 1 day.
@@ -1092,7 +1092,7 @@ index 528d64f665..032a9eb8c4 100644
  
    // Called when the user has cancelled the permission request. This
    // corresponds to a denial, but is segregated in case the context needs to
-@@ -256,6 +266,9 @@ class PermissionRequest {
+@@ -269,6 +279,9 @@ class PermissionRequest {
    // Called once a decision is made about the permission.
    PermissionDecidedCallback permission_decided_callback_;
  
@@ -1103,10 +1103,10 @@ index 528d64f665..032a9eb8c4 100644
    base::OnceClosure request_finished_callback_;
  
 diff --git a/components/permissions/permission_request_manager.cc b/components/permissions/permission_request_manager.cc
-index 1fac8c9814..d17a17c93a 100644
+index 070b8fd845..9acc6e35e7 100644
 --- a/components/permissions/permission_request_manager.cc
 +++ b/components/permissions/permission_request_manager.cc
-@@ -225,12 +225,12 @@ void PermissionRequestManager::AddRequest(
+@@ -227,12 +227,12 @@ void PermissionRequestManager::AddRequest(
  
    if (base::CommandLine::ForCurrentProcess()->HasSwitch(
            switches::kDenyPermissionPrompts)) {
@@ -1121,7 +1121,7 @@ index 1fac8c9814..d17a17c93a 100644
      return;
    }
  
-@@ -320,9 +320,9 @@ void PermissionRequestManager::AddRequest(
+@@ -323,9 +323,9 @@ void PermissionRequestManager::AddRequest(
                    .selected_accuracy = GeolocationAccuracy::kPrecise})
              : std::monostate();
      if (should_auto_approve_request == PermissionAction::GRANTED) {
@@ -1133,7 +1133,7 @@ index 1fac8c9814..d17a17c93a 100644
      }
      return;
    }
-@@ -735,7 +735,8 @@ void PermissionRequestManager::Accept(const PromptOptions& prompt_options) {
+@@ -738,7 +738,8 @@ void PermissionRequestManager::Accept(const PromptOptions& prompt_options) {
      StorePermissionActionForUMA(request->requesting_origin(),
                                  request->request_type(), action);
      PermissionGrantedIncludingDuplicates(request.get(), prompt_options,
@@ -1143,7 +1143,7 @@ index 1fac8c9814..d17a17c93a 100644
  
  #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
      std::optional<ContentSettingsType> content_settings_type =
-@@ -754,7 +755,8 @@ void PermissionRequestManager::Accept(const PromptOptions& prompt_options) {
+@@ -757,7 +758,8 @@ void PermissionRequestManager::Accept(const PromptOptions& prompt_options) {
  }
  
  void PermissionRequestManager::AcceptThisTime(
@@ -1153,7 +1153,7 @@ index 1fac8c9814..d17a17c93a 100644
    CHECK(requests_[0]->GetContentSettingsType() ==
              ContentSettingsType::GEOLOCATION_WITH_OPTIONS ||
          std::holds_alternative<std::monostate>(prompt_options))
-@@ -772,7 +774,7 @@ void PermissionRequestManager::AcceptThisTime(
+@@ -775,7 +777,7 @@ void PermissionRequestManager::AcceptThisTime(
      StorePermissionActionForUMA(request->requesting_origin(),
                                  request->request_type(), action);
      PermissionGrantedIncludingDuplicates(request.get(), prompt_options,
@@ -1162,7 +1162,7 @@ index 1fac8c9814..d17a17c93a 100644
    }
  
    NotifyRequestDecided(action);
-@@ -780,6 +782,18 @@ void PermissionRequestManager::AcceptThisTime(
+@@ -783,6 +785,18 @@ void PermissionRequestManager::AcceptThisTime(
  }
  
  void PermissionRequestManager::Deny(const PromptOptions& prompt_options) {
@@ -1181,7 +1181,7 @@ index 1fac8c9814..d17a17c93a 100644
    CHECK(requests_[0]->GetContentSettingsType() ==
              ContentSettingsType::GEOLOCATION_WITH_OPTIONS ||
          std::holds_alternative<std::monostate>(prompt_options))
-@@ -806,7 +820,7 @@ void PermissionRequestManager::Deny(const PromptOptions& prompt_options) {
+@@ -809,7 +823,7 @@ void PermissionRequestManager::Deny(const PromptOptions& prompt_options) {
    for (const auto& request : requests_) {
      StorePermissionActionForUMA(request->requesting_origin(),
                                  request->request_type(), action);
@@ -1190,7 +1190,7 @@ index 1fac8c9814..d17a17c93a 100644
    }
  
    NotifyRequestDecided(action);
-@@ -1660,32 +1674,33 @@ PermissionRequestManager::VisitDuplicateRequests(
+@@ -1659,32 +1673,33 @@ PermissionRequestManager::VisitDuplicateRequests(
  void PermissionRequestManager::PermissionGrantedIncludingDuplicates(
      PermissionRequest* request,
      const PromptOptions& prompt_options,
@@ -1234,8 +1234,8 @@ index 1fac8c9814..d17a17c93a 100644
        request);
  }
  
-@@ -1986,7 +2001,7 @@ void PermissionRequestManager::DoAutoResponseForTesting() {
-   }
+@@ -1980,7 +1995,7 @@ void PermissionRequestManager::LogWarningToConsole(const char* message) {
+ void PermissionRequestManager::DoAutoResponseForTesting() {
    switch (auto_response_for_test_) {
      case ACCEPT_ONCE:
 -      AcceptThisTime(auto_response_prompt_options_for_test_);

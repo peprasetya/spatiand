@@ -31,10 +31,10 @@ FILE:Disable-fetching-of-all-field-trials.patch
  create mode 100644 cromite_flags/services/network/public/cpp/features_cc/Disable-fetching-of-all-field-trials.inc
 
 diff --git a/chrome/browser/metrics/chrome_browser_sampling_trials.cc b/chrome/browser/metrics/chrome_browser_sampling_trials.cc
-index 01735fe6fd..110766df0d 100644
+index fafdfcf241..39e97c2390 100644
 --- a/chrome/browser/metrics/chrome_browser_sampling_trials.cc
 +++ b/chrome/browser/metrics/chrome_browser_sampling_trials.cc
-@@ -69,6 +69,8 @@ void CreateFallbackSamplingTrial(
+@@ -74,6 +74,8 @@ void CreateFallbackSamplingTrial(
      const int reporting_full_rate_per_mille,
      const bool starts_active,
      base::FeatureList* feature_list) {
@@ -43,7 +43,7 @@ index 01735fe6fd..110766df0d 100644
    scoped_refptr<base::FieldTrial> trial(
        base::FieldTrialList::FactoryGetFieldTrial(
            trial_name, /*total_probability=*/1000, "Default", entropy_provider));
-@@ -121,6 +123,8 @@ void CreateFallbackUkmSamplingTrial(
+@@ -126,6 +128,8 @@ void CreateFallbackUkmSamplingTrial(
      const base::FieldTrial::EntropyProvider& entropy_provider,
      bool is_stable_channel,
      base::FeatureList* feature_list) {
@@ -53,10 +53,10 @@ index 01735fe6fd..110766df0d 100644
    static const char kSampledGroup_Other[] = "Sampled_NoSeed_Other";
    const char* sampled_group = kSampledGroup_Other;
 diff --git a/chrome/browser/net/system_network_context_manager.cc b/chrome/browser/net/system_network_context_manager.cc
-index c63ded57e0..ce884c3b24 100644
+index 90028aefa2..addfceaf2b 100644
 --- a/chrome/browser/net/system_network_context_manager.cc
 +++ b/chrome/browser/net/system_network_context_manager.cc
-@@ -983,8 +983,6 @@ void SystemNetworkContextManager::AddSSLConfigToNetworkContextParams(
+@@ -984,8 +984,6 @@ void SystemNetworkContextManager::AddSSLConfigToNetworkContextParams(
  
  void SystemNetworkContextManager::ConfigureDefaultNetworkContextParams(
      network::mojom::NetworkContextParams* network_context_params) {
@@ -130,10 +130,10 @@ index da904891a1..3af1fa638b 100644
      return;
    }
 diff --git a/components/variations/service/variations_field_trial_creator.cc b/components/variations/service/variations_field_trial_creator.cc
-index 42f411cf23..39ec5679af 100644
+index fff84179f9..ae203129d6 100644
 --- a/components/variations/service/variations_field_trial_creator.cc
 +++ b/components/variations/service/variations_field_trial_creator.cc
-@@ -130,6 +130,7 @@ Study::CpuArchitecture GetCurrentCpuArchitecture() {
+@@ -131,6 +131,7 @@ Study::CpuArchitecture GetCurrentCpuArchitecture() {
  }
  
  #if BUILDFLAG(FIELDTRIAL_TESTING_ENABLED)
@@ -142,7 +142,7 @@ index 42f411cf23..39ec5679af 100644
  // testing/variations/fieldtrial_testing_config.json should be applied. If the
  // "disable_fieldtrial_testing_config" GN flag is set to true, then the testing
 @@ -375,9 +376,6 @@ bool VariationsFieldTrialCreator::SetUpFieldTrials(
-         metrics_state_manager->GetLowEntropySource());
+     http_header_provider->SetLowEntropySourceValue(low_entropy_source_value);
    }
  
 -  platform_field_trials->SetUpClientSideFieldTrials(
@@ -168,10 +168,10 @@ index 42f411cf23..39ec5679af 100644
    JSONFileValueDeserializer file_deserializer(json_seed_path);
    int error_code;
 diff --git a/components/variations/service/variations_service.cc b/components/variations/service/variations_service.cc
-index d96dc4596f..504992a824 100644
+index b65a0d3553..baef204e2e 100644
 --- a/components/variations/service/variations_service.cc
 +++ b/components/variations/service/variations_service.cc
-@@ -276,22 +276,7 @@ bool GetInstanceManipulations(const net::HttpResponseHeaders* headers,
+@@ -290,22 +290,7 @@ bool GetInstanceManipulations(const net::HttpResponseHeaders* headers,
  // Variations seed fetching is only enabled in official Chrome builds, if a URL
  // is specified on the command line, and for testing.
  bool IsFetchingEnabled() {
@@ -195,7 +195,7 @@ index d96dc4596f..504992a824 100644
  }
  
  // Returns the already downloaded first run seed, and clear the seed from the
-@@ -770,6 +755,10 @@ void VariationsService::DoFetchFromURL(const GURL& url,
+@@ -786,6 +771,10 @@ void VariationsService::DoFetchFromURL(const GURL& url,
    DCHECK(IsFetchingEnabled());
    DCHECK(!pending_seed_request_);
  
@@ -207,10 +207,10 @@ index d96dc4596f..504992a824 100644
    safe_seed_manager_.RecordFetchStarted(state_manager_->startup_visibility());
  
 diff --git a/content/browser/loader/url_loader_throttles.cc b/content/browser/loader/url_loader_throttles.cc
-index b5e38a8f1d..f7f90dc74d 100644
+index c09e2d0f06..5a57e161f1 100644
 --- a/content/browser/loader/url_loader_throttles.cc
 +++ b/content/browser/loader/url_loader_throttles.cc
-@@ -53,8 +53,6 @@ CreateContentBrowserURLLoaderThrottles(
+@@ -51,8 +51,6 @@ CreateContentBrowserURLLoaderThrottles(
    // TODO(crbug.com/40135370): Consider whether we want to use the WebContents
    // to determine the value for variations::Owner. Alternatively, this is the
    // browser side, and we might be fine with Owner::kUnknown.
@@ -219,7 +219,7 @@ index b5e38a8f1d..f7f90dc74d 100644
  
    ClientHintsControllerDelegate* client_hint_delegate =
        browser_context->GetClientHintsControllerDelegate();
-@@ -152,11 +150,6 @@ CreateContentBrowserURLLoaderThrottlesForKeepAlive(
+@@ -140,11 +138,6 @@ CreateContentBrowserURLLoaderThrottlesForKeepAlive(
    std::vector<std::unique_ptr<blink::URLLoaderThrottle>> throttles =
        GetContentClient()->browser()->CreateURLLoaderThrottlesForKeepAlive(
            browser_context, frame_tree_node_id);
@@ -245,10 +245,10 @@ index 4749baf011..4247171cd1 100644
    }
    size_t iter = 0;
 diff --git a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
-index 63ce150021..54a856a892 100644
+index d19a504aa6..838e5026bf 100644
 --- a/content/browser/renderer_host/navigation_request.cc
 +++ b/content/browser/renderer_host/navigation_request.cc
-@@ -878,6 +878,7 @@ void PersistOriginTrialsFromHeaders(
+@@ -884,6 +884,7 @@ void PersistOriginTrialsFromHeaders(
      const network::mojom::URLResponseHead* response,
      BrowserContext* browser_context,
      ukm::SourceId source_id) {
@@ -290,10 +290,10 @@ index 0000000000..4bd8276f34
 @@ -0,0 +1 @@
 +// empty file
 diff --git a/third_party/blink/renderer/core/loader/document_loader.cc b/third_party/blink/renderer/core/loader/document_loader.cc
-index feb3a3d9ab..c5c9d22e9a 100644
+index 2f6e51b799..e3c446eee2 100644
 --- a/third_party/blink/renderer/core/loader/document_loader.cc
 +++ b/third_party/blink/renderer/core/loader/document_loader.cc
-@@ -221,13 +221,6 @@ std::vector<int> CopyInitiatorOriginTrials(
+@@ -222,13 +222,6 @@ std::vector<int> CopyInitiatorOriginTrials(
      const Vector<mojom::blink::OriginTrialFeature>&
          initiator_origin_trial_features) {
    std::vector<int> result;
@@ -308,10 +308,10 @@ index feb3a3d9ab..c5c9d22e9a 100644
  }
  
 diff --git a/third_party/blink/renderer/platform/loader/fetch/resource_request.h b/third_party/blink/renderer/platform/loader/fetch/resource_request.h
-index 6eeb821895..17e6064ab2 100644
+index d8bb6e4d72..0288ce066d 100644
 --- a/third_party/blink/renderer/platform/loader/fetch/resource_request.h
 +++ b/third_party/blink/renderer/platform/loader/fetch/resource_request.h
-@@ -543,7 +543,6 @@ class PLATFORM_EXPORT ResourceRequestHead {
+@@ -550,7 +550,6 @@ class PLATFORM_EXPORT ResourceRequestHead {
    }
    void SetTrustTokenParams(
        std::optional<network::mojom::blink::TrustTokenParams> params) {

@@ -7,14 +7,14 @@ Subject: [PATCH] Spatiand: built for Android libc: the crash handler as
 In the APK's library folder, which holds lib*.so alone, beside the browser: crashes leave their
 minidumps in Crash Reports as on the Deck, where without it every start's handler failed to exec.
 ---
- components/crash/core/app/crashpad_linux.cc | 6 ++++++
+ components/crash/core/app/crashpad_linux.cc |    6 ++++++
  1 file changed, 6 insertions(+)
 
 diff --git a/components/crash/core/app/crashpad_linux.cc b/components/crash/core/app/crashpad_linux.cc
-index d4d3555891..4223214786 100644
+index 879b0a5d1e..e227ce6ca3 100644
 --- a/components/crash/core/app/crashpad_linux.cc
 +++ b/components/crash/core/app/crashpad_linux.cc
-@@ -169,7 +169,13 @@ bool PlatformCrashpadInitialization(
+@@ -175,7 +175,13 @@ bool PlatformCrashpadInitialization(
      if (!base::PathService::Get(base::DIR_EXE, &handler_path)) {
        return false;
      }

@@ -1,5 +1,5 @@
 diff --git a/third_party/expat/BUILD.gn b/third_party/expat/BUILD.gn
-index 9ad36d41f1..da0ee51617 100644
+index f226c3eea0..2b1bb1bb06 100644
 --- a/third_party/expat/BUILD.gn
 +++ b/third_party/expat/BUILD.gn
 @@ -3,6 +3,7 @@
@@ -22,7 +22,7 @@ index 9ad36d41f1..da0ee51617 100644
      libs = [ "expat" ]
    }
 diff --git a/third_party/fontconfig/BUILD.gn b/third_party/fontconfig/BUILD.gn
-index 0e9e048380..f7a2b28033 100644
+index 8ece1c9b7d..b2d16ae3d2 100644
 --- a/third_party/fontconfig/BUILD.gn
 +++ b/third_party/fontconfig/BUILD.gn
 @@ -2,6 +2,7 @@
@@ -33,7 +33,7 @@ index 0e9e048380..f7a2b28033 100644
  import("//build/rust/cargo_crate.gni")
  import("//build/rust/rust_bindgen.gni")
  import("//third_party/fontconfig/fontconfig.gni")
-@@ -164,7 +165,8 @@ if (use_bundled_fontconfig) {
+@@ -173,7 +174,8 @@ if (use_bundled_fontconfig) {
        ]
      }
  
@@ -44,7 +44,7 @@ index 0e9e048380..f7a2b28033 100644
      }
    }
 diff --git a/third_party/fontconfig/include/meson-config.h b/third_party/fontconfig/include/meson-config.h
-index 3064d6a2f7..38d7f6ecd4 100644
+index 5f9aa0c4ed..c66e49abf9 100644
 --- a/third_party/fontconfig/include/meson-config.h
 +++ b/third_party/fontconfig/include/meson-config.h
 @@ -11,7 +11,10 @@
@@ -58,7 +58,7 @@ index 3064d6a2f7..38d7f6ecd4 100644
  
  #define EXEEXT 
  
-@@ -96,7 +99,10 @@
+@@ -98,7 +101,10 @@
  
  #define HAVE_RANDOM 1
  

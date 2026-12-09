@@ -8,33 +8,33 @@ cookie each time the browser started, so logins taken from Spatiand's shared fol
 next start, and the merge then took their absence for a logout on every machine. It also stopped an
 extension's requests carrying a site's cookies. Third-party cookies can still be blocked in Settings.
 ---
- .../net/profile_network_context_service.cc    | 12 +++++-----
- ...storage_access_grant_permission_context.cc | 13 -----------
- .../core/common/cookie_settings_base.cc       | 23 ++++++++++++++++++-
- ...ioning-all-cookies-by-top-frame-domain.inc |  1 -
- ...ioning-all-cookies-by-top-frame-domain.inc |  1 -
- ...ioning-all-cookies-by-top-frame-domain.inc |  1 -
- ...ioning-all-cookies-by-top-frame-domain.inc | 12 ----------
- ...ioning-all-cookies-by-top-frame-domain.inc |  1 -
- .../browser/api/cookies/cookies_helpers.cc    |  4 ----
- net/cookies/canonical_cookie.cc               |  5 ++++
- net/cookies/cookie_deletion_info.cc           |  3 +--
- net/cookies/cookie_monster.cc                 |  1 -
- net/cookies/cookie_util.cc                    |  1 -
- net/cookies/cookie_util.h                     |  2 +-
- net/cookies/parsed_cookie.h                   |  6 +----
- .../sqlite/sqlite_persistent_cookie_store.cc  |  8 -------
- net/url_request/url_request.cc                |  3 ++-
- net/url_request/url_request_http_job.cc       |  2 --
- services/network/cookie_settings.cc           |  6 +++--
- services/network/cors/cors_url_loader.cc      |  1 -
- services/network/url_loader.cc                |  1 -
- .../modules/cookie_store/cookie_init.idl      |  2 +-
- .../modules/cookie_store/cookie_store.cc      |  3 ---
- .../cookie_store_delete_options.idl           |  2 +-
- ui/webui/webui_allowlist.cc                   |  1 -
- url/url_features.cc                           |  1 -
- 26 files changed, 44 insertions(+), 72 deletions(-)
+ .../net/profile_network_context_service.cc     | 12 ++++++------
+ .../storage_access_grant_permission_context.cc |  7 -------
+ .../core/common/cookie_settings_base.cc        | 18 +++++++++++++++++-
+ ...tioning-all-cookies-by-top-frame-domain.inc |  1 -
+ ...tioning-all-cookies-by-top-frame-domain.inc |  1 -
+ ...tioning-all-cookies-by-top-frame-domain.inc |  1 -
+ ...tioning-all-cookies-by-top-frame-domain.inc | 12 ------------
+ ...tioning-all-cookies-by-top-frame-domain.inc |  1 -
+ .../browser/api/cookies/cookies_helpers.cc     |  4 ----
+ net/cookies/canonical_cookie.cc                |  5 +++++
+ net/cookies/cookie_deletion_info.cc            |  3 +--
+ net/cookies/cookie_monster.cc                  |  1 -
+ net/cookies/cookie_util.cc                     |  1 -
+ net/cookies/cookie_util.h                      |  2 +-
+ net/cookies/parsed_cookie.h                    |  6 +-----
+ .../sqlite/sqlite_persistent_cookie_store.cc   |  8 --------
+ net/url_request/url_request.cc                 |  3 ++-
+ net/url_request/url_request_http_job.cc        |  2 --
+ services/network/cookie_settings.cc            |  6 ++++--
+ services/network/cors/cors_url_loader.cc       |  1 -
+ services/network/url_loader.cc                 |  1 -
+ .../modules/cookie_store/cookie_init.idl       |  2 +-
+ .../modules/cookie_store/cookie_store.cc       |  3 ---
+ .../cookie_store_delete_options.idl            |  2 +-
+ ui/webui/webui_allowlist.cc                    |  1 -
+ url/url_features.cc                            |  1 -
+ 26 files changed, 39 insertions(+), 66 deletions(-)
  delete mode 100644 cromite_flags/components/content_settings/core/common/features_cc/Partitioning-all-cookies-by-top-frame-domain.inc
  delete mode 100644 cromite_flags/components/permissions/features_cc/Partitioning-all-cookies-by-top-frame-domain.inc
  delete mode 100644 cromite_flags/content/public/common/content_features_cc/Partitioning-all-cookies-by-top-frame-domain.inc
@@ -42,10 +42,10 @@ extension's requests carrying a site's cookies. Third-party cookies can still be
  delete mode 100644 cromite_flags/services/network/public/cpp/features_cc/Partitioning-all-cookies-by-top-frame-domain.inc
 
 diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/browser/net/profile_network_context_service.cc
-index a3cf647267..053fd268ab 100644
+index ccb4db6266..a6f6fd95b8 100644
 --- a/chrome/browser/net/profile_network_context_service.cc
 +++ b/chrome/browser/net/profile_network_context_service.cc
-@@ -1124,8 +1124,8 @@ ProfileNetworkContextService::CreateCookieManagerParams(
+@@ -1119,8 +1119,8 @@ ProfileNetworkContextService::CreateCookieManagerParams(
    // UI to interact with SameSite cookies on accounts.google.com, which is used
    // for displaying a list of available accounts on the NTP
    // (chrome://new-tab-page), etc.
@@ -56,7 +56,7 @@ index a3cf647267..053fd268ab 100644
  #if !BUILDFLAG(IS_ANDROID)
    // TODO(crbug.com/483614998): Granting Lens side panel is a temporary
    // exception to use SameSite cookies while it migrates to a <webview>
-@@ -1141,10 +1141,10 @@ ProfileNetworkContextService::CreateCookieManagerParams(
+@@ -1136,10 +1136,10 @@ ProfileNetworkContextService::CreateCookieManagerParams(
    // TODO(chlily): To be consistent with the content_settings version of
    // CookieSettings, we should probably also add kExtensionScheme to the list of
    // matching_scheme_cookies_allowed_schemes.
@@ -72,10 +72,10 @@ index a3cf647267..053fd268ab 100644
  
    HostContentSettingsMap* host_content_settings_map =
 diff --git a/chrome/browser/storage_access_api/storage_access_grant_permission_context.cc b/chrome/browser/storage_access_api/storage_access_grant_permission_context.cc
-index cd01369676..dc1294b9ff 100644
+index 42842e4422..cef7b2361d 100644
 --- a/chrome/browser/storage_access_api/storage_access_grant_permission_context.cc
 +++ b/chrome/browser/storage_access_api/storage_access_grant_permission_context.cc
-@@ -197,7 +197,6 @@ FederatedIdentityPermissionContext* IsAutograntViaFedCmAllowed(
+@@ -193,7 +193,6 @@ FederatedIdentityPermissionContext* IsAutograntViaFedCmAllowed(
      const url::Origin& embedding_origin,
      const net::SchemefulSite& embedding_site,
      const net::SchemefulSite& requesting_site) {
@@ -83,30 +83,24 @@ index cd01369676..dc1294b9ff 100644
    CHECK(browser_context);
    if (!rfh->IsFeatureEnabled(
            network::mojom::PermissionsPolicyFeature::kIdentityCredentialsGet)) {
-@@ -454,18 +453,6 @@ void StorageAccessGrantPermissionContext::CheckForAutoGrantOrAutoDenial(
-     std::unique_ptr<permissions::PermissionRequestData> request_data,
-     permissions::BrowserPermissionCallback callback,
-     net::FirstPartySetMetadata metadata) {
+@@ -429,12 +428,6 @@ void StorageAccessGrantPermissionContext::DecidePermission(
+     return;
+   }
+ 
 -  if ((true)) {
 -    // don't use implicit grants or heuristic, ask to user
 -    PermissionContextBase::DecidePermission(std::move(request_data),
 -                                            std::move(callback));
--    // to deny:
--    // NotifyPermissionSetInternal(request_data.id, request_data.requesting_origin,
--    //                             request_data.embedding_origin,
--    //                             std::move(callback),
--    //                             /*persist=*/true, CONTENT_SETTING_BLOCK,
--    //                             RequestOutcome::kDeniedByFirstPartySet);
 -    return;
 -  }
-   if (metadata.AreSitesInSameFirstPartySet()) {
-     switch (metadata.top_frame_entry()->site_type()) {
-       case net::SiteType::kPrimary:
+   // Get all of our implicit grants and see which ones apply to our
+   // |requesting_origin|.
+   if (implicit_grant_limit > 0) {
 diff --git a/components/content_settings/core/common/cookie_settings_base.cc b/components/content_settings/core/common/cookie_settings_base.cc
-index b3d3773463..2c67a2ff7e 100644
+index df309791a8..6318bd40c9 100644
 --- a/components/content_settings/core/common/cookie_settings_base.cc
 +++ b/components/content_settings/core/common/cookie_settings_base.cc
-@@ -405,11 +405,32 @@ CookieSettingsBase::DecideAccess(const GURL& url,
+@@ -393,11 +393,27 @@ CookieSettingsBase::DecideAccess(const GURL& url,
          ThirdPartyCookieAllowMechanism::kAllowByGlobalSetting};
    }
  
@@ -115,11 +109,6 @@ index b3d3773463..2c67a2ff7e 100644
 +  }
 +
 +  // Site controlled mechanisms (ex: web APIs, deprecation trial):
-+  if (IsAllowedByTopLevelStorageAccessGrant(url, first_party_url, overrides)) {
-+    return AllowAllCookies{
-+        ThirdPartyCookieAllowMechanism::kAllowByTopLevelStorageAccess,
-+    };
-+  }
    if (IsAllowedByStorageAccessGrant(url, first_party_url, overrides)) {
      return AllowAllCookies{
          ThirdPartyCookieAllowMechanism::kAllowByStorageAccess,
@@ -139,7 +128,7 @@ index b3d3773463..2c67a2ff7e 100644
    if (is_explicit_setting) {
      return AllowAllCookies{
          ThirdPartyCookieAllowMechanism::kAllowByExplicitSetting};
-@@ -444,7 +465,7 @@ CookieSettingsBase::GetCookieSettingInternal(
+@@ -432,7 +448,7 @@ CookieSettingsBase::GetCookieSettingInternal(
      }
      return CookieSettingWithMetadata{/*cookie_setting=*/CONTENT_SETTING_ALLOW,
                                       /*allow_partitioned_cookies=*/true,
@@ -210,10 +199,10 @@ index 838120e98a..d99b280459 100644
      return cookie_partition_key_collection.ContainsAllKeys() ||
             cookie_partition_key_collection.IsEmpty();
 diff --git a/net/cookies/canonical_cookie.cc b/net/cookies/canonical_cookie.cc
-index 3bb66df0cf..50d4ffd90e 100644
+index a3c6995b58..30612de659 100644
 --- a/net/cookies/canonical_cookie.cc
 +++ b/net/cookies/canonical_cookie.cc
-@@ -1116,6 +1116,11 @@ CanonicalCookie::IsCanonicalForFromStorage(
+@@ -1156,6 +1156,11 @@ CanonicalCookie::IsCanonicalForFromStorage(
      return Fail(CanonicalizationFailure::kEmptyNameWithAmbiguousValue);
    }
  
@@ -226,10 +215,10 @@ index 3bb66df0cf..50d4ffd90e 100644
  }
  
 diff --git a/net/cookies/cookie_deletion_info.cc b/net/cookies/cookie_deletion_info.cc
-index a91fd7130b..1b0aaf3a87 100644
+index a8888be19d..504617645a 100644
 --- a/net/cookies/cookie_deletion_info.cc
 +++ b/net/cookies/cookie_deletion_info.cc
-@@ -131,8 +131,7 @@ bool CookieDeletionInfo::Matches(const CanonicalCookie& cookie,
+@@ -139,8 +139,7 @@ bool CookieDeletionInfo::Matches(const CanonicalCookie& cookie,
      return false;
    }
  
@@ -240,10 +229,10 @@ index a91fd7130b..1b0aaf3a87 100644
      return false;
    }
 diff --git a/net/cookies/cookie_monster.cc b/net/cookies/cookie_monster.cc
-index f224ed5c46..e8e83353e7 100644
+index b1310ff461..6e6a65160e 100644
 --- a/net/cookies/cookie_monster.cc
 +++ b/net/cookies/cookie_monster.cc
-@@ -2265,7 +2265,6 @@ size_t CookieMonster::GarbageCollectPartitionedCookies(
+@@ -2299,7 +2299,6 @@ size_t CookieMonster::GarbageCollectPartitionedCookies(
    if (cookie_partition_it == partitioned_cookies_.end())
      return num_deleted;
  
@@ -252,10 +241,10 @@ index f224ed5c46..e8e83353e7 100644
            kPerPartitionDomainMaxCookieBytes ||
        cookie_partition_it->second->count(key) > kPerPartitionDomainMaxCookies) {
 diff --git a/net/cookies/cookie_util.cc b/net/cookies/cookie_util.cc
-index 08da2bf342..42d7b91751 100644
+index 79169552b4..403eb7c840 100644
 --- a/net/cookies/cookie_util.cc
 +++ b/net/cookies/cookie_util.cc
-@@ -833,7 +833,6 @@ bool IsCookiePartitionedValid(
+@@ -842,7 +842,6 @@ bool IsCookiePartitionedValid(
      base::optional_ref<const GURL> url,
      bool secure,
      base::optional_ref<const CookiePartitionKey> partition_key) {
@@ -264,7 +253,7 @@ index 08da2bf342..42d7b91751 100644
      return true;
    }
 diff --git a/net/cookies/cookie_util.h b/net/cookies/cookie_util.h
-index 5b3daaa4e5..d33ec3866d 100644
+index 25996b6895..28c7bd7839 100644
 --- a/net/cookies/cookie_util.h
 +++ b/net/cookies/cookie_util.h
 @@ -89,7 +89,7 @@ enum class StorageAccessStatusOutcome {
@@ -301,10 +290,10 @@ index aa67922ac4..9f17634ea6 100644
    std::optional<NamelessCookieLineParseType>
    NamelessCookieLineParseTypeForMetrics() const {
 diff --git a/net/extras/sqlite/sqlite_persistent_cookie_store.cc b/net/extras/sqlite/sqlite_persistent_cookie_store.cc
-index d908350a98..bb61afb851 100644
+index ca52093f8c..2d8514c065 100644
 --- a/net/extras/sqlite/sqlite_persistent_cookie_store.cc
 +++ b/net/extras/sqlite/sqlite_persistent_cookie_store.cc
-@@ -857,14 +857,6 @@ bool SQLitePersistentCookieStore::Backend::DoInitializeDatabase() {
+@@ -856,14 +856,6 @@ bool SQLitePersistentCookieStore::Backend::DoInitializeDatabase() {
    if (!restore_old_session_cookies_)
      DeleteSessionCookiesOnStartup();
  
@@ -320,10 +309,10 @@ index d908350a98..bb61afb851 100644
  }
  
 diff --git a/net/url_request/url_request.cc b/net/url_request/url_request.cc
-index 5445a29e9b..3ae12b5b08 100644
+index 1d371331e1..8b978a241a 100644
 --- a/net/url_request/url_request.cc
 +++ b/net/url_request/url_request.cc
-@@ -1453,7 +1453,8 @@ StorageAccessStatusCache URLRequest::CalculateStorageAccessStatus() const {
+@@ -1443,7 +1443,8 @@ StorageAccessStatusCache URLRequest::CalculateStorageAccessStatus() const {
    // `deferred_redirect_info_` that has to be used when calculating new storage
    // access status.
    std::optional<net::cookie_util::StorageAccessStatus> storage_access_status =
@@ -334,10 +323,10 @@ index 5445a29e9b..3ae12b5b08 100644
        "API.StorageAccessHeader.StorageAccessStatusOutcome",
        storage_access_status
 diff --git a/net/url_request/url_request_http_job.cc b/net/url_request/url_request_http_job.cc
-index 9c62d25615..eed53dc733 100644
+index 92834bff29..a5516bda17 100644
 --- a/net/url_request/url_request_http_job.cc
 +++ b/net/url_request/url_request_http_job.cc
-@@ -1623,8 +1623,6 @@ bool URLRequestHttpJob::NeedsAuth() {
+@@ -1643,8 +1643,6 @@ bool URLRequestHttpJob::NeedsAuth() {
  }
  
  bool URLRequestHttpJob::NeedsRetryWithStorageAccess() {
@@ -347,7 +336,7 @@ index 9c62d25615..eed53dc733 100644
    // `Activate-Storage-Access` response header, the request may include cookies,
    // and the prior request had the appropriate status without any of the
 diff --git a/services/network/cookie_settings.cc b/services/network/cookie_settings.cc
-index 124f74fb54..b4a7741e1a 100644
+index 6a99a19fbe..96a402b8ab 100644
 --- a/services/network/cookie_settings.cc
 +++ b/services/network/cookie_settings.cc
 @@ -42,7 +42,8 @@ namespace network {
@@ -360,7 +349,7 @@ index 124f74fb54..b4a7741e1a 100644
  }
  
  bool IsValidType(ContentSettingsType type) {
-@@ -90,7 +91,8 @@ bool IsOriginOpaqueHttpOrHttps(
+@@ -88,7 +89,8 @@ bool IsOriginOpaqueHttpOrHttps(
  // static
  bool CookieSettings::IsCookieAllowed(const net::CanonicalCookie& cookie,
                                       const CookieSettingWithMetadata& setting) {
@@ -371,10 +360,10 @@ index 124f74fb54..b4a7741e1a 100644
  
  // static
 diff --git a/services/network/cors/cors_url_loader.cc b/services/network/cors/cors_url_loader.cc
-index e81fbe5583..237985a6c1 100644
+index 045b3da8ed..2e3b7bbc1c 100644
 --- a/services/network/cors/cors_url_loader.cc
 +++ b/services/network/cors/cors_url_loader.cc
-@@ -1190,7 +1190,6 @@ bool CorsURLLoader::ShouldIncludeOriginHeader() const {
+@@ -1187,7 +1187,6 @@ bool CorsURLLoader::ShouldIncludeOriginHeader() const {
    }
  
    if (request_.credentials_mode == mojom::CredentialsMode::kInclude &&
@@ -383,10 +372,10 @@ index e81fbe5583..237985a6c1 100644
            net::cookie_util::StorageAccessStatus::kInactive) {
      // Lower layers will add the Sec-Fetch-Storage-Access header, and the
 diff --git a/services/network/url_loader.cc b/services/network/url_loader.cc
-index aa9fc69b82..747330be85 100644
+index c3ba64b287..a03063d075 100644
 --- a/services/network/url_loader.cc
 +++ b/services/network/url_loader.cc
-@@ -2613,7 +2613,6 @@ bool URLLoader::ShouldSetLoadWithStorageAccess() const {
+@@ -2627,7 +2627,6 @@ bool URLLoader::ShouldSetLoadWithStorageAccess() const {
  
    auto determine_storage_access_load_outcome =
        [&]() -> net::cookie_util::ActivateStorageAccessLoadOutcome {
@@ -446,7 +435,7 @@ index 83801a3c8c..c3768bb9be 100644
 +  boolean partitioned = false;
  };
 diff --git a/ui/webui/webui_allowlist.cc b/ui/webui/webui_allowlist.cc
-index b65c969a0f..0b297c6f76 100644
+index 9ea23bbc4e..e4cc7663d4 100644
 --- a/ui/webui/webui_allowlist.cc
 +++ b/ui/webui/webui_allowlist.cc
 @@ -75,7 +75,6 @@ void WebUIAllowlist::RegisterAutoGrantedPermissions(
@@ -454,11 +443,11 @@ index b65c969a0f..0b297c6f76 100644
      const url::Origin& top_level_origin,
      const std::vector<ContentSettingsPattern>& origin_patterns) {
 -  if ((true)) return;
-   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+   CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M163);
    DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
  
 diff --git a/url/url_features.cc b/url/url_features.cc
-index 8f8632a077..35ead394ff 100644
+index fb0b4b84fc..b28747c953 100644
 --- a/url/url_features.cc
 +++ b/url/url_features.cc
 @@ -9,7 +9,6 @@ namespace url {

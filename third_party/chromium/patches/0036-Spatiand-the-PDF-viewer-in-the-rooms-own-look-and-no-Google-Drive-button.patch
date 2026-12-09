@@ -206,7 +206,7 @@ index 4dfee8f4e5..d682a8f52d 100644
    overflow-x: hidden;
  }
 diff --git a/chrome/browser/resources/pdf/elements/viewer_toolbar.css b/chrome/browser/resources/pdf/elements/viewer_toolbar.css
-index c6a96c4a34..d3d5840ccf 100644
+index 5a42aee345..8b5d5a6e0d 100644
 --- a/chrome/browser/resources/pdf/elements/viewer_toolbar.css
 +++ b/chrome/browser/resources/pdf/elements/viewer_toolbar.css
 @@ -22,7 +22,8 @@
@@ -219,7 +219,7 @@ index c6a96c4a34..d3d5840ccf 100644
    display: flex;
    height: var(--viewer-pdf-toolbar-height);
    padding: 0 16px;
-@@ -120,8 +121,9 @@ input {
+@@ -116,8 +117,9 @@ input {
  }
  
  input {
@@ -231,7 +231,7 @@ index c6a96c4a34..d3d5840ccf 100644
    color: inherit;
    font-family: inherit;
 diff --git a/chrome/browser/resources/pdf/index.css b/chrome/browser/resources/pdf/index.css
-index 24d6cfa19e..88380435e7 100644
+index f96a45a975..66d91c37a4 100644
 --- a/chrome/browser/resources/pdf/index.css
 +++ b/chrome/browser/resources/pdf/index.css
 @@ -8,7 +8,9 @@ html {
@@ -242,11 +242,11 @@ index 24d6cfa19e..88380435e7 100644
 +  /* Spatiand: the room's ground, as around the pages (pdf_viewer.ts getBackgroundColor). */
 +  background-color: var(--spatiand-ground, rgb(11, 13, 18));
 +  font-family: var(--spatiand-font, Roboto, sans-serif);
-   color: var(--primary-text-color);
    line-height: 154%;
    margin: 0;
+ }
 diff --git a/chrome/browser/resources/pdf/pdf_viewer.css b/chrome/browser/resources/pdf/pdf_viewer.css
-index 8fb930d5ea..695a987ba5 100644
+index d3936e97a3..84cf2d37e4 100644
 --- a/chrome/browser/resources/pdf/pdf_viewer.css
 +++ b/chrome/browser/resources/pdf/pdf_viewer.css
 @@ -23,7 +23,7 @@
@@ -268,10 +268,10 @@ index 8fb930d5ea..695a987ba5 100644
  }
  
 diff --git a/chrome/browser/resources/pdf/pdf_viewer.ts b/chrome/browser/resources/pdf/pdf_viewer.ts
-index 759454350f..98578c86fb 100644
+index f4948cfcbf..53861eac00 100644
 --- a/chrome/browser/resources/pdf/pdf_viewer.ts
 +++ b/chrome/browser/resources/pdf/pdf_viewer.ts
-@@ -168,7 +168,9 @@ export const LOCAL_STORAGE_TWO_UP_VIEW_ENABLED_KEY: string = 'twoUpViewEnabled';
+@@ -171,7 +171,9 @@ export const LOCAL_STORAGE_TWO_UP_VIEW_ENABLED_KEY: string = 'twoUpViewEnabled';
   * The background color used for the regular viewer.
   */
  // LINT.IfChange(PdfBackgroundColor)
@@ -282,7 +282,7 @@ index 759454350f..98578c86fb 100644
  // clang-format off
  // LINT.ThenChange(//components/pdf/common/pdf_util.cc:PdfBackgroundColor)
  // clang-format on
-@@ -481,7 +483,10 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+@@ -492,7 +494,10 @@ export class PdfViewerElement extends PdfViewerBaseElement {
    }
  
    getBackgroundColor(): number {
@@ -309,10 +309,10 @@ index 47178da0b6..284f520f28 100644
  // LINT.ThenChange(//chrome/browser/resources/pdf/pdf_viewer.ts:PdfBackgroundColor)
  // clang-format on
 diff --git a/pdf/pdf_features.cc b/pdf/pdf_features.cc
-index 9261dfb982..ff5089a5be 100644
+index d25312fc8e..b89c343f2e 100644
 --- a/pdf/pdf_features.cc
 +++ b/pdf/pdf_features.cc
-@@ -88,7 +88,8 @@ const base::FeatureParam<bool> kPdfInk2TextAnnotationsExtraStyles{
+@@ -85,7 +85,8 @@ const base::FeatureParam<bool> kPdfInk2TextAnnotationsExtraStyles{
  
  #if BUILDFLAG(ENABLE_PDF_SAVE_TO_DRIVE)
  // Saves the PDF file to Google Drive.

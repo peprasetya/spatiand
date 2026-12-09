@@ -21,10 +21,10 @@ FILE:Enable-HighEfficiencyMode-by-default.patch
  create mode 100644 cromite_flags/chrome/browser/about_flags_cc/Enable-freeze-high-cpu-background-usage.inc
 
 diff --git a/components/performance_manager/features.cc b/components/performance_manager/features.cc
-index 5667f9107a..58d5e67e05 100644
+index ccad3f5cd2..5863561af0 100644
 --- a/components/performance_manager/features.cc
 +++ b/components/performance_manager/features.cc
-@@ -199,6 +199,7 @@ BASE_FEATURE(kPMLoadingPageVoterV2, base::FEATURE_DISABLED_BY_DEFAULT);
+@@ -202,6 +202,7 @@ BASE_FEATURE(kPMLoadingPageVoterV2, base::FEATURE_DISABLED_BY_DEFAULT);
  BASE_FEATURE(kUrgentPageDiscarding, base::FEATURE_ENABLED_BY_DEFAULT);
  
  BASE_FEATURE(kCPUMeasurementInFreezingPolicy, base::FEATURE_ENABLED_BY_DEFAULT);
@@ -32,7 +32,7 @@ index 5667f9107a..58d5e67e05 100644
  
  BASE_FEATURE(kMemoryMeasurementInFreezingPolicy,
               base::FEATURE_ENABLED_BY_DEFAULT);
-@@ -281,8 +282,13 @@ BASE_FEATURE_PARAM(int,
+@@ -323,8 +324,13 @@ BASE_FEATURE_PARAM(int,
                     "min_available_percent",
                     10);
  
@@ -47,10 +47,10 @@ index 5667f9107a..58d5e67e05 100644
  BASE_FEATURE(kUnimportantFramesPriority, base::FEATURE_DISABLED_BY_DEFAULT);
  
 diff --git a/components/performance_manager/freezing/freezing_policy.cc b/components/performance_manager/freezing/freezing_policy.cc
-index d79986d774..d3f2b9ef8e 100644
+index 90bd2c8e47..a24e921d22 100644
 --- a/components/performance_manager/freezing/freezing_policy.cc
 +++ b/components/performance_manager/freezing/freezing_policy.cc
-@@ -489,7 +489,7 @@ void FreezingPolicy::UpdateFrozenState(
+@@ -484,7 +484,7 @@ void FreezingPolicy::UpdateFrozenState(
        if (browsing_instance_state
                    .highest_cpu_without_battery_saver_cannot_freeze >=
                high_cpu_proportion &&
@@ -60,10 +60,10 @@ index d79986d774..d3f2b9ef8e 100644
        }
      }
 diff --git a/components/performance_manager/public/features.h b/components/performance_manager/public/features.h
-index 6170e163e5..eaaa5033cd 100644
+index beaf6600f2..72c2380b19 100644
 --- a/components/performance_manager/public/features.h
 +++ b/components/performance_manager/public/features.h
-@@ -238,6 +238,9 @@ BASE_DECLARE_FEATURE(kDiscardOnCommitLimit);
+@@ -281,6 +281,9 @@ BASE_DECLARE_FEATURE(kDiscardOnCommitLimit);
  // enabled.
  BASE_DECLARE_FEATURE_PARAM(int, kDiscardOnCommitLimit_MinAvailablePercent);
  

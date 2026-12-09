@@ -10,10 +10,10 @@ FILE:Disable-Device-Attributes-API.patch
  1 file changed, 5 insertions(+)
 
 diff --git a/chrome/browser/device_api/device_service_impl.cc b/chrome/browser/device_api/device_service_impl.cc
-index eb36835904..e6dc79e5f6 100644
+index cd2666576b..96507f5a17 100644
 --- a/chrome/browser/device_api/device_service_impl.cc
 +++ b/chrome/browser/device_api/device_service_impl.cc
-@@ -127,6 +127,7 @@ bool IsAffiliatedUser(Profile* profile) {
+@@ -138,6 +138,7 @@ bool IsAllowedByContentSettings(content::RenderFrameHost& host,
  
  bool IsTrustedContext(content::RenderFrameHost& host,
                        const url::Origin& origin) {
@@ -21,10 +21,10 @@ index eb36835904..e6dc79e5f6 100644
    // Do not create the service for incognito or enterprise isolated mode.
    if (GetProfile(host)->IsPrimaryOTRProfileWithRegularParent()) {
      return false;
-@@ -311,6 +312,10 @@ void DeviceServiceImpl::GetAnnotatedLocation(
- void DeviceServiceImpl::GetDeviceAttribute(
-     void (DeviceAttributeApi::*method)(DeviceAttributeCallback callback),
-     DeviceAttributeCallback callback) {
+@@ -315,6 +316,10 @@ void DeviceServiceImpl::GetDeviceAttribute(
+ #if !BUILDFLAG(IS_CHROMEOS)
+   device_attribute_api_->ReportNotSupportedPlatformError(std::move(callback));
+ #else
 +  if ((true)) {
 +    device_attribute_api_->ReportNotAllowedError(std::move(callback));
 +    return;

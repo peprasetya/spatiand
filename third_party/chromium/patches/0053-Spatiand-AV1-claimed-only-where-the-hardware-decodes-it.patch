@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Wed, 9 Dec 2026 07:45:04 +0700
+Subject: [PATCH] Spatiand: AV1 claimed only where the hardware decodes it
+
+Built with no software AV1 decoder (the owner's choice), SpatiMesh said it
+played AV1 on every machine, and a site sent AV1 to one that could not show
+it. Now AV1 is claimed where the machine's hardware decoder reports the
+profile, as HEVC is upstream, and is not called a built-in codec.
+---
+ media/base/supported_types.cc | 20 +++++++++++++++++---
+ 1 file changed, 17 insertions(+), 3 deletions(-)
+
+diff --git a/media/base/supported_types.cc b/media/base/supported_types.cc
+index 0298c78f16..0c6201955e 100644
+--- a/media/base/supported_types.cc
++++ b/media/base/supported_types.cc
+@@ -275,7 +275,19 @@ bool IsDecoderVp9ProfileSupported(const VideoType& type) {
+ bool IsDecoderAV1Supported(const VideoType& type) {
+   // If the AV1 decoder is enabled, or if we're on Q or later, yes.
+ #if BUILDFLAG(ENABLE_AV1_DECODER)
+-  return IsColorSpaceSupported(type.color_space);
++  if (!IsColorSpaceSupported(type.color_space)) {
++    return false;
++  }
++#if BUILDFLAG(ENABLE_DAV1D_DECODER)
++  return true;
++#else
++  // Spatiand: built with no software AV1 decoder, AV1 is played only by the
++  // machine's hardware decoder, so it is claimed only where that decoder says
++  // it has the profile. Claimed everywhere, a site sent AV1 to a machine that
++  // could not show it instead of the VP9 or H.264 it also had.
++  return GetSupplementalDecoderVideoProfileCache()->IsProfileSupported(
++      type.profile);
++#endif  // BUILDFLAG(ENABLE_DAV1D_DECODER)
+ #elif BUILDFLAG(IS_ANDROID)
+   return base::android::android_info::sdk_int() >=
+              base::android::android_info::SDK_VERSION_Q &&
+@@ -616,10 +628,12 @@ bool IsDecoderBuiltInVideoCodec(VideoCodec codec) {
+     return true;
+   }
+ #endif  // BUILDFLAG(ENABLE_LIBVPX)
+-#if BUILDFLAG(ENABLE_AV1_DECODER)
++  // Spatiand: built in only with the software decoder; ENABLE_AV1_DECODER
++  // alone is AV1 read and handed to the hardware.
++#if BUILDFLAG(ENABLE_AV1_DECODER) && BUILDFLAG(ENABLE_DAV1D_DECODER)
+   if (codec == VideoCodec::kAV1)
+     return true;
+-#endif  // BUILDFLAG(ENABLE_AV1_DECODER)
++#endif  // BUILDFLAG(ENABLE_AV1_DECODER) && BUILDFLAG(ENABLE_DAV1D_DECODER)
+ #if BUILDFLAG(ENABLE_DAV2D_DECODER)
+   if (codec == VideoCodec::kAV2) {
+     return base::FeatureList::IsEnabled(kDav2dVideoDecoder);

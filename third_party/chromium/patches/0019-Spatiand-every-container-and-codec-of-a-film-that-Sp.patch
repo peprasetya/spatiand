@@ -22,15 +22,15 @@ own subtitle tracks.
 ---
  media/base/supported_types.cc         | 10 +++++++---
  media/ffmpeg/ffmpeg_common.cc         | 24 ++++++++++++++++++++----
- media/filters/ffmpeg_glue.cc          | 24 ++++++++++++++++++++++++
+ media/filters/ffmpeg_glue.cc          | 22 ++++++++++++++++++++++
  media/filters/ffmpeg_video_decoder.cc | 11 ++++++++---
- 4 files changed, 59 insertions(+), 10 deletions(-)
+ 4 files changed, 57 insertions(+), 10 deletions(-)
 
 diff --git a/media/base/supported_types.cc b/media/base/supported_types.cc
-index f78f093796..0e25f040cd 100644
+index f02d8e3c99..0298c78f16 100644
 --- a/media/base/supported_types.cc
 +++ b/media/base/supported_types.cc
-@@ -452,10 +452,12 @@ bool IsDefaultDecoderSupportedVideoType(const VideoType& type) {
+@@ -481,10 +481,12 @@ bool IsDefaultDecoderSupportedVideoType(const VideoType& type) {
        return IsDecoderHevcProfileSupported(type);
      case VideoCodec::kDolbyVision:
        return IsDecoderDolbyVisionProfileSupported(type);
@@ -44,7 +44,7 @@ index f78f093796..0e25f040cd 100644
        return false;
    }
  }
-@@ -485,13 +487,15 @@ bool IsDefaultDecoderSupportedAudioType(const AudioType& type) {
+@@ -514,13 +516,15 @@ bool IsDefaultDecoderSupportedAudioType(const AudioType& type) {
      case AudioCodec::kAMR_NB:
      case AudioCodec::kAMR_WB:
      case AudioCodec::kGSM_MS:
@@ -133,23 +133,21 @@ index b05f744b7a..e196df9689 100644
  
    return kAllowedAudioCodecs.data();
 diff --git a/media/filters/ffmpeg_glue.cc b/media/filters/ffmpeg_glue.cc
-index 73aeffcacd..3514b3511c 100644
+index 7eac4a33ff..8bce0f8284 100644
 --- a/media/filters/ffmpeg_glue.cc
 +++ b/media/filters/ffmpeg_glue.cc
-@@ -90,6 +90,12 @@ static const char* GetAllowedDemuxers() {
-                                                  "flac", "mp3",      "mov"};
+@@ -89,6 +89,10 @@ FFmpegGlue::FFmpegGlue(FFmpegURLProtocol* protocol) {
+       "ogg,matroska,wav,flac,mp3,mov"
  #if BUILDFLAG(USE_PROPRIETARY_CODECS)
-     allowed_demuxers.push_back("aac");
+       ",aac"
 +    // Spatiand: every container Spatiand's FFmpeg reads that a film or a recording comes in, as
 +    // its own player (SpatiReel) reads them: AVI, MPEG transport and program streams (broadcasts,
 +    // DVDs), Flash video, Windows Media, AIFF and CAF, and bare Dolby and DTS streams.
-+    for (const char* name : {"avi", "mpegts", "mpeg", "flv", "asf", "aiff", "caf", "ac3", "eac3", "dts"}) {
-+      allowed_demuxers.push_back(name);
-+    }
++      ",avi,mpegts,mpeg,flv,asf,aiff,caf,ac3,eac3,dts"
  #endif
-     return base::JoinString(allowed_demuxers, ",");
-   }());
-@@ -217,6 +223,24 @@ bool FFmpegGlue::OpenContext(bool is_local_file) {
+       ;
+ 
+@@ -212,6 +216,24 @@ bool FFmpegGlue::OpenContext(bool is_local_file) {
      container_ = container_names::MediaContainerName::kContainerAMR;
    } else if (format_name == "avi") {
      container_ = container_names::MediaContainerName::kContainerAVI;
@@ -175,10 +173,10 @@ index 73aeffcacd..3514b3511c 100644
  
    // For a successfully opened file, we will get a container we've compiled in.
 diff --git a/media/filters/ffmpeg_video_decoder.cc b/media/filters/ffmpeg_video_decoder.cc
-index f754854f55..1c5db2fb2d 100644
+index 82a2c03573..299cd5f33e 100644
 --- a/media/filters/ffmpeg_video_decoder.cc
 +++ b/media/filters/ffmpeg_video_decoder.cc
-@@ -72,17 +72,18 @@ static int GetFFmpegVideoDecoderThreadCount(const VideoDecoderConfig& config) {
+@@ -72,18 +72,19 @@ static int GetFFmpegVideoDecoderThreadCount(const VideoDecoderConfig& config) {
    // Only add more threads for those codecs that we know will benefit.
    switch (config.codec()) {
      case VideoCodec::kUnknown:
@@ -186,6 +184,7 @@ index f754854f55..1c5db2fb2d 100644
 -    case VideoCodec::kMPEG2:
      case VideoCodec::kVP9:
      case VideoCodec::kAV1:
+     case VideoCodec::kAV2:
      case VideoCodec::kDolbyVision:
      case VideoCodec::kTheora:
 -    case VideoCodec::kMPEG4:
@@ -200,7 +199,7 @@ index f754854f55..1c5db2fb2d 100644
      case VideoCodec::kHEVC:
      case VideoCodec::kH264:
        // Normalize to three threads for 1080p content, then scale linearly
-@@ -128,6 +129,10 @@ bool FFmpegVideoDecoder::IsCodecSupported(VideoCodec codec) {
+@@ -129,6 +130,10 @@ bool FFmpegVideoDecoder::IsCodecSupported(VideoCodec codec) {
    if (codec == VideoCodec::kHEVC) {
      return true;
    }

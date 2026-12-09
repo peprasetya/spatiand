@@ -24,10 +24,10 @@ FILE:Disable-various-metrics.patch
  10 files changed, 8 insertions(+), 29 deletions(-)
 
 diff --git a/chrome/browser/browser_process_impl.cc b/chrome/browser/browser_process_impl.cc
-index b52271e8e8..9af0eef4db 100644
+index bf709945a8..5ae45d8c82 100644
 --- a/chrome/browser/browser_process_impl.cc
 +++ b/chrome/browser/browser_process_impl.cc
-@@ -1360,7 +1360,7 @@ void BrowserProcessImpl::RegisterPrefs(PrefRegistrySimple* registry) {
+@@ -1388,7 +1388,7 @@ void BrowserProcessImpl::RegisterPrefs(PrefRegistrySimple* registry) {
  #endif  // BUILDFLAG(IS_CHROMEOS)
  
    registry->RegisterBooleanPref(metrics::prefs::kMetricsReportingEnabled,
@@ -37,10 +37,10 @@ index b52271e8e8..9af0eef4db 100644
    registry->RegisterBooleanPref(prefs::kDevToolsRemoteDebuggingEnabled, false);
  
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index 0e2124251c..43201db35c 100644
+index 4b09238012..7f000cfab9 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -1607,7 +1607,6 @@ ChromeContentBrowserClient::ChromeContentBrowserClient() {
+@@ -1601,7 +1601,6 @@ ChromeContentBrowserClient::ChromeContentBrowserClient() {
    extra_parts_.push_back(
        std::make_unique<android::ChromeContentBrowserClientGuestViewPart>());
  #endif
@@ -49,20 +49,20 @@ index 0e2124251c..43201db35c 100644
    extra_parts_.push_back(
        std::make_unique<ChromeContentBrowserClientIsolatedWebAppsPart>());
 diff --git a/chrome/browser/chrome_content_browser_client_navigation_throttles.cc b/chrome/browser/chrome_content_browser_client_navigation_throttles.cc
-index 0f6731054f..3f399ff12d 100644
+index 250b75c8ba..3ea5b73b38 100644
 --- a/chrome/browser/chrome_content_browser_client_navigation_throttles.cc
 +++ b/chrome/browser/chrome_content_browser_client_navigation_throttles.cc
 @@ -22,7 +22,6 @@
- #include "chrome/browser/glic/host/glic_guest_navigation_throttle.h"
+ #include "chrome/browser/glic/navigation_capture/glic_navigation_throttle.h"
  #include "chrome/browser/history/history_service_factory.h"
  #include "chrome/browser/interstitials/enterprise_util.h"
 -#include "chrome/browser/lookalikes/lookalike_url_navigation_throttle.h"
  #include "chrome/browser/omnibox/geolocation_navigation_throttle.h"
  #include "chrome/browser/plugins/pdf_iframe_navigation_throttle.h"
  #include "chrome/browser/policy/chrome_policy_blocklist_service_factory.h"
-@@ -289,16 +288,6 @@ void CreateAndAddChromeThrottlesForNavigation(
-     content::NavigationThrottleRegistry& registry) {
-   content::NavigationHandle& handle = registry.GetNavigationHandle();
+@@ -299,16 +298,6 @@ void CreateAndAddChromeThrottlesForNavigation(
+   }
+ 
    if (handle.IsInMainFrame()) {
 -    // MetricsNavigationThrottle requires that it runs before
 -    // NavigationThrottles that may delay or cancel navigations, so only
@@ -77,7 +77,7 @@ index 0f6731054f..3f399ff12d 100644
      // Appends the X-Geo header to the navigation request if needed.
      if (auto throttle =
              GeolocationNavigationThrottle::MaybeCreateThrottleFor(registry)) {
-@@ -409,8 +398,6 @@ void CreateAndAddChromeThrottlesForNavigation(
+@@ -419,8 +408,6 @@ void CreateAndAddChromeThrottlesForNavigation(
      throttle_manager->MaybeCreateAndAddNavigationThrottles(registry);
    }
  
@@ -87,7 +87,7 @@ index 0f6731054f..3f399ff12d 100644
  
  #if BUILDFLAG(ENABLE_PDF)
 diff --git a/chrome/browser/metrics/chrome_metrics_services_manager_client.cc b/chrome/browser/metrics/chrome_metrics_services_manager_client.cc
-index 3f31e4ba45..5906e872f2 100644
+index 024ec5c47e..8cb555baac 100644
 --- a/chrome/browser/metrics/chrome_metrics_services_manager_client.cc
 +++ b/chrome/browser/metrics/chrome_metrics_services_manager_client.cc
 @@ -86,6 +86,10 @@ BASE_FEATURE(kPostFREFixMetricsReportingFeature,
@@ -133,10 +133,10 @@ index 2aba98bba9..0d9480ed7e 100644
    base::RecordAction(base::UserMetricsAction("MostVisited_Clicked"));
  }
 diff --git a/components/ntp_tiles/BUILD.gn b/components/ntp_tiles/BUILD.gn
-index 2918a2ae8b..4e71464488 100644
+index 1d3f529d1b..8d975a125c 100644
 --- a/components/ntp_tiles/BUILD.gn
 +++ b/components/ntp_tiles/BUILD.gn
-@@ -63,8 +63,6 @@ static_library("ntp_tiles") {
+@@ -68,8 +68,6 @@ static_library("ntp_tiles") {
      "icon_cacher.h",
      "icon_cacher_impl.cc",
      "icon_cacher_impl.h",
@@ -145,7 +145,7 @@ index 2918a2ae8b..4e71464488 100644
      "most_visited_sites.cc",
      "most_visited_sites.h",
      "ntp_tile.cc",
-@@ -158,7 +156,6 @@ source_set("unit_tests") {
+@@ -164,7 +162,6 @@ source_set("unit_tests") {
      "custom_links_manager_impl_unittest.cc",
      "custom_links_store_unittest.cc",
      "icon_cacher_impl_unittest.cc",
@@ -154,10 +154,10 @@ index 2918a2ae8b..4e71464488 100644
      "popular_sites_impl_unittest.cc",
    ]
 diff --git a/components/ntp_tiles/custom_links_manager_impl.cc b/components/ntp_tiles/custom_links_manager_impl.cc
-index b7b2bdb414..b08ecd3c5a 100644
+index 7832070c1f..12ef16df47 100644
 --- a/components/ntp_tiles/custom_links_manager_impl.cc
 +++ b/components/ntp_tiles/custom_links_manager_impl.cc
-@@ -290,7 +290,6 @@ void CustomLinksManagerImpl::RemoveCustomLinksForPreinstalledApps() {
+@@ -222,7 +222,6 @@ void CustomLinksManagerImpl::RemoveCustomLinksForPreinstalledApps() {
        }
      }
      if (default_app_links_deleted) {
@@ -166,10 +166,10 @@ index b7b2bdb414..b08ecd3c5a 100644
      }
    }
 diff --git a/components/ntp_tiles/most_visited_sites.cc b/components/ntp_tiles/most_visited_sites.cc
-index d1589b69b9..a5265d8d1d 100644
+index 092096003d..8f6fcd9ca6 100644
 --- a/components/ntp_tiles/most_visited_sites.cc
 +++ b/components/ntp_tiles/most_visited_sites.cc
-@@ -964,10 +964,6 @@ void MostVisitedSites::SaveTilesAndNotify(
+@@ -969,10 +969,6 @@ void MostVisitedSites::SaveTilesAndNotify(
                                     ? RemoveInvalidPreinstallApps(new_tiles)
                                     : new_tiles;
  

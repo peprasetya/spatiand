@@ -16,7 +16,7 @@ FILE:Disable-Android-AppRestrictions.patch
  create mode 100644 cromite_flags/chrome/browser/flags/android/chrome_feature_list_h/disable-android-app-restriction.inc
 
 diff --git a/chrome/browser/flags/BUILD.gn b/chrome/browser/flags/BUILD.gn
-index dbb1b78dea..39b5899970 100644
+index f63e57495f..2bba3a27a3 100644
 --- a/chrome/browser/flags/BUILD.gn
 +++ b/chrome/browser/flags/BUILD.gn
 @@ -29,6 +29,7 @@ android_library("java") {

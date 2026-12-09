@@ -22,19 +22,19 @@ headings, a password field and a message box; with the message box focused the a
 the password field focused, no field at all and the password nowhere in it.
 ---
  chrome/browser/BUILD.gn                       |   3 +
- chrome/browser/spatiand/describe.cc           | 219 ++++++
+ chrome/browser/spatiand/describe.cc           | 219 ++++
  chrome/browser/spatiand/describe.h            |  18 +
  chrome/browser/spatiand/main_parts.cc         |   2 +
  third_party/wayland-protocols/BUILD.gn        |   5 +
  .../spatiand/spatiand-xr-v1.xml               | 985 ++++++++++++++++++
  ui/ozone/platform/wayland/BUILD.gn            |   3 +
- ui/ozone/platform/wayland/host/spatiand_xr.cc | 114 +++
- ui/ozone/platform/wayland/host/spatiand_xr.h  |  40 ++
+ ui/ozone/platform/wayland/host/spatiand_xr.cc | 114 ++
+ ui/ozone/platform/wayland/host/spatiand_xr.h  |  40 +
  .../wayland/host/wayland_connection.cc        |   3 +
- .../wayland/host/wayland_toplevel_window.cc   |   8 +-
+ .../wayland/host/wayland_toplevel_window.cc   |   5 +
  ui/platform_window/platform_window.cc         |  18 +
  ui/platform_window/platform_window.h          |  14 +
- 13 files changed, 1169 insertions(+), 1 deletion(-)
+ 13 files changed, 1429 insertions(+)
  create mode 100644 chrome/browser/spatiand/describe.cc
  create mode 100644 chrome/browser/spatiand/describe.h
  create mode 100644 third_party/wayland-protocols/spatiand/spatiand-xr-v1.xml
@@ -42,10 +42,10 @@ the password field focused, no field at all and the password nowhere in it.
  create mode 100644 ui/ozone/platform/wayland/host/spatiand_xr.h
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 4aa5d41e98..18ad3d0c80 100644
+index 318a16fa07..f65691ec05 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1831,6 +1831,8 @@ source_set("core") {
+@@ -1932,6 +1932,8 @@ source_set("core") {
        "spatiand/bookmark_sync.h",
        "spatiand/cookie_sync.cc",
        "spatiand/cookie_sync.h",
@@ -54,7 +54,7 @@ index 4aa5d41e98..18ad3d0c80 100644
        "spatiand/extension_sync.cc",
        "spatiand/extension_sync.h",
        "spatiand/history_sync.cc",
-@@ -1860,6 +1862,7 @@ source_set("core") {
+@@ -1961,6 +1963,7 @@ source_set("core") {
        "//components/os_crypt/browser:posix_key_provider",
        "//third_party/libxml:xml_writer",
        "//ui/linux:display_server_utils",
@@ -332,10 +332,10 @@ index c5262fd921..6b535cc7b6 100644
  }
  
 diff --git a/third_party/wayland-protocols/BUILD.gn b/third_party/wayland-protocols/BUILD.gn
-index 7beb117992..0bcf68eedc 100644
+index 071994748e..51bc144d57 100644
 --- a/third_party/wayland-protocols/BUILD.gn
 +++ b/third_party/wayland-protocols/BUILD.gn
-@@ -144,6 +144,11 @@ wayland_protocol("single_pixel_buffer") {
+@@ -152,6 +152,11 @@ wayland_protocol("single_pixel_buffer") {
    sources = [ "src/staging/single-pixel-buffer/single-pixel-buffer-v1.xml" ]
  }
  
@@ -349,7 +349,7 @@ index 7beb117992..0bcf68eedc 100644
  }
 diff --git a/third_party/wayland-protocols/spatiand/spatiand-xr-v1.xml b/third_party/wayland-protocols/spatiand/spatiand-xr-v1.xml
 new file mode 100644
-index 0000000..a056ad9b57
+index 0000000000..a056ad9b57
 --- /dev/null
 +++ b/third_party/wayland-protocols/spatiand/spatiand-xr-v1.xml
 @@ -0,0 +1,985 @@
@@ -1339,7 +1339,7 @@ index 0000000..a056ad9b57
 +
 +</protocol>
 diff --git a/ui/ozone/platform/wayland/BUILD.gn b/ui/ozone/platform/wayland/BUILD.gn
-index 934fb02480..484d753a02 100644
+index 1872235b7d..eddda5a26b 100644
 --- a/ui/ozone/platform/wayland/BUILD.gn
 +++ b/ui/ozone/platform/wayland/BUILD.gn
 @@ -71,6 +71,8 @@ source_set("wayland") {
@@ -1526,7 +1526,7 @@ index 0000000000..34a59a4417
 +
 +#endif  // UI_OZONE_PLATFORM_WAYLAND_HOST_SPATIAND_XR_H_
 diff --git a/ui/ozone/platform/wayland/host/wayland_connection.cc b/ui/ozone/platform/wayland/host/wayland_connection.cc
-index 7e3c92a47b..debdaeaa48 100644
+index c9efd828a4..9f9949c065 100644
 --- a/ui/ozone/platform/wayland/host/wayland_connection.cc
 +++ b/ui/ozone/platform/wayland/host/wayland_connection.cc
 @@ -37,6 +37,7 @@
@@ -1547,7 +1547,7 @@ index 7e3c92a47b..debdaeaa48 100644
                                &ToplevelIconManager::Instantiate);
    RegisterGlobalObjectFactory(WaylandCursorShape::kInterfaceName,
 diff --git a/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc b/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
-index 8fbac8ac7d..c6509735d1 100644
+index 2d345c0d80..072f624ae8 100644
 --- a/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
 +++ b/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
 @@ -2,6 +2,7 @@
@@ -1557,20 +1557,17 @@ index 8fbac8ac7d..c6509735d1 100644
 +#include "ui/ozone/platform/wayland/host/spatiand_xr.h"
  #include "ui/ozone/platform/wayland/host/wayland_toplevel_window.h"
  
- #include <string>
-@@ -62,7 +63,10 @@ WaylandToplevelWindow::WaylandToplevelWindow(PlatformWindowDelegate* delegate,
-   SetWmMoveResizeHandler(this, AsWmMoveResizeHandler());
+ #include <algorithm>
+@@ -65,6 +66,8 @@ WaylandToplevelWindow::WaylandToplevelWindow(PlatformWindowDelegate* delegate,
  }
  
--WaylandToplevelWindow::~WaylandToplevelWindow() = default;
-+WaylandToplevelWindow::~WaylandToplevelWindow() {
+ WaylandToplevelWindow::~WaylandToplevelWindow() {
 +  // Spatiand: its room object goes before its surface does.
 +  SpatiandXr::Detach(this);
-+}
- 
- bool WaylandToplevelWindow::CreateXdgToplevel() {
-   if (auto xdg_surface = std::make_unique<XdgSurface>(this, connection())) {
-@@ -99,6 +103,8 @@ bool WaylandToplevelWindow::CreateXdgToplevel() {
+   // Child popups must be unmapped before `xdg_toplevel_` is destroyed.
+   HideChildPopups();
+ }
+@@ -104,6 +107,8 @@ bool WaylandToplevelWindow::CreateXdgToplevel() {
      TriggerStateChanges(GetPlatformWindowState(), display::kInvalidDisplayId);
    }
    SetUpShellIntegration();
@@ -1580,7 +1577,7 @@ index 8fbac8ac7d..c6509735d1 100644
  
    // If session management is supported and session data was passed in at
 diff --git a/ui/platform_window/platform_window.cc b/ui/platform_window/platform_window.cc
-index eddababc20..e3bdc92fe8 100644
+index c98d343007..85c344897a 100644
 --- a/ui/platform_window/platform_window.cc
 +++ b/ui/platform_window/platform_window.cc
 @@ -6,6 +6,7 @@
@@ -1591,7 +1588,7 @@ index eddababc20..e3bdc92fe8 100644
  #include "ui/gfx/geometry/rect.h"
  
  namespace ui {
-@@ -80,4 +81,21 @@ uint32_t PlatformWindow::GetSpatiandSurfaceId() const {
+@@ -84,4 +85,21 @@ uint32_t PlatformWindow::GetSpatiandSurfaceId() const {
    return 0;
  }
  
@@ -1614,7 +1611,7 @@ index eddababc20..e3bdc92fe8 100644
 +
  }  // namespace ui
 diff --git a/ui/platform_window/platform_window.h b/ui/platform_window/platform_window.h
-index 57c2325dad..b0ac163d52 100644
+index d0d4c88a41..d917557d8c 100644
 --- a/ui/platform_window/platform_window.h
 +++ b/ui/platform_window/platform_window.h
 @@ -10,6 +10,8 @@
@@ -1626,7 +1623,7 @@ index 57c2325dad..b0ac163d52 100644
  #include "ui/base/class_property.h"
  #include "ui/base/ui_base_types.h"
  #include "ui/gfx/native_ui_types.h"
-@@ -208,6 +210,18 @@ class COMPONENT_EXPORT(PLATFORM_WINDOW) PlatformWindow
+@@ -217,6 +219,18 @@ class COMPONENT_EXPORT(PLATFORM_WINDOW) PlatformWindow
    virtual void NotifyStartupComplete(const std::string& startup_id);
  };
  

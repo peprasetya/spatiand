@@ -10,10 +10,10 @@ FILE:Remove-help-menu-item.patch
  1 file changed, 9 insertions(+)
 
 diff --git a/chrome/browser/ui/chrome_pages.cc b/chrome/browser/ui/chrome_pages.cc
-index 3f270ac926..7ff6bae561 100644
+index ce0f03d8c6..1cd0b7acb3 100644
 --- a/chrome/browser/ui/chrome_pages.cc
 +++ b/chrome/browser/ui/chrome_pages.cc
-@@ -143,6 +143,15 @@ void LaunchReleaseNotesImpl(Profile* profile, apps::LaunchSource source) {
+@@ -144,6 +144,15 @@ void LaunchReleaseNotesImpl(Profile* profile, apps::LaunchSource source) {
  void ShowHelpImpl(BrowserWindowInterface* browser,
                    Profile* profile,
                    HelpSource source) {

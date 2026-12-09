@@ -1,5 +1,5 @@
 diff --git a/ui/base/clipboard/BUILD.gn b/ui/base/clipboard/BUILD.gn
-index 3c7a17dbee..58bf77ac6f 100644
+index 793c31c161..f96813930b 100644
 --- a/ui/base/clipboard/BUILD.gn
 +++ b/ui/base/clipboard/BUILD.gn
 @@ -65,7 +65,7 @@ component("clipboard_types") {

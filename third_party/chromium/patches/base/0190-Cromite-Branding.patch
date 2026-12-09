@@ -19,7 +19,7 @@ FILE:Cromite-Branding.patch
  .../prefs/chrome_pref_service_factory.cc      |   6 +-
  .../settings/about_page/about_page.html.ts    |   2 +-
  .../settings/settings_menu/settings_menu.css  |  12 +++
- .../settings/settings_menu/settings_menu.html |   2 +-
+ .../settings_menu/settings_menu.html.ts       |   2 +-
  .../toolbar/chrome_labs/chrome_labs_utils.cc  |   1 +
  .../install_static/chromium_install_modes.h   |   2 +-
  .../chrome_content_renderer_client.cc         |   3 -
@@ -41,7 +41,7 @@ FILE:Cromite-Branding.patch
  create mode 100644 cromite_flags/chrome/browser/flags/android/chrome_feature_list_cc/Cromite-Branding.inc
 
 diff --git a/build/BUILD.gn b/build/BUILD.gn
-index 3fa5cae7e1..b9efb13587 100644
+index 3cddfa5da5..dafd2cd2d2 100644
 --- a/build/BUILD.gn
 +++ b/build/BUILD.gn
 @@ -56,6 +56,14 @@ buildflag_header("branding_buildflags") {
@@ -60,12 +60,12 @@ index 3fa5cae7e1..b9efb13587 100644
    header = "blink_buildflags.h"
    flags = [ "USE_BLINK=$use_blink" ]
 diff --git a/build/config/BUILDCONFIG.gn b/build/config/BUILDCONFIG.gn
-index 9193673b4e..1c9f6c212a 100644
+index 4868ca43ee..96991eaa88 100644
 --- a/build/config/BUILDCONFIG.gn
 +++ b/build/config/BUILDCONFIG.gn
-@@ -191,6 +191,10 @@ declare_args() {
- 
- import("//build/strict_deps_failures.gni")
+@@ -189,6 +189,10 @@ declare_args() {
+   rust_clippy_conf_file = ""
+ }
  
 +declare_args() {
 +  cromite_pref_hash_seed_bin = ""
@@ -75,10 +75,10 @@ index 9193673b4e..1c9f6c212a 100644
    # Whether to enable strict deps checks. This ensures that your dependencies
    # are correctly declared (no missing deps and no accessing transitive deps).
 diff --git a/chrome/app/extensions_strings.grdp b/chrome/app/extensions_strings.grdp
-index 338e9305c3..93ef8c153e 100644
+index f5623ca5a1..ca3344d954 100644
 --- a/chrome/app/extensions_strings.grdp
 +++ b/chrome/app/extensions_strings.grdp
-@@ -407,7 +407,7 @@
+@@ -413,7 +413,7 @@
      No recent activities
    </message>
    <message name="IDS_EXTENSIONS_NO_INSTALLED_ITEMS" desc="The message shown to the user on the Extensions settings page when there are no extensions or apps installed.">
@@ -87,7 +87,7 @@ index 338e9305c3..93ef8c153e 100644
    </message>
    <message name="IDS_EXTENSIONS_NO_DESCRIPTION" desc="The message shown to the user when an extension does not have any description.">
      No description provided
-@@ -551,7 +551,7 @@
+@@ -557,7 +557,7 @@
      My extensions
    </message>
    <message name="IDS_EXTENSIONS_SIDEBAR_DISCOVER_MORE" desc="The text displayed in the sidebar of the chrome://extensions page to open the Chrome Web Store to get more extensions.">
@@ -97,10 +97,10 @@ index 338e9305c3..93ef8c153e 100644
    <message name="IDS_EXTENSIONS_MODERN_WEB_GUIDANCE_PROMO" desc="The promotional text displayed in the sidebar of the chrome://extensions page when Developer Mode is enabled. It encourages developers to download the Chrome Extensions and Chrome Web Store skill for their AI coding agents to get latest API updates and best practices.">
      Using AI coding agents to build extensions? Install the <ph name="BEGIN_LINK">&lt;a target="_blank" href="$1"&gt;</ph><ph name="CHROME_EXTENSIONS">Chrome Extensions<ex>Chrome Extensions</ex></ph> and <ph name="WEB_STORE_SKILL">Chrome Web Store skill<ex>Chrome Web Store skill</ex></ph><ph name="END_LINK">&lt;/a&gt;</ph> to teach your coding agent the latest API updates and best practices.
 diff --git a/chrome/app/settings_strings.grdp b/chrome/app/settings_strings.grdp
-index a95e514f94..05f9f4d815 100644
+index 3bea0f2645..7c2c80602b 100644
 --- a/chrome/app/settings_strings.grdp
 +++ b/chrome/app/settings_strings.grdp
-@@ -83,7 +83,7 @@
+@@ -93,7 +93,7 @@
        Accessibility
      </message>
      <message name="IDS_SETTINGS_ACCESSIBILITY_WEB_STORE" desc="Text for an external link explaining that additional accessibility features are found on the Chrome Web Store.">
@@ -196,22 +196,22 @@ zy!Exb55=LoamMVg1=qOj#GBt8GwM$xjQE}{_YlrlZYhRD-?QeT`GFOymy+1&#`gJI
 e)fqMZZ`3a)Ds&5H<cfp<0000<MNUMnLSTYHt&Yn8
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 4f20814e6f..077323eaa2 100644
+index 2f0c59c7fd..aa717d5dd2 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -2276,6 +2276,7 @@ source_set("browser") {
+@@ -2298,6 +2298,7 @@ source_set("browser") {
      ":resources_util",
      ":unexpire_flags",
      "//base",
 +    "//build:cromite_buildflags",
      "//cc",
      "//chrome:extra_resources",
-     "//chrome/browser/accessibility:impl",
+     "//chrome/app:chrome_dll_resources",
 diff --git a/chrome/browser/browser_process_impl.cc b/chrome/browser/browser_process_impl.cc
-index d72ab4b847..0088821ba9 100644
+index 70d19bf6f6..45939db44e 100644
 --- a/chrome/browser/browser_process_impl.cc
 +++ b/chrome/browser/browser_process_impl.cc
-@@ -1457,7 +1457,7 @@ activity_reporter::ActivityReporter* BrowserProcessImpl::activity_reporter() {
+@@ -1491,7 +1491,7 @@ activity_reporter::ActivityReporter* BrowserProcessImpl::activity_reporter() {
              base::BindRepeating([](const GURL& url) { return false; })),
          base::BindRepeating(&chrome::GetChannel), base::BindRepeating([] {
            std::string brand;
@@ -221,10 +221,10 @@ index d72ab4b847..0088821ba9 100644
          }),
          base::BindRepeating(&updater::SetActive),
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index 4ab002ddac..521d5076bf 100644
+index 43154d0e0d..320dd18dbd 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -7459,7 +7459,7 @@ bool ChromeContentBrowserClient::HandleExternalProtocol(
+@@ -7609,7 +7609,7 @@ bool ChromeContentBrowserClient::HandleExternalProtocol(
      // are blocked in Blink (see TODO(deepakr) in FrameLoader). Receiving an
      // un-blocked direct launch scheme from a renderer document indicates a
      // compromised renderer.
@@ -234,7 +234,7 @@ index 4ab002ddac..521d5076bf 100644
                                        bad_message::CCBC_GOOGLE_CHROME_SCHEME);
        return false;
 diff --git a/chrome/browser/prefs/BUILD.gn b/chrome/browser/prefs/BUILD.gn
-index 66f9c0d285..6bee485b7c 100644
+index fd4a1c2e20..29cf201ba6 100644
 --- a/chrome/browser/prefs/BUILD.gn
 +++ b/chrome/browser/prefs/BUILD.gn
 @@ -59,6 +59,7 @@ source_set("impl") {
@@ -246,7 +246,7 @@ index 66f9c0d285..6bee485b7c 100644
      "//chrome/browser:browser_process_impl",
      "//chrome/browser:chrome_content_browser_client",
 diff --git a/chrome/browser/prefs/chrome_pref_service_factory.cc b/chrome/browser/prefs/chrome_pref_service_factory.cc
-index 32aa9fd7a9..cff3803cf3 100644
+index bf9ff9422a..c200e84b24 100644
 --- a/chrome/browser/prefs/chrome_pref_service_factory.cc
 +++ b/chrome/browser/prefs/chrome_pref_service_factory.cc
 @@ -25,6 +25,7 @@
@@ -257,7 +257,7 @@ index 32aa9fd7a9..cff3803cf3 100644
  #include "chrome/browser/browser_process.h"
  #include "chrome/browser/enterprise/signin/enterprise_signin_prefs.h"
  #include "chrome/browser/policy/chrome_browser_policy_connector.h"
-@@ -291,10 +292,7 @@ std::unique_ptr<ProfilePrefStoreManager> CreateProfilePrefStoreManager(
+@@ -321,10 +322,7 @@ std::unique_ptr<ProfilePrefStoreManager> CreateProfilePrefStoreManager(
      const base::FilePath& profile_path) {
    std::string seed;
    CHECK(ui::ResourceBundle::HasSharedInstance());
@@ -270,18 +270,18 @@ index 32aa9fd7a9..cff3803cf3 100644
  }
  
 diff --git a/chrome/browser/resources/settings/about_page/about_page.html.ts b/chrome/browser/resources/settings/about_page/about_page.html.ts
-index b9ac4e634f..37b7e52428 100644
+index f736b23b36..ac0151394d 100644
 --- a/chrome/browser/resources/settings/about_page/about_page.html.ts
 +++ b/chrome/browser/resources/settings/about_page/about_page.html.ts
-@@ -89,7 +89,7 @@ export function getHtml(this: SettingsAboutPageElement) {
+@@ -84,7 +84,7 @@ export function getHtml(this: SettingsAboutPageElement) {
      </div>
    ` : ''}
  </if>
 -  <cr-link-row class="hr" id="help" @click="${this.onHelpClick_}"
 +  <cr-link-row class="hr" id="help" @click="${this.onHelpClick_}" hidden
-       label="$i18n{aboutGetHelpUsingChrome}" external></cr-link-row>
+       label="$i18n{aboutGetHelpUsingChrome}" external>
+   </cr-link-row>
  <if expr="_google_chrome">
-   <cr-link-row class="hr" id="reportIssue" @click="${this.onReportIssueClick_}"
 diff --git a/chrome/browser/resources/settings/settings_menu/settings_menu.css b/chrome/browser/resources/settings/settings_menu/settings_menu.css
 index 6e6a63e1ef..9ce7286780 100644
 --- a/chrome/browser/resources/settings/settings_menu/settings_menu.css
@@ -305,21 +305,21 @@ index 6e6a63e1ef..9ce7286780 100644
  :host-context([settings-refresh-2026]) .cr-nav-menu-item {
    --cr-nav-menu-item-content-height: 20px;
    border-radius: 100px;
-diff --git a/chrome/browser/resources/settings/settings_menu/settings_menu.html b/chrome/browser/resources/settings/settings_menu/settings_menu.html
-index c35c985ddf..cf04bff754 100644
---- a/chrome/browser/resources/settings/settings_menu/settings_menu.html
-+++ b/chrome/browser/resources/settings/settings_menu/settings_menu.html
-@@ -123,7 +123,7 @@
-         </a>
-         <a role="menuitem" id="about-menu" href="/help"
-             class="cr-nav-menu-item">
--          <cr-icon icon="cr:chrome-product"></cr-icon>
-+          <span id="aboutIcon" class="cr-icon" role="presentation"></span>
-           <span class="menu-label">$i18n{aboutPageTitle}</span>
-           <cr-ripple></cr-ripple>
-         </a>
+diff --git a/chrome/browser/resources/settings/settings_menu/settings_menu.html.ts b/chrome/browser/resources/settings/settings_menu/settings_menu.html.ts
+index a2dd519d23..ee93c18821 100644
+--- a/chrome/browser/resources/settings/settings_menu/settings_menu.html.ts
++++ b/chrome/browser/resources/settings/settings_menu/settings_menu.html.ts
+@@ -157,7 +157,7 @@ export function getHtml(this: SettingsMenuElement) {
+       <cr-ripple></cr-ripple>
+     </a>
+     <a role="menuitem" id="about-menu" href="/help" class="cr-nav-menu-item">
+-      <cr-icon icon="cr:chrome-product"></cr-icon>
++      <span id="aboutIcon" class="cr-icon" role="presentation"></span>
+       <span class="menu-label">$i18n{aboutPageTitle}</span>
+       <cr-ripple></cr-ripple>
+     </a>
 diff --git a/chrome/browser/ui/toolbar/chrome_labs/chrome_labs_utils.cc b/chrome/browser/ui/toolbar/chrome_labs/chrome_labs_utils.cc
-index f7c81500b2..00beba8625 100644
+index 8150aba234..5f527f0347 100644
 --- a/chrome/browser/ui/toolbar/chrome_labs/chrome_labs_utils.cc
 +++ b/chrome/browser/ui/toolbar/chrome_labs/chrome_labs_utils.cc
 @@ -140,6 +140,7 @@ bool AreNewChromeLabsExperimentsAvailable(Profile* profile) {
@@ -344,10 +344,10 @@ index a6d969df56..5f33ecfb1e 100644
  // The brand-specific safe browsing client name.
  inline constexpr char kSafeBrowsingName[] = "chromium";
 diff --git a/chrome/renderer/chrome_content_renderer_client.cc b/chrome/renderer/chrome_content_renderer_client.cc
-index cf5fde9f76..48bec270b3 100644
+index 0c6bdbd832..eed1cdfcb9 100644
 --- a/chrome/renderer/chrome_content_renderer_client.cc
 +++ b/chrome/renderer/chrome_content_renderer_client.cc
-@@ -604,13 +604,10 @@ void ChromeContentRendererClient::RenderThreadStarted() {
+@@ -605,13 +605,10 @@ void ChromeContentRendererClient::RenderThreadStarted() {
  #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || \
      BUILDFLAG(IS_WIN)
    if (base::FeatureList::IsEnabled(features::kGoogleChromeScheme)) {
@@ -375,10 +375,10 @@ index 7c72657bff..a95642e448 100644
    # Starting in November 2025, there was an effort to redefine what it meant
    # for the browser to be "actively used", in order to exclude certain types of
 diff --git a/components/omnibox/browser/autocomplete_controller.cc b/components/omnibox/browser/autocomplete_controller.cc
-index f80ec395c2..4805e1c504 100644
+index 655e4bbc7f..c2b08fde1d 100644
 --- a/components/omnibox/browser/autocomplete_controller.cc
 +++ b/components/omnibox/browser/autocomplete_controller.cc
-@@ -1214,6 +1214,7 @@ bool AutocompleteController::ShouldRunProvider(
+@@ -1218,6 +1218,7 @@ bool AutocompleteController::ShouldRunProvider(
  
  #if BUILDFLAG(IS_ANDROID)
    if (omnibox::IsAndroidHubOrTabSearch(input_.current_page_classification())) {
@@ -502,7 +502,7 @@ index 7c15eeaa4f..89ea499acb 100644
  #endif  // BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_MAC)
  
 diff --git a/components/policy/tools/generate_policy_source.py b/components/policy/tools/generate_policy_source.py
-index 0f77424e42..a50c61156d 100755
+index bae3831eaa..6dc2c244d8 100755
 --- a/components/policy/tools/generate_policy_source.py
 +++ b/components/policy/tools/generate_policy_source.py
 @@ -27,7 +27,7 @@ from xml.sax.saxutils import escape as xml_escape
@@ -1147,7 +1147,7 @@ index 2687c8f338..3d257ce450 100644
 +  }
  }
 diff --git a/content/child/runtime_features.cc b/content/child/runtime_features.cc
-index 7fd7a26537..47b5c84b9e 100644
+index c838180b4d..8952f58b51 100644
 --- a/content/child/runtime_features.cc
 +++ b/content/child/runtime_features.cc
 @@ -505,13 +505,16 @@ void ResolveInvalidConfigurations() {

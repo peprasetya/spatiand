@@ -7,10 +7,10 @@ blended so as to change nothing, for that driver alone (drawWholeRenderAreaBefor
 Measured headless: pages equal to software raster's; 5 to 9 per cent of the frame rate.
 
 diff --git a/third_party/angle/include/platform/autogen/FeaturesVk_autogen.h b/third_party/angle/include/platform/autogen/FeaturesVk_autogen.h
-index cb86b66..ad0b055 100644
+index 481342d..cffbfc2 100644
 --- a/third_party/angle/include/platform/autogen/FeaturesVk_autogen.h
 +++ b/third_party/angle/include/platform/autogen/FeaturesVk_autogen.h
-@@ -518,6 +518,12 @@ struct FeaturesVk : FeatureSetBase
+@@ -530,6 +530,12 @@ struct FeaturesVk : FeatureSetBase
          &members,
      };
  
@@ -24,10 +24,10 @@ index cb86b66..ad0b055 100644
          "emulatedPrerotation90",
          FeatureCategory::VulkanFeatures,
 diff --git a/third_party/angle/include/platform/vk_features.json b/third_party/angle/include/platform/vk_features.json
-index 6462947..78fd1bc 100644
+index 4bd2f93..8b90f54 100644
 --- a/third_party/angle/include/platform/vk_features.json
 +++ b/third_party/angle/include/platform/vk_features.json
-@@ -666,6 +666,15 @@
+@@ -684,6 +684,15 @@
              ],
              "issue": "https://issuetracker.google.com/166809097"
          },
@@ -44,10 +44,10 @@ index 6462947..78fd1bc 100644
              "name": "emulated_prerotation_90",
              "category": "Features",
 diff --git a/third_party/angle/src/libANGLE/renderer/vulkan/ContextVk.cpp b/third_party/angle/src/libANGLE/renderer/vulkan/ContextVk.cpp
-index ea5958d..20f2a6b 100644
+index 5624d14..801ba2b 100644
 --- a/third_party/angle/src/libANGLE/renderer/vulkan/ContextVk.cpp
 +++ b/third_party/angle/src/libANGLE/renderer/vulkan/ContextVk.cpp
-@@ -1649,6 +1649,13 @@ angle::Result ContextVk::setupDraw(const gl::Context *context,
+@@ -1745,6 +1745,13 @@ angle::Result ContextVk::setupDraw(const gl::Context *context,
                                     const void *indices,
                                     DirtyBits dirtyBitMask)
  {
@@ -61,7 +61,7 @@ index ea5958d..20f2a6b 100644
      // Set any dirty bits that depend on draw call parameters or other objects.
      if (mode != mCurrentDrawMode)
      {
-@@ -7886,6 +7893,13 @@ angle::Result ContextVk::startRenderPass(gl::Rectangle renderArea,
+@@ -8138,6 +8145,13 @@ angle::Result ContextVk::startRenderPass(gl::Rectangle renderArea,
      FramebufferVk *drawFramebufferVk = getDrawFramebuffer();
      ASSERT(drawFramebufferVk == vk::GetImpl(mState.getDrawFramebuffer()));
  
@@ -75,7 +75,7 @@ index ea5958d..20f2a6b 100644
      ANGLE_TRY(drawFramebufferVk->startNewRenderPass(this, renderArea, &mRenderPassCommandBuffer,
                                                      renderPassDescChangedOut));
  
-@@ -7928,6 +7942,53 @@ angle::Result ContextVk::startRenderPass(gl::Rectangle renderArea,
+@@ -8180,6 +8194,53 @@ angle::Result ContextVk::startRenderPass(gl::Rectangle renderArea,
      return angle::Result::Continue;
  }
  
@@ -130,10 +130,10 @@ index ea5958d..20f2a6b 100644
  {
      ASSERT(hasActiveRenderPass());
 diff --git a/third_party/angle/src/libANGLE/renderer/vulkan/ContextVk.h b/third_party/angle/src/libANGLE/renderer/vulkan/ContextVk.h
-index 0692d7b..e8afd83 100644
+index d927c7e..73c8ff5 100644
 --- a/third_party/angle/src/libANGLE/renderer/vulkan/ContextVk.h
 +++ b/third_party/angle/src/libANGLE/renderer/vulkan/ContextVk.h
-@@ -731,6 +731,9 @@ class ContextVk : public ContextImpl, public vk::Context, public MultisampleText
+@@ -732,6 +732,9 @@ class ContextVk : public ContextImpl, public vk::Context, public MultisampleText
      angle::Result startRenderPass(gl::Rectangle renderArea,
                                    vk::RenderPassCommandBuffer **commandBufferOut,
                                    bool *renderPassDescChangedOut);
@@ -144,10 +144,10 @@ index 0692d7b..e8afd83 100644
      angle::Result flushCommandsAndEndRenderPass(RenderPassClosureReason reason);
      angle::Result flushCommandsAndEndRenderPassWithoutSubmit(RenderPassClosureReason reason);
 diff --git a/third_party/angle/src/libANGLE/renderer/vulkan/FramebufferVk.cpp b/third_party/angle/src/libANGLE/renderer/vulkan/FramebufferVk.cpp
-index 6af6a6d..6f0ad18 100644
+index 237cc4a..236dbdf 100644
 --- a/third_party/angle/src/libANGLE/renderer/vulkan/FramebufferVk.cpp
 +++ b/third_party/angle/src/libANGLE/renderer/vulkan/FramebufferVk.cpp
-@@ -4119,7 +4119,8 @@ angle::Result FramebufferVk::startNewRenderPass(ContextVk *contextVk,
+@@ -4120,7 +4120,8 @@ angle::Result FramebufferVk::startNewRenderPass(ContextVk *contextVk,
  
  gl::Rectangle FramebufferVk::getRenderArea(ContextVk *contextVk) const
  {
@@ -158,10 +158,10 @@ index 6af6a6d..6f0ad18 100644
          return getRotatedCompleteRenderArea(contextVk);
      }
 diff --git a/third_party/angle/src/libANGLE/renderer/vulkan/UtilsVk.cpp b/third_party/angle/src/libANGLE/renderer/vulkan/UtilsVk.cpp
-index 948a6b5..15e746a 100644
+index 57e38b9..0aa3c71 100644
 --- a/third_party/angle/src/libANGLE/renderer/vulkan/UtilsVk.cpp
 +++ b/third_party/angle/src/libANGLE/renderer/vulkan/UtilsVk.cpp
-@@ -2817,6 +2817,12 @@ angle::Result UtilsVk::clearFramebuffer(ContextVk *contextVk,
+@@ -3008,6 +3008,12 @@ angle::Result UtilsVk::clearFramebuffer(ContextVk *contextVk,
                                contextVk->pipelineProtectedAccess());
      pipelineDesc.setColorWriteMasks(0, gl::DrawBufferMask(), gl::DrawBufferMask());
      pipelineDesc.setSingleColorWriteMask(params.colorAttachmentIndexGL, params.colorMaskFlags);
@@ -171,10 +171,10 @@ index 948a6b5..15e746a 100644
 +        pipelineDesc.setSingleBlend(params.colorAttachmentIndexGL, true, VK_BLEND_OP_ADD,
 +                                    VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_ONE);
 +    }
-     pipelineDesc.setRasterizationSamples(framebuffer->getSamples());
-     pipelineDesc.setRenderPassDesc(contextVk->getStartedRenderPassCommands().getRenderPassDesc());
-     // Clears can be done on a currently open render pass, so make sure the correct subpass index is
-@@ -5276,7 +5282,8 @@ UtilsVk::ClearFramebufferParameters::ClearFramebufferParameters()
+     if (!renderer->getFeatures().supportsRasterizationSamplesDynamicState.enabled)
+     {
+         pipelineDesc.setRasterizationSamples(framebuffer->getSamples());
+@@ -5509,7 +5515,8 @@ UtilsVk::ClearFramebufferParameters::ClearFramebufferParameters()
        colorAttachmentIndexGL(0),
        colorFormat(nullptr),
        colorClearValue{},
@@ -185,7 +185,7 @@ index 948a6b5..15e746a 100644
  
  // LineLoopHelper implementation.
 diff --git a/third_party/angle/src/libANGLE/renderer/vulkan/UtilsVk.h b/third_party/angle/src/libANGLE/renderer/vulkan/UtilsVk.h
-index 0eceed5..e9b5dd7 100644
+index 6216ecb..e38c17f 100644
 --- a/third_party/angle/src/libANGLE/renderer/vulkan/UtilsVk.h
 +++ b/third_party/angle/src/libANGLE/renderer/vulkan/UtilsVk.h
 @@ -113,6 +113,10 @@ class UtilsVk : angle::NonCopyable
@@ -199,33 +199,11 @@ index 0eceed5..e9b5dd7 100644
      };
  
      struct ClearTextureParameters
-diff --git a/third_party/angle/util/autogen/angle_features_autogen.cpp b/third_party/angle/util/autogen/angle_features_autogen.cpp
-index bd0a23f..7c30d9c 100644
---- a/third_party/angle/util/autogen/angle_features_autogen.cpp
-+++ b/third_party/angle/util/autogen/angle_features_autogen.cpp
-@@ -133,6 +133,7 @@ constexpr PackedEnumMap<Feature, const char *> kFeatureNames = {{
-     {Feature::DontUseLoopsToInitializeVariables, "dontUseLoopsToInitializeVariables"},
-     {Feature::DoubleClearForRobustInit, "doubleClearForRobustInit"},
-     {Feature::DoubleDepthBiasConstantFactor, "doubleDepthBiasConstantFactor"},
-+    {Feature::DrawWholeRenderAreaBeforeSecondDraw, "drawWholeRenderAreaBeforeSecondDraw"},
-     {Feature::DropDepthStencilClearOnInvalidate, "dropDepthStencilClearOnInvalidate"},
-     {Feature::DumpShaderSource, "dumpShaderSource"},
-     {Feature::DumpTranslatedShaders, "dumpTranslatedShaders"},
-diff --git a/third_party/angle/util/autogen/angle_features_autogen.h b/third_party/angle/util/autogen/angle_features_autogen.h
-index 6d6b17a..a3bf98a 100644
---- a/third_party/angle/util/autogen/angle_features_autogen.h
-+++ b/third_party/angle/util/autogen/angle_features_autogen.h
-@@ -133,6 +133,7 @@ enum class Feature
-     DontUseLoopsToInitializeVariables,
-     DoubleClearForRobustInit,
-     DoubleDepthBiasConstantFactor,
-+    DrawWholeRenderAreaBeforeSecondDraw,
-     DropDepthStencilClearOnInvalidate,
-     DumpShaderSource,
-     DumpTranslatedShaders,
+diff --git a/third_party/angle/src/libANGLE/renderer/vulkan/vk_renderer.cpp b/third_party/angle/src/libANGLE/renderer/vulkan/vk_renderer.cpp
+index 7873d24..4d2f9b7 100644
 --- a/third_party/angle/src/libANGLE/renderer/vulkan/vk_renderer.cpp
 +++ b/third_party/angle/src/libANGLE/renderer/vulkan/vk_renderer.cpp
-@@ -6194,6 +6194,19 @@
+@@ -6389,6 +6389,19 @@ void Renderer::initFeatures(const vk::ExtensionNameList &deviceExtensionNames,
          &mFeatures, preferDrawClearOverVkCmdClearAttachments,
          isQualcommProprietary && driverVersion < angle::VersionTriple(512, 762, 12));
  
@@ -245,3 +223,27 @@ index 6d6b17a..a3bf98a 100644
      // R32F imageAtomicExchange emulation is done if shaderImageFloat32Atomics feature is not
      // supported.
      ANGLE_FEATURE_CONDITION(&mFeatures, emulateR32fImageAtomicExchange,
+diff --git a/third_party/angle/util/autogen/angle_features_autogen.cpp b/third_party/angle/util/autogen/angle_features_autogen.cpp
+index 34de38c..de13887 100644
+--- a/third_party/angle/util/autogen/angle_features_autogen.cpp
++++ b/third_party/angle/util/autogen/angle_features_autogen.cpp
+@@ -136,6 +136,7 @@ constexpr PackedEnumMap<Feature, const char *> kFeatureNames = {{
+     {Feature::DontUseLoopsToInitializeVariables, "dontUseLoopsToInitializeVariables"},
+     {Feature::DoubleClearForRobustInit, "doubleClearForRobustInit"},
+     {Feature::DoubleDepthBiasConstantFactor, "doubleDepthBiasConstantFactor"},
++    {Feature::DrawWholeRenderAreaBeforeSecondDraw, "drawWholeRenderAreaBeforeSecondDraw"},
+     {Feature::DropDepthStencilClearOnInvalidate, "dropDepthStencilClearOnInvalidate"},
+     {Feature::DumpShaderSource, "dumpShaderSource"},
+     {Feature::DumpTranslatedShaders, "dumpTranslatedShaders"},
+diff --git a/third_party/angle/util/autogen/angle_features_autogen.h b/third_party/angle/util/autogen/angle_features_autogen.h
+index 6556a15..50d0860 100644
+--- a/third_party/angle/util/autogen/angle_features_autogen.h
++++ b/third_party/angle/util/autogen/angle_features_autogen.h
+@@ -136,6 +136,7 @@ enum class Feature
+     DontUseLoopsToInitializeVariables,
+     DoubleClearForRobustInit,
+     DoubleDepthBiasConstantFactor,
++    DrawWholeRenderAreaBeforeSecondDraw,
+     DropDepthStencilClearOnInvalidate,
+     DumpShaderSource,
+     DumpTranslatedShaders,

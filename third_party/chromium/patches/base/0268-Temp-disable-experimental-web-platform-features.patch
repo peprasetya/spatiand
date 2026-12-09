@@ -9,10 +9,10 @@ FILE:Temp-disable-experimental-web-platform-features.patch
  1 file changed, 4 insertions(+), 4 deletions(-)
 
 diff --git a/chrome/browser/about_flags.cc b/chrome/browser/about_flags.cc
-index 904b2bbe50..654342c966 100644
+index 4b88d35156..36d0e3a850 100644
 --- a/chrome/browser/about_flags.cc
 +++ b/chrome/browser/about_flags.cc
-@@ -5422,10 +5422,10 @@ const FeatureEntry kFeatureEntries[] = {
+@@ -5607,10 +5607,10 @@ const FeatureEntry kFeatureEntries[] = {
       flag_descriptions::kVariableSystemFontSupportOnWindowsDescription, kOsWin,
       FEATURE_VALUE_TYPE(blink::features::kVariableSystemFontSupportOnWindows)},
  #endif  // BUILDFLAG(IS_WIN)

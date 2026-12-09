@@ -6,25 +6,25 @@ Subject: [PATCH 221/310] Allow building without supervised users
 License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
 FILE:Allow-building-without-supervised-users.patch
 ---
- chrome/browser/prefs/chrome_pref_service_factory.cc    |  6 ------
- chrome/browser/profiles/profile_attributes_entry.cc    |  2 +-
- chrome/browser/profiles/profile_impl.cc                | 10 +++-------
- chrome/browser/profiles/profile_manager.cc             |  7 -------
- .../supervised_user/supervised_user_browser_utils.cc   |  1 +
- chrome/browser/ui/webui/managed_ui_handler.cc          |  4 ----
- .../ui/webui/management/management_ui_handler.cc       |  4 ----
- .../browser/android/content_filters_observer_bridge.cc |  2 +-
- .../core/browser/supervised_user_pref_store.cc         |  1 +
- .../core/browser/supervised_user_preferences.cc        |  6 +++++-
- components/supervised_user/core/common/features.cc     |  1 +
- extensions/browser/api/management/management_api.cc    |  1 +
- 12 files changed, 14 insertions(+), 31 deletions(-)
+ chrome/browser/prefs/chrome_pref_service_factory.cc        | 7 -------
+ chrome/browser/profiles/profile_attributes_entry.cc        | 2 +-
+ chrome/browser/profiles/profile_impl.cc                    | 5 +----
+ chrome/browser/profiles/profile_manager.cc                 | 7 -------
+ .../supervised_user/supervised_user_browser_utils.cc       | 1 +
+ chrome/browser/ui/webui/managed_ui_handler.cc              | 4 ----
+ .../browser/ui/webui/management/management_ui_handler.cc   | 4 ----
+ .../browser/android/content_filters_observer_bridge.cc     | 2 +-
+ .../core/browser/supervised_user_pref_store.cc             | 1 +
+ .../core/browser/supervised_user_preferences.cc            | 6 +++++-
+ components/supervised_user/core/common/features.cc         | 1 +
+ extensions/browser/api/management/management_api.cc        | 1 +
+ 12 files changed, 12 insertions(+), 29 deletions(-)
 
 diff --git a/chrome/browser/prefs/chrome_pref_service_factory.cc b/chrome/browser/prefs/chrome_pref_service_factory.cc
-index cff3803cf3..3c4ee9442d 100644
+index c200e84b24..49b3aa0da9 100644
 --- a/chrome/browser/prefs/chrome_pref_service_factory.cc
 +++ b/chrome/browser/prefs/chrome_pref_service_factory.cc
-@@ -350,12 +350,6 @@ void PrepareFactory(
+@@ -380,13 +380,6 @@ void PrepareFactory(
    PrepareFactory(factory, pref_filename, policy_service,
                   std::move(user_pref_store), std::move(extension_prefs), async,
                   policy_connector);
@@ -32,16 +32,17 @@ index cff3803cf3..3c4ee9442d 100644
 -  scoped_refptr<PrefStore> supervised_user_prefs =
 -      base::MakeRefCounted<SupervisedUserPrefStore>(
 -          family_link_settings_service, device_parental_controls);
--  DCHECK(async || supervised_user_prefs->IsInitializationComplete());
+-  CHECK(async || supervised_user_prefs->IsInitializationComplete(),
+-        base::NotFatalUntil::M163);
 -  factory->set_supervised_user_prefs(supervised_user_prefs);
  }
  
  class ResetOnLoadObserverImpl : public prefs::mojom::ResetOnLoadObserver {
 diff --git a/chrome/browser/profiles/profile_attributes_entry.cc b/chrome/browser/profiles/profile_attributes_entry.cc
-index a6dccad977..42a5b65676 100644
+index ca5098ca13..c07f265ffd 100644
 --- a/chrome/browser/profiles/profile_attributes_entry.cc
 +++ b/chrome/browser/profiles/profile_attributes_entry.cc
-@@ -468,7 +468,7 @@ bool ProfileAttributesEntry::IsSigninRequired() const {
+@@ -465,7 +465,7 @@ bool ProfileAttributesEntry::IsSigninRequired() const {
  }
  
  std::string ProfileAttributesEntry::GetSupervisedUserId() const {
@@ -51,18 +52,10 @@ index a6dccad977..42a5b65676 100644
  
  bool ProfileAttributesEntry::IsEphemeral() const {
 diff --git a/chrome/browser/profiles/profile_impl.cc b/chrome/browser/profiles/profile_impl.cc
-index d5badceb0a..1e7799c18a 100644
+index 4da5f8ca72..213f5c9489 100644
 --- a/chrome/browser/profiles/profile_impl.cc
 +++ b/chrome/browser/profiles/profile_impl.cc
-@@ -71,7 +71,6 @@
- #include "chrome/browser/password_manager/factories/account_password_store_factory.h"
- #include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
- #include "chrome/browser/permissions/permission_manager_factory.h"
--#include "chrome/browser/permissions/prediction_service/prediction_model_handler_provider_factory.h"
- #include "chrome/browser/policy/chrome_browser_policy_connector.h"
- #include "chrome/browser/policy/profile_policy_connector.h"
- #include "chrome/browser/policy/profile_policy_connector_builder.h"
-@@ -752,10 +751,6 @@ void ProfileImpl::DoFinalInit(CreateMode create_mode) {
+@@ -777,10 +777,6 @@ void ProfileImpl::DoFinalInit(CreateMode create_mode) {
      prefs->SetTime(prefs::kProfileCreationTime, path_creation_time_);
  
    pref_change_registrar_.Init(prefs);
@@ -73,18 +66,7 @@ index d5badceb0a..1e7799c18a 100644
  
    // Changes in the profile avatar.
    pref_change_registrar_.Add(
-@@ -951,8 +946,8 @@ void ProfileImpl::DoFinalInit(CreateMode create_mode) {
-               AutocompleteScoringModelServiceFactory::GetForProfile(
-                   profile.get());
-               OnDeviceTailModelServiceFactory::GetForProfile(profile.get());
--              PredictionModelHandlerProviderFactory::GetForBrowserContext(
--                  profile.get());
-+              // No permission prediction models: the factory is not built
-+              // ("Disable all predictors code").
-             },
-             GetWeakPtr()));
-   }
-@@ -1746,6 +1741,7 @@ GURL ProfileImpl::GetHomePage() {
+@@ -1759,6 +1755,7 @@ GURL ProfileImpl::GetHomePage() {
  }
  
  void ProfileImpl::UpdateSupervisedUserIdInStorage() {
@@ -93,10 +75,10 @@ index d5badceb0a..1e7799c18a 100644
    ProfileAttributesEntry* entry = profile_manager->GetProfileAttributesStorage()
                                        .GetProfileAttributesWithPath(GetPath());
 diff --git a/chrome/browser/profiles/profile_manager.cc b/chrome/browser/profiles/profile_manager.cc
-index f9b77d9bd4..2e44109433 100644
+index 8532d4246a..b79fe1c443 100644
 --- a/chrome/browser/profiles/profile_manager.cc
 +++ b/chrome/browser/profiles/profile_manager.cc
-@@ -1299,10 +1299,6 @@ void ProfileManager::InitProfileUserPrefs(Profile* profile) {
+@@ -1305,10 +1305,6 @@ void ProfileManager::InitProfileUserPrefs(Profile* profile) {
      profile->GetPrefs()->SetString(prefs::kProfileName, profile_name);
    }
  
@@ -107,7 +89,7 @@ index f9b77d9bd4..2e44109433 100644
  }
  
  void ProfileManager::RegisterTestingProfile(std::unique_ptr<Profile> profile,
-@@ -2110,9 +2106,6 @@ void ProfileManager::AddProfileToStorage(Profile* profile) {
+@@ -2111,9 +2107,6 @@ void ProfileManager::AddProfileToStorage(Profile* profile) {
    init_params.icon_index = profiles::GetSanitizedAvatarIndex(
        profile->GetPrefs()->GetInteger(prefs::kProfileAvatarIndex));
  
@@ -118,10 +100,10 @@ index f9b77d9bd4..2e44109433 100644
    user_manager::User* user =
        ash::ProfileHelper::Get()->GetUserByProfile(profile);
 diff --git a/chrome/browser/supervised_user/supervised_user_browser_utils.cc b/chrome/browser/supervised_user/supervised_user_browser_utils.cc
-index 8f6655459d..9946603082 100644
+index 7137eef471..93ddc43fc7 100644
 --- a/chrome/browser/supervised_user/supervised_user_browser_utils.cc
 +++ b/chrome/browser/supervised_user/supervised_user_browser_utils.cc
-@@ -99,6 +99,7 @@ bool SupervisedUserCanSkipExtensionParentApprovals(const Profile* profile) {
+@@ -97,6 +97,7 @@ bool SupervisedUserCanSkipExtensionParentApprovals(const Profile* profile) {
  }
  
  bool AreExtensionsPermissionsEnabled(Profile* profile) {
@@ -145,10 +127,10 @@ index 370a9c0f54..b1608a4671 100644
  
  void ManagedUIHandler::RemoveObservers() {
 diff --git a/chrome/browser/ui/webui/management/management_ui_handler.cc b/chrome/browser/ui/webui/management/management_ui_handler.cc
-index 5829b60673..8ebca5ac9a 100644
+index 9cb0970c95..0ac8fed34d 100644
 --- a/chrome/browser/ui/webui/management/management_ui_handler.cc
 +++ b/chrome/browser/ui/webui/management/management_ui_handler.cc
-@@ -665,10 +665,6 @@ bool ManagementUIHandler::managed() const {
+@@ -663,10 +663,6 @@ bool ManagementUIHandler::managed() const {
  
  void ManagementUIHandler::RegisterPrefChange(
      PrefChangeRegistrar& pref_registrar) {
@@ -173,10 +155,10 @@ index c930b9faec..5611c7c8a0 100644
  }
  
 diff --git a/components/supervised_user/core/browser/supervised_user_pref_store.cc b/components/supervised_user/core/browser/supervised_user_pref_store.cc
-index ed40d89c1a..5fc11f9b0c 100644
+index 2657e8a1f1..c8bd1e418f 100644
 --- a/components/supervised_user/core/browser/supervised_user_pref_store.cc
 +++ b/components/supervised_user/core/browser/supervised_user_pref_store.cc
-@@ -165,6 +165,7 @@ void SupervisedUserPrefStore::RecreatePreferences() {
+@@ -157,6 +157,7 @@ void SupervisedUserPrefStore::RecreatePreferences() {
      return;
    }
  
@@ -185,10 +167,10 @@ index ed40d89c1a..5fc11f9b0c 100644
    prefs_ = std::make_unique<PrefValueMap>();
  
 diff --git a/components/supervised_user/core/browser/supervised_user_preferences.cc b/components/supervised_user/core/browser/supervised_user_preferences.cc
-index f881db2bca..5e543850d7 100644
+index d6463c3dd0..eb652ccbee 100644
 --- a/components/supervised_user/core/browser/supervised_user_preferences.cc
 +++ b/components/supervised_user/core/browser/supervised_user_preferences.cc
-@@ -159,6 +159,10 @@ void RegisterProfilePrefs(PrefRegistrySimple* registry) {
+@@ -157,6 +157,10 @@ void RegisterProfilePrefs(PrefRegistrySimple* registry) {
  }
  
  void EnableParentalControls(PrefService& pref_service) {
@@ -199,7 +181,7 @@ index f881db2bca..5e543850d7 100644
    pref_service.SetString(prefs::kSupervisedUserId,
                           supervised_user::kChildAccountSUID);
  #if BUILDFLAG(IS_CHROMEOS)
-@@ -182,7 +186,7 @@ bool IsChildAccountStatusKnown(const PrefService& pref_service) {
+@@ -180,7 +184,7 @@ bool IsChildAccountStatusKnown(const PrefService& pref_service) {
  #endif
  
  bool IsSubjectToParentalControls(const PrefService& pref_service) {
@@ -209,7 +191,7 @@ index f881db2bca..5e543850d7 100644
  
  bool IsGoogleSafeSearchEnforced(const PrefService& pref_service) {
 diff --git a/components/supervised_user/core/common/features.cc b/components/supervised_user/core/common/features.cc
-index e4c1bf8e03..76fbbaa952 100644
+index 78fa9309bf..7b398591f0 100644
 --- a/components/supervised_user/core/common/features.cc
 +++ b/components/supervised_user/core/common/features.cc
 @@ -19,6 +19,7 @@ namespace supervised_user {
@@ -221,10 +203,10 @@ index e4c1bf8e03..76fbbaa952 100644
  // TODO(crbug.com/391799078): Support local web approval for subframes on
  // Desktop.
 diff --git a/extensions/browser/api/management/management_api.cc b/extensions/browser/api/management/management_api.cc
-index 3e60f78f58..f36f392d33 100644
+index 68e6fc8bb7..2f17524653 100644
 --- a/extensions/browser/api/management/management_api.cc
 +++ b/extensions/browser/api/management/management_api.cc
-@@ -662,6 +662,7 @@ bool ManagementSetEnabledFunction::HasUnsupportedRequirements(
+@@ -689,6 +689,7 @@ bool ManagementSetEnabledFunction::HasUnsupportedRequirements(
  
  bool ManagementSetEnabledFunction::IsSupervisedExtensionApprovalFlowRequired(
      const Extension* target_extension) const {

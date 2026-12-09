@@ -1,5 +1,5 @@
 diff --git a/third_party/swiftshader/src/Vulkan/BUILD.gn b/third_party/swiftshader/src/Vulkan/BUILD.gn
-index 852068c..d95f33b 100644
+index 03ec350..8ffb007 100644
 --- a/third_party/swiftshader/src/Vulkan/BUILD.gn
 +++ b/third_party/swiftshader/src/Vulkan/BUILD.gn
 @@ -14,6 +14,7 @@
@@ -21,16 +21,16 @@ index 852068c..d95f33b 100644
      }
    } else if (is_chromeos) {
 diff --git a/third_party/swiftshader/src/WSI/BUILD.gn b/third_party/swiftshader/src/WSI/BUILD.gn
-index b86b819..d3b7fee 100644
+index 14f2b92..bda91b1 100644
 --- a/third_party/swiftshader/src/WSI/BUILD.gn
 +++ b/third_party/swiftshader/src/WSI/BUILD.gn
 @@ -13,6 +13,7 @@
  # limitations under the License.
  
- import("../swiftshader.gni")
+ import("//build/config/ozone.gni")
 +import("//build/config/compiler/compiler.gni")
  import("//build_overrides/wayland.gni")
- import("//build/config/ozone.gni")
+ import("../swiftshader.gni")
  
 @@ -45,7 +46,7 @@ swiftshader_source_set("WSI") {
        ]
@@ -41,7 +41,7 @@ index b86b819..d3b7fee 100644
        sources += [
          "WaylandSurfaceKHR.cpp",
          "WaylandSurfaceKHR.hpp",
-@@ -88,7 +89,7 @@ swiftshader_source_set("WSI") {
+@@ -87,7 +88,7 @@ swiftshader_source_set("WSI") {
    ]
  
    # Do not try to depend on Wayland if the |wayland_gn_dir| is not set.

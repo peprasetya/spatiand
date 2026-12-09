@@ -9,11 +9,11 @@ folder, which comes from /proc/self/exe; the sandbox's broker does not read it t
 unanswered PathProviderPosix ends the process, so every session lost its GPU process once. Asked
 before the sandbox, the answer is remembered.
 ---
- content/gpu/gpu_main.cc | 13 +++++++++++++
+ content/gpu/gpu_main.cc |   13 +++++++++++++
  1 file changed, 13 insertions(+)
 
 diff --git a/content/gpu/gpu_main.cc b/content/gpu/gpu_main.cc
-index bf5b6529e2..4eb0e4b675 100644
+index a10ee4c1b3..40b29b247f 100644
 --- a/content/gpu/gpu_main.cc
 +++ b/content/gpu/gpu_main.cc
 @@ -15,10 +15,12 @@
@@ -37,7 +37,7 @@ index bf5b6529e2..4eb0e4b675 100644
  #include "base/process/current_process.h"
  #include "base/process/process_metrics.h"
  #include "base/rand_util.h"
-@@ -247,6 +250,16 @@ class ContentSandboxHelper : public gpu::GpuSandboxHelper {
+@@ -258,6 +261,16 @@ class ContentSandboxHelper : public gpu::GpuSandboxHelper {
          }
        }
      }

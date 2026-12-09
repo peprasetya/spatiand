@@ -115,10 +115,10 @@ index 0000000000..3e87b6a020
 +    .set_blocked_exceptions_ui(IDS_WEBSITE_SETTINGS_CATEGORY_TIMEZONE_OVERRIDE_RANDOM)
 +    .set_mid_sentence_ui(IDS_SITE_SETTINGS_TIMEZONE_OVERRIDE_TITLE);
 diff --git a/components/content_settings/core/browser/content_settings_pref_provider.cc b/components/content_settings/core/browser/content_settings_pref_provider.cc
-index 51b90b3f47..6af00c3299 100644
+index e8e925490a..bb69164148 100644
 --- a/components/content_settings/core/browser/content_settings_pref_provider.cc
 +++ b/components/content_settings/core/browser/content_settings_pref_provider.cc
-@@ -112,6 +112,8 @@ void PrefProvider::RegisterProfilePrefs(
+@@ -115,6 +115,8 @@ void PrefProvider::RegisterProfilePrefs(
                                       info->GetPrefRegistrationFlags());
    }
  
@@ -127,7 +127,7 @@ index 51b90b3f47..6af00c3299 100644
    // Obsolete prefs ----------------------------------------------------------
  
    // These prefs have been removed, but need to be registered so they can
-@@ -201,6 +203,10 @@ PrefProvider::PrefProvider(PrefService* prefs,
+@@ -206,6 +208,10 @@ PrefProvider::PrefProvider(PrefService* prefs,
      event_args->set_number_of_exceptions(
          num_exceptions);  // PrefProvider::PrefProvider.
    });
@@ -138,7 +138,7 @@ index 51b90b3f47..6af00c3299 100644
  }
  
  PrefProvider::~PrefProvider() {
-@@ -634,4 +640,14 @@ void PrefProvider::SetClockForTesting(const base::Clock* clock) {
+@@ -640,4 +646,14 @@ void PrefProvider::SetClockForTesting(const base::Clock* clock) {
    }
  }
  
@@ -192,10 +192,10 @@ index bcb626e2cd..8575f7f7c7 100644
  
  bool IsMorePermissive(ContentSetting a, ContentSetting b) {
 diff --git a/components/content_settings/core/browser/host_content_settings_map.cc b/components/content_settings/core/browser/host_content_settings_map.cc
-index 009d529caa..e22420a5ff 100644
+index e0b6320cc1..5c9bd195d0 100644
 --- a/components/content_settings/core/browser/host_content_settings_map.cc
 +++ b/components/content_settings/core/browser/host_content_settings_map.cc
-@@ -748,6 +748,14 @@ void HostContentSettingsMap::SetClockForTesting(const base::Clock* clock) {
+@@ -741,6 +741,14 @@ void HostContentSettingsMap::SetClockForTesting(const base::Clock* clock) {
    }
  }
  
@@ -211,7 +211,7 @@ index 009d529caa..e22420a5ff 100644
    auto* content_setting_registry =
        content_settings::ContentSettingsRegistry::GetInstance();
 diff --git a/components/content_settings/core/browser/host_content_settings_map.h b/components/content_settings/core/browser/host_content_settings_map.h
-index ce19726490..a63be9c450 100644
+index bcee832b2d..7dafaa0efc 100644
 --- a/components/content_settings/core/browser/host_content_settings_map.h
 +++ b/components/content_settings/core/browser/host_content_settings_map.h
 @@ -424,6 +424,9 @@ class HostContentSettingsMap : public content_settings::Observer,
@@ -299,7 +299,7 @@ index d62d1284c9..4f48f4139d 100644
  
  #endif  // COMPONENTS_CONTENT_SETTINGS_CORE_COMMON_PREF_NAMES_H_
 diff --git a/components/content_settings/renderer/content_settings_agent_impl.cc b/components/content_settings/renderer/content_settings_agent_impl.cc
-index 409a918cfd..371380b920 100644
+index 8019954913..effb609849 100644
 --- a/components/content_settings/renderer/content_settings_agent_impl.cc
 +++ b/components/content_settings/renderer/content_settings_agent_impl.cc
 @@ -8,7 +8,9 @@
@@ -312,7 +312,7 @@ index 409a918cfd..371380b920 100644
  #include "base/strings/string_number_conversions.h"
  #include "components/content_settings/core/common/content_settings.h"
  #include "components/content_settings/core/common/content_settings.mojom.h"
-@@ -163,6 +165,7 @@ void ContentSettingsAgentImpl::DidCommitProvisionalLoad(
+@@ -165,6 +167,7 @@ void ContentSettingsAgentImpl::DidCommitProvisionalLoad(
    // correctly detect that a piece of content flipped from "not blocked" to
    // "blocked".
    ClearBlockedContentSettings(); // do not remove
@@ -320,7 +320,7 @@ index 409a918cfd..371380b920 100644
  
    blink::WebLocalFrame* frame = render_frame()->GetWebFrame();
    if (frame->Parent())
-@@ -523,4 +526,79 @@ void ContentSettingsAgentImpl::ClearBlockedContentSettings() {
+@@ -525,4 +528,79 @@ void ContentSettingsAgentImpl::ClearBlockedContentSettings() {
    cached_script_permissions_.clear();
  }
  
@@ -401,10 +401,10 @@ index 409a918cfd..371380b920 100644
 +
  }  // namespace content_settings
 diff --git a/components/content_settings/renderer/content_settings_agent_impl.h b/components/content_settings/renderer/content_settings_agent_impl.h
-index a5bf1a26a8..72aa13e315 100644
+index da2797a0e8..40808f027f 100644
 --- a/components/content_settings/renderer/content_settings_agent_impl.h
 +++ b/components/content_settings/renderer/content_settings_agent_impl.h
-@@ -23,6 +23,10 @@
+@@ -24,6 +24,10 @@
  #include "third_party/blink/public/platform/web_content_settings_client.h"
  #include "url/origin.h"
  
@@ -415,7 +415,7 @@ index a5bf1a26a8..72aa13e315 100644
  namespace blink {
  class WebFrame;
  class WebURL;
-@@ -174,6 +178,12 @@ class ContentSettingsAgentImpl
+@@ -175,6 +179,12 @@ class ContentSettingsAgentImpl
    std::unique_ptr<Delegate> delegate_;
  
    mojo::AssociatedReceiverSet<mojom::ContentSettingsAgent> receivers_;

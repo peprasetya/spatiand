@@ -12,10 +12,10 @@ FILE:Disable-crash-reporting.patch
  4 files changed, 3 insertions(+), 11 deletions(-)
 
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index 83eb09e070..5a31c47091 100644
+index 8279254506..b0f6b1b1e8 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -3110,15 +3110,6 @@ void ChromeContentBrowserClient::AppendExtraCommandLineSwitches(
+@@ -3122,15 +3122,6 @@ void ChromeContentBrowserClient::AppendExtraCommandLineSwitches(
          base::NumberToString(pid));
    }
  #endif
@@ -32,22 +32,22 @@ index 83eb09e070..5a31c47091 100644
  
    if (logging::DialogsAreSuppressed()) {
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index 7644822472..15ca3ffb4b 100644
+index df606798c1..42aef64659 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
-@@ -17099,6 +17099,7 @@ void RenderFrameHostImpl::OnSameDocumentCommitProcessed(
- void RenderFrameHostImpl::MaybeGenerateCrashReport(
-     base::TerminationStatus status,
-     int exit_code) {
+@@ -17767,6 +17767,7 @@ void RenderFrameHostImpl::MaybeGenerateCrashReport(
+   }
+   has_reported_crash_ = true;
+ 
 +  if ((true)) return;
    if (!last_committed_url_.SchemeIsHTTPOrHTTPS()) {
      return;
    }
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 4d5fdf1e4f..918043ce7d 100644
+index d59a92fe0b..e7f6c1b13d 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -11498,7 +11498,7 @@ void WebContentsImpl::RendererUnresponsive(
+@@ -11525,7 +11525,7 @@ void WebContentsImpl::RendererUnresponsive(
    base::UmaHistogramEnumeration(
        "ReportingAndNEL.UnresponsiveRenderer.CrashReportOutcome", outcome);
  
@@ -57,10 +57,10 @@ index 4d5fdf1e4f..918043ce7d 100644
        this->GetLastCommittedURL().SchemeIsHTTPOrHTTPS()) {
      RenderProcessHost* rph = render_widget_host->GetProcess();
 diff --git a/third_party/blink/renderer/controller/javascript_call_stack_collector.cc b/third_party/blink/renderer/controller/javascript_call_stack_collector.cc
-index 90e2f3b979..feabd49708 100644
+index c58417c8e6..a63854372c 100644
 --- a/third_party/blink/renderer/controller/javascript_call_stack_collector.cc
 +++ b/third_party/blink/renderer/controller/javascript_call_stack_collector.cc
-@@ -98,7 +98,7 @@ void GenerateJavaScriptCallStack(v8::Isolate* isolate, void* data) {
+@@ -97,7 +97,7 @@ void GenerateJavaScriptCallStack(v8::Isolate* isolate, void* data) {
      return;
    }
    ExecutionContext* execution_context = ToExecutionContext(script_state);

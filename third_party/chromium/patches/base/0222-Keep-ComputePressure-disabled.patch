@@ -10,10 +10,10 @@ FILE:Keep-ComputePressure-disabled.patch
  1 file changed, 3 insertions(+), 5 deletions(-)
 
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index b41dc712f0..2fd192607f 100644
+index 8d7bb96738..314bb2e516 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -1447,11 +1447,9 @@
+@@ -1482,11 +1482,9 @@
        status: "experimental",
      },
      {

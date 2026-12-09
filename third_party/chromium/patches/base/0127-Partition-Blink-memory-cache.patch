@@ -28,7 +28,7 @@ FILE:Partition-Blink-memory-cache.patch
  9 files changed, 79 insertions(+), 28 deletions(-)
 
 diff --git a/third_party/blink/renderer/core/html/parser/html_srcset_parser.cc b/third_party/blink/renderer/core/html/parser/html_srcset_parser.cc
-index 345808c7b0..98f1758be0 100644
+index ed8ec903dd..ce2ee6dcc1 100644
 --- a/third_party/blink/renderer/core/html/parser/html_srcset_parser.cc
 +++ b/third_party/blink/renderer/core/html/parser/html_srcset_parser.cc
 @@ -423,7 +423,8 @@ static unsigned AvoidDownloadIfHigherDensityResourceIsInCache(
@@ -42,10 +42,10 @@ index 345808c7b0..98f1758be0 100644
        UseCounter::Count(document,
                          WebFeature::kSrcSetUsedHigherDensityImageFromCache);
 diff --git a/third_party/blink/renderer/core/inspector/inspector_network_agent.cc b/third_party/blink/renderer/core/inspector/inspector_network_agent.cc
-index 0efa68a173..f3e9d12e7f 100644
+index f3b1cb3c90..c0e243b73f 100644
 --- a/third_party/blink/renderer/core/inspector/inspector_network_agent.cc
 +++ b/third_party/blink/renderer/core/inspector/inspector_network_agent.cc
-@@ -2796,7 +2796,7 @@ bool InspectorNetworkAgent::FetchResourceContent(Document* document,
+@@ -2831,7 +2831,7 @@ bool InspectorNetworkAgent::FetchResourceContent(Document* document,
    if (!cached_resource) {
      cached_resource = MemoryCache::Get()->ResourceForURL(
          url, document->Fetcher()->GetCacheIdentifier(
@@ -55,10 +55,10 @@ index 0efa68a173..f3e9d12e7f 100644
    if (cached_resource &&
        InspectorPageAgent::CachedResourceContent(cached_resource, content,
 diff --git a/third_party/blink/renderer/core/inspector/inspector_page_agent.cc b/third_party/blink/renderer/core/inspector/inspector_page_agent.cc
-index c822079145..1f95eb8597 100644
+index 970eb0cdf9..4a6bd28a66 100644
 --- a/third_party/blink/renderer/core/inspector/inspector_page_agent.cc
 +++ b/third_party/blink/renderer/core/inspector/inspector_page_agent.cc
-@@ -185,7 +185,7 @@ Resource* CachedResource(LocalFrame* frame,
+@@ -188,7 +188,7 @@ Resource* CachedResource(LocalFrame* frame,
    if (!cached_resource) {
      cached_resource = MemoryCache::Get()->ResourceForURL(
          url, document->Fetcher()->GetCacheIdentifier(
@@ -68,10 +68,10 @@ index c822079145..1f95eb8597 100644
    if (!cached_resource) {
      cached_resource = loader->ResourceForURL(url);
 diff --git a/third_party/blink/renderer/core/loader/image_loader.cc b/third_party/blink/renderer/core/loader/image_loader.cc
-index 88fdb728fb..71f0ff742a 100644
+index eb658059d4..988b1ae7af 100644
 --- a/third_party/blink/renderer/core/loader/image_loader.cc
 +++ b/third_party/blink/renderer/core/loader/image_loader.cc
-@@ -726,7 +726,8 @@ bool ImageLoader::ShouldLoadImmediately(const KURL& url) const {
+@@ -736,7 +736,8 @@ bool ImageLoader::ShouldLoadImmediately(const KURL& url) const {
    if (!url.IsNull()) {
      Resource* resource = MemoryCache::Get()->ResourceForURL(
          url, element_->GetDocument().Fetcher()->GetCacheIdentifier(
@@ -82,7 +82,7 @@ index 88fdb728fb..71f0ff742a 100644
      if (resource && !resource->ErrorOccurred() &&
          CanReuseFromListOfAvailableImages(
 diff --git a/third_party/blink/renderer/platform/loader/fetch/memory_cache.cc b/third_party/blink/renderer/platform/loader/fetch/memory_cache.cc
-index 71a8dcac91..8f3ca264e6 100644
+index dfc35c1719..a3aa63dc06 100644
 --- a/third_party/blink/renderer/platform/loader/fetch/memory_cache.cc
 +++ b/third_party/blink/renderer/platform/loader/fetch/memory_cache.cc
 @@ -328,7 +328,7 @@ void MemoryCache::RemoveInternal(ResourceMap* resource_map,
@@ -133,10 +133,10 @@ index de1fac4b6a..dc431f7095 100644
    // freshest version of objects that are currently being referenced by a Web
    // page). removeFragmentIdentifierIfNeeded() should be called for the url
 diff --git a/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.cc b/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.cc
-index 70867cf640..8c54158fb8 100644
+index 507ca7c0cc..a4c4382be0 100644
 --- a/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.cc
 +++ b/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.cc
-@@ -1030,7 +1030,8 @@ Resource* ResourceFetcher::CreateResourceForStaticData(
+@@ -1032,7 +1032,8 @@ Resource* ResourceFetcher::CreateResourceForStaticData(
  
    const String cache_identifier =
        GetCacheIdentifier(factory.GetType(), url,
@@ -146,7 +146,7 @@ index 70867cf640..8c54158fb8 100644
  
    // Most off-main-thread resource fetches use Resource::kRaw and don't reach
    // this point, but off-main-thread module fetches might.
-@@ -1507,7 +1508,8 @@ Resource* ResourceFetcher::RequestResource(FetchParameters& params,
+@@ -1509,7 +1510,8 @@ Resource* ResourceFetcher::RequestResource(FetchParameters& params,
      } else if (IsMainThread()) {
        const String cache_identifier = GetCacheIdentifier(
            resource_type, params.GetResourceRequest().Url(),
@@ -156,7 +156,7 @@ index 70867cf640..8c54158fb8 100644
  
        resource =
            MemoryCache::Get()->ResourceForURL(params.Url(), cache_identifier);
-@@ -1829,7 +1831,8 @@ Resource* ResourceFetcher::CreateResourceForLoading(
+@@ -1831,7 +1833,8 @@ Resource* ResourceFetcher::CreateResourceForLoading(
      const ResourceFactory& factory) {
    const String cache_identifier =
        GetCacheIdentifier(factory.GetType(), params.GetResourceRequest().Url(),
@@ -166,7 +166,7 @@ index 70867cf640..8c54158fb8 100644
    DCHECK(!IsMainThread() || params.IsStaleRevalidation() ||
           !MemoryCache::Get()->ResourceForURL(params.GetResourceRequest().Url(),
                                               cache_identifier));
-@@ -3079,11 +3082,47 @@ void ResourceFetcher::UpdateImagePrioritiesAndSpeculativeDecodes() {
+@@ -3091,11 +3094,47 @@ void ResourceFetcher::UpdateImagePrioritiesAndSpeculativeDecodes() {
  }
  
  String ResourceFetcher::GetCacheIdentifier(const KURL& url,
@@ -219,7 +219,7 @@ index 70867cf640..8c54158fb8 100644
    }
  
    // Requests that can be satisfied via `archive_` (i.e. MHTML) or
-@@ -3098,22 +3137,26 @@ String ResourceFetcher::GetCacheIdentifier(const KURL& url,
+@@ -3110,22 +3149,26 @@ String ResourceFetcher::GetCacheIdentifier(const KURL& url,
      return bundle->GetCacheIdentifier();
    }
  
@@ -253,10 +253,10 @@ index 70867cf640..8c54158fb8 100644
  
  std::optional<base::UnguessableToken>
 diff --git a/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h b/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h
-index 3de71eba12..f74971032d 100644
+index 34a931fa4f..f9b8f7f5d1 100644
 --- a/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h
 +++ b/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h
-@@ -326,10 +326,16 @@ class PLATFORM_EXPORT ResourceFetcher
+@@ -322,10 +322,16 @@ class PLATFORM_EXPORT ResourceFetcher
    // `url` is used for finding a matching WebBundle.
    // If `skip_service_worker` is true, the identifier won't be a ServiceWorker's
    // identifier to keep the cache separated.
@@ -276,10 +276,10 @@ index 3de71eba12..f74971032d 100644
    // If `url` exists as a resource in a subresource bundle in this frame,
    // returns its UnguessableToken; otherwise, returns std::nullopt.
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index cddf98b9fd..3ff76c5bb6 100644
+index 6fba8e39c0..6a61088fde 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -6468,6 +6468,10 @@
+@@ -6771,6 +6771,10 @@
        name: "SVGPathDataAPI",
        status: "experimental",
      },

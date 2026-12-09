@@ -10,12 +10,12 @@ License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
 FILE:Add-webRTC-site-settings.patch
 ---
  .../bromite_content_settings/webrtc.grdp      | 27 +++++++++++++++++++
- .../bromite_content_settings/webrtc.inc       | 22 +++++++++++++++
+ .../bromite_content_settings/webrtc.inc       | 24 +++++++++++++++++
  .../bromite_content_settings/WEBRTC.inc       |  1 +
  .../peer_connection_dependency_factory.cc     |  6 +++++
  .../peerconnection/rtc_rtp_receiver.cc        | 11 ++++++++
  .../modules/peerconnection/rtc_rtp_sender.cc  | 11 ++++++++
- 6 files changed, 78 insertions(+)
+ 6 files changed, 80 insertions(+)
  create mode 100644 components/browser_ui/strings/bromite_content_settings/webrtc.grdp
  create mode 100644 components/content_settings/core/browser/bromite_content_settings/webrtc.inc
  create mode 100644 components/content_settings/core/common/bromite_content_settings/WEBRTC.inc
@@ -55,11 +55,13 @@ index 0000000000..cf4fd02e99
 +</grit-part>
 diff --git a/components/content_settings/core/browser/bromite_content_settings/webrtc.inc b/components/content_settings/core/browser/bromite_content_settings/webrtc.inc
 new file mode 100644
-index 0000000000..03843792d8
+index 0000000000..bffdf4ea68
 --- /dev/null
 +++ b/components/content_settings/core/browser/bromite_content_settings/webrtc.inc
-@@ -0,0 +1,22 @@
-+  Register(ContentSettingsType::WEBRTC, "webrtc", CONTENT_SETTING_BLOCK,
+@@ -0,0 +1,24 @@
++  // Spatiand: allowed by default, as WebGL is (was BLOCK). The setting stays,
++  // and a site can be blocked by it.
++  Register(ContentSettingsType::WEBRTC, "webrtc", CONTENT_SETTING_ALLOW,
 +           WebsiteSettingsInfo::SYNCABLE,
 +           /*allowlisted_schemes=*/{},
 +           /*valid_settings=*/{CONTENT_SETTING_ALLOW,
@@ -113,7 +115,7 @@ index d99253b294..f1b045569b 100644
          // TODO(guoweis): specify the flag of disabling local candidate
          // collection when webrtc is updated.
 diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_rtp_receiver.cc b/third_party/blink/renderer/modules/peerconnection/rtc_rtp_receiver.cc
-index c8c39e3a49..360274b192 100644
+index 48b5aca781..49e1c76430 100644
 --- a/third_party/blink/renderer/modules/peerconnection/rtc_rtp_receiver.cc
 +++ b/third_party/blink/renderer/modules/peerconnection/rtc_rtp_receiver.cc
 @@ -25,6 +25,9 @@
@@ -142,7 +144,7 @@ index c8c39e3a49..360274b192 100644
    capabilities->setCodecs(HeapVector<Member<RTCRtpCodecCapability>>());
    capabilities->setHeaderExtensions(
 diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_rtp_sender.cc b/third_party/blink/renderer/modules/peerconnection/rtc_rtp_sender.cc
-index ecb6373164..c38c7d9f5d 100644
+index 461d678b21..b85693eead 100644
 --- a/third_party/blink/renderer/modules/peerconnection/rtc_rtp_sender.cc
 +++ b/third_party/blink/renderer/modules/peerconnection/rtc_rtp_sender.cc
 @@ -32,6 +32,9 @@
@@ -155,7 +157,7 @@ index ecb6373164..c38c7d9f5d 100644
  #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
  #include "third_party/blink/renderer/bindings/core/v8/script_value.h"
  #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_degradation_preference.h"
-@@ -1078,6 +1081,14 @@ RTCRtpCapabilities* RTCRtpSender::getCapabilities(ScriptState* state,
+@@ -1077,6 +1080,14 @@ RTCRtpCapabilities* RTCRtpSender::getCapabilities(ScriptState* state,
    if (kind != "audio" && kind != "video")
      return nullptr;
  

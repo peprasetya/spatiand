@@ -127,7 +127,7 @@ index a53c50b5ad..1c78dcd2a1 100644
      "//ui/webui",
    ]
 diff --git a/chrome/browser/ui/webui/crashes/crashes_ui.cc b/chrome/browser/ui/webui/crashes/crashes_ui.cc
-index ba95fabb35..a1d3495b84 100644
+index 95c5ea1100..9fab565464 100644
 --- a/chrome/browser/ui/webui/crashes/crashes_ui.cc
 +++ b/chrome/browser/ui/webui/crashes/crashes_ui.cc
 @@ -39,6 +39,20 @@

@@ -17,7 +17,8 @@ FILE:Move-navigation-bar-to-bottom.patch
 ---
  cc/base/features.cc                             |  8 ++++++++
  cc/base/features.h                              |  2 ++
- cc/input/browser_controls_offset_manager.cc     |  8 ++++++++
+ cc/input/browser_controls_offset_manager.cc     |  6 ++++++
+ ...browser_controls_offset_manager_interface.cc |  4 ++++
  cc/trees/layer_tree_host_impl.cc                |  3 ++-
  .../flags/android/chrome_feature_list.cc        |  2 ++
  chrome/browser/hub/internal/BUILD.gn            |  5 +++++
@@ -25,11 +26,11 @@ FILE:Move-navigation-bar-to-bottom.patch
  components/viz/common/features.cc               |  1 +
  .../Move-navigation-bar-to-bottom.inc           | 17 +++++++++++++++++
  .../blink/renderer/core/frame/viewport_data.cc  |  1 +
- 10 files changed, 47 insertions(+), 2 deletions(-)
+ 11 files changed, 49 insertions(+), 2 deletions(-)
  create mode 100644 cromite_flags/chrome/browser/about_flags_cc/Move-navigation-bar-to-bottom.inc
 
 diff --git a/cc/base/features.cc b/cc/base/features.cc
-index a492ce2cd5..3bbdef63aa 100644
+index 97f409dd72..09ad974a3a 100644
 --- a/cc/base/features.cc
 +++ b/cc/base/features.cc
 @@ -26,6 +26,14 @@ std::atomic<bool> s_is_eligible_for_throttle_main_frame_to_60hz = false;
@@ -48,7 +49,7 @@ index a492ce2cd5..3bbdef63aa 100644
  // OOPIF magnified by its embedder are allocated at the external page scale
  // factor, matching the raster (picture layer) resolution. Without this, such a
 diff --git a/cc/base/features.h b/cc/base/features.h
-index 2970a059b1..5af6e5b183 100644
+index 4310ca4e39..7d2a03299e 100644
 --- a/cc/base/features.h
 +++ b/cc/base/features.h
 @@ -15,6 +15,8 @@
@@ -59,12 +60,12 @@ index 2970a059b1..5af6e5b183 100644
 +CC_BASE_EXPORT BASE_DECLARE_FEATURE(kDisableToolbarSwipeUp);
  CC_BASE_EXPORT BASE_DECLARE_FEATURE(kSizeOopifEffectSurfacesAtExternalScale);
  
- // When enabled, the scheduler will allow deferring impl invalidation frames
+ // Optimizes removal of empty and orphan render passes by combining reference
 diff --git a/cc/input/browser_controls_offset_manager.cc b/cc/input/browser_controls_offset_manager.cc
-index 02c89c5ab8..d7af039ea5 100644
+index 3a76f3a7ad..d829e12034 100644
 --- a/cc/input/browser_controls_offset_manager.cc
 +++ b/cc/input/browser_controls_offset_manager.cc
-@@ -30,6 +30,7 @@
+@@ -29,6 +29,7 @@
  #include "ui/gfx/animation/tween.h"
  #include "ui/gfx/geometry/transform.h"
  #include "ui/gfx/geometry/vector2d_f.h"
@@ -72,16 +73,7 @@ index 02c89c5ab8..d7af039ea5 100644
  
  namespace cc {
  namespace {
-@@ -107,6 +108,8 @@ BrowserControlsOffsetManager::BrowserControlsOffsetManager(
- BrowserControlsOffsetManager::~BrowserControlsOffsetManager() = default;
- 
- float BrowserControlsOffsetManager::ControlsTopOffset() const {
-+  if (base::FeatureList::IsEnabled(::features::kMoveTopToolbarToBottom))
-+    return 0;
-   return ContentTopOffset() - TopControlsHeight();
- }
- 
-@@ -805,6 +808,11 @@ gfx::Vector2dF BrowserControlsOffsetManager::ScrollByPrecise(
+@@ -570,6 +571,11 @@ gfx::Vector2dF BrowserControlsOffsetManager::ScrollByPrecise(
    // content. If the top controls have no height, the content should scroll
    // immediately.
    gfx::Vector2dF applied_delta(0.0f, old_top_offset - ContentTopOffset());
@@ -93,11 +85,34 @@ index 02c89c5ab8..d7af039ea5 100644
    return pending_delta - applied_delta;
  }
  
+diff --git a/cc/input/browser_controls_offset_manager_interface.cc b/cc/input/browser_controls_offset_manager_interface.cc
+index c004c1ce86..127a736fd4 100644
+--- a/cc/input/browser_controls_offset_manager_interface.cc
++++ b/cc/input/browser_controls_offset_manager_interface.cc
+@@ -9,7 +9,9 @@
+ #include "base/check.h"
+ #include "base/trace_event/trace_event.h"
+ #include "base/types/optional_ref.h"
++#include "base/feature_list.h"
+ #include "build/build_config.h"
++#include "cc/base/features.h"
+ #include "cc/input/browser_controls_offset_manager_client.h"
+ #include "cc/input/browser_controls_offset_tag_modifications.h"
+ #include "cc/input/browser_controls_state.h"
+@@ -27,6 +29,8 @@ BrowserControlsOffsetManagerInterface::
+     ~BrowserControlsOffsetManagerInterface() = default;
+ 
+ float BrowserControlsOffsetManagerInterface::ControlsTopOffset() const {
++  if (base::FeatureList::IsEnabled(::features::kMoveTopToolbarToBottom))
++    return 0;
+   return ContentTopOffset() - TopControlsHeight();
+ }
+ 
 diff --git a/cc/trees/layer_tree_host_impl.cc b/cc/trees/layer_tree_host_impl.cc
-index dca627ad8c..9745ddea32 100644
+index 1b88721d6e..2ba3efd2f6 100644
 --- a/cc/trees/layer_tree_host_impl.cc
 +++ b/cc/trees/layer_tree_host_impl.cc
-@@ -2533,7 +2533,7 @@ viz::CompositorFrameMetadata LayerTreeHostImpl::MakeCompositorFrameMetadata(
+@@ -2707,7 +2707,7 @@ viz::CompositorFrameMetadata LayerTreeHostImpl::MakeCompositorFrameMetadata(
      metadata.top_controls_visible_height.emplace(visible_height);
    }
  
@@ -106,7 +121,7 @@ index dca627ad8c..9745ddea32 100644
    metadata.offset_tag_values =
        browser_controls_offset_manager_->GetOffsetTagValues();
  #endif
-@@ -5035,6 +5035,7 @@ bool LayerTreeHostImpl::AnimateBrowserControls(base::TimeTicks time) {
+@@ -5231,6 +5231,7 @@ bool LayerTreeHostImpl::AnimateBrowserControls(base::TimeTicks time) {
      return false;
    }
  
@@ -115,10 +130,10 @@ index dca627ad8c..9745ddea32 100644
    // being fixed while the browser controls animate.
    viewport().ScrollBy(scroll_delta,
 diff --git a/chrome/browser/flags/android/chrome_feature_list.cc b/chrome/browser/flags/android/chrome_feature_list.cc
-index 9369f80885..f72c48813e 100644
+index 5a49ae654e..1c1c9461f3 100644
 --- a/chrome/browser/flags/android/chrome_feature_list.cc
 +++ b/chrome/browser/flags/android/chrome_feature_list.cc
-@@ -163,6 +163,8 @@ const base::Feature* const kFeaturesExposedToJava[] = {
+@@ -164,6 +164,8 @@ const base::Feature* const kFeaturesExposedToJava[] = {
      &autofill::features::kAutofillSyncEwalletAccounts,
      &autofill::features::kResetNativePointerInCreditCardAuthDialog,
      &base::features::kBackgroundThreadPoolFieldTrial,
@@ -128,7 +143,7 @@ index 9369f80885..f72c48813e 100644
      &base::features::kShutdownPreNativeThreadPoolAfterStartup,
      &blink::features::kAndroidHandlePdfInIframe,
 diff --git a/chrome/browser/hub/internal/BUILD.gn b/chrome/browser/hub/internal/BUILD.gn
-index 2ec2d64c90..1afa71070e 100644
+index 931fd0b3ac..15172c18e9 100644
 --- a/chrome/browser/hub/internal/BUILD.gn
 +++ b/chrome/browser/hub/internal/BUILD.gn
 @@ -18,6 +18,7 @@ android_library("java") {
@@ -139,7 +154,7 @@ index 2ec2d64c90..1afa71070e 100644
      "android/java/src/org/chromium/chrome/browser/hub/ApplyButtonData.java",
      "android/java/src/org/chromium/chrome/browser/hub/BottomBarHubColorMixerAdapter.java",
      "android/java/src/org/chromium/chrome/browser/hub/EmptyHubBottomToolbarDelegate.java",
-@@ -113,6 +114,10 @@ android_library("java") {
+@@ -114,6 +115,10 @@ android_library("java") {
      "//ui/edge_to_edge:java",
      "//url:url_java",
    ]
@@ -151,10 +166,10 @@ index 2ec2d64c90..1afa71070e 100644
  
  android_resources("java_resources") {
 diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browser_prefs.cc
-index fb79b55608..8bb3b38db3 100644
+index 02323ac49d..4b53adbc9c 100644
 --- a/chrome/browser/prefs/browser_prefs.cc
 +++ b/chrome/browser/prefs/browser_prefs.cc
-@@ -2494,7 +2494,7 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
+@@ -2619,7 +2619,7 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
        prefs::kAppRatingPromptShown, false,
        user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
    registry->RegisterBooleanPref(prefs::kVirtualKeyboardResizesLayoutByDefault,
@@ -164,7 +179,7 @@ index fb79b55608..8bb3b38db3 100644
  
  #if BUILDFLAG(ENTERPRISE_DATA_CONTROLS)
 diff --git a/components/viz/common/features.cc b/components/viz/common/features.cc
-index 611df52d9b..16d6206504 100644
+index 9c7c8ee8fc..750aa6b591 100644
 --- a/components/viz/common/features.cc
 +++ b/components/viz/common/features.cc
 @@ -31,6 +31,7 @@

@@ -24,10 +24,10 @@ index b91658fc38..c80632a001 100644
  
  }  // namespace prefs
 diff --git a/components/feed/feed_feature_list.cc b/components/feed/feed_feature_list.cc
-index 1a91713c7e..719f4433a1 100644
+index 556a5f64cc..ba819f579c 100644
 --- a/components/feed/feed_feature_list.cc
 +++ b/components/feed/feed_feature_list.cc
-@@ -69,4 +69,7 @@ BASE_FEATURE(kFeedNullItemAnimatorOnScrollRestore,
+@@ -68,4 +68,7 @@ BASE_FEATURE(kFeedNullItemAnimatorOnScrollRestore,
  
  BASE_FEATURE_PARAM(base::TimeDelta, kFeedCloseRefreshDelay, &kInterestFeedV2,
                      "feed_close_refresh_delay", base::Minutes(30));

@@ -15,112 +15,33 @@ it was loaded again, while the browser's own UI went on. Each entering has a
 number now; a callback of an entering that is over does nothing. Found on the
 Mac in the room (2026-11-12); the code is every platform's.
 ---
- .../web_contents/web_contents_view_aura.cc     | 18 +++++++++++++++---
- .../web_contents/web_contents_view_aura.h      | 12 +++++++++++-
- 2 files changed, 26 insertions(+), 4 deletions(-)
+ content/browser/web_contents/web_contents_view_aura.cc | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
 
 diff --git a/content/browser/web_contents/web_contents_view_aura.cc b/content/browser/web_contents/web_contents_view_aura.cc
-index 6b65242330..92e00d7c66 100644
+index e4fbe0f670..382de7c2d7 100644
 --- a/content/browser/web_contents/web_contents_view_aura.cc
 +++ b/content/browser/web_contents/web_contents_view_aura.cc
-@@ -1507,10 +1507,16 @@ void WebContentsViewAura::OnMouseEvent(ui::MouseEvent* event) {
- // WebContentsViewAura, aura::client::DragDropDelegate implementation:
- 
- void WebContentsViewAura::DragEnteredCallback(
-+    uint64_t drag_enter_id,
-     DropMetadata drop_metadata,
+@@ -1543,8 +1543,11 @@ void WebContentsViewAura::DragEnteredCallback(
      std::unique_ptr<DropData> drop_data,
      base::WeakPtr<RenderWidgetHostViewBase> target,
      std::optional<gfx::PointF> transformed_pt) {
+-  if (base::FeatureList::IsEnabled(features::kAuraDragDropSessionId) &&
+-      drag_session_id != drag_session_id_) {
 +  // Spatiand: the drag left (or was dropped) before what it entered over was
-+  // found: nothing is in progress (see |drag_enter_id_|).
-+  if (drag_enter_id != drag_enter_id_) {
-+    return;
-+  }
-   drag_in_progress_ = true;
-   dropped_in_this_web_contents_ = false;
-   if (!target) {
-@@ -1588,7 +1594,8 @@ void WebContentsViewAura::OnDragEntered(const ui::DropTargetEvent& event) {
-       web_contents_->GetRenderViewHost()->GetWidget()->GetView(),
-       event.location_f(),
-       base::BindOnce(&WebContentsViewAura::DragEnteredCallback,
--                     weak_ptr_factory_.GetWeakPtr(), drop_metadata,
-+                     weak_ptr_factory_.GetWeakPtr(), ++drag_enter_id_,
-+                     drop_metadata,
-                      std::move(drop_data)));
- }
- 
-@@ -1638,7 +1645,8 @@ void WebContentsViewAura::DragUpdatedCallback(
-       current_rwh_for_drag_->DragTargetDragLeave(transformed_leave_point,
-                                                  screen_pt);
-     }
--    DragEnteredCallback(drop_metadata, std::move(drop_data), target,
-+    DragEnteredCallback(drag_enter_id_, drop_metadata, std::move(drop_data),
-+                        target,
-                         transformed_pt);
-   }
- 
-@@ -1695,6 +1703,7 @@ void WebContentsViewAura::OnDragExited() {
-     // Don't compute the results of exiting, but clean up the flag to avoid
-     // hanging the renderer process. See crbug.com/434130454.
-     drag_in_progress_ = false;
-+    ++drag_enter_id_;
++  // found: nothing is in progress. Upstream has the same test, on
++  // |drag_session_id_|, behind kAuraDragDropSessionId (off by default): here
++  // it is made whatever the feature says.
++  if (drag_session_id != drag_session_id_) {
      return;
    }
-   CompleteDragExit();
-@@ -1702,6 +1711,7 @@ void WebContentsViewAura::OnDragExited() {
- 
- void WebContentsViewAura::CompleteDragExit() {
+   drag_in_progress_ = true;
+@@ -1771,6 +1774,8 @@ void WebContentsViewAura::OnDropExit(uint64_t drag_session_id) {
+     return;
+   }
    drag_in_progress_ = false;
-+  ++drag_enter_id_;
- 
-   web_contents_->PreHandleDragExit();
- 
-@@ -1724,6 +1734,7 @@ void WebContentsViewAura::CompleteDragExit() {
- 
- void WebContentsViewAura::OnDropExit() {
-   drag_in_progress_ = false;
-+  ++drag_enter_id_;
++  // Spatiand: a drop ends the entering too (see DragEnteredCallback).
++  ++drag_session_id_;
    auto end_drag_runner = std::move(end_drag_runner_);
  }
  
-@@ -1803,7 +1814,8 @@ void WebContentsViewAura::PerformDropCallback(
- 
-     std::unique_ptr<DropData> drop_data = std::make_unique<DropData>();
-     PrepareDropData(drop_data.get(), *data.get());
--    DragEnteredCallback(drop_metadata, std::move(drop_data), target,
-+    DragEnteredCallback(drag_enter_id_, drop_metadata, std::move(drop_data),
-+                        target,
-                         transformed_pt);
-   }
- 
-diff --git a/content/browser/web_contents/web_contents_view_aura.h b/content/browser/web_contents/web_contents_view_aura.h
-index f9000188dd..7c8102878e 100644
---- a/content/browser/web_contents/web_contents_view_aura.h
-+++ b/content/browser/web_contents/web_contents_view_aura.h
-@@ -340,7 +340,8 @@ class CONTENT_EXPORT WebContentsViewAura
-   aura::client::DragDropDelegate::DropCallback GetDropCallback(
-       const ui::DropTargetEvent& event) override;
- 
--  void DragEnteredCallback(DropMetadata flags,
-+  void DragEnteredCallback(uint64_t drag_enter_id,
-+                           DropMetadata flags,
-                            std::unique_ptr<DropData> drop_data,
-                            base::WeakPtr<RenderWidgetHostViewBase> target,
-                            std::optional<gfx::PointF> transformed_pt);
-@@ -452,6 +453,15 @@ class CONTENT_EXPORT WebContentsViewAura
-   // drop happens or drag exits.
-   bool drag_in_progress_;
- 
-+  // Spatiand: which entering of a drag this is. What is under the pointer is
-+  // found asynchronously (another site's frame under it has to be asked), so
-+  // DragEnteredCallback can run after the drag has left or been dropped again:
-+  // it then set |drag_in_progress_| for a drag that was over, and the end of
-+  // the next drag begun in this page (EndDrag) waited for an exit that never
-+  // came -- the page heard no pointer until it was loaded again. A callback
-+  // whose number is not this one is of an entering that is over.
-+  uint64_t drag_enter_id_ = 0;
-+
-   // Used to determine which enum value to fire for the "Event.DragDrop.Surface"
-   // histogram.
-   bool dropped_in_this_web_contents_ = false;

@@ -42,10 +42,10 @@ FILE:Add-cromite-test-support.patch
  create mode 100644 cromite_flags/content/public/common/content_features_h/Enable-test-support.inc
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 077323eaa2..7e71c565dc 100644
+index aa717d5dd2..848f437ef1 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1059,6 +1059,11 @@ source_set("core") {
+@@ -1056,6 +1056,11 @@ source_set("core") {
      defines += [ "USE_OFFICIAL_ENTERPRISE_CONNECTORS_API_KEYS=1" ]
    }
  
@@ -58,7 +58,7 @@ index 077323eaa2..7e71c565dc 100644
      ":active_use_util",
      ":after_startup_task_utils",
 diff --git a/chrome/browser/chrome_content_browser_client_receiver_bindings.cc b/chrome/browser/chrome_content_browser_client_receiver_bindings.cc
-index 180db63d39..bf2a4098fa 100644
+index 98945faff3..c0658c2f16 100644
 --- a/chrome/browser/chrome_content_browser_client_receiver_bindings.cc
 +++ b/chrome/browser/chrome_content_browser_client_receiver_bindings.cc
 @@ -11,6 +11,7 @@
@@ -69,7 +69,7 @@ index 180db63d39..bf2a4098fa 100644
  #include "chrome/browser/chrome_browser_interface_binders_webui.h"
  #include "chrome/browser/chrome_content_browser_client.h"
  #include "chrome/browser/chrome_content_browser_client_parts.h"
-@@ -572,6 +573,15 @@ void ChromeContentBrowserClient::
+@@ -524,6 +525,15 @@ void ChromeContentBrowserClient::
          },
          &render_frame_host));
    }
@@ -226,10 +226,10 @@ index 0000000000..121e3c4a85
 +
 +#endif  // CHROME_BROWSER_CROMITE_PRIVATE_API_HOST_H_
 diff --git a/chrome/browser/ui/startup/bad_flags_prompt.cc b/chrome/browser/ui/startup/bad_flags_prompt.cc
-index 5f63f91577..969700a720 100644
+index a175b2712a..aedc551aaa 100644
 --- a/chrome/browser/ui/startup/bad_flags_prompt.cc
 +++ b/chrome/browser/ui/startup/bad_flags_prompt.cc
-@@ -236,6 +236,7 @@ static const std::variant<const base::Feature*, const char*>
+@@ -238,6 +238,7 @@ static const std::variant<const base::Feature*, const char*>
  
  #if BUILDFLAG(IS_ANDROID)
          &chrome::android::kCommandLineOnNonRooted,
@@ -238,10 +238,10 @@ index 5f63f91577..969700a720 100644
  
          // This flag disables security for the Page Embedded Permission Control,
 diff --git a/chrome/common/BUILD.gn b/chrome/common/BUILD.gn
-index f4849233f9..a25aed4959 100644
+index fb2a8539be..a4a211e64d 100644
 --- a/chrome/common/BUILD.gn
 +++ b/chrome/common/BUILD.gn
-@@ -677,6 +677,7 @@ mojom("mojo_bindings") {
+@@ -678,6 +678,7 @@ mojom("mojo_bindings") {
      "actor.mojom",
      "chrome_render_frame.mojom",
      "google_accounts_private_api_extension.mojom",
@@ -263,7 +263,7 @@ index 0000000000..fecfdbd67b
 +  SetEnableLogConsole(bool enabled);
 +};
 diff --git a/chrome/renderer/BUILD.gn b/chrome/renderer/BUILD.gn
-index f63d6d2a47..c6d478ab7d 100644
+index ed88db8222..bd15782c82 100644
 --- a/chrome/renderer/BUILD.gn
 +++ b/chrome/renderer/BUILD.gn
 @@ -77,6 +77,8 @@ static_library("renderer") {
@@ -276,7 +276,7 @@ index f63d6d2a47..c6d478ab7d 100644
      "google_accounts_private_api_extension.h",
      "google_accounts_private_api_util.cc",
 diff --git a/chrome/renderer/chrome_content_renderer_client.cc b/chrome/renderer/chrome_content_renderer_client.cc
-index 48bec270b3..d1ed2368dc 100644
+index eed1cdfcb9..b9367b1e59 100644
 --- a/chrome/renderer/chrome_content_renderer_client.cc
 +++ b/chrome/renderer/chrome_content_renderer_client.cc
 @@ -58,6 +58,7 @@
@@ -287,7 +287,7 @@ index 48bec270b3..d1ed2368dc 100644
  #include "chrome/renderer/google_accounts_private_api_extension.h"
  #include "chrome/renderer/loadtimes_bindings.h"
  #include "chrome/renderer/media/flash_embed_rewrite.h"
-@@ -720,6 +721,7 @@ void ChromeContentRendererClient::RenderFrameCreated(
+@@ -721,6 +722,7 @@ void ChromeContentRendererClient::RenderFrameCreated(
    }
  #endif
    GoogleAccountsPrivateApiExtension::Create(render_frame);
@@ -576,10 +576,10 @@ index 0000000000..a0d3d86ffc
 +
 +#endif  // CHROME_RENDERER_CROMITE_PRIVATE_API_EXTENSION_H_
 diff --git a/components/component_updater/component_updater_service.h b/components/component_updater/component_updater_service.h
-index 45fd0dffb5..1a50c932e3 100644
+index f040cfa4b1..4fec52b164 100644
 --- a/components/component_updater/component_updater_service.h
 +++ b/components/component_updater/component_updater_service.h
-@@ -254,6 +254,7 @@ class OnDemandUpdater {
+@@ -262,6 +262,7 @@ class OnDemandUpdater {
    // the update will be applied. The caller can subscribe to component update
    // service notifications and provide an optional callback to get the result
    // of the call. The function does not implement any cooldown interval.
@@ -588,18 +588,18 @@ index 45fd0dffb5..1a50c932e3 100644
                                Priority priority,
                                Callback callback) = 0;
 diff --git a/content/browser/devtools/devtools_http_handler.cc b/content/browser/devtools/devtools_http_handler.cc
-index fab13300e5..7aaa98f274 100644
+index 4cb4ec6ea2..97599383af 100644
 --- a/content/browser/devtools/devtools_http_handler.cc
 +++ b/content/browser/devtools/devtools_http_handler.cc
-@@ -16,6 +16,7 @@
- #include "base/command_line.h"
+@@ -17,6 +17,7 @@
  #include "base/compiler_specific.h"
  #include "base/files/file_util.h"
+ #include "base/files/important_file_writer.h"
 +#include "base/feature_list.h"
  #include "base/functional/bind.h"
  #include "base/functional/callback_helpers.h"
  #include "base/json/json_writer.h"
-@@ -47,6 +48,7 @@
+@@ -48,6 +49,7 @@
  #include "content/public/browser/devtools_socket_factory.h"
  #include "content/public/common/content_client.h"
  #include "content/public/common/content_constants.h"
@@ -607,7 +607,7 @@ index fab13300e5..7aaa98f274 100644
  #include "content/public/common/content_switches.h"
  #include "content/public/common/url_constants.h"
  #include "net/base/io_buffer.h"
-@@ -625,9 +627,12 @@ void DevToolsHttpHandler::OnJsonRequest(
+@@ -638,9 +640,12 @@ void DevToolsHttpHandler::OnJsonRequest(
  
    if (command == "version") {
      base::DictValue version;
@@ -665,10 +665,10 @@ index 465d4161b2..b8d3665bb8 100644
  }  // namespace content
  
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index 396665ae4d..c15bc79223 100644
+index c82c47cc28..32403be5a8 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
-@@ -344,6 +344,8 @@
+@@ -349,6 +349,8 @@
  #include "url/origin.h"
  #include "url/url_constants.h"
  
@@ -677,7 +677,7 @@ index 396665ae4d..c15bc79223 100644
  #if BUILDFLAG(IS_ANDROID)
  #include "base/android/scoped_service_binding_batch.h"
  #include "content/browser/accessibility/browser_accessibility_manager_android.h"
-@@ -5163,7 +5165,8 @@ void RenderFrameHostImpl::DidAddMessageToConsole(
+@@ -5447,7 +5449,8 @@ void RenderFrameHostImpl::DidAddMessageToConsole(
    if (delegate_->DidAddMessageToConsole(this, log_level, message, line_no,
                                          updated_source_id,
                                          untrusted_stack_trace)) {
@@ -687,7 +687,7 @@ index 396665ae4d..c15bc79223 100644
    }
  
    // Pass through log severity only on builtin components pages to limit console
-@@ -5180,8 +5183,14 @@ void RenderFrameHostImpl::DidAddMessageToConsole(
+@@ -5464,8 +5467,14 @@ void RenderFrameHostImpl::DidAddMessageToConsole(
    const bool is_off_the_record =
        GetSiteInstance()->GetBrowserContext()->IsOffTheRecord();
  

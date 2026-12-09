@@ -12,10 +12,10 @@ FILE:Disable-safety-check.patch
  create mode 100644 cromite_flags/chrome/common/chrome_features_cc/Disable-safety-check.inc
 
 diff --git a/chrome/browser/resources/settings/privacy_page/privacy_page_index.ts b/chrome/browser/resources/settings/privacy_page/privacy_page_index.ts
-index bf4eaeb236..4bb2e2e950 100644
+index 483b6a272f..6f32888aed 100644
 --- a/chrome/browser/resources/settings/privacy_page/privacy_page_index.ts
 +++ b/chrome/browser/resources/settings/privacy_page/privacy_page_index.ts
-@@ -218,7 +218,7 @@ export class SettingsPrivacyPageIndexElement extends
+@@ -226,7 +226,7 @@ export class SettingsPrivacyPageIndexElement extends
      }
  
      if (this.showPage_(this.pageVisibility_.safetyHub)) {

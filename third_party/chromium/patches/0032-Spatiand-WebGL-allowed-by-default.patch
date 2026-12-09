@@ -9,8 +9,8 @@ chrome://gpu shows it hardware accelerated; upstream Chromium allows it. The per
 stays, to block it where wanted, and Cromite's other half of the patch (no device information in
 a context creation error) is kept.
 ---
-  .../content_settings/core/browser/bromite_content_settings/webgl.inc    | 2 +-
-  1 file changed, 1 insertion(+), 1 deletion(-)
+ .../core/browser/bromite_content_settings/webgl.inc             | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/components/content_settings/core/browser/bromite_content_settings/webgl.inc b/components/content_settings/core/browser/bromite_content_settings/webgl.inc
 index 32fbb90980..8750d12c5d 100644

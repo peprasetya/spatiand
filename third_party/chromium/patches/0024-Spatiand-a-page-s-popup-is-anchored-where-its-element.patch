@@ -15,7 +15,7 @@ window. Found on the Mac (2026-11-11), seen on the Beam Pro (2026-11-09).
  1 file changed, 23 insertions(+), 1 deletion(-)
 
 diff --git a/third_party/blink/renderer/core/exported/web_page_popup_impl.cc b/third_party/blink/renderer/core/exported/web_page_popup_impl.cc
-index 6d9edd6ef1..632497d882 100644
+index bc80a7ce50..2fed659fe9 100644
 --- a/third_party/blink/renderer/core/exported/web_page_popup_impl.cc
 +++ b/third_party/blink/renderer/core/exported/web_page_popup_impl.cc
 @@ -29,6 +29,8 @@
@@ -27,7 +27,7 @@ index 6d9edd6ef1..632497d882 100644
  #include <memory>
  
  #include "base/functional/callback_helpers.h"
-@@ -988,8 +990,28 @@ gfx::Rect WebPagePopupImpl::GetAnchorRectInScreen() const {
+@@ -1071,8 +1073,28 @@ gfx::Rect WebPagePopupImpl::GetAnchorRectInScreen() const {
    LocalFrameView* view = popup_client_->OwnerElement().GetDocument().View();
    DCHECK(view);
  

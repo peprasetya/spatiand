@@ -1,0 +1,49 @@
+The GPU sandbox's broker lets a directory opened with a slash at the end of its name through, the
+slash taken off by its client for an O_DIRECTORY open, where both name the same folder; only on
+Android's libc (__TERMUX__). Qualcomm's Vulkan driver asks for the gralloc mapper in every
+instance, and Android's HIDL finds a passthrough HAL by opening its folders as "/odm/lib64/hw/",
+"/vendor/lib64/hw/", which the broker refused for the slash though /odm/ and /vendor/ are allowed
+(its fallback, gralloc0's hw_get_module, needs realpath, which the sandbox refuses too): Dawn's
+vkCreateInstance in the GPU process failed every time (VK_ERROR_INITIALIZATION_FAILED), ANGLE's
+working only as it is made before the sandbox. With it chrome://gpu lists Dawn's Vulkan adapter
+(Adreno 710), the GPU process still sandboxed (2026-12-09).
+
+diff --git a/sandbox/linux/syscall_broker/broker_client.cc b/sandbox/linux/syscall_broker/broker_client.cc
+index 1e33e31407..57fb4aa83d 100644
+--- a/sandbox/linux/syscall_broker/broker_client.cc
++++ b/sandbox/linux/syscall_broker/broker_client.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <errno.h>
+ #include <fcntl.h>
++#include <limits.h>
+ #include <stddef.h>
+ #include <stdint.h>
+ #include <string.h>
+@@ -66,6 +67,26 @@ int BrokerClient::Open(const char* pathname, int flags) const {
+   if (!pathname)
+     return -EFAULT;
+ 
++#if defined(__TERMUX__)
++  // Spatiand: a directory asked for with a slash at its end ("/vendor/lib64/hw/") is that
++  // directory without it; the broker's paths may not end in one. Android's HIDL looks for a
++  // passthrough HAL by listing its folders so (the gralloc mapper, which Qualcomm's Vulkan driver
++  // asks for in every vkCreateInstance: without it no VkInstance after the sandbox, and no WebGPU).
++  // Only for O_DIRECTORY, where the two names open the same thing.
++  char trimmed[PATH_MAX];
++  if (flags & O_DIRECTORY) {
++    size_t len = strlen(pathname);
++    if (len > 1 && len < sizeof(trimmed) && UNSAFE_TODO(pathname[len - 1]) == '/') {
++      while (len > 1 && UNSAFE_TODO(pathname[len - 1]) == '/') {
++        len--;
++      }
++      UNSAFE_TODO(memcpy(trimmed, pathname, len));
++      UNSAFE_TODO(trimmed[len]) = '\0';
++      pathname = trimmed;
++    }
++  }
++#endif
++
+   if (fast_check_in_client_ &&
+       !CommandOpenIsSafe(policy_->allowed_command_set,
+                          *policy_->file_permissions, pathname, flags)

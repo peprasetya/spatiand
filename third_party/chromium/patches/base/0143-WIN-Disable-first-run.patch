@@ -9,10 +9,10 @@ FILE:WIN-Disable-first-run.patch
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/chrome/browser/ui/startup/first_run_service.cc b/chrome/browser/ui/startup/first_run_service.cc
-index 7e1709c674..617ad494d7 100644
+index 0ab672afcd..df5160aa80 100644
 --- a/chrome/browser/ui/startup/first_run_service.cc
 +++ b/chrome/browser/ui/startup/first_run_service.cc
-@@ -80,7 +80,7 @@ bool IsFirstRunMarkedFinishedInPrefs() {
+@@ -82,7 +82,7 @@ bool IsFirstRunMarkedFinishedInPrefs() {
  
  // static
  void FirstRunService::RegisterLocalStatePrefs(PrefRegistrySimple* registry) {

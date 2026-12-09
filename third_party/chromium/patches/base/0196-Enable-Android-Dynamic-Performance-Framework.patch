@@ -13,7 +13,7 @@ FILE:Enable-Android-Dynamic-Performance-Framework.patch
  4 files changed, 12 insertions(+), 8 deletions(-)
 
 diff --git a/chrome/version.gni b/chrome/version.gni
-index 934e5d9ea8..6749d7962d 100644
+index e058a1b0d0..c9dd3f32b1 100644
 --- a/chrome/version.gni
 +++ b/chrome/version.gni
 @@ -87,7 +87,7 @@ if (target_os == "android") {
@@ -46,7 +46,7 @@ index 934e5d9ea8..6749d7962d 100644
  
  if (is_android && current_toolchain == default_toolchain) {
 diff --git a/components/viz/common/features.cc b/components/viz/common/features.cc
-index 16d6206504..e424e6dba5 100644
+index 750aa6b591..f85a541bcd 100644
 --- a/components/viz/common/features.cc
 +++ b/components/viz/common/features.cc
 @@ -251,6 +251,7 @@ BASE_FEATURE(kEnableADPFRendererMain, base::FEATURE_ENABLED_BY_DEFAULT);
@@ -57,7 +57,7 @@ index 16d6206504..e424e6dba5 100644
  BASE_FEATURE(kEnableADPFSeparateRendererMainSession,
               base::FEATURE_DISABLED_BY_DEFAULT);
  
-@@ -576,6 +577,7 @@ bool ShouldRemoveRedirectionBitmap() {
+@@ -592,6 +593,7 @@ bool ShouldRemoveRedirectionBitmap() {
  #if BUILDFLAG(IS_ANDROID)
  bool ShouldUseAdpfForSoc(std::string_view soc_allowlist,
                           std::string_view soc) {

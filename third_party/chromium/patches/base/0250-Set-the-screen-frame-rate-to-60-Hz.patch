@@ -30,10 +30,10 @@ FILE:Set-the-screen-frame-rate-to-60-Hz.patch
  create mode 100644 cromite_flags/chrome/browser/about_flags_cc/Set-the-screen-frame-rate-to-60-Hz.inc
 
 diff --git a/cc/base/features.cc b/cc/base/features.cc
-index 3bbdef63aa..f535f6df22 100644
+index 09ad974a3a..725afc6d8c 100644
 --- a/cc/base/features.cc
 +++ b/cc/base/features.cc
-@@ -154,6 +154,7 @@ BASE_FEATURE(kInitImageDecodeLastUseTime, base::FEATURE_ENABLED_BY_DEFAULT);
+@@ -170,6 +170,7 @@ BASE_FEATURE(kInitImageDecodeLastUseTime, base::FEATURE_ENABLED_BY_DEFAULT);
  
  BASE_FEATURE(kThrottleRepeatedNoDamageFrames,
               base::FEATURE_DISABLED_BY_DEFAULT);
@@ -41,7 +41,7 @@ index 3bbdef63aa..f535f6df22 100644
  
  BASE_FEATURE_PARAM(int,
                     kThrottleRepeatedNoDamageFramesThreshold1,
-@@ -180,13 +181,7 @@ BASE_FEATURE_PARAM(int,
+@@ -196,13 +197,7 @@ BASE_FEATURE_PARAM(int,
                     2);
  
  // Enabled on Android, after a field trial showed improvements.
@@ -54,10 +54,10 @@ index 3bbdef63aa..f535f6df22 100644
 -);
 +CROMITE_FEATURE(kThrottleMainFrameTo60Hz, "ThrottleMainFrameTo60Hz", base::FEATURE_ENABLED_BY_DEFAULT);
  
- #if BUILDFLAG(IS_ANDROID)
- BASE_FEATURE(kThrottleMainFrameTo60HzWebView,
+ BASE_FEATURE(kThrottleOffscreenCanvasTo60Hz, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
 diff --git a/cc/scheduler/scheduler_state_machine.cc b/cc/scheduler/scheduler_state_machine.cc
-index 96dfe9dd45..e052d06575 100644
+index 0484f4c28f..a049de35f3 100644
 --- a/cc/scheduler/scheduler_state_machine.cc
 +++ b/cc/scheduler/scheduler_state_machine.cc
 @@ -37,11 +37,7 @@ constexpr float kFrameThrottlingSlackFactor = 0.9;
@@ -73,16 +73,16 @@ index 96dfe9dd45..e052d06575 100644
  #else
    return true;
  #endif
-@@ -1483,6 +1479,8 @@ void SchedulerStateMachine::FrameIntervalUpdated(
+@@ -1466,6 +1462,8 @@ base::TimeDelta SchedulerStateMachine::GetMainFrameThrottledInterval(
    //
    // Apply some slack, so that if for some reason the interval is a bit larger
    // than 8.33333333333333ms, then we catch it still.
 +#if !BUILDFLAG(IS_ANDROID)
 +#endif
    bool fast_vsync_interval =
+       frame_interval.is_positive() &&
        frame_interval < base::Hertz(120) * (1 / kFrameThrottlingSlackFactor);
-   if (fast_vsync_interval && IsEligibleToThrottleMainFrameRate()) {
-@@ -1822,6 +1820,11 @@ void SchedulerStateMachine::UpdateConsecutiveNoDamageThrottlingInterval() {
+@@ -1826,6 +1824,11 @@ void SchedulerStateMachine::UpdateConsecutiveNoDamageThrottlingInterval() {
      return;
    }
  
@@ -94,7 +94,7 @@ index 96dfe9dd45..e052d06575 100644
    if (DisableThrottlingDueToHighFramerateRequests()) {
      consecutive_no_damage_main_frames_ = 0;
      main_frame_consecutive_no_damage_throttled_interval_ = base::TimeDelta();
-@@ -1853,6 +1856,13 @@ bool SchedulerStateMachine::DisableThrottlingDueToHighFramerateRequests()
+@@ -1857,6 +1860,13 @@ bool SchedulerStateMachine::DisableThrottlingDueToHighFramerateRequests()
  }
  
  base::TimeDelta SchedulerStateMachine::MainFrameThrottledInterval() const {
@@ -109,10 +109,10 @@ index 96dfe9dd45..e052d06575 100644
      return base::TimeDelta();
    } else {
 diff --git a/chrome/browser/about_flags.cc b/chrome/browser/about_flags.cc
-index acc36add26..904b2bbe50 100644
+index 9c21b9b8bc..4b88d35156 100644
 --- a/chrome/browser/about_flags.cc
 +++ b/chrome/browser/about_flags.cc
-@@ -11344,9 +11344,9 @@ const FeatureEntry kFeatureEntries[] = {
+@@ -11367,9 +11367,9 @@ const FeatureEntry kFeatureEntries[] = {
       FEATURE_VALUE_TYPE(::features::kBlockRootWindowAccessibleNameChangeEvent)},
  #endif  // BUILDFLAG(IS_MAC)
  
@@ -126,10 +126,10 @@ index acc36add26..904b2bbe50 100644
       flag_descriptions::kThrottleRepeatedNoDamageFramesName,
       flag_descriptions::kThrottleRepeatedNoDamageFramesDescription, kOsAll,
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index e819bcd2dc..eebb28fc85 100644
+index d76a047512..109731c12c 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -56,6 +56,7 @@
+@@ -59,6 +59,7 @@
  #include "build/branding_buildflags.h"
  #include "build/build_config.h"
  #include "build/config/chromebox_for_meetings/buildflags.h"  // PLATFORM_CFM
@@ -137,15 +137,15 @@ index e819bcd2dc..eebb28fc85 100644
  #include "chrome/browser/accessibility/caption_settings_dialog.h"
  #include "chrome/browser/accessibility/page_colors_controller.h"
  #include "chrome/browser/actor/actor_commit_deferring_condition.h"
-@@ -350,6 +351,7 @@
- #include "components/variations/variations_associated_data.h"
- #include "components/variations/variations_switches.h"
+@@ -358,6 +359,7 @@
  #include "components/version_info/version_info.h"
+ #include "components/web_distiller/core/url_constants.h"
+ #include "components/web_distiller/core/web_distiller_switches.h"
 +#include "components/viz/common/switches.h"
  #include "components/webapps/common/web_app_id.h"
  #include "components/webui/chrome_urls/pref_names.h"
  #include "content/public/browser/browser_accessibility_state.h"
-@@ -3140,6 +3142,15 @@ void ChromeContentBrowserClient::AppendExtraCommandLineSwitches(
+@@ -3152,6 +3154,15 @@ void ChromeContentBrowserClient::AppendExtraCommandLineSwitches(
    command_line->AppendSwitchASCII(ash::switches::kHomedir, homedir.value());
  #endif
  
@@ -162,7 +162,7 @@ index e819bcd2dc..eebb28fc85 100644
      content::RenderProcessHost* process =
          content::RenderProcessHost::FromID(child_process_id);
 diff --git a/components/viz/common/features.cc b/components/viz/common/features.cc
-index e424e6dba5..a8392e3208 100644
+index f85a541bcd..b6504ac493 100644
 --- a/components/viz/common/features.cc
 +++ b/components/viz/common/features.cc
 @@ -22,6 +22,7 @@
@@ -173,7 +173,7 @@ index e424e6dba5..a8392e3208 100644
  
  
  #if BUILDFLAG(IS_WIN)
-@@ -504,6 +505,8 @@ int MaxOverlaysConsidered() {
+@@ -520,6 +521,8 @@ int MaxOverlaysConsidered() {
  }
  
  bool ShouldOnBeginFrameThrottleVideo() {
@@ -247,7 +247,7 @@ index 19b7132b9f..b24c660f56 100644
  
      DCHECK_GT(next_tick_time_, now);
 diff --git a/components/viz/service/display/display.cc b/components/viz/service/display/display.cc
-index 57fee59c6d..30a052fa24 100644
+index 7302ec325e..08edf2d00c 100644
 --- a/components/viz/service/display/display.cc
 +++ b/components/viz/service/display/display.cc
 @@ -34,6 +34,7 @@
@@ -283,7 +283,7 @@ index 57fee59c6d..30a052fa24 100644
    }
    // Can be nullptr in unittests.
 diff --git a/components/viz/service/frame_sinks/external_begin_frame_source_android.cc b/components/viz/service/frame_sinks/external_begin_frame_source_android.cc
-index 472fc19016..58ec019c1f 100644
+index f015b20839..699ba85973 100644
 --- a/components/viz/service/frame_sinks/external_begin_frame_source_android.cc
 +++ b/components/viz/service/frame_sinks/external_begin_frame_source_android.cc
 @@ -25,6 +25,7 @@
@@ -294,7 +294,7 @@ index 472fc19016..58ec019c1f 100644
  
  // Must come after all headers that specialize FromJniType() / ToJniType().
  #include "components/viz/service/service_jni_headers/ExternalBeginFrameSourceAndroid_jni.h"
-@@ -356,6 +357,10 @@ ExternalBeginFrameSourceAndroid::ExternalBeginFrameSourceAndroid(
+@@ -355,6 +356,10 @@ ExternalBeginFrameSourceAndroid::ExternalBeginFrameSourceAndroid(
      float refresh_rate,
      bool requires_align_with_java)
      : ExternalBeginFrameSource(this, restart_id) {
@@ -305,7 +305,7 @@ index 472fc19016..58ec019c1f 100644
    // Android WebView requires begin frame to be inside the "animate" stage of
    // input-animate-draw stages of the java Choreographer, which requires using
    // java Choreographer.
-@@ -391,6 +396,14 @@ void ExternalBeginFrameSourceAndroid::OnVSyncImpl(
+@@ -390,6 +395,14 @@ void ExternalBeginFrameSourceAndroid::OnVSyncImpl(
    DCHECK_EQ(base::TimeTicks::GetClock(),
              base::TimeTicks::Clock::LINUX_CLOCK_MONOTONIC);
    base::TimeTicks frame_time = ToTimeTicks(time_nanos);
@@ -321,7 +321,7 @@ index 472fc19016..58ec019c1f 100644
    // really pick a deadline from `possible_deadlines`. However some code
    // still assume the deadline is a multiple of interval from frame time.
 diff --git a/components/viz/service/frame_sinks/external_begin_frame_source_android.h b/components/viz/service/frame_sinks/external_begin_frame_source_android.h
-index cfb17ab878..eb13cb88ec 100644
+index 78d230c010..727de3d148 100644
 --- a/components/viz/service/frame_sinks/external_begin_frame_source_android.h
 +++ b/components/viz/service/frame_sinks/external_begin_frame_source_android.h
 @@ -55,6 +55,8 @@ class VIZ_SERVICE_EXPORT ExternalBeginFrameSourceAndroid
@@ -334,18 +334,18 @@ index cfb17ab878..eb13cb88ec 100644
  
  }  // namespace viz
 diff --git a/components/viz/service/frame_sinks/root_compositor_frame_sink_impl.cc b/components/viz/service/frame_sinks/root_compositor_frame_sink_impl.cc
-index a7b0672402..d1410894d3 100644
+index 690de85b80..b883643599 100644
 --- a/components/viz/service/frame_sinks/root_compositor_frame_sink_impl.cc
 +++ b/components/viz/service/frame_sinks/root_compositor_frame_sink_impl.cc
-@@ -21,6 +21,7 @@
- #include "base/time/time.h"
+@@ -22,6 +22,7 @@
+ #include "base/trace_event/trace_event.h"
  #include "base/tracing/protos/chrome_track_event.pbzero.h"
  #include "build/build_config.h"
 +#include "cc/base/features.h"
  #include "components/viz/common/features.h"
  #include "components/viz/common/frame_sinks/begin_frame_source.h"
  #include "components/viz/service/display/display.h"
-@@ -809,7 +810,10 @@ void RootCompositorFrameSinkImpl::FrameIntervalDeciderResultCallback(
+@@ -859,7 +860,10 @@ void RootCompositorFrameSinkImpl::FrameIntervalDeciderResultCallback(
            result);
    interval = interval_and_compat.first;
    gfx::SurfaceControlFrameRateCompatibility compat = interval_and_compat.second;
@@ -357,7 +357,7 @@ index a7b0672402..d1410894d3 100644
    if (decided_display_interval_ == interval &&
        decided_display_frame_rate_compat_ == compat) {
      return;
-@@ -831,7 +835,9 @@ void RootCompositorFrameSinkImpl::FrameIntervalDeciderResultCallback(
+@@ -881,7 +885,9 @@ void RootCompositorFrameSinkImpl::FrameIntervalDeciderResultCallback(
              return interval.interval;
            }),
        result);
@@ -411,10 +411,10 @@ index 47b9d05e8b..cd6bb8e49f 100644
    }
    UpdateTime(new_time);
 diff --git a/third_party/blink/renderer/core/view_transition/view_transition.cc b/third_party/blink/renderer/core/view_transition/view_transition.cc
-index 4a32925a98..ef89b69376 100644
+index bafbd9bb21..92a982410e 100644
 --- a/third_party/blink/renderer/core/view_transition/view_transition.cc
 +++ b/third_party/blink/renderer/core/view_transition/view_transition.cc
-@@ -1311,7 +1311,9 @@ void ViewTransition::WillCommitCompositorFrame() {
+@@ -1319,7 +1319,9 @@ void ViewTransition::WillSnapshotCommitState() {
    // There should only be 1 commit when we're in the capturing phase and
    // rendering is paused immediately after it finishes.
    if (state_ == State::kCapturing) {

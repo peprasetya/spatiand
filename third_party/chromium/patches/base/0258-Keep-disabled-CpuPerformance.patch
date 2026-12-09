@@ -13,10 +13,10 @@ FILE:Keep-disabled-CpuPerformance.patch
  1 file changed, 12 insertions(+), 9 deletions(-)
 
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index f95fcf49a7..13cdf7750a 100644
+index 4ae50059b3..d5f2c756b9 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -458,11 +458,13 @@
+@@ -472,11 +472,13 @@
      },
      {
        name: "AIPromptAPI",
@@ -32,7 +32,7 @@ index f95fcf49a7..13cdf7750a 100644
          "ChromeOS": "stable",
          "default": "",
        },
-@@ -487,8 +489,6 @@
+@@ -501,8 +503,6 @@
        name: "AIPromptAPIMultimodalInput",
        status: {
          "Win": "stable",
@@ -41,7 +41,7 @@ index f95fcf49a7..13cdf7750a 100644
          "ChromeOS": "stable",
          "default": "",
        },
-@@ -563,10 +563,12 @@
+@@ -577,10 +577,12 @@
      },
      {
        name: "AISummarizationAPI",
@@ -56,7 +56,7 @@ index f95fcf49a7..13cdf7750a 100644
          "ChromeOS": "stable",
          "default": "",
        },
-@@ -1549,9 +1551,7 @@
+@@ -1590,9 +1592,7 @@
        // https://chromestatus.com/feature/5189864286978048
        // https://github.com/WICG/cpu-performance/
        name: "CpuPerformance",
@@ -67,7 +67,7 @@ index f95fcf49a7..13cdf7750a 100644
      },
      {
        name: "CrashReportingStorageAPI",
-@@ -7272,6 +7272,8 @@
+@@ -7647,6 +7647,8 @@
  
      // WebBluetooth is enabled by default on Android, ChromeOS, iOS, macOS and
      // Windows.
@@ -76,7 +76,7 @@ index f95fcf49a7..13cdf7750a 100644
      {
        name: "WebBluetooth",
        public: true,
-@@ -7279,6 +7281,7 @@
+@@ -7654,6 +7656,7 @@
          "Android": "stable",
          "ChromeOS": "stable",
          "iOS": "stable",

@@ -22,10 +22,10 @@ index 0000000000..3aaccba938
 @@ -0,0 +1 @@
 +SET_CROMITE_FEATURE_DISABLED(kViewportSegments);
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 345ffa7173..7022598371 100644
+index 0bde045459..a67708aa8b 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -7073,8 +7073,7 @@
+@@ -7412,8 +7412,7 @@
        status: "stable",
      },
      {

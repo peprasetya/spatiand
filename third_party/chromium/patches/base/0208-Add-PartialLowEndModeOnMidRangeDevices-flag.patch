@@ -15,10 +15,10 @@ FILE:Add-PartialLowEndModeOnMidRangeDevices-flag.patch
  create mode 100644 cromite_flags/chrome/browser/about_flags_cc/Add-PartialLowEndModeOnMidRangeDevices-flag.inc
 
 diff --git a/base/features.cc b/base/features.cc
-index d0659c5cfa..c7c41ad5b3 100644
+index 76a4c6b223..2e92a80df5 100644
 --- a/base/features.cc
 +++ b/base/features.cc
-@@ -255,6 +255,10 @@ bool IsI18nOptimizationsEnabled() {
+@@ -260,6 +260,10 @@ bool IsI18nOptimizationsEnabled() {
    return g_i18n_optimizations.load(std::memory_order_relaxed);
  }
  
@@ -30,7 +30,7 @@ index d0659c5cfa..c7c41ad5b3 100644
    g_i18n_optimizations.store(FeatureList::IsEnabled(kI18nOptimizations),
                               std::memory_order_relaxed);
 diff --git a/content/renderer/render_process_impl.cc b/content/renderer/render_process_impl.cc
-index 3946b20d77..ff8cdd07a4 100644
+index b35d4404c8..f0cae98b5d 100644
 --- a/content/renderer/render_process_impl.cc
 +++ b/content/renderer/render_process_impl.cc
 @@ -2,6 +2,7 @@
@@ -41,9 +41,9 @@ index 3946b20d77..ff8cdd07a4 100644
  #include "content/renderer/render_process_impl.h"
  
  #include "build/build_config.h"
-@@ -123,10 +124,18 @@ RenderProcessImpl::RenderProcessImpl()
-       base::CommandLine::ForCurrentProcess()->HasSwitch(
-           switches::kDisallowV8FeatureFlagOverrides);
+@@ -125,10 +126,18 @@ RenderProcessImpl::RenderProcessImpl()
+ #endif  // BUILDFLAG(DCHECK_IS_CONFIGURABLE)
+ 
    if (!disallow_v8_feature_flag_overrides) {
 +#if BUILDFLAG(IS_ANDROID)
 +    if (base::SysInfo::IsLowEndDevice()

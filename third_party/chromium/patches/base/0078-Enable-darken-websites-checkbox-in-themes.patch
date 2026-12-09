@@ -14,10 +14,10 @@ FILE:Enable-darken-websites-checkbox-in-themes.patch
  create mode 100644 cromite_flags/components/content_settings/core/common/features_cc/Enable-darken-websites-checkbox-in-themes.inc
 
 diff --git a/chrome/browser/flag-metadata.json b/chrome/browser/flag-metadata.json
-index 604495711d..70b5e2f884 100644
+index d37b80de56..933e11e706 100644
 --- a/chrome/browser/flag-metadata.json
 +++ b/chrome/browser/flag-metadata.json
-@@ -2704,9 +2704,9 @@
+@@ -2835,9 +2835,9 @@
      "expiry_milestone": 160
    },
    {

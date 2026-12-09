@@ -297,17 +297,17 @@ index 0000000000..cfaccd9373
 +../../zip_helpers.py
 +java_bromite_impl.py
 diff --git a/build/config/BUILDCONFIG.gn b/build/config/BUILDCONFIG.gn
-index a8dcb4d467..9193673b4e 100644
+index 7e5ebec419..4868ca43ee 100644
 --- a/build/config/BUILDCONFIG.gn
 +++ b/build/config/BUILDCONFIG.gn
-@@ -903,3 +903,5 @@ if (is_component_build) {
+@@ -892,3 +892,5 @@ if (is_component_build) {
  set_defaults("component") {
    configs = default_component_configs
  }
 +
 +import("//build/bromite/bromite_utils.gni")
 diff --git a/chrome/browser/flags/BUILD.gn b/chrome/browser/flags/BUILD.gn
-index 8829f31808..e31335f8be 100644
+index 592cf245fb..7604d46172 100644
 --- a/chrome/browser/flags/BUILD.gn
 +++ b/chrome/browser/flags/BUILD.gn
 @@ -8,7 +8,8 @@ import("//extensions/buildflags/buildflags.gni")
@@ -555,7 +555,7 @@ index 6a9f69e8c1..03d16ada29 100755
      if self.debug:
        print("End parsing of element %s" % name)
 diff --git a/tools/grit/grit_rule.gni b/tools/grit/grit_rule.gni
-index f64e518952..4a06cc0de1 100644
+index 419bd3e56b..188aa40d8c 100644
 --- a/tools/grit/grit_rule.gni
 +++ b/tools/grit/grit_rule.gni
 @@ -365,7 +365,7 @@ template("grit") {

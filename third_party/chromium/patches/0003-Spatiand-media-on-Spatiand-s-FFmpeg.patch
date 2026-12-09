@@ -10,10 +10,11 @@ software where there is no GPU decoder for it, and Dolby Digital (Plus).
  build/linux/unbundle/ffmpeg.gn        | 29 +++++++++++++++++++++------
  media/base/supported_types.cc         | 11 +---------
  media/ffmpeg/ffmpeg_common.cc         | 14 +++++++++++--
+ media/ffmpeg/ffmpeg_common.h          |  6 ++++++
  media/filters/ffmpeg_demuxer.cc       | 24 ++++++++++++----------
  media/filters/ffmpeg_glue.cc          |  2 ++
  media/filters/ffmpeg_video_decoder.cc |  8 ++++----
- 6 files changed, 55 insertions(+), 33 deletions(-)
+ 7 files changed, 61 insertions(+), 33 deletions(-)
 
 diff --git a/build/linux/unbundle/ffmpeg.gn b/build/linux/unbundle/ffmpeg.gn
 index c0f0e21620..e29b9a7e37 100644
@@ -71,10 +72,10 @@ index c0f0e21620..e29b9a7e37 100644
 +  all_dependent_configs = [ ":system_ffmpeg_link" ]
  }
 diff --git a/media/base/supported_types.cc b/media/base/supported_types.cc
-index efc7246c8c..f78f093796 100644
+index c68f663fb6..f02d8e3c99 100644
 --- a/media/base/supported_types.cc
 +++ b/media/base/supported_types.cc
-@@ -234,17 +234,8 @@ bool IsDecoderHevcProfileSupported(const VideoType& type) {
+@@ -235,17 +235,8 @@ bool IsDecoderHevcProfileSupported(const VideoType& type) {
    }
  
  #if BUILDFLAG(ENABLE_PLATFORM_HEVC)
@@ -132,8 +133,28 @@ index e4c443001d..b05f744b7a 100644
  #undef EXTRA_CODECS
  
    return kAllowedAudioCodecs.data();
+diff --git a/media/ffmpeg/ffmpeg_common.h b/media/ffmpeg/ffmpeg_common.h
+index c8760c378e..d51d12574a 100644
+--- a/media/ffmpeg/ffmpeg_common.h
++++ b/media/ffmpeg/ffmpeg_common.h
+@@ -120,9 +120,15 @@ inline base::span<AVStream*> AVStreamGroupToSpan(
+   // https://ffmpeg.org/doxygen/trunk/structAVStreamGroup.html#a75c06164e99a41e514dcb5c222b2bdaa
+   // ffmpeg documentation: `nb_streams` is the number of elements in
+   // `AVStreamGroup.streams`.
++  // Spatiand: its FFmpeg (9.1) marks these two deprecated for `entries`, which
++  // may also name child groups; they are still there and filled (until
++  // libavformat 64), and Chromium's own FFmpeg has not got `entries` yet.
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+   return UNSAFE_BUFFERS(
+       base::span(stream_group->streams,
+                  base::checked_cast<size_t>(stream_group->nb_streams)));
++#pragma clang diagnostic pop
+ }
+ 
+ inline base::span<uint8_t> AVCodecContextExtraDataToSpan(
 diff --git a/media/filters/ffmpeg_demuxer.cc b/media/filters/ffmpeg_demuxer.cc
-index 1f4bdee44d..31c116111d 100644
+index 83f0ac1398..e05937abb3 100644
 --- a/media/filters/ffmpeg_demuxer.cc
 +++ b/media/filters/ffmpeg_demuxer.cc
 @@ -56,6 +56,11 @@
@@ -168,7 +189,7 @@ index 1f4bdee44d..31c116111d 100644
  
    return start_time;
  }
-@@ -1298,6 +1294,9 @@ FFmpegDemuxer::MetadataTrackMap FFmpegDemuxer::BuildMetadataTracks(
+@@ -1317,6 +1313,9 @@ FFmpegDemuxer::MetadataTrackMap FFmpegDemuxer::BuildMetadataTracks(
      return result;
    }
  
@@ -178,7 +199,7 @@ index 1f4bdee44d..31c116111d 100644
    for (const AVStreamGroup* stream_group :
         AVFormatContextStreamGroupsToSpan(format_context)) {
      if (stream_group->type != AV_STREAM_GROUP_PARAMS_TREF) {
-@@ -1326,6 +1325,7 @@ FFmpegDemuxer::MetadataTrackMap FFmpegDemuxer::BuildMetadataTracks(
+@@ -1346,6 +1345,7 @@ FFmpegDemuxer::MetadataTrackMap FFmpegDemuxer::BuildMetadataTracks(
        entry.render_stream_indices.insert(stream->index);
      }
    }
@@ -186,7 +207,7 @@ index 1f4bdee44d..31c116111d 100644
    return result;
  }
  
-@@ -1443,11 +1443,13 @@ void FFmpegDemuxer::OnFindStreamInfoDone(int result) {
+@@ -1463,11 +1463,13 @@ void FFmpegDemuxer::OnFindStreamInfoDone(int result) {
      } else if (codec_type == AVMEDIA_TYPE_SUBTITLE) {
        stream->discard = AVDISCARD_ALL;
        continue;
@@ -201,10 +222,10 @@ index 1f4bdee44d..31c116111d 100644
        stream->discard = AVDISCARD_ALL;
        continue;
 diff --git a/media/filters/ffmpeg_glue.cc b/media/filters/ffmpeg_glue.cc
-index fcacae3add..73aeffcacd 100644
+index a8fb5de0b5..7eac4a33ff 100644
 --- a/media/filters/ffmpeg_glue.cc
 +++ b/media/filters/ffmpeg_glue.cc
-@@ -122,7 +122,9 @@ FFmpegGlue::FFmpegGlue(FFmpegURLProtocol* protocol) {
+@@ -117,7 +117,9 @@ FFmpegGlue::FFmpegGlue(FFmpegURLProtocol* protocol) {
  
    // We don't allow H.264 parsing during demuxing since we have our own parser
    // and the ffmpeg one increases memory usage unnecessarily.
@@ -215,7 +236,7 @@ index fcacae3add..73aeffcacd 100644
    // Ensures format parsing errors will bail out. From an audit on 11/2017, all
    // instances were real failures. Solves bugs like http://crbug.com/710791.
 diff --git a/media/filters/ffmpeg_video_decoder.cc b/media/filters/ffmpeg_video_decoder.cc
-index b13e1aabd6..f754854f55 100644
+index fe506b576f..82a2c03573 100644
 --- a/media/filters/ffmpeg_video_decoder.cc
 +++ b/media/filters/ffmpeg_video_decoder.cc
 @@ -74,7 +74,6 @@ static int GetFFmpegVideoDecoderThreadCount(const VideoDecoderConfig& config) {
@@ -225,8 +246,8 @@ index b13e1aabd6..f754854f55 100644
 -    case VideoCodec::kHEVC:
      case VideoCodec::kVP9:
      case VideoCodec::kAV1:
-     case VideoCodec::kDolbyVision:
-@@ -84,6 +83,7 @@ static int GetFFmpegVideoDecoderThreadCount(const VideoDecoderConfig& config) {
+     case VideoCodec::kAV2:
+@@ -85,6 +84,7 @@ static int GetFFmpegVideoDecoderThreadCount(const VideoDecoderConfig& config) {
        // We do not compile ffmpeg with support for any of these codecs.
        NOTREACHED();
  
@@ -234,7 +255,7 @@ index b13e1aabd6..f754854f55 100644
      case VideoCodec::kH264:
        // Normalize to three threads for 1080p content, then scale linearly
        // with number of pixels.
-@@ -123,11 +123,11 @@ bool FFmpegVideoDecoder::IsCodecSupported(VideoCodec codec) {
+@@ -124,11 +124,11 @@ bool FFmpegVideoDecoder::IsCodecSupported(VideoCodec codec) {
      return false;
    }
  #endif

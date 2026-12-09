@@ -82,10 +82,10 @@ index 0000000000..901bd492cd
 +// Log TLS resumption.
 +NET_EXPORT BASE_DECLARE_FEATURE(kLogTLSResumption);
 diff --git a/net/http/http_network_session.cc b/net/http/http_network_session.cc
-index 05fc047000..bccd984474 100644
+index 80ad63488e..55f35d6ef9 100644
 --- a/net/http/http_network_session.cc
 +++ b/net/http/http_network_session.cc
-@@ -218,6 +218,7 @@ HttpNetworkSession::HttpNetworkSession(const HttpNetworkSessionParams& params,
+@@ -206,6 +206,7 @@ HttpNetworkSession::HttpNetworkSession(const HttpNetworkSessionParams& params,
  
    next_protos_.push_back(NextProto::kProtoHTTP11);
  
@@ -94,10 +94,10 @@ index 05fc047000..bccd984474 100644
        context.quic_context->params()->max_server_configs_stored_in_properties);
    http_server_properties_->SetBrokenAlternativeServicesDelayParams(
 diff --git a/net/quic/quic_session_pool.cc b/net/quic/quic_session_pool.cc
-index 15841a5a8a..2a486a7ac7 100644
+index d956c233b0..35190e1473 100644
 --- a/net/quic/quic_session_pool.cc
 +++ b/net/quic/quic_session_pool.cc
-@@ -409,6 +409,38 @@ std::optional<int> GetQuicSocketSendBufferSize() {
+@@ -432,6 +432,38 @@ std::optional<int> GetQuicSocketSendBufferSize() {
  
  }  // namespace
  
@@ -136,18 +136,18 @@ index 15841a5a8a..2a486a7ac7 100644
  QuicSessionRequest::QuicSessionRequest(QuicSessionPool* pool) : pool_(pool) {}
  
  QuicSessionRequest::~QuicSessionRequest() {
-@@ -2942,8 +2974,7 @@ QuicSessionPool::CreateCryptoConfigHandle(QuicCryptoClientConfigKey key) {
+@@ -3039,8 +3071,7 @@ QuicSessionPool::CreateCryptoConfigHandle(QuicCryptoClientConfigKey key) {
                cert_verifier_, transport_security_state_, sct_auditing_delegate_,
                std::move(hostnames_to_allow_unknown_roots),
                key.network_anonymization_key),
 -          std::make_unique<quic::QuicClientSessionCache>(
 -              kDefaultQuicSessionCacheSize),
 +          std::make_unique<BromiteSessionCache>(),
-           kDefaultQuicSessionCacheSize, this);
+           this);
  
    quic::QuicCryptoClientConfig* crypto_config = crypto_config_owner->config();
 diff --git a/net/socket/ssl_client_socket_impl.cc b/net/socket/ssl_client_socket_impl.cc
-index f586acfe0f..4d8eb32ff3 100644
+index 84c03f84e7..327c189c1e 100644
 --- a/net/socket/ssl_client_socket_impl.cc
 +++ b/net/socket/ssl_client_socket_impl.cc
 @@ -31,6 +31,7 @@
@@ -158,7 +158,7 @@ index f586acfe0f..4d8eb32ff3 100644
  #include "base/timer/elapsed_timer.h"
  #include "base/trace_event/trace_event.h"
  #include "base/values.h"
-@@ -306,7 +307,41 @@ SSLClientSocketImpl::SSLClientSocketImpl(
+@@ -303,7 +304,41 @@ SSLClientSocketImpl::SSLClientSocketImpl(
    CHECK(context_);
  }
  
@@ -200,7 +200,7 @@ index f586acfe0f..4d8eb32ff3 100644
    Disconnect();
  }
  
-@@ -734,6 +769,8 @@ int SSLClientSocketImpl::Init() {
+@@ -731,6 +766,8 @@ int SSLClientSocketImpl::Init() {
      }
      if (session)
        SSL_set_session(ssl_.get(), session.get());
@@ -209,7 +209,7 @@ index f586acfe0f..4d8eb32ff3 100644
    }
  
    transport_adapter_ = std::make_unique<SocketBIOAdapter>(
-@@ -1019,6 +1056,35 @@ int SSLClientSocketImpl::DoHandshakeComplete(int result) {
+@@ -1016,6 +1053,35 @@ int SSLClientSocketImpl::DoHandshakeComplete(int result) {
                      : SSLHandshakeDetails::kTLS13Full;
      }
    }
@@ -245,7 +245,7 @@ index f586acfe0f..4d8eb32ff3 100644
    UMA_HISTOGRAM_ENUMERATION("Net.SSLHandshakeDetails", details);
  
    // Measure TLS connections that implement the renegotiation_info and EMS
-@@ -1656,6 +1722,8 @@ bool SSLClientSocketImpl::IsRenegotiationAllowed() const {
+@@ -1653,6 +1719,8 @@ bool SSLClientSocketImpl::IsRenegotiationAllowed() const {
  }
  
  bool SSLClientSocketImpl::IsCachingEnabled() const {

@@ -9,16 +9,16 @@ and internal chrome:// pages will be used for the autocomplete results.
 License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
 FILE:Add-flag-for-omnibox-autocomplete-filtering.patch
 ---
- .../browser/autocomplete_controller.cc        | 17 ++++++++++
+ .../browser/autocomplete_controller.cc        | 19 +++++++++++
  .../omnibox/browser/history_url_provider.cc   |  3 ++
  components/omnibox/browser/search_provider.cc |  4 +++
  components/url_formatter/url_fixer.cc         |  3 ++
  ...lag-for-omnibox-autocomplete-filtering.inc | 32 +++++++++++++++++++
- 5 files changed, 59 insertions(+)
+ 5 files changed, 61 insertions(+)
  create mode 100644 cromite_flags/chrome/browser/about_flags_cc/Add-flag-for-omnibox-autocomplete-filtering.inc
 
 diff --git a/components/omnibox/browser/autocomplete_controller.cc b/components/omnibox/browser/autocomplete_controller.cc
-index f847fa3bcd..24d140b2f2 100644
+index 60fd8cd4dd..5d3b328a5c 100644
 --- a/components/omnibox/browser/autocomplete_controller.cc
 +++ b/components/omnibox/browser/autocomplete_controller.cc
 @@ -22,6 +22,7 @@
@@ -29,7 +29,7 @@ index f847fa3bcd..24d140b2f2 100644
  #include "base/feature_list.h"
  #include "base/format_macros.h"
  #include "base/functional/bind.h"
-@@ -555,6 +556,22 @@ AutocompleteController::AutocompleteController(
+@@ -553,6 +554,24 @@ AutocompleteController::AutocompleteController(
            provider_client_->GetOmniboxTriggeredFeatureService()),
        steady_state_omnibox_position_(OEP::UNKNOWN_POSITION),
        config_(config) {
@@ -39,15 +39,17 @@ index f847fa3bcd..24d140b2f2 100644
 +        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
 +            "omnibox-autocomplete-filtering");
 +    config_.provider_types &=
-+        AutocompleteProvider::TYPE_KEYWORD |
-+        AutocompleteProvider::TYPE_SEARCH |
-+        AutocompleteProvider::TYPE_HISTORY_URL |
-+        AutocompleteProvider::TYPE_BOOKMARK |
-+        AutocompleteProvider::TYPE_BUILTIN;
++        static_cast<int>(AutocompleteProvider::Type::kKeyword |
++                         AutocompleteProvider::Type::kSearch |
++                         AutocompleteProvider::Type::kHistoryUrl |
++                         AutocompleteProvider::Type::kBookmark |
++                         AutocompleteProvider::Type::kBuiltin);
 +    if (!flag_value.contains("bookmarks"))
-+      config_.provider_types &= ~AutocompleteProvider::TYPE_BOOKMARK;
++      config_.provider_types &=
++          ~static_cast<int>(AutocompleteProvider::Type::kBookmark);
 +    if (!flag_value.contains("chrome"))
-+      config_.provider_types &= ~AutocompleteProvider::TYPE_BUILTIN;
++      config_.provider_types &=
++          ~static_cast<int>(AutocompleteProvider::Type::kBuiltin);
 +  }
    config_.provider_types &= ~OmniboxFieldTrial::GetDisabledProviderTypes();
  

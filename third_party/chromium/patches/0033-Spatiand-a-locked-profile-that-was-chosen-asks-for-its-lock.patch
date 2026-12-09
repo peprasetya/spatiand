@@ -11,12 +11,14 @@ window as a new window of it from the profile menu is; refused, the window close
 other, the browser goes. A SpatiMesh already running took the profile named and asked its lock
 before this, and still does.
 ---
- chrome/browser/spatiand/profiles_sync.cc | 15 +++++++++++++--
- 1 file changed, 13 insertions(+), 2 deletions(-)
+ chrome/browser/spatiand/profiles_sync.cc | 19 +++++++++++++++----
+ 1 file changed, 15 insertions(+), 4 deletions(-)
 
+diff --git a/chrome/browser/spatiand/profiles_sync.cc b/chrome/browser/spatiand/profiles_sync.cc
+index 38b090fa64..526a369451 100644
 --- a/chrome/browser/spatiand/profiles_sync.cc
 +++ b/chrome/browser/spatiand/profiles_sync.cc
-@@ -264,12 +264,22 @@
+@@ -264,12 +264,22 @@ void ProfilesSync::ForgetLockedAsLastUsed() {
    PrefService* local_state = g_browser_process->local_state();
    ProfileManager* manager = g_browser_process->profile_manager();
    const base::FilePath& user_data_dir = manager->user_data_dir();
@@ -42,6 +44,13 @@ before this, and still does.
    }
    std::set<base::FilePath> open;
    if (local_state->HasPrefPath(prefs::kProfilesLastActive)) {
--- 
-2.43.0
-
+@@ -484,7 +494,8 @@ void ProfilesSync::ApplyOrder(const std::map<std::string, ProfileRecord>& record
+     }
+     const size_t from = static_cast<size_t>(it - shown.begin());
+     if (from != place) {
+-      storage.UpdateProfilesOrderPref(from, place);
++      // The third argument only labels a histogram (how the person moved it).
++      storage.UpdateProfilesOrderPref(from, place, ProfileOrderUpdateType::kDragAndDrop);
+     }
+     ++place;
+   }

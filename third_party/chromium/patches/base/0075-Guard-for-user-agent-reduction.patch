@@ -11,7 +11,7 @@ FILE:Guard-for-user-agent-reduction.patch
  2 files changed, 7 insertions(+), 2 deletions(-)
 
 diff --git a/components/embedder_support/user_agent_utils.cc b/components/embedder_support/user_agent_utils.cc
-index bf4a8960a0..774f64c11b 100644
+index 833293873f..89c16d5bc2 100644
 --- a/components/embedder_support/user_agent_utils.cc
 +++ b/components/embedder_support/user_agent_utils.cc
 @@ -818,6 +818,7 @@ std::string BuildUnifiedPlatformUserAgentFromProduct(
@@ -20,9 +20,9 @@ index bf4a8960a0..774f64c11b 100644
  std::string BuildModelInfo() {
 +  if ((true)) return std::string();
  #if BUILDFLAG(IS_ANDROID)
-   // Model information is not exposed on Android desktop.
-   if (base::android::device_info::is_desktop()) {
-@@ -852,6 +853,10 @@ std::string GetAndroidOSInfo(
+   // Model information is not exposed on Android desktop unless
+   // kAndroidDesktopUAModel is enabled.
+@@ -854,6 +855,10 @@ std::string GetAndroidOSInfo(
      IncludeAndroidModel include_android_model) {
    std::string android_info_str;
  
@@ -34,10 +34,10 @@ index bf4a8960a0..774f64c11b 100644
    bool semicolon_inserted = false;
    if (include_android_model == IncludeAndroidModel::Include) {
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index a5fffc4c38..58b8bbb05e 100644
+index 4149782951..242dba420f 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -5349,8 +5349,8 @@
+@@ -5520,8 +5520,8 @@
      // This User-Agent Reduction feature has been enabled starting from M101,
      // but we still keep this flag for future phase tests.
      {

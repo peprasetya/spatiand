@@ -14,10 +14,10 @@ FILE:Enable-menu-on-reload-button.patch
  2 files changed, 3 insertions(+), 3 deletions(-)
 
 diff --git a/chrome/app/generated_resources.grd b/chrome/app/generated_resources.grd
-index 1d1a040cdf..3b4c52b4c0 100644
+index 8d36f473d1..285fb4a9fe 100644
 --- a/chrome/app/generated_resources.grd
 +++ b/chrome/app/generated_resources.grd
-@@ -4801,10 +4801,10 @@ are declared in tools/grit/grit_args.gni.
+@@ -4618,10 +4618,10 @@ are declared in tools/grit/grit_args.gni.
          Normal Reload
        </message>
        <message name="IDS_RELOAD_MENU_HARD_RELOAD_ITEM" desc="Menu item displayed in the Reload dropdown menu when in dev mode">
@@ -31,10 +31,10 @@ index 1d1a040cdf..3b4c52b4c0 100644
  
        <!-- Tab sharing infobar -->
 diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.cc b/chrome/browser/ui/views/toolbar/toolbar_view.cc
-index 184ae3e5bc..55aff4cf3c 100644
+index 92f0a46aa4..9f611b0a2b 100644
 --- a/chrome/browser/ui/views/toolbar/toolbar_view.cc
 +++ b/chrome/browser/ui/views/toolbar/toolbar_view.cc
-@@ -1214,7 +1214,7 @@ void ToolbarView::Update(WebContents* tab) {
+@@ -1230,7 +1230,7 @@ void ToolbarView::Update(WebContents* tab) {
  
    if (ReloadControl* reload_control = GetReloadButton(); reload_control) {
      reload_control->SetDevToolsStatus(

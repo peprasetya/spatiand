@@ -1,8 +1,8 @@
 diff --git a/build/config/compiler/BUILD.gn b/build/config/compiler/BUILD.gn
-index f9e0880e77..e4f632cc61 100644
+index 7af3ad2d62..e3e982de09 100644
 --- a/build/config/compiler/BUILD.gn
 +++ b/build/config/compiler/BUILD.gn
-@@ -337,9 +337,15 @@ config("compiler") {
+@@ -343,9 +343,15 @@ config("compiler") {
    defines = []
    configs = []
  

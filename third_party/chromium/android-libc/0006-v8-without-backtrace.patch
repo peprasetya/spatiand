@@ -1,5 +1,5 @@
 diff --git a/v8/src/base/debug/stack_trace_posix.cc b/v8/src/base/debug/stack_trace_posix.cc
-index 39fa8be276..69c0ba688d 100644
+index 39fa8be2..69c0ba68 100644
 --- a/v8/src/base/debug/stack_trace_posix.cc
 +++ b/v8/src/base/debug/stack_trace_posix.cc
 @@ -25,7 +25,9 @@

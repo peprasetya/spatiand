@@ -62,7 +62,7 @@ index 0000000000..b2cab307e3
 +BLINK_COMMON_EXPORT BASE_DECLARE_FEATURE(
 +    kWebMeasureMemoryViaPerformanceManager);
 diff --git a/storage/browser/blob/blob_memory_controller.cc b/storage/browser/blob/blob_memory_controller.cc
-index fd55ffb72c..9fdce957af 100644
+index 6c663a5fb5..2cf7f96b77 100644
 --- a/storage/browser/blob/blob_memory_controller.cc
 +++ b/storage/browser/blob/blob_memory_controller.cc
 @@ -58,6 +58,15 @@ using MemoryAllocation = BlobMemoryController::MemoryAllocation;
@@ -107,10 +107,10 @@ index fd55ffb72c..9fdce957af 100644
    // Devices just on the edge (RAM == 256MB) should not fail because
    // max_blob_in_memory_space turns out smaller than min_page_file_size
 diff --git a/storage/browser/quota/quota_device_info_helper.cc b/storage/browser/quota/quota_device_info_helper.cc
-index c711feaef0..9821c90b9b 100644
+index 324c08a44a..98f7c176f4 100644
 --- a/storage/browser/quota/quota_device_info_helper.cc
 +++ b/storage/browser/quota/quota_device_info_helper.cc
-@@ -9,17 +9,30 @@
+@@ -8,15 +8,28 @@
  
  namespace storage {
  
@@ -131,10 +131,8 @@ index c711feaef0..9821c90b9b 100644
  
  int64_t QuotaDeviceInfoHelper::AmountOfTotalDiskSpace(
      const base::FilePath& path) const {
--  int64_t disk_space = base::SysInfo::AmountOfTotalDiskSpace(path).value_or(-1);
-+  int64_t disk_space = approximated_device_disk_size;
-   UMA_HISTOGRAM_BOOLEAN("Quota.TotalDiskSpaceIsZero", disk_space <= 0);
-   return disk_space;
+-  return base::SysInfo::AmountOfTotalDiskSpace(path).value_or(-1);
++  return approximated_device_disk_size;
  }
  
  uint64_t QuotaDeviceInfoHelper::AmountOfPhysicalMemory() const {
@@ -193,7 +191,7 @@ index f5c0db2d1b..d5994d3e86 100644
  
  }  // namespace blink
 diff --git a/third_party/blink/renderer/core/timing/measure_memory/measure_memory_controller.cc b/third_party/blink/renderer/core/timing/measure_memory/measure_memory_controller.cc
-index 7a13fc9b24..7500fac177 100644
+index 92f8b01075..71b08389d5 100644
 --- a/third_party/blink/renderer/core/timing/measure_memory/measure_memory_controller.cc
 +++ b/third_party/blink/renderer/core/timing/measure_memory/measure_memory_controller.cc
 @@ -10,6 +10,7 @@
@@ -216,7 +214,7 @@ index 7a13fc9b24..7500fac177 100644
      return ApiStatus::kNotAvailableDueToResourceCoordinator;
    }
 diff --git a/third_party/blink/renderer/core/timing/memory_info.cc b/third_party/blink/renderer/core/timing/memory_info.cc
-index 76a9231a94..7de25971f9 100644
+index 2c2ecad0b6..a704bc185a 100644
 --- a/third_party/blink/renderer/core/timing/memory_info.cc
 +++ b/third_party/blink/renderer/core/timing/memory_info.cc
 @@ -35,6 +35,8 @@
@@ -254,10 +252,10 @@ index 76a9231a94..7de25971f9 100644
  
  class HeapSizeCache {
 diff --git a/third_party/blink/renderer/core/timing/window_performance.cc b/third_party/blink/renderer/core/timing/window_performance.cc
-index 9891047f4d..fe41c5d855 100644
+index 41c58cf4a9..330b376bc1 100644
 --- a/third_party/blink/renderer/core/timing/window_performance.cc
 +++ b/third_party/blink/renderer/core/timing/window_performance.cc
-@@ -360,7 +360,7 @@ MemoryInfo* WindowPerformance::memory(ScriptState* script_state) const {
+@@ -364,7 +364,7 @@ MemoryInfo* WindowPerformance::memory(ScriptState* script_state) const {
    const bool is_locked_to_site = Platform::Current()->IsLockedToSite();
    auto* memory_info = MakeGarbageCollected<MemoryInfo>(
        is_locked_to_site ? MemoryInfo::Precision::kPrecise

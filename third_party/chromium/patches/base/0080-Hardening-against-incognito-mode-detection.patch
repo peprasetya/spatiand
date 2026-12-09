@@ -11,10 +11,10 @@ FILE:Hardening-against-incognito-mode-detection.patch
  2 files changed, 2 insertions(+), 2 deletions(-)
 
 diff --git a/storage/browser/quota/quota_manager_impl.cc b/storage/browser/quota/quota_manager_impl.cc
-index 2e663254e0..4b92f9c0df 100644
+index 169a7db7e8..9bbe48d230 100644
 --- a/storage/browser/quota/quota_manager_impl.cc
 +++ b/storage/browser/quota/quota_manager_impl.cc
-@@ -1674,7 +1674,7 @@ int64_t QuotaManagerImpl::GetQuotaForStorageKey(
+@@ -1659,7 +1659,7 @@ int64_t QuotaManagerImpl::GetQuotaForStorageKey(
      return kNoLimit;
    }
  

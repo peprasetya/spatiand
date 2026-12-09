@@ -15,10 +15,10 @@ FILE:Disable-Sticky-User-Activation-Across-Same-Origin-Navigation.patch
  1 file changed, 2 insertions(+), 2 deletions(-)
 
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 7022598371..f95fcf49a7 100644
+index a67708aa8b..4ae50059b3 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -6323,8 +6323,8 @@
+@@ -6618,8 +6618,8 @@
      {
        // Preserves the sticky user activation state after a page navigates to
        // another same-origin page. https://crbug.com/433729626

@@ -194,26 +194,26 @@ FILE:Experimental-user-scripts-support.patch
  create mode 100644 cromite_flags/chrome/browser/about_flags_cc/Experimental-user-scripts-support.inc
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 3c09575961..2aad2bbf53 100644
+index fc468613f9..5ce70fb2bc 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -2880,6 +2880,11 @@ source_set("browser") {
+@@ -2938,6 +2938,11 @@ source_set("browser") {
+       "//ui/android",
+       "//url",
      ]
- 
-     deps -= [ "//components/storage_monitor" ]
 +    deps += [
 +      "//components/user_scripts/common",
 +      "//components/user_scripts/browser",
 +      "//components/user_scripts/android",
 +    ]
    } else {
-     #!is_android
-     deps += [
+     public_deps += [
+       "//chrome/browser/accessibility/phrase_segmentation",
 diff --git a/chrome/browser/about_flags.cc b/chrome/browser/about_flags.cc
-index 129e767bce..650fbfd748 100644
+index c37267f8d1..1127403b82 100644
 --- a/chrome/browser/about_flags.cc
 +++ b/chrome/browser/about_flags.cc
-@@ -211,6 +211,7 @@
+@@ -210,6 +210,7 @@
  #include "components/universal_optout/features.h"
  #include "components/variations/variations_switches.h"
  #include "components/version_info/channel.h"
@@ -222,10 +222,10 @@ index 129e767bce..650fbfd748 100644
  #include "components/visited_url_ranking/public/features.h"
  #include "components/viz/common/features.h"
 diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browser_prefs.cc
-index b08c53e79e..fb79b55608 100644
+index ce3c571b09..02323ac49d 100644
 --- a/chrome/browser/prefs/browser_prefs.cc
 +++ b/chrome/browser/prefs/browser_prefs.cc
-@@ -305,6 +305,7 @@
+@@ -309,6 +309,7 @@
  #include "components/feed/core/v2/ios_shared_prefs.h"      // nogncheck
  #include "components/ntp_tiles/popular_sites_impl.h"
  #include "components/permissions/contexts/geolocation_permission_context_android.h"
@@ -233,7 +233,7 @@ index b08c53e79e..fb79b55608 100644
  #include "components/webapps/browser/android/install_prompt_prefs.h"
  #endif  // BUILDFLAG(IS_ANDROID)
  
-@@ -2152,6 +2153,9 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
+@@ -2272,6 +2273,9 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
  #endif
    ZeroSuggestProvider::RegisterProfilePrefs(registry);
    NtpCustomBackgroundService::RegisterProfilePrefs(registry);
@@ -244,10 +244,10 @@ index b08c53e79e..fb79b55608 100644
  #if BUILDFLAG(ENABLE_SESSION_SERVICE)
    RegisterSessionServiceLogProfilePrefs(registry);
 diff --git a/chrome/browser/profiles/BUILD.gn b/chrome/browser/profiles/BUILD.gn
-index 75afd49aa2..a5b92f53dc 100644
+index be12e26a33..565164c930 100644
 --- a/chrome/browser/profiles/BUILD.gn
 +++ b/chrome/browser/profiles/BUILD.gn
-@@ -431,6 +431,9 @@ source_set("profile") {
+@@ -451,6 +451,9 @@ source_set("profile") {
      "//content/public/browser",
      "//extensions/buildflags",
    ]
@@ -258,10 +258,10 @@ index 75afd49aa2..a5b92f53dc 100644
      deps += [ "//extensions/browser" ]
    }
 diff --git a/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc b/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc
-index a281709c54..08395e5c3f 100644
+index 1887208972..cb13fe2d76 100644
 --- a/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc
 +++ b/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc
-@@ -654,6 +654,11 @@
+@@ -662,6 +662,11 @@
  #include "chrome/browser/net/nss_service_factory.h"
  #endif
  
@@ -273,7 +273,7 @@ index a281709c54..08395e5c3f 100644
  void AddProfilesExtraParts(ChromeBrowserMainParts* main_parts) {
    main_parts->AddParts(std::make_unique<ChromeBrowserMainExtraPartsProfiles>());
  }
-@@ -1576,6 +1581,10 @@ void ChromeBrowserMainExtraPartsProfiles::
+@@ -1579,6 +1584,10 @@ void ChromeBrowserMainExtraPartsProfiles::
  
    WebDataServiceFactory::GetInstance();
    webrtc_event_logging::WebRtcEventLogManagerKeyedServiceFactory::GetInstance();
@@ -285,10 +285,10 @@ index a281709c54..08395e5c3f 100644
  
  void ChromeBrowserMainExtraPartsProfiles::PreProfileInit() {
 diff --git a/chrome/browser/profiles/profile_manager.cc b/chrome/browser/profiles/profile_manager.cc
-index 9701dc8247..8bb161c631 100644
+index a6213b7120..8532d4246a 100644
 --- a/chrome/browser/profiles/profile_manager.cc
 +++ b/chrome/browser/profiles/profile_manager.cc
-@@ -120,6 +120,10 @@
+@@ -121,6 +121,10 @@
  #include "extensions/common/manifest.h"
  #endif
  
@@ -299,7 +299,7 @@ index 9701dc8247..8bb161c631 100644
  #if BUILDFLAG(ENABLE_SESSION_SERVICE)
  #include "chrome/browser/sessions/app_session_service_factory.h"
  #include "chrome/browser/sessions/session_service_factory.h"
-@@ -1599,6 +1603,14 @@ void ProfileManager::DoFinalInitForServices(Profile* profile,
+@@ -1611,6 +1615,14 @@ void ProfileManager::DoFinalInitForServices(Profile* profile,
        ->UpdateManagementPolicyRegistration();
  #endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
  
@@ -315,7 +315,7 @@ index 9701dc8247..8bb161c631 100644
    NavigationPredictorKeyedServiceFactory::GetForProfile(profile);
  
 diff --git a/chrome/browser/profiles/renderer_updater.cc b/chrome/browser/profiles/renderer_updater.cc
-index caa836b7e9..f96969ba5c 100644
+index 6d86030c8d..97fc6296ed 100644
 --- a/chrome/browser/profiles/renderer_updater.cc
 +++ b/chrome/browser/profiles/renderer_updater.cc
 @@ -47,6 +47,8 @@
@@ -350,7 +350,7 @@ index caa836b7e9..f96969ba5c 100644
  }
  
  RendererUpdater::~RendererUpdater() {
-@@ -249,10 +260,14 @@ chrome::mojom::DynamicParamsPtr RendererUpdater::CreateRendererDynamicParams()
+@@ -251,10 +262,14 @@ chrome::mojom::DynamicParamsPtr RendererUpdater::CreateRendererDynamicParams()
        GetBoundSessionThrottlerParams(),
  #endif
        force_google_safesearch_.GetValue(), force_youtube_restrict_.GetValue(),
@@ -383,7 +383,7 @@ index 3f48f57c45..7e5947a8ce 100644
    StringPrefMember allowed_domains_for_apps_;
  
 diff --git a/chrome/browser/ui/webui/chrome_web_ui_configs.cc b/chrome/browser/ui/webui/chrome_web_ui_configs.cc
-index addffcc5cc..f3807cd01d 100644
+index c1d5a2c443..47f3cbe557 100644
 --- a/chrome/browser/ui/webui/chrome_web_ui_configs.cc
 +++ b/chrome/browser/ui/webui/chrome_web_ui_configs.cc
 @@ -50,6 +50,10 @@
@@ -397,7 +397,7 @@ index addffcc5cc..f3807cd01d 100644
  #include "chrome/browser/ui/webui/regional_capabilities_internals/regional_capabilities_internals_ui.h"
  #include "chrome/browser/ui/webui/saved_tab_groups_unsupported/saved_tab_groups_unsupported_ui.h"
  #include "chrome/browser/ui/webui/segmentation_internals/segmentation_internals_ui.h"
-@@ -517,7 +521,9 @@ void RegisterChromeWebUIConfigs() {
+@@ -519,7 +523,9 @@ void RegisterChromeWebUIConfigs() {
    map.AddWebUIConfig(
        std::make_unique<safe_browsing::ChromeSafeBrowsingUIConfig>());
  #endif
@@ -409,10 +409,10 @@ index addffcc5cc..f3807cd01d 100644
    map.AddWebUIConfig(std::make_unique<WatermarkUIConfig>());
  #endif
 diff --git a/chrome/chrome_paks.gni b/chrome/chrome_paks.gni
-index 150c570d3e..1ecc282a88 100644
+index 631fbe8903..dbcb883edc 100644
 --- a/chrome/chrome_paks.gni
 +++ b/chrome/chrome_paks.gni
-@@ -150,6 +150,7 @@ template("chrome_extra_paks") {
+@@ -166,6 +166,7 @@ template("chrome_extra_paks") {
        "$root_gen_dir/third_party/blink/public/resources/inspector_overlay_resources.pak",
        "$root_gen_dir/third_party/blink/public/strings/permission_element_generated_strings.pak",
        "$root_gen_dir/ui/resources/ui_lottie_resources.pak",
@@ -420,7 +420,7 @@ index 150c570d3e..1ecc282a88 100644
        "$root_gen_dir/ui/webui/resources/webui_resources.pak",
      ]
  
-@@ -187,6 +188,7 @@ template("chrome_extra_paks") {
+@@ -203,6 +204,7 @@ template("chrome_extra_paks") {
        "//third_party/blink/public/strings:permission_element_generated_strings",
        "//ui/resources:ui_lottie_resources_grd",
        "//ui/webui/resources",
@@ -441,10 +441,10 @@ index b5631d2a8d..289cc5e498 100644
  
  // The renderer configuration parameters are set during the process lock update
 diff --git a/chrome/renderer/BUILD.gn b/chrome/renderer/BUILD.gn
-index a28d0ae008..14b6da895e 100644
+index 00fb18e0d1..ed88db8222 100644
 --- a/chrome/renderer/BUILD.gn
 +++ b/chrome/renderer/BUILD.gn
-@@ -246,6 +246,12 @@ static_library("renderer") {
+@@ -247,6 +247,12 @@ static_library("renderer") {
      deps += [ "//components/webapps/isolated_web_apps:scheme" ]
    }
  
@@ -458,10 +458,10 @@ index a28d0ae008..14b6da895e 100644
  
    if (enable_bound_session_credentials) {
 diff --git a/chrome/renderer/chrome_content_renderer_client.cc b/chrome/renderer/chrome_content_renderer_client.cc
-index f209aa8405..6cb52f1075 100644
+index 52f120d73c..1624105e59 100644
 --- a/chrome/renderer/chrome_content_renderer_client.cc
 +++ b/chrome/renderer/chrome_content_renderer_client.cc
-@@ -280,6 +280,11 @@
+@@ -281,6 +281,11 @@
  #include "chrome/renderer/searchbox/searchbox_extension.h"
  #endif
  
@@ -473,7 +473,7 @@ index f209aa8405..6cb52f1075 100644
  using autofill::AutofillAgent;
  using autofill::PasswordAutofillAgent;
  using autofill::PasswordGenerationAgent;
-@@ -478,6 +483,14 @@ void ChromeContentRendererClient::RenderThreadStarted() {
+@@ -479,6 +484,14 @@ void ChromeContentRendererClient::RenderThreadStarted() {
          // BUILDFLAG(IS_CHROMEOS)
  #endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
  
@@ -488,7 +488,7 @@ index f209aa8405..6cb52f1075 100644
  #if BUILDFLAG(ENABLE_SPELLCHECK)
    if (!spellcheck_)
      InitSpellCheck();
-@@ -689,6 +702,15 @@ void ChromeContentRendererClient::RenderFrameCreated(
+@@ -690,6 +703,15 @@ void ChromeContentRendererClient::RenderFrameCreated(
        render_frame, std::make_unique<ChromePrintRenderFrameHelperDelegate>());
  #endif
  
@@ -504,7 +504,7 @@ index f209aa8405..6cb52f1075 100644
  #if BUILDFLAG(ENABLE_PAINT_PREVIEW)
    new paint_preview::PaintPreviewRecorderImpl(render_frame);
  #endif
-@@ -1497,6 +1519,17 @@ void ChromeContentRendererClient::RunScriptsAtDocumentStart(
+@@ -1515,6 +1537,17 @@ void ChromeContentRendererClient::RunScriptsAtDocumentStart(
        render_frame);
    // |render_frame| might be dead by now.
  #endif
@@ -522,7 +522,7 @@ index f209aa8405..6cb52f1075 100644
  }
  
  void ChromeContentRendererClient::RunScriptsAtDocumentEnd(
-@@ -1506,6 +1539,17 @@ void ChromeContentRendererClient::RunScriptsAtDocumentEnd(
+@@ -1524,6 +1557,17 @@ void ChromeContentRendererClient::RunScriptsAtDocumentEnd(
        render_frame);
    // |render_frame| might be dead by now.
  #endif
@@ -540,7 +540,7 @@ index f209aa8405..6cb52f1075 100644
  }
  
  void ChromeContentRendererClient::RunScriptsAtDocumentIdle(
-@@ -1515,6 +1559,17 @@ void ChromeContentRendererClient::RunScriptsAtDocumentIdle(
+@@ -1533,6 +1577,17 @@ void ChromeContentRendererClient::RunScriptsAtDocumentIdle(
        render_frame);
    // |render_frame| might be dead by now.
  #endif
@@ -584,11 +584,11 @@ index e8a78b8b84..4639a4ee6a 100644
  
  void ChromeRenderThreadObserver::SetConfigurationOnProcessLockUpdate(
 diff --git a/components/components_strings.grd b/components/components_strings.grd
-index a1a35c5307..341c9c8b94 100644
+index f8373918e9..6a668e26bf 100644
 --- a/components/components_strings.grd
 +++ b/components/components_strings.grd
 @@ -343,6 +343,7 @@
-       <part file="version_ui_strings.grdp" />
+       <part file="web_distiller_strings.grdp" />
        <part file="webapps_strings.grdp" />
        <part file="wallet_strings.grdp" />
 +      <part file="user_scripts/strings/userscripts_strings.grdp" />
@@ -10076,10 +10076,10 @@ index 0000000000..6bcffabf57
 +
 +#endif
 diff --git a/tools/gritsettings/resource_ids.spec b/tools/gritsettings/resource_ids.spec
-index 52b97ceee9..29f242c880 100644
+index 0ec9775ff5..062c67dc92 100644
 --- a/tools/gritsettings/resource_ids.spec
 +++ b/tools/gritsettings/resource_ids.spec
-@@ -1405,6 +1405,12 @@
+@@ -1421,6 +1421,12 @@
      "META": {"sizes": {"includes": [50]}},
      "includes": [7505],
    },

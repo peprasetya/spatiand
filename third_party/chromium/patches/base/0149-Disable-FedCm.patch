@@ -17,10 +17,10 @@ FILE:Disable-FedCm.patch
  create mode 100644 cromite_flags/third_party/blink/common/features_cc/Disable-FedCm.inc
 
 diff --git a/components/content_settings/core/browser/content_settings_registry.cc b/components/content_settings/core/browser/content_settings_registry.cc
-index 5aa23a8b92..42580f7573 100644
+index 3862f5feee..eb8978d30e 100644
 --- a/components/content_settings/core/browser/content_settings_registry.cc
 +++ b/components/content_settings/core/browser/content_settings_registry.cc
-@@ -620,7 +620,7 @@ void ContentSettingsRegistry::Init() {
+@@ -610,7 +610,7 @@ void ContentSettingsRegistry::Init() {
             PermissionSettingsInfo::EXCEPTIONS_ON_SECURE_ORIGINS_ONLY);
  
    Register(ContentSettingsType::FEDERATED_IDENTITY_AUTO_REAUTHN_PERMISSION,
@@ -51,10 +51,10 @@ index 0000000000..8b1a393741
 @@ -0,0 +1 @@
 +// empty
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 3ff76c5bb6..9424578f10 100644
+index 6a61088fde..77e31adb09 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -2985,7 +2985,7 @@
+@@ -3086,7 +3086,7 @@
      {
        name: "FedCm",
        public: true,

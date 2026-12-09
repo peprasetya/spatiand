@@ -38,10 +38,10 @@ index 1f049eb708..7edbde4644 100644
    request_->set_isolation_info(GetDohIsolationInfo());
  }
 diff --git a/net/url_request/url_request_http_job.cc b/net/url_request/url_request_http_job.cc
-index c909310d20..8874c9664d 100644
+index 3c8bd18bb5..aa65f8356c 100644
 --- a/net/url_request/url_request_http_job.cc
 +++ b/net/url_request/url_request_http_job.cc
-@@ -472,6 +472,7 @@ void URLRequestHttpJob::Start() {
+@@ -483,6 +483,7 @@ void URLRequestHttpJob::Start() {
    // fields in the referrer.
    GURL referrer(request_->referrer());
  
@@ -49,7 +49,7 @@ index c909310d20..8874c9664d 100644
    // Our consumer should have made sure that this is a safe referrer (e.g. via
    // URLRequestJob::ComputeReferrerForPolicy).
    if (referrer.is_valid()) {
-@@ -479,11 +480,14 @@ void URLRequestHttpJob::Start() {
+@@ -490,11 +491,14 @@ void URLRequestHttpJob::Start() {
      request_info_.extra_headers.SetHeader(HttpRequestHeaders::kReferer,
                                            referer_value);
    }
@@ -64,7 +64,7 @@ index c909310d20..8874c9664d 100644
  
    AddExtraHeaders();
  
-@@ -743,10 +747,10 @@ void URLRequestHttpJob::StartTransactionInternal() {
+@@ -763,10 +767,10 @@ void URLRequestHttpJob::StartTransactionInternal() {
  void URLRequestHttpJob::AddExtraHeaders() {
    request_info_.extra_headers.SetAcceptEncodingIfMissing(
        request()->url(), request()->accepted_stream_types(),

@@ -181,10 +181,10 @@ index 37f105afa9..6a0dfa9380 100644
  // should be kept aligned with the `OmniboxBuiltinEngineType` enum in enums.xml.
  // Entries should not be renumbered and numeric values should never be reused.
 diff --git a/components/search_engines/template_url_prepopulate_data.cc b/components/search_engines/template_url_prepopulate_data.cc
-index 85b0c96053..c58c7e06bf 100644
+index a59731efaa..f0648a3ba4 100644
 --- a/components/search_engines/template_url_prepopulate_data.cc
 +++ b/components/search_engines/template_url_prepopulate_data.cc
-@@ -30,6 +30,8 @@
+@@ -31,6 +31,8 @@
  #include "components/search_engines/template_url_data_util.h"
  #include "third_party/search_engines_data/resources/definitions/prepopulated_engines.h"
  
@@ -193,7 +193,7 @@ index 85b0c96053..c58c7e06bf 100644
  namespace TemplateURLPrepopulateData {
  
  // Helpers --------------------------------------------------------------------
-@@ -180,7 +182,7 @@ int GetDataVersion(PrefService* prefs) {
+@@ -181,7 +183,7 @@ int GetDataVersion(PrefService* prefs) {
    return kCurrentDataVersion;
  }
  
@@ -202,7 +202,7 @@ index 85b0c96053..c58c7e06bf 100644
      PrefService& prefs,
      const std::vector<raw_ptr<const PrepopulatedEngine>>&
          regional_prepopulated_engines) {
-@@ -196,6 +198,17 @@ std::vector<std::unique_ptr<TemplateURLData>> GetPrepopulatedEngines(
+@@ -197,6 +199,17 @@ std::vector<std::unique_ptr<TemplateURLData>> GetPrepopulatedEngines(
                          &PrepopulatedEngineToTemplateURLData);
  }
  
@@ -220,7 +220,7 @@ index 85b0c96053..c58c7e06bf 100644
  std::unique_ptr<TemplateURLData> GetPrepopulatedEngine(
      PrefService& prefs,
      const std::vector<raw_ptr<const PrepopulatedEngine>>&
-@@ -217,10 +230,14 @@ std::vector<std::unique_ptr<TemplateURLData>> GetLocalPrepopulatedEngines(
+@@ -218,10 +231,14 @@ std::vector<std::unique_ptr<TemplateURLData>> GetLocalPrepopulatedEngines(
      return std::vector<std::unique_ptr<TemplateURLData>>();
    }
  
@@ -237,7 +237,7 @@ index 85b0c96053..c58c7e06bf 100644
  
  #endif
 diff --git a/components/search_engines/template_url_prepopulate_data.h b/components/search_engines/template_url_prepopulate_data.h
-index 7940349428..407e1e738f 100644
+index 7156cc8f5c..0dd6aec3ef 100644
 --- a/components/search_engines/template_url_prepopulate_data.h
 +++ b/components/search_engines/template_url_prepopulate_data.h
 @@ -28,15 +28,6 @@ struct PrepopulatedEngine;
@@ -416,10 +416,10 @@ index 9f0b7ab328..5ac8172265 100644
    lines.append('};')
    return '\n'.join(lines) + '\n'
 diff --git a/tools/variations/fieldtrial_to_struct.py b/tools/variations/fieldtrial_to_struct.py
-index 4c1ecb080a..7f18aeb727 100755
+index 4d2158a2b2..1c22eaf4f5 100755
 --- a/tools/variations/fieldtrial_to_struct.py
 +++ b/tools/variations/fieldtrial_to_struct.py
-@@ -248,6 +248,7 @@ def main(arguments):
+@@ -249,6 +249,7 @@ def main(arguments):
      description,
      os.path.split(description_filename)[1],
      os.path.split(opts.schema)[1],

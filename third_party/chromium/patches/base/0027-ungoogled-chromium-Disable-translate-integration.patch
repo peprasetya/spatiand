@@ -8,31 +8,31 @@ Remove translate offer
 License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
 FILE:ungoogled-chromium-Disable-translate-integration.patch
 ---
- chrome/browser/accessibility/BUILD.gn           |  4 ++++
- .../browser/accessibility/live_caption/BUILD.gn |  8 ++++++++
- .../live_translate_controller_factory.cc        | 13 -------------
- chrome/browser/global_features.h                |  2 ++
- chrome/browser/on_device_translation/BUILD.gn   |  2 +-
- .../speech/on_device_speech_recognition_impl.cc |  2 ++
- .../speech/on_device_speech_recognition_impl.h  |  2 ++
- .../on_device_translation_internals/BUILD.gn    |  3 +++
- ...e_translation_internals_page_handler_impl.cc |  8 ++++++++
- components/live_caption/BUILD.gn                |  3 +++
- components/live_caption/features.cc             |  1 +
- .../buildflags/features.gni                     |  2 +-
- .../on_device_translation/public/mojom/BUILD.gn |  2 +-
- .../translate/core/browser/translate_manager.cc |  5 +++--
- .../translate/core/browser/translate_script.cc  | 17 +++++------------
- .../on_device_speech_recognition_engine_impl.cc |  2 ++
- .../on_device_speech_recognition_engine_impl.h  |  3 +++
- media/base/media_switches.cc                    |  1 +
- 18 files changed, 50 insertions(+), 30 deletions(-)
+ chrome/browser/accessibility/BUILD.gn            |  4 ++++
+ .../browser/accessibility/live_caption/BUILD.gn  |  8 ++++++++
+ .../live_translate_controller_factory.cc         | 13 -------------
+ chrome/browser/global_features.h                 |  2 ++
+ chrome/browser/on_device_translation/BUILD.gn    |  2 +-
+ .../speech/on_device_speech_recognition_impl.cc  |  2 ++
+ .../speech/on_device_speech_recognition_impl.h   |  2 ++
+ .../on_device_translation_internals/BUILD.gn     |  3 +++
+ ...ce_translation_internals_page_handler_impl.cc |  8 ++++++++
+ components/live_caption/BUILD.gn                 |  3 +++
+ components/live_caption/features.cc              |  1 +
+ .../buildflags/features.gni                      |  2 +-
+ .../on_device_translation/public/mojom/BUILD.gn  |  2 +-
+ .../translate/core/browser/translate_manager.cc  |  5 +++--
+ .../translate/core/browser/translate_script.cc   | 16 +++++-----------
+ .../on_device_speech_recognition_engine_impl.cc  |  2 ++
+ .../on_device_speech_recognition_engine_impl.h   |  3 +++
+ media/base/media_switches.cc                     |  1 +
+ 18 files changed, 50 insertions(+), 29 deletions(-)
 
 diff --git a/chrome/browser/accessibility/BUILD.gn b/chrome/browser/accessibility/BUILD.gn
-index c20dd4d041..f0738772c1 100644
+index dbcd076438..c54c94d5c1 100644
 --- a/chrome/browser/accessibility/BUILD.gn
 +++ b/chrome/browser/accessibility/BUILD.gn
-@@ -105,6 +105,10 @@ source_set("impl") {
+@@ -114,6 +114,10 @@ source_set("impl") {
        "//components/live_caption:live_translate",
        "//components/on_device_translation",
      ]
@@ -44,7 +44,7 @@ index c20dd4d041..f0738772c1 100644
  
    if (!is_android && !is_chromeos) {
 diff --git a/chrome/browser/accessibility/live_caption/BUILD.gn b/chrome/browser/accessibility/live_caption/BUILD.gn
-index 2e7303c28f..3240b354d5 100644
+index 4c95a73f79..a3bc5457e0 100644
 --- a/chrome/browser/accessibility/live_caption/BUILD.gn
 +++ b/chrome/browser/accessibility/live_caption/BUILD.gn
 @@ -57,6 +57,11 @@ source_set("impl") {
@@ -59,7 +59,7 @@ index 2e7303c28f..3240b354d5 100644
    if (is_chromeos) {
      deps += [
        "//chrome/browser/ash/accessibility",
-@@ -135,6 +140,9 @@ source_set("browser_tests") {
+@@ -139,6 +144,9 @@ source_set("browser_tests") {
      "//content/test:test_support",
      "//testing/gtest",
    ]
@@ -94,10 +94,10 @@ index 993f491a57..a8d16e9292 100644
        google_apis::GetAPIKey(), context);
  
 diff --git a/chrome/browser/global_features.h b/chrome/browser/global_features.h
-index 6fdfa28695..edf6c8418f 100644
+index 71c24f2345..c09e600c5c 100644
 --- a/chrome/browser/global_features.h
 +++ b/chrome/browser/global_features.h
-@@ -361,8 +361,10 @@ class GlobalFeatures {
+@@ -381,8 +381,10 @@ class GlobalFeatures {
  #if !BUILDFLAG(IS_ANDROID)
    std::unique_ptr<child_module::ChildModuleManager> child_module_manager_;
  
@@ -109,7 +109,7 @@ index 6fdfa28695..edf6c8418f 100644
    std::unique_ptr<ProfileLaunchObserver> profile_launch_observer_;
  
 diff --git a/chrome/browser/on_device_translation/BUILD.gn b/chrome/browser/on_device_translation/BUILD.gn
-index 66db9fc180..3a34b8619a 100644
+index 1466b1b013..6c87fc0f4d 100644
 --- a/chrome/browser/on_device_translation/BUILD.gn
 +++ b/chrome/browser/on_device_translation/BUILD.gn
 @@ -12,7 +12,7 @@ source_set("on_device_translation") {
@@ -224,7 +224,7 @@ index 9891bd13f5..1457fa95af 100644
  }
  
 diff --git a/components/live_caption/BUILD.gn b/components/live_caption/BUILD.gn
-index dfdc8a217e..27d8c49fee 100644
+index 597fed1ca1..589a5e1ff7 100644
 --- a/components/live_caption/BUILD.gn
 +++ b/components/live_caption/BUILD.gn
 @@ -114,6 +114,9 @@ if (!is_android && !is_ios) {
@@ -274,10 +274,10 @@ index 9b67d724c9..536ee4b128 100644
  mojom("mojom") {
    sources = [
 diff --git a/components/translate/core/browser/translate_manager.cc b/components/translate/core/browser/translate_manager.cc
-index b2943db6e1..50de20f05f 100644
+index 5dae8b4359..3f2fbf77f8 100644
 --- a/components/translate/core/browser/translate_manager.cc
 +++ b/components/translate/core/browser/translate_manager.cc
-@@ -967,8 +967,9 @@ void TranslateManager::FilterIsTranslatePossible(
+@@ -988,8 +988,9 @@ void TranslateManager::FilterIsTranslatePossible(
          TriggerDecision::kDisabledOffline);
    }
  
@@ -290,17 +290,16 @@ index b2943db6e1..50de20f05f 100644
      // the first place. Leave kOfferTranslateEnabled on, though, because that
      // settings syncs and we don't want to turn off translate everywhere else.
 diff --git a/components/translate/core/browser/translate_script.cc b/components/translate/core/browser/translate_script.cc
-index db76c7938f..5c74536c04 100644
+index 29fd9dc733..5c74536c04 100644
 --- a/components/translate/core/browser/translate_script.cc
 +++ b/components/translate/core/browser/translate_script.cc
-@@ -204,20 +204,13 @@ void TranslateScript::OnScriptFetchComplete(bool success,
+@@ -204,19 +204,13 @@ void TranslateScript::OnScriptFetchComplete(bool success,
      data_ = base::StringPrintf("var translateApiKey = '%s';\n",
                                 google_apis::GetAPIKey().c_str());
  
 -    // Insert server params to pass experimental params to google translate
 -    // server.
 -    std::string server_params;
--    std::map<std::string, std::string> params;
 -    base::StringAppendF(
 -        &data_, "var gtTimeInfo = {'fetchStart': %0.f, 'fetchEnd': %0.f};\n",
 -        script_fetch_start_time_,
@@ -320,10 +319,10 @@ index db76c7938f..5c74536c04 100644
      // Load embedded translate.js.
      data_.append(ui::ResourceBundle::GetSharedInstance().LoadDataResourceString(
 diff --git a/content/browser/speech/on_device_speech_recognition_engine_impl.cc b/content/browser/speech/on_device_speech_recognition_engine_impl.cc
-index cf9dd37c1c..30eb54a7af 100644
+index fea329f58a..7143bfb696 100644
 --- a/content/browser/speech/on_device_speech_recognition_engine_impl.cc
 +++ b/content/browser/speech/on_device_speech_recognition_engine_impl.cc
-@@ -201,6 +201,7 @@ void OnDeviceSpeechRecognitionEngine::Core::CreateModelClient(
+@@ -223,6 +223,7 @@ void OnDeviceSpeechRecognitionEngine::Core::CreateModelClient(
      return;
    }
  
@@ -331,7 +330,7 @@ index cf9dd37c1c..30eb54a7af 100644
    model_broker_client_ = GetContentClient()->browser()->CreateModelBrokerClient(
        rfh->GetBrowserContext());
  
-@@ -217,6 +218,7 @@ void OnDeviceSpeechRecognitionEngine::Core::CreateModelClient(
+@@ -239,6 +240,7 @@ void OnDeviceSpeechRecognitionEngine::Core::CreateModelClient(
      model_broker_client_->GetSubscriber(feature).WaitForClient(base::BindOnce(
          &Core::OnModelClientAvailable, weak_factory_.GetWeakPtr()));
    }
@@ -355,10 +354,10 @@ index 9bc4df055c..aa21250173 100644
  
      std::optional<int> sample_rate_hz_;
 diff --git a/media/base/media_switches.cc b/media/base/media_switches.cc
-index a950c45fce..e6fcf49054 100644
+index 12b3009c04..80a6e48023 100644
 --- a/media/base/media_switches.cc
 +++ b/media/base/media_switches.cc
-@@ -1874,6 +1874,7 @@ bool IsIamfAudioDecodingSupported() {
+@@ -1903,6 +1903,7 @@ bool IsIamfAudioDecodingSupported() {
  }
  
  bool IsLiveTranslateEnabled() {

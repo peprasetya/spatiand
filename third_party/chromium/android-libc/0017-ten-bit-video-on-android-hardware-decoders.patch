@@ -7,8 +7,8 @@ Subject: [PATCH] Spatiand: built for Android libc: ten-bit video on Android's
 HEVC Main 10 and VP9 profile 2 (HDR) are asked of the decoder as P010, which Chromium's frames
 take as they are, with the stream's colour space and HDR metadata.
 ---
- .../spatiand_media_codec_video_decoder.cc     | 53 +++++++++++++++++--
- .../spatiand_media_codec_video_decoder.h      |  1 +
+ .../services/spatiand_media_codec_video_decoder.cc |   53 +++++++++++++++++++-
+ .../services/spatiand_media_codec_video_decoder.h  |    1 
  2 files changed, 51 insertions(+), 3 deletions(-)
 
 diff --git a/media/mojo/services/spatiand_media_codec_video_decoder.cc b/media/mojo/services/spatiand_media_codec_video_decoder.cc

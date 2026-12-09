@@ -24,6 +24,7 @@ FILE:Content-settings-infrastructure.patch
  .../site_settings/site_settings_mixin.ts      |  22 +-
  .../site_settings/site_settings_page.ts       |  31 ++-
  .../site_settings/site_settings_util.ts       |  56 ++++++
+ .../settings_shared/prefs2/pref_service.ts    |  24 ++-
  .../controls/rich_controls_container_view.h   |   7 +
  chrome/browser/ui/views/page_info/BUILD.gn    |   1 +
  .../views/page_info/page_info_bubble_view.cc  |   2 +-
@@ -60,16 +61,16 @@ FILE:Content-settings-infrastructure.patch
  .../platform/web_content_settings_client.h    |  13 ++
  .../execution_context/execution_context.cc    |  16 ++
  .../execution_context/execution_context.h     |   5 +
- 47 files changed, 947 insertions(+), 58 deletions(-)
+ 48 files changed, 970 insertions(+), 59 deletions(-)
  create mode 100644 components/browser_ui/strings/bromite_content_settings/placeholder.txt
  create mode 100644 components/content_settings/core/browser/bromite_content_settings/placeholder.txt
  create mode 100644 components/content_settings/core/common/bromite_content_settings/placeholder.txt
 
 diff --git a/chrome/browser/content_settings/page_specific_content_settings_delegate.cc b/chrome/browser/content_settings/page_specific_content_settings_delegate.cc
-index d02ab96eef..6449daff85 100644
+index 511d5db123..09124cc759 100644
 --- a/chrome/browser/content_settings/page_specific_content_settings_delegate.cc
 +++ b/chrome/browser/content_settings/page_specific_content_settings_delegate.cc
-@@ -220,7 +220,7 @@ namespace {
+@@ -219,7 +219,7 @@ namespace {
  void GetGuestViewDefaultContentSettingRules(
      bool incognito,
      RendererContentSettingRules* rules) {
@@ -79,7 +80,7 @@ index d02ab96eef..6449daff85 100644
        ContentSettingsPattern::Wildcard(), ContentSettingsPattern::Wildcard(),
        content_settings::ContentSettingToValue(CONTENT_SETTING_BLOCK),
 diff --git a/chrome/browser/resources/settings/privacy_page/privacy_page_index.html b/chrome/browser/resources/settings/privacy_page/privacy_page_index.html
-index c0e488b4d3..a325ba0f90 100644
+index a01e3621e1..ab6b3c143b 100644
 --- a/chrome/browser/resources/settings/privacy_page/privacy_page_index.html
 +++ b/chrome/browser/resources/settings/privacy_page/privacy_page_index.html
 @@ -552,4 +552,5 @@
@@ -89,18 +90,18 @@ index c0e488b4d3..a325ba0f90 100644
 +  <div id="bromite-placeholder"></div>
  </cr-view-manager>
 diff --git a/chrome/browser/resources/settings/privacy_page/privacy_page_index.ts b/chrome/browser/resources/settings/privacy_page/privacy_page_index.ts
-index 45f5d272d2..c2aec405c9 100644
+index 6f32888aed..96610e41ac 100644
 --- a/chrome/browser/resources/settings/privacy_page/privacy_page_index.ts
 +++ b/chrome/browser/resources/settings/privacy_page/privacy_page_index.ts
-@@ -9,6 +9,7 @@ import '../settings_page/settings_section.js';
+@@ -8,6 +8,7 @@ import '../settings_page/settings_section.js';
  import '../settings_shared.css.js';
  import './privacy_guide/privacy_guide_promo.js';
  import './privacy_page.js';
 +import '../controls/settings_dropdown_menu.js';
  
- import type {SettingsPrefsElement} from '/shared/settings/prefs/prefs.js';
- import {PrefsMixin} from '/shared/settings/prefs/prefs_mixin.js';
-@@ -30,6 +31,8 @@ import {PrivacyGuideAvailabilityMixin} from './privacy_guide/privacy_guide_avail
+ import {PrefServiceObserverMixin} from '/shared/settings/prefs2/pref_service_observer_mixin.js';
+ import type {CrViewManagerElement} from 'chrome://resources/cr_elements/cr_view_manager/cr_view_manager.js';
+@@ -28,6 +29,8 @@ import {PrivacyGuideAvailabilityMixin} from './privacy_guide/privacy_guide_avail
  import type {PrivacyGuideBrowserProxy} from './privacy_guide/privacy_guide_browser_proxy.js';
  import {MAX_PRIVACY_GUIDE_PROMO_IMPRESSION, PrivacyGuideBrowserProxyImpl} from './privacy_guide/privacy_guide_browser_proxy.js';
  import {getTemplate} from './privacy_page_index.html.js';
@@ -109,7 +110,7 @@ index 45f5d272d2..c2aec405c9 100644
  
  // clang-format off
  // <if expr="is_chromeos">
-@@ -55,8 +58,86 @@ export class SettingsPrivacyPageIndexElement extends
+@@ -52,8 +55,86 @@ export class SettingsPrivacyPageIndexElement extends
      return 'settings-privacy-page-index';
    }
  
@@ -198,7 +199,7 @@ index 45f5d272d2..c2aec405c9 100644
  
    static get properties() {
 diff --git a/chrome/browser/resources/settings/route.ts b/chrome/browser/resources/settings/route.ts
-index 813eddcd55..17bb7a4de2 100644
+index cd626871da..54257835c0 100644
 --- a/chrome/browser/resources/settings/route.ts
 +++ b/chrome/browser/resources/settings/route.ts
 @@ -8,6 +8,7 @@ import {loadTimeData} from './i18n_setup.js';
@@ -207,9 +208,9 @@ index 813eddcd55..17bb7a4de2 100644
  import {Route, Router} from './router.js';
 +import {setupContentSettingsRoutes} from './site_settings/site_settings_util.js'
  
- /**
-  * Add all of the child routes that originate from the privacy route,
-@@ -134,6 +135,7 @@ function addPrivacyChildRoutes(r: Partial<SettingsRoutes>) {
+ // LINT.IfChange(AiSettingsSection)
+ export enum AiSettingsSection {
+@@ -142,6 +143,7 @@ function addPrivacyChildRoutes(r: Partial<SettingsRoutes>) {
      r.SITE_SETTINGS_LOOPBACK_NETWORK =
          r.SITE_SETTINGS.createChild('loopbackNetwork');
    }
@@ -218,10 +219,10 @@ index 813eddcd55..17bb7a4de2 100644
  
  /**
 diff --git a/chrome/browser/resources/settings/site_settings/site_details.html b/chrome/browser/resources/settings/site_settings/site_details.html
-index f8f8291410..ef5baaa8af 100644
+index 723e251c8a..d08b6b52f4 100644
 --- a/chrome/browser/resources/settings/site_settings/site_details.html
 +++ b/chrome/browser/resources/settings/site_settings/site_details.html
-@@ -345,5 +345,6 @@
+@@ -347,5 +347,6 @@
              label="$i18n{siteSettingsLoopbackNetwork}">
          </site-details-permission>
        </template>
@@ -229,7 +230,7 @@ index f8f8291410..ef5baaa8af 100644
      </div>
    </settings-subpage>
 diff --git a/chrome/browser/resources/settings/site_settings/site_details.ts b/chrome/browser/resources/settings/site_settings/site_details.ts
-index 264a2762f8..943cda7d5a 100644
+index 275e1a505e..4545edb3de 100644
 --- a/chrome/browser/resources/settings/site_settings/site_details.ts
 +++ b/chrome/browser/resources/settings/site_settings/site_details.ts
 @@ -74,8 +74,39 @@ export class SiteDetailsElement extends SiteDetailsElementBase {
@@ -300,17 +301,17 @@ index 46b4d7824e..d51564b16f 100644
          </select>
        </div>
 diff --git a/chrome/browser/resources/settings/site_settings/site_details_permission.ts b/chrome/browser/resources/settings/site_settings/site_details_permission.ts
-index 432e89dd7d..eeb48a00a4 100644
+index a8b8cdca7f..4b7316d933 100644
 --- a/chrome/browser/resources/settings/site_settings/site_details_permission.ts
 +++ b/chrome/browser/resources/settings/site_settings/site_details_permission.ts
-@@ -20,6 +20,7 @@ import {WebUiListenerMixin} from 'chrome://resources/cr_elements/web_ui_listener
+@@ -19,6 +19,7 @@ import {I18nMixin} from 'chrome://resources/cr_elements/i18n_mixin.js';
  import {assert, assertNotReached} from 'chrome://resources/js/assert.js';
  import {sanitizeInnerHtml} from 'chrome://resources/js/parse_html_subset.js';
  import {PolymerElement} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
 +import {loadTimeData} from '../i18n_setup.js';
  
  import {ChooserType, ContentSetting, ContentSettingsTypes, SiteSettingSource} from './constants.js';
- import {getTemplate} from './site_details_permission.html.js';
+ import {ListPropertyUpdateMixin} from './list_property_update_mixin.js';
 @@ -304,14 +305,27 @@ export class SiteDetailsPermissionElement extends
        return this.i18n('siteSettingsActionBlockOnUnfamiliarSitesDefaultMenu');
      }
@@ -439,7 +440,7 @@ index a2712cad4d..8d2ed25bec 100644
    toUrl(originOrPattern: string): URL|null;
    expandSiteException(exception: RawSiteException): SiteException;
 diff --git a/chrome/browser/resources/settings/site_settings/site_settings_page.ts b/chrome/browser/resources/settings/site_settings/site_settings_page.ts
-index 8bed649584..dff9d7313a 100644
+index a43ca98946..c1bf5747b9 100644
 --- a/chrome/browser/resources/settings/site_settings/site_settings_page.ts
 +++ b/chrome/browser/resources/settings/site_settings/site_settings_page.ts
 @@ -52,7 +52,7 @@ function getCategoryItemMap(): Map<ContentSettingsTypes, CategoryListItem> {
@@ -451,7 +452,7 @@ index 8bed649584..dff9d7313a 100644
      {
        route: routes.SITE_SETTINGS_ADS,
        id: Id.ADS,
-@@ -464,10 +464,37 @@ function getCategoryItemMap(): Map<ContentSettingsTypes, CategoryListItem> {
+@@ -466,10 +466,37 @@ function getCategoryItemMap(): Map<ContentSettingsTypes, CategoryListItem> {
        icon: 'privacy:cookie',
      },
    ];
@@ -489,7 +490,7 @@ index 8bed649584..dff9d7313a 100644
  function buildItemListFromIds(orderedIdList: ContentSettingsTypes[]):
      CategoryListItem[] {
    const map = getCategoryItemMap();
-@@ -553,7 +580,7 @@ export class SettingsSiteSettingsPageElement extends
+@@ -549,7 +576,7 @@ export class SettingsSiteSettingsPageElement extends
                Id.LOCAL_NETWORK,
                Id.LOOPBACK_NETWORK,
              ]),
@@ -572,6 +573,50 @@ index 482541e4ab..c81d2485b2 100644
        assertNotReached();
    }
  }
+diff --git a/chrome/browser/resources/settings_shared/prefs2/pref_service.ts b/chrome/browser/resources/settings_shared/prefs2/pref_service.ts
+index c6426284b0..1f709a426f 100644
+--- a/chrome/browser/resources/settings_shared/prefs2/pref_service.ts
++++ b/chrome/browser/resources/settings_shared/prefs2/pref_service.ts
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ import {assert} from 'chrome://resources/js/assert.js';
++import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
+ 
+ import {deepEqual} from '../prefs/equality_comparators.js';
+ 
+@@ -54,9 +55,30 @@ const CATEGORY_DEFAULT_SYNTHETIC_PREFS: string[] = [
+   'window-management',
+ ];
+ 
++// The site settings the patches add ("Content settings infrastructure": the
++// br_cs_* strings of Settings) have a default radio group each, made in
++// privacy_page_index.ts, which keeps its choice in a synthetic pref as the
++// upstream categories do. Named here from the same strings, since the list
++// above is upstream's and fixed. Other pages that use this service (the
++// password manager) have no such strings.
++function getPatchedCategoryDefaults(): string[] {
++  const names: string[] = [];
++  if (!loadTimeData.valueExists('br_cs_count')) {
++    return names;
++  }
++  for (let index = 0; index < loadTimeData.getInteger('br_cs_count'); index++) {
++    const name = JSON.parse(loadTimeData.getString('br_cs_' + index))['name'];
++    if (name && !CATEGORY_DEFAULT_SYNTHETIC_PREFS.includes(name) &&
++        !names.includes(name)) {
++      names.push(name);
++    }
++  }
++  return names;
++}
++
+ function getSyntheticPrefs(): chrome.settingsPrivate.PrefObject[] {
+   return [
+-    ...CATEGORY_DEFAULT_SYNTHETIC_PREFS.map(
++    ...CATEGORY_DEFAULT_SYNTHETIC_PREFS.concat(getPatchedCategoryDefaults()).map(
+         category => ({
+           key: `synthetic.settings.category_default.${category}`,
+           type: chrome.settingsPrivate.PrefType.STRING,
 diff --git a/chrome/browser/ui/views/controls/rich_controls_container_view.h b/chrome/browser/ui/views/controls/rich_controls_container_view.h
 index 81676e1073..de30f3de47 100644
 --- a/chrome/browser/ui/views/controls/rich_controls_container_view.h
@@ -591,22 +636,22 @@ index 81676e1073..de30f3de47 100644
    gfx::Size FlexRule(const views::View* view,
                       const views::SizeBounds& maximum_size) const;
 diff --git a/chrome/browser/ui/views/page_info/BUILD.gn b/chrome/browser/ui/views/page_info/BUILD.gn
-index d6e74b52c8..3ef724e8b3 100644
+index 978a682c5d..59cd56b4bb 100644
 --- a/chrome/browser/ui/views/page_info/BUILD.gn
 +++ b/chrome/browser/ui/views/page_info/BUILD.gn
-@@ -103,6 +103,7 @@ source_set("impl") {
+@@ -105,6 +105,7 @@ source_set("impl") {
      "//chrome/browser/ui/views/frame:browser_view_header",
      "//chrome/browser/vr",
      "//components/content_settings/browser/ui",
 +    "//components/content_settings/core/browser",
-     "//components/dom_distiller/core",
      "//components/omnibox/browser:vector_icons",
      "//components/page_info/core",
+     "//components/privacy_sandbox:features",
 diff --git a/chrome/browser/ui/views/page_info/page_info_bubble_view.cc b/chrome/browser/ui/views/page_info/page_info_bubble_view.cc
-index 72e4e2e06d..fe8b1d3f29 100644
+index 9711ed59ce..ba02d58f48 100644
 --- a/chrome/browser/ui/views/page_info/page_info_bubble_view.cc
 +++ b/chrome/browser/ui/views/page_info/page_info_bubble_view.cc
-@@ -279,7 +279,7 @@ void PageInfoBubbleView::OpenMainPage(base::OnceClosure initialized_callback) {
+@@ -282,7 +282,7 @@ void PageInfoBubbleView::OpenMainPage(base::OnceClosure initialized_callback) {
  
    auto* close_button = page_container_->GetViewByID(
        PageInfoViewFactory::VIEW_ID_PAGE_INFO_CLOSE_BUTTON);
@@ -616,7 +661,7 @@ index 72e4e2e06d..fe8b1d3f29 100644
  
  void PageInfoBubbleView::OpenSecurityPage() {
 diff --git a/chrome/browser/ui/views/page_info/page_info_main_view.cc b/chrome/browser/ui/views/page_info/page_info_main_view.cc
-index 7cb610624d..c30f0db292 100644
+index 8dc9c71156..81c886dc45 100644
 --- a/chrome/browser/ui/views/page_info/page_info_main_view.cc
 +++ b/chrome/browser/ui/views/page_info/page_info_main_view.cc
 @@ -58,6 +58,7 @@
@@ -627,7 +672,7 @@ index 7cb610624d..c30f0db292 100644
  #include "ui/views/view_class_properties.h"
  #include "ui/views/widget/widget.h"
  
-@@ -340,8 +341,20 @@ void PageInfoMainView::SetPermissionInfo(
+@@ -341,8 +342,20 @@ void PageInfoMainView::SetPermissionInfo(
    scroll_view->SetDrawOverflowIndicator(false);
    auto* content_view =
        scroll_view->SetContents(std::make_unique<views::View>());
@@ -650,7 +695,7 @@ index 7cb610624d..c30f0db292 100644
    content_view->SetID(PageInfoViewFactory::VIEW_ID_PAGE_INFO_PERMISSION_VIEW);
    content_view->SetProperty(views::kElementIdentifierKey,
                              kPermissionsElementId);
-@@ -381,11 +394,16 @@ void PageInfoMainView::SetPermissionInfo(
+@@ -382,11 +395,16 @@ void PageInfoMainView::SetPermissionInfo(
      }
    }
  
@@ -667,7 +712,7 @@ index 7cb610624d..c30f0db292 100644
      toggle_row->SetProperty(views::kCrossAxisAlignmentKey,
                              views::LayoutAlignment::kStretch);
      syncable_permission_rows_.emplace(permission.type, toggle_row);
-@@ -393,6 +411,8 @@ void PageInfoMainView::SetPermissionInfo(
+@@ -394,6 +412,8 @@ void PageInfoMainView::SetPermissionInfo(
    }
  
    for (auto& object : chosen_object_info_list) {
@@ -676,7 +721,7 @@ index 7cb610624d..c30f0db292 100644
      // The view takes ownership of the object info.
      auto object_view = std::make_unique<ChosenObjectView>(
          std::move(object),
-@@ -403,6 +423,10 @@ void PageInfoMainView::SetPermissionInfo(
+@@ -404,6 +424,10 @@ void PageInfoMainView::SetPermissionInfo(
          content_view->AddChildView(std::move(object_view)));
    }
  
@@ -688,10 +733,10 @@ index 7cb610624d..c30f0db292 100644
        std::make_unique<views::MdTextButton>(base::BindRepeating(
            [=](PageInfoMainView* view) {
 diff --git a/chrome/browser/ui/views/page_info/page_info_view_factory.cc b/chrome/browser/ui/views/page_info/page_info_view_factory.cc
-index d5a3104599..92eeeb834c 100644
+index 6f6ba99aa3..7cc67a8337 100644
 --- a/chrome/browser/ui/views/page_info/page_info_view_factory.cc
 +++ b/chrome/browser/ui/views/page_info/page_info_view_factory.cc
-@@ -22,6 +22,8 @@
+@@ -21,6 +21,8 @@
  #include "chrome/browser/ui/views/page_info/page_info_permission_content_view.h"
  #include "chrome/browser/ui/views/page_info/page_info_security_content_view.h"
  #include "components/content_settings/core/browser/permission_settings_registry.h"
@@ -700,7 +745,7 @@ index d5a3104599..92eeeb834c 100644
  #include "components/content_settings/core/common/content_settings.h"
  #include "components/content_settings/core/common/content_settings_types.h"
  #include "components/page_info/page_info.h"
-@@ -281,7 +283,14 @@ const ui::ImageModel PageInfoViewFactory::GetPermissionIcon(
+@@ -279,7 +281,14 @@ const ui::ImageModel PageInfoViewFactory::GetPermissionIcon(
      bool blocked_on_system_level) {
    PermissionSetting setting =
        permission.setting.value_or(permission.default_setting);
@@ -715,7 +760,7 @@ index d5a3104599..92eeeb834c 100644
    auto* info = content_settings::PermissionSettingsRegistry::GetInstance()->Get(
        permission.type);
    // For guard content settings and Automatic Picture-in-Picture, ASK is treated
-@@ -811,6 +820,17 @@ const ui::ImageModel PageInfoViewFactory::GetPermissionIcon(
+@@ -809,6 +818,17 @@ const ui::ImageModel PageInfoViewFactory::GetPermissionIcon(
                                                : vector_icons::kPrinterOldIcon);
        break;
      default:
@@ -734,7 +779,7 @@ index d5a3104599..92eeeb834c 100644
        // not shown in the Page Info bubble.
        NOTREACHED();
 diff --git a/chrome/browser/ui/views/page_info/page_info_view_factory.h b/chrome/browser/ui/views/page_info/page_info_view_factory.h
-index f65908e54d..8e2b3e2b71 100644
+index 769578d928..dfe57f6a7d 100644
 --- a/chrome/browser/ui/views/page_info/page_info_view_factory.h
 +++ b/chrome/browser/ui/views/page_info/page_info_view_factory.h
 @@ -105,6 +105,11 @@ class PageInfoViewFactory {
@@ -1052,10 +1097,10 @@ index 760131a507..72601f054a 100644
    raw_ptr<PageInfoNavigationHandler, DanglingUntriaged> navigation_handler_ =
        nullptr;
 diff --git a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
-index 817b9d6e52..dc3adac2db 100644
+index b09dc4e860..1a97a997bb 100644
 --- a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
 +++ b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
-@@ -14,6 +14,7 @@
+@@ -16,6 +16,7 @@
  #include "base/strings/escape.h"
  #include "base/strings/string_number_conversions.h"
  #include "base/strings/utf_string_conversions.h"
@@ -1063,17 +1108,17 @@ index 817b9d6e52..dc3adac2db 100644
  #include "build/branding_buildflags.h"
  #include "build/build_config.h"
  #include "build/buildflag.h"
-@@ -85,6 +86,9 @@
+@@ -91,6 +92,9 @@
  #include "components/autofill/core/common/autofill_prefs.h"
  #include "components/commerce/core/commerce_constants.h"
  #include "components/content_settings/core/common/features.h"
 +#include "components/content_settings/core/browser/content_settings_registry.h"
 +#include "components/content_settings/core/browser/website_settings_info.h"
 +#include "components/content_settings/core/browser/website_settings_registry.h"
- #include "components/device_reauth/device_authenticator.h"
- #include "components/dom_distiller/core/dom_distiller_features.h"
  #include "components/google/core/common/google_util.h"
-@@ -4714,6 +4718,56 @@ void AddLocalizedStrings(content::WebUIDataSource* html_source,
+ #include "components/history/core/common/pref_names.h"
+ #include "components/lens/lens_features.h"
+@@ -4649,6 +4653,56 @@ void AddLocalizedStrings(content::WebUIDataSource* html_source,
    policy_indicator::AddLocalizedStrings(html_source);
    AddSecurityKeysStrings(html_source);
  
@@ -1131,7 +1176,7 @@ index 817b9d6e52..dc3adac2db 100644
  }
  
 diff --git a/chrome/browser/ui/webui/settings/site_settings_helper.cc b/chrome/browser/ui/webui/settings/site_settings_helper.cc
-index 5f970bd620..5e48f6106e 100644
+index 2e912c6eb4..0cb4d6280c 100644
 --- a/chrome/browser/ui/webui/settings/site_settings_helper.cc
 +++ b/chrome/browser/ui/webui/settings/site_settings_helper.cc
 @@ -50,6 +50,8 @@
@@ -1143,8 +1188,8 @@ index 5f970bd620..5e48f6106e 100644
  #include "components/content_settings/core/common/content_settings.h"
  #include "components/content_settings/core/common/content_settings_pattern.h"
  #include "components/content_settings/core/common/content_settings_types.h"
-@@ -264,13 +266,13 @@ constexpr auto kContentSettingsTypeGroupNames = std::to_array<
-     {ContentSettingsType::SUSPICIOUS_SITE_WARNING_DATA, nullptr},
+@@ -257,13 +259,13 @@ constexpr auto kContentSettingsTypeGroupNames = std::to_array<
+     {ContentSettingsType::WEBAUTHN_AMBIENT_SIGNIN_DATA, nullptr},
  });
  
 -static_assert(
@@ -1164,7 +1209,7 @@ index 5f970bd620..5e48f6106e 100644
  
  struct SiteSettingSourceStringMapping {
    SiteSettingSource source;
-@@ -532,6 +534,13 @@ bool HasRegisteredGroupName(ContentSettingsType type) {
+@@ -527,6 +529,13 @@ bool HasRegisteredGroupName(ContentSettingsType type) {
        return true;
      }
    }
@@ -1178,7 +1223,7 @@ index 5f970bd620..5e48f6106e 100644
    return false;
  }
  
-@@ -545,11 +554,24 @@ ContentSettingsType ContentSettingsTypeFromGroupName(std::string_view name) {
+@@ -540,11 +549,24 @@ ContentSettingsType ContentSettingsTypeFromGroupName(std::string_view name) {
        return entry.type;
      }
    }
@@ -1204,7 +1249,7 @@ index 5f970bd620..5e48f6106e 100644
    for (const auto& entry : kContentSettingsTypeGroupNames) {
      if (type == entry.type) {
        // Content setting types that aren't represented in the settings UI
-@@ -564,7 +586,6 @@ std::string_view ContentSettingsTypeToGroupName(ContentSettingsType type) {
+@@ -559,7 +581,6 @@ std::string_view ContentSettingsTypeToGroupName(ContentSettingsType type) {
        return entry.name ? entry.name : std::string_view();
      }
    }
@@ -1212,7 +1257,7 @@ index 5f970bd620..5e48f6106e 100644
    NOTREACHED() << static_cast<int32_t>(type)
                 << " is not a recognized content settings type.";
  }
-@@ -668,6 +689,14 @@ std::vector<ContentSettingsType> GetVisiblePermissionCategories(
+@@ -662,6 +683,14 @@ std::vector<ContentSettingsType> GetVisiblePermissionCategories(
        base_types->push_back(ContentSettingsType::LOOPBACK_NETWORK);
      }
  
@@ -1235,19 +1280,19 @@ index 0000000000..5174b09c22
 @@ -0,0 +1 @@
 +this file is intentionally empty
 diff --git a/components/content_settings/core/browser/BUILD.gn b/components/content_settings/core/browser/BUILD.gn
-index ea4cda7c68..8ed6b13a53 100644
+index a04bf7fe60..217d2d1e39 100644
 --- a/components/content_settings/core/browser/BUILD.gn
 +++ b/components/content_settings/core/browser/BUILD.gn
-@@ -84,6 +84,8 @@ static_library("browser") {
- 
-   configs += [ "//build/config/compiler:wexit_time_destructors" ]
+@@ -82,6 +82,8 @@ static_library("browser") {
+     ]
+   }
  
 +  deps += [ ":bromite_content_settings" ]
 +
    # TODO(crbug.com/40145057): remove deprecated RWS and this include.
    # Allow access to /components/privacy_sandbox/privacy_sandbox_prefs.h
    # from /chrome/browser/ui/page_info/page_info_unittest.cc
-@@ -92,6 +94,11 @@ static_library("browser") {
+@@ -90,6 +92,11 @@ static_library("browser") {
    public_deps += [ "//components/privacy_sandbox:privacy_sandbox_prefs" ]
  }
  
@@ -1267,7 +1312,7 @@ index 0000000000..5174b09c22
 @@ -0,0 +1 @@
 +this file is intentionally empty
 diff --git a/components/content_settings/core/browser/content_settings_registry.cc b/components/content_settings/core/browser/content_settings_registry.cc
-index 42580f7573..6ca9372c4e 100644
+index eb8978d30e..cded468ab0 100644
 --- a/components/content_settings/core/browser/content_settings_registry.cc
 +++ b/components/content_settings/core/browser/content_settings_registry.cc
 @@ -18,6 +18,7 @@
@@ -1278,7 +1323,7 @@ index 42580f7573..6ca9372c4e 100644
  
  namespace content_settings {
  
-@@ -829,6 +830,7 @@ void ContentSettingsRegistry::Init() {
+@@ -819,6 +820,7 @@ void ContentSettingsRegistry::Init() {
             WebsiteSettingsRegistry::DESKTOP,
             ContentSettingsInfo::INHERIT_IN_INCOGNITO,
             PermissionSettingsInfo::EXCEPTIONS_ON_SECURE_AND_INSECURE_ORIGINS);
@@ -1334,10 +1379,10 @@ index 802fcb3e96..bcb626e2cd 100644
    rules->mixed_content_rules =
        map->GetSettingsForOneType(ContentSettingsType::MIXEDSCRIPT);
 diff --git a/components/content_settings/core/browser/website_settings_info.h b/components/content_settings/core/browser/website_settings_info.h
-index f01e572fb7..ffd5e51365 100644
+index 30354d068f..98297e77d1 100644
 --- a/components/content_settings/core/browser/website_settings_info.h
 +++ b/components/content_settings/core/browser/website_settings_info.h
-@@ -125,6 +125,32 @@ class WebsiteSettingsInfo {
+@@ -118,6 +118,32 @@ class WebsiteSettingsInfo {
    ScopingType scoping_type() const { return scoping_type_; }
    IncognitoBehavior incognito_behavior() const { return incognito_behavior_; }
  
@@ -1370,7 +1415,7 @@ index f01e572fb7..ffd5e51365 100644
   private:
    const ContentSettingsType type_;
    const std::string name_;
-@@ -137,6 +163,18 @@ class WebsiteSettingsInfo {
+@@ -130,6 +156,18 @@ class WebsiteSettingsInfo {
    const LossyStatus lossy_status_;
    const ScopingType scoping_type_;
    const IncognitoBehavior incognito_behavior_;
@@ -1390,7 +1435,7 @@ index f01e572fb7..ffd5e51365 100644
  
  }  // namespace content_settings
 diff --git a/components/content_settings/core/browser/website_settings_registry.cc b/components/content_settings/core/browser/website_settings_registry.cc
-index 8abc6e3dba..83365a92a6 100644
+index f643eee848..ef684883cf 100644
 --- a/components/content_settings/core/browser/website_settings_registry.cc
 +++ b/components/content_settings/core/browser/website_settings_registry.cc
 @@ -45,6 +45,12 @@ const WebsiteSettingsInfo* WebsiteSettingsRegistry::Get(
@@ -1419,10 +1464,10 @@ index 9fc5048633..7f257abc20 100644
  
    // Register a new website setting. This maps an origin to an arbitrary
 diff --git a/components/content_settings/core/common/BUILD.gn b/components/content_settings/core/common/BUILD.gn
-index e7148ad2c3..d8ef4967fe 100644
+index f15853baee..f5aa968863 100644
 --- a/components/content_settings/core/common/BUILD.gn
 +++ b/components/content_settings/core/common/BUILD.gn
-@@ -54,6 +54,13 @@ static_library("common") {
+@@ -52,6 +52,13 @@ static_library("common") {
      "//net",
      "//url",
    ]
@@ -1436,7 +1481,7 @@ index e7148ad2c3..d8ef4967fe 100644
  }
  
  source_set("unit_tests") {
-@@ -87,6 +94,7 @@ mojom("content_settings_types") {
+@@ -85,6 +92,7 @@ mojom("content_settings_types") {
    sources = [ "content_settings_types.mojom" ]
  
    public_deps = [ "//mojo/public/mojom/base" ]
@@ -1635,10 +1680,10 @@ index 06bfcac639..1eaaebc393 100644
        const RendererContentSettingRules& r) {
      return r.mixed_content_rules;
 diff --git a/components/content_settings/core/common/content_settings_types.mojom b/components/content_settings/core/common/content_settings_types.mojom
-index 26387f4dc4..ff662acccf 100644
+index 9a77a8fb00..06fa17d757 100644
 --- a/components/content_settings/core/common/content_settings_types.mojom
 +++ b/components/content_settings/core/common/content_settings_types.mojom
-@@ -480,6 +480,7 @@ enum ContentSettingsType {
+@@ -454,6 +454,7 @@ enum ContentSettingsType {
  
    // Controls the display of the inline cue menu in a website.
    INLINE_CUE_MENU,
@@ -1647,10 +1692,10 @@ index 26387f4dc4..ff662acccf 100644
    // Stores allowlist decisions for Suspicious Site Warnings.
    SUSPICIOUS_SITE_WARNING_DATA,
 diff --git a/components/content_settings/renderer/content_settings_agent_impl.cc b/components/content_settings/renderer/content_settings_agent_impl.cc
-index 81645b3bb4..1b02a24ed2 100644
+index c6726784b6..17840447ab 100644
 --- a/components/content_settings/renderer/content_settings_agent_impl.cc
 +++ b/components/content_settings/renderer/content_settings_agent_impl.cc
-@@ -225,6 +225,80 @@ void ContentSettingsAgentImpl::SendRendererContentSettingRules(
+@@ -227,6 +227,80 @@ void ContentSettingsAgentImpl::SendRendererContentSettingRules(
        std::move(renderer_settings));
  }
  
@@ -1732,10 +1777,10 @@ index 81645b3bb4..1b02a24ed2 100644
      mojo::PendingAssociatedReceiver<mojom::ContentSettingsAgent> receiver) {
    receivers_.Add(this, std::move(receiver));
 diff --git a/components/content_settings/renderer/content_settings_agent_impl.h b/components/content_settings/renderer/content_settings_agent_impl.h
-index 3ced460d08..009d70427f 100644
+index effecef5f3..06b717c188 100644
 --- a/components/content_settings/renderer/content_settings_agent_impl.h
 +++ b/components/content_settings/renderer/content_settings_agent_impl.h
-@@ -72,6 +72,13 @@ class ContentSettingsAgentImpl
+@@ -73,6 +73,13 @@ class ContentSettingsAgentImpl
    static mojom::ContentSettingsManager::StorageType ConvertToMojoStorageType(
        StorageType storage_type);
  
@@ -1749,7 +1794,7 @@ index 3ced460d08..009d70427f 100644
    // blink::WebContentSettingsClient:
    void AllowStorageAccess(StorageType storage_type,
                            base::OnceCallback<void(bool)> callback) override;
-@@ -123,6 +130,8 @@ class ContentSettingsAgentImpl
+@@ -124,6 +131,8 @@ class ContentSettingsAgentImpl
    // Resets the `content_blocked_` array.
    void ClearBlockedContentSettings();
  
@@ -1759,7 +1804,7 @@ index 3ced460d08..009d70427f 100644
    mojom::ContentSettingsManager& GetContentSettingsManager();
  
 diff --git a/components/page_info/android/page_info_controller_android.cc b/components/page_info/android/page_info_controller_android.cc
-index 13c042ca2e..a676fdf832 100644
+index b11233bd06..8394ea0937 100644
 --- a/components/page_info/android/page_info_controller_android.cc
 +++ b/components/page_info/android/page_info_controller_android.cc
 @@ -16,6 +16,7 @@
@@ -1770,7 +1815,7 @@ index 13c042ca2e..a676fdf832 100644
  #include "components/content_settings/core/common/content_settings.h"
  #include "components/content_settings/core/common/content_settings_types.h"
  #include "components/content_settings/core/common/content_settings_utils.h"
-@@ -250,6 +251,15 @@ void PageInfoControllerAndroid::SetPermissionInfo(
+@@ -246,6 +247,15 @@ void PageInfoControllerAndroid::SetPermissionInfo(
    }
    permissions_to_display.push_back(ContentSettingsType::SENSORS);
  
@@ -1786,7 +1831,7 @@ index 13c042ca2e..a676fdf832 100644
    std::map<ContentSettingsType, /*allowed*/ bool>
        user_specified_settings_to_display;
  
-@@ -331,6 +341,14 @@ std::optional<PermissionSetting> PageInfoControllerAndroid::GetSettingToDisplay(
+@@ -327,6 +337,14 @@ std::optional<PermissionSetting> PageInfoControllerAndroid::GetSettingToDisplay(
      return permission.setting;
    }
  
@@ -1802,7 +1847,7 @@ index 13c042ca2e..a676fdf832 100644
    // are set to the default.
    if (permission.type == ContentSettingsType::ADS) {
 diff --git a/components/page_info/page_info.cc b/components/page_info/page_info.cc
-index a8402e7de8..0438d763f0 100644
+index 653427b048..2a4cd2839f 100644
 --- a/components/page_info/page_info.cc
 +++ b/components/page_info/page_info.cc
 @@ -25,6 +25,7 @@
@@ -1914,7 +1959,7 @@ index a4c1c51327..4f52b8be27 100644
  }
  
 diff --git a/components/site_settings_strings.grdp b/components/site_settings_strings.grdp
-index ab3c100b74..dd1b4c39e6 100644
+index 9c66589c4d..66bd6f8bc4 100644
 --- a/components/site_settings_strings.grdp
 +++ b/components/site_settings_strings.grdp
 @@ -1,5 +1,6 @@
@@ -1956,7 +2001,7 @@ index 36410ff29d..791016c8f5 100644
    virtual bool AllowRunningInsecureContent(bool enabled_per_settings,
                                             const WebURL&) {
 diff --git a/third_party/blink/renderer/core/execution_context/execution_context.cc b/third_party/blink/renderer/core/execution_context/execution_context.cc
-index d62a75389d..c0fbff0af2 100644
+index cbfc40eebe..5bd8fa8067 100644
 --- a/third_party/blink/renderer/core/execution_context/execution_context.cc
 +++ b/third_party/blink/renderer/core/execution_context/execution_context.cc
 @@ -71,6 +71,22 @@
@@ -1983,10 +2028,10 @@ index d62a75389d..c0fbff0af2 100644
                                     Agent* agent,
                                     bool is_window)
 diff --git a/third_party/blink/renderer/core/execution_context/execution_context.h b/third_party/blink/renderer/core/execution_context/execution_context.h
-index 7e039f4315..6120fa226f 100644
+index 767c0e806d..65609132d2 100644
 --- a/third_party/blink/renderer/core/execution_context/execution_context.h
 +++ b/third_party/blink/renderer/core/execution_context/execution_context.h
-@@ -44,6 +44,7 @@
+@@ -46,6 +46,7 @@
  #include "third_party/blink/public/mojom/origin_trials/origin_trial_feature.mojom-blink-forward.h"
  #include "third_party/blink/public/mojom/permissions_policy/policy_disposition.mojom-blink-forward.h"
  #include "third_party/blink/public/mojom/v8_cache_options.mojom-blink-forward.h"
@@ -1994,7 +2039,7 @@ index 7e039f4315..6120fa226f 100644
  #include "third_party/blink/renderer/bindings/core/v8/sanitize_script_errors.h"
  #include "third_party/blink/renderer/core/core_export.h"
  #include "third_party/blink/renderer/core/execution_context/security_context.h"
-@@ -100,6 +101,10 @@ class SecurityOrigin;
+@@ -102,6 +103,10 @@ class SecurityOrigin;
  class ScriptState;
  class ScriptWrappable;
  class TrustedTypePolicyFactory;

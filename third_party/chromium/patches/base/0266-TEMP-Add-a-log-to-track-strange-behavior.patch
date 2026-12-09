@@ -10,10 +10,10 @@ FILE:TEMP-Add-a-log-to-track-strange-behavior.patch
  1 file changed, 1 insertion(+)
 
 diff --git a/net/spdy/spdy_session.cc b/net/spdy/spdy_session.cc
-index 4e82ece8d9..569bdbf427 100644
+index 8ff78b7c8a..ccc7fd4414 100644
 --- a/net/spdy/spdy_session.cc
 +++ b/net/spdy/spdy_session.cc
-@@ -3195,6 +3195,7 @@ void SpdySession::OnHeaders(spdy::SpdyStreamId stream_id,
+@@ -3198,6 +3198,7 @@ void SpdySession::OnHeaders(spdy::SpdyStreamId stream_id,
    if (it == active_streams_.end()) {
      // NOTE:  it may just be that the stream was cancelled.
      LOG(WARNING) << "Received HEADERS for invalid stream " << stream_id;

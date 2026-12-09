@@ -29,10 +29,10 @@ is logged, never what.
  create mode 100644 chrome/browser/spatiand/ocr.h
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 891c5d0af6..74660f83c1 100644
+index 5f28c84b44..b13ff1c307 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1839,6 +1839,8 @@ source_set("core") {
+@@ -1940,6 +1940,8 @@ source_set("core") {
        "spatiand/history_sync.h",
        "spatiand/main_parts.cc",
        "spatiand/main_parts.h",
@@ -42,7 +42,7 @@ index 891c5d0af6..74660f83c1 100644
        "spatiand/profile_lock_dialog.h",
        "spatiand/profile_service.cc",
 diff --git a/chrome/browser/chrome_browser_interface_binders.cc b/chrome/browser/chrome_browser_interface_binders.cc
-index 455cbfb53c..061f7c8665 100644
+index d2299aa672..eee415f6c6 100644
 --- a/chrome/browser/chrome_browser_interface_binders.cc
 +++ b/chrome/browser/chrome_browser_interface_binders.cc
 @@ -10,6 +10,9 @@
@@ -55,7 +55,7 @@ index 455cbfb53c..061f7c8665 100644
  #include "chrome/browser/accessibility/accessibility_labels_service.h"
  #include "chrome/browser/accessibility/accessibility_labels_service_factory.h"
  #include "chrome/browser/actor/actor_script_tool_receiver.h"
-@@ -395,8 +398,15 @@ void BindScreenAIAnnotator(
+@@ -425,8 +428,15 @@ void BindScreenAIAnnotator(
    content::BrowserContext* browser_context =
        frame_host->GetProcess()->GetBrowserContext();
  

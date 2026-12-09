@@ -43,10 +43,10 @@ index 0000000000..a624e9e8aa
 +
 +#endif
 diff --git a/third_party/blink/renderer/core/dom/document.cc b/third_party/blink/renderer/core/dom/document.cc
-index bc422547f0..ac530a0a97 100644
+index 4b8448cc88..b534d7dcb3 100644
 --- a/third_party/blink/renderer/core/dom/document.cc
 +++ b/third_party/blink/renderer/core/dom/document.cc
-@@ -5160,6 +5160,14 @@ void Document::ProcessBaseElement() {
+@@ -5182,6 +5182,14 @@ void Document::ProcessBaseElement() {
    KURL base_element_url;
    if (!href.IsNull()) {
      StringView stripped_href = StripLeadingAndTrailingHtmlSpaces(href);
@@ -61,7 +61,7 @@ index bc422547f0..ac530a0a97 100644
      if (!stripped_href.empty())
        base_element_url = KURL(FallbackBaseURL(), stripped_href);
    }
-@@ -5177,6 +5185,14 @@ void Document::ProcessBaseElement() {
+@@ -5199,6 +5207,14 @@ void Document::ProcessBaseElement() {
          !GetExecutionContext()->GetSecurityOrigin()->CanRequest(
              base_element_url)) {
        UseCounter::Count(*this, WebFeature::kBaseWithCrossOriginHref);
@@ -76,7 +76,7 @@ index bc422547f0..ac530a0a97 100644
      }
    }
  
-@@ -5210,6 +5226,8 @@ void Document::ProcessBaseElement() {
+@@ -5232,6 +5248,8 @@ void Document::ProcessBaseElement() {
        UseCounter::Count(*this, WebFeature::kBaseWithOpenBracketInTarget);
      }
      base_target_ = target;
@@ -86,10 +86,10 @@ index bc422547f0..ac530a0a97 100644
      base_target_ = g_null_atom;
    }
 diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
-index 755950af16..bfc19f8709 100644
+index 04d1cb1356..2a8c4bb4bc 100644
 --- a/third_party/blink/renderer/core/dom/element.cc
 +++ b/third_party/blink/renderer/core/dom/element.cc
-@@ -4187,8 +4187,26 @@ void Element::StripScriptingAttributes(
+@@ -4216,8 +4216,26 @@ void Element::StripScriptingAttributes(
    attribute_vector.Shrink(destination);
  }
  
@@ -118,7 +118,7 @@ index 755950af16..bfc19f8709 100644
    // safe to batch the AttributeChanged notifications the way we do, since on
    // elements that are not newly-created, AttributeChanged might run script.
 diff --git a/third_party/blink/renderer/core/dom/element.h b/third_party/blink/renderer/core/dom/element.h
-index 3f61c16dac..70a2bc582f 100644
+index 0e7e7e0fd6..71ba3f4563 100644
 --- a/third_party/blink/renderer/core/dom/element.h
 +++ b/third_party/blink/renderer/core/dom/element.h
 @@ -888,7 +888,8 @@ class CORE_EXPORT Element : public ContainerNode {
@@ -162,10 +162,10 @@ index 4dd0034446..0e3f151caf 100644
                                 ? kEntityMaskInHtmlAttributeValue
                                 : kEntityMaskInAttributeValue;
 diff --git a/third_party/blink/renderer/core/html/forms/html_form_element.cc b/third_party/blink/renderer/core/html/forms/html_form_element.cc
-index 6163aeaff3..ead00f88a0 100644
+index f59bc64fb5..c0e1edf55f 100644
 --- a/third_party/blink/renderer/core/html/forms/html_form_element.cc
 +++ b/third_party/blink/renderer/core/html/forms/html_form_element.cc
-@@ -703,7 +703,7 @@ void HTMLFormElement::PrepareForSubmission(const Event* event,
+@@ -725,7 +725,7 @@ void HTMLFormElement::PrepareForSubmission(const Event* event,
      if (form_control_element && form_control_element->BlocksFormSubmission()) {
        UseCounter::Count(GetDocument(),
                          WebFeature::kFormSubmittedWithUnclosedFormControl);
@@ -226,7 +226,7 @@ index 5a885b4e22..b97c93d519 100644
      SetMarginWidth(ParseMarginAttribute(value));
    } else if (name == html_names::kMarginheightAttr) {
 diff --git a/third_party/blink/renderer/core/html/html_iframe_element.cc b/third_party/blink/renderer/core/html/html_iframe_element.cc
-index 932e1814dc..8d943e1f4b 100644
+index 5618b6e036..55aa5dbeb9 100644
 --- a/third_party/blink/renderer/core/html/html_iframe_element.cc
 +++ b/third_party/blink/renderer/core/html/html_iframe_element.cc
 @@ -209,6 +209,12 @@ void HTMLIFrameElement::CollectStyleForPresentationAttribute(
@@ -260,7 +260,7 @@ index 932e1814dc..8d943e1f4b 100644
        FrameOwnerPropertiesChanged();
        should_call_did_change_attributes = true;
 diff --git a/third_party/blink/renderer/core/html/html_iframe_element.h b/third_party/blink/renderer/core/html/html_iframe_element.h
-index e8f1e6ec01..e8d8f278ec 100644
+index 518c657d83..6927540517 100644
 --- a/third_party/blink/renderer/core/html/html_iframe_element.h
 +++ b/third_party/blink/renderer/core/html/html_iframe_element.h
 @@ -73,6 +73,8 @@ class CORE_EXPORT HTMLIFrameElement : public HTMLFrameElementBase,
@@ -273,7 +273,7 @@ index e8f1e6ec01..e8d8f278ec 100644
    void SetCollapsed(bool) override;
  
 diff --git a/third_party/blink/renderer/core/loader/frame_load_request.cc b/third_party/blink/renderer/core/loader/frame_load_request.cc
-index 36282f866e..8e1b21b954 100644
+index dbd62ee055..32858c742d 100644
 --- a/third_party/blink/renderer/core/loader/frame_load_request.cc
 +++ b/third_party/blink/renderer/core/loader/frame_load_request.cc
 @@ -11,6 +11,7 @@
@@ -298,7 +298,7 @@ index 36282f866e..8e1b21b954 100644
 +    }
      LogDanglingMarkupHistogram(origin_window_, target);
      if (RuntimeEnabledFeatures::RemoveDanglingMarkupInTargetEnabled()) {
-       DEFINE_STATIC_LOCAL(const AtomicString, blank, ("_blank"));
+       DEFINE_STATIC_LOCAL(const AtomicString, blank,
 diff --git a/third_party/blink/renderer/core/page/frame_tree.cc b/third_party/blink/renderer/core/page/frame_tree.cc
 index 0dd2971632..33e549fe23 100644
 --- a/third_party/blink/renderer/core/page/frame_tree.cc
@@ -346,10 +346,10 @@ index 0dd2971632..33e549fe23 100644
    Frame* frame = FindFrameForNavigationInternal(name, url, &request);
    bool new_window = false;
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index ca38d0858d..56c3ea3f3c 100644
+index c856c3afa0..aa2552e7b5 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -4258,6 +4258,12 @@
+@@ -4378,6 +4378,12 @@
        name: "MacFontWeightFromOS2",
        status: "stable",
      },

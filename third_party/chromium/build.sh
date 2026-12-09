@@ -20,11 +20,7 @@
 set -e
 
 # Every pinned version, in one place.
-# Still to do at an update (the owner's decision, 2026-11-09): Web Bluetooth on by default on all
-# three platforms. Blink's WebBluetooth is "experimental" on Linux, which the Deck's and the Beam
-# Pro's builds are: make it stable there, and base/'s "Disable Web Bluetooth by default" ask
-# instead of block. docs/spatimesh.md.
-CHROMIUM_VERSION=157.0.8103.78   # stable on Linux, 2026-11-11; Termux's patches (android-libc/termux) are made for 157
+CHROMIUM_VERSION=159.0.8154.58   # stable on Linux, 2026-12-08; Termux's patches (android-libc/termux) are made for 158 and apply to 159
 DEPOT_TOOLS_COMMIT=7083aadfb
 
 work=$(cd "${1:?work folder}" && pwd); step=${2:-all}

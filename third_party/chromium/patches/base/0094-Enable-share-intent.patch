@@ -12,27 +12,14 @@ Original License: GPL-2.0-or-later - https://spdx.org/licenses/GPL-2.0-or-later.
 License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
 FILE:Enable-share-intent.patch
 ---
- chrome/browser/flags/android/chrome_feature_list.cc  |  1 +
  .../browser/about_flags_cc/Enable-share-intent.inc   | 12 ++++++++++++
  .../chrome_feature_list_cc/Enable-share-intent.inc   |  3 +++
  .../chrome_feature_list_h/Enable-share-intent.inc    |  1 +
- 4 files changed, 17 insertions(+)
+ 3 files changed, 16 insertions(+)
  create mode 100644 cromite_flags/chrome/browser/about_flags_cc/Enable-share-intent.inc
  create mode 100644 cromite_flags/chrome/browser/flags/android/chrome_feature_list_cc/Enable-share-intent.inc
  create mode 100644 cromite_flags/chrome/browser/flags/android/chrome_feature_list_h/Enable-share-intent.inc
 
-diff --git a/chrome/browser/flags/android/chrome_feature_list.cc b/chrome/browser/flags/android/chrome_feature_list.cc
-index 69088884a9..d969e455a0 100644
---- a/chrome/browser/flags/android/chrome_feature_list.cc
-+++ b/chrome/browser/flags/android/chrome_feature_list.cc
-@@ -511,6 +511,7 @@ const base::Feature* const kFeaturesExposedToJava[] = {
-     &kSettingsInTabUrlNav,
-     &kSettingsSearchCollapsibleSearchBox,
-     &kShareCustomActionsInCCT,
-+    &kSharedIntentUI,
-     &kShortCircuitUnfocusAnimation,
-     &kShowTabListAnimations,
-     &kSidePanelTopHairlineRefactorAndroid,
 diff --git a/cromite_flags/chrome/browser/about_flags_cc/Enable-share-intent.inc b/cromite_flags/chrome/browser/about_flags_cc/Enable-share-intent.inc
 new file mode 100644
 index 0000000000..d044b1127c

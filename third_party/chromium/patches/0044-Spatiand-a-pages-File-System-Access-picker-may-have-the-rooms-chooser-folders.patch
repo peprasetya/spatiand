@@ -35,7 +35,7 @@ turned on the remote); nothing left running.
  1 file changed, 64 insertions(+)
 
 diff --git a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
-index 2eff6b3b81..bc539ac16a 100644
+index 1353aecf7e..744e42b6d4 100644
 --- a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
 +++ b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
 @@ -15,6 +15,7 @@
@@ -46,7 +46,7 @@ index 2eff6b3b81..bc539ac16a 100644
  #include "base/feature_list.h"
  #include "base/files/file_path.h"
  #include "base/files/file_util.h"
-@@ -478,6 +479,62 @@ using BlockType = ChromeFileSystemAccessPermissionContext::BlockType;
+@@ -481,6 +482,62 @@ using BlockType = ChromeFileSystemAccessPermissionContext::BlockType;
  // TODO(crbug.com/375490221): Improve the ChromeOS blocklist logic.
  constexpr bool kUseProfilePathForDirHome = BUILDFLAG(IS_CHROMEOS);
  
@@ -109,7 +109,7 @@ index 2eff6b3b81..bc539ac16a 100644
  std::unique_ptr<ChromeFileSystemAccessPermissionContext::BlockPathRules>
  GenerateBlockPaths(bool should_normalize_file_path) {
    using BlockPath = ChromeFileSystemAccessPermissionContext::BlockPath;
-@@ -745,6 +802,13 @@ GenerateBlockPaths(bool should_normalize_file_path) {
+@@ -748,6 +805,13 @@ GenerateBlockPaths(bool should_normalize_file_path) {
                                                       blocked_path.block_type);
    }
  

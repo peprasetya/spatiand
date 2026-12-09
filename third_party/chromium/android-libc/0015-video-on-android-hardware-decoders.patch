@@ -11,22 +11,22 @@ Chromium's own), eight bits a sample. Each picture is copied into a frame of mem
 the page as shared memory. The renderer asks the GPU process for video decoders here as it does
 with VA-API ("video_decoder" in mojo_media_services, AcceleratedVideoDecoder on by default).
 ---
- media/base/media_switches.cc                  |   3 +-
- media/media_options.gni                       |   4 +-
- media/mojo/services/BUILD.gn                  |   9 +
- .../gpu_mojo_media_client_spatiand_android.cc |  43 ++
- .../spatiand_media_codec_video_decoder.cc     | 449 ++++++++++++++++++
- .../spatiand_media_codec_video_decoder.h      | 104 ++++
+ media/base/media_switches.cc                       |    3 
+ media/media_options.gni                            |    4 
+ media/mojo/services/BUILD.gn                       |    9 
+ .../gpu_mojo_media_client_spatiand_android.cc      |   43 ++
+ .../services/spatiand_media_codec_video_decoder.cc |  449 ++++++++++++++++++++
+ .../services/spatiand_media_codec_video_decoder.h  |  104 +++++
  6 files changed, 610 insertions(+), 2 deletions(-)
  create mode 100644 media/mojo/services/gpu_mojo_media_client_spatiand_android.cc
  create mode 100644 media/mojo/services/spatiand_media_codec_video_decoder.cc
  create mode 100644 media/mojo/services/spatiand_media_codec_video_decoder.h
 
 diff --git a/media/base/media_switches.cc b/media/base/media_switches.cc
-index b55a20b7b3..235316c5cc 100644
+index 36ee68b2d6..67b2f6a4f1 100644
 --- a/media/base/media_switches.cc
 +++ b/media/base/media_switches.cc
-@@ -1476,7 +1476,8 @@ BASE_FEATURE(kFuchsiaMediacodecVideoEncoder, base::FEATURE_DISABLED_BY_DEFAULT);
+@@ -1501,7 +1501,8 @@ BASE_FEATURE(kFuchsiaMediacodecVideoEncoder, base::FEATURE_DISABLED_BY_DEFAULT);
  // on chromeos, but needs an experiment on linux.
  BASE_FEATURE(kAcceleratedVideoDecodeLinux,
               "AcceleratedVideoDecoder",
@@ -37,7 +37,7 @@ index b55a20b7b3..235316c5cc 100644
  #else
               base::FEATURE_DISABLED_BY_DEFAULT);
 diff --git a/media/media_options.gni b/media/media_options.gni
-index 5a5b86cd64..238837e4f0 100644
+index f73b75a3f9..ad64e5b593 100644
 --- a/media/media_options.gni
 +++ b/media/media_options.gni
 @@ -3,6 +3,7 @@
@@ -48,7 +48,7 @@ index 5a5b86cd64..238837e4f0 100644
  import("//build/config/chrome_build.gni")
  import("//build/config/chromeos/args.gni")
  import("//build/config/features.gni")
-@@ -332,7 +333,8 @@ if (is_cast_media_device) {
+@@ -341,7 +342,8 @@ if (is_cast_media_device) {
      "video_decoder",
    ]
    _default_mojo_media_host = "gpu"
@@ -59,7 +59,7 @@ index 5a5b86cd64..238837e4f0 100644
    _default_mojo_media_host = "gpu"
  }
 diff --git a/media/mojo/services/BUILD.gn b/media/mojo/services/BUILD.gn
-index c5400d9e6f..b9ebebb4a8 100644
+index 0ac893fd76..1c77482afd 100644
 --- a/media/mojo/services/BUILD.gn
 +++ b/media/mojo/services/BUILD.gn
 @@ -2,6 +2,7 @@
@@ -70,7 +70,7 @@ index c5400d9e6f..b9ebebb4a8 100644
  import("//build/config/cast.gni")
  import("//media/gpu/args.gni")
  import("//media/media_options.gni")
-@@ -113,6 +114,14 @@ component("services") {
+@@ -114,6 +115,14 @@ component("services") {
      sources += [ "gpu_mojo_media_client_mac.cc" ]
    } else if (is_win) {
      sources += [ "gpu_mojo_media_client_win.cc" ]

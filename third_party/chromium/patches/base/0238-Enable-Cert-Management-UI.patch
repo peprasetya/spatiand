@@ -15,10 +15,10 @@ FILE:Enable-Cert-Management-UI.patch
  create mode 100644 cromite_flags/chrome/common/chrome_features_cc/Enable-Cert-Management-UI.inc
 
 diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/browser/net/profile_network_context_service.cc
-index 2e67dc3abd..a3cf647267 100644
+index c9b7ae3652..ccb4db6266 100644
 --- a/chrome/browser/net/profile_network_context_service.cc
 +++ b/chrome/browser/net/profile_network_context_service.cc
-@@ -663,7 +663,12 @@ void ProfileNetworkContextService::RegisterProfilePrefs(
+@@ -660,7 +660,12 @@ void ProfileNetworkContextService::RegisterProfilePrefs(
    registry->RegisterStringPref(kHttpCacheFinchExperimentGroups, "");
  #if !BUILDFLAG(IS_CHROMEOS)
    // Include user added platform certs by default.

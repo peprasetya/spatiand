@@ -17,10 +17,10 @@ FILE:Add-AllowUserCertificates-flag.patch
  create mode 100644 cromite_flags/chrome/browser/flags/android/chrome_feature_list_h/Add-AllowUserCertificates-flag.inc
 
 diff --git a/chrome/browser/flags/android/chrome_feature_list.cc b/chrome/browser/flags/android/chrome_feature_list.cc
-index 2943bb5c80..69088884a9 100644
+index 854c37e250..a2cea94f3c 100644
 --- a/chrome/browser/flags/android/chrome_feature_list.cc
 +++ b/chrome/browser/flags/android/chrome_feature_list.cc
-@@ -239,6 +239,7 @@ const base::Feature* const kFeaturesExposedToJava[] = {
+@@ -245,6 +245,7 @@ const base::Feature* const kFeaturesExposedToJava[] = {
      &feed::kFeedNullItemAnimatorOnScrollRestore,
      &feed::kFeedPerformanceStudy,
      &feed::kFeedRecyclerBinderUnmountOnDetach,

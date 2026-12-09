@@ -11,21 +11,21 @@ as for Chrome on Android (thread clone flags, prctl options, memfd seals, PI fut
 clocks), and the main thread's stack is asked of bionic before the sandbox, as bionic reads
 /proc/self/stat for it on every pthread_getattr_np() and a sandboxed tab may not.
 ---
- base/BUILD.gn                                 |  6 +++
- base/spatiand_main_thread_stack.cc            | 47 +++++++++++++++++++
- chrome/app/chrome_main_delegate.cc            |  9 +---
- .../zygote_host/zygote_host_impl_linux.cc     |  6 +++
- .../seccomp-bpf-helpers/sigsys_handlers.cc    |  6 +--
- .../syscall_parameters_restrictions.cc        | 12 ++---
- sandbox/linux/seccomp-bpf/trap.cc             |  6 +++
+ base/BUILD.gn                                      |    6 +++
+ base/spatiand_main_thread_stack.cc                 |   47 ++++++++++++++++++++
+ chrome/app/chrome_main_delegate.cc                 |    9 +---
+ .../browser/zygote_host/zygote_host_impl_linux.cc  |    6 +++
+ .../linux/seccomp-bpf-helpers/sigsys_handlers.cc   |    6 +--
+ .../syscall_parameters_restrictions.cc             |   12 +++--
+ sandbox/linux/seccomp-bpf/trap.cc                  |    6 +++
  7 files changed, 76 insertions(+), 16 deletions(-)
  create mode 100644 base/spatiand_main_thread_stack.cc
 
 diff --git a/base/BUILD.gn b/base/BUILD.gn
-index 6a9e120bcb..c5706b343e 100644
+index a66e602c70..6b41191a8b 100644
 --- a/base/BUILD.gn
 +++ b/base/BUILD.gn
-@@ -1036,6 +1036,12 @@ component("base") {
+@@ -1060,6 +1060,12 @@ component("base") {
      "vlog.h",
    ]
  
@@ -92,10 +92,10 @@ index 0000000000..f9aede09b1
 +  return g_libc ? g_libc(thread, attr) : ENOSYS;
 +}
 diff --git a/chrome/app/chrome_main_delegate.cc b/chrome/app/chrome_main_delegate.cc
-index ca7c3787d6..00d74708ef 100644
+index 4702ae7886..dd5f668074 100644
 --- a/chrome/app/chrome_main_delegate.cc
 +++ b/chrome/app/chrome_main_delegate.cc
-@@ -1121,13 +1121,8 @@ std::optional<int> ChromeMainDelegate::BasicStartupComplete() {
+@@ -1230,13 +1230,8 @@ std::optional<int> ChromeMainDelegate::BasicStartupComplete() {
        *base::CommandLine::ForCurrentProcess();
  #endif  // !defined(BUILDING_CHROME_RENDERER)
  
@@ -112,10 +112,10 @@ index ca7c3787d6..00d74708ef 100644
    // Only allow disabling web security via the command-line flag if the user has
    // specified a distinct profile directory. This still enables tests to disable
 diff --git a/content/browser/zygote_host/zygote_host_impl_linux.cc b/content/browser/zygote_host/zygote_host_impl_linux.cc
-index 72ad2dedfe..ad6dc24095 100644
+index 71d5b8d5f2..ce9c9faf5c 100644
 --- a/content/browser/zygote_host/zygote_host_impl_linux.cc
 +++ b/content/browser/zygote_host/zygote_host_impl_linux.cc
-@@ -126,6 +126,11 @@ void ZygoteHostImpl::Init(const base::CommandLine& command_line) {
+@@ -142,6 +142,11 @@ void ZygoteHostImpl::Init(const base::CommandLine& command_line) {
      // root.
      use_suid_sandbox_for_adj_oom_score_ = use_suid_sandbox_;
    } else {
@@ -127,7 +127,7 @@ index 72ad2dedfe..ad6dc24095 100644
      LOG(FATAL)
          << "No usable sandbox! If you are running on Ubuntu 23.10+ or another "
             "Linux distro that has disabled unprivileged user namespaces with "
-@@ -138,6 +143,7 @@ void ZygoteHostImpl::Init(const base::CommandLine& command_line) {
+@@ -154,6 +159,7 @@ void ZygoteHostImpl::Init(const base::CommandLine& command_line) {
             "If you want to live dangerously and need an immediate workaround, "
             "you can try using --"
          << sandbox::policy::switches::kNoSandbox << ".";
@@ -167,10 +167,10 @@ index 3882967d4b..993dd069bd 100644
    // sent to the log.
    __android_log_write(ANDROID_LOG_ERROR, kLogTag, error_message);
 diff --git a/sandbox/linux/seccomp-bpf-helpers/syscall_parameters_restrictions.cc b/sandbox/linux/seccomp-bpf-helpers/syscall_parameters_restrictions.cc
-index 71be492e70..6de1515a63 100644
+index 0b70b395ff..2e309d35d8 100644
 --- a/sandbox/linux/seccomp-bpf-helpers/syscall_parameters_restrictions.cc
 +++ b/sandbox/linux/seccomp-bpf-helpers/syscall_parameters_restrictions.cc
-@@ -95,7 +95,7 @@ inline bool IsArchitectureI386() {
+@@ -97,7 +97,7 @@ inline bool IsArchitectureI386() {
  }
  
  inline bool IsAndroid() {
@@ -179,7 +179,7 @@ index 71be492e70..6de1515a63 100644
    return true;
  #else
    return false;
-@@ -178,7 +178,7 @@ ResultExpr RestrictPrctl() {
+@@ -180,7 +180,7 @@ ResultExpr RestrictPrctl() {
    const Arg<int> option(0), arg(1);
    return Switch(option)
        .Cases({PR_GET_NAME, PR_SET_NAME, PR_GET_DUMPABLE, PR_SET_DUMPABLE
@@ -188,7 +188,7 @@ index 71be492e70..6de1515a63 100644
                , PR_SET_PTRACER, PR_SET_TIMERSLACK
                , PR_GET_NO_NEW_PRIVS
  #if defined(ARCH_CPU_ARM64)
-@@ -221,7 +221,7 @@ ResultExpr RestrictPrctl() {
+@@ -223,7 +223,7 @@ ResultExpr RestrictPrctl() {
                , PR_SET_TIMERSLACK_PID_1
                , PR_SET_TIMERSLACK_PID_2
                , PR_SET_TIMERSLACK_PID_3
@@ -197,7 +197,7 @@ index 71be492e70..6de1515a63 100644
                },
               Allow())
        .Cases({PR_SET_VMA},
-@@ -296,7 +296,7 @@ ResultExpr RestrictFcntlCommands() {
+@@ -317,7 +317,7 @@ ResultExpr RestrictFcntlCommands() {
  
    const uint64_t kAllowedMask = O_ACCMODE | O_APPEND | O_NONBLOCK | O_SYNC |
                                  kOLargeFileFlag | O_CLOEXEC | O_NOATIME;
@@ -206,7 +206,7 @@ index 71be492e70..6de1515a63 100644
    const uint64_t kOsSpecificSeals = F_SEAL_WRITE | F_SEAL_FUTURE_WRITE;
  #else
    const uint64_t kOsSpecificSeals = 0;
-@@ -366,7 +366,7 @@ ResultExpr RestrictFutex() {
+@@ -387,7 +387,7 @@ ResultExpr RestrictFutex() {
        .Cases({FUTEX_WAIT, FUTEX_WAKE, FUTEX_REQUEUE, FUTEX_CMP_REQUEUE,
                FUTEX_WAKE_OP, FUTEX_WAIT_BITSET, FUTEX_WAKE_BITSET},
               Allow())
@@ -215,7 +215,7 @@ index 71be492e70..6de1515a63 100644
        // On Android, as per 26Q1, platform code uses PI futexes for system
        // tracing purposes. See b/501117341.
        .Cases({FUTEX_LOCK_PI, FUTEX_UNLOCK_PI, FUTEX_TRYLOCK_PI,
-@@ -440,7 +440,7 @@ ResultExpr RestrictClockID() {
+@@ -461,7 +461,7 @@ ResultExpr RestrictClockID() {
                CLOCK_THREAD_CPUTIME_ID},
               Allow())
        .Default(CrashSIGSYS()))

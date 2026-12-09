@@ -5,24 +5,27 @@ Subject: [PATCH 163/310] Disable devtools remote and custom protocols
 
 FILE:Disable-devtools-remote-and-custom-protocols.patch
 ---
- chrome/browser/ui/webui/devtools/devtools_ui_data_source.cc | 4 ++--
- 1 file changed, 2 insertions(+), 2 deletions(-)
+ .../browser/ui/webui/devtools/devtools_ui_data_source.cc   | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
 
 diff --git a/chrome/browser/ui/webui/devtools/devtools_ui_data_source.cc b/chrome/browser/ui/webui/devtools/devtools_ui_data_source.cc
-index 31bea976c8..6f1eb1d18f 100644
+index 0023ea96b3..2630a5cedf 100644
 --- a/chrome/browser/ui/webui/devtools/devtools_ui_data_source.cc
 +++ b/chrome/browser/ui/webui/devtools/devtools_ui_data_source.cc
-@@ -183,7 +183,7 @@ void DevToolsDataSource::StartDataRequest(
-   // Serve request to devtools://remote from remote location.
-   std::string remote_path_prefix(chrome::kChromeUIDevToolsRemotePath);
-   remote_path_prefix += "/";
--  if (base::StartsWith(path, remote_path_prefix,
-+  if ((false) && base::StartsWith(path, remote_path_prefix,
-                        base::CompareCase::INSENSITIVE_ASCII)) {
-     if (MaybeHandleCustomRequest(path.substr(remote_path_prefix.length()),
-                                  &callback)) {
-@@ -206,7 +206,7 @@ void DevToolsDataSource::StartDataRequest(
-   // Serve request to devtools://custom from custom URL.
+@@ -164,6 +164,11 @@ void DevToolsDataSource::StartDataRequest(
+   }
+ 
+   if (source_name_ == chrome::kChromeUIDevToolsRemoteHost) {
++    // Never served from a remote location.
++    if ((true)) {
++      std::move(callback).Run(CreateNotFoundResponse());
++      return;
++    }
+     // Serve request to devtools://devtools-remote/remote from remote location.
+     std::string remote_path_prefix(chrome::kChromeUIDevToolsRemotePath);
+     remote_path_prefix += "/";
+@@ -217,7 +222,7 @@ void DevToolsDataSource::StartDataRequest(
+   // Serve request to devtools://devtools/custom from custom URL.
    std::string custom_path_prefix(chrome::kChromeUIDevToolsCustomPath);
    custom_path_prefix += "/";
 -  if (base::StartsWith(path, custom_path_prefix,

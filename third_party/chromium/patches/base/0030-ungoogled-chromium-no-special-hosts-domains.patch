@@ -39,7 +39,7 @@ FILE:ungoogled-chromium-no-special-hosts-domains.patch
  chrome/browser/profile_resetter/BUILD.gn      |   5 +-
  .../profile_resetter/profile_resetter.cc      |   3 +-
  .../autofill_page/autofill_page.html.ts       |  16 -
- .../privacy_page/security/security_page.html  |   6 -
+ .../security/security_page.html.ts            |   5 -
  chrome/browser/safe_browsing/BUILD.gn         |   1 -
  chrome/browser/search_engines/BUILD.gn        |   1 -
  .../ui_thread_search_terms_data.cc            |   4 -
@@ -47,7 +47,7 @@ FILE:ungoogled-chromium-no-special-hosts-domains.patch
  .../signin/android/signin_manager_android.cc  |   5 +-
  chrome/browser/supervised_user/BUILD.gn       |   2 -
  .../ui/lens/lens_overlay_query_controller.cc  |   2 +-
- .../ui/webui/new_tab_page/new_tab_page_ui.cc  |   9 -
+ .../ui/webui/new_tab_page/new_tab_page_ui.cc  |   7 -
  chrome/browser/ui/webui/ntp/new_tab_ui.cc     |   3 +-
  chrome/browser/ui/webui/settings/BUILD.gn     |   2 -
  chrome/browser/upgrade_detector/BUILD.gn      |   2 -
@@ -63,7 +63,7 @@ FILE:ungoogled-chromium-no-special-hosts-domains.patch
  .../domain_reliability/google_configs.h       |   8 +-
  components/domain_reliability/monitor.cc      |   8 -
  components/domain_reliability/uploader.cc     |   2 +-
- components/google/core/common/google_util.cc  | 341 +-----------------
+ components/google/core/common/google_util.cc  | 346 +-----------------
  components/google/core/common/google_util.h   |  15 +-
  .../browser/page_load_metrics_util.cc         |   3 +-
  .../google/browser/google_url_util.cc         |   1 +
@@ -77,50 +77,50 @@ FILE:ungoogled-chromium-no-special-hosts-domains.patch
  ...gled-chromium-no-special-hosts-domains.inc |   1 +
  net/base/url_util.cc                          |  25 +-
  services/network/network_context.cc           |   2 +-
- 68 files changed, 71 insertions(+), 897 deletions(-)
+ 68 files changed, 71 insertions(+), 899 deletions(-)
  create mode 100644 cromite_flags/content/public/common/content_features_cc/ungoogled-chromium-no-special-hosts-domains.inc
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index eddb68b865..92e41eeb42 100644
+index 5386c5281d..968282130a 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
 @@ -1127,7 +1127,6 @@ source_set("core") {
-     "//chrome/browser/gcm",
-     "//chrome/browser/glic",
+     "//chrome/browser/glic/navigation_capture",
      "//chrome/browser/glic/public:features",
+     "//chrome/browser/glic/public:provider_features",
 -    "//chrome/browser/google",
      "//chrome/browser/gpu",
      "//chrome/browser/headless",
      "//chrome/browser/hid",
-@@ -2233,7 +2232,6 @@ source_set("browser") {
+@@ -2222,7 +2221,6 @@ source_set("browser") {
      "//chrome/browser/external_protocol",
      "//chrome/browser/first_run",
      "//chrome/browser/first_run:impl",
 -    "//chrome/browser/google",
      "//chrome/browser/headless:initializer",
      "//chrome/browser/history",
-     "//chrome/browser/history_embeddings",
-@@ -2337,7 +2335,6 @@ source_set("browser") {
-     "//chrome/browser/fcm",
+     "//chrome/browser/interstitials",
+@@ -2371,7 +2369,6 @@ source_set("browser") {
      "//chrome/browser/feature_engagement",
      "//chrome/browser/feature_engagement:impl",
+     "//chrome/browser/feedback",
 -    "//chrome/browser/feedback:feedback_impl",
      "//chrome/browser/file_system_access",
      "//chrome/browser/file_system_access:impl",
-     "//chrome/browser/first_party_sets",
-@@ -2711,7 +2708,6 @@ source_set("browser") {
-     "//chrome/browser/feedback",
      "//chrome/browser/first_run",
-     "//chrome/browser/first_run:impl",
+@@ -2386,7 +2383,6 @@ source_set("browser") {
+     "//chrome/browser/glic/browser_ui/activity_list_bubble:controller_impl",
+     "//chrome/browser/glic/suggestions",
+     "//chrome/browser/glic/suggestions:impl",
 -    "//chrome/browser/google",
      "//chrome/browser/headless",
-     "//chrome/browser/history_embeddings",
-     "//chrome/browser/image_fetcher",
+     "//chrome/browser/heavy_ad_intervention",
+     "//chrome/browser/hid",
 diff --git a/chrome/browser/browser_process_impl.cc b/chrome/browser/browser_process_impl.cc
-index 187e99b29b..b52271e8e8 100644
+index f0c512664f..bf709945a8 100644
 --- a/chrome/browser/browser_process_impl.cc
 +++ b/chrome/browser/browser_process_impl.cc
-@@ -1483,7 +1483,6 @@ BrowserProcessImpl::component_updater() {
+@@ -1518,7 +1518,6 @@ BrowserProcessImpl::component_updater() {
        std::make_unique<component_updater::TimerUpdateScheduler>();
  
    std::string brand;
@@ -129,10 +129,10 @@ index 187e99b29b..b52271e8e8 100644
        component_updater::MakeChromeComponentUpdaterConfigurator(
            base::CommandLine::ForCurrentProcess(),
 diff --git a/chrome/browser/chrome_browser_main.cc b/chrome/browser/chrome_browser_main.cc
-index 1651c5defa..dce129ed5c 100644
+index 41b28743df..453c09d931 100644
 --- a/chrome/browser/chrome_browser_main.cc
 +++ b/chrome/browser/chrome_browser_main.cc
-@@ -563,11 +563,6 @@ void ProcessSingletonNotificationCallbackImpl(
+@@ -576,11 +576,6 @@ void ProcessSingletonNotificationCallbackImpl(
  
    StartupBrowserCreator::ProcessCommandLineAlreadyRunning(
        command_line, current_directory, startup_profile_path_info);
@@ -144,7 +144,7 @@ index 1651c5defa..dce129ed5c 100644
  }
  
  // Handles notifications from other processes. The function receives the
-@@ -2138,11 +2133,6 @@ int ChromeBrowserMainParts::PreMainMessageLoopRunImpl() {
+@@ -2174,11 +2169,6 @@ int ChromeBrowserMainParts::PreMainMessageLoopRunImpl() {
      upgrade_util::SaveLastModifiedTimeOfExe();
  #endif
  
@@ -155,12 +155,12 @@ index 1651c5defa..dce129ed5c 100644
 -
      // Create the RunLoop for MainMessageLoopRun() to use and transfer
      // ownership of the browser's lifetime to the BrowserProcess.
-     DCHECK(!GetMainRunLoopInstance());
+     CHECK(!GetMainRunLoopInstance(), base::NotFatalUntil::M162);
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index 367b22e567..fc34583652 100644
+index d82d0bbd42..4b09238012 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -3245,7 +3245,6 @@ void ChromeContentBrowserClient::AppendExtraCommandLineSwitches(
+@@ -3278,7 +3278,6 @@ void ChromeContentBrowserClient::AppendExtraCommandLineSwitches(
          switches::kForceAppMode,
  #endif
          switches::kForceUIDirection,
@@ -168,7 +168,7 @@ index 367b22e567..fc34583652 100644
          switches::kJavaScriptHarmony,
          switches::kEnableExperimentalWebAssemblyFeatures,
          embedder_support::kOriginTrialDisabledFeatures,
-@@ -6113,7 +6112,8 @@ GetClientDataHeader(content::FrameTreeNodeId frame_tree_node_id) {
+@@ -6214,7 +6213,8 @@ GetClientDataHeader(content::FrameTreeNodeId frame_tree_node_id) {
  }
  #endif
  
@@ -178,7 +178,7 @@ index 367b22e567..fc34583652 100644
  #if BUILDFLAG(IS_ANDROID)
      const std::string& client_data_header,
  #endif
-@@ -6160,7 +6160,7 @@ std::unique_ptr<blink::URLLoaderThrottle> CreateGoogleURLLoaderThrottle(
+@@ -6261,7 +6261,7 @@ std::unique_ptr<blink::URLLoaderThrottle> CreateGoogleURLLoaderThrottle(
        std::move(bound_session_request_throttled_handler),
  #endif
        std::move(dynamic_params));
@@ -187,7 +187,7 @@ index 367b22e567..fc34583652 100644
  
  std::vector<std::unique_ptr<blink::URLLoaderThrottle>>
  ChromeContentBrowserClient::CreateURLLoaderThrottles(
-@@ -6217,15 +6217,6 @@ ChromeContentBrowserClient::CreateURLLoaderThrottles(
+@@ -6324,15 +6324,6 @@ ChromeContentBrowserClient::CreateURLLoaderThrottles(
        GetClientDataHeader(frame_tree_node_id);
  #endif
  
@@ -203,9 +203,9 @@ index 367b22e567..fc34583652 100644
    {
      auto* factory =
          ProtocolHandlerRegistryFactory::GetForBrowserContext(browser_context);
-@@ -6304,20 +6295,6 @@ ChromeContentBrowserClient::CreateURLLoaderThrottlesForKeepAlive(
+@@ -6411,20 +6402,6 @@ ChromeContentBrowserClient::CreateURLLoaderThrottlesForKeepAlive(
    Profile* profile = Profile::FromBrowserContext(browser_context);
-   DCHECK(profile);
+   CHECK(profile, base::NotFatalUntil::M163);
  
 -#if BUILDFLAG(IS_ANDROID)
 -  auto [client_data_header, unused_is_custom_tab] =
@@ -225,10 +225,10 @@ index 367b22e567..fc34583652 100644
            contextual_tasks::ContextualTasksURLLoaderThrottle::MaybeCreate(
                profile, /*wc_getter=*/{})) {
 diff --git a/chrome/browser/chrome_content_browser_client_navigation_throttles.cc b/chrome/browser/chrome_content_browser_client_navigation_throttles.cc
-index ce3cc119e6..0f6731054f 100644
+index ff67d9b69d..250b75c8ba 100644
 --- a/chrome/browser/chrome_content_browser_client_navigation_throttles.cc
 +++ b/chrome/browser/chrome_content_browser_client_navigation_throttles.cc
-@@ -401,7 +401,6 @@ void CreateAndAddChromeThrottlesForNavigation(
+@@ -411,7 +411,6 @@ void CreateAndAddChromeThrottlesForNavigation(
  
  #endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
  
@@ -321,10 +321,10 @@ index 671fed95b7..65f4e5b2b0 100644
    Microsoft::WRL::ComPtr<IAppCommandWeb> app_command =
        get_command_result.value();
 diff --git a/chrome/browser/extensions/BUILD.gn b/chrome/browser/extensions/BUILD.gn
-index 8f5ae8c9a3..5a913bb3f0 100644
+index 10168a2455..98d4104877 100644
 --- a/chrome/browser/extensions/BUILD.gn
 +++ b/chrome/browser/extensions/BUILD.gn
-@@ -522,7 +522,6 @@ source_set("extensions") {
+@@ -521,7 +521,6 @@ source_set("extensions") {
      "//chrome/browser/extensions/api:api_registration",
      "//chrome/browser/favicon",
      "//chrome/browser/gcm",
@@ -333,7 +333,7 @@ index 8f5ae8c9a3..5a913bb3f0 100644
      "//chrome/browser/image_fetcher",
      "//chrome/browser/infobars",
 diff --git a/chrome/browser/feedback/BUILD.gn b/chrome/browser/feedback/BUILD.gn
-index 9159fe65b6..08b7aee10e 100644
+index c0ddeaf5b8..c4ed98193d 100644
 --- a/chrome/browser/feedback/BUILD.gn
 +++ b/chrome/browser/feedback/BUILD.gn
 @@ -124,7 +124,6 @@ source_set("feedback_impl") {
@@ -345,10 +345,10 @@ index 9159fe65b6..08b7aee10e 100644
        "//chrome/browser/performance_manager/public/user_tuning",
        "//chrome/browser/profiles:profile_manager",
 diff --git a/chrome/browser/feedback/system_logs/log_sources/chrome_internal_log_source.cc b/chrome/browser/feedback/system_logs/log_sources/chrome_internal_log_source.cc
-index 6ebae053d6..166e55b6e6 100644
+index f4f825adbb..be2d07c17e 100644
 --- a/chrome/browser/feedback/system_logs/log_sources/chrome_internal_log_source.cc
 +++ b/chrome/browser/feedback/system_logs/log_sources/chrome_internal_log_source.cc
-@@ -130,7 +130,6 @@ constexpr char kOsVersionTag[] = "OS VERSION";
+@@ -132,7 +132,6 @@ constexpr char kOsVersionTag[] = "OS VERSION";
  #if BUILDFLAG(IS_WIN)
  constexpr char kUsbKeyboardDetected[] = "usb_keyboard_detected";
  constexpr char kIsEnrolledToDomain[] = "enrolled_to_domain";
@@ -356,7 +356,7 @@ index 6ebae053d6..166e55b6e6 100644
  #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
  constexpr char kInstallResultCode[] = "install_result_code";
  constexpr char kInstallLocation[] = "install_location";
-@@ -674,10 +673,6 @@ void ChromeInternalLogSource::PopulateEnrolledToDomain(
+@@ -676,10 +675,6 @@ void ChromeInternalLogSource::PopulateEnrolledToDomain(
  
  void ChromeInternalLogSource::PopulateInstallerBrandCode(
      SystemLogsResponse* response) {
@@ -421,10 +421,10 @@ index 8a1c8208d9..6d77dac16c 100644
      "//base/test:test_support",
      "//chrome/common:constants",
 diff --git a/chrome/browser/long_screenshots/long_screenshots_tab_service.cc b/chrome/browser/long_screenshots/long_screenshots_tab_service.cc
-index 03b78c767b..0a1038c904 100644
+index a39d7a27f1..b024a59d36 100644
 --- a/chrome/browser/long_screenshots/long_screenshots_tab_service.cc
 +++ b/chrome/browser/long_screenshots/long_screenshots_tab_service.cc
-@@ -41,13 +41,11 @@ constexpr size_t kMaxPerCaptureSizeBytes = 50 * 1000L * 1000L;  // 50 MB.
+@@ -40,13 +40,11 @@ constexpr size_t kMaxPerCaptureSizeBytes = 50 * 1000L * 1000L;  // 50 MB.
  // Host/regex pattern for Google AMP Cache URLs.
  // See https://developers.google.com/amp/cache/overview#amp-cache-url-format
  // for a definition of the format of AMP Cache URLs.
@@ -438,7 +438,7 @@ index 03b78c767b..0a1038c904 100644
  const char kGoogleNewsPathPattern[] = "/articles/(.*)";
  
  }  // namespace
-@@ -270,26 +268,6 @@ bool LongScreenshotsTabService::IsAmpUrl(const GURL& url) {
+@@ -262,26 +260,6 @@ bool LongScreenshotsTabService::IsAmpUrl(const GURL& url) {
      return false;
    }
  
@@ -466,10 +466,10 @@ index 03b78c767b..0a1038c904 100644
  }
  
 diff --git a/chrome/browser/metrics/BUILD.gn b/chrome/browser/metrics/BUILD.gn
-index a7d7369374..91c78eb5e3 100644
+index ccb65df971..ab8459d5df 100644
 --- a/chrome/browser/metrics/BUILD.gn
 +++ b/chrome/browser/metrics/BUILD.gn
-@@ -278,7 +278,6 @@ source_set("impl") {
+@@ -282,7 +282,6 @@ source_set("impl") {
      "//chrome/browser/devtools",
      "//chrome/browser/first_run",
      "//chrome/browser/glic",
@@ -478,10 +478,10 @@ index a7d7369374..91c78eb5e3 100644
      "//chrome/browser/lifetime",
      "//chrome/browser/media/webrtc",
 diff --git a/chrome/browser/metrics/chrome_metrics_service_client.cc b/chrome/browser/metrics/chrome_metrics_service_client.cc
-index 08a2260cde..72ddaababc 100644
+index afcfd1df15..e5ef4cecd5 100644
 --- a/chrome/browser/metrics/chrome_metrics_service_client.cc
 +++ b/chrome/browser/metrics/chrome_metrics_service_client.cc
-@@ -653,7 +653,7 @@ ChromeMetricsServiceClient::GetNetworkTimeTracker() {
+@@ -678,7 +678,7 @@ ChromeMetricsServiceClient::GetNetworkTimeTracker() {
  }
  
  bool ChromeMetricsServiceClient::GetBrand(std::string* brand_code) {
@@ -491,7 +491,7 @@ index 08a2260cde..72ddaababc 100644
  
  metrics::SystemProfileProto::Channel ChromeMetricsServiceClient::GetChannel() {
 diff --git a/chrome/browser/metrics/chrome_metrics_services_manager_client.cc b/chrome/browser/metrics/chrome_metrics_services_manager_client.cc
-index 6c1451b6ed..3f31e4ba45 100644
+index 306a324336..024ec5c47e 100644
 --- a/chrome/browser/metrics/chrome_metrics_services_manager_client.cc
 +++ b/chrome/browser/metrics/chrome_metrics_services_manager_client.cc
 @@ -97,9 +97,6 @@ void PostStoreMetricsClientInfo(const metrics::ClientInfo& client_info) {
@@ -636,10 +636,10 @@ index 6e0898d5de..c33c34957f 100644
  bool IsMetricsReportingPolicyManaged() {
  #if BUILDFLAG(IS_CHROMEOS)
 diff --git a/chrome/browser/net/system_network_context_manager.cc b/chrome/browser/net/system_network_context_manager.cc
-index 3cf48e449d..c63ded57e0 100644
+index d914cb5a9a..90028aefa2 100644
 --- a/chrome/browser/net/system_network_context_manager.cc
 +++ b/chrome/browser/net/system_network_context_manager.cc
-@@ -990,7 +990,6 @@ void SystemNetworkContextManager::ConfigureDefaultNetworkContextParams(
+@@ -991,7 +991,6 @@ void SystemNetworkContextManager::ConfigureDefaultNetworkContextParams(
      network_context_params->initial_variations_headers =
          variations_ids_provider->GetClientDataHeaders(false);
    }
@@ -665,7 +665,7 @@ index a94cd5e523..635abcb399 100644
  
    api_url = google_base_url.Resolve(kNewTabOgbApiPath);
 diff --git a/chrome/browser/page_load_metrics/BUILD.gn b/chrome/browser/page_load_metrics/BUILD.gn
-index 3972be2d23..495700bef8 100644
+index 2cb5623e3b..688c1566d6 100644
 --- a/chrome/browser/page_load_metrics/BUILD.gn
 +++ b/chrome/browser/page_load_metrics/BUILD.gn
 @@ -15,14 +15,10 @@ source_set("page_load_metrics") {
@@ -683,7 +683,7 @@ index 3972be2d23..495700bef8 100644
      "observers/histogram_suffixes.h",
      "observers/https_engagement_metrics/https_engagement_page_load_metrics_observer.h",
      "observers/https_engagement_metrics/https_engagement_service.h",
-@@ -95,14 +91,10 @@ source_set("impl") {
+@@ -94,14 +90,10 @@ source_set("impl") {
      "observers/bookmark_bar_page_load_metrics_observer.cc",
      "observers/captcha_metrics_observer.cc",
      "observers/captcha_provider_manager.cc",
@@ -699,10 +699,10 @@ index 3972be2d23..495700bef8 100644
      "observers/https_engagement_metrics/https_engagement_page_load_metrics_observer.cc",
      "observers/https_engagement_metrics/https_engagement_service.cc",
 diff --git a/chrome/browser/page_load_metrics/observers/from_gws_page_load_metrics_observer.cc b/chrome/browser/page_load_metrics/observers/from_gws_page_load_metrics_observer.cc
-index 3ee1d7ba20..61b61eb73d 100644
+index 632ec75905..0aeb51fc45 100644
 --- a/chrome/browser/page_load_metrics/observers/from_gws_page_load_metrics_observer.cc
 +++ b/chrome/browser/page_load_metrics/observers/from_gws_page_load_metrics_observer.cc
-@@ -350,8 +350,6 @@ FromGWSPageLoadMetricsLogger::~FromGWSPageLoadMetricsLogger() = default;
+@@ -351,8 +351,6 @@ FromGWSPageLoadMetricsLogger::~FromGWSPageLoadMetricsLogger() = default;
  void FromGWSPageLoadMetricsLogger::SetPreviouslyCommittedUrl(const GURL& url) {
    if (page_load_metrics::IsGoogleSearchResultUrl(url)) {
      previously_committed_url_is_search_results_ = true;
@@ -712,7 +712,7 @@ index 3ee1d7ba20..61b61eb73d 100644
    previously_committed_url_is_search_redirector_ =
        page_load_metrics::IsGoogleSearchRedirectorUrl(url);
 diff --git a/chrome/browser/page_load_metrics/page_load_metrics_initialize.cc b/chrome/browser/page_load_metrics/page_load_metrics_initialize.cc
-index f75aad6870..1260d12543 100644
+index 69750a5d7d..ee2e8c13d0 100644
 --- a/chrome/browser/page_load_metrics/page_load_metrics_initialize.cc
 +++ b/chrome/browser/page_load_metrics/page_load_metrics_initialize.cc
 @@ -225,14 +225,9 @@ void PageLoadMetricsEmbedder::RegisterObservers(
@@ -731,10 +731,10 @@ index f75aad6870..1260d12543 100644
      tracker->AddObserver(std::make_unique<ForegroundDurationUKMObserver>());
      tracker->AddObserver(
 diff --git a/chrome/browser/policy/BUILD.gn b/chrome/browser/policy/BUILD.gn
-index cb75fa9666..a9b69a0052 100644
+index 0bfc18fe22..225f0f8742 100644
 --- a/chrome/browser/policy/BUILD.gn
 +++ b/chrome/browser/policy/BUILD.gn
-@@ -1539,7 +1539,7 @@ source_set("impl") {
+@@ -1531,7 +1531,7 @@ source_set("impl") {
    if (is_win) {
      sources += [ "browser_dm_token_storage_win.cc" ]
      deps += [
@@ -743,7 +743,7 @@ index cb75fa9666..a9b69a0052 100644
        "//chrome/credential_provider/common:common_constants",
      ]
    }
-@@ -1555,7 +1555,7 @@ source_set("impl") {
+@@ -1547,7 +1547,7 @@ source_set("impl") {
        "status_provider/updater_status_and_value_provider.h",
      ]
      deps += [
@@ -800,7 +800,7 @@ index 455252d858..f0b4fb3927 100644
  
  void UpdaterStatusAndValueProvider::OnUpdaterPoliciesRefreshed(
 diff --git a/chrome/browser/profile_resetter/BUILD.gn b/chrome/browser/profile_resetter/BUILD.gn
-index 30819d1208..9ec67284ab 100644
+index e75a2f5847..17ddf731ed 100644
 --- a/chrome/browser/profile_resetter/BUILD.gn
 +++ b/chrome/browser/profile_resetter/BUILD.gn
 @@ -59,7 +59,7 @@ if (!is_android) {
@@ -820,7 +820,7 @@ index 30819d1208..9ec67284ab 100644
        "//chrome/browser/search/background",
        "//chrome/browser/search_engines",
        "//chrome/test:test_support",
-@@ -204,7 +203,7 @@ if (!is_android) {
+@@ -205,7 +204,7 @@ if (!is_android) {
        "//chrome/browser/content_settings:content_settings_factory",
        "//chrome/browser/extensions",
        "//chrome/browser/extensions:test_support",
@@ -830,12 +830,12 @@ index 30819d1208..9ec67284ab 100644
        "//chrome/browser/prefs:util",
        "//chrome/browser/search/background",
 diff --git a/chrome/browser/profile_resetter/profile_resetter.cc b/chrome/browser/profile_resetter/profile_resetter.cc
-index 8a44ad340c..7a70088dc3 100644
+index f6370b154e..116d3f3265 100644
 --- a/chrome/browser/profile_resetter/profile_resetter.cc
 +++ b/chrome/browser/profile_resetter/profile_resetter.cc
 @@ -105,8 +105,7 @@ ProfileResetter::ProfileResetter(Profile* profile)
    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-   DCHECK(profile_);
+   CHECK(profile_, base::NotFatalUntil::M163);
  
 -  google_brand::GetBrand(&brandcode_);
 -  if (brandcode_.empty()) {
@@ -844,10 +844,10 @@ index 8a44ad340c..7a70088dc3 100644
    }
    config_fetcher_ = std::make_unique<BrandcodeConfigFetcher>(
 diff --git a/chrome/browser/resources/settings/autofill_page/autofill_page.html.ts b/chrome/browser/resources/settings/autofill_page/autofill_page.html.ts
-index 2f5ab2a886..2aab13c1e5 100644
+index d53009dd34..a1b5bc4ea4 100644
 --- a/chrome/browser/resources/settings/autofill_page/autofill_page.html.ts
 +++ b/chrome/browser/resources/settings/autofill_page/autofill_page.html.ts
-@@ -68,21 +68,5 @@ export function getHtml(this: SettingsAutofillPageElement) {
+@@ -67,21 +67,5 @@ export function getHtml(this: SettingsAutofillPageElement) {
    <collapsible-autofill-settings-card></collapsible-autofill-settings-card>
  </settings-section>
  
@@ -869,25 +869,24 @@ index 2f5ab2a886..2aab13c1e5 100644
 -</settings-section>
  <!--_html_template_end_-->`;
  }
-diff --git a/chrome/browser/resources/settings/privacy_page/security/security_page.html b/chrome/browser/resources/settings/privacy_page/security/security_page.html
-index f1ab677601..d924160e4b 100644
---- a/chrome/browser/resources/settings/privacy_page/security/security_page.html
-+++ b/chrome/browser/resources/settings/privacy_page/security/security_page.html
-@@ -213,12 +213,6 @@ import {HttpsFirstModeSetting} from './security_page.js';
-         @click="${this.onManageCertificatesClick_}" external>
-     </cr-link-row>
+diff --git a/chrome/browser/resources/settings/privacy_page/security/security_page.html.ts b/chrome/browser/resources/settings/privacy_page/security/security_page.html.ts
+index cf9a23f5e9..0681baed13 100644
+--- a/chrome/browser/resources/settings/privacy_page/security/security_page.html.ts
++++ b/chrome/browser/resources/settings/privacy_page/security/security_page.html.ts
+@@ -216,11 +216,6 @@ export function getHtml(this: SettingsSecurityPageElement) {
+       @click="${this.onManageCertificatesClick_}" external>
+   </cr-link-row>
  
--    <cr-link-row id="advancedProtectionProgramLink" class="hr"
--        label="$i18n{advancedProtectionProgramTitle}"
--        sub-label="$i18n{advancedProtectionProgramDesc}"
--        @click="${this.onAdvancedProtectionProgramLinkClick_}"
--        external>
--    </cr-link-row>
-     ${this.showDisableSafebrowsingDialog_ ? html`
-       <settings-simple-confirmation-dialog
-           title-text="$i18n{safeBrowsingDisableDialog}"
+-  <cr-link-row id="advancedProtectionProgramLink" class="hr"
+-      label="$i18n{advancedProtectionProgramTitle}"
+-      sub-label="$i18n{advancedProtectionProgramDesc}"
+-      @click="${this.onAdvancedProtectionProgramLinkClick_}" external>
+-  </cr-link-row>
+   ${this.showDisableSafebrowsingDialog_ ? html`
+     <settings-simple-confirmation-dialog
+         title-text="$i18n{safeBrowsingDisableDialog}"
 diff --git a/chrome/browser/safe_browsing/BUILD.gn b/chrome/browser/safe_browsing/BUILD.gn
-index 735d498c99..fb724d41c7 100644
+index 7f37f24434..08bdbb23c4 100644
 --- a/chrome/browser/safe_browsing/BUILD.gn
 +++ b/chrome/browser/safe_browsing/BUILD.gn
 @@ -39,7 +39,6 @@ static_library("safe_browsing") {
@@ -899,7 +898,7 @@ index 735d498c99..fb724d41c7 100644
      "//chrome/browser/net",
      "//chrome/browser/optimization_guide",
 diff --git a/chrome/browser/search_engines/BUILD.gn b/chrome/browser/search_engines/BUILD.gn
-index 5eaab10fa5..68c6645957 100644
+index 7e2be2ed5e..71c3e4e150 100644
 --- a/chrome/browser/search_engines/BUILD.gn
 +++ b/chrome/browser/search_engines/BUILD.gn
 @@ -35,7 +35,6 @@ source_set("search_engines") {
@@ -911,13 +910,13 @@ index 5eaab10fa5..68c6645957 100644
      "//chrome/browser/metrics",
      "//chrome/browser/regional_capabilities",
 diff --git a/chrome/browser/search_engines/ui_thread_search_terms_data.cc b/chrome/browser/search_engines/ui_thread_search_terms_data.cc
-index 3d744f1993..e177107962 100644
+index 3d9ea98531..070b4c4b05 100644
 --- a/chrome/browser/search_engines/ui_thread_search_terms_data.cc
 +++ b/chrome/browser/search_engines/ui_thread_search_terms_data.cc
-@@ -33,10 +33,6 @@ UIThreadSearchTermsData::UIThreadSearchTermsData() {
- std::string UIThreadSearchTermsData::GoogleBaseURLValue() const {
-   DCHECK(!BrowserThread::IsThreadInitialized(BrowserThread::UI) ||
-       BrowserThread::CurrentlyOn(BrowserThread::UI));
+@@ -35,10 +35,6 @@ std::string UIThreadSearchTermsData::GoogleBaseURLValue() const {
+   CHECK(!BrowserThread::IsThreadInitialized(BrowserThread::UI) ||
+             BrowserThread::CurrentlyOn(BrowserThread::UI),
+         base::NotFatalUntil::M163);
 -  GURL base_url(google_util::CommandLineGoogleBaseURL());
 -  if (base_url.is_valid())
 -    return base_url.spec();
@@ -926,10 +925,10 @@ index 3d744f1993..e177107962 100644
  }
  
 diff --git a/chrome/browser/signin/BUILD.gn b/chrome/browser/signin/BUILD.gn
-index 6fc138ff42..f9cac17da0 100644
+index 3550362e8c..bc383e0217 100644
 --- a/chrome/browser/signin/BUILD.gn
 +++ b/chrome/browser/signin/BUILD.gn
-@@ -216,7 +216,6 @@ source_set("impl") {
+@@ -217,7 +217,6 @@ source_set("impl") {
      "//chrome/browser/autofill",
      "//chrome/browser/bookmarks",
      "//chrome/browser/content_settings:content_settings_factory",
@@ -938,7 +937,7 @@ index 6fc138ff42..f9cac17da0 100644
      "//chrome/browser/lifetime",
      "//chrome/browser/metrics",
 diff --git a/chrome/browser/signin/android/signin_manager_android.cc b/chrome/browser/signin/android/signin_manager_android.cc
-index c0277830fe..6dae04a4a7 100644
+index fa84617840..549671df40 100644
 --- a/chrome/browser/signin/android/signin_manager_android.cc
 +++ b/chrome/browser/signin/android/signin_manager_android.cc
 @@ -57,6 +57,7 @@ class ProfileDataRemover : public content::BrowsingDataRemover::Observer {
@@ -961,7 +960,7 @@ index c0277830fe..6dae04a4a7 100644
          remover_->RemoveWithFilterAndReply(
              base::Time(), base::Time::Max(),
 diff --git a/chrome/browser/supervised_user/BUILD.gn b/chrome/browser/supervised_user/BUILD.gn
-index fcc429cdba..dfcb715e11 100644
+index 1a38cca26c..392a06ec7e 100644
 --- a/chrome/browser/supervised_user/BUILD.gn
 +++ b/chrome/browser/supervised_user/BUILD.gn
 @@ -15,7 +15,6 @@ source_set("supervised_user") {
@@ -981,10 +980,10 @@ index fcc429cdba..dfcb715e11 100644
      "supervised_user_metrics_service_factory.cc",
      "supervised_user_navigation_observer.cc",
 diff --git a/chrome/browser/ui/lens/lens_overlay_query_controller.cc b/chrome/browser/ui/lens/lens_overlay_query_controller.cc
-index a22f64a63c..59b56106b0 100644
+index 4c881b33ef..ec6d6f432f 100644
 --- a/chrome/browser/ui/lens/lens_overlay_query_controller.cc
 +++ b/chrome/browser/ui/lens/lens_overlay_query_controller.cc
-@@ -2162,7 +2162,7 @@ LensOverlayQueryController::CreateOAuthHeadersAndContinue(
+@@ -2232,7 +2232,7 @@ LensOverlayQueryController::CreateOAuthHeadersAndContinue(
      lens::FetchIdentityDelegationHeaders(
          profile_->GetDefaultStoragePartition()
              ->GetCookieManagerForBrowserProcess(),
@@ -994,26 +993,10 @@ index a22f64a63c..59b56106b0 100644
          /*authuser_index=*/0, std::move(callback));
      return nullptr;
 diff --git a/chrome/browser/ui/webui/new_tab_page/new_tab_page_ui.cc b/chrome/browser/ui/webui/new_tab_page/new_tab_page_ui.cc
-index 0a81c3c7a2..f0daa092a9 100644
+index 5671a3f1aa..81f90b4ff9 100644
 --- a/chrome/browser/ui/webui/new_tab_page/new_tab_page_ui.cc
 +++ b/chrome/browser/ui/webui/new_tab_page/new_tab_page_ui.cc
-@@ -19,7 +19,6 @@
- #include "base/strings/string_number_conversions.h"
- #include "base/strings/string_split.h"
- #include "base/strings/string_util.h"
--#include "base/strings/stringprintf.h"
- #include "base/strings/utf_string_conversions.h"
- #include "base/time/time.h"
- #include "base/values.h"
-@@ -89,7 +88,6 @@
- #include "components/contextual_search/contextual_search_service.h"
- #include "components/contextual_tasks/public/features.h"
- #include "components/favicon_base/favicon_url_parser.h"
--#include "components/google/core/common/google_util.h"
- #include "components/grit/components_scaled_resources.h"
- #include "components/history_clusters/core/features.h"
- #include "components/lens/lens_features.h"
-@@ -910,13 +908,6 @@ content::WebUIDataSource* CreateAndAddNewTabPageUiHtmlSource(
+@@ -124,13 +124,6 @@ content::WebUIDataSource* CreateAndAddNewTabPageUiHtmlSource(
    GURL google_base_url = GURL(TemplateURLServiceFactory::GetForProfile(profile)
                                    ->search_terms_data()
                                    .GoogleBaseURLValue());
@@ -1028,10 +1011,10 @@ index 0a81c3c7a2..f0daa092a9 100644
        network::mojom::CSPDirectiveName::MediaSrc,
        "media-src blob: data: 'self';");
 diff --git a/chrome/browser/ui/webui/ntp/new_tab_ui.cc b/chrome/browser/ui/webui/ntp/new_tab_ui.cc
-index 6c1ea29849..7a8e4601b0 100644
+index 4eb4b4f34b..aec25e141b 100644
 --- a/chrome/browser/ui/webui/ntp/new_tab_ui.cc
 +++ b/chrome/browser/ui/webui/ntp/new_tab_ui.cc
-@@ -208,8 +208,7 @@ std::string NewTabUI::NewTabHTMLSource::GetContentSecurityPolicy(
+@@ -202,8 +202,7 @@ std::string NewTabUI::NewTabHTMLSource::GetContentSecurityPolicy(
      network::mojom::CSPDirectiveName directive) {
    if (directive == network::mojom::CSPDirectiveName::ScriptSrc) {
      // 'unsafe-inline' and google resources are added to script-src.
@@ -1042,10 +1025,10 @@ index 6c1ea29849..7a8e4601b0 100644
      return "style-src 'self' chrome://resources 'unsafe-inline' "
             "chrome://theme;";
 diff --git a/chrome/browser/ui/webui/settings/BUILD.gn b/chrome/browser/ui/webui/settings/BUILD.gn
-index eb78b2acbb..cb8aa3beaf 100644
+index 9b02231934..adf8811df6 100644
 --- a/chrome/browser/ui/webui/settings/BUILD.gn
 +++ b/chrome/browser/ui/webui/settings/BUILD.gn
-@@ -222,7 +222,6 @@ source_set("impl") {
+@@ -237,7 +237,6 @@ source_set("impl") {
      "//chrome/browser/glic/actor",
      "//chrome/browser/glic/gemini_enterprise",
      "//chrome/browser/glic/selection",
@@ -1053,7 +1036,7 @@ index eb78b2acbb..cb8aa3beaf 100644
      "//chrome/browser/gpu",
      "//chrome/browser/hid",
      "//chrome/browser/history",
-@@ -572,7 +571,6 @@ if (!is_android) {
+@@ -608,7 +607,6 @@ if (!is_android) {
        "//chrome/browser/extensions:test_support",
        "//chrome/browser/file_system_access",
        "//chrome/browser/first_run",
@@ -1082,7 +1065,7 @@ index dc1ae9d4ab..e5a6c194a0 100644
        "//components/network_time",
        "//content/test:test_support",
 diff --git a/chrome/browser/upgrade_detector/upgrade_detector_impl.cc b/chrome/browser/upgrade_detector/upgrade_detector_impl.cc
-index 2805ed52e2..03ada0cc9c 100644
+index 896bd806c7..0d89183a3b 100644
 --- a/chrome/browser/upgrade_detector/upgrade_detector_impl.cc
 +++ b/chrome/browser/upgrade_detector/upgrade_detector_impl.cc
 @@ -69,12 +69,6 @@ constexpr auto kOutdatedBuildAge = base::Days(7) * 8;
@@ -1099,7 +1082,7 @@ index 2805ed52e2..03ada0cc9c 100644
    if (policy::ManagementServiceFactory::GetForPlatform()->IsManaged()) {
      return false;
 diff --git a/chrome/common/BUILD.gn b/chrome/common/BUILD.gn
-index 6f5f891dc6..f4849233f9 100644
+index df6966f61b..fb2a8539be 100644
 --- a/chrome/common/BUILD.gn
 +++ b/chrome/common/BUILD.gn
 @@ -149,8 +149,6 @@ static_library("common_lib") {
@@ -1126,10 +1109,10 @@ index 81ff8f99a4..bfff7cca7b 100644
  
    const url::Origin origin = render_frame->GetWebFrame()->GetSecurityOrigin();
 diff --git a/chrome/renderer/url_loader_throttle_provider_impl.cc b/chrome/renderer/url_loader_throttle_provider_impl.cc
-index c6735f9241..8425dfa2e9 100644
+index 3b9484cb59..05e40b52be 100644
 --- a/chrome/renderer/url_loader_throttle_provider_impl.cc
 +++ b/chrome/renderer/url_loader_throttle_provider_impl.cc
-@@ -251,17 +251,6 @@ URLLoaderThrottleProviderImpl::CreateThrottles(
+@@ -242,17 +242,6 @@ URLLoaderThrottleProviderImpl::CreateThrottles(
    }
  #endif
  
@@ -1148,11 +1131,11 @@ index c6735f9241..8425dfa2e9 100644
    throttles.emplace_back(std::make_unique<AshMergeSessionLoaderThrottle>(
        chrome_content_renderer_client_->GetChromeObserver()
 diff --git a/chrome/test/BUILD.gn b/chrome/test/BUILD.gn
-index f7779bf105..bbf9901ab1 100644
+index 307358f3ad..757f117787 100644
 --- a/chrome/test/BUILD.gn
 +++ b/chrome/test/BUILD.gn
-@@ -2812,7 +2812,6 @@ test("unit_tests") {
-     "//chrome/browser/first_party_sets:unit_tests",
+@@ -2546,7 +2546,6 @@ test("unit_tests") {
+     "//chrome/browser/file_system_access:unit_tests",
      "//chrome/browser/gcm:unit_tests",
      "//chrome/browser/glic:unit_tests",
 -    "//chrome/browser/google:unit_tests",
@@ -1194,7 +1177,7 @@ index 439f61d618..40b183f6e7 100644
      "//base",
      "//base/test:test_support",
 diff --git a/components/domain_reliability/bake_in_configs.py b/components/domain_reliability/bake_in_configs.py
-index 8a7d42e003..36bd6e9f44 100755
+index 50e1dad36a..444fe4fec8 100755
 --- a/components/domain_reliability/bake_in_configs.py
 +++ b/components/domain_reliability/bake_in_configs.py
 @@ -487,9 +487,7 @@ def origin_is_whitelisted(origin):
@@ -1408,10 +1391,10 @@ index c52944c2f2..b00efbbe8b 100644
        UploadResult result;
        result.status = UploadResult::SUCCESS;
 diff --git a/components/google/core/common/google_util.cc b/components/google/core/common/google_util.cc
-index 52c4ccbc41..c7ad001cfa 100644
+index e5250139a5..383b20c123 100644
 --- a/components/google/core/common/google_util.cc
 +++ b/components/google/core/common/google_util.cc
-@@ -35,64 +35,6 @@ namespace google_util {
+@@ -37,64 +37,6 @@ namespace google_util {
  
  namespace {
  
@@ -1476,12 +1459,17 @@ index 52c4ccbc41..c7ad001cfa 100644
  // True if |url| is a valid URL with HTTP or HTTPS scheme. If |port_permission|
  // is DISALLOW_NON_STANDARD_PORTS, this also requires |url| to use the standard
  // port for its scheme (80 for HTTP, 443 for HTTPS).
-@@ -107,42 +49,7 @@ bool IsValidURL(const GURL& url, PortPermission port_permission) {
+@@ -109,47 +51,7 @@ bool IsValidURL(const GURL& url, PortPermission port_permission) {
  
  bool IsCanonicalHostGoogleHostname(std::string_view canonical_host,
                                     SubdomainPermission subdomain_permission) {
 -  const GURL& base_url(CommandLineGoogleBaseURL());
 -  if (base_url.is_valid() && (canonical_host == base_url.host())) {
+-    return true;
+-  }
+-  const GURL& base_suggestion_url(CommandLineGoogleBaseSuggestionURL());
+-  if (base_suggestion_url.is_valid() &&
+-      (canonical_host == base_suggestion_url.host())) {
 -    return true;
 -  }
 -
@@ -1519,8 +1507,8 @@ index 52c4ccbc41..c7ad001cfa 100644
 +  return false;
  }
  
- }  // namespace
-@@ -151,21 +58,9 @@ BASE_FEATURE(kIsViewerGoogleSearchUrl, base::FEATURE_ENABLED_BY_DEFAULT);
+ // Reads and caches a URL from a CommandLine switch, re-parsing if the switch
+@@ -191,21 +93,9 @@ BASE_FEATURE(kIsViewerGoogleSearchUrl, base::FEATURE_ENABLED_BY_DEFAULT);
  
  // Global functions -----------------------------------------------------------
  
@@ -1543,7 +1531,7 @@ index 52c4ccbc41..c7ad001cfa 100644
  std::string GetGoogleLocale(const std::string& application_locale) {
    // Google does not recognize "nb" for Norwegian Bokmal; it uses "no".
    return (application_locale == "nb") ? "no" : application_locale;
-@@ -173,34 +68,11 @@ std::string GetGoogleLocale(const std::string& application_locale) {
+@@ -222,34 +112,11 @@ base::i18n::LanguageTag GetGoogleLocale(
  
  GURL AppendGoogleLocaleParam(const GURL& url,
                               const std::string& application_locale) {
@@ -1580,7 +1568,7 @@ index 52c4ccbc41..c7ad001cfa 100644
  }
  
  GURL GetGoogleSearchURL(const GURL& google_homepage_url) {
-@@ -247,224 +119,29 @@ bool IsGoogleDomainUrl(const GURL& url,
+@@ -289,224 +156,29 @@ bool IsGoogleDomainUrl(const GURL& url,
  
  bool IsGoogleHostname(std::string_view host,
                        SubdomainPermission subdomain_permission) {
@@ -1811,10 +1799,10 @@ index 52c4ccbc41..c7ad001cfa 100644
 -
  }  // namespace google_util
 diff --git a/components/google/core/common/google_util.h b/components/google/core/common/google_util.h
-index aee8f32fc6..aba7e43261 100644
+index 73bf2989ef..314c83f964 100644
 --- a/components/google/core/common/google_util.h
 +++ b/components/google/core/common/google_util.h
-@@ -45,7 +45,7 @@ enum class GoogleSearchMode {
+@@ -49,7 +49,7 @@ enum class GoogleSearchMode {
    kMaxValue = kFlights,
  };
  
@@ -1823,7 +1811,7 @@ index aee8f32fc6..aba7e43261 100644
  extern const char kGoogleSearchPrewarmPath[];
  
  // True iff |str| contains a "q=" or "as_q=" query parameter with a non-empty
-@@ -142,14 +142,6 @@ bool IsYoutubeDomainUrl(const GURL& url,
+@@ -155,14 +155,6 @@ bool IsYoutubeDomainUrl(const GURL& url,
  // True if |url| is hosted by Google.
  bool IsGoogleAssociatedDomainUrl(const GURL& url);
  
@@ -1838,7 +1826,7 @@ index aee8f32fc6..aba7e43261 100644
  // Appends the provided |key| and |value| pair to the "async" query param list,
  // according to the format used by the Google servers:
  //
-@@ -163,11 +155,6 @@ GURL AppendToAsyncQueryParam(const GURL& url,
+@@ -176,11 +168,6 @@ GURL AppendToAsyncQueryParam(const GURL& url,
                               const std::string& key,
                               const std::string& value);
  
@@ -1889,10 +1877,10 @@ index 212e375aea..827c95b773 100644
    // Check using TLD+1s, in order to more aggressively match search engine types
    // for data imported from other browsers.
 diff --git a/components/search_engines/search_terms_data.cc b/components/search_engines/search_terms_data.cc
-index edc375b207..a478b4a5dc 100644
+index 7acfc446d7..a4e62e2869 100644
 --- a/components/search_engines/search_terms_data.cc
 +++ b/components/search_engines/search_terms_data.cc
-@@ -107,7 +107,7 @@ SearchTermsData::SearchTermsData() = default;
+@@ -117,7 +117,7 @@ SearchTermsData::SearchTermsData() = default;
  SearchTermsData::~SearchTermsData() = default;
  
  std::string SearchTermsData::GoogleBaseURLValue() const {
@@ -1901,7 +1889,7 @@ index edc375b207..a478b4a5dc 100644
  }
  
  std::string SearchTermsData::GoogleBaseSearchByImageURLValue() const {
-@@ -119,7 +119,7 @@ std::string SearchTermsData::GoogleBaseSearchByImageURLValue() const {
+@@ -129,7 +129,7 @@ std::string SearchTermsData::GoogleBaseSearchByImageURLValue() const {
    }
  #endif  // !BUILDFLAG(IS_IOS) && !BUILDFLAG(IS_ANDROID)
  
@@ -1911,10 +1899,10 @@ index edc375b207..a478b4a5dc 100644
  
  std::string SearchTermsData::GoogleBaseSuggestURLValue() const {
 diff --git a/components/search_engines/template_url.cc b/components/search_engines/template_url.cc
-index 391760ec19..c044eb6a16 100644
+index 6299721868..6c6a8c5c05 100644
 --- a/components/search_engines/template_url.cc
 +++ b/components/search_engines/template_url.cc
-@@ -709,11 +709,7 @@ std::u16string TemplateURLRef::SearchTermToString16(
+@@ -708,11 +708,7 @@ std::u16string TemplateURLRef::SearchTermToString16(
  
  bool TemplateURLRef::HasGoogleBaseURLs(
      const SearchTermsData& search_terms_data) const {
@@ -1981,10 +1969,10 @@ index 3dc91cd48b..183a8f6607 100644
  
    DCHECK(!logo_url_.is_empty());
 diff --git a/components/url_matcher/url_util.cc b/components/url_matcher/url_util.cc
-index 39648a4a9f..42211965de 100644
+index f73037bfd2..4f56b3ee42 100644
 --- a/components/url_matcher/url_util.cc
 +++ b/components/url_matcher/url_util.cc
-@@ -37,27 +37,15 @@ namespace {
+@@ -41,27 +41,15 @@ namespace {
  // Host/regex pattern for Google AMP Cache URLs.
  // See https://developers.google.com/amp/cache/overview#amp-cache-url-format
  // for a definition of the format of AMP Cache URLs.
@@ -2012,7 +2000,7 @@ index 39648a4a9f..42211965de 100644
  void ProcessQueryToConditions(
      url_matcher::URLMatcherConditionFactory* condition_factory,
      const std::string& query,
-@@ -115,85 +103,10 @@ class EmbeddedURLExtractor {
+@@ -119,85 +107,10 @@ class EmbeddedURLExtractor {
  
    // Implements url_filter::GetEmbeddedURL().
    GURL GetEmbeddedURL(const GURL& url) {
@@ -2158,10 +2146,10 @@ index 20d6879e64..be58042c39 100644
  
  bool IsLocalHostname(std::string_view host) {
 diff --git a/services/network/network_context.cc b/services/network/network_context.cc
-index 7c2bc9f901..6b871193fc 100644
+index b8e4c44459..b1a49b096d 100644
 --- a/services/network/network_context.cc
 +++ b/services/network/network_context.cc
-@@ -3366,7 +3366,7 @@ URLRequestContextOwner NetworkContext::MakeURLRequestContext(
+@@ -3843,7 +3843,7 @@ URLRequestContextOwner NetworkContext::MakeURLRequestContext(
    }
  #endif  // BUILDFLAG(IS_CT_SUPPORTED)
  

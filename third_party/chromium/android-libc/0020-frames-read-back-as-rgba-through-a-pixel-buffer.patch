@@ -11,9 +11,9 @@ Pro's Adreno, five frames a second; read into memory it also made a staging buff
 frame. Read as it is into a pixel buffer kept from frame to frame, and red and blue swapped by
 libyuv on the way into the window's memory.
 ---
- ui/ozone/common/BUILD.gn                   |  7 +++
- ui/ozone/common/gl_surface_egl_readback.cc | 53 ++++++++++++++++++++++
- ui/ozone/common/gl_surface_egl_readback.h  |  7 +++
+ ui/ozone/common/BUILD.gn                   |    7 ++++
+ ui/ozone/common/gl_surface_egl_readback.cc |   53 ++++++++++++++++++++++++++++
+ ui/ozone/common/gl_surface_egl_readback.h  |    7 ++++
  3 files changed, 67 insertions(+)
 
 diff --git a/ui/ozone/common/BUILD.gn b/ui/ozone/common/BUILD.gn

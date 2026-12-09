@@ -11,7 +11,7 @@ FILE:Block-gateway-attacks-via-websockets.patch
 ---
  .../execution_context/execution_context.h     |  1 +
  .../renderer/core/loader/base_fetch_context.h |  2 ++
- .../core/loader/frame_fetch_context.cc        | 20 ++++++++++++
+ .../core/loader/frame_fetch_context.cc        | 21 +++++++++++++
  .../core/loader/frame_fetch_context.h         |  3 ++
  .../core/loader/worker_fetch_context.cc       | 21 +++++++++++++
  .../core/loader/worker_fetch_context.h        |  3 ++
@@ -20,13 +20,13 @@ FILE:Block-gateway-attacks-via-websockets.patch
  .../websockets/websocket_channel_impl.cc      |  6 ++++
  .../modules/websockets/websocket_common.cc    | 30 ++++++++++++++++++
  .../modules/websockets/websocket_common.h     |  4 +++
- 11 files changed, 122 insertions(+), 1 deletion(-)
+ 11 files changed, 123 insertions(+), 1 deletion(-)
 
 diff --git a/third_party/blink/renderer/core/execution_context/execution_context.h b/third_party/blink/renderer/core/execution_context/execution_context.h
-index 5287f6128b..7e039f4315 100644
+index 483d3d3c96..767c0e806d 100644
 --- a/third_party/blink/renderer/core/execution_context/execution_context.h
 +++ b/third_party/blink/renderer/core/execution_context/execution_context.h
-@@ -402,6 +402,7 @@ class CORE_EXPORT ExecutionContext : public Supplementable<ExecutionContext>,
+@@ -414,6 +414,7 @@ class CORE_EXPORT ExecutionContext : public Supplementable<ExecutionContext>,
    void SetAddressSpace(network::mojom::blink::IPAddressSpace ip_address_space);
  
    HeapObserverList<ContextLifecycleObserver>& ContextLifecycleObserverSet();
@@ -48,10 +48,18 @@ index b5443c323a..b4a3efc1e7 100644
    CreateWebSocketHandshakeThrottle() = 0;
  
 diff --git a/third_party/blink/renderer/core/loader/frame_fetch_context.cc b/third_party/blink/renderer/core/loader/frame_fetch_context.cc
-index 17fce4d9e0..d891fa16a6 100644
+index 422b8e9d3a..b1d3d098c8 100644
 --- a/third_party/blink/renderer/core/loader/frame_fetch_context.cc
 +++ b/third_party/blink/renderer/core/loader/frame_fetch_context.cc
-@@ -1132,6 +1132,26 @@ bool FrameFetchContext::ShouldBlockRequestByInspector(const KURL& url) const {
+@@ -129,6 +129,7 @@ BASE_FEATURE(kFastMemoryCacheWithDevTools, base::FEATURE_ENABLED_BY_DEFAULT);
+ #include "third_party/blink/renderer/platform/network/http_names.h"
+ #include "third_party/blink/renderer/platform/network/mime/mime_type_registry.h"
+ #include "third_party/blink/renderer/platform/network/network_state_notifier.h"
++#include "third_party/blink/renderer/platform/network/network_utils.h"
+ #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+ #include "third_party/blink/renderer/platform/weborigin/scheme_registry.h"
+ #include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
+@@ -1104,6 +1105,26 @@ bool FrameFetchContext::ShouldBlockRequestByInspector(const KURL& url) const {
    return should_block_request;
  }
  
@@ -79,10 +87,10 @@ index 17fce4d9e0..d891fa16a6 100644
      const ResourceRequest& resource_request,
      const ResourceLoaderOptions& options,
 diff --git a/third_party/blink/renderer/core/loader/frame_fetch_context.h b/third_party/blink/renderer/core/loader/frame_fetch_context.h
-index 914960471c..8ef950db97 100644
+index 118a0861d5..bb985f1519 100644
 --- a/third_party/blink/renderer/core/loader/frame_fetch_context.h
 +++ b/third_party/blink/renderer/core/loader/frame_fetch_context.h
-@@ -199,6 +199,9 @@ class CORE_EXPORT FrameFetchContext final : public BaseFetchContext,
+@@ -197,6 +197,9 @@ class CORE_EXPORT FrameFetchContext final : public BaseFetchContext,
        network::mojom::blink::IPAddressSpace) const override;
    std::unique_ptr<WebSocketHandshakeThrottle> CreateWebSocketHandshakeThrottle()
        override;
@@ -93,10 +101,10 @@ index 914960471c..8ef950db97 100644
        mojom::blink::RequestContextType request_context,
        network::mojom::blink::IPAddressSpace target_address_space,
 diff --git a/third_party/blink/renderer/core/loader/worker_fetch_context.cc b/third_party/blink/renderer/core/loader/worker_fetch_context.cc
-index 8173b16883..1945140c55 100644
+index 0c6724a03d..cd552d36bc 100644
 --- a/third_party/blink/renderer/core/loader/worker_fetch_context.cc
 +++ b/third_party/blink/renderer/core/loader/worker_fetch_context.cc
-@@ -26,6 +26,7 @@
+@@ -28,6 +28,7 @@
  #include "third_party/blink/renderer/platform/loader/fetch/url_loader/url_loader_factory.h"
  #include "third_party/blink/renderer/platform/loader/fetch/worker_resource_timing_notifier.h"
  #include "third_party/blink/renderer/platform/network/network_state_notifier.h"
@@ -104,7 +112,7 @@ index 8173b16883..1945140c55 100644
  #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
  #include "third_party/blink/renderer/platform/scheduler/public/virtual_time_controller.h"
  #include "third_party/blink/renderer/platform/supplementable.h"
-@@ -92,6 +93,26 @@ bool WorkerFetchContext::ShouldBlockRequestByInspector(const KURL& url) const {
+@@ -114,6 +115,26 @@ bool WorkerFetchContext::ShouldBlockRequestByInspector(const KURL& url) const {
    return should_block_request;
  }
  
@@ -208,10 +216,10 @@ index 2faa8c1b32..827f364d1c 100644
        return RejectWithTypeError(script_state, request_url,
                                   "that port is not allowed", exception_state);
 diff --git a/third_party/blink/renderer/modules/websockets/websocket_channel_impl.cc b/third_party/blink/renderer/modules/websockets/websocket_channel_impl.cc
-index 2703401f81..ff4fab7059 100644
+index ff3dd99e98..f6e66d8916 100644
 --- a/third_party/blink/renderer/modules/websockets/websocket_channel_impl.cc
 +++ b/third_party/blink/renderer/modules/websockets/websocket_channel_impl.cc
-@@ -296,6 +296,12 @@ bool WebSocketChannelImpl::Connect(
+@@ -297,6 +297,12 @@ bool WebSocketChannelImpl::Connect(
      return false;
    }
  
@@ -225,7 +233,7 @@ index 2703401f81..ff4fab7059 100644
      if (!RuntimeEnabledFeatures::DisconnectWebSocketOnBFCacheEnabled() ||
          base::CommandLine::ForCurrentProcess()->HasSwitch(
 diff --git a/third_party/blink/renderer/modules/websockets/websocket_common.cc b/third_party/blink/renderer/modules/websockets/websocket_common.cc
-index 7c76463e7d..22cd62c85a 100644
+index 27fe209fd3..ce1536f672 100644
 --- a/third_party/blink/renderer/modules/websockets/websocket_common.cc
 +++ b/third_party/blink/renderer/modules/websockets/websocket_common.cc
 @@ -142,9 +142,39 @@ WebSocketCommon::ConnectResult WebSocketCommon::Connect(

@@ -24,10 +24,10 @@ index 5074b48ec9..307b12497b 100644
    // For Android devices, do not suspend background media for devices with large
    // displays. Exception is for Webview.
 diff --git a/third_party/blink/renderer/platform/media/web_media_player_impl.cc b/third_party/blink/renderer/platform/media/web_media_player_impl.cc
-index 268a51238a..92c47e86a1 100644
+index eb6d6f364d..aadf92633f 100644
 --- a/third_party/blink/renderer/platform/media/web_media_player_impl.cc
 +++ b/third_party/blink/renderer/platform/media/web_media_player_impl.cc
-@@ -1349,6 +1349,14 @@ bool WebMediaPlayerImpl::HasAudio() const {
+@@ -1347,6 +1347,14 @@ bool WebMediaPlayerImpl::HasAudio() const {
    return pipeline_metadata_.has_audio;
  }
  
@@ -42,7 +42,7 @@ index 268a51238a..92c47e86a1 100644
  bool WebMediaPlayerImpl::IsHDR() const {
    DCHECK(main_task_runner_->BelongsToCurrentThread());
  
-@@ -3737,7 +3745,10 @@ bool WebMediaPlayerImpl::ShouldPausePlaybackWhenHidden() const {
+@@ -3734,7 +3742,10 @@ bool WebMediaPlayerImpl::ShouldPausePlaybackWhenHidden() const {
        audio_source_provider_->IsAudioBeingCaptured();
  
    // Audio only stream is allowed to play when in background.
@@ -55,7 +55,7 @@ index 268a51238a..92c47e86a1 100644
  
    // Video PiP is the only exception when background video playback is disabled.
 diff --git a/third_party/blink/renderer/platform/media/web_media_player_impl.h b/third_party/blink/renderer/platform/media/web_media_player_impl.h
-index 40e0e7c376..7d2e10d4a3 100644
+index 0edfce3315..90c2712120 100644
 --- a/third_party/blink/renderer/platform/media/web_media_player_impl.h
 +++ b/third_party/blink/renderer/platform/media/web_media_player_impl.h
 @@ -220,6 +220,10 @@ class PLATFORM_EXPORT WebMediaPlayerImpl

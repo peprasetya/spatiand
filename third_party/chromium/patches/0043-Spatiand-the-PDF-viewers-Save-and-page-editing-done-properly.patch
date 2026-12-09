@@ -143,10 +143,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 chrome/browser/spatiand/resources/spatiand_strings.grd
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index ea60b65bfa..6a786481e3 100644
+index c3a0025182..3f04d8f207 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1943,8 +1943,6 @@ source_set("core") {
+@@ -1942,8 +1942,6 @@ source_set("core") {
        "spatiand/main_parts.h",
        "spatiand/ocr.cc",
        "spatiand/ocr.h",
@@ -155,7 +155,7 @@ index ea60b65bfa..6a786481e3 100644
        "spatiand/profile_lock_dialog.cc",
        "spatiand/profile_lock_dialog.h",
        "spatiand/profile_service.cc",
-@@ -1971,6 +1969,8 @@ source_set("core") {
+@@ -1970,6 +1968,8 @@ source_set("core") {
        ":fullscreen",
        ":shell_integration_linux",
        "//chrome/browser/lifetime",
@@ -607,7 +607,7 @@ index a72d5994e3..6767303d0b 100644
      "//chrome/browser/content_settings",
      "//chrome/browser/content_settings:content_settings_factory",
 diff --git a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
-index 69f1d040ef..2eff6b3b81 100644
+index d1521c57de..1353aecf7e 100644
 --- a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
 +++ b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
 @@ -41,6 +41,7 @@
@@ -618,7 +618,7 @@ index 69f1d040ef..2eff6b3b81 100644
  #include "chrome/browser/permissions/one_time_permissions_tracker_factory.h"
  #include "chrome/browser/permissions/one_time_permissions_tracker_observer.h"
  #include "chrome/browser/permissions/permission_decision_auto_blocker_factory.h"
-@@ -2990,6 +2991,11 @@ void ChromeFileSystemAccessPermissionContext::SetLastPickedDirectory(
+@@ -3020,6 +3021,11 @@ void ChromeFileSystemAccessPermissionContext::SetLastPickedDirectory(
      const std::string& id,
      const content::PathInfo& path_info) {
    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -630,7 +630,7 @@ index 69f1d040ef..2eff6b3b81 100644
    base::Value value = content_settings()->GetWebsiteSetting(
        origin.GetURL(), origin.GetURL(),
        ContentSettingsType::FILE_SYSTEM_LAST_PICKED_DIRECTORY,
-@@ -3021,6 +3027,15 @@ ChromeFileSystemAccessPermissionContext::GetLastPickedDirectory(
+@@ -3051,6 +3057,15 @@ ChromeFileSystemAccessPermissionContext::GetLastPickedDirectory(
      const url::Origin& origin,
      const std::string& id) {
    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -646,7 +646,7 @@ index 69f1d040ef..2eff6b3b81 100644
    base::Value value = content_settings()->GetWebsiteSetting(
        origin.GetURL(), origin.GetURL(),
        ContentSettingsType::FILE_SYSTEM_LAST_PICKED_DIRECTORY,
-@@ -3094,6 +3109,13 @@ std::u16string ChromeFileSystemAccessPermissionContext::GetPickerTitle(
+@@ -3124,6 +3139,13 @@ std::u16string ChromeFileSystemAccessPermissionContext::GetPickerTitle(
      const blink::mojom::FilePickerOptionsPtr& options) {
    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
  
@@ -1923,7 +1923,7 @@ index 0000000000..0a2f326b70
 +  </release>
 +</grit>
 diff --git a/chrome/browser/ui/BUILD.gn b/chrome/browser/ui/BUILD.gn
-index 2f94fac728..7f83952535 100644
+index 06d6744dcc..f417246b6d 100644
 --- a/chrome/browser/ui/BUILD.gn
 +++ b/chrome/browser/ui/BUILD.gn
 @@ -652,6 +652,12 @@ if (!is_android) {
@@ -1956,10 +1956,10 @@ index 7dbf9fb2fd..93f9448887 100644
    }
  }
 diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
-index 8747d20221..80b27faf58 100644
+index a3572ba66a..43ac12414a 100644
 --- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
 +++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
-@@ -125,7 +125,7 @@
+@@ -126,7 +126,7 @@
  #endif  // BUILDFLAG(IS_MAC)
  
  #if BUILDFLAG(IS_LINUX)
@@ -2067,10 +2067,10 @@ index 91aba47f44..f73ac5a53a 100644
      // viewer's window is the inside of -- a place in that window, as
      // SpatiLoupe shows its PDFs (spatiand_xr_v1's post_to_host), in the words
 diff --git a/content/browser/file_system_access/file_system_access_manager_impl.cc b/content/browser/file_system_access/file_system_access_manager_impl.cc
-index 899e821899..494de82d1b 100644
+index c0595a6d9e..e499bc7cc3 100644
 --- a/content/browser/file_system_access/file_system_access_manager_impl.cc
 +++ b/content/browser/file_system_access/file_system_access_manager_impl.cc
-@@ -932,14 +932,7 @@ void FileSystemAccessManagerImpl::SetDefaultPathAndShowPicker(
+@@ -935,14 +935,7 @@ void FileSystemAccessManagerImpl::SetDefaultPathAndShowPicker(
      }
    }
  

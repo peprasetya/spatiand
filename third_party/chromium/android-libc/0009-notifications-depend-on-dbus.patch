@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/notifications/BUILD.gn b/chrome/browser/notifications/BUILD.gn
-index 8c6b02e11f..885cd9bb30 100644
+index e382933576..c8857fa91d 100644
 --- a/chrome/browser/notifications/BUILD.gn
 +++ b/chrome/browser/notifications/BUILD.gn
 @@ -334,6 +334,8 @@ source_set("impl") {

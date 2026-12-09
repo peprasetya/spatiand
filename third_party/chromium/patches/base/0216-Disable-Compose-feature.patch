@@ -8,17 +8,18 @@ FILE:Disable-Compose-feature.patch
 ---
  chrome/browser/glic/BUILD.gn                     |  5 +++++
  chrome/browser/renderer_context_menu/BUILD.gn    |  6 +++---
+ .../settings/site_settings/site_settings_list.ts | 10 +++++++---
  chrome/browser/ui/webui/settings/BUILD.gn        |  7 +++++++
  chrome/browser/ui/webui/settings/settings_ui.cc  | 16 ++++++++--------
  .../compose/core/browser/compose_features.cc     |  3 +++
  components/compose/features.gni                  |  2 +-
- 6 files changed, 27 insertions(+), 12 deletions(-)
+ 7 files changed, 34 insertions(+), 15 deletions(-)
 
 diff --git a/chrome/browser/glic/BUILD.gn b/chrome/browser/glic/BUILD.gn
-index e42a0cebb3..7c027d4883 100644
+index 5fcae4a2e5..ce85c93d4f 100644
 --- a/chrome/browser/glic/BUILD.gn
 +++ b/chrome/browser/glic/BUILD.gn
-@@ -1300,6 +1300,11 @@ if (!is_android) {
+@@ -1460,6 +1460,11 @@ if (!is_android) {
        "//content/test:test_support",
        "//ui/display:test_support",
      ]
@@ -31,7 +32,7 @@ index e42a0cebb3..7c027d4883 100644
        deps += [
          "//chrome/browser/pdf:pdf_extension_test_utils",
 diff --git a/chrome/browser/renderer_context_menu/BUILD.gn b/chrome/browser/renderer_context_menu/BUILD.gn
-index 710da547b7..5d98e7f583 100644
+index 691b776eb8..8ca1092460 100644
 --- a/chrome/browser/renderer_context_menu/BUILD.gn
 +++ b/chrome/browser/renderer_context_menu/BUILD.gn
 @@ -121,7 +121,7 @@ source_set("impl") {
@@ -43,7 +44,7 @@ index 710da547b7..5d98e7f583 100644
        "//chrome/browser/context_hub",
        "//chrome/browser/contextual_tasks",
        "//chrome/browser/custom_handlers",
-@@ -285,7 +285,7 @@ static_library("test_support") {
+@@ -288,7 +288,7 @@ static_library("test_support") {
      ]
      public_deps += [ "//extensions/buildflags" ]
      deps += [
@@ -52,7 +53,7 @@ index 710da547b7..5d98e7f583 100644
        "//chrome/browser/indigo",
      ]
    }
-@@ -392,7 +392,7 @@ if (!is_android) {
+@@ -407,7 +407,7 @@ if (!is_android) {
        ":test_support",
        "//base/test:test_support",
        "//chrome/browser",
@@ -61,19 +62,40 @@ index 710da547b7..5d98e7f583 100644
        "//chrome/browser/context_hub",
        "//chrome/browser/contextual_tasks",
        "//chrome/browser/devtools",
+diff --git a/chrome/browser/resources/settings/site_settings/site_settings_list.ts b/chrome/browser/resources/settings/site_settings/site_settings_list.ts
+index 6fa4766faf..20688ee0df 100644
+--- a/chrome/browser/resources/settings/site_settings/site_settings_list.ts
++++ b/chrome/browser/resources/settings/site_settings/site_settings_list.ts
+@@ -119,9 +119,13 @@ class SettingsSiteSettingsListElement extends
+     this.addPrefObserver<CookieControlsMode>(
+         'profile.cookie_controls_mode',
+         pref => this.onProfileCookieControlsModeChanged_(pref));
+-    this.addPrefObserver<boolean>(
+-        'compose.proactive_nudge_enabled',
+-        pref => this.onComposeProactiveNudgeEnabledChanged_(pref));
++    // Spatiand: built without Compose ("Disable Compose feature"), the pref is
++    // not there to observe, and observing it fails an assertion.
++    if (loadTimeData.getBoolean('enableComposeProactiveNudge')) {
++      this.addPrefObserver<boolean>(
++          'compose.proactive_nudge_enabled',
++          pref => this.onComposeProactiveNudgeEnabledChanged_(pref));
++    }
+   }
+ 
+   override ready() {
 diff --git a/chrome/browser/ui/webui/settings/BUILD.gn b/chrome/browser/ui/webui/settings/BUILD.gn
-index cb8aa3beaf..5032e07c58 100644
+index adf8811df6..9c2ce105a8 100644
 --- a/chrome/browser/ui/webui/settings/BUILD.gn
 +++ b/chrome/browser/ui/webui/settings/BUILD.gn
-@@ -5,6 +5,7 @@
- import("//build/config/ozone.gni")
+@@ -6,6 +6,7 @@ import("//build/config/ozone.gni")
  import("//build/config/ui.gni")
  import("//components/signin/features.gni")
+ import("//third_party/blink/public/public_features.gni")
 +import("//components/compose/features.gni")
  
  assert(is_win || is_mac || is_linux || is_chromeos)
  
-@@ -353,6 +354,12 @@ source_set("impl") {
+@@ -370,6 +371,12 @@ source_set("impl") {
      "//v8:v8_version",
    ]
  
@@ -87,7 +109,7 @@ index cb8aa3beaf..5032e07c58 100644
      sources += [
        "settings_default_browser_handler.cc",
 diff --git a/chrome/browser/ui/webui/settings/settings_ui.cc b/chrome/browser/ui/webui/settings/settings_ui.cc
-index 9ab115e67f..7be8333698 100644
+index 51bb1cf05e..36f0a10ce8 100644
 --- a/chrome/browser/ui/webui/settings/settings_ui.cc
 +++ b/chrome/browser/ui/webui/settings/settings_ui.cc
 @@ -21,7 +21,7 @@
@@ -99,7 +121,7 @@ index 9ab115e67f..7be8333698 100644
  #include "chrome/browser/contextual_cueing/features.h"
  #include "chrome/browser/contextual_tasks/contextual_tasks_context_service.h"
  #include "chrome/browser/dictation/dictation_keyed_service.h"
-@@ -393,7 +393,7 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
+@@ -419,7 +419,7 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
        base::FeatureList::IsEnabled(permissions::features::kKeyboardLockPrompt));
  
  #if BUILDFLAG(ENABLE_COMPOSE)
@@ -108,13 +130,13 @@ index 9ab115e67f..7be8333698 100644
    const bool compose_visible = ComposeEnabling::IsSettingVisible(profile);
  #else
    const bool compose_enabled = false;
-@@ -677,9 +677,11 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
+@@ -687,9 +687,11 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
    // Within the AI subpage are separate sections for Glic, for GEIC, and for all
    // other AI features. The visibility of these is separately controlled, but
    // we want to show the subpage if any of them are enabled.
--  html_source->AddBoolean("showAiPage",
--                          show_glic_section || show_ai_features_section ||
--                              enable_ai_mode_search || show_geic_section);
+-  html_source->AddBoolean("showAiPage", !ai_settings_section.empty() ||
+-                                            show_ai_features_section ||
+-                                            enable_ai_mode_search);
 +  // Spatiand: no AI page. Google's AI features (model execution, Gemini, AI
 +  // Mode, help me write, history search) are off in this build, so the page
 +  // has nothing of its own to offer; whatever its sections' flags say, it is
@@ -123,11 +145,11 @@ index 9ab115e67f..7be8333698 100644
    html_source->AddBoolean("showAiPageAiFeatureSection",
                            show_ai_features_section);
  
-@@ -945,9 +947,7 @@ void SettingsUI::UpdateShowGlicState() {
+@@ -983,9 +985,7 @@ void SettingsUI::UpdateAiSettingsSection() {
    base::DictValue update;
-   update.Set("showGlicSettings", show_glic);
+   update.Set("aiSettingsSection", ai_settings_section);
    update.Set("glicDisallowedByAdmin", enablement.DisallowedByAdmin());
--  if (show_glic) {
+-  if (!ai_settings_section.empty()) {
 -    update.Set("showAiPage", true);
 -  }
 +  // Spatiand: the AI page stays hidden (see "showAiPage" above).

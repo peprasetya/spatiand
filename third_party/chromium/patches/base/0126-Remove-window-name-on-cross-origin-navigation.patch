@@ -30,10 +30,10 @@ index b039a394a8..5552fa4de1 100644
  
  BrowsingContextStateImplementationType GetBrowsingContextMode() {
 diff --git a/content/browser/renderer_host/render_frame_host_manager.cc b/content/browser/renderer_host/render_frame_host_manager.cc
-index 8e4d3b5267..dcd32e8113 100644
+index 28e0b7b138..f0dd8d607c 100644
 --- a/content/browser/renderer_host/render_frame_host_manager.cc
 +++ b/content/browser/renderer_host/render_frame_host_manager.cc
-@@ -2030,8 +2030,7 @@ RenderFrameHostManager::GetFrameHostForNavigation(
+@@ -1975,8 +1975,7 @@ RenderFrameHostManager::GetFrameHostForNavigation(
      // navigations.
      // https://html.spec.whatwg.org/multipage/browsing-the-web.html#resetBCName.
      request->set_is_cross_site_cross_browsing_context_group(
@@ -51,10 +51,10 @@ index 0000000000..d81b65dfcf
 @@ -0,0 +1 @@
 +SET_CROMITE_FEATURE_ENABLED(kClearCrossSiteCrossBrowsingContextGroupWindowName);
 diff --git a/third_party/blink/renderer/core/loader/document_loader.cc b/third_party/blink/renderer/core/loader/document_loader.cc
-index 2d0dc0bbb0..661a3ef4c1 100644
+index 59563814bd..03e96a21f8 100644
 --- a/third_party/blink/renderer/core/loader/document_loader.cc
 +++ b/third_party/blink/renderer/core/loader/document_loader.cc
-@@ -3226,7 +3226,8 @@ void DocumentLoader::CommitNavigation() {
+@@ -3266,7 +3266,8 @@ void DocumentLoader::CommitNavigation() {
      // that the name would be nulled and if the name is accessed after we will
      // fire a UseCounter. If we decide to move forward with this change, we'd
      // actually clean the name here.
@@ -64,7 +64,7 @@ index 2d0dc0bbb0..661a3ef4c1 100644
      frame_->Tree().ExperimentalSetNulledName();
    }
  
-@@ -3237,6 +3238,7 @@ void DocumentLoader::CommitNavigation() {
+@@ -3277,6 +3278,7 @@ void DocumentLoader::CommitNavigation() {
      // TODO(shuuran): CrossSiteCrossBrowsingContextGroupSetNulledName will just
      // record the fact that the name would be nulled and if the name is accessed
      // after we will fire a UseCounter.

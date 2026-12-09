@@ -28,10 +28,10 @@ extension's storage.sync within seconds, and its onChanged heard all three.
  create mode 100644 chrome/browser/spatiand/storage_sync.h
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 18ad3d0c80..891c5d0af6 100644
+index f65691ec05..5f28c84b44 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1849,6 +1849,8 @@ source_set("core") {
+@@ -1950,6 +1950,8 @@ source_set("core") {
        "spatiand/settings_sync.h",
        "spatiand/shared_folder.cc",
        "spatiand/spatikey_window.cc",
@@ -369,7 +369,7 @@ index 0000000000..2b6460a51e
 +
 +#endif  // CHROME_BROWSER_SPATIAND_STORAGE_SYNC_H_
 diff --git a/extensions/browser/api/storage/storage_frontend.cc b/extensions/browser/api/storage/storage_frontend.cc
-index a2af0fdf59..30d7d60b33 100644
+index 635d64e014..4a8f7bc212 100644
 --- a/extensions/browser/api/storage/storage_frontend.cc
 +++ b/extensions/browser/api/storage/storage_frontend.cc
 @@ -4,6 +4,8 @@
@@ -381,7 +381,7 @@ index a2af0fdf59..30d7d60b33 100644
  #include <memory>
  #include <utility>
  
-@@ -42,6 +44,17 @@ using value_store::ValueStore;
+@@ -44,6 +46,17 @@ using value_store::ValueStore;
  
  namespace extensions {
  
@@ -399,7 +399,7 @@ index a2af0fdf59..30d7d60b33 100644
  namespace {
  
  base::LazyInstance<BrowserContextKeyedAPIFactory<StorageFrontend>>::
-@@ -658,6 +671,10 @@ void StorageFrontend::OnSettingsChanged(
+@@ -660,6 +673,10 @@ void StorageFrontend::OnSettingsChanged(
                  std::size(extension_id_str));
    base::debug::Alias(extension_id_str);
  
@@ -411,7 +411,7 @@ index a2af0fdf59..30d7d60b33 100644
    EventRouter* event_router = EventRouter::Get(browser_context_);
  
 diff --git a/extensions/browser/api/storage/storage_frontend.h b/extensions/browser/api/storage/storage_frontend.h
-index 909f9e5daa..79dd162f61 100644
+index d8d4788704..fe8c9a2ec5 100644
 --- a/extensions/browser/api/storage/storage_frontend.h
 +++ b/extensions/browser/api/storage/storage_frontend.h
 @@ -33,6 +33,12 @@ class ValueStoreFactory;

@@ -34,10 +34,10 @@ window's sink, so its streams switch as it moves to another window.
  create mode 100644 content/browser/media/spatiand_window_audio.h
 
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 99386464e9..bf20ec0d62 100644
+index 116e0d210a..f11db6cc7b 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -1247,6 +1247,8 @@ source_set("browser") {
+@@ -1262,6 +1262,8 @@ source_set("browser") {
      "media/flinging_renderer.cc",
      "media/flinging_renderer.h",
      "media/forwarding_audio_stream_factory.cc",
@@ -47,7 +47,7 @@ index 99386464e9..bf20ec0d62 100644
      "media/frameless_media_interface_proxy.cc",
      "media/frameless_media_interface_proxy.h",
 diff --git a/content/browser/browser_main_loop.cc b/content/browser/browser_main_loop.cc
-index 8ae26ded67..d252c3445c 100644
+index 654641b4e7..2f771062e6 100644
 --- a/content/browser/browser_main_loop.cc
 +++ b/content/browser/browser_main_loop.cc
 @@ -4,6 +4,8 @@
@@ -59,9 +59,9 @@ index 8ae26ded67..d252c3445c 100644
  #include <stddef.h>
  
  #include <algorithm>
-@@ -1123,6 +1125,10 @@ int BrowserMainLoop::PreMainMessageLoopRun() {
-   base::DisallowUnresponsiveTasks();
-   responsiveness_watcher_ = new responsiveness::Watcher;
+@@ -1181,6 +1183,10 @@ int BrowserMainLoop::PreMainMessageLoopRun() {
+   responsiveness_watcher_ =
+       base::MakeRefCounted<BrowserResponsivenessWatcher>();
    responsiveness_watcher_->SetUp();
 +#if BUILDFLAG(IS_LINUX)
 +  // Spatiand: each tab's sound at the room's window it is in.
@@ -314,7 +314,7 @@ index 5349616821..76f58767c5 100644
  }
  
 diff --git a/content/browser/web_contents/web_contents_view_aura.cc b/content/browser/web_contents/web_contents_view_aura.cc
-index 1ef552b30e..6b65242330 100644
+index cca6a287c7..e4fbe0f670 100644
 --- a/content/browser/web_contents/web_contents_view_aura.cc
 +++ b/content/browser/web_contents/web_contents_view_aura.cc
 @@ -4,6 +4,8 @@
@@ -326,7 +326,7 @@ index 1ef552b30e..6b65242330 100644
  #include <stddef.h>
  #include <stdint.h>
  
-@@ -570,6 +572,10 @@ class WebContentsViewAura::WindowObserver
+@@ -580,6 +582,10 @@ class WebContentsViewAura::WindowObserver
      window->GetHost()->AddObserver(this);
      if (view_->web_contents_->IsBeingCaptured())
        view_->video_capture_lock_ = window->GetHost()->CreateVideoCaptureLock();
@@ -338,10 +338,10 @@ index 1ef552b30e..6b65242330 100644
  
    void OnWindowRemovingFromRootWindow(aura::Window* window,
 diff --git a/ui/aura/window_tree_host.cc b/ui/aura/window_tree_host.cc
-index 9596b0ed52..e99f0530af 100644
+index 8de57f46fb..41a2a6005c 100644
 --- a/ui/aura/window_tree_host.cc
 +++ b/ui/aura/window_tree_host.cc
-@@ -854,4 +854,8 @@ void WindowTreeHost::OnFirstSurfaceActivation(
+@@ -869,4 +869,8 @@ void WindowTreeHost::OnFirstSurfaceActivation(
                      window()->GetLocalSurfaceId());
  }
  
@@ -351,10 +351,10 @@ index 9596b0ed52..e99f0530af 100644
 +
  }  // namespace aura
 diff --git a/ui/aura/window_tree_host.h b/ui/aura/window_tree_host.h
-index e859d77fe1..6209d0137d 100644
+index 86bd7fe061..3bbbfdb76a 100644
 --- a/ui/aura/window_tree_host.h
 +++ b/ui/aura/window_tree_host.h
-@@ -228,6 +228,10 @@ class AURA_EXPORT WindowTreeHost : public ui::ImeKeyEventDispatcher,
+@@ -229,6 +229,10 @@ class AURA_EXPORT WindowTreeHost : public ui::ImeKeyEventDispatcher,
    virtual void SetBoundsInPixels(const gfx::Rect& bounds_in_pixels) = 0;
    virtual gfx::Rect GetBoundsInPixels() const = 0;
  
@@ -366,7 +366,7 @@ index e859d77fe1..6209d0137d 100644
    virtual gfx::Rect GetBoundsInDIP() const;
  
 diff --git a/ui/aura/window_tree_host_platform.cc b/ui/aura/window_tree_host_platform.cc
-index 639d93efbb..b08cccec59 100644
+index 8c05aa1f0a..c89b8fe186 100644
 --- a/ui/aura/window_tree_host_platform.cc
 +++ b/ui/aura/window_tree_host_platform.cc
 @@ -127,6 +127,10 @@ void WindowTreeHostPlatform::HideImpl() {
@@ -393,10 +393,10 @@ index 20b1f3b112..8d0cc18fd1 100644
    void SetCapture() override;
    void ReleaseCapture() override;
 diff --git a/ui/ozone/platform/wayland/host/wayland_window.cc b/ui/ozone/platform/wayland/host/wayland_window.cc
-index 010e823ac1..2a402c042a 100644
+index 6eb3dbd3d5..bd30a504b9 100644
 --- a/ui/ozone/platform/wayland/host/wayland_window.cc
 +++ b/ui/ozone/platform/wayland/host/wayland_window.cc
-@@ -553,6 +553,10 @@ void WaylandWindow::Close() {
+@@ -583,6 +583,10 @@ void WaylandWindow::Close() {
    delegate_->OnClosed();
  }
  
@@ -408,10 +408,10 @@ index 010e823ac1..2a402c042a 100644
    NOTREACHED();
  }
 diff --git a/ui/ozone/platform/wayland/host/wayland_window.h b/ui/ozone/platform/wayland/host/wayland_window.h
-index e0e6bb8d52..6e15bac918 100644
+index 8e74924fe0..60d2e7c33f 100644
 --- a/ui/ozone/platform/wayland/host/wayland_window.h
 +++ b/ui/ozone/platform/wayland/host/wayland_window.h
-@@ -209,6 +209,7 @@ class WaylandWindow : public PlatformWindow,
+@@ -217,6 +217,7 @@ class WaylandWindow : public PlatformWindow,
    void Hide() override;
    void Close() override;
    bool IsVisible() const override;
@@ -420,10 +420,10 @@ index e0e6bb8d52..6e15bac918 100644
    void SetBoundsInPixels(const gfx::Rect& bounds) override;
    gfx::Rect GetBoundsInPixels() const override;
 diff --git a/ui/platform_window/platform_window.cc b/ui/platform_window/platform_window.cc
-index 8b5964d3c9..eddababc20 100644
+index 23b06d2dd3..c98d343007 100644
 --- a/ui/platform_window/platform_window.cc
 +++ b/ui/platform_window/platform_window.cc
-@@ -76,4 +76,8 @@ bool PlatformWindow::IsClientControlledWindowMovementSupported() const {
+@@ -80,4 +80,8 @@ bool PlatformWindow::IsClientControlledWindowMovementSupported() const {
  
  void PlatformWindow::NotifyStartupComplete(const std::string& startup_id) {}
  
@@ -433,7 +433,7 @@ index 8b5964d3c9..eddababc20 100644
 +
  }  // namespace ui
 diff --git a/ui/platform_window/platform_window.h b/ui/platform_window/platform_window.h
-index e9eb27e497..57c2325dad 100644
+index 2c4f6359b5..d0d4c88a41 100644
 --- a/ui/platform_window/platform_window.h
 +++ b/ui/platform_window/platform_window.h
 @@ -45,6 +45,10 @@ class COMPONENT_EXPORT(PLATFORM_WINDOW) PlatformWindow

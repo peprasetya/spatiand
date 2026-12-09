@@ -35,10 +35,10 @@ FILE:Bromite-subresource-adblocker.patch
  .../content/browser/ruleset_service.h         |   8 +-
  .../unindexed_ruleset_stream_generator.cc     |   3 +
  .../core/browser/ruleset_version.h            |   4 +
- .../browser/subresource_filter_features.cc    | 115 +------
+ .../browser/subresource_filter_features.cc    | 112 +------
  .../core/browser/verified_ruleset_dealer.cc   |   4 +
  .../core/common/indexed_ruleset.cc            |   5 +-
- 24 files changed, 948 insertions(+), 120 deletions(-)
+ 24 files changed, 948 insertions(+), 117 deletions(-)
  create mode 100755 chrome/browser/flags/android/adblock_native_gateway.cc
  create mode 100644 components/component_updater/adblock_updater_service.cc
  create mode 100644 components/component_updater/adblock_updater_service.h
@@ -46,12 +46,12 @@ FILE:Bromite-subresource-adblocker.patch
  create mode 100644 components/component_updater/download_filters_task.h
 
 diff --git a/chrome/app/generated_resources.grd b/chrome/app/generated_resources.grd
-index 0643b115ef..f659bbdb31 100644
+index 49ae288c45..a263a30729 100644
 --- a/chrome/app/generated_resources.grd
 +++ b/chrome/app/generated_resources.grd
-@@ -17903,6 +17903,16 @@ Please help our engineers fix this problem. Tell us what happened right before y
-       Never show this again.
-     </message>
+@@ -16456,6 +16456,16 @@ Please help our engineers fix this problem. Tell us what happened right before y
+ 
+     <!-- Font Access chooser -->
  
 +    <!-- Ad Blocking preferences -->
 +    <if expr="is_android">
@@ -67,10 +67,10 @@ index 0643b115ef..f659bbdb31 100644
      <message name="IDS_BLOCKED_ADS_PROMPT_TOOLTIP" desc="Explanation that Chrome blocked ads on this site. To be shown as a tooltip on the Ads blocked desktop bubble">
        Ads blocked on this site
 diff --git a/chrome/browser/after_startup_task_utils.cc b/chrome/browser/after_startup_task_utils.cc
-index a242f5d355..70a7ab12d2 100644
+index 52bfcc6e5d..f84bbab765 100644
 --- a/chrome/browser/after_startup_task_utils.cc
 +++ b/chrome/browser/after_startup_task_utils.cc
-@@ -38,6 +38,9 @@
+@@ -41,6 +41,9 @@
  #include "chrome/browser/ui/ash/login/login_display_host.h"
  #endif
  
@@ -80,7 +80,7 @@ index a242f5d355..70a7ab12d2 100644
  using content::BrowserThread;
  
  namespace {
-@@ -142,6 +145,8 @@ void SetBrowserStartupIsComplete(StartupIsCompleteReason reason) {
+@@ -146,6 +149,8 @@ void SetBrowserStartupIsComplete(StartupIsCompleteReason reason) {
    }
    GetAfterStartupTasks().clear();
    GetAfterStartupTasks().shrink_to_fit();
@@ -90,10 +90,10 @@ index a242f5d355..70a7ab12d2 100644
  
  bool g_is_monitoring_started = false;
 diff --git a/chrome/browser/browser_process.h b/chrome/browser/browser_process.h
-index ee4a2bfd8f..9c0bd728a5 100644
+index 526f88cf6b..951c96a415 100644
 --- a/chrome/browser/browser_process.h
 +++ b/chrome/browser/browser_process.h
-@@ -100,6 +100,10 @@ namespace speech {
+@@ -102,6 +102,10 @@ namespace speech {
  class SpeechRecognitionSmallExpertModelInstaller;
  }
  
@@ -104,8 +104,8 @@ index ee4a2bfd8f..9c0bd728a5 100644
  namespace gcm {
  class GCMDriver;
  }
-@@ -292,6 +296,7 @@ class BrowserProcess {
-   virtual activity_reporter::ActivityReporter* activity_reporter() = 0;
+@@ -299,6 +303,7 @@ class BrowserProcess {
+ #endif  // !BUILDFLAG(IS_CHROMEOS)
  
    virtual component_updater::ComponentUpdateService* component_updater() = 0;
 +  virtual adblock_updater::AdBlockUpdaterService* adblock_updater() = 0;
@@ -113,19 +113,19 @@ index ee4a2bfd8f..9c0bd728a5 100644
  #if BUILDFLAG(IS_CHROMEOS)
    virtual MediaFileSystemRegistry* media_file_system_registry() = 0;
 diff --git a/chrome/browser/browser_process_impl.cc b/chrome/browser/browser_process_impl.cc
-index 9af0eef4db..d72ab4b847 100644
+index 5ae45d8c82..70d19bf6f6 100644
 --- a/chrome/browser/browser_process_impl.cc
 +++ b/chrome/browser/browser_process_impl.cc
-@@ -191,6 +191,8 @@
+@@ -193,6 +193,8 @@
  #include "ui/message_center/message_center.h"
  #endif
  
 +#include "components/component_updater/adblock_updater_service.h"
 +
  #if BUILDFLAG(IS_ANDROID)
- #include "chrome/browser/accessibility/accessibility_prefs/android/accessibility_prefs_controller.h"
  #include "chrome/browser/flags/android/chrome_feature_list.h"
-@@ -1495,6 +1497,34 @@ BrowserProcessImpl::component_updater() {
+ #include "chrome/browser/ssl/chrome_security_state_client.h"
+@@ -1530,6 +1532,34 @@ BrowserProcessImpl::component_updater() {
    return component_updater_.get();
  }
  
@@ -161,18 +161,18 @@ index 9af0eef4db..d72ab4b847 100644
    if (is_keeping_alive) {
      Pin();
 diff --git a/chrome/browser/browser_process_impl.h b/chrome/browser/browser_process_impl.h
-index c128db8688..99d87202a7 100644
+index 17a0f042fe..2531e162dd 100644
 --- a/chrome/browser/browser_process_impl.h
 +++ b/chrome/browser/browser_process_impl.h
-@@ -221,6 +221,7 @@ class BrowserProcessImpl : public BrowserProcess,
- 
+@@ -228,6 +228,7 @@ class BrowserProcessImpl : public BrowserProcess,
    activity_reporter::ActivityReporter* activity_reporter() override;
+ #endif  // !BUILDFLAG(IS_CHROMEOS)
    component_updater::ComponentUpdateService* component_updater() override;
 +  adblock_updater::AdBlockUpdaterService* adblock_updater() override;
  #if BUILDFLAG(IS_CHROMEOS)
    MediaFileSystemRegistry* media_file_system_registry() override;
  #endif
-@@ -453,6 +454,7 @@ class BrowserProcessImpl : public BrowserProcess,
+@@ -469,6 +470,7 @@ class BrowserProcessImpl : public BrowserProcess,
    // to concerns over integrity of data shared between profiles,
    // but some users of component updater only install per-user.
    std::unique_ptr<component_updater::ComponentUpdateService> component_updater_;
@@ -181,10 +181,10 @@ index c128db8688..99d87202a7 100644
  #if !BUILDFLAG(IS_ANDROID)
    // Used to create a singleton instance of SodaInstallerImpl, which can be
 diff --git a/chrome/browser/chrome_browser_main.cc b/chrome/browser/chrome_browser_main.cc
-index dce129ed5c..b1127d38e3 100644
+index 453c09d931..bca3160556 100644
 --- a/chrome/browser/chrome_browser_main.cc
 +++ b/chrome/browser/chrome_browser_main.cc
-@@ -501,6 +501,9 @@ StartupProfileInfo CreateInitialProfile(
+@@ -513,6 +513,9 @@ StartupProfileInfo CreateInitialProfile(
    // missing code in the above test.
    CHECK(profile_info.profile) << "Cannot get default profile.";
  
@@ -195,7 +195,7 @@ index dce129ed5c..b1127d38e3 100644
    profile_info =
        GetStartupProfile(/*cur_dir=*/base::FilePath(), parsed_command_line);
 diff --git a/chrome/browser/flags/BUILD.gn b/chrome/browser/flags/BUILD.gn
-index a0cdf843c8..dbb1b78dea 100644
+index 74f5c33057..f63e57495f 100644
 --- a/chrome/browser/flags/BUILD.gn
 +++ b/chrome/browser/flags/BUILD.gn
 @@ -10,6 +10,7 @@ import("//third_party/jni_zero/jni_zero.gni")
@@ -262,10 +262,10 @@ index 0000000000..962f9a31fd
 +
 +DEFINE_JNI(AdBlockNativeGateway)
 diff --git a/chrome/browser/net/system_network_context_manager.cc b/chrome/browser/net/system_network_context_manager.cc
-index ce884c3b24..3df824b5c9 100644
+index addfceaf2b..354b52af50 100644
 --- a/chrome/browser/net/system_network_context_manager.cc
 +++ b/chrome/browser/net/system_network_context_manager.cc
-@@ -736,6 +736,10 @@ void SystemNetworkContextManager::RegisterPrefs(PrefRegistrySimple* registry) {
+@@ -740,6 +740,10 @@ void SystemNetworkContextManager::RegisterPrefs(PrefRegistrySimple* registry) {
    DefaultDnsOverHttpsConfigSource::RegisterPrefs(registry);
    NetworkProcessLaunchWatcher::RegisterPrefs(registry);
  
@@ -277,10 +277,10 @@ index ce884c3b24..3df824b5c9 100644
    registry->RegisterStringPref(prefs::kAuthSchemes,
                                 "basic,digest,ntlm,negotiate");
 diff --git a/chrome/common/pref_names.h b/chrome/common/pref_names.h
-index 5e19e78fd6..067bce8006 100644
+index d98b106cc9..e49166e041 100644
 --- a/chrome/common/pref_names.h
 +++ b/chrome/common/pref_names.h
-@@ -2243,6 +2243,11 @@ static_assert(std::string_view(kAudioCaptureAllowed) ==
+@@ -2097,6 +2097,11 @@ static_assert(std::string_view(kAudioCaptureAllowed) ==
  inline constexpr char kAudioCaptureAllowedUrls[] =
      "hardware.audio_capture_allowed_urls";
  
@@ -1364,10 +1364,10 @@ index 89a6c3a25b..30ce5fd20d 100644
  
  // Encapsulates the combination of the binary format version of the indexed
 diff --git a/components/subresource_filter/core/browser/subresource_filter_features.cc b/components/subresource_filter/core/browser/subresource_filter_features.cc
-index 5a27b46796..2d2f7ed362 100644
+index 888b6549b8..637f3efe47 100644
 --- a/components/subresource_filter/core/browser/subresource_filter_features.cc
 +++ b/components/subresource_filter/core/browser/subresource_filter_features.cc
-@@ -54,72 +54,8 @@ class CommaSeparatedStrings {
+@@ -54,69 +54,8 @@ class CommaSeparatedStrings {
    const std::vector<std::string_view> pieces_;
  };
  
@@ -1411,9 +1411,6 @@ index 5a27b46796..2d2f7ed362 100644
 -          kActivationListPhishingInterstitial)) {
 -    return ActivationList::PHISHING_INTERSTITIAL;
 -  } else if (activation_lists.CaseInsensitiveContains(
--                 kActivationListSocialEngineeringAdsInterstitial)) {
--    return ActivationList::SOCIAL_ENG_ADS_INTERSTITIAL;
--  } else if (activation_lists.CaseInsensitiveContains(
 -                 kActivationListBetterAds)) {
 -    return ActivationList::BETTER_ADS;
 -  }
@@ -1441,7 +1438,7 @@ index 5a27b46796..2d2f7ed362 100644
    // If ad tagging is enabled, turn on the dryrun automatically.
    bool ad_tagging_enabled = base::FeatureList::IsEnabled(kAdTagging);
    const struct {
-@@ -127,23 +63,16 @@ std::vector<Configuration> FillEnabledPresetConfigurations(
+@@ -124,23 +63,16 @@ std::vector<Configuration> FillEnabledPresetConfigurations(
      bool enabled_by_default;
      Configuration (*factory_method)();
    } kAvailablePresetConfigurations[] = {
@@ -1467,7 +1464,7 @@ index 5a27b46796..2d2f7ed362 100644
        enabled_configurations.push_back(available_preset.factory_method());
      }
    }
-@@ -151,48 +80,12 @@ std::vector<Configuration> FillEnabledPresetConfigurations(
+@@ -148,48 +80,12 @@ std::vector<Configuration> FillEnabledPresetConfigurations(
    return enabled_configurations;
  }
  

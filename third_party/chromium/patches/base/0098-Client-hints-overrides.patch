@@ -30,7 +30,7 @@ FILE:Client-hints-overrides.patch
  create mode 100644 cromite_flags/services/network/public/cpp/features_cc/Client-hints-overrides.inc
 
 diff --git a/components/client_hints/browser/client_hints.cc b/components/client_hints/browser/client_hints.cc
-index f6509a9755..41313acfc3 100644
+index e62c46635a..7523c742ae 100644
 --- a/components/client_hints/browser/client_hints.cc
 +++ b/components/client_hints/browser/client_hints.cc
 @@ -35,7 +35,7 @@ ParseInitializeClientHintsStorage() {
@@ -53,7 +53,7 @@ index f6509a9755..41313acfc3 100644
        primary_url, GURL(), ContentSettingsType::CLIENT_HINTS,
        base::Value(std::move(client_hints_dictionary)), constraints);
 diff --git a/components/embedder_support/user_agent_utils.cc b/components/embedder_support/user_agent_utils.cc
-index 774f64c11b..2e3de0361b 100644
+index 89c16d5bc2..1ca0cfc6fa 100644
 --- a/components/embedder_support/user_agent_utils.cc
 +++ b/components/embedder_support/user_agent_utils.cc
 @@ -159,9 +159,7 @@ const blink::UserAgentBrandList GetUserAgentBrandList(
@@ -76,7 +76,7 @@ index 774f64c11b..2e3de0361b 100644
        GetUserAgentBrandFullVersionListInternal(std::nullopt);
    metadata.full_version = std::string(version_info::GetVersionNumber());
 diff --git a/content/browser/client_hints/client_hints.cc b/content/browser/client_hints/client_hints.cc
-index 1eae0a9aa9..3b1b0ee447 100644
+index ce04834fe1..3ba072e814 100644
 --- a/content/browser/client_hints/client_hints.cc
 +++ b/content/browser/client_hints/client_hints.cc
 @@ -57,6 +57,7 @@
@@ -87,7 +87,7 @@ index 1eae0a9aa9..3b1b0ee447 100644
  #include "ui/display/display.h"
  #include "ui/display/screen.h"
  #include "url/origin.h"
-@@ -603,10 +604,21 @@ bool IsClientHintEnabled(const ClientHintsExtendedData& data,
+@@ -602,10 +603,21 @@ bool IsClientHintEnabled(const ClientHintsExtendedData& data,
  
  bool IsClientHintAllowed(const ClientHintsExtendedData& data,
                           WebClientHintsType type) {
@@ -111,7 +111,7 @@ index 1eae0a9aa9..3b1b0ee447 100644
        network::GetClientHintToPolicyFeatureMap().at(type),
        data.resource_origin));
  }
-@@ -631,6 +643,7 @@ bool IsJavascriptEnabled(FrameTreeNode* frame_tree_node) {
+@@ -630,6 +642,7 @@ bool IsJavascriptEnabled(FrameTreeNode* frame_tree_node) {
  void UpdateIFramePermissionsPolicyWithDelegationSupportForClientHints(
      ClientHintsExtendedData& data,
      const network::ParsedPermissionsPolicy& container_policy) {
@@ -149,10 +149,10 @@ index 0000000000..a3dbe9b11b
 @@ -0,0 +1 @@
 +SET_CROMITE_FEATURE_ENABLED(kAcceptCHFrame);
 diff --git a/net/http/http_network_transaction.cc b/net/http/http_network_transaction.cc
-index 21e8bcf3e7..c7a4505eb3 100644
+index 5c1d435898..7a7b5a12e2 100644
 --- a/net/http/http_network_transaction.cc
 +++ b/net/http/http_network_transaction.cc
-@@ -128,6 +128,7 @@ const size_t kMaxRestarts = 32;
+@@ -148,6 +148,7 @@ bool AreUsingSameProxyChain(const ProxyInfo& a, const ProxyInfo& b) {
  
  // Returns true when Early Hints are allowed on the given protocol.
  bool EarlyHintsAreAllowedOn(HttpConnectionInfo connection_info) {
@@ -161,10 +161,10 @@ index 21e8bcf3e7..c7a4505eb3 100644
      case HttpConnectionInfo::kHTTP0_9:
      case HttpConnectionInfo::kHTTP1_0:
 diff --git a/services/network/public/cpp/client_hints.cc b/services/network/public/cpp/client_hints.cc
-index b169f58197..8e6ed557b9 100644
+index 702973e1c6..14fdd8fca3 100644
 --- a/services/network/public/cpp/client_hints.cc
 +++ b/services/network/public/cpp/client_hints.cc
-@@ -111,7 +111,7 @@ const DecodeMap& GetDecodeMap() {
+@@ -57,7 +57,7 @@ constexpr auto kDecodeMap = MakeDecodeMap();
  }  // namespace
  
  std::optional<std::vector<network::mojom::WebClientHintsType>>
@@ -174,7 +174,7 @@ index b169f58197..8e6ed557b9 100644
    // https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-header-structure-19#section-3.1
    std::optional<net::structured_headers::List> maybe_list =
 diff --git a/third_party/blink/common/client_hints/client_hints.cc b/third_party/blink/common/client_hints/client_hints.cc
-index ab8af78c7a..db31a0dcdf 100644
+index db513e531e..90e21f8b2b 100644
 --- a/third_party/blink/common/client_hints/client_hints.cc
 +++ b/third_party/blink/common/client_hints/client_hints.cc
 @@ -14,6 +14,7 @@
@@ -201,7 +201,7 @@ index ab8af78c7a..db31a0dcdf 100644
        return false;
    }
 diff --git a/third_party/blink/common/client_hints/enabled_client_hints.cc b/third_party/blink/common/client_hints/enabled_client_hints.cc
-index 2f000524c5..206c5d62f8 100644
+index 93612b3c40..59dcd9f354 100644
 --- a/third_party/blink/common/client_hints/enabled_client_hints.cc
 +++ b/third_party/blink/common/client_hints/enabled_client_hints.cc
 @@ -15,6 +15,14 @@ namespace {
@@ -262,7 +262,7 @@ index 5edd01e17a..102913c5f2 100644
    [MeasureAs=NavigatorUAData_Mobile]  readonly attribute boolean mobile;
    [MeasureAs=NavigatorUAData_Platform] readonly attribute DOMString platform;
 diff --git a/third_party/blink/renderer/core/loader/frame_fetch_context.cc b/third_party/blink/renderer/core/loader/frame_fetch_context.cc
-index d891fa16a6..530d05e0e7 100644
+index b1d3d098c8..b41ca8e3e7 100644
 --- a/third_party/blink/renderer/core/loader/frame_fetch_context.cc
 +++ b/third_party/blink/renderer/core/loader/frame_fetch_context.cc
 @@ -226,6 +226,8 @@ bool ShouldSendClientHint(const network::PermissionsPolicy& policy,
@@ -274,7 +274,7 @@ index d891fa16a6..530d05e0e7 100644
    // For subresource requests, sending the hint in the fetch request based on
    // the permissions policy.
    if (!policy.IsFeatureEnabledForOrigin(
-@@ -730,7 +732,7 @@ void FrameFetchContext::AddClientHintsIfNecessary(
+@@ -727,7 +729,7 @@ void FrameFetchContext::AddClientHintsIfNecessary(
    }
  
    // Only send User Agent hints if the info is available
@@ -284,10 +284,10 @@ index d891fa16a6..530d05e0e7 100644
      if (ua_changed) {
        last_ua_ = *ua;
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 2b19592cc0..83e3fc84d2 100644
+index 14c162fed4..1b2b5fbc82 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -763,6 +763,11 @@
+@@ -779,6 +779,11 @@
        name: "AriaNotifyV2",
        status: {"Android": "test", "Win": "test", "Mac": "test", "Linux": "test"},
      },

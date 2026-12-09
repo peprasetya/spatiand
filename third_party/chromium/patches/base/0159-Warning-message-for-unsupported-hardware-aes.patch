@@ -16,18 +16,18 @@ FILE:Warning-message-for-unsupported-hardware-aes.patch
  chrome/BUILD.gn                                        |  2 ++
  chrome/app/chrome_main_delegate.cc                     | 10 +++++++++-
  chrome/app/generated_resources.grd                     |  4 ++++
- chrome/browser/ui/startup/bad_flags_prompt.cc          |  9 +++++++++
+ chrome/browser/ui/startup/bad_flags_prompt.cc          | 10 ++++++++++
  .../browser/renderer_host/render_process_host_impl.cc  |  1 +
  .../Warning-message-for-unsupported-hardware-aes.inc   | 10 ++++++++++
  .../Warning-message-for-unsupported-hardware-aes.inc   |  4 ++++
  .../Warning-message-for-unsupported-hardware-aes.inc   |  1 +
- 9 files changed, 42 insertions(+), 1 deletion(-)
+ 9 files changed, 43 insertions(+), 1 deletion(-)
  create mode 100644 cromite_flags/chrome/browser/about_flags_cc/Warning-message-for-unsupported-hardware-aes.inc
  create mode 100644 cromite_flags/content/public/common/content_features_cc/Warning-message-for-unsupported-hardware-aes.inc
  create mode 100644 cromite_flags/content/public/common/content_features_h/Warning-message-for-unsupported-hardware-aes.inc
 
 diff --git a/base/base_switches.h b/base/base_switches.h
-index 9d544c40c6..f829af31c3 100644
+index 1b779b6e07..271c2fbd37 100644
 --- a/base/base_switches.h
 +++ b/base/base_switches.h
 @@ -132,6 +132,8 @@ inline constexpr char kWaitForDebugger[] = "wait-for-debugger";
@@ -40,10 +40,10 @@ index 9d544c40c6..f829af31c3 100644
  // Disable high-resolution timer on Windows.
  inline constexpr char kDisableHighResTimer[] = "disable-highres-timer";
 diff --git a/chrome/BUILD.gn b/chrome/BUILD.gn
-index f1d133b6cd..ea114499f9 100644
+index e7bfa73b4d..208a368058 100644
 --- a/chrome/BUILD.gn
 +++ b/chrome/BUILD.gn
-@@ -1823,6 +1823,8 @@ if (is_android) {
+@@ -1840,6 +1840,8 @@ if (is_android) {
        "//chrome/common/profiler",
        "//chrome/gpu",
        "//chrome/renderer",
@@ -53,7 +53,7 @@ index f1d133b6cd..ea114499f9 100644
        "//components/minidump_uploader",
        "//components/safe_browsing:buildflags",
 diff --git a/chrome/app/chrome_main_delegate.cc b/chrome/app/chrome_main_delegate.cc
-index 0447c4084b..641ec29b5a 100644
+index 2a95c14be1..7f490ebd8e 100644
 --- a/chrome/app/chrome_main_delegate.cc
 +++ b/chrome/app/chrome_main_delegate.cc
 @@ -10,6 +10,7 @@
@@ -88,7 +88,7 @@ index 0447c4084b..641ec29b5a 100644
  #include "base/files/important_file_writer_cleaner.h"
  #include "base/process/launch.h"
  #include "base/process/process_handle.h"
-@@ -1254,6 +1256,12 @@ std::optional<int> ChromeMainDelegate::BasicStartupComplete() {
+@@ -1279,6 +1281,12 @@ std::optional<int> ChromeMainDelegate::BasicStartupComplete() {
    }
  #endif
  
@@ -102,10 +102,10 @@ index 0447c4084b..641ec29b5a 100644
    // Give the browser process a longer treadmill, since crashes
    // there have more impact.
 diff --git a/chrome/app/generated_resources.grd b/chrome/app/generated_resources.grd
-index f659bbdb31..1d1a040cdf 100644
+index a263a30729..8d36f473d1 100644
 --- a/chrome/app/generated_resources.grd
 +++ b/chrome/app/generated_resources.grd
-@@ -7210,6 +7210,10 @@ Keep your key file in a safe place. You will need it to create new versions of y
+@@ -6918,6 +6918,10 @@ Keep your key file in a safe place. You will need it to create new versions of y
          Chrome is loading flags from a command-line file. Stability and security may be affected.
        </message>
  
@@ -113,14 +113,14 @@ index f659bbdb31..1d1a040cdf 100644
 +        Your device does not support hardware aes, so it is easier to track you at the network level.
 +      </message>
 +
-       <!-- Bad Environment Variables Infobar-->
-       <message name="IDS_BAD_ENVIRONMENT_VARIABLES_WARNING_MESSAGE" desc="Message shown when an unsupported environment variable is used [Keep it short so it fits in the infobar.]">
-         You are using an unsupported environment variable: <ph name="BAD_VAR">$1<ex>SSLKEYLOGFILE</ex></ph>. Stability and security will suffer.
+       <!-- Blocked Displaying/Running Insecure Content bubble -->
+       <message name="IDS_BLOCKED_DISPLAYING_INSECURE_CONTENT_TITLE" desc="Title of the bubble shown when a message has asked Chrome to display mixed content.">
+         Insecure content blocked
 diff --git a/chrome/browser/ui/startup/bad_flags_prompt.cc b/chrome/browser/ui/startup/bad_flags_prompt.cc
-index e978ec9cf1..5f63f91577 100644
+index 292198210c..a175b2712a 100644
 --- a/chrome/browser/ui/startup/bad_flags_prompt.cc
 +++ b/chrome/browser/ui/startup/bad_flags_prompt.cc
-@@ -347,6 +347,15 @@ void ShowBadFlagsPrompt(content::WebContents* web_contents) {
+@@ -360,6 +360,16 @@ void ShowBadFlagsPrompt(content::WebContents* web_contents) {
        return;
      }
    }
@@ -128,6 +128,7 @@ index e978ec9cf1..5f63f91577 100644
 +  if (base::FeatureList::IsEnabled(features::kNoAESHardwareMessage) &&
 +        base::CommandLine::ForCurrentProcess()->HasSwitch(switches::kNoAESHardware)) {
 +    CreateSimpleAlertInfoBar(
++        ConfirmInfoBarCreationAllowlist::GetPassKeyForMigration(),
 +        infobars::ContentInfoBarManager::FromWebContents(web_contents),
 +        infobars::InfoBarDelegate::BAD_FLAGS_INFOBAR_DELEGATE, nullptr,
 +        l10n_util::GetStringUTF16(IDS_UNSUPPORTED_AES_HARDWARE),
@@ -137,10 +138,10 @@ index e978ec9cf1..5f63f91577 100644
  
  void ShowBadFlagsInfoBar(content::WebContents* web_contents,
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index 200e0ab673..048e8a4168 100644
+index 55d60c2158..3006add070 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
-@@ -4094,6 +4094,7 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
+@@ -4123,6 +4123,7 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
        switches::kSchedulerBoostUrgent,
  #endif
      switches::kDesktopModeViewportMetaEnabled,

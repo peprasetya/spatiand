@@ -10,10 +10,10 @@ FILE:WIN-enable-pdf-plugin.patch
  1 file changed, 3 insertions(+), 1 deletion(-)
 
 diff --git a/third_party/blink/renderer/core/frame/local_frame.cc b/third_party/blink/renderer/core/frame/local_frame.cc
-index 87d8658811..976be40ac7 100644
+index 59b159a7cb..ae398e0b5a 100644
 --- a/third_party/blink/renderer/core/frame/local_frame.cc
 +++ b/third_party/blink/renderer/core/frame/local_frame.cc
-@@ -2487,7 +2487,9 @@ WebAutofillClient* LocalFrame::GetAutofillClient() {
+@@ -2473,7 +2473,9 @@ WebAutofillClient* LocalFrame::GetAutofillClient() {
  }
  
  PluginData* LocalFrame::GetPluginData() const {

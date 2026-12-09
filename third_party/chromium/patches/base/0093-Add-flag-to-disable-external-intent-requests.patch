@@ -12,27 +12,14 @@ enables IntentBlockExternalFormRedirectsNoGesture.
 License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
 FILE:Add-flag-to-disable-external-intent-requests.patch
 ---
- .../android/external_intents_features.h           |  1 +
  ...d-flag-to-disable-external-intent-requests.inc | 13 +++++++++++++
  ...evert-Delete-block-external-form-redirects.inc | 15 +++++++++++++++
  ...d-flag-to-disable-external-intent-requests.inc |  3 +++
- 4 files changed, 32 insertions(+)
+ 3 files changed, 31 insertions(+)
  create mode 100644 cromite_flags/chrome/browser/about_flags_cc/Add-flag-to-disable-external-intent-requests.inc
  create mode 100644 cromite_flags/chrome/browser/about_flags_cc/Revert-Delete-block-external-form-redirects.inc
  create mode 100644 cromite_flags/chrome/browser/flags/android/chrome_feature_list_cc/Add-flag-to-disable-external-intent-requests.inc
 
-diff --git a/components/external_intents/android/external_intents_features.h b/components/external_intents/android/external_intents_features.h
-index 0f68eba538..fa24a23f9b 100644
---- a/components/external_intents/android/external_intents_features.h
-+++ b/components/external_intents/android/external_intents_features.h
-@@ -9,6 +9,7 @@
- 
- namespace external_intents {
- 
-+BASE_DECLARE_FEATURE(kIntentBlockExternalFormRedirectsNoGesture);
- BASE_DECLARE_FEATURE(kExternalNavigationDebugLogs);
- BASE_DECLARE_FEATURE(kDontClobberTabsWithChromeAppId);
- 
 diff --git a/cromite_flags/chrome/browser/about_flags_cc/Add-flag-to-disable-external-intent-requests.inc b/cromite_flags/chrome/browser/about_flags_cc/Add-flag-to-disable-external-intent-requests.inc
 new file mode 100644
 index 0000000000..292d587269

@@ -20,12 +20,12 @@ FILE:Add-custom-tab-intents-privacy-option.patch
  create mode 100644 cromite_flags/chrome/browser/flags/android/chrome_feature_list_cc/add-custom-tab-intents-privacy-option.inc
 
 diff --git a/components/language/core/common/language_experiments.cc b/components/language/core/common/language_experiments.cc
-index d9a556a9c8..9a900d2682 100644
+index 5a4108a9e4..bafdc0e141 100644
 --- a/components/language/core/common/language_experiments.cc
 +++ b/components/language/core/common/language_experiments.cc
-@@ -17,4 +17,5 @@ BASE_FEATURE(kDisableGeoLanguageModel, base::FEATURE_ENABLED_BY_DEFAULT);
- 
- BASE_FEATURE(kGmsCoreUlp, base::FEATURE_DISABLED_BY_DEFAULT);
+@@ -30,4 +30,5 @@ BASE_FEATURE_PARAM(int,
+                    /*name=*/"MaxAcceptLanguage",
+                    /*default_value=*/10);
  
 +SET_CROMITE_FEATURE_DISABLED(kCctAutoTranslate);
  }  // namespace language

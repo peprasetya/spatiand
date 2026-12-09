@@ -41,16 +41,16 @@ index f087f323bc..d9231b7294 100644
      return blink::WebMediaDeviceInfo(
          GetHMACForRawMediaDeviceID(salt_and_origin, device_info.device_id),
 diff --git a/content/browser/renderer_host/media/media_devices_manager.cc b/content/browser/renderer_host/media/media_devices_manager.cc
-index da86c44a2a..bc24135c9d 100644
+index 5da3116620..b6803c7374 100644
 --- a/content/browser/renderer_host/media/media_devices_manager.cc
 +++ b/content/browser/renderer_host/media/media_devices_manager.cc
-@@ -1241,6 +1241,11 @@ void MediaDevicesManager::OnDevicesEnumeratedAndRanked(
+@@ -1323,6 +1323,11 @@ void MediaDevicesManager::OnDevicesEnumeratedAndRanked(
        }
      }
    }
 +#if !BUILDFLAG(IS_ANDROID)
 +  int video_input_index = static_cast<size_t>(MediaDeviceType::kMediaVideoInput);
-+  if (requested_types[video_input_index] && !has_permissions[video_input_index])
++  if (requested_types[video_input_index] && !permission_states[video_input_index].has_browser_permission)
 +    translation[video_input_index].clear();
 +#endif
  

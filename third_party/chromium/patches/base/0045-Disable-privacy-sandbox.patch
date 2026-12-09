@@ -12,65 +12,26 @@ Original License: GPL-2.0-or-later - https://spdx.org/licenses/GPL-2.0-or-later.
 License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
 FILE:Disable-privacy-sandbox.patch
 ---
- chrome/browser/chrome_content_browser_client.cc           | 2 +-
- .../first_party_sets/first_party_sets_policy_service.cc   | 2 ++
- .../privacy_sandbox/privacy_sandbox_service_impl.cc       | 3 ++-
- chrome/test/BUILD.gn                                      | 2 --
- .../privacy_sandbox/privacy_sandbox_attestations/BUILD.gn | 6 ------
- .../privacy_sandbox_attestations/preload/BUILD.gn         | 2 +-
- .../privacy_sandbox_attestations.cc                       | 8 +++-----
- components/privacy_sandbox/privacy_sandbox_features.cc    | 2 ++
- components/privacy_sandbox/privacy_sandbox_prefs.cc       | 2 +-
- content/public/browser/content_browser_client.cc          | 2 +-
- .../common/features_cc/Disable-privacy-sandbox.inc        | 1 +
- .../content_features_cc/Disable-privacy-sandbox.inc       | 1 +
- .../public/cpp/features_cc/Disable-privacy-sandbox.inc    | 1 +
- .../blink/common/features_cc/Disable-privacy-sandbox.inc  | 1 +
- third_party/blink/common/features.cc                      | 1 +
- 15 files changed, 18 insertions(+), 18 deletions(-)
+ chrome/browser/privacy_sandbox/privacy_sandbox_service_impl.cc | 3 ++-
+ .../privacy_sandbox_attestations.cc                            | 2 --
+ components/privacy_sandbox/privacy_sandbox_features.cc         | 2 ++
+ components/privacy_sandbox/privacy_sandbox_prefs.cc            | 2 +-
+ .../content/common/features_cc/Disable-privacy-sandbox.inc     | 1 +
+ .../common/content_features_cc/Disable-privacy-sandbox.inc     | 1 +
+ .../network/public/cpp/features_cc/Disable-privacy-sandbox.inc | 1 +
+ .../blink/common/features_cc/Disable-privacy-sandbox.inc       | 1 +
+ third_party/blink/common/features.cc                           | 1 +
+ 9 files changed, 10 insertions(+), 4 deletions(-)
  create mode 100644 cromite_flags/content/common/features_cc/Disable-privacy-sandbox.inc
  create mode 100644 cromite_flags/content/public/common/content_features_cc/Disable-privacy-sandbox.inc
  create mode 100644 cromite_flags/services/network/public/cpp/features_cc/Disable-privacy-sandbox.inc
  create mode 100644 cromite_flags/third_party/blink/common/features_cc/Disable-privacy-sandbox.inc
 
-diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index fc34583652..0e2124251c 100644
---- a/chrome/browser/chrome_content_browser_client.cc
-+++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -8829,7 +8829,7 @@ bool ChromeContentBrowserClient::ShouldDisableOriginAgentClusterDefault(
- }
- 
- bool ChromeContentBrowserClient::WillProvidePublicFirstPartySets() {
--  return !is_minimal_mode_ &&
-+  return ((false)) && !is_minimal_mode_ &&
-          !base::CommandLine::ForCurrentProcess()->HasSwitch(
-              switches::kDisableComponentUpdate);
- }
-diff --git a/chrome/browser/first_party_sets/first_party_sets_policy_service.cc b/chrome/browser/first_party_sets/first_party_sets_policy_service.cc
-index 218f2b6bd6..aab8e615fc 100644
---- a/chrome/browser/first_party_sets/first_party_sets_policy_service.cc
-+++ b/chrome/browser/first_party_sets/first_party_sets_policy_service.cc
-@@ -35,6 +35,7 @@ namespace {
- using ServiceState = FirstPartySetsPolicyService::ServiceState;
- 
- ServiceState GetServiceState(Profile* profile, bool pref_enabled) {
-+  if ((true)) return ServiceState::kPermanentlyDisabled;
-   if (profile->IsSystemProfile() || profile->IsGuestSession() ||
-       profile->IsOffTheRecord()) {
-     return ServiceState::kPermanentlyDisabled;
-@@ -78,6 +79,7 @@ void FirstPartySetsPolicyService::Init() {
- 
-   service_state_ = GetServiceState(
-       profile, privacy_sandbox_settings_->AreRelatedWebsiteSetsEnabled());
-+  service_state_ = ServiceState::kPermanentlyDisabled;
- 
-   if (service_state_ == ServiceState::kPermanentlyDisabled ||
-       service_state_ == ServiceState::kDisabled) {
 diff --git a/chrome/browser/privacy_sandbox/privacy_sandbox_service_impl.cc b/chrome/browser/privacy_sandbox/privacy_sandbox_service_impl.cc
-index 1c19565580..1e8c06239b 100644
+index 2d7307c50a..55d86bc4c2 100644
 --- a/chrome/browser/privacy_sandbox/privacy_sandbox_service_impl.cc
 +++ b/chrome/browser/privacy_sandbox/privacy_sandbox_service_impl.cc
-@@ -94,7 +94,7 @@ void PrivacySandboxServiceImpl::Shutdown() {
+@@ -89,7 +89,7 @@ void PrivacySandboxServiceImpl::Shutdown() {
  void PrivacySandboxServiceImpl::SetRelatedWebsiteSetsDataAccessEnabled(
      bool enabled) {
    pref_service_->SetBoolean(prefs::kPrivacySandboxRelatedWebsiteSetsEnabled,
@@ -79,7 +40,7 @@ index 1c19565580..1e8c06239b 100644
  }
  
  bool PrivacySandboxServiceImpl::IsRelatedWebsiteSetsDataAccessEnabled() const {
-@@ -155,6 +155,7 @@ void PrivacySandboxServiceImpl::RecordFirstPartySetsStateHistogram() {
+@@ -137,6 +137,7 @@ void PrivacySandboxServiceImpl::RecordFirstPartySetsStateHistogram() {
  }
  
  void PrivacySandboxServiceImpl::LogPrivacySandboxState() {
@@ -87,72 +48,11 @@ index 1c19565580..1e8c06239b 100644
    // Do not record metrics for non-regular profiles.
    if (!IsRegularProfile(profile_type_)) {
      return;
-diff --git a/chrome/test/BUILD.gn b/chrome/test/BUILD.gn
-index bbf9901ab1..ad077e9e35 100644
---- a/chrome/test/BUILD.gn
-+++ b/chrome/test/BUILD.gn
-@@ -1031,8 +1031,6 @@ if (is_android) {
-       "//components/privacy_sandbox/privacy_sandbox_attestations",
-       "//components/privacy_sandbox/privacy_sandbox_attestations:metrics",
-       "//components/privacy_sandbox/privacy_sandbox_attestations:test_support",
--      "//components/privacy_sandbox/privacy_sandbox_attestations/preload",
--      "//components/privacy_sandbox/privacy_sandbox_attestations/preload:privacy_sandbox_attestations_assets",
-       "//components/privacy_sandbox/privacy_sandbox_attestations/proto",
-       "//components/qr_code_generator:bitmap_generator",
-       "//components/safe_browsing/content/common:interfaces",
-diff --git a/components/privacy_sandbox/privacy_sandbox_attestations/BUILD.gn b/components/privacy_sandbox/privacy_sandbox_attestations/BUILD.gn
-index 03a3029238..36f4461b7c 100644
---- a/components/privacy_sandbox/privacy_sandbox_attestations/BUILD.gn
-+++ b/components/privacy_sandbox/privacy_sandbox_attestations/BUILD.gn
-@@ -25,12 +25,6 @@ if (use_blink) {
-       "//content/public/browser",
-     ]
- 
--    if (is_android) {
--      deps += [
--        "//components/privacy_sandbox/privacy_sandbox_attestations/preload",
--      ]
--    }
--
-     public_deps = [
-       "//base",
-       "//build:buildflag_header_h",
-diff --git a/components/privacy_sandbox/privacy_sandbox_attestations/preload/BUILD.gn b/components/privacy_sandbox/privacy_sandbox_attestations/preload/BUILD.gn
-index 5ba7db227f..2a786acc6e 100644
---- a/components/privacy_sandbox/privacy_sandbox_attestations/preload/BUILD.gn
-+++ b/components/privacy_sandbox/privacy_sandbox_attestations/preload/BUILD.gn
-@@ -23,7 +23,7 @@ if (is_mac) {
-   }
- }
- 
--if (is_android) {
-+if (((false)) && is_android) {
-   import("//build/config/android/rules.gni")
- 
-   # Bundle the preload attestations list to Android APK assets.
 diff --git a/components/privacy_sandbox/privacy_sandbox_attestations/privacy_sandbox_attestations.cc b/components/privacy_sandbox/privacy_sandbox_attestations/privacy_sandbox_attestations.cc
-index eb01eb911f..90c1b46f1c 100644
+index f8bcd654d3..6257dd8c0f 100644
 --- a/components/privacy_sandbox/privacy_sandbox_attestations/privacy_sandbox_attestations.cc
 +++ b/components/privacy_sandbox/privacy_sandbox_attestations/privacy_sandbox_attestations.cc
-@@ -42,7 +42,7 @@
- #include "net/base/schemeful_site.h"
- #include "url/gurl.h"
- 
--#if BUILDFLAG(IS_ANDROID)
-+#if ((false)) && BUILDFLAG(IS_ANDROID)
- #include "base/android/apk_assets.h"
- #include "base/containers/span.h"
- #include "base/files/memory_mapped_file.h"
-@@ -107,7 +107,7 @@ LoadAttestationsInternal(base::FilePath installed_file_path) {
-   return ParseAttestationsMap(proto_str);
- }
- 
--#if BUILDFLAG(IS_ANDROID)
-+#if ((false)) && BUILDFLAG(IS_ANDROID)
- 
- void RecordLoadAPKAssetStatusHistogram(LoadAPKAssetStatus status) {
-   base::UmaHistogramEnumeration(kAttestationsLoadAPKAssetStatusUMA, status);
-@@ -433,8 +433,6 @@ void PrivacySandboxAttestations::OnAttestationsParsed(
+@@ -365,8 +365,6 @@ void PrivacySandboxAttestations::OnAttestationsParsed(
    if (attestations_map.has_value() &&
        (!file_version_.IsValid() || file_version_.CompareTo(version) < 0)) {
      // Parsing succeeded and the attestations file has newer version.
@@ -161,20 +61,11 @@ index eb01eb911f..90c1b46f1c 100644
    }
  
    SetIsPreInstalled(is_pre_installed);
-@@ -460,7 +458,7 @@ void PrivacySandboxAttestations::OnAttestationsFileCheckComplete() {
- // the in-memory attestations map.
- // TODO(crbug.com/406020732): Consider also loading the attestations component
- // from APK assets if the parsing has finished with error.
--#if BUILDFLAG(IS_ANDROID)
-+#if ((false)) && BUILDFLAG(IS_ANDROID)
-   if (attestations_parse_progress_ == Progress::kNotStarted &&
-       base::FeatureList::IsEnabled(
-           privacy_sandbox::kPrivacySandboxAttestationsLoadFromAPKAsset)) {
 diff --git a/components/privacy_sandbox/privacy_sandbox_features.cc b/components/privacy_sandbox/privacy_sandbox_features.cc
-index 11ff98e135..7a061e6985 100644
+index 578d3d012f..3692a34bc2 100644
 --- a/components/privacy_sandbox/privacy_sandbox_features.cc
 +++ b/components/privacy_sandbox/privacy_sandbox_features.cc
-@@ -24,4 +24,6 @@ BASE_FEATURE(kRelatedWebsiteSetsUi, base::FEATURE_DISABLED_BY_DEFAULT);
+@@ -19,4 +19,6 @@ BASE_FEATURE(kRelatedWebsiteSetsUi, base::FEATURE_DISABLED_BY_DEFAULT);
  BASE_FEATURE(kPrivacySandboxAdPrivacyUxDeprecation,
               base::FEATURE_ENABLED_BY_DEFAULT);
  
@@ -194,19 +85,6 @@ index 3fad8a7681..49705a9f6c 100644
        user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
  }
  
-diff --git a/content/public/browser/content_browser_client.cc b/content/public/browser/content_browser_client.cc
-index 92be4ef5f5..8ce3bac850 100644
---- a/content/public/browser/content_browser_client.cc
-+++ b/content/public/browser/content_browser_client.cc
-@@ -1733,7 +1733,7 @@ bool ContentBrowserClient::ShouldPreconnectNavigation(
- }
- 
- bool ContentBrowserClient::IsFirstPartySetsEnabled() {
--  return true;
-+  return false;
- }
- 
- bool ContentBrowserClient::WillProvidePublicFirstPartySets() {
 diff --git a/cromite_flags/content/common/features_cc/Disable-privacy-sandbox.inc b/cromite_flags/content/common/features_cc/Disable-privacy-sandbox.inc
 new file mode 100644
 index 0000000000..4715caf4b0
@@ -236,10 +114,10 @@ index 0000000000..a31afd3147
 @@ -0,0 +1 @@
 +SET_CROMITE_FEATURE_DISABLED(kFencedFrames);
 diff --git a/third_party/blink/common/features.cc b/third_party/blink/common/features.cc
-index 8133ed5a78..5c29d8e7ed 100644
+index 650511ce92..f6e3a5ffc4 100644
 --- a/third_party/blink/common/features.cc
 +++ b/third_party/blink/common/features.cc
-@@ -2485,6 +2485,7 @@ BASE_FEATURE(kXrDevice, base::FEATURE_DISABLED_BY_DEFAULT);
+@@ -2525,6 +2525,7 @@ BASE_FEATURE(kXrDevice, base::FEATURE_DISABLED_BY_DEFAULT);
  // constants for features in the section above.
  
  bool IsAllowURNsInIframeEnabled() {

@@ -3,7 +3,7 @@ What Chromium 157 changed under the patches above: gfx::FrameData is moved, not 
 format before the actual one (0021's hardware-buffer sibling).
 
 diff --git a/ui/ozone/platform/wayland/gpu/gl_surface_egl_readback_wayland.cc b/ui/ozone/platform/wayland/gpu/gl_surface_egl_readback_wayland.cc
-index 3008b2b079..fb68f7fbd7 100644
+index 7523e62248..e83838e2c7 100644
 --- a/ui/ozone/platform/wayland/gpu/gl_surface_egl_readback_wayland.cc
 +++ b/ui/ozone/platform/wayland/gpu/gl_surface_egl_readback_wayland.cc
 @@ -199,8 +199,9 @@ void GLSurfaceEglReadbackWayland::SwapBuffersAsync(
@@ -27,7 +27,7 @@ index 3008b2b079..fb68f7fbd7 100644
                                      gfx::Rect(GetSize()), fence};
      CommitWhenDrawn();
      return;
-@@ -505,7 +506,8 @@ void GLSurfaceEglReadbackWayland::CommitNow() {
+@@ -510,7 +511,8 @@ void GLSurfaceEglReadbackWayland::CommitNow() {
    }
    constexpr bool enable_blend_for_shadow = true;
    buffer_manager_->CommitBuffer(widget_, commit.buffer_id,
@@ -37,9 +37,11 @@ index 3008b2b079..fb68f7fbd7 100644
                                  commit.bounds, enable_blend_for_shadow,
                                  gfx::RoundedCornersF(), surface_scale_factor_,
                                  commit.bounds);
+diff --git a/third_party/angle/src/libANGLE/renderer/vulkan/linux/AHardwareBufferImageSiblingVkSpatiand.cpp b/third_party/angle/src/libANGLE/renderer/vulkan/linux/AHardwareBufferImageSiblingVkSpatiand.cpp
+index db4443e..cb432e7 100644
 --- a/third_party/angle/src/libANGLE/renderer/vulkan/linux/AHardwareBufferImageSiblingVkSpatiand.cpp
 +++ b/third_party/angle/src/libANGLE/renderer/vulkan/linux/AHardwareBufferImageSiblingVkSpatiand.cpp
-@@ -186,8 +186,8 @@
+@@ -186,8 +186,8 @@ angle::Result AHardwareBufferImageSiblingVkSpatiand::initImpl(DisplayVk *display
      VkImageFormatListCreateInfoKHR imageFormatListInfoStorage;
      vk::ImageHelper::ImageFormats imageFormats;
      const void *imageCreateInfoPNext = vk::ImageHelper::DeriveCreateInfoPNext(

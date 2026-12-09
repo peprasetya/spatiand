@@ -20,10 +20,10 @@ FILE:Enable-network-isolation-features.patch
  create mode 100644 cromite_flags/services/network/public/cpp/features_cc/Enable-network-isolation-features.inc
 
 diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/browser/net/profile_network_context_service.cc
-index 62ff3787b2..29f00b4931 100644
+index 31b1f2b2b0..f287a7f614 100644
 --- a/chrome/browser/net/profile_network_context_service.cc
 +++ b/chrome/browser/net/profile_network_context_service.cc
-@@ -473,8 +473,8 @@ bool GetHttpCacheBackendResetParam(
+@@ -470,8 +470,8 @@ bool GetHttpCacheBackendResetParam(
    experiment_parts.push_back(kDiskCacheExperimentNameNone);
    // SplitCacheByIncludeCredentials experiment:
    experiment_parts.push_back(credentials_field_trial
@@ -55,10 +55,10 @@ index 0000000000..e820d67b86
 @@ -0,0 +1 @@
 +SET_CROMITE_FEATURE_ENABLED(kSplitAuthCacheByNetworkIsolationKey);
 diff --git a/net/http/http_cache.cc b/net/http/http_cache.cc
-index fb45d1fd8c..6a3f99bccd 100644
+index c3a47fc059..d9360fd344 100644
 --- a/net/http/http_cache.cc
 +++ b/net/http/http_cache.cc
-@@ -852,6 +852,10 @@ std::optional<std::string> HttpCache::GenerateCacheKey(
+@@ -850,6 +850,10 @@ std::optional<std::string> HttpCache::GenerateCacheKey(
        const bool is_cross_site_main_frame_navigation =
            is_mainframe_navigation && initiator.has_value() &&
            !net::SchemefulSite::IsSameSite(*initiator, url::Origin::Create(url));

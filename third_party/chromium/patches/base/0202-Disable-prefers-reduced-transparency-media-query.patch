@@ -13,10 +13,10 @@ FILE:Disable-prefers-reduced-transparency-media-query.patch
  4 files changed, 8 insertions(+), 4 deletions(-)
 
 diff --git a/third_party/blink/renderer/core/css/media_query_exp.cc b/third_party/blink/renderer/core/css/media_query_exp.cc
-index 78f9ea8206..14601d55de 100644
+index 6da099f12e..ea6b37f99f 100644
 --- a/third_party/blink/renderer/core/css/media_query_exp.cc
 +++ b/third_party/blink/renderer/core/css/media_query_exp.cc
-@@ -136,7 +136,7 @@ static inline bool FeatureWithValidIdent(const String& media_feature,
+@@ -136,7 +136,7 @@ static inline bool FeatureWithValidIdent(const AtomicString& media_feature,
    }
  
    if (media_feature ==
@@ -53,10 +53,10 @@ index ddd88bdb6e..c9284babd7 100644
    [RuntimeEnabled=PrefersReducedData] readonly attribute PreferenceObject reducedData;
  };
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index caeed6b152..b41dc712f0 100644
+index a6d672fd5f..8d7bb96738 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -5131,6 +5131,10 @@
+@@ -5297,6 +5297,10 @@
        name: "PrefersReducedData",
        status: "experimental",
      },

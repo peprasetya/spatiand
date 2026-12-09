@@ -10,7 +10,6 @@ Need: bromite-build-utils.patch
 License: GPL-2.0-or-later - https://spdx.org/licenses/GPL-2.0-or-later.html
 FILE:Add-setting-to-invert-tap-and-long-tap.patch
 ---
- .../flags/android/chrome_feature_list.cc      |  1 +
  ...Add-setting-to-invert-tap-and-long-tap.inc |  8 +++++
  ...Add-setting-to-invert-tap-and-long-tap.inc |  3 ++
  ...Add-setting-to-invert-tap-and-long-tap.inc |  1 +
@@ -20,23 +19,11 @@ FILE:Add-setting-to-invert-tap-and-long-tap.patch
  .../renderer/core/html/html_image_element.h   |  2 ++
  .../core/page/context_menu_controller.cc      | 23 +++++++++---
  .../core/page/context_menu_controller.h       |  5 +--
- 10 files changed, 88 insertions(+), 15 deletions(-)
+ 9 files changed, 87 insertions(+), 15 deletions(-)
  create mode 100644 cromite_flags/chrome/browser/about_flags_cc/Add-setting-to-invert-tap-and-long-tap.inc
  create mode 100644 cromite_flags/third_party/blink/common/features_cc/Add-setting-to-invert-tap-and-long-tap.inc
  create mode 100644 cromite_flags/third_party/blink/common/features_h/Add-setting-to-invert-tap-and-long-tap.inc
 
-diff --git a/chrome/browser/flags/android/chrome_feature_list.cc b/chrome/browser/flags/android/chrome_feature_list.cc
-index f72c48813e..00566905ea 100644
---- a/chrome/browser/flags/android/chrome_feature_list.cc
-+++ b/chrome/browser/flags/android/chrome_feature_list.cc
-@@ -516,6 +516,7 @@ const base::Feature* const kFeaturesExposedToJava[] = {
-     &kShareCustomActionsInCCT,
-     &kSharedIntentUI,
-     &kShortCircuitUnfocusAnimation,
-+    &blink::features::kShowAlwaysContextMenuOnLinks,
-     &kShowTabListAnimations,
-     &kSidePanelTopHairlineRefactorAndroid,
-     &kSideUiAllowPause,
 diff --git a/cromite_flags/chrome/browser/about_flags_cc/Add-setting-to-invert-tap-and-long-tap.inc b/cromite_flags/chrome/browser/about_flags_cc/Add-setting-to-invert-tap-and-long-tap.inc
 new file mode 100644
 index 0000000000..b2553e483b
@@ -68,18 +55,18 @@ index 0000000000..69a3e5e1b2
 @@ -0,0 +1 @@
 +BLINK_COMMON_EXPORT BASE_DECLARE_FEATURE(kShowAlwaysContextMenuOnLinks);
 diff --git a/third_party/blink/renderer/core/html/html_anchor_element.cc b/third_party/blink/renderer/core/html/html_anchor_element.cc
-index a9f2c1b74f..11dd6002a9 100644
+index 72f1f82cdf..7f1e0a557f 100644
 --- a/third_party/blink/renderer/core/html/html_anchor_element.cc
 +++ b/third_party/blink/renderer/core/html/html_anchor_element.cc
-@@ -67,6 +67,7 @@
- #include "third_party/blink/renderer/core/loader/render_blocking_resource_manager.h"
+@@ -68,6 +68,7 @@
  #include "third_party/blink/renderer/core/navigation_api/navigation_api.h"
  #include "third_party/blink/renderer/core/page/chrome_client.h"
+ #include "third_party/blink/renderer/core/page/create_window.h"
 +#include "third_party/blink/renderer/core/page/context_menu_controller.h"
  #include "third_party/blink/renderer/core/page/page.h"
  #include "third_party/blink/renderer/core/scroll/scroll_into_view_util.h"
  #include "third_party/blink/renderer/core/speculation_rules/document_speculation_rules.h"
-@@ -400,6 +401,17 @@ void HTMLAnchorElementBase::NavigateToHyperlink(
+@@ -401,6 +402,17 @@ void HTMLAnchorElementBase::NavigateToHyperlink(
      bool is_trusted,
      base::TimeTicks platform_time_stamp,
      KURL completed_url) {
@@ -97,7 +84,7 @@ index a9f2c1b74f..11dd6002a9 100644
    LocalDOMWindow* window = GetDocument().domWindow();
    if (!window) {
      return;
-@@ -430,6 +442,15 @@ void HTMLAnchorElementBase::NavigateToHyperlink(
+@@ -440,6 +452,15 @@ void HTMLAnchorElementBase::NavigateToHyperlink(
                   : mojom::blink::TriggeringEventInfo::kFromUntrustedEvent);
    frame_request.SetInputStartTime(platform_time_stamp);
  
@@ -113,7 +100,7 @@ index a9f2c1b74f..11dd6002a9 100644
    Frame* target_frame =
        frame->Tree().FindOrCreateFrameForNavigation(frame_request, target).frame;
  
-@@ -465,7 +486,7 @@ bool HTMLAnchorElementBase::IsValidInterestInvoker(Element& target) const {
+@@ -475,7 +496,7 @@ bool HTMLAnchorElementBase::IsValidInterestInvoker(Element& target) const {
    return IsLink();
  }
  
@@ -122,7 +109,7 @@ index a9f2c1b74f..11dd6002a9 100644
    event.SetDefaultHandled();
  
    // It's unclear whether synthesized middle-button "click" events should be
-@@ -536,12 +557,11 @@ void HTMLAnchorElementBase::HandleClick(MouseEvent& event) {
+@@ -546,12 +567,11 @@ void HTMLAnchorElementBase::HandleClick(MouseEvent& event) {
      return;
    }
  
@@ -139,7 +126,7 @@ index a9f2c1b74f..11dd6002a9 100644
      // We distinguish single/double click with some modifiers.
      // See the comment of `EventHandler.delayed_navigation_task_handle_`.
      auto task_handle = PostDelayedCancellableTask(
-@@ -551,7 +571,9 @@ void HTMLAnchorElementBase::HandleClick(MouseEvent& event) {
+@@ -561,7 +581,9 @@ void HTMLAnchorElementBase::HandleClick(MouseEvent& event) {
      frame->GetEventHandler().SetDelayedNavigationTaskHandle(
          std::move(task_handle));
    } else {
@@ -151,7 +138,7 @@ index a9f2c1b74f..11dd6002a9 100644
  }
  
 diff --git a/third_party/blink/renderer/core/html/html_anchor_element.h b/third_party/blink/renderer/core/html/html_anchor_element.h
-index addde19af7..3024080da0 100644
+index 3925525a7f..a16e94b33c 100644
 --- a/third_party/blink/renderer/core/html/html_anchor_element.h
 +++ b/third_party/blink/renderer/core/html/html_anchor_element.h
 @@ -90,6 +90,7 @@ class CORE_EXPORT HTMLAnchorElementBase : public HTMLElement,
@@ -176,10 +163,10 @@ index addde19af7..3024080da0 100644
    unsigned link_relations_ : 31;
    mutable LinkHash cached_visited_link_hash_;
 diff --git a/third_party/blink/renderer/core/html/html_image_element.cc b/third_party/blink/renderer/core/html/html_image_element.cc
-index be2e96c129..45b973c6a0 100644
+index e3ed0b6b2f..032a403646 100644
 --- a/third_party/blink/renderer/core/html/html_image_element.cc
 +++ b/third_party/blink/renderer/core/html/html_image_element.cc
-@@ -39,6 +39,7 @@
+@@ -41,6 +41,7 @@
  #include "third_party/blink/renderer/core/dom/events/event_dispatch_forbidden_scope.h"
  #include "third_party/blink/renderer/core/dom/node_traversal.h"
  #include "third_party/blink/renderer/core/dom/shadow_root.h"
@@ -187,7 +174,7 @@ index be2e96c129..45b973c6a0 100644
  #include "third_party/blink/renderer/core/event_type_names.h"
  #include "third_party/blink/renderer/core/frame/deprecation/deprecation.h"
  #include "third_party/blink/renderer/core/frame/local_dom_window.h"
-@@ -73,6 +74,7 @@
+@@ -75,6 +76,7 @@
  #include "third_party/blink/renderer/core/media_type_names.h"
  #include "third_party/blink/renderer/core/page/chrome_client.h"
  #include "third_party/blink/renderer/core/page/page.h"
@@ -195,7 +182,7 @@ index be2e96c129..45b973c6a0 100644
  #include "third_party/blink/renderer/core/paint/timing/paint_timing.h"
  #include "third_party/blink/renderer/core/probe/core_probes.h"
  #include "third_party/blink/renderer/core/resize_observer/resize_observer_entry.h"
-@@ -854,6 +856,21 @@ void HTMLImageElement::DidFinishLayout() {
+@@ -918,6 +920,21 @@ void HTMLImageElement::DidFinishLayout() {
    }
  }
  
@@ -218,10 +205,10 @@ index be2e96c129..45b973c6a0 100644
    // Image elements are draggable by default.
    return !EqualIgnoringAsciiCase(FastGetAttribute(html_names::kDraggableAttr),
 diff --git a/third_party/blink/renderer/core/html/html_image_element.h b/third_party/blink/renderer/core/html/html_image_element.h
-index 265f173f59..0e605dc3c6 100644
+index db8d3a1f03..8574d8e7f8 100644
 --- a/third_party/blink/renderer/core/html/html_image_element.h
 +++ b/third_party/blink/renderer/core/html/html_image_element.h
-@@ -248,6 +248,8 @@ class CORE_EXPORT HTMLImageElement
+@@ -245,6 +245,8 @@ class CORE_EXPORT HTMLImageElement
  
    void AdjustStyle(ComputedStyleBuilder&) override;
  
@@ -231,7 +218,7 @@ index 265f173f59..0e605dc3c6 100644
    void ParseAttribute(const AttributeModificationParams&) override;
    bool IsPresentationAttribute(const QualifiedName&) const override;
 diff --git a/third_party/blink/renderer/core/page/context_menu_controller.cc b/third_party/blink/renderer/core/page/context_menu_controller.cc
-index 48672107f7..cd4350fd60 100644
+index 28819bf670..05113f3083 100644
 --- a/third_party/blink/renderer/core/page/context_menu_controller.cc
 +++ b/third_party/blink/renderer/core/page/context_menu_controller.cc
 @@ -230,15 +230,17 @@ void ContextMenuController::DocumentDetached(Document* document) {
@@ -255,7 +242,7 @@ index 48672107f7..cd4350fd60 100644
      mouse_event->SetDefaultHandled();
  }
  
-@@ -466,7 +468,8 @@ bool ContextMenuController::ShowContextMenu(
+@@ -484,7 +486,8 @@ bool ContextMenuController::ShowContextMenu(
      LocalFrame* frame,
      const PhysicalOffset& point,
      ui::mojom::blink::MenuSourceType source_type,
@@ -265,7 +252,7 @@ index 48672107f7..cd4350fd60 100644
    // Displaying the context menu in this function is a big hack as we don't
    // have context, i.e. whether this is being invoked via a script or in
    // response to user input (Mouse event WM_RBUTTONDOWN,
-@@ -489,6 +492,16 @@ bool ContextMenuController::ShowContextMenu(
+@@ -507,6 +510,16 @@ bool ContextMenuController::ShowContextMenu(
    if (!result.InnerNodeOrImageMapImage())
      return false;
  
@@ -282,7 +269,7 @@ index 48672107f7..cd4350fd60 100644
    // Clear any previously set cached results if we are resetting the hit test
    // result.
    image_selection_cached_result_ = nullptr;
-@@ -874,7 +887,7 @@ bool ContextMenuController::ShowContextMenu(
+@@ -907,7 +920,7 @@ bool ContextMenuController::ShowContextMenu(
  
    SetAutofillData(result.InnerNode(), data);
  

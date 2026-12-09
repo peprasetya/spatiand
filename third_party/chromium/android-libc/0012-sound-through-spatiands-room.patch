@@ -10,14 +10,14 @@ window's sink (spatiand.window.<slot>, which SpatiandWindowAudio makes the tab's
 from spatiand-sinks, as on the Deck); the room places it at that window through its HRTF. The
 microphone is the room's too: $XDG_RUNTIME_DIR/spatiand-mic, recorded while a page listens.
 ---
- media/audio/BUILD.gn                          |  13 ++
- media/audio/linux/audio_manager_linux.cc      |  10 +-
- .../audio/spatiand/audio_manager_spatiand.cc  | 124 ++++++++++++
- media/audio/spatiand/audio_manager_spatiand.h |  63 ++++++
- media/audio/spatiand/spatiand_input.cc        | 185 ++++++++++++++++++
- media/audio/spatiand/spatiand_input.h         |  68 +++++++
- media/audio/spatiand/spatiand_output.cc       | 151 ++++++++++++++
- media/audio/spatiand/spatiand_output.h        |  66 +++++++
+ media/audio/BUILD.gn                           |   13 ++
+ media/audio/linux/audio_manager_linux.cc       |   10 +
+ media/audio/spatiand/audio_manager_spatiand.cc |  124 ++++++++++++++++
+ media/audio/spatiand/audio_manager_spatiand.h  |   63 ++++++++
+ media/audio/spatiand/spatiand_input.cc         |  185 ++++++++++++++++++++++++
+ media/audio/spatiand/spatiand_input.h          |   68 +++++++++
+ media/audio/spatiand/spatiand_output.cc        |  151 ++++++++++++++++++++
+ media/audio/spatiand/spatiand_output.h         |   66 +++++++++
  8 files changed, 679 insertions(+), 1 deletion(-)
  create mode 100644 media/audio/spatiand/audio_manager_spatiand.cc
  create mode 100644 media/audio/spatiand/audio_manager_spatiand.h
@@ -27,7 +27,7 @@ microphone is the room's too: $XDG_RUNTIME_DIR/spatiand-mic, recorded while a pa
  create mode 100644 media/audio/spatiand/spatiand_output.h
 
 diff --git a/media/audio/BUILD.gn b/media/audio/BUILD.gn
-index 42f2bcc4ed..b9e085cd84 100644
+index 8c5e4e584c..734ff0d5cc 100644
 --- a/media/audio/BUILD.gn
 +++ b/media/audio/BUILD.gn
 @@ -2,6 +2,7 @@
@@ -38,7 +38,7 @@ index 42f2bcc4ed..b9e085cd84 100644
  import("//build/config/linux/pkg_config.gni")
  import("//media/media_options.gni")
  import("//testing/libfuzzer/fuzzer_test.gni")
-@@ -294,6 +295,18 @@ source_set("audio") {
+@@ -296,6 +297,18 @@ source_set("audio") {
      sources += [ "linux/audio_manager_linux.cc" ]
    }
  

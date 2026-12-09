@@ -31,7 +31,7 @@ FILE:Add-menu-item-to-bookmark-all-tabs.patch
  22 files changed, 148 insertions(+), 9 deletions(-)
 
 diff --git a/chrome/browser/bookmarks/android/bookmark_bridge.cc b/chrome/browser/bookmarks/android/bookmark_bridge.cc
-index 5883247804..b7bf90b547 100644
+index 69e5dbace7..b07e208367 100644
 --- a/chrome/browser/bookmarks/android/bookmark_bridge.cc
 +++ b/chrome/browser/bookmarks/android/bookmark_bridge.cc
 @@ -332,6 +332,33 @@ bool BookmarkBridge::AreAccountBookmarkFoldersActive(JNIEnv* env) {
@@ -86,7 +86,7 @@ index 5883247804..b7bf90b547 100644
    const BookmarkNode* reading_list_node =
        local_or_syncable_reading_list_manager_->GetRoot();
    if (IsPermanentFolderVisible(
-@@ -1241,6 +1272,17 @@ void BookmarkBridge::GetBookmarksOfType(
+@@ -1243,6 +1274,17 @@ void BookmarkBridge::GetBookmarksOfType(
    AddBookmarkNodesToBookmarkIdList(env, j_list, results);
  }
  
@@ -131,7 +131,7 @@ index 0adac2b86d..aedfdd663a 100644
        JNIEnv* env,
        const base::android::JavaRef<jobject>& j_parent_id_obj,
 diff --git a/chrome/browser/bookmarks/bookmark_html_writer.cc b/chrome/browser/bookmarks/bookmark_html_writer.cc
-index f2f70c1664..9a092a095e 100644
+index 92bf8998d5..3dbcac40d6 100644
 --- a/chrome/browser/bookmarks/bookmark_html_writer.cc
 +++ b/chrome/browser/bookmarks/bookmark_html_writer.cc
 @@ -169,14 +169,15 @@ class Writer : public base::RefCountedThreadSafe<Writer> {
@@ -173,7 +173,7 @@ index f2f70c1664..9a092a095e 100644
      DecrementIndent();
  
      if (!Write(kFolderChildrenEnd) || !Write(kNewline)) {
-@@ -431,6 +439,7 @@ class Writer : public base::RefCountedThreadSafe<Writer> {
+@@ -433,6 +441,7 @@ class Writer : public base::RefCountedThreadSafe<Writer> {
        case BookmarkNode::URL:
        case BookmarkNode::OTHER_NODE:
        case BookmarkNode::MOBILE:
@@ -181,7 +181,7 @@ index f2f70c1664..9a092a095e 100644
          NOTREACHED();
      }
  
-@@ -561,6 +570,7 @@ void BookmarkFaviconFetcher::ExportBookmarks() {
+@@ -563,6 +572,7 @@ void BookmarkFaviconFetcher::ExportBookmarks() {
    ExtractUrls(model->bookmark_bar_node());
    ExtractUrls(model->other_node());
    ExtractUrls(model->mobile_node());
@@ -190,10 +190,10 @@ index f2f70c1664..9a092a095e 100644
    if (model->account_bookmark_bar_node()) {
      CHECK(model->account_other_node());
 diff --git a/chrome/browser/bookmarks/bookmark_parent_folder.cc b/chrome/browser/bookmarks/bookmark_parent_folder.cc
-index ad837e162f..1166b9a5bf 100644
+index 4457ccd4e9..e6f7b44e2e 100644
 --- a/chrome/browser/bookmarks/bookmark_parent_folder.cc
 +++ b/chrome/browser/bookmarks/bookmark_parent_folder.cc
-@@ -18,6 +18,7 @@ BookmarkParentFolder GetBookmarkParentFolderFromPermanentNode(
+@@ -19,6 +19,7 @@ BookmarkParentFolder GetBookmarkParentFolderFromPermanentNode(
    CHECK(node->is_permanent_node());
    switch (node->type()) {
      case bookmarks::BookmarkNode::URL:
@@ -222,7 +222,7 @@ index cfb58d529c..3bf38d6821 100644
  
      case bookmarks::BookmarkNode::BOOKMARK_BAR:
 diff --git a/chrome/browser/ui/bookmarks/bookmark_ui_operations_helper.cc b/chrome/browser/ui/bookmarks/bookmark_ui_operations_helper.cc
-index 675a05c209..b3fb85e62f 100644
+index d516ba5c7a..6b2b8e5cb9 100644
 --- a/chrome/browser/ui/bookmarks/bookmark_ui_operations_helper.cc
 +++ b/chrome/browser/ui/bookmarks/bookmark_ui_operations_helper.cc
 @@ -144,6 +144,8 @@ ui::mojom::DragOperation BookmarkUIOperationsHelper::DropBookmarks(
@@ -235,7 +235,7 @@ index 675a05c209..b3fb85e62f 100644
          NOTREACHED();
        case bookmarks::BookmarkNode::FOLDER:
 diff --git a/chrome/browser/ui/webui_browser/bookmark_bar_page_handler.cc b/chrome/browser/ui/webui_browser/bookmark_bar_page_handler.cc
-index 454b831367..6df1ac9524 100644
+index fec627b4ae..42e0c59d0b 100644
 --- a/chrome/browser/ui/webui_browser/bookmark_bar_page_handler.cc
 +++ b/chrome/browser/ui/webui_browser/bookmark_bar_page_handler.cc
 @@ -35,6 +35,8 @@ bookmark_bar::mojom::BookmarkType ConvertType(
@@ -388,7 +388,7 @@ index 54935eb2b8..532c7ab54d 100644
                      std::string* sync_metadata_str);
  
 diff --git a/components/bookmarks/browser/bookmark_load_details.cc b/components/bookmarks/browser/bookmark_load_details.cc
-index 4692b9b282..5f6f7812ef 100644
+index ef7e986a38..312f4955a4 100644
 --- a/components/bookmarks/browser/bookmark_load_details.cc
 +++ b/components/bookmarks/browser/bookmark_load_details.cc
 @@ -17,7 +17,7 @@ namespace {
@@ -421,7 +421,7 @@ index 4692b9b282..5f6f7812ef 100644
  }
  
  void BookmarkLoadDetails::AddManagedNode(
-@@ -132,6 +139,7 @@ void BookmarkLoadDetails::AddManagedNode(
+@@ -132,14 +139,15 @@ void BookmarkLoadDetails::AddManagedNode(
    CHECK_NE(bb_node_->id(), 0);
    CHECK_NE(other_folder_node_->id(), 0);
    CHECK_NE(mobile_folder_node_->id(), 0);
@@ -429,18 +429,17 @@ index 4692b9b282..5f6f7812ef 100644
  
    has_managed_node_ = true;
    root_node_->Add(std::move(managed_node));
-@@ -139,8 +147,8 @@ void BookmarkLoadDetails::AddManagedNode(
+ }
  
  void BookmarkLoadDetails::CreateIndices() {
-   local_or_syncable_uuid_index_.insert(root_node_.get());
 -  static_assert(kNumDefaultTopLevelPermanentFolders == 3u,
 -                "The code below assumes three permanent nodes");
 +  static_assert(kNumDefaultTopLevelPermanentFolders == 4u,
 +                "The code below assumes 4 permanent nodes");
-   for (const auto& child : root_node_->children()) {
-     if (child.get() == account_bb_node_ ||
-         child.get() == account_other_folder_node_ ||
-@@ -159,6 +167,7 @@ void BookmarkLoadDetails::ResetPermanentNodePointers() {
+ 
+   size_t local_or_syncable_node_count = 1;
+   size_t account_node_count = 0;
+@@ -176,6 +184,7 @@ void BookmarkLoadDetails::ResetPermanentNodePointers() {
    bb_node_ = nullptr;
    other_folder_node_ = nullptr;
    mobile_folder_node_ = nullptr;
@@ -449,10 +448,10 @@ index 4692b9b282..5f6f7812ef 100644
    account_other_folder_node_ = nullptr;
    account_mobile_folder_node_ = nullptr;
 diff --git a/components/bookmarks/browser/bookmark_load_details.h b/components/bookmarks/browser/bookmark_load_details.h
-index 4340802be9..3b743c028b 100644
+index cfb6ef2285..65ad25cf2d 100644
 --- a/components/bookmarks/browser/bookmark_load_details.h
 +++ b/components/bookmarks/browser/bookmark_load_details.h
-@@ -41,6 +41,7 @@ class BookmarkLoadDetails {
+@@ -42,6 +42,7 @@ class BookmarkLoadDetails {
    BookmarkPermanentNode* bb_node() { return bb_node_; }
    BookmarkPermanentNode* mobile_folder_node() { return mobile_folder_node_; }
    BookmarkPermanentNode* other_folder_node() { return other_folder_node_; }
@@ -460,7 +459,7 @@ index 4340802be9..3b743c028b 100644
  
    // Account permanent nodes (null unless `AddAccountPermanentNodes()` is
    // called).
-@@ -156,6 +157,7 @@ class BookmarkLoadDetails {
+@@ -165,6 +166,7 @@ class BookmarkLoadDetails {
    raw_ptr<BookmarkPermanentNode> bb_node_;
    raw_ptr<BookmarkPermanentNode> other_folder_node_;
    raw_ptr<BookmarkPermanentNode> mobile_folder_node_;
@@ -469,7 +468,7 @@ index 4340802be9..3b743c028b 100644
    raw_ptr<BookmarkPermanentNode> account_other_folder_node_;
    raw_ptr<BookmarkPermanentNode> account_mobile_folder_node_;
 diff --git a/components/bookmarks/browser/bookmark_model.cc b/components/bookmarks/browser/bookmark_model.cc
-index 3dc2181e28..cf59e84913 100644
+index e1e25ba222..4ef29d69a0 100644
 --- a/components/bookmarks/browser/bookmark_model.cc
 +++ b/components/bookmarks/browser/bookmark_model.cc
 @@ -968,7 +968,7 @@ bool BookmarkModel::HasUserCreatedBookmarksOrFolders() const {
@@ -649,10 +648,10 @@ index 68168fffbd..374bff19b8 100644
        details->set_local_or_syncable_sync_metadata_str(
            std::move(sync_metadata_str));
 diff --git a/components/browser_apis/bookmarks/bookmark_event_translator.cc b/components/browser_apis/bookmarks/bookmark_event_translator.cc
-index d80ac853aa..05d5b3a207 100644
+index 68cfa3afb3..c6110371c2 100644
 --- a/components/browser_apis/bookmarks/bookmark_event_translator.cc
 +++ b/components/browser_apis/bookmarks/bookmark_event_translator.cc
-@@ -60,6 +60,7 @@ mojom::BookmarkNodePtr BookmarkEventTranslator::ConvertNode(
+@@ -66,6 +66,7 @@ mojom::BookmarkNodePtr BookmarkEventTranslator::ConvertNode(
        url_node->is_synced = view_->IsSynced(node);
        return mojom::BookmarkNode::NewUrl(std::move(url_node));
      }

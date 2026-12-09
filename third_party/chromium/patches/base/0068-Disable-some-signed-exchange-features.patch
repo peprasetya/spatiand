@@ -11,10 +11,10 @@ FILE:Disable-some-signed-exchange-features.patch
  2 files changed, 2 insertions(+), 2 deletions(-)
 
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index a7ff03b8b8..83eb09e070 100644
+index fd1cf597a9..8279254506 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -1661,7 +1661,7 @@ void ChromeContentBrowserClient::RegisterProfilePrefs(
+@@ -1655,7 +1655,7 @@ void ChromeContentBrowserClient::RegisterProfilePrefs(
        site_isolation::prefs::kWebTriggeredIsolatedOrigins);
    registry->RegisterDictionaryPref(
        prefs::kDevToolsBackgroundServicesExpirationDict);

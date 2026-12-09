@@ -61,10 +61,10 @@ index 81df80e2b5..a95a876514 100644
      DCHECK(connection_observer_handle_);
      connection_observer_handle_ = nullptr;
 diff --git a/third_party/blink/renderer/platform/network/network_state_notifier.cc b/third_party/blink/renderer/platform/network/network_state_notifier.cc
-index bd079c6128..61c29127d9 100644
+index ad1c85e337..b35563067b 100644
 --- a/third_party/blink/renderer/platform/network/network_state_notifier.cc
 +++ b/third_party/blink/renderer/platform/network/network_state_notifier.cc
-@@ -106,6 +106,21 @@ NetworkStateNotifier::ScopedNotifier::~ScopedNotifier() {
+@@ -105,6 +105,21 @@ NetworkStateNotifier::ScopedNotifier::~ScopedNotifier() {
    }
  }
  
@@ -87,10 +87,10 @@ index bd079c6128..61c29127d9 100644
      NetworkStateNotifier* notifier,
      NetworkStateNotifier::ObserverType type,
 diff --git a/third_party/blink/renderer/platform/network/network_state_notifier.h b/third_party/blink/renderer/platform/network/network_state_notifier.h
-index 46df15303e..619cc51ff5 100644
+index 931199134e..fe18ffe1b1 100644
 --- a/third_party/blink/renderer/platform/network/network_state_notifier.h
 +++ b/third_party/blink/renderer/platform/network/network_state_notifier.h
-@@ -125,7 +125,7 @@ class PLATFORM_EXPORT NetworkStateNotifier {
+@@ -124,7 +124,7 @@ class PLATFORM_EXPORT NetworkStateNotifier {
      const ObserverListUniqueId id_;
    };
  

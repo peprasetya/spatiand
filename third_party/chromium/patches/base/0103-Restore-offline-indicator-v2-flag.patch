@@ -18,10 +18,10 @@ FILE:Restore-offline-indicator-v2-flag.patch
  create mode 100644 cromite_flags/chrome/browser/flags/android/chrome_feature_list_h/Restore-offline-indicator-v2-flag.inc
 
 diff --git a/chrome/browser/flags/android/chrome_feature_list.cc b/chrome/browser/flags/android/chrome_feature_list.cc
-index d969e455a0..9369f80885 100644
+index a2cea94f3c..5a49ae654e 100644
 --- a/chrome/browser/flags/android/chrome_feature_list.cc
 +++ b/chrome/browser/flags/android/chrome_feature_list.cc
-@@ -474,6 +474,7 @@ const base::Feature* const kFeaturesExposedToJava[] = {
+@@ -478,6 +478,7 @@ const base::Feature* const kFeaturesExposedToJava[] = {
      &kNtpAuroraV2,
      &kNtpMvcRefactor,
      &kNtpVision,

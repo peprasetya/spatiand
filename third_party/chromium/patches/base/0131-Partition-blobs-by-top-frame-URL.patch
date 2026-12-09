@@ -60,10 +60,10 @@ FILE:Partition-blobs-by-top-frame-URL.patch
  create mode 100644 cromite_flags/third_party/blink/common/features_cc/Partition-blobs-by-top-frame-URL.inc
 
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index 15ca3ffb4b..396665ae4d 100644
+index 42aef64659..c82c47cc28 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
-@@ -13472,6 +13472,8 @@ void RenderFrameHostImpl::ReportBlockingCrossPartitionBlobURL(
+@@ -14072,6 +14072,8 @@ void RenderFrameHostImpl::ReportBlockingCrossPartitionBlobURL(
  }
  
  bool RenderFrameHostImpl::IsFullCookieAccessAllowed() {
@@ -406,7 +406,7 @@ index f9ae50996b..b12998c704 100644
  
  // A token representing a Blob URL. The browser process can use this to look up
 diff --git a/third_party/blink/renderer/core/fileapi/public_url_manager.cc b/third_party/blink/renderer/core/fileapi/public_url_manager.cc
-index 52a3a0c2ed..4dc903b5f1 100644
+index 98a5951750..bfb4760bfb 100644
 --- a/third_party/blink/renderer/core/fileapi/public_url_manager.cc
 +++ b/third_party/blink/renderer/core/fileapi/public_url_manager.cc
 @@ -39,8 +39,10 @@
@@ -419,8 +419,8 @@ index 52a3a0c2ed..4dc903b5f1 100644
 +#include "third_party/blink/renderer/modules/service_worker/service_worker_global_scope.h"
  #include "third_party/blink/renderer/platform/blob/blob_url.h"
  #include "third_party/blink/renderer/platform/blob/blob_url_null_origin_map.h"
- #include "third_party/blink/renderer/platform/scheduler/main_thread/task_type_names.h"
-@@ -58,6 +60,49 @@ void RemoveFromNullOriginMapIfNecessary(const KURL& blob_url) {
+ #include "third_party/blink/renderer/platform/weborigin/kurl.h"
+@@ -57,6 +59,49 @@ void RemoveFromNullOriginMapIfNecessary(const KURL& blob_url) {
      BlobURLNullOriginMap::GetInstance()->Remove(blob_url);
  }
  
@@ -470,7 +470,7 @@ index 52a3a0c2ed..4dc903b5f1 100644
  }  // namespace
  
  PublicURLManager::PublicURLManager(ExecutionContext* execution_context)
-@@ -191,7 +236,8 @@ String PublicURLManager::RegisterUrl(Blob* blob) {
+@@ -190,7 +235,8 @@ String PublicURLManager::RegisterUrl(Blob* blob) {
    if (!GetBlobURLStore().Register(
            std::move(blob_remote),
            GetExecutionContext()->GetSecurityOrigin()->SerializesAsNull(),
@@ -480,7 +480,7 @@ index 52a3a0c2ed..4dc903b5f1 100644
      return String();
    }
  
-@@ -241,7 +287,9 @@ void PublicURLManager::Resolve(
+@@ -240,7 +286,9 @@ void PublicURLManager::Resolve(
  
    DCHECK(url.ProtocolIs("blob"));
  
@@ -491,7 +491,7 @@ index 52a3a0c2ed..4dc903b5f1 100644
  }
  
  void PublicURLManager::ResolveAsBlobURLToken(
-@@ -254,7 +302,9 @@ void PublicURLManager::ResolveAsBlobURLToken(
+@@ -253,7 +301,9 @@ void PublicURLManager::ResolveAsBlobURLToken(
    DCHECK(url.ProtocolIs("blob"));
  
    GetBlobURLStore().ResolveAsBlobURLToken(url, std::move(token_receiver),

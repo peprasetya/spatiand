@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Wed, 2 Dec 2026 00:23:34 +0700
+Subject: [PATCH] Spatiand: 159's declarative performance observer builds with
+ enable_reporting=false
+
+No patch's file: args.gn builds without the Reporting API (enable_reporting=false, Cromite's
+argument), and upstream's new QueueAndSendReport calls NetworkContext::QueueReport, which exists
+only with it, outside the #if its neighbours are under. Its body under the same #if.
+---
+ .../declarative_performance_observer.cc                         | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/content/browser/declarative_performance_observer/declarative_performance_observer.cc b/content/browser/declarative_performance_observer/declarative_performance_observer.cc
+index c298d25c13..f4a98ace69 100644
+--- a/content/browser/declarative_performance_observer/declarative_performance_observer.cc
++++ b/content/browser/declarative_performance_observer/declarative_performance_observer.cc
+@@ -254,6 +254,7 @@ StoragePartition* DeclarativePerformanceObserver::GetStoragePartition() const {
+ 
+ void DeclarativePerformanceObserver::QueueAndSendReport(const GURL& url,
+                                                         base::DictValue body) {
++#if BUILDFLAG(ENABLE_REPORTING)  // Spatiand: built with enable_reporting=false.
+   StoragePartition* storage_partition = GetStoragePartition();
+   if (!storage_partition) {
+     return;
+@@ -268,6 +269,7 @@ void DeclarativePerformanceObserver::QueueAndSendReport(const GURL& url,
+   // reports, BackForwardCache entry, or session end) are delivered as soon as
+   // they are queued rather than waiting for the periodic Reporting API timer.
+   network_context->SendReportsForSource(reporting_source_);
++#endif  // BUILDFLAG(ENABLE_REPORTING)
+ }
+ 
+ void DeclarativePerformanceObserver::FlushMetrics() {

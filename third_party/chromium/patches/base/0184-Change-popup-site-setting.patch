@@ -35,7 +35,7 @@ index 7068e3df75..9b0574c860 100644
        block-option-icon="privacy:open-in-new-off">
    </settings-category-default-radio-group>
 diff --git a/chrome/browser/ui/blocked_content/tab_under_navigation_throttle.cc b/chrome/browser/ui/blocked_content/tab_under_navigation_throttle.cc
-index 0a496cd93f..7cb2898dea 100644
+index 52b559f439..83ea6fa1de 100644
 --- a/chrome/browser/ui/blocked_content/tab_under_navigation_throttle.cc
 +++ b/chrome/browser/ui/blocked_content/tab_under_navigation_throttle.cc
 @@ -144,9 +144,14 @@ TabUnderNavigationThrottle::MaybeBlockNavigation() {
@@ -121,10 +121,10 @@ index 09333e02ef..0fc483c228 100644
  
    raw_ptr<HostContentSettingsMap> map_ = nullptr;
 diff --git a/components/blocked_content/popup_blocker.cc b/components/blocked_content/popup_blocker.cc
-index ca58e000ae..f05813942f 100644
+index 4d050eae84..c43c12a097 100644
 --- a/components/blocked_content/popup_blocker.cc
 +++ b/components/blocked_content/popup_blocker.cc
-@@ -70,6 +70,9 @@ PopupBlockType ShouldBlockPopup(content::WebContents* web_contents,
+@@ -71,6 +71,9 @@ PopupBlockType ShouldBlockPopup(content::WebContents* web_contents,
    if (cs == CONTENT_SETTING_ALLOW)
      return PopupBlockType::kNotBlocked;
  
@@ -192,7 +192,7 @@ index 0000000000..d22740c87b
 +    .set_blocked_exceptions_ui(IDS_WEBSITE_SETTINGS_CATEGORY_POPUP_BLOCKED)
 +    .set_mid_sentence_ui(IDS_WEBSITE_SETTINGS_CATEGORY_POPUP);
 diff --git a/components/content_settings/core/browser/content_settings_registry.cc b/components/content_settings/core/browser/content_settings_registry.cc
-index 94175212f8..f569f2ab4e 100644
+index ffb37c1b5d..82276e45ab 100644
 --- a/components/content_settings/core/browser/content_settings_registry.cc
 +++ b/components/content_settings/core/browser/content_settings_registry.cc
 @@ -139,7 +139,7 @@ void ContentSettingsRegistry::Init() {

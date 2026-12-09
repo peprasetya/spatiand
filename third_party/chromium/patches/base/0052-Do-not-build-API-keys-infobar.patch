@@ -12,10 +12,10 @@ FILE:Do-not-build-API-keys-infobar.patch
  3 files changed, 3 insertions(+), 23 deletions(-)
 
 diff --git a/chrome/browser/ui/startup/BUILD.gn b/chrome/browser/ui/startup/BUILD.gn
-index d554afbea2..ca97b71bd2 100644
+index 8318ebe4be..e7d412fa1e 100644
 --- a/chrome/browser/ui/startup/BUILD.gn
 +++ b/chrome/browser/ui/startup/BUILD.gn
-@@ -44,7 +44,6 @@ source_set("startup") {
+@@ -45,7 +45,6 @@ source_set("startup") {
      sources += [
        "automation_infobar_delegate.h",
        "features.h",
@@ -23,7 +23,7 @@ index d554afbea2..ca97b71bd2 100644
        "google_chrome_scheme_util.h",
        "infobar_utils.h",
        "launch_mode_recorder.h",
-@@ -196,7 +195,6 @@ source_set("impl") {
+@@ -197,7 +196,6 @@ source_set("impl") {
      sources += [
        "automation_infobar_delegate.cc",
        "features.cc",
@@ -32,7 +32,7 @@ index d554afbea2..ca97b71bd2 100644
        "infobar_utils.cc",
        "launch_mode_recorder.cc",
 diff --git a/chrome/browser/ui/startup/infobar_utils.cc b/chrome/browser/ui/startup/infobar_utils.cc
-index 598e361a29..6192225ced 100644
+index 94d977bdfc..c410f040cb 100644
 --- a/chrome/browser/ui/startup/infobar_utils.cc
 +++ b/chrome/browser/ui/startup/infobar_utils.cc
 @@ -253,20 +253,6 @@ void AddInfoBarsIfNecessary(BrowserWindowInterface* browser,
@@ -57,18 +57,18 @@ index 598e361a29..6192225ced 100644
      PrefService* local_state = g_browser_process->local_state();
      if (!local_state ||
 diff --git a/chrome/browser/ui/webui/infobar_internals/infobar_internals_handler.cc b/chrome/browser/ui/webui/infobar_internals/infobar_internals_handler.cc
-index b4bccb0ec3..47663c1913 100644
+index 9c8ed07cca..23a1aa9b68 100644
 --- a/chrome/browser/ui/webui/infobar_internals/infobar_internals_handler.cc
 +++ b/chrome/browser/ui/webui/infobar_internals/infobar_internals_handler.cc
-@@ -42,7 +42,6 @@
+@@ -41,7 +41,6 @@
  #include "chrome/browser/ui/select_file_policy/chrome_select_file_policy.h"
  #include "chrome/browser/ui/startup/automation_infobar_delegate.h"
  #include "chrome/browser/ui/startup/bad_flags_prompt.h"
 -#include "chrome/browser/ui/startup/google_api_keys_infobar_delegate.h"
  #include "chrome/browser/ui/startup/obsolete_system_infobar_delegate.h"
  #include "chrome/browser/ui/startup/oscryptasync_availability_infobar_delegate.h"
- #include "chrome/browser/ui/tabs/tab_strip_model.h"
-@@ -677,12 +676,9 @@ bool InfoBarInternalsHandler::PerformInfoBarActionInternal(
+ #include "chrome/browser/ui/tab_sharing/tab_sharing_infobar_delegate.h"
+@@ -684,12 +683,9 @@ bool InfoBarInternalsHandler::PerformInfoBarActionInternal(
              bwi->GetActiveTabInterface(),
              infobars::InfoBarDelegate::GOOGLE_API_KEYS_INFOBAR_DELEGATE);
        } else {

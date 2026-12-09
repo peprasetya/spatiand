@@ -1,8 +1,8 @@
 diff --git a/build/config/compiler/BUILD.gn b/build/config/compiler/BUILD.gn
-index b833c977dd..f9e0880e77 100644
+index 4a9c55e62c..7af3ad2d62 100644
 --- a/build/config/compiler/BUILD.gn
 +++ b/build/config/compiler/BUILD.gn
-@@ -337,6 +337,11 @@ config("compiler") {
+@@ -343,6 +343,11 @@ config("compiler") {
    defines = []
    configs = []
  
@@ -15,7 +15,7 @@ index b833c977dd..f9e0880e77 100644
    # categories here, add it to the associated file to keep this shared config
    # smaller.
 diff --git a/build/config/compiler/compiler.gni b/build/config/compiler/compiler.gni
-index e5bd11e33f..4407ee74a3 100644
+index 0959cb38cf..d188ae6d75 100644
 --- a/build/config/compiler/compiler.gni
 +++ b/build/config/compiler/compiler.gni
 @@ -33,6 +33,12 @@ declare_args() {

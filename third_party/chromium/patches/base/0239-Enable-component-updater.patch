@@ -36,10 +36,10 @@ FILE:Enable-component-updater.patch
  23 files changed, 137 insertions(+), 53 deletions(-)
 
 diff --git a/chrome/browser/component_updater/registration.cc b/chrome/browser/component_updater/registration.cc
-index 9cf5a226c7..4b1d30e6c8 100644
+index 78a34df1df..1cd68bfb77 100644
 --- a/chrome/browser/component_updater/registration.cc
 +++ b/chrome/browser/component_updater/registration.cc
-@@ -144,6 +144,8 @@ void DeleteOldComponents(const base::FilePath& user_data_dir) {
+@@ -145,6 +145,8 @@ void DeleteOldComponents(const base::FilePath& user_data_dir) {
  void RegisterComponentsForUpdate() {
    auto* const cus = g_browser_process->component_updater();
  
@@ -464,7 +464,7 @@ index 0bf25996e1..4594b676bf 100644
  }  // namespace crx_file
  
 diff --git a/components/optimization_guide/core/delivery/prediction_model_download_manager.cc b/components/optimization_guide/core/delivery/prediction_model_download_manager.cc
-index d701a2781c..5a1bdabccb 100644
+index b331f0ac5c..c28d5dbe73 100644
 --- a/components/optimization_guide/core/delivery/prediction_model_download_manager.cc
 +++ b/components/optimization_guide/core/delivery/prediction_model_download_manager.cc
 @@ -319,7 +319,7 @@ bool PredictionModelDownloadManager::VerifyDownload(
@@ -567,7 +567,7 @@ index adc5609308..4f247bee0c 100644
  }
  
 diff --git a/components/update_client/protocol_parser.cc b/components/update_client/protocol_parser.cc
-index 0f8b394c79..02148b8fd0 100644
+index c54a82b577..a6a1263030 100644
 --- a/components/update_client/protocol_parser.cc
 +++ b/components/update_client/protocol_parser.cc
 @@ -7,6 +7,8 @@
@@ -579,7 +579,7 @@ index 0f8b394c79..02148b8fd0 100644
  namespace update_client {
  
  ProtocolParser::ProtocolParser() = default;
-@@ -48,6 +50,7 @@ void ProtocolParser::ParseError(std::string_view details) {
+@@ -62,6 +64,7 @@ void ProtocolParser::ParseError(std::string_view details) {
      errors_ += "\r\n";
    }
    errors_.append(details);
@@ -608,10 +608,10 @@ index bbc419fd2f..da616ba11a 100644
      ParseError("Empty JSON.");
      return false;
 diff --git a/components/update_client/request_sender.cc b/components/update_client/request_sender.cc
-index f5df951a95..63b7a02a92 100644
+index 1eac39b178..9e706d7ed0 100644
 --- a/components/update_client/request_sender.cc
 +++ b/components/update_client/request_sender.cc
-@@ -249,7 +249,8 @@ void RequestSender::SendInternal() {
+@@ -230,7 +230,8 @@ void RequestSender::SendInternal() {
    }
    VLOG_IF(2, !url.is_valid()) << "url is not valid.";
  
@@ -621,7 +621,7 @@ index f5df951a95..63b7a02a92 100644
  
    if (!fetcher_factory_) {
      // The request was cancelled.
-@@ -281,8 +282,8 @@ void RequestSender::SendInternalComplete(
+@@ -262,8 +263,8 @@ void RequestSender::SendInternalComplete(
      const std::string& response_set_cookie,
      int retry_after_sec) {
    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -754,10 +754,10 @@ index 81e002f092..a31a34958a 100644
  }
  
 diff --git a/extensions/browser/sandboxed_unpacker.cc b/extensions/browser/sandboxed_unpacker.cc
-index f590c5f00a..b3a247ca28 100644
+index 0639cbab1b..560396eddb 100644
 --- a/extensions/browser/sandboxed_unpacker.cc
 +++ b/extensions/browser/sandboxed_unpacker.cc
-@@ -915,7 +915,7 @@ bool SandboxedUnpacker::ValidateSignature(
+@@ -927,7 +927,7 @@ bool SandboxedUnpacker::ValidateSignature(
  
    const crx_file::VerifierResult result = crx_file::Verify(
        crx_path, required_format, std::vector<std::vector<uint8_t>>(), hash,

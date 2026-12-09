@@ -14,10 +14,10 @@ FILE:Add-kill-switch-for-unsupported-clangd-flags.patch
  2 files changed, 19 insertions(+), 2 deletions(-)
 
 diff --git a/build/config/compiler/BUILD.gn b/build/config/compiler/BUILD.gn
-index 6a7e14b9a0..7daac0ff96 100644
+index 511d195c77..ab51e71c9a 100644
 --- a/build/config/compiler/BUILD.gn
 +++ b/build/config/compiler/BUILD.gn
-@@ -682,7 +682,7 @@ config("compiler") {
+@@ -688,7 +688,7 @@ config("compiler") {
      # TODO(crbug.com/376278218): This causes segfault on Linux ARM builds.
      # It also causes segfault on Linux s390x:
      # https://github.com/llvm/llvm-project/issues/149511
@@ -26,7 +26,7 @@ index 6a7e14b9a0..7daac0ff96 100644
        cflags += [ "-Wa,--crel,--allow-experimental-crel" ]
      }
    }
-@@ -1612,7 +1612,7 @@ config("clang_revision") {
+@@ -1620,7 +1620,7 @@ config("clang_revision") {
  # e.g. by setting in the the project's .gn file.
  config("clang_warning_suppression") {
    # Some build configs use older versions of clang that don't support WSMs
@@ -35,7 +35,7 @@ index 6a7e14b9a0..7daac0ff96 100644
      from_build_root =
          rebase_path(clang_warning_suppression_file, root_build_dir)
      inputs = [ clang_warning_suppression_file ]
-@@ -2016,6 +2016,9 @@ config("default_warnings") {
+@@ -2024,6 +2024,9 @@ config("default_warnings") {
          # TODO(crbug.com/495753203): Fix and re-enable.
          "-Wno-unused-but-set-global",
        ]
@@ -45,7 +45,7 @@ index 6a7e14b9a0..7daac0ff96 100644
      }
  
      cflags_cc += [
-@@ -2075,6 +2078,15 @@ config("default_warnings") {
+@@ -2083,6 +2086,15 @@ config("default_warnings") {
        ldflags += [ "-Wno-version-check" ]
      }
  

@@ -26,10 +26,10 @@ index cfcf46dedb..9d9f0e356c 100644
    registry->RegisterBooleanPref(prefs::kWebAppCreateOnDesktop, true);
    registry->RegisterBooleanPref(prefs::kWebAppCreateInAppsMenu, true);
 diff --git a/chrome/common/pref_names.h b/chrome/common/pref_names.h
-index 067bce8006..b474bd710e 100644
+index e49166e041..6d217ffad6 100644
 --- a/chrome/common/pref_names.h
 +++ b/chrome/common/pref_names.h
-@@ -657,6 +657,10 @@ inline constexpr char kSplitViewDragAndDropNudgeUsedCount[] =
+@@ -550,6 +550,10 @@ inline constexpr char kSplitViewDragAndDropNudgeUsedCount[] =
  // recently used tabs.
  inline constexpr char kCtrlTabMru[] = "browser.ctrl_tab_mru";
  

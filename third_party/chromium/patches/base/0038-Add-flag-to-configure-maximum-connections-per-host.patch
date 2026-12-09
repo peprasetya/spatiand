@@ -33,7 +33,7 @@ index d3583c91be..e7675b7e94 100644
  // Note: In tests using net::EmbeddedTestServer with a custom hostname not
  // covered by the default test certs, using this switch is usually incorrect.
 diff --git a/components/url_formatter/spoof_checks/top_domains/BUILD.gn b/components/url_formatter/spoof_checks/top_domains/BUILD.gn
-index 5ac8892437..3d12fd484e 100644
+index ed0541ad9d..17dc0884fe 100644
 --- a/components/url_formatter/spoof_checks/top_domains/BUILD.gn
 +++ b/components/url_formatter/spoof_checks/top_domains/BUILD.gn
 @@ -96,6 +96,7 @@ executable("make_top_domain_list_variables") {

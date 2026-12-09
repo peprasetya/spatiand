@@ -21,10 +21,23 @@ its other side).
  1 file changed, 10 insertions(+)
 
 diff --git a/content/browser/web_contents/web_contents_view_aura.cc b/content/browser/web_contents/web_contents_view_aura.cc
-index 92e00d7c66..3a022e1f2f 100644
+index 382de7c2d7..b4a59abcc6 100644
 --- a/content/browser/web_contents/web_contents_view_aura.cc
 +++ b/content/browser/web_contents/web_contents_view_aura.cc
-@@ -1236,6 +1236,10 @@ void WebContentsViewAura::StartDragging(
+@@ -898,6 +898,12 @@ void WebContentsViewAura::EndDrag(
+ void WebContentsViewAura::EndDragAfterNativeLoop(
+     base::WeakPtr<RenderWidgetHostImpl> source_rwh_weak_ptr,
+     DragOperation op) {
++  // Spatiand: a drag that ended with nothing taken has no drop of its own to
++  // wait for: its end is said now even if this view still holds a drag as
++  // being over it (an exit that did not come), instead of never.
++  if (drag_in_progress_ && op == DragOperation::kNone) {
++    OnDragExited();
++  }
+   if (!drag_in_progress_) {
+     EndDrag(std::move(source_rwh_weak_ptr), op);
+     return;
+@@ -1267,6 +1273,10 @@ void WebContentsViewAura::StartDragging(
        static_cast<RenderWidgetHostImpl*>(source_rfh.GetRenderWidgetHost());
    // Disallow reentrant drag which could be an attempt to exploit drag state.
    if (drag_security_info_.did_initiate()) {
@@ -35,16 +48,3 @@ index 92e00d7c66..3a022e1f2f 100644
      return;
    }
    if (!aura::client::GetDragDropClient(root_window)) {
-@@ -1347,6 +1351,12 @@ void WebContentsViewAura::StartDragging(
-   // If drag is still in progress that means we haven't received drop targeting
-   // callback yet. So we have to make sure to delay calling EndDrag until drop
-   // is done.
-+  // Spatiand: a drag that ended with nothing taken has no drop of its own to
-+  // wait for: its end is said now even if this view still holds a drag as
-+  // being over it (an exit that did not come), instead of never.
-+  if (drag_in_progress_ && result_op == DragOperation::kNone) {
-+    OnDragExited();
-+  }
-   if (!drag_in_progress_) {
-     EndDrag(std::move(source_rwh_weak_ptr), result_op);
-   } else {

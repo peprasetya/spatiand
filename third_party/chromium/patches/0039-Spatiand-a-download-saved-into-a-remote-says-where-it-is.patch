@@ -28,10 +28,10 @@ update service, which hears of every download, and by the page.
  create mode 100644 chrome/browser/spatiand/saved_in.h
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index fd24a3839b..482ecab1db 100644
+index 2cdd8dc44a..2c3c78eb3c 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1847,6 +1847,8 @@ source_set("core") {
+@@ -1948,6 +1948,8 @@ source_set("core") {
        "spatiand/profile_service.h",
        "spatiand/profiles_sync.cc",
        "spatiand/profiles_sync.h",
@@ -68,7 +68,7 @@ index 8d33131ca6..16e22c4ff1 100644
    // When persisted web app download items are restored from the history
    // database, we first get a OnDownloadCreated() notification about the item
 diff --git a/chrome/browser/download/download_ui_model.cc b/chrome/browser/download/download_ui_model.cc
-index c1f21ea28e..d6708c0448 100644
+index e76b10b83e..3e5b0e9f37 100644
 --- a/chrome/browser/download/download_ui_model.cc
 +++ b/chrome/browser/download/download_ui_model.cc
 @@ -13,6 +13,9 @@
@@ -81,7 +81,7 @@ index c1f21ea28e..d6708c0448 100644
  #include "chrome/browser/browser_process.h"
  #include "chrome/browser/download/download_commands.h"
  #include "chrome/browser/download/download_item_warning_data.h"
-@@ -1133,6 +1136,13 @@ DownloadUIModel::BubbleStatusTextBuilder::GetInProgressStatusText() const {
+@@ -1136,6 +1139,13 @@ DownloadUIModel::BubbleStatusTextBuilder::GetInProgressStatusText() const {
  std::u16string
  DownloadUIModel::StatusTextBuilderBase::GetCompletedRemovedOrSavedStatusText()
      const {
@@ -328,7 +328,7 @@ index 3ac6fde31b..6adfa2d717 100644
    [RenamedFrom=is_mixed_content]
    bool is_insecure;
 diff --git a/chrome/browser/ui/webui/downloads/downloads_list_tracker.cc b/chrome/browser/ui/webui/downloads/downloads_list_tracker.cc
-index 3db0daa4c7..0e98490c17 100644
+index 23f2c87882..f1f95833ed 100644
 --- a/chrome/browser/ui/webui/downloads/downloads_list_tracker.cc
 +++ b/chrome/browser/ui/webui/downloads/downloads_list_tracker.cc
 @@ -23,6 +23,10 @@
@@ -342,7 +342,7 @@ index 3db0daa4c7..0e98490c17 100644
  #include "chrome/browser/download/download_item_warning_data.h"
  #include "chrome/browser/download/download_query.h"
  #include "chrome/browser/download/download_stats.h"
-@@ -392,6 +396,14 @@ downloads::mojom::DataPtr DownloadsListTracker::CreateDownloadData(
+@@ -394,6 +398,14 @@ downloads::mojom::DataPtr DownloadsListTracker::CreateDownloadData(
    file_value->total = download_item->GetTotalBytes();
    file_value->file_externally_removed =
        download_item->GetFileExternallyRemoved();

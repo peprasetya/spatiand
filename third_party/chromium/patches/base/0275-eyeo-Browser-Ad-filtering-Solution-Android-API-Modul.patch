@@ -9,35 +9,18 @@ Based on Chromium 133.0.6943.49
 Pre-requisites: eyeo Browser Ad filtering Solution: Base Module
 FILE:eyeo-133.0.6943.49-android_api.patch
 ---
- chrome/browser/BUILD.gn                       |   5 +
  .../adblock/android/adblock_controller_jni.cc | 133 ++++++++++
  .../filtering_configuration_android.cc        | 246 ++++++++++++++++++
  .../android/filtering_configuration_android.h |  94 +++++++
  ...esource_classification_notifier_android.cc | 166 ++++++++++++
  ...resource_classification_notifier_android.h |  72 +++++
- 6 files changed, 716 insertions(+)
+ 5 files changed, 711 insertions(+)
  create mode 100644 components/adblock/android/adblock_controller_jni.cc
  create mode 100644 components/adblock/android/filtering_configuration_android.cc
  create mode 100644 components/adblock/android/filtering_configuration_android.h
  create mode 100644 components/adblock/android/resource_classification_notifier_android.cc
  create mode 100644 components/adblock/android/resource_classification_notifier_android.h
 
-diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 04d78bac9e..120b4b3576 100644
---- a/chrome/browser/BUILD.gn
-+++ b/chrome/browser/BUILD.gn
-@@ -1876,6 +1876,11 @@ source_set("core") {
-       "platform_util_android.cc",
-       "shell_integration_android.cc",
-     ]
-+    ### Android API module start
-+    sources += [
-+      "android/adblock/tab_id_translator_jni.cc",
-+    ]
-+    ### Android API module end
-     deps += [
-       "//chrome/android:jni_headers",
-       "//chrome/browser/android",
 diff --git a/components/adblock/android/adblock_controller_jni.cc b/components/adblock/android/adblock_controller_jni.cc
 new file mode 100644
 index 0000000000..aa0340dae7

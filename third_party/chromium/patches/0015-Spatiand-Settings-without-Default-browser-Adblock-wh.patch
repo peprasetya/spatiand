@@ -6,97 +6,98 @@ Subject: [PATCH 295/310] Spatiand: Settings without Default browser, Adblock
 
 ---
  chrome/browser/resources/settings/route.ts    |  8 --------
- .../settings/settings_main/settings_main.html | 11 ----------
- .../settings/settings_menu/settings_menu.html | 20 +++++--------------
+ .../settings_main/settings_main.html.ts       | 12 -----------
+ .../settings_menu/settings_menu.html.ts       | 20 +++++--------------
  services/firewall/tools/rules.xml             |  1 +
- 4 files changed, 6 insertions(+), 34 deletions(-)
+ 4 files changed, 6 insertions(+), 35 deletions(-)
 
 diff --git a/chrome/browser/resources/settings/route.ts b/chrome/browser/resources/settings/route.ts
-index ea3824cd75..5e8dfa972d 100644
+index a4401521df..0873a9695b 100644
 --- a/chrome/browser/resources/settings/route.ts
 +++ b/chrome/browser/resources/settings/route.ts
-@@ -249,14 +249,6 @@ function createRoutes(): SettingsRoutes {
+@@ -284,14 +284,6 @@ function createRoutes(): SettingsRoutes {
      addPrivacyChildRoutes(r);
    }
  
 -  // <if expr="not is_chromeos">
--  if (visibility.defaultBrowser !== false) {
+-  if (!isSettingsRefresh2026Enabled && visibility.defaultBrowser !== false) {
 -    r.DEFAULT_BROWSER = r.BASIC.createSection(
 -        '/defaultBrowser', 'defaultBrowser',
 -        loadTimeData.getString('defaultBrowser'));
 -  }
 -  // </if>
 -
-   if (visibility.onStartup !== false) {
+   if (!isSettingsRefresh2026Enabled && visibility.onStartup !== false) {
      r.ON_STARTUP = r.BASIC.createSection(
          '/onStartup', 'onStartup', loadTimeData.getString('onStartup'));
-diff --git a/chrome/browser/resources/settings/settings_main/settings_main.html b/chrome/browser/resources/settings/settings_main/settings_main.html
-index 8a4a2dfdff..d4ff71736f 100644
---- a/chrome/browser/resources/settings/settings_main/settings_main.html
-+++ b/chrome/browser/resources/settings/settings_main/settings_main.html
-@@ -119,17 +119,6 @@
-     </template>
+diff --git a/chrome/browser/resources/settings/settings_main/settings_main.html.ts b/chrome/browser/resources/settings/settings_main/settings_main.html.ts
+index 6c03a2f253..d6d28e7819 100644
+--- a/chrome/browser/resources/settings/settings_main/settings_main.html.ts
++++ b/chrome/browser/resources/settings/settings_main/settings_main.html.ts
+@@ -96,18 +96,6 @@ ${this.showResetProfileBanner_ ? html`
+     ` : ''}
    </div>
  
 -<if expr="not is_chromeos">
--  <template is="dom-if" if="[[showPage_(pageVisibility_.defaultBrowser)]]">
+-  ${!this.settingsRefresh2026Enabled_ &&
+-          this.showPage_(this.pageVisibility_?.defaultBrowser) ?
+-      html`
 -    <div slot="view" id="defaultBrowser">
--      <template is="dom-if" if="[[renderPlugin_(
--          routes_.DEFAULT_BROWSER, lastRoute_, inSearchMode_)]]">
+-      ${this.renderPlugin_(this.routes_.DEFAULT_BROWSER) ? html`
 -        <settings-default-browser-page></settings-default-browser-page>
--      </template>
+-      ` : ''}
 -    </div>
--  </template>
+-  ` : ''}
 -</if>
 -
-   <template is="dom-if" if="[[showPage_(pageVisibility_.onStartup)]]">
-     <div slot="view" id="onStartup">
-       <template is="dom-if" if="[[renderPlugin_(
-diff --git a/chrome/browser/resources/settings/settings_menu/settings_menu.html b/chrome/browser/resources/settings/settings_menu/settings_menu.html
-index 8014c545a0..eb30c967d1 100644
---- a/chrome/browser/resources/settings/settings_menu/settings_menu.html
-+++ b/chrome/browser/resources/settings/settings_menu/settings_menu.html
-@@ -30,6 +30,11 @@
-           <span class="menu-label">$i18n{privacyPageTitle}</span>
-           <cr-ripple></cr-ripple>
-         </a>
-+        <a role="menuitem" id="adblock" href="/adblock" class="cr-nav-menu-item">
-+          <cr-icon icon="settings:block"></cr-icon>
-+          <span class="menu-label">Adblock</span>
-+          <cr-ripple></cr-ripple>
-+        </a>
-         <a role="menuitem" id="performance" href="/performance"
-             class="cr-nav-menu-item"
-             ?hidden="${this.shouldHideMenuItem_(this.pageVisibility_?.performance)}">
-@@ -56,15 +61,6 @@
-           <span class="menu-label">$i18n{searchPageTitle}</span>
-           <cr-ripple></cr-ripple>
-         </a>
+   ${!this.settingsRefresh2026Enabled_ &&
+           this.showPage_(this.pageVisibility_?.onStartup) ?
+       html`
+diff --git a/chrome/browser/resources/settings/settings_menu/settings_menu.html.ts b/chrome/browser/resources/settings/settings_menu/settings_menu.html.ts
+index 3c2a408eaf..bc70c61095 100644
+--- a/chrome/browser/resources/settings/settings_menu/settings_menu.html.ts
++++ b/chrome/browser/resources/settings/settings_menu/settings_menu.html.ts
+@@ -49,6 +49,11 @@ export function getHtml(this: SettingsMenuElement) {
+       <span class="menu-label">$i18n{privacyPageTitle}</span>
+       <cr-ripple></cr-ripple>
+     </a>
++    <a role="menuitem" id="adblock" href="/adblock" class="cr-nav-menu-item">
++      <cr-icon icon="settings:block"></cr-icon>
++      <span class="menu-label">Adblock</span>
++      <cr-ripple></cr-ripple>
++    </a>
+     <a role="menuitem" id="performance" href="/performance"
+         class="cr-nav-menu-item" ?hidden="${
+             this.shouldHideMenuItem_(this.pageVisibility_?.performance)}">
+@@ -75,15 +80,6 @@ export function getHtml(this: SettingsMenuElement) {
+         <span class="menu-label">$i18n{searchPageTitle}</span>
+         <cr-ripple></cr-ripple>
+       </a>
 -<if expr="not is_chromeos">
--        <a role="menuitem" id="defaultBrowser" class="cr-nav-menu-item"
--          href="/defaultBrowser"
--          ?hidden="${this.shouldHideMenuItem_(this.pageVisibility_?.defaultBrowser)}">
--          <cr-icon icon="settings:web-asset"></cr-icon>
--          <span class="menu-label">$i18n{defaultBrowser}</span>
--          <cr-ripple></cr-ripple>
--        </a>
+-      <a role="menuitem" id="defaultBrowser" class="cr-nav-menu-item"
+-          href="/defaultBrowser" ?hidden="${
+-              this.shouldHideMenuItem_(this.pageVisibility_?.defaultBrowser)}">
+-        <cr-icon icon="settings:web-asset"></cr-icon>
+-        <span class="menu-label">$i18n{defaultBrowser}</span>
+-        <cr-ripple></cr-ripple>
+-      </a>
 -</if>
-         <a role="menuitem" id="onStartup" href="/onStartup"
-             class="cr-nav-menu-item"
-             ?hidden="${this.shouldHideMenuItem_(this.pageVisibility_?.onStartup)}">
-@@ -94,12 +90,6 @@
-           <span class="menu-label">$i18n{a11yPageTitle}</span>
-           <cr-ripple></cr-ripple>
-         </a>
--        <a role="menuitem" id="adblock" href="/adblock" class="cr-nav-menu-item"
--            ?hidden="${this.shouldHideMenuItem_(this.pageVisibility_?.adblock)}">
--          <cr-icon icon="settings:block"></cr-icon>
--          Adblock
--          <cr-ripple></cr-ripple>
--        </a>
- <if expr="not is_chromeos">
-         <a role="menuitem" id="system" href="/system" class="cr-nav-menu-item"
-             ?hidden="${this.shouldHideMenuItem_(this.pageVisibility_?.system)}">
+       <a role="menuitem" id="onStartup" href="/onStartup"
+           class="cr-nav-menu-item" ?hidden="${
+               this.shouldHideMenuItem_(this.pageVisibility_?.onStartup)}">
+@@ -115,12 +111,6 @@ export function getHtml(this: SettingsMenuElement) {
+       <span class="menu-label">$i18n{a11yPageTitle}</span>
+       <cr-ripple></cr-ripple>
+     </a>
+-    <a role="menuitem" id="adblock" href="/adblock" class="cr-nav-menu-item"
+-        ?hidden="${this.shouldHideMenuItem_(this.pageVisibility_?.adblock)}">
+-      <cr-icon icon="settings:block"></cr-icon>
+-      Adblock
+-      <cr-ripple></cr-ripple>
+-    </a>
+     ${this.settingsRefresh2026Enabled_ ? html`
+       <a role="menuitem" id="search" href="/search" class="cr-nav-menu-item">
+         <cr-icon icon="settings:search"></cr-icon>
 diff --git a/services/firewall/tools/rules.xml b/services/firewall/tools/rules.xml
 index 033df73051..4880ebb088 100644
 --- a/services/firewall/tools/rules.xml

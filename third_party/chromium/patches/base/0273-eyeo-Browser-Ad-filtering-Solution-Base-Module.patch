@@ -700,10 +700,10 @@ FILE:eyeo-133.0.6943.49-base.patch
  create mode 100755 tools/eyeo/update_git_grafts.py
 
 diff --git a/DEPS b/DEPS
-index 5a1b6829a2..e8e8baa441 100644
+index f967c43398..a46b783b8a 100644
 --- a/DEPS
 +++ b/DEPS
-@@ -313,6 +313,7 @@ vars = {
+@@ -305,6 +305,7 @@ vars = {
    'download_libvpx_testdata': False,
  
    'android_git': 'https://android.googlesource.com',
@@ -711,10 +711,10 @@ index 5a1b6829a2..e8e8baa441 100644
    'aomedia_git': 'https://aomedia.googlesource.com',
    'boringssl_git': 'https://boringssl.googlesource.com',
    'chrome_git': 'https://chrome-internal.googlesource.com',
-@@ -553,6 +554,12 @@ vars = {
+@@ -557,6 +558,12 @@ vars = {
    # the commit queue can handle CLs rolling clusterfuzz-data
    # and whatever else without interference from each other.
-   'clusterfuzz_data_revision':'7211b5b253f9d636dc8db71feb39994a5f5ff4ce',
+   'clusterfuzz_data_revision':'db1fa22b3f283ddc2cbe9263651ba48fa5625d8e',
 +
 +  # Three lines of non-changing comments so that
 +  # the commit queue can handle CLs rolling feed
@@ -724,7 +724,7 @@ index 5a1b6829a2..e8e8baa441 100644
    # Three lines of non-changing comments so that
    # the commit queue can handle CLs rolling agents-internal
    # and whatever else without interference from each other.
-@@ -1767,6 +1774,10 @@ deps = {
+@@ -1772,6 +1779,10 @@ deps = {
      'condition': 'checkout_android and checkout_src_internal',
    },
  
@@ -733,7 +733,7 @@ index 5a1b6829a2..e8e8baa441 100644
 +  },
 +
    'src/docs/website': {
-     'url': Var('chromium_git') + '/website.git' + '@' + 'f1913ba8be7e2f05851aa2f3624ad055c13243cf',
+     'url': Var('chromium_git') + '/website.git' + '@' + 'd8303f620f61ba5c155466d46501d1c3e096c699',
    },
 diff --git a/LICENSE b/LICENSE
 index 2249a28657..bc6e1d0852 100644
@@ -779,7 +779,7 @@ index 590f4c94f2..8ff3447158 100644
 +as well as the changelog, license and technical documentation about
 +architecture and integration steps.
 diff --git a/base/threading/thread_restrictions.h b/base/threading/thread_restrictions.h
-index cc087c7376..5f4600003a 100644
+index b825a5801d..e623146695 100644
 --- a/base/threading/thread_restrictions.h
 +++ b/base/threading/thread_restrictions.h
 @@ -1,6 +1,10 @@
@@ -803,7 +803,7 @@ index cc087c7376..5f4600003a 100644
  namespace ash {
  class LoginEventRecorder;
  class StartupCustomizationDocument;
-@@ -678,6 +685,8 @@ class BASE_EXPORT ScopedAllowBlocking {
+@@ -682,6 +689,8 @@ class BASE_EXPORT ScopedAllowBlocking {
    friend class ::ProfileIOSDirectoryBuilder;
  #endif
  
@@ -813,7 +813,7 @@ index cc087c7376..5f4600003a 100644
    friend Profile* ::GetLastProfileMac();  // http://crbug.com/1176734
    // Note: This function return syntax is required so the "::" doesn't get
 diff --git a/base/trace_event/builtin_categories.h b/base/trace_event/builtin_categories.h
-index 9377661e94..3126d085d5 100644
+index df89d1ec12..e7d4fd86b7 100644
 --- a/base/trace_event/builtin_categories.h
 +++ b/base/trace_event/builtin_categories.h
 @@ -144,6 +144,7 @@ PERFETTO_DEFINE_CATEGORIES_IN_NAMESPACE_WITH_ATTRS(
@@ -825,10 +825,10 @@ index 9377661e94..3126d085d5 100644
      perfetto::Category("file_system_provider"),
      perfetto::Category("fledge"),
 diff --git a/components/BUILD.gn b/components/BUILD.gn
-index f67abca757..60c0092f68 100644
+index cc5cfd3aa2..3f6ef7fb4b 100644
 --- a/components/BUILD.gn
 +++ b/components/BUILD.gn
-@@ -1159,6 +1159,7 @@ if (use_blink) {
+@@ -1173,6 +1173,7 @@ if (use_blink) {
      deps = [
        "//base",
        "//base/test:test_support",
@@ -5192,7 +5192,7 @@ index 0000000000..24f7e6f716
 +#endif  // COMPONENTS_ADBLOCK_CONTENT_BROWSER_ADBLOCK_WEB_UI_CONTROLLER_FACTORY_H_
 diff --git a/components/adblock/content/browser/adblock_webcontents_observer.cc b/components/adblock/content/browser/adblock_webcontents_observer.cc
 new file mode 100644
-index 0000000000..f3b2a6a6cd
+index 0000000000..9fd383e5ae
 --- /dev/null
 +++ b/components/adblock/content/browser/adblock_webcontents_observer.cc
 @@ -0,0 +1,217 @@
@@ -5227,29 +5227,29 @@ index 0000000000..f3b2a6a6cd
 +namespace {
 +const char* WindowOpenDispositionToString(WindowOpenDisposition value) {
 +  switch (value) {
-+    case WindowOpenDisposition::UNKNOWN:
++    case WindowOpenDisposition::kUnknown:
 +      return "UNKNOWN";
-+    case WindowOpenDisposition::CURRENT_TAB:
++    case WindowOpenDisposition::kCurrentTab:
 +      return "CURRENT_TAB";
-+    case WindowOpenDisposition::SINGLETON_TAB:
++    case WindowOpenDisposition::kSingletonTab:
 +      return "SINGLETON_TAB";
-+    case WindowOpenDisposition::NEW_FOREGROUND_TAB:
++    case WindowOpenDisposition::kNewForegroundTab:
 +      return "NEW_FOREGROUND_TAB";
-+    case WindowOpenDisposition::NEW_BACKGROUND_TAB:
++    case WindowOpenDisposition::kNewBackgroundTab:
 +      return "NEW_BACKGROUND_TAB";
-+    case WindowOpenDisposition::NEW_POPUP:
++    case WindowOpenDisposition::kNewPopup:
 +      return "NEW_POPUP";
-+    case WindowOpenDisposition::NEW_WINDOW:
++    case WindowOpenDisposition::kNewWindow:
 +      return "NEW_WINDOW";
-+    case WindowOpenDisposition::SAVE_TO_DISK:
++    case WindowOpenDisposition::kSaveToDisk:
 +      return "SAVE_TO_DISK";
-+    case WindowOpenDisposition::OFF_THE_RECORD:
++    case WindowOpenDisposition::kOffTheRecord:
 +      return "OFF_THE_RECORD";
-+    case WindowOpenDisposition::IGNORE_ACTION:
++    case WindowOpenDisposition::kIgnoreAction:
 +      return "IGNORE_ACTION";
-+    case WindowOpenDisposition::SWITCH_TO_TAB:
++    case WindowOpenDisposition::kSwitchToTab:
 +      return "SWITCH_TO_TAB";
-+    case WindowOpenDisposition::NEW_PICTURE_IN_PICTURE:
++    case WindowOpenDisposition::kNewPictureInPicture:
 +      return "NEW_PICTURE_IN_PICTURE";
 +    default:
 +      return "";
@@ -5318,9 +5318,9 @@ index 0000000000..f3b2a6a6cd
 +  VLOG(1) << "[eyeo] DidOpenRequestedURL: URL=" << url
 +          << ", disposition=" << WindowOpenDispositionToString(disposition)
 +          << ", renderer_initiated=" << renderer_initiated;
-+  if (disposition == WindowOpenDisposition::NEW_FOREGROUND_TAB ||
-+      disposition == WindowOpenDisposition::NEW_POPUP) {
-+    // WindowOpenDisposition::NEW_WINDOW is excluded as it is set when user
++  if (disposition == WindowOpenDisposition::kNewForegroundTab ||
++      disposition == WindowOpenDisposition::kNewPopup) {
++    // WindowOpenDisposition::kNewWindow is excluded as it is set when user
 +    // opens a link in a new window from context menu.
 +    // We use content::WebContentsUserData instead of content::DocumentUserData
 +    // because the latter is reset when there is a client side redirection.
@@ -50544,10 +50544,10 @@ index 0000000000..a9e7e76ca0
 +  eyeo_disable_aa_by_default = false
 +}
 diff --git a/content/browser/loader/navigation_url_loader_impl.cc b/content/browser/loader/navigation_url_loader_impl.cc
-index 33267b7a0d..4aa8a240c3 100644
+index 7d79122650..2351e59613 100644
 --- a/content/browser/loader/navigation_url_loader_impl.cc
 +++ b/content/browser/loader/navigation_url_loader_impl.cc
-@@ -1614,7 +1614,7 @@ void NavigationURLLoaderImpl::OnReceiveRedirect(
+@@ -1680,7 +1680,7 @@ void NavigationURLLoaderImpl::OnReceiveRedirect(
        bypass_redirect_checks = bypass_redirect_checks_;
      }
  
@@ -50557,7 +50557,7 @@ index 33267b7a0d..4aa8a240c3 100644
        error = net::ERR_UNSAFE_REDIRECT;
      } else if (--redirect_limit_ == 0) {
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index 1cb8919df8..d3b12c6c34 100644
+index 24f3f35d53..4eec9cbb2e 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
 @@ -1,6 +1,10 @@
@@ -50571,7 +50571,7 @@ index 1cb8919df8..d3b12c6c34 100644
  
  #include "content/browser/renderer_host/render_frame_host_impl.h"
  
-@@ -3870,6 +3874,12 @@ void RenderFrameHostImpl::ExecuteJavaScriptMethod(
+@@ -3985,6 +3989,12 @@ void RenderFrameHostImpl::ExecuteJavaScriptMethod(
        std::move(callback));
  }
  
@@ -50585,7 +50585,7 @@ index 1cb8919df8..d3b12c6c34 100644
                                              JavaScriptResultCallback callback) {
    CHECK_CURRENTLY_ON(BrowserThread::UI);
 diff --git a/content/browser/renderer_host/render_frame_host_impl.h b/content/browser/renderer_host/render_frame_host_impl.h
-index 8a4abe73f0..4461b95dde 100644
+index 64e9582d84..737a017c07 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.h
 +++ b/content/browser/renderer_host/render_frame_host_impl.h
 @@ -1,6 +1,10 @@
@@ -50599,7 +50599,7 @@ index 8a4abe73f0..4461b95dde 100644
  
  #ifndef CONTENT_BROWSER_RENDERER_HOST_RENDER_FRAME_HOST_IMPL_H_
  #define CONTENT_BROWSER_RENDERER_HOST_RENDER_FRAME_HOST_IMPL_H_
-@@ -523,6 +527,8 @@ class CONTENT_EXPORT RenderFrameHostImpl
+@@ -529,6 +533,8 @@ class CONTENT_EXPORT RenderFrameHostImpl
                                 const std::u16string& method_name,
                                 base::ListValue arguments,
                                 JavaScriptResultCallback callback) override;
@@ -50609,7 +50609,7 @@ index 8a4abe73f0..4461b95dde 100644
                           JavaScriptResultCallback callback) override;
    void ExecuteJavaScriptInIsolatedWorld(const std::u16string& javascript,
 diff --git a/content/public/browser/render_frame_host.h b/content/public/browser/render_frame_host.h
-index ea05c33f0f..aa6df382bd 100644
+index a68563a398..f39114924d 100644
 --- a/content/public/browser/render_frame_host.h
 +++ b/content/public/browser/render_frame_host.h
 @@ -1,6 +1,10 @@
@@ -50623,7 +50623,7 @@ index ea05c33f0f..aa6df382bd 100644
  
  #ifndef CONTENT_PUBLIC_BROWSER_RENDER_FRAME_HOST_H_
  #define CONTENT_PUBLIC_BROWSER_RENDER_FRAME_HOST_H_
-@@ -590,6 +594,9 @@ class CONTENT_EXPORT RenderFrameHost : public IPC::Listener {
+@@ -610,6 +614,9 @@ class CONTENT_EXPORT RenderFrameHost : public IPC::Listener {
    virtual void AddMessageToConsole(blink::mojom::ConsoleMessageLevel level,
                                     const std::string& message) = 0;
  
@@ -50660,7 +50660,7 @@ index ea7489e71d..0148c6b330 100644
    ISOLATED_WORLD_ID_CONTENT_END,
    // If any embedder has more than 10 custom isolated worlds that will be run
 diff --git a/content/public/test/fake_local_frame.cc b/content/public/test/fake_local_frame.cc
-index 75e024a875..9b38a5be1f 100644
+index 0d0319d9f1..1bfe5bb608 100644
 --- a/content/public/test/fake_local_frame.cc
 +++ b/content/public/test/fake_local_frame.cc
 @@ -1,6 +1,10 @@
@@ -50674,7 +50674,7 @@ index 75e024a875..9b38a5be1f 100644
  
  #include "content/public/test/fake_local_frame.h"
  
-@@ -106,6 +110,9 @@ void FakeLocalFrame::RequestVideoFrameAtWithBoundsHint(
+@@ -105,6 +109,9 @@ void FakeLocalFrame::RequestVideoFrameAtWithBoundsHint(
  void FakeLocalFrame::PluginActionAt(const gfx::Point& location,
                                      blink::mojom::PluginActionType action) {}
  
@@ -50685,7 +50685,7 @@ index 75e024a875..9b38a5be1f 100644
      blink::mojom::FocusType focus_type,
      const std::optional<blink::RemoteFrameToken>& source_frame_token) {}
 diff --git a/content/public/test/fake_local_frame.h b/content/public/test/fake_local_frame.h
-index 8ce2f517e0..e386822f96 100644
+index 93dc942bd9..7c6cc5aee1 100644
 --- a/content/public/test/fake_local_frame.h
 +++ b/content/public/test/fake_local_frame.h
 @@ -1,6 +1,10 @@
@@ -50708,7 +50708,7 @@ index 8ce2f517e0..e386822f96 100644
                             const std::optional<blink::RemoteFrameToken>&
                                 source_frame_token) override;
 diff --git a/content/shell/BUILD.gn b/content/shell/BUILD.gn
-index 2886dc0847..e6c59c12d9 100644
+index 1afecb8edd..3b64cb0ba0 100644
 --- a/content/shell/BUILD.gn
 +++ b/content/shell/BUILD.gn
 @@ -1,6 +1,9 @@
@@ -50740,16 +50740,16 @@ index 2886dc0847..e6c59c12d9 100644
    }
  
    if (is_mac) {
-@@ -331,6 +339,8 @@ static_library("content_shell_lib") {
-     ":shell_controller_mojom",
+@@ -332,6 +340,8 @@ static_library("content_shell_lib") {
      "//base",
      "//base:base_static",
+     "//base:i18n",
 +    "//components/adblock/content:browser",
 +    "//components/adblock/core/common",
      "//components/cdm/renderer",
      "//components/custom_handlers",
      "//components/custom_handlers:test_support",
-@@ -350,6 +360,7 @@ static_library("content_shell_lib") {
+@@ -351,6 +361,7 @@ static_library("content_shell_lib") {
      "//components/services/storage/test_api",
      "//components/surface_embed/renderer",
      "//components/url_formatter",
@@ -50757,7 +50757,7 @@ index 2886dc0847..e6c59c12d9 100644
      "//components/variations/service",
      "//components/web_cache/renderer",
      "//content:content_resources",
-@@ -441,6 +452,7 @@ static_library("content_shell_lib") {
+@@ -443,6 +454,7 @@ static_library("content_shell_lib") {
        "//mojo/public/java/system:test_support",
        "//ui/android",
      ]
@@ -50765,7 +50765,7 @@ index 2886dc0847..e6c59c12d9 100644
    }
  
    if (shell_use_toolkit_views) {
-@@ -531,6 +543,8 @@ repack("pak") {
+@@ -529,6 +541,8 @@ repack("pak") {
  
    sources = [
      "$root_gen_dir/base/tracing/protos/tracing_proto_resources.pak",
@@ -50774,7 +50774,7 @@ index 2886dc0847..e6c59c12d9 100644
      "$root_gen_dir/components/ukm_resources.pak",
      "$root_gen_dir/content/browser/resources/media/media_internals_resources.pak",
      "$root_gen_dir/content/browser/webrtc/resources/webrtc_internals_resources.pak",
-@@ -562,6 +576,8 @@ repack("pak") {
+@@ -560,6 +574,8 @@ repack("pak") {
    deps = [
      ":resources",
      "//base/tracing/protos:chrome_track_event_resources",
@@ -51013,10 +51013,10 @@ index 0000000000..c7383bfcf6
 +
 +#endif  // CONTENT_SHELL_BROWSER_ADBLOCK_ADBLOCK_SHELL_CONTENT_BROWSER_CLIENT_H_
 diff --git a/content/shell/browser/shell.cc b/content/shell/browser/shell.cc
-index 5a3cb3c031..1ba628e6ba 100644
+index ba9160b330..9547c1442c 100644
 --- a/content/shell/browser/shell.cc
 +++ b/content/shell/browser/shell.cc
-@@ -22,6 +22,8 @@
+@@ -24,6 +24,8 @@
  #include "base/strings/string_util.h"
  #include "base/strings/utf_string_conversions.h"
  #include "build/build_config.h"
@@ -51025,7 +51025,7 @@ index 5a3cb3c031..1ba628e6ba 100644
  #include "components/custom_handlers/protocol_handler.h"
  #include "components/custom_handlers/protocol_handler_registry.h"
  #include "components/custom_handlers/simple_protocol_handler_registry_factory.h"
-@@ -42,6 +44,7 @@
+@@ -44,6 +46,7 @@
  #include "content/public/browser/web_contents.h"
  #include "content/public/common/content_switches.h"
  #include "content/shell/app/resource.h"
@@ -51033,9 +51033,9 @@ index 5a3cb3c031..1ba628e6ba 100644
  #include "content/shell/browser/shell_content_browser_client.h"
  #include "content/shell/browser/shell_devtools_frontend.h"
  #include "content/shell/browser/shell_javascript_dialog_manager.h"
-@@ -88,6 +91,12 @@ Shell::Shell(std::unique_ptr<WebContents> web_contents,
- 
-   windows_.push_back(this);
+@@ -107,6 +110,12 @@ Shell::Shell(std::unique_ptr<WebContents> web_contents,
+   }
+   g_windows->push_back(this);
  
 +  content::BrowserContext* browser_context =
 +      ShellContentBrowserClient::Get()->browser_context();
@@ -51043,9 +51043,9 @@ index 5a3cb3c031..1ba628e6ba 100644
 +  adblock::RegisterAdblockWebContentObserver<
 +      adblock::AdblockWebContentObserver>(web_contents_.get(), browser_context);
 +
-   if (shell_created_callback_)
-     std::move(shell_created_callback_).Run(this);
- }
+   if (g_shell_created_callback) {
+     base::OnceCallback<void(Shell*)> callback =
+         std::move(*g_shell_created_callback);
 diff --git a/content/shell/browser/shell_browser_context.h b/content/shell/browser/shell_browser_context.h
 index 596de14556..e0fc72ef2a 100644
 --- a/content/shell/browser/shell_browser_context.h
@@ -51079,7 +51079,7 @@ index 596de14556..e0fc72ef2a 100644
    // Performs initialization of the ShellBrowserContext while IO is still
    // allowed on the current thread.
 diff --git a/content/shell/browser/shell_browser_main_parts.cc b/content/shell/browser/shell_browser_main_parts.cc
-index 0fe48db0ea..d1c26db899 100644
+index 7fb8e85b05..2efa4dba38 100644
 --- a/content/shell/browser/shell_browser_main_parts.cc
 +++ b/content/shell/browser/shell_browser_main_parts.cc
 @@ -1,6 +1,10 @@
@@ -51101,7 +51101,7 @@ index 0fe48db0ea..d1c26db899 100644
  #include "components/performance_manager/embedder/graph_features.h"
  #include "components/performance_manager/embedder/performance_manager_lifetime.h"
  #include "content/public/browser/browser_thread.h"
-@@ -30,6 +35,7 @@
+@@ -29,6 +34,7 @@
  #include "content/public/common/result_codes.h"
  #include "content/public/common/url_constants.h"
  #include "content/shell/android/shell_descriptors.h"
@@ -51109,7 +51109,7 @@ index 0fe48db0ea..d1c26db899 100644
  #include "content/shell/browser/shell.h"
  #include "content/shell/browser/shell_browser_context.h"
  #include "content/shell/browser/shell_devtools_manager_delegate.h"
-@@ -138,7 +144,7 @@ int ShellBrowserMainParts::PreEarlyInitialization() {
+@@ -137,7 +143,7 @@ int ShellBrowserMainParts::PreEarlyInitialization() {
  }
  
  void ShellBrowserMainParts::InitializeBrowserContexts() {
@@ -51118,7 +51118,7 @@ index 0fe48db0ea..d1c26db899 100644
    set_off_the_record_browser_context(new ShellBrowserContext(true));
    // Persistent Origin Trials needs to be instantiated as soon as possible
    // during browser startup, to ensure data is available prior to the first
-@@ -187,6 +193,8 @@ int ShellBrowserMainParts::PreMainMessageLoopRun() {
+@@ -186,6 +192,8 @@ int ShellBrowserMainParts::PreMainMessageLoopRun() {
  #endif
  
    InitializeBrowserContexts();
@@ -51128,7 +51128,7 @@ index 0fe48db0ea..d1c26db899 100644
    net::NetModule::SetResourceProvider(PlatformResourceProvider);
    ShellDevToolsManagerDelegate::StartHttpHandler(browser_context_.get());
 diff --git a/extensions/browser/api/web_request/web_request_proxying_url_loader_factory.cc b/extensions/browser/api/web_request/web_request_proxying_url_loader_factory.cc
-index 6cc25cdcf9..38354e3de4 100644
+index 425e8cddc4..f38ebfadd3 100644
 --- a/extensions/browser/api/web_request/web_request_proxying_url_loader_factory.cc
 +++ b/extensions/browser/api/web_request/web_request_proxying_url_loader_factory.cc
 @@ -2,6 +2,10 @@
@@ -51142,7 +51142,7 @@ index 6cc25cdcf9..38354e3de4 100644
  #include "extensions/browser/api/web_request/web_request_proxying_url_loader_factory.h"
  
  #include <memory>
-@@ -514,7 +518,7 @@ void WebRequestProxyingURLLoaderFactory::InProgressRequest::OnReceiveRedirect(
+@@ -515,7 +519,7 @@ void WebRequestProxyingURLLoaderFactory::InProgressRequest::OnReceiveRedirect(
      AuthorizeBypassRedirectChecks();
    }
  
@@ -51201,7 +51201,7 @@ index 57e8674583..b8cc086d50 100644
    IPC_STRUCT_TRAITS_MEMBER(critical_ch_restart_time)
  IPC_STRUCT_TRAITS_END()
 diff --git a/third_party/blink/public/mojom/frame/frame.mojom b/third_party/blink/public/mojom/frame/frame.mojom
-index a5e66ee60e..40011b816e 100644
+index 5a4e16326f..caf569caac 100644
 --- a/third_party/blink/public/mojom/frame/frame.mojom
 +++ b/third_party/blink/public/mojom/frame/frame.mojom
 @@ -1,6 +1,10 @@
@@ -51215,7 +51215,7 @@ index a5e66ee60e..40011b816e 100644
  
  module blink.mojom;
  
-@@ -966,6 +970,10 @@ interface LocalFrame {
+@@ -989,6 +993,10 @@ interface LocalFrame {
    PluginActionAt(
        gfx.mojom.Point location, blink.mojom.PluginActionType action);
  
@@ -51227,7 +51227,7 @@ index a5e66ee60e..40011b816e 100644
    // this frame. |source_frame_token| identifies the frame that issued this
    // request. This message is sent when finding the next focusable element would
 diff --git a/third_party/blink/public/web/web_document.h b/third_party/blink/public/web/web_document.h
-index a730b9e53a..3c2e6e3656 100644
+index dfb05059d0..19af034921 100644
 --- a/third_party/blink/public/web/web_document.h
 +++ b/third_party/blink/public/web/web_document.h
 @@ -28,6 +28,10 @@
@@ -51257,7 +51257,7 @@ index a730b9e53a..3c2e6e3656 100644
    // InsertStyleSheet().
    void RemoveInsertedStyleSheet(const WebStyleSheetKey&,
 diff --git a/third_party/blink/renderer/core/dom/events/event_target.cc b/third_party/blink/renderer/core/dom/events/event_target.cc
-index 039df6e790..76198e320b 100644
+index 82a0130f7b..88c8d4d142 100644
 --- a/third_party/blink/renderer/core/dom/events/event_target.cc
 +++ b/third_party/blink/renderer/core/dom/events/event_target.cc
 @@ -29,6 +29,10 @@
@@ -51271,7 +51271,7 @@ index 039df6e790..76198e320b 100644
  #include "third_party/blink/renderer/core/dom/events/event_target.h"
  
  #include <memory>
-@@ -870,7 +874,10 @@ bool EventTarget::dispatchEventForBindings(Event* event,
+@@ -871,7 +875,10 @@ bool EventTarget::dispatchEventForBindings(Event* event,
    if (!GetExecutionContext())
      return false;
  
@@ -51284,7 +51284,7 @@ index 039df6e790..76198e320b 100644
    // Return whether the event was cancelled or not to JS not that it
    // might have actually been default handled; so check only against
 diff --git a/third_party/blink/renderer/core/exported/web_document.cc b/third_party/blink/renderer/core/exported/web_document.cc
-index ca42f2acc0..4092c8b9e0 100644
+index 088e68a775..5f34aae2c9 100644
 --- a/third_party/blink/renderer/core/exported/web_document.cc
 +++ b/third_party/blink/renderer/core/exported/web_document.cc
 @@ -301,6 +301,56 @@ WebStyleSheetKey WebDocument::InsertStyleSheet(
@@ -51345,7 +51345,7 @@ index ca42f2acc0..4092c8b9e0 100644
                                             WebCssOrigin origin) {
    Unwrap<Document>()->GetStyleEngine().RemoveInjectedSheet(key, origin);
 diff --git a/third_party/blink/renderer/core/frame/local_frame_mojo_handler.cc b/third_party/blink/renderer/core/frame/local_frame_mojo_handler.cc
-index e42771a344..bcbe7b9f52 100644
+index db8b41603b..3136a696bd 100644
 --- a/third_party/blink/renderer/core/frame/local_frame_mojo_handler.cc
 +++ b/third_party/blink/renderer/core/frame/local_frame_mojo_handler.cc
 @@ -1,6 +1,10 @@
@@ -51359,8 +51359,8 @@ index e42771a344..bcbe7b9f52 100644
  
  #include "third_party/blink/renderer/core/frame/local_frame_mojo_handler.h"
  
-@@ -369,6 +373,14 @@ LocalFrameMojoHandler::LocalFrameMojoHandler(blink::LocalFrame& frame)
-                     WrapWeakPersistent(this)));
+@@ -375,6 +379,14 @@ LocalFrameMojoHandler::LocalFrameMojoHandler(blink::LocalFrame& frame)
+       WrapWeakPersistent(this)));
  }
  
 +void LocalFrameMojoHandler::InsertAbpElemhideStylesheet(
@@ -51375,7 +51375,7 @@ index e42771a344..bcbe7b9f52 100644
    visitor->Trace(frame_);
    visitor->Trace(back_forward_cache_controller_host_remote_);
 diff --git a/third_party/blink/renderer/core/frame/local_frame_mojo_handler.h b/third_party/blink/renderer/core/frame/local_frame_mojo_handler.h
-index 807ce3edf0..4e0cbead4e 100644
+index 18004a3a14..f70763fd36 100644
 --- a/third_party/blink/renderer/core/frame/local_frame_mojo_handler.h
 +++ b/third_party/blink/renderer/core/frame/local_frame_mojo_handler.h
 @@ -1,6 +1,10 @@
@@ -51389,7 +51389,7 @@ index 807ce3edf0..4e0cbead4e 100644
  
  #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_LOCAL_FRAME_MOJO_HANDLER_H_
  #define THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_LOCAL_FRAME_MOJO_HANDLER_H_
-@@ -112,6 +116,7 @@ class LocalFrameMojoHandler
+@@ -118,6 +122,7 @@ class LocalFrameMojoHandler
    void AddMessageToConsole(mojom::blink::ConsoleMessageLevel level,
                             const String& message,
                             bool discard_duplicates) final;
@@ -51398,10 +51398,10 @@ index 807ce3edf0..4e0cbead4e 100644
    void CheckCompleted() final;
    void StopLoading() final;
 diff --git a/third_party/blink/renderer/core/html/html_element.cc b/third_party/blink/renderer/core/html/html_element.cc
-index 379c4609b4..4c27b7e6bc 100644
+index a1d9e72304..26b1745608 100644
 --- a/third_party/blink/renderer/core/html/html_element.cc
 +++ b/third_party/blink/renderer/core/html/html_element.cc
-@@ -3737,7 +3737,13 @@ void HTMLElement::setSpellcheck(bool enable) {
+@@ -3802,7 +3802,13 @@ void HTMLElement::setSpellcheck(bool enable) {
  }
  
  void HTMLElement::click() {
@@ -52072,7 +52072,7 @@ index 0000000000..904123d5ae
 +if __name__ == '__main__':
 +  main()
 diff --git a/tools/gritsettings/resource_ids.spec b/tools/gritsettings/resource_ids.spec
-index 29f242c880..64a32f5c86 100644
+index 062c67dc92..129c512eeb 100644
 --- a/tools/gritsettings/resource_ids.spec
 +++ b/tools/gritsettings/resource_ids.spec
 @@ -2,6 +2,10 @@
@@ -52086,7 +52086,7 @@ index 29f242c880..64a32f5c86 100644
  # This file is used to assign starting resource ids for resources and strings
  # used by Chromium.  This is done to ensure that resource ids are unique
  # across all the grd files.  If you are adding a new grd file, please add
-@@ -1411,6 +1415,14 @@
+@@ -1427,6 +1431,14 @@
    "components/user_scripts/browser/resources/browser_resources.grd": {
      "includes": [7625],
    },
@@ -52102,7 +52102,7 @@ index 29f242c880..64a32f5c86 100644
  
    # START ios/ section.
 diff --git a/tools/metrics/histograms/metadata/extensions/enums.xml b/tools/metrics/histograms/metadata/extensions/enums.xml
-index c3fd50e362..e7638c5888 100644
+index 786566d930..c2d34f8dcb 100644
 --- a/tools/metrics/histograms/metadata/extensions/enums.xml
 +++ b/tools/metrics/histograms/metadata/extensions/enums.xml
 @@ -2,6 +2,10 @@
@@ -52116,7 +52116,7 @@ index c3fd50e362..e7638c5888 100644
  -->
  
  <!--
-@@ -211,7 +215,7 @@ Called by update_extension_histograms.py.-->
+@@ -215,7 +219,7 @@ Called by update_extension_histograms.py.-->
    <int value="19" label="APP_WINDOW_ON_MAXIMIZED"/>
    <int value="20" label="APP_WINDOW_ON_MINIMIZED"/>
    <int value="21" label="APP_WINDOW_ON_RESTORED"/>
@@ -52125,7 +52125,7 @@ index c3fd50e362..e7638c5888 100644
    <int value="23" label="DELETED_AUDIO_MODEM_ON_TRANSMIT_FAIL"/>
    <int value="24" label="DELETED_AUDIO_ON_DEVICE_CHANGED"/>
    <int value="25" label="AUDIO_ON_DEVICES_CHANGED"/>
-@@ -3336,6 +3340,8 @@ Called by update_extension_permission.py.-->
+@@ -3348,6 +3352,8 @@ Called by update_extension_permission.py.-->
    <int value="273" label="kPublicSuffix"/>
    <int value="274" label="kEnterpriseWebrtc"/>
    <int value="275" label="kMimeTypesHandlerPdf"/>

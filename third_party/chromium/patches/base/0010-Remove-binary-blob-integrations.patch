@@ -30,7 +30,7 @@ FILE:Remove-binary-blob-integrations.patch
  .../notification_telemetry_service.cc                  |  1 +
  chrome/browser/ui/webui/chrome_web_ui_configs.cc       |  1 -
  chrome/browser/webid/BUILD.gn                          |  3 ---
- components/gcm_driver/gcm_client_impl.cc               |  4 ++++
+ components/gcm_driver/gcm_client_impl.cc               |  3 +++
  .../browser/push_messaging/push_messaging_manager.cc   |  2 +-
  content/test/BUILD.gn                                  |  4 ----
  device/BUILD.gn                                        |  3 ---
@@ -38,7 +38,7 @@ FILE:Remove-binary-blob-integrations.patch
  services/device/geolocation/BUILD.gn                   |  4 ----
  services/shape_detection/BUILD.gn                      |  2 --
  third_party/cardboard/BUILD.gn                         |  4 ----
- 12 files changed, 7 insertions(+), 34 deletions(-)
+ 12 files changed, 6 insertions(+), 34 deletions(-)
 
 diff --git a/chrome/browser/push_messaging/push_messaging_service_factory.cc b/chrome/browser/push_messaging/push_messaging_service_factory.cc
 index 337a07eb34..31be99dc96 100644
@@ -67,10 +67,10 @@ index 2afdfdb52d..5086b7e38d 100644
        &NotificationTelemetryService::OnNewNotificationServiceWorkerSubscription,
        base::Unretained(this)));
 diff --git a/chrome/browser/ui/webui/chrome_web_ui_configs.cc b/chrome/browser/ui/webui/chrome_web_ui_configs.cc
-index d79e9dfdb0..f3a1ecac47 100644
+index 4503ab6e34..8c1be60177 100644
 --- a/chrome/browser/ui/webui/chrome_web_ui_configs.cc
 +++ b/chrome/browser/ui/webui/chrome_web_ui_configs.cc
-@@ -296,7 +296,6 @@ void RegisterChromeWebUIConfigs() {
+@@ -297,7 +297,6 @@ void RegisterChromeWebUIConfigs() {
    map.AddWebUIConfig(std::make_unique<FlagsUIConfig>());
    map.AddWebUIConfig(std::make_unique<glic::GlicExperimentalOptInUIConfig>());
    map.AddWebUIConfig(std::make_unique<glic::GlicUIConfig>());
@@ -79,7 +79,7 @@ index d79e9dfdb0..f3a1ecac47 100644
        std::make_unique<
            history_clusters_internals::HistoryClustersInternalsUIConfig>());
 diff --git a/chrome/browser/webid/BUILD.gn b/chrome/browser/webid/BUILD.gn
-index 5fc09fb1d3..049e52aef1 100644
+index 13c5d45bc5..645dde955a 100644
 --- a/chrome/browser/webid/BUILD.gn
 +++ b/chrome/browser/webid/BUILD.gn
 @@ -19,8 +19,6 @@ if (is_android) {
@@ -100,10 +100,10 @@ index 5fc09fb1d3..049e52aef1 100644
        "//base:promise_java",
        "//content/public/android:content_java",
 diff --git a/components/gcm_driver/gcm_client_impl.cc b/components/gcm_driver/gcm_client_impl.cc
-index c7e37b01dc..55b39672e4 100644
+index 22e45ac293..a6e53f32fa 100644
 --- a/components/gcm_driver/gcm_client_impl.cc
 +++ b/components/gcm_driver/gcm_client_impl.cc
-@@ -332,6 +332,7 @@ void GCMClientImpl::StartGCM() {
+@@ -335,6 +335,7 @@ void GCMClientImpl::StartGCM() {
  
  void GCMClientImpl::InitializeMCSClient() {
    DCHECK(network_connection_tracker_);
@@ -111,30 +111,22 @@ index c7e37b01dc..55b39672e4 100644
    std::vector<GURL> endpoints;
    endpoints.push_back(gservices_settings_.GetMCSMainEndpoint());
    GURL fallback_endpoint = gservices_settings_.GetMCSFallbackEndpoint();
-@@ -500,6 +501,7 @@ void GCMClientImpl::AddHeartbeatInterval(const std::string& scope,
-                                          int interval_ms) {
-   DCHECK(io_task_runner_->RunsTasksInCurrentSequence());
-   DCHECK(mcs_client_);
-+  if ((true)) return;
-   mcs_client_->AddHeartbeatInterval(scope, interval_ms);
- }
- 
-@@ -511,6 +513,7 @@ void GCMClientImpl::RemoveHeartbeatInterval(const std::string& scope) {
+@@ -448,6 +449,7 @@ void GCMClientImpl::GetInstanceIDData(const std::string& app_id,
  
  void GCMClientImpl::StartCheckin() {
    DCHECK(io_task_runner_->RunsTasksInCurrentSequence());
 +  if ((true)) return;
  
    // Make sure no checkin is in progress.
-   if (checkin_request_)
-@@ -585,6 +588,7 @@ void GCMClientImpl::SetGServicesSettingsCallback(bool success) {
+   if (checkin_request_) {
+@@ -523,6 +525,7 @@ void GCMClientImpl::SetGServicesSettingsCallback(bool success) {
  
  void GCMClientImpl::SchedulePeriodicCheckin() {
    DCHECK(io_task_runner_->RunsTasksInCurrentSequence());
 +  if ((true)) return;
  
    // Make sure no checkin is in progress.
-   if (checkin_request_.get() || !device_checkin_info_.accounts_set()) {
+   if (checkin_request_.get()) {
 diff --git a/content/browser/push_messaging/push_messaging_manager.cc b/content/browser/push_messaging/push_messaging_manager.cc
 index 342ba19bf7..689dd8d19b 100644
 --- a/content/browser/push_messaging/push_messaging_manager.cc
@@ -149,10 +141,10 @@ index 342ba19bf7..689dd8d19b 100644
  
  }  // namespace content
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index 309d2cd928..8b8a53732d 100644
+index c26af3af07..e2389de02a 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3917,10 +3917,6 @@ if (is_android) {
+@@ -3931,10 +3931,6 @@ if (is_android) {
      testonly = true
      sources = content_java_sources_needing_jni
      deps = [
@@ -164,10 +156,10 @@ index 309d2cd928..8b8a53732d 100644
        "//content/public/android:content_java",
        "//third_party/jni_zero:jni_zero_java",
 diff --git a/device/BUILD.gn b/device/BUILD.gn
-index 2cdc91e243..527defc263 100644
+index 741410776e..a005f4d72b 100644
 --- a/device/BUILD.gn
 +++ b/device/BUILD.gn
-@@ -523,9 +523,6 @@ if (is_android) {
+@@ -524,9 +524,6 @@ if (is_android) {
        "vr/public/junit/src/org/chromium/device/vr/XrFeatureStatusTest.java",
      ]
      deps = [
@@ -178,10 +170,10 @@ index 2cdc91e243..527defc263 100644
        "//base:base_java_test_support",
        "//base:base_junit_test_support",
 diff --git a/services/BUILD.gn b/services/BUILD.gn
-index 589a30c732..4bae69db1f 100644
+index a0eaa7d938..98c514ec57 100644
 --- a/services/BUILD.gn
 +++ b/services/BUILD.gn
-@@ -201,12 +201,6 @@ if (is_android) {
+@@ -203,12 +203,6 @@ if (is_android) {
        "shape_detection/android/junit/src/org/chromium/shape_detection/BitmapUtilsTest.java",
      ]
      deps = [
@@ -194,7 +186,7 @@ index 589a30c732..4bae69db1f 100644
        "//base:base_java",
        "//base:base_java_test_support",
        "//base:base_junit_test_support",
-@@ -246,10 +240,6 @@ if (is_android) {
+@@ -251,10 +245,6 @@ if (is_android) {
        "shape_detection/android/javatests/src/org/chromium/shape_detection/TextDetectionImplTest.java",
      ]
      deps = [
@@ -206,10 +198,10 @@ index 589a30c732..4bae69db1f 100644
        "//base:base_java_test_support",
        "//mojo/public/java:base_java",
 diff --git a/services/device/geolocation/BUILD.gn b/services/device/geolocation/BUILD.gn
-index 44485d8841..7090bb8268 100644
+index 38fefe24f7..228ea8c1f5 100644
 --- a/services/device/geolocation/BUILD.gn
 +++ b/services/device/geolocation/BUILD.gn
-@@ -163,10 +163,6 @@ if (is_android) {
+@@ -161,10 +161,6 @@ if (is_android) {
  
      deps = [
        ":geolocation_jni_headers",
@@ -221,10 +213,10 @@ index 44485d8841..7090bb8268 100644
        "//build/android:build_java",
        "//components/location/android:location_java",
 diff --git a/services/shape_detection/BUILD.gn b/services/shape_detection/BUILD.gn
-index cbc2d1dc9c..e0b02621f3 100644
+index 772edcd981..52b07c2683 100644
 --- a/services/shape_detection/BUILD.gn
 +++ b/services/shape_detection/BUILD.gn
-@@ -129,8 +129,6 @@ if (is_android) {
+@@ -127,8 +127,6 @@ if (is_android) {
      ]
  
      deps = [

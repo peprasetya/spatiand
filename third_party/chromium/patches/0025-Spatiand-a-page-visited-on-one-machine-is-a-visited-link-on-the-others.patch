@@ -313,10 +313,10 @@ index 825ff9cb2c..9d76dcccfb 100644
    base::OneShotTimer save_timer_;
    std::optional<Visit> last_;
 diff --git a/components/history/core/browser/history_service.cc b/components/history/core/browser/history_service.cc
-index e161d4a2a8..7f51e50558 100644
+index 63ebe1d825..d1eeadacf8 100644
 --- a/components/history/core/browser/history_service.cc
 +++ b/components/history/core/browser/history_service.cc
-@@ -720,6 +720,20 @@ void HistoryService::AddPage(HistoryAddPageArgs add_page_args) {
+@@ -723,6 +723,20 @@ void HistoryService::AddPage(HistoryAddPageArgs add_page_args) {
                                add_page_args));
  }
  
@@ -338,10 +338,10 @@ index e161d4a2a8..7f51e50558 100644
      const HistoryAddPageArgs& args) {
    // Ensure that we can communicate to our in-memory hashtable.
 diff --git a/components/history/core/browser/history_service.h b/components/history/core/browser/history_service.h
-index 048e106d21..cc70fe0a4d 100644
+index a20d070718..cb73b7ee45 100644
 --- a/components/history/core/browser/history_service.h
 +++ b/components/history/core/browser/history_service.h
-@@ -221,6 +221,14 @@ class HistoryService : public KeyedService,
+@@ -222,6 +222,14 @@ class HistoryService : public KeyedService,
    // history db (it never gets cleaned).
    void AddPageNoVisitForBookmark(const GURL& url, const std::u16string& title);
  

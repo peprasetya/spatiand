@@ -7,17 +7,17 @@ License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
 FILE:Disable-references-to-fonts.googleapis.com.patch
 ---
  .../side_panel/read_anything/app/read_anything_toolbar.ts     | 4 +---
- .../content/browser/dom_distiller_viewer_source.cc            | 2 +-
- components/dom_distiller/core/html/dom_distiller_viewer.html  | 4 ----
- components/dom_distiller/core/html/preview.html               | 2 +-
+ .../content/browser/web_distiller_viewer_source.cc            | 2 +-
+ components/web_distiller/core/html/preview.html               | 2 +-
+ components/web_distiller/core/html/web_distiller_viewer.html  | 4 ----
  .../crashpad/crashpad/doc/support/crashpad_doxygen.css        | 3 +--
  5 files changed, 4 insertions(+), 11 deletions(-)
 
 diff --git a/chrome/browser/resources/side_panel/read_anything/app/read_anything_toolbar.ts b/chrome/browser/resources/side_panel/read_anything/app/read_anything_toolbar.ts
-index 4d9f139eaa..90d9173923 100644
+index 3abf47b38a..2ba9461887 100644
 --- a/chrome/browser/resources/side_panel/read_anything/app/read_anything_toolbar.ts
 +++ b/chrome/browser/resources/side_panel/read_anything/app/read_anything_toolbar.ts
-@@ -320,9 +320,7 @@ export class ReadAnythingToolbarElement extends ReadAnythingToolbarElementBase {
+@@ -295,9 +295,7 @@ export class ReadAnythingToolbarElement extends ReadAnythingToolbarElementBase {
      const link = document.createElement('link');
      link.rel = 'preload';
      link.as = 'style';
@@ -28,23 +28,36 @@ index 4d9f139eaa..90d9173923 100644
  
      link.addEventListener('load', () => {
        link.media = 'all';
-diff --git a/components/dom_distiller/content/browser/dom_distiller_viewer_source.cc b/components/dom_distiller/content/browser/dom_distiller_viewer_source.cc
-index dc57c5c218..3cfa5d612b 100644
---- a/components/dom_distiller/content/browser/dom_distiller_viewer_source.cc
-+++ b/components/dom_distiller/content/browser/dom_distiller_viewer_source.cc
-@@ -308,7 +308,7 @@ bool DomDistillerViewerSource::ShouldServiceRequest(
- std::string DomDistillerViewerSource::GetContentSecurityPolicy(
-     network::mojom::CSPDirectiveName directive) {
-   if (directive == network::mojom::CSPDirectiveName::StyleSrc) {
--    return "style-src 'self' https://fonts.googleapis.com;";
-+    return "style-src 'self';";
-   } else if (directive == network::mojom::CSPDirectiveName::ChildSrc) {
-     return "child-src *;";
-   } else if (directive ==
-diff --git a/components/dom_distiller/core/html/dom_distiller_viewer.html b/components/dom_distiller/core/html/dom_distiller_viewer.html
+diff --git a/components/web_distiller/content/browser/web_distiller_viewer_source.cc b/components/web_distiller/content/browser/web_distiller_viewer_source.cc
+index 827d98a215..fc888d6c6c 100644
+--- a/components/web_distiller/content/browser/web_distiller_viewer_source.cc
++++ b/components/web_distiller/content/browser/web_distiller_viewer_source.cc
+@@ -329,7 +329,7 @@ std::string WebDistillerViewerSource::GetContentSecurityPolicy(
+     case network::mojom::CSPDirectiveName::BaseURI:
+       return "base-uri 'none';";
+     case network::mojom::CSPDirectiveName::StyleSrc:
+-      return "style-src 'self' https://fonts.googleapis.com;";
++      return "style-src 'self';";
+     case network::mojom::CSPDirectiveName::ChildSrc:
+       return "child-src *;";
+     case network::mojom::CSPDirectiveName::RequireTrustedTypesFor:
+diff --git a/components/web_distiller/core/html/preview.html b/components/web_distiller/core/html/preview.html
+index 3afcfcf9d5..493d1346b1 100644
+--- a/components/web_distiller/core/html/preview.html
++++ b/components/web_distiller/core/html/preview.html
+@@ -11,7 +11,7 @@ found in the LICENSE file.
+   <meta name="theme-color" id="theme-color">
+   <title>Title goes here and it could be kind of lengthy - Publisher name</title>
+   <link href="../css/distilledpage.css" rel="stylesheet" type="text/css">
+-  <link href='https://fonts.googleapis.com/css?family=Roboto' rel='stylesheet' type='text/css'>
++  <link href='chrome://resources/css/roboto.css' rel='stylesheet' type='text/css'>
+   <style>
+     .english :lang(th) {display: none}
+     .english :lang(zh) {display: none}
+diff --git a/components/web_distiller/core/html/web_distiller_viewer.html b/components/web_distiller/core/html/web_distiller_viewer.html
 index 7b0526533e..6a4bde9f09 100644
---- a/components/dom_distiller/core/html/dom_distiller_viewer.html
-+++ b/components/dom_distiller/core/html/dom_distiller_viewer.html
+--- a/components/web_distiller/core/html/web_distiller_viewer.html
++++ b/components/web_distiller/core/html/web_distiller_viewer.html
 @@ -17,14 +17,10 @@ found in the LICENSE file.
    <!-- Placeholder for CSP. -->
    $1
@@ -60,19 +73,6 @@ index 7b0526533e..6a4bde9f09 100644
    <!-- Placeholder for CSS. -->
    $2
  </head>
-diff --git a/components/dom_distiller/core/html/preview.html b/components/dom_distiller/core/html/preview.html
-index 0b7dc14239..f620f0157d 100644
---- a/components/dom_distiller/core/html/preview.html
-+++ b/components/dom_distiller/core/html/preview.html
-@@ -11,7 +11,7 @@ found in the LICENSE file.
-   <meta name="theme-color" id="theme-color">
-   <title>Title goes here and it could be kind of lengthy - Publisher name</title>
-   <link href="../css/distilledpage.css" rel="stylesheet" type="text/css">
--  <link href='https://fonts.googleapis.com/css?family=Roboto' rel='stylesheet' type='text/css'>
-+  <link href='chrome://resources/css/roboto.css' rel='stylesheet' type='text/css'>
-   <style>
-     .english :lang(th) {display: none}
-     .english :lang(zh) {display: none}
 diff --git a/third_party/crashpad/crashpad/doc/support/crashpad_doxygen.css b/third_party/crashpad/crashpad/doc/support/crashpad_doxygen.css
 index 13ce3854ca..b6a8e209ea 100644
 --- a/third_party/crashpad/crashpad/doc/support/crashpad_doxygen.css

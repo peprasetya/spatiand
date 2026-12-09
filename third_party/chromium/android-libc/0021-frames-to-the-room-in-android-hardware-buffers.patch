@@ -15,13 +15,21 @@ millisecond without holding the thread. Frames in flight keep their places throu
 the queue was read past its end. Where the room offers no such modifier, frames are read back as
 before.
 ---
- content/gpu/gpu_main.cc                       |  28 ++
- .../gpu/gl_surface_egl_readback_wayland.cc    | 296 ++++++++++++++++++
- .../gpu/gl_surface_egl_readback_wayland.h     |  48 +++
- 3 files changed, 372 insertions(+)
+ content/gpu/gpu_main.cc                            |   28 ++
+ .../wayland/gpu/gl_surface_egl_readback_wayland.cc |  300 ++++++++++++++++++++
+ .../wayland/gpu/gl_surface_egl_readback_wayland.h  |   48 +++
+ .../AHardwareBufferImageSiblingVkSpatiand.cpp      |  305 ++++++++++++++++++++
+ .../linux/AHardwareBufferImageSiblingVkSpatiand.h  |   66 ++++
+ .../renderer/vulkan/linux/DisplayVkLinux.cpp       |   27 ++
+ .../renderer/vulkan/linux/DisplayVkLinux.h         |    8 +
+ .../src/libANGLE/renderer/vulkan/vk_renderer.cpp   |   14 +
+ .../libANGLE/renderer/vulkan/vulkan_backend.gni    |    2 
+ 9 files changed, 798 insertions(+)
+ create mode 100644 third_party/angle/src/libANGLE/renderer/vulkan/linux/AHardwareBufferImageSiblingVkSpatiand.cpp
+ create mode 100644 third_party/angle/src/libANGLE/renderer/vulkan/linux/AHardwareBufferImageSiblingVkSpatiand.h
 
 diff --git a/content/gpu/gpu_main.cc b/content/gpu/gpu_main.cc
-index 076e23b480..bf5b6529e2 100644
+index 592e2af1f6..a10ee4c1b3 100644
 --- a/content/gpu/gpu_main.cc
 +++ b/content/gpu/gpu_main.cc
 @@ -2,6 +2,9 @@
@@ -34,7 +42,7 @@ index 076e23b480..bf5b6529e2 100644
  #include <dlfcn.h>
  #include <fcntl.h>
  #include <stddef.h>
-@@ -219,6 +222,31 @@ class ContentSandboxHelper : public gpu::GpuSandboxHelper {
+@@ -230,6 +233,31 @@ class ContentSandboxHelper : public gpu::GpuSandboxHelper {
          }
        }
      }
@@ -67,10 +75,10 @@ index 076e23b480..bf5b6529e2 100644
    }
  
 diff --git a/ui/ozone/platform/wayland/gpu/gl_surface_egl_readback_wayland.cc b/ui/ozone/platform/wayland/gpu/gl_surface_egl_readback_wayland.cc
-index 5543b82869..28bedcffca 100644
+index edcd14409e..85785b6429 100644
 --- a/ui/ozone/platform/wayland/gpu/gl_surface_egl_readback_wayland.cc
 +++ b/ui/ozone/platform/wayland/gpu/gl_surface_egl_readback_wayland.cc
-@@ -9,6 +9,25 @@
+@@ -11,6 +11,25 @@
  #include "base/numerics/checked_math.h"
  #include "ui/ozone/platform/wayland/gpu/wayland_buffer_manager_gpu.h"
  
@@ -96,7 +104,7 @@ index 5543b82869..28bedcffca 100644
  namespace ui {
  
  namespace {
-@@ -17,6 +36,48 @@ constexpr size_t kMaxBuffers = 2;
+@@ -19,6 +38,48 @@ constexpr size_t kMaxBuffers = 2;
  
  constexpr size_t kBytesPerPixelBGRA = 4;
  
@@ -145,7 +153,7 @@ index 5543b82869..28bedcffca 100644
  }  // namespace
  
  GLSurfaceEglReadbackWayland::PixelBuffer::PixelBuffer(
-@@ -49,11 +110,19 @@ bool GLSurfaceEglReadbackWayland::Resize(const gfx::Size& size,
+@@ -51,11 +112,19 @@ bool GLSurfaceEglReadbackWayland::Resize(const gfx::Size& size,
                                           bool has_alpha) {
    DestroyBuffers();
    surface_scale_factor_ = scale_factor;
@@ -165,7 +173,7 @@ index 5543b82869..28bedcffca 100644
    for (size_t i = 0; i < kMaxBuffers; ++i) {
      base::CheckedNumeric<size_t> checked_length(size.width());
      checked_length *= size.height();
-@@ -113,7 +182,19 @@ void GLSurfaceEglReadbackWayland::SwapBuffersAsync(
+@@ -115,7 +184,19 @@ void GLSurfaceEglReadbackWayland::SwapBuffersAsync(
    auto* next_buffer = in_flight_pixel_buffers_.back().get();
    available_buffers_.erase(available_buffers_.begin());
  
@@ -185,8 +193,8 @@ index 5543b82869..28bedcffca 100644
  
    const auto bounds = gfx::Rect(GetSize());
    constexpr bool enable_blend_for_shadow = true;
-@@ -141,6 +222,11 @@ void GLSurfaceEglReadbackWayland::OnSubmission(
-   DCHECK(release_fence.is_null());
+@@ -143,6 +224,11 @@ void GLSurfaceEglReadbackWayland::OnSubmission(
+   CHECK(release_fence.is_null(), base::NotFatalUntil::M163);
    --pending_frames_;
  
 +#if defined(__TERMUX__)
@@ -197,7 +205,7 @@ index 5543b82869..28bedcffca 100644
    if (in_flight_pixel_buffers_.front()) {
      if (displayed_buffer_)
        available_buffers_.push_back(std::move(displayed_buffer_));
-@@ -165,17 +251,227 @@ void GLSurfaceEglReadbackWayland::OnPresentation(
+@@ -168,17 +254,231 @@ void GLSurfaceEglReadbackWayland::OnPresentation(
  }
  
  void GLSurfaceEglReadbackWayland::DestroyBuffers() {
@@ -303,8 +311,12 @@ index 5543b82869..28bedcffca 100644
 +      base::ScopedFD writer(sockets[1]);
 +      ok = calls.send(buffer->hardware_buffer_, writer.get()) == 0;
 +      if (ok) {
++        // One file, the socket, for the buffer's one plane (159: a file a
++        // plane).
++        std::vector<base::ScopedFD> readers;
++        readers.push_back(std::move(reader));
 +        buffer_manager_->CreateDmabufBasedBuffer(
-+            std::move(reader), size, {description.stride * 4}, {0},
++            std::move(readers), size, {description.stride * 4}, {0},
 +            {kSpatiandHardwareBufferModifier}, DRM_FORMAT_ABGR8888, 1,
 +            gfx::ColorSpace::CreateSRGB(), gfx::HDRMetadata(),
 +            buffer->buffer_id_);
@@ -504,12 +516,6 @@ index 9198a18d6b..20f866afa7 100644
    // Widget of the window that this readback writes pixels to.
    const gfx::AcceleratedWidget widget_;
  
--- 
-2.53.0
-
-
-ANGLE, a repository of its own (applied with patch -p1 from src):
-
 diff --git a/third_party/angle/src/libANGLE/renderer/vulkan/linux/AHardwareBufferImageSiblingVkSpatiand.cpp b/third_party/angle/src/libANGLE/renderer/vulkan/linux/AHardwareBufferImageSiblingVkSpatiand.cpp
 new file mode 100644
 index 0000000..db4443e
@@ -963,10 +969,10 @@ index b83a57a..6b5d288 100644
      egl::Error queryDmaBufFormats(EGLint maxFormats, EGLint *formats, EGLint *numFormats) override;
      egl::Error queryDmaBufModifiers(EGLint format,
 diff --git a/third_party/angle/src/libANGLE/renderer/vulkan/vk_renderer.cpp b/third_party/angle/src/libANGLE/renderer/vulkan/vk_renderer.cpp
-index f0ee39b..7014639 100644
+index 3db6617..7873d24 100644
 --- a/third_party/angle/src/libANGLE/renderer/vulkan/vk_renderer.cpp
 +++ b/third_party/angle/src/libANGLE/renderer/vulkan/vk_renderer.cpp
-@@ -3931,6 +3931,14 @@ void Renderer::enableDeviceExtensionsNotPromoted(const vk::ExtensionNameList &de
+@@ -4110,6 +4110,14 @@ void Renderer::enableDeviceExtensionsNotPromoted(const vk::ExtensionNameList &de
          mEnabledDeviceExtensions.push_back(
              VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME);
      }
@@ -981,7 +987,7 @@ index f0ee39b..7014639 100644
  #else
      ASSERT(!mFeatures.supportsAndroidHardwareBuffer.enabled);
  #endif
-@@ -5714,6 +5722,12 @@ void Renderer::initFeatures(const vk::ExtensionNameList &deviceExtensionNames,
+@@ -5968,6 +5976,12 @@ void Renderer::initFeatures(const vk::ExtensionNameList &deviceExtensionNames,
              ExtensionFound(VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME,
                             deviceExtensionNames) &&
              ExtensionFound(VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME, deviceExtensionNames));

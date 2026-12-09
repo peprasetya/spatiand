@@ -50,10 +50,10 @@ FILE:Add-a-proxy-configuration-page.patch
  create mode 100644 chrome/browser/ui/webui/proxy_config_ui.h
 
 diff --git a/chrome/browser/autocomplete/chrome_autocomplete_provider_client.cc b/chrome/browser/autocomplete/chrome_autocomplete_provider_client.cc
-index 7d08aa18e0..8bea10bec0 100644
+index 5769301a9d..70ccb4ede8 100644
 --- a/chrome/browser/autocomplete/chrome_autocomplete_provider_client.cc
 +++ b/chrome/browser/autocomplete/chrome_autocomplete_provider_client.cc
-@@ -467,6 +467,7 @@ ChromeAutocompleteProviderClient::GetBuiltinsToProvideAsUserTypes() {
+@@ -462,6 +462,7 @@ ChromeAutocompleteProviderClient::GetBuiltinsToProvideAsUserTypes() {
    builtins_to_provide.push_back(chrome::kChromeUISettingsURL16);
  #endif
    builtins_to_provide.push_back(chrome::kChromeUIVersionURL16);
@@ -62,10 +62,10 @@ index 7d08aa18e0..8bea10bec0 100644
  }
  
 diff --git a/chrome/browser/browser_resources.grd b/chrome/browser/browser_resources.grd
-index e8b4901c99..d066c6b53e 100644
+index 0833916cfc..43b27c4c3f 100644
 --- a/chrome/browser/browser_resources.grd
 +++ b/chrome/browser/browser_resources.grd
-@@ -200,6 +200,9 @@
+@@ -199,6 +199,9 @@
        <if expr="_google_chrome">
          <include name="IDR_PREF_HASH_SEED_BIN" file="resources\settings\internal\pref_hash_seed.bin" type="BINDATA" />
        </if>
@@ -152,10 +152,10 @@ index fdbe644f25..a0c27ac3ab 100644
    // should be used for the system request context and the signin screen
    // (ChromeOS only).
 diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browser_prefs.cc
-index 8415d1e248..b08c53e79e 100644
+index 56dfb597a6..ce3c571b09 100644
 --- a/chrome/browser/prefs/browser_prefs.cc
 +++ b/chrome/browser/prefs/browser_prefs.cc
-@@ -52,6 +52,7 @@
+@@ -55,6 +55,7 @@
  #include "chrome/browser/metrics/tab_stats/tab_stats_tracker.h"
  #include "chrome/browser/net/net_error_tab_helper.h"
  #include "chrome/browser/net/profile_network_context_service.h"
@@ -163,7 +163,7 @@ index 8415d1e248..b08c53e79e 100644
  #include "chrome/browser/net/system_network_context_manager.h"
  #include "chrome/browser/new_tab_page/prefs/ntp_pref_names.h"
  #include "chrome/browser/notifications/notification_display_service_impl.h"
-@@ -1712,6 +1713,7 @@ void RegisterLocalState(PrefRegistrySimple* registry) {
+@@ -1834,6 +1835,7 @@ void RegisterLocalState(PrefRegistrySimple* registry) {
    ProfileAttributesEntry::RegisterLocalStatePrefs(registry);
    ProfileAttributesStorage::RegisterPrefs(registry);
    ProfileNetworkContextService::RegisterLocalStatePrefs(registry);
@@ -172,10 +172,10 @@ index 8415d1e248..b08c53e79e 100644
    feature_engagement::RegisterLocalStatePrefs(registry);
  #if BUILDFLAG(IS_ANDROID)
 diff --git a/chrome/browser/prefs/chrome_command_line_pref_store.cc b/chrome/browser/prefs/chrome_command_line_pref_store.cc
-index 3e93688a11..09bf06afe7 100644
+index bfd643e228..99235de5ba 100644
 --- a/chrome/browser/prefs/chrome_command_line_pref_store.cc
 +++ b/chrome/browser/prefs/chrome_command_line_pref_store.cc
-@@ -162,7 +162,7 @@ void ChromeCommandLinePrefStore::ApplyProxyMode() {
+@@ -163,7 +163,7 @@ void ChromeCommandLinePrefStore::ApplyProxyMode() {
          command_line()->GetSwitchValueASCII(switches::kProxyBypassList);
      SetValue(proxy_config::prefs::kProxy,
               base::Value(ProxyConfigDictionary::CreateFixedServers(
@@ -619,10 +619,10 @@ index 0000000000..280e2b9c41
 +  return ProxyConfigView;
 +})();
 diff --git a/chrome/browser/ui/webui/BUILD.gn b/chrome/browser/ui/webui/BUILD.gn
-index d591f47324..bf0841912c 100644
+index c56b156d64..b8121bd235 100644
 --- a/chrome/browser/ui/webui/BUILD.gn
 +++ b/chrome/browser/ui/webui/BUILD.gn
-@@ -38,6 +38,8 @@ source_set("configs") {
+@@ -39,6 +39,8 @@ source_set("configs") {
    sources = [
      "chrome_untrusted_web_ui_configs.cc",
      "chrome_web_ui_configs.cc",
@@ -632,7 +632,7 @@ index d591f47324..bf0841912c 100644
  
    deps = [
 diff --git a/chrome/browser/ui/webui/chrome_web_ui_configs.cc b/chrome/browser/ui/webui/chrome_web_ui_configs.cc
-index f3a1ecac47..addffcc5cc 100644
+index 8c1be60177..c1d5a2c443 100644
 --- a/chrome/browser/ui/webui/chrome_web_ui_configs.cc
 +++ b/chrome/browser/ui/webui/chrome_web_ui_configs.cc
 @@ -49,6 +49,7 @@
@@ -643,7 +643,7 @@ index f3a1ecac47..addffcc5cc 100644
  #include "chrome/browser/ui/webui/regional_capabilities_internals/regional_capabilities_internals_ui.h"
  #include "chrome/browser/ui/webui/saved_tab_groups_unsupported/saved_tab_groups_unsupported_ui.h"
  #include "chrome/browser/ui/webui/segmentation_internals/segmentation_internals_ui.h"
-@@ -510,6 +511,8 @@ void RegisterChromeWebUIConfigs() {
+@@ -512,6 +513,8 @@ void RegisterChromeWebUIConfigs() {
    map.AddWebUIConfig(std::make_unique<SigninEmailConfirmationUIConfig>());
  #endif  //  !BUILDFLAG(IS_CHROMEOS) && !BUILDFLAG(IS_ANDROID)
  
@@ -1099,10 +1099,10 @@ index 0000000000..249bdb4398
 +
 +#endif  // CHROME_BROWSER_UI_WEBUI_PROXY_CONFIG_UI_H_
 diff --git a/chrome/common/webui_url_constants.cc b/chrome/common/webui_url_constants.cc
-index bb97c63d19..5dc6e21676 100644
+index 9a196abd0a..08c9e8aa5f 100644
 --- a/chrome/common/webui_url_constants.cc
 +++ b/chrome/common/webui_url_constants.cc
-@@ -119,6 +119,7 @@ bool IsSystemWebUIHost(std::string_view host) {
+@@ -82,6 +82,7 @@ static_assert(std::string_view(kSyncSetupSubPage) ==
  // Add hosts here to be suggested by BuiltinProvider.
  base::span<const base::cstring_view> ChromeURLHosts() {
    static constexpr auto kChromeURLHosts = std::to_array<base::cstring_view>({
@@ -1111,10 +1111,10 @@ index bb97c63d19..5dc6e21676 100644
        kChromeUIAccessibilityHost,
        kChromeUIActorInternalsHost,
 diff --git a/chrome/common/webui_url_constants.h b/chrome/common/webui_url_constants.h
-index 066f46dbe1..a9e05aa180 100644
+index 0ef7979f77..8df95fe93a 100644
 --- a/chrome/common/webui_url_constants.h
 +++ b/chrome/common/webui_url_constants.h
-@@ -223,6 +223,8 @@ inline constexpr char kChromeUINetInternalsHost[] = "net-internals";
+@@ -225,6 +225,8 @@ inline constexpr char kChromeUINetInternalsHost[] = "net-internals";
  inline constexpr char kChromeUINetInternalsURL[] = "chrome://net-internals/";
  inline constexpr char kChromeUINewTabHost[] = "newtab";
  inline constexpr char kChromeUINewTabFooterHost[] = "newtab-footer";
@@ -1124,19 +1124,19 @@ index 066f46dbe1..a9e05aa180 100644
  inline constexpr char kChromeUINewTabPageThirdPartyHost[] =
      "new-tab-page-third-party";
 diff --git a/components/proxy_config/pref_proxy_config_tracker_impl.cc b/components/proxy_config/pref_proxy_config_tracker_impl.cc
-index 3010c3ee22..e18223c77e 100644
+index 59cbdc1f35..748acdbac0 100644
 --- a/components/proxy_config/pref_proxy_config_tracker_impl.cc
 +++ b/components/proxy_config/pref_proxy_config_tracker_impl.cc
-@@ -585,7 +585,7 @@ PrefProxyConfigTrackerImpl::GetEffectiveProxyConfig(
+@@ -608,7 +608,7 @@ PrefProxyConfigTrackerImpl::GetEffectiveProxyConfig(
  // static
  void PrefProxyConfigTrackerImpl::RegisterPrefs(PrefRegistrySimple* registry) {
    registry->RegisterDictionaryPref(proxy_config::prefs::kProxy,
 -                                   ProxyConfigDictionary::CreateSystem());
 +                                   ProxyConfigDictionary::CreateDirect());
    registry->RegisterListPref(proxy_config::prefs::kProxyOverrideRules);
- #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
-   registry->RegisterIntegerPref(
-@@ -599,7 +599,7 @@ void PrefProxyConfigTrackerImpl::RegisterPrefs(PrefRegistrySimple* registry) {
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || \
+     BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
+@@ -628,7 +628,7 @@ void PrefProxyConfigTrackerImpl::RegisterPrefs(PrefRegistrySimple* registry) {
  void PrefProxyConfigTrackerImpl::RegisterProfilePrefs(
      PrefRegistrySimple* registry) {
    registry->RegisterDictionaryPref(proxy_config::prefs::kProxy,
@@ -1144,8 +1144,8 @@ index 3010c3ee22..e18223c77e 100644
 +                                   ProxyConfigDictionary::CreateDirect());
    registry->RegisterBooleanPref(proxy_config::prefs::kUseSharedProxies, false);
    registry->RegisterListPref(proxy_config::prefs::kProxyOverrideRules);
- #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
-@@ -801,6 +801,7 @@ bool PrefProxyConfigTrackerImpl::PrefConfigToNetConfig(
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || \
+@@ -846,6 +846,7 @@ bool PrefProxyConfigTrackerImpl::PrefConfigToNetConfig(
        if (proxy_dict.GetBypassList(&proxy_bypass)) {
          proxy_config.proxy_rules().bypass_rules.ParseFromString(proxy_bypass);
        }
@@ -1309,10 +1309,10 @@ index bc05476213..ea5c718876 100644
      case ProxyPrefs::MODE_SYSTEM:
        return ProxyConfigDictionary::CreateSystem();
 diff --git a/net/features.gni b/net/features.gni
-index 3dd88c66dd..87e4307828 100644
+index e8c37c901d..4e3cd2d764 100644
 --- a/net/features.gni
 +++ b/net/features.gni
-@@ -78,7 +78,7 @@ declare_args() {
+@@ -75,7 +75,7 @@ declare_args() {
    # Bracketed URIs parsing is only available for debug builds.
    # TODO(crbug.com/365771838): Ensure tests are updated if needed if this
    # feature is changed at all.

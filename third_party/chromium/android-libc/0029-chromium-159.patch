@@ -1,0 +1,23 @@
+What Chromium 159 changed that Android's libc cannot build as it is: page_state_serialization.cc
+checks its referenced files with a pointer to std::optional<std::u16string>::has_value as the
+predicate of std::ranges::all_of; in the NDK's libc++ has_value is a member of a base class of
+optional's, and such a pointer is no predicate over optionals. A lambda asks each one instead.
+
+diff --git a/third_party/blink/common/page_state/page_state_serialization.cc b/third_party/blink/common/page_state/page_state_serialization.cc
+index 383feae7a0..a4c32468f9 100644
+--- a/third_party/blink/common/page_state/page_state_serialization.cc
++++ b/third_party/blink/common/page_state/page_state_serialization.cc
+@@ -928,8 +928,12 @@ void WriteMojoPageState(const ExplodedPageState& state, SerializeObject* obj) {
+   // `HistoryItem::GetReferencedFilePathsForSerialization`) only insert non-null
+   // file paths, and this code has historically unwrapped each element with
+   // `.value()`.
++  // Spatiand, Android's libc: the NDK's libc++ has has_value in a base class
++  // of optional's, and a pointer to it is no predicate over optionals.
+   CHECK(std::ranges::all_of(state.referenced_files,
+-                            &std::optional<std::u16string>::has_value));
++                            [](const std::optional<std::u16string>& file) {
++                              return file.has_value();
++                            }));
+   page->referenced_files = base::ToVector(state.referenced_files);
+   page->top = WriteMojoFrameState(state.top);
+ 
