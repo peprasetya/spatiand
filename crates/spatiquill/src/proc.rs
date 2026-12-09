@@ -136,8 +136,11 @@ pub fn describe(master: i32, shell: i32) -> String {
     // The shell is in front: where it is. Its own folder, which `login` does not share.
     let folder = folder_of(front).or_else(|| folder_of(shell));
     let Some(folder) = folder else { return name };
+    // The home as the kernel names a folder, with no link in it: on a Mac a home under /var is
+    // /private/var to the kernel, and was named by its last part instead of `~`.
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    if home.as_deref() == Some(folder.as_path()) {
+    let real = home.as_deref().and_then(|h| std::fs::canonicalize(h).ok());
+    if home.as_deref() == Some(folder.as_path()) || real.as_deref() == Some(folder.as_path()) {
         return "~".to_string();
     }
     folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| folder.display().to_string())

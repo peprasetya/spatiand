@@ -179,7 +179,8 @@ const LONG: Duration = Duration::from_secs(10);
 #[test]
 fn a_tab_runs_what_is_typed_and_says_where_it_is_when_that_changes() {
     let mut tab = Tab::start("where", "/bin/sh", &[]);
-    let home = tab.home.display().to_string();
+    // As the kernel names it (a Mac's temporary folder is under /var, which is /private/var).
+    let home = tab.home.canonicalize().unwrap().display().to_string();
     // At its first prompt: named by its folder, home, with the names in it.
     assert!(tab.hear(LONG, |t| t.title() == "~" && t.folder.is_some()), "{:?} {:?}", tab.titles, tab.screen);
     assert_eq!(tab.folder, Some((home.clone(), vec!["notes.txt".to_string(), "sub".to_string()])));
@@ -275,14 +276,16 @@ fn a_panic_in_the_emulators_thread_ends_the_tab() {
 
 /// A paste with a Control-C in it, into a shell that brackets pastes: nothing of it runs. (The
 /// terminal's driver made an interrupt of the Control-C, the shell's line editor left the paste,
-/// and the line after it was run.)
+/// and the line after it was run.) A Mac's /bin/bash is 3.2, which brackets no paste: there
+/// zsh, the Mac's own shell, which does.
 #[test]
 fn a_pasted_control_c_runs_nothing() {
-    if !Path::new("/bin/bash").exists() {
+    let shell = if cfg!(target_os = "macos") { "/bin/zsh" } else { "/bin/bash" };
+    if !Path::new(shell).exists() {
         return;
     }
-    let mut tab = Tab::start("paste", "/bin/bash", &[]);
-    assert!(tab.hear(LONG, |t| t.shows("$")), "{:?}", tab.screen);
+    let mut tab = Tab::start("paste", shell, &[]);
+    assert!(tab.hear(LONG, |t| t.title() == "~"), "{:?} {:?}", tab.titles, tab.screen);
     tab.hear(Duration::from_millis(500), |_| false);
     let made = tab.home.join("pwned");
     tab.paste(format!("echo safe\x03\ntouch {}\n", made.display()).as_bytes());
