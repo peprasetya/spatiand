@@ -2195,7 +2195,7 @@ again in a new place; a remote's PDF copied, failed and copied again; a PDF's ti
 folder says at its foot, and for how long; a file's address percent-encoded; a remote's copy made whole,
 stopped, failed, kept, found again and swept); the workspace's apps built and `cargo check --workspace
 --tests`; the Android type-check of SpatiLoupe. `tools/spatiloupe-pdf-e2e.py`, in the snapshot room with
-the Deck build of Chromium 157 (`/media/shared/Linux/App/spatimesh-linux`, patches 0035 and 0036) as
+the Deck build of Chromium 157 (`/media/shared/Linux/App/spatimesh-linux`, removed 2026-12-10; patches 0035 and 0036) as
 SpatiMesh and a storage service of its own over an rclone alias remote: its 33 checks pass, and the
 pictures were looked at -- the PDF in SpatiMesh's viewer under SpatiLoupe's bar; Right to a picture (the
 place gone, the picture shown) and back (a new place); past the picture to the next PDF; the window made

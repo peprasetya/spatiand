@@ -54,6 +54,6 @@ MESON_URL=https://github.com/mesonbuild/meson/releases/download/$MESON_VERSION/m
 # OpenSSL 3 was: FFmpeg is LGPL version 3 (--enable-version3) with it.
 case "$(uname -s)" in
 Darwin) BORINGSSL_SRC=${SPATIAND_BORINGSSL:-$HOME/Developer/spatimesh-mac-159/chromium/src/third_party/boringssl/src} ;;
-*) BORINGSSL_SRC=${SPATIAND_BORINGSSL:-/media/shared/Linux/App/spatimesh-linux/chromium/src/third_party/boringssl/src}
+*) BORINGSSL_SRC=${SPATIAND_BORINGSSL:-/media/shared/Linux/App/spatimesh-159/chromium/src/third_party/boringssl/src}
     [ -n "${SPATIAND_BORINGSSL:-}" ] || [ -d "$BORINGSSL_SRC" ] || BORINGSSL_SRC=$HOME/spatiand-build/boringssl ;;
 esac

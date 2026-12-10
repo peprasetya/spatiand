@@ -9,7 +9,8 @@
 #   [CHROMIUM_TARGET=android] third_party/chromium/build.sh <work folder> [fetch|patch|build|package|all]
 #
 # Run on a Linux machine with ~60 GB free for each tree (deepmagpie: /media/shared/Linux/App/
-# spatimesh-linux and spatimesh-android: Android's libc changes go into the tree itself).
+# spatimesh-159 and its android/, a git worktree of the first: Android's libc changes go into the tree
+# itself; the 157 trees, spatimesh-linux and spatimesh-android, were removed on 2026-12-10).
 # Each step runs inside an Ubuntu 22.04 root, given as CHROMIUM_ROOT (default: SpatiWorld's), with
 # the work folder at /cr; bubblewrap, no root needed.
 # The result is <work>/package/spatiand-chromium.tar.gz: the browser and a launcher (run.sh)

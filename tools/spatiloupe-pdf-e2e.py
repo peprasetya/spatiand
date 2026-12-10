@@ -114,7 +114,7 @@ spec = importlib.util.spec_from_file_location("e2e", os.path.join(here, "e2e_png
 e2e = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(e2e)
 
-CHROMIUM = os.environ.get("SPATIAND_CHROMIUM_BIN", "/media/shared/Linux/App/spatimesh-linux/chromium/src/out/deck/chrome")
+CHROMIUM = os.environ.get("SPATIAND_CHROMIUM_BIN", "/media/shared/Linux/App/spatimesh-159/chromium/src/out/deck/chrome")
 # More for SpatiMesh's command line: a DevTools port, for the viewersave case.
 MESH_ARGS = os.environ.get("SPL_MESH_ARGS", "")
 

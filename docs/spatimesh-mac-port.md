@@ -378,7 +378,7 @@ the hardware. Nothing falls to software, and nothing was changed.
 
 ## Chromium 159 (2026-12-09)
 
-The port was carried from the 157 tree (`~/Developer/spatimesh-mac`, left as it was) to Chromium
+The port was carried from the 157 tree (`~/Developer/spatimesh-mac`, removed on 2026-12-10) to Chromium
 159.0.8154.58 in an APFS clone, **`~/Developer/spatimesh-mac-159`** on littleotter: the shared stack
 of the Linux tree (patches/ as written back for 159: Cromite's 265, ours to 0053, `sub/`), `mac/0001`
 and `mac/0002`, then `mac/wip/linux-ui.patch` file by file with a three-way merge

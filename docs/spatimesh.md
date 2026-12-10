@@ -65,7 +65,8 @@ as hardware buffers.
 
 **In the APK (2026-11-08).** `third_party/chromium/build.sh package` (with `CHROMIUM_TARGET=android`) makes
 `spatimesh-android.tar.gz`: the program stripped (283 MB), the NSS and NSPR it brings, Chromium's minigbm, and its
-resources. `android/build.sh` takes it from `~/Developer/spatimesh-android` (or `SPATIAND_CHROMIUM_ANDROID`): the
+resources. `android/build.sh` takes it from `~/Developer/spatimesh-android`, `SPATIAND_CHROMIUM_ANDROID`, or on deepmagpie the 159 work folder's
+`spatimesh-159/android/package/spatimesh-android`: the
 program and libraries into the APK's library folder, the resources, `run-android.sh` (as `run.sh`) and the fonts'
 setup into its assets, stamped with the release and the program's checksum. The app unpacks them into
 `files/spatimesh-chromium` at start, again only when the stamp changes, the stamp last; once it is there the
@@ -465,7 +466,7 @@ landscape if it is wider, fitted and centred, at most 300 dpi (a JPEG that needs
 for byte). Every edit is made on a copy of the document as it now is, checked by loading it again, and only then
 shown (`pdf/pdfium/spatiand_page_editor.cc`, `pdf/spatiand_page_editing.cc`): a failed edit changes nothing. Undo and
 redo (50 steps or 512 MB) undo each edit by its inverse, so what was drawn since stays. XFA forms and documents still
-loading are not edited. Tried in the snapshot room with the 159 build (`spatimesh-linux-159/test/pdf-edit`, 20
+loading are not edited. Tried in the snapshot room with the 159 build (`spatimesh-159/test/pdf-edit`, 20
 pictures): Save over a local file, a link, a read-only one; Save as on a web PDF and the next Save without the
 chooser; 26 page-edit steps, each undone and redone, and the saved file checked; a password-locked PDF edited and
 saved, still locked; one edit on 200 pages in 56-71 ms (text) and 197-457 ms (73 MB of scans). Inside SpatiLoupe
@@ -544,7 +545,7 @@ with as workarounds, and two of their gaps, done the proper way:
   finishes a stroke, an erasing or a highlight left open when the tool changes, and before a page edit takes the
   document (`PdfInkModule::SpatiandFinishPendingInput`), as its own next press would.
 
-Tried in the snapshot room (`spatimesh-linux-159/test/pdf-edit`): `t10_keep.py` (a hard link, attributes and an
+Tried in the snapshot room (`spatimesh-159/test/pdf-edit`): `t10_keep.py` (a hard link, attributes and an
 ACL, another group and mode 0640, a writable file in a folder of mode 0555: 15 of 15) and `t10b_owner.py` (another
 owner's file: written in place, its owner kept); `t11_saveas_start.py` (the chooser asked in the PDF's folder under
 its name with no title, photographed; a web PDF in the downloads folder, then where it was saved; a site's picker
@@ -560,7 +561,7 @@ tried in `tools/spatiloupe-pdf-e2e.py`'s `saveas` cases, which also save as over
 room's own chooser and then Save again, kept in step by the chooser's sender (above).
 
 **Pages from another PDF keep their form fields and bookmarks (patch 0045, with PDFium's `sub/pdfium/0001`;
-2026-12-05).** Found first, in the snapshot room with the 159 build (`spatimesh-linux-159/test/pdf-edit`,
+2026-12-05).** Found first, in the snapshot room with the 159 build (`spatimesh-159/test/pdf-edit`,
 `t13_probe.py`): a PDF whose form has a field with widgets below it -- every group of radio buttons -- or a note with
 a pop-up, put in with "Pages from a file...", took the PDF plugin down: the page bar said "Changing the pages…" for
 ever, a sad face where the page was (`out/t13-before-crashed.png`). PDFium's page export (`FPDF_ImportPagesByIndex`)

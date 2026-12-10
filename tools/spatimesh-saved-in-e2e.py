@@ -26,7 +26,7 @@ import threading
 import time
 
 sys.dont_write_bytecode = True
-CHROMIUM = os.environ.get("SPATIAND_CHROMIUM_BIN", "/media/shared/Linux/App/spatimesh-linux/chromium/src/out/deck/chrome")
+CHROMIUM = os.environ.get("SPATIAND_CHROMIUM_BIN", "/media/shared/Linux/App/spatimesh-159/chromium/src/out/deck/chrome")
 
 
 def main():

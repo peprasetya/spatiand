@@ -98,8 +98,9 @@ cp "$FF/share/dav1d/LICENSE" $OUT/assets/licences/dav1d-LICENSE.txt
 # the program and its own libraries go in beside the others, below. Without it, the APK has no
 # web browser.
 CR=${SPATIAND_CHROMIUM_ANDROID:-$HOME/Developer/spatimesh-android}
-# Or where deepmagpie builds it, beside this repository (third_party/chromium/build.sh, its package step).
-[ -f "$CR/spatimesh" ] || [ -n "${SPATIAND_CHROMIUM_ANDROID:-}" ] || CR=$(cd ../.. && pwd)/spatimesh-android/package/spatimesh-android
+# Or where deepmagpie builds it, beside this repository (third_party/chromium/build.sh, its package step;
+# the work folder of the Chromium in use, 159).
+[ -f "$CR/spatimesh" ] || [ -n "${SPATIAND_CHROMIUM_ANDROID:-}" ] || CR=$(cd ../.. && pwd)/spatimesh-159/android/package/spatimesh-android
 if [ -f "$CR/spatimesh" ]; then
     mkdir -p $OUT/assets/spatimesh-chromium/locales
     cp "$CR"/*.pak "$CR/icudtl.dat" "$CR/snapshot_blob.bin" $OUT/assets/spatimesh-chromium/

@@ -4,7 +4,7 @@
 # GPU as the installed one is. SOFT=1: software drawing. SOUND=1: the room's sound.
 # SPATIAND_STEPS="click:u,v;wait:2;..." drives it (crates/spatiand/src/backend_snapshot.rs).
 OUT=$1; WAIT=${2:-30}; shift 2
-SRC=$HOME/Developer/spatimesh-mac/chromium/src
+SRC=$HOME/Developer/spatimesh-mac-159/chromium/src
 L="$SRC/out/mac-ozone/SpatiMesh.app/Contents/Frameworks/SpatiMesh Framework.framework/Versions/Current/Libraries"
 [ -e "$L/libavcodec.63.dylib" ] || cp -a $SRC/third_party/spatiand_ffmpeg/lib/*.dylib "$L/"
 mkdir -p /tmp/smtest/rt /tmp/smtest/apps; chmod 700 /tmp/smtest/rt
