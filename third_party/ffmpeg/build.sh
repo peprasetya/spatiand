@@ -317,9 +317,15 @@ linux)
     # load it while they build: one built on deepmagpie itself asks for its glibc, 2.43. On the
     # Deck, inside its build container, which has no libva or Opus headers and no nasm: SteamOS's
     # headers and nasm are in ~/spatiand-build, so
-    #   distrobox enter holo -- env PKG_CONFIG_PATH=$HOME/spatiand-build/pkgconfig \
-    #       PATH=$HOME/spatiand-build/nasm/bin:/usr/bin:/bin nice -n 19 sh third_party/ffmpeg/build.sh linux
-    # (BoringSSL: its copy there, versions.sh).
+    #   podman exec -w /home/deck/spatiand holo bash -lc 'env GIT_CONFIG_COUNT=1 \
+    #       GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0=$HOME/spatiand-build/boringssl \
+    #       PKG_CONFIG_PATH=$HOME/spatiand-build/pkgconfig PATH=$HOME/spatiand-build/nasm/bin:/usr/bin:/bin \
+    #       nice -n 19 sh third_party/ffmpeg/build.sh linux'
+    # (BoringSSL: its copy there, versions.sh). podman exec, as ~/build.sh does, since distrobox
+    # enter hangs over ssh; it runs as the container's root, which owns out/linux from the Deck's
+    # earlier builds (and a build as deck could not remove it), and to whose git the copy, made by
+    # deck, is someone else's: hence safe.directory, or git refuses it and nothing is built
+    # (found 2026-12-11).
     build_boringssl
     openssl_pc -lstdc++
     build_bzip2 "${CC:-cc}" ar
