@@ -559,7 +559,7 @@ pub fn serve(
                 let had_keys = state.seat.get_keyboard().and_then(|k| k.current_focus());
                 state.focus_window(&window);
                 if what == "type" {
-                    let text = crate::dictate::typeable(asked.str("text"));
+                    let text = crate::dictate::plain_punctuation(asked.str("text"));
                     let pieces = typing(&text);
                     // A window just given the keyboard has not yet said which of its fields is
                     // in use (its text input's `enable`, answered to the `enter` it was just
@@ -817,9 +817,9 @@ fn typed_answer(skipped: usize) -> Value {
     answer
 }
 
-/// A piece of text as the assistant's typing types it.
+/// A piece of text as the assistant's typing, and dictation's in the room, types it.
 #[derive(Debug, PartialEq)]
-enum Typed {
+pub(crate) enum Typed {
     /// On the keyboard's own key.
     Key(spatiand_shell::keyboard::Stroke),
     /// Characters no key types -- "日本語", an emoji, "ß" -- given as text, as the on-screen
@@ -829,9 +829,11 @@ enum Typed {
     Skipped(usize),
 }
 
-/// `text` in the pieces it is typed in, in its order. A line's end of a carriage return, alone
-/// or before a line feed, is one Enter.
-fn typing(text: &str) -> Vec<Typed> {
+/// `text` in the pieces it is typed in, in its order: a character on a key of the room's keymap
+/// as that key, so a program that reads keys (a terminal, a game, a shortcut) gets real key
+/// presses for plain text; the rest -- "é", "日本", an emoji -- as text, as written. A line's end
+/// of a carriage return, alone or before a line feed, is one Enter.
+pub(crate) fn typing(text: &str) -> Vec<Typed> {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let mut pieces = Vec::new();
     for c in text.chars() {
@@ -1491,6 +1493,26 @@ mod tests {
         // A carriage return is a line's end, once.
         assert_eq!(typing("ls\r\n"), [key('l'), key('s'), key('\n')]);
         assert_eq!(typing("\r"), [key('\n')]);
+    }
+
+    #[test]
+    fn letters_with_accents_are_typed_as_written() {
+        use spatiand_shell::keyboard::stroke_for;
+        let said = "café naïve Ünïcödé 日本 😂";
+        let pieces = typing(&crate::dictate::plain_punctuation(said));
+        // Every character is in a piece, in its order, none skipped.
+        let mut back = String::new();
+        for piece in &pieces {
+            match piece {
+                Typed::Key(stroke) => back.extend(said.chars().find(|&c| stroke_for(c) == Some(*stroke))),
+                Typed::Text(text) => back.push_str(text),
+                Typed::Skipped(n) => panic!("{n} skipped in {pieces:?}"),
+            }
+        }
+        assert_eq!(back, said);
+        assert_eq!(pieces[3], Typed::Text("é".into()));
+        // Plain ASCII goes on keys, all of it.
+        assert!(typing("Hello, world!").iter().all(|p| matches!(p, Typed::Key(_))));
     }
 
     #[test]

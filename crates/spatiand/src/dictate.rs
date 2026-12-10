@@ -301,29 +301,47 @@ pub fn on_a_desktop(asked: std::sync::mpsc::Receiver<Asked>, mut say: impl FnMut
     }
 }
 
-/// `text` as the keyboard can type it: the punctuation Whisper writes in its typographer's
-/// forms made plain, and accents dropped from the letters that have them. What is left that
-/// the keyboard cannot type is skipped by the typing, and logged.
-pub fn typeable(text: &str) -> String {
+/// What Whisper writes, with its typographer's punctuation made plain: curly quotes straight,
+/// its dashes hyphens, its narrow and no-break spaces spaces, an ellipsis three dots -- what a
+/// terminal or a form takes for the quote or the dash it means. Letters are left as they were
+/// said: "café" is typed "café", a character with no key through [`crate::typed_text`] (its text
+/// field's text input, else a spare key), or as text to a Mac's, a host's or an Android app's
+/// window. Accents were dropped here until 2026-12-11, from before the room could type a
+/// character without a key.
+pub fn plain_punctuation(text: &str) -> String {
     text.chars()
         .map(|c| match c {
             '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{2032}' => '\'',
             '\u{201C}' | '\u{201D}' | '\u{201E}' | '\u{2033}' => '"',
             '\u{2010}'..='\u{2015}' | '\u{2212}' => '-',
             '\u{00A0}' | '\u{2009}' | '\u{202F}' => ' ',
-            'à' | 'á' | 'â' | 'ä' | 'ã' | 'å' => 'a',
-            'è' | 'é' | 'ê' | 'ë' => 'e',
-            'ì' | 'í' | 'î' | 'ï' => 'i',
-            'ò' | 'ó' | 'ô' | 'ö' | 'õ' => 'o',
-            'ù' | 'ú' | 'û' | 'ü' => 'u',
-            'ç' => 'c',
-            'ñ' => 'n',
-            'À' | 'Á' | 'Â' | 'Ä' => 'A',
-            'É' | 'È' | 'Ê' => 'E',
             other => other,
         })
         .collect::<String>()
         .replace('\u{2026}', "...")
+}
+
+/// A letter as it is without its accent, for a keyboard that can type nothing but its keys --
+/// the Deck desktop's dictation, which types on a uinput keyboard of its own
+/// ([`crate::desktop_dictation`]). The room never needs it.
+pub fn without_accent(c: char) -> char {
+    match c {
+        'à' | 'á' | 'â' | 'ä' | 'ã' | 'å' => 'a',
+        'è' | 'é' | 'ê' | 'ë' => 'e',
+        'ì' | 'í' | 'î' | 'ï' => 'i',
+        'ò' | 'ó' | 'ô' | 'ö' | 'õ' => 'o',
+        'ù' | 'ú' | 'û' | 'ü' => 'u',
+        'ç' => 'c',
+        'ñ' => 'n',
+        'À' | 'Á' | 'Â' | 'Ä' | 'Ã' | 'Å' => 'A',
+        'È' | 'É' | 'Ê' | 'Ë' => 'E',
+        'Ì' | 'Í' | 'Î' | 'Ï' => 'I',
+        'Ò' | 'Ó' | 'Ô' | 'Ö' | 'Õ' => 'O',
+        'Ù' | 'Ú' | 'Û' | 'Ü' => 'U',
+        'Ç' => 'C',
+        'Ñ' => 'N',
+        other => other,
+    }
 }
 
 /// What the focused window is, as far as the room knows by itself: its application and title,
@@ -419,8 +437,10 @@ mod tests {
     }
 
     #[test]
-    fn what_whisper_writes_is_made_typeable() {
-        assert_eq!(typeable("It\u{2019}s \u{201C}café\u{201D} \u{2014} ok\u{2026}"), "It's \"cafe\" - ok...");
+    fn whisper_s_punctuation_is_made_plain_and_its_letters_kept() {
+        assert_eq!(plain_punctuation("It\u{2019}s \u{201C}café\u{201D} \u{2014} ok\u{2026}"), "It's \"café\" - ok...");
+        let said = "café naïve Ünïcödé 日本 😂";
+        assert_eq!(plain_punctuation(said), said);
     }
 
     #[test]

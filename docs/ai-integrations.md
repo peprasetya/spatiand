@@ -79,9 +79,13 @@ word ("Spatiand" heard as "sepatian") is not fixed by context — that needs the
 2. **Terminal or code**: spoken symbols (`slash` `/`, `dot` `.`, `dash` `-`, `pipe` `|`, `tilde`
    `~`, letters spelled out joined, numbers as digits; Indonesian words for them too), then the
    small model with the terminal's context. Shown before it is typed; never Enter.
-3. Typed into the focused window as keystrokes (every window, Mac and remote ones included, is a
-   surface with the compositor's keyboard). Text that is not on the keyboard is a later problem
-   (text-input, or a Mac window's Unicode events).
+3. Typed into the focused window as it was said (every window, Mac and remote ones included, is a
+   surface with the compositor's keyboard): what has a key as keystrokes, the rest -- "café"'s é,
+   "日本", an emoji -- as text (`typed_text.rs`: the field's `zwp_text_input_v3` commit, else a
+   spare key the keymap is made to mean it; a Mac's, a host's or an Android app's window gets it
+   as text). Only Whisper's typographer's punctuation is made plain (curly quotes straight, its
+   dashes hyphens, an ellipsis three dots). Accents were dropped before typing until 2026-12-11;
+   the assistant's typing is the same (`assist.rs`, and `tools/spatipal-e2e.py`'s `accents`).
 
 ### Context from what has focus
 
@@ -732,7 +736,9 @@ is open and what is said is typed into the front window (`dictate::on_a_desktop`
   key events, so any layout; needs the Microphone and Accessibility permissions. It gives way while
   in the glasses, where the room holds the keyboard and has its own mic key.
 - **The Deck's desktop**: the Dictation entry under Spatiand in Plasma's menu (`desktop_dictation.rs`).
-  It does not start the room. Typed by a uinput keyboard, so only what the US layout has; the window
+  It does not start the room. Typed by a uinput keyboard, so only what the US layout has: a letter
+  with an accent is typed without it there ("café" as "cafe"; a workaround, the proper way being
+  Plasma's input method, `zwp_input_method_v1`), and what has no key at all is left out; the window
   in front comes from a KWin script read through `dbus-monitor`, because KWin scripts have no other
   way out (a D-Bus name of its own would be the proper way, and a D-Bus library for it).
 

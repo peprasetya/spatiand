@@ -194,8 +194,14 @@ impl Keyboard {
         Ok(Keyboard { device })
     }
 
+    /// The words on this keyboard's keys. A letter with an accent, which no key here types, is
+    /// typed without it ("café" as "cafe"): a keyboard on uinput sends keys and nothing else, and
+    /// Plasma lets no ordinary program hand a window text. (A workaround, named: the way to type
+    /// it as said is to be Plasma's input method, `zwp_input_method_v1`, which KWin gives to the
+    /// one program its settings name. The room, the Mac's desktop and the phone type it as said.)
     fn type_text(&mut self, words: &str) {
-        for c in dictate::typeable(words).chars() {
+        for c in dictate::plain_punctuation(words).chars() {
+            let c = if kb::stroke_for(c).is_some() { c } else { dictate::without_accent(c) };
             let Some(stroke) = kb::stroke_for(c) else {
                 log::debug!("dictation: {c:?} is not on the keyboard");
                 continue;

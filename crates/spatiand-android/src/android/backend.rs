@@ -2573,18 +2573,27 @@ fn type_into_shell(
     None
 }
 
-/// Dictation's text, typed: into the shell's own field when it has one open, else as keystrokes
-/// into what has focus.
+/// Dictation's text, typed as it was said: into the shell's own field when it has one open, else
+/// into what has focus -- what has a key as keystrokes, the rest ("café"'s é, "日本") as text
+/// ([`crate::typed_text`]: its field's text input, else a spare key; to a Mac's, a host's or an
+/// Android app's window, as text).
 fn type_text(state: &mut Spatiand, shell: &mut Shell, text: &str, time_ms: u32) {
-    let text = crate::dictate::typeable(text);
+    let text = crate::dictate::plain_punctuation(text);
     if shell.wants_text() {
         shell.type_text(&text);
         return;
     }
-    for c in text.chars() {
-        match spatiand_shell::keyboard::stroke_for(c) {
-            Some(stroke) => send_stroke(state, stroke, time_ms),
-            None => log::debug!("dictation: {c:?} is not on the keyboard"),
+    for piece in crate::assist::typing(&text) {
+        match piece {
+            crate::assist::Typed::Key(stroke) => send_stroke(state, stroke, time_ms),
+            crate::assist::Typed::Text(text) => {
+                let seat = state.seat.clone();
+                let skipped = crate::typed_text::type_text_counted(&seat, state, &text, time_ms);
+                if skipped > 0 {
+                    log::debug!("dictation: {skipped} of {text:?} could not be typed");
+                }
+            }
+            crate::assist::Typed::Skipped(_) => {}
         }
     }
 }

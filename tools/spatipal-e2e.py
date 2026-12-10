@@ -21,6 +21,9 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
     busy      SpatiQuill asked to close while `sleep 100` runs: it asks, SpatiPal says so
     typing    日本語 and ß€ typed into a page's field (text-input) and into SpatiQuill; a control
               character is said as skipped
+    accents   "Café crème, naïve résumé, Ünïcödé" typed into a page's field and into SpatiQuill:
+              every accent kept (they were dropped before typing until 2026-12-11); the field
+              read over DevTools (SPP_CRQ, spatimesh-159/test/crq.py)
     long      1500 Chinese characters typed: whole, in two requests
     wide      typed while SpatiPal has the keyboard: 300 Chinese characters and an emoji into
               SpatiQuill, all of them arriving; an emoji into a page's field, arriving whole and
@@ -71,6 +74,7 @@ ENTER = "key:28"
 SMALL = os.environ.get("SPP_SMALL", "neohorse-1:4b")
 REAL = os.environ.get("SPP_HEMERA", "127.0.0.1:12434")
 MESH = os.environ.get("SPP_MESH", "/media/shared/Linux/App/spatimesh-159/package/spatiand-chromium/run.sh")
+CRQ = os.environ.get("SPP_CRQ", "/media/shared/Linux/App/spatimesh-159/test/crq.py")
 
 
 def switches(pid):
@@ -352,8 +356,13 @@ def main():
                 lines.append(f'env -u SPATIAND_ASSIST_KEY "{quill}" 2>>"{out}/{name}-spatiquill.log" &')
                 lines.append("sleep 1.5")
             elif client.startswith("mesh:"):
+                # "mesh:<page>", or "mesh:<port>:<page>" with DevTools on that port.
                 page = client[5:]
-                lines.append(f'env -u SPATIAND_ASSIST_KEY "{MESH}" --no-sandbox --user-data-dir="{home}/mesh" "file://{page}" 2>>"{out}/{name}-spatimesh.log" &')
+                port = ""
+                if page.split(":", 1)[0].isdigit():
+                    port, page = page.split(":", 1)
+                    port = f" --remote-debugging-port={port}"
+                lines.append(f'env -u SPATIAND_ASSIST_KEY "{MESH}" --no-sandbox{port} --user-data-dir="{home}/mesh" "file://{page}" 2>>"{out}/{name}-spatimesh.log" &')
                 lines.append("sleep 6")
         prefix = "".join(f"{k}={v} " for k, v in (pal_env or {}).items())
         wrap = os.environ.get("SPP_WRAP", "")
@@ -602,6 +611,47 @@ def main():
         check(f"typing: typed with nothing skipped, into the page and the terminal ({agreed[:1]}, {[t for t in tools_said if t.startswith('{')]})",
               len(agreed) == 2 and "skipped" not in agreed[0] and '{"done":"type"}' in tools_said)
         check(f"typing: the bell said as skipped ({agreed[1:]}, {answers('typing')[-3:]})", len(agreed) == 2 and '"skipped":1' in agreed[1])
+
+    # ---- 7b: letters with accents typed as written, into a page's field and the terminal.
+    if want("accents"):
+        words = "Café crème, naïve résumé, Ünïcödé"
+        page = os.path.join(work, "accents.html")
+        open(page, "w").write('<!doctype html><html><head><title>field</title></head><body><input id=f autofocus style="font-size:40px;width:90%" '
+                              'oninput="document.title=\'v:\'+this.value"></body></html>')
+        port = 9300 + os.getpid() % 500
+        field = []
+
+        def read_field(context):
+            # The field's value over DevTools while the room runs, the last one kept.
+            while context["room"].poll() is None:
+                try:
+                    got = subprocess.run([sys.executable, CRQ, str(port), "-", "document.getElementById('f').value"],
+                                         capture_output=True, text=True, timeout=20)
+                    if got.returncode == 0 and got.stdout.strip():
+                        field.append(json.loads(got.stdout.strip().splitlines()[-1]))
+                except (subprocess.TimeoutExpired, ValueError):
+                    pass
+                time.sleep(2)
+
+        run("accents", start + ["wait:6"] + talk("type in the browser", 5) + talk("yes", 4) + talk("type into the terminal", 5) + talk("what is open", 4)
+            + ["window:Pixel", f"dump:{p('accents', 'pal')}", "window:field", f"dump:{p('accents', 'page')}", "window:SpatiQuill", ENTER, "wait:1", "describe",
+               f"dump:{p('accents', 'quill')}", "wait:4"],
+            clients=(f"mesh:{port}:{page}", "quill"),
+            script=[lambda m: [call("type_text", window=window_of(m, "field"), text=words)],
+                    lambda m: [call("type_text", window=quill_n(m), text=f"echo {words}")]],
+            during=read_field)
+        r = results["accents"]
+        last = r["requests"][-1]["messages"] if r["requests"] else []
+        page_title = [t for _, (a, t) in windows_in(last).items() if t.startswith("v:")]
+        check(f"accents: the page's field holds the words as written, read over DevTools ({field[-1:]!r})", bool(field) and field[-1] == words)
+        check(f"accents: and its title says so ({page_title})", any(t == f"v:{words}" or t.startswith(f"v:{words} - ") for t in page_title))
+        said = described("accents") + [{}]
+        echoed = [l for l in said[0].get("text", "").splitlines() if "cr" in l and not l.lstrip().startswith(("$", "echo"))]
+        check(f"accents: the terminal echoed them as written ({echoed})", any(l.strip() == words for l in said[0].get("text", "").splitlines()))
+        tools_said = [m.get("content", "") for q in r["requests"] for m in q["messages"] if m.get("role") == "tool"]
+        agreed = [l.split("the wearer agreed to ")[1] for l in pal_lines("accents", "the wearer agreed to")]
+        check(f"accents: nothing said as skipped ({[t for t in tools_said if 'type' in t][:2]}, {agreed})",
+              any('"done":"type"' in t for t in tools_said) and not any("skipped" in t for t in tools_said + agreed))
 
     # ---- 8: 1500 Chinese characters, in two requests.
     if want("long"):

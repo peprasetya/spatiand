@@ -979,7 +979,7 @@ pub fn run(
                             let pressed_the_card = matches!(step, Scripted::Notice) && !on_spatikey && dictation.owns_notice();
                             if pressed_the_card {
                                 if let Some(said) = dictation.take_review() {
-                                    act_scripted(&mut runtime.state, &windows, &Scripted::Type(crate::dictate::typeable(&said)), &mut pointer_at);
+                                    act_scripted(&mut runtime.state, &windows, &Scripted::Type(crate::dictate::plain_punctuation(&said)), &mut pointer_at);
                                 }
                             }
                             if let Scripted::Window(title) = &step {
@@ -1106,7 +1106,7 @@ pub fn run(
                                 }
                                 if let Some(said) = dictation.tick() {
                                     log::info!("dictate: typing {said:?}");
-                                    act_scripted(&mut runtime.state, &windows, &Scripted::Type(crate::dictate::typeable(&said)), &mut pointer_at);
+                                    act_scripted(&mut runtime.state, &windows, &Scripted::Type(crate::dictate::plain_punctuation(&said)), &mut pointer_at);
                                 }
                                 if dictating && !stopped && std::time::Instant::now() >= answered {
                                     dictation.toggle(spatiand_voice::Description::default(), None);
@@ -2007,7 +2007,7 @@ fn swipe_on_the_window(state: &mut Spatiand, windows: &[crate::scene::WindowQuad
 /// be typed into the chosen window -- or, for a terminal, to wait on the card for `notice`.
 ///
 /// Positions are fractions across the chosen window; `scroll` is in pixels where the pointer
-/// last was; `key` is an evdev code with modifiers held; `type` is US-keyboard text; `dump`
+/// last was; `key` is an evdev code with modifiers held; `type` is text, on the US keyboard's keys and what they lack as text (`typed_text`); `dump`
 /// writes the window's own picture, as `SPATIAND_DUMP_WINDOW` does, then and there -- so one
 /// run can photograph every screen it passes through. `window` chooses which window the
 /// steps after it act on, by a part of its title.
@@ -3515,9 +3515,24 @@ fn act_scripted(state: &mut Spatiand, windows: &[crate::scene::WindowQuad], step
             if let Some(window) = chosen_window(state, windows).map(|w| w.window.clone()) {
                 state.focus_window(&window);
             }
-            for c in text.chars() {
+            // What has no key -- "é", "日本", an emoji -- as text, as the room types it
+            // (`crate::typed_text`), a run at a time.
+            let mut keyless = String::new();
+            let mut chars = text.chars().peekable();
+            while let Some(c) = chars.next() {
                 let Some((code, shift)) = us_key(c) else {
-                    log::warn!("type: no key for {c:?}");
+                    if c.is_control() {
+                        log::warn!("type: no key for {c:?}");
+                        continue;
+                    }
+                    keyless.push(c);
+                    if chars.peek().is_none_or(|&next| us_key(next).is_some() || next.is_control()) {
+                        let seat = state.seat.clone();
+                        if !crate::typed_text::type_text(&seat, state, &keyless, 300) {
+                            log::warn!("type: {keyless:?} could not all be typed");
+                        }
+                        keyless.clear();
+                    }
                     continue;
                 };
                 if shift {
