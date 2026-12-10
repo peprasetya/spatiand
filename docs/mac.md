@@ -532,8 +532,76 @@ Found while compiling and testing on littleotter the same day, and fixed:
   it did not repeat it.
 
 The other periodic work the hunt listed (window rescans, the captures' look, the glasses' checks,
-the host's tick, sound, notices, clipboard, dictation) is unchanged: replacing it needs the owner at
-the machine.
+the host's tick, sound, notices, clipboard, dictation) was made event-driven on 12-11 (next section).
+
+## 2026-12-11: told, not looked at -- the Mac's timers made events
+
+The owner, 12-11: "Please make the timers to do more efficient ... Can they be streamed to be less
+timer?" (and 12-08: "could it just check event based?"). macOS is listened to in one place,
+`mac/Sources/Spatiand/MacEvents.swift`, and each part that cared subscribes:
+
+* `WindowEvents`: an AXObserver for every running application that can put up a window (plus the
+  system's askers and Notification Center), on a thread of its own, made and dropped as
+  applications start and quit; window created, destroyed, moved, resized, retitled, focused,
+  minimised and restored, menu opened and closed; the workspace's activate, hide, unhide, launch,
+  quit and space change. Bursts are told once: "these applications' windows changed" at most every
+  0.15 s, "these windows moved" at most every 0.1 s.
+* `DisplayEvents`: the one `CGDisplayRegisterReconfigurationCallback` (MacScreens' is folded in)
+  and AppKit's screen-parameters notification.
+* `AudioEvents`: CoreAudio listeners on the process list, each process's running output and input
+  and devices, the device list and each device's running-somewhere.
+* `FolderWatch` (FSEvents) and `PasteboardEvents` (a "may have copied" poke).
+
+| What | Was | Now driven by |
+|---|---|---|
+| RoomWindows `rescan` | every 2 s | WindowEvents, DisplayEvents; clicks, Command keys, menu choices (`rescanSoon`) |
+| MacCapture, a window | 0.5 s per window shown | its window's moved/resized, its application's window and menu events |
+| MacCapture, a screen | 0.5 s per screen shown | DisplayEvents |
+| GlassesScreen `check` | 0.2 s for the window's life | DisplayEvents |
+| GlassesScreen `keepInStep` | 0.25 s for the window's life | `GlassesLayer`: ANGLE adding its Metal layer, KVO on `displaySyncEnabled` |
+| GlassesScreen `wait` | 0.5 s, then 2 s, with no display | DisplayEvents, WindowEvents (macOS's question is a window), screens waking |
+| MacHost `tick` | 1 s while hosting | roster and settings: FolderWatch on the apps folder, join, pair, attach, `Hosts` changing; catalogue: launch/quit and FolderWatch on the application folders; windows: WindowEvents, DisplayEvents; microphone: AudioEvents, attach, lock; budget: whenever the windows shared change |
+| Room sound (`MacSound.reconcile`) | 1 s | AudioEvents, `RoomWindows.onShowChanged` |
+| Notices | 0.5 s | Notification Center's window, created, layout, value and destroyed events; the setting |
+| Clipboard (three of them) | 0.4 s each | an application brought forward, Spatiand made active, `PasteboardEvents.poke`, `flush` |
+| MacDictation | 0.1 s from launch | `sp_dictation_on_said` (Rust wakes the app), the switch, the room's glasses mode, activation |
+
+**What is still by the clock, and why** (each runs only while the thing it waits for is so):
+
+* A capture of a window whose application does not say when its windows move: the old half-second
+  look, said once in the log ("does not say when its windows move"). None seen on littleotter on
+  12-11; WindowManager, Dock and Universal Control refuse to be listened to at all (they have no
+  ordinary windows).
+* While something hangs beside a captured window (a menu, a tooltip -- a tooltip says nothing when
+  it goes): one half-second look at a time until it has gone. Half a second after the last move,
+  the settle (`onSettled`).
+* RoomWindows: a window missing from one listing, or one whose kind is not yet known, is looked at
+  again 2 s later, until that is settled.
+* The glasses: the two-eye mode asked for is asked again 1.1 s later while not taken; parting a
+  mirror at most every 2 s; the "no display" warning once, 30 s on.
+* Sound: ten seconds into an application playing with nothing heard through its tap (then while
+  it plays, every ten seconds or so), and the minute a tap rests.
+* Notices: a banner's glance, once, 8 s after it.
+* Dictation: what is in front is told again half a second after each phrase is typed.
+* A copy made while nothing else happens is offered at the next activation, click, Command key or
+  focus change, not at once: macOS has no notification for the pasteboard.
+* Genuinely time-based, as before: the scroll glide (60 Hz while gliding), pad momentum (16 ms
+  while moving), `catchUp` (0.1 s while the hand moves), `SettledResize`, the remote window's
+  resize debounce, pairing's 120 s, the notification reminder, `yieldToGlasses` (at most 40 tries),
+  the 2D viewer's reconnect, and the waits for an application to become active.
+
+Measured on littleotter, the room in the glasses in two eyes and the owner using it both times,
+60 s with `top -stats idlew`: 329,459 idle wakeups and 11.6 % CPU before, 57,830 and 12.1 % after
+(the CPU is the room drawing at 60 fps either way). Seen working: Calculator and TextEdit opened
+over ssh came into the room within a second and left it within a second of quitting, their
+captures following their size; the room's windows after the restart were those before (Claude,
+the virtual screen); glasses, two eyes, 60 fps, "the mouse and keyboard are the room's".
+**Not seen**: a banner arriving by its event (no banner showed at 1 AM; one going was heard, as
+`AXUIElementDestroyed` from Notification Center), a display plugged or unplugged, a mode change
+other than the start's, the host side with a session, dictation, the clipboard's pick-up (the room
+does not log it). At the restart the two-eye window was asked for twice in a row and the second
+refused itself ("told to stop while their display was waited for"): harmless, as that guard is
+for.
 
 ## Tests that need no glasses
 
