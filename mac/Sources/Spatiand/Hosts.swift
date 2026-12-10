@@ -21,6 +21,7 @@ enum Hosts {
         }
         set {
             Defaults.store.set(try? JSONEncoder().encode(newValue), forKey: key)
+            MacHost.shared.hostsChanged()
         }
     }
 

@@ -119,7 +119,12 @@ final class MacHost {
     }
     /// `rate`, as the windows' captures and encoders were last told it (read off the main thread).
     private var rateNow = 60
-    private var poll: Timer?
+    /// What is listened to while hosting, in place of a look every second (`start`).
+    private var windowsHeard: Int?
+    private var displaysHeard: Int?
+    private var soundHeard: Int?
+    private var configWatch: FolderWatch?
+    private var applicationsWatch: FolderWatch?
     private var lastCatalog = ""
     private var held: Set<UInt32> = []
     /// The keys the session has down that were posted as keys (not the modifiers, which ride on
@@ -186,16 +191,99 @@ final class MacHost {
         clipboard.start()
         if ProcessInfo.processInfo.environment["SPATIAND_HOST_TRUST_SELF"] != nil { l.trust(l.fingerprint) }
         status = "Waiting for a device"
-        let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
-        RunLoop.main.add(t, forMode: .common)
-        poll = t
+        listen()
         onChange?()
+    }
+
+    /// **Told, not looked at every second** (the owner, 2026-12-08: "could it just check event
+    /// based?"): the owner's list of devices and the settings when their folder changes (FSEvents);
+    /// the windows when the Mac's windows or displays change (`WindowEvents`, `DisplayEvents`);
+    /// the catalogue when an application starts or quits, or one is installed or removed; the
+    /// microphone when a process begins or stops recording (`AudioEvents`).
+    private func listen() {
+        followRoster()
+        WindowEvents.shared.start()
+        windowsHeard = WindowEvents.shared.onWindows { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self, self.attached else { return }
+                self.sendCatalog(force: false)
+                self.reconcile()
+            }
+        }
+        displaysHeard = DisplayEvents.subscribe { [weak self] _, _ in
+            guard let self, self.attached else { return }
+            self.reconcile()
+        }
+        soundHeard = AudioEvents.shared.subscribe { [weak self] in self?.microphoneLook() }
+        let (shared, _) = Self.configFolders()
+        try? FileManager.default.createDirectory(atPath: shared, withIntermediateDirectories: true)
+        configWatch = FolderWatch([shared], latency: 1.0) { [weak self] in self?.configChanged() }
+        if configWatch == nil { print("host: the settings folder cannot be watched; the owner's devices and settings are read when a device comes") }
+        applicationsWatch = FolderWatch(Room.applicationRoots.filter { FileManager.default.fileExists(atPath: $0) }, latency: 3.0) { [weak self] in
+            guard let self else { return }
+            self.installedLooked = .distantPast
+            self.sendCatalog(force: false)
+        }
+    }
+
+    private func unlisten() {
+        if let windowsHeard { WindowEvents.shared.cancel(windowsHeard) }
+        if let displaysHeard { DisplayEvents.cancel(displaysHeard) }
+        if let soundHeard { AudioEvents.shared.cancel(soundHeard) }
+        windowsHeard = nil
+        displaysHeard = nil
+        soundHeard = nil
+        configWatch = nil
+        applicationsWatch = nil
+    }
+
+    /// Where Spatiand's applications keep their settings, shared and this machine's own: as the
+    /// Rust side has them (`spatiand_sync::default_folders`).
+    static func configFolders() -> (shared: String, local: String) {
+        let env = ProcessInfo.processInfo.environment
+        let root: String
+        if let named = env["SPATIAND_APPS_CONFIG"] {
+            root = named
+        } else if let xdg = env["XDG_CONFIG_HOME"], xdg.hasPrefix("/") {
+            root = xdg + "/spatiand"
+        } else {
+            root = NSHomeDirectory() + "/.config/spatiand"
+        }
+        return (root + "/apps", root + "/local")
+    }
+
+    /// Something in the settings' folder changed: the owner's list of devices (a host paired or
+    /// removed on another of them, written here by the settings' sync) and, to a session that
+    /// keeps them, what changed in the settings.
+    private func configChanged() {
+        followRoster()
+        if attached, settingsPeer, !Model.shared.connected { sayAll(settingsReplies(sp_settings_changed())) }
+    }
+
+    /// The wearer's microphone, asked for or let go of as an application here starts or stops
+    /// recording from it.
+    private func microphoneLook() {
+        guard attached else { return }
+        // **The wearer's microphone is asked for only while an application here records from
+        // it**, and let go of when the last one stops (`HostMessage::Microphone`), as a Linux
+        // host's graph watcher decides; never while this Mac is locked.
+        if let wanted = HostMicrophone.shared.word(locked: macLocked) { link?.say(["Microphone": ["wanted": wanted]]) }
+    }
+
+    /// The hosts this Mac can use changed (`Hosts`): on the owner's list too.
+    func hostsChanged() {
+        DispatchQueue.main.async { if self.running { self.followRoster() } }
+    }
+
+    /// The microphone setting was turned on or off, or its driver put on this Mac.
+    func microphoneSettingChanged() {
+        HostMicrophone.shared.settingChanged(attached: attached)
+        microphoneLook()
     }
 
     func stop() {
         Notices.shared.stop(for: .host)
-        poll?.invalidate()
-        poll = nil
+        unlisten()
         closePairing()
         detach()
         HostPad.shared.stop()
@@ -267,6 +355,7 @@ final class MacHost {
     private func pairingNews(_ news: [String: Any]) {
         if let who = news["paired"] as? String {
             closePairing()
+            followRoster()
             status = "Paired with \(who)"
             PairingUI.alert("Paired", "The device \(who) typed the code, and can use this Mac from now on.")
         } else if let wrong = news["wrong"] as? [String: Any] {
@@ -286,6 +375,7 @@ final class MacHost {
         let known = info["known"] as? Bool ?? false
         let name = info["short"] as? String ?? "a device"
         status = known ? "Serving \(name)" : "A device is proving the code"
+        followRoster()
         onChange?()
     }
 
@@ -319,6 +409,8 @@ final class MacHost {
         toldLocked = false
         if macLocked { sayHeld() }
         reconcile()
+        microphoneLook()
+        followRoster()
         onChange?()
     }
 
@@ -382,8 +474,8 @@ final class MacHost {
         return png.base64EncodedString()
     }
 
-    /// What is installed on this Mac, looked at again when an application folder may have
-    /// changed (every half minute, and whenever what is running changes).
+    /// What is installed on this Mac, looked at again when an application folder has changed
+    /// (FSEvents), and what is running whenever that changes.
     private var installed: [Room.Installed] = []
     private var installedLooked = Date.distantPast
     private var catalogBusy = false
@@ -404,7 +496,8 @@ final class MacHost {
         guard !catalogBusy else { if force { catalogAgain = true }; return }
         let running = runningApps()
         let runningKey = running.compactMap { $0.bundleIdentifier }.sorted().joined(separator: ",")
-        let stale = Date().timeIntervalSince(installedLooked) > 30
+        // (Read again when an application folder has changed: `applicationsWatch`.)
+        let stale = installedLooked == .distantPast
         guard force || stale || runningKey != lastRunning else { return }
         lastRunning = runningKey
         let extra: [(id: String, name: String, icon: String?)] = running.compactMap { app in
@@ -461,16 +554,14 @@ final class MacHost {
     private var askedFor: Set<CGWindowID> = []
 
     /// The owner's list, kept with the hosts this Mac can use: a host paired from any of their
-    /// devices can be used from here, and one removed from any cannot.
-    private var rosterLooked = Date.distantPast
+    /// devices can be used from here, and one removed from any cannot (`followRoster`).
     /// What changed in the settings, told by the Mac's own link to a host.
     func tellConfig(_ reply: Any) {
         if attached, settingsPeer { link?.say(["ConfigSync": reply]) }
     }
 
     private func followRoster() {
-        guard Date().timeIntervalSince(rosterLooked) >= 2, let link else { return }
-        rosterLooked = Date()
+        guard let link else { return }
         let me = link.fingerprint
         DispatchQueue.global(qos: .utility).async {
             // Where it can be reached too: a host nobody has dialled yet is otherwise on every device's list with no address.
@@ -495,24 +586,6 @@ final class MacHost {
         }
     }
 
-    private func tick() {
-        followRoster()
-        guard attached else { return }
-        sendCatalog(force: false)
-        reconcile()
-        // **The wearer's microphone is asked for only while an application here records from
-        // it**, and let go of when the last one stops (`HostMessage::Microphone`), as a Linux
-        // host's graph watcher decides; never while this Mac is locked.
-        if let wanted = HostMicrophone.shared.word(locked: macLocked) { link?.say(["Microphone": ["wanted": wanted]]) }
-        // Each window's share of the limit follows what the windows are now.
-        rebudget()
-        // What changed in the settings here, every few seconds, to a session that keeps them.
-        if settingsPeer, !Model.shared.connected, Date().timeIntervalSince(settingsLooked) >= 3 {
-            settingsLooked = Date()
-            sayAll(settingsReplies(sp_settings_changed()))
-        }
-    }
-
     /// Share the windows of every application a session has launched, and stop sharing ones that have gone.
     /// Whether this Mac is locked. **macOS lets nothing capture its windows or make a screen while
     /// it is** (its own security, not to be got round), so a locked Mac offers nothing and says why,
@@ -531,6 +604,7 @@ final class MacHost {
                 // so that a lock and an unlock close together are taken in their order.)
                 pauseQueue.async { s.lock.lock(); s.paused = paused; s.wantsKey = true; s.lock.unlock() }
             }
+            microphoneLook()
             if macLocked {
                 for a in sounds.values { a.invalidate() }
                 sounds = [:]
@@ -659,6 +733,8 @@ final class MacHost {
         for bundle in bundles where sounds[bundle] == nil && Date().timeIntervalSince(soundFailed[bundle] ?? .distantPast) > 30 {
             listen(to: bundle)
         }
+        // Each window's share of the limit follows what the windows are now.
+        rebudget()
     }
 
     private func share(_ info: MacWindowInfo) {
@@ -845,7 +921,6 @@ final class MacHost {
 
     /// Whether the session attached now keeps Spatiand's applications' settings.
     private var settingsPeer = false
-    private var settingsLooked = Date.distantPast
 
     private func settingsReplies(_ text: UnsafeMutablePointer<CChar>?) -> [Any] {
         guard let text else { return [] }
@@ -1018,7 +1093,7 @@ final class MacHost {
                 let row = (fields["row"] as? NSNumber)?.intValue ?? -1
                 // (None from an older session: taken as before.)
                 let level = (fields["level"] as? NSNumber).map { UInt32(truncatingIfNeeded: $0.intValue) }
-                menuQueue.async { menus.choose(row, in: level) }
+                menuQueue.async { menus.choose(row, in: level); PasteboardEvents.poke() }
             default:
                 break
             }
@@ -1143,6 +1218,8 @@ final class MacHost {
                 if down, info.display == nil { MacInput.bringForward(info, at: point, others: others) }
                 MacInput.realMouse(type, button: button, at: point, clicks: clicks)
             }
+            // A click may have been a menu's Copy.
+            if !down { PasteboardEvents.poke() }
         case "Scroll":
             let h = (fields["horizontal"] as? NSNumber)?.doubleValue ?? 0
             let v = (fields["vertical"] as? NSNumber)?.doubleValue ?? 0
@@ -1190,6 +1267,8 @@ final class MacHost {
             let pid: pid_t? = info.display != nil ? nil : info.pid
             if down { keysDown[code] = (mac, pid) } else { keysDown[code] = nil }
             MacInput.key(code: mac, flags: NSEvent.ModifierFlags(rawValue: UInt(flags(for: info.bundle).rawValue)), down: down, pid: pid)
+            // A key let go of with a modifier held may have copied.
+            if !down, !held.isDisjoint(with: [29, 97, 125, 126]) { PasteboardEvents.poke() }
         default:
             break
         }

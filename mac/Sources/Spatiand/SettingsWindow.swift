@@ -27,7 +27,7 @@ final class SettingsLocal: ObservableObject {
             self?.microphoneBusy = false
             self?.microphoneProblem = problem ?? ""
             self?.microphone = HostMicrophone.shared.presence
-            HostMicrophone.shared.settingChanged(attached: MacHost.shared.attached)
+            MacHost.shared.microphoneSettingChanged()
         }
         if install { HostMicrophone.shared.install(done: done) } else { HostMicrophone.shared.remove(done: done) }
     }
@@ -214,7 +214,7 @@ struct SettingsView: View {
     /// with its driver, and the button that puts it on or takes it off.
     @ViewBuilder private var hostMicrophoneRows: some View {
         Toggle("Applications on this Mac hear the wearer\u{2019}s microphone", isOn: $hostMicrophone)
-            .onChange(of: hostMicrophone) { _ in HostMicrophone.shared.settingChanged(attached: MacHost.shared.attached) }
+            .onChange(of: hostMicrophone) { _ in MacHost.shared.microphoneSettingChanged() }
         switch local.microphone {
         case .ready:
             note("\u{201C}Headset Microphone (Spatiand)\u{201D} is one of this Mac\u{2019}s microphones, and the one it uses while a device is using this Mac; it has its usual one back when the device leaves. The wearer\u{2019}s microphone is opened only while an application here is recording.")
