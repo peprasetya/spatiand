@@ -25,9 +25,61 @@ final class GlassesWindow: NSWindow {
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
 
+/// The layer handed to the compositor, which tells the Metal layer ANGLE puts inside it to show
+/// each frame on the display's refresh (see `GlassesScreen.open`): when it is put in, and
+/// again if anything turns that off -- not looked at four times a second for the window's life.
+final class GlassesLayer: CALayer {
+    private var heard: [NSKeyValueObservation] = []
+    private let heardLock = NSLock()
+
+    override func addSublayer(_ layer: CALayer) {
+        super.addSublayer(layer)
+        adopt(layer)
+    }
+
+    override func insertSublayer(_ layer: CALayer, at idx: UInt32) {
+        super.insertSublayer(layer, at: idx)
+        adopt(layer)
+    }
+
+    override func insertSublayer(_ layer: CALayer, above sibling: CALayer?) {
+        super.insertSublayer(layer, above: sibling)
+        adopt(layer)
+    }
+
+    override func insertSublayer(_ layer: CALayer, below sibling: CALayer?) {
+        super.insertSublayer(layer, below: sibling)
+        adopt(layer)
+    }
+
+    override var sublayers: [CALayer]? {
+        didSet { for layer in sublayers ?? [] { adopt(layer) } }
+    }
+
+    /// (On whichever thread ANGLE adds it from: the compositor's.)
+    private func adopt(_ layer: CALayer) {
+        guard let metal = layer as? CAMetalLayer else { return }
+        GlassesLayer.sync(metal)
+        // ANGLE sets it from the swap interval the compositor asks for (0: see egl.rs `pace`).
+        let watch = metal.observe(\.displaySyncEnabled, options: [.new]) { metal, _ in GlassesLayer.sync(metal) }
+        heardLock.lock(); heard.append(watch); heardLock.unlock()
+    }
+
+    private static func sync(_ metal: CAMetalLayer) {
+        guard !metal.displaySyncEnabled else { return }
+        metal.displaySyncEnabled = true
+        print("glasses: frames are shown on the display's refresh")
+    }
+}
+
 final class GlassesScreen {
     private var window: GlassesWindow?
-    private var watchdog: Timer?
+    /// What `DisplayEvents` takes to stop telling `check` (while there is a window) or `wait`
+    /// (while there is none yet), and `WindowEvents` to stop telling `wait` of windows (macOS's
+    /// question of what to show on the glasses is one).
+    private var displaysHeard: Int?
+    private var waitHeard: Int?
+    private var windowsHeard: Int?
     private var captured: CGDirectDisplayID?
     private var displayID: CGDirectDisplayID = 0
     private var opening = false
@@ -101,25 +153,8 @@ final class GlassesScreen {
 
     /// ANGLE's Metal layer, put inside ours when the compositor first draws, shows each frame
     /// the moment it is given one -- across the middle of the last, if that is where the
-    /// display has got to. Told to wait for the refresh instead, here, since the compositor's
-    /// way of asking for that halved the frame rate.
-    private var syncTimer: Timer?
-    private func keepInStep(_ layer: CALayer) {
-        syncTimer?.invalidate()
-        var looks = 0
-        let t = Timer(timeInterval: 0.25, repeats: true) { [weak layer] timer in
-            looks += 1
-            for case let metal as CAMetalLayer in layer?.sublayers ?? [] where !metal.displaySyncEnabled {
-                metal.displaySyncEnabled = true
-                print("glasses: frames are shown on the display's refresh")
-            }
-            // It is made anew when the size changes; looked at for as long as the window lives.
-            if layer == nil { timer.invalidate() }
-            _ = looks
-        }
-        RunLoop.main.add(t, forMode: .common)
-        syncTimer = t
-    }
+    /// display has got to. Told to wait for the refresh instead, by the layer it is put in
+    /// (`GlassesLayer`), since the compositor's way of asking for that halved the frame rate.
 
     private func say(_ text: String) {
         status = text
@@ -130,7 +165,7 @@ final class GlassesScreen {
     func start() {
         guard window == nil, !opening else { return }
         opening = true
-        wait(tries: 0)
+        wait()
     }
 
     /// With no glasses: the room in an ordinary window on this Mac, both eyes side by side. For
@@ -141,7 +176,7 @@ final class GlassesScreen {
         let w = GlassesWindow(contentRect: frame, styleMask: [.titled, .closable], backing: .buffered, defer: false)
         w.title = "Spatiand (what the glasses would show)"
         w.isReleasedWhenClosed = false
-        let layer = CALayer()
+        let layer = GlassesLayer()
         layer.frame = CGRect(origin: .zero, size: frame.size)
         layer.contentsScale = 2
         layer.backgroundColor = NSColor.black.cgColor
@@ -152,7 +187,6 @@ final class GlassesScreen {
         w.orderFrontRegardless()
         window = w
         sp_glasses(Unmanaged.passUnretained(layer).toOpaque(), Int32(frame.width * 2), Int32(frame.height * 2), 0)
-        keepInStep(layer)
         say("In a window on this Mac")
         if ProcessInfo.processInfo.environment["SPATIAND_LAYER_DEBUG"] != nil {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
@@ -189,7 +223,7 @@ final class GlassesScreen {
             guard let self else { return }
             self.screensAsleep = false
             // Counted from the wake: the display is given a moment to come back as it does.
-            if self.missingSince != nil { self.missingSince = Date() }
+            if self.missingSince != nil { self.missingSince = Date(); self.missingLater() }
         }
     }
 
@@ -219,11 +253,24 @@ final class GlassesScreen {
     }
     private var partSaid = false
 
-    private func wait(tries: Int) {
-        guard opening else { missingSince = nil; return }
+    /// **Waited for by what the Mac says**, not looked for every half second, then every two: a
+    /// display come, gone or changed (`DisplayEvents`), a window come or gone (macOS's question
+    /// of what to show on them is one), the screens waking; and once, 30 seconds on, to say so.
+    private func wait() {
+        guard opening else { stopWaiting(); missingSince = nil; return }
         guard let id = Self.findDisplay() else {
-            // Or macOS has the display, and keeps it out of use (`part`).
-            if tries % 4 == 1 { Self.part(say: !partSaid) ; partSaid = true }
+            if waitHeard == nil {
+                waitHeard = DisplayEvents.subscribe { [weak self] _, _ in self?.wait() }
+                WindowEvents.shared.start()
+                windowsHeard = WindowEvents.shared.onWindows { [weak self] _ in DispatchQueue.main.async { self?.wait() } }
+            }
+            // Or macOS has the display, and keeps it out of use (`part`). Not more often than
+            // every two seconds: parting them is a change of the displays, which is heard here.
+            if Date().timeIntervalSince(lastPart) > 2 {
+                lastPart = Date()
+                Self.part(say: !partSaid)
+                partSaid = true
+            }
             // macOS may be holding the display back behind its question of what to show on it,
             // put where nobody can see it (DisplayPrompt.swift): answered for the wearer.
             DisplayPrompt.answerForHeadset()
@@ -231,6 +278,7 @@ final class GlassesScreen {
                 missingSince = nil
             } else if missingSince == nil {
                 missingSince = Date()
+                missingLater()
             } else if let since = missingSince, Date().timeIntervalSince(since) > Self.missingAfter, !missingSaid {
                 missingSaid = true
                 // Plugging them in again would only bring macOS's question back, were that it.
@@ -243,16 +291,33 @@ final class GlassesScreen {
                 voice.speak(AVSpeechUtterance(string: text))
             }
             if !missingSaid { say("Waiting for the glasses' display") }
-            // Often at first, while it is usually a mode change; then gently, for as long as the
-            // glasses are plugged in (unplugged, the room stops this: `stop`).
-            DispatchQueue.main.asyncAfter(deadline: .now() + (tries < 60 ? 0.5 : 2)) { [weak self] in self?.wait(tries: tries + 1) }
             return
         }
+        stopWaiting()
         if missingSaid { print("glasses: their display came on after all") }
         partSaid = false
         missingSince = nil
         missingSaid = false
         open(on: id)
+    }
+    private var lastPart = Date.distantPast
+    private var missingDue: DispatchWorkItem?
+
+    /// Looked at again once the display has been missing long enough to say so.
+    private func missingLater() {
+        missingDue?.cancel()
+        let due = DispatchWorkItem { [weak self] in self?.wait() }
+        missingDue = due
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.missingAfter + 0.5, execute: due)
+    }
+
+    private func stopWaiting() {
+        if let waitHeard { DisplayEvents.cancel(waitHeard) }
+        if let windowsHeard { WindowEvents.shared.cancel(windowsHeard) }
+        waitHeard = nil
+        windowsHeard = nil
+        missingDue?.cancel()
+        missingDue = nil
     }
 
     private static func appKitFrame(of id: CGDirectDisplayID) -> NSRect {
@@ -360,7 +425,7 @@ final class GlassesScreen {
 
         // A layer of the app's own, for the compositor's driver to put its Metal layer in.
         let scale = screen?.backingScaleFactor ?? 1
-        let layer = CALayer()
+        let layer = GlassesLayer()
         layer.frame = CGRect(origin: .zero, size: frame.size)
         layer.contentsScale = scale
         layer.backgroundColor = NSColor.black.cgColor
@@ -379,14 +444,13 @@ final class GlassesScreen {
         let pixels = (Int32(frame.width * scale), Int32(frame.height * scale))
         pixelWidth = CGFloat(pixels.0)
         sp_glasses(Unmanaged.passUnretained(layer).toOpaque(), pixels.0, pixels.1, id)
-        keepInStep(layer)
         let twoEyes = pixels.0 >= pixels.1 * 3
         say(twoEyes ? "In the glasses, in 3D" : "In the glasses, one eye")
         print("glasses: a window of \(pixels.0)x\(pixels.1) on display \(id), \(twoEyes ? "two eyes" : "one eye")")
 
-        let dog = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in self?.check() }
-        RunLoop.main.add(dog, forMode: .common)
-        watchdog = dog
+        // **Looked at when the displays change** (`DisplayEvents`), not five times a second: the
+        // display gone, its mode, where it is.
+        displaysHeard = DisplayEvents.subscribe { [weak self] _, _ in self?.check() }
     }
 
     private func check() {
@@ -405,6 +469,9 @@ final class GlassesScreen {
         if width < 3000, Date().timeIntervalSince(lastModeTry) > 1.0, let wide = Self.wideMode(of: displayID) {
             lastModeTry = Date()
             Self.use(wide, on: displayID)
+            // Taken, it is a change of the displays, heard here; not taken, asked again in a
+            // second -- for as long as it is not, and no longer.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) { [weak self] in self?.check() }
         }
         // And where the display is: one that has moved leaves the window where it was, which
         // may be the Mac's own screen.
@@ -430,8 +497,8 @@ final class GlassesScreen {
     /// Off the glasses this instant: before AppKit moves a window whose display has gone to the
     /// Mac's own screen. The compositor is told first, and has stopped drawing when this returns.
     private func hide() {
-        watchdog?.invalidate()
-        watchdog = nil
+        if let displaysHeard { DisplayEvents.cancel(displaysHeard) }
+        displaysHeard = nil
         guard window != nil else { return }
         defer { onShown?(false) }
         sp_glasses_gone()
@@ -448,6 +515,7 @@ final class GlassesScreen {
 
     func stop() {
         opening = false
+        stopWaiting()
         missingSince = nil
         missingSaid = false
         partSaid = false
