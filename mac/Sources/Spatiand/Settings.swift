@@ -89,7 +89,7 @@ enum Settings {
     /// Whether the Mac's notifications are shown in the glasses, under the clock.
     static var notifications: Bool {
         get { defaults.object(forKey: "notifications") as? Bool ?? true }
-        set { defaults.set(newValue, forKey: "notifications") }
+        set { defaults.set(newValue, forKey: "notifications"); Notices.shared.settingChanged() }
     }
 
     /// Whether two fingers pressed hard on the trackpad are a deep click, as a Force click is

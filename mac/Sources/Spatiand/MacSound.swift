@@ -29,9 +29,14 @@ final class MacSound {
 
     var bundles: [String] { Array(taps.keys) }
 
-    /// Make the taps match the applications that have a window in the room. Called about once a second.
-    func reconcile(wanted: [String: pid_t], screen: Bool = false) {
-        guard #available(macOS 14.2, *) else { return }
+    /// Make the taps match the applications that have a window in the room. Called when they
+    /// change, when a process's sound begins or ends (`AudioEvents`), and when this says: the
+    /// seconds until it needs another look though nothing changes -- a tap that has heard
+    /// nothing while its application plays (`check`), one resting -- or nil.
+    @discardableResult
+    func reconcile(wanted: [String: pid_t], screen: Bool = false) -> TimeInterval? {
+        guard #available(macOS 14.2, *) else { return nil }
+        nextLook = nil
         // **A screen on show has the sound of everything on it**: all this Mac plays, but for
         // the applications that have windows of their own in the room, whose sound is at
         // those. Made again whenever which applications those are changes.
@@ -50,7 +55,7 @@ final class MacSound {
         }
         for bundle in Array(taps.keys) where wanted[bundle] == nil && bundle != MacScreens.bundle { drop(bundle) }
         for (bundle, pid) in wanted {
-            if let until = restUntil[bundle], until > Date() { continue }
+            if let until = restUntil[bundle], until > Date() { lookBy(until); continue }
             if let existing = taps[bundle] as? MacTap {
                 // More of its processes are playing than when the tap was made: made again with them in it.
                 if existing.needsRefresh() { existing.start() }
@@ -65,6 +70,13 @@ final class MacSound {
                 heard[bundle] = Date()
             }
         }
+        return nextLook.map { max(0, $0.timeIntervalSinceNow) }
+    }
+
+    /// When the next look is needed by itself, if sooner than any other.
+    private var nextLook: Date?
+    private func lookBy(_ when: Date) {
+        if nextLook.map({ when < $0 }) ?? true { nextLook = when }
     }
 
     @available(macOS 14.2, *)
@@ -76,11 +88,14 @@ final class MacSound {
         guard tap.isPlaying() else { playingSince[bundle] = nil; return }
         let since = playingSince[bundle] ?? now
         playingSince[bundle] = since
+        // Looked at again when ten seconds of playing with nothing heard would be up.
+        lookBy(max(since, last).addingTimeInterval(10.5))
         if now.timeIntervalSince(since) > 10, now.timeIntervalSince(last) > 10 {
             // Playing, and nothing has come through the tap: let go of it, so that if it is the permission the application
             // is not left silent, and try again in a minute.
             drop(bundle)
             restUntil[bundle] = now.addingTimeInterval(60)
+            lookBy(now.addingTimeInterval(60.5))
             if told.insert(bundle).inserted {
                 onProblem?("No sound came through for \(bundle), so it is left on the Mac's speakers. If it should have, allow Spatiand in System Settings \u{2192} Privacy & Security \u{2192} Screen & System Audio Recording \u{2192} System Audio Recording Only.")
             }

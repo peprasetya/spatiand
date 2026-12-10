@@ -24,18 +24,23 @@ final class Room {
     static let shared = Room()
 
     let screen = GlassesScreen()
-    private(set) var running = false
+    /// (Dictation with no glasses on gives way to the room's while the room is in the glasses.)
+    private(set) var running = false { didSet { if running != oldValue { MacDictation.shared.roomChanged() } } }
     /// The session is running for 2D mode: no glasses, its windows on the Mac (`DeskWindows`).
-    private(set) var desk = false
+    private(set) var desk = false { didSet { if desk != oldValue { MacDictation.shared.roomChanged() } } }
     /// The session is running and the glasses have it.
     var inGlasses: Bool { running && !desk }
     private let sound = MacSound()
     /// The Mac's pasteboard kept in step with the session's clipboard, as a host's is: what is
     /// copied in Spatiand's own applications, on a host or on this Mac pastes in any of them.
     private let pasteboard = ClipboardSync()
-    private var soundTimer: Timer?
+    /// While the room places the sound: what `AudioEvents` takes to stop telling it.
+    private var soundHeard: Int?
     private let soundQueue = DispatchQueue(label: "spatiand.sound", qos: .utility)
     private var soundBusy = false
+    private var soundAgain = false
+    /// The one look the sound needs at a time and not at a change: `MacSound.reconcile`'s answer.
+    private var soundDue: DispatchWorkItem?
     var onChange: (() -> Void)?
 
     var status: String {
@@ -153,20 +158,47 @@ final class Room {
         // The sound of each application with a window on show, taken and placed at that window.
         if Settings.soundPlacement, !preview || ProcessInfo.processInfo.environment["SPATIAND_DEBUG_TAP"] != nil {
             sound.onProblem = { print("sound: \($0)") }
-            // **Off the main thread**: it asks CoreAudio about every process that is playing, which
-            // takes as long as it takes, and the pointer and keys are on the main thread.
-            let t = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
-                guard let self, !self.soundBusy else { return }
-                self.soundBusy = true
-                let wanted = RoomWindows.shared.onShow, screen = RoomWindows.shared.screenOnShow
-                self.soundQueue.async {
-                    self.sound.reconcile(wanted: wanted, screen: screen)
-                    DispatchQueue.main.async { self.soundBusy = false }
+            // **Made to match when something changed**, not every second: a window brought out
+            // or put away (`RoomWindows.onShowChanged`), a process beginning or ending its sound
+            // (`AudioEvents`).
+            soundHeard = AudioEvents.shared.subscribe { [weak self] in self?.soundLook() }
+            RoomWindows.shared.onShowChanged = { [weak self] in DispatchQueue.main.async { self?.soundLook() } }
+            soundLook()
+        }
+    }
+
+    /// The taps made to match the windows on show. **Off the main thread**: it asks CoreAudio
+    /// about every process that is playing, which takes as long as it takes, and the pointer and
+    /// keys are on the main thread. On the main thread.
+    private func soundLook() {
+        guard soundHeard != nil else { return }
+        guard !soundBusy else { soundAgain = true; return }
+        soundBusy = true
+        let wanted = RoomWindows.shared.onShow, screen = RoomWindows.shared.screenOnShow
+        soundQueue.async {
+            let later = self.sound.reconcile(wanted: wanted, screen: screen)
+            DispatchQueue.main.async {
+                self.soundBusy = false
+                self.soundDue?.cancel()
+                self.soundDue = nil
+                if self.soundAgain {
+                    self.soundAgain = false
+                    self.soundLook()
+                } else if let later {
+                    let due = DispatchWorkItem { [weak self] in self?.soundLook() }
+                    self.soundDue = due
+                    DispatchQueue.main.asyncAfter(deadline: .now() + max(0.5, later), execute: due)
                 }
             }
-            RunLoop.main.add(t, forMode: .common)
-            soundTimer = t
         }
+    }
+
+    private func stopSoundLooks() {
+        if let soundHeard { AudioEvents.shared.cancel(soundHeard) }
+        soundHeard = nil
+        RoomWindows.shared.onShowChanged = nil
+        soundDue?.cancel()
+        soundDue = nil
     }
 
     /// The glasses have gone, or the owner wants the windows on the Mac: the session goes on with
@@ -184,8 +216,7 @@ final class Room {
         // leave the glasses if it is still in them -- and was, so it came here again, for ever,
         // until the stack ran out (three crashes on 2026-11-08/09, each at an unplug).
         desk = true
-        soundTimer?.invalidate()
-        soundTimer = nil
+        stopSoundLooks()
         // (The room's reading of them only: this Mac as a host goes on reading them for a
         // session somewhere else, which is whom they are for once the glasses have gone there.)
         Notices.shared.stop(for: .room)
@@ -224,7 +255,7 @@ final class Room {
         guard running, !stopping else { return }
         stopping = true
         defer { stopping = false }
-        soundTimer?.invalidate()
+        stopSoundLooks()
         unwatchApplications()
         Notices.shared.stop(for: .room)
         soundQueue.sync { sound.stopAll() }

@@ -65,7 +65,13 @@ final class RoomWindows {
     private var pressedInScreenAt: CGPoint?
     /// The windows put away because a screen they are on came out.
     private var putAwayForScreen: Set<UInt32> = []
-    private var scan: Timer?
+    /// Whether the room is listening for the Mac's windows coming and going (`start`), and what
+    /// to give `WindowEvents` and `DisplayEvents` to stop. On the main thread.
+    private var watching = false
+    private var windowsHeard: Int?
+    private var displaysHeard: Int?
+    /// A look a moment later is due, for what one look could not settle (`lookAgainLater`).
+    private var againDue = false
     /// Whether the windows open when the room began have been listed: from then on a new one is shown.
     private var scanned = false
     /// Every window seen on the Mac's screen since the room began: one not among them is one
@@ -173,7 +179,17 @@ final class RoomWindows {
         shownCaptures = captures
         showing = now
         insideLock.unlock()
+        // Whose sound is placed follows what is on show (`Room`'s sound).
+        let sounding = Set(now.filter { $0.info.display == nil }.map(\.info.bundle)).union(now.contains { $0.info.display != nil } ? [MacScreens.bundle] : [])
+        if sounding != lastSounding {
+            lastSounding = sounding
+            onShowChanged?()
+        }
     }
+    private var lastSounding: Set<String> = []
+    /// Said, off the main thread, when which applications have a window on show, or whether a
+    /// screen is, has changed.
+    var onShowChanged: (() -> Void)?
 
     /// The window the left button is down in, while it is: a drag there is the real mouse's.
     private var dragIn: UInt32?
@@ -283,12 +299,31 @@ final class RoomWindows {
     /// announced as they are found and cost nothing while they are only listed; one is captured
     /// from the moment it is brought out -- from that list, from the launcher by opening its
     /// application, or from the app's menu -- until it is put away again.
+    ///
+    /// **Looked at when the Mac says something changed, not every two seconds** (the owner,
+    /// 2026-12-08: "could it just check event based?"): a window opened, closed, retitled,
+    /// minimised or focused, an application launched, quit, brought forward or hidden, another
+    /// space, a display come or gone (`WindowEvents`, `DisplayEvents`); and after a click or a
+    /// Command key in one of these windows (`rescanSoon`), and a menu chosen. An application
+    /// that cannot be listened to has its new windows found at the next of those.
     func start() {
         DispatchQueue.main.async { [self] in
-            guard scan == nil else { return }
-            let t = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in self?.rescan() }
-            RunLoop.main.add(t, forMode: .common)
-            scan = t
+            guard !watching else { return }
+            watching = true
+            WindowEvents.shared.start()
+            windowsHeard = WindowEvents.shared.onWindows { [weak self] _ in self?.queue.async { self?.rescanSoon() } }
+            displaysHeard = DisplayEvents.subscribe { [weak self] _, _ in self?.queue.async { self?.rescanSoon() } }
+            rescan()
+        }
+    }
+
+    /// What one look cannot settle is looked at again a moment later, and only while it lasts:
+    /// a window missing from one listing (gone after two), one whose kind cannot be told yet.
+    private func lookAgainLater() {
+        guard !againDue else { return }
+        againDue = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [self] in
+            queue.async { self.againDue = false }
             rescan()
         }
     }
@@ -330,7 +365,8 @@ final class RoomWindows {
     }
 
     private func rescan() {
-        guard MacWindows.allowed(ask: false) else { return }
+        // (Not after `clear`: a look already on its way when the room stopped.)
+        guard watching, MacWindows.allowed(ask: false) else { return }
         // Every screen but the one the room itself is on. A screen is listed with the windows
         // and waits there: it is never brought out unasked.
         let glasses = Room.shared.screen.display
@@ -470,12 +506,13 @@ final class RoomWindows {
                     } else if entry.capture == nil {
                         // Gone from the Mac's screen, and not one being shown (whose capture
                         // says when it ends): after a second look, gone from the list.
-                        // Two scans running -- four seconds -- not one: a single short list
-                        // from macOS is not every window closing.
+                        // Two looks, two seconds apart, not one: a single short list from
+                        // macOS is not every window closing.
                         entries[id]?.missed += 1
                         if entry.missed >= 2 { gone(id) }
                     }
                 }
+                if entries.values.contains(where: { $0.missed > 0 }) || !untold.isEmpty { lookAgainLater() }
             }
         }
     }
@@ -531,7 +568,7 @@ abs(a.minX - b.minX) < 3 && abs(a.minY - b.minY) < 60 && abs(a.width - b.width) 
         queue.async { [self] in
             guard let info = entries[id]?.info else { sp_menu_close(); return }
             focus(id, acting: true)
-            RoomMenus.shared.onChosen = { [weak self] in self?.queue.async { self?.rescanSoon() } }
+            RoomMenus.shared.onChosen = { [weak self] in self?.queue.async { self?.rescanSoon() }; PasteboardEvents.poke() }
             RoomMenus.shared.open(pid: info.pid, name: info.app)
         }
     }
@@ -739,7 +776,13 @@ abs(a.minX - b.minX) < 3 && abs(a.minY - b.minY) < 60 && abs(a.width - b.width) 
 
     /// Everything out of the room, as the session ends.
     func clear() {
-        DispatchQueue.main.async { self.scan?.invalidate(); self.scan = nil }
+        DispatchQueue.main.async { [self] in
+            watching = false
+            if let windowsHeard { WindowEvents.shared.cancel(windowsHeard) }
+            if let displaysHeard { DisplayEvents.cancel(displaysHeard) }
+            windowsHeard = nil
+            displaysHeard = nil
+        }
         queue.async { [self] in
             for (id, entry) in entries {
                 entry.capture?.invalidate()
@@ -980,7 +1023,11 @@ abs(a.minX - b.minX) < 3 && abs(a.minY - b.minY) < 60 && abs(a.width - b.width) 
     /// window itself (a press in it, its menu), not only the room saying whose the keys are.
     private func focus(_ id: UInt32, acting: Bool = false) {
         // A window that loses the keys is told no more of them, its releases neither.
-        if id != focused { heldModifiers.removeAll() }
+        if id != focused {
+            heldModifiers.removeAll()
+            // What was copied in the window that had them is the clipboard's before a paste in the next.
+            PasteboardEvents.poke()
+        }
         focused = id
         raiseDue = nil
         guard id != 0, let info = entries[id]?.info, info.display == nil else { return }
@@ -1179,6 +1226,8 @@ abs(a.minX - b.minX) < 3 && abs(a.minY - b.minY) < 60 && abs(a.width - b.width) 
                 reachOnRelease()
             }
             rescanSoon()
+            // A click may have been a menu's Copy.
+            PasteboardEvents.poke()
             // Let go where the real cursor is, which is where the drag has taken it.
             let p = dragged ? (CGEvent(source: nil)?.location ?? p) : p
             let event = CGEvent(mouseEventSource: source, mouseType: upType, mouseCursorPosition: p, mouseButton: button)
@@ -1242,7 +1291,8 @@ abs(a.minX - b.minX) < 3 && abs(a.minY - b.minY) < 60 && abs(a.width - b.width) 
         event?.flags = flags
         if isRepeat { event?.setIntegerValueField(.keyboardEventAutorepeat, value: 1) }
         post(event)
-        if !down, flags.contains(.maskCommand) { rescanSoon() }
+        // (And the clipboard: Command-C, -X.)
+        if !down, flags.contains(.maskCommand) { rescanSoon(); PasteboardEvents.poke() }
     }
 
     private func close(_ id: UInt32) {

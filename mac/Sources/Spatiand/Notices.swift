@@ -3,7 +3,8 @@
 //  macOS gives an application no way to hear of another application's notifications. What it
 //  does give, to an application allowed Accessibility, is what is on the screen: a banner is a
 //  group of texts in Notification Center's window, and can be pressed. So a banner is found by
-//  looking, twice a second, and its words are handed to the compositor, which shows them as a
+//  looking when Notification Center's windows change (`WindowEvents`: it puts each banner up in
+//  a window), and its words are handed to the compositor, which shows them as a
 //  small card under the clock (`sp_notice`); pressing that card presses the banner, which is
 //  what opens the application it came from -- and that application's windows are then brought
 //  into the room.
@@ -15,7 +16,10 @@ import CSpatiand
 final class Notices {
     static let shared = Notices()
 
-    private var timer: Timer?
+    /// What `WindowEvents` takes to stop telling of Notification Center's windows, while read.
+    private var heard: Int?
+    /// The card's glance (`look`): one look when it is up.
+    private var glanceDue: DispatchWorkItem?
     /// **Looking is done off the main thread**: it asks other applications, over accessibility, for
     /// what they show, and each ask waits for the other application to answer -- as long as it
     /// takes. On the main thread that was the pointer and keys stopping for a good part of a second
@@ -40,29 +44,52 @@ final class Notices {
 
     func start(for reader: Reader) {
         readers.insert(reader)
-        guard timer == nil else { return }
-        let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
-            guard let self, !self.looking else { return }
-            self.looking = true
-            // **"Show this Mac's notifications" is asked each time, for every reader**: off, no
-            // banner is read, none is shown under the clock and none is said to a session this
-            // Mac is the host of -- and turning it off or on takes effect at once, not at the
-            // room's next start. The card is the room's only while the room is a reader.
-            let on = Settings.notifications
-            let room = self.readers.contains(.room)
-            self.queue.async { self.look(on: on, room: room); DispatchQueue.main.async { self.looking = false } }
+        guard heard == nil else { return }
+        WindowEvents.shared.start()
+        heard = WindowEvents.shared.onWindows { [weak self] pids in
+            guard let center = Self.center(), pids.contains(center) || pids.contains(WindowEvents.everyone) else { return }
+            DispatchQueue.main.async { self?.lookNow() }
         }
-        RunLoop.main.add(t, forMode: .common)
-        timer = t
+        lookNow()
     }
+
+    /// "Show this Mac's notifications" turned on or off.
+    func settingChanged() { DispatchQueue.main.async { self.lookNow() } }
+
+    private static func center() -> pid_t? {
+        NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.notificationcenterui").first?.processIdentifier
+    }
+
+    /// On the main thread.
+    private func lookNow() {
+        guard heard != nil else { return }
+        guard !looking else { lookAgain = true; return }
+        looking = true
+        // **"Show this Mac's notifications" is asked each time, for every reader**: off, no
+        // banner is read, none is shown under the clock and none is said to a session this
+        // Mac is the host of -- and turning it off or on takes effect at once, not at the
+        // room's next start. The card is the room's only while the room is a reader.
+        let on = Settings.notifications
+        let room = readers.contains(.room)
+        queue.async {
+            self.look(on: on, room: room)
+            DispatchQueue.main.async {
+                self.looking = false
+                if self.lookAgain { self.lookAgain = false; self.lookNow() }
+            }
+        }
+    }
+    private var lookAgain = false
 
     func stop(for reader: Reader) {
         readers.remove(reader)
         // The room's card goes with the room's reading, whoever else still reads.
         if reader == .room { queue.async { [self] in if cardShown { sp_notice("") }; cardShown = false } }
         guard readers.isEmpty else { return }
-        timer?.invalidate()
-        timer = nil
+        if let heard { WindowEvents.shared.cancel(heard) }
+        heard = nil
+        glanceDue?.cancel()
+        glanceDue = nil
         queue.async { [self] in
             if cardShown { sp_notice("") }
             cardShown = false
@@ -169,7 +196,15 @@ final class Notices {
             let rest = fresh.1.dropFirst().joined(separator: " \u{2014} ")
             shown = rest.isEmpty ? head : head + "\n" + rest
             since = Date()
+            print("notices: a notification is on show\(room ? ", under the clock" : "")")
             if room { sp_notice(shown); cardShown = true }
+            // Its glance is up in eight seconds, whether or not anything else changes.
+            DispatchQueue.main.async { [self] in
+                glanceDue?.cancel()
+                let due = DispatchWorkItem { [weak self] in self?.lookNow() }
+                glanceDue = due
+                DispatchQueue.main.asyncAfter(deadline: .now() + 8.2, execute: due)
+            }
             let words = shown
             DispatchQueue.main.async { [self] in onShown?(words) }
         } else if !shown.isEmpty, Date().timeIntervalSince(since) > 8 {
