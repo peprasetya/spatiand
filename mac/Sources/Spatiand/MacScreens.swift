@@ -66,13 +66,16 @@ enum MacScreens {
     private static func watch() {
         guard !watching else { return }
         watching = true
-        CGDisplayRegisterReconfigurationCallback({ display, flags, _ in
-            if !flags.isDisjoint(with: [.addFlag, .removeFlag, .enabledFlag, .disabledFlag, .mirrorFlag, .unMirrorFlag]) {
-                MacScreens.lock.lock(); MacScreens.displaysChangedAt = Date(); MacScreens.lock.unlock()
+        // (CoreGraphics' word, heard once for everything that follows the displays: `DisplayEvents`.)
+        DispatchQueue.main.async {
+            DisplayEvents.subscribe { display, flags in
+                if !flags.isDisjoint(with: [.addFlag, .removeFlag, .enabledFlag, .disabledFlag, .mirrorFlag, .unMirrorFlag]) {
+                    MacScreens.lock.lock(); MacScreens.displaysChangedAt = Date(); MacScreens.lock.unlock()
+                }
+                guard flags.contains(.setModeFlag), display == MacScreens.virtualDisplay else { return }
+                MacScreens.modeChanged()
             }
-            guard flags.contains(.setModeFlag), display == MacScreens.virtualDisplay else { return }
-            MacScreens.modeChanged()
-        }, nil)
+        }
     }
 
     private static func modeChanged() {

@@ -137,6 +137,12 @@ enum MacWindows {
         return done
     }
 
+    /// The number of the window an accessibility element is.
+    static func number(of window: AXUIElement) -> CGWindowID? {
+        var id: CGWindowID = 0
+        return _AXUIElementGetWindow(window, &id) == .success && id != 0 ? id : nil
+    }
+
     /// The accessibility element of a window, for closing it and sizing it. Needs Accessibility.
     static func axWindow(_ info: MacWindowInfo) -> AXUIElement? {
         let app = AXUIElementCreateApplication(info.pid)
@@ -325,7 +331,11 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     let info: MacWindowInfo
     private var stream: SCStream?
     private let samples = DispatchQueue(label: "spatiand.maccapture", qos: .userInteractive)
+    /// The look at the window every half second, kept only for an application that does not say
+    /// when its windows move (`WindowEvents.hearsFrames`).
     private var watch: DispatchSourceTimer?
+    /// What stops hearing of the window's or the screen's changes: run at `invalidate`.
+    private var unhear: [() -> Void] = []
     /// **Invalidated, maybe before `start` is done.** Starting awaits ScreenCaptureKit for
     /// hundreds of milliseconds; a window put away or closed meanwhile was invalidated with no
     /// stream or look yet to stop, and the start then made both on an object nobody held: a
@@ -421,13 +431,18 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         try await s.startCapture()
         guard adopt(s) else { try? await s.stopCapture(); return }
         print("capture: the screen \(info.title), display \(id), \(Int(pixels.width))x\(Int(pixels.height))")
-        // Looked at twice a second, as a window is: a screen given another size (in macOS's
-        // Displays settings, or Spatiand's) is captured at that size, picture coming or not.
-        let timer = DispatchSource.makeTimerSource(queue: samples)
-        timer.schedule(deadline: .now() + 0.5, repeating: 0.5)
-        timer.setEventHandler { [weak self] in self?.followResize() }
-        timer.resume()
-        adopt(timer)
+        // **A screen given another size** (in macOS's Displays settings, or Spatiand's) is
+        // captured at that size, picture coming or not: when CoreGraphics says its mode changed,
+        // and again a moment later, past `followResize`'s own pause between two.
+        DispatchQueue.main.async { [weak self] in
+            let token = DisplayEvents.subscribe { [weak self] changed, _ in
+                guard changed == id || changed == 0, let self else { return }
+                self.samples.async { self.followResize() }
+                self.samples.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.followResize() }
+            }
+            guard let self else { DisplayEvents.cancel(token); return }
+            self.adopt { DisplayEvents.cancel(token) }
+        }
     }
 
     func start() async throws {
@@ -453,11 +468,32 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: samples)
         try await s.startCapture()
         guard adopt(s) else { try? await s.stopCapture(); return }
-        // **Looked at twice a second whether or not a picture comes.** The capture is made to
-        // fit when the window changes size, or something hangs beside it, or stops hanging --
-        // and that was done only as pictures arrived. A page that is still sends none: so a
-        // tooltip that came and went left the capture the size of the window and the tooltip
-        // together, for good, with the window squeezed into it and grey round it.
+        // **Looked at whether or not a picture comes.** The capture is made to fit when the
+        // window changes size, or something hangs beside it, or stops hanging -- and that was
+        // done only as pictures arrived. A page that is still sends none: so a tooltip that came
+        // and went left the capture the size of the window and the tooltip together, for good,
+        // with the window squeezed into it and grey round it.
+        //
+        // **When the Mac says so** (`WindowEvents`): the window moved or changed size; a window
+        // or a menu of its application's came or went. Not twice a second for as long as it is
+        // shown, as it was, unless its application does not say (then as before, and said once).
+        let windowID = info.windowID, pid = info.pid
+        let events = WindowEvents.shared
+        let frames = events.onFrames { [weak self] ids in
+            guard ids.contains(windowID), let self else { return }
+            self.samples.async { self.windowChanged() }
+        }
+        let windows = events.onWindows { [weak self] pids in
+            guard pids.contains(pid) || pids.contains(WindowEvents.everyone), let self else { return }
+            self.samples.async { self.besideLook() }
+        }
+        adopt { events.cancel(frames); events.cancel(windows) }
+        if events.hearsFrames(of: pid) {
+            // Once when the capture has begun: `onSettled`.
+            samples.async { [weak self] in self?.windowChanged() }
+            return
+        }
+        Self.lookedAt(info.app)
         let timer = DispatchSource.makeTimerSource(queue: samples)
         timer.schedule(deadline: .now() + 0.5, repeating: 0.5)
         timer.setEventHandler { [weak self] in
@@ -484,6 +520,56 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         adopt(timer)
     }
 
+    private static var lookedAtSaid: Set<String> = []
+    private static let saidLock = NSLock()
+    /// Said once for each application whose windows are looked at, not heard.
+    private static func lookedAt(_ app: String) {
+        saidLock.lock(); defer { saidLock.unlock() }
+        if lookedAtSaid.insert(app).inserted { print("capture: \(app) does not say when its windows move; its window in the room is looked at twice a second while shown") }
+    }
+
+    /// The window moved or changed size, or the capture has just begun; on `samples`. Its
+    /// picture follows its size, what hangs beside it is looked at, and once nothing more has
+    /// been said for half a second it has settled (`onSettled`).
+    private var settleCount = 0
+    private func windowChanged() {
+        cachedFrame = nil
+        followResize()
+        besideLook()
+        settleCount += 1
+        let count = settleCount
+        samples.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self, self.settleCount == count, !self.isEnded else { return }
+            // (Past `followResize`'s pause between two: the last size of a drag is followed.)
+            self.cachedFrame = nil
+            self.followResize()
+            self.onSettled?()
+        }
+    }
+
+    /// Whether what hung beside the window still does: a tooltip says nothing when it goes, so
+    /// while something hangs beside it this is looked at again every half second -- only then.
+    private var besideDue = false
+    private func besideLook() {
+        guard extent != nil else { return }
+        if together(with: windowFrame()) == nil {
+            print("capture: \(info.app) is by itself again")
+            extent = nil
+            extentSize = .zero
+            return
+        }
+        lookBesideLater()
+    }
+
+    private func lookBesideLater() {
+        guard !besideDue, !isEnded else { return }
+        besideDue = true
+        samples.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            self?.besideDue = false
+            self?.besideLook()
+        }
+    }
+
     enum CaptureError: Error { case gone }
 
     private var isEnded: Bool {
@@ -498,6 +584,16 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         if ended { return false }
         stream = s
         return true
+    }
+
+    /// What stops hearing of its changes, kept unless the capture was invalidated meanwhile
+    /// (then run at once).
+    private func adopt(_ stop: @escaping () -> Void) {
+        life.lock()
+        let keep = !ended
+        if keep { unhear.append(stop) }
+        life.unlock()
+        if !keep { stop() }
     }
 
     /// The look at the window, kept unless the capture was invalidated meanwhile.
@@ -516,8 +612,11 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         watch = nil
         let s = stream
         stream = nil
+        let stops = unhear
+        unhear = []
         life.unlock()
         w?.cancel()
+        for stop in stops { stop() }
         Task { try? await s?.stopCapture() }
         // Nothing more is said for it: a picture already on its way is not sent for a window
         // put away. Cleared on the queues that read them.
@@ -583,6 +682,7 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         if all != extent { print("capture: \(info.app) has something beside it: \(Int(all.width))x\(Int(all.height)) together, the window \(Int(window.width))x\(Int(window.height))") }
         extent = all
+        lookBesideLater()
     }
 
     /// The window and whatever else of its application's is on screen against it, as one
