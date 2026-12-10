@@ -90,10 +90,11 @@ enum LocalTests {
         check("a small image is asked for", (said.last?["Clipboard"] as? [String: Any])?["Want"] != nil)
         sync.fromHost(["Offer": ["mime_types": ["image/png"], "text": NSNull(), "bytes": 100_000_000]])
         check("a huge image is left alone", said.count == 1)
-        // The Mac copies something: the poll notices and offers it, and a paste there is answered.
+        // The Mac copies something: told that it may have (`PasteboardEvents`), it offers it, and a paste there is answered.
         sync.start()
         board.clearContents()
         board.setString("from the mac", forType: .string)
+        PasteboardEvents.poke()
         RunLoop.main.run(until: Date().addingTimeInterval(1.0))
         let offer = ((said.last?["Clipboard"] as? [String: Any])?["Offer"] as? [String: Any])
         check("the Mac's text is offered", (offer?["text"] as? String) == "from the mac")

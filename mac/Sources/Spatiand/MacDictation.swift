@@ -33,20 +33,32 @@ final class MacDictation {
     }
 
     private(set) var listening = false
-    private var timer: Timer?
-    private var sinceFocus = 0
     private let typing = DispatchQueue(label: "spatiand.dictation.typing", qos: .userInitiated)
     private let card = DictationCard()
 
     /// Begin following the switch, at launch.
+    ///
+    /// **Nothing here runs by the clock** (it looked ten times a second, from launch, whether or
+    /// not dictation was on): what is said is told by the Rust side as it is said
+    /// (`sp_dictation_on_said`); whether to listen follows the switch, the microphone's
+    /// permission and the room going into the glasses and out (`roomChanged`); what is in front
+    /// is told when another application comes forward, and again after each phrase is typed.
     func begin() {
+        sp_dictation_on_said(nil) { _ in DispatchQueue.main.async { MacDictation.shared.drain() } }
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
         ) { [weak self] _ in
+            // (And whether the microphone has been allowed meanwhile, in System Settings.)
+            self?.apply()
             if self?.listening == true { self?.tellFocus() }
         }
-        timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in self?.tick() }
         if enabled { allowThenApply() }
+        drain()
+    }
+
+    /// The room went into the glasses or came out of them.
+    func roomChanged() {
+        DispatchQueue.main.async { self.apply() }
     }
 
     /// Asked where its questions can be seen: the switch is pressed here, not in the room.
@@ -84,17 +96,7 @@ final class MacDictation {
         onListening?(wanted)
     }
 
-    private func tick() {
-        apply()
-        drain()
-        guard listening else { return }
-        // What is in the window now, for the next phrase's sake.
-        sinceFocus += 1
-        if sinceFocus >= 30 { tellFocus() }
-    }
-
     private func tellFocus() {
-        sinceFocus = 0
         guard let front = NSWorkspace.shared.frontmostApplication, let bundle = front.bundleIdentifier else { return }
         let pid = front.processIdentifier
         MacDescribe.describe(bundle: bundle) { json in
@@ -108,7 +110,12 @@ final class MacDictation {
             let said = String(cString: words)
             sp_dictation_free(words)
             switch kind {
-            case 1: type(said)
+            case 1:
+                type(said)
+                // What is in the window now, for the next phrase's sake.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                    if self?.listening == true { self?.tellFocus() }
+                }
             case 2: card.show(said, heading: "Type into the terminal?") { [weak self] in self?.type(said) }
             case 4:
                 enabled = false

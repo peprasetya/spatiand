@@ -175,6 +175,10 @@ void sp_microphone_allowed(bool allowed);
 void sp_dictation_listen(bool on);
 void sp_dictation_focus(int32_t pid, const char *description);
 char *sp_dictation_next(int32_t *kind);
+// Called from dictation's own thread each time something is ready for sp_dictation_next: to wake
+// whoever takes it, and nothing more.
+typedef void (*sp_dictation_said_fn)(void *user);
+void sp_dictation_on_said(void *user, sp_dictation_said_fn said);
 void sp_dictation_free(char *words);
 
 // A window of this Mac's, for the room. id is the app's own and never 0; the size is its

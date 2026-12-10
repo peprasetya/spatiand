@@ -693,12 +693,32 @@ fn desktop_dictation() -> &'static std::sync::mpsc::Sender<crate::dictate::Asked
     static ASK: OnceLock<std::sync::mpsc::Sender<crate::dictate::Asked>> = OnceLock::new();
     ASK.get_or_init(|| {
         let (ask, asked) = std::sync::mpsc::channel();
-        std::thread::spawn(move || crate::dictate::on_a_desktop(asked, |said| DICTATION_SAID.lock().unwrap().push_back(said)));
+        std::thread::spawn(move || {
+            crate::dictate::on_a_desktop(asked, |said| {
+                DICTATION_SAID.lock().unwrap().push_back(said);
+                // The app is woken to take it (`sp_dictation_on_said`), not left to look for it.
+                let wake = *DICTATION_WAKE.lock().unwrap();
+                if let Some((said, user)) = wake {
+                    said(user as *mut std::ffi::c_void);
+                }
+            })
+        });
         ask
     })
 }
 
 static DICTATION_SAID: Mutex<std::collections::VecDeque<crate::dictate::Said>> = Mutex::new(std::collections::VecDeque::new());
+
+/// Called, from dictation's thread, each time something is ready for `sp_dictation_next`.
+pub type DictationSaidFn = extern "C" fn(user: *mut std::ffi::c_void);
+static DICTATION_WAKE: Mutex<Option<(DictationSaidFn, usize)>> = Mutex::new(None);
+
+/// Be told when dictation has said something, instead of looking for it: `said(user)` is called
+/// from dictation's own thread, and should only wake whoever takes it with `sp_dictation_next`.
+#[no_mangle]
+pub extern "C" fn sp_dictation_on_said(user: *mut std::ffi::c_void, said: Option<DictationSaidFn>) {
+    *DICTATION_WAKE.lock().unwrap() = said.map(|said| (said, user as usize));
+}
 
 /// Be listening or not, for the front window of the Mac.
 #[no_mangle]

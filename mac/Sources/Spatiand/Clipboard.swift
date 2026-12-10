@@ -15,7 +15,7 @@ final class ClipboardSync {
     /// test leaves the owner's clipboard alone.
     let board = ProcessInfo.processInfo.environment["SPATIAND_PASTEBOARD"].map { NSPasteboard(name: .init($0)) } ?? NSPasteboard.general
     private var lastChange: Int
-    private var timer: Timer?
+    private var heard: [NSObjectProtocol] = []
     private var offeredText: String?
     private var offeredImage: Data?
     private let eagerText = 256 * 1024
@@ -33,14 +33,24 @@ final class ClipboardSync {
 
     init() { lastChange = board.changeCount }
 
+    /// **Looked at when a copy could matter, not every 0.4 seconds.** macOS says nothing when
+    /// the pasteboard changes, so it is looked at when an application is brought forward (a copy
+    /// made in one, to be pasted in another -- this one's windows among them), when something
+    /// here was done that may have copied (`PasteboardEvents.poke`: a click or a Command key in a
+    /// Mac window in the room or a session's, a menu chosen, the room's keys going to another
+    /// window), and before a paste in this Mac's own windows of a host's (`flush`). A copy made
+    /// while nothing else happens is offered at the next of those.
     func start() {
-        timer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in self?.poll() }
+        guard heard.isEmpty else { return }
+        heard.append(NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in self?.poll() })
+        heard.append(NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in self?.poll() })
+        heard.append(NotificationCenter.default.addObserver(forName: PasteboardEvents.mayHaveChanged, object: nil, queue: .main) { [weak self] _ in self?.poll() })
     }
 
     // MARK: the Mac's clipboard changed
 
-    /// Say now if the pasteboard changed since last said, instead of at the next tick. True when
-    /// something was said, so the caller can let it arrive before a paste.
+    /// Say now if the pasteboard changed since last said. True when something was said, so the
+    /// caller can let it arrive before a paste.
     @discardableResult
     func flush() -> Bool {
         let before = lastChange
