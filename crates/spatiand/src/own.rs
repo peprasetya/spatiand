@@ -141,10 +141,13 @@ fn chromium_spatimesh() -> Option<String> {
         // where that is what the swipe means in every browser. The Deck's switches turn it off
         // (run.sh: on its pads a sideways swipe is a thumb's drift). The feature is Chromium's
         // own and on by default only where it is built as Linux, so it is named.
+        // OverlayScrollbar:mode/overlay, as in run.sh and run-android.sh: a page's scrollbars take
+        // no room in the page on every system. Built as macOS the feature is on already, but in
+        // the mode that asks macOS, which answers always-shown bars while a mouse is plugged in.
         return Some(format!(
             "\"{}\" --user-data-dir=\"{}\" --class=spatimesh-chromium --no-first-run --no-default-browser-check \
              --enable-wayland-ime --wayland-text-input-version=3 \
-             --enable-features=EnableExtensionAutoupdate,ProfilesReordering,TouchpadOverscrollHistoryNavigation,WaylandWindowDecorations \
+             --enable-features=EnableExtensionAutoupdate,OverlayScrollbar:mode/overlay,ProfilesReordering,TouchpadOverscrollHistoryNavigation,WaylandWindowDecorations \
              --disable-features=SigninPromoOnAvatarPill",
             program.display(),
             data.display()

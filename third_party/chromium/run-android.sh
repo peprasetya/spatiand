@@ -33,11 +33,13 @@ fi
 # and gone with this switch). It costs whole tiles re-rastered where part would do. The proper
 # alternative is to find why a tile's buffer does not keep its content on this path (ANGLE on
 # Adreno's Vulkan, Chromium's Linux shared images built for Android's libc) and fix that there.
+# OverlayScrollbar:mode/overlay: a page's scrollbars take no room in the page and show only while
+# it is scrolled, as on the Deck and the Mac (run.sh says why the mode is named).
 exec "$SPATIAND_APPS_DIR/libspatimesh_chromium.so" --ozone-platform=wayland --user-data-dir="$HOME/.config/spatiand-chromium" \
     --class=spatimesh-chromium \
     --password-store=basic --no-first-run --no-default-browser-check \
     --overscroll-history-navigation=0 --use-angle=vulkan --disable-setuid-sandbox --disable-partial-raster \
     --enable-wayland-ime --wayland-text-input-version=3 \
-    --enable-features=EnableExtensionAutoupdate,ProfilesReordering,WaylandWindowDecorations \
+    --enable-features=EnableExtensionAutoupdate,OverlayScrollbar:mode/overlay,ProfilesReordering,WaylandWindowDecorations \
     --disable-features=SigninPromoOnAvatarPill \
     "$@"

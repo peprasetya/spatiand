@@ -33,12 +33,20 @@ export GLIBC_TUNABLES=glibc.rtld.dynamic_sort=1
 # KDE_SESSION_VERSION; a Spatiand session that SDDM starts by itself has no such variable, so it
 # took Qt 5, which on SteamOS has no Wayland plugin, and Qt ended the program before any window
 # (the Deck, 2026-12-11). Qt 6 is asked for first; where it is missing Chromium still tries Qt 5.
+# OverlayScrollbar:mode/overlay: a page's scrollbars take no room in the page and show only while
+# it is scrolled or the pointer is on them (the owner, 2026-12-11, of the bars with arrows that
+# stood in every scroller on the Deck and not on the Mac). Chromium has the feature on by default
+# only where it is built as macOS, ChromeOS or Android (ui/native_theme/features/
+# native_theme_features.cc), and its own mode, "device", asks the toolkit, of which only GTK
+# answers: with Qt, or with none, that is the always-shown bars. So the mode is named; the same
+# in run-android.sh and, for the Mac, in crates/spatiand/src/own.rs
+# (docs/spatimesh-platform-differences.md).
 exec "$here/spatimesh" --ozone-platform=wayland --user-data-dir="$HOME/.config/spatiand-chromium" \
     --class=spatimesh-chromium \
     --password-store=basic --no-first-run --no-default-browser-check \
     --overscroll-history-navigation=0 \
     --enable-wayland-ime --wayland-text-input-version=3 \
     --qt-version=6 \
-    --enable-features=AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL,EnableExtensionAutoupdate,ProfilesReordering,VaapiIgnoreDriverChecks,WaylandWindowDecorations \
+    --enable-features=AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL,EnableExtensionAutoupdate,OverlayScrollbar:mode/overlay,ProfilesReordering,VaapiIgnoreDriverChecks,WaylandWindowDecorations \
     --disable-features=SigninPromoOnAvatarPill \
     "$@"
