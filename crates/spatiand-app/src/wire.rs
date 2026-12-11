@@ -258,7 +258,10 @@ mod string_tests {
     /// The requests as they are written to the room: the one with the longest string let
     /// through is a message a room reads (4096 bytes at most; wayland-backend's server, which
     /// is smithay's, drops a client that sends more), and one with a program's 5000 is not --
-    /// which this side writes all the same, so it is this side that must not.
+    /// which this side writes all the same, so it is this side that must not. (Built with the
+    /// whole workspace, as the CI's tests are, cargo gives wayland-backend the system's
+    /// libwayland, which refuses to write it: "Argument list too long". Either way it is not
+    /// a message the room reads.)
     #[test]
     fn the_longest_string_let_through_makes_a_message_the_room_reads() {
         use wayland_client::protocol::wl_registry;
@@ -274,7 +277,7 @@ mod string_tests {
         }
         // The size of the largest message written for a request with a string of `bytes`
         // (`wl_data_source.offer`; `set_title` is the same on the wire).
-        let largest = |bytes: usize| -> usize {
+        let largest = |bytes: usize| -> Option<usize> {
             let (ours, room) = UnixStream::pair().unwrap();
             let connection = Connection::from_socket(ours).unwrap();
             let queue = connection.new_event_queue::<Nobody>();
@@ -283,7 +286,7 @@ mod string_tests {
             let manager: wl_data_device_manager::WlDataDeviceManager = registry.bind(1, 1, &handle, ());
             let source = manager.create_data_source(&handle, ());
             source.offer("x".repeat(bytes));
-            connection.flush().unwrap();
+            connection.flush().ok()?;
             // All that was written, which is there to read by now: the socket is a pair's.
             room.set_nonblocking(true).unwrap();
             let (mut written, mut buffer) = (Vec::new(), [0u8; 8192]);
@@ -297,11 +300,11 @@ mod string_tests {
                 most = most.max(size);
                 at += size.max(8);
             }
-            most
+            Some(most)
         };
-        assert_eq!(largest(100), 8 + 4 + 104);
-        assert!(largest(STRING_MOST) <= 4096);
-        assert!(largest(5000) > 4096);
+        assert_eq!(largest(100), Some(8 + 4 + 104));
+        assert!(largest(STRING_MOST).is_some_and(|size| size <= 4096));
+        assert!(largest(5000).is_none_or(|size| size > 4096));
     }
 }
 
