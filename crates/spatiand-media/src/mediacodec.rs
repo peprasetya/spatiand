@@ -82,7 +82,7 @@ mod phone {
     use std::collections::HashMap;
     use std::ffi::{c_void, CStr, CString};
     use std::ptr;
-    use std::sync::{Arc, Mutex, OnceLock};
+    use std::sync::{Arc, Condvar, Mutex, OnceLock};
     use std::time::{Duration, Instant};
 
     use ndk_sys as ndk;
@@ -149,15 +149,24 @@ mod phone {
         Ok(device)
     }
 
-    /// How often the reader is looked at while a picture is on its way: it comes within a
-    /// millisecond or two of being drawn.
-    const LOOK_EVERY: Duration = Duration::from_micros(500);
+    /// How many pictures have arrived in any film's reader, and the word that one has: every
+    /// reader's listener counts here. A `static`, never freed: a listener's call comes on the
+    /// reader's own thread and can still be under way while the reader is deleted, and with the
+    /// reader itself for its context (11-17) closing a film ended the program ("FORTIFY:
+    /// pthread_mutex_lock called on a destroyed mutex"). So the reader was looked at every half
+    /// millisecond instead (1ed894a7), two thousand wakes a second while a picture was on its way.
+    static ARRIVED: Mutex<u64> = Mutex::new(0);
+    static ARRIVAL: Condvar = Condvar::new();
 
-    /// The `AImageReader` a film's decoder draws into, and its pictures as they arrive.
-    ///
-    /// **Looked at, not listened to.** A listener's call comes on the reader's own thread, and
-    /// can still be under way while the reader is deleted: closing a film then ended the program
-    /// ("pthread_mutex_lock called on a destroyed mutex", the listener's context freed under it).
+    unsafe extern "C" fn on_image(_context: *mut c_void, _reader: *mut ndk::AImageReader) {
+        if let Ok(mut arrived) = ARRIVED.lock() {
+            *arrived = arrived.wrapping_add(1);
+        }
+        ARRIVAL.notify_all();
+    }
+
+    /// The `AImageReader` a film's decoder draws into, and its pictures as they arrive: listened
+    /// to, with nothing of the reader's or the film's for the listener to touch (`ARRIVED`).
     pub struct Reader {
         reader: *mut ndk::AImageReader,
         window: *mut ndk::ANativeWindow,
@@ -191,6 +200,14 @@ mod phone {
                 unsafe { ndk::AImageReader_delete(reader) };
                 return Err("the film's image reader has no window".into());
             }
+            // No context: the listener touches only what is never freed. Another film's picture
+            // wakes this one's taker too, which looks, finds nothing of its own and waits again.
+            let mut listener = ndk::AImageReader_ImageListener { context: ptr::null_mut(), onImageAvailable: Some(on_image) };
+            let listening = unsafe { ndk::AImageReader_setImageListener(reader, &mut listener) };
+            if listening != ndk::media_status_t::AMEDIA_OK {
+                unsafe { ndk::AImageReader_delete(reader) };
+                return Err(format!("the film's image reader would not say when a picture comes: {listening:?}"));
+            }
             Ok(Arc::new(Reader { reader, window }))
         }
 
@@ -200,6 +217,9 @@ mod phone {
         pub fn take(self: &Arc<Self>, expected: Option<i64>, patience: Duration) -> Option<Image> {
             let until = Instant::now() + patience;
             loop {
+                // Counted before looking, so a picture arriving between the look and the wait is
+                // not missed.
+                let seen = *ARRIVED.lock().unwrap_or_else(|e| e.into_inner());
                 let mut image = ptr::null_mut();
                 let status = unsafe { ndk::AImageReader_acquireNextImage(self.reader, &mut image) };
                 if status == ndk::media_status_t::AMEDIA_OK && !image.is_null() {
@@ -215,17 +235,23 @@ mod phone {
                     log::warn!("every picture of the film's reader is held; one is skipped");
                     return None;
                 }
-                // Nothing yet.
-                if Instant::now() >= until {
-                    return None;
+                // Nothing yet: until the listener says a picture has come, or patience runs out.
+                let mut arrived = ARRIVED.lock().unwrap_or_else(|e| e.into_inner());
+                while *arrived == seen {
+                    let left = until.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return None;
+                    }
+                    arrived = ARRIVAL.wait_timeout(arrived, left).unwrap_or_else(|e| e.into_inner()).0;
                 }
-                std::thread::sleep(LOOK_EVERY);
             }
         }
     }
 
     impl Drop for Reader {
         fn drop(&mut self) {
+            // Deleting the reader ends its listener's calls (any still under way touches only
+            // `ARRIVED`).
             unsafe { ndk::AImageReader_delete(self.reader) };
         }
     }

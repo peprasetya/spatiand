@@ -1146,6 +1146,27 @@ player's (`cargo test -p spatiand-media`, `a_paused_film_does_not_wake...`, coun
 the look (prefs.toml written beside and moved over, light to dark) followed by SpatiLoupe and
 SpatiShelf while they slept, and SpatiPal following `ai.json` rewritten.
 
+*The rest of the player's clocks, 2026-12-11.* The rig's film was silent, and in the snapshot room
+pw-cat reaches no PipeWire: the sound output's writer (`film-speaker` on Linux, `film-to-room` on the
+Mac and the Beam Pro, `sound.rs` `write_on_clock`) wrote silence on a 10 ms clock for as long as a
+film stood paused. It now rests on the bus's bell while no voice has sound to give (every film
+paused, nothing decoded, the sound over), rung when sound is offered to a voice that had none, at
+playing on, and at the output's close, and begins again from then; pw-cat's stream runs dry
+meanwhile (its own underruns, none of the sink's, PipeWire 1.6) and the room waits for no feed that
+has stopped sending. With the film given sound and pw-cat pointed at a PipeWire (`PIPEWIRE_REMOTE`,
+a null sink, the sound muted), SpatiReel paused: 1010 wakes in 10 s before (`film-speaker` 1001), 9
+after. And: the reader asks FFmpeg again at once when it says EAGAIN (nothing here is opened
+non-blocking, so it means "I read and have no packet yet", as `avformat_find_stream_info` takes it;
+it slept 8 ms first); a film closing waits for its threads by each saying it has ended (it looked
+every 5 ms, for up to a second); a film on a server waits for its fetch's word, or until the time
+to ask again after a failure, never in tenths of a second (`fetch.rs` `read`; `close` now tells it
+under the lock, which a read between its look and its wait could miss); and on the Beam Pro the
+image reader MediaCodec draws into is listened to again, the listener counting into a `static` it
+alone touches -- with the reader itself for its context a call still under way while the reader was
+deleted ended the program (11-17), and the reader was looked at every half millisecond since.
+**Not tried:** the Beam Pro at run time (unreachable on 12-11; type-checked); the Mac's room writer
+(the same `write_on_clock`; `cargo test` on the Mac).
+
 **Tests:** `cargo test -p spatiand-app` (a wake ends a wait with no timeout; prefs.toml, kdeglobals
 renamed into place and ai.json each wake, another file, a read and the folder below do not; a
 process's end ends the wait for it; a child of a child ends when its parent does). The parent's end

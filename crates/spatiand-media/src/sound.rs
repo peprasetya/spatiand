@@ -106,6 +106,9 @@ struct Bus {
     dead: std::sync::Arc<AtomicBool>,
     /// The name it is handed to the room under, if not the application's.
     key: Mutex<Option<String>>,
+    /// Rung when a voice may have something to give again -- sound offered to one that had
+    /// none, one played on -- and when the output is closed: its writer rests on it meanwhile.
+    wake: std::sync::Arc<crate::bell::Bell>,
 }
 
 /// Each count of channels the room and the Deck's sink place, by name, in order.
@@ -170,6 +173,11 @@ impl Bus {
         }
     }
 
+    /// Whether any voice has sound to give now: not paused, and something waiting.
+    fn giving(&self) -> bool {
+        self.voices.lock().unwrap().iter().any(|voice| !voice.paused.load(Ordering::Relaxed) && voice.waiting.lock().unwrap().samples > 0)
+    }
+
     /// Where the output has gone: none of its voices is heard any more.
     fn died(&self) {
         self.dead.store(true, Ordering::Relaxed);
@@ -183,8 +191,9 @@ impl Bus {
 #[cfg(not(target_os = "linux"))]
 enum Going {
     Device(#[allow(dead_code)] cpal::Stream),
-    /// Into the room: the thread writing to the session's socket, and the word that stops it.
-    Room(std::sync::Arc<AtomicBool>),
+    /// Into the room: the thread writing to the session's socket, the word that stops it, and
+    /// the bell that wakes it to hear that word.
+    Room(std::sync::Arc<AtomicBool>, std::sync::Arc<crate::bell::Bell>),
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -199,8 +208,9 @@ impl Going {
 #[cfg(not(target_os = "linux"))]
 impl Drop for Going {
     fn drop(&mut self) {
-        if let Going::Room(stop) = self {
+        if let Going::Room(stop, wake) = self {
             stop.store(true, Ordering::Relaxed);
+            wake.ring();
         }
     }
 }
@@ -215,6 +225,7 @@ unsafe impl Send for Going {}
 struct Going {
     child: std::process::Child,
     stop: std::sync::Arc<AtomicBool>,
+    wake: std::sync::Arc<crate::bell::Bell>,
 }
 
 #[cfg(target_os = "linux")]
@@ -229,6 +240,7 @@ impl Going {
 impl Drop for Going {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        self.wake.ring();
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -379,45 +391,38 @@ impl Sound {
         let feed = std::sync::Arc::downgrade(bus);
         let stop = std::sync::Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
+        let wake = bus.wake.clone();
         std::thread::Builder::new()
             .name("film-to-room".into())
             .spawn(move || {
-                // As the Deck's writer does: a hundredth of a second at a time, on the clock,
-                // heard about this much after it is written.
+                // As the Deck's writer does, heard about this much after it is written. The
+                // session waits for no feed that has stopped sending (own.rs `STILL_SOUNDING`).
                 const BEHIND: Duration = Duration::from_millis(60);
-                let step = Duration::from_millis(10);
-                let mut block = vec![0f32; (rate as usize / 100) * channels as usize];
-                let mut bytes = vec![0u8; block.len() * 2];
-                let mut scratch = Vec::new();
-                let mut due = Instant::now();
-                while !stopped.load(Ordering::Relaxed) {
-                    let Some(feed) = feed.upgrade() else { return };
-                    let now = Instant::now();
-                    if now < due {
-                        std::thread::sleep(due - now);
-                    } else if now - due > Duration::from_millis(250) {
-                        due = now;
-                    }
-                    due += step;
-                    feed.mix(&mut block, channels, Instant::now() + BEHIND, &mut scratch);
+                let mut bytes = Vec::new();
+                write_on_clock(&feed, &wake, &stopped, channels, rate, BEHIND, |block| {
+                    bytes.resize(block.len() * 2, 0);
                     for (sample, out) in block.iter().zip(bytes.chunks_exact_mut(2)) {
                         out.copy_from_slice(&((sample.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
                     }
-                    if let Err(e) = socket.write_all(&bytes) {
-                        // Closed on purpose: nothing to say, and nobody else's voices to mark --
-                        // the bus may have another output by now.
-                        if stopped.load(Ordering::Relaxed) {
-                            return;
+                    match socket.write_all(&bytes) {
+                        Ok(()) => true,
+                        Err(e) => {
+                            // Closed on purpose: nothing to say, and nobody else's voices to
+                            // mark -- the bus may have another output by now.
+                            if !stopped.load(Ordering::Relaxed) {
+                                log::warn!("the room stopped taking sound: {e}");
+                                if let Some(feed) = feed.upgrade() {
+                                    feed.died();
+                                }
+                            }
+                            false
                         }
-                        log::warn!("the room stopped taking sound: {e}");
-                        feed.died();
-                        return;
                     }
-                }
+                });
             })
             .ok()?;
         log::info!("sound: {channels} channels at {rate} Hz into the room, placed at the window");
-        Some((Going::Room(stop), rate, channels))
+        Some((Going::Room(stop, bus.wake.clone()), rate, channels))
     }
 
     /// The machine's own sound device, for a film played with no room around it.
@@ -483,48 +488,37 @@ impl Sound {
         let feed = std::sync::Arc::downgrade(bus);
         let stop = std::sync::Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
+        let wake = bus.wake.clone();
         std::thread::Builder::new()
             .name("film-speaker".into())
             .spawn(move || {
-                // A hundredth of a second at a time, on the clock: written as fast as the
-                // pipe would take it, the pipe would hold a sixth of a second nobody could
-                // account for. What is written now is heard about this much later.
+                // Written as fast as the pipe would take it, the pipe would hold a sixth of a
+                // second nobody could account for. What is written now is heard about this much
+                // later. While the writer rests, pw-cat's stream runs dry and plays nothing (its
+                // own underruns, not the sink's: tried on PipeWire 1.6, 2026-12-11).
                 const BEHIND: Duration = Duration::from_millis(70);
-                let step = Duration::from_millis(10);
-                let mut block = vec![0f32; (rate as usize / 100) * channels as usize];
-                let mut scratch = Vec::new();
-                let mut due = Instant::now();
-                while !stopped.load(Ordering::Relaxed) {
-                    let Some(feed) = feed.upgrade() else { return };
-                    let now = Instant::now();
-                    if now < due {
-                        std::thread::sleep(due - now);
-                    } else if now - due > Duration::from_millis(250) {
-                        // Held up -- the machine slept, or stalled: start again from now
-                        // and not with a burst to catch up.
-                        due = now;
-                    }
-                    due += step;
-                    feed.mix(&mut block, channels, Instant::now() + BEHIND, &mut scratch);
-                    // SAFETY: f32 has no bytes that are not sound; the machine's own order
-                    // is the order `f32` on the command line means.
+                write_on_clock(&feed, &wake, &stopped, channels, rate, BEHIND, |block| {
+                    // SAFETY: f32 has no bytes that are not sound; the machine's own order is
+                    // the order `f32` on the command line means.
                     let bytes = unsafe { std::slice::from_raw_parts(block.as_ptr() as *const u8, block.len() * 4) };
-                    if pipe.write_all(bytes).is_err() {
-                        // Closed on purpose (the film or the page ended, the output made again
-                        // with more channels): `pw-cat` was killed, which is no news, and the
-                        // voices of the bus's next output are not this one's to mark dead.
-                        if stopped.load(Ordering::Relaxed) {
-                            return;
-                        }
-                        log::warn!("sound: pw-cat has gone; the film keeps time without it");
-                        feed.died();
-                        return;
+                    if pipe.write_all(bytes).is_ok() {
+                        return true;
                     }
-                }
+                    // Closed on purpose (the film or the page ended, the output made again with
+                    // more channels): `pw-cat` was killed, which is no news, and the voices of
+                    // the bus's next output are not this one's to mark dead.
+                    if !stopped.load(Ordering::Relaxed) {
+                        log::warn!("sound: pw-cat has gone; the film keeps time without it");
+                        if let Some(feed) = feed.upgrade() {
+                            feed.died();
+                        }
+                    }
+                    false
+                });
             })
             .map_err(|e| format!("no thread for sound: {e}"))?;
         log::info!("sound: {channels} channels at {rate} Hz through pw-cat ({map})");
-        Ok((Going { child, stop }, rate, channels))
+        Ok((Going { child, stop, wake: bus.wake.clone() }, rate, channels))
     }
 
     /// A voice in an output of its own that nothing pulls from: a test's, which hears it by
@@ -579,8 +573,14 @@ impl Sound {
         if waiting.samples >= most {
             return false;
         }
+        let had = waiting.samples;
         waiting.samples += block.samples.len();
         waiting.blocks.push_back((block.samples.clone(), block.time, block.serial));
+        drop(waiting);
+        // Something to give where there was nothing: the output's writer, resting, goes on.
+        if had == 0 {
+            self.bus.wake.ring_if_waited();
+        }
         true
     }
 
@@ -620,6 +620,10 @@ impl Sound {
             heard.time = now;
             heard.at = Instant::now();
             heard.running = nothing;
+        }
+        // Played on with sound waiting: the output's writer, resting while it was paused, goes on.
+        if !paused {
+            self.bus.wake.ring_if_waited();
         }
     }
 
@@ -674,6 +678,57 @@ impl Sound {
 impl Drop for Sound {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+/// An output's writer: the bus's sound a hundredth of a second at a time, on the clock, handed
+/// to `write` (`false` from it ends the writer), heard `behind` after it is written -- for as
+/// long as any voice has sound to give. While none has (every film paused, or nothing decoded
+/// yet, or the sound over) it rests on the bus's bell, which a voice given sound again or
+/// played on rings, and the output's close; and then begins again from now, never with a burst
+/// to catch up. It wrote silence on the clock, a hundred times a second, for as long as a film
+/// stood paused; what is heard is the same, since a voice with nothing to give gave silence and
+/// moved no clock.
+fn write_on_clock(
+    feed: &std::sync::Weak<Bus>,
+    wake: &crate::bell::Bell,
+    stopped: &AtomicBool,
+    channels: u16,
+    rate: u32,
+    behind: Duration,
+    mut write: impl FnMut(&[f32]) -> bool,
+) {
+    let step = Duration::from_millis(10);
+    let mut block = vec![0f32; (rate as usize / 100) * channels as usize];
+    let mut scratch = Vec::new();
+    let mut due = Instant::now();
+    loop {
+        if stopped.load(Ordering::Relaxed) {
+            return;
+        }
+        // Nothing to give: rest until there is, or the output is closed. The bus is held only
+        // while it is looked at -- it closes its output when it goes, which is what wakes this.
+        let Some(bus) = feed.upgrade() else { return };
+        if !bus.giving() {
+            drop(bus);
+            wake.wait_while(|| !stopped.load(Ordering::Relaxed) && feed.upgrade().is_some_and(|bus| !bus.giving()));
+            due = Instant::now();
+            continue;
+        }
+        let now = Instant::now();
+        if now < due {
+            std::thread::sleep(due - now);
+        } else if now - due > Duration::from_millis(250) {
+            // Held up -- the machine slept, or stalled: start again from now and not with a
+            // burst to catch up.
+            due = now;
+        }
+        due += step;
+        bus.mix(&mut block, channels, Instant::now() + behind, &mut scratch);
+        drop(bus);
+        if !write(&block) {
+            return;
+        }
     }
 }
 
@@ -820,5 +875,54 @@ mod tests {
         bus.mix(&mut out, 4, Instant::now(), &mut Vec::new());
         // FL, FR, FC and LFE are the device's four, by the names the twelve give them.
         assert!(out.iter().all(|&v| (v - 0.5).abs() < 1e-6), "{:?}", &out[..8]);
+    }
+
+    /// An output's writer writes on the clock only while a voice has sound to give: not before
+    /// any is decoded, not while the film is paused, not once it is all heard; it goes on when
+    /// sound is offered or the film plays on, and ends when the output is closed. It wrote
+    /// silence a hundred times a second for as long as a film stood paused.
+    #[test]
+    fn the_writer_rests_while_nothing_is_to_be_heard() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::Arc;
+        let sound = Sound::unpulled(2);
+        let stopped = Arc::new(AtomicBool::new(false));
+        let written = Arc::new(AtomicUsize::new(0));
+        let (feed, wake, stop, count) = (Arc::downgrade(&sound.bus), sound.bus.wake.clone(), stopped.clone(), written.clone());
+        let writer = std::thread::spawn(move || {
+            write_on_clock(&feed, &wake, &stop, 2, 48_000, Duration::ZERO, |_| {
+                count.fetch_add(1, Ordering::SeqCst);
+                true
+            })
+        });
+        let still_for = |what: &str| {
+            let before = written.load(Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(written.load(Ordering::SeqCst), before, "written to {what}");
+        };
+        let grows = |what: &str| {
+            let before = written.load(Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(written.load(Ordering::SeqCst) > before, "nothing written {what}");
+        };
+        still_for("before any sound was offered");
+        // A third of a second of sound, all the voice takes at once.
+        assert!(sound.offer(&Block { samples: vec![0.1; 48_000 / 3 * 2], channels: 2, time: 0.0, serial: 0 }));
+        grows("once sound was offered");
+        sound.set_paused(true);
+        std::thread::sleep(Duration::from_millis(30));
+        still_for("while paused");
+        sound.set_paused(false);
+        grows("once played on");
+        std::thread::sleep(Duration::from_millis(400));
+        still_for("once it was all heard");
+        stopped.store(true, Ordering::SeqCst);
+        sound.bus.wake.ring();
+        let until = Instant::now() + Duration::from_secs(1);
+        while !writer.is_finished() {
+            assert!(Instant::now() < until, "the writer did not end when its output closed");
+            std::thread::yield_now();
+        }
+        writer.join().unwrap();
     }
 }

@@ -404,7 +404,17 @@ impl Shared {
             }
             self.plan(&mut state);
             planned = true;
-            state = self.changed.wait_timeout(state, Duration::from_millis(100)).unwrap().0;
+            // Told by a request bringing bytes, ending or failing, and by the close (each under
+            // the lock, after what it changed). Asking again after a failure waits for its time
+            // (`plan` asks nothing before `retry`), and nothing tells of that: then until that
+            // time and no longer. It looked every tenth of a second.
+            let backing_off = state.runs.is_empty() && Instant::now() < state.retry;
+            state = if backing_off {
+                let left = state.retry.saturating_duration_since(Instant::now());
+                self.changed.wait_timeout(state, left).unwrap().0
+            } else {
+                self.changed.wait(state).unwrap()
+            };
         }
     }
 }
@@ -504,15 +514,17 @@ impl Remote {
 
     /// Stop fetching, and let any read waiting give up.
     pub fn close(&self) {
-        // Not waiting for the lock: closing must work whatever the fetching is doing, and every
-        // request looks at `closed` as well as at its own cancel.
+        // Every request looks at `closed` as well as at its own cancel. The lock is held only
+        // for moments (a block copied in, a plan made), never over the network.
         self.shared.closed.store(true, Ordering::Relaxed);
-        if let Ok(state) = self.shared.state.try_lock() {
-            for run in state.runs.iter() {
-                run.cancel.store(true, Ordering::Relaxed);
-            }
+        let state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        for run in state.runs.iter() {
+            run.cancel.store(true, Ordering::Relaxed);
         }
+        // Under the lock: a read between its look at `closed` and its wait would miss the word
+        // given outside it, and wait for ever (it looked again every tenth of a second).
         self.shared.changed.notify_all();
+        drop(state);
     }
 
     /// An FFmpeg reader over this film, for a format context's `pb`.

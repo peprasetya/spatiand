@@ -21,7 +21,8 @@ drawn dark, by their dumps) and the AI settings (ai.json rewritten: SpatiPal say
 
     tools/idle-wakes-e2e.py [target/debug] [out-folder]
 
-IWE_CASES=quill,pal runs only those. IWE_BEFORE=<a target folder of older builds> runs each case
+IWE_CASES=quill,pal runs only those. SpatiReel's film has sound, heard (muted) only with
+PIPEWIRE_REMOTE set to a PipeWire's socket: then its writer (film-speaker) is counted too. IWE_BEFORE=<a target folder of older builds> runs each case
 with those programs too, for a before and after table (the room is always the target's).
 
 Nothing of anyone else's is touched: a home and a runtime folder of the test's own, no headset, no
@@ -92,8 +93,12 @@ def main():
     for name, colour in (("a.png", (200, 60, 60)), ("b.png", (60, 200, 60)), ("c.png", (60, 60, 200))):
         e2e_write_png(os.path.join(pictures, name), colour, 320, 240)
     film = os.path.join(work, "film.mp4")
+    # With sound, so that its output's writer is counted too: it is heard only where pw-cat reaches
+    # a PipeWire (PIPEWIRE_REMOTE set to one's socket, the room's sound muted all the same), and
+    # where it does not the film keeps time by the wall, as before.
     subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=duration=60:size=640x360:rate=30",
-                    "-c:v", "libx264", "-pix_fmt", "yuv420p", film], check=True)
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=60",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", film], check=True)
 
     def run(case, label, folder, program, args, steps, count_at, during_extra=None, environment=None):
         """One room with `program` started on `args`; ten seconds counted from `count_at` seconds

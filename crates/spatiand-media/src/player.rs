@@ -426,6 +426,9 @@ struct Shared {
     /// A film of sound alone whose track cannot be decoded: over, failed (`cannot_be_heard`).
     /// Forgotten at a seek, which another track chosen comes with.
     soundless: AtomicBool,
+    /// Told, under `ends`, each time one of the film's threads ends (`Thread`).
+    ends: Mutex<()>,
+    ended: Condvar,
 }
 
 impl Shared {
@@ -478,7 +481,7 @@ enum Heard {
 pub struct Player {
     shared: Arc<Shared>,
     info: Info,
-    threads: Vec<JoinHandle<()>>,
+    threads: Vec<Thread>,
     /// The picture on show, kept so it can be drawn again.
     showing: Option<Arc<Picture>>,
     /// How much later than its sound a picture is shown, in seconds: for a film whose two
@@ -908,6 +911,8 @@ impl Player {
                 pictured: video_stream.is_some_and(|index| (*streams[index]).disposition & ffi::AV_DISPOSITION_ATTACHED_PIC as c_int == 0),
                 deaf: AtomicBool::new(false),
                 soundless: AtomicBool::new(false),
+                ends: Mutex::new(()),
+                ended: Condvar::new(),
             });
 
             let mut threads = Vec::new();
@@ -936,24 +941,24 @@ impl Player {
                 }
                 let stream = SendPointer(stream);
                 let shared = shared.clone();
-                threads.push(spawn("pictures", move || decode_pictures(decoder, stream, on_gpu, start, shared, 0)));
+                threads.push(spawn("pictures", shared.clone(), move || decode_pictures(decoder, stream, on_gpu, start, shared, 0)));
             }
             // Every sound stream gets a decoder when it is chosen, not before: see `decode_sound`.
             if audio_stream.is_some() && shared.sound.is_some() {
                 let streams: Vec<SendPointer<ffi::AVStream>> = streams.iter().map(|s| SendPointer(*s)).collect();
                 let shared = shared.clone();
-                threads.push(spawn("sound", move || decode_sound(streams, start, shared)));
+                threads.push(spawn("sound", shared.clone(), move || decode_sound(streams, start, shared)));
             }
             if !info.subtitles.is_empty() {
                 let streams: Vec<SendPointer<ffi::AVStream>> = streams.iter().map(|s| SendPointer(*s)).collect();
                 let shared = shared.clone();
                 let frame = (info.width, info.height);
-                threads.push(spawn("words", move || decode_words(streams, start, frame, shared)));
+                threads.push(spawn("words", shared.clone(), move || decode_words(streams, start, frame, shared)));
             }
             {
                 let source = Source { format, video_stream, start, io, _interrupt: interrupt.clone() };
                 let shared = shared.clone();
-                threads.push(spawn("reader", move || read(source, shared)));
+                threads.push(spawn("reader", shared.clone(), move || read(source, shared)));
             }
             log::info!(
                 "playing {shown}: {}x{} {} at {:.2} a second, {:.0} s, {}",
@@ -1258,7 +1263,7 @@ impl Player {
         *self.shared.video_alive.lock().unwrap() = Instant::now();
         let shared = self.shared.clone();
         let stream = SendPointer(stream);
-        self.threads.push(spawn("pictures", move || decode_pictures(decoder, stream, false, start, shared, generation)));
+        self.threads.push(spawn("pictures", shared.clone(), move || decode_pictures(decoder, stream, false, start, shared, generation)));
         // From a key frame: the new decoder knows nothing of what the old one was given.
         let at = self.position();
         self.seek(at);
@@ -1357,16 +1362,24 @@ impl Drop for Player {
         }
         // Each is waited for, but not for ever: one inside the platform's decoder may never
         // come back (`watch_decoder`), and a film closing or a program ending must not hang on
-        // it. One still out after a second is left to end by itself, told to stop.
+        // it. One still out after a second is left to end by itself, told to stop. Each says
+        // when it ends (it was looked at every 5 ms).
         let until = Instant::now() + Duration::from_secs(1);
-        for thread in self.threads.drain(..) {
-            while !thread.is_finished() && Instant::now() < until {
-                std::thread::sleep(Duration::from_millis(5));
+        let mut ends = self.shared.ends.lock().unwrap();
+        while self.threads.iter().any(|thread| !thread.done.load(Ordering::SeqCst)) {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
             }
-            if thread.is_finished() {
-                let _ = thread.join();
+            ends = self.shared.ended.wait_timeout(ends, left).unwrap().0;
+        }
+        drop(ends);
+        for thread in self.threads.drain(..) {
+            if thread.done.load(Ordering::SeqCst) {
+                // Its last act was to say so: it has ended, or is about to.
+                let _ = thread.handle.join();
             } else {
-                log::warn!("a film's {} thread did not stop; it is left behind", thread.thread().name().unwrap_or("?"));
+                log::warn!("a film's {} thread did not stop; it is left behind", thread.handle.thread().name().unwrap_or("?"));
             }
         }
     }
@@ -1375,8 +1388,35 @@ impl Drop for Player {
 struct SendPointer<T>(*mut T);
 unsafe impl<T> Send for SendPointer<T> {}
 
-fn spawn(name: &str, run: impl FnOnce() + Send + 'static) -> JoinHandle<()> {
-    std::thread::Builder::new().name(format!("film-{name}")).spawn(run).expect("a thread")
+/// One of a film's threads, and whether it has ended.
+struct Thread {
+    handle: JoinHandle<()>,
+    done: Arc<AtomicBool>,
+}
+
+/// Says, as its thread ends (by returning or by a panic), that it has.
+struct Ending(Arc<AtomicBool>, Arc<Shared>);
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        let ends = self.1.ends.lock().unwrap_or_else(|e| e.into_inner());
+        self.0.store(true, Ordering::SeqCst);
+        drop(ends);
+        self.1.ended.notify_all();
+    }
+}
+
+fn spawn(name: &str, shared: Arc<Shared>, run: impl FnOnce() + Send + 'static) -> Thread {
+    let done = Arc::new(AtomicBool::new(false));
+    let ending = Ending(done.clone(), shared);
+    let handle = std::thread::Builder::new()
+        .name(format!("film-{name}"))
+        .spawn(move || {
+            let _ending = ending;
+            run()
+        })
+        .expect("a thread");
+    Thread { handle, done }
 }
 
 /// Whether the reader has enough in hand to stop for now: as ffplay has it, when every
@@ -1627,8 +1667,12 @@ fn read(source: Source, shared: Arc<Shared>) {
             let serial = shared.serial.load(Ordering::Relaxed);
             let got = ffi::av_read_frame(format, packet);
             if got == ffi::AVERROR(libc::EAGAIN as u32) {
-                // Nothing yet, from a stream being made.
-                std::thread::sleep(Duration::from_millis(8));
+                // The demuxer read and has no packet to give for it yet (MPEG-TS finding its
+                // way back into step, RTSP's reordering, a few demuxers' packets of nothing):
+                // asked again at once, as FFmpeg's own avformat_find_stream_info does. Nothing
+                // here is opened non-blocking (AVFMT_FLAG_NONBLOCK, a device), so it never means
+                // "nothing has come yet": FFmpeg's reading waits for that itself. It slept 8 ms
+                // first, for nothing.
                 continue;
             }
             if got == ffi::AVERROR_EOF && counted.is_none() {
