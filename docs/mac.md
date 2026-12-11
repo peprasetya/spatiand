@@ -89,6 +89,36 @@ mac/.build/debug/Spatiand --selftest-notice-room
 `--preview` and the self-tests use their own preferences (`$TMPDIR/spatiand-preview`) and do
 not connect to hosts. `--selftest-click` moves the real pointer: not while the Mac is in use.
 
+### Installing on the Mac without disturbing SpatiMesh
+
+On littleotter over ssh (`git push littleotter master` from deepmagpie first), the app is built
+into a stage and swapped in only when it is whole, carrying the installed SpatiMesh across
+unchanged: make-app.sh does not build Chromium, and a SpatiMesh taken from anywhere else is a
+different browser. The working pair of 2026-12-11 is `~/Developer/build-1211pop.sh` and
+`~/Developer/install-1211pop.sh`, each started detached (`setsid nohup ... &`) with a `.stage`
+file saying where it is, since the Mac may be shut while it runs:
+
+```
+I=~/Applications/Spatiand.app; T=~/Developer/stage-X/Spatiand.app
+K=~/Developer/spatiand-signing.keychain-db; P=~/Developer/.spatiand-signing-pass
+cd ~/Developer/Spatiand/mac && SPATIAND_SPATIMESH_APP=$I/Contents/Helpers/SpatiMesh.app \
+    SPATIAND_APP_DEST=$T SPATIAND_SIGN_KEYCHAIN=$K SPATIAND_SIGN_KEYCHAIN_PASS=$P \
+    caffeinate -i -s nice -n 10 sh ./make-app.sh
+# SpatiMesh and the Frameworks dylibs byte-identical to the installed ones, then the outer bundle signed again
+rm -rf "$T/Contents/Helpers/SpatiMesh.app" && ditto "$I/Contents/Helpers/SpatiMesh.app" "$T/Contents/Helpers/SpatiMesh.app"
+for l in "$I"/Contents/Frameworks/*.dylib; do cp -p "$l" "$T/Contents/Frameworks/"; done
+security unlock-keychain -p "$(cat $P)" $K
+codesign --force --keychain $K --sign <HoloFrame Dev's SHA-1> --identifier com.peprasetya.spatiand "$T"
+codesign --verify --deep --strict "$T"
+diff -r "$I/Contents/Helpers/SpatiMesh.app" "$T/Contents/Helpers/SpatiMesh.app"
+# The swap: the room and its SpatiMesh asked to quit (TERM, up to 60 s and 20 s), the old bundle aside, the new one opened
+pkill -TERM -x Spatiand; pkill -TERM -f "Applications/Spatiand.app/Contents/Helpers/SpatiMesh.app"
+mv $I ~/Developer/Spatiand.app.replaced-X && mv $T $I && open $I
+```
+
+The old bundle is deleted once the new one is seen running (no backups kept). Before building,
+check that no worktree on the Mac holds uncommitted fixes the build would leave out.
+
 ## In the glasses
 
 * Control-Option-G switches the mouse and keyboard between the room and the Mac's own screen.

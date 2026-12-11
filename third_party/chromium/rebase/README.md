@@ -18,6 +18,21 @@ They take where they work from the environment:
 | `audit.py` | For every patch, the files it changed before and does not touch after, less those the log accounts for. **Run it when the carry says it is done.** As it was written for the first carry: its paths are that carry's. |
 | `attribute.py <fixes.diff>` | Gives each build fix to the patch that last touched its file, as `fixup!` commits, for `git rebase -i --autosquash`; a file no patch touches goes by `<state>/orphans.map` (`<path prefix><tab><subject>`). |
 
+**Carrying in memory, beta to stable (the second carry, 159's beta 159.0.8154.33 onto stable .58,
+2026-12-09):** when the patches already sit on a close version, they are replayed with no working
+tree. `CARRY_WORKTREE` is the tree that holds both tags and the patch commits, `CARRY_STATE` a
+scratch folder.
+
+| | |
+|---|---|
+| `replay.sh <from-tag> <old-head> <onto>` | Each commit of `<from-tag>..<old-head>` three-way against its own parent (`git merge-tree --write-tree`) onto `<onto>`, committed with `git commit-tree` under its own message and author; prints the new head and writes `<state>/map.txt` (old and new commit a line). Stops at a conflict with its listing in `conflict.txt`. A tree id in `<state>/resolved/<old commit>` is taken as that commit's resolution. |
+| `replay-fix.sh get` / `put` | The stopped commit's conflicted files into `<state>/work/` with diff3 markers; and back as a resolved tree (refused while markers remain), a copy kept in `<state>/done/`. |
+| `replay-auto.py` | The rules of `autoresolve.py` on `<state>/work/`: both sides added at one place, both; the patch only added lines beside a block upstream changed, upstream's block and the added lines. Each logged to `<state>/resolve.log`. |
+| `replay-drive.sh <from-tag> <old-head> <onto>` | `replay.sh`, `replay-fix.sh get`, `replay-auto.py`, `replay-fix.sh put` round after round until carried or a hunk needs a person. |
+
+These four are the scripts that ran on 12-09 (as `carry58/` and `carry58a/` beside that tree), with
+their folders taken from the environment instead of written in; in that form they have not run.
+
 **What the first carry taught:**
 
 - `git apply` takes a whole diff or none of it. Applied a commit at a time, one file gone upstream
