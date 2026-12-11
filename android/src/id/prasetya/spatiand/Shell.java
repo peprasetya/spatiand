@@ -127,6 +127,9 @@ final class Shell {
             return true;
         }
         Native.shellReady(true);
+        synchronized (ATTACHED) {
+            ATTACHED.notifyAll();
+        }
         // What was copied while there was no helper to say so.
         PhoneClipboard.changed();
         return true;
@@ -144,6 +147,26 @@ final class Shell {
     static boolean ready() {
         IBinder h = helper;
         return h != null && h.isBinderAlive();
+    }
+
+    /** Told when a helper attaches, for {@link #awaitReady}. */
+    private static final Object ATTACHED = new Object();
+
+    /** Wait until a helper has attached, at most {@code millis}; whether one has. */
+    static boolean awaitReady(long millis) {
+        long until = android.os.SystemClock.uptimeMillis() + millis;
+        synchronized (ATTACHED) {
+            while (!ready()) {
+                long left = until - android.os.SystemClock.uptimeMillis();
+                if (left <= 0) return false;
+                try {
+                    ATTACHED.wait(left);
+                } catch (InterruptedException e) {
+                    return ready();
+                }
+            }
+        }
+        return true;
     }
 
     /** One call on the helper; the reply is read by {@code read}, or null for a one-way call. */

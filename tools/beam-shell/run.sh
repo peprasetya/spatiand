@@ -15,8 +15,9 @@ case "${1:-}" in
 start)
     apk=$($ADB shell pm path id.prasetya.spatiand | sed -n 's/^package://p' | head -1 | tr -d '\r')
     [ -n "$apk" ] || { echo "Spatiand is not installed"; exit 1; }
-    # setsid: its own session, so the shell adb opened can end under it.
-    $ADB shell "CLASSPATH=$apk setsid app_process /system/bin --nice-name=spatiand-shell \
+    # setsid: its own session, so the shell adb opened can end under it; SIGHUP ignored, as the
+    # command's process group is hung up when sh ends, perhaps before setsid (AdbStarter).
+    $ADB shell "trap '' HUP; CLASSPATH=$apk setsid app_process /system/bin --nice-name=spatiand-shell \
         id.prasetya.spatiand.ShellHelper </dev/null >$LOG 2>&1 &"
     sleep 3
     $ADB shell cat $LOG

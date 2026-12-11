@@ -99,6 +99,13 @@
              shell can reach it; it answers no one else. -->
         <!-- The pairing code typed into Spatiand's notification, and its other answers. -->
         <receiver android:name=".AdbStarter$Typed" android:exported="false" />
+        <!-- Spatiand updated: its helper started from the new APK (AdbStarter.Updated). Only
+             Android sends this one, to this package alone. -->
+        <receiver android:name=".AdbStarter$Updated" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
         <provider
             android:name=".ShellProvider"
             android:authorities="id.prasetya.spatiand.shell"

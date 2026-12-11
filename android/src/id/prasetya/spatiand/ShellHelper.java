@@ -28,7 +28,6 @@ import android.view.Surface;
 import java.io.File;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
-import java.nio.file.Files;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -56,9 +55,10 @@ public final class ShellHelper extends Binder {
      * Told to the app on attaching; the app starts a new helper when its own is newer. 5: it
      * hands itself only to the APK it was started from, and types text (2026-12-09). 6: it
      * selects Spatiand's own input method for text no key types, and gives the wearer's own back
-     * (2026-12-09).
+     * (2026-12-09). 7: told by Android when the app's process starts and when the tasks change,
+     * instead of looking every second or two (2026-12-11).
      */
-    static final int VERSION = 6;
+    static final int VERSION = 7;
     static final String TAG = "spatiand-shell";
     static final String PACKAGE = "id.prasetya.spatiand";
     static final String AUTHORITY = PACKAGE + ".shell";
@@ -174,12 +174,7 @@ public final class ShellHelper extends Binder {
         // A helper before this one died with Spatiand's input method selected: the wearer's own
         // back, before anything else.
         helper.imeOff("left selected by a helper before this one");
-        Thread keeper = new Thread(helper::keepAttached, "attach");
-        keeper.setDaemon(true);
-        keeper.start();
-        Thread watcher = new Thread(helper::watchDisplays, "displays");
-        watcher.setDaemon(true);
-        watcher.start();
+        helper.watchApp();
         // Binder calls arrive on the threads app_process starts for them; this one only waits.
         Looper.loop();
     }
@@ -255,39 +250,147 @@ public final class ShellHelper extends Binder {
 
     // --- being found by the app ---
 
-    /** Hand this Binder to the app whenever its process is new, for as long as this runs. */
-    void keepAttached() {
-        int seenPid = -1;
-        while (true) {
-            // Spatiand updated or removed: attach says so to whatever now has the authority, if
-            // it is Spatiand, and goes.
-            if (!apkThere()) attach();
-            int pid = appPid();
-            IBinder current = app;
-            if (pid > 0 && (pid != seenPid || current == null || !current.isBinderAlive())) {
-                if (attach()) seenPid = pid;
+    /**
+     * What Android tells this, and what it does then, one at a time: attaching to the app, looking
+     * at the apps' displays. A thread that sleeps until it is told something.
+     */
+    final android.os.Handler events;
+
+    {
+        android.os.HandlerThread thread = new android.os.HandlerThread("events");
+        thread.setDaemon(true);
+        thread.start();
+        events = new android.os.Handler(thread.getLooper());
+    }
+
+    /**
+     * One of Android's callback interfaces (an AIDL {@code oneway} one: IUidObserver,
+     * ITaskStackListener) answered by name. Their classes are hidden, so this is a plain Binder
+     * that says it is one; which call is which is read from the interface's own Stub, so a newer
+     * Android that numbers them otherwise is still understood. Calls arrive on Binder threads.
+     */
+    static final class Listener extends Binder {
+        interface Told {
+            void told(String name, Parcel data);
+        }
+
+        final String iface;
+        final Map<Integer, String> names = new HashMap<>();
+        final Told told;
+
+        Listener(String iface, Told told) throws Exception {
+            this.iface = iface;
+            this.told = told;
+            attachInterface(null, iface);
+            for (java.lang.reflect.Field f : Class.forName(iface + "$Stub").getDeclaredFields()) {
+                if (!f.getName().startsWith("TRANSACTION_")) continue;
+                f.setAccessible(true);
+                names.put(f.getInt(null), f.getName().substring("TRANSACTION_".length()));
             }
-            SystemClock.sleep(1500);
+        }
+
+        /** As the interface's type, for the call that registers it. */
+        Object asInterface() throws Exception {
+            return Class.forName(iface + "$Stub").getMethod("asInterface", IBinder.class).invoke(null, this);
+        }
+
+        @Override
+        protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+            if (code == INTERFACE_TRANSACTION) return super.onTransact(code, data, reply, flags);
+            // Only the system calls these.
+            int caller = Binder.getCallingUid();
+            if (caller != 1000 /* system */ && caller != 0) return false;
+            String name = names.get(code);
+            if (name == null) return false;
+            data.enforceInterface(iface);
+            told.told(name, data);
+            return true;
         }
     }
 
-    /** The app's main process, from /proc, which the shell may read all of; -1 for none. */
-    static int appPid() {
-        File[] all = new File("/proc").listFiles();
-        if (all == null) return -1;
-        for (File f : all) {
-            String name = f.getName();
-            if (name.isEmpty() || !Character.isDigit(name.charAt(0))) continue;
-            try {
-                byte[] cmd = Files.readAllBytes(new File(f, "cmdline").toPath());
-                int end = 0;
-                while (end < cmd.length && cmd[end] != 0) end++;
-                if (new String(cmd, 0, end).equals(PACKAGE)) return Integer.parseInt(name);
-            } catch (Exception ignored) {
-                // Gone, or not readable.
+    /**
+     * Hand this Binder to the app whenever its process is new, for as long as this runs: Android
+     * says when the app's uid has a process again (a uid observer for that uid alone; the shell may
+     * register one), and this attaches if the app it has is gone. And go when the APK this runs
+     * from is gone (Spatiand updated or removed): checked when the app's processes end, as an
+     * update and a removal end them, and when the APK's file is unlinked (a watch on it).
+     *
+     * <p>Until 2026-12-11 a thread read every process's command line in /proc every 1.5 s for as
+     * long as this lived, about 2.9 s of CPU a minute on the Beam Pro with nothing shown.
+     */
+    void watchApp() {
+        // The app that started this is running: attached at once.
+        events.post(this::attachIfNew);
+        int uid = packageUid();
+        try {
+            Listener observer = new Listener("android.app.IUidObserver", (name, data) -> {
+                if (name.equals("onUidStateChanged")) {
+                    int whose = data.readInt();
+                    int state = data.readInt();
+                    // NONEXISTENT (20): no process. Any other state: it has one.
+                    if ((uid < 0 || whose == uid) && state < 20) events.post(this::attachIfNew);
+                } else if (name.equals("onUidGone")) {
+                    int whose = data.readInt();
+                    if (uid < 0 || whose == uid) events.post(this::goIfRemoved);
+                }
+            });
+            int which = 1 /* UID_OBSERVER_PROCSTATE */ | 2 /* UID_OBSERVER_GONE */;
+            if (uid >= 0) {
+                // Told of that uid alone, each change of its process state: one that thaws or
+                // comes forward is attached to if an attach failed while it was frozen.
+                Method register = activityManager.getClass().getMethod("registerUidObserverForUids",
+                        Class.forName("android.app.IUidObserver"), int.class, int.class, String.class, int[].class);
+                register.invoke(activityManager, observer.asInterface(), which, -1, "com.android.shell", new int[] {uid});
+            } else {
+                // Every uid, only when it gains its first process or loses its last
+                // (the cut at CACHED_EMPTY, 19).
+                Method register = activityManager.getClass().getMethod("registerUidObserver",
+                        Class.forName("android.app.IUidObserver"), int.class, int.class, String.class);
+                register.invoke(activityManager, observer.asInterface(), which, 19, "com.android.shell");
             }
+            log("told when uid " + (uid >= 0 ? uid : "(any)") + " starts a process");
+        } catch (Exception e) {
+            Throwable cause = e instanceof java.lang.reflect.InvocationTargetException ? e.getCause() : e;
+            log("cannot be told when the app starts: " + cause);
         }
-        return -1;
+        if (APK != null) {
+            apkWatch = new android.os.FileObserver(new File(APK),
+                    android.os.FileObserver.ATTRIB | android.os.FileObserver.DELETE_SELF
+                            | android.os.FileObserver.MOVE_SELF) {
+                @Override
+                public void onEvent(int event, String path) {
+                    // Unlinked shows as ATTRIB (its link count): this process keeps it open.
+                    events.post(ShellHelper.this::goIfRemoved);
+                }
+            };
+            apkWatch.startWatching();
+        }
+    }
+
+    /** Kept, or the watch on the APK would stop when it is collected. */
+    android.os.FileObserver apkWatch;
+
+    /** The uid Android gives Spatiand's package; -1 if it could not be asked. */
+    int packageUid() {
+        try {
+            Object pm = service("package", "android.content.pm.IPackageManager");
+            Method get = pm.getClass().getMethod("getPackageUid", String.class, long.class, int.class);
+            return (Integer) get.invoke(pm, PACKAGE, 0L, 0);
+        } catch (Exception e) {
+            log("no uid for " + PACKAGE + ": " + e);
+            return -1;
+        }
+    }
+
+    /** On the events thread: attach unless the app's process this has is still alive. */
+    void attachIfNew() {
+        IBinder current = app;
+        if (!apkThere() || current == null || !current.isBinderAlive()) attach();
+    }
+
+    /** On the events thread: Spatiand updated or removed: attach says so to its provider, and goes. */
+    void goIfRemoved() {
+        if (!apkThere()) attach();
     }
 
     static boolean apkThere() {
@@ -319,7 +422,14 @@ public final class ShellHelper extends Binder {
                     String.class, int.class, IBinder.class, String.class);
             Object holder = get.invoke(activityManager, AUTHORITY, 0, token, TAG);
             if (holder == null) {
-                if (!apkThere) going("Spatiand has been removed (" + APK + " is gone)");
+                // Gone with its package: removed. Gone with the package still there: being
+                // updated (its provider, asked during the install, does not answer); the updated
+                // app starts a helper of its own (AdbStarter.Updated), which takes over.
+                if (!apkThere && packageUid() < 0) going("Spatiand has been removed (" + APK + " is gone)");
+                if (!apkThere) {
+                    log("Spatiand is being updated (" + APK + " is gone); the updated one replaces this");
+                    return false;
+                }
                 log("no " + AUTHORITY + ": is Spatiand installed?");
                 return false;
             }
@@ -346,6 +456,9 @@ public final class ShellHelper extends Binder {
             extras.putInt("version", VERSION);
             // Which APK this runs from: the app replaces a helper left from before an update.
             extras.putString("apk", APK);
+            // Answered from now: the app calls as soon as it has this (its clipboard's stamp), and
+            // was refused until 2026-12-11, its uid set only after the reply.
+            appUid = info.applicationInfo.uid;
             Bundle reply = (Bundle) call.invoke(provider, source, AUTHORITY, "attach", null, extras);
             activityManager.getClass().getMethod("removeContentProviderExternalAsUser",
                     String.class, IBinder.class, int.class).invoke(activityManager, AUTHORITY, token, 0);
@@ -360,7 +473,6 @@ public final class ShellHelper extends Binder {
                 releaseAll("the app's process is new");
                 imeOff("the app's process is new");
             }
-            appUid = info.applicationInfo.uid;
             app = now;
             if (now != null) {
                 try {
@@ -588,7 +700,13 @@ public final class ShellHelper extends Binder {
             }
         } catch (Exception e) {
             Throwable cause = e instanceof java.lang.reflect.InvocationTargetException ? e.getCause() : e;
-            log("call " + code + " failed: " + cause);
+            // What failed inside, not the wrappers it came through (the sound's, from the main thread).
+            Throwable inner = cause;
+            while ((inner instanceof java.util.concurrent.ExecutionException
+                    || inner instanceof java.lang.reflect.InvocationTargetException) && inner.getCause() != null) {
+                inner = inner.getCause();
+            }
+            log("call " + code + " failed: " + (inner == cause ? cause : cause + ", from " + inner));
             if (reply != null && (flags & FLAG_ONEWAY) == 0) {
                 reply.writeException(cause instanceof RuntimeException ? (RuntimeException) cause
                         : new IllegalStateException(String.valueOf(cause)));
@@ -631,6 +749,7 @@ public final class ShellHelper extends Binder {
         d.height = height;
         d.dpi = dpi;
         displays.put(id, d);
+        watchTasks(true);
         log("display " + id + ": " + name + ", " + width + "x" + height + " at " + dpi + " dpi");
         return id;
     }
@@ -669,6 +788,7 @@ public final class ShellHelper extends Binder {
         stopSound(d);
         releaseVirtualDisplay.invoke(displayManager, d.callback);
         log("display " + id + " released");
+        if (displays.isEmpty()) watchTasks(false);
         if (imeDisplay == id) imeOff("display " + id + " is closed");
     }
 
@@ -902,45 +1022,98 @@ public final class ShellHelper extends Binder {
     }
 
     /**
-     * Tell the app when a display it shows has no app left on it (closed from inside), and when
-     * an app there begins or stops hiding its picture.
+     * The task changes after which the apps' displays are looked at again: a task made, ended,
+     * moved to another display, to the front or the back, or its activities changed (one started
+     * inside it, as a sign-in or payment screen is). Not its picture, orientation or the recents.
      */
-    void watchDisplays() {
-        int round = 0;
-        while (true) {
-            SystemClock.sleep(1000);
-            Display[] now;
-            synchronized (this) {
-                now = displays.values().toArray(new Display[0]);
+    static final java.util.Set<String> TASK_CHANGES = new java.util.HashSet<>(java.util.Arrays.asList(
+            "onTaskStackChanged", "onTaskCreated", "onTaskRemoved", "onTaskRemovalStarted", "onTaskMovedToFront",
+            "onTaskMovedToBack", "onTaskDisplayChanged", "onTaskFocusChanged", "onTaskDescriptionChanged",
+            "onActivityRestartAttempt"));
+
+    /** The task stack listener, registered while there is a display to look at; null otherwise. */
+    Object tasksListener;
+
+    /**
+     * Be told of the tasks' changes while there is a display (the shell may register an
+     * ITaskStackListener), and not otherwise. Under the helper's lock, from create and release.
+     */
+    void watchTasks(boolean on) {
+        try {
+            if (on && tasksListener == null) {
+                Object l = new Listener("android.app.ITaskStackListener", (name, data) -> {
+                    if (TASK_CHANGES.contains(name)) tasksChanged();
+                }).asInterface();
+                activityTaskManager.getClass().getMethod("registerTaskStackListener",
+                        Class.forName("android.app.ITaskStackListener")).invoke(activityTaskManager, l);
+                tasksListener = l;
+            } else if (!on && tasksListener != null) {
+                Object l = tasksListener;
+                tasksListener = null;
+                activityTaskManager.getClass().getMethod("unregisterTaskStackListener",
+                        Class.forName("android.app.ITaskStackListener")).invoke(activityTaskManager, l);
+                events.removeCallbacks(lookAtDisplays);
+                events.removeCallbacks(lookAgain);
             }
-            if (now.length > 0 && round++ % 2 == 0) {
-                java.util.Set<Integer> secure = secureDisplays();
-                for (Display d : now) {
-                    // Its app is on the glasses: it has not stopped hiding its picture.
-                    if (d.lent.length > 0) continue;
-                    boolean is = secure.contains(d.id);
-                    if (is != d.secure) {
-                        d.secure = is;
-                        log("display " + d.id + (is ? " hides its picture" : " shows its picture again"));
-                        tell(TOLD_SECURE, d.id, is ? 1 : 0);
-                    }
-                }
+        } catch (Exception e) {
+            Throwable cause = e instanceof java.lang.reflect.InvocationTargetException ? e.getCause() : e;
+            log("cannot be told of the tasks: " + cause);
+        }
+    }
+
+    final Runnable lookAtDisplays = this::lookAtDisplays;
+    final Runnable lookAgain = this::lookAtDisplays;
+
+    /**
+     * A task changed: the displays looked at at once (a burst of changes, as a start makes, is one
+     * look), and once more a second after the last of them. A task's change comes before its new
+     * window has drawn and is visible, which is what the look for a hidden picture reads; nothing
+     * says when it has. A window that turns FLAG_SECURE within an activity, with no task change, is
+     * not noticed until the next one: it is drawn black in the room meanwhile, never shown.
+     */
+    void tasksChanged() {
+        events.removeCallbacks(lookAtDisplays);
+        events.post(lookAtDisplays);
+        events.removeCallbacks(lookAgain);
+        events.postDelayed(lookAgain, 1000);
+    }
+
+    /**
+     * Tell the app when a display it shows has no app left on it (closed from inside), and when
+     * an app there begins or stops hiding its picture. On the events thread, after a task changed;
+     * until 2026-12-11 every second while a display existed, with dumpsys every two.
+     */
+    void lookAtDisplays() {
+        Display[] now;
+        synchronized (this) {
+            now = displays.values().toArray(new Display[0]);
+        }
+        if (now.length == 0) return;
+        java.util.Set<Integer> secure = secureDisplays();
+        for (Display d : now) {
+            // Its app is on the glasses: it has not stopped hiding its picture.
+            if (d.lent.length > 0) continue;
+            boolean is = secure.contains(d.id);
+            if (is != d.secure) {
+                d.secure = is;
+                log("display " + d.id + (is ? " hides its picture" : " shows its picture again"));
+                tell(TOLD_SECURE, d.id, is ? 1 : 0);
             }
-            for (Display d : now) {
-                // Lent to the glasses, its display has no task on it, and its app is not closed:
-                // told empty, the room closed its window and let the display go within a second
-                // of lending it, and there was nowhere to give the app back to.
-                if (d.lent.length > 0) continue;
-                int tasks = tasksOn(d.id);
-                // Lent between the look above and this one.
-                if (d.lent.length > 0) continue;
-                if (tasks > 0) {
-                    d.hadTask = true;
-                } else if (tasks == 0 && d.hadTask) {
-                    d.hadTask = false;
-                    log("display " + d.id + " has no app left on it");
-                    tell(TOLD_EMPTY, d.id);
-                }
+        }
+        for (Display d : now) {
+            // Lent to the glasses, its display has no task on it, and its app is not closed:
+            // told empty, the room closed its window and let the display go within a second
+            // of lending it, and there was nowhere to give the app back to.
+            if (d.lent.length > 0) continue;
+            int tasks = tasksOn(d.id);
+            // Lent between the look above and this one.
+            if (d.lent.length > 0) continue;
+            if (tasks > 0) {
+                d.hadTask = true;
+            } else if (tasks == 0 && d.hadTask) {
+                d.hadTask = false;
+                log("display " + d.id + " has no app left on it");
+                tell(TOLD_EMPTY, d.id);
             }
         }
     }
@@ -1032,8 +1205,12 @@ public final class ShellHelper extends Binder {
                 log("task " + id + " not moved to display " + to + ": " + cause);
             }
         }
-        // Back home: watched again, and found empty if the app was closed while it was away.
-        if (home != null) home.lent = new int[0];
+        // Back home: watched again, and found empty if the app was closed while it was away --
+        // looked at now, as nothing moved that would say so.
+        if (home != null) {
+            home.lent = new int[0];
+            tasksChanged();
+        }
         if (home == null) {
             Process placeholder = new ProcessBuilder("settings", "put", "system", "xreal_preview_update", "stop")
                     .redirectErrorStream(true).start();

@@ -15,7 +15,6 @@ import android.graphics.drawable.Icon;
 import android.net.nsd.NsdManager;
 import android.net.nsd.NsdServiceInfo;
 import android.os.Bundle;
-import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
 
@@ -287,6 +286,36 @@ final class AdbStarter {
         notifications(c).notify(NOTIFICATION, n.build());
     }
 
+    /**
+     * Spatiand has just been updated: a helper of this APK's started, quietly, as the updated app
+     * would at its first need of one. The helper from before the update finds its APK gone and
+     * goes, but it can no longer start the updated app itself (its provider, asked during the
+     * install, timed out: 2026-12-11), and nothing else started it for minutes. Android starts
+     * the app for this broadcast once the update is complete. A helper already attached, or one
+     * being started, is left; one left from before, from another APK, is replaced through the
+     * lock by the one started here.
+     */
+    public static final class Updated extends BroadcastReceiver {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (!Intent.ACTION_MY_PACKAGE_REPLACED.equals(intent.getAction())) return;
+            Context c = context.getApplicationContext();
+            if (!paired(c) || Shell.ready() || starting) return;
+            Shell.init(c);
+            starting = true;
+            PendingResult result = goAsync();
+            new Thread(() -> {
+                try {
+                    Log.i(TAG, "Spatiand updated: starting its helper");
+                    startNow(c, true);
+                } finally {
+                    starting = false;
+                    result.finish();
+                }
+            }, "shell-helper").start();
+        }
+    }
+
     /** The code typed into the notification, or its "start by itself" answer. */
     public static final class Typed extends BroadcastReceiver {
         @Override
@@ -480,6 +509,15 @@ final class AdbStarter {
 
     // --- starting the helper ---
 
+    /** A command run as the shell through Wireless debugging; "error: ..." if it could not be. */
+    static String run(Context c, int port, String command) {
+        try {
+            return Native.adbRun("127.0.0.1", port, keyPath(c), command);
+        } catch (Exception e) {
+            return "error: " + e;
+        }
+    }
+
     /** Start the helper if it is not there; {@code quiet}: no notification if it cannot be. */
     static void start(Context c, boolean quiet) {
         Context app = c.getApplicationContext();
@@ -532,15 +570,23 @@ final class AdbStarter {
             return;
         }
         // Its own session, so it outlives the command that starts it; its log where the shell
-        // may write.
-        String command = "CLASSPATH=" + c.getApplicationInfo().sourceDir
+        // may write. SIGHUP ignored from the start (trap: inherited by the background child and
+        // kept across exec): the command's process group is sent SIGHUP the moment sh has ended
+        // (adbd's exec service), and sh ends at once, before its background child has redirected
+        // anything or reached setsid. That child was killed then, unseen -- no process, the log not even
+        // emptied -- which was "started but has not answered" (11-09, 12-09, 12-10, 12-11): 12 of
+        // 15 such starts over exec: died on an idle phone, 0 of 15 with HUP ignored (2026-12-11).
+        String command = "trap '' HUP; CLASSPATH=" + c.getApplicationInfo().sourceDir
                 + " setsid app_process /system/bin --nice-name=spatiand-shell " + ShellHelper.class.getName()
                 + " </dev/null >/data/local/tmp/spatiand-shell.log 2>&1 &";
-        String out;
-        try {
-            out = Native.adbRun("127.0.0.1", port, keyPath(c), command);
-        } catch (Exception e) {
-            out = "error: " + e;
+        String out = run(c, port, command);
+        if (out.startsWith("error: ") && out.contains("has the phone paired with Spatiand?")) {
+            // Once more before the pairing is called forgotten: a handshake that failed once and
+            // worked a second later, the key still paired, made the wearer pair again (2026-12-11,
+            // the start just after an update: adbd's "Handshake failed ... invalid library").
+            Log.i(TAG, "adbd refused the key once (" + out + "); trying again");
+            android.os.SystemClock.sleep(1000);
+            out = run(c, port, command);
         }
         if (out.startsWith("error: ")) {
             // adbd refused the key (crates/spatiand-adb: the TLS handshake failed): Android forgets
@@ -560,8 +606,9 @@ final class AdbStarter {
                     + ". If Spatiand is no longer under Wireless debugging's paired devices, pair it again.");
             return;
         }
-        for (int i = 0; i < 50 && !Shell.ready(); i++) SystemClock.sleep(150);
-        if (!Shell.ready()) {
+        // Woken by its attach (Shell.attached), not looked for: an app_process start of the APK
+        // just installed can take a few seconds while the phone is busy with the install.
+        if (!Shell.awaitReady(15000)) {
             cannot(c, quiet, "Spatiand's helper was started but has not answered.");
             return;
         }
