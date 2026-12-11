@@ -24,6 +24,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from scratch_dir import done, scratch  # noqa: E402  (a rig's files go on disk, not in /tmp's memory)
+
 sys.dont_write_bytecode = True
 here = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("e2e", os.path.join(here, "e2e_png.py"))
@@ -39,11 +42,10 @@ def main():
     target = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "target/debug")
     out = os.path.abspath(sys.argv[2] if len(sys.argv) > 2 else "target/spatiand-embed-e2e")
     os.makedirs(out, exist_ok=True)
-    work = tempfile.mkdtemp(prefix="spe2e-")
+    work = tempfile.mkdtemp(prefix="spe2e-", dir=scratch("spatiand-embed-e2e"))
     home = os.path.join(work, "home")
-    runtime = os.path.join(work, "run")
+    runtime = tempfile.mkdtemp(prefix="spe-", dir="/tmp")  # its sockets: short, and in memory
     os.makedirs(home)
-    os.makedirs(runtime, mode=0o700)
     room = os.path.join(out, "room.png")
     env = dict(os.environ)
     env.update({
@@ -70,7 +72,8 @@ def main():
     apps = os.path.join(home, ".local", "share", "spatiand-apps.log")
     said = [line.split("] ", 1)[-1].strip() for line in open(apps, errors="replace")] if os.path.exists(apps) else []
     shutil.copy(apps, os.path.join(out, "apps.log")) if os.path.exists(apps) else None
-    shutil.rmtree(work, ignore_errors=True)
+    done(work)
+    shutil.rmtree(runtime, ignore_errors=True)
 
     failed = []
 

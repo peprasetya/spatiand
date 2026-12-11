@@ -108,6 +108,9 @@ import threading
 import time
 import zlib
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from scratch_dir import done, scratch  # noqa: E402  (a rig's files go on disk, not in /tmp's memory)
+
 sys.dont_write_bytecode = True
 here = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("e2e", os.path.join(here, "e2e_png.py"))
@@ -171,7 +174,7 @@ def main():
     if not os.access(CHROMIUM, os.X_OK):
         print(f"no SpatiMesh Chromium at {CHROMIUM} (SPATIAND_CHROMIUM_BIN)")
         sys.exit(2)
-    work = tempfile.mkdtemp(prefix="spatiloupe-pdf-e2e-")
+    work = tempfile.mkdtemp(prefix="spatiloupe-pdf-e2e-", dir=scratch("spatiloupe-pdf-e2e"))
     home = os.path.join(work, "home")
     docs = os.path.join(home, "Docs")
     os.makedirs(docs)
@@ -648,7 +651,7 @@ def main():
     time.sleep(1)
     left_over = subprocess.run(["pgrep", "-f", work], capture_output=True, text=True).stdout.split()
     check(f"nothing of the test is left running ({left_over})", not left_over)
-    shutil.rmtree(work, ignore_errors=True)
+    done(work)
     print(f"pictures and logs in {out}")
     sys.exit(1 if failures else 0)
 

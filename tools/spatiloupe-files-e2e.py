@@ -40,6 +40,9 @@ import time
 import zipfile
 import zlib
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from scratch_dir import done, scratch  # noqa: E402  (a rig's files go on disk, not in /tmp's memory)
+
 sys.dont_write_bytecode = True
 here = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("e2e", os.path.join(here, "e2e_png.py"))
@@ -141,7 +144,7 @@ def main():
     target = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "target/debug")
     out = os.path.abspath(sys.argv[2] if len(sys.argv) > 2 else "target/spatiloupe-files-e2e")
     os.makedirs(out, exist_ok=True)
-    work = tempfile.mkdtemp(prefix="spatiloupe-files-e2e-")
+    work = tempfile.mkdtemp(prefix="spatiloupe-files-e2e-", dir=scratch("spatiloupe-files-e2e"))
     home = os.path.join(work, "home")
     os.makedirs(home)
     loupe = os.path.join(target, "spatiloupe")
@@ -342,7 +345,7 @@ def main():
     time.sleep(1)
     left_over = subprocess.run(["pgrep", "-f", work], capture_output=True, text=True).stdout.split()
     check(f"nothing of the test is left running ({left_over})", not left_over)
-    shutil.rmtree(work, ignore_errors=True)
+    done(work)
     print(f"pictures and logs in {out}")
     sys.exit(1 if failures else 0)
 

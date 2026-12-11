@@ -25,6 +25,9 @@ import tempfile
 import threading
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from scratch_dir import done, scratch  # noqa: E402  (a rig's files go on disk, not in /tmp's memory)
+
 sys.dont_write_bytecode = True
 CHROMIUM = os.environ.get("SPATIAND_CHROMIUM_BIN", "/media/shared/Linux/App/spatimesh-159/chromium/src/out/deck/chrome")
 
@@ -35,7 +38,7 @@ def main():
     target = os.path.abspath(sys.argv[2] if len(sys.argv) > 2 else "target/debug")
     out = os.path.abspath(sys.argv[3] if len(sys.argv) > 3 else "target/spatimesh-saved-in-e2e")
     os.makedirs(out, exist_ok=True)
-    work = tempfile.mkdtemp(prefix="spatimesh-saved-in-")
+    work = tempfile.mkdtemp(prefix="spatimesh-saved-in-", dir=scratch("spatimesh-saved-in-e2e"))
     runtime = tempfile.mkdtemp(prefix="ssi-", dir="/tmp")
     home = os.path.join(work, "home")
     os.makedirs(os.path.join(home, "Downloads"))
@@ -148,7 +151,7 @@ def main():
         except (ProcessLookupError, ValueError):
             pass
     check(f"nothing of the test's left running ({left})", True)
-    shutil.rmtree(work, ignore_errors=True)
+    done(work)
     shutil.rmtree(runtime, ignore_errors=True)
     print(f"pictures in {out}")
     sys.exit(1 if failures else 0)

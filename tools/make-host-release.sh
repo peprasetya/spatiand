@@ -7,7 +7,8 @@
 # is working in), after the month's FFmpeg is built (third_party/ffmpeg/build.sh linux, inside the
 # same root: third_party/chromium/build.sh does it):
 #
-#   git worktree add /tmp/spatiand-host-release <commit> && cd /tmp/spatiand-host-release
+#   w=$(python3 tools/scratch_dir.py)/spatiand-host-release    (on disk: /tmp is memory there)
+#   git worktree add $w <commit> && cd $w
 #   SPATIAND_FFMPEG=<the checkout's>/third_party/ffmpeg/out/linux tools/make-host-release.sh
 #
 # **Built inside the Ubuntu 22.04 root** SpatiMesh is built in (bubblewrap, no password), with
@@ -81,11 +82,12 @@ done
 BORINGSSL_REVISION=$(sed -n 's/.* boringssl \([^ ]*\).*/\1/p' "$FFMPEG/.version")
 
 # A command inside the root: this tree and FFmpeg where they are here, this machine's Rust, and
-# nothing else of this machine's. Its home is in /tmp, which is this machine's.
+# nothing else of this machine's. Its home is a scratch folder on this machine's disk
+# (tools/scratch_dir.py), bound in past the root's empty /media.
 inside() {
-    local home; home=$(mktemp -d /tmp/spatiand-host-release-XXXXXX)
+    local home; home=$(mktemp -d "$(python3 "$REPO/tools/scratch_dir.py" spatiand-host-release-home)/home-XXXXXX")
     bwrap --unshare-user --uid 1000 --gid 1000 --bind "$ROOT" / --dev /dev --tmpfs /dev/shm --proc /proc \
-        --bind /tmp /tmp --tmpfs /media --tmpfs /home \
+        --bind /tmp /tmp --tmpfs /media --tmpfs /home --bind "$home" "$home" \
         --bind "$REPO" "$REPO" --ro-bind "$FFMPEG" "$FFMPEG" \
         --bind "$CARGO_HOME" "$CARGO_HOME" --ro-bind "$RUSTUP_HOME" "$RUSTUP_HOME" \
         --ro-bind /etc/resolv.conf /etc/resolv.conf \
@@ -94,7 +96,7 @@ inside() {
         --setenv PATH "$CARGO_HOME/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
         --chdir "$REPO" "$@"
     local status=$?
-    rm -rf "$home"
+    rm -rf "$home"; rmdir "$(dirname "$home")" 2>/dev/null || true
     return $status
 }
 

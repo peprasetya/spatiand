@@ -4,7 +4,7 @@
     tools/host-clipboard-matrix.py <spatiand-host binary> [--only name,name]
 
 Starts a second host sealed off from the real one (bwrap: its own /tmp, runtime folder and
-home, no network), and in it copies with one of four parties and pastes with each of the others:
+home, no network; the home and the host's log in a folder on disk, tools/scratch_dir.py), and in it copies with one of four parties and pastes with each of the others:
 
     session   the host's control socket: `offer <text>` holds text as a session's announcement
               would, `clipboard` pastes as the host itself does for a session
@@ -17,10 +17,12 @@ Needs bwrap, xclip, wl-clipboard and a C compiler. Exits 0 only if every case pa
 import os, socket, subprocess, sys, time, tempfile, shutil, zlib, struct
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from scratch_dir import done, scratch  # noqa: E402  (a rig's files go on disk, not in /tmp's memory)
 
 def sealed(argv):
     """Run this script again inside the sandbox."""
-    work = tempfile.mkdtemp(prefix="hcm-", dir=os.environ.get("TMPDIR", "/tmp"))
+    work = tempfile.mkdtemp(prefix="hcm-", dir=scratch("host-clipboard-matrix"))
     probe = os.path.join(work, "xpaste-probe")
     subprocess.check_call(["cc", "-o", probe, os.path.join(HERE, "xpaste-probe.c"), "-lX11"])
     cmd = ["bwrap", "--dev-bind", "/", "/", "--tmpfs", "/tmp", "--tmpfs", "/run/user/%d" % os.getuid(),
@@ -32,13 +34,13 @@ def sealed(argv):
         keep = os.path.join(os.getcwd(), "host-clipboard-matrix.log")
         shutil.copy(log, keep)
         print("the host's log:", keep)
-    shutil.rmtree(work, ignore_errors=True)
+    done(work)
     return code
 
 class Host:
     def __init__(self, binary, work):
         run = "/run/user/%d" % os.getuid()
-        home = "/tmp/home"
+        home = os.path.join(work, "home")
         os.makedirs("/tmp/.X11-unix", mode=0o1777); os.chmod("/tmp/.X11-unix", 0o1777)
         os.makedirs(home + "/.config"); os.makedirs(home + "/.local/share")
         self.env = dict(os.environ, XDG_RUNTIME_DIR=run, HOME=home, XDG_CONFIG_HOME=home + "/.config",

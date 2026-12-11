@@ -25,6 +25,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from scratch_dir import done, scratch  # noqa: E402  (a rig's files go on disk, not in /tmp's memory)
+
 sys.dont_write_bytecode = True
 here = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("e2e", os.path.join(here, "e2e_png.py"))
@@ -47,15 +50,14 @@ def main():
     target = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "target/debug")
     out = os.path.abspath(sys.argv[2] if len(sys.argv) > 2 else "target/spatiand-dnd-e2e")
     os.makedirs(out, exist_ok=True)
-    work = tempfile.mkdtemp(prefix="spatiand-dnd-e2e-")
+    work = tempfile.mkdtemp(prefix="spatiand-dnd-e2e-", dir=scratch("spatiand-dnd-e2e"))
     home = os.path.join(work, "home")
     a, b = os.path.join(home, "A"), os.path.join(home, "B")
     os.makedirs(a)
     os.makedirs(os.path.join(b, "Inbox"))
     open(os.path.join(a, "letter.txt"), "w").write("hello")
     open(os.path.join(a, "page.html"), "w").write(PAGE)
-    runtime = os.path.join(work, "run")
-    os.makedirs(runtime, mode=0o700)
+    runtime = tempfile.mkdtemp(prefix="sde-", dir="/tmp")  # its sockets: short, and in memory
     # The first tile of each folder, at the top left of the pane; the files sort by name.
     first, second = shelf_at(450, 250), shelf_at(648, 250)
 
@@ -194,7 +196,8 @@ def main():
     else:
         check("held: the room photographed", False)
 
-    shutil.rmtree(work, ignore_errors=True)
+    done(work)
+    shutil.rmtree(runtime, ignore_errors=True)
     print(f"pictures in {out}")
     if failures:
         print(f"{len(failures)} check(s) failed")

@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""Where a test rig on deepmagpie keeps its temporary files.
+
+/tmp on deepmagpie is memory, which the owner keeps for the models it serves
+(2026-12-11), so a rig's scratch homes, profiles, films and logs go on a disk:
+the first of these that is there and can be written to --
+
+  1. $SPATIAND_SCRATCH, if set;
+  2. the scratch disk (a hard disk that is not always switched on), wherever
+     one of DISKS is a mount point;
+  3. /media/shared/Linux/App/.scratch on deepmagpie's own disk;
+  4. the system's temporary folder, on any other machine.
+
+Use:  from scratch_dir import scratch; home = scratch("spatipal-e2e")
+      done(work)    removes a run's folder, and the job's when no other run is in it
+      d=$(python3 tools/scratch_dir.py spatipal-e2e)        (from a shell)
+
+What must stay short or in memory stays where it was: an XDG_RUNTIME_DIR and
+its sockets (a socket's path may be 107 bytes at most).
+"""
+import os
+import shutil
+import sys
+import tempfile
+
+DISKS = ["/media/scratch"]
+SHARED = "/media/shared/Linux/App/.scratch"
+
+
+def root() -> str:
+    asked = os.environ.get("SPATIAND_SCRATCH")
+    places = ([asked] if asked else []) + [d for d in DISKS if os.path.ismount(d)] + [SHARED]
+    for place in places:
+        if os.path.isdir(place) and os.access(place, os.W_OK | os.X_OK):
+            return place
+    return tempfile.gettempdir()
+
+
+def scratch(name: str = "") -> str:
+    """The folder for one job, made if it is not there."""
+    path = os.path.join(root(), name) if name else root()
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def done(path: str) -> None:
+    """Removes one run's folder made in a job's folder, then the job's if it is left empty."""
+    shutil.rmtree(path, ignore_errors=True)
+    job = os.path.dirname(os.path.abspath(path))
+    if job == os.path.abspath(root()):
+        return
+    try:
+        os.rmdir(job)
+    except OSError:
+        pass
+
+
+if __name__ == "__main__":
+    print(scratch(sys.argv[1] if len(sys.argv) > 1 else ""))

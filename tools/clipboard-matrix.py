@@ -29,6 +29,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from scratch_dir import scratch  # noqa: E402  (its log on disk, not in /tmp's memory)
 PAGE = (
     "<title>cliptest</title><textarea id=t autofocus spellcheck=false "
     "style='width:95vw;height:85vh;font-size:32px' "
@@ -419,7 +421,9 @@ def main():
         rig.say(f"{s[:16]:<16} {row}")
     failed = [k for k, v in results.items() if not v]
     rig.say(f"\n{len(results) - len(failed)}/{len(results)} pastes arrived")
-    Path("/tmp/clipboard-matrix.log").write_text("\n".join(rig.log) + "\n")
+    log = Path(scratch("clipboard-matrix")) / "clipboard-matrix.log"
+    log.write_text("\n".join(rig.log) + "\n")
+    print(f"the log: {log}")
     sys.exit(1 if failed else 0)
 
 

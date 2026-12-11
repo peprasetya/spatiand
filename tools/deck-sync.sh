@@ -18,10 +18,10 @@ ssh deck@steamdeck 'cmp -s ~/spatiand/.cargo/config.toml ~/spatiand-build/config
 # applications replace the running service for nothing.
 GO=$(command -v go || { [ -x "$HOME/.local/go/bin/go" ] && echo "$HOME/.local/go/bin/go"; } || true)
 if [ -n "$GO" ]; then
-    built=$(mktemp -d)
+    built=$(mktemp -d "$(python3 tools/scratch_dir.py deck-sync)/storage-XXXXXX")
     PATH=$(dirname "$GO"):$PATH GOFLAGS=-buildvcs=false storage/build.sh linux "$built/spatiand-storage" >/dev/null
     rsync -c "$built/spatiand-storage" deck@steamdeck:/home/deck/spatiand/target/release/spatiand-storage
-    rm -rf "$built"
+    rm -rf "$built"; rmdir "$(dirname "$built")" 2>/dev/null || true
     echo "the storage service built; sent if it differed"
 else
     echo "warning: no Go here: the Deck's storage service was not built (storage/build.sh linux, then copy it to target/release/)" >&2

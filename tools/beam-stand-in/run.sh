@@ -21,11 +21,11 @@ wake() {
 }
 case "${1:-}" in
 start)
-    out=$(mktemp -d)
+    out=$(mktemp -d "$(python3 ../scratch_dir.py beam-stand-in)/dex-XXXXXX")
     javac --release 17 -Xlint:-options -classpath "$SDK/platforms/android-34/android.jar" -d "$out" StandIn.java
     "$SDK/build-tools/36.0.0/d8" --min-api 34 --lib "$SDK/platforms/android-34/android.jar" --output "$out" "$out"/id/prasetya/spatiand/standin/*.class
     $ADB push "$out/classes.dex" /data/local/tmp/standin.dex >/dev/null
-    rm -rf "$out"
+    rm -rf "$out"; rmdir "$(dirname "$out")" 2>/dev/null || true
     # Apart: a shell whose own command names the program would be killed with it.
     $ADB shell 'pkill -f "[s]tandin.StandIn"' || true
     $ADB shell "CLASSPATH=/data/local/tmp/standin.dex nohup app_process / id.prasetya.spatiand.standin.StandIn ${2:-1920} ${3:-1080} </dev/null > /data/local/tmp/standin.log 2>&1 &"

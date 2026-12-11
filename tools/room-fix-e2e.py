@@ -35,6 +35,9 @@ import sys
 import tempfile
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from scratch_dir import done, scratch  # noqa: E402  (a rig's files go on disk, not in /tmp's memory)
+
 ENTER = "key:28"
 
 
@@ -149,7 +152,7 @@ def main():
     os.makedirs(out, exist_ok=True)
     room_bin = os.path.abspath(os.environ.get("RFX_ROOM") or os.path.join(target, "spatiand"))
     quill = os.path.join(target, "spatiquill")
-    work = tempfile.mkdtemp(prefix="room-fix-e2e-")
+    work = tempfile.mkdtemp(prefix="room-fix-e2e-", dir=scratch("room-fix-e2e"))
     only = [c for c in os.environ.get("RFX_CASES", "").split(",") if c]
     failures = []
     logs = {}
@@ -268,7 +271,7 @@ def main():
         freed = [l.split("let go of ", 1)[1] for l in logs["caps_freed"][0].splitlines() if "raised key caps" in l]
         check(f"caps_freed: caps of pages turned away from let go of ({freed[:4]})", any(not f.startswith("0 ") for f in freed))
 
-    shutil.rmtree(work, ignore_errors=True)
+    done(work)
     print(f"\n{len(failures)} failed" if failures else "\nall passed")
     sys.exit(1 if failures else 0)
 

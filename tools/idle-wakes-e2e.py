@@ -40,6 +40,9 @@ import tempfile
 import threading
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from scratch_dir import done, scratch  # noqa: E402  (a rig's files go on disk, not in /tmp's memory)
+
 sys.dont_write_bytecode = True
 here = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("e2e", os.path.join(here, "e2e_png.py"))
@@ -82,7 +85,7 @@ def main():
     out = os.path.abspath(sys.argv[2] if len(sys.argv) > 2 else "target/idle-wakes-e2e")
     before = os.environ.get("IWE_BEFORE")
     os.makedirs(out, exist_ok=True)
-    work = tempfile.mkdtemp(prefix="idle-wakes-e2e-")
+    work = tempfile.mkdtemp(prefix="idle-wakes-e2e-", dir=scratch("idle-wakes-e2e"))
     only = [c for c in os.environ.get("IWE_CASES", "").split(",") if c]
     counted = {}
     seen = {}
@@ -270,7 +273,7 @@ def main():
     for (case, label, kind), (n, by) in sorted(counted.items()):
         if label == "after" and case != "reel-paused":
             check(f"{case} {kind}: asleep with nothing changing ({n} wakes in {COUNT_FOR} s)", n == 0)
-    shutil.rmtree(work, ignore_errors=True)
+    done(work)
     print(f"\n{len(failures)} failed" if failures else "\nall passed")
     sys.exit(1 if failures else 0)
 

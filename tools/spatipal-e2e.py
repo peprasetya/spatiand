@@ -64,6 +64,9 @@ import tempfile
 import threading
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from scratch_dir import done, scratch  # noqa: E402  (a rig's files go on disk, not in /tmp's memory)
+
 sys.dont_write_bytecode = True
 here = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("e2e", os.path.join(here, "e2e_png.py"))
@@ -303,7 +306,7 @@ def main():
     target = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "target/debug")
     out = os.path.abspath(sys.argv[2] if len(sys.argv) > 2 else "target/spatipal-e2e")
     os.makedirs(out, exist_ok=True)
-    work = tempfile.mkdtemp(prefix="spatipal-e2e-")
+    work = tempfile.mkdtemp(prefix="spatipal-e2e-", dir=scratch("spatipal-e2e"))
     pal_bin = os.path.abspath(os.environ.get("SPP_BIN") or os.path.join(target, "spatipal"))
     quill = os.path.join(target, "spatiquill")
     only = [c for c in os.environ.get("SPP_CASES", "").split(",") if c]
@@ -895,7 +898,7 @@ def main():
         check("pal: the next turn asked with the new name and persona", bool(system) and "Renamed" in system[-1] and "coffee" in system[-1])
 
     print(f"pictures, logs and requests in {out}")
-    shutil.rmtree(work, ignore_errors=True)
+    done(work)
     sys.exit(1 if failures else 0)
 
 

@@ -94,8 +94,8 @@ not connect to hosts. `--selftest-click` moves the real pointer: not while the M
 On littleotter over ssh (`git push littleotter master` from deepmagpie first), the app is built
 into a stage and swapped in only when it is whole, carrying the installed SpatiMesh across
 unchanged: make-app.sh does not build Chromium, and a SpatiMesh taken from anywhere else is a
-different browser. The working pair of 2026-12-11 is `~/Developer/build-1211pop.sh` and
-`~/Developer/install-1211pop.sh`, each started detached (`setsid nohup ... &`) with a `.stage`
+different browser. The working pair of 2026-12-11 is `~/Developer/build-1211mg.sh` and
+`~/Developer/install-1211mg.sh`, each started detached (`setsid nohup ... &`) with a `.stage`
 file saying where it is, since the Mac may be shut while it runs:
 
 ```

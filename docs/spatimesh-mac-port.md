@@ -70,7 +70,7 @@ through CoreText).
 
 Chromium's UI code has thousands of Linux/Mac switches (`chrome/browser` alone: 4,741 `IS_MAC`,
 2,612 `IS_LINUX`). **The FreeBSD port of Chromium is the map** (FreeBSD ports `www/chromium/files`,
-156; fetched to `/media/shared/Linux/App/freebsd-chromium-map`): it builds the Linux UI on a BSD
+156; fetched to `/media/shared/Linux/App/freebsd-chromium-map`, removed 2026-12-11 once the port ran): it builds the Linux UI on a BSD
 kernel, macOS's family, and widens Linux checks to BSD wherever that is the right path there.
 
 - `third_party/chromium/mac/bsd-map.py`: its C++ widenings, in the UI's directories only, made with

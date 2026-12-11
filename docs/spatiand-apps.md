@@ -114,6 +114,10 @@ are unplugged) and the Beam Pro; snapshot pictures per screen; SpatiReel against
 Jellyfin and Emby servers, a local file and a DLNA server, with progress checked on the server
 afterwards.
 
+The snapshot-room rigs (`tools/*-e2e.py`, `tools/host-clipboard-matrix.py`) keep their homes, profiles, films and
+logs on disk through `tools/scratch_dir.py` (on deepmagpie `/media/shared/Linux/App/.scratch/<rig>`; `/tmp` there is
+memory, kept for the model server since 2026-12-11); only their runtime folders and sockets stay in `/tmp`.
+
 ## Built so far (2026-10-13/14, branch `spatiand-apps`)
 
 All five steps of the build order (step 5 is in its own section below). Steps 1 to 4: the SDK and toolkit, the launcher's entry, and SpatiReel with

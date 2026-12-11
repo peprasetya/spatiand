@@ -42,6 +42,9 @@ import tempfile
 import time
 import urllib.request
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from scratch_dir import done, scratch  # noqa: E402  (a rig's files go on disk, not in /tmp's memory)
+
 sys.dont_write_bytecode = True
 here = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("e2e", os.path.join(here, "e2e_png.py"))
@@ -58,7 +61,7 @@ def main():
     room = os.environ.get("SPATIAND_ROOM_BIN", os.path.join(target, "spatiand"))
     chooser = os.path.join(target, "spatiand-choose")
     os.makedirs(out, exist_ok=True)
-    work = tempfile.mkdtemp(prefix="spatiand-choose-e2e-")
+    work = tempfile.mkdtemp(prefix="spatiand-choose-e2e-", dir=scratch("spatiand-choose-e2e"))
     # Short: the room's sockets go in it, and a socket's path has to fit.
     runtime = tempfile.mkdtemp(prefix="spc-", dir="/tmp")
     home = os.path.join(work, "home")
@@ -313,7 +316,7 @@ def main():
         left = subprocess.run(["pgrep", "-af", work], capture_output=True, text=True).stdout.strip()
         left += subprocess.run(["pgrep", "-af", runtime], capture_output=True, text=True).stdout.strip()
         check(f"nothing of the test's left running ({left or 'none'})", not left)
-        shutil.rmtree(work, ignore_errors=True)
+        done(work)
         shutil.rmtree(runtime, ignore_errors=True)
     print(f"pictures in {out}")
     if failures:
