@@ -255,7 +255,8 @@ its own, framed and moved like any other. What it takes:
     `settings get secure default_input_method` shows which method is selected.
 - **An app that hides its picture** (a `FLAG_SECURE` window: banking apps, Authy, incognito
   tabs) is black in the room: only a SECURE display shows it, and only system apps may make
-  one. The helper reads the windows' flags every two seconds and the room puts a note in the
+  one. The helper reads the windows' flags whenever Android says the tasks changed (and once a
+  second after the last change, when the new window has drawn) and the room puts a note in the
   window's place with one button, "Show it on the glasses, flat": the room lets go of the
   glasses, they go mono, and the app is moved onto their display, where XREAL's placeholder is
   taken down (`xreal_preview_update`). The phone's touch area is then its touchscreen, B its
@@ -356,7 +357,8 @@ and the debug APK built with `android/build.sh`) and **none has been run on the 
 (no adb, by instruction). Commits 443bee0f, 04076c5f, 2f746e9b.
 
 * **The helper hands itself only to its own Spatiand** (above, helper version 5). An update makes
-  Spatiand run from another APK: the old helper finds its APK gone (checked at each of its rounds)
+  Spatiand run from another APK: the old helper finds its APK gone (since 12-11 told by a watch on the
+  APK's file and when the app's processes end; before, checked at each of its rounds)
   or the provider's `sourceDir` not its own, tells the provider `replace` -- nothing of the helper
   in it -- and goes; the updated app starts a helper from its own APK (`Shell.replaceHelper`, as
   the old helper's `attach` and `go` did before). Removed and not installed again: it just goes.
@@ -387,11 +389,9 @@ and the debug APK built with `android/build.sh`) and **none has been run on the 
   the phone's screen is redrawn when the status line changes or a recording is finished
   (`Shell.screenChanged`; it was every second -- the line with the frame rate still changes every
   five seconds while glasses are on); the clipboard as in the table above.
-  **Left as they were, to be checked on the phone first:** the helper's `keepAttached` (every
-  1.5 s, reads `/proc`) and `watchDisplays` (every second while a display exists, `dumpsys
-  window` every two): their events (`IActivityManager.registerProcessObserver` or
-  `registerUidObserver`, `IActivityTaskManager.registerTaskStackListener`) need the phone to show
-  whether the shell may register them.
+  The helper's own two loops, `keepAttached` (every 1.5 s, read `/proc`) and `watchDisplays`
+  (every second while a display existed, `dumpsys window` every two), went to events on 12-11
+  (below).
 
 To try on the phone: an update over a running helper and an uninstall with one running
 (`logcat -s spatiand-shell`: "going", then a new helper attached after the update); "Do that by
@@ -414,3 +414,95 @@ or the helper's log. **Not seen:** the text arriving in a field -- a locked phon
 app's display with its lock, and the phone stayed locked; with it unlocked: open Settings in the
 room, click its search field (`--method tap`), `--method type --arg 'héllo € 日本語 😂👍🏽'` and
 a line's end, and read the field back with `uiautomator dump --display <id>`.
+
+## 2026-12-11: the helper is told, not looking; its own start no longer lost
+
+**What the shell may register** (tried on the Beam Pro, Android 14, through the helper's hidden-API
+reflection, as `app_process` runs it): `IActivityManager.registerProcessObserver`,
+`registerUidObserver` and `registerUidObserverForUids` (one uid alone), and
+`IActivityTaskManager.registerTaskStackListener` -- all accepted, and their calls arrive. Android 14
+has no `onProcessStarted` in IProcessObserver (only foreground activities, foreground services and
+death), so a process started for a service is not seen there; a uid observer's
+`onUidStateChanged` is. The callback interfaces are hidden, so the helper answers them with a plain
+Binder that names itself as one (`ShellHelper.Listener`), the calls' numbers read from the
+interface's own Stub. `IPackageManager.getPackageUid` gives the app's uid without starting it.
+
+**What replaced the two loops** (helper version 7):
+
+- *Attaching* (`keepAttached`, every 1.5 s every process's `/proc/*/cmdline`): a uid observer for
+  Spatiand's uid alone, told of each change of its process state and of its going; on any state
+  but NONEXISTENT the helper attaches unless the app it has is alive (a failed attach -- a frozen
+  app -- is tried again at its next change, as when it thaws). Its death is the `linkToDeath` as
+  before. The APK check (the hunt's finding 1) runs when the uid's processes end and when the APK's
+  file is unlinked (a `FileObserver` on it: ATTRIB, as the helper keeps the file open). One thread
+  (`events`, a Looper) does what the events ask, in turn.
+- *Displays* (`watchDisplays`, every second while a display existed, `dumpsys window windows` every
+  two): a task stack listener, registered with the first display and taken away with the last.
+  Task made, removed, moved (front, back, another display), focused, its activities or
+  description changed: the displays are looked at at once (task counts, and the dumpsys for
+  FLAG_SECURE), and once more a second after the last change of a burst, since a task's change
+  comes before its new window has drawn and nothing says when it has. An app lent to the glasses
+  and brought back is looked at when it comes back. **Accepted:** a window that turns FLAG_SECURE
+  inside one activity with no task change is not noticed until the next change; Android draws it
+  black on our display meanwhile, so nothing is shown that should not be -- only the note and its
+  "Show it on the glasses, flat" come late.
+
+**"Started but has not answered" -- the cause.** The app starts the helper over adb's `exec:`
+service with `setsid app_process ... &`. sh starts that in the background and ends at once; the
+command's process group is then sent SIGHUP, and the background child, not yet past its
+redirections or `setsid`, died with it -- no process, the log not even emptied, nothing in any
+log. Shown on the phone, idle: 15 background starts of a test command over `exec:` from the
+computer, 12 died; the same with `trap '' HUP;` first, 15 of 15 lived. A busy phone (just after an
+install) only widens the window; on 11-09 and 12-11 it was the same empty log. The by-hand
+`tools/beam-stand-in` start never had it: it uses `nohup`. **Fix:** `trap '' HUP;` before the
+command (AdbStarter, and `tools/beam-shell/run.sh`); the app waits for the attach itself
+(`Shell.awaitReady`, woken by `Shell.attached`, up to 15 s) instead of looking every 150 ms for 7.5 s.
+
+Two more found while installing over a running helper:
+
+- The old helper's own attach during an install (its APK unlinked) starts the updated app's
+  process before the install has finished; its provider times out (10 s, "timeout publishing
+  content providers"), and the helper took that for a removal and went -- with nothing left to start
+  the updated app's helper (seen with an incremental install: no helper for minutes). Now an APK
+  gone with the package still installed is an update: the helper waits, and Android's
+  `MY_PACKAGE_REPLACED` (`AdbStarter.Updated`, a receiver Android alone sends it to) starts the
+  updated app, which starts a helper from its own APK; the old one, told of that start by its uid
+  observer, says `replace` and goes, or is told to go through the lock.
+- A start just after an update had adbd fail the TLS handshake once ("Handshake failed ... invalid
+  library"), the key still paired (the next start a minute later worked), and the app took it as
+  the pairing forgotten and cleared it: the wearer would have had to pair again. A refused key is
+  now tried once more a second later before the pairing is called forgotten (it failed once
+  again at the next update's start, and the second try went through).
+- The app's first call after an attach (its clipboard's stamp) was refused ("refused a call from
+  uid 10382"): the uid answered was set only after the provider's reply. Set before it now.
+
+**Seen on the phone** (debug build of these commits, locked and dozing, installed from deepmagpie
+with `adb install -r --no-incremental` over a running, attached helper): three installs in a row
+(08:42, 08:45, 08:49), each time the old helper said "being updated", then "runs from ... now",
+and went; Android started the updated app for `MY_PACKAGE_REPLACED`, which started a helper that
+attached 1 to 3 s after the install ended, with no tap. The app's own start after a
+force-stop and `am start` attached at once (08:21, 08:37). An app on a display in the room (the
+stand-in rig, Calculator): Android removed its task 5.5 s after a force-stop
+(`wm_task_removed`), and the helper said "no app left" 84 ms after that.
+
+The helper's CPU time and context switches (all its threads, `/proc/<pid>/stat` and each thread's
+`status`) over 60 s:
+
+| | before (version 6) | after (version 7) |
+|---|---|---|
+| nothing shown | 2.86 s CPU, 222 + 190 switches | 0.05 s CPU, 3 involuntary switches |
+| Calculator shown in the room | 2.42 s CPU + 0.92 s of dumpsys children, 868 + 678 switches | 0 s CPU, 0 switches |
+
+With nothing shown and the phone dozing, version 7 still counted about 11 voluntary switches a
+second, in its threads blocked in a plain read (the lock's accept, the APK watch's inotify, ART's
+perfetto pipe) and none in its own Looper and Binder threads: a `cat` blocked on a pipe, started
+the same way, woke as often. That is the dozing phone's own doing (each try to suspend thaws such
+sleepers), not the helper's; with the phone awake they were 0.
+
+**Not seen:** a FLAG_SECURE window (no such stock app without an account; the look is the same
+dumpsys as before, now run on task changes); Spatiand removed with a helper running (the APK
+watch and the uid's going ask the provider, which then has no Spatiand: "has been removed");
+an app lent to the glasses and brought back. **Found, not fixed:** an app's sound is never taken
+for the room on this phone -- `allowPrivilegedPlaybackCapture` refuses 48 kHz ("Privileged audio
+capture sample rate 48000 can not be over 16000"), seen now that the helper logs what failed inside
+a call.
