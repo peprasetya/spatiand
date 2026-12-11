@@ -677,3 +677,47 @@ mode at 72.
 * Notifications on the Beam Pro: `android::notice()` returns nothing; the card and its press
   are in the shared scene and loop.
 * The settings' *Sound devices* page is the Mac's only.
+
+## 2026-12-11: NOT YET BUILT ON THE MAC
+
+littleotter was shut down when these were written (deepmagpie, the evening of 2026-12-11). The
+Mac's room is the Deck's code plus `crates/spatiand-mac` and `mac/Sources`; `spatiand-mac` does not
+build on Linux (`#![cfg(target_os = "macos")]`), so what is the Mac's own below has been read, not
+compiled. The shared files were compiled for Linux and for Android.
+
+**1. A picture of the room without its menu or pointer, and the shutter** (docs/state.md, the
+section of this date). The Mac's own part: `mac/mod.rs` `picture_requested()` beside
+`screenshot_requested()`; `mac/ffi.rs` `sp_screenshot` now sets the first (the test modes' picture
+of the room as it stands), `kill -USR1` the second (the wearer's kind); the loop is
+`spatiand-android`'s `backend.rs`; the shutter goes through `spatiand_audio::server::cue_unrecorded`
+(`server_fed.rs`).
+
+To do, in this order, when the Mac is up and the owner says it may compile:
+
+```
+# deepmagpie
+cd /media/shared/Linux/App/Spatiand && git push littleotter master
+# littleotter (ssh): check ~/Developer for worktrees with uncommitted fixes first
+cd ~/Developer/Spatiand && git fetch -q origin && git merge --ff-only origin/master
+export PATH=$HOME/.cargo/bin:$HOME/Developer/go/bin:$HOME/Developer/tools/bin:$PATH
+(cd crates/spatiand-mac && nice -n 10 cargo test shot::)          # the seven of crate::shot
+# the app, staged and swapped as "Installing on the Mac without disturbing SpatiMesh" above
+# (the pair of 2026-12-11, ~/Developer/build-1211mg.sh and install-1211mg.sh, with a new stage
+# name), detached under caffeinate
+```
+
+Then, in the Mac's snapshot room and in the app:
+
+- `cd crates/spatiand-mac && SPATIAND_BACKEND=snapshot ...` with the steps of
+  `tools/room-fix-e2e.py`'s `settings_shot` (the rig itself runs on a Mac too if `RFX_ROOM` names
+  `target/debug/spatiand-mac`; it then finds no PipeWire and does not listen for the shutter):
+  both pictures equal the view taken before.
+- `--preview 20`, the settings' "Take a screenshot" chosen with the trackpad: the picture in
+  `~/screenshots` has no card and no ray, the shutter is heard; with "Record a video" running, the
+  shutter is heard and is not in the file's sound; a recording started from the settings has no
+  card in its first frames.
+- `--selftest-menu <App>` and `--selftest-windows`: their pictures still show the lists
+  (`sp_screenshot` is as it stands).
+- `kill -USR1 $(pgrep -x Spatiand)` with the settings open: the settings close and the picture is
+  of the room.
+

@@ -147,6 +147,10 @@ struct Shared {
     /// The session's own short sounds -- the keyboard's click -- written only by its render
     /// thread, since a ring has one writer.
     cues: Ring,
+    /// The session's sounds that a recording is not to have -- the shutter of a picture taken --
+    /// mixed in after the recording's "what you heard" is taken. Written only by the render
+    /// thread, as `cues`.
+    cues_unrecorded: Ring,
     /// Where what is played goes as well, while a video is being recorded: "what you heard".
     /// Written only by AAudio's callback.
     heard: Mutex<Option<Arc<Ring>>>,
@@ -169,6 +173,7 @@ fn shared() -> &'static Shared {
         unplaced: Ring::new(QUEUE_FRAMES * 2),
         unplaced_primed: AtomicBool::new(false),
         cues: Ring::new(QUEUE_FRAMES * 2),
+        cues_unrecorded: Ring::new(QUEUE_FRAMES * 2),
         heard: Mutex::new(None),
         surround: Mutex::new(None),
         head: Mutex::new(Head::Measured),
@@ -294,6 +299,20 @@ pub fn cue(pcm: &[i16]) {
     shared().cues.write(&stereo);
 }
 
+/// A short sound of the session's own that a recording is not to have -- the shutter, heard as a
+/// picture is taken -- mono 16-bit at the engine's rate, played at once and unplaced, into the
+/// output the room already has open. From one thread only: the render loop's.
+pub fn cue_unrecorded(pcm: &[i16]) {
+    let stereo: Vec<f32> = pcm
+        .iter()
+        .flat_map(|s| {
+            let v = *s as f32 / 32768.0;
+            [v, v]
+        })
+        .collect();
+    shared().cues_unrecorded.write(&stereo);
+}
+
 /// Play to this audio device from now on -- the platform's own id for it -- or 0 for wherever
 /// the system routes it.
 pub fn set_output_device(id: i32) {
@@ -357,6 +376,12 @@ fn mix(out: &mut [f32]) {
     }
     if let Some(ring) = surround {
         ring.write(&bed);
+    }
+    // After the recording has taken what it hears: the shutter is heard and not recorded.
+    scratch.fill(0.0);
+    shared.cues_unrecorded.read(&mut scratch);
+    for (o, s) in out.iter_mut().zip(&scratch) {
+        *o = (*o + *s).clamp(-1.0, 1.0);
     }
 }
 

@@ -170,6 +170,13 @@ pub fn screenshot_requested() -> &'static AtomicBool {
     &REQUESTED
 }
 
+/// A rig asking for a picture of the room as it stands, menus and pointer and all: the Mac's
+/// `sp_screenshot`. Nothing asks it here.
+pub fn picture_requested() -> &'static AtomicBool {
+    static REQUESTED: AtomicBool = AtomicBool::new(false);
+    &REQUESTED
+}
+
 pub fn shared() -> &'static Arc<Shared> {
     static SHARED: OnceLock<Arc<Shared>> = OnceLock::new();
     SHARED.get_or_init(|| Arc::new(Shared::default()))

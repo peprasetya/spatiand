@@ -124,6 +124,9 @@ void sp_control(int32_t control, bool pressed);
 void sp_recentre(void);
 // Close the window that has the keyboard.
 void sp_close_window(void);
+// A picture of what the glasses show as it stands -- menus, lists and the pointer in it, no
+// shutter -- from the next frame drawn: the test modes'. (The settings' row and kill -USR1 take
+// the room alone, once its menu has gone.)
 void sp_screenshot(void);
 // From the app's start: kill -USR1 asks for a screenshot and kill -USR2 starts or stops a
 // recording, as on the Deck, instead of ending the app.

@@ -495,7 +495,9 @@ pub fn run(
         let mut last_hands = crate::attention::Hands::default();
         let mut last_tick = Instant::now();
         let mut last_imu = Instant::now();
-        let mut screenshot_owed = false;
+        // Pictures asked for, each waiting for the frame it is taken from: one drawn with no
+        // menu of the room's in it. See `crate::shot`.
+        let mut shots = crate::shot::Shots::default();
         // A video being recorded of this window. Belongs to it: rebuilt, it stops and the file
         // is finished.
         let mut recorder: Option<super::record::Recorder> = None;
@@ -526,7 +528,15 @@ pub fn run(
                 None
             };
             let two_handed: Option<spatiand_input::GestureDelta> = None;
-            let mut screenshot = super::screenshot_requested().swap(false, std::sync::atomic::Ordering::SeqCst);
+            // A picture asked for from outside the room (the Mac's `kill -USR1`): the wearer's
+            // kind, of the room with its menus put away.
+            if super::screenshot_requested().swap(false, std::sync::atomic::Ordering::SeqCst) {
+                shell_events.extend(shots.ask(&mut shell));
+            }
+            // A rig's (the Mac's `sp_screenshot`): the room as it stands, menus and all.
+            if super::picture_requested().swap(false, std::sync::atomic::Ordering::SeqCst) {
+                shots.ask_as_it_stands();
+            }
             // The settings' Record row below, or a platform's own asking (the Mac's `sp_record`).
             let mut record_toggle = super::record::toggle_asked().swap(false, std::sync::atomic::Ordering::SeqCst);
             // "Show this window on the screen", chosen or chosen again.
@@ -746,11 +756,9 @@ pub fn run(
                         None
                     }
                     Effect::Screenshot => {
-                        // A picture of the room, not of the menu that happened to be up.
-                        if let Some(event) = shell.put_away() {
-                            shell_events.push(event);
-                        }
-                        screenshot = true;
+                        // A picture of the room, not of the menu that happened to be up: the
+                        // menu is put away, and the picture taken once it has gone.
+                        shell_events.extend(shots.ask(&mut shell));
                         None
                     }
                     // The list is filled first: the shell opens it only with something in it.
@@ -1023,7 +1031,9 @@ pub fn run(
                             environments.refresh();
                             shell.set_environments(environments.entries(), environments.choice());
                         }
-                        HudAction::Screenshot => screenshot = true,
+                        // The row has closed the card, which is still leaving: the picture
+                        // is taken from the first frame without it (`crate::shot`).
+                        HudAction::Screenshot => pointed_events.extend(shots.ask(&mut shell)),
                         HudAction::Record => record_toggle = true,
                         HudAction::ShowOnScreen => screen_toggle = true,
                         HudAction::PipCorner => {
@@ -2215,7 +2225,8 @@ pub fn run(
                 shell.set_on_screen(false);
                 super::screen_show(false);
             }
-            if record_toggle {
+            // A start chosen in the settings waits for the card to have gone (`crate::shot`).
+            if shots.recording(record_toggle, recorder.is_some(), scene.is_dismissing()) {
                 match recorder.take() {
                     Some(r) => {
                         r.stop(&mut renderer);
@@ -2260,8 +2271,11 @@ pub fn run(
                 let shown_ray = |ray: &spatiand_render::Ray| pointers.shown(ray);
                 let record_now = recorder.as_mut().is_some_and(|r| r.due());
                 let recorder_ref = &mut recorder;
-                screenshot_owed |= screenshot;
-                let take_shot = std::mem::take(&mut screenshot_owed);
+                // A picture owed, and this the frame it is to be read from: none of the room's
+                // menus in it, and drawn without the pointer.
+                let take_shot = shots.due(shell, scene.is_dismissing());
+                let no_pointer = take_shot.is_some_and(|take| take.bare);
+                let recording = recorder_ref.is_some();
                 let mut shot: Option<Vec<u8>> = None;
                 // What the assistant asked to see of the view: the left eye, as drawn.
                 let want_view = crate::assist::view_wanted();
@@ -2329,7 +2343,8 @@ pub fn run(
                         if !waiting {
                             scene.draw_volume(gl, &eye, orientation);
                         }
-                        if let Some(a) = right_aim.as_ref().or(menu_aim.as_ref()) {
+                        // The frame a picture is read from has no pointer in it.
+                        if let Some(a) = right_aim.as_ref().or(menu_aim.as_ref()).filter(|_| !no_pointer) {
                             // On a menu past its window's edge it is drawn on the menu
                             // (`Aim::reach`), and drawn there over a room that draws its own.
                             if !(a.reach().is_none() && keyboard_reach[0].is_none() && room_draws_cursor(&a.ray)) {
@@ -2368,7 +2383,7 @@ pub fn run(
                         }
                     }
                     // What is on the glass, read back before it is presented.
-                    if take_shot {
+                    if take_shot.is_some() {
                         let mut pixels = vec![0u8; (w * h * 4) as usize];
                         gl.ReadPixels(0, 0, w, h, ffi::RGBA, ffi::UNSIGNED_BYTE, pixels.as_mut_ptr() as *mut _);
                         shot = Some(pixels);
@@ -2386,6 +2401,10 @@ pub fn run(
                 let _ = frame.finish()?;
                 if let Some(pixels) = shot {
                     save_screenshot(pixels, w as u32, h as u32);
+                    // Heard as the picture is taken, and not in a recording; a rig's is silent.
+                    if no_pointer {
+                        crate::shot::shutter(recording);
+                    }
                 }
             }
             // The swap waits for the display's next refresh: this is the frame clock.
@@ -2666,14 +2685,11 @@ fn head_locked_panel_sized(orientation: DQuat, width: f32, height: f32) -> Mat4 
 /// read bottom row first, so the rows are turned the right way up on the way to the file, on a
 /// thread of its own because encoding a PNG this size takes longer than a frame.
 fn save_screenshot(pixels: Vec<u8>, width: u32, height: u32) {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let stamp = crate::shot::stamp();
     let _ = std::thread::Builder::new().name("screenshot".into()).spawn(move || {
         let row = (width * 4) as usize;
         let flipped: Vec<u8> = pixels.chunks(row).rev().flatten().copied().collect();
-        let dir = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".into())).join("screenshots");
+        let dir = crate::shot::folder();
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join(format!("spatiand-{stamp}.png"));
         match image::save_buffer(&path, &flipped, width, height, image::ColorType::Rgba8) {

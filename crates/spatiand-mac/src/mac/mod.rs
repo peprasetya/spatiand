@@ -144,8 +144,17 @@ pub fn close_requested() -> &'static AtomicBool {
     &REQUESTED
 }
 
-/// The app asking for a picture of what the glasses show, saved as the HUD's screenshot is.
+/// A picture of the room asked for from outside it (`kill -USR1`), taken as the settings'
+/// screenshot is: whatever menu is up put away first, without the pointer, with the shutter
+/// (`crate::shot`).
 pub fn screenshot_requested() -> &'static AtomicBool {
+    static REQUESTED: AtomicBool = AtomicBool::new(false);
+    &REQUESTED
+}
+
+/// A rig asking for a picture of the room as it stands -- its menus, lists and pointer are what
+/// the app's test modes take pictures of -- from the next frame drawn, silently: `sp_screenshot`.
+pub fn picture_requested() -> &'static AtomicBool {
     static REQUESTED: AtomicBool = AtomicBool::new(false);
     &REQUESTED
 }

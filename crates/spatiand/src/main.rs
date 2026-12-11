@@ -69,6 +69,7 @@ mod record;
 mod remote;
 mod scene;
 mod screen_sleep;
+mod shot;
 mod shutdown;
 mod startup;
 mod sidecar;

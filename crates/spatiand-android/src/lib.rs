@@ -104,6 +104,9 @@ mod prefs;
 mod remote;
 #[path = "../../spatiand/src/scene.rs"]
 mod scene;
+/// A picture asked for and the frame it is taken from, and the shutter: the Deck's file.
+#[path = "../../spatiand/src/shot.rs"]
+mod shot;
 #[path = "../../spatiand/src/shutdown.rs"]
 mod shutdown;
 #[path = "../../spatiand/src/startup.rs"]

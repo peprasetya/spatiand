@@ -587,10 +587,13 @@ pub extern "C" fn sp_close_window() {
     super::close_requested().store(true, Ordering::SeqCst);
 }
 
-/// Save a picture of what the glasses show, as the settings' screenshot does.
+/// Save a picture of what the glasses show **as it stands**, from the next frame drawn: menus,
+/// lists and the pointer in it, and no shutter. The app's test modes are what call this, and
+/// what they take pictures of is mostly those. (The settings' screenshot, a mapped button's and
+/// `kill -USR1`'s are of the room alone: `crate::shot`.)
 #[no_mangle]
 pub extern "C" fn sp_screenshot() {
-    super::screenshot_requested().store(true, Ordering::SeqCst);
+    super::picture_requested().store(true, Ordering::SeqCst);
 }
 
 /// `kill -USR1` and `kill -USR2` as the Deck's: a picture, a recording (`super::catch_requests`).

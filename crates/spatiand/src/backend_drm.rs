@@ -795,8 +795,9 @@ pub fn run(
         say!(crate::startup::Stage::Link);
 
         let mut pending_flip = false;
-        // A screenshot asked for while no frame was being drawn. See the draw below.
-        let mut screenshot_owed = false;
+        // Pictures asked for, each waiting for the frame it is taken from: one drawn with no
+        // menu of the room's in it. See `crate::shot`.
+        let mut shots = crate::shot::Shots::default();
         // A video being recorded of these displays. Belongs to them: rebuilt, it stops.
         let mut recorder: Option<crate::record::Recorder> = None;
         // And is said to have stopped, as the Beam Pro's loop says it: the one before a rebuild
@@ -1136,7 +1137,9 @@ pub fn run(
             let two_handed: Option<spatiand_input::GestureDelta> = None;
             let mut leaving = false;
             // Asked for from the HUD, or over a signal -- see `shutdown::picture_requested`.
-            let mut screenshot = crate::shutdown::picture_requested();
+            if crate::shutdown::picture_requested() {
+                shell_events.extend(shots.ask(&mut shell));
+            }
             // Likewise for starting or stopping a recording.
             let mut record_toggle = crate::shutdown::record_requested();
             // "Show this window on the screen", chosen or chosen again.
@@ -1407,11 +1410,9 @@ pub fn run(
                         None
                     }
                     Effect::Screenshot => {
-                        // A picture of the room, not of the menu that happened to be up.
-                        if let Some(event) = shell.put_away() {
-                            shell_events.push(event);
-                        }
-                        screenshot = true;
+                        // A picture of the room, not of the menu that happened to be up: the
+                        // menu is put away, and the picture taken once it has gone.
+                        shell_events.extend(shots.ask(&mut shell));
                         None
                     }
                     // The list is filled first: the shell opens it only with something in it.
@@ -1761,7 +1762,9 @@ pub fn run(
                             environments.refresh();
                             shell.set_environments(environments.entries(), environments.choice());
                         }
-                        HudAction::Screenshot => screenshot = true,
+                        // The row has closed the card, which is still leaving: the picture
+                        // is taken from the first frame without it (`crate::shot`).
+                        HudAction::Screenshot => pointed_events.extend(shots.ask(&mut shell)),
                         HudAction::Record => record_toggle = true,
                         HudAction::ShowOnScreen => screen_toggle = true,
                         HudAction::PipCorner => {
@@ -3756,6 +3759,10 @@ pub fn run(
             // Nothing dispatches the event loop between here and the flip check under
             // `--- present ---`, so the answer read now is the one that check will see.
             let flip_waiting = pending_flip && !vblank.borrow().contains(&crtc);
+            // A picture owed, and this the frame it is to be read from: none of the room's
+            // menus in it, and drawn without the pointer. Asked only of a frame that is drawn.
+            let shot = if flip_waiting { None } else { shots.due(&shell, scene.is_dismissing()) };
+            let no_pointer = shot.is_some_and(|take| take.bare);
             if !flip_waiting {
                 draws += 1;
                 let snapshot = panel;
@@ -3929,6 +3936,10 @@ pub fn run(
                             ),
                         ] {
                             let Some(a) = aim else { continue };
+                            // The frame a picture is read from has no pointer in it.
+                            if no_pointer {
+                                continue;
+                            }
                             let right_hand = aimed_by == crate::scene::Pointing::RightThumb;
                             if aimed_by == crate::scene::Pointing::LeftThumb
                                 && right_owns
@@ -4006,7 +4017,8 @@ pub fn run(
                 shell.set_recording(false);
                 crate::remote::room_word(format!("The recording stopped: {why}. What was recorded until then is kept."));
             }
-            if record_toggle {
+            // A start chosen in the settings waits for the card to have gone (`crate::shot`).
+            if shots.recording(record_toggle, recorder.is_some(), scene.is_dismissing()) {
                 match recorder.take() {
                     Some(r) => {
                         r.stop(&spatial_audio);
@@ -4058,13 +4070,14 @@ pub fn run(
                 crate::assist::frame_drawn(&mut renderer, target_fbo, (0, 0, stereo.per_eye.0 as i32, stereo.per_eye.1 as i32));
             }
 
-            screenshot_owed |= screenshot;
-            if screenshot_owed && !flip_waiting {
-                screenshot_owed = false;
+            if let Some(take) = shot {
                 // Read back the frame we just drew rather than re-rendering it, so what lands
                 // in the file is exactly what was on the glass -- including both eyes.
-                if let Err(e) = capture(&mut renderer, target_fbo, w as u32, h as u32) {
-                    log::warn!("could not save a screenshot: {e}");
+                match capture(&mut renderer, target_fbo, w as u32, h as u32) {
+                    // Heard as the picture is taken; a rig's picture is silent.
+                    Ok(()) if take.bare => crate::shot::shutter(recorder.is_some()),
+                    Ok(()) => {}
+                    Err(e) => log::warn!("could not save a screenshot: {e}"),
                 }
             }
 
@@ -5459,15 +5472,12 @@ fn capture(
     // it back bottom-row-first flips it a second time and lands the right way up.
     // Stamped now rather than when the thread gets to it, so two pictures taken in quick
     // succession are named in the order they were taken.
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let stamp = crate::shot::stamp();
     std::thread::Builder::new()
         .name("screenshot".into())
         .spawn(move || {
             let save = || -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
-                let dir = screenshot_directory();
+                let dir = crate::shot::folder();
                 std::fs::create_dir_all(&dir)?;
                 let path = dir.join(format!("spatiand-{stamp}.png"));
                 image::save_buffer(&path, &pixels, width, height, image::ColorType::Rgba8)?;
@@ -5479,27 +5489,6 @@ fn capture(
             }
         })?;
     Ok(())
-}
-
-/// Where screenshots go: `XDG_PICTURES_DIR/Screenshots` if the user has one, else the
-/// conventional `~/Pictures/Screenshots`.
-fn screenshot_directory() -> std::path::PathBuf {
-    if let Ok(explicit) = std::env::var("SPATIAND_SCREENSHOTS") {
-        return std::path::PathBuf::from(explicit);
-    }
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
-    // user-dirs.dirs is the freedesktop record of where Pictures actually is, which is not
-    // always ~/Pictures once a locale is involved.
-    let config = std::path::Path::new(&home).join(".config/user-dirs.dirs");
-    if let Ok(text) = std::fs::read_to_string(&config) {
-        for line in text.lines() {
-            if let Some(value) = line.strip_prefix("XDG_PICTURES_DIR=") {
-                let cleaned = value.trim().trim_matches('"').replace("$HOME", &home);
-                return std::path::PathBuf::from(cleaned).join("Screenshots");
-            }
-        }
-    }
-    std::path::Path::new(&home).join("Pictures/Screenshots")
 }
 
 /// Point SDDM back at the desktop session, so exiting actually leaves spatial mode.

@@ -5,9 +5,54 @@ commit messages carry the reasoning, and `git log` is the place to look for *why
 the way it is. The unfinished side is deliberately detailed, because that is where the next
 session starts and the thinking behind it is otherwise lost.
 
-Last updated 2026-11-18 (the section below; the rest is as of the sidecar).
+Last updated 2026-12-11 (the dated sections below; the rest is as of the sidecar).
 
 ---
+
+## 2026-12-11: a picture of the room is of the room, and is heard
+
+The settings' "Take a screenshot" showed the settings card and the pointer's ray in the picture
+(the owner's, from the Mac's glasses): the row closes the card as every row does, the card leaves
+over a sixth of a second, and the picture was read from the frame the row was chosen on. The
+mapped button's fix of 12-09 put the menu away and read the same frame.
+
+Now (`crates/spatiand/src/shot.rs`, one file for the three room loops and the snapshot room):
+
+- A picture asked for -- the settings' row, a layout's Screenshot action (a button, a key, a
+  gesture), `kill -USR1` on the Deck and on the Mac -- is **owed**: whatever menu, list or
+  launcher is up is put away, and each loop asks of every frame it is about to draw anyway
+  whether nothing of the shell's is drawn any more (no menu open, none leaving:
+  `Scene::is_dismissing`). The first such frame is drawn **without the pointer's ray and dot**
+  and read back. No timer, nothing waited for but frames. The on-screen keyboard, the time and a
+  notice card are the room's and stay in the picture; the controller's layout editor stays up, as
+  it did, and does not hold the picture back.
+- **The start of a recording** chosen in the settings waits the same way for the card to have
+  gone (the pointer stays in a recording); stopping is at once, and a recording started by
+  `kill -USR2` or a button with a menu open starts at once with the menu in it, as before.
+- **A shutter is heard** as the picture is taken: 125 ms, two bursts of noise 62 ms apart over a
+  low knock, made in code as the keyboard's click is (no sound file). At the listener, not
+  placed. On the Beam Pro and the Mac it goes into the output the room already has open, after
+  the point a recording takes "what you heard" from (`spatiand_audio::server::cue_unrecorded`),
+  so a recording has none of it. On the Deck and other Linux it is one `pw-cat` to the default
+  output, started for that sound and gone when it has played; a recording's "what you heard"
+  there is the output device's own monitor, which the shutter cannot be kept out of, so **while
+  the room is being recorded on Linux the shutter is not played** (the proper way would be the
+  recorder taking its sound before the output rather than from its monitor).
+- The Mac's `sp_screenshot` is what the app's test modes call (`--selftest-*`, to take pictures
+  of menus, lists and the pointer): it stays a picture of the room **as it stands**, from the
+  next frame drawn, with no shutter. Nothing a wearer does reaches it.
+
+Checked: `shot::tests` (7); `tools/room-fix-e2e.py`'s `settings_shot` in the snapshot room on
+deepmagpie -- the row chosen with the pad while the room's pointer is aimed, and the command
+given with the settings open: both pictures equal, pixel for pixel, a view of the room taken
+before anything was opened (0 of 1920x1080 differ, or the clock's 58 when the minute turned; the view with the card differs in 842 696,
+the one with the pointer in 2 029), and with the wait for the card taken out of the code both
+fail (838 021). The shutter, played into a null sink of the test's own, is in a recording of
+that sink's monitor twice, 86 ms above the floor each. The snapshot room draws one eye; a
+session's picture is both, as before. Compiled for Android (`cargo ndk check`). **Not run on a
+device**: the Deck's loop, the Beam Pro's and the Mac's read the same `Shots` but draw their own
+frames; the Mac's part is not compiled (docs/mac.md, the last section). The Linux recording case
+(no shutter) and the Beam Pro's and Mac's (shutter heard, not in the file) are not tried.
 
 ## 2026-12-01: the release of 11-20, installed as a stranger would
 

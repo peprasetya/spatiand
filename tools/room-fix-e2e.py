@@ -13,6 +13,14 @@ display, no glasses and none of the wearer's own:
                     F13 types nothing in SpatiQuill, not the emoji again (`typed_text::real_key`)
     caps_freed      the on-screen keyboard's emoji hovered page after page: the raised caps of a
                     page turned away from are let go of (`Scene::prune_key_caps`, read in the log)
+    settings_shot   the settings' "Take a screenshot" chosen with the pad while the room's pointer
+                    is aimed, and a layout's screenshot command given with the settings open: each
+                    picture saved is the room with neither the card nor the pointer in it -- the
+                    same as a view of it taken before anything was opened, and not as the views
+                    with the card up or with the pointer -- and the shutter is handed to the sound
+                    server once for each (`crate::shot`). Where a PipeWire server answers, the
+                    shutter is played into a null sink of the test's own and found in a recording
+                    of that sink's monitor: two bursts of the shutter's length
 
     tools/room-fix-e2e.py [target/debug] [out-folder]
 
@@ -23,6 +31,7 @@ Nothing of anyone else's is touched: a home and a runtime folder of the test's o
 no input devices, no sound; removed after, and whatever the room started ended by its home.
 """
 
+import array
 import json
 import mmap
 import os
@@ -34,9 +43,11 @@ import subprocess
 import sys
 import tempfile
 import time
+import wave
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from scratch_dir import done, scratch  # noqa: E402  (a rig's files go on disk, not in /tmp's memory)
+from e2e_png import read_png  # noqa: E402
 
 ENTER = "key:28"
 
@@ -165,7 +176,7 @@ def main():
         if not ok:
             failures.append(what)
 
-    def run(name, steps, client, rust_log="info"):
+    def run(name, steps, client, rust_log="info", more_env=None):
         home = os.path.join(work, name, "home")
         os.makedirs(home)
         runtime = tempfile.mkdtemp(prefix="rfx-", dir="/tmp")
@@ -200,6 +211,7 @@ def main():
             "SPATIAND_STEPS": ";".join(steps),
             "RUST_LOG": rust_log,
         })
+        env.update(more_env or {})
         log = os.path.join(out, f"{name}-spatiand.log")
         with open(log, "w") as f:
             room = subprocess.Popen([room_bin], env=env, stdout=f, stderr=subprocess.STDOUT)
@@ -271,9 +283,100 @@ def main():
         freed = [l.split("let go of ", 1)[1] for l in logs["caps_freed"][0].splitlines() if "raised key caps" in l]
         check(f"caps_freed: caps of pages turned away from let go of ({freed[:4]})", any(not f.startswith("0 ") for f in freed))
 
+    if want("settings_shot"):
+        settings_shot(run, check, out, work)
+
     done(work)
     print(f"\n{len(failures)} failed" if failures else "\nall passed")
     sys.exit(1 if failures else 0)
+
+
+def differing(a, b, by=12):
+    """How many pixels of two pictures of one size differ by more than `by` in a channel."""
+    (wa, ha, ra), (wb, hb, rb) = a, b
+    if (wa, ha) != (wb, hb):
+        return wa * ha
+    return sum(1 for y in range(ha) for p, q in zip(ra[y], rb[y]) if abs(p[0] - q[0]) > by or abs(p[1] - q[1]) > by or abs(p[2] - q[2]) > by)
+
+
+def bursts(path, floor=0.02):
+    """The stretches of a WAV louder than `floor` of full scale, as (start, length) in seconds,
+    two that lie within a fifth of a second of each other counted as one."""
+    with wave.open(path) as w:
+        rate, channels = w.getframerate(), w.getnchannels()
+        samples = array.array("h", w.readframes(w.getnframes()))
+    loud = [i // channels / rate for i, s in enumerate(samples) if abs(s) > floor * 32768]
+    found = []
+    for t in loud:
+        if found and t - (found[-1][0] + found[-1][1]) < 0.2:
+            found[-1][1] = t - found[-1][0]
+        else:
+            found.append([t, 0.0])
+    return [(round(a, 3), round(b, 3)) for a, b in found]
+
+
+def settings_shot(run, check, out, work):
+    shots = os.path.join(out, "settings_shot-pictures")
+    shutil.rmtree(shots, ignore_errors=True)
+    view = lambda name: os.path.join(out, f"settings_shot-{name}.png")
+    # A window that never changes (this file's own client), so that two pictures of the room
+    # differ only by what the room draws over it.
+    steps = ["wait:3", "window:badti", f"view:{view('before')}",
+             # The pointer aimed off the card, so that a ray is drawn and no row is pointed at.
+             "control:steam", "wait:1", "roomaim:0.93,0.9", "hudrow:Take a screenshot", "wait:0.5", f"view:{view('card')}",
+             "control:a", "wait:1.5", f"view:{view('pointer')}",
+             # And by a layout's command, the settings open again.
+             "control:steam", "wait:1", "command:screenshot", "wait:1.5"]
+    # The shutter into a null sink of the test's own on the sound server this user has, and that
+    # sink's monitor recorded. `state.restore-props`: the session manager would otherwise give
+    # the stream the volume it remembers for pw-cat on this machine (deepmagpie: muted).
+    sound = None
+    server = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    heard = os.path.join(work, "settings_shot-heard.wav")
+    more_env = {"SPATIAND_SCREENSHOTS": shots}
+    if shutil.which("pw-cli") and subprocess.run(["pw-cli", "info", "0"], capture_output=True, timeout=10).returncode == 0:
+        sink = f"spatiand-test-shutter-{os.getpid()}"
+        node = "{ factory.name=support.null-audio-sink node.name=%s media.class=Audio/Sink object.linger=false audio.position=[FL FR] }" % sink
+        sound = [subprocess.Popen(["pw-cli", "-m", "create-node", "adapter", node], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)]
+        time.sleep(1)
+        sound.append(subprocess.Popen(["pw-record", "--target", sink, "-P", "{ stream.capture.sink=true }", "--rate", "48000", "--channels", "2", heard],
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        time.sleep(1)
+        more_env.update({"PIPEWIRE_RUNTIME_DIR": server, "PIPEWIRE_NODE": sink, "PIPEWIRE_PROPS": "{ state.restore-props=false }"})
+    try:
+        room, _, status = run("settings_shot", steps, f'"{sys.executable}" "{os.path.abspath(__file__)}" --bad-client', more_env=more_env)
+        time.sleep(1)
+    finally:
+        for p in reversed(sound or []):
+            p.send_signal(signal.SIGINT)
+            try:
+                p.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+    check(f"settings_shot: the room ran its steps to the end (exit {status})", status == 0)
+    saved = [l.split("screenshot saved to ", 1)[1].split(" (", 1)[0] for l in room.splitlines() if "screenshot saved to " in l]
+    check(f"settings_shot: a picture for the row and one for the command ({[os.path.basename(p) for p in saved]})", len(saved) == 2 and all(os.path.exists(p) for p in saved))
+    cursor = [l.split("hudrow: ", 1)[1] for l in room.splitlines() if "hudrow: " in l]
+    check(f"settings_shot: the row was chosen with the pad ({cursor})", any("Take a screenshot" in c and "cursor is on" in c for c in cursor))
+    if len(saved) == 2 and all(os.path.exists(p) for p in saved):
+        before, card, pointer = (read_png(view(n)) for n in ("before", "card", "pointer"))
+        controls = (differing(before, card), differing(before, pointer))
+        check(f"settings_shot: the views with the card and with the pointer do differ from the room alone ({controls[0]} and {controls[1]} pixels)", controls[0] > 20000 and controls[1] > 100)
+        for what, path in zip(("the row's", "the command's"), saved):
+            shutil.copy(path, view("row" if what == "the row's" else "command"))
+            shot = read_png(path)
+            # Not nought: the status pill's clock may have gone on a minute since the view (58
+            # pixels, seen). The pointer alone is some 2000, the card over 800 000.
+            check(f"settings_shot: {what} picture is the room with no card and no pointer ({differing(before, shot)} pixels from the view before, {shot[0]}x{shot[1]})", differing(before, shot) <= 400)
+    handed = [l for l in room.splitlines() if "shutter: " in l]
+    check(f"settings_shot: the shutter was handed to the sound server for each picture ({[l.split('shutter: ', 1)[1] for l in handed]})",
+          len([l for l in handed if "samples handed to" in l]) == 2)
+    if sound:
+        found = bursts(heard) if os.path.exists(heard) else []
+        check(f"settings_shot: two shutters heard in the null sink's monitor, each about an eighth of a second ({found})",
+              len(found) == 2 and all(0.06 <= length <= 0.2 for _, length in found))
+    else:
+        print("      settings_shot: no PipeWire server answers here; the shutter was not listened for", flush=True)
 
 
 if __name__ == "__main__":
