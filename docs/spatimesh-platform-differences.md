@@ -312,6 +312,8 @@ was not tried.
 
 **Done 2026-12-12** ("Made the same" above): in part: the marks are Linux's on the Mac; the checker and the menu entry are still macOS's (larger than a condition; see above). Hunspell's dictionaries download (patch 0015).
 
+**Decided 2026-12-12, the owner: "leave it then, spell is just like now".** The Mac keeps macOS's checker, as Chrome does (Chrome uses the system's checker on macOS, Android and Windows, Hunspell only on Linux and ChromeOS). Seen that morning in each test room with a scratch profile, real windows: "Thiss sentense has mispeled wordz and good words" gets the same four wavy marks from the Deck's build (Hunspell, `en-US-10-2.bdic`, 452 KB, downloaded by itself) and the Mac's. The night's headless runs showed no marks because they had no real window. Not compared: the menu's suggestions, other languages.
+
 ### 6. A text field's menu
 
 Mac: "Undo" and "Redo" always at the top (`render_view_context_menu.cc:3266`, `IS_MAC`), and no
@@ -356,6 +358,8 @@ Deck; no toolkit on the phone, so Chromium's default). The Mac build has neither
 feature's default and what the Mac's Wayland clipboard does with a primary selection: not confirmed.
 
 **Done 2026-12-12** ("Made the same" above): autoscroll takes Linux's path on the Mac (off by default everywhere). Paste: the room has no primary selection, so it pastes nothing on any of the three; the Mac's preference is not plumbed (Linux-only mojom). Not faked.
+
+**Decided 2026-12-12, the owner: no primary selection in the room** ("it is the one i disable in spatiquill"). Middle-click paste stays off on all three.
 
 ### 11. Tab hover cards
 
