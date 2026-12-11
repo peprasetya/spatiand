@@ -9,6 +9,10 @@ export CHROME_DESKTOP=spatiand-chromium.desktop
 # glibc 2.35+ sorts libraries by a newer method that sometimes trips its own assertion
 # (dl-sort-maps.c, _dl_sort_maps_dfs) as Chromium loads its toolkit; the older method does not.
 export GLIBC_TUNABLES=glibc.rtld.dynamic_sort=1
+# A page's default faces, Noto Sans, Noto Serif and Noto Sans Mono, are the ones SpatiMesh carries
+# in fonts/ (Chromium patch 0059; the same files on the Beam Pro and the Mac): the system's
+# fontconfig with that folder first, nothing installed (fonts/fonts.conf).
+[ -f "$here/fonts/fonts.conf" ] && export FONTCONFIG_FILE="$here/fonts/fonts.conf"
 # Video decoded by the GPU (VA-API) -- H.264, HEVC, VP9, AV1 -- as software cannot keep up with
 # what YouTube sends a large window; VaapiIgnoreDriverChecks lets VA-API run on AMD's Mesa driver.
 # (This said until 2026-11-14 that HEVC never goes to VA-API; it does, on 153 and 157 alike, and

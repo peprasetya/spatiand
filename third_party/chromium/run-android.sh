@@ -15,7 +15,7 @@ here=${0%/*}
 export SPATIMESH_ASSETS="$here"
 # Android's fonts, through Chromium's own fontconfig, its cache in the app's.
 mkdir -p "$XDG_CACHE_HOME/fontconfig"
-sed "s|CACHE|$XDG_CACHE_HOME/fontconfig|" "$here/fonts.conf" > "$XDG_CACHE_HOME/spatimesh-fonts.conf"
+sed -e "s|CACHE|$XDG_CACHE_HOME/fontconfig|" -e "s|FONTS|$here/fonts|" "$here/fonts.conf" > "$XDG_CACHE_HOME/spatimesh-fonts.conf"
 export FONTCONFIG_FILE="$XDG_CACHE_HOME/spatimesh-fonts.conf"
 # Downloads into Android's own Download folder, where the phone's other apps find them, when
 # Spatiand may write there ("All files access"); otherwise into Downloads in its own home.

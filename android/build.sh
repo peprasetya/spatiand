@@ -106,6 +106,11 @@ if [ -f "$CR/spatimesh" ]; then
     cp "$CR"/*.pak "$CR/icudtl.dat" "$CR/snapshot_blob.bin" $OUT/assets/spatimesh-chromium/
     # The locales alone, not the build's notes on them (.pak.info).
     cp "$CR"/locales/*.pak $OUT/assets/spatimesh-chromium/locales/
+    # Chromium's hyphenation dictionaries and a page's default faces with their licence, as the
+    # Deck's package has them (third_party/chromium/build.sh, its package step).
+    for d in hyphen-data fonts; do
+        if [ -d "$CR/$d" ]; then mkdir -p $OUT/assets/spatimesh-chromium/$d && cp "$CR/$d"/* $OUT/assets/spatimesh-chromium/$d/; fi
+    done
     cp ../third_party/chromium/run-android.sh $OUT/assets/spatimesh-chromium/run.sh
     # Its own fonts.conf, set up as a desktop's is (third_party/chromium/android-fonts.conf).
     cp ../third_party/chromium/android-fonts.conf $OUT/assets/spatimesh-chromium/fonts.conf

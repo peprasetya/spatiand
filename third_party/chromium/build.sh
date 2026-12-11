@@ -403,7 +403,11 @@ package() {
         [ -e "$O/$f" ] && cp -a "$O/$f" "$P/"
     done
     cp -a "$O"/*.pak "$P/"
-    for d in locales MEIPreload PrivacySandboxAttestationsPreloaded; do [ -d "$O/$d" ] && cp -a "$O/$d" "$P/"; done
+    # hyphen-data: Chromium's hyphenation dictionaries, which the browser hands the page engine
+    # from beside the program (patch 0058).
+    for d in locales MEIPreload PrivacySandboxAttestationsPreloaded hyphen-data; do [ -d "$O/$d" ] && cp -a "$O/$d" "$P/"; done
+    # A page's default faces (patch 0059), found through fonts/fonts.conf, which run.sh names.
+    mkdir -p "$P/fonts" && cp -a "$here"/fonts/*.ttf "$here/fonts/OFL.txt" "$here/fonts/fonts.conf" "$P/fonts/"
     cp "$work/chromium/src/chrome/app/theme/chromium/product_logo_256.png" "$P/icon.png"
     cp "$here/run.sh" "$P/run.sh"
     tar -C "$work/package" -czf "$P.tar.gz" "$(basename "$P")"
@@ -431,6 +435,10 @@ package_android() {
     cp -a "$here/../../android/xkbcommon/out/libxkbcommon.so" "$P/"
     cp -a "$O"/*.pak "$O/icudtl.dat" "$O/snapshot_blob.bin" "$O/RELEASE" "$P/"
     mkdir -p "$P/locales" && cp -a "$O"/locales/*.pak "$P/locales/"
+    # Chromium's hyphenation dictionaries (patch 0058), found in SPATIMESH_ASSETS as on Linux beside
+    # the program; and a page's default faces (patch 0059), which android-fonts.conf names first.
+    mkdir -p "$P/hyphen-data" && cp -a "$O"/hyphen-data/*.hyb "$P/hyphen-data/"
+    mkdir -p "$P/fonts" && cp -a "$here"/fonts/*.ttf "$here/fonts/OFL.txt" "$P/fonts/"
     tar -C "$work/package" -czf "$P.tar.gz" "$(basename "$P")"
     echo "packaged $(du -sh "$P" | cut -f1) in $P.tar.gz"
 }

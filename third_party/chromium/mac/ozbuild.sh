@@ -52,5 +52,15 @@ L="out/mac-ozone/SpatiMesh.app/Contents/Frameworks/SpatiMesh Framework.framework
 if [ -d "$L" ]; then
   cp -a third_party/spatiand_ffmpeg/lib/*.dylib "$L/"
 fi
+# Chromium's hyphenation dictionaries (patch 0058) and a page's default faces with their licence
+# (patch 0059), in the framework's Resources, where the browser (base::DIR_ASSETS) and each renderer
+# (renderer_main_platform_delegate_mac.mm, the port's) find them: the same files as the Deck's
+# package and the Beam Pro's APK carry. Put there again after every bundle step, as the FFmpeg is.
+R="out/mac-ozone/SpatiMesh.app/Contents/Frameworks/SpatiMesh Framework.framework/Versions/Current/Resources"
+if [ -d "$R" ]; then
+  mkdir -p "$R/hyphen-data" "$R/fonts"
+  cp third_party/hyphenation-patterns/hyb/*.hyb "$R/hyphen-data/"
+  cp "$HOME"/Developer/Spatiand/third_party/chromium/fonts/*.ttf "$HOME"/Developer/Spatiand/third_party/chromium/fonts/OFL.txt "$R/fonts/"
+fi
 echo "end rc=$rc $(date)"
 exit $rc
