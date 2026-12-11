@@ -364,8 +364,16 @@ final class GlassesScreen {
         CGCompleteDisplayConfiguration(config, .forSession)
     }
 
+    /// `open` is under way: it turns the run loop while AppKit catches up with the display, and
+    /// what that delivers (`DisplayEvents` to `wait`, a retry due) called it again inside itself.
+    /// The inner one made the window and the outer, finding `opening` over, said it had been
+    /// "told to stop while their display was waited for" at every start.
+    private var inOpen = false
+
     private func open(on id: CGDirectDisplayID) {
-        guard opening else { return }
+        guard opening, !inOpen else { return }
+        inOpen = true
+        defer { inOpen = false }
         if Self.isShrunkWide(id), let one = Self.oneEyeMode(of: id) {
             print("glasses: macOS has them in a shrunk double width; back to one eye first")
             Self.use(one, on: id)
