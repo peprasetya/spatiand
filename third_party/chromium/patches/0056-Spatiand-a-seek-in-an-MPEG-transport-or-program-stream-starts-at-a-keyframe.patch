@@ -1,0 +1,186 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Fri, 11 Dec 2026 18:35:21 +0700
+Subject: [PATCH] Spatiand: a seek in an MPEG transport or program stream
+ starts at a keyframe
+
+H.264 or HEVC in MPEG-TS or M2TS (and MPEG-2 with B-frames in TS, or in a VOB) lost its first group
+of pictures when the film was started after its metadata had loaded (a page's play button: the
+pipeline, suspended once the metadata is read, seeks to the start as it resumes) and on a seek
+back to 0; and after every other seek the picture stood on the next keyframe's first frame, or on
+nothing, until that keyframe's time came, while the sound played: ten seconds with x264's default
+keyframe spacing. HEVC ended instead with "Failed to send video packet for decoding", as H.264 did
+after a seek while playing, once 48 packets in a row were refused (0054's count; at the first
+before it). Measured 2026-12-11 with generated clips; Chromium 157 with patch 0023 did the same
+(these containers have played since 0023; nothing of 0054's).
+
+The cause: these containers have no index. FFmpeg seeks in them by the decoding times it reads at
+the place asked for and lands on the last packet of the seeking stream decoded by the time sought,
+knowing nothing of keyframes. FFmpegDemuxer asks for the time of a picture's showing, and a stream
+with B-frames decodes its first pictures before the first one is shown: a seek to the start landed
+on the film's third picture, or, the first sound being a little earlier than the first picture,
+was done by the sound's stream and landed on the first sound, which lies behind the first keyframe
+in the file. No decoder shows a picture before a keyframe.
+
+FFmpegDemuxer::SeekInternal, for these two containers with a picture, now seeks through
+SpatiandSeekMpegStream: for a seek to the start, to the first packet of the picture or of the
+seeking stream, whichever comes first in the file; else to where FFmpeg seeks, from where it reads
+on to the last keyframe shown at or before the time sought, going back by one second, two, four
+... sixteen (each stretch of the file read once) until there is one, and then has FFmpeg seek to
+that keyframe's own decoding time, which is its place: as a seek in a file with an index (MP4,
+Matroska) begins at a keyframe. The renderers drop what lies before the time sought, as they do
+there, so a paused seek shows the picture of the time sought. Where no keyframe is found within
+those 31 seconds, FFmpeg's own seek as before.
+---
+ media/filters/ffmpeg_demuxer.cc | 131 ++++++++++++++++++++++++++++++++
+ 1 file changed, 131 insertions(+)
+
+diff --git a/media/filters/ffmpeg_demuxer.cc b/media/filters/ffmpeg_demuxer.cc
+index cedca7b010..50a265e943 100644
+--- a/media/filters/ffmpeg_demuxer.cc
++++ b/media/filters/ffmpeg_demuxer.cc
+@@ -86,6 +86,119 @@ int AVSeekFrame(AVFormatContext* s, int stream_index, int64_t timestamp) {
+   return av_seek_frame(s, stream_index, timestamp, 0);
+ }
+ 
++// Spatiand: a seek in an MPEG transport or program stream. FFmpeg seeks those by the decoding
++// times it reads at the place asked for, knowing nothing of keyframes (they have no index), and
++// lands on the last packet of the seeking stream that is decoded by then: seldom a keyframe, and
++// at a film's start one of the frames behind its first one (their decoding times lie before the
++// first picture's time, as does the first sound's place in the file). No decoder shows a picture
++// before a keyframe, so the picture stood still to the next one -- ten seconds with x264's
++// default spacing -- while the sound played, or the film ended with "Failed to send video packet
++// for decoding" where a decoder that had been running refused 48 such packets in a row: after
++// every seek, and when a film's metadata had been read before it was started, which seeks to its
++// start. Here the read begins at the last keyframe shown at or before the time asked for, as it
++// does in a file with an index (MP4, Matroska): the place FFmpeg seeks to is read on from, and
++// where no such keyframe is there, the search goes back by one second, two, four ... (each
++// stretch read once), to the start of the file at most; then FFmpeg seeks to that keyframe's own
++// decoding time, which is its place. Where none is found in 31 seconds, FFmpeg's own seek is what
++// is left. A seek to the start is to the first packet of the picture or of the seeking stream,
++// whichever comes first in the file (a time before every packet's finds it).
++int SpatiandSeekMpegStream(AVFormatContext* s,
++                           const AVStream* seeking,
++                           int64_t timestamp,
++                           const AVStream* video,
++                           int64_t video_timestamp,
++                           bool to_start) {
++  if (to_start) {
++    const AVStream* first = nullptr;
++    int64_t first_pos = -1;
++    for (const AVStream* stream : {seeking, video}) {
++      const int64_t before =
++          stream->start_time != kNoFFmpegTimestamp
++              ? stream->start_time -
++                    av_rescale_q(10, AVRational{1, 1}, stream->time_base)
++              : -(int64_t{1} << 60);
++      if (AVSeekFrame(s, stream->index, before) < 0) {
++        continue;
++      }
++      const int64_t pos = avio_tell(s->pb);
++      if (!first || pos < first_pos) {
++        first = stream;
++        first_pos = pos;
++      }
++      if (seeking == video) {
++        return 0;
++      }
++    }
++    if (first == video) {
++      return 0;
++    }
++    return AVSeekFrame(s, seeking->index,
++                       first ? seeking->start_time -
++                                   av_rescale_q(10, AVRational{1, 1},
++                                                seeking->time_base)
++                             : timestamp);
++  }
++
++  const int video_index = video->index;
++  const int64_t second = av_rescale_q(1, AVRational{1, 1}, video->time_base);
++  const int64_t start = video->start_time;
++  auto packet = ScopedAVPacket::Allocate();
++  int64_t keyframe_dts = kNoFFmpegTimestamp;
++  // Packets from this place on were looked at in the stretch before.
++  int64_t seen_from = -1;
++  bool at_start = false;
++  for (int64_t back = 0;
++       back <= 16 * second && !at_start && keyframe_dts == kNoFFmpegTimestamp;
++       back = back ? back * 2 : second) {
++    const int64_t target = video_timestamp - back;
++    at_start = back && start != kNoFFmpegTimestamp && target <= start;
++    if (AVSeekFrame(s, video_index, target) < 0) {
++      break;
++    }
++    int64_t first_pos = -1;
++    while (av_read_frame(s, packet.get()) >= 0) {
++      const bool is_video = packet->stream_index == video_index;
++      const bool is_keyframe = packet->flags & AV_PKT_FLAG_KEY;
++      const int64_t pos = packet->pos;
++      const int64_t dts = packet->dts;
++      const int64_t pts =
++          packet->pts != kNoFFmpegTimestamp ? packet->pts : packet->dts;
++      av_packet_unref(packet.get());
++      if (!is_video) {
++        continue;
++      }
++      if (dts != kNoFFmpegTimestamp && dts > video_timestamp) {
++        break;
++      }
++      // A frame begun in the middle of another's packet tells no place.
++      if (pos >= 0) {
++        if (first_pos < 0) {
++          first_pos = pos;
++        }
++        if (seen_from >= 0 && pos >= seen_from) {
++          break;
++        }
++      }
++      if (is_keyframe && dts != kNoFFmpegTimestamp) {
++        if (pts > video_timestamp) {
++          break;
++        }
++        keyframe_dts = dts;
++      }
++    }
++    if (first_pos < 0) {
++      break;
++    }
++    seen_from = first_pos;
++  }
++
++  if (keyframe_dts != kNoFFmpegTimestamp &&
++      AVSeekFrame(s, video_index, keyframe_dts) >= 0) {
++    return 0;
++  }
++  return AVSeekFrame(s, seeking->index, timestamp);
++}
++
+ bool IsStreamEnabled(container_names::MediaContainerName container,
+                      AVStream* stream) {
+   // Track enabled state is only handled for MP4 files.
+@@ -1183,6 +1296,24 @@ void FFmpegDemuxer::SeekInternal(base::TimeDelta time,
+ 
+   // The MP4 demuxer seeks each stream individually, so metadata samples needed
+   // after the seek will be demuxed again.
++  // Spatiand: in an MPEG transport or program stream with a picture, to the keyframe
++  // (SpatiandSeekMpegStream).
++  FFmpegDemuxerStream* video_stream =
++      GetFirstEnabledFFmpegStream(DemuxerStream::VIDEO);
++  if (video_stream &&
++      (container() == container_names::MediaContainerName::kContainerMPEG2TS ||
++       container() == container_names::MediaContainerName::kContainerMPEG2PS)) {
++    blocking_task_runner_->PostTaskAndReplyWithResult(
++        FROM_HERE,
++        base::BindOnce(
++            &SpatiandSeekMpegStream, glue_->format_context(),
++            seeking_stream, seek_timestamp, video_stream->av_stream(),
++            ConvertToTimeBase(video_stream->stream_time_base(), seek_time),
++            seek_time <= start_time_),
++        std::move(seek_cb));
++    return;
++  }
++
+   blocking_task_runner_->PostTaskAndReplyWithResult(
+       FROM_HERE,
+       base::BindOnce(&AVSeekFrame, glue_->format_context(),

@@ -21,7 +21,7 @@ each checked:
 | The `home` setting | patch 0022: Chrome's home page, both ways ("about:blank" is the new tab page) | headless: Settings to `home.json` and back |
 | Extensions' `storage.sync` in the shared folder (`extension-sync/<ext>/<key in hex>.json`) | patch 0021, `chrome/browser/spatiand/storage_sync.cc` through StorageFrontend | headless: set, then changed and removed "elsewhere", `onChanged` heard all three |
 | Answering the room's `describe` for dictation and the assistant | patch 0020: `spatiand_xr_v1` per toplevel (Ozone) and `chrome/browser/spatiand/describe.cc`, the same script and answer | snapshot room (`describe` step): field last, no password |
-| Films in its own player: every container and codec of Spatiand's FFmpeg | patch 0019: AVI, MPEG-TS/PS, FLV, ASF, AIFF, CAF, bare AC-3/E-AC-3/DTS let through; MPEG-4 Part 2, MPEG-2, VC-1, DTS, ALAC decoded; MP3 plays again (it had not since 0003). Patch 0023: H.264 and HEVC in MPEG-TS to the hardware decoders. Patch 0054 (2026-12-11): a VOB or any MPEG program stream read from the middle, MP2 in a VOB or in Matroska, MPEG-1, all MPEG audio by FFmpeg | the test rooms on deepmagpie and littleotter and headless on the Beam Pro, 2026-12-11 (below) |
+| Films in its own player: every container and codec of Spatiand's FFmpeg | patch 0019: AVI, MPEG-TS/PS, FLV, ASF, AIFF, CAF, bare AC-3/E-AC-3/DTS let through; MPEG-4 Part 2, MPEG-2, VC-1, DTS, ALAC decoded; MP3 plays again (it had not since 0003). Patch 0023: H.264 and HEVC in MPEG-TS to the hardware decoders. Patch 0054 (2026-12-11): a VOB or any MPEG program stream read from the middle, MP2 in a VOB or in Matroska, MPEG-1, all MPEG audio by FFmpeg. Patch 0056 (2026-12-11): a seek in MPEG-TS, M2TS or a VOB starts at a keyframe (a film started by a page's play button, or sought, kept no picture until its next keyframe) | the test rooms on deepmagpie and littleotter and headless on the Beam Pro, 2026-12-11 (below) |
 | A film's own subtitle tracks | patch 0055 (2026-12-11): SubRip, ASS/SSA, WebVTT and mov_text tracks as the video element's text tracks, for a page's player and the media controls' captions menu | the same, 2026-12-11 |
 | A page dropped from SpatiShelf on its tabs | Chrome's own | `tools/spatiand-dnd-e2e.py` with `SPATIAND_CHROMIUM_BIN` |
 
@@ -62,6 +62,50 @@ Not tried: a real broadcast's TS with subtitles, SSA styling beyond italic/bold/
 captions menu clicked in the room. A trap of the rig: `Page.captureScreenshot` hangs in the snapshot room for a tab
 whose video played or seeked with a text track showing, with Chromium's own `<track>` as with these; a paused page
 with a cue showing is pictured fine (the cue drawn in italics as the file has it).
+
+**A seek in MPEG-TS, M2TS or a VOB starts at a keyframe (patch 0056, 2026-12-11).** Found by the checklist below: H.264
+in MPEG-TS or M2TS lost its first group of pictures when the film was started after its metadata had loaded (a
+page's play button: the pipeline is suspended once the metadata is read, and seeks to the start as it resumes) and
+on a seek back to 0. Looked into, it was every seek in these containers, and more than H.264: after a seek the
+picture stood on the next keyframe's first frame, or on nothing, until that keyframe's time came, while the sound
+played (ten seconds with x264's default spacing; a paused seek to 5 s showed the picture of 11.5 s); HEVC ended
+instead with "Failed to send video packet for decoding", as H.264 did after a seek while playing once 48 packets
+in a row were refused; MPEG-2 with B-frames in TS, and VOBs, the same in small (their keyframes are half a second
+apart). Chromium 157 with patch 0023 did the same (the Deck's build of 11-17, headless: H.264 stalled, HEVC ended
+at its first refused packet), so it is as old as these containers playing, and nothing of 0054's. **The cause:**
+they have no index. FFmpeg seeks in them by the decoding times it reads at the place asked for and lands on the
+last packet of the seeking stream decoded by the time sought, knowing nothing of keyframes; FFmpegDemuxer asks for
+the time a picture is shown, and a stream with B-frames decodes its first pictures before the first is shown. So
+a seek to the start landed on the film's third picture -- or, the first sound being a little earlier than the
+first picture, was done by the sound's stream and landed on the first sound, which lies behind the first keyframe
+in the file -- and no decoder shows a picture before a keyframe. Played at once on `src` there is no seek, which
+is why that worked. **Now** `FFmpegDemuxer::SeekInternal` seeks these two containers, where there is a picture,
+through `SpatiandSeekMpegStream`: a seek to the start goes to the first packet of the picture or of the seeking
+stream, whichever comes first in the file; any other reads on from where FFmpeg seeks to the last keyframe shown
+at or before the time sought, going back by one second, two, four ... sixteen until there is one (each stretch of
+the file read once), and then has FFmpeg seek to that keyframe's own decoding time, which is its place -- as a
+seek in a file with an index (MP4, Matroska) begins at a keyframe. The renderers drop what lies before the time
+sought, as they do there, so a paused seek shows the picture of the time sought. Where no keyframe is found
+within those 31 seconds, FFmpeg's own seek as before. **Measured** in the page (`spatimesh-159/test/ts-keyframe-1211/`,
+`rig/t.html`: frames decoded in the first second after the film plays, and for a paused seek the media time of the
+picture shown), with H.264 and HEVC in TS and M2TS at a keyframe every 10 s and every second, a 6 s clip of one
+group, a TS with no sound, MPEG-2 with B-frames in TS, a VOB, and the same stream in MP4 and MKV; each started at
+once, on `loadedmetadata`, 1.5 s after it, sought to 0, 5 and 12 s while playing and to 5 and 14 s never played:
+
+| | Before (the package of 11:24) | After |
+|---|---|---|
+| deepmagpie, headless, FFmpegVideoDecoder | H.264 TS on `loadedmetadata`: 5 frames in the first second, and no more for ten; sought to 0 or 5 s: 1; paused seek to 5 s shows 11.48 s; HEVC: decode error | 112 of 112: 22 to 29 frames in the first second, the picture of the time sought |
+| Beam Pro, headless, MediaCodecVideoDecoder (build 13 pushed into the app's cache; locked, never woken) | the checklist's `beam-pro/phone-ts.txt`: 5 frames, then none for ten seconds | 104 of 104: 16 to 26 frames |
+| littleotter's test room, drawn by the GPU, VideoToolboxVideoDecoder | not tried | 104 of 104: 20 to 28 frames |
+
+Still as they were, on all three (the media-gaps files made again at 12 s, each at once, on `loadedmetadata`, sought
+to 0 and 5 s, and paused seeks): MP4, MKV, WebM, MPEG-2 and H.264 and HEVC in TS with AAC, AC-3 and MP2, VOBs,
+MPEG-1, bare MP2, the VOBs cut from the middle that 0054 mended and their seeks (`seek.py`: no error, sound and
+frames after each), SubRip, ASS, WebVTT and mov_text tracks with their cues (deepmagpie: 126 of 132; the phone and
+the Mac, a smaller set: 42 of 48; the six are the two cut VOBs' first second, which begin inside a group of
+pictures and show one frame until its end, with no seek as well, and before). Not tried: a real broadcast's TS
+(keyframes with no recovery point flagged, PCR wraps), a Blu-ray's M2TS, a film over HTTP (the search reads at
+most the stretch between two keyframes more than FFmpeg's seek did), the films in a room window on the phone.
 
 **AV1 on the Beam Pro (checked 2026-12-11):** the phone has no hardware AV1 decoder -- the media service lists for
 `video/av01` only `c2.android.av1-dav1d.decoder` and `c2.android.av1.decoder` (`software-only: 1`, `hw-accelerated:
@@ -872,7 +916,7 @@ an IP change as in Chromium; WebRTC and sensors allowed by default), canvas and 
 its Skia half, 0155, 0240: they broke sites) and Cromite's extensions for Chrome's Android app (0279). New:
 0050 to 0053 (a build fix for 159, WebGPU on AMD with Mesa, no Google Search side panel, AV1 claimed only
 with a hardware decoder), and for the Beam Pro android-libc 0029 to 0031. After it (2026-12-11): 0054 and 0055, the
-media gaps (above), and android-libc 0032 (WebGPU on Adreno). The PDF viewer's Text tool is
+media gaps (above), 0056 (a seek in MPEG-TS or a VOB starts at a keyframe, above), and android-libc 0032 (WebGPU on Adreno). The PDF viewer's Text tool is
 Chromium's default in 159, so its switch left the launch lines. Written back by folding every fixup into its
 patch with plumbing alone (`git merge-tree --write-tree`, `git commit-tree`), three mends a carried revert had
 held given to the patches they mend; the files applied to the clean tag (`git apply --cached` on a scratch
@@ -891,16 +935,18 @@ SpatiMesh the 159 package of 11:24 (0054 and 0055 in it), on the Mac `out/mac-oz
   deepmagpie and in littleotter's test room alike (`mkv-*.png`). An MP4's mov_text track offered as "eng" (it has no
   title) and its second cue drawn in italics as the file has it. A VOB with MPEG-2 and MP2 played with its sound
   decoded (124,416 bytes of audio by 5.4 s, `webkitAudioDecodedByteCount`), also every MKV and MP4 above.
-* **FAILED: H.264 in MPEG-TS and M2TS loses its first group of pictures when the film is started after its metadata
-  has loaded** -- which is what a page's own play button does. The sound plays from the start; the picture stands
-  on one frame of the next keyframe (or nothing) until the second keyframe comes: a 20 s clip with ffmpeg's
-  default keyframe every 10 s decoded 5 frames until 11.5 s, a 6 s clip of one group none at all, a clip with a
-  keyframe every second plays from 1 s. Played at once on `src` (`play()` with no wait), or with `preload=auto`,
-  the same files play from their first frame; seeking back to 0 while playing loses the picture the same way. MP4
-  and MKV of the same stream, MPEG-2 in TS and VOBs are not affected. Seen on deepmagpie (FFmpegVideoDecoder) and on
-  the Beam Pro (MediaCodecVideoDecoder), so in what both share (the demuxer, or 0054's dropping of packets before a
-  stream's first time); the Mac not tried. No message in the media log. Evidence `deepmagpie/ts-media.txt` (the
-  variants, `var.html`), `beam-pro/phone-ts.txt`. Not fixed here; whether the 157 build did the same is not known.
+* **Failed then, mended the same day (patch 0056, "A seek in MPEG-TS, M2TS or a VOB starts at a keyframe" above):
+  H.264 in MPEG-TS and M2TS lost its first group of pictures when the film was started after its metadata had
+  loaded** -- which is what a page's own play button does. The sound played from the start; the picture stood on
+  one frame of the next keyframe (or nothing) until the second keyframe came: a 20 s clip with ffmpeg's default
+  keyframe every 10 s decoded 5 frames until 11.5 s, a 6 s clip of one group none at all, a clip with a keyframe
+  every second played from 1 s. Played at once on `src` the same files played from their first frame; seeking
+  back to 0 while playing lost the picture the same way. Seen on deepmagpie (FFmpegVideoDecoder) and on the Beam
+  Pro (MediaCodecVideoDecoder); evidence `deepmagpie/ts-media.txt` (the variants, `var.html`),
+  `beam-pro/phone-ts.txt`. The cause was FFmpeg's seek in a container with no index, which knows no keyframes,
+  not 0054: Chromium 157 did the same, and it was every seek, HEVC ending with a decode error. With 0056 the same
+  clips decode 16 to 29 of their 25 frames a second in the first second however they are started or sought, on
+  deepmagpie, on the Beam Pro and in the Mac's test room (`spatimesh-159/test/ts-keyframe-1211/`).
 * **Menus in the window:** SpatiMesh's ⋮ menu and a submenu from it near the window's right edge, by the room's
   pointer: the submenu opened to the left, inside the window, and a press on its item acted (deepmagpie: Bookmarks
   and lists, Open bookmarks manager, chrome://bookmarks opened; the Mac's test room: Extensions, Manage extensions,
@@ -917,9 +963,18 @@ SpatiMesh the 159 package of 11:24 (0054 and 0055 in it), on the Mac `out/mac-oz
   picture (`phone-mkv-standin2.png`), an H.264 TS playing on MediaCodec (the failure above included), the WebGPU
   triangle on qualcomm/adreno-7xx at 57 frames a second in the room (`phone-webgpu-standin.png`). The stand-in's
   first picture was black: its display group had dozed; stopping and starting the stand-in gave pictures again.
-* **The Mac's test room draws a GPU-drawn SpatiMesh window black** (`mac/gpu-room-black.png`): chrome://gpu all
-  hardware, no GPU crash, title and steps working; with `--disable-gpu` the window is drawn. A limit of the
-  snapshot room or of the scratch home, not looked into; the captions and menus above were seen with `--disable-gpu`.
+* **The Mac's test room drew a GPU-drawn SpatiMesh window black** (`mac/gpu-room-black.png`): chrome://gpu all
+  hardware, no GPU crash, title and steps working; with `--disable-gpu` the window was drawn. **The rig's doing,
+  not the room's or the scratch home's** (looked into the same evening): the room takes a client's IOSurfaces only
+  from processes it started itself (`crates/spatiand-surfaces`, `is_child`: a picture on the GPU is handed over in
+  private), and in that run the script the room started had ended at once with SpatiMesh left behind it (the
+  room's log: "client.sh (pid 3225) exited" a second after its start), so SpatiMesh was no child of the room and
+  its pictures were refused; what is drawn then is black, and software frames (`wl_shm`) need no such hand-over.
+  Shown both ways with the same build, scratch home and switches: started by `exec` as the room's own child, a
+  page and a playing film are drawn by the GPU (`ts-keyframe-1211/mac-gpu-video-child.png`); started in the
+  background by a script that ends, the window is black (`mac-black-detached.png`, the same "exited" line). The
+  installed app starts SpatiMesh itself (`own.rs`), so its room has no such path. A rig's client script must
+  `exec` SpatiMesh. The captions and menus above were seen with `--disable-gpu`.
 * **Not run:** `cargo test --lib` of `crates/spatiand-mac` on littleotter. Its test build is of 01:06 and the shared
   compositor changed since (c4358d43), so it needed a rebuild, and the owner was at the Mac for the whole 40
   minutes waited (input idle never past ten minutes, 16:27 to 17:07): no build while he uses it.
