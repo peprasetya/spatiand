@@ -6,8 +6,8 @@
 the first of these that is there and can be written to --
 
   1. $SPATIAND_SCRATCH, if set;
-  2. the scratch disk (a hard disk that is not always switched on), wherever
-     one of DISKS is a mount point;
+  2. the owner's share (sshfs, not always there; his word of 2026-12-11), each
+     of DISKS that lies on a mounted file system other than the root's;
   3. /media/shared/Linux/App/.scratch on deepmagpie's own disk;
   4. the system's temporary folder, on any other machine.
 
@@ -23,13 +23,22 @@ import shutil
 import sys
 import tempfile
 
-DISKS = ["/media/scratch"]
+DISKS = ["/home/paulus/data/tmp"]
 SHARED = "/media/shared/Linux/App/.scratch"
+
+
+def mounted(place: str) -> bool:
+    """Whether `place` is on a file system of its own, not a bare folder left
+    behind on the root's disk while the share is away."""
+    try:
+        return os.stat(place).st_dev != os.stat("/").st_dev and os.stat(place).st_dev != os.stat(os.path.expanduser("~")).st_dev
+    except OSError:
+        return False
 
 
 def root() -> str:
     asked = os.environ.get("SPATIAND_SCRATCH")
-    places = ([asked] if asked else []) + [d for d in DISKS if os.path.ismount(d)] + [SHARED]
+    places = ([asked] if asked else []) + [d for d in DISKS if mounted(d)] + [SHARED]
     for place in places:
         if os.path.isdir(place) and os.access(place, os.W_OK | os.X_OK):
             return place
