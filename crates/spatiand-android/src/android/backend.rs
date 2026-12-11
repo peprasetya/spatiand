@@ -2518,7 +2518,7 @@ pub fn run(
                 // The swap below flushes; nothing here waits on the GPU.
                 let _ = frame.finish()?;
                 if let Some(pixels) = shot {
-                    save_screenshot(pixels, w as u32, h as u32);
+                    save_screenshot(pixels, w as u32, h as u32, !no_pointer);
                     // Heard as the picture is taken, and not in a recording; a rig's is silent.
                     if no_pointer {
                         crate::shot::shutter(recording);
@@ -2809,12 +2809,13 @@ fn head_locked_panel_sized(orientation: DQuat, width: f32, height: f32) -> Mat4 
 /// Save a frame read back from the glasses' window: see `backend_drm::capture`. A window is
 /// read bottom row first, so the rows are turned the right way up on the way to the file, on a
 /// thread of its own because encoding a PNG this size takes longer than a frame.
-fn save_screenshot(pixels: Vec<u8>, width: u32, height: u32) {
+fn save_screenshot(pixels: Vec<u8>, width: u32, height: u32, rig: bool) {
     let stamp = crate::shot::stamp();
     let _ = std::thread::Builder::new().name("screenshot".into()).spawn(move || {
         let row = (width * 4) as usize;
         let flipped: Vec<u8> = pixels.chunks(row).rev().flatten().copied().collect();
-        let dir = crate::shot::folder();
+        // A rig's picture apart from the wearer's: see `shot::rig_folder`.
+        let dir = if rig { crate::shot::rig_folder() } else { crate::shot::folder() };
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join(format!("spatiand-{stamp}.png"));
         match image::save_buffer(&path, &flipped, width, height, image::ColorType::Rgba8) {

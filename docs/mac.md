@@ -726,7 +726,7 @@ been at 21:42 and were gone by the build's end).
   drawn alone, its flip, and its one sound track from `record_slot`.
 - Everything in the app and in the glasses, which stays to be done:
   - `--preview 20`, the settings' "Take a screenshot" chosen with the trackpad: the picture in
-    `~/screenshots` has no card and no ray, the shutter is heard; with "Record a video" running,
+    `~/Pictures/Spatiand` has no card and no ray, the shutter is heard; with "Record a video" running,
     the shutter is heard and is not in the file's sound; a recording started from the settings
     has no card in its first frames.
   - `kill -USR1 $(pgrep -x Spatiand)` with the settings open: the settings close and the picture
@@ -734,7 +734,7 @@ been at 21:42 and were gone by the build's end).
   - On the glasses: a window's bar shows its sound, `⋯` and close; the `⋯` pressed with the
     trackpad opens the menu under it; a two-finger tap on the title opens it too, and no
     application gets a right click from it; Pin, and the blue mark unpins; Hide, and the window
-    list brings it back; Screenshot: `~/screenshots/spatiand-window-*.png` is the window at its
+    list brings it back; Screenshot: `~/Pictures/Spatiand/spatiand-window-*.png` is the window at its
     own size without the bar (a Retina client's at its buffer's size), the shutter heard; Record
     on a window playing a film in SpatiMesh, the red mark, the mark pressed:
     `~/Movies/Spatiand/spatiand-window-*.mkv` plays the right way up in QuickTime or `ffplay`,

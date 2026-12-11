@@ -337,7 +337,7 @@ Haptics work — `ID_TRIGGER_HAPTIC_PULSE` (0x8f), pad byte 0 is right, 1 is lef
 
 **World.** 360 environment (generated studio, plus five NOIRLab observatory panoramas), glass
 bubble launcher with real Breeze icons and freedesktop categories, STEAM HUD, status bar with
-clock and battery, on-screen keyboard, screenshots to `~/Pictures/Screenshots`.
+clock and battery, on-screen keyboard, screenshots to `~/Pictures/Spatiand` (the same folder name on all three since 2026-12-11; `Pictures/Screenshots` on the Deck and `~/screenshots` on the Mac before).
 
 **Emoji on the on-screen keyboard** (2026-12-08; the owner: "virtual keyboard... I need emoji... use
 the each system emoji ... also have part for frequent used emoji"). A key beside the mic key, in the

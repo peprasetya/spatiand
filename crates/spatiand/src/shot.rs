@@ -101,18 +101,26 @@ fn clear(shell: &Shell, dismissing: bool) -> bool {
     matches!(shell.mode(), Mode::World | Mode::Controller) && !dismissing
 }
 
-/// Where the room's pictures go. On the Deck and any other Linux the user's screenshot folder
-/// (`SPATIAND_SCREENSHOTS`, else `XDG_PICTURES_DIR/Screenshots`, else `~/Pictures/Screenshots`)
-/// rather than anywhere Spatiand-specific, because the point of a picture is to be found; on
-/// the Beam Pro and the Mac the room's own `~/screenshots`, which the app publishes from.
+/// Where the room's pictures go: `Spatiand` in the system's folder for pictures, the same on
+/// all three, as recordings are `Spatiand` in its folder for films (the owner, 2026-12-11: "make
+/// it same on all 3"; until then the Deck's were in `Pictures/Screenshots` and the Mac's in
+/// `~/screenshots`, the phone's working folder it had come by with the phone's loop). On the
+/// Deck and any other Linux `XDG_PICTURES_DIR/Spatiand`, else `~/Pictures/Spatiand`; on the Mac
+/// `~/Pictures/Spatiand`; on the Beam Pro the app's own `~/screenshots`, from where the app
+/// publishes each one to `Pictures/Spatiand` (an app may not write there itself).
+/// `SPATIAND_SCREENSHOTS` names another folder.
 pub fn folder() -> std::path::PathBuf {
     if let Ok(explicit) = std::env::var("SPATIAND_SCREENSHOTS") {
         return std::path::PathBuf::from(explicit);
     }
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
-    #[cfg(any(target_os = "android", target_os = "macos"))]
+    #[cfg(target_os = "android")]
     {
         std::path::Path::new(&home).join("screenshots")
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::path::Path::new(&home).join("Pictures/Spatiand")
     }
     #[cfg(not(any(target_os = "android", target_os = "macos")))]
     {
@@ -123,12 +131,25 @@ pub fn folder() -> std::path::PathBuf {
             for line in text.lines() {
                 if let Some(value) = line.trim().strip_prefix("XDG_PICTURES_DIR=") {
                     let cleaned = value.trim_matches('"').replace("$HOME", &home);
-                    return std::path::PathBuf::from(cleaned).join("Screenshots");
+                    return std::path::PathBuf::from(cleaned).join("Spatiand");
                 }
             }
         }
-        std::path::Path::new(&home).join("Pictures/Screenshots")
+        std::path::Path::new(&home).join("Pictures/Spatiand")
     }
+}
+
+/// Where a rig's picture goes (the Mac's `sp_screenshot`, which only the app's test modes call):
+/// on the Mac `~/screenshots`, where those modes and their notes have always looked, so that a
+/// test's pictures are not put among the wearer's; elsewhere, and where `SPATIAND_SCREENSHOTS`
+/// is set, [`folder`].
+pub fn rig_folder() -> std::path::PathBuf {
+    #[cfg(target_os = "macos")]
+    if std::env::var_os("SPATIAND_SCREENSHOTS").is_none() {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+        return std::path::Path::new(&home).join("screenshots");
+    }
+    folder()
 }
 
 /// Seconds since 1970, for a picture's name: taken when the picture is, not when its thread
