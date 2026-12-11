@@ -37,6 +37,7 @@ PDFs with, inside its own window: Spatiand carries no PDFium of its own.
 | **Cromite's patches**, taken over at Chromium 153 and carried by this project since | `third_party/chromium/patches/base`, `patches/sub` | **GPL-3.0** (`patches/base/COPYING`) | https://github.com/uazo/cromite, commit 3724efc; it gathers Bromite's and ungoogled-chromium's among its own |
 | **eyeo's Chromium SDK** (the ad blocker), inside those patches | same | **GPL-3.0** | https://gitlab.com/eyeo/adblockplus/chromium-sdk |
 | **termux-packages' Chromium patches** | `third_party/chromium/android-libc/termux` | Chromium's licence (a package's patches carry the package's licence) | https://github.com/termux/termux-packages, commit 47d0a63 |
+| **Noto Sans, Noto Serif, Noto Sans Mono** (SpatiMesh's default faces, carried in its `fonts/`) | `third_party/chromium/fonts` | SIL Open Font Licence 1.1 (`fonts/OFL.txt`) | https://github.com/notofonts/latin-greek-cyrillic, releases NotoSans-v2.015, NotoSerif-v2.015, NotoSansMono-v2.014 |
 | **Spatiand's own patches** | `third_party/chromium/patches/0*.patch`, `android-libc/0*.patch`, `mac/` | MIT, as the rest of Spatiand; where one changes a GPL file of the above, that file stays GPL-3.0 | this repository |
 
 **SpatiMesh as built is therefore under the GPL-3.0.** Its complete corresponding source is the
