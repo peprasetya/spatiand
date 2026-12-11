@@ -4,7 +4,7 @@ The owner, 2026-12-11, from a picture of his own web app on the Deck (always-sho
 arrows, a white track in an inner scroller) that he does not see on the Mac: "Why the chromium act
 differently? ... How many differences for something like this? ... I expect it should have the same
 experience." This is the answer for scrollbars (changed) and the list of everything else found
-(nothing else changed here). Chromium 159.0.8154.58 with our patches; read on 2026-12-11.
+(items 2, 11 and 16 changed later the same day, each marked). Chromium 159.0.8154.58 with our patches; read on 2026-12-11.
 
 ## Why one browser differs at all
 
@@ -91,9 +91,17 @@ everything (`crates/spatiand-platform/src/launch.rs:185-188`), and Chromium hono
   with no toolkit); by the code the named mode asks no toolkit.
 - Linux release package: carries run.sh from its next build.
 - Beam Pro: the APK built again (`android/build.sh` copies run-android.sh into it); no Chromium
-  build. Not run on the phone.
+  build. **Done 2026-12-11**: built from 1b582de1 and installed 22:40 WIB (`adb install -r`, debug
+  build over debug build, phone locked and dozing). Seen on the phone: the installed SpatiMesh run
+  headless with the APK's own run.sh (a scratch home and profile in the app's cache, `run-as`,
+  DevTools): a 5000 px page laid out 1280 of 1280 (`clientWidth == innerWidth`), the inner 300 px
+  scroller 300 of 300, and in the page's picture at rest no bar at the right edge. Page Down glided
+  (seven positions over 240 ms). Not seen: the phone's room or glasses.
 - Mac: Spatiand.app built again for the switch (`mac/make-app.sh`; own.rs is the room's, no Chromium
-  build). That makes the Mac lay out the same with a mouse plugged in, and no more. **For a thumb
+  build). **Done 2026-12-11**: built on littleotter from 1b582de1, installed 22:50 WIB (Spatiand
+  restarted once), signed HoloFrame Dev and verified, SpatiMesh carried unchanged. In the Mac's
+  snapshot room, SpatiMesh started by the room with own.rs's switches: 1280 of 1280, the inner box
+  300 of 300. That makes the Mac lay out the same with a mouse plugged in, and no more. **For a thumb
   the Mac needs a Chromium change and a night build**: in the Mac's tree, the page engine to take
   the Linux path for scrollbars as the rest of the UI does: `ScrollbarTheme::NativeTheme()` of
   `scrollbar_theme_mac.cc:103` left out under `IS_MAC_LINUX_UI` so that `scrollbar_theme_aura.cc:109`
@@ -106,7 +114,8 @@ everything (`crates/spatiand-platform/src/launch.rs:185-188`), and Chromium hono
 ## The list, most visible first
 
 "Switch" is a launcher switch (no Chromium build); "patch" needs a Chromium build on the platform
-named. Line numbers are the Linux tree's unless the Mac's is said. Nothing here was changed.
+named. Line numbers are the Linux tree's unless the Mac's is said. Nothing here was changed but
+items 2, 11 and 16 (marked).
 
 ### 1. A page's default fonts are three different sets
 
@@ -134,6 +143,18 @@ so there it is a patch or the fonts installed for the app). The largest item of 
 is set, and on littleotter it is not set. Seen as: a wheel notch or Page Down moves the page at
 once on the Mac and in a short glide on the others. Same: `--enable-smooth-scrolling` in own.rs
 (switch).
+
+**Done 2026-12-11, 1b582de1** (own.rs), installed on the Mac 22:50 WIB. **But the Mac already
+glided**: in littleotter's snapshot room, SpatiMesh started by the room, a scratch profile, one
+wheel step from the room (`scroll:0,15`, a wheel-source axis) and one Page Down, a page's scroll
+events recorded with their times: without the switch the wheel step went 3, 12, 28 ... 180 in
+eleven positions over 166 ms and Page Down 196 ... 819 in nine over 135 ms; with it the same
+(ten and nine positions); with `--disable-smooth-scrolling` one jump each (180, then 819). So the
+reading above was wrong for this Mac: `NSScrollAnimationEnabled` is absent from every domain
+`defaults` lists, yet NSUserDefaults answers yes (AppKit's own registered default, which `defaults`
+does not show; inferred from the result, not read). The switch stays: it makes the glide the Mac's
+whatever a wearer sets in macOS, as it is on the Deck and the phone. Not tried: the glasses' room
+with his trackpad or a mouse.
 
 ### 3. Text chosen has another colour on each
 
@@ -211,6 +232,10 @@ feature's default and what the Mac's Wayland clipboard does with a primary selec
 `chrome/browser/ui/ui_features.cc:355`: the picture of the page in a tab's hover card is on by
 default except `IS_MAC`. Same: `TabHoverCardImages` in own.rs's `--enable-features` (switch).
 
+**Done 2026-12-11, 1b582de1** (own.rs; the Mac's tree has the same `IS_MAC` default), installed on
+the Mac 22:50 WIB. Seen: the switch in the running SpatiMesh's command line, as the room starts it.
+Not seen: a hover card with its picture (no pointer over a tab was tried).
+
 ### 12. Type rendering
 
 Deck and phone hand the system's hinting and smoothing to the page engine
@@ -244,6 +269,10 @@ PDF only. Mac: macOS's printing. Not tried.
 Whether the bar shows in the Mac's Linux UI was not looked at (unconfirmed). Same: the feature off
 in own.rs (switch).
 
+**Done 2026-12-11, 1b582de1**: `PdfInfoBar` (the name `BASE_FEATURE(kPdfInfoBar, ...)` gives) in
+own.rs's `--disable-features`, installed on the Mac 22:50 WIB. Seen: in the running SpatiMesh's
+command line. Not seen: a PDF opened, so whether the bar ever showed is still unconfirmed.
+
 ### 17. Light, dark, accent, caret
 
 Light or dark is Spatiand's own on all three (patches 0014, 0018). The accent colour and the
@@ -258,6 +287,10 @@ Beside the above: the Deck alone has VA-API's features and `--qt-version=6`; the
 `--use-angle=vulkan --disable-setuid-sandbox --disable-partial-raster` (its named workaround);
 `--password-store=basic` is on the Deck and the phone and not the Mac, which has the same store
 built in. None of these is a look.
+
+Looked at on 2026-12-11 for switches to add (items 2, 11, 16 were): none here. `--password-store=basic`
+is not wanted on the Mac (its store is the same one built in), and the rest are each platform's
+own (VA-API, Qt, the phone's GPU workaround).
 
 ## Looked at and the same
 
@@ -274,7 +307,7 @@ docs/spatimesh.md and docs/spatimesh-mac-port.md.
 ## Not confirmed
 
 - The Deck with Qt loaded: the overlay scrollbars and items 3 and 4 are read from code, not seen.
-- The phone: nothing here was run on it.
+- The phone: only the scrollbars were run on it (headless, 2026-12-11).
 - Why the Mac's scrollbar thumb is not drawn (two themes linked is established; the path from
   there is not), and whether the installed app on the glasses behaves as the snapshot room did.
 - Items 10 (defaults), 14, 15, 16 as said in each.
