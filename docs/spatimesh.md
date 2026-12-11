@@ -21,12 +21,54 @@ each checked:
 | The `home` setting | patch 0022: Chrome's home page, both ways ("about:blank" is the new tab page) | headless: Settings to `home.json` and back |
 | Extensions' `storage.sync` in the shared folder (`extension-sync/<ext>/<key in hex>.json`) | patch 0021, `chrome/browser/spatiand/storage_sync.cc` through StorageFrontend | headless: set, then changed and removed "elsewhere", `onChanged` heard all three |
 | Answering the room's `describe` for dictation and the assistant | patch 0020: `spatiand_xr_v1` per toplevel (Ozone) and `chrome/browser/spatiand/describe.cc`, the same script and answer | snapshot room (`describe` step): field last, no password |
-| Films in its own player: every container and codec of Spatiand's FFmpeg | patch 0019: AVI, MPEG-TS/PS, FLV, ASF, AIFF, CAF, bare AC-3/E-AC-3/DTS let through; MPEG-4 Part 2, MPEG-2, VC-1, DTS, ALAC decoded; MP3 plays again (it had not since 0003) | headless on deepmagpie, the Deck and the Beam Pro |
+| Films in its own player: every container and codec of Spatiand's FFmpeg | patch 0019: AVI, MPEG-TS/PS, FLV, ASF, AIFF, CAF, bare AC-3/E-AC-3/DTS let through; MPEG-4 Part 2, MPEG-2, VC-1, DTS, ALAC decoded; MP3 plays again (it had not since 0003). Patch 0023: H.264 and HEVC in MPEG-TS to the hardware decoders. Patch 0054 (2026-12-11): a VOB or any MPEG program stream read from the middle, MP2 in a VOB or in Matroska, MPEG-1, all MPEG audio by FFmpeg | the test rooms on deepmagpie and littleotter and headless on the Beam Pro, 2026-12-11 (below) |
+| A film's own subtitle tracks | patch 0055 (2026-12-11): SubRip, ASS/SSA, WebVTT and mov_text tracks as the video element's text tracks, for a page's player and the media controls' captions menu | the same, 2026-12-11 |
 | A page dropped from SpatiShelf on its tabs | Chrome's own | `tools/spatiand-dnd-e2e.py` with `SPATIAND_CHROMIUM_BIN` |
 
-Not yet in Chromium (the Rust player had them): H.264 and HEVC in an MPEG transport stream (no frame decoded; with
-StrictFFmpegCodecs a decode error at the first frame), an MPEG program stream (VOB: "PTS is not
-defined"), MP2 sound, and a film's own subtitle tracks. Firefox add-ons (`.xpi`), which the Rust
+**A page's films, 2026-12-11: what SpatiReel plays, SpatiMesh plays, on all three.** Measured with clips made by
+ffmpeg (testsrc2 and sine, 6 s) in the test rooms (deepmagpie's and littleotter's) and headless on the Beam Pro, each
+over `file://` and over HTTP with ranges (evidence: `spatimesh-159/test/media-gaps-1211/` and
+`android/test58/media-gaps-1211/` on deepmagpie). MPEG-TS and M2TS with H.264, HEVC and MPEG-2 and AAC, AC-3 and MP2
+played already (patch 0023); what did not, and the cause:
+
+| File | Before | Cause | Now (patch) |
+|---|---|---|---|
+| A VOB that is not its title's first (cut from the middle), and every MPEG program stream after a seek | ended at its first sound: "Failed to send audio packet for decoding" | its first Dolby or MPEG audio packet is the end of a frame cut at a pack's edge; Chromium (with `AV_EF_EXPLODE`) ended the film at the first packet FFmpeg refused | a damaged packet (`AVERROR_INVALIDDATA`) is dropped by FFmpegAudioDecoder and FFmpegVideoDecoder as FFmpeg's players drop it, 48 in a row still fail as in spatiand-media (0054) |
+| Packets of a stream before its first one with a time, in an MPEG program or transport stream | "FFmpegDemuxer: PTS is not defined" | the ends of frames begun before the cut, which `AVFMT_FLAG_GENPTS` cannot time | dropped (0054) |
+| MP2 sound in a VOB or an MPEG program stream, or in Matroska | the film played silent ("skipping invalid or unsupported audio track") | FFmpeg opens the track's decoder to learn its sample format, and the whitelist named decoders FFmpeg has not got (`mp2fixed`; the fixed-point ones are `mp2`, `mp1`) | `mp1,mp1float,mp2,mp2float` (0054) |
+| MP2 in mono at 384 kbit/s (ffmpeg's own encoder's default), in any container | "malformed stream: mpa: invalid Layer 2 bitrate for mono channel mode" | Symphonia, Chromium's MP3 decoder since 157, refuses a rate the standard does not list | MPEG audio by Spatiand's FFmpeg (`SymphoniaMp3Decoding` off by default); FLAC, PCM and Vorbis stay Symphonia's (0054) |
+| MPEG-1 video (`.mpg`, Video CDs) | "no supported streams" | no codec for it | decoded by FFmpeg's MPEG-2 decoder, which is its MPEG-1 decoder too (0054) |
+| A film's own subtitles (SubRip, ASS, WebVTT, mov_text) | no text tracks at all | Chromium removed in-band text tracks long ago; FFmpegDemuxer discarded every subtitle stream | text tracks (0055, below) |
+
+The first-play VOB failure the FFmpeg rebuild check of 12-11 saw ("PTS is not defined", then playing on later tries)
+did not come back with any VOB made here; its two causes found above are both gone. Decoders: H.264, HEVC and VP9
+(also in TS and M2TS) on VideoToolbox on the Mac and on MediaCodec on the Beam Pro; MPEG-1/2 by Spatiand's FFmpeg in
+software everywhere (no platform decoder takes MPEG-2 in Chromium); deepmagpie's VA-API is off (Chromium's Strix Halo
+entry), so there all is FFmpeg in software. On the Deck the new build played the same set headless (scratch home,
+profile and shared folder), where headless runs without the GPU, so its VA-API was not exercised.
+
+**A film's own subtitles (patch 0055).** FFmpegDemuxer keeps each text subtitle stream FFmpeg has a decoder for
+(SubRip, ASS/SSA, WebVTT in Matroska and WebM, mov_text in MP4, and FFmpeg's other text formats), decodes each packet
+as it reads it into an ASS event, read as `crates/spatiand-media`'s `subs::plain` reads it for SpatiReel (`\N` a new
+line, drawings dropped) with italic, bold and underline kept as WebVTT's `<i>`, `<b>`, `<u>`, and hands it through
+DemuxerManager and WebMediaPlayerImpl to the media element: one `TextTrack` of kind "subtitles" per stream
+(`TextTrack::kInBand`, which `TextTrackList` keeps after the others again), labelled with the stream's title and
+language, **off until chosen** (as SpatiReel shows none until one is chosen), and a `VTTCue` per cue as the demuxer
+comes to it; cues read again after a seek are not added twice, a cue lasts what its subtitle says, else its packet,
+else six seconds (SpatiReel's rule), and the tracks go with the media resource. A page's player sees them in
+`video.textTracks`, and the media controls offer them in their captions menu. Not text, so still discarded: picture
+subtitles (DVD, Blu-ray PGS, DVB) and teletext -- a text track cannot show a picture; SpatiReel draws those itself.
+Not tried: a real broadcast's TS with subtitles, SSA styling beyond italic/bold/underline (positions, colours), the
+captions menu clicked in the room. A trap of the rig: `Page.captureScreenshot` hangs in the snapshot room for a tab
+whose video played or seeked with a text track showing, with Chromium's own `<track>` as with these; a paused page
+with a cue showing is pictured fine (the cue drawn in italics as the file has it).
+
+**AV1 on the Beam Pro (checked 2026-12-11):** the phone has no hardware AV1 decoder -- the media service lists for
+`video/av01` only `c2.android.av1-dav1d.decoder` and `c2.android.av1.decoder` (`software-only: 1`, `hw-accelerated:
+0`, owner `codec2::software`); Qualcomm's are `c2.qti.avc`, `hevc` and `vp9` (`dumpsys media.player`, evidence
+`android/test58/av1-phone-2026-12-11.txt`). So AV1 stays unclaimed there, patch 0053's rule working; nothing changed.
+
+Firefox add-ons (`.xpi`), which the Rust
 window's own extension runtime took, Chrome does not (the owner: not wanted). On the Mac the Deck's Chromium runs in littleotter's snapshot room
 (docs/spatimesh-mac-port.md); `tools/spatiand-dnd-e2e.py` drops onto Chromium only where one is
 named. `crates/spatiand-media`'s MediaSource (`mse.rs`, `Player::open_source`) was the Rust window's alone and was
@@ -829,7 +871,8 @@ owner's word: base/0152 (clear data on exit, the history wipe), his picks of 202
 an IP change as in Chromium; WebRTC and sensors allowed by default), canvas and font fingerprinting (0037 with
 its Skia half, 0155, 0240: they broke sites) and Cromite's extensions for Chrome's Android app (0279). New:
 0050 to 0053 (a build fix for 159, WebGPU on AMD with Mesa, no Google Search side panel, AV1 claimed only
-with a hardware decoder), and for the Beam Pro android-libc 0029 to 0031. The PDF viewer's Text tool is
+with a hardware decoder), and for the Beam Pro android-libc 0029 to 0031. After it (2026-12-11): 0054 and 0055, the
+media gaps (above), and android-libc 0032 (WebGPU on Adreno). The PDF viewer's Text tool is
 Chromium's default in 159, so its switch left the launch lines. Written back by folding every fixup into its
 patch with plumbing alone (`git merge-tree --write-tree`, `git commit-tree`), three mends a carried revert had
 held given to the patches they mend; the files applied to the clean tag (`git apply --cached` on a scratch

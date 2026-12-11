@@ -1,0 +1,252 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Fri, 11 Dec 2026 11:10:54 +0700
+Subject: [PATCH] Spatiand: MPEG program streams read from the middle, MP2
+ and MPEG-1 by Spatiand's FFmpeg
+
+What SpatiReel plays and SpatiMesh did not (measured 2026-12-11 with generated clips in the test
+room, over file:// and over HTTP with ranges):
+
+- A DVD's VOB that is not its title's first, or any MPEG program stream after a seek, ended at its
+  first sound ("Failed to send audio packet for decoding"): read from the middle, its first Dolby
+  or MPEG audio packet is the end of a frame cut at a pack's edge, and Chromium (with
+  AV_EF_EXPLODE) ends the film at the first packet FFmpeg refuses. FFmpegAudioDecoder and
+  FFmpegVideoDecoder now drop a packet FFmpeg refuses as damaged (AVERROR_INVALIDDATA), as
+  FFmpeg's own players do, and fail only at 48 in a row, as crates/spatiand-media does
+  (FAILED_PACKETS); FFmpegDecodingLoop keeps the error avcodec_send_packet gave for that. A film
+  cut short (its last packet partial) plays to its end the same way.
+- In an MPEG program or transport stream, packets of a stream before its first one with a time
+  (the ends of frames begun before the cut, which even AVFMT_FLAG_GENPTS cannot time) are dropped,
+  where "PTS is not defined" ended the film.
+- MPEG audio Layer II in a program stream or in Matroska had no sample format and was dropped
+  (the film played silent): FFmpeg opens a track's decoder to learn it, and the names in the codec
+  whitelist were not FFmpeg's ("mp2fixed" is "mp2"); now mp1, mp1float, mp2, mp2float.
+- MPEG audio is decoded by Spatiand's FFmpeg (kSymphoniaMp3Decoding off by default): Symphonia
+  refused Layer II at a rate its standard does not list for mono (384 kbit/s, ffmpeg's own
+  encoder's default), which FFmpeg plays.
+- MPEG-1 video (Video CDs, old .mpg) had no codec ("no supported streams"): it is decoded by
+  FFmpeg's MPEG-2 decoder, which is its MPEG-1 decoder too.
+
+A fixup of 0019 and 0023's media handling, kept as its own patch.
+---
+ media/base/media_switches.cc          |  6 +++++-
+ media/ffmpeg/ffmpeg_common.cc         | 16 ++++++++++++----
+ media/ffmpeg/ffmpeg_decoding_loop.cc  |  2 ++
+ media/filters/ffmpeg_audio_decoder.cc | 18 ++++++++++++++++++
+ media/filters/ffmpeg_audio_decoder.h  |  5 +++++
+ media/filters/ffmpeg_demuxer.cc       | 14 ++++++++++++++
+ media/filters/ffmpeg_video_decoder.cc | 15 +++++++++++++++
+ media/filters/ffmpeg_video_decoder.h  |  5 +++++
+ 8 files changed, 76 insertions(+), 5 deletions(-)
+
+diff --git a/media/base/media_switches.cc b/media/base/media_switches.cc
+index 36ee68b2d6..a61a84dce3 100644
+--- a/media/base/media_switches.cc
++++ b/media/base/media_switches.cc
+@@ -1247,7 +1247,11 @@ BASE_FEATURE(kPlatformHEVCHbdEncoderSupport, base::FEATURE_DISABLED_BY_DEFAULT);
+ // reasonable default, typically the FFmpeg audio decoder.
+ #if BUILDFLAG(ENABLE_SYMPHONIA)
+ BASE_FEATURE(kSymphoniaAudioDecoding, base::FEATURE_ENABLED_BY_DEFAULT);
+-BASE_FEATURE(kSymphoniaMp3Decoding, base::FEATURE_ENABLED_BY_DEFAULT);
++// Spatiand: MPEG audio (Layer III, and Layers I and II, which reach the decoders as MP3) is
++// decoded by Spatiand's FFmpeg, as SpatiReel decodes it. Symphonia refuses a Layer II stream at a
++// rate its standard does not list for its channels (ffmpeg's own encoder's default for mono, 384
++// kbit/s, is one), which FFmpeg plays.
++BASE_FEATURE(kSymphoniaMp3Decoding, base::FEATURE_DISABLED_BY_DEFAULT);
+ BASE_FEATURE(kSymphoniaPcmDecoding, base::FEATURE_ENABLED_BY_DEFAULT);
+ BASE_FEATURE(kSymphoniaVorbisDecoding, base::FEATURE_ENABLED_BY_DEFAULT);
+ #endif  // BUILDFLAG(ENABLE_SYMPHONIA)
+diff --git a/media/ffmpeg/ffmpeg_common.cc b/media/ffmpeg/ffmpeg_common.cc
+index e3200715cd..880b8d3864 100644
+--- a/media/ffmpeg/ffmpeg_common.cc
++++ b/media/ffmpeg/ffmpeg_common.cc
+@@ -67,7 +67,9 @@ const char* GetAllowedVideoDecoders() {
+ #if BUILDFLAG(USE_PROPRIETARY_CODECS) && BUILDFLAG(ENABLE_FFMPEG_VIDEO_DECODERS)
+   // Spatiand: HEVC too, decoded by Spatiand's FFmpeg in software; and the older films' codecs,
+   // MPEG-4 Part 2 (DivX, Xvid), MPEG-2 (DVDs, broadcasts) and VC-1 (Blu-ray, Windows Media 9 Advanced).
+-  return "h264,hevc,mpeg4,mpeg2video,vc1";
++  // MPEG-1 (Video CDs, old .mpg files), which FFmpeg opens to read a track's size and format and
++  // which is decoded as MPEG-2 (below).
++  return "h264,hevc,mpeg4,mpeg1video,mpeg2video,vc1";
+ #else
+   return "";
+ #endif
+@@ -255,7 +257,10 @@ static VideoCodec CodecIDToVideoCodec(AVCodecID codec_id) {
+       return VideoCodec::kTheora;
+     case AV_CODEC_ID_MPEG4:
+       return VideoCodec::kMPEG4;
+-    // Spatiand: decoded by Spatiand's FFmpeg (GetAllowedVideoDecoders).
++    // Spatiand: decoded by Spatiand's FFmpeg (GetAllowedVideoDecoders). MPEG-1 too, which Chromium
++    // has no codec of its own for: FFmpeg's MPEG-2 decoder is its MPEG-1 decoder as well, and tells
++    // the two apart by the sequence header.
++    case AV_CODEC_ID_MPEG1VIDEO:
+     case AV_CODEC_ID_MPEG2VIDEO:
+       return VideoCodec::kMPEG2;
+     case AV_CODEC_ID_VC1:
+@@ -1152,8 +1157,11 @@ const char* GetAllowedAudioDecoders() {
+       // FFmpeg's own MP3 decoder, which is the one it gives for MP3 (Chromium's FFmpeg is built
+       // with the fixed-point one alone): without it no MP3 played at all. FFmpeg's own Opus
+       // decoder (Chromium's FFmpeg names libopus): without it no Opus track in a file had a
+-      // sample format, and it was dropped. MPEG-1/2 Layer II, a DVD's and a broadcast's sound.
+-      ",ac3,eac3,dca,alac,mp3float,opus,mp2float,mp2fixed" EXTRA_CODECS;
++      // sample format, and it was dropped. MPEG-1/2 Layers I and II, a DVD's and a broadcast's
++      // sound, by the names FFmpeg gives their decoders: "mp2" and "mp1" are the fixed-point
++      // ones, which FFmpeg opens to learn a track's sample format; without them a Layer II
++      // track in a program stream (a VOB) or in Matroska was dropped.
++      ",ac3,eac3,dca,alac,mp3float,opus,mp1,mp1float,mp2,mp2float" EXTRA_CODECS;
+ #undef EXTRA_CODECS
+ 
+   return kAllowedAudioCodecs.data();
+diff --git a/media/ffmpeg/ffmpeg_decoding_loop.cc b/media/ffmpeg/ffmpeg_decoding_loop.cc
+index f32ffa9db6..27bd1ecf59 100644
+--- a/media/ffmpeg/ffmpeg_decoding_loop.cc
++++ b/media/ffmpeg/ffmpeg_decoding_loop.cc
+@@ -27,6 +27,8 @@ FFmpegDecodingLoop::DecodeStatus FFmpegDecodingLoop::DecodePacket(
+       const int result = avcodec_send_packet(context_, packet);
+       if (result < 0 && result != AVERROR(EAGAIN) && result != AVERROR_EOF) {
+         DLOG(ERROR) << "Failed to send packet for decoding: " << result;
++        // Spatiand: kept, so that a decoder can tell damaged data from a broken decoder.
++        last_averror_code_ = result;
+         return DecodeStatus::kSendPacketFailed;
+       }
+ 
+diff --git a/media/filters/ffmpeg_audio_decoder.cc b/media/filters/ffmpeg_audio_decoder.cc
+index 5a5c320672..cb5d24a96b 100644
+--- a/media/filters/ffmpeg_audio_decoder.cc
++++ b/media/filters/ffmpeg_audio_decoder.cc
+@@ -212,6 +212,7 @@ void FFmpegAudioDecoder::Reset(base::OnceClosure closure) {
+ 
+   avcodec_flush_buffers(codec_context_.get());
+   state_ = DecoderState::kNormal;
++  damaged_packets_in_a_row_ = 0;
+   ResetTimestampState(config_);
+ 
+   if (mode_ == ExecutionMode::kAsynchronous) {
+@@ -280,6 +281,19 @@ bool FFmpegAudioDecoder::FFmpegDecode(const DecoderBuffer& buffer) {
+   av_packet_free(&packet);
+   switch (decode_status) {
+     case FFmpegDecodingLoop::DecodeStatus::kSendPacketFailed:
++      // Spatiand: a damaged packet is dropped, as FFmpeg's own players drop it, and playing goes
++      // on: the first of a stream read from the middle (an MPEG program stream after a seek, or a
++      // DVD's VOB that is not its title's first, cuts Dolby and MPEG audio frames at its packs'
++      // edges) is part of a frame, which ended every such film with "Failed to send audio packet".
++      // Many in a row is sound that cannot be decoded at all, which still fails, as in
++      // crates/spatiand-media (FAILED_PACKETS).
++      if (!buffer.end_of_stream() &&
++          decoding_loop_->last_averror_code() == AVERROR_INVALIDDATA &&
++          ++damaged_packets_in_a_row_ < 48) {
++        LIMITED_MEDIA_LOG(DEBUG, media_log_, num_damaged_packet_logs_, 5)
++            << "Dropping a damaged audio packet: " << buffer.AsHumanReadableString();
++        break;
++      }
+       MEDIA_LOG(ERROR, media_log_)
+           << "Failed to send audio packet for decoding: "
+           << buffer.AsHumanReadableString();
+@@ -302,6 +316,10 @@ bool FFmpegAudioDecoder::FFmpegDecode(const DecoderBuffer& buffer) {
+       break;
+   }
+ 
++  if (decoded_frame_this_loop) {
++    damaged_packets_in_a_row_ = 0;  // Spatiand
++  }
++
+   // Even if we didn't decode a frame this loop, we should still send the packet
+   // to the discard helper for caching.
+   if (!decoded_frame_this_loop && !buffer.end_of_stream()) {
+diff --git a/media/filters/ffmpeg_audio_decoder.h b/media/filters/ffmpeg_audio_decoder.h
+index 007517cd81..f0d4f8d4f6 100644
+--- a/media/filters/ffmpeg_audio_decoder.h
++++ b/media/filters/ffmpeg_audio_decoder.h
+@@ -143,6 +143,11 @@ class MEDIA_EXPORT FFmpegAudioDecoder : public AudioDecoder {
+   scoped_refptr<AudioBufferMemoryPool> pool_;
+ 
+   std::unique_ptr<FFmpegDecodingLoop> decoding_loop_;
++
++  // Spatiand: packets in a row FFmpeg refused as damaged (AVERROR_INVALIDDATA), and how many
++  // times that was logged.
++  int damaged_packets_in_a_row_ = 0;
++  int num_damaged_packet_logs_ = 0;
+ };
+ 
+ }  // namespace media
+diff --git a/media/filters/ffmpeg_demuxer.cc b/media/filters/ffmpeg_demuxer.cc
+index e05937abb3..e8d94d1a77 100644
+--- a/media/filters/ffmpeg_demuxer.cc
++++ b/media/filters/ffmpeg_demuxer.cc
+@@ -520,6 +520,20 @@ void FFmpegDemuxerStream::EnqueuePacket(ScopedAVPacket packet) {
+   const base::TimeDelta stream_timestamp =
+       ConvertStreamTimestamp(stream_time_base_, packet->pts);
+ 
++  // Spatiand: in an MPEG program or transport stream read from the middle -- after a seek, or a
++  // DVD's VOB that is not its title's first -- the packets of a stream before its first one with
++  // a time are the ends of frames begun before it, which FFmpeg cannot time even when it makes
++  // the times (AVFMT_FLAG_GENPTS) and which no decoder can use: they are dropped, as FFmpeg's own
++  // players drop them, where Chromium ended the film with "PTS is not defined".
++  if (stream_timestamp == kNoTimestamp && last_packet_timestamp_ == kNoTimestamp &&
++      (demuxer_->container() ==
++           container_names::MediaContainerName::kContainerMPEG2PS ||
++       demuxer_->container() ==
++           container_names::MediaContainerName::kContainerMPEG2TS)) {
++    DVLOG(1) << "Dropped a packet before its stream's first timestamp";
++    return;
++  }
++
+   if (stream_timestamp == kNoTimestamp ||
+       stream_timestamp == kInfiniteDuration) {
+     MEDIA_LOG(ERROR, media_log_) << "FFmpegDemuxer: PTS is not defined";
+diff --git a/media/filters/ffmpeg_video_decoder.cc b/media/filters/ffmpeg_video_decoder.cc
+index 299cd5f33e..368bc0a182 100644
+--- a/media/filters/ffmpeg_video_decoder.cc
++++ b/media/filters/ffmpeg_video_decoder.cc
+@@ -356,6 +356,7 @@ void FFmpegVideoDecoder::Reset(base::OnceClosure closure) {
+   hdr_metadata_reordering_map_.Clear();
+   state_ = DecoderState::kNormal;
+   error_status_ = DecoderStatus::Codes::kFailed;
++  damaged_packets_in_a_row_ = 0;
+ 
+   // PostTask() to avoid calling |closure| immediately.
+   base::SequencedTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE,
+@@ -396,6 +397,19 @@ bool FFmpegVideoDecoder::FFmpegDecode(const DecoderBuffer& buffer) {
+       packet, base::BindRepeating(&FFmpegVideoDecoder::OnNewFrame,
+                                   base::Unretained(this)));
+   av_packet_free(&packet);
++  // Spatiand: a damaged packet is dropped, as FFmpeg's own players drop it, and playing goes on
++  // -- the last of a film cut short, a frame whose start was before the cut of a DVD's VOB that
++  // is not its title's first -- where Chromium ended the film. Many in a row is a picture that
++  // cannot be decoded at all, which still fails, as in crates/spatiand-media.
++  if ((decode_status == FFmpegDecodingLoop::DecodeStatus::kSendPacketFailed ||
++       decode_status == FFmpegDecodingLoop::DecodeStatus::kDecodeFrameFailed) &&
++      !buffer.end_of_stream() &&
++      decoding_loop_->last_averror_code() == AVERROR_INVALIDDATA &&
++      ++damaged_packets_in_a_row_ < 48) {
++    LIMITED_MEDIA_LOG(DEBUG, media_log_, num_damaged_packet_logs_, 5)
++        << "Dropping a damaged video packet: " << buffer.AsHumanReadableString();
++    return true;
++  }
+   switch (decode_status) {
+     case FFmpegDecodingLoop::DecodeStatus::kSendPacketFailed:
+       MEDIA_LOG(ERROR, media_log_)
+@@ -513,6 +527,7 @@ bool FFmpegVideoDecoder::OnNewFrame(AVFrame* frame) {
+   video_frame->metadata().power_efficient = false;
+   video_frame->AddDestructionObserver(
+       frame_pool_->CreateFrameCallback(opaque->fb_priv));
++  damaged_packets_in_a_row_ = 0;  // Spatiand
+   output_cb_.Run(video_frame);
+   return true;
+ }
+diff --git a/media/filters/ffmpeg_video_decoder.h b/media/filters/ffmpeg_video_decoder.h
+index 75dce31eb7..5c40f9f089 100644
+--- a/media/filters/ffmpeg_video_decoder.h
++++ b/media/filters/ffmpeg_video_decoder.h
+@@ -98,6 +98,11 @@ class MEDIA_EXPORT FFmpegVideoDecoder : public VideoDecoder {
+   HdrMetadataReorderingMap hdr_metadata_reordering_map_;
+ 
+   std::unique_ptr<FFmpegDecodingLoop> decoding_loop_;
++
++  // Spatiand: packets in a row FFmpeg refused as damaged (AVERROR_INVALIDDATA), and how many
++  // times that was logged.
++  int damaged_packets_in_a_row_ = 0;
++  int num_damaged_packet_logs_ = 0;
+ };
+ 
+ }  // namespace media

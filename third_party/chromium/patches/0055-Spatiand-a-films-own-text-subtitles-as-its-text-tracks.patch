@@ -1,0 +1,729 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Fri, 11 Dec 2026 11:34:32 +0700
+Subject: [PATCH] Spatiand: a film's own text subtitles as its text tracks
+
+Chromium removed in-band text tracks long ago: a film's subtitle streams were discarded, and a page
+saw no textTracks, so neither its own player nor the media controls' captions menu could show
+them. SpatiReel shows them. Now FFmpegDemuxer keeps every text subtitle stream FFmpeg has a
+decoder for (SubRip, ASS/SSA, WebVTT in Matroska and WebM, mov_text in MP4, and FFmpeg's other text
+formats), decodes each packet as it reads it -- FFmpeg hands every one over as an ASS event, read
+as crates/spatiand-media's subs::plain reads it for SpatiReel, with italic, bold and underline
+kept as WebVTT's <i>, <b> and <u> -- and tells DemuxerManager (InbandText, media_track.h), which
+WebMediaPlayerImpl hands to the media element: a TextTrack of kind "subtitles" (TextTrack::kInBand,
+which TextTrackList keeps after the others again) per stream as the film is opened, labelled with
+the stream's title and language, off until chosen as SpatiReel has them, and a VTTCue per cue as
+the demuxer comes to it, ahead of the picture; cues read again after a seek are not added twice.
+A cue lasts what its subtitle says, else its packet, else six seconds, as in SpatiReel. The tracks
+go with the media resource. Pictures (DVD, Blu-ray, DVB subtitles) and teletext are not text and
+are still discarded.
+---
+ media/base/media_track.cc                     |   5 +
+ media/base/media_track.h                      |  22 ++
+ media/filters/demuxer_manager.cc              |  12 +-
+ media/filters/demuxer_manager.h               |   1 +
+ media/filters/ffmpeg_demuxer.cc               | 257 +++++++++++++++++-
+ media/filters/ffmpeg_demuxer.h                |  18 ++
+ .../core/html/media/html_media_element.cc     |  29 ++
+ .../core/html/media/html_media_element.h      |   1 +
+ .../core/html/track/text_track_list.cc        |  40 ++-
+ .../core/html/track/text_track_list.h         |   4 +
+ .../platform/media/web_media_player_impl.cc   |   4 +
+ .../platform/media/web_media_player_impl.h    |   1 +
+ 12 files changed, 391 insertions(+), 3 deletions(-)
+
+diff --git a/media/base/media_track.cc b/media/base/media_track.cc
+index 420ed2deab..b6a035ccb0 100644
+--- a/media/base/media_track.cc
++++ b/media/base/media_track.cc
+@@ -122,6 +122,11 @@ MediaTrack::MediaTrack(const MediaTrack& track)
+       label_(track.label()),
+       language_(track.language()) {}
+ 
++InbandText::InbandText() = default;
++InbandText::InbandText(const InbandText&) = default;
++InbandText& InbandText::operator=(const InbandText&) = default;
++InbandText::~InbandText() = default;
++
+ ForwardingTrackManager::~ForwardingTrackManager() = default;
+ ForwardingTrackManager::ForwardingTrackManager(
+     base::RepeatingCallback<void(const MediaTrack&)> add,
+diff --git a/media/base/media_track.h b/media/base/media_track.h
+index 12565abc80..a7c135b322 100644
+--- a/media/base/media_track.h
++++ b/media/base/media_track.h
+@@ -8,6 +8,7 @@
+ #include <string>
+ 
+ #include "base/functional/callback.h"
++#include "base/time/time.h"
+ #include "base/types/strong_alias.h"
+ #include "media/base/media_export.h"
+ #include "media/base/stream_parser.h"
+@@ -125,12 +126,33 @@ class MEDIA_EXPORT MediaTrack {
+ // Interface for requiring track manager methods on different implementations
+ // that either forward them or handle them directly, like WebMediaPlayerImpl
+ // and HTMLMediaElement.
++// Spatiand: a film's own text subtitles, as FFmpegDemuxer reads them: a track when the film is
++// opened (`has_cue` false), then each of its cues as the demuxer comes to it.
++struct MEDIA_EXPORT InbandText {
++  InbandText();
++  InbandText(const InbandText&);
++  InbandText& operator=(const InbandText&);
++  ~InbandText();
++
++  std::string track_id;
++  // The track's title in the file, and its language (ISO 639), either of which may be empty.
++  std::string label;
++  std::string language;
++  bool has_cue = false;
++  base::TimeDelta start;
++  base::TimeDelta end;
++  // WebVTT cue text: italic, bold and underline kept, the rest of the styling dropped.
++  std::string text;
++};
++
+ class MEDIA_EXPORT TrackManager {
+  public:
+   virtual ~TrackManager() = default;
+   virtual void AddTrack(const MediaTrack&) = 0;
+   virtual void RemoveTrack(const MediaTrack&) = 0;
+   virtual void SetTrackState(const MediaTrack&, MediaTrack::State) = 0;
++  // Spatiand: a text track of the film's own, or a cue of one (InbandText).
++  virtual void AddInbandText(const InbandText&) {}
+ };
+ 
+ class MEDIA_EXPORT ForwardingTrackManager : public TrackManager {
+diff --git a/media/filters/demuxer_manager.cc b/media/filters/demuxer_manager.cc
+index bf5624040d..c0b2746294 100644
+--- a/media/filters/demuxer_manager.cc
++++ b/media/filters/demuxer_manager.cc
+@@ -408,7 +408,7 @@ std::unique_ptr<Demuxer> DemuxerManager::CreateChunkDemuxer() {
+ 
+ std::unique_ptr<Demuxer> DemuxerManager::CreateFFmpegDemuxer() {
+   DCHECK(data_source_);
+-  return std::make_unique<FFmpegDemuxer>(
++  auto demuxer = std::make_unique<FFmpegDemuxer>(
+       media_task_runner_, data_source_.get(),
+       base::BindPostTaskToCurrentDefault(
+           base::BindRepeating(&DemuxerManager::OnEncryptedMediaInitData,
+@@ -417,6 +417,16 @@ std::unique_ptr<Demuxer> DemuxerManager::CreateFFmpegDemuxer() {
+           base::BindRepeating(&DemuxerManager::OnFFmpegMediaTracksUpdated,
+                               weak_factory_.GetWeakPtr())),
+       media_log_.get(), IsLocalFile(loaded_url_));
++  // Spatiand: the film's own text subtitles, as text tracks of the media element.
++  demuxer->SetInbandTextCB(base::BindPostTaskToCurrentDefault(base::BindRepeating(
++      &DemuxerManager::OnFFmpegInbandText, weak_factory_.GetWeakPtr())));
++  return demuxer;
++}
++
++void DemuxerManager::OnFFmpegInbandText(const InbandText& text) {
++  if (client_) {
++    client_->AddInbandText(text);
++  }
+ }
+ 
+ void DemuxerManager::OnFFmpegMediaTracksUpdated(
+diff --git a/media/filters/demuxer_manager.h b/media/filters/demuxer_manager.h
+index 3455c5c0a1..fa7b0787ef 100644
+--- a/media/filters/demuxer_manager.h
++++ b/media/filters/demuxer_manager.h
+@@ -149,6 +149,7 @@ class MEDIA_EXPORT DemuxerManager {
+ #if BUILDFLAG(ENABLE_FFMPEG)
+   std::unique_ptr<Demuxer> CreateFFmpegDemuxer();
+   void OnFFmpegMediaTracksUpdated(std::unique_ptr<MediaTracks> tracks);
++  void OnFFmpegInbandText(const InbandText& text);  // Spatiand
+ #endif  // BUILDFLAG(ENABLE_FFMPEG)
+ 
+ #if BUILDFLAG(ENABLE_HLS_DEMUXER)
+diff --git a/media/filters/ffmpeg_demuxer.cc b/media/filters/ffmpeg_demuxer.cc
+index e8d94d1a77..cedca7b010 100644
+--- a/media/filters/ffmpeg_demuxer.cc
++++ b/media/filters/ffmpeg_demuxer.cc
+@@ -9,6 +9,7 @@
+ #include <memory>
+ #include <set>
+ #include <string_view>
++#include <tuple>
+ #include <utility>
+ 
+ #include "base/base64.h"
+@@ -909,6 +910,18 @@ std::string FFmpegDemuxerStream::GetMetadata(const char* key) const {
+ //
+ // FFmpegDemuxer
+ //
++// Spatiand: a film's own text subtitle stream, read as a text track.
++struct FFmpegDemuxer::TextStream {
++  std::unique_ptr<AVCodecContext, ScopedPtrAVFreeContext> context;
++  AVRational time_base;
++  std::string track_id;
++  std::string label;
++  std::string language;
++  // The cues already told (start and end in microseconds, and text), so that those read again
++  // after a seek are not told twice.
++  std::set<std::tuple<int64_t, int64_t, std::string>> told;
++};
++
+ FFmpegDemuxer::FFmpegDemuxer(
+     const scoped_refptr<base::SequencedTaskRunner>& task_runner,
+     DataSource* data_source,
+@@ -1475,7 +1488,10 @@ void FFmpegDemuxer::OnFindStreamInfoDone(int result) {
+       }
+ #endif
+     } else if (codec_type == AVMEDIA_TYPE_SUBTITLE) {
+-      stream->discard = AVDISCARD_ALL;
++      // Spatiand: text subtitles are read, and told as text tracks (OpenTextStream).
++      if (!OpenTextStream(stream)) {
++        stream->discard = AVDISCARD_ALL;
++      }
+       continue;
+ #if SPATIAND_FFMPEG_HAS_ITUT_T35
+     } else if (codec_id == AV_CODEC_ID_ITUT_T35) {
+@@ -1687,6 +1703,17 @@ void FFmpegDemuxer::OnFindStreamInfoDone(int result) {
+   LogMetadata(format_context, max_duration);
+   media_tracks_updated_cb_.Run(std::move(media_tracks));
+ 
++  // Spatiand: the film's own text subtitles, as text tracks with no cues yet.
++  if (inband_text_cb_) {
++    for (const auto& [index, text] : text_streams_) {
++      InbandText track;
++      track.track_id = text->track_id;
++      track.label = text->label;
++      track.language = text->language;
++      inband_text_cb_.Run(track);
++    }
++  }
++
+   RunInitCB(PIPELINE_OK);
+ }
+ 
+@@ -1917,6 +1944,232 @@ bool FFmpegDemuxer::TryAttachMetadata(DecoderBuffer& buffer,
+   return all_attached;
+ }
+ 
++// Spatiand: a film's own text subtitles.
++
++namespace {
++
++// FFmpeg's text subtitle decoders, by the names it gives them; each hands its cues over as ASS
++// events, whatever the file had.
++constexpr char kTextSubtitleDecoders[] =
++    "subrip,srt,ass,ssa,mov_text,webvtt,text,microdvd,mpl2,sami,realtext,subviewer,subviewer1,"
++    "vplayer,pjs,stl,jacosub";
++
++void AppendEscapedForVtt(std::string_view text, std::string& out) {
++  for (char c : text) {
++    if (c == '<') {
++      out += "&lt;";
++    } else if (c == '>') {
++      out += "&gt;";
++    } else if (c == '&') {
++      out += "&amp;";
++    } else {
++      out += c;
++    }
++  }
++}
++
++// The text of an ASS event as WebVTT cue text, as crates/spatiand-media's subs::plain reads it
++// for SpatiReel: the fields before the text dropped, `\N` a new line, `\h` a space that does not
++// break, drawings (`{\p1}` to `{\p0}`) left out, and of the styling overrides italic, bold and
++// underline kept as WebVTT's <i>, <b> and <u>.
++std::string AssEventToWebVtt(std::string_view ass) {
++  // "ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text".
++  std::string_view text = ass;
++  size_t at = 0;
++  for (int field = 0; field < 8; ++field) {
++    at = ass.find(',', at);
++    if (at == std::string_view::npos) {
++      break;
++    }
++    ++at;
++    if (field == 7) {
++      text = ass.substr(at);
++    }
++  }
++  std::string out;
++  bool drawing = false;
++  bool italic = false, bold = false, underline = false;
++  auto style = [&out](bool& on, bool want, const char* tag) {
++    if (on == want) {
++      return;
++    }
++    on = want;
++    out += want ? "<" : "</";
++    out += tag;
++    out += ">";
++  };
++  for (size_t i = 0; i < text.size(); ++i) {
++    const char c = text[i];
++    if (c == '{') {
++      const size_t close = text.find('}', i);
++      if (close == std::string_view::npos) {
++        break;
++      }
++      std::string_view block = text.substr(i + 1, close - i - 1);
++      i = close;
++      size_t tag_at = 0;
++      while ((tag_at = block.find('\\', tag_at)) != std::string_view::npos) {
++        ++tag_at;
++        size_t tag_end = block.find('\\', tag_at);
++        std::string_view tag = block.substr(
++            tag_at, tag_end == std::string_view::npos ? std::string_view::npos
++                                                      : tag_end - tag_at);
++        if (tag.size() >= 2 && base::IsAsciiDigit(tag[1])) {
++          const bool on = tag.substr(1) != "0";
++          if (tag[0] == 'i') {
++            style(italic, on, "i");
++          } else if (tag[0] == 'b') {
++            style(bold, on, "b");
++          } else if (tag[0] == 'u') {
++            style(underline, on, "u");
++          } else if (tag[0] == 'p') {
++            drawing = on;
++          }
++        }
++      }
++      continue;
++    }
++    if (drawing) {
++      continue;
++    }
++    if (c == '\\' && i + 1 < text.size()) {
++      const char next = text[i + 1];
++      if (next == 'N' || next == 'n') {
++        out += '\n';
++        ++i;
++        continue;
++      }
++      if (next == 'h') {
++        out += "\xC2\xA0";
++        ++i;
++        continue;
++      }
++    }
++    AppendEscapedForVtt(text.substr(i, 1), out);
++  }
++  style(underline, false, "u");
++  style(bold, false, "b");
++  style(italic, false, "i");
++  return out;
++}
++
++}  // namespace
++
++void FFmpegDemuxer::SetInbandTextCB(InbandTextCB inband_text_cb) {
++  inband_text_cb_ = std::move(inband_text_cb);
++}
++
++bool FFmpegDemuxer::OpenTextStream(AVStream* stream) {
++  if (!inband_text_cb_) {
++    return false;
++  }
++  const AVCodecDescriptor* descriptor =
++      avcodec_descriptor_get(stream->codecpar->codec_id);
++  if (!descriptor || !(descriptor->props & AV_CODEC_PROP_TEXT_SUB)) {
++    // Pictures (a DVD's, a Blu-ray's, DVB's) and teletext: not text a text track can show.
++    return false;
++  }
++  const AVCodec* codec = avcodec_find_decoder(stream->codecpar->codec_id);
++  if (!codec) {
++    return false;
++  }
++  std::unique_ptr<AVCodecContext, ScopedPtrAVFreeContext> context(
++      avcodec_alloc_context3(codec));
++  if (!context ||
++      avcodec_parameters_to_context(context.get(), stream->codecpar) < 0) {
++    return false;
++  }
++  context->pkt_timebase = stream->time_base;
++  context->codec_whitelist = av_strdup(kTextSubtitleDecoders);
++  if (avcodec_open2(context.get(), codec, nullptr) < 0) {
++    return false;
++  }
++  auto text = std::make_unique<TextStream>();
++  text->context = std::move(context);
++  text->time_base = stream->time_base;
++  text->track_id = "text" + base::NumberToString(stream->index);
++  if (const AVDictionaryEntry* title =
++          av_dict_get(stream->metadata, "title", nullptr, 0)) {
++    text->label = title->value;
++  }
++  if (const AVDictionaryEntry* language =
++          av_dict_get(stream->metadata, "language", nullptr, 0)) {
++    if (std::string_view(language->value) != "und") {
++      text->language = language->value;
++    }
++  }
++  MEDIA_LOG(INFO, media_log_)
++      << GetDisplayName() << ": text subtitles (" << codec->name << ") as track "
++      << text->track_id;
++  text_streams_[stream->index] = std::move(text);
++  return true;
++}
++
++void FFmpegDemuxer::DecodeTextPacket(const AVPacket& packet) {
++  TextStream& text = *text_streams_[packet.stream_index];
++  const int64_t pts = packet.pts != AV_NOPTS_VALUE ? packet.pts : packet.dts;
++  if (pts == AV_NOPTS_VALUE) {
++    return;
++  }
++  AVSubtitle subtitle = {};
++  int got = 0;
++  if (avcodec_decode_subtitle2(text.context.get(), &subtitle, &got,
++                               const_cast<AVPacket*>(&packet)) < 0) {
++    return;
++  }
++  if (!got) {
++    return;
++  }
++  const base::TimeDelta start =
++      ConvertFromTimeBase(text.time_base, pts) +
++      base::Milliseconds(subtitle.start_display_time);
++  // How long: what the subtitle says, or its packet, or a few seconds, as SpatiReel has it.
++  base::TimeDelta lasts = base::Seconds(6);
++  if (subtitle.end_display_time > subtitle.start_display_time &&
++      subtitle.end_display_time != UINT32_MAX) {
++    lasts = base::Milliseconds(subtitle.end_display_time -
++                               subtitle.start_display_time);
++  } else if (packet.duration > 0) {
++    lasts = ConvertFromTimeBase(text.time_base, packet.duration);
++  }
++  std::string words;
++  for (const AVSubtitleRect* rect : UNSAFE_BUFFERS(
++           base::span(subtitle.rects, static_cast<size_t>(subtitle.num_rects)))) {
++    std::string line;
++    if (rect->ass) {
++      line = AssEventToWebVtt(rect->ass);
++    } else if (rect->text) {
++      AppendEscapedForVtt(rect->text, line);
++    }
++    std::string_view trimmed =
++        base::TrimWhitespaceASCII(line, base::TRIM_ALL);
++    if (trimmed.empty()) {
++      continue;
++    }
++    if (!words.empty()) {
++      words += '\n';
++    }
++    words += trimmed;
++  }
++  avsubtitle_free(&subtitle);
++  if (words.empty() || start.is_negative()) {
++    return;
++  }
++  if (!text.told
++           .emplace(start.InMicroseconds(), (start + lasts).InMicroseconds(),
++                    words)
++           .second) {
++    return;
++  }
++  InbandText cue;
++  cue.track_id = text.track_id;
++  cue.has_cue = true;
++  cue.start = start;
++  cue.end = start + lasts;
++  cue.text = std::move(words);
++  inband_text_cb_.Run(cue);
++}
++
+ bool FFmpegDemuxer::CacheMetadataPacket(const AVPacket& packet) {
+   DCHECK(task_runner_->RunsTasksInCurrentSequence());
+ 
+@@ -2018,6 +2271,8 @@ void FFmpegDemuxer::OnReadFrameDone(ScopedAVPacket packet, int result) {
+           host_->SetDuration(duration_);
+         }
+       }
++    } else if (text_streams_.contains(packet->stream_index)) {
++      DecodeTextPacket(*packet);  // Spatiand
+     } else if (CacheMetadataPacket(*packet)) {
+       NotifyMetadataAvailable(packet->stream_index);
+     }
+diff --git a/media/filters/ffmpeg_demuxer.h b/media/filters/ffmpeg_demuxer.h
+index f4a2a28489..93b23d3acd 100644
+--- a/media/filters/ffmpeg_demuxer.h
++++ b/media/filters/ffmpeg_demuxer.h
+@@ -25,6 +25,7 @@
+ #include <stddef.h>
+ #include <stdint.h>
+ 
++#include <map>
+ #include <memory>
+ #include <optional>
+ #include <string>
+@@ -41,6 +42,7 @@
+ #include "media/base/decoder_buffer_queue.h"
+ #include "media/base/demuxer.h"
+ #include "media/base/media_log.h"
++#include "media/base/media_track.h"
+ #include "media/base/metadata_track.h"
+ #include "media/base/pipeline_status.h"
+ #include "media/base/timestamp_constants.h"
+@@ -234,6 +236,11 @@ class MEDIA_EXPORT FFmpegDemuxer : public Demuxer {
+   std::optional<container_names::MediaContainerName> GetContainerForMetrics()
+       const override;
+ 
++  // Spatiand: told the film's own text subtitles, each track as the film is opened and then each
++  // cue as it is read (InbandText). Set before Initialize(); run on the demuxer's sequence.
++  using InbandTextCB = base::RepeatingCallback<void(const InbandText&)>;
++  void SetInbandTextCB(InbandTextCB inband_text_cb);
++
+   // Calls |encrypted_media_init_data_cb_| with the initialization data
+   // encountered in the file.
+   void OnEncryptedMediaInitData(EmeInitDataType init_data_type,
+@@ -340,6 +347,12 @@ class MEDIA_EXPORT FFmpegDemuxer : public Demuxer {
+   // and return true. Otherwise return false.
+   bool CacheMetadataPacket(const AVPacket& packet);
+ 
++  // Spatiand: opens a decoder for `stream` if it is text subtitles FFmpeg can decode, and keeps
++  // it in `text_streams_`; false if not.
++  bool OpenTextStream(AVStream* stream);
++  // Spatiand: decodes `packet` of one of `text_streams_` and tells `inband_text_cb_` its cue.
++  void DecodeTextPacket(const AVPacket& packet);
++
+   // Tells the streams that reference the timed metadata track carried by the
+   // AVStream at `metadata_stream_index` that it has new metadata.
+   void NotifyMetadataAvailable(int metadata_stream_index);
+@@ -391,6 +404,11 @@ class MEDIA_EXPORT FFmpegDemuxer : public Demuxer {
+   // IsMaxMemoryUsageReached(), however adjacent samples are deduped.
+   MetadataTrackMap metadata_tracks_;
+ 
++  // Spatiand: the text subtitle streams, by their index in the file, and where they are told.
++  struct TextStream;
++  std::map<int, std::unique_ptr<TextStream>> text_streams_;
++  InbandTextCB inband_text_cb_;
++
+   // |streams_| mirrors the AVStream array in AVFormatContext. It contains
+   // FFmpegDemuxerStreams encapsluating AVStream objects at the same index.
+   //
+diff --git a/third_party/blink/renderer/core/html/media/html_media_element.cc b/third_party/blink/renderer/core/html/media/html_media_element.cc
+index de57919b16..8c7fd79598 100644
+--- a/third_party/blink/renderer/core/html/media/html_media_element.cc
++++ b/third_party/blink/renderer/core/html/media/html_media_element.cc
+@@ -95,6 +95,7 @@
+ #include "third_party/blink/renderer/core/html/track/loadable_text_track.h"
+ #include "third_party/blink/renderer/core/html/track/text_track_container.h"
+ #include "third_party/blink/renderer/core/html/track/text_track_list.h"
++#include "third_party/blink/renderer/core/html/track/vtt/vtt_cue.h"
+ #include "third_party/blink/renderer/core/html/track/video_track.h"
+ #include "third_party/blink/renderer/core/html/track/video_track_list.h"
+ #include "third_party/blink/renderer/core/html_names.h"
+@@ -3663,6 +3664,31 @@ void HTMLMediaElement::AddTrack(const media::MediaTrack& track) {
+   }
+ }
+ 
++// Spatiand: the film's own text subtitles (an SRT, ASS or WebVTT track in Matroska, mov_text in
++// MP4), each a text track of kind "subtitles", off until chosen -- by the page, or in the media
++// controls' captions menu -- as SpatiReel shows none until one is chosen; its cues are added as
++// the demuxer reads them, ahead of the picture.
++void HTMLMediaElement::AddInbandText(const media::InbandText& text) {
++  const AtomicString id(String::FromUtf8WithLatin1Fallback(text.track_id));
++  if (!text.has_cue) {
++    auto* track = MakeGarbageCollected<TextTrack>(
++        V8TextTrackKind(V8TextTrackKind::Enum::kSubtitles),
++        AtomicString(String::FromUtf8WithLatin1Fallback(text.label)),
++        AtomicString(String::FromUtf8WithLatin1Fallback(text.language)), *this,
++        id, TextTrack::kInBand);
++    track->SetReadinessState(TextTrack::kLoaded);
++    textTracks()->Append(track);
++    return;
++  }
++  TextTrack* track = text_tracks_ ? text_tracks_->getTrackById(id) : nullptr;
++  if (!track || track->TrackType() != TextTrack::kInBand) {
++    return;
++  }
++  track->addCue(VTTCue::Create(GetDocument(), text.start.InSecondsF(),
++                               text.end.InSecondsF(),
++                               String::FromUtf8WithLatin1Fallback(text.text)));
++}
++
+ void HTMLMediaElement::RemoveTrack(const media::MediaTrack& track) {
+   switch (track.type()) {
+     case media::MediaTrack::Type::kVideo: {
+@@ -3699,6 +3725,9 @@ void HTMLMediaElement::SetTrackState(const media::MediaTrack& track,
+ void HTMLMediaElement::ForgetResourceSpecificTracks() {
+   audio_tracks_->RemoveAll();
+   video_tracks_->RemoveAll();
++  if (text_tracks_) {
++    text_tracks_->RemoveAllInbandTracks();  // Spatiand
++  }
+ 
+   audio_tracks_timer_.Stop();
+ }
+diff --git a/third_party/blink/renderer/core/html/media/html_media_element.h b/third_party/blink/renderer/core/html/media/html_media_element.h
+index dfbc60a092..85b96e45b1 100644
+--- a/third_party/blink/renderer/core/html/media/html_media_element.h
++++ b/third_party/blink/renderer/core/html/media/html_media_element.h
+@@ -616,6 +616,7 @@ class CORE_EXPORT HTMLMediaElement
+   void SetCcLayer(cc::Layer*) override;
+ 
+   void AddTrack(const media::MediaTrack&) final;
++  void AddInbandText(const media::InbandText&) final;  // Spatiand
+   void RemoveTrack(const media::MediaTrack&) final;
+   void SetTrackState(const media::MediaTrack&, media::MediaTrack::State) final;
+ 
+diff --git a/third_party/blink/renderer/core/html/track/text_track_list.cc b/third_party/blink/renderer/core/html/track/text_track_list.cc
+index 2b2ceaebc4..bf17a22425 100644
+--- a/third_party/blink/renderer/core/html/track/text_track_list.cc
++++ b/third_party/blink/renderer/core/html/track/text_track_list.cc
+@@ -39,7 +39,8 @@ TextTrackList::TextTrackList(HTMLMediaElement* owner) : owner_(owner) {}
+ TextTrackList::~TextTrackList() = default;
+ 
+ unsigned TextTrackList::length() const {
+-  return add_track_tracks_.size() + element_tracks_.size();
++  return add_track_tracks_.size() + element_tracks_.size() +
++         inband_tracks_.size();
+ }
+ 
+ int TextTrackList::GetTrackIndex(TextTrack* text_track) {
+@@ -49,6 +50,11 @@ int TextTrackList::GetTrackIndex(TextTrack* text_track) {
+   if (text_track->TrackType() == TextTrack::kAddTrack)
+     return element_tracks_.size() + add_track_tracks_.Find(text_track);
+ 
++  if (text_track->TrackType() == TextTrack::kInBand) {
++    return element_tracks_.size() + add_track_tracks_.size() +
++           inband_tracks_.Find(text_track);
++  }
++
+   NOTREACHED();
+ }
+ 
+@@ -77,6 +83,15 @@ int TextTrackList::GetTrackIndexRelativeToRenderedTracks(
+     ++track_index;
+   }
+ 
++  for (const auto& track : inband_tracks_) {
++    if (!track->IsRendered())
++      continue;
++
++    if (track == text_track)
++      return track_index;
++    ++track_index;
++  }
++
+   NOTREACHED();
+ }
+ 
+@@ -98,6 +113,10 @@ TextTrack* TextTrackList::AnonymousIndexedGetter(unsigned index) {
+   if (index < add_track_tracks_.size())
+     return add_track_tracks_[index].Get();
+ 
++  index -= add_track_tracks_.size();
++  if (index < inband_tracks_.size())
++    return inband_tracks_[index].Get();
++
+   return nullptr;
+ }
+ 
+@@ -123,8 +142,14 @@ void TextTrackList::InvalidateTrackIndexesAfterTrack(TextTrack* track) {
+     tracks = &element_tracks_;
+     for (const auto& add_track : add_track_tracks_)
+       add_track->InvalidateTrackIndex();
++    for (const auto& inband_track : inband_tracks_)
++      inband_track->InvalidateTrackIndex();
+   } else if (track->TrackType() == TextTrack::kAddTrack) {
+     tracks = &add_track_tracks_;
++    for (const auto& inband_track : inband_tracks_)
++      inband_track->InvalidateTrackIndex();
++  } else if (track->TrackType() == TextTrack::kInBand) {
++    tracks = &inband_tracks_;
+   } else {
+     NOTREACHED();
+   }
+@@ -140,6 +165,8 @@ void TextTrackList::InvalidateTrackIndexesAfterTrack(TextTrack* track) {
+ void TextTrackList::Append(TextTrack* track) {
+   if (track->TrackType() == TextTrack::kAddTrack) {
+     add_track_tracks_.push_back(track);
++  } else if (track->TrackType() == TextTrack::kInBand) {
++    inband_tracks_.push_back(track);
+   } else if (auto* loadable_text_track = DynamicTo<LoadableTextTrack>(track)) {
+     // Insert tracks added for <track> element in tree order.
+     wtf_size_t index = loadable_text_track->TrackElementIndex();
+@@ -163,6 +190,8 @@ void TextTrackList::Remove(TextTrack* track) {
+     tracks = &element_tracks_;
+   } else if (track->TrackType() == TextTrack::kAddTrack) {
+     tracks = &add_track_tracks_;
++  } else if (track->TrackType() == TextTrack::kInBand) {
++    tracks = &inband_tracks_;
+   } else {
+     NOTREACHED();
+   }
+@@ -181,6 +210,12 @@ void TextTrackList::Remove(TextTrack* track) {
+   ScheduleRemoveTrackEvent(track);
+ }
+ 
++void TextTrackList::RemoveAllInbandTracks() {
++  while (!inband_tracks_.empty()) {
++    Remove(inband_tracks_.back().Get());
++  }
++}
++
+ bool TextTrackList::Contains(TextTrack* track) const {
+   const HeapVector<Member<TextTrack>>* tracks = nullptr;
+ 
+@@ -188,6 +223,8 @@ bool TextTrackList::Contains(TextTrack* track) const {
+     tracks = &element_tracks_;
+   } else if (track->TrackType() == TextTrack::kAddTrack) {
+     tracks = &add_track_tracks_;
++  } else if (track->TrackType() == TextTrack::kInBand) {
++    tracks = &inband_tracks_;
+   } else {
+     NOTREACHED();
+   }
+@@ -260,6 +297,7 @@ void TextTrackList::Trace(Visitor* visitor) const {
+   visitor->Trace(owner_);
+   visitor->Trace(add_track_tracks_);
+   visitor->Trace(element_tracks_);
++  visitor->Trace(inband_tracks_);
+   EventTarget::Trace(visitor);
+ }
+ 
+diff --git a/third_party/blink/renderer/core/html/track/text_track_list.h b/third_party/blink/renderer/core/html/track/text_track_list.h
+index 2058b10270..cabe0618ff 100644
+--- a/third_party/blink/renderer/core/html/track/text_track_list.h
++++ b/third_party/blink/renderer/core/html/track/text_track_list.h
+@@ -54,6 +54,8 @@ class CORE_EXPORT TextTrackList final : public EventTarget {
+   TextTrack* getTrackById(const AtomicString& id);
+   void Append(TextTrack*);
+   void Remove(TextTrack*);
++  // Spatiand: the media resource's own tracks go with it.
++  void RemoveAllInbandTracks();
+ 
+   // EventTarget
+   const AtomicString& InterfaceName() const override;
+@@ -83,6 +85,8 @@ class CORE_EXPORT TextTrackList final : public EventTarget {
+ 
+   HeapVector<Member<TextTrack>> add_track_tracks_;
+   HeapVector<Member<TextTrack>> element_tracks_;
++  // Spatiand: the media resource's own (in-band) tracks, after the others.
++  HeapVector<Member<TextTrack>> inband_tracks_;
+ };
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/platform/media/web_media_player_impl.cc b/third_party/blink/renderer/platform/media/web_media_player_impl.cc
+index aadf92633f..a489e0063e 100644
+--- a/third_party/blink/renderer/platform/media/web_media_player_impl.cc
++++ b/third_party/blink/renderer/platform/media/web_media_player_impl.cc
+@@ -1738,6 +1738,10 @@ void WebMediaPlayerImpl::AddTrack(const media::MediaTrack& track) {
+   client_->AddTrack(track);
+ }
+ 
++void WebMediaPlayerImpl::AddInbandText(const media::InbandText& text) {
++  client_->AddInbandText(text);
++}
++
+ void WebMediaPlayerImpl::RemoveTrack(const media::MediaTrack& track) {
+   client_->RemoveTrack(track);
+ }
+diff --git a/third_party/blink/renderer/platform/media/web_media_player_impl.h b/third_party/blink/renderer/platform/media/web_media_player_impl.h
+index 90c2712120..c40b0d7476 100644
+--- a/third_party/blink/renderer/platform/media/web_media_player_impl.h
++++ b/third_party/blink/renderer/platform/media/web_media_player_impl.h
+@@ -461,6 +461,7 @@ class PLATFORM_EXPORT WebMediaPlayerImpl
+   void UpdateLoadedUrl(const GURL& url) override;
+   void DemuxerRequestsSeek(base::TimeDelta seek_time) override;
+   void AddTrack(const media::MediaTrack&) override;
++  void AddInbandText(const media::InbandText&) override;  // Spatiand
+   void RemoveTrack(const media::MediaTrack&) override;
+   void SetTrackState(const media::MediaTrack&,
+                      media::MediaTrack::State) override;
