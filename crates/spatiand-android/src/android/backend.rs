@@ -1583,7 +1583,8 @@ pub fn run(
 
             let mut over_speaker: Option<(usize, f32)> = None;
             for aim in [right_aim.as_ref()].into_iter().flatten() {
-                let Some((index, _)) = aim.hit else { continue };
+                // On a menu, its own window: not the one behind where it hangs past its edge.
+                let Some(index) = aim.window() else { continue };
                 let Some(quad) = windows.get_mut(index) else { continue };
                 // Over the window at all: a pinned window shows its buttons only then.
                 quad.aimed = true;
@@ -1650,8 +1651,8 @@ pub fn run(
                 } else {
                 let target = right_aim
                     .as_ref()
-                    .and_then(|a| a.hit)
-                    .and_then(|(i, _)| windows.get(i))
+                    .and_then(|a| a.window())
+                    .and_then(|i| windows.get(i))
                     .map(|q| q.window.clone())
                     .or_else(|| {
                         runtime
@@ -2121,15 +2122,9 @@ pub fn run(
                             }
                             Some(a) => {
                                 pointers.motion(&mut runtime.state, a, &windows, time_ms);
-                                if let Some((index, _)) = a.hit {
-                                    if let Some(quad) = windows.get(index) {
-                                        runtime.state.focus_window(&quad.window);
-                                    }
-                                } else if keyboard_reach[0].is_none() && !a.on_popup() {
-                                    if let Some(room) = crate::pointer::room_window(&runtime.state) {
-                                        runtime.state.focus_window(&room);
-                                    }
-                                }
+                                // The window the press is on -- its menu's own, where a menu
+                                // hangs over another window (`Aim::window`).
+                                crate::pointer::focus_pressed(&mut runtime.state, a, &windows, keyboard_reach[0].is_some());
                                 pointers.button(&mut runtime.state, BTN_LEFT, true, time_ms);
                             }
                             None => {}
@@ -2155,13 +2150,7 @@ pub fn run(
                                 pointers.dismiss_popups(&mut runtime.state);
                             }
                             pointers.motion(&mut runtime.state, a, &windows, time_ms);
-                            if let Some(quad) = a.hit.and_then(|(i, _)| windows.get(i)) {
-                                runtime.state.focus_window(&quad.window);
-                            } else if keyboard_reach.iter().all(Option::is_none) && !a.on_popup() {
-                                if let Some(room) = crate::pointer::room_window(&runtime.state) {
-                                    runtime.state.focus_window(&room);
-                                }
-                            }
+                            crate::pointer::focus_pressed(&mut runtime.state, a, &windows, keyboard_reach.iter().any(Option::is_some));
                             pointers.button(&mut runtime.state, BTN_RIGHT, true, time_ms);
                         }
                     } else if !left_click && left_was_down {
@@ -2341,7 +2330,9 @@ pub fn run(
                             scene.draw_volume(gl, &eye, orientation);
                         }
                         if let Some(a) = right_aim.as_ref().or(menu_aim.as_ref()) {
-                            if !(a.hit.is_none() && keyboard_reach[0].is_none() && room_draws_cursor(&a.ray)) {
+                            // On a menu past its window's edge it is drawn on the menu
+                            // (`Aim::reach`), and drawn there over a room that draws its own.
+                            if !(a.reach().is_none() && keyboard_reach[0].is_none() && room_draws_cursor(&a.ray)) {
                                 let cursor = match (drag_edge, a.zone) {
                                     (Some(edge), _) => Cursor::for_edge(edge),
                                     (_, Some(Zone::Resize(edge))) => Cursor::for_edge(edge),
@@ -2352,7 +2343,7 @@ pub fn run(
                                     &eye,
                                     orientation,
                                     &shown_ray(&a.ray),
-                                    nearer(a.hit.map(|(_, h)| h), keyboard_reach[0]),
+                                    nearer(a.reach(), keyboard_reach[0]),
                                     crate::scene::Pointing::RightThumb,
                                     cursor,
                                     1.0,

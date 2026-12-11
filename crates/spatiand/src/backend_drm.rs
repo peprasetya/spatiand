@@ -2813,7 +2813,8 @@ pub fn run(
                 .into_iter()
                 .flatten()
             {
-                let Some((index, _)) = aim.hit else { continue };
+                // On a menu, its own window: not the one behind where it hangs past its edge.
+                let Some(index) = aim.window() else { continue };
                 let Some(quad) = windows.get_mut(index) else {
                     continue;
                 };
@@ -3181,13 +3182,7 @@ pub fn run(
                             crate::desk::DeskEvent::Button { code, pressed } => {
                                 if pressed {
                                     pointers.motion(&mut runtime.state, aim, &windows, time_ms);
-                                    if let Some(quad) = aim.hit.and_then(|(i, _)| windows.get(i)) {
-                                        runtime.state.focus_window(&quad.window);
-                                    } else if let Some(room) =
-                                        crate::pointer::room_window(&runtime.state)
-                                    {
-                                        runtime.state.focus_window(&room);
-                                    }
+                                    crate::pointer::focus_pressed(&mut runtime.state, aim, &windows, false);
                                 }
                                 pointers.button(&mut runtime.state, code, pressed, time_ms);
                             }
@@ -3657,17 +3652,11 @@ pub fn run(
                                 // moved on a frame the two-thumb gesture owns the pads, so a
                                 // click on one of those frames would land wherever it was left.
                                 pointers.motion(&mut runtime.state, a, &windows, time_ms);
-                                if let Some((index, _)) = a.hit {
-                                    if let Some(quad) = windows.get(index) {
-                                        runtime.state.focus_window(&quad.window);
-                                    }
-                                } else if keyboard_reach[0].is_none() && !a.on_popup() {
-                                    // On the room, which has no quad to hit: it takes focus
-                                    // back the way a window does when it is clicked.
-                                    if let Some(room) = crate::pointer::room_window(&runtime.state) {
-                                        runtime.state.focus_window(&room);
-                                    }
-                                }
+                                // The window the press is on -- its menu's own, where a menu
+                                // hangs over another window (`Aim::window`) -- or, on none, the
+                                // room, which has no quad to hit: it takes focus back the way a
+                                // window does when it is clicked.
+                                crate::pointer::focus_pressed(&mut runtime.state, a, &windows, keyboard_reach[0].is_some());
                                 pointers.button(&mut runtime.state, BTN_LEFT, true, time_ms);
                             }
                             None => {}
@@ -3709,15 +3698,9 @@ pub fn run(
                             // frame -- so without this the menu opens wherever the cursor was
                             // stranded rather than where the laser is pointing.
                             pointers.motion(&mut runtime.state, a, &windows, time_ms);
-                            if let Some(quad) = a.hit.and_then(|(i, _)| windows.get(i)) {
-                                runtime.state.focus_window(&quad.window);
-                            } else if keyboard_reach.iter().all(Option::is_none) && !a.on_popup() {
-                                // On the room, as the left button above: a viewer's own menu
-                                // is opened this way, and should find the room focused.
-                                if let Some(room) = crate::pointer::room_window(&runtime.state) {
-                                    runtime.state.focus_window(&room);
-                                }
-                            }
+                            // On the room, as the left button above: a viewer's own menu
+                            // is opened this way, and should find the room focused.
+                            crate::pointer::focus_pressed(&mut runtime.state, a, &windows, keyboard_reach.iter().any(Option::is_some));
                             pointers.button(&mut runtime.state, BTN_RIGHT, true, time_ms);
                         }
                     } else if !left_click && left_was_down {
@@ -3959,7 +3942,9 @@ pub fn run(
                             // Not while a menu of the room's own is open: the pointer is
                             // the menu's then, and the application is told nothing of it, so
                             // between the rows there was no pointer at all.
-                            if a.hit.is_none()
+                            // On a menu past its window's edge it is drawn, and on the
+                            // menu (`Aim::reach`).
+                            if a.reach().is_none()
                                 && on_keys.is_none()
                                 && !shell.menu_is_open()
                                 && delivery.radial.is_none()
@@ -3979,7 +3964,7 @@ pub fn run(
                                 // Where it is held while a button is down, not where the
                                 // head has trembled to: what is seen is what is clicked.
                                 &pointers.shown(&a.ray),
-                                nearer(a.hit.map(|(_, h)| h), on_keys),
+                                nearer(a.reach(), on_keys),
                                 aimed_by,
                                 cursor,
                                 fade,

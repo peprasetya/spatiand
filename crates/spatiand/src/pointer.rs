@@ -778,6 +778,49 @@ impl Aim {
     pub fn on_popup(&self) -> bool {
         self.popup.is_some()
     }
+
+    /// **The window the pointer is on**, by its place in the frame's windows: the one whose menu
+    /// the ray is on, and only without a menu the one whose quad it hit.
+    ///
+    /// These are two windows wherever a menu hangs past its own window's edge over another's:
+    /// `hit` is the window *behind* the menu there. Every backend took `hit` for the window a
+    /// press belongs to, so a press on that part of a menu gave the keyboard to the window
+    /// behind it -- and an application whose window stops being the active one closes its
+    /// menus, before the press's release can choose anything. "When outside the window, they
+    /// are not clickable. When I click, it just close and not do the action" (the owner,
+    /// 2026-12-11, of SpatiMesh's submenus). What a press focuses, what a pinch zooms and which
+    /// window counts as pointed at all go by this.
+    pub fn window(&self) -> Option<usize> {
+        self.popup.map(|(window, _, _)| window).or(self.hit.map(|(window, _)| window))
+    }
+
+    /// Where the ray stops: on the menu it is on, else on the window it hit. For the pointer's
+    /// own picture, which is drawn at this distance -- a pointer on the part of a menu past its
+    /// window's edge was drawn on the window behind, or with nothing behind at a distance of its
+    /// own, off the menu's plane to either eye.
+    pub fn reach(&self) -> Option<Hit> {
+        self.popup.map(|(_, _, hit)| hit).or(self.hit.map(|(_, hit)| hit))
+    }
+}
+
+/// A button going down where `aim` is gives the keyboard to the window it is on
+/// ([`Aim::window`]: a menu's own window, wherever the menu hangs), or -- on no window, and
+/// unless `on_keyboard`, the press being on the room's own keyboard -- to the room application,
+/// which has no quad to hit. Every room loop's press, after its motion and before its button.
+pub fn focus_pressed(state: &mut Spatiand, aim: &Aim, windows: &[WindowQuad], on_keyboard: bool) {
+    match aim.window() {
+        Some(index) => {
+            if let Some(quad) = windows.get(index) {
+                state.focus_window(&quad.window);
+            }
+        }
+        None if !on_keyboard => {
+            if let Some(room) = room_window(state) {
+                state.focus_window(&room);
+            }
+        }
+        None => {}
+    }
 }
 
 /// Cast a ray and work out what it means.
@@ -1899,6 +1942,26 @@ mod tests {
             quad.centre,
             p.position()
         );
+    }
+
+    #[test]
+    fn on_a_menu_hanging_over_another_window_the_pointer_is_on_the_menus_window() {
+        // The ray through the part of window 0's menu that lies past its edge, with window 1
+        // behind it there: `hit` is the window behind, and nothing of the press may go by it.
+        let at = |distance: f64| Hit { distance, u: 0.5, v: 0.5, point: glam::DVec3::X * distance };
+        let ray = Ray { origin: glam::DVec3::ZERO, direction: glam::DVec3::X };
+        let aim = Aim { ray, hit: Some((1, at(2.4))), popup: Some((0, 2, at(2.0))), on_title: false, zone: Some(Zone::Content) };
+        assert_eq!(aim.window(), Some(0));
+        assert_eq!(aim.reach().map(|hit| hit.distance), Some(2.0));
+        // Past every window: still its own window's, and the pointer drawn on it.
+        let aim = Aim { ray, hit: None, popup: Some((0, 0, at(2.0))), on_title: false, zone: Some(Zone::Content) };
+        assert_eq!(aim.window(), Some(0));
+        assert_eq!(aim.reach().map(|hit| hit.distance), Some(2.0));
+        // With no menu under it, the window hit; on nothing, none.
+        let aim = Aim { ray, hit: Some((1, at(2.4))), popup: None, on_title: false, zone: Some(Zone::Content) };
+        assert_eq!((aim.window(), aim.reach().map(|hit| hit.distance)), (Some(1), Some(2.4)));
+        let aim = Aim { ray, hit: None, popup: None, on_title: false, zone: None };
+        assert_eq!((aim.window(), aim.reach().map(|hit| hit.distance)), (None, None));
     }
 
     #[test]

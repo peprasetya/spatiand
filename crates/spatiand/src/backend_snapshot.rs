@@ -3047,8 +3047,12 @@ fn draw_room(
 /// of the chosen window, in that window's plane (its cylinder, for a bent one) -- past its edges
 /// too, where the ray goes on to another window or to nothing -- moved there, and its left button
 /// pressed or let go of if `button` says so. The ray is found by stepping towards the place, as
-/// `shaky_clicks` finds its own. Logged: where the ray landed, and which window the seat's pointer
-/// is on afterwards (smithay keeps it on the window pressed in while a button is held).
+/// `shaky_clicks` finds its own. A press is made as every room loop makes one: menus dismissed
+/// unless it is on one, and the keyboard given to the window pressed (`pointer::focus_pressed`).
+/// Logged: where the ray landed -- the window whose quad it hit, and whose menu it is on if any
+/// (two windows where a menu hangs past its own over another) -- which window the seat's pointer
+/// is on afterwards (smithay keeps it on the window pressed in while a button is held), and
+/// whose the keyboard is.
 fn ray_step(state: &mut Spatiand, windows: &[crate::scene::WindowQuad], at: (f64, f64), button: Option<bool>) {
     use glam::DVec3;
     let Some(window) = chosen_window(state, windows) else {
@@ -3087,14 +3091,42 @@ fn ray_step(state: &mut Spatiand, windows: &[crate::scene::WindowQuad], at: (f64
     let time = TIME_MS.fetch_add(400, std::sync::atomic::Ordering::Relaxed);
     SESSION_POINTER.with(|pointers| {
         let pointers = &mut *pointers.borrow_mut();
-        pointers.motion(state, &aim, windows, time);
-        if let Some(pressed) = button {
-            pointers.button(state, crate::pointer::BTN_LEFT, pressed, time);
+        match button {
+            // A press as every room loop makes it: open menus told they are over unless it is
+            // on one, the pointer put there, the keyboard given to the window pressed -- a
+            // menu's own window where the menu hangs over another -- and then the button.
+            Some(true) => {
+                if !aim.on_popup() {
+                    pointers.dismiss_popups(state);
+                }
+                pointers.motion(state, &aim, windows, time);
+                crate::pointer::focus_pressed(state, &aim, windows, false);
+                pointers.button(state, crate::pointer::BTN_LEFT, true, time);
+            }
+            Some(false) => {
+                pointers.motion(state, &aim, windows, time);
+                pointers.button(state, crate::pointer::BTN_LEFT, false, time);
+            }
+            None => pointers.motion(state, &aim, windows, time),
         }
     });
+    let menu = aim
+        .popup
+        .and_then(|(index, _, _)| windows.get(index))
+        .and_then(|quad| state.title_of(&quad.window))
+        .map_or_else(String::new, |title| format!(", on a menu of {title:?}"));
+    let focused = state
+        .seat
+        .get_keyboard()
+        .and_then(|keyboard| keyboard.current_focus())
+        .and_then(|focus| smithay::wayland::seat::WaylandFocus::wl_surface(&focus).map(|surface| surface.into_owned()))
+        .and_then(|surface| {
+            windows.iter().find(|quad| quad.surface == surface).and_then(|quad| state.title_of(&quad.window))
+        })
+        .map_or_else(|| "no window".to_string(), |title| format!("{title:?}"));
     let after = pointer_is_on(state).map_or_else(|| "no window".to_string(), |t| format!("{t:?}"));
     log::info!(
-        "ray{}: aimed at {:?} of the chosen window's plane (wanted {wanted:?}); the ray is on {on}; the seat's pointer is on {after}",
+        "ray{}: aimed at {:?} of the chosen window's plane (wanted {wanted:?}); the ray is on {on}{menu}; the seat's pointer is on {after}; the keyboard is {focused}'s",
         match button {
             Some(true) => " down",
             Some(false) => " up",
