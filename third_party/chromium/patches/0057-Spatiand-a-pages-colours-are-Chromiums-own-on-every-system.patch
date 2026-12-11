@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Fri, 11 Dec 2026 22:59:33 +0700
+Subject: [PATCH] Spatiand: a page's colours are Chromium's own on every
+ system
+
+Text chosen in a page, its focus ring, its accent colour (form controls, accent-color: auto) and
+the caret's blink were each system's own: on the Deck Qt's highlight and accent when the profile
+followed the system theme, on the Mac macOS's, on the Beam Pro, which loads no toolkit, Chromium's.
+The owner, 2026-12-11: the same on all three. They are now Chromium's own everywhere: the text
+chosen #1967D2 under white (grey #C8C8C8 under #323232 when the window is not in use), the ring
+#101010 with its white inner ring on a dark page, no system accent, a caret that blinks every
+500 ms. Light or dark is still the system's, which patches 0014 and 0018 hand Spatiand's look.
+The Mac's page engine asks macOS for the same colours itself (layout_theme_mac.mm): the Mac's
+port gives its Linux UI Linux's page theme (mac/wip).
+---
+ chrome/browser/renderer_preferences_util.cc | 24 ++++++---------------
+ ui/native_theme/native_theme.cc             |  8 +++++--
+ 2 files changed, 12 insertions(+), 20 deletions(-)
+
+diff --git a/chrome/browser/renderer_preferences_util.cc b/chrome/browser/renderer_preferences_util.cc
+index ad23d58652..0bd9178a32 100644
+--- a/chrome/browser/renderer_preferences_util.cc
++++ b/chrome/browser/renderer_preferences_util.cc
+@@ -118,8 +118,12 @@ void UpdateFromSystemSettings(blink::RendererPreferences* prefs,
+     BUILDFLAG(IS_WIN)
+   content::UpdateFontRendererPreferencesFromSystemSettings(prefs);
+ #endif
+-  prefs->focus_ring_color = BUILDFLAG(IS_MAC) ? SkColorSetRGB(0x00, 0x5F, 0xCC)
+-                                              : SkColorSetRGB(0x10, 0x10, 0x10);
++  // Spatiand: a page's focus ring and chosen text have Chromium's own colours on every system
++  // SpatiMesh runs on -- the Deck, the Beam Pro and the Mac alike -- whatever the toolkit (Qt on the
++  // Deck) or macOS is set to: the ring #101010 (with its white inner ring on a dark page), the text
++  // chosen #1967D2 under white, grey when the window is not in use (RendererPreferences' own
++  // defaults). Before, the Deck took Qt's highlight and the Mac macOS's accent.
++  prefs->focus_ring_color = SkColorSetRGB(0x10, 0x10, 0x10);
+ #if defined(USE_AURA)
+ #if BUILDFLAG(IS_CHROMEOS)
+   // This color is 0x544d90fe modulated with 0xffffff.
+@@ -128,22 +132,6 @@ void UpdateFromSystemSettings(blink::RendererPreferences* prefs,
+   prefs->inactive_selection_bg_color = SkColorSetRGB(0xEA, 0xEA, 0xEA);
+   prefs->inactive_selection_fg_color = SK_ColorBLACK;
+ #endif
+-
+-#if BUILDFLAG(IS_LINUX)
+-  if (auto* linux_ui_theme = ui::LinuxUiTheme::GetForProfile(profile)) {
+-    if (ThemeServiceFactory::GetForProfile(profile)->UsingSystemTheme()) {
+-      linux_ui_theme->GetFocusRingColor(&prefs->focus_ring_color);
+-      linux_ui_theme->GetActiveSelectionBgColor(
+-          &prefs->active_selection_bg_color);
+-      linux_ui_theme->GetActiveSelectionFgColor(
+-          &prefs->active_selection_fg_color);
+-      linux_ui_theme->GetInactiveSelectionBgColor(
+-          &prefs->inactive_selection_bg_color);
+-      linux_ui_theme->GetInactiveSelectionFgColor(
+-          &prefs->inactive_selection_fg_color);
+-    }
+-  }
+-#endif  // BUILDFLAG(IS_LINUX)
+ #endif  // BUILDFLAG(USE_AURA)
+ 
+ #if BUILDFLAG(IS_LINUX)
+diff --git a/ui/native_theme/native_theme.cc b/ui/native_theme/native_theme.cc
+index 02e2c039e8..bd1b22c540 100644
+--- a/ui/native_theme/native_theme.cc
++++ b/ui/native_theme/native_theme.cc
+@@ -565,12 +565,16 @@ bool NativeTheme::UpdateVariablesForToolkitSettings() {
+   const auto new_prefers_reduced_transparency =
+       os_settings_provider.PrefersReducedTransparency();
+   const auto new_inverted_colors = os_settings_provider.PrefersInvertedColors();
+-  const auto new_user_color = os_settings_provider.AccentColor();
++  // Spatiand: the accent colour and the caret's blink are Chromium's own on every system SpatiMesh
++  // runs on, as they are where no toolkit is loaded (the Beam Pro): not Qt's on the Deck nor
++  // macOS's on the Mac, so a page's form controls and its caret are the same on all three. Light
++  // or dark is still the system's (patches 0014 and 0018 hand it Spatiand's).
++  const std::optional<SkColor> new_user_color = std::nullopt;
+   const auto new_scheme_variant = os_settings_provider.SchemeVariant();
+   const auto new_preferred_color_source =
+       os_settings_provider.PreferredColorSource();
+   const auto new_caret_blink_interval =
+-      os_settings_provider.CaretBlinkInterval();
++      OsSettingsProvider::kDefaultCaretBlinkInterval;
+   const auto new_use_overlay_scrollbar = CalculateUseOverlayScrollbar();
+ 
+   // Set updated values and see if anything changed.

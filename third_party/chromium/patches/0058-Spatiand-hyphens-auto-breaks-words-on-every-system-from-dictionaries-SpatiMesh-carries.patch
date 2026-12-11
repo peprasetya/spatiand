@@ -1,0 +1,114 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Fri, 11 Dec 2026 23:00:39 +0700
+Subject: [PATCH] Spatiand: hyphens: auto breaks words on every system,
+ from dictionaries SpatiMesh carries
+
+A page's `hyphens: auto` broke words on the Mac (Apple's hyphenation) and nowhere else: Cromite's
+base/0260 had turned Chromium's own hyphenation (minikin, use_minikin_hyphenation) off, because
+its dictionaries come from Google's component service. The owner, 2026-12-11: the same on all
+three. It is on again for Linux and the Beam Pro, with the dictionaries of
+//third_party/hyphenation-patterns (52 languages, 1.8 MB) built beside the program (hyphen-data,
+as Chrome for Testing carries them) and handed to the page engine from there (base::DIR_ASSETS:
+beside the program on Linux, SPATIMESH_ASSETS on the Beam Pro, the framework's Resources on the
+Mac); the component that fetched them is not registered, so nothing is downloaded. The Mac's
+Linux-UI build takes the same hyphenation and dictionaries instead of Apple's (its port,
+mac/wip), so the three break the same words in the same places. base/0260 stays as Cromite wrote
+it; this patch sets the switch after it.
+---
+ chrome/BUILD.gn                               |  7 +++++
+ .../browser/chrome_content_browser_client.cc  | 26 ++++++-------------
+ .../browser/component_updater/registration.cc |  4 ++-
+ third_party/blink/public/public_features.gni  |  8 +++++-
+ 4 files changed, 25 insertions(+), 20 deletions(-)
+
+diff --git a/chrome/BUILD.gn b/chrome/BUILD.gn
+index 208a368058..0b0de2425b 100644
+--- a/chrome/BUILD.gn
++++ b/chrome/BUILD.gn
+@@ -322,6 +322,13 @@ if (!is_android && !is_mac) {
+         "//content/public/app",
+       ]
+ 
++      # Spatiand: Chromium's hyphenation dictionaries beside the program, out/<build>/hyphen-data,
++      # which the packages carry (third_party/chromium/build.sh) and the browser hands to the page
++      # engine (ChromeContentBrowserClient::GetHyphenationDictionary).
++      if (use_minikin_hyphenation) {
++        data_deps += [ "//third_party/hyphenation-patterns:bundle_hyphen_data" ]
++      }
++
+       public_deps = [
+         # Needs to be public for installer to consume files from
+         # linux_cros_extra_data.
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index 06017b9b6f..93e4d9bed2 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -8879,25 +8879,15 @@ bool ChromeContentBrowserClient::SetupEmbedderSandboxParameters(
+ void ChromeContentBrowserClient::GetHyphenationDictionary(
+     base::OnceCallback<void(const base::FilePath&)> callback) {
+ #if BUILDFLAG(USE_MINIKIN_HYPHENATION) && !BUILDFLAG(IS_ANDROID)
+-  // Chrome for Testing bundles hyphenation dictionaries however, if the
+-  // component updater is disabled (which is commonly the case with test
+-  // automation frameworks), the hyphenation dictionaries directory is never
+-  // initialized. To work around this, provide the well known hyphenation
+-  // directory here bypassing the disabled component installer.
+-#if BUILDFLAG(CHROME_FOR_TESTING)
+-  if (base::CommandLine::ForCurrentProcess()->HasSwitch(
+-          switches::kDisableComponentUpdate)) {
+-    base::FilePath dir;
+-    if (base::PathService::Get(base::DIR_EXE, &dir)) {
+-      dir = dir.AppendASCII("hyphen-data");
+-      std::move(callback).Run(dir);
+-      return;
+-    }
++  // Spatiand: the dictionaries SpatiMesh carries (//third_party/hyphenation-patterns, 52
++  // languages): hyphen-data beside the program on Linux and the Beam Pro, in the framework's
++  // Resources on the Mac (base::DIR_ASSETS on each), as Chrome for Testing carries them beside
++  // its program. Nothing is downloaded: the component that fetched them from Google's service is
++  // not registered (component_updater/registration.cc).
++  base::FilePath dir;
++  if (base::PathService::Get(base::DIR_ASSETS, &dir)) {
++    std::move(callback).Run(dir.AppendASCII("hyphen-data"));
+   }
+-#endif  // BUILDFLAG(CHROME_FOR_TESTING)
+-
+-  component_updater::HyphenationComponentInstallerPolicy::
+-      GetHyphenationDictionary(std::move(callback));
+ #endif
+ }
+ 
+diff --git a/chrome/browser/component_updater/registration.cc b/chrome/browser/component_updater/registration.cc
+index 1cd68bfb77..0286cac73a 100644
+--- a/chrome/browser/component_updater/registration.cc
++++ b/chrome/browser/component_updater/registration.cc
+@@ -185,7 +185,9 @@ void RegisterComponentsForUpdate() {
+   apps::chrome_app_deprecation::RegisterAllowlistComponentUpdater(cus);
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+ 
+-#if BUILDFLAG(USE_MINIKIN_HYPHENATION) && !BUILDFLAG(IS_ANDROID)
++// Spatiand: no hyphenation dictionaries fetched from Google's component service: SpatiMesh
++// carries Chromium's own beside the program (ChromeContentBrowserClient::GetHyphenationDictionary).
++#if BUILDFLAG(USE_MINIKIN_HYPHENATION) && !BUILDFLAG(IS_ANDROID) && 0
+   RegisterHyphenationComponent(cus);
+ #endif
+ 
+diff --git a/third_party/blink/public/public_features.gni b/third_party/blink/public/public_features.gni
+index 1ae2d771f4..923cda6f71 100644
+--- a/third_party/blink/public/public_features.gni
++++ b/third_party/blink/public/public_features.gni
+@@ -10,7 +10,13 @@ import("//build/config/ui.gni")
+ enable_unhandled_tap = is_android
+ 
+ # Use Minikin hyphenation engine.
+-use_minikin_hyphenation = false
++# Spatiand: Chromium's own hyphenation (Android's minikin with the dictionaries of
++# //third_party/hyphenation-patterns), on again after Cromite's base/0260 turned it off, so that
++# `hyphens: auto` breaks words in SpatiMesh on Linux and on the Beam Pro as it does on the Mac. The
++# dictionaries are bundled with the program (chrome/BUILD.gn), never downloaded
++# (chrome/browser/component_updater/registration.cc). The Linux-UI Mac build takes it too (its
++# port, mac/wip), so the three break the same words in the same places.
++use_minikin_hyphenation = !is_apple
+ 
+ # Web Smart Card API is currently supported only on chromeos.
+ # TODO(crbug.com/470349523): Migrate more smart card files to this flag.

@@ -149,11 +149,24 @@ index 6e45f4c226..c23686aa04 100644
    pkg_config("libffi") {
      packages = [ "libffi" ]
    }
+diff --git a/cc/input/scroll_utils.h b/cc/input/scroll_utils.h
+index a17440e163..86137bfbfb 100644
+--- a/cc/input/scroll_utils.h
++++ b/cc/input/scroll_utils.h
+@@ -20,7 +20,7 @@ namespace cc {
+ static constexpr int kPixelsPerLineStep = 40;
+ static constexpr float kMinFractionToStepWhenSnapPaging = 0.4f;
+ static constexpr float kMinFractionToStepWhenPaging = 0.875f;
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) && !BUILDFLAG(IS_MAC_LINUX_UI)  // Spatiand: Linux's page step there
+ static constexpr int kMaxOverlapBetweenPages = 40;
+ #else
+ static constexpr int kMaxOverlapBetweenPages = std::numeric_limits<int>::max();
 diff --git a/chrome/BUILD.gn b/chrome/BUILD.gn
-index 208a368058..b5708a9b7c 100644
+index 0b0de2425b..d43e0bd519 100644
 --- a/chrome/BUILD.gn
 +++ b/chrome/BUILD.gn
-@@ -519,7 +519,12 @@ if (is_win) {
+@@ -526,7 +526,12 @@ if (is_win) {
    }
  
    tweak_info_plist("chrome_app_plist") {
@@ -167,7 +180,7 @@ index 208a368058..b5708a9b7c 100644
      args = [
        "--breakpad=0",
        "--scm=1",
-@@ -1292,11 +1297,22 @@ if (is_win) {
+@@ -1299,11 +1304,22 @@ if (is_win) {
  
    # Limit the exported symbols of the framework library.
    config("chrome_dll_symbol_exports") {
@@ -1831,7 +1844,7 @@ index 8ca1092460..59fa8fc2a2 100644
        sources += [
          # This test is for the spelling options submenu that's only for
 diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
-index 937fbae7db..0f9a63b173 100644
+index 937fbae7db..e463853544 100644
 --- a/chrome/browser/renderer_context_menu/render_view_context_menu.cc
 +++ b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
 @@ -109,7 +109,7 @@
@@ -1843,6 +1856,15 @@ index 937fbae7db..0f9a63b173 100644
  #include "chrome/browser/spatiand/ocr.h"
  #include "chrome/browser/spatiand/translate.h"
  #endif
+@@ -494,7 +494,7 @@ void RecordGlicWebContentsContextMenuResult(Profile* profile,
+ }
+ 
+ ui::ImageModel GetLensContextMenuIcon() {
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) && !BUILDFLAG(IS_MAC_LINUX_UI)
+   if (!base::FeatureList::IsEnabled(
+           lens::features::kShowContextualTasksMenuIcon)) {
+     return ui::ImageModel();
 @@ -1472,7 +1472,7 @@ void RenderViewContextMenu::InitMenu() {
      AppendLinkToTextItems();
    }
@@ -1852,7 +1874,28 @@ index 937fbae7db..0f9a63b173 100644
    // Spatiand: Live Text's own, by the room's reader and translator (hemera, chrome/browser/
    // spatiand): the text chosen translated between the wearer's two languages, on any page and in
    // the PDF viewer; and, reading by itself being off, a page's pictures of text read when asked.
-@@ -3916,7 +3916,7 @@ bool RenderViewContextMenu::IsCommandIdEnabled(int id) const {
+@@ -3262,8 +3262,9 @@ void RenderViewContextMenu::AppendSpellingAndSearchSuggestionItems() {
+ void RenderViewContextMenu::AppendOtherEditableItems() {
+ // 'Undo' and 'Redo' for text input with no suggestions and no text selected.
+ // We make an exception for OS X as context clicking will select the closest
+-// word. In this case both items are always shown.
+-#if BUILDFLAG(IS_MAC)
++// word. In this case both items are always shown. (Spatiand: not the Linux UI on macOS, whose
++// menus are Linux's.)
++#if BUILDFLAG(IS_MAC) && !BUILDFLAG(IS_MAC_LINUX_UI)
+   menu_model_.AddItemWithStringId(IDC_CONTENT_CONTEXT_UNDO,
+                                   IDS_CONTENT_CONTEXT_UNDO);
+   menu_model_.AddItemWithStringId(IDC_CONTENT_CONTEXT_REDO,
+@@ -3863,7 +3864,7 @@ bool RenderViewContextMenu::IsCommandIdEnabled(int id) const {
+     case IDC_CHECK_SPELLING_WHILE_TYPING:
+       return prefs->GetBoolean(spellcheck::prefs::kSpellCheckEnable);
+ 
+-#if !BUILDFLAG(IS_MAC) && BUILDFLAG(IS_POSIX)
++#if (!BUILDFLAG(IS_MAC) || BUILDFLAG(IS_MAC_LINUX_UI)) && BUILDFLAG(IS_POSIX)
+     // TODO(suzhe): this should not be enabled for password fields.
+     case IDC_INPUT_METHODS_MENU:
+       return true;
+@@ -3916,7 +3917,7 @@ bool RenderViewContextMenu::IsCommandIdEnabled(int id) const {
      case IDC_CONTENT_CONTEXT_BROWSE_MEMORY_BANKS:
        return true;
  
@@ -1861,7 +1904,7 @@ index 937fbae7db..0f9a63b173 100644
      case IDC_CONTENT_CONTEXT_SPATIAND_TRANSLATE:
      case IDC_CONTENT_CONTEXT_SPATIAND_READ_TEXT:
        return true;
-@@ -4437,7 +4437,7 @@ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
+@@ -4437,7 +4438,7 @@ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
        source_web_contents_->Copy();
        break;
  
@@ -1870,6 +1913,24 @@ index 937fbae7db..0f9a63b173 100644
      case IDC_CONTENT_CONTEXT_SPATIAND_TRANSLATE:
        spatiand::TranslateChosen(source_web_contents_, spatiand_chosen_text_);
        break;
+@@ -5015,7 +5016,7 @@ bool RenderViewContextMenu::AppendQRCodeGeneratorItem(
+ 
+   auto string_id = for_image ? IDS_CONTEXT_MENU_GENERATE_QR_CODE_IMAGE
+                              : IDS_CONTEXT_MENU_GENERATE_QR_CODE_PAGE;
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) && !BUILDFLAG(IS_MAC_LINUX_UI)
+   draw_icon &= features::IsMenuSimplificationEnabled();
+ #endif
+   if (draw_icon) {
+@@ -5094,7 +5095,7 @@ void RenderViewContextMenu::AppendSendTabToSelfItem(bool add_separator) {
+                                     IDS_CONTEXT_MENU_SEND_TAB_TO_SELF);
+   }
+ 
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) && !BUILDFLAG(IS_MAC_LINUX_UI)
+   if (!features::IsMenuSimplificationEnabled()) {
+     return;
+   }
 diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.h b/chrome/browser/renderer_context_menu/render_view_context_menu.h
 index ba3742b692..a9b45bf268 100644
 --- a/chrome/browser/renderer_context_menu/render_view_context_menu.h
@@ -9402,6 +9463,21 @@ index a9759fb0a1..d6ebef5a07 100644
  #else
    std::move(uma_decorated_callback).Run(false);
  #endif
+diff --git a/content/public/common/content_features.cc b/content/public/common/content_features.cc
+index 110ae9625e..883af05744 100644
+--- a/content/public/common/content_features.cc
++++ b/content/public/common/content_features.cc
+@@ -1174,7 +1174,9 @@ BASE_FEATURE(kSchedQoSOnResourcedForChrome, base::FEATURE_DISABLED_BY_DEFAULT);
+ // Linux or ChromeOS, as it requires platform authenticator support.
+ BASE_FEATURE(kSecurePaymentConfirmation,
+              "SecurePaymentConfirmationBrowser",
+-#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_ANDROID)
++// Spatiand: not the Linux UI on macOS, as on Linux (it needs macOS's platform authenticator).
++#if (BUILDFLAG(IS_MAC) && !BUILDFLAG(IS_MAC_LINUX_UI)) || BUILDFLAG(IS_WIN) || \
++    BUILDFLAG(IS_ANDROID)
+              base::FEATURE_ENABLED_BY_DEFAULT
+ #else
+              base::FEATURE_DISABLED_BY_DEFAULT
 diff --git a/content/public/common/features.gni b/content/public/common/features.gni
 index 72b79775c2..8d6280f37a 100644
 --- a/content/public/common/features.gni
@@ -9419,13 +9495,19 @@ index 72b79775c2..8d6280f37a 100644
    # Enables basic plugin support. This enables support for registering and
    # looking up plugins.
 diff --git a/content/renderer/render_thread_impl.cc b/content/renderer/render_thread_impl.cc
-index ec82362191..7d9d9761df 100644
+index ec82362191..04641b489c 100644
 --- a/content/renderer/render_thread_impl.cc
 +++ b/content/renderer/render_thread_impl.cc
-@@ -1478,8 +1478,12 @@ void RenderThreadImpl::UpdateScrollbarTheme(
+@@ -1475,11 +1475,18 @@ void RenderThreadImpl::SetWebKitSharedTimersSuspended(bool suspend) {
+ #if BUILDFLAG(IS_MAC)
+ void RenderThreadImpl::UpdateScrollbarTheme(
+     mojom::UpdateScrollbarThemeParamsPtr params) {
++#if !BUILDFLAG(IS_MAC_LINUX_UI)
++  // (Spatiand: not on the Linux UI on macOS, whose page scrollbars are Linux's, not macOS's.)
    blink::WebScrollbarTheme::UpdateScrollbarsWithNSDefaults(
        params->initial_button_delay, params->autoscroll_button_delay,
        params->redraw, params->jump_on_track_click);
++#endif
 +#if !BUILDFLAG(IS_MAC_LINUX_UI)
 +  // Spatiand: the Linux UI on macOS keeps Linux's elastic overscroll (see
 +  // ui/base/ui_base_switches_util.cc), whatever macOS's scroll views do.
@@ -9435,6 +9517,48 @@ index ec82362191..7d9d9761df 100644
  }
  
  void RenderThreadImpl::OnSystemColorsChanged(int32_t aqua_color_variant) {
+diff --git a/content/renderer/renderer_main_platform_delegate_mac.mm b/content/renderer/renderer_main_platform_delegate_mac.mm
+index d4db3b1797..29b6926db2 100644
+--- a/content/renderer/renderer_main_platform_delegate_mac.mm
++++ b/content/renderer/renderer_main_platform_delegate_mac.mm
+@@ -7,7 +7,14 @@
+ #import <Cocoa/Cocoa.h>
+ 
+ #include "base/check_op.h"
++#include "build/build_config.h"
+ #include "sandbox/mac/seatbelt.h"
++#if BUILDFLAG(IS_MAC_LINUX_UI)
++#import <CoreText/CoreText.h>
++#include "base/apple/foundation_util.h"
++#include "base/files/file_enumerator.h"
++#include "base/path_service.h"
++#endif
+ #include "sandbox/mac/system_services.h"
+ 
+ extern "C" {
+@@ -43,6 +50,22 @@ void DisableSystemServices() {
+ // running a renderer needs to also be reflected in chrome_main.cc for
+ // --single-process support.
+ void RendererMainPlatformDelegate::PlatformInitialize() {
++#if BUILDFLAG(IS_MAC_LINUX_UI)
++  // Spatiand: a page's default faces, Noto Sans, Noto Serif and Noto Sans Mono (patch 0059), are the
++  // ones SpatiMesh carries, as on the Deck and the Beam Pro, and are not installed on the Mac:
++  // registered for this process alone from the framework's Resources/fonts (mac/ozbuild.sh puts
++  // them there), which the sandbox lets a renderer read (common.sb's bundle-path).
++  base::FilePath fonts;
++  if (base::PathService::Get(base::DIR_ASSETS, &fonts)) {
++    base::FileEnumerator files(fonts.AppendASCII("fonts"), false,
++                               base::FileEnumerator::FILES, "*.ttf");
++    for (base::FilePath file = files.Next(); !file.empty(); file = files.Next()) {
++      CTFontManagerRegisterFontsForURL(
++          base::apple::FilePathToCFURL(file).get(), kCTFontManagerScopeProcess,
++          nullptr);
++    }
++  }
++#endif
+   if (![NSThread isMultiThreaded]) {
+     NSString* string = @"";
+     [NSThread detachNewThreadSelector:@selector(length)
 diff --git a/device/fido/BUILD.gn b/device/fido/BUILD.gn
 index c737363a53..82d6db1408 100644
 --- a/device/fido/BUILD.gn
@@ -10473,6 +10597,19 @@ index 72f305c16b..4fb9641a4b 100644
 +; ($XDG_RUNTIME_DIR), and nothing else.
 +(allow network-outbound
 +  (remote unix-socket (path-regex #"/spatiand-(sound|mic)$")))
+diff --git a/third_party/blink/public/public_features.gni b/third_party/blink/public/public_features.gni
+index 923cda6f71..38ca08209f 100644
+--- a/third_party/blink/public/public_features.gni
++++ b/third_party/blink/public/public_features.gni
+@@ -16,7 +16,7 @@ enable_unhandled_tap = is_android
+ # dictionaries are bundled with the program (chrome/BUILD.gn), never downloaded
+ # (chrome/browser/component_updater/registration.cc). The Linux-UI Mac build takes it too (its
+ # port, mac/wip), so the three break the same words in the same places.
+-use_minikin_hyphenation = !is_apple
++use_minikin_hyphenation = !is_apple || is_mac_linux_ui
+ 
+ # Web Smart Card API is currently supported only on chromeos.
+ # TODO(crbug.com/470349523): Migrate more smart card files to this flag.
 diff --git a/third_party/blink/renderer/core/editing/editing_behavior.cc b/third_party/blink/renderer/core/editing/editing_behavior.cc
 index f7c75030b9..8a11691026 100644
 --- a/third_party/blink/renderer/core/editing/editing_behavior.cc
@@ -10603,6 +10740,19 @@ index ba20189f25..d411efa486 100644
  const WebInputEvent::Modifiers kEditingModifier = WebInputEvent::kMetaKey;
  #else
  const WebInputEvent::Modifiers kEditingModifier = WebInputEvent::kControlKey;
+diff --git a/third_party/blink/renderer/core/exported/web_view_impl.cc b/third_party/blink/renderer/core/exported/web_view_impl.cc
+index 15899d48ef..b567215a2b 100644
+--- a/third_party/blink/renderer/core/exported/web_view_impl.cc
++++ b/third_party/blink/renderer/core/exported/web_view_impl.cc
+@@ -1997,7 +1997,7 @@ void WebView::ApplyWebPreferences(const web_pref::WebPreferences& prefs,
+ 
+ #if BUILDFLAG(IS_WIN)
+   RuntimeEnabledFeatures::SetMiddleClickAutoscrollEnabled(true);
+-#elif BUILDFLAG(IS_LINUX)
++#elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC_LINUX_UI)
+   if (base::FeatureList::IsEnabled(features::kMiddleClickAutoscroll)) {
+     RuntimeEnabledFeatures::SetMiddleClickAutoscrollEnabled(true);
+   }
 diff --git a/third_party/blink/renderer/core/frame/navigator_id.cc b/third_party/blink/renderer/core/frame/navigator_id.cc
 index 26681d0fbc..3d6c1c8bf7 100644
 --- a/third_party/blink/renderer/core/frame/navigator_id.cc
@@ -10740,6 +10890,43 @@ index b86a314f51..b78d14a9dd 100644
    return "mac";
  #elif BUILDFLAG(IS_WIN)
    return "windows";
+diff --git a/third_party/blink/renderer/core/layout/build.gni b/third_party/blink/renderer/core/layout/build.gni
+index 3eabfae2da..86e17162c8 100644
+--- a/third_party/blink/renderer/core/layout/build.gni
++++ b/third_party/blink/renderer/core/layout/build.gni
+@@ -705,7 +705,9 @@ blink_core_sources_layout = [
+   "unpositioned_float.h",
+ ]
+ 
+-if (is_mac) {
++# Spatiand: the Linux UI on macOS takes Linux's page theme (layout_theme_linux, below): Chromium's
++# own selection, focus ring and accent colours, not macOS's (patch 0057).
++if (is_mac && !is_mac_linux_ui) {
+   blink_core_sources_layout += [
+     "layout_theme_mac.h",
+     "layout_theme_mac.mm",
+@@ -732,7 +734,7 @@ if (is_win) {
+   blink_core_sources_layout += [ "layout_theme_font_provider_default.cc" ]
+ }
+ 
+-if (is_linux || is_chromeos) {
++if (is_linux || is_chromeos || is_mac_linux_ui) {
+   blink_core_sources_layout += [
+     "layout_theme_linux.cc",
+     "layout_theme_linux.h",
+diff --git a/third_party/blink/renderer/core/layout/layout_theme.cc b/third_party/blink/renderer/core/layout/layout_theme.cc
+index eba830ed03..c7e7d21c0c 100644
+--- a/third_party/blink/renderer/core/layout/layout_theme.cc
++++ b/third_party/blink/renderer/core/layout/layout_theme.cc
+@@ -366,7 +366,7 @@ String LayoutTheme::ExtraFullscreenStyleSheet() {
+ Color LayoutTheme::ActiveSelectionBackgroundColor(
+     mojom::blink::ColorScheme color_scheme) const {
+   Color color = PlatformActiveSelectionBackgroundColor(color_scheme);
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) && !BUILDFLAG(IS_MAC_LINUX_UI)  // Spatiand: Linux's there
+   // BlendWithWhite() darkens Mac system colors too much.
+   // Apply .8 (204/255) alpha instead, same as Safari.
+   if (color_scheme == mojom::blink::ColorScheme::kDark)
 diff --git a/third_party/blink/renderer/core/loader/navigation_policy.cc b/third_party/blink/renderer/core/loader/navigation_policy.cc
 index 6c1436f2ac..60229c7150 100644
 --- a/third_party/blink/renderer/core/loader/navigation_policy.cc
@@ -10768,6 +10955,198 @@ index 368a3d9f5c..dc9322e194 100644
    return modifiers & WebInputEvent::kAltKey;
  #else
    return modifiers & WebInputEvent::kControlKey;
+diff --git a/third_party/blink/renderer/core/paint/styleable_marker_painter.cc b/third_party/blink/renderer/core/paint/styleable_marker_painter.cc
+index dda7e89f36..9f11d7792a 100644
+--- a/third_party/blink/renderer/core/paint/styleable_marker_painter.cc
++++ b/third_party/blink/renderer/core/paint/styleable_marker_painter.cc
+@@ -24,7 +24,7 @@ namespace blink {
+ 
+ namespace {
+ 
+-#if !BUILDFLAG(IS_APPLE)
++#if !(BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_MAC_LINUX_UI))
+ 
+ static const float kMarkerWidth = 4;
+ static const float kMarkerHeight = 2;
+@@ -64,7 +64,7 @@ PaintRecord RecordMarker(Color blink_color) {
+   return recorder.finishRecordingAsPicture();
+ }
+ 
+-#else  // !BUILDFLAG(IS_APPLE)
++#else  // !(BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_MAC_LINUX_UI))
+ 
+ static const float kMarkerWidth = 4;
+ static const float kMarkerHeight = 3;
+@@ -87,7 +87,7 @@ PaintRecord RecordMarker(Color blink_color) {
+   return recorder.finishRecordingAsPicture();
+ }
+ 
+-#endif  // !BUILDFLAG(IS_APPLE)
++#endif  // !(BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_MAC_LINUX_UI))
+ 
+ void DrawDocumentMarker(GraphicsContext& context,
+                         const gfx::RectF& line_rect,
+@@ -97,7 +97,7 @@ void DrawDocumentMarker(GraphicsContext& context,
+   float width = line_rect.width();
+   const float zoom = line_rect.height();
+ 
+-#if BUILDFLAG(IS_APPLE)
++#if BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_MAC_LINUX_UI)  // Spatiand: Linux's marks there
+   // Make sure to draw only complete dots, and finish inside the marked text.
+   float spacing = kMarkerSpacing * zoom;
+   width -= fmodf(width + spacing, kMarkerWidth * zoom) - spacing;
+diff --git a/third_party/blink/renderer/core/paint/text_decoration_info.cc b/third_party/blink/renderer/core/paint/text_decoration_info.cc
+index 4da17277b1..40b9997b71 100644
+--- a/third_party/blink/renderer/core/paint/text_decoration_info.cc
++++ b/third_party/blink/renderer/core/paint/text_decoration_info.cc
+@@ -132,7 +132,7 @@ static enum StrokeStyle TextDecorationStyleToStrokeStyle(
+   }
+ }
+ 
+-#if !BUILDFLAG(IS_APPLE)
++#if !(BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_MAC_LINUX_UI))
+ WaveDefinition MakeSpellingGrammarWave(float effective_zoom) {
+   const float wavelength = 6 * effective_zoom;
+   return {
+@@ -473,7 +473,7 @@ DecorationGeometry TextDecorationInfo::ComputeLineData(
+       style = kWavyStroke;
+       spelling_wave = MakeSpellingGrammarWave(decoration.effective_zoom);
+     }
+-#elif BUILDFLAG(IS_APPLE)
++#elif BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_MAC_LINUX_UI)  // Spatiand: Linux's marks there
+     style = kDottedStroke;
+     antialias = true;
+ #else
+@@ -703,7 +703,7 @@ float TextDecorationInfo::ComputeThickness(
+     return (base::FeatureList::IsEnabled(features::kAndroidSpellcheckNativeUi))
+                ? 2.5f * decoration.effective_zoom
+                : 1.f * decoration.effective_zoom;
+-#elif BUILDFLAG(IS_APPLE)
++#elif BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_MAC_LINUX_UI)  // Spatiand: Linux's marks there
+     return 2.f * decoration.effective_zoom;
+ #else
+     return 1.f * decoration.effective_zoom;
+diff --git a/third_party/blink/renderer/core/scroll/build.gni b/third_party/blink/renderer/core/scroll/build.gni
+index f2779ad190..d86bff4bd4 100644
+--- a/third_party/blink/renderer/core/scroll/build.gni
++++ b/third_party/blink/renderer/core/scroll/build.gni
+@@ -42,7 +42,8 @@ if (is_android) {
+   blink_core_sources_scroll += [ "scrollbar_theme_android.cc" ]
+ }
+ 
+-if (is_mac) {
++# Spatiand: the Linux UI on macOS draws a page's scrollbars as Linux does (Fluent, use_aura below).
++if (is_mac && !is_mac_linux_ui) {
+   blink_core_sources_scroll += [
+     "mac_scrollbar_animator_impl.h",
+     "mac_scrollbar_animator_impl.mm",
+diff --git a/third_party/blink/renderer/core/scroll/scrollable_area.cc b/third_party/blink/renderer/core/scroll/scrollable_area.cc
+index 4087d935d8..9d65f6c2fe 100644
+--- a/third_party/blink/renderer/core/scroll/scrollable_area.cc
++++ b/third_party/blink/renderer/core/scroll/scrollable_area.cc
+@@ -153,7 +153,7 @@ void ScrollableArea::ClearScrollableArea() {
+ }
+ 
+ MacScrollbarAnimator* ScrollableArea::GetMacScrollbarAnimator() const {
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) && !BUILDFLAG(IS_MAC_LINUX_UI)  // Spatiand: Linux's scrollbars there
+   if (!mac_scrollbar_animator_) {
+     mac_scrollbar_animator_ =
+         MacScrollbarAnimator::Create(const_cast<ScrollableArea*>(this));
+diff --git a/third_party/blink/renderer/core/scroll/scrollbar_theme.cc b/third_party/blink/renderer/core/scroll/scrollbar_theme.cc
+index f14cbc50d1..ec70617cf1 100644
+--- a/third_party/blink/renderer/core/scroll/scrollbar_theme.cc
++++ b/third_party/blink/renderer/core/scroll/scrollbar_theme.cc
+@@ -109,7 +109,7 @@ void ScrollbarTheme::PaintScrollCorner(
+ 
+   DrawingRecorder recorder(context, display_item_client,
+                            DisplayItem::kScrollCorner, corner_rect);
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) && !BUILDFLAG(IS_MAC_LINUX_UI)  // Spatiand: Linux's corner there
+   context.FillRect(corner_rect, Color::kWhite, AutoDarkMode::Disabled());
+ #else
+   WebThemeEngine::ScrollbarTrackExtraParams scrollbar_track;
+diff --git a/third_party/blink/renderer/platform/BUILD.gn b/third_party/blink/renderer/platform/BUILD.gn
+index 16cd820a90..5bbd467e55 100644
+--- a/third_party/blink/renderer/platform/BUILD.gn
++++ b/third_party/blink/renderer/platform/BUILD.gn
+@@ -1795,9 +1795,15 @@ component("platform") {
+       "mac/color_mac.mm",
+       "text/locale_mac.h",
+       "text/locale_mac.mm",
+-      "theme/web_theme_engine_mac.cc",
+-      "theme/web_theme_engine_mac.h",
+     ]
++    # Spatiand: the Linux UI on macOS paints a page's scrollbars and controls as Linux does
++    # (WebThemeEngineDefault, web_theme_engine_helper.cc).
++    if (!is_mac_linux_ui) {
++      sources += [
++        "theme/web_theme_engine_mac.cc",
++        "theme/web_theme_engine_mac.h",
++      ]
++    }
+   }
+ 
+   if (is_ios) {
+diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+index d5f2c756b9..530e1ad8b9 100644
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -970,9 +970,10 @@
+       status: {
+         // Built-in barcode detection APIs are only available from some
+         // platforms. See //services/shape_detection.
++        // Spatiand: not on the Mac: its Linux UI has the Linux builds' set of web
++        // features, and the detector there is macOS's Vision.
+         "Android": "stable",
+         "ChromeOS": "stable",
+-        "Mac": "stable",
+         "default": "test",
+       },
+     },
+@@ -1225,7 +1226,8 @@
+     },
+     {
+       name: "CapturedSurfaceResolution",
+-      status: { "Win": "stable", "Mac": "stable", "ChromeOS": "stable", "default": ""},
++      // Spatiand: not on the Mac, as on Linux (the surface's size comes from macOS's capture).
++      status: { "Win": "stable", "ChromeOS": "stable", "default": ""},
+     },
+     {
+       name: "CaptureHandle",
+@@ -4814,7 +4816,8 @@
+     {
+       name: "NotificationContentImage",
+       public: true,
+-      status: {"Mac": "test", "default": "stable"},
++      // Spatiand: on the Mac too, as on Linux.
++      status: "stable",
+       base_feature: "none",
+     },
+     {
+diff --git a/third_party/blink/renderer/platform/theme/web_theme_engine_helper.cc b/third_party/blink/renderer/platform/theme/web_theme_engine_helper.cc
+index a40da9dd0b..215b4a7679 100644
+--- a/third_party/blink/renderer/platform/theme/web_theme_engine_helper.cc
++++ b/third_party/blink/renderer/platform/theme/web_theme_engine_helper.cc
+@@ -13,7 +13,7 @@
+ 
+ #if BUILDFLAG(IS_ANDROID)
+ #include "third_party/blink/renderer/platform/theme/web_theme_engine_android.h"
+-#elif BUILDFLAG(IS_MAC)
++#elif BUILDFLAG(IS_MAC) && !BUILDFLAG(IS_MAC_LINUX_UI)
+ #include "third_party/blink/renderer/platform/theme/web_theme_engine_mac.h"
+ #else
+ #include "third_party/blink/renderer/platform/theme/web_theme_engine_default.h"
+@@ -25,7 +25,8 @@ namespace {
+ std::unique_ptr<WebThemeEngine> CreateWebThemeEngine() {
+ #if BUILDFLAG(IS_ANDROID)
+   return std::make_unique<WebThemeEngineAndroid>();
+-#elif BUILDFLAG(IS_MAC)
++#elif BUILDFLAG(IS_MAC) && !BUILDFLAG(IS_MAC_LINUX_UI)
++  // (Spatiand: the Linux UI on macOS takes Linux's, below: Fluent scrollbars.)
+   return std::make_unique<WebThemeEngineMac>();
+ #else
+   return std::make_unique<WebThemeEngineDefault>();
 diff --git a/third_party/blink/renderer/platform/theme/web_theme_engine_mac.cc b/third_party/blink/renderer/platform/theme/web_theme_engine_mac.cc
 index ecb2723266..a6788b3882 100644
 --- a/third_party/blink/renderer/platform/theme/web_theme_engine_mac.cc
@@ -10794,6 +11173,19 @@ index ecb2723266..a6788b3882 100644
        canvas, color_provider, NativeThemePart(part), NativeThemeState(state),
        rect, ui::NativeTheme::ExtraParams(native_scrollbar_extra), forced_colors,
        NativeColorScheme(color_scheme));
+diff --git a/third_party/blink/renderer/platform/widget/input/input_handler_proxy.cc b/third_party/blink/renderer/platform/widget/input/input_handler_proxy.cc
+index bb31cfe38c..b9d47e9b8f 100644
+--- a/third_party/blink/renderer/platform/widget/input/input_handler_proxy.cc
++++ b/third_party/blink/renderer/platform/widget/input/input_handler_proxy.cc
+@@ -860,7 +860,7 @@ void InputHandlerProxy::InjectScrollbarGestureScroll(
+ }
+ 
+ bool HasScrollbarJumpKeyModifier(const WebInputEvent& event) {
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) && !BUILDFLAG(IS_MAC_LINUX_UI)  // Spatiand: Shift there, as on Linux
+   // Mac uses the "Option" key (which is mapped to the enum "kAltKey").
+   return event.GetModifiers() & WebInputEvent::kAltKey;
+ #else
 diff --git a/third_party/libdrm/BUILD.gn b/third_party/libdrm/BUILD.gn
 index 43cc4de4ef..81c8f8b62e 100644
 --- a/third_party/libdrm/BUILD.gn
@@ -21271,6 +21663,21 @@ index b2d790e10e..3500ad47fa 100644
    if (HasFile()) {
      // Various Linux file managers both pass a list of file:// URIs and set the
      // string representation to the URI. We explicitly don't want to return use
+diff --git a/ui/base/emoji/BUILD.gn b/ui/base/emoji/BUILD.gn
+index 1a66ada7cc..ceded653ab 100644
+--- a/ui/base/emoji/BUILD.gn
++++ b/ui/base/emoji/BUILD.gn
+@@ -17,7 +17,9 @@ component("emoji") {
+   public = [ "emoji_panel_helper.h" ]
+ 
+   sources = [ "emoji_panel_helper.h" ]
+-  if (is_mac) {
++  # Spatiand: not macOS's character palette on the Linux UI on macOS: the room's keyboard has the
++  # emoji there, as on Linux (and a page's menu has no Emoji item, as on Linux).
++  if (is_mac && !is_mac_linux_ui) {
+     sources += [ "emoji_panel_helper_mac.mm" ]
+   } else if (is_win) {
+     sources += [ "emoji_panel_helper_win.cc" ]
 diff --git a/ui/base/ime/dummy_text_input_client.cc b/ui/base/ime/dummy_text_input_client.cc
 index f35418abc2..84969a9920 100644
 --- a/ui/base/ime/dummy_text_input_client.cc
@@ -23137,7 +23544,7 @@ index 13c7661b42..3372a1c7fe 100644
  #else
    return false;
 diff --git a/ui/native_theme/native_theme.cc b/ui/native_theme/native_theme.cc
-index 02e2c039e8..b8e6a5a163 100644
+index bd1b22c540..ddd1fe504d 100644
 --- a/ui/native_theme/native_theme.cc
 +++ b/ui/native_theme/native_theme.cc
 @@ -47,7 +47,7 @@

@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Fri, 11 Dec 2026 23:00:58 +0700
+Subject: [PATCH] Spatiand: a page's default faces are Noto on every
+ system
+
+A page that names no face, or a generic one, was drawn in three different sets: on the Deck
+"Times New Roman", "Arial" and "Monospace" as SteamOS's fontconfig resolves them (Liberation or
+DejaVu), on the Beam Pro the same names as android-fonts.conf resolves them (Noto Serif, Roboto,
+Droid Sans Mono), on the Mac Times, Helvetica and Menlo through CoreText. The owner, 2026-12-11:
+"Okay, use Noto". The standard and sans-serif faces are now Noto Sans, the serif face Noto Serif,
+the fixed face Noto Sans Mono, in Linux's defaults and the Mac's (which the Linux-UI Mac build
+takes where both define one). SpatiMesh carries the faces (Spatiand's third_party/chromium/fonts:
+regular, bold, italic and bold italic, Noto Sans Mono regular and bold, the OFL beside them), each
+system finding them in its package without installing anything: a fontconfig file of SpatiMesh's
+own on Linux and the Beam Pro, the faces registered by the process from the bundle on the Mac.
+Only the defaults change: a page that names a face still gets it, and the per-language defaults
+(Japanese, Korean, Chinese and the UI languages' own) and emoji are as they were on each.
+---
+ chrome/app/resources/locale_settings_linux.grd | 14 ++++++++++----
+ chrome/app/resources/locale_settings_mac.grd   | 14 ++++++++++----
+ 2 files changed, 20 insertions(+), 8 deletions(-)
+
+diff --git a/chrome/app/resources/locale_settings_linux.grd b/chrome/app/resources/locale_settings_linux.grd
+index f5916c6c68..bfce971d4a 100644
+--- a/chrome/app/resources/locale_settings_linux.grd
++++ b/chrome/app/resources/locale_settings_linux.grd
+@@ -150,24 +150,30 @@
+   </translations>
+   <release seq="1" allow_pseudo="false">
+     <messages fallback_to_english="true">
++      <!-- Spatiand: a page's default faces are the Noto ones SpatiMesh carries, the same on the
++           Deck, the Beam Pro and the Mac (the owner, 2026-12-11: "Okay, use Noto"): Noto Sans for
++           the standard and sans-serif faces, Noto Serif, Noto Sans Mono. Each system finds them in
++           SpatiMesh's own folder (third_party/chromium/fonts), nothing installed. A page that
++           names a face still gets it; the faces of other scripts (Japanese, Korean, Chinese ...)
++           and emoji stay each system's. -->
+       <!-- The default value for |WebPreference::standard_font_family| -->
+       <message name="IDS_STANDARD_FONT_FAMILY" use_name_for_id="true">
+-        Times New Roman
++        Noto Sans
+       </message>
+ 
+       <!-- The default value for |WebPreference::fixed_font_family| -->
+       <message name="IDS_FIXED_FONT_FAMILY" use_name_for_id="true">
+-        Monospace
++        Noto Sans Mono
+       </message>
+ 
+       <!-- The default value for |WebPreference::serif_font_family| -->
+       <message name="IDS_SERIF_FONT_FAMILY" use_name_for_id="true">
+-        Times New Roman
++        Noto Serif
+       </message>
+ 
+       <!-- The default value for |WebPreference::sans_serif_font_family| -->
+       <message name="IDS_SANS_SERIF_FONT_FAMILY" use_name_for_id="true">
+-        Arial
++        Noto Sans
+       </message>
+ 
+       <!-- The default value for |WebPreference::ntp_font_family| -->
+diff --git a/chrome/app/resources/locale_settings_mac.grd b/chrome/app/resources/locale_settings_mac.grd
+index 28a9b4b014..7f1f712b3f 100644
+--- a/chrome/app/resources/locale_settings_mac.grd
++++ b/chrome/app/resources/locale_settings_mac.grd
+@@ -122,19 +122,25 @@
+   </translations>
+   <release seq="1" allow_pseudo="false">
+     <messages fallback_to_english="true">
++      <!-- Spatiand: a page's default faces are the Noto ones SpatiMesh carries, the same on the
++           Deck, the Beam Pro and the Mac (the owner, 2026-12-11: "Okay, use Noto"): Noto Sans for
++           the standard and sans-serif faces, Noto Serif, Noto Sans Mono. Each system finds them in
++           SpatiMesh's own folder (third_party/chromium/fonts), nothing installed. A page that
++           names a face still gets it; the faces of other scripts (Japanese, Korean, Chinese ...)
++           and emoji stay each system's. -->
+       <!-- The default value for |WebPreference::standard_font_family| -->
+       <message name="IDS_STANDARD_FONT_FAMILY" use_name_for_id="true">
+-        Times
++        Noto Sans
+       </message>
+ 
+       <!-- The default value for |WebPreference::fixed_font_family| -->
+       <message name="IDS_FIXED_FONT_FAMILY" use_name_for_id="true">
+-        Menlo
++        Noto Sans Mono
+       </message>
+ 
+       <!-- The default value for |WebPreference::serif_font_family| -->
+       <message name="IDS_SERIF_FONT_FAMILY" use_name_for_id="true">
+-        Times
++        Noto Serif
+       </message>
+ 
+       <!-- The default value for |WebPreference::ntp_font_family| -->
+@@ -144,7 +150,7 @@
+ 
+       <!-- The default value for |WebPreference::sans_serif_font_family| -->
+       <message name="IDS_SANS_SERIF_FONT_FAMILY" use_name_for_id="true">
+-        Helvetica
++        Noto Sans
+       </message>
+ 
+       <!-- The default value for |WebPreference::cursive_font_family| -->

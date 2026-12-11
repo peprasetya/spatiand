@@ -4,7 +4,8 @@ The owner, 2026-12-11, from a picture of his own web app on the Deck (always-sho
 arrows, a white track in an inner scroller) that he does not see on the Mac: "Why the chromium act
 differently? ... How many differences for something like this? ... I expect it should have the same
 experience." This is the answer for scrollbars (changed) and the list of everything else found
-(items 2, 11 and 16 changed later the same day, each marked). Chromium 159.0.8154.58 with our patches; read on 2026-12-11.
+(items 2, 11 and 16 changed later the same day, each marked; the rest that could be, the night after: "Made
+the same" below). Chromium 159.0.8154.58 with our patches; read on 2026-12-11.
 
 ## Why one browser differs at all
 
@@ -108,8 +109,121 @@ everything (`crates/spatiand-platform/src/launch.rs:185-188`), and Chromium hono
   gives `ScrollbarThemeFluent`, with what hangs on the Mac's theme
   (`ScrollableArea::GetMacScrollbarAnimator`, `scrollable_area.cc:156`;
   `RenderThreadImpl::UpdateScrollbarTheme`; `WebThemeEngineMac::PaintMacScrollBarParts` and
-  `NativeThemeMac::GetInstanceForWebScrollbars`, which then go). Not written: it cannot be compiled
-  from here, and its place is `mac/wip` from littleotter's tree.
+  `NativeThemeMac::GetInstanceForWebScrollbars`, which then go). **Done 2026-12-12** in `mac/wip` and
+  built that night: a thumb while scrolling, none at rest, full width ("Made the same" above). What hangs
+  on it: the Mac's scrollbar animator, scroll corner and macOS scrollbar defaults are not taken;
+  `NativeThemeMac::GetInstanceForWebScrollbars` and `WebThemeEngineMac`'s change stay in the wip, unused.
+
+## Made the same, night of 2026-12-11/12
+
+The owner, 2026-12-11 night: "Fix all", "built now" (the Mac may compile tonight), fonts "Okay, use Noto".
+Three Chromium patches shared by the three trees, and the Mac port's own changes (`mac/wip`, under
+`IS_MAC_LINUX_UI`: the Linux path where the Mac's build still took macOS's):
+
+| Patch | What |
+|---|---|
+| 0057 | A page's colours are Chromium's own: `renderer_preferences_util.cc` takes no toolkit colours (Qt's highlight on the Deck) and no Mac focus blue; `native_theme.cc` takes no system accent and the default caret blink (500 ms) from no system (Qt's, macOS's) |
+| 0058 | `hyphens: auto` works: Chromium's own hyphenation (minikin) on again after Cromite's base/0260 (which stays, the switch set after it), dictionaries of `//third_party/hyphenation-patterns` (52 languages, 1.8 MB) carried as `hyphen-data` (`base::DIR_ASSETS`), the component that fetched them from Google not registered |
+| 0059 | A page's default faces: standard and sans-serif Noto Sans, serif Noto Serif, fixed Noto Sans Mono, in Linux's and the Mac's defaults (`locale_settings_*.grd`) |
+
+The faces are carried, never installed: `third_party/chromium/fonts` (Noto Sans and Noto Serif regular, bold,
+italic, bold italic; Noto Sans Mono regular and bold, it has no italic and is slanted by the browser;
+unhinted, notofonts' NotoSans-v2.015, NotoSerif-v2.015, NotoSansMono-v2.014; OFL.txt beside them), **4.4 MB**
+in each package, plus 1.8 MB of hyphenation dictionaries. Linux: `fonts/fonts.conf` (that folder first, then
+the system's), named by run.sh as `FONTCONFIG_FILE`. Beam Pro: the APK's assets, `android-fonts.conf` names
+the folder first. Mac: the framework's `Resources/fonts`, registered by each renderer for itself
+(`CTFontManagerRegisterFontsForURL`, process scope, `renderer_main_platform_delegate_mac.mm`;
+`mac/ozbuild.sh` puts the files there after each build pass, with `Resources/hyphen-data`).
+
+**Seen**, headless with a scratch home and profile, one test page (evidence, the page and the probe:
+`spatimesh-159/test/parity-1212/` on deepmagpie, `out-linux/`, `out-phone/`, `out-mac/`): the faces the page engine used (DevTools `CSS.getPlatformFontsForNode`), a 90 px column of
+long words with `hyphens: auto` against `hyphens: manual`, pixels sampled from the page's picture.
+
+| | deepmagpie (Linux build, the package) | Beam Pro (its build, pushed into the app's cache, locked) | Mac (test room) |
+|---|---|---|---|
+| no face named / serif / sans-serif / monospace | Noto Sans / Noto Serif / Noto Sans / Noto Sans Mono, the files from the package's `fonts/` (the process's maps) | the same, from the app's `fonts/` (maps), not `/system/fonts` | Noto Sans / Noto Serif / Noto Sans / Noto Sans Mono (registered from the framework's `Resources/fonts`) |
+| hyphens: auto, 90 px column | 178 px high, "extraordi- / narily in- / compre- / hensibili- / ties ..." (manual: 90 px, words overflow) | 178 px against 90 | 178 against 90, the same breaks word for word (minikin, not Apple's) |
+| text chosen | `#3367d1` (Chromium's `#1967D2` as it is drawn) under white | `#3367d1` | `#3367d1` (was macOS's pale accent blue) |
+| focus ring of a text field | `#101010` | `#101010` | `#101010` (was translucent blue) |
+| checked checkbox (accent) | `#0075ff` | `#0075ff` | `#0075ff` |
+| layout width, inner 300 px scroller | 1280 of 1280, 300 of 300 | 1280 of 1280, 300 of 300 | 1280 of 1280, 300 of 300 |
+
+The Deck itself was not run (its owner's machine; SpatiMesh is never started there by a session): its fonts
+were checked with its own fontconfig through the package's file (`fc-match "Noto Sans"` gives
+`~/spatiand-chromium/fonts/NotoSans-Regular.ttf`, without the file SteamOS's `/usr/share/fonts/noto`), and
+Qt is what 0057 stops asking, read from the code.
+
+Pictures of the three side by side (`parity-1212/`): the same letters, line breaks and hyphens; the Mac's
+type is still a little heavier (CoreText's smoothing, item 12). A page named "DejaVu Sans Mono" or "Courier
+New" got DejaVu on deepmagpie, Droid Sans Mono on the phone, Courier New on the Mac: a named face is each
+system's, as meant.
+
+**Mac only** (the port, `mac/wip/linux-ui.patch`, built 2026-12-12 00:01-00:43 on littleotter, ten jobs, ~35
+minutes with two short passes after; tested in its snapshot room, SpatiMesh exec'd by the room with own.rs's
+switches, scratch HOME, XDG_CONFIG_HOME, `SPATIAND_APPS_CONFIG`, `SPATIAND_HMD=null SPATIAND_INPUT=off`):
+
+- *Scrollbars (A).* The page engine takes Linux's scrollbars: `scrollbar_theme_mac.cc`,
+  `mac_scrollbar_animator_impl.mm`, `web_scrollbar_theme.mm` and `web_theme_engine_mac.cc` left out under
+  `is_mac_linux_ui` (`core/scroll/build.gni`, `platform/BUILD.gn`), so `ScrollbarTheme::NativeTheme()` is
+  `scrollbar_theme_aura.cc`'s (Fluent) and the theme engine `WebThemeEngineDefault`;
+  `ScrollableArea::GetMacScrollbarAnimator`, the white scroll corner and
+  `RenderThreadImpl::UpdateScrollbarTheme`'s call to macOS's scrollbar defaults are not taken there. Seen
+  (room dumps, `out-mac/sb/`): 0.15 s after a wheel step a thin grey thumb at the right edge (382 dark pixels
+  in the edge strip), none 0.65 s after the next step and none at rest (0 and 0); the page 1280 of 1280, the
+  inner box 300 of 300. Before: no thumb at all.
+- *Selection, focus ring, accent (B, C).* Linux's page theme (`layout_theme_linux.cc` instead of
+  `layout_theme_mac.mm`, and `LayoutTheme::ActiveSelectionBackgroundColor`'s Mac alpha not taken), with 0057:
+  the numbers above. Caret: 500 ms everywhere, read from the code (0057), not measured.
+- *Spelling (D), done in part.* The marks are Linux's (a wavy line, `text_decoration_info.cc`,
+  `styleable_marker_painter.cc`); **the checker is still macOS's** and the text field's menu still says
+  "Language Settings" where Linux has the "Spell check" submenu. Hunspell on the Mac is more than a
+  condition: `use_browser_spellchecker` and the spelling service in five build files, some twenty `IS_MAC`
+  branches in `spellcheck_service.cc/.h` and two policy handlers, the menu, and the Settings page, which the
+  port keeps as the Mac's WebUI (`is_macosx`), so it has no dictionary list to choose Hunspell's languages
+  from. Left for the owner. Hunspell's dictionaries do download with our patches (patch 0015 lets that one
+  request through; on deepmagpie `en-US-10-2.bdic` arrived in a fresh profile within seconds). No spelling
+  mark was seen on any of the three in the headless runs (not looked into; the probe types nothing).
+- *A text field's menu (E).* Undo and Redo as Linux has them (`render_view_context_menu.cc`), "Input methods"
+  allowed as on Linux, Lens/QR/send-tab icons as on Linux, and no "Emoji & Symbols" (macOS's character
+  palette, `ui/base/emoji`: the room's keyboard has the emoji). Seen (`out-mac/menu-room.png`,
+  `out-linux/menu-room.png`, an empty field): Undo, Redo / Cut, Copy, Paste, Paste ..., Select all, Open in
+  reading mode / spelling / Writing Direction / Inspect on both. Still different: the Mac's labels are in
+  Title Case ("Paste and Match Style", "Select All") and the spelling entry (D): the Mac's strings stand by
+  the port's GRIT rule, a choice of the port's.
+- *Hyphenation (F).* `use_minikin_hyphenation = !is_apple || is_mac_linux_ui`, the dictionaries in the
+  framework's Resources: the same breaks as above.
+- *Page Down, track click, middle click (G).* `kMaxOverlapBetweenPages` and Shift+click in the track as on
+  Linux (`cc/input/scroll_utils.h`, `input_handler_proxy.cc`). Seen: Page Down in a 679 px view moved
+  594 px (Linux's 7/8; the Mac's before: 639). Middle-click autoscroll follows the same feature as on Linux
+  (`web_view_impl.cc`), which is off by default on all three (`MiddleClickAutoscroll`, status "test").
+  **Middle-click paste: not done.** Its preference reaches the page engine only on Linux
+  (`RendererPreferences::middle_click_paste_allowed` is Linux-only in the mojom and the struct), and it would
+  do nothing anyway: **the room offers no primary selection** (no `zwp_primary_selection` or
+  `gtk_primary_selection` in `crates/`), so on the Deck and the phone too a middle click pastes nothing in
+  the room. What is missing is that protocol in the room, for all three.
+- *Web features (H).* On the Mac now as on Linux: no `BarcodeDetector` (it needs macOS's Vision), no
+  `CapturedSurfaceResolution` (it needs macOS's capture), `Notification`'s `image`, and Secure Payment
+  Confirmation off by default (it needs macOS's platform authenticator). Seen in a page:
+  `{"barcode":false,"notifImage":true,"spcAvail":false}` on the Mac and on deepmagpie.
+- *Fonts (J).* Each renderer registers the faces from the framework (above).
+
+**Built and installed.** Linux tree `refs/carry159/parity` (9dfa88e99e), Beam Pro tree
+`refs/carry159/android-parity` (88bc098fd8), Mac `carry159-mac` 6195a35b7d (`refs/mac/written-back` moved
+there) plus the wip; the three patch files applied to the tree before them give the Linux tree's tree
+exactly. deepmagpie: out/deck 23:01-23:26 (12,574 steps), out/android 23:37-23:58; littleotter: out/mac-ozone
+00:01-00:43 (one failure fixed in the wip, two short passes). Installed: the Deck's `~/spatiand-chromium`
+00:05 WIB 12-12 (the package over the folder, its `extensions/` kept; SpatiMesh was not running; not
+started), the Beam Pro 00:48 (`adb install -r`, APK of 37e4ef92, locked, no glasses; its new files are
+unpacked at the app's next start, not seen), the Mac 00:49 (Spatiand.app of 37e4ef92 with this SpatiMesh,
+signed HoloFrame Dev and verified, Spatiand restarted once, the old bundle deleted).
+
+**The window's own buttons (the loose end below): not a difference of the builds.** deepmagpie's test room
+had GTK loaded after all (`libgtk-3` in the browser's maps, 2026-12-11 23:3x: no `XDG_CURRENT_DESKTOP` in the
+rig, so Chromium takes GTK), and GTK hands Chromium GNOME's `button-layout`, which on deepmagpie is
+`appmenu:close` (gsettings): close alone. The Deck's session names `Spatiand:KDE` (Qt, which sets no order),
+the Beam Pro and the Mac load no toolkit: Chromium's own order, minimise, maximise, close, as the Deck's window
+showed. On another Linux desktop whose session is GNOME's, SpatiMesh would follow GNOME's layout; in a
+Spatiand session it does not (the session names KDE). Nothing changed.
 
 ## The list, most visible first
 
@@ -134,6 +248,8 @@ COLRv1 faces draw blank, already recorded).
 Same: one set of fonts shipped with SpatiMesh and named in the font prefs on all three (a patch
 to the prefs' defaults or a fontconfig file for Deck and phone; the Mac's draws through CoreText,
 so there it is a patch or the fonts installed for the app). The largest item of this list.
+
+**Done 2026-12-12** ("Made the same" above): patch 0059 and the faces carried in each package (Linux `fonts/` + `fonts.conf`, the APK's assets, the Mac's framework `Resources/fonts`); 4.4 MB each. Seen: Noto Sans/Serif/Sans Mono drawn from SpatiMesh's own files on deepmagpie, the phone and the Mac; on the Deck its fontconfig picks the package's files. `system-ui`, the per-language faces and emoji are as they were.
 
 ### 2. Wheel scrolling glides on the Deck and the phone, and jumps on the Mac
 
@@ -169,12 +285,16 @@ Same: a patch setting the four colours from one place (the block in renderer_pre
 `IS_LINUX` only and is not widened in the Mac's tree; the Mac's page theme would have to stop
 asking macOS). Deck's not seen, read from the code.
 
+**Done 2026-12-12** ("Made the same" above): patch 0057 (no Qt colours) and, on the Mac, Linux's page theme (`mac/wip`). Seen `#3367d1` under white on deepmagpie, the phone and the Mac.
+
 ### 4. The focus ring
 
 Mac: translucent blue (`layout_theme_mac.mm:128-156`). Deck and phone: Chromium's dark `#101010`
 ring with a white inner one on dark pages (`renderer_preferences_util.cc:121`,
 `third_party/blink/renderer/core/paint/outline_painter.cc:868`); on the Deck Qt's highlight colour
 when the system theme is used. Same: patch, with item 3.
+
+**Done 2026-12-12** ("Made the same" above): with item 3: `#101010` on all three (seen).
 
 ### 5. Spelling
 
@@ -190,11 +310,15 @@ Same: Hunspell on the Mac too (`use_browser_spellchecker` false for `is_mac_linu
 markers' `IS_APPLE` branches): patch, Mac build. Whether the dictionaries download with our patches
 was not tried.
 
+**Done 2026-12-12** ("Made the same" above): in part: the marks are Linux's on the Mac; the checker and the menu entry are still macOS's (larger than a condition; see above). Hunspell's dictionaries download (patch 0015).
+
 ### 6. A text field's menu
 
 Mac: "Undo" and "Redo" always at the top (`render_view_context_menu.cc:3266`, `IS_MAC`), and no
 "Input methods". Deck and phone: neither unless there is something to undo. Same: patch (two
 `IS_MAC` conditions to `IS_MAC && !IS_MAC_LINUX_UI`), Mac build.
+
+**Done 2026-12-12** ("Made the same" above): the Mac's menu has Linux's items (no Emoji & Symbols, Undo/Redo as Linux); its labels' Title Case and the spelling entry remain.
 
 ### 7. Hyphenation
 
@@ -204,6 +328,8 @@ Cromite's patch `base/0260-Disable-minikin-hyphenation` sets `use_minikin_hyphen
 before it was `!is_apple`. Seen as: justified or narrow columns break differently. Same: drop 0260
 (the owner's call, it is one of the privacy patches) for Deck and phone, or the null hyphenator on
 the Mac: patch, a build either way.
+
+**Done 2026-12-12** ("Made the same" above): patch 0058 (minikin on again, dictionaries carried, nothing downloaded) and minikin on the Mac too: the same breaks on all three (seen).
 
 ### 8. Back and forward by a sideways swipe
 
@@ -219,6 +345,8 @@ on the Mac and Shift+click elsewhere
 (`third_party/blink/renderer/platform/widget/input/input_handler_proxy.cc:863`). Same: patch (two
 `IS_MAC` lines), Mac build.
 
+**Done 2026-12-12** ("Made the same" above): Linux's values on the Mac (`mac/wip`); Page Down seen moving 594 of 679 px there.
+
 ### 10. Middle click
 
 Linux builds can scroll by a middle click held (the feature `MiddleClickAutoscroll`,
@@ -226,6 +354,8 @@ Linux builds can scroll by a middle click held (the feature `MiddleClickAutoscro
 chosen text with it when the toolkit says so (`renderer_preferences_util.cc:149-152`: Qt on the
 Deck; no toolkit on the phone, so Chromium's default). The Mac build has neither branch. The
 feature's default and what the Mac's Wayland clipboard does with a primary selection: not confirmed.
+
+**Done 2026-12-12** ("Made the same" above): autoscroll takes Linux's path on the Mac (off by default everywhere). Paste: the room has no primary selection, so it pastes nothing on any of the three; the Mac's preference is not plumbed (Linux-only mojom). Not faked.
 
 ### 11. Tab hover cards
 
@@ -245,6 +375,8 @@ with macOS's smoothing and no hinting, and its GPU raster and Skia Graphite are 
 (`gpu/config/gpu_finch_features.cc:212`, `IS_APPLE`) where Linux's default is off. Seen as: type a
 little heavier and softer on the Mac. Follows from item 1; not something a switch makes equal.
 
+**After 2026-12-12:** the same faces, sizes, line breaks and hyphens on all three (seen); what still differs is the drawing: CoreText's smoothing and no hinting on the Mac against FreeType with light hinting on the Deck and the phone, and the Mac's GPU raster/Graphite default. The Mac's letters are a little heavier.
+
 ### 13. Web features a page can ask for
 
 `third_party/blink/renderer/platform/runtime_enabled_features.json5`, by platform: `BarcodeDetector`
@@ -252,16 +384,22 @@ and `CapturedSurfaceResolution` are there on the Mac and not on the others; `Not
 is not on the Mac. Secure Payment Confirmation is on by default on the Mac only
 (`content/public/common/content_features.cc`, `kSecurePaymentConfirmation`). Few pages use them.
 
+**Done 2026-12-12** ("Made the same" above): the Mac's set is Linux's (`mac/wip`): BarcodeDetector, CapturedSurfaceResolution and Secure Payment Confirmation off there (each needs a macOS service), Notification's `image` on.
+
 ### 14. Media keys
 
 `media/base/media_switches.cc:666`: hardware media keys on the Mac (macOS's Now Playing) and on
 Linux where MPRIS is built (`use_mpris = is_linux && use_dbus`): the Deck, and the phone only if its
 D-Bus has anyone listening (android-libc/0023, "no D-Bus"). Not tried on any.
 
+**Each platform's own** (2026-12-12): the system's media service (MPRIS, macOS's Now Playing). Left.
+
 ### 15. Printing
 
 Deck: CUPS and the portal (`kLinuxXdgPrintPortal`). Phone: no CUPS (`use_cups = false`), so Save as
 PDF only. Mac: macOS's printing. Not tried.
+
+**Each platform's own** (2026-12-12): the system's printing. Left.
 
 ### 16. The PDF viewer's "make SpatiMesh the default" bar
 
@@ -280,6 +418,8 @@ caret's blink are the toolkit's on the Deck (Qt), Chromium's defaults on the pho
 Mac (`ui/native_theme/os_settings_provider_mac.mm`; `layout_theme_mac.mm:96-111` for a form
 control's accent when macOS's is not blue). With macOS's defaults the three are the same blue; they
 part when KDE's or macOS's accent is changed.
+
+**Done 2026-12-12** ("Made the same" above): patch 0057: the accent and the caret blink are Chromium's on all three; light or dark still Spatiand's (0014, 0018 untouched). Checkbox accent seen `#0075ff` on all three.
 
 ### 18. Launchers
 
@@ -311,7 +451,7 @@ docs/spatimesh.md and docs/spatimesh-mac-port.md.
 - Why the Mac's scrollbar thumb is not drawn (two themes linked is established; the path from
   there is not), and whether the installed app on the glasses behaves as the snapshot room did.
 - Items 10 (defaults), 14, 15, 16 as said in each.
-- **The window's own buttons.** The Mac's test window had minimise, maximise and close in its tab
+- (Resolved 2026-12-12, "Made the same" above: deepmagpie's rig had GTK and GNOME's layout.) **The window's own buttons.** The Mac's test window had minimise, maximise and close in its tab
   strip; deepmagpie's test windows had close alone, with no GTK or Qt loaded (checked in the
   process's maps). Chromium's default is all three (`ui/views/window/
   window_button_order_provider.cc`) and only GTK changes it (`ui/gtk/gtk_ui.cc:545`), so what takes

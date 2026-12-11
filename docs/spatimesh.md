@@ -916,7 +916,11 @@ an IP change as in Chromium; WebRTC and sensors allowed by default), canvas and 
 its Skia half, 0155, 0240: they broke sites) and Cromite's extensions for Chrome's Android app (0279). New:
 0050 to 0053 (a build fix for 159, WebGPU on AMD with Mesa, no Google Search side panel, AV1 claimed only
 with a hardware decoder), and for the Beam Pro android-libc 0029 to 0031. After it (2026-12-11): 0054 and 0055, the
-media gaps (above), 0056 (a seek in MPEG-TS or a VOB starts at a keyframe, above), and android-libc 0032 (WebGPU on Adreno). The PDF viewer's Text tool is
+media gaps (above), 0056 (a seek in MPEG-TS or a VOB starts at a keyframe, above), and android-libc 0032 (WebGPU on Adreno). The night of
+12-11/12: 0057 (a page's colours, accent and caret Chromium's own, not Qt's or macOS's), 0058 (`hyphens: auto` with
+Chromium's own hyphenation and dictionaries carried, nothing downloaded), 0059 (Noto Sans, Noto Serif and Noto Sans
+Mono as the default faces, carried in each package from `third_party/chromium/fonts`), with the Mac port's Linux
+scrollbars, page theme, menu, page step and web features (docs/spatimesh-platform-differences.md, "Made the same"). The PDF viewer's Text tool is
 Chromium's default in 159, so its switch left the launch lines. Written back by folding every fixup into its
 patch with plumbing alone (`git merge-tree --write-tree`, `git commit-tree`), three mends a carried revert had
 held given to the patches they mend; the files applied to the clean tag (`git apply --cached` on a scratch
