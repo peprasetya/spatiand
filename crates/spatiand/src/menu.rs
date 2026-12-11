@@ -110,6 +110,8 @@ pub fn model(shell: &Shell) -> Option<MenuModel> {
 fn card(shell: &Shell) -> Option<MenuModel> {
     match shell.mode() {
         Mode::World => None,
+        // Not a card: drawn on its window, under the button it came from.
+        Mode::WindowMenu => None,
         Mode::Hud => {
             let hud = shell.hud();
             Some(MenuModel {

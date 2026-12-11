@@ -138,6 +138,20 @@ impl Audio {
         self.engine.is_some()
     }
 
+    /// The sink a window's application plays into, by name, when the window has one of its
+    /// own: where a recording of that window alone takes its sound, on a system with a sound
+    /// server of its own (Linux).
+    pub fn sink_of(&self, window: usize) -> Option<String> {
+        self.slot_of(window).map(spatiand_audio::server::sink_name)
+    }
+
+    /// The slot a window's sound is in, when it has one of its own and sound is being placed:
+    /// what a recording of that window alone takes its sound from.
+    pub fn slot_of(&self, window: usize) -> Option<Slot> {
+        self.engine.as_ref()?;
+        self.bound.get(&window).copied()
+    }
+
     /// Claim a sink for an app about to start, and say what to put in its environment.
     ///
     /// Returns nothing when spatial audio is off, and the caller then launches the app exactly

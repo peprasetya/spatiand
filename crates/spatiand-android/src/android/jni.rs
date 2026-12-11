@@ -526,6 +526,14 @@ pub extern "system" fn Java_id_prasetya_spatiand_Native_appsTap(_env: *mut JNIEn
     super::apps::tap(x as f64, y as f64);
 }
 
+/// `Native.windowAsk(what)`: the window in use's own menu, driven with no pointer.
+#[no_mangle]
+pub extern "system" fn Java_id_prasetya_spatiand_Native_windowAsk(env: *mut JNIEnv, _class: jclass, what: jstring) {
+    if let Some(what) = unsafe { java_string(env, what) } {
+        super::window_asked().lock().unwrap_or_else(|e| e.into_inner()).push(what);
+    }
+}
+
 /// `Native.appsType(text)`: text typed into the newest of the phone's apps' windows.
 #[no_mangle]
 pub extern "system" fn Java_id_prasetya_spatiand_Native_appsType(env: *mut JNIEnv, _class: jclass, text: jstring) {

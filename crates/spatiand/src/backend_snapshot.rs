@@ -344,6 +344,11 @@ pub fn run(
     // all but the first session.
     let calibrated = true;
     let mut shell = Shell::new(apps, DesktopPanels::ALL, calibrated);
+    // `SPATIAND_SNAPSHOT_SCREEN`: a device with a screen of its own, in name: the settings and
+    // every window's menu then offer to show a window on it, and the room says which is.
+    if std::env::var_os("SPATIAND_SNAPSHOT_SCREEN").is_some() {
+        shell.offer_screen();
+    }
     shell.set_local_name(&crate::system::machine_name());
     crate::own::adopt(&mut shell);
     // The settings offer the sound devices' list where the session does: on the Mac always, on
@@ -1009,6 +1014,7 @@ pub fn run(
                                     | Scripted::View(_)
                                     | Scripted::RoomAim(_)
                                     | Scripted::RoomClick
+                                    | Scripted::RoomRClick
                                     | Scripted::HudRow(_)
                             );
                             if rooms_own {
@@ -2100,6 +2106,8 @@ enum Scripted {
     RoomAim(Aimed),
     /// `roomclick`: the pointer's press where it is aimed. See [`Session::point`].
     RoomClick,
+    /// `roomrclick`: the secondary button there. See [`Session::secondary`].
+    RoomRClick,
     /// `hudrow:<label>`: the settings' cursor walked to that row. See [`Session::hud_row`].
     HudRow(String),
     /// `raydown:u,v`, `raymove:u,v`, `rayup:u,v`: the room's own pointer aimed by a ray at `u,v`
@@ -2209,6 +2217,9 @@ fn scripted_steps() -> Vec<Scripted> {
                 ("roomaim", [u, v]) => Scripted::RoomAim(Aimed::View(*u, *v)),
                 ("roomkey", _) if !rest.is_empty() => Scripted::RoomAim(Aimed::Key(rest.to_string())),
                 ("roombubble", [n]) => Scripted::RoomAim(Aimed::Bubble(*n as usize)),
+                ("roombar", _) if !rest.is_empty() => Scripted::RoomAim(Aimed::Bar(rest.to_string())),
+                ("roomrow", [n]) => Scripted::RoomAim(Aimed::WindowRow(*n as usize)),
+                ("roomrclick", []) => Scripted::RoomRClick,
                 ("roomclick", []) => Scripted::RoomClick,
                 ("hudrow", _) if !rest.is_empty() => Scripted::HudRow(rest.trim().to_string()),
                 ("raydown", [u, v]) => Scripted::Ray(*u, *v, Some(true)),
@@ -2347,6 +2358,12 @@ enum Aimed {
     View(f64, f64),
     Key(String),
     Bubble(usize),
+    /// A part of the chosen window's bar, by name: `more` (the `⋯`), `mark`, `mute`, `close`,
+    /// `title` (the middle of the bar), and `oldpin` and `oldmute`, where the pin and the
+    /// speaker were when the bar had four buttons.
+    Bar(String),
+    /// A row of the window's own menu that is open, by its number.
+    WindowRow(usize),
 }
 
 /// What a step of the room's own side works with, lent by [`run`] for the step.
@@ -2384,6 +2401,13 @@ struct Session {
     /// Pictures asked for -- the settings' row, a layout's command -- waiting for their frame,
     /// as every room loop keeps them (`crate::shot`).
     shots: crate::shot::Shots,
+    /// Windows' own menus: what their rows owe the loop (`crate::window_menu`), the window on
+    /// the device's screen -- which this room has only in name, when
+    /// `SPATIAND_SNAPSHOT_SCREEN` says it has one -- and the recording of one window.
+    tools: crate::window_menu::Tools,
+    on_screen: Option<smithay::desktop::Window>,
+    #[cfg(target_os = "linux")]
+    window_recorder: Option<(crate::record::Recorder, crate::window_menu::Canvas, crate::audio::Audio)>,
     started: std::time::Instant,
 }
 
@@ -2403,6 +2427,10 @@ impl Session {
             menu_wheel: 0.0,
             keyboard_for_shell: false,
             shots: crate::shot::Shots::default(),
+            tools: crate::window_menu::Tools::default(),
+            on_screen: None,
+            #[cfg(target_os = "linux")]
+            window_recorder: None,
             started: std::time::Instant::now(),
         }
     }
@@ -2454,6 +2482,7 @@ impl Session {
         let time = self.time_ms();
         SESSION_POINTER.with(|p| p.borrow_mut().menu(room.state, room.shell.menu_is_open(), room.windows, time));
         self.struck.retain(|(_, at)| at.elapsed() < PRESS_SHOWN);
+        self.window_tools(room);
         // A picture owed, and this the turn it is taken on: as every room loop asks of the
         // frame it is about to draw (`crate::shot`). The left eye, where a session's is both.
         if let Some(take) = self.shots.due(room.shell, room.scene.is_dismissing()) {
@@ -2473,6 +2502,89 @@ impl Session {
             }
         }
         Ok(())
+    }
+
+    /// Windows' own menus, as every room loop turns them once a frame: each window's mark lit, a
+    /// recording of one window started, fed and stopped, the window on the screen changed, and
+    /// a picture owed of a window taken once its menu has gone (`crate::window_menu`).
+    fn window_tools(&mut self, room: &mut Room) {
+        self.tools.mark(room.windows, room.shell, self.on_screen.as_ref());
+        #[cfg(target_os = "linux")]
+        {
+            let gone = self.tools.recording.as_ref().is_some_and(|window| !room.windows.iter().any(|w| &w.window == window));
+            let failed = self.window_recorder.as_ref().and_then(|(r, _, _)| r.failed());
+            let asked = self.tools.record.take();
+            if gone || failed.is_some() || asked.is_some() {
+                let was = self.tools.recording.take();
+                if let Some((r, canvas, audio)) = self.window_recorder.take() {
+                    r.stop(&audio);
+                    let _ = room.renderer.with_context(|gl| unsafe { canvas.destroy(gl) });
+                    log::info!("window: the recording of a window stopped{}", failed.map(|why| format!(" by itself: {why}")).unwrap_or_default());
+                }
+                if let Some(quad) = asked.filter(|window| was.as_ref() != Some(window)).and_then(|window| room.windows.iter().find(|w| w.window == window)) {
+                    let size = crate::window_menu::recording_size(quad);
+                    // No sound is placed in this room, so no window has a sink of its own: the
+                    // track is there, and silent -- unless `SPATIAND_SNAPSHOT_WINDOW_SINK` names
+                    // a sink to take for the window's, as a session takes its application's.
+                    let sink = std::env::var("SPATIAND_SNAPSHOT_WINDOW_SINK").ok();
+                    let audio = crate::audio::Audio::new(false, spatiand_audio::Directness::default());
+                    let canvas = room
+                        .renderer
+                        .with_context(|gl| unsafe {
+                            let canvas = crate::window_menu::Canvas::new(gl, size);
+                            gl.BindFramebuffer(ffi::FRAMEBUFFER, 0);
+                            canvas
+                        })
+                        .map_err(|e| e.to_string())
+                        .and_then(|canvas| canvas);
+                    match canvas.and_then(|canvas| crate::record::Recorder::start_window(size, &audio, sink).map(|r| (r, canvas))) {
+                        Ok((r, canvas)) => {
+                            log::info!("window: recording {:?} alone, {}x{}", room.state.title_of(&quad.window), size.0, size.1);
+                            self.tools.recording = Some(quad.window.clone());
+                            self.window_recorder = Some((r, canvas, audio));
+                        }
+                        Err(e) => log::warn!("window: could not start recording a window: {e}"),
+                    }
+                }
+            }
+            if let Some((r, canvas, _)) = self.window_recorder.as_mut() {
+                if let Some(quad) = self.tools.recording.as_ref().and_then(|window| room.windows.iter().find(|w| &w.window == window)) {
+                    let _ = room.renderer.with_context(|gl| unsafe { canvas.draw(gl, room.scene, quad, true) });
+                    r.frame(room.renderer, canvas.fbo);
+                }
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        if self.tools.record.take().is_some() {
+            log::info!("window: a recording of a window is asked for (not made in this room here)");
+        }
+        if let Some(window) = self.tools.screen.take() {
+            self.on_screen = crate::window_menu::screen_after(self.on_screen.take(), window);
+            room.shell.set_on_screen(self.on_screen.is_some());
+            log::info!("window: on the device's screen is {:?}", self.on_screen.as_ref().and_then(|w| room.state.title_of(w)));
+        }
+        if self.on_screen.as_ref().is_some_and(|window| !room.windows.iter().any(|w| &w.window == window)) {
+            self.on_screen = None;
+            room.shell.set_on_screen(false);
+        }
+        self.tools.mark(room.windows, room.shell, self.on_screen.as_ref());
+        if let Some(window) = self.tools.shot_due(room.shell, room.scene.is_dismissing()) {
+            match room.windows.iter().find(|w| w.window == window) {
+                Some(quad) => match crate::window_menu::take_picture(room.renderer, room.scene, quad) {
+                    Ok(()) => crate::shot::shutter(false),
+                    Err(e) => log::warn!("could not save a window's screenshot: {e}"),
+                },
+                None => log::warn!("the window a picture was asked of has gone"),
+            }
+        }
+    }
+
+    /// Open `window`'s own menu, as its `⋯` and a secondary press on its bar do.
+    fn open_window_menu(&mut self, window: &smithay::desktop::Window, room: &mut Room) {
+        log::info!("window: the menu of {:?} is asked for", room.state.title_of(window));
+        if let Some(event) = self.tools.open(room.state, room.shell, window, self.on_screen.as_ref()) {
+            self.said(event, room);
+        }
     }
 
     /// What the shell says, as every room loop takes it: a menu opening is pinned where the head
@@ -2504,6 +2616,19 @@ impl Session {
                     self.said(event, room);
                 }
             }
+            // A row of a window's own menu, or the list's: done, as the loops do them.
+            ShellEvent::Window { id, action } => {
+                log::info!("window: {action:?} is asked of window {id}");
+                self.tools.act(room.state, id, action);
+            }
+            ShellEvent::FocusWindow(id) => {
+                let window = room.state.space.elements().find(|w| room.state.layout.id_of(w) == Some(id)).cloned();
+                if let Some(window) = window {
+                    log::info!("menu: {:?} is brought back and given the keyboard", room.state.title_of(&window));
+                    room.state.show_window(&window);
+                    room.state.focus_window(&window);
+                }
+            }
             ShellEvent::Launch(app) | ShellEvent::LaunchOwn(app) => log::info!("menu: the launcher starts {:?} (not started here)", app.name),
             other => log::info!("menu: the shell asks {other:?} (not done here)"),
         }
@@ -2512,6 +2637,8 @@ impl Session {
     /// The steps that drive the room's own side.
     fn act(&mut self, step: &Scripted, room: &mut Room, at: (f64, f64)) -> Result<(), Box<dyn std::error::Error>> {
         log::info!("step: {step:?}");
+        // The frame's windows are made anew between steps: their marks with them.
+        self.tools.mark(room.windows, room.shell, self.on_screen.as_ref());
         match step {
             Scripted::Control(control) => self.control(*control, room),
             Scripted::Command(command) => self.command(*command, room),
@@ -2525,6 +2652,7 @@ impl Session {
             Scripted::View(path) => self.view(path, room)?,
             Scripted::RoomAim(aimed) => self.aim(aimed, room),
             Scripted::RoomClick => self.point(true, room),
+            Scripted::RoomRClick => self.secondary(room),
             Scripted::HudRow(label) => self.hud_row(label, room),
             Scripted::Wheel(dx, dy) => self.wheel(*dx, *dy, room),
             Scripted::RoomMenu(open) => self.room_menu(*open, at, room),
@@ -2651,6 +2779,57 @@ impl Session {
                     }
                 }
             }
+            Aimed::Bar(part) => match chosen_window(room.state, room.windows) {
+                None => {
+                    log::warn!("roombar: no window");
+                    None
+                }
+                Some(quad) => {
+                    let frame = crate::pointer::Frame::of(quad.pixels, &quad.placement);
+                    let marked = quad.mark.is_some();
+                    let more = frame.more();
+                    // Where the pin and the speaker were, two and three places in from close,
+                    // at a button's spacing. (Where hide was is where the `⋯` is.)
+                    let step = frame.close().u - more.u;
+                    let at = match part.as_str() {
+                        "more" => Some((more.u, more.v)),
+                        "mark" => Some((frame.mark().u, frame.mark().v)),
+                        "mute" => Some((frame.mute(marked).u, frame.mute(marked).v)),
+                        "close" => Some((frame.close().u, frame.close().v)),
+                        "title" => Some((0.5, more.v)),
+                        "oldpin" => Some((more.u - step, more.v)),
+                        "oldmute" => Some((more.u - step * 2.0, more.v)),
+                        _ => None,
+                    };
+                    if at.is_none() {
+                        log::warn!("roombar: no part {part:?}");
+                    }
+                    at.map(|(u, v)| crate::pointer::frame_point(quad.pixels, &quad.placement, u, v))
+                }
+            },
+            Aimed::WindowRow(n) => {
+                let menu = room.shell.window_menu();
+                let quad = room.windows.iter().find(|w| w.id == Some(menu.window())).filter(|_| room.shell.mode() == spatiand_shell::Mode::WindowMenu);
+                let row = quad.and_then(|quad| {
+                    let panel = crate::pointer::Frame::of(quad.pixels, &quad.placement).menu_panel(menu.rows().len(), room.scene.window_menu_widest() as f64);
+                    panel.rows.get(*n).map(|row| crate::pointer::frame_point(quad.pixels, &quad.placement, row.whole.u, row.whole.v))
+                });
+                match quad {
+                    Some(quad) if row.is_some() => {
+                        let panel = crate::pointer::Frame::of(quad.pixels, &quad.placement).menu_panel(menu.rows().len(), room.scene.window_menu_widest() as f64).panel;
+                        log::info!(
+                            "roomrow: the menu spans {:.3} to {:.3} of its window's width, bar and frame included, and {:.3} to {:.3} of its height; its rows are {:?}",
+                            panel.u - panel.half_u,
+                            panel.u + panel.half_u,
+                            panel.v - panel.half_v,
+                            panel.v + panel.half_v,
+                            menu.rows().iter().map(|row| row.label).collect::<Vec<_>>()
+                        );
+                    }
+                    _ => log::warn!("roomrow: no row {n} of a window's menu on show"),
+                }
+                row
+            }
             Aimed::Bubble(n) => {
                 let centre = room.scene.bubble_centre(room.shell, *n);
                 if centre.is_none() {
@@ -2764,15 +2943,61 @@ impl Session {
                 .and_then(|(index, _)| room.windows.get(index))
                 .and_then(|quad| room.state.title_of(&quad.window))
                 .map_or_else(|| "no window".to_string(), |title| format!("{title:?}"));
+            // A press on the bar's `⋯` or its mark is the room's, as in every loop; elsewhere
+            // it is the window's.
+            let quad = aim.hit.and_then(|(index, _)| room.windows.get(index));
+            let bar = match (press, aim.zone, quad) {
+                (true, Some(crate::pointer::Zone::More), Some(quad)) => Some((true, quad.window.clone())),
+                (true, Some(crate::pointer::Zone::Mark), Some(quad)) => {
+                    log::info!("window: the mark of {:?} is pressed, lit for {:?}", room.state.title_of(&quad.window), quad.mark);
+                    self.tools.mark_pressed(room.state, quad);
+                    Some((false, quad.window.clone()))
+                }
+                _ => None,
+            };
             SESSION_POINTER.with(|p| {
                 let p = &mut *p.borrow_mut();
                 p.motion(room.state, &aim, room.windows, time);
-                if press {
+                if press && bar.is_none() {
                     p.button(room.state, crate::pointer::BTN_LEFT, true, time);
                     p.button(room.state, crate::pointer::BTN_LEFT, false, time + 90);
                 }
             });
-            log::info!("{what}: no menu of the room's is open; the ray is on {on}, and the seat's pointer on {}", pointer_is_on(room.state).unwrap_or_else(|| "no window".into()));
+            if let Some((true, window)) = &bar {
+                self.open_window_menu(window, room);
+            }
+            log::info!(
+                "{what}: no menu of the room's is open; the ray is on {on}, its {:?}, and the seat's pointer on {}",
+                aim.zone,
+                pointer_is_on(room.state).unwrap_or_else(|| "no window".into())
+            );
+        }
+    }
+
+    /// `roomrclick`: the secondary button pressed and let go where the room's pointer is aimed.
+    /// On a window's bar it opens that window's own menu (`PointerState::bar_secondary`);
+    /// anywhere else it is the window's, as a right click is.
+    fn secondary(&mut self, room: &mut Room) {
+        let Some(ray) = self.ray() else {
+            log::warn!("roomrclick: the room's pointer has not been aimed");
+            return;
+        };
+        if room.shell.menu_is_open() {
+            log::info!("roomrclick: a menu of the room's has the pointer");
+            return;
+        }
+        let time = self.time_ms();
+        let aim = crate::pointer::aim(ray, room.windows);
+        let on_bar = SESSION_POINTER.with(|p| {
+            let p = &mut *p.borrow_mut();
+            p.motion(room.state, &aim, room.windows, time);
+            p.button(room.state, crate::pointer::BTN_RIGHT, true, time);
+            p.button(room.state, crate::pointer::BTN_RIGHT, false, time + 90);
+            p.bar_secondary.take()
+        });
+        log::info!("roomrclick: the ray is on {:?}; {}", aim.zone, if on_bar.is_some() { "a secondary press on a window's bar" } else { "the press is the window's" });
+        if let Some(window) = on_bar {
+            self.open_window_menu(&window, room);
         }
     }
 
@@ -2904,6 +3129,20 @@ impl Session {
         room.scene.sync_status(room.renderer, room.text, &crate::status::line_with(battery), crate::low_battery::is_low(battery), ppd)?;
         let head = self.head();
         let ray = self.ray().filter(|_| with_pointer);
+        // The bar's marks, and the button under the pointer lit, as a loop lights them.
+        self.tools.mark(room.windows, room.shell, self.on_screen.as_ref());
+        if let Some(aim) = ray.filter(|_| !room.shell.menu_is_open()).map(|ray| crate::pointer::aim(ray, room.windows)) {
+            if let Some(quad) = aim.window().and_then(|index| room.windows.get_mut(index)) {
+                quad.aimed = true;
+                match aim.zone {
+                    Some(crate::pointer::Zone::More) => quad.more_hot = true,
+                    Some(crate::pointer::Zone::Mark) => quad.mark_hot = true,
+                    Some(crate::pointer::Zone::Close) => quad.close_hot = true,
+                    Some(crate::pointer::Zone::Mute) => quad.mute_hot = true,
+                    _ => {}
+                }
+            }
+        }
         // Where the pointer lands, as the loops draw it: on the menu or the keyboard while a menu
         // has it, else on a window.
         let hit = ray.and_then(|ray| {
@@ -3567,6 +3806,7 @@ fn act_scripted(state: &mut Spatiand, windows: &[crate::scene::WindowQuad], step
         | Scripted::View(_)
         | Scripted::RoomAim(_)
         | Scripted::RoomClick
+        | Scripted::RoomRClick
         | Scripted::HudRow(_) => {}
         // Done frame by frame by the steps' loop, after the pointer is put there.
         Scripted::Thumbs(..) => pointer_event(state, windows, *at, None),

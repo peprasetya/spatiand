@@ -71,6 +71,7 @@ mod scene;
 mod screen_sleep;
 mod shot;
 mod shutdown;
+mod window_menu;
 mod startup;
 mod sidecar;
 mod spatikey;

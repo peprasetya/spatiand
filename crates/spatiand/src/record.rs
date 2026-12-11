@@ -135,6 +135,21 @@ pub struct Recorder {
 impl Recorder {
     /// Start recording the `size` frame and the sound.
     pub fn start(size: (u32, u32), audio: &crate::audio::Audio) -> Result<Recorder, String> {
+        Self::start_as(size, audio, None)
+    }
+
+    /// **Start recording one window alone** (`crate::window_menu`), `size` being its picture's:
+    /// the same encoder and the same kind of file, named `spatiand-window-<stamp>.mkv` beside
+    /// the room's, with one sound track -- the window's own, taken from the monitor of the sink
+    /// its application plays into (`sink`), which is its sound as the application sent it,
+    /// before it is placed in the room and before its volume on the bar. A window with no sink
+    /// of its own (spatial sound off, or an application that shares another's) has that track
+    /// silent: what the room as a whole sounded like is the room's recording's to keep.
+    pub fn start_window(size: (u32, u32), audio: &crate::audio::Audio, sink: Option<String>) -> Result<Recorder, String> {
+        Self::start_as(size, audio, Some(sink))
+    }
+
+    fn start_as(size: (u32, u32), audio: &crate::audio::Audio, window: Option<Option<String>>) -> Result<Recorder, String> {
         let node =
             std::env::var("SPATIAND_RENDER_NODE").unwrap_or_else(|_| "/dev/dri/renderD128".into());
         let settings = VideoSettings {
@@ -171,13 +186,30 @@ impl Recorder {
 
         let dir = directory();
         std::fs::create_dir_all(&dir).map_err(|e| format!("could not make {}: {e}", dir.display()))?;
-        let path = dir.join(format!("spatiand-{}.mkv", stamp()));
+        let path = dir.join(format!("spatiand-{}{}.mkv", if window.is_some() { "window-" } else { "" }, stamp()));
 
         let rate = crate::audio::RATE;
         let ring = |channels: usize| Arc::new(Ring::new(rate as usize * RING_SECONDS * channels));
         let mut captures = Vec::new();
         let mut sources = Vec::new();
 
+        if let Some(sink) = &window {
+            let own = ring(2);
+            match sink
+                .as_deref()
+                .ok_or_else(|| "it has no sink of its own".to_string())
+                .and_then(|sink| capture(sink, true, 2, Arc::clone(&own)))
+            {
+                Ok(child) => captures.push(child),
+                Err(e) => log::warn!("recording: the window's sound track will be silent ({e})"),
+            }
+            sources.push(Source {
+                title: "This window's sound (stereo, as its application sent it)",
+                layout: "stereo".into(),
+                channels: 2,
+                ring: own,
+            });
+        } else {
         // What you heard: the output device's own input, which is every placed window and
         // everything that went to the output straight. Captured from the default sink's monitor.
         let heard = ring(2);
@@ -216,6 +248,7 @@ impl Recorder {
             channels: mic_channels,
             ring: mic,
         });
+        }
 
         let tracks: Vec<AudioTrack> = sources
             .iter()

@@ -26,6 +26,7 @@ pub mod emoji_table;
 pub mod keyboard;
 pub mod launcher;
 pub mod switcher;
+pub mod window_menu;
 
 pub use ai::{Ai, AiAction, AiRow, AiView, Offered};
 pub use bluetooth::{Bluetooth, BluetoothAction, BluetoothView, DeviceRow};
@@ -40,6 +41,7 @@ pub use hud::{DesktopPanels, Hud, HudAction, HudItem};
 pub use keyboard::{Key, Keyboard};
 pub use launcher::{AppEntry, BubblePlacement, HostTab, Launch, Launcher, Level, RemoteEntry};
 pub use switcher::{Switcher, WindowEntry};
+pub use window_menu::{WindowAction, WindowMenu, WindowRow, WindowState};
 
 /// What the wearer meant, independent of which button they pressed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +106,9 @@ pub enum Mode {
     /// An application's own menu, as a list: opened from a window's title bar, for a window
     /// whose menus are somewhere the wearer cannot see.
     AppMenu,
+    /// A window's own menu -- pin, hide, a picture, a recording, the device's screen -- opened
+    /// from the `⋯` on its bar and drawn under it. See [`window_menu`].
+    WindowMenu,
 }
 
 /// A menu control, passed through to the controller layout editor.
@@ -157,6 +162,9 @@ pub enum ShellEvent {
     ForgetHost(String),
     /// Something to do to a Bluetooth device or the adapter. Never [`BluetoothAction::None`].
     Bluetooth(BluetoothAction),
+    /// A row of a window's own menu chosen, or the mark on its bar pressed: do this to that
+    /// window (the compositor's id for it).
+    Window { id: usize, action: WindowAction },
     /// An AI setting the wearer changed, for the compositor to keep; it hands the card the
     /// settings again once it has ([`Shell::set_ai`]).
     Ai(AiAction),
@@ -189,6 +197,7 @@ pub struct Shell {
     ai: Ai,
     app_menu: Hud,
     app_menu_title: String,
+    window_menu: WindowMenu,
     launcher: Launcher,
     environments: EnvironmentPicker,
     files: FileBrowser,
@@ -210,6 +219,7 @@ impl Shell {
             ai: Ai::default(),
             app_menu: Hud::app_menu(),
             app_menu_title: String::new(),
+            window_menu: WindowMenu::default(),
             launcher: Launcher::new(apps),
             environments: EnvironmentPicker::default(),
             files: FileBrowser::default(),
@@ -316,6 +326,24 @@ impl Shell {
         if self.mode == Mode::AppMenu {
             self.mode = Mode::World;
         }
+    }
+
+    /// A window's own menu, as it stands.
+    pub fn window_menu(&self) -> &WindowMenu {
+        &self.window_menu
+    }
+
+    /// **Open `window`'s own menu**, in place of whatever is open: the rows for the state the
+    /// window is in now. What the shell says of it is the caller's to hear, as any event.
+    pub fn open_window_menu(&mut self, window: usize, state: WindowState) -> Option<ShellEvent> {
+        self.window_menu.open(window, state);
+        self.enter(Mode::WindowMenu)
+    }
+
+    /// Whether the device has a screen of its own a window can be shown on: the settings then
+    /// have the row for it, and a window's menu has one too.
+    pub fn screen_offered(&self) -> bool {
+        self.hud.items().iter().any(|item| item.action == HudAction::ShowOnScreen)
     }
 
     /// Offer the sound devices' list in the settings; see [`Hud::offer_audio`].
@@ -538,6 +566,7 @@ impl Shell {
             Mode::Ai => self.ai.select(index),
             Mode::Audio => self.audio.select(index),
             Mode::AppMenu => self.app_menu.select(index),
+            Mode::WindowMenu => self.window_menu.select(index),
             Mode::Controller | Mode::World => false,
         }
     }
@@ -559,6 +588,7 @@ impl Shell {
             Mode::Ai => self.ai.cursor(),
             Mode::Audio => self.audio.cursor(),
             Mode::AppMenu => self.app_menu.cursor(),
+            Mode::WindowMenu => self.window_menu.cursor(),
             Mode::Controller | Mode::World => return None,
         })
     }
@@ -679,6 +709,7 @@ impl Shell {
                     Mode::Ai => self.ai.step(direction),
                     Mode::Audio => self.audio.step(direction),
                     Mode::AppMenu => self.app_menu.step(direction),
+                    Mode::WindowMenu => self.window_menu.step(direction),
                     Mode::Controller => false,
                     // In the world the D-pad will move focus between windows; until windows
                     // are drawn there is nothing to move between.
@@ -740,6 +771,12 @@ impl Shell {
                 Mode::Audio => Some(ShellEvent::Hud(self.audio.activate())),
                 // Stays up: a row may open another level, and the compositor closes it otherwise.
                 Mode::AppMenu => Some(ShellEvent::Hud(self.app_menu.activate())),
+                // The row is done to the window and the menu goes, as the settings' card does.
+                Mode::WindowMenu => {
+                    let (id, action) = self.window_menu.activate()?;
+                    self.mode = Mode::World;
+                    Some(ShellEvent::Window { id, action })
+                }
                 Mode::Environment => match self.environments.activate() {
                     EnvironmentAction::Choose(choice) => {
                         self.mode = Mode::World;
@@ -810,6 +847,41 @@ mod tests {
             WindowEntry { id: 3, title: "a".into(), current: true, hidden: false, pinned: false, room: false, ..Default::default() },
             WindowEntry { id: 7, title: "b".into(), current: false, hidden, pinned: false, room: false, ..Default::default() },
         ]
+    }
+
+    #[test]
+    fn a_windows_own_menu_is_walked_chosen_and_left_as_every_menu_is() {
+        let mut s = Shell::new(vec![], DesktopPanels::ALL, true);
+        // Opened for a window, the cursor on its first row; said as any menu opening is.
+        assert_eq!(s.open_window_menu(7, WindowState::default()), Some(ShellEvent::ModeChanged(Mode::WindowMenu)));
+        assert!(s.menu_is_open());
+        assert_eq!(s.menu_cursor(), Some(0));
+        // The D-pad walks it, the pointer puts the cursor on a row, A does the row to that
+        // window and the menu has gone.
+        s.handle(Intent::Navigate(Direction::Down));
+        assert_eq!(s.menu_cursor(), Some(1));
+        assert!(s.point(3));
+        assert_eq!(s.handle(Intent::Accept), Some(ShellEvent::Window { id: 7, action: WindowAction::Record }));
+        assert_eq!(s.mode(), Mode::World);
+        // B leaves it and does nothing to the window; so does being put away for a picture.
+        s.open_window_menu(7, WindowState { pinned: true, ..Default::default() });
+        assert_eq!(s.window_menu().rows()[0].label, "Unpin");
+        assert_eq!(s.handle(Intent::Back), Some(ShellEvent::ModeChanged(Mode::World)));
+        s.open_window_menu(7, WindowState::default());
+        assert_eq!(s.put_away(), Some(ShellEvent::ModeChanged(Mode::World)));
+        // The settings' button from inside it opens the settings, as from any menu.
+        s.open_window_menu(7, WindowState::default());
+        assert_eq!(s.handle(Intent::ToggleHud), Some(ShellEvent::ModeChanged(Mode::Hud)));
+    }
+
+    #[test]
+    fn a_windows_menu_offers_the_screen_only_where_the_settings_do() {
+        let mut s = Shell::new(vec![], DesktopPanels::ALL, true);
+        assert!(!s.screen_offered());
+        s.offer_screen();
+        assert!(s.screen_offered());
+        s.withdraw_screen();
+        assert!(!s.screen_offered());
     }
 
     #[test]

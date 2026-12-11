@@ -154,6 +154,9 @@ struct Shared {
     /// Where what is played goes as well, while a video is being recorded: "what you heard".
     /// Written only by AAudio's callback.
     heard: Mutex<Option<Arc<Ring>>>,
+    /// Where one window's sound goes as well, as it is heard from where the window is, while
+    /// that window alone is being recorded. Written only by the callback.
+    one: Mutex<Option<(Slot, Arc<Ring>)>>,
     /// Where the 7.1.4 surround mix goes while a recording wants it. Written only by the callback.
     surround: Mutex<Option<Arc<Ring>>>,
     head: Mutex<Head>,
@@ -175,6 +178,7 @@ fn shared() -> &'static Shared {
         cues: Ring::new(QUEUE_FRAMES * 2),
         cues_unrecorded: Ring::new(QUEUE_FRAMES * 2),
         heard: Mutex::new(None),
+        one: Mutex::new(None),
         surround: Mutex::new(None),
         head: Mutex::new(Head::Measured),
         directness: Mutex::new(Directness::default()),
@@ -284,6 +288,14 @@ pub fn record_heard(into: Option<Arc<Ring>>) {
     *shared().heard.lock().unwrap() = into;
 }
 
+/// Copy what one window's slot plays -- stereo at the engine's rate, placed where the window
+/// is, before anything else is mixed with it -- into the ring from now on, or stop: the sound of
+/// a recording of that window alone. Silence, which the recorder writes, while the slot plays
+/// nothing or has gone.
+pub fn record_slot(into: Option<(Slot, Arc<Ring>)>) {
+    *shared().one.lock().unwrap() = into;
+}
+
 /// A short sound of the session's own, mono 16-bit at the engine's rate, played at once and
 /// unplaced. From one thread only: the render loop's.
 ///
@@ -351,11 +363,16 @@ fn mix(out: &mut [f32]) {
     for (o, s) in out.iter_mut().zip(&scratch) {
         *o += *s;
     }
+    let one = shared.one.try_lock().ok().and_then(|one| one.clone());
     if let Ok(slots) = shared.slots.try_lock() {
-        for state in slots.values() {
+        for (slot, state) in slots.iter() {
             let companion = surround.is_some().then(|| Companion { ring: &state.bed, out: &mut bed_scratch });
             let cushion = if state.local.load(Ordering::Relaxed) { LOCAL_CUSHION_MS } else { CUSHION_MS };
             read_cushioned(&state.queue, &state.primed, &mut scratch, rate, cushion, companion);
+            // The one window being recorded by itself: its sound alone, as it is heard.
+            if let Some((_, ring)) = one.as_ref().filter(|(wanted, _)| wanted == slot) {
+                ring.write(&scratch);
+            }
             for (o, s) in out.iter_mut().zip(&scratch) {
                 *o += *s;
             }

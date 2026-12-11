@@ -65,8 +65,16 @@ one set of rules for their look and words, [docs/look-and-feel.md](docs/look-and
 these changes, those of 2026-11-17 and 11-18, were checked by tests and in headless rooms only;
 [docs/state.md](docs/state.md) says what was and was not run on hardware.
 
-**Picture in picture.** Any window can be pinned to the glass with the pin on its
-title bar, or from the window list (left pins, right lets go): it then stays in
+**A window's own menu.** A window's title bar has its sound, one `⋯` and close. The `⋯`, or a
+secondary press anywhere on the bar, opens the window's menu under it: Pin to the glass, Hide,
+Screenshot, Record and, where the device has a screen of its own, Show on screen. A screenshot or
+a recording taken there is of that window alone, flat, at the size its application drew it
+(`spatiand-window-…` beside the room's own); the settings' are of the room as the glasses show
+it. While a window is pinned, on the screen or being recorded a small lit mark sits beside its
+`⋯`, and pressing the mark ends that.
+
+**Picture in picture.** Any window can be pinned to the glass from its menu (the `⋯` on its
+title bar), or from the window list (left pins, right lets go): it then stays in
 one corner of your view, tilting with your head, with a hairline frame and its
 buttons showing only while you point at it. Its sound goes with it, whole 7.1.4
 bed included. The corner and one of two sizes are set in the settings and

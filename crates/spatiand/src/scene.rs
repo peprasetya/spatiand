@@ -167,10 +167,18 @@ pub struct WindowQuad {
     pub icon: Option<TitleTexture>,
     /// True while a pointer is over the close button, which is the only thing that colours it.
     pub close_hot: bool,
-    /// True while a pointer is over the hide button.
-    pub hide_hot: bool,
-    /// True while a pointer is over the pin button.
-    pub pin_hot: bool,
+    /// The layout's id for the window: what the shell's lists and a window's own menu name it by.
+    pub id: Option<usize>,
+    /// True while a pointer is over the `⋯`, the window's own menu button.
+    pub more_hot: bool,
+    /// The mark beside `⋯`: what state of the window's it is lit for and a press on it ends
+    /// (recording, on the screen, pinned), or none. Set by the room's loop once a frame
+    /// (`crate::window_menu::mark_windows`); the pin is already known here.
+    pub mark: Option<spatiand_shell::WindowAction>,
+    /// True while a pointer is over the mark.
+    pub mark_hot: bool,
+    /// The window's own menu is open: its button stays lit.
+    pub more_open: bool,
     /// True while a pointer is anywhere over this window. A pinned window has no bar to keep
     /// its buttons on, so it shows them only then: the picture is the point.
     pub aimed: bool,
@@ -454,6 +462,15 @@ pub struct Scene {
     hide_glyph: u32,
     /// The small picture in a bigger one, on a window's pin button.
     pin_glyph: u32,
+    /// A camera, a recording's dot and a screen: rows of a window's own menu, and its mark.
+    camera_glyph: u32,
+    record_glyph: u32,
+    screen_glyph: u32,
+    /// The words of a window's own menu, made the first time one is wanted.
+    window_labels: Vec<(&'static str, Texture)>,
+    /// The window's own menu on show, or the one last shown while it leaves: the window, its
+    /// rows and the cursor. From the shell, once a frame (`Self::sync_apps`).
+    window_menu: Option<(usize, Vec<spatiand_shell::WindowRow>, usize)>,
     /// The speaker on a window's mute button, sounding and silenced.
     speaker_glyph: u32,
     speaker_off_glyph: u32,
@@ -797,6 +814,9 @@ impl Scene {
             close_glyph,
             hide_glyph,
             pin_glyph,
+            camera_glyph,
+            record_glyph,
+            screen_glyph,
             speaker_glyph,
             speaker_off_glyph,
             glass,
@@ -830,6 +850,18 @@ impl Scene {
                     },
                     {
                         let g = pin_glyph_image(64);
+                        upload_raw(gl, 64, 64, &g, false)
+                    },
+                    {
+                        let g = camera_glyph_image(64);
+                        upload_raw(gl, 64, 64, &g, false)
+                    },
+                    {
+                        let g = record_glyph_image(64);
+                        upload_raw(gl, 64, 64, &g, false)
+                    },
+                    {
+                        let g = screen_glyph_image(64);
                         upload_raw(gl, 64, 64, &g, false)
                     },
                     {
@@ -874,6 +906,11 @@ impl Scene {
             close_glyph,
             hide_glyph,
             pin_glyph,
+            camera_glyph,
+            record_glyph,
+            screen_glyph,
+            window_labels: Vec::new(),
+            window_menu: None,
             speaker_glyph,
             speaker_off_glyph,
             glass,
@@ -1156,6 +1193,28 @@ impl Scene {
         // Once a frame, in every room loop, with the shell as it now is: the one place that
         // cannot miss a menu that closed without a word (`MenuAnchor::follow`).
         self.anchor.follow(shell.mode());
+        // A window's own menu: which window, its rows and the cursor, kept while it leaves; and
+        // its words, made once.
+        if shell.mode() == Mode::WindowMenu {
+            let menu = shell.window_menu();
+            self.window_menu = Some((menu.window(), menu.rows().to_vec(), menu.cursor()));
+            if self.window_labels.is_empty() {
+                let images: Vec<(&'static str, TextImage)> = WINDOW_MENU_WORDS
+                    .iter()
+                    .map(|&words| (words, text.render(words, 44.0, 4096, [255u8; 4])))
+                    .collect();
+                self.window_labels = renderer
+                    .with_context(|gl| unsafe {
+                        images
+                            .iter()
+                            .map(|(words, image)| (*words, Texture { id: upload_rgba(gl, image), aspect: image.width as f32 / image.height.max(1) as f32 }))
+                            .collect()
+                    })
+                    .map_err(|e| format!("no GL context: {e}"))?;
+            }
+        } else if !self.is_dismissing() {
+            self.window_menu = None;
+        }
         // And with whether the on-screen keyboard is up (`keys`): the launcher's rows are then
         // over it (`MenuAnchor::keys`).
         self.anchor.keys(shell, keys);
@@ -2745,9 +2804,11 @@ impl Scene {
                 let icon_box = if window.has_menu { frame.icon_beside_menu() } else { frame.icon() };
                 let left_edge = (icon_box.u + icon_box.half_u) as f32;
                 let outer = if window.sound.is_some() {
-                    frame.mute()
+                    frame.mute(window.mark.is_some())
+                } else if window.mark.is_some() {
+                    frame.mark()
                 } else {
-                    frame.pin()
+                    frame.more()
                 };
                 let right_edge = (outer.u - outer.half_u) as f32;
                 // A little air either side, so the text does not touch the furniture.
@@ -2901,57 +2962,15 @@ impl Scene {
                 (0.0, 1.0),
             );
 
-            // The hide button, beside close. A dash on a disc, like the others; it puts the
-            // window away rather than ending it, so it is not red under the pointer -- the one
-            // colour on the bar that means "this destroys something" is close's.
+            // The `⋯`, beside close: the window's own menu, where pin and hide went and a
+            // picture, a recording and the device's screen are. Three dots on a disc; lit under
+            // the pointer and for as long as its menu is open. Not red: the one colour on the
+            // bar that means "this destroys something" is close's.
             {
-                let hide = frame.hide();
-                let hot = window.hide_hot;
+                let more = frame.more();
+                let hot = window.more_hot || window.more_open;
                 let disc = if hot {
                     [0.86, 0.94, 1.0, 0.60]
-                } else if window.focused {
-                    [0.86, 0.92, 1.0, 0.28]
-                } else {
-                    [0.80, 0.86, 1.0, 0.15]
-                };
-                let disc = if frame.overlay && !hot {
-                    [0.04, 0.06, 0.09, 0.62]
-                } else {
-                    disc
-                };
-                self.rounded.draw(
-                    gl,
-                    &(eye.view_projection() * furniture(hide)),
-                    dim(disc),
-                    (disc_px, disc_px),
-                    disc_px * 0.5,
-                );
-                let mut dash = hide;
-                dash.half_u *= 0.46;
-                dash.half_v *= 0.46;
-                self.quads.draw(
-                    gl,
-                    self.hide_glyph,
-                    &(eye.view_projection() * furniture(dash)),
-                    dim(if hot {
-                        [1.0, 1.0, 1.0, 1.0]
-                    } else {
-                        [0.92, 0.95, 1.0, if window.focused { 0.90 } else { 0.55 }]
-                    }),
-                    (0.0, 1.0),
-                );
-            }
-
-            // The pin, beside hide. A small picture inside a larger one; lit while the window
-            // is pinned, so the one control says both what it does and what state it is in.
-            {
-                let pin = frame.pin();
-                let hot = window.pin_hot;
-                let pinned = window.placement.pip;
-                let disc = if hot {
-                    [0.86, 0.94, 1.0, 0.60]
-                } else if pinned {
-                    [0.45, 0.68, 1.0, 0.80]
                 } else if frame.overlay {
                     [0.04, 0.06, 0.09, 0.62]
                 } else if window.focused {
@@ -2961,23 +2980,54 @@ impl Scene {
                 };
                 self.rounded.draw(
                     gl,
-                    &(eye.view_projection() * furniture(pin)),
+                    &(eye.view_projection() * furniture(more)),
                     dim(disc),
                     (disc_px, disc_px),
                     disc_px * 0.5,
                 );
-                let mut icon = pin;
-                icon.half_u *= 0.52;
-                icon.half_v *= 0.52;
+                for along in [-1.0f64, 0.0, 1.0] {
+                    let mut dot = more;
+                    dot.half_u = more.half_u * 0.13;
+                    dot.half_v = more.half_v * 0.13;
+                    dot.u = more.u + more.half_u * 0.40 * along;
+                    let px = disc_px * 0.13;
+                    self.rounded.draw(
+                        gl,
+                        &(eye.view_projection() * furniture(dot)),
+                        dim(if hot {
+                            [1.0, 1.0, 1.0, 1.0]
+                        } else {
+                            [0.92, 0.95, 1.0, if window.focused { 0.90 } else { 0.55 }]
+                        }),
+                        (px, px),
+                        px * 0.5,
+                    );
+                }
+            }
+
+            // The mark, beside `⋯`: there only while the window is in a state its menu put it
+            // in, lit in that state's colour with its sign, and pressed, it ends it. Smaller
+            // than a button, so the bar still reads as sound, menu, close.
+            if let Some(state) = window.mark {
+                let mark = frame.mark();
+                let recording = state == spatiand_shell::WindowAction::Record;
+                let lit = if recording { [0.98, 0.36, 0.33] } else { [0.45, 0.68, 1.0] };
+                let px = disc_px * 0.62;
+                self.rounded.draw(
+                    gl,
+                    &(eye.view_projection() * furniture(mark)),
+                    dim([lit[0], lit[1], lit[2], if window.mark_hot { 1.0 } else { 0.86 }]),
+                    (px, px),
+                    px * 0.5,
+                );
+                let mut sign = mark;
+                sign.half_u *= 0.62;
+                sign.half_v *= 0.62;
                 self.quads.draw(
                     gl,
-                    self.pin_glyph,
-                    &(eye.view_projection() * furniture(icon)),
-                    dim(if hot || pinned {
-                        [1.0, 1.0, 1.0, 1.0]
-                    } else {
-                        [0.92, 0.95, 1.0, if window.focused { 0.90 } else { 0.55 }]
-                    }),
+                    self.window_glyph(state),
+                    &(eye.view_projection() * furniture(sign)),
+                    dim([1.0, 1.0, 1.0, 1.0]),
                     (0.0, 1.0),
                 );
             }
@@ -2986,7 +3036,7 @@ impl Scene {
             // editor is a control that does nothing, and there would be one on every window
             // in the room -- so the bar stays as bare as the window's behaviour allows.
             if let Some(sound) = window.sound {
-                let mute = frame.mute();
+                let mute = frame.mute(window.mark.is_some());
                 let hot = window.mute_hot;
                 // Lit by how loud it currently is, so a glance across the room says which
                 // window the sound is coming from without reading anything.
@@ -3203,6 +3253,151 @@ impl Scene {
                 }
                 self.quads.seams(gl, false, false);
             }
+
+            // The window's own menu, on the window's plane under its `⋯` and in front of
+            // everything of the window's: dark glass, a row for each thing, the row under the
+            // cursor lit. Placed by `Frame::menu_panel`, which is what a press is tested
+            // against (`Self::window_menu_target`).
+            if let Some((_, rows, cursor)) = self.window_menu.as_ref().filter(|(id, _, _)| window.id == Some(*id)) {
+                let shown = self.appear_progress(0).clamp(0.0, 1.0);
+                let menu = frame.menu_panel(rows.len(), self.window_menu_widest() as f64);
+                let lift = POPUP_LIFT_M * (window.popups.len() as f32 + 2.0);
+                let raised = |b: crate::pointer::Box2, lift: f32| {
+                    let (at, turned) = bent(-((b.u as f32 - 0.5) * quad.0), chrome_z + (0.5 - b.v as f32) * quad.1, lift);
+                    self.panel_model(at, turned, b.half_u as f32 * 2.0 * quad.0, b.half_v as f32 * 2.0 * quad.1)
+                };
+                let faded = |mut tint: [f32; 4]| {
+                    tint[3] *= shown;
+                    tint
+                };
+                // In the rounded pipeline's own pixels: a row's height is 64 of them.
+                let px = |b: crate::pointer::Box2| {
+                    let per = 64.0 / (menu.rows[0].whole.half_v as f32 * 2.0 * quad.1).max(1e-6);
+                    (b.half_u as f32 * 2.0 * quad.0 * per, b.half_v as f32 * 2.0 * quad.1 * per)
+                };
+                if !menu.rows.is_empty() {
+                    self.rounded.draw(gl, &(eye.view_projection() * raised(menu.panel, lift)), faded([0.05, 0.07, 0.11, 0.94]), px(menu.panel), 16.0);
+                    for (n, (row, at)) in rows.iter().zip(&menu.rows).enumerate() {
+                        let chosen = n == *cursor;
+                        if chosen {
+                            self.rounded.draw(gl, &(eye.view_projection() * raised(at.whole, lift * 1.2)), faded([0.45, 0.68, 1.0, 0.42]), px(at.whole), 12.0);
+                        }
+                        let ink = if chosen { [1.0, 1.0, 1.0, 1.0] } else { [0.90, 0.93, 1.0, 0.92] };
+                        // A state that is on is said by its icon too: lit as the mark is.
+                        let sign = if row.on && row.action == spatiand_shell::WindowAction::Record {
+                            [1.0, 0.45, 0.42, 1.0]
+                        } else if row.on {
+                            [0.62, 0.80, 1.0, 1.0]
+                        } else {
+                            ink
+                        };
+                        self.quads.draw(gl, self.window_glyph(row.action), &(eye.view_projection() * raised(at.icon, lift * 1.4)), faded(sign), (0.0, 1.0));
+                        if let Some((_, label)) = self.window_labels.iter().find(|(words, _)| *words == row.label) {
+                            // Its own width, from the left of the place the words have.
+                            let mut words = at.label;
+                            let width = at.label.half_v * 2.0 * frame.height() * label.aspect as f64 / frame.width();
+                            words.u = at.label.u - at.label.half_u + width * 0.5;
+                            words.half_u = width * 0.5;
+                            self.quads.draw(gl, label.id, &(eye.view_projection() * raised(words, lift * 1.4)), faded(ink), (0.0, 1.0));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// **One window, and nothing else, flat**: its surface with its menus and subsurfaces over
+    /// it, as large as fits a `size` picture in the window's own shape and in the middle of it,
+    /// black beside. No bar, no frame, no pointer, no room; a surface with a picture for each
+    /// eye as its left eye's. What a window's own picture and a recording of it are made of
+    /// (`crate::window_menu`). `top_first` lays the picture's top row in the framebuffer's
+    /// first row, as the room's own frame is held on Linux, and not as GL has it.
+    ///
+    /// # Safety
+    /// Context current, and the framebuffer to draw into bound; the viewport is set to `size`.
+    pub unsafe fn draw_window_alone(&self, gl: &ffi::Gles2, window: &WindowQuad, size: (u32, u32), top_first: bool) {
+        let (tw, th) = (size.0.max(1) as f32, size.1.max(1) as f32);
+        gl.Viewport(0, 0, size.0 as i32, size.1 as i32);
+        gl.Disable(ffi::SCISSOR_TEST);
+        gl.ClearColor(0.0, 0.0, 0.0, 1.0);
+        gl.Clear(ffi::COLOR_BUFFER_BIT);
+        let own = window_picture_size(window);
+        let aspect = own.0 as f32 / own.1.max(1) as f32;
+        let (w, h) = if tw / th > aspect { (th * aspect, th) } else { (tw, tw / aspect) };
+        let (x, y) = ((tw - w) * 0.5, (th - h) * 0.5);
+        // A rectangle of the picture, in its pixels from its top left, as a model for the unit
+        // quad: whose top edge is the texture's first row.
+        let place = |rx: f32, ry: f32, rw: f32, rh: f32| {
+            let (cx, cy) = ((rx + rw * 0.5) / tw * 2.0 - 1.0, (ry + rh * 0.5) / th * 2.0 - 1.0);
+            let (cy, sy) = if top_first { (cy, -2.0 * rh / th) } else { (-cy, 2.0 * rh / th) };
+            Mat4::from_translation(Vec3::new(cx, cy, 0.0)) * Mat4::from_scale(Vec3::new(2.0 * rw / tw, sy, 1.0))
+        };
+        let sampled = |texture: u32| {
+            gl.ActiveTexture(ffi::TEXTURE0);
+            gl.BindTexture(ffi::TEXTURE_2D, texture);
+            gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MIN_FILTER, ffi::LINEAR as i32);
+            gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MAG_FILTER, ffi::LINEAR as i32);
+            gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE as i32);
+            gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE as i32);
+        };
+        self.quads.seams(gl, false, false);
+        sampled(window.texture);
+        self.quads.draw_opaque_rect(gl, window.texture, &place(x, y, w, h), [1.0, 1.0, 1.0, 1.0], window.xr.eye_rect_within(window.crop, true));
+        // Its menus where they are over it; what hangs past the window's edge is not the
+        // window's picture. The scissor's rows count from the framebuffer's first.
+        gl.Enable(ffi::SCISSOR_TEST);
+        let rows_from = if top_first { y } else { th - y - h };
+        gl.Scissor(x.round() as i32, rows_from.round() as i32, w.round() as i32, h.round() as i32);
+        let per = (w / window.pixels.0.max(1) as f32, h / window.pixels.1.max(1) as f32);
+        for popup in &window.popups {
+            sampled(popup.texture);
+            let draw = if popup.opaque { QuadPipeline::draw_opaque_rect } else { QuadPipeline::draw_rect };
+            draw(
+                &self.quads,
+                gl,
+                popup.texture,
+                &place(x + popup.offset.0 as f32 * per.0, y + popup.offset.1 as f32 * per.1, popup.pixels.0 as f32 * per.0, popup.pixels.1 as f32 * per.1),
+                [1.0, 1.0, 1.0, 1.0],
+                popup.crop,
+            );
+        }
+        gl.Disable(ffi::SCISSOR_TEST);
+    }
+
+    /// The sign for a thing a window's own menu does: on its row, and on the bar's mark.
+    fn window_glyph(&self, action: spatiand_shell::WindowAction) -> u32 {
+        use spatiand_shell::WindowAction;
+        match action {
+            WindowAction::Pin => self.pin_glyph,
+            WindowAction::Hide => self.hide_glyph,
+            WindowAction::Screenshot => self.camera_glyph,
+            WindowAction::Record => self.record_glyph,
+            WindowAction::OnScreen => self.screen_glyph,
+        }
+    }
+
+    /// The widest of the menu's words, as its width over its height: what the panel is as wide
+    /// as, whichever rows it has now, so it does not change width as a row changes its word.
+    pub fn window_menu_widest(&self) -> f32 {
+        self.window_labels.iter().map(|(_, label)| label.aspect).fold(0.0, f32::max).max(1.0)
+    }
+
+    /// What a ray is on while a window's own menu is open: a row of it, or -- anywhere else --
+    /// the way out, as a press elsewhere puts the menu away. With where the pointer is drawn:
+    /// on the menu's window's plane over the menu, else on whatever window the ray is on.
+    fn window_menu_target(&self, shell: &Shell, windows: &[WindowQuad], ray: &Ray) -> (MenuTarget, Option<Hit>) {
+        let menu = shell.window_menu();
+        let elsewhere = || (MenuTarget::Back, crate::pointer::aim(*ray, windows).reach());
+        let Some(window) = windows.iter().find(|w| w.id == Some(menu.window())) else {
+            return elsewhere();
+        };
+        let frame = crate::pointer::Frame::of(window.pixels, &window.placement);
+        let panel = frame.menu_panel(menu.rows().len(), self.window_menu_widest() as f64);
+        match crate::pointer::window_menu_at(ray, window.pixels, &window.placement, menu.rows().len(), self.window_menu_widest() as f64) {
+            (Some(row), hit) => (MenuTarget::Row(row), hit),
+            // On the panel between two rows: nothing to choose, and not a press elsewhere.
+            (None, Some(hit)) if panel.panel.contains(hit.u, hit.v) => (MenuTarget::Row(menu.cursor()), Some(hit)),
+            _ => elsewhere(),
         }
     }
 
@@ -3237,6 +3432,8 @@ impl Scene {
             | Mode::Ai => {
                 self.draw_card(gl, eye, fov)
             }
+            // On its window's plane, drawn with the window: `Self::draw_windows`.
+            Mode::WindowMenu => {}
             Mode::Controller => {
                 self.draw_card(gl, eye, fov);
                 self.draw_diagram(gl, eye, fov);
@@ -3262,6 +3459,8 @@ impl Scene {
             ),
             // The layout editor keeps its own cursor, which the shell does not point at yet.
             Mode::World | Mode::Controller => None,
+            // On its window, which this is not given: `Self::menu_pointed` answers for it.
+            Mode::WindowMenu => None,
             _ => self.card_target(ray, fov).map(|(t, hit)| (t, Some(hit))),
         }
     }
@@ -3341,6 +3540,9 @@ impl Scene {
         fov: (f64, f64),
         ray: &Ray,
     ) -> MenuPointed {
+        if shell.mode() == Mode::WindowMenu {
+            return MenuPointed { on_keys: None, target: Some(self.window_menu_target(shell, windows, ray)) };
+        }
         let keys = crate::input_map::keyboard_takes_pointer(shell, keyboard).then(|| self.keyboard_quad(windows, orientation, fov, keyboard.scale));
         pointed(self.menu_target(shell, ray, fov), keys.as_ref(), ray)
     }
@@ -4403,6 +4605,71 @@ fn pin_glyph_image(size: u32) -> Vec<u8> {
     out
 }
 
+/// **A window's own size in the pixels its application drew**: the part of its buffer that is
+/// the window, and of a surface with a picture for each eye, the left eye's part. What a picture
+/// of the window alone is as large as.
+pub fn window_picture_size(window: &WindowQuad) -> (u32, u32) {
+    let rect = window.xr.eye_rect_within(window.crop, true);
+    let across = ((rect[1] - rect[0]).abs() * window.buffer.0 as f32).round() as u32;
+    let down = ((rect[3] - rect[2]).abs() * window.buffer.1 as f32).round() as u32;
+    (across.max(1), down.max(1))
+}
+
+/// Every word a window's own menu can say (`spatiand_shell::window_menu::rows`).
+const WINDOW_MENU_WORDS: [&str; 8] =
+    ["Pin to the glass", "Unpin", "Hide", "Screenshot", "Record", "Stop recording", "Show on screen", "Take off the screen"];
+
+/// A white sign from a signed distance: `d(x, y)` in units of the picture's half side, negative
+/// inside, `x` rightwards and `y` downwards from its middle.
+fn glyph_from(size: u32, d: impl Fn(f32, f32) -> f32) -> Vec<u8> {
+    let mut out = vec![0u8; (size * size * 4) as usize];
+    let centre = (size as f32 - 1.0) * 0.5;
+    let feather = 1.5 / centre;
+    for y in 0..size {
+        for x in 0..size {
+            let a = (1.0 - d((x as f32 - centre) / centre, (y as f32 - centre) / centre) / feather).clamp(0.0, 1.0);
+            if a > 0.0 {
+                let i = ((y * size + x) * 4) as usize;
+                out[i..i + 3].fill(255);
+                out[i + 3] = (a * 255.0) as u8;
+            }
+        }
+    }
+    out
+}
+
+/// The signed distance to a box of half extent `half` about `at`, its corners rounded by `r`.
+fn sd_box(x: f32, y: f32, at: (f32, f32), half: (f32, f32), r: f32) -> f32 {
+    let (dx, dy) = ((x - at.0).abs() - (half.0 - r), (y - at.1).abs() - (half.1 - r));
+    (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt() + dx.max(dy).min(0.0) - r
+}
+
+/// A camera: a body with a bump on its top and a lens that is a ring. "A picture of this."
+fn camera_glyph_image(size: u32) -> Vec<u8> {
+    glyph_from(size, |x, y| {
+        let body = sd_box(x, y, (0.0, 0.12), (0.88, 0.58), 0.16).min(sd_box(x, y, (0.0, -0.52), (0.34, 0.20), 0.08));
+        // The lens is cut out of the body, and a dot left in its middle.
+        let lens = (x * x + (y - 0.12) * (y - 0.12)).sqrt();
+        body.max(0.36 - lens).min(lens - 0.17)
+    })
+}
+
+/// A recording: a dot in a ring.
+fn record_glyph_image(size: u32) -> Vec<u8> {
+    glyph_from(size, |x, y| {
+        let r = (x * x + y * y).sqrt();
+        (r - 0.42).min((r - 0.80).abs() - 0.085)
+    })
+}
+
+/// A screen on its foot: the device's own, which a window can be shown on.
+fn screen_glyph_image(size: u32) -> Vec<u8> {
+    glyph_from(size, |x, y| {
+        let panel = sd_box(x, y, (0.0, -0.16), (0.88, 0.56), 0.10).abs() - 0.075;
+        panel.min(sd_box(x, y, (0.0, 0.56), (0.09, 0.16), 0.0)).min(sd_box(x, y, (0.0, 0.76), (0.42, 0.075), 0.07))
+    })
+}
+
 fn close_glyph_image(size: u32) -> Vec<u8> {
     let mut out = vec![0u8; (size * size * 4) as usize];
     let centre = (size as f32 - 1.0) * 0.5;
@@ -4726,8 +4993,12 @@ pub fn collect_windows(
             title: None,
             icon: None,
             close_hot: false,
-            hide_hot: false,
-            pin_hot: false,
+            more_hot: false,
+            // The pin is known here; a recording and the screen are the loop's to add.
+            mark: placement.pip.then_some(spatiand_shell::WindowAction::Pin),
+            mark_hot: false,
+            more_open: false,
+            id: state.layout.id_of(&window),
             aimed: false,
             // Both filled in by the backend, which is where the audio engine lives.
             sound: None,

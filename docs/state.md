@@ -9,6 +9,83 @@ Last updated 2026-12-11 (the dated sections below; the rest is as of the sidecar
 
 ---
 
+## 2026-12-11: a window's bar has its sound, one menu button and close
+
+The owner, 2026-12-11: the bar keeps the sound control and close and gets one `⋯`; pin and hide
+leave it for the menu the `⋯` opens, where a picture of the window, a recording of it and the
+window on the device's screen are too. "New window actions get a menu row, never a header
+button."
+
+**The bar** (`pointer.rs` `Frame`, `Zone::More`, `Zone::Mark`; drawn in `scene.rs`
+`draw_windows`): from the right, close, the `⋯`, and the speaker on a window that makes a sound.
+Where the pin was is bar, which moves the window. While the window is pinned, on the device's
+screen or being recorded, **a small lit mark** sits between the `⋯` and the speaker with that
+state's sign on it (red for a recording, blue otherwise); pressed, it ends that state. One mark:
+with more than one state on it shows and ends the recording first, then the screen, then the pin
+(`spatiand_shell::WindowState::mark`). A pinned window's buttons float over its picture while it
+is aimed at, as before, the mark among them.
+
+**The menu** is a mode of the shell's (`Mode::WindowMenu`, `crates/spatiand-shell/src/
+window_menu.rs`), so the D-pad walks it, A chooses, B and a press anywhere else put it away, the
+pointer puts the cursor on a row and the wheel turns it, on every loop through what every menu
+uses. Rows, each a sign drawn in code and a word: **Pin to the glass** / Unpin, **Hide**,
+**Screenshot**, **Record** / Stop recording, and **Show on screen** / Take off the screen only
+where the settings offer a screen (`Shell::screen_offered`). The room draws it on the window's
+own plane under the `⋯`, a millimetre in front of the window's own menus, its right edge under
+the button's; a menu wider than a narrow window starts at the window's left edge and hangs past
+its right; rows past the window's bottom edge are still rows (`Frame::menu_panel`, which the
+drawing and the press both go by; `pointer::window_menu_at`). Opened by the `⋯`, or by **a
+secondary press anywhere on the bar** -- a mouse's right button, the Deck's left pad or B while
+aiming, a two-finger tap -- which the room keeps (`PointerState::bar_secondary`): no application
+is sent it. No long press.
+
+**What the rows do** (`crates/spatiand/src/window_menu.rs`, one file for the Deck's loop, the
+phone's and the Mac's, and the snapshot room): pin and hide as the bar's buttons did. **A
+screenshot or a recording is of that window alone, flat**: its surface with its own menus and
+subsurfaces where they lie over it, at the size its application drew it, drawn by itself into a
+buffer (`Scene::draw_window_alone`) -- no bar, no pointer, no room, no other window, and of a
+surface with a picture for each eye the left eye's part. The picture waits for the menu to have
+gone as the room's does (no timer), is saved beside the room's as `spatiand-window-<stamp>.png`,
+and the shutter is heard. The recording goes through each platform's own recorder and encoder
+(H.264, 36 a second, Matroska, as the room's), into `spatiand-window-<stamp>.mkv` beside the
+room's, at the window's size made even, the window letterboxed in it should it change size.
+**Its sound is one track, the window's own**: on Linux the monitor of the sink its application
+plays into, which is its sound as the application sent it, mixed to stereo, before it is placed
+in the room and before the bar's volume; on the phone and the Mac the window's slot as it is
+placed and heard (`spatiand_audio::server::record_slot`), nothing else of the room in it. A
+window with no sink or slot of its own (spatial sound off; a window sharing another's) has that
+track silent. No microphone, no surround. **One recording at a time**: asking for the room's
+while a window is being recorded, or the other way round, says to stop the other first (the
+simplest; nothing in the encoders forbids two). A window that closes or is hidden ends its
+recording, and the file is finished. The settings' "Take a screenshot" and "Record a video" are
+the room's, both eyes, as before; the window list's pin, hide and close are as before.
+
+Nothing was added to `spatiand_xr_v1`: all of it is the room's own.
+
+**Tested on deepmagpie**: `spatiand-shell` 186 tests, `spatiand` 617 (the bar's three controls
+found by walking along it, the mark, the menu's place and its rows by a ray, also past the
+window's bottom edge). `tools/window-menu-e2e.py` in the snapshot room, new steps `roombar:<part>`,
+`roomrow:<n>`, `roomrclick`, and clients of its own whose picture is known to the pixel, 39 checks:
+the `⋯` pressed by the room's pointer opens the menu and so does a secondary press on the title; B
+and a press elsewhere put it away; where the pin and the speaker were is bar; Screenshot chosen
+with the D-pad and A gives a 640x400 picture of a 640x400 window with 0 pixels differing from what
+the client drew, while the pointer was on it and another window stood beside it; Record gives an
+H.264 file of that size with its frames decoded, a frame of it the window the right way up, one
+sound track; the red mark stops it; Show on screen and its mark (the room has a screen in name
+only, `SPATIAND_SNAPSHOT_SCREEN`); Pin and its mark; Hide, and the window list brings it back; a
+window narrower than its menu; a side-by-side surface's picture is its left half, to the pixel;
+a window with an `xdg_popup` open has the popup in its picture where the application put it, to
+the pixel; a tone played into a null sink that the room is told is the window's
+(`SPATIAND_SNAPSHOT_WINDOW_SINK`) is in the recording's sound track (mean -14 dB). `room-fix-e2e` (15), `spatiquill-e2e`, `spatiloupe-files-e2e` and `spatipal-e2e`'s
+`wide` pass after it. Android compiled (`cargo ndk check`).
+
+**Not tried**: a recording's sound from a real application's own sink in a session (the rig
+names the sink itself; which sink a window's is comes from `Audio::sink_of`, as its bar's
+speaker does); a window that changes size while being recorded; a
+window recorded while pinned; two-finger taps and a real mouse on a bar; the menu over a window
+whose own popup is open at the same place. The Mac: not compiled (docs/mac.md's last section).
+What was seen on the Deck and the Beam Pro is below this section's end, when it was.
+
 ## 2026-12-11: a picture of the room is of the room, and is heard
 
 The settings' "Take a screenshot" showed the settings card and the pointer's ray in the picture

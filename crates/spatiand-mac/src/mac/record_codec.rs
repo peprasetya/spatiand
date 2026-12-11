@@ -207,7 +207,16 @@ impl Input {
     ///
     /// # Safety
     /// The GL context must be current with the glasses' window bound as framebuffer 0.
-    pub unsafe fn copy(&mut self, gl: &ffi::Gles2, (w, h): (i32, i32)) -> bool {
+    pub unsafe fn copy(&mut self, gl: &ffi::Gles2, size: (i32, i32)) -> bool {
+        self.copy_from(gl, size, 0)
+    }
+
+    /// The same from `source`, a framebuffer of that size held as GL holds one, its first row
+    /// the picture's bottom: one window drawn by itself (`crate::window_menu::Canvas`).
+    ///
+    /// # Safety
+    /// The GL context must be current.
+    pub unsafe fn copy_from(&mut self, gl: &ffi::Gles2, (w, h): (i32, i32), source: u32) -> bool {
         // One owed and never presented (the frame failed after it): its surface is free again.
         if let Some((index, _)) = self.pending.take() {
             self.spare.push(index);
@@ -236,7 +245,7 @@ impl Input {
         let (mut read, mut draw) = (0, 0);
         gl.GetIntegerv(ffi::READ_FRAMEBUFFER_BINDING, &mut read);
         gl.GetIntegerv(ffi::DRAW_FRAMEBUFFER_BINDING, &mut draw);
-        gl.BindFramebuffer(ffi::READ_FRAMEBUFFER, 0);
+        gl.BindFramebuffer(ffi::READ_FRAMEBUFFER, source);
         gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, fbo);
         // The window's bottom row is GL's first; the surface's first row is the picture's top.
         gl.BlitFramebuffer(0, 0, w, h, 0, h, w, 0, ffi::COLOR_BUFFER_BIT, ffi::NEAREST);

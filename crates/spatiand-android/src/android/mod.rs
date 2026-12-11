@@ -177,6 +177,13 @@ pub fn picture_requested() -> &'static AtomicBool {
     &REQUESTED
 }
 
+/// A window's own menu asked for with no pointer -- `menu`, `row N`, `mark`, `back` -- by adb's
+/// test with no glasses (ShellProvider's `window`): the loop does each to the window in use.
+pub fn window_asked() -> &'static std::sync::Mutex<Vec<String>> {
+    static ASKED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    &ASKED
+}
+
 pub fn shared() -> &'static Arc<Shared> {
     static SHARED: OnceLock<Arc<Shared>> = OnceLock::new();
     SHARED.get_or_init(|| Arc::new(Shared::default()))

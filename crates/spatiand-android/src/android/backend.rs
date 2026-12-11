@@ -501,6 +501,10 @@ pub fn run(
         // A video being recorded of this window. Belongs to it: rebuilt, it stops and the file
         // is finished.
         let mut recorder: Option<super::record::Recorder> = None;
+        // A window's own menu: what its rows owe this loop, and the recording of one window
+        // alone with the buffer that window is drawn into for it (`crate::window_menu`).
+        let mut window_tools = crate::window_menu::Tools::default();
+        let mut window_recorder: Option<(super::record::Recorder, crate::window_menu::Canvas)> = None;
         shell.set_recording(false);
 
         while shared.running.load(std::sync::atomic::Ordering::Relaxed) {
@@ -951,6 +955,8 @@ pub fn run(
                             runtime.state.close_window(&window);
                         }
                     }
+                    // A row of a window's own menu.
+                    ShellEvent::Window { id, action } => window_tools.act(&mut runtime.state, id, action),
                     // Pinning moves a window from the room to the corner of the view, or back,
                     // and changes nothing about it running. The list stays open, refreshed.
                     ShellEvent::PinWindow { id, pinned } => {
@@ -1591,6 +1597,9 @@ pub fn run(
                 last_hands = hands;
             }
 
+            // Each window's mark, for the state it is in, and the `⋯` of the one whose menu is open.
+            window_tools.mark(&mut windows, &shell, on_screen.as_ref());
+
             let mut over_speaker: Option<(usize, f32)> = None;
             for aim in [right_aim.as_ref()].into_iter().flatten() {
                 // On a menu, its own window: not the one behind where it hangs past its edge.
@@ -1599,9 +1608,9 @@ pub fn run(
                 // Over the window at all: a pinned window shows its buttons only then.
                 quad.aimed = true;
                 match aim.zone {
-                    Some(Zone::Pin) => quad.pin_hot = true,
+                    Some(Zone::More) => quad.more_hot = true,
                     Some(Zone::Close) => quad.close_hot = true,
-                    Some(Zone::Hide) => quad.hide_hot = true,
+                    Some(Zone::Mark) => quad.mark_hot = true,
                     Some(Zone::Menu) => quad.menu_hot = true,
                     Some(Zone::Mute) => {
                         quad.mute_hot = true;
@@ -2062,24 +2071,17 @@ pub fn run(
                                     crate::remote::menu::open(&runtime.state, &quad.window);
                                 }
                             }
-                            // Pinned to the glass or let go, whichever the window is not.
-                            Some(a) if a.zone == Some(Zone::Pin) => {
+                            // The window's own menu: pin, hide, a picture, a recording, the
+                            // screen. Before the title bar, as the other buttons.
+                            Some(a) if a.zone == Some(Zone::More) => {
                                 if let Some(quad) = a.hit.and_then(|(i, _)| windows.get(i)) {
-                                    let pinned = !quad.placement.pip;
-                                    runtime.state.pin_window(&quad.window, pinned);
+                                    pointed_events.extend(window_tools.open(&mut runtime.state, &mut shell, &quad.window, on_screen.as_ref()));
                                 }
                             }
-                            // Before the title bar, for the same reason as mute and close.
-                            Some(a) if a.zone == Some(Zone::Hide) => {
+                            // The lit mark beside it: the state it is lit for ends.
+                            Some(a) if a.zone == Some(Zone::Mark) => {
                                 if let Some(quad) = a.hit.and_then(|(i, _)| windows.get(i)) {
-                                    log::info!(
-                                        "hiding {}",
-                                        runtime
-                                            .state
-                                            .title_of(&quad.window)
-                                            .unwrap_or_else(|| "a window".into())
-                                    );
-                                    runtime.state.hide_window(&quad.window);
+                                    window_tools.mark_pressed(&mut runtime.state, quad);
                                 }
                             }
                             Some(a) if a.zone == Some(Zone::Close) => {
@@ -2192,6 +2194,32 @@ pub fn run(
                 }
             }
 
+            // adb's test of a window's menu with no glasses and so no pointer (ShellProvider's
+            // `window`): the same calls a press on the bar's `⋯`, on a row and on the mark make,
+            // for the window in use.
+            #[cfg(target_os = "android")]
+            for asked in std::mem::take(&mut *super::window_asked().lock().unwrap_or_else(|e| e.into_inner())) {
+                let quad = windows.iter().find(|w| w.focused).or(windows.last());
+                match (asked.as_str(), quad) {
+                    ("menu", Some(quad)) => pointed_events.extend(window_tools.open(&mut runtime.state, &mut shell, &quad.window, on_screen.as_ref())),
+                    ("mark", Some(quad)) => window_tools.mark_pressed(&mut runtime.state, quad),
+                    ("back", _) if shell.mode() == Mode::WindowMenu => pointed_events.extend(shell.handle(spatiand_shell::Intent::Back)),
+                    (row, _) if shell.mode() == Mode::WindowMenu && row.starts_with("row ") => {
+                        if let Ok(n) = row[4..].parse::<usize>() {
+                            shell.point(n);
+                            pointed_events.extend(shell.handle(spatiand_shell::Intent::Accept));
+                        }
+                    }
+                    _ => log::warn!("window: {asked:?} asked with no window, or no menu open"),
+                }
+            }
+
+            // A secondary press on a window's bar -- a mouse's right button, a two-finger tap,
+            // the left pad -- opens the same menu as its `⋯`.
+            if let Some(window) = pointers.bar_secondary.take() {
+                pointed_events.extend(window_tools.open(&mut runtime.state, &mut shell, &window, on_screen.as_ref()));
+            }
+
             // --- the recording ---
             // One that stopped by itself (the storage full) is stopped here too: the room says
             // so, and no longer says it is recording.
@@ -2214,6 +2242,12 @@ pub fn run(
                 shell.set_on_screen(on_screen.is_some());
                 super::screen_show(on_screen.is_some());
             }
+            // The window on the device's own screen, chosen in its menu or ended by its mark.
+            if let Some(window) = window_tools.screen.take() {
+                on_screen = crate::window_menu::screen_after(on_screen.take(), window);
+                shell.set_on_screen(on_screen.is_some());
+                super::screen_show(on_screen.is_some());
+            }
             // What the screen shows of it this frame. A window that has gone (closed, or
             // hidden) is no longer shown, and the screen is its own again.
             shown = on_screen
@@ -2232,6 +2266,10 @@ pub fn run(
                         r.stop(&mut renderer);
                         shell.set_recording(false);
                     }
+                    // One recording at a time: the device has one encoder to give.
+                    None if window_recorder.is_some() => {
+                        crate::remote::room_word("A window is being recorded: stop that first (the red mark on its bar).".to_string())
+                    }
                     None => match super::record::Recorder::start((w, h), &egl_display, renderer.egl_context()) {
                         Ok(r) => {
                             recorder = Some(r);
@@ -2239,6 +2277,86 @@ pub fn run(
                         }
                         Err(e) => log::warn!("could not start recording: {e}"),
                     },
+                }
+            }
+            // --- one window's recording ---
+            // Stopped by itself, or its window gone (closed, hidden): the file is finished.
+            let window_recorded = window_tools.recording.as_ref().and_then(|window| windows.iter().find(|w| &w.window == window));
+            let ended = match (&window_recorder, window_recorded) {
+                (Some((r, _)), _) if r.failed().is_some() => r.failed().map(|why| format!("The window's recording stopped: {why}. What was recorded until then is kept.")),
+                (Some(_), None) => Some(String::new()),
+                _ => None,
+            };
+            let stop_window_recording = |window_recorder: &mut Option<(super::record::Recorder, crate::window_menu::Canvas)>, window_tools: &mut crate::window_menu::Tools, renderer: &mut GlesRenderer| {
+                if let Some((r, canvas)) = window_recorder.take() {
+                    r.stop(renderer);
+                    let _ = renderer.with_context(|gl| unsafe { canvas.destroy(gl) });
+                }
+                window_tools.recording = None;
+            };
+            if let Some(why) = ended {
+                stop_window_recording(&mut window_recorder, &mut window_tools, &mut renderer);
+                if !why.is_empty() {
+                    crate::remote::room_word(why);
+                }
+            }
+            // Its menu's "Record" or "Stop recording", or the mark: the one being recorded
+            // stops; another, or none, and this one starts (the other's file is finished).
+            if let Some(window) = window_tools.record.take() {
+                let was = window_tools.recording.clone();
+                stop_window_recording(&mut window_recorder, &mut window_tools, &mut renderer);
+                if was.as_ref() != Some(&window) {
+                    if recorder.is_some() {
+                        crate::remote::room_word("The room is being recorded: stop that first, in the settings.".to_string());
+                    } else if let Some(quad) = windows.iter().find(|w| w.window == window) {
+                        let size = crate::window_menu::recording_size(quad);
+                        let slot = quad.id.and_then(|id| spatial_audio.slot_of(id));
+                        let canvas = renderer
+                            .with_context(|gl| unsafe {
+                                let canvas = crate::window_menu::Canvas::new(gl, size);
+                                gl.BindFramebuffer(ffi::FRAMEBUFFER, 0);
+                                canvas
+                            })
+                            .map_err(|e| e.to_string())
+                            .and_then(|canvas| canvas);
+                        match canvas.and_then(|canvas| {
+                            super::record::Recorder::start_window((size.0 as i32, size.1 as i32), &egl_display, renderer.egl_context(), slot).map(|r| (r, canvas))
+                        }) {
+                            Ok(started) => {
+                                window_recorder = Some(started);
+                                window_tools.recording = Some(window);
+                            }
+                            Err(e) => {
+                                log::warn!("could not start recording a window: {e}");
+                                crate::remote::room_word(format!("The window could not be recorded: {e}."));
+                            }
+                        }
+                    }
+                }
+            }
+            // The window being recorded, drawn by itself and copied for its recorder when a
+            // frame of it is due; and a picture owed of a window, taken once its menu has gone
+            // from over it. Before the glasses' window is bound for the room's frame.
+            if let Some((r, canvas)) = window_recorder.as_mut() {
+                if let Some(quad) = window_tools.recording.as_ref().and_then(|window| windows.iter().find(|w| &w.window == window)) {
+                    if r.due() {
+                        // As GL holds a picture, which is how the encoder's way in takes one
+                        // from the glasses' window.
+                        let _ = renderer.with_context(|gl| unsafe {
+                            canvas.draw(gl, &scene, quad, false);
+                            r.copy_from(gl, canvas.fbo);
+                            gl.BindFramebuffer(ffi::FRAMEBUFFER, 0);
+                        });
+                    }
+                }
+            }
+            if let Some(window) = window_tools.shot_due(&shell, scene.is_dismissing()) {
+                match windows.iter().find(|w| w.window == window) {
+                    Some(quad) => match crate::window_menu::take_picture(&mut renderer, &scene, quad) {
+                        Ok(()) => crate::shot::shutter(recorder.is_some() || window_recorder.is_some()),
+                        Err(e) => log::warn!("could not save a window's screenshot: {e}"),
+                    },
+                    None => log::warn!("the window a picture was asked of has gone"),
                 }
             }
 
@@ -2417,6 +2535,9 @@ pub fn run(
             if let Some(r) = recorder.as_mut() {
                 r.present(&mut renderer);
             }
+            if let Some((r, _)) = window_recorder.as_mut() {
+                r.present(&mut renderer);
+            }
             remote_video::end_frame(&mut renderer);
 
             // The phone's touch area, now and then; with a window shown on it, whenever the
@@ -2492,6 +2613,10 @@ pub fn run(
         if let Some(r) = recorder.take() {
             r.stop(&mut renderer);
             shell.set_recording(false);
+        }
+        if let Some((r, canvas)) = window_recorder.take() {
+            r.stop(&mut renderer);
+            let _ = renderer.with_context(|gl| unsafe { canvas.destroy(gl) });
         }
     }
 

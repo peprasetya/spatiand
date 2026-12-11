@@ -115,6 +115,8 @@ pub struct Recorder {
     next_due: Instant,
     frames: u64,
     stop: Arc<AtomicBool>,
+    /// A recording of one window alone, whose sound is that window's slot's.
+    window: bool,
     /// The recorder's thread has ended in an error: no more pictures are made for it.
     failed: Arc<AtomicBool>,
     /// Why, for the wearer.
@@ -125,6 +127,20 @@ pub struct Recorder {
 impl Recorder {
     /// Start recording a `size` frame, drawn with `context` on `display`.
     pub fn start(size: (i32, i32), display: &EGLDisplay, context: &EGLContext) -> Result<Recorder, String> {
+        Self::start_as(size, display, context, None)
+    }
+
+    /// **Start recording one window alone** (`crate::window_menu`), `size` being its picture's:
+    /// the same encoder and the same kind of file, named `spatiand-window-<stamp>.mkv` beside
+    /// the room's, with one sound track -- the window's own, as it is heard from where the
+    /// window is (`spatiand_audio::server::record_slot`), with nothing else of the room in it.
+    /// A window with no slot of its own has that track silent. No microphone: it is the
+    /// window that is recorded, not the wearer.
+    pub fn start_window(size: (i32, i32), display: &EGLDisplay, context: &EGLContext, slot: Option<spatiand_audio::server::Slot>) -> Result<Recorder, String> {
+        Self::start_as(size, display, context, Some(slot))
+    }
+
+    fn start_as(size: (i32, i32), display: &EGLDisplay, context: &EGLContext, window: Option<Option<spatiand_audio::server::Slot>>) -> Result<Recorder, String> {
         // --- the picture ---
         let (input, output) = codec::open(size, display, context, FPS, BITS_PER_SECOND)?;
 
@@ -141,7 +157,9 @@ impl Recorder {
         let allowed = crate::mac::MICROPHONE_ALLOWED.load(Ordering::Relaxed);
         #[cfg(not(target_os = "macos"))]
         let allowed = true;
-        let opened = if allowed {
+        let opened = if window.is_some() {
+            Err("a window's recording has none".to_string())
+        } else if allowed {
             spatiand_audio::server::Capture::open(
                 RATE,
                 1,
@@ -155,12 +173,17 @@ impl Recorder {
         };
         let microphone = match opened {
             Ok(capture) => Some(capture),
+            Err(_) if window.is_some() => None,
             Err(e) => {
                 log::warn!("recording: the microphone track will be silent ({e})");
                 None
             }
         };
-        let sounds = vec![
+        let own = ring(2);
+        let sounds = if window.is_some() {
+            vec![Sound { title: "This window's sound (binaural stereo, as heard from where the window is)", channels: 2, ring: own.clone(), frames: 0, silent: false }]
+        } else {
+            vec![
             Sound { title: "What you heard (binaural stereo, after the HRTF)", channels: 2, ring: heard.clone(), frames: 0, silent: false },
             Sound {
                 title: "Surround 7.1.4, before the HRTF (FL FR FC LFE BL BR SL SR TFL TFR TBL TBR)",
@@ -170,15 +193,26 @@ impl Recorder {
                 silent: false,
             },
             Sound { title: "Microphone", channels: 1, ring: mic, frames: 0, silent: false },
-        ];
+            ]
+        };
 
         // --- the file ---
         let dir = codec::directory();
         std::fs::create_dir_all(&dir).map_err(|e| format!("could not make {}: {e}", dir.display()))?;
-        let path = dir.join(format!("spatiand-{}.mkv", stamp()));
+        let path = dir.join(format!("spatiand-{}{}.mkv", if window.is_some() { "window-" } else { "" }, stamp()));
         let file = std::fs::File::create(&path).map_err(|e| format!("could not write {}: {e}", path.display()))?;
-        spatiand_audio::server::record_heard(Some(heard));
-        spatiand_audio::server::record_surround(Some(surround));
+        match window {
+            Some(slot) => {
+                if slot.is_none() {
+                    log::warn!("recording: the window has no sound of its own, so its track is silent");
+                }
+                spatiand_audio::server::record_slot(slot.map(|slot| (slot, own)));
+            }
+            None => {
+                spatiand_audio::server::record_heard(Some(heard));
+                spatiand_audio::server::record_surround(Some(surround));
+            }
+        }
 
         let stop = Arc::new(AtomicBool::new(false));
         let started = Instant::now();
@@ -221,6 +255,7 @@ impl Recorder {
             next_due: started,
             frames: 0,
             stop,
+            window: window.is_some(),
             failed,
             why,
             _microphone: microphone,
@@ -263,6 +298,17 @@ impl Recorder {
         }
     }
 
+    /// Copy one window's picture, drawn by itself into `fbo` at this recording's size
+    /// (`crate::window_menu::Canvas`, held as GL holds a picture).
+    ///
+    /// # Safety
+    /// The GL context must be current.
+    pub unsafe fn copy_from(&mut self, gl: &ffi::Gles2, fbo: u32) {
+        if let Some(input) = self.input.as_mut() {
+            self.owed = input.copy_from(gl, self.size, fbo);
+        }
+    }
+
     /// Hand the copied frame to the encoder. After the glasses' own swap, so they never wait
     /// on the encoder.
     pub fn present(&mut self, renderer: &mut GlesRenderer) {
@@ -292,8 +338,12 @@ impl Recorder {
 
 impl Drop for Recorder {
     fn drop(&mut self) {
-        spatiand_audio::server::record_heard(None);
-        spatiand_audio::server::record_surround(None);
+        if self.window {
+            spatiand_audio::server::record_slot(None);
+        } else {
+            spatiand_audio::server::record_heard(None);
+            spatiand_audio::server::record_surround(None);
+        }
         // Nothing more is drawn for the encoder once its way in is gone; then it is told the
         // stream has ended, and the thread finishes the file.
         self.input = None;

@@ -19,12 +19,14 @@ import android.os.Process;
  *   content call --uri content://id.prasetya.spatiand.shell --method open --arg pkg/activity
  *   content call --uri content://id.prasetya.spatiand.shell --method tap --arg x,y
  *   content call --uri content://id.prasetya.spatiand.shell --method type --arg text
+ *   content call --uri content://id.prasetya.spatiand.shell --method window --arg "menu|row N|mark|back"
  * </pre>
  *
  * the first opens an app in the room as its launcher does, the second clicks at x,y (its own
- * pixels) in the newest app's window through the room's own input path, and the third types
- * text there as the room types a character with no key (a line's end as Enter). All only while
- * Spatiand is open. Nobody but the shell user (or root) is answered.
+ * pixels) in the newest app's window through the room's own input path, the third types
+ * text there as the room types a character with no key (a line's end as Enter), and the fourth
+ * does to the window in use what its bar's menu button, a row of that menu, the mark beside the
+ * button and B do. All only while Spatiand is open. Nobody but the shell user (or root) is answered.
  */
 public final class ShellProvider extends ContentProvider {
     @Override
@@ -33,7 +35,7 @@ public final class ShellProvider extends ContentProvider {
         if (caller != Process.SHELL_UID && caller != Process.ROOT_UID) {
             throw new SecurityException("only Spatiand's shell helper may call this");
         }
-        if ("open".equals(method) || "tap".equals(method) || "type".equals(method)) return asked(method, arg);
+        if ("open".equals(method) || "tap".equals(method) || "type".equals(method) || "window".equals(method)) return asked(method, arg);
         if ("replace".equals(method)) {
             // A helper started from an APK that is no longer Spatiand's (it was updated) says so
             // and goes, without handing over its Binder (ShellHelper.attach): one is started
@@ -76,6 +78,10 @@ public final class ShellProvider extends ContentProvider {
             done = arg != null && !arg.isEmpty();
             if (done) Native.appsType(arg);
             else reply.putString("why", "no text");
+        } else if ("window".equals(method)) {
+            done = arg != null && arg.matches("menu|mark|back|row \\d");
+            if (done) Native.windowAsk(arg);
+            else reply.putString("why", "not menu, row N, mark or back");
         } else {
             done = arg != null && arg.matches("\\d{1,6},\\d{1,6}");
             if (done) {

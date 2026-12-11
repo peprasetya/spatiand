@@ -120,8 +120,8 @@ pub const PIP_BORDER_FRACTION: f64 = 0.035;
 ///
 /// They have no bar to sit in, so they float inside the top right corner of the picture and
 /// show only while it is aimed at. Big enough to hit at a metre and a half, which is nearer
-/// than the room's windows and so wants less -- and no bigger, because four of them side by side
-/// are a share of the width of a small picture, and a fifth of its height made them over half.
+/// than the room's windows and so wants less -- and no bigger, because the row of them is a
+/// share of the width of a small picture, and a fifth of its height made them over half.
 const PIP_BUTTON_FRACTION: f64 = 0.17;
 
 /// How far in from the picture's top and right edges the buttons float, as a fraction of its
@@ -134,6 +134,55 @@ const PIP_BUTTON_INSET: f64 = 0.04;
 /// Aiming at these is done down a ray from a couple of metres away, where two touching
 /// buttons are one button.
 const FURNITURE_SPACING: f64 = 1.25;
+
+/// A row of a window's own menu, its edge, its icon and its words, against a bar button's side.
+const MENU_ROW: f64 = 1.3;
+const MENU_PAD: f64 = 0.36;
+const MENU_ICON: f64 = 0.74;
+const MENU_TEXT: f64 = 0.60;
+
+/// A window's own menu on the window's plane. See [`Frame::menu_panel`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct MenuPanel {
+    pub panel: Box2,
+    pub rows: Vec<MenuRow>,
+}
+
+/// One row: all of it (what is pressed, and lit under the cursor), its icon, and the place its
+/// words start in -- as wide as the widest row's, a shorter label fills the left of it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MenuRow {
+    pub whole: Box2,
+    pub icon: Box2,
+    pub label: Box2,
+}
+
+/// What a ray is on in a window's own menu, the window being `pixels` at `placement`: a row,
+/// by its number; `None` on the panel between rows or off it. With where the ray meets the
+/// window's plane, for the pointer's picture.
+pub fn window_menu_at(ray: &Ray, pixels: (u32, u32), placement: &crate::window::Placement, rows: usize, widest: f64) -> (Option<usize>, Option<Hit>) {
+    let Some(hit) = spatiand_render::ray::intersect_plane(ray, &quad_of(pixels, placement)) else {
+        return (None, None);
+    };
+    let menu = Frame::of(pixels, placement).menu_panel(rows, widest);
+    (menu.rows.iter().position(|row| row.whole.contains(hit.u, hit.v)), Some(hit))
+}
+
+/// The place in the room of a point of a window's quad -- bar and frame included -- given in
+/// the quad's own fractions, which may run past 0..1: the reverse of what a ray's hit says.
+pub fn frame_point(pixels: (u32, u32), placement: &crate::window::Placement, u: f64, v: f64) -> glam::DVec3 {
+    let quad = quad_of(pixels, placement);
+    let (y, z) = (-(u - 0.5) * quad.width, (0.5 - v) * quad.height);
+    let local = match quad.bend {
+        Some(bend) => crate::window::on_cylinder(bend.radius, y, z).0,
+        None => glam::DVec3::new(0.0, y, z),
+    };
+    quad.centre + quad.orientation * local
+}
+
+/// How big the mark beside `⋯` is, against a button: smaller, so that it reads as a light on
+/// the bar and not as a fourth control, and still a target (0.9 degrees on the smallest bar).
+const MARK_FRACTION: f64 = 0.62;
 
 /// How far along the bottom edge counts as a corner rather than a side, in border widths.
 ///
@@ -169,11 +218,14 @@ pub enum Zone {
     Title,
     /// The button at the right of the bar. Press to ask the window to close.
     Close,
-    /// The button left of close. Press to put the window away; the window list brings it back.
-    Hide,
-    /// The pin, left of hide. Press to pin the window to the glass, or to let a pinned one go.
-    Pin,
-    /// The speaker, to the left of the pin. Press to silence this window alone.
+    /// The `⋯` left of close: the window's own menu -- pin, hide, a picture, a recording, the
+    /// device's screen. The bar has its sound, this and close, and nothing else to press
+    /// (the owner, 2026-12-11): what is done to a window is a row of that menu.
+    More,
+    /// The lit mark left of `⋯`, there only while the window is in a state the menu put it in
+    /// (pinned, on the screen, being recorded). Pressed, it ends that state.
+    Mark,
+    /// The speaker, left of those. Press to silence this window alone.
     ///
     /// Only ever reached when the window is actually making a sound: a button that is not
     /// drawn must not be pressable, or the bar has an invisible dead spot in it.
@@ -203,7 +255,7 @@ pub struct Box2 {
 }
 
 impl Box2 {
-    fn contains(&self, u: f64, v: f64) -> bool {
+    pub fn contains(&self, u: f64, v: f64) -> bool {
         (u - self.u).abs() <= self.half_u && (v - self.v).abs() <= self.half_v
     }
 }
@@ -336,24 +388,61 @@ impl Frame {
         }
     }
 
-    /// The hide button, immediately left of the close button.
+    /// The `⋯`, immediately left of the close button: the window's own menu.
     ///
-    /// Next to close because the two are the same kind of thing — something you do *to* the
-    /// window rather than with it — and because the right end of the bar is where a hand
-    /// already goes. It is the lesser of the two, so it is the one further in: overshooting
-    /// the end of the bar lands on close, which asks politely, rather than the reverse.
-    pub fn hide(&self) -> Box2 {
+    /// Next to close because the right end of the bar is where a hand already goes, and the
+    /// further in of the two: overshooting the end of the bar lands on close, which asks
+    /// politely, rather than the reverse.
+    pub fn more(&self) -> Box2 {
         self.furniture_at(true, 1)
     }
 
-    /// The pin, left of hide: the same kind of thing, a state the window is put in.
-    pub fn pin(&self) -> Box2 {
-        self.furniture_at(true, 2)
+    /// The mark, left of `⋯`: a smaller thing than a button, lit while the window is pinned, on
+    /// the screen or being recorded, and not there otherwise.
+    pub fn mark(&self) -> Box2 {
+        let mut mark = self.furniture_at(true, 2);
+        mark.half_u *= MARK_FRACTION;
+        mark.half_v *= MARK_FRACTION;
+        mark
     }
 
-    /// The mute button, left of the pin.
-    pub fn mute(&self) -> Box2 {
-        self.furniture_at(true, 3)
+    /// The mute button, left of `⋯` -- and of the mark, on a window that has one lit.
+    pub fn mute(&self, mark: bool) -> Box2 {
+        self.furniture_at(true, if mark { 3 } else { 2 })
+    }
+
+    /// **The window's own menu, where it hangs**: a panel under the `⋯`, its right edge under
+    /// the button's, moved left or right to stay within the window's width where it fits (a
+    /// menu wider than a narrow window starts at its left edge and hangs past its right), and
+    /// as far down as its rows need -- over the window's picture, and past its bottom edge on
+    /// a window shorter than the menu. One row for each of `rows`; `widest` is the widest
+    /// label's width over its height. In the quad's own fractions, which run past 0..1 where
+    /// the menu does: drawn from these (`Scene::draw_windows`) and pressed by them
+    /// ([`window_menu_at`]).
+    pub fn menu_panel(&self, rows: usize, widest: f64) -> MenuPanel {
+        let more = self.more();
+        let (w, h) = (self.width(), self.height());
+        let side = more.half_v * 2.0 * h;
+        let (row, pad, icon, text) = (side * MENU_ROW, side * MENU_PAD, side * MENU_ICON, side * MENU_TEXT);
+        let width = pad + icon + pad + widest * text + pad * 1.5;
+        let height = rows as f64 * row + pad;
+        let right = (more.u + more.half_u) * w;
+        let left = (right - width).min(w - self.border - width).max(self.border);
+        let top = (more.v + more.half_v) * h + pad * 0.5;
+        let boxed = |x: f64, y: f64, bw: f64, bh: f64| Box2 { u: (x + bw * 0.5) / w, v: (y + bh * 0.5) / h, half_u: bw * 0.5 / w, half_v: bh * 0.5 / h };
+        MenuPanel {
+            panel: boxed(left, top, width, height),
+            rows: (0..rows)
+                .map(|i| {
+                    let y = top + pad * 0.5 + i as f64 * row;
+                    MenuRow {
+                        whole: boxed(left + pad * 0.5, y, width - pad, row),
+                        icon: boxed(left + pad, y + (row - icon) * 0.5, icon, icon),
+                        label: boxed(left + pad + icon + pad, y + (row - text) * 0.5, widest * text, text),
+                    }
+                })
+                .collect(),
+        }
     }
 
     /// The application's icon, at the left of the bar. Decoration only — nothing to press.
@@ -386,19 +475,27 @@ impl Frame {
     /// sound has no speaker drawn on it, and passing that through here is what stops the bar
     /// having an invisible dead spot where the button would have been.
     pub fn zone(&self, u: f64, v: f64, sounding: bool) -> Zone {
+        self.zone_marked(u, v, sounding, false)
+    }
+
+    /// [`Self::zone`] for a window whose mark is lit (`mark`): the mark is then a thing to
+    /// press, and the speaker is one place further in.
+    pub fn zone_marked(&self, u: f64, v: f64, sounding: bool, mark: bool) -> Zone {
+        // The bar's buttons, the same on a bar and floating over a pinned picture.
+        let button = if self.close().contains(u, v) {
+            Some(Zone::Close)
+        } else if self.more().contains(u, v) {
+            Some(Zone::More)
+        } else if mark && self.mark().contains(u, v) {
+            Some(Zone::Mark)
+        } else if sounding && self.mute(mark).contains(u, v) {
+            Some(Zone::Mute)
+        } else {
+            None
+        };
         if self.overlay {
             // Buttons, and otherwise the picture: no bar to grab, no edge to drag.
-            return if self.close().contains(u, v) {
-                Zone::Close
-            } else if self.hide().contains(u, v) {
-                Zone::Hide
-            } else if self.pin().contains(u, v) {
-                Zone::Pin
-            } else if sounding && self.mute().contains(u, v) {
-                Zone::Mute
-            } else {
-                Zone::Content
-            };
+            return button.unwrap_or(Zone::Content);
         }
         let (x, y) = self.content_at(u, v);
         // Everything above the content is the bar, including the frame above it: a strip of
@@ -407,17 +504,7 @@ impl Frame {
         if y < 0.0 {
             // Except the close button, which is inside the bar and has to be tested first or
             // it is simply a piece of the bar that happens to have a cross drawn on it.
-            return if self.close().contains(u, v) {
-                Zone::Close
-            } else if self.hide().contains(u, v) {
-                Zone::Hide
-            } else if self.pin().contains(u, v) {
-                Zone::Pin
-            } else if sounding && self.mute().contains(u, v) {
-                Zone::Mute
-            } else {
-                Zone::Title
-            };
+            return button.unwrap_or(Zone::Title);
         }
         let left = x < 0.0;
         let right = x > 1.0;
@@ -699,6 +786,14 @@ pub struct PointerState {
     /// How far that has been scrolled since it was last taken, up being louder.
     pub volume_turn: f64,
     pub drag: Option<Drag>,
+    /// The window whose bar the pointer was last moved onto, while it is on it: its title, or a
+    /// button of it. A secondary press there is the room's ([`Self::bar_secondary`]).
+    on_bar: Option<smithay::desktop::Window>,
+    /// **A secondary press landed on this window's bar** -- the right button of a mouse, the
+    /// left pad's click, a two-finger tap -- and the loop has not taken it yet: it opens the
+    /// window's own menu, as its `⋯` does (`crate::window_menu`). The bar is the room's, so
+    /// no application is told of the press.
+    pub bar_secondary: Option<smithay::desktop::Window>,
     /// Buttons currently held, so a release is only sent for something that was pressed.
     held: Vec<u32>,
     /// What the first of them went down on, while any is held. See [`Self::held_by_room`].
@@ -881,7 +976,7 @@ pub fn aim(ray: Ray, windows: &[WindowQuad]) -> Aim {
         None => hit.and_then(|(index, h)| {
             let window = windows.get(index)?;
             let frame = Frame::of(window.pixels, &window.placement);
-            let zone = frame.zone(h.u, h.v, window.sound.is_some());
+            let zone = frame.zone_marked(h.u, h.v, window.sound.is_some(), window.mark.is_some());
             // The menu button is a piece of the bar on the windows that have one.
             Some(if window.has_menu && zone == Zone::Title && frame.menu().contains(h.u, h.v) { Zone::Menu } else { zone })
         }),
@@ -1272,6 +1367,11 @@ impl PointerState {
             self.steadied = None;
             aim
         };
+        // On a window's bar, and whose: see `bar_secondary`.
+        self.on_bar = match (aim.zone, aim.hit) {
+            (Some(Zone::Title | Zone::More | Zone::Mark | Zone::Mute | Zone::Menu), Some((index, _))) => windows.get(index).map(|quad| quad.window.clone()),
+            _ => None,
+        };
         // Held by the room: past every window, whatever the ray is on. See `held_by_room`.
         let in_room = self.held_by_room();
         let past;
@@ -1507,6 +1607,14 @@ impl PointerState {
         let Some(pointer) = state.seat.get_pointer() else {
             return;
         };
+        // A secondary press on a window's bar is the room's: the loop opens that window's menu.
+        // Its release finds nothing held and goes nowhere.
+        if pressed && button == BTN_RIGHT && self.held.is_empty() {
+            if let Some(window) = self.on_bar.clone() {
+                self.bar_secondary = Some(window);
+                return;
+            }
+        }
         if pressed {
             if self.held.contains(&button) {
                 return;
@@ -2041,21 +2149,103 @@ mod tests {
     }
 
     #[test]
-    fn hide_sits_between_close_and_mute_and_is_always_there() {
-        // Always drawn, so always pressable: unlike the speaker it does not depend on the window
-        // making a sound, and a dead spot where it would have been would be a title bar that
-        // starts a drag when pressed.
+    fn the_bar_has_its_sound_one_menu_button_and_close_and_nothing_else_to_press() {
+        // The owner, 2026-12-11: three controls. Every other place on the bar is the bar,
+        // which moves the window -- the pin's and the hide button's old places among them.
         let f = Frame::of(PIXELS, &placement(0.0));
-        let (close, hide, mute) = (f.close(), f.hide(), f.mute());
-        assert!(mute.u < hide.u && hide.u < close.u, "{mute:?} {hide:?} {close:?}");
+        let (close, more, mute) = (f.close(), f.more(), f.mute(false));
+        assert!(mute.u < more.u && more.u < close.u, "{mute:?} {more:?} {close:?}");
         for sounding in [false, true] {
-            assert_eq!(f.zone(hide.u, hide.v, sounding), Zone::Hide);
+            assert_eq!(f.zone(more.u, more.v, sounding), Zone::More);
+            assert_eq!(f.zone(close.u, close.v, sounding), Zone::Close);
         }
         assert_eq!(f.zone(mute.u, mute.v, true), Zone::Mute);
         assert_eq!(f.zone(mute.u, mute.v, false), Zone::Title, "no speaker, no button");
         // None of them touches its neighbour.
-        assert!(hide.u + hide.half_u < close.u - close.half_u);
-        assert!(mute.u + mute.half_u < hide.u - hide.half_u);
+        assert!(more.u + more.half_u < close.u - close.half_u);
+        assert!(mute.u + mute.half_u < more.u - more.half_u);
+        // Walked along the bar's middle line, a window that makes a sound has three things to
+        // press and one that does not has two; where the pin and hide were is bar.
+        let v = close.v;
+        for (sounding, expected) in [(true, vec![Zone::Mute, Zone::More, Zone::Close]), (false, vec![Zone::More, Zone::Close])] {
+            let mut found: Vec<Zone> = Vec::new();
+            for step in 0..=4000 {
+                let zone = f.zone(step as f64 / 4000.0, v, sounding);
+                if !matches!(zone, Zone::Title | Zone::Resize(_)) && found.last() != Some(&zone) {
+                    found.push(zone);
+                }
+            }
+            assert_eq!(found, expected, "sounding {sounding}");
+        }
+        for old in [f.furniture_at(true, 2), f.furniture_at(true, 3)] {
+            assert_eq!(f.zone(old.u, old.v, false), Zone::Title);
+        }
+    }
+
+    #[test]
+    fn the_menu_hangs_under_its_button_and_stays_within_the_windows_width() {
+        // Wide windows, where it fits: under the button, inside both edges.
+        for pixels in [PIXELS, (1920u32, 1080u32), (2560, 720)] {
+            let f = Frame::of(pixels, &placement(0.0));
+            let menu = f.menu_panel(5, 7.5);
+            let (more, panel) = (f.more(), menu.panel);
+            assert!(panel.v - panel.half_v >= more.v + more.half_v, "{pixels:?}: over its button");
+            assert!(panel.u + panel.half_u <= 1.0 && panel.u - panel.half_u >= 0.0, "{pixels:?}: {panel:?}");
+            assert!((panel.u + panel.half_u - (more.u + more.half_u)).abs() < 1e-9, "{pixels:?}: not under its button");
+            // Five rows, one under the other, none touching, each inside the panel.
+            assert_eq!(menu.rows.len(), 5);
+            for pair in menu.rows.windows(2) {
+                assert!(pair[0].whole.v + pair[0].whole.half_v <= pair[1].whole.v - pair[1].whole.half_v + 1e-9);
+            }
+            for row in &menu.rows {
+                assert!(row.whole.u - row.whole.half_u >= panel.u - panel.half_u && row.whole.u + row.whole.half_u <= panel.u + panel.half_u);
+                assert!(row.whole.v + row.whole.half_v <= panel.v + panel.half_v + 1e-9);
+                assert!(row.icon.u + row.icon.half_u < row.label.u - row.label.half_u, "the icon is on the words");
+                // Square in the world, as the bar's buttons are.
+                assert!((row.icon.half_u * f.width() - row.icon.half_v * f.height()).abs() < 1e-9);
+            }
+        }
+        // A window narrower than the menu: from its left edge, not hung off both sides.
+        let f = Frame::of((120, 1200), &placement(0.0));
+        let panel = f.menu_panel(5, 7.5).panel;
+        assert!(panel.half_u * 2.0 > 1.0, "this window was to be narrower than its menu");
+        assert!((panel.u - panel.half_u - f.border / f.width()).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_ray_on_a_row_of_the_menu_is_on_that_row_also_past_the_windows_bottom() {
+        // A short window, whose menu is taller than it: the last rows hang below it.
+        let pixels = (1280u32, 200u32);
+        let at = placement(0.0);
+        let f = Frame::of(pixels, &at);
+        let menu = f.menu_panel(5, 7.5);
+        assert!(menu.rows[4].whole.v > 1.0, "the last row was to be below the window");
+        for (n, row) in menu.rows.iter().enumerate() {
+            // A ray from the eye to the row's middle.
+            let ray = Ray { origin: glam::DVec3::ZERO, direction: frame_point(pixels, &at, row.whole.u, row.whole.v).normalize() };
+            assert_eq!(window_menu_at(&ray, pixels, &at, 5, 7.5).0, Some(n), "row {n}");
+        }
+        // Off the panel: no row, and still a place on the plane.
+        let ray = Ray { origin: glam::DVec3::ZERO, direction: frame_point(pixels, &at, 0.05, 0.5).normalize() };
+        let (row, hit) = window_menu_at(&ray, pixels, &at, 5, 7.5);
+        assert_eq!(row, None);
+        assert!(hit.is_some());
+    }
+
+    #[test]
+    fn the_mark_is_a_thing_to_press_only_while_it_is_lit_and_moves_the_speaker_in() {
+        let f = Frame::of(PIXELS, &placement(0.0));
+        let (more, mark) = (f.more(), f.mark());
+        assert!(mark.u + mark.half_u < more.u - more.half_u, "the mark touches the menu button");
+        assert!(mark.half_u < more.half_u, "the mark is as big as a button");
+        assert_eq!(f.zone_marked(mark.u, mark.v, false, true), Zone::Mark);
+        assert_eq!(f.zone_marked(mark.u, mark.v, false, false), Zone::Title, "not lit, not there");
+        // The speaker is beside the menu button with no mark, and past the mark with one.
+        let (plain, moved) = (f.mute(false), f.mute(true));
+        assert!(moved.u < plain.u);
+        assert_eq!(f.zone_marked(moved.u, moved.v, true, true), Zone::Mute);
+        assert!(moved.u + moved.half_u < mark.u - mark.half_u);
+        assert_eq!(f.zone_marked(plain.u, plain.v, true, false), Zone::Mute);
     }
 
     fn pinned() -> crate::window::Placement {
@@ -2087,13 +2277,14 @@ mod tests {
     #[test]
     fn a_pinned_windows_buttons_are_inside_the_picture_and_all_reachable() {
         let f = Frame::of((1280, 720), &pinned());
+        // Pinned, its mark is lit: that is what lets it go.
         for (name, button, zone) in [
             ("close", f.close(), Zone::Close),
-            ("hide", f.hide(), Zone::Hide),
-            ("pin", f.pin(), Zone::Pin),
-            ("mute", f.mute(), Zone::Mute),
+            ("more", f.more(), Zone::More),
+            ("mark", f.mark(), Zone::Mark),
+            ("mute", f.mute(true), Zone::Mute),
         ] {
-            assert_eq!(f.zone(button.u, button.v, true), zone, "{name}");
+            assert_eq!(f.zone_marked(button.u, button.v, true, true), zone, "{name}");
             // Over the picture, near its top right, and not over each other.
             let (x, y) = (button.u * f.width() - f.border, button.v * f.height() - f.border);
             assert!(x > 0.0 && x < f.content_width, "{name} is off the picture: {x}");
@@ -2101,8 +2292,8 @@ mod tests {
             assert!(button.u > 0.5, "{name} is not at the right");
         }
         // No speaker unless the window makes a sound, as on the bar.
-        let mute = f.mute();
-        assert_eq!(f.zone(mute.u, mute.v, false), Zone::Content);
+        let mute = f.mute(true);
+        assert_eq!(f.zone_marked(mute.u, mute.v, false, true), Zone::Content);
     }
 
     #[test]
@@ -2111,15 +2302,6 @@ mod tests {
         let room = Frame::of((1280, 720), &placement(0.0));
         assert!(pin.border * 2.0 < room.border, "{} against {}", pin.border, room.border);
         assert_eq!(pin.height(), 1.0 + pin.border * 2.0);
-    }
-
-    #[test]
-    fn the_pin_button_sits_between_hide_and_mute_on_an_ordinary_bar() {
-        let f = Frame::of(PIXELS, &placement(0.0));
-        let (close, hide, pin, mute) = (f.close(), f.hide(), f.pin(), f.mute());
-        assert!(close.u > hide.u && hide.u > pin.u && pin.u > mute.u);
-        assert_eq!(f.zone(pin.u, pin.v, true), Zone::Pin);
-        assert_eq!(f.zone(mute.u, mute.v, true), Zone::Mute);
     }
 
     #[test]
