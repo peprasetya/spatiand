@@ -83,7 +83,7 @@ the pixel; a tone played into a null sink that the room is told is the window's
 names the sink itself; which sink a window's is comes from `Audio::sink_of`, as its bar's
 speaker does); a window that changes size while being recorded; a
 window recorded while pinned; two-finger taps and a real mouse on a bar; the menu over a window
-whose own popup is open at the same place. The Mac: not compiled (docs/mac.md's last section).
+whose own popup is open at the same place.
 
 **The Deck**: built there from ab78ef84 (`tools/deck-sync.sh`, `~/build.sh`; the room and the
 applications carry their own Wayland); in use from the session's next start. Nothing of it seen
@@ -102,6 +102,17 @@ right way up, one stereo track; Pin, and the mark unpinned it. Not seen there: t
 and a pinned window (the stand-in's display had gone dark again by those pictures -- it sleeps
 with a locked phone within seconds of being made), a press by a real pointer, the sound in the
 recording (a locked phone's Calculator makes none), one of Spatiand's own applications' windows.
+
+**The Mac** (littleotter, the same evening; docs/mac.md, the section of this date): built from
+4d09ea3e with no change to the Mac's own code, which compiled as written. `cargo test` in
+`crates/spatiand-mac`: `shot::` 7, `pointer::` 66, `window_menu::` 1, all passing; the whole crate
+605 passed and the four known Mac failures. `tools/window-menu-e2e.py` in the Mac's snapshot room
+(the rigs now run on a Mac: 4d09ea3e): 31 of 35, the four failing being the recording's, which
+the snapshot room makes only on Linux; the menu, its place, Screenshot (0 pixels differ), Show on
+screen, Pin, Hide, `edge`, `sbs` and `popup` pass. Installed into `~/Applications/Spatiand.app`
+at 21:49 WIB, SpatiMesh carried unchanged, signed and verified. **Not tried there**: a window's
+recording (`copy_from`, its sound track), anything with the app's pointer or on the glasses, and
+`--selftest-menu`/`--selftest-windows` (they take the owner's own windows into a second room).
 
 ## 2026-12-11: a picture of the room is of the room, and is heard
 
@@ -145,8 +156,16 @@ fail (838 021). The shutter, played into a null sink of the test's own, is in a 
 that sink's monitor twice, 86 ms above the floor each. The snapshot room draws one eye; a
 session's picture is both, as before. Compiled for Android (`cargo ndk check`). **Not run on a
 device**: the Deck's loop, the Beam Pro's and the Mac's read the same `Shots` but draw their own
-frames; the Mac's part is not compiled (docs/mac.md, the last section). The Linux recording case
-(no shutter) and the Beam Pro's and Mac's (shutter heard, not in the file) are not tried.
+frames. The Linux recording case (no shutter) and the Beam Pro's and Mac's (shutter heard, not
+in the file) are not tried.
+
+**The Mac**, the same evening: compiled on littleotter as written; `shot::` 7 of 7 there, and
+`room-fix-e2e`'s `settings_shot` in the Mac's snapshot room 7 of 7 -- both pictures 0 pixels from
+the view before (the card's view 842 510, the pointer's 2 029), the shutter handed to the room's
+output twice; not listened to, the snapshot room opening no sound device. Installed at 21:49 WIB
+(docs/mac.md, the section of this date). Not tried on the Mac: the settings' row with the
+trackpad in `--preview` or on the glasses, the shutter heard, `kill -USR1` with the settings
+open, the shutter kept out of a recording.
 
 ## 2026-12-01: the release of 11-20, installed as a stranger would
 

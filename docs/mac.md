@@ -678,76 +678,67 @@ mode at 72.
   are in the shared scene and loop.
 * The settings' *Sound devices* page is the Mac's only.
 
-## 2026-12-11: NOT YET BUILT ON THE MAC
+## 2026-12-11: the window menu and the room's picture, built and installed on littleotter
 
-littleotter was shut down when these were written (deepmagpie, the evening of 2026-12-11). The
-Mac's room is the Deck's code plus `crates/spatiand-mac` and `mac/Sources`; `spatiand-mac` does not
-build on Linux (`#![cfg(target_os = "macos")]`), so what is the Mac's own below has been read, not
-compiled. The shared files were compiled for Linux and for Android.
+Built on littleotter the same evening (21:40-21:49 WIB) from master at 4d09ea3e, which is the Deck's
+ab78ef84 (the window menu) and 517aa14b (the room's picture without its menu or pointer, and the
+shutter) plus the two rigs made to run on a Mac. **The Mac's own part compiled as written**: no
+change was needed to `mac/record_codec.rs`'s `copy_from`, `mac/mod.rs`'s `picture_requested`,
+`mac/ffi.rs`'s `sp_screenshot`, or `window_menu.rs`'s `crate::mac::record::publish`.
 
-**1. A picture of the room without its menu or pointer, and the shutter** (docs/state.md, the
-section of this date). The Mac's own part: `mac/mod.rs` `picture_requested()` beside
-`screenshot_requested()`; `mac/ffi.rs` `sp_screenshot` now sets the first (the test modes' picture
-of the room as it stands), `kill -USR1` the second (the wearer's kind); the loop is
-`spatiand-android`'s `backend.rs`; the shutter goes through `spatiand_audio::server::cue_unrecorded`
-(`server_fed.rs`).
+**Tests on littleotter** (`crates/spatiand-mac`, nice 10): `shot::` 7 of 7, `pointer::` 66 of 66,
+`window_menu::` 1 of 1; the whole of `cargo test` 605 passed and the four known to fail on a Mac
+by nature (the three /proc walks and the click's timing; "Tests only" above).
 
-**2. A window's own menu** (docs/state.md, the section of this date; the commit after 517aa14b).
-All of it is shared code the Mac compiles by path: the shell's `Mode::WindowMenu`, the bar and
-the menu in `scene.rs` and `pointer.rs`, `crates/spatiand/src/window_menu.rs` (named in
-`crates/spatiand-mac/src/lib.rs`), and the loop in `spatiand-android`'s `backend.rs`. The Mac's
-own part is three lines of `mac/record_codec.rs`: `Input::copy` is now `copy_from(gl, size, 0)`,
-and `copy_from` reads from the framebuffer it is given instead of the glasses' window (a window
-drawn by itself, held as GL holds it, flipped into the encoder's surface exactly as the room's
-frame is). `mac/record.rs` is the phone's file, which the Android check compiled:
-`Recorder::start_window`, one sound track from `spatiand_audio::server::record_slot`. Not
-compiled, so first to look at if the build fails: `record_codec.rs`'s `copy_from`, and
-`window_menu.rs`'s `crate::mac::record::publish` (the phone's name for it is
-`crate::android::record::publish`; on the Mac it is `record_codec::publish` re-exported by
-`record.rs`).
+**The snapshot room** (`target/debug/spatiand-mac`, a scratch HOME, its own runtime folder,
+`SPATIAND_HMD=null SPATIAND_INPUT=off`). The two rigs needed what macOS's Python lacks: a client's
+pixels now go through an unlinked temporary file where there is no `os.memfd_create`, and what
+the room left behind is found by its HOME in `ps -E` where there is no /proc (4d09ea3e).
 
-To do, in this order, when the Mac is up and the owner says it may compile:
+- `RFX_CASES=settings_shot RFX_ROOM=target/debug/spatiand-mac python3 tools/room-fix-e2e.py`:
+  7 of 7. The row chosen with the pad while the pointer was aimed, and the layout's command with
+  the settings open, each gave a 1920x1080 picture with 0 pixels differing from the view taken
+  before anything was opened (the card's view differs in 842 510, the pointer's in 2 029, as on
+  Linux); the shutter was handed to the room's output twice (6000 samples each). The snapshot
+  room opens no sound device (`SPATIAND_SNAPSHOT_SOUND` unset), so it was not listened to.
+- `WM_ROOM=target/debug/spatiand-mac python3 tools/window-menu-e2e.py`: 31 of 35. Passed: the
+  `⋯` and a secondary press on the title open the menu, B and a press elsewhere put it away, the
+  pin's and the speaker's places are bar; Screenshot by D-pad and A gives a 640x400 picture with 0
+  pixels differing from what the client drew; Show on screen and its mark; Pin and its mark; Hide
+  and the window list; `edge` (a menu wider than its window), `sbs` (the left half, 0 differ),
+  `popup` (the window's own popup in its picture, 0 differ). Failed, as expected: the four
+  recording checks (Record starts, Stop recording on the row and the mark, the mark stops it, a
+  `.mkv` saved), the snapshot room making recordings only on Linux.
 
-```
-# deepmagpie
-cd /media/shared/Linux/App/Spatiand && git push littleotter master
-# littleotter (ssh): check ~/Developer for worktrees with uncommitted fixes first
-cd ~/Developer/Spatiand && git fetch -q origin && git merge --ff-only origin/master
-export PATH=$HOME/.cargo/bin:$HOME/Developer/go/bin:$HOME/Developer/tools/bin:$PATH
-(cd crates/spatiand-mac && nice -n 10 cargo test shot::)          # the seven of crate::shot
-(cd crates/spatiand-mac && nice -n 10 cargo test pointer::)       # the bar's three controls, the menu's place
-(cd crates/spatiand-mac && nice -n 10 cargo test window_menu::)
-# the app, staged and swapped as "Installing on the Mac without disturbing SpatiMesh" above
-# (the pair of 2026-12-11, ~/Developer/build-1211mg.sh and install-1211mg.sh, with a new stage
-# name), detached under caffeinate
-```
+**Installed** (`~/Developer/build-1211wm.sh` and `install-1211wm.sh`, detached with stage files):
+the bundle built from 4d09ea3e, the installed SpatiMesh (159 with 0056) and the Frameworks dylibs
+carried byte-identical (`diff -r`, `cmp`), the outer bundle signed again with HoloFrame Dev;
+`codesign --verify --deep --strict` passes. **Swapped at 21:49:21 WIB**, the new room running
+three seconds later; the old bundle deleted. The glasses were not plugged in at the swap (they had
+been at 21:42 and were gone by the build's end).
 
-Then, in the Mac's snapshot room and in the app:
+**Not tried on the Mac**:
 
-- `cd crates/spatiand-mac && SPATIAND_BACKEND=snapshot ...` with the steps of
-  `tools/room-fix-e2e.py`'s `settings_shot` (the rig itself runs on a Mac too if `RFX_ROOM` names
-  `target/debug/spatiand-mac`; it then finds no PipeWire and does not listen for the shutter):
-  both pictures equal the view taken before.
-- `--preview 20`, the settings' "Take a screenshot" chosen with the trackpad: the picture in
-  `~/screenshots` has no card and no ray, the shutter is heard; with "Record a video" running, the
-  shutter is heard and is not in the file's sound; a recording started from the settings has no
-  card in its first frames.
-- `--selftest-menu <App>` and `--selftest-windows`: their pictures still show the lists
-  (`sp_screenshot` is as it stands).
-- `kill -USR1 $(pgrep -x Spatiand)` with the settings open: the settings close and the picture is
-  of the room.
-- The window menu, in the Mac's snapshot room: `WM_ROOM=target/debug/spatiand-mac python3
-  tools/window-menu-e2e.py` (its clients are plain Wayland, nothing of Linux's). All of `menu`
-  but the recording, which the snapshot room makes only on Linux (the checks that name the
-  recording and its `.mkv` fail there, and only those may), `edge`, `sbs` and `popup`.
-- In the app, `--preview 20` and then on the glasses: a window's bar shows its sound, `⋯` and
-  close; the `⋯` pressed with the trackpad opens the menu under it; a two-finger tap on the title
-  opens it too, and no application gets a right click from it; Pin, and the blue mark unpins;
-  Hide, and the window list brings it back; Screenshot: `~/screenshots/spatiand-window-*.png` is
-  the window at its own size without the bar (a Retina client's at its buffer's size), the
-  shutter heard; Record on a window playing a film in SpatiMesh, the red mark, the mark pressed:
-  `~/Movies/Spatiand/spatiand-window-*.mkv` plays the right way up in QuickTime or `ffplay`, with
-  the film's sound and nothing else of the room's in its one track; "Record a video" in the
-  settings while a window is being recorded says to stop that first, and the other way round;
-  Show on screen where the Mac has a screen that is not the glasses': that window on it, the mark
-  takes it off, and the settings' row says the same.
+- `--selftest-menu <App>` and `--selftest-windows`: they start a second room beside the installed
+  one, bring the owner's own Mac windows into it and save their pictures in `~/screenshots`; not
+  run while the room is in use.
+- A recording of a window (the snapshot room makes none on a Mac): `copy_from` reading a window
+  drawn alone, its flip, and its one sound track from `record_slot`.
+- Everything in the app and in the glasses, which stays to be done:
+  - `--preview 20`, the settings' "Take a screenshot" chosen with the trackpad: the picture in
+    `~/screenshots` has no card and no ray, the shutter is heard; with "Record a video" running,
+    the shutter is heard and is not in the file's sound; a recording started from the settings
+    has no card in its first frames.
+  - `kill -USR1 $(pgrep -x Spatiand)` with the settings open: the settings close and the picture
+    is of the room.
+  - On the glasses: a window's bar shows its sound, `⋯` and close; the `⋯` pressed with the
+    trackpad opens the menu under it; a two-finger tap on the title opens it too, and no
+    application gets a right click from it; Pin, and the blue mark unpins; Hide, and the window
+    list brings it back; Screenshot: `~/screenshots/spatiand-window-*.png` is the window at its
+    own size without the bar (a Retina client's at its buffer's size), the shutter heard; Record
+    on a window playing a film in SpatiMesh, the red mark, the mark pressed:
+    `~/Movies/Spatiand/spatiand-window-*.mkv` plays the right way up in QuickTime or `ffplay`,
+    with the film's sound and nothing else of the room's in its one track; "Record a video" in
+    the settings while a window is being recorded says to stop that first, and the other way
+    round; Show on screen where the Mac has a screen that is not the glasses': that window on it,
+    the mark takes it off, and the settings' row says the same.
