@@ -1,0 +1,16 @@
+---
+title: The 2026-12-11 release: a film's own subtitles, DVD films in the browser, and menus that stay put
+head: Spatiand 2026-12-11: subtitles and DVD films in SpatiMesh, WebGPU on the Beam Pro, for XREAL glasses on the Steam Deck, Beam Pro and Mac
+date: 2026-12-11
+section: news
+summary: A new snapshot for all four at once, the Steam Deck included. SpatiMesh shows a film's own subtitles and plays DVD VOBs, MP2 sound and MPEG-1; menus stay inside their window; accents are typed as written; WebGPU works on the Beam Pro.
+---
+<p>Two days after the last one, there is a <a href="https://github.com/peprasetya/spatiand/releases/tag/2026-12-11">new release on GitHub</a>, this time with every package on the same day: the Steam Deck, the Beam Pro, the Mac and spatiand-host for another Linux computer. Like the others it is a snapshot, built and tried on its author's own machines. It works for him. It may not for you, and if it does not, <a href="/testers/">that is worth hearing</a>.</p>
+
+<h2>What changed</h2>
+<p><a href="/apps/spatimesh/">SpatiMesh</a>, the browser, now plays what <a href="/apps/spatireel/">SpatiReel</a> plays. A film's own subtitle tracks, SubRip, ASS, WebVTT or MP4 text, appear in the player's captions menu. DVD VOBs, MP2 sound and MPEG-1 video play, and a film in an MPEG transport stream or a VOB starts with its first picture and seeks to the one asked for, instead of standing still until the next keyframe. On the Beam Pro, WebGPU works, as it already did on the Deck and the Mac.</p>
+<p>In the room, a menu opened near the right edge of its window used to open outside it, and a press there closed it without doing anything. Menus now stay inside their window, and a press anywhere on one is the menu's. The assistant and dictation type accents as they were said. On the Steam Deck's desktop, dictation is now Plasma's input method, so it types accents and emoji there too.</p>
+<p>The rest is quieter: a paused film no longer wakes the processor hundreds of times a second, the Mac side listens for what macOS says has changed instead of running a dozen timers, the phone's apps' sound reaches the room on the Beam Pro, and SpatiReel says why a file cannot be played instead of sitting at "playing" for ever.</p>
+
+<h2>What has not been tried</h2>
+<p>The <a href="https://github.com/peprasetya/spatiand/releases/tag/2026-12-11">release notes</a> have the list. The films were tried with test files made for the purpose, not yet with a real broadcast or a Blu-ray. Dictation as the Deck's input method was tested in the same desktop on another machine, not yet on the Deck. WebGPU on the Beam Pro has been seen on test pages, not yet in the glasses. <a href="/install/#downloads">The install page</a> says which file is for which machine.</p>
