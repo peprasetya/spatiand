@@ -2157,6 +2157,11 @@ fn cannot_be_heard(shared: &Shared, why: &str) {
     *shared.failed.lock().unwrap() = Some(format!("its sound cannot be decoded: {why}"));
 }
 
+/// How many packets in a row a sound decoder that has never made anything may fail on before
+/// its track is taken to be one it cannot decode: a decoder joined part way into a stream fails
+/// on a few before it finds its feet, one given what it cannot read fails on all of them.
+const FAILED_PACKETS: u32 = 48;
+
 fn decode_sound(streams: Vec<SendPointer<ffi::AVStream>>, start: f64, shared: Arc<Shared>) {
     let Some(sound) = shared.sound.clone() else { return };
     unsafe {
@@ -2173,6 +2178,11 @@ fn decode_sound(streams: Vec<SendPointer<ffi::AVStream>>, start: f64, shared: Ar
         // The film's time of the next sound the stretcher gives, while it is in use.
         let mut stretched_to: Option<f64> = None;
         let mut to: ffi::AVChannelLayout = std::mem::zeroed();
+        // Whether the decoder has made any sound since it was opened, and if not, how many
+        // packets in a row it has failed on and the last failure: a decoder that opens and then
+        // fails on every packet (sound in the file not what its track says it is) made nothing,
+        // the reader read the whole file in no time, and the song "ended" with nothing said.
+        let (mut made_any, mut failures, mut last_failure) = (false, 0u32, 0 as c_int);
         while !shared.stop.load(Ordering::Relaxed) {
             // What the voice takes, which a track of other channels chosen changes
             // (`Sound::reshape`): the resampler and the stretcher made for it again.
@@ -2213,6 +2223,7 @@ fn decode_sound(streams: Vec<SendPointer<ffi::AVStream>>, start: f64, shared: Ar
                 if decoder.is_none() {
                     broken = Some((wanted, why));
                 }
+                (made_any, failures) = (false, 0);
             }
             // A track that cannot be heard is asked again of nobody, and is done with at once:
             // waited for, its end never came and the film stood still at its first picture.
@@ -2238,8 +2249,22 @@ fn decode_sound(streams: Vec<SendPointer<ffi::AVStream>>, start: f64, shared: Ar
                     continue;
                 }
             }
-            ffi::avcodec_send_packet(decoder.context, packet.as_ref().map_or(ptr::null(), |p| p.0));
-            while ffi::avcodec_receive_frame(decoder.context, frame) >= 0 {
+            let sent = ffi::avcodec_send_packet(decoder.context, packet.as_ref().map_or(ptr::null(), |p| p.0));
+            let mut failed = sent < 0 && sent != ffi::AVERROR(libc::EAGAIN as u32) && sent != ffi::AVERROR_EOF;
+            if failed {
+                last_failure = sent;
+            }
+            let mut made_now = false;
+            loop {
+                let received = ffi::avcodec_receive_frame(decoder.context, frame);
+                if received < 0 {
+                    if received != ffi::AVERROR(libc::EAGAIN as u32) && received != ffi::AVERROR_EOF {
+                        failed = true;
+                        last_failure = received;
+                    }
+                    break;
+                }
+                made_now = true;
                 let shape = ((*frame).format, (*frame).sample_rate, (*frame).ch_layout.nb_channels);
                 if resampler.is_null() || shape != made_for {
                     ffi::swr_free(&mut resampler);
@@ -2303,6 +2328,23 @@ fn decode_sound(streams: Vec<SendPointer<ffi::AVStream>>, start: f64, shared: Ar
                 // a seek (`Sound::clear`) and the film closing (`Sound::stop`) ring after
                 // changing what is looked at here.
                 sound.offer_waiting(&block, || shared.stop.load(Ordering::Relaxed) || serial != shared.serial.load(Ordering::Relaxed));
+            }
+            if made_now {
+                (made_any, failures) = (true, 0);
+            } else if failed && !made_any {
+                failures += 1;
+            }
+            // Nothing made of it, and it fails on packet after packet (or on every one there
+            // was): as a track with no decoder.
+            if !made_any && (failures >= FAILED_PACKETS || ending && failures > 0) && !is_broken(&broken) {
+                let why = format!("FFmpeg's {} decoder failed on every packet of it ({})", text((*(*decoder.context).codec).name).unwrap_or_default(), error_text(last_failure));
+                log::warn!("no sound from this track: {why}; the film keeps time without it");
+                if serial == shared.serial.load(Ordering::Relaxed) {
+                    shared.audio_out.store(true, Ordering::Relaxed);
+                    cannot_be_heard(&shared, &why);
+                }
+                broken = Some((wanted, why));
+                continue;
             }
             if ending {
                 ffi::avcodec_flush_buffers(decoder.context);
@@ -2602,6 +2644,27 @@ mod tests {
         assert!(ended < 1.0, "ended only after {ended:.2} s");
         let why = player.failed().expect("ended with nothing said");
         assert!(why.contains("cannot be decoded"), "{why}");
+        let _ = std::fs::remove_dir_all(song.parent().unwrap());
+    }
+
+    /// A song whose track's decoder opens and then fails on every packet -- sound in the file
+    /// that is not what its track says it is -- ends at once, and says why: it "ended" with
+    /// nothing said, the reader having read the whole file in no time with nothing made of it.
+    #[test]
+    fn a_song_whose_decoder_fails_on_every_packet_ends_and_says_why() {
+        let Some(song) = made("failing", "song.mka", &["-f", "lavfi", "-i", "sine=frequency=440:duration=20", "-c:a", "pcm_s16le"]) else { return };
+        let mut bytes = std::fs::read(&song).unwrap();
+        let at = bytes.windows(13).position(|w| w == b"A_PCM/INT/LIT").expect("the track's codec named in the file");
+        // FLAC, which FFmpeg has and opens with nothing more said, padded with nothing as
+        // Matroska allows a name to be: every packet is PCM, in which FLAC finds no frame.
+        bytes[at..at + 13].copy_from_slice(b"A_FLAC\0\0\0\0\0\0\0");
+        std::fs::write(&song, &bytes).unwrap();
+        let mut player = open(&song, Heard::Unpulled);
+        let (_, ended) = play_for(&mut player, 3.0);
+        let ended = ended.expect("the song never ended");
+        assert!(ended < 1.0, "ended only after {ended:.2} s");
+        let why = player.failed().expect("ended with nothing said");
+        assert!(why.contains("cannot be decoded") && why.contains("every packet"), "{why}");
         let _ = std::fs::remove_dir_all(song.parent().unwrap());
     }
 
