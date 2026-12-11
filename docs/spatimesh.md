@@ -878,3 +878,48 @@ patch with plumbing alone (`git merge-tree --write-tree`, `git commit-tree`), th
 held given to the patches they mend; the files applied to the clean tag (`git apply --cached` on a scratch
 index) give the built tree exactly, as do the dependencies' and, through `patch -F 3` as `build.sh` does it,
 the Beam Pro's.
+
+**Checked 2026-12-11 on the rigs** (a test job, no product code changed; evidence in
+`spatimesh-159/test/checklist-1211/` on deepmagpie: `deepmagpie/`, `mac/`, `beam-pro/`, one folder per rig run).
+Every run had a scratch home, settings folder (`SPATIAND_APPS_CONFIG`), profile and runtime folder,
+`SPATIAND_HMD=null SPATIAND_INPUT=off`; the room was `target/debug/spatiand` of 5514b265 (built `-p spatiand` alone),
+SpatiMesh the 159 package of 11:24 (0054 and 0055 in it), on the Mac `out/mac-ozone` of 11:43.
+
+* **The captions menu, by the room's pointer** (`raydown`/`rayup` steps, no DevTools input): an MKV with two SRT
+  tracks in a `<video controls>`: the controls' ⋮, Captions, English: "ENGLISH first cue" drawn in the window's
+  picture; Deutsch: "DEUTSCH erste Zeile", and after play and pause "DEUTSCH zweite Zeile äöü"; Off: no cue. On
+  deepmagpie and in littleotter's test room alike (`mkv-*.png`). An MP4's mov_text track offered as "eng" (it has no
+  title) and its second cue drawn in italics as the file has it. A VOB with MPEG-2 and MP2 played with its sound
+  decoded (124,416 bytes of audio by 5.4 s, `webkitAudioDecodedByteCount`), also every MKV and MP4 above.
+* **FAILED: H.264 in MPEG-TS and M2TS loses its first group of pictures when the film is started after its metadata
+  has loaded** -- which is what a page's own play button does. The sound plays from the start; the picture stands
+  on one frame of the next keyframe (or nothing) until the second keyframe comes: a 20 s clip with ffmpeg's
+  default keyframe every 10 s decoded 5 frames until 11.5 s, a 6 s clip of one group none at all, a clip with a
+  keyframe every second plays from 1 s. Played at once on `src` (`play()` with no wait), or with `preload=auto`,
+  the same files play from their first frame; seeking back to 0 while playing loses the picture the same way. MP4
+  and MKV of the same stream, MPEG-2 in TS and VOBs are not affected. Seen on deepmagpie (FFmpegVideoDecoder) and on
+  the Beam Pro (MediaCodecVideoDecoder), so in what both share (the demuxer, or 0054's dropping of packets before a
+  stream's first time); the Mac not tried. No message in the media log. Evidence `deepmagpie/ts-media.txt` (the
+  variants, `var.html`), `beam-pro/phone-ts.txt`. Not fixed here; whether the 157 build did the same is not known.
+* **Menus in the window:** SpatiMesh's ⋮ menu and a submenu from it near the window's right edge, by the room's
+  pointer: the submenu opened to the left, inside the window, and a press on its item acted (deepmagpie: Bookmarks
+  and lists, Open bookmarks manager, chrome://bookmarks opened; the Mac's test room: Extensions, Manage extensions,
+  the window titled Extensions). The main menu, taller than the 800-pixel window (849), hangs past its foot as
+  meant. `tools/room-fix-e2e.py` all passed (bad_text_input, caps, f13, caps_freed); it has no popup cases.
+* **Typed text in the room** (deepmagpie): `type:` steps (the room's own `typed_text`) into a SpatiMesh page field:
+  "Café crème, naïve résumé, Ünïcödé ß€ 日本語" arrived code point for code point, and 😂 and 😍 from the on-screen
+  keyboard's emoji page as U+1F602 and U+1F60D (`field2-value.txt`). `spatiquill-e2e.py` all passed,
+  `spatipal-e2e.py` all 66 checks passed (typing, accents, wide among them), `spatiloupe-pdf-e2e.py` 32 passed and
+  its PDF-asking cases with `SPL_PDFEDIT` 36 passed, `spatiloupe-files-e2e.py` 21 passed. Not run: the PDF cases
+  that need a storage service (remote, sendback, unsent, conflict, viewersave): deepmagpie has no Go to build one.
+* **Beam Pro** (locked and dozing, no glasses; stand-in display; the installed APK aaccb1ea): SpatiMesh as a room
+  window from the app's own run.sh with a scratch home and profile: the MKV's English cue in the stand-in's
+  picture (`phone-mkv-standin2.png`), an H.264 TS playing on MediaCodec (the failure above included), the WebGPU
+  triangle on qualcomm/adreno-7xx at 57 frames a second in the room (`phone-webgpu-standin.png`). The stand-in's
+  first picture was black: its display group had dozed; stopping and starting the stand-in gave pictures again.
+* **The Mac's test room draws a GPU-drawn SpatiMesh window black** (`mac/gpu-room-black.png`): chrome://gpu all
+  hardware, no GPU crash, title and steps working; with `--disable-gpu` the window is drawn. A limit of the
+  snapshot room or of the scratch home, not looked into; the captions and menus above were seen with `--disable-gpu`.
+* **Not run:** `cargo test --lib` of `crates/spatiand-mac` on littleotter. Its test build is of 01:06 and the shared
+  compositor changed since (c4358d43), so it needed a rebuild, and the owner was at the Mac for the whole 40
+  minutes waited (input idle never past ten minutes, 16:27 to 17:07): no build while he uses it.
