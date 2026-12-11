@@ -144,11 +144,18 @@ fn chromium_spatimesh() -> Option<String> {
         // OverlayScrollbar:mode/overlay, as in run.sh and run-android.sh: a page's scrollbars take
         // no room in the page on every system. Built as macOS the feature is on already, but in
         // the mode that asks macOS, which answers always-shown bars while a mouse is plugged in.
+        // --enable-smooth-scrolling: a wheel step glides as on the Deck and the phone. Built as
+        // macOS the scroll animator asks macOS's NSScrollAnimationEnabled, unset by default, and
+        // the page jumps (docs/spatimesh-platform-differences.md, item 2).
+        // TabHoverCardImages: a tab's hover card shows the page's picture, as on the others; built
+        // as macOS it is off by default (chrome/browser/ui/ui_features.cc; item 11).
+        // PdfInfoBar off: the bar on a PDF offering to make the browser macOS's default PDF viewer;
+        // on by default only where built as Windows or macOS (ui_features.cc; item 16).
         return Some(format!(
             "\"{}\" --user-data-dir=\"{}\" --class=spatimesh-chromium --no-first-run --no-default-browser-check \
-             --enable-wayland-ime --wayland-text-input-version=3 \
-             --enable-features=EnableExtensionAutoupdate,OverlayScrollbar:mode/overlay,ProfilesReordering,TouchpadOverscrollHistoryNavigation,WaylandWindowDecorations \
-             --disable-features=SigninPromoOnAvatarPill",
+             --enable-wayland-ime --wayland-text-input-version=3 --enable-smooth-scrolling \
+             --enable-features=EnableExtensionAutoupdate,OverlayScrollbar:mode/overlay,ProfilesReordering,TabHoverCardImages,TouchpadOverscrollHistoryNavigation,WaylandWindowDecorations \
+             --disable-features=PdfInfoBar,SigninPromoOnAvatarPill",
             program.display(),
             data.display()
         ));
