@@ -58,7 +58,7 @@ public final class ShellHelper extends Binder {
      * (2026-12-09). 7: told by Android when the app's process starts and when the tasks change,
      * instead of looking every second or two (2026-12-11).
      */
-    static final int VERSION = 7;
+    static final int VERSION = 8;
     static final String TAG = "spatiand-shell";
     static final String PACKAGE = "id.prasetya.spatiand";
     static final String AUTHORITY = PACKAGE + ".shell";
@@ -892,8 +892,10 @@ public final class ShellHelper extends Binder {
      * every player of that uid, looped back -- not also played -- into a recorder read here, and
      * written down a pipe as 16-bit stereo at 48 kHz. Returns the pipe's reading end, or null.
      *
-     * <p>An app that forbids capture of its sound (ALLOW_CAPTURE_BY_NONE), and calls, are not
-     * taken: they play as Android plays them.
+     * <p>All of the app's sound is taken, whatever its usage or capture policy: a mix that only
+     * loops back is routing, which Android's audio policy matches by uid alone (the usage and
+     * ALLOW_CAPTURE_BY_* checks are for mixes that loop back and also render, the public
+     * playback capture).
      */
     synchronized ParcelFileDescriptor sound(int id, int uid) throws Exception {
         Display d = displays.get(id);
@@ -903,12 +905,11 @@ public final class ShellHelper extends Binder {
         Class<?> rules = Class.forName("android.media.audiopolicy.AudioMixingRule$Builder");
         Object rule = rules.getConstructor().newInstance();
         rules.getMethod("addMixRule", int.class, Object.class).invoke(rule, 4 /* RULE_MATCH_UID */, uid);
-        try {
-            // Sound the app lets only the system capture, too: the shell has CAPTURE_MEDIA_OUTPUT.
-            rules.getMethod("allowPrivilegedPlaybackCapture", boolean.class).invoke(rule, true);
-        } catch (NoSuchMethodException old) {
-            // Not on this Android.
-        }
+        // Not allowPrivilegedPlaybackCapture: that is the assistants' capture of everything, and
+        // Android holds it to 16 kHz mono ("Privileged audio capture sample rate 48000 can not
+        // be over 16000"), so no sound was ever taken. A mix that only loops back (no
+        // ROUTE_FLAG_RENDER) is routing, which MODIFY_AUDIO_ROUTING allows: the audio policy
+        // matches every player of the uid to it whatever its usage or capture policy.
         Object built = rules.getMethod("build").invoke(rule);
         AudioFormat format = new AudioFormat.Builder()
                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT)

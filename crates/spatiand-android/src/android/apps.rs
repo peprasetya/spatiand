@@ -696,7 +696,10 @@ fn hear(display: i32, package: &str) {
         let mut bytes = vec![0u8; 3840];
         let mut held: Vec<u8> = Vec::new();
         let mut samples: Vec<i16> = Vec::new();
+        // The first second of sound is measured and said once: what reached the room, how loud.
         let mut heard = false;
+        let mut measured = 0usize;
+        let mut loudest = 0u16;
         loop {
             let n = match pipe.read(&mut bytes) {
                 Ok(0) | Err(_) => break,
@@ -708,10 +711,15 @@ fn hear(display: i32, package: &str) {
             samples.clear();
             samples.extend(held[..whole].chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])));
             held.drain(..whole);
-            if !heard && samples.iter().any(|s| s.unsigned_abs() > 64) {
-                heard = true;
-                let slot = crate::remote::sound::slot_for(&app_id);
-                log::info!("{app_id}: its sound has reached the room (slot {slot:?})");
+            let peak = samples.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
+            heard |= peak > 64;
+            if heard && measured < 48000 * 2 {
+                measured += samples.len();
+                loudest = loudest.max(peak);
+                if measured >= 48000 * 2 {
+                    let slot = crate::remote::sound::slot_for(&app_id);
+                    log::info!("{app_id}: its sound has reached the room (slot {slot:?}, peak {loudest} in its first second)");
+                }
             }
             spatiand_audio::server::feed_local(crate::remote::sound::slot_for(&app_id), &samples, 2);
         }

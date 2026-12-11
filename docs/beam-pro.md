@@ -273,8 +273,8 @@ itself" (a notification after the first start) the helper grants Spatiand
 `WRITE_SECURE_SETTINGS`, and Spatiand turns Wireless debugging on itself.
 
 **Kept as Android plays them:** the sound of apps with the system's uid (Settings: taking it
-would take every sound the system makes), of apps that forbid capture
-(`ALLOW_CAPTURE_BY_NONE`), and calls.
+would take every sound the system makes). Since 2026-12-11 everything else an app plays is taken,
+whatever its usage or capture policy (below, "An Android app's sound reaches the room").
 
 **Testing with no glasses:** `tools/beam-stand-in/run.sh start` (its display has a power group
 of its own: it sleeps with the phone's screen and does not wake again, and Android then freezes
@@ -502,7 +502,46 @@ sleepers), not the helper's; with the phone awake they were 0.
 **Not seen:** a FLAG_SECURE window (no such stock app without an account; the look is the same
 dumpsys as before, now run on task changes); Spatiand removed with a helper running (the APK
 watch and the uid's going ask the provider, which then has no Spatiand: "has been removed");
-an app lent to the glasses and brought back. **Found, not fixed:** an app's sound is never taken
-for the room on this phone -- `allowPrivilegedPlaybackCapture` refuses 48 kHz ("Privileged audio
-capture sample rate 48000 can not be over 16000"), seen now that the helper logs what failed inside
-a call.
+an app lent to the glasses and brought back. **Found:** an app's sound was never taken for the
+room on this phone -- `allowPrivilegedPlaybackCapture` refuses 48 kHz ("Privileged audio capture
+sample rate 48000 can not be over 16000"), seen now that the helper logs what failed inside a call.
+Fixed the same day (next section).
+
+## 2026-12-11: an Android app's sound reaches the room
+
+**What Android refused.** Since 11-09 the helper's mix rule asked for
+`allowPrivilegedPlaybackCapture(true)`, meant to take also the sound an app lets only the system
+capture. That flag is the assistants' capture of everything, and `AudioMix.Builder.build()` holds
+any mix with it to 16 kHz, mono, 16-bit; the room's mix is 48 kHz stereo, so every take threw
+(helper log, Calculator on displays 28 and 30: `call 14 failed: ... IllegalArgumentException:
+Privileged audio capture sample rate 48000 can not be over 16000kHz`), the app's window said "its
+sound stays where Android plays it", and no app's sound ever reached the room.
+
+**What the shell may do.** The shell holds MODIFY_AUDIO_ROUTING, CAPTURE_AUDIO_OUTPUT,
+CAPTURE_MEDIA_OUTPUT and CAPTURE_VOICE_COMMUNICATION_OUTPUT, all granted (`dumpsys package
+com.android.shell`). The mix is `RULE_MATCH_UID` with `ROUTE_FLAG_LOOP_BACK` alone: routing, which
+MODIFY_AUDIO_ROUTING allows. Android's audio policy restricts by usage (media, game, unknown,
+voice communication) and by an app's capture policy (`ALLOW_CAPTURE_BY_*`) only a mix that loops
+back *and* renders, the public playback capture; a loop-back-only mix takes every player of the
+uid. So the privileged flag bought nothing here and is gone; the mix is otherwise as it was, 48
+kHz stereo 16-bit, and nothing of the release paths changed (`stopSound` on the window's close,
+the app's going, the helper's death, and on a take that fails part-way). Helper version 8.
+
+**Seen on the phone** (locked, dozing between tests, stand-in rig, VLC with a 440 Hz tone at
+-51 dBFS peak, -54.1 dBFS RMS, played on the app's display; volume untouched, music on the speaker
+at 1): the take succeeded (`display 34: the sound of uid 10201 goes to the room`, the room's
+`window 0 (remote.android.org.videolan.vlc) sounds through slot 1`); VLC's AudioTrack, 48 kHz
+stereo, was on the Remote Submix output (`deviceId:379`, not the speaker's 3), whose mixer ran at
+0 dB stream volume and logged a signal power of -54.1 dB; the room read it from the pipe and said
+`its sound has reached the room (slot Some(1), peak 92 in its first second)` -- 92 is -51.0 dBFS,
+the file's own peak, so the sound arrives at full level, untouched. VLC's task removed from its
+display (`cmd activity stack remove`): `display 34 has no app left on it`, `released`, the room's
+`its sound has ended`, no audio policy left registered (`dumpsys audio`, "Audio policies"), and
+VLC, still playing from its service, went on on `deviceId:3`, the speaker. Force-stopping VLC
+while shown released the same way. The room logs the peak of each app's first second of sound
+(`apps.rs` `hear`) for this kind of check.
+
+**Not seen:** the room's own close button on an Android app's window (the same `release` as an
+app leaving its display, which was seen); the sound heard in the glasses; an app that forbids
+capture (`ALLOW_CAPTURE_BY_NONE`) or a call in a room app, which by Android's source now go to the
+room too.
