@@ -110,8 +110,13 @@ Its libc++ is linked in whole (`android-libc/0011`) and it finds its resources b
   Wikipedia by script, 32 frames a second while Chromium waited for its own fence (on its GPU process's main thread,
   behind 10 ms of tile raster), 52 with the fence handed to the room; by wheel, about 43. What is left is that
   raster: the Beam Pro's GPU paints new tiles slower than the Deck's. WebGPU is on since 159 (Cromite's
-  `Disable-WebGPU` dropped), and Dawn reaches Adreno's Vulkan in the GPU sandbox (`android-libc/0030`, `0031`), but
-  pages get no adapter yet: Chromium's Linux rule takes Dawn's Vulkan only with Vulkan-GL interop, off for Qualcomm.
+  `Disable-WebGPU` dropped), and works on the Beam Pro as on the Deck since 2026-12-11: Dawn reaches Adreno's
+  Vulkan in the GPU sandbox (`android-libc/0030`, `0031`), and Chromium's Linux rule, which takes Dawn's Vulkan only
+  with the Vulkan-GL interop, has it there (`0032`): entry 186 lets ANGLE on Adreno's Vulkan driver through,
+  Chromium's own Vulkan starts without X11 and dmabuf, and every semaphore the interop shares is a sync file
+  (Adreno has no opaque ones), waited on and made on the GL side through `EGL_ANDROID_native_fence_sync`. Seen as a
+  room window: adapter `qualcomm`/`adreno-7xx`, a WebGPU triangle in a page at 58 frames a second, "WebGPU
+  interop: Hardware accelerated", the GPU process sandboxed.
 * **The GPU process is sandboxed too** (`android-libc/0016`): Chromium's Linux GPU sandbox gave up because Adreno's
   driver has started threads by then; here the filter goes on every thread at once (TSYNC), the broker is given
   what the driver, Android's Vulkan loader and MediaCodec open as they run, binder (which works only for the process

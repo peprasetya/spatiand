@@ -1,0 +1,372 @@
+WebGPU on Android's GPU drivers (Qualcomm's Adreno on the Beam Pro) through Chromium's Vulkan-GL
+interop, as on the Deck: an exception for ANGLE on Adreno's Vulkan driver in entry 186 of the
+software rendering list; Chromium's own Vulkan allowed without X11, by Android's name
+(libvulkan.so), dmabuf memory optional; and, as Adreno has no opaque semaphores, sync files for
+every semaphore the interop shares -- Dawn's (third_party/dawn, a repository of its own), and on the
+GL side waited on and made through EGL_ANDROID_native_fence_sync, a GL semaphore with no payload
+doing ANGLE's barriers (third_party/angle, a repository of its own; both after Chromium's part).
+All under __TERMUX__.
+
+diff --git a/gpu/command_buffer/service/external_semaphore_pool.cc b/gpu/command_buffer/service/external_semaphore_pool.cc
+index e05074b5e1..b3ee10abf1 100644
+--- a/gpu/command_buffer/service/external_semaphore_pool.cc
++++ b/gpu/command_buffer/service/external_semaphore_pool.cc
+@@ -32,6 +32,12 @@ ExternalSemaphorePool::ExternalSemaphorePool(
+ 
+ ExternalSemaphorePool::~ExternalSemaphorePool() = default;
+ 
++#if defined(__TERMUX__)
++VulkanContextProvider* ExternalSemaphorePool::context_provider() {
++  return shared_context_state_->vk_context_provider();
++}
++#endif
++
+ ExternalSemaphore ExternalSemaphorePool::GetOrCreateSemaphore() {
+   if (!semaphores_.empty()) {
+     auto semaphore = std::move(semaphores_.front());
+diff --git a/gpu/command_buffer/service/external_semaphore_pool.h b/gpu/command_buffer/service/external_semaphore_pool.h
+index 3206e0a3b0..83970af4e1 100644
+--- a/gpu/command_buffer/service/external_semaphore_pool.h
++++ b/gpu/command_buffer/service/external_semaphore_pool.h
+@@ -18,6 +18,7 @@
+ namespace gpu {
+ 
+ class SharedContextState;
++class VulkanContextProvider;
+ 
+ class GPU_GLES2_EXPORT ExternalSemaphorePool {
+  public:
+@@ -42,6 +43,12 @@ class GPU_GLES2_EXPORT ExternalSemaphorePool {
+   void ReturnSemaphoresWithFenceHelper(
+       std::vector<ExternalSemaphore> semaphores);
+ 
++#if defined(__TERMUX__)
++  // Spatiand: the Vulkan context the pool's semaphores are made in, for sync
++  // files imported in their place (ExternalVkImageGLRepresentationShared).
++  VulkanContextProvider* context_provider();
++#endif
++
+  private:
+   const raw_ptr<SharedContextState> shared_context_state_;
+   base::circular_deque<ExternalSemaphore> semaphores_;
+diff --git a/gpu/command_buffer/service/shared_context_state.cc b/gpu/command_buffer/service/shared_context_state.cc
+index 17f1eb2c76..71d5ff9e38 100644
+--- a/gpu/command_buffer/service/shared_context_state.cc
++++ b/gpu/command_buffer/service/shared_context_state.cc
+@@ -838,8 +838,16 @@ bool SharedContextState::InitializeGLWithFeatureInfo(
+         gfx::HasExtension(device_queue->enabled_extensions(),
+                           VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
+ #endif
++#if defined(__TERMUX__)
++    // Spatiand: Android's GPU drivers (Adreno) share semaphores as sync files
++    // only; the GL side waits on and makes them through
++    // EGL_ANDROID_native_fence_sync (ExternalVkImageGLRepresentationShared).
++    vk_supports_external_semaphore = IsVkExternalSemaphoreHandleTypeSupported(
++        device_queue, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT);
++#else
+     vk_supports_external_semaphore =
+         IsVkOpaqueExternalSemaphoreSupported(device_queue);
++#endif
+   }
+ #endif  // BUILDFLAG(ENABLE_VULKAN)
+ 
+diff --git a/gpu/command_buffer/service/shared_image/external_vk_image_backing.cc b/gpu/command_buffer/service/shared_image/external_vk_image_backing.cc
+index f4a9b6ac3c..e565fc7fb2 100644
+--- a/gpu/command_buffer/service/shared_image/external_vk_image_backing.cc
++++ b/gpu/command_buffer/service/shared_image/external_vk_image_backing.cc
+@@ -539,8 +539,15 @@ bool ExternalVkImageBacking::BeginAccess(
+     // if ProduceGL*() is never called. In this case, image layout and queue
+     // family will not be ready for GL access as well.
+ 
++#if defined(__TERMUX__)
++    // Spatiand: Android's GPU drivers share sync files only, exported once the
++    // semaphore's signal is submitted (below), not opaque semaphores from the
++    // pool.
++    ExternalSemaphore external_semaphore;
++#else
+     ExternalSemaphore external_semaphore =
+         external_semaphore_pool()->GetOrCreateSemaphore();
++#endif
+ 
+ #if BUILDFLAG(USE_WEBGPU_ON_VULKAN_VIA_GL_INTEROP)
+     if (enable_webgpu_on_vk_via_gl_interop()) {
+@@ -564,10 +571,33 @@ bool ExternalVkImageBacking::BeginAccess(
+         }
+       }
+ 
++#if defined(__TERMUX__)
++      VkDevice vk_device =
++          context_provider()->GetDeviceQueue()->GetVulkanDevice();
++      VkSemaphore vk_semaphore = CreateExternalVkSemaphore(
++          vk_device, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT);
++      if (vk_semaphore == VK_NULL_HANDLE) {
++        LOG(ERROR) << "Spatiand: no semaphore for a sync file";
++        return false;
++      }
++      command_buffer->Submit(0, nullptr, 1, &vk_semaphore);
++      external_semaphore = ExternalSemaphore::CreateFromHandle(
++          context_provider(),
++          GetVkSemaphoreHandle(vk_device, vk_semaphore,
++                               VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT));
++      fence_helper()->EnqueueSemaphoreCleanupForSubmittedWork(vk_semaphore);
++      fence_helper()->EnqueueVulkanObjectCleanupForSubmittedWork(
++          std::move(command_buffer));
++      if (!external_semaphore) {
++        LOG(ERROR) << "Spatiand: no sync file for a shared image's layout";
++        return false;
++      }
++#else
+       auto vk_semaphore = external_semaphore.GetVkSemaphore();
+       command_buffer->Submit(0, nullptr, 1, &vk_semaphore);
+       fence_helper()->EnqueueVulkanObjectCleanupForSubmittedWork(
+           std::move(command_buffer));
++#endif
+     } else
+ #endif
+     {
+diff --git a/gpu/command_buffer/service/shared_image/external_vk_image_dawn_representation.cc b/gpu/command_buffer/service/shared_image/external_vk_image_dawn_representation.cc
+index 12bad7fe72..0295b84894 100644
+--- a/gpu/command_buffer/service/shared_image/external_vk_image_dawn_representation.cc
++++ b/gpu/command_buffer/service/shared_image/external_vk_image_dawn_representation.cc
+@@ -170,8 +170,15 @@ void ExternalVkImageDawnImageRepresentation::EndAccess() {
+     DCHECK(export_info.semaphoreHandles.size() == 1);
+ 
+     // Wrap file descriptor in a handle
++#if defined(__TERMUX__)
++    // Spatiand: Dawn exports sync files where the libc is Android's (Android's
++    // GPU drivers share no opaque semaphores).
++    SemaphoreHandle handle(VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
++                           base::ScopedFD(export_info.semaphoreHandles[0]));
++#else
+     SemaphoreHandle handle(VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT_KHR,
+                            base::ScopedFD(export_info.semaphoreHandles[0]));
++#endif
+ 
+     auto semaphore = ExternalSemaphore::CreateFromHandle(
+         backing_impl()->context_provider(), std::move(handle));
+diff --git a/gpu/command_buffer/service/shared_image/external_vk_image_gl_representation.cc b/gpu/command_buffer/service/shared_image/external_vk_image_gl_representation.cc
+index 3e5b162d9d..243fb497f6 100644
+--- a/gpu/command_buffer/service/shared_image/external_vk_image_gl_representation.cc
++++ b/gpu/command_buffer/service/shared_image/external_vk_image_gl_representation.cc
+@@ -12,6 +12,12 @@
+ #include "gpu/vulkan/vulkan_util.h"
+ #include "ui/gl/gl_bindings.h"
+ 
++#if defined(__TERMUX__)
++#include "gpu/vulkan/semaphore_handle.h"
++#include "ui/gfx/gpu_fence_handle.h"
++#include "ui/gl/gl_fence_android_native_fence_sync.h"
++#endif
++
+ namespace gpu {
+ namespace {
+ 
+@@ -34,6 +40,31 @@ void ExternalVkImageGLRepresentationShared::AcquireTexture(
+     const std::vector<GLenum>& src_layouts) {
+   DCHECK_EQ(texture_ids.size(), src_layouts.size());
+ 
++#if defined(__TERMUX__)
++  // Spatiand: Android's GPU drivers (Qualcomm's Adreno) share no opaque
++  // semaphores, only sync files, which GL_EXT_semaphore_fd cannot take. The
++  // sync file is waited on through EGL_ANDROID_native_fence_sync, and a GL
++  // semaphore with no payload of its own makes ANGLE take the textures back
++  // from the external queue in their layouts, as a waited semaphore does.
++  if (semaphore->handle().vk_handle_type() ==
++      VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT) {
++    auto fence = gl::GLFenceAndroidNativeFenceSync::CreateFromGpuFenceHandle(
++        semaphore->handle().ToGpuFenceHandle());
++    if (fence) {
++      fence->ServerWait();
++    } else {
++      LOG(ERROR) << "Spatiand: a sync file could not be waited on in GL";
++    }
++    auto* api = gl::g_current_gl_context;
++    GLuint barrier = 0;
++    api->glGenSemaphoresEXTFn(1, &barrier);
++    api->glWaitSemaphoreEXTFn(barrier, 0, nullptr, texture_ids.size(),
++                              texture_ids.data(), src_layouts.data());
++    api->glDeleteSemaphoresEXTFn(1, &barrier);
++    return;
++  }
++#endif
++
+   GLuint gl_semaphore = semaphore->GetGLSemaphore();
+   if (gl_semaphore) {
+     auto* api = gl::g_current_gl_context;
+@@ -49,6 +80,35 @@ ExternalSemaphore ExternalVkImageGLRepresentationShared::ReleaseTexture(
+     const std::vector<GLenum>& dst_layouts) {
+   DCHECK_EQ(texture_ids.size(), dst_layouts.size());
+ 
++#if defined(__TERMUX__)
++  // Spatiand: the textures are given to the external queue in their layouts by
++  // a GL semaphore with no payload (ANGLE submits the barriers), and what
++  // follows waits on a sync file of GL's work, EGL_ANDROID_native_fence_sync,
++  // as Android's drivers share no opaque semaphores (see AcquireTexture).
++  {
++    ExternalSemaphore semaphore;
++    auto* api = gl::g_current_gl_context;
++    GLuint barrier = 0;
++    api->glGenSemaphoresEXTFn(1, &barrier);
++    api->glSignalSemaphoreEXTFn(barrier, 0, nullptr, texture_ids.size(),
++                                texture_ids.data(), dst_layouts.data());
++    api->glDeleteSemaphoresEXTFn(1, &barrier);
++    auto fence = gl::GLFenceAndroidNativeFenceSync::CreateForGpuFence();
++    api->glFlushFn();
++    if (fence) {
++      gfx::GpuFenceHandle fence_handle = fence->GetGpuFenceHandle();
++      if (!fence_handle.is_null()) {
++        semaphore = ExternalSemaphore::CreateFromHandle(
++            pool->context_provider(), SemaphoreHandle(std::move(fence_handle)));
++      }
++    }
++    if (!semaphore) {
++      LOG(ERROR) << "Spatiand: no sync file for GL's work on a shared image";
++    }
++    return semaphore;
++  }
++#endif
++
+   ExternalSemaphore semaphore = pool->GetOrCreateSemaphore();
+   if (!semaphore) {
+     // TODO(crbug.com/41442163): We should be able to handle this failure more
+diff --git a/gpu/config/software_rendering_list.json b/gpu/config/software_rendering_list.json
+index 09cee4d4de..0d049c8c03 100644
+--- a/gpu/config/software_rendering_list.json
++++ b/gpu/config/software_rendering_list.json
+@@ -1478,6 +1478,9 @@
+             "op": ">=",
+             "value": "22.0"
+           }
++        },
++        {
++          "gl_renderer": ".*Qualcomm Technologies Inc\\. Adreno Vulkan Driver.*"
+         }
+       ],
+       "features": [
+diff --git a/ui/gl/gl_switches.cc b/ui/gl/gl_switches.cc
+index 73346cc060..d88671c015 100644
+--- a/ui/gl/gl_switches.cc
++++ b/ui/gl/gl_switches.cc
+@@ -634,8 +634,12 @@ bool CheckVulkanCompatibilities(
+ #if !BUILDFLAG(ENABLE_VULKAN)
+   return false;
+ #elif !BUILDFLAG(IS_ANDROID)
+-#if BUILDFLAG(IS_LINUX) && !defined(OZONE_PLATFORM_IS_X11)
++#if BUILDFLAG(IS_LINUX) && !defined(OZONE_PLATFORM_IS_X11) && \
++    !defined(__TERMUX__)
+   // Vulkan is only supported with X11 on Linux for now.
++  // Spatiand: where the libc is Android's there is no X11 and Chromium's own
++  // Vulkan is used for WebGPU alone (the Vulkan-GL interop), in a Wayland
++  // window of the room; its compositor stays on GL.
+   return false;
+ #else
+   return true;
+diff --git a/ui/ozone/platform/wayland/gpu/vulkan_implementation_wayland.cc b/ui/ozone/platform/wayland/gpu/vulkan_implementation_wayland.cc
+index a1db0f4126..b10e75cbb8 100644
+--- a/ui/ozone/platform/wayland/gpu/vulkan_implementation_wayland.cc
++++ b/ui/ozone/platform/wayland/gpu/vulkan_implementation_wayland.cc
+@@ -39,7 +39,13 @@ bool VulkanImplementationWayland::InitializeVulkanInstance(bool using_surface) {
+ 
+     path = path.Append("libvk_swiftshader.so");
+   } else {
++#if defined(__TERMUX__)
++    // Spatiand: the system's Vulkan where the libc is Android's goes by
++    // Android's name (as Dawn's, android-libc/0030).
++    path = base::FilePath("libvulkan.so");
++#else
+     path = base::FilePath("libvulkan.so.1");
++#endif
+   }
+ 
+   return vulkan_instance_.Initialize(path, required_extensions, {});
+@@ -72,8 +78,13 @@ VulkanImplementationWayland::GetRequiredDeviceExtensions() {
+       VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME,
+   };
+ 
++#if !defined(__TERMUX__)
++  // Spatiand: Android's GPU drivers have no dmabuf memory (Adreno shares
++  // opaque files and hardware buffers); it is asked for as optional there, and
++  // CanImportGpuMemoryBuffer() already looks for it.
+   if (!use_swiftshader())
+     result.push_back(VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
++#endif
+   return result;
+ }
+ 
+@@ -83,6 +94,9 @@ VulkanImplementationWayland::GetOptionalDeviceExtensions() {
+   // request as an optional extension.
+   return {
+       VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME,
++#if defined(__TERMUX__)
++      VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME,
++#endif
+   };
+ }
+ 
+diff --git a/third_party/dawn/src/dawn/native/vulkan/DeviceVk.cpp b/third_party/dawn/src/dawn/native/vulkan/DeviceVk.cpp
+index 328b9f38c..5145eeb08 100644
+--- a/third_party/dawn/src/dawn/native/vulkan/DeviceVk.cpp
++++ b/third_party/dawn/src/dawn/native/vulkan/DeviceVk.cpp
+@@ -182,7 +182,9 @@ MaybeError Device::Initialize(const UnpackedPtr<DeviceDescriptor>& descriptor) {
+ #if DAWN_PLATFORM_IS(FUCHSIA)
+         mExternalSemaphoreService = std::make_unique<external_semaphore::Service>(
+             this, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_ZIRCON_EVENT_BIT_FUCHSIA);
+-#elif DAWN_PLATFORM_IS(ANDROID) || DAWN_PLATFORM_IS(CHROMEOS)
++#elif DAWN_PLATFORM_IS(ANDROID) || DAWN_PLATFORM_IS(CHROMEOS) || defined(__TERMUX__)
++        // Spatiand (__TERMUX__): sync files where the libc is Android's, as the support check in
++        // SemaphoreServiceImplementationFD.cpp asks (Android's drivers have no opaque ones).
+         mExternalSemaphoreService = std::make_unique<external_semaphore::Service>(
+             this, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT);
+ #else
+diff --git a/third_party/dawn/src/dawn/native/vulkan/external_semaphore/SemaphoreServiceImplementationFD.cpp b/third_party/dawn/src/dawn/native/vulkan/external_semaphore/SemaphoreServiceImplementationFD.cpp
+index 13c748ca1..c8f1a033d 100644
+--- a/third_party/dawn/src/dawn/native/vulkan/external_semaphore/SemaphoreServiceImplementationFD.cpp
++++ b/third_party/dawn/src/dawn/native/vulkan/external_semaphore/SemaphoreServiceImplementationFD.cpp
+@@ -40,7 +40,10 @@
+ #include "src/dawn/native/vulkan/external_semaphore/SemaphoreServiceImplementation.h"
+ 
+ static constexpr VkExternalSemaphoreHandleTypeFlagBits kDefaultHandleType =
+-#if DAWN_PLATFORM_IS(ANDROID) || DAWN_PLATFORM_IS(CHROMEOS)
++// Spatiand: where the libc is Android's (__TERMUX__, Dawn's "Linux desktop" there) the GPU's
++// driver is Android's, and Android's drivers (Qualcomm's Adreno) share sync files, not opaque
++// semaphores; Chromium waits on and makes them as such (its Vulkan-GL interop, android-libc/0032).
++#if DAWN_PLATFORM_IS(ANDROID) || DAWN_PLATFORM_IS(CHROMEOS) || defined(__TERMUX__)
+     VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
+ #else
+     VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT_KHR;
+diff --git a/third_party/angle/src/libANGLE/renderer/vulkan/SemaphoreVk.cpp b/third_party/angle/src/libANGLE/renderer/vulkan/SemaphoreVk.cpp
+index 743fd7a..2fcba13 100644
+--- a/third_party/angle/src/libANGLE/renderer/vulkan/SemaphoreVk.cpp
++++ b/third_party/angle/src/libANGLE/renderer/vulkan/SemaphoreVk.cpp
+@@ -117,6 +117,15 @@ angle::Result SemaphoreVk::wait(gl::Context *context,
+         }
+     }
+ 
++#if defined(__TERMUX__)
++    // Spatiand: a semaphore with no payload imported stands for the barriers alone; what is
++    // waited on was waited on through EGL_ANDROID_native_fence_sync (Chromium on Android's libc,
++    // whose GPU drivers share sync files, not opaque semaphores).
++    if (!mSemaphore.valid())
++    {
++        return angle::Result::Continue;
++    }
++#endif
+     contextVk->addWaitSemaphore(mSemaphore.getHandle(), VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+     return angle::Result::Continue;
+ }
+@@ -186,6 +195,15 @@ angle::Result SemaphoreVk::signal(gl::Context *context,
+         ANGLE_TRY(contextVk->syncExternalMemory());
+     }
+ 
++#if defined(__TERMUX__)
++    // Spatiand: with no payload imported, the barriers are submitted alone, and the caller makes a
++    // native fence of the submission (see wait()).
++    if (!mSemaphore.valid())
++    {
++        return contextVk->flushAndSubmitCommands(nullptr, nullptr,
++                                                 QueueSubmitReason::ExternalSemaphoreSignal);
++    }
++#endif
+     return contextVk->flushAndSubmitCommands(&mSemaphore, nullptr,
+                                              QueueSubmitReason::ExternalSemaphoreSignal);
+ }
