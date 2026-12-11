@@ -15,6 +15,7 @@ APPS = [
             ("Each tab's sound has a place", "A tab's sound comes from its window through the room's HRTF, with its own mute and volume."),
             ("Hardware video", "VA-API on the Deck, MediaCodec on the Beam Pro, VideoToolbox on the Mac. H.264, HEVC, VP9, 10-bit and HDR on the Beam Pro."),
             ("WebGPU on all three", "Through Dawn on the Deck's AMD graphics, the Mac's Metal and, since 2026-12-11, the Beam Pro's Adreno."),
+            ("The same on all three", "Since 2026-12-12 it carries its own default fonts (Noto) and hyphenation dictionaries, and its colours and overlay scrollbars are Chromium's own on the Deck, the Beam Pro and the Mac alike."),
             ("Yours without an account", "Profiles, bookmarks, history, logins, settings and extensions travel between your own paired devices directly. There is no Google sign-in; Settings says “Your profile”."),
             ("Cookies merged, not overwritten", "Cookie sync is a three-way merge for each site, so a browser that crashed is not mistaken for one that logged out."),
             ("Locked profiles", "A profile can be locked with a PIN, a password, or a fingerprint through SpatiKey. Starting the browser never opens a locked one."),

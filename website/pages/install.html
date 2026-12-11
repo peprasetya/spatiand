@@ -32,7 +32,7 @@ nav: install
 
 <section id="downloads">
   <h2>Which download is for you</h2><hr class="rule">
-  <p>Every package is on the project's <a href="https://github.com/peprasetya/spatiand/releases/latest">GitHub releases page</a>, with a checksum for each file. The newest release is <a href="https://github.com/peprasetya/spatiand/releases/tag/2026-12-11">2026-12-11</a>, for all four at once: SpatiMesh on Chromium 159 now shows a film's own subtitles and plays DVD VOBs, MP2 sound and MPEG-1, menus stay inside their window, accents are typed as written, and WebGPU works on the Beam Pro. Its notes say what is new and what has not been tried.</p>
+  <p>Every package is on the project's <a href="https://github.com/peprasetya/spatiand/releases/latest">GitHub releases page</a>, with a checksum for each file. The newest release is <a href="https://github.com/peprasetya/spatiand/releases/tag/2026-12-12">2026-12-12</a>, for all four at once: each window has a menu for pinning, hiding, a picture or a recording of just that window and showing it on the device's screen; screenshots go to a Spatiand folder in your pictures; and SpatiMesh starts on the Steam Deck again and looks and behaves the same on all three, with its own fonts and hyphenation. Its notes say what is new and what has not been tried.</p>
   <div class="table-wrap glass"><table>
     <tr><th>File</th><th>What it is</th><th>Put it on</th><th>How</th></tr>
     <tr><td><code>spatiand-&lt;date&gt;-beam-pro.apk</code></td><td>Spatiand for Android: the room, the seven applications and SpatiMesh in one app</td><td>An XREAL Beam Pro (Android 14)</td><td>Open it on the phone and allow the install. Signed with the project's own key, so a newer one updates it in place. <a href="#beam">Below</a></td></tr>
@@ -188,7 +188,7 @@ android/setup.sh                 <span class="c"># once, with the glasses plugge
     <li>In the folder, as yourself: <code>./install.sh</code>. It asks for no password, puts the programs in <code>~/.local/share/spatiand-host</code>, says what this computer can do, and, where your account has systemd, starts the host now and at every login.</li>
     <li>Pair it (below). Let UDP port 47600 in if a firewall is on.</li>
   </ol>
-  <p>To show applications it needs a GPU whose driver encodes HEVC through VA-API (Intel and AMD with Mesa; on Fedora, <code>mesa-va-drivers-freeworld</code>), PipeWire for sound, and Xwayland for X11 programs. The package of 2026-12-11 was installed and started in clean Ubuntu 22.04 and 24.04, Debian 13, Fedora 43 and Arch containers. To keep it running when nobody is logged in: <code>sudo loginctl enable-linger $USER</code>, once.</p>
+  <p>To show applications it needs a GPU whose driver encodes HEVC through VA-API (Intel and AMD with Mesa; on Fedora, <code>mesa-va-drivers-freeworld</code>), PipeWire for sound, and Xwayland for X11 programs. The package of 2026-12-12 was installed and started in clean Ubuntu 22.04 and 24.04, Debian 13, Fedora 43 and Arch containers. To keep it running when nobody is logged in: <code>sudo loginctl enable-linger $USER</code>, once.</p>
   <h3>From the source</h3>
   <p>On Linux it needs FFmpeg, VA-API, PipeWire and their development packages to build.</p>
 <pre><code>cargo build -p spatiand-host --release
