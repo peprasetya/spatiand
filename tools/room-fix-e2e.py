@@ -52,6 +52,37 @@ from e2e_png import read_png  # noqa: E402
 ENTER = "key:28"
 
 
+def buffer_fd(name):
+    """A file to share pixels through: a memfd on Linux, an unlinked file where there is none (a Mac)."""
+    if hasattr(os, "memfd_create"):
+        return os.memfd_create(name)
+    fd, path = tempfile.mkstemp(prefix=name)
+    os.unlink(path)
+    return fd
+
+
+def end_by_home(home):
+    """Every process still there whose HOME is `home`, killed: read from /proc, or from `ps -E`
+    where there is no /proc (a Mac, where it shows the environment of one's own processes)."""
+    want = f"HOME={home}"
+    if os.path.isdir("/proc"):
+        for pid in filter(str.isdigit, os.listdir("/proc")):
+            try:
+                if any(v == want.encode() for v in open(f"/proc/{pid}/environ", "rb").read().split(b"\0")):
+                    os.kill(int(pid), signal.SIGKILL)
+            except OSError:
+                pass
+        return
+    listing = subprocess.run(["ps", "-Eww", "-axo", "pid=,command="], capture_output=True, text=True).stdout
+    for line in listing.splitlines():
+        pid, _, rest = line.strip().partition(" ")
+        if pid.isdigit() and int(pid) != os.getpid() and f" {want} " in f" {rest} ":
+            try:
+                os.kill(int(pid), signal.SIGKILL)
+            except OSError:
+                pass
+
+
 # ---------------------------------------------------------------------------------------------
 # The misbehaving client.
 
@@ -131,7 +162,7 @@ def bad_client():
         elif obj == 10 and opcode == 0:
             send(10, 4, body[:4])  # xdg_surface.ack_configure
             if not attached:
-                fd = os.memfd_create("badti")
+                fd = buffer_fd("badti")
                 os.ftruncate(fd, w * h * 4)
                 with mmap.mmap(fd, w * h * 4) as pixels:
                     pixels.write(b"\x40\x80\xc0\xff" * (w * h))
@@ -222,12 +253,7 @@ def main():
                 status = room.wait()
         # Whatever the room started and is still there, ended by its home.
         time.sleep(1.5)
-        for pid in filter(str.isdigit, os.listdir("/proc")):
-            try:
-                if any(v == f"HOME={home}".encode() for v in open(f"/proc/{pid}/environ", "rb").read().split(b"\0")):
-                    os.kill(int(pid), signal.SIGKILL)
-            except OSError:
-                pass
+        end_by_home(home)
         shutil.rmtree(runtime, ignore_errors=True)
         logs[name] = (open(log, errors="replace").read(), open(client_log, errors="replace").read(), status)
         return logs[name]

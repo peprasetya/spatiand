@@ -56,6 +56,37 @@ from e2e_png import read_png  # noqa: E402
 from scratch_dir import done, scratch  # noqa: E402
 
 
+def buffer_fd(name):
+    """A file to share pixels through: a memfd on Linux, an unlinked file where there is none (a Mac)."""
+    if hasattr(os, "memfd_create"):
+        return os.memfd_create(name)
+    fd, path = tempfile.mkstemp(prefix=name)
+    os.unlink(path)
+    return fd
+
+
+def end_by_home(home):
+    """Every process still there whose HOME is `home`, killed: read from /proc, or from `ps -E`
+    where there is no /proc (a Mac, where it shows the environment of one's own processes)."""
+    want = f"HOME={home}"
+    if os.path.isdir("/proc"):
+        for pid in filter(str.isdigit, os.listdir("/proc")):
+            try:
+                if any(v == want.encode() for v in open(f"/proc/{pid}/environ", "rb").read().split(b"\0")):
+                    os.kill(int(pid), signal.SIGKILL)
+            except OSError:
+                pass
+        return
+    listing = subprocess.run(["ps", "-Eww", "-axo", "pid=,command="], capture_output=True, text=True).stdout
+    for line in listing.splitlines():
+        pid, _, rest = line.strip().partition(" ")
+        if pid.isdigit() and int(pid) != os.getpid() and f" {want} " in f" {rest} ":
+            try:
+                os.kill(int(pid), signal.SIGKILL)
+            except OSError:
+                pass
+
+
 def client(title, w, h, blue, kind=""):
     """A window titled `title`, `w` by `h`, drawn once: at (x, y) red is x*255//(w-1), green
     y*255//(h-1), blue `blue`."""
@@ -127,7 +158,7 @@ def client(title, w, h, blue, kind=""):
 
     def picture(name, pw, ph, rows):
         """A buffer of `pw` by `ph` whose rows of XRGB bytes `rows(y)` gives."""
-        fd = os.memfd_create(name)
+        fd = buffer_fd(name)
         os.ftruncate(fd, pw * ph * 4)
         with mmap.mmap(fd, pw * ph * 4) as pixels:
             for y in range(ph):
@@ -255,12 +286,7 @@ def main():
                 room.kill()
                 status = room.wait()
         time.sleep(1.5)
-        for pid in filter(str.isdigit, os.listdir("/proc")):
-            try:
-                if any(v == f"HOME={home}".encode() for v in open(f"/proc/{pid}/environ", "rb").read().split(b"\0")):
-                    os.kill(int(pid), signal.SIGKILL)
-            except OSError:
-                pass
+        end_by_home(home)
         shutil.rmtree(runtime, ignore_errors=True)
         return open(log, errors="replace").read().splitlines(), status
 
