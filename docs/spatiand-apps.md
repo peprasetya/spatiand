@@ -728,7 +728,9 @@ entry, and ends when the desktop's compositor does, leaving the socket to the ro
 finger on the Mac shows as a desktop notification, which stays its few seconds after the finger.
 
 `spatiand --dictation-service` is dictation on the desktop, switched by the menu's Dictation entry
-(`crates/spatiand/src/desktop_dictation.rs`, `docs/ai-integrations.md`).
+(`crates/spatiand/src/desktop_dictation.rs`, `docs/ai-integrations.md`); what it hears reaches a
+text field as said through `spatiand --input-method`, Plasma's input method, which KWin runs when
+its settings name it (`input_method.rs`; set by the script only where no other is chosen).
 
 What needs the room and is not there: stereo and the room's sound placement, typing into another
 window from SpatiKey, SpatiPal's microphone and reading of windows, and the

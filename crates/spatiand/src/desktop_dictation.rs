@@ -3,9 +3,13 @@
 //! open and what is said is typed into the front window. A terminal's words wait on a notification,
 //! as they wait on the room's card. Ends when the desktop's compositor does.
 //!
-//! Plasma lets no ordinary program type into other windows, so the keys come from a keyboard of
-//! its own on uinput, which SteamOS lets the desktop's user make; its keys are read through the
-//! layout set in Plasma, and are chosen as for US. The front window is had from a KWin script,
+//! What is heard goes to the text field in front as text, accents and all, through Spatiand's
+//! input method ([`crate::input_method`]), which KWin runs as Plasma's. Where no field takes it
+//! -- an X11 program, a window with no text input, another input method chosen in Plasma's
+//! settings -- it is typed as keys: Plasma lets no ordinary program type into other windows, so
+//! the keys come from a keyboard of its own on uinput, which SteamOS lets the desktop's user
+//! make; its keys are read through the layout set in Plasma, and are chosen as for US. The front
+//! window is had from a KWin script,
 //! whose only way out is D-Bus: it calls the bus itself with a name nothing answers, and
 //! `dbus-monitor` here reads the call.
 
@@ -31,7 +35,7 @@ const SCRIPT_NAME: &str = "spatiand-dictation";
 
 pub fn run() -> Result<(), String> {
     let desktop = crate::spatikey::desktop_connection()?;
-    let keyboard = Arc::new(Mutex::new(Keyboard::new()?));
+    let keyboard = Arc::new(Mutex::new(Typist::default()));
     let (ask, asked) = mpsc::channel();
     follow_the_front_window(ask.clone())?;
     let _ = ask.send(Asked::Listen(true));
@@ -58,7 +62,7 @@ fn notify(words: &str) {
 }
 
 /// A terminal's words: typed if its owner says so, where a misheard `rm` can be seen first.
-fn review(keyboard: &Mutex<Keyboard>, words: &str) {
+fn review(keyboard: &Mutex<Typist>, words: &str) {
     let answer = Command::new("notify-send")
         .args(["-a", "Dictation", "-u", "critical", "-w", "-A", "type=Type", "-A", "discard=Discard"])
         .args(["Type into the terminal?", words])
@@ -134,6 +138,51 @@ fn load_script() -> Result<(), String> {
     Ok(())
 }
 
+/// What types: the input method, and a keyboard of its own once something has needed keys.
+#[derive(Default)]
+struct Typist {
+    keys: Option<Keyboard>,
+}
+
+impl Typist {
+    /// The words as said, to the text field in front through the input method; where there is
+    /// none, on the keys of the uinput keyboard, made the first time it is needed. A letter with
+    /// an accent, which no key there types, is then typed without it ("café" as "cafe"), and
+    /// what has no key at all is left out: a keyboard on uinput sends keys and nothing else.
+    fn type_text(&mut self, words: &str) {
+        let words = dictate::plain_punctuation(words);
+        if crate::input_method::commit(&words) {
+            return;
+        }
+        log::debug!("dictation: no text field takes text in front; typed as keys");
+        if self.keys.is_none() {
+            match Keyboard::new() {
+                Ok(keys) => self.keys = Some(keys),
+                Err(why) => {
+                    notify(&why);
+                    return;
+                }
+            }
+        }
+        let keys = self.keys.as_mut().unwrap();
+        for c in words.chars() {
+            let c = if kb::stroke_for(c).is_some() { c } else { dictate::without_accent(c) };
+            let Some(stroke) = kb::stroke_for(c) else {
+                log::debug!("dictation: {c:?} is not on the keyboard");
+                continue;
+            };
+            if stroke.shift {
+                keys.key(kb::KEY_LEFTSHIFT, true);
+            }
+            keys.key(stroke.code, true);
+            keys.key(stroke.code, false);
+            if stroke.shift {
+                keys.key(kb::KEY_LEFTSHIFT, false);
+            }
+        }
+    }
+}
+
 /// A keyboard on uinput.
 struct Keyboard {
     device: std::fs::File,
@@ -192,29 +241,6 @@ impl Keyboard {
         // The desktop has to find it before it can be listened to.
         std::thread::sleep(Duration::from_millis(500));
         Ok(Keyboard { device })
-    }
-
-    /// The words on this keyboard's keys. A letter with an accent, which no key here types, is
-    /// typed without it ("café" as "cafe"): a keyboard on uinput sends keys and nothing else, and
-    /// Plasma lets no ordinary program hand a window text. (A workaround, named: the way to type
-    /// it as said is to be Plasma's input method, `zwp_input_method_v1`, which KWin gives to the
-    /// one program its settings name. The room, the Mac's desktop and the phone type it as said.)
-    fn type_text(&mut self, words: &str) {
-        for c in dictate::plain_punctuation(words).chars() {
-            let c = if kb::stroke_for(c).is_some() { c } else { dictate::without_accent(c) };
-            let Some(stroke) = kb::stroke_for(c) else {
-                log::debug!("dictation: {c:?} is not on the keyboard");
-                continue;
-            };
-            if stroke.shift {
-                self.key(kb::KEY_LEFTSHIFT, true);
-            }
-            self.key(stroke.code, true);
-            self.key(stroke.code, false);
-            if stroke.shift {
-                self.key(kb::KEY_LEFTSHIFT, false);
-            }
-        }
     }
 
     fn key(&mut self, code: u32, down: bool) {

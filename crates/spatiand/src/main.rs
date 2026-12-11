@@ -43,6 +43,8 @@ mod environment;
 mod figure;
 mod gl;
 mod icon;
+#[cfg(not(target_os = "macos"))]
+mod input_method;
 mod imu_record;
 mod input_map;
 mod keyboard_face;
@@ -123,6 +125,14 @@ fn main() {
             if let Err(e) = desktop_dictation::run() {
                 eprintln!("Dictation did not start: {e}");
                 let _ = std::process::Command::new("notify-send").args(["-a", "Dictation", "Dictation did not start", &e]).status();
+                std::process::exit(1);
+            }
+            return;
+        }
+        #[cfg(not(target_os = "macos"))]
+        ["--input-method"] => {
+            if let Err(e) = input_method::run() {
+                eprintln!("Spatiand's input method did not start: {e}");
                 std::process::exit(1);
             }
             return;

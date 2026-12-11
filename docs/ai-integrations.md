@@ -736,11 +736,40 @@ is open and what is said is typed into the front window (`dictate::on_a_desktop`
   key events, so any layout; needs the Microphone and Accessibility permissions. It gives way while
   in the glasses, where the room holds the keyboard and has its own mic key.
 - **The Deck's desktop**: the Dictation entry under Spatiand in Plasma's menu (`desktop_dictation.rs`).
-  It does not start the room. Typed by a uinput keyboard, so only what the US layout has: a letter
-  with an accent is typed without it there ("café" as "cafe"; a workaround, the proper way being
-  Plasma's input method, `zwp_input_method_v1`), and what has no key at all is left out; the window
-  in front comes from a KWin script read through `dbus-monitor`, because KWin scripts have no other
-  way out (a D-Bus name of its own would be the proper way, and a D-Bus library for it).
+  It does not start the room. What is heard goes to the text field in front **as said, accents and
+  all** ("Café crème, déjà l'été à Noël", CJK, emoji), through Spatiand's own input method
+  (`spatiand --input-method`, `input_method.rs`, since 2026-12-11): KWin runs the program its
+  settings name (`kwinrc` `[Wayland]` `InputMethod`, the desktop entry
+  `id.prasetya.spatiand.input-method.desktop`, "Spatiand dictation" in System Settings' Virtual
+  Keyboard) on a Wayland connection of its own, gives it a context of `zwp_input_method_v1` while
+  a field taking text (text-input v2 or v3: Qt, GTK, Firefox, SpatiMesh) is in front, and passes on
+  what it commits (`commit_string`). It shows nothing and grabs no keys; it idles on KWin's events
+  and takes each phrase from dictation on a socket in the runtime folder
+  (`$XDG_RUNTIME_DIR/spatiand-input-method`), answering whether a field took it. wayland-rs's own
+  client code, as every Spatiand program (`tools/check-own-wayland.sh`).
+  `tools/install-desktop-apps.sh` names it in `kwinrc` only where no input method is set (with
+  `kwriteconfig6 --notify`, which KWin acts on at once; named already, it is named again so that
+  KWin runs the new build); one chosen there -- Plasma's on-screen keyboard, Maliit -- is the
+  owner's and is left.
+  **Where no field takes text** -- an X11 program through XWayland, a window with no text input,
+  another input method chosen -- it is typed on a uinput keyboard as before, made the first time it
+  is needed: only what the US layout has, a letter with an accent without it ("café" as "cafe"),
+  what has no key left out. (KWin itself could type those through a keymap of one key, as
+  `typed_text.rs` does in the room, once the input method is made active on a window with no text
+  input; not done, as an X11 program may read the changed keymap too late.)
+  The window in front comes from a KWin script read through `dbus-monitor`, because KWin scripts
+  have no other way out (a D-Bus name of its own would be the proper way, and a D-Bus library for
+  it).
+  Tested 2026-12-11 on deepmagpie in a headless KWin 6.6.7 (`kwin_wayland --virtual`, its own
+  runtime folder, D-Bus session and settings; the Deck has 6.7.3, whose input method code differs
+  from 6.6's only in having dropped text-input v1, which nothing here uses -- SpatiMesh asks for v3
+  -- and in giving the context whether or not the on-screen keyboard is switched on): KWin started
+  it from `kwinrc`, and again on `--notify`; a GTK 3
+  field (text-input v3) received "Café déjà vu, señor. Ünïcödé 日本 😂" from the socket, and the
+  dictation service with a WAV as its microphone (French by espeak-ng, transcribed by hemera's
+  Whisper) typed "Bonjour. Je voudrais un café crème, s'il vous plaît. C'est déjà l'été à Noël."
+  into it exactly; with no field the answer was "no field". Not tried: a Qt field, the keys'
+  fallback (no uinput for the user on deepmagpie).
 
 A terminal's words wait in both: on a card at the Mac, on a notification on the Deck. Only the
 window's name is known on the Deck; on the Mac what is in it is read by Accessibility. Everything

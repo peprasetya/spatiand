@@ -322,8 +322,9 @@ pub fn plain_punctuation(text: &str) -> String {
 }
 
 /// A letter as it is without its accent, for a keyboard that can type nothing but its keys --
-/// the Deck desktop's dictation, which types on a uinput keyboard of its own
-/// ([`crate::desktop_dictation`]). The room never needs it.
+/// the Deck desktop's dictation where no text field in front takes text from its input method
+/// and it types on a uinput keyboard of its own ([`crate::desktop_dictation`]). The room never
+/// needs it.
 pub fn without_accent(c: char) -> char {
     match c {
         'à' | 'á' | 'â' | 'ä' | 'ã' | 'å' => 'a',

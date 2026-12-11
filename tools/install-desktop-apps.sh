@@ -95,6 +95,40 @@ Terminal=false
 Categories=X-Spatiand;
 E
 
+# What dictation hears goes to the text field in front as text, accents and all, through Plasma's
+# input method (input_method.rs): KWin runs the one its settings name, `[Wayland] InputMethod` in
+# kwinrc, from a desktop entry like this one. Named there only if no other is: one already chosen
+# (Plasma's on-screen keyboard, Maliit) is the owner's choice and stays, and dictation then types
+# keys as before. Written with --notify, which KWin listens for: it starts it at once, no restart.
+IM_ENTRY="$ENTRIES/id.prasetya.spatiand.input-method.desktop"
+cat > "$IM_ENTRY" <<E
+[Desktop Entry]
+Type=Application
+Name=Spatiand dictation
+Comment=Gives the text field in front what dictation heard, as it was said
+Exec=$PROGRAMS/spatiand --input-method
+Icon=audio-input-microphone
+NoDisplay=true
+X-KDE-Wayland-VirtualKeyboard=true
+E
+if command -v kreadconfig6 >/dev/null && command -v kwriteconfig6 >/dev/null; then
+    chosen="$(kreadconfig6 --file kwinrc --group Wayland --key InputMethod)"
+    # From ssh the desktop's bus is still the user's, where KWin hears the notice.
+    export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/bus}"
+    if [ -z "$chosen" ]; then
+        kwriteconfig6 --file kwinrc --group Wayland --key InputMethod --notify "$IM_ENTRY"
+        echo "dictation types through Spatiand's input method (Plasma's input method was not set)"
+    elif [ "$chosen" = "$IM_ENTRY" ]; then
+        # KWin reads the command only as the setting changes: named again, it runs this build's.
+        kwriteconfig6 --file kwinrc --group Wayland --key InputMethod --notify ""
+        kwriteconfig6 --file kwinrc --group Wayland --key InputMethod --notify "$IM_ENTRY"
+        echo "Spatiand's input method restarted"
+    else
+        echo "Plasma's input method is $chosen, left as chosen: dictation types keys, a letter's accent left out." \
+             "To have it typed as said, choose \"Spatiand dictation\" under System Settings, Keyboard, Virtual Keyboard."
+    fi
+fi
+
 # The browser is Chromium, where it is unpacked, with the launcher that has its switches.
 if [ -x "$BROWSER" ]; then
     entry id.prasetya.spatiand.spatimesh SpatiMesh "Web browser" "$BROWSER %U" spatimesh spatimesh-chromium
