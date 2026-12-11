@@ -29,11 +29,16 @@ export GLIBC_TUNABLES=glibc.rtld.dynamic_sort=1
 # The PDF viewer's "Text" tool (words typed onto a page, which is how a form is filled in) is on
 # by default since Chromium 159 (kPdfInk2TextAnnotations, pdf/pdf_features.cc); the 157 build
 # needed PdfInk2:text-annotations/true here, in run-android.sh and in crates/spatiand/src/own.rs.
+# --qt-version=6: in a KDE session Chromium takes its look from Qt, and which Qt by
+# KDE_SESSION_VERSION; a Spatiand session that SDDM starts by itself has no such variable, so it
+# took Qt 5, which on SteamOS has no Wayland plugin, and Qt ended the program before any window
+# (the Deck, 2026-12-11). Qt 6 is asked for first; where it is missing Chromium still tries Qt 5.
 exec "$here/spatimesh" --ozone-platform=wayland --user-data-dir="$HOME/.config/spatiand-chromium" \
     --class=spatimesh-chromium \
     --password-store=basic --no-first-run --no-default-browser-check \
     --overscroll-history-navigation=0 \
     --enable-wayland-ime --wayland-text-input-version=3 \
+    --qt-version=6 \
     --enable-features=AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL,EnableExtensionAutoupdate,ProfilesReordering,VaapiIgnoreDriverChecks,WaylandWindowDecorations \
     --disable-features=SigninPromoOnAvatarPill \
     "$@"
