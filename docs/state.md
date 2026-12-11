@@ -84,7 +84,24 @@ names the sink itself; which sink a window's is comes from `Audio::sink_of`, as 
 speaker does); a window that changes size while being recorded; a
 window recorded while pinned; two-finger taps and a real mouse on a bar; the menu over a window
 whose own popup is open at the same place. The Mac: not compiled (docs/mac.md's last section).
-What was seen on the Deck and the Beam Pro is below this section's end, when it was.
+
+**The Deck**: built there from ab78ef84 (`tools/deck-sync.sh`, `~/build.sh`; the room and the
+applications carry their own Wayland); in use from the session's next start. Nothing of it seen
+on the Deck.
+
+**Seen on the Beam Pro** the same evening (debug APK of ab78ef84 installed over the release's,
+phone locked, stand-in display, no glasses and so no pointer: ShellProvider's `window` method
+makes the calls a press makes -- `content call --uri content://id.prasetya.spatiand.shell
+--method window --arg menu`, `'row 2'`, `mark`, `back`): Calculator opened in the room has a bar
+of `⋯` and close; the menu under the `⋯` with Pin to the glass, Hide, Screenshot, Record and
+their signs (no screen row: the phone offers none); Screenshot gave
+`Pictures/Spatiand/spatiand-window-<stamp>.png`, 1280x800, the app's picture alone (its lock
+cover, the phone being locked) with the shutter handed to the room's output; Record and then the
+mark gave `Movies/Spatiand/spatiand-window-<stamp>.mkv`, H.264 1280x800, 305 frames in 9 s, the
+right way up, one stereo track; Pin, and the mark unpinned it. Not seen there: the mark itself
+and a pinned window (the stand-in's display had gone dark again by those pictures -- it sleeps
+with a locked phone within seconds of being made), a press by a real pointer, the sound in the
+recording (a locked phone's Calculator makes none), one of Spatiand's own applications' windows.
 
 ## 2026-12-11: a picture of the room is of the room, and is heard
 

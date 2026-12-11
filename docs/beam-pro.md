@@ -282,7 +282,9 @@ Spatiand as hidden -- keep the phone's screen on from before it starts, or make 
 apps themselves need the phone unlocked; `tools/beam-shell/run.sh start` starts the helper over adb;
 with Spatiand open, `content call --uri content://id.prasetya.spatiand.shell --method open
 --arg pkg/activity` opens an app in the room, and `--method tap --arg x,y` clicks in the newest
-app's window through the room's own input path (the provider answers the shell user alone;
+app's window through the room's own input path, and `--method window --arg menu` (then `'row
+N'`, `mark`, `back`) does what a press on the bar's `⋯`, a row of its menu and the mark do, for
+the window in use, there being no pointer without glasses (the provider answers the shell user alone;
 these were extras on MainActivity's intent until 2026-11-12, which any app could send).
 
 ## The room as on the Deck and the Mac — 2026-11-17
