@@ -3552,7 +3552,7 @@ fn pointer_event_on(
             && p.input.as_ref().is_none_or(|region| region.contains((x as i32, y as i32)))
     });
     let target = match on_popup {
-        Some(p) => (p.surface.clone(), Point::from((p.offset.0 as f64, p.offset.1 as f64))),
+        Some(p) => (p.surface.clone(), Point::from(((p.offset.0 - p.within.0) as f64, (p.offset.1 - p.within.1) as f64))),
         None => (surface, Point::from((0.0, 0.0))),
     };
     let focus = (!on_room).then_some(target);

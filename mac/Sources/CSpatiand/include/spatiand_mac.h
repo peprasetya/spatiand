@@ -198,6 +198,14 @@ void sp_window_restore(uint32_t id);
 // Its newest picture, an IOSurfaceRef, held for as long as it is shown.
 // x, y, width, height: the part of the surface that is the window, in pixels; a width of 0 is all of it.
 void sp_window_picture(uint32_t id, const void *surface, uint32_t x, uint32_t y, uint32_t width, uint32_t height);
+// The same, saying which part of the picture is the window, for one captured together with
+// what hangs beside it (a menu, a list, a card): `source` the part of the surface that is
+// picture (x, y, width, height), `across` the size that is shown at in the window's own
+// pixels, `inside` the window within `across`, `beside` each thing beside it (four numbers
+// each, `beside_count` of them). The window in the room stays `inside`; what is beside it is
+// shown past its edge. Where the pointer is comes back in the source's pixels, as before.
+void sp_window_picture_part(uint32_t id, const void *surface, const uint32_t *source, const uint32_t *across,
+                            const int32_t *inside, const int32_t *beside, uint32_t beside_count);
 /// Whether a window's picture has parts that are nothing, to be seen through.
 void sp_window_clear(uint32_t id, bool on);
 /// A level of an application's menu: begin with what it is called, each row, end. And done with.

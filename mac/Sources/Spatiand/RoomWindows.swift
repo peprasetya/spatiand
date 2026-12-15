@@ -371,7 +371,10 @@ final class RoomWindows {
         // and waits there: it is never brought out unasked.
         let glasses = Room.shared.screen.display
         Task {
-            let all = await MacWindows.list() + MacScreens.list(excluding: glasses)
+            // (`SPATIAND_TEST_NO_MAC_WINDOWS`: a test's room that is to have none of this Mac's
+            // own -- the window it looks at comes to it from this Mac's host.)
+            let none = ProcessInfo.processInfo.environment["SPATIAND_TEST_NO_MAC_WINDOWS"] != nil
+            let all = none ? [] : await MacWindows.list() + MacScreens.list(excluding: glasses)
             queue.async { [self] in
                 var broughtThisScan = 0
                 for found in all where !entries.values.contains(where: { $0.info.windowID == found.windowID }) && !passedOver.contains(found.windowID) {
@@ -683,7 +686,19 @@ abs(a.minX - b.minX) < 3 && abs(a.minY - b.minY) < 60 && abs(a.width - b.width) 
                 seenThrough = beside
                 sp_window_clear(id, beside)
             }
-            sp_window_picture(id, Unmanaged.passUnretained(surface).toOpaque(), UInt32(max(0, c.minX)), UInt32(max(0, c.minY)), UInt32(max(0, c.width)), UInt32(max(0, c.height)))
+            // **Which part of the picture is the window**, where the capture says: the window in
+            // the room stays that, and what hangs beside it is shown past its edge
+            // (`CapturePart`; a host says the same of its windows to a session).
+            guard let part = capture?.part else {
+                sp_window_picture(id, Unmanaged.passUnretained(surface).toOpaque(), UInt32(max(0, c.minX)), UInt32(max(0, c.minY)), UInt32(max(0, c.width)), UInt32(max(0, c.height)))
+                return
+            }
+            let source = [part.source.minX, part.source.minY, part.source.width, part.source.height].map { UInt32(max(0, $0)) }
+            let across = [part.across.width, part.across.height].map { UInt32(max(0, $0)) }
+            let four = { (r: CGRect) in [r.minX, r.minY, r.width, r.height].map { Int32($0) } }
+            let inside = four(part.inside)
+            let hung = part.beside.flatMap(four)
+            sp_window_picture_part(id, Unmanaged.passUnretained(surface).toOpaque(), source, across, inside, hung, UInt32(part.beside.count))
         }
         capture.onEnded = { [weak self] in self?.gone(id) }
         if info.display == nil { capture.onSettled = { [weak self] in self?.queue.async { self?.keepWithinReach(id) } } }

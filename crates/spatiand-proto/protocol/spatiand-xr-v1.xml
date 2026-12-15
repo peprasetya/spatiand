@@ -52,7 +52,7 @@
     The per-frame values are not on the wire at all -- see the pose channel.
   </description>
 
-  <interface name="spatiand_xr_v1" version="13">
+  <interface name="spatiand_xr_v1" version="14">
     <description summary="stereoscopic and head-tracked surfaces">
       The factory. Binding it says nothing and changes nothing.
     </description>
@@ -191,7 +191,7 @@
     </enum>
   </interface>
 
-  <interface name="spatiand_xr_surface_v1" version="13">
+  <interface name="spatiand_xr_surface_v1" version="14">
     <description summary="how a surface is drawn for two eyes">
       All state here is double-buffered: it takes effect on the next
       wl_surface.commit, like everything else about a surface. Changing layout
@@ -665,9 +665,45 @@
       </description>
       <arg name="message" type="string"/>
     </event>
+
+    <request name="set_beside" since="14">
+      <description summary="parts of this surface that hang beside its window">
+        A window's surface may be more than its window: xdg_surface's
+        set_window_geometry says which part of it the window is, and the room
+        draws that part alone -- what a client leaves round it is its shadow,
+        and windows here cast none.
+
+        This says that parts of what lies outside ARE to be shown: each
+        rectangle of the region, in the surface's own coordinates, is drawn
+        where it is, past the window's edge at the window's own scale and on
+        its plane, and is pointed at and pressed like the rest of the surface,
+        whose coordinates the pointer goes on being told in. The window itself
+        -- its size and place in the room, its title bar and its edges -- is
+        what its geometry says and does not change with what hangs beside it.
+        A rectangle may reach into the window; nothing is drawn of it beyond
+        the surface.
+
+        It is for a window whose picture is made elsewhere and comes with what
+        belongs to it already in it. A Mac's window is captured together with
+        the menu dropped from its toolbar, the list under its field or the card
+        shown for what the pointer is over, each of which may hang past its
+        edge; taken for one window, it changed size and place in the room each
+        time something came and went. The room's own client for such windows
+        (a host's, and this Mac's own) says the window with its geometry and
+        what hangs beside it with this. A client that draws its own menus has
+        xdg_popup and wl_subsurface for them, which the room places and keeps
+        within reach; this places nothing.
+
+        Double-buffered: it takes effect with the next commit, together with
+        the geometry and the picture it goes with, so that no frame shows one
+        without the other. The region is copied; it may be destroyed at once.
+        A null region is nothing beside the window, which is the default.
+      </description>
+      <arg name="region" type="object" interface="wl_region" allow-null="true"/>
+    </request>
   </interface>
 
-  <interface name="spatiand_xr_embed_v1" version="13">
+  <interface name="spatiand_xr_embed_v1" version="14">
     <description summary="a place in a window for another application's window">
       Made with spatiand_xr_surface_v1.get_embed, on the window that keeps the
       place -- the host. The room sends `token` at once: the name of this

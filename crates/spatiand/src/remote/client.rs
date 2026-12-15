@@ -10,18 +10,103 @@ use std::os::unix::net::UnixStream;
 
 use wayland_client::globals::{registry_queue_init, GlobalList, GlobalListContents};
 use wayland_client::protocol::{
-    wl_buffer, wl_compositor, wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_shm,
+    wl_buffer, wl_compositor, wl_keyboard, wl_pointer, wl_region, wl_registry, wl_seat, wl_shm,
     wl_shm_pool, wl_surface,
 };
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{
     zwp_linux_buffer_params_v1, zwp_linux_dmabuf_feedback_v1, zwp_linux_dmabuf_v1,
 };
+use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
 use spatiand_proto::client::{spatiand_xr_surface_v1, spatiand_xr_v1};
 use spatiand_stream::Input;
 use spatiand_video::Converted;
+
+/// **Which part of a window's pictures is the window**, and what in them hangs beside it: what
+/// a host says of a window whose picture is at times of more than the window
+/// (`spatiand_stream::HostMessage::Part`, whose fields these are), and this Mac says of its own.
+/// The window in the room stays `inside`; `beside` is shown past its edge
+/// (`spatiand_xr_surface_v1.set_beside`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Part {
+    /// The part of the picture that is picture, in its pixels: x, y, width, height.
+    pub source: (u32, u32, u32, u32),
+    /// The size that part is shown at, in the window's own pixels.
+    pub across: (u32, u32),
+    /// The window, within `across`.
+    pub inside: (i32, i32, i32, i32),
+    /// Each thing that hangs beside it, within `across`.
+    pub beside: Vec<(i32, i32, i32, i32)>,
+}
+
+/// A [`Part`] as a surface is told it, for a picture of one size: checked against that picture,
+/// with nothing left to go wrong in the saying.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fitted {
+    /// The picture's part and the size it is shown at, where that is not simply the picture:
+    /// a `wp_viewport`'s source and destination.
+    pub viewport: Option<((u32, u32, u32, u32), (u32, u32))>,
+    /// The surface's size: the picture's, or the viewport's destination.
+    pub across: (u32, u32),
+    /// The window in the surface: its xdg window geometry.
+    pub inside: (i32, i32, i32, i32),
+    /// What hangs beside the window, in the surface.
+    pub beside: Vec<(i32, i32, i32, i32)>,
+}
+
+impl Fitted {
+    /// The whole picture is the window: what every window is that nothing was said of.
+    pub fn whole(picture: (u32, u32)) -> Fitted {
+        let across = (picture.0.max(1), picture.1.max(1));
+        Fitted { viewport: None, across, inside: (0, 0, across.0 as i32, across.1 as i32), beside: Vec::new() }
+    }
+
+    /// Whether this says nothing a surface with only a picture does not say already.
+    fn is_plain(&self) -> bool {
+        self.viewport.is_none() && self.beside.is_empty() && self.inside == (0, 0, self.across.0 as i32, self.across.1 as i32)
+    }
+
+    /// Where a place in the surface is in the picture's part, in the picture's pixels: what the
+    /// host counts in. The same place unless the picture is shown at another size than its own.
+    pub fn in_picture(&self, x: f64, y: f64) -> (f64, f64) {
+        match self.viewport {
+            Some(((_, _, w, h), (aw, ah))) => (x * w as f64 / aw.max(1) as f64, y * h as f64 / ah.max(1) as f64),
+            None => (x, y),
+        }
+    }
+}
+
+/// The most a surface is ever told it is across: past any picture a window has.
+const ACROSS_MOST: u32 = 16384;
+
+impl Part {
+    /// This part for a picture of `picture` pixels -- or the whole picture as the window, when
+    /// it is not of this picture (its source is not inside it: a part said for another size) or
+    /// says nothing that can be shown. A window with nothing wrong is never made smaller than
+    /// its picture by a part that does not fit it.
+    pub fn fitted(&self, picture: (u32, u32)) -> Fitted {
+        let whole = Fitted::whole(picture);
+        let (sx, sy, sw, sh) = self.source;
+        let (aw, ah) = self.across;
+        if sw == 0 || sh == 0 || aw == 0 || ah == 0 || aw > ACROSS_MOST || ah > ACROSS_MOST {
+            return whole;
+        }
+        if sx.checked_add(sw).is_none_or(|right| right > picture.0) || sy.checked_add(sh).is_none_or(|bottom| bottom > picture.1) {
+            return whole;
+        }
+        // Cut to the surface; a window with nothing of it there is the whole of it.
+        let cut = |(x, y, w, h): (i32, i32, i32, i32)| {
+            let (left, top) = (x.max(0), y.max(0));
+            let (right, bottom) = (x.saturating_add(w).min(aw as i32), y.saturating_add(h).min(ah as i32));
+            (right > left && bottom > top).then_some((left, top, right - left, bottom - top))
+        };
+        let inside = cut(self.inside).unwrap_or((0, 0, aw as i32, ah as i32));
+        let viewport = ((sx, sy, sw, sh) != (0, 0, picture.0, picture.1) || (aw, ah) != (sw, sh)).then_some((self.source, self.across));
+        Fitted { viewport, across: (aw, ah), inside, beside: self.beside.iter().copied().filter_map(cut).collect() }
+    }
+}
 
 /// One remote window, as a client sees it.
 pub struct Window {
@@ -53,6 +138,16 @@ pub struct Window {
     /// This window's `spatiand_xr_v1` surface, made the first time its application says it is
     /// anything other than an ordinary mono window.
     xr: Option<spatiand_xr_surface_v1::SpatiandXrSurfaceV1>,
+    /// Which part of its pictures is the window, as last said ([`Client::set_part`]); nothing
+    /// said is all of them.
+    part: Option<Part>,
+    /// What its surface was last told of that ([`Fitted`]), with the picture it was told for:
+    /// said again only when it changes. Nothing for a window that never had anything to say,
+    /// which is every window of a host that says no parts -- its surface is told nothing at
+    /// all, as before there were any.
+    told_part: Option<Fitted>,
+    /// Its `wp_viewport`, once a picture was shown at another size than its own.
+    viewport: Option<wp_viewport::WpViewport>,
     /// On Android, what stands in for the picture: see [`Placeholder`].
     #[cfg(any(target_os = "android", target_os = "macos"))]
     placeholder: Option<Placeholder>,
@@ -93,6 +188,8 @@ pub struct Client {
     /// application uses, so a remote world is judged — granted, refused, made exclusive — by
     /// exactly the rules a local one is. Absent only against a compositor too old to offer it.
     xr: Option<spatiand_xr_v1::SpatiandXrV1>,
+    /// For a picture that is shown at another size than its own, or in part: see [`Part`].
+    viewporter: Option<wp_viewporter::WpViewporter>,
     pub windows: HashMap<u32, Window>,
     /// Windows whose buffers the compositor has released since the last look.
     released: Vec<(u32, u32)>,
@@ -168,9 +265,13 @@ impl Client {
         let shm: wl_shm::WlShm = globals
             .bind(&handle, 1..=2, ())
             .map_err(|e| format!("no wl_shm: {e}"))?;
-        let xr: Option<spatiand_xr_v1::SpatiandXrV1> = globals.bind(&handle, 1..=5, ()).ok();
+        let xr: Option<spatiand_xr_v1::SpatiandXrV1> = globals.bind(&handle, 1..=14, ()).ok();
         // To 5 and not 4: `set_frame_pose` is the protocol's fifth version, and bound at 4 it
         // was never sent -- a remote world's picture stood unturned however the head moved.
+        // To 14 for `set_beside` ([`Part`]). What the versions between bring this client it
+        // has no use for and passes over: it is asked what its windows show (`describe`,
+        // since 9) and closes the question unanswered at once, which is saying nothing.
+        let viewporter: Option<wp_viewporter::WpViewporter> = globals.bind(&handle, 1..=1, ()).ok();
         if xr.is_none() {
             log::warn!("remote: the compositor offers no spatiand_xr_v1; remote worlds stay windows");
         }
@@ -183,6 +284,7 @@ impl Client {
             dmabuf,
             shm,
             xr,
+            viewporter,
             windows: HashMap::new(),
             released: Vec::new(),
             resized: Vec::new(),
@@ -230,6 +332,9 @@ impl Client {
                 first_configured: false,
                 closed: false,
                 xr: None,
+                part: None,
+                told_part: None,
+                viewport: None,
                 #[cfg(any(target_os = "android", target_os = "macos"))]
                 placeholder: None,
                 #[cfg(any(target_os = "android", target_os = "macos"))]
@@ -299,6 +404,74 @@ impl Client {
         window.surface.commit();
     }
 
+    /// Which part of a window's pictures is the window, and what hangs beside it, from the next
+    /// picture shown ([`Client::show`]) on: it is told the surface with that picture, in one
+    /// commit, so the window never shows one without the other. `None` is the whole picture.
+    pub fn set_part(&mut self, id: u32, part: Option<Part>) {
+        if let Some(window) = self.windows.get_mut(&id) {
+            window.part = part;
+        }
+    }
+
+    /// Tell a window's surface which part of the picture about to be committed is the window
+    /// ([`Part`]), if that is not what it was last told. Before the commit, never after.
+    fn tell_part(&mut self, id: u32, picture: (u32, u32)) {
+        let handle = self.handle.clone();
+        let Some(window) = self.windows.get_mut(&id) else { return };
+        let mut want = window.part.as_ref().map_or_else(|| Fitted::whole(picture), |part| part.fitted(picture));
+        // What cannot be said is not half said: a window with something beside it that the
+        // room will not show, or a picture's part it cannot be shown by, stays its whole
+        // picture, as it was before parts were told.
+        let can_beside = self.xr.as_ref().is_some_and(|xr| xr.version() >= 14);
+        if (want.viewport.is_some() && self.viewporter.is_none()) || (!want.beside.is_empty() && !can_beside) {
+            want = Fitted::whole(picture);
+        }
+        if window.told_part.as_ref() == Some(&want) || (window.told_part.is_none() && want.is_plain()) {
+            return;
+        }
+        match (want.viewport, self.viewporter.as_ref()) {
+            (Some(((x, y, w, h), (aw, ah))), Some(viewporter)) => {
+                let viewport = window.viewport.get_or_insert_with(|| viewporter.get_viewport(&window.surface, &handle, ()));
+                viewport.set_source(x as f64, y as f64, w as f64, h as f64);
+                viewport.set_destination(aw as i32, ah as i32);
+            }
+            _ => {
+                if let Some(viewport) = window.viewport.as_ref() {
+                    viewport.set_source(-1.0, -1.0, -1.0, -1.0);
+                    viewport.set_destination(-1, -1);
+                }
+            }
+        }
+        let (x, y, w, h) = want.inside;
+        window.xdg.set_window_geometry(x, y, w, h);
+        if let Some(xr) = self.xr.as_ref().filter(|_| can_beside) {
+            // Said for every window that is not its whole picture, with nothing beside it too:
+            // it is by this that the room takes the window's size from its geometry
+            // (`scene::window_size`). A window that never was has no object to say it with.
+            let whole = want.inside == (0, 0, want.across.0 as i32, want.across.1 as i32);
+            if !want.beside.is_empty() || !whole || window.xr.is_some() {
+                let object = window.xr.get_or_insert_with(|| xr.get_xr_surface(&window.surface, &handle, id));
+                if want.beside.is_empty() {
+                    object.set_beside(None);
+                } else {
+                    let region = self.compositor.create_region(&handle, ());
+                    for (x, y, w, h) in &want.beside {
+                        region.add(*x, *y, *w, *h);
+                    }
+                    object.set_beside(Some(&region));
+                    region.destroy();
+                }
+            }
+        }
+        if want.beside != window.told_part.as_ref().map(|told| told.beside.clone()).unwrap_or_default() || window.told_part.as_ref().map(|told| told.inside) != Some(want.inside) {
+            log::info!(
+                "remote window {id}: the window is {}x{} at {},{} of {}x{}, with {} thing(s) beside it",
+                w, h, x, y, want.across.0, want.across.1, want.beside.len()
+            );
+        }
+        window.told_part = Some(want);
+    }
+
     /// A window's application renamed it — a browser moving to another page.
     pub fn retitle(&mut self, id: u32, title: &str) {
         if let Some(window) = self.windows.get(&id) {
@@ -320,6 +493,15 @@ impl Client {
     fn told(&mut self, window: u32, input: Input, time: Option<u32>) {
         let time_ms = time.unwrap_or(self.last_time);
         self.last_time = time_ms;
+        // Where the pointer is, in the picture's pixels, which is what the host counts in: the
+        // surface's own, unless its picture is shown at another size ([`Part`]).
+        let input = match input {
+            Input::Motion { x, y } => {
+                let (x, y) = self.windows.get(&window).and_then(|w| w.told_part.as_ref()).map_or((x, y), |part| part.in_picture(x, y));
+                Input::Motion { x, y }
+            }
+            other => other,
+        };
         self.input.push(Told::Input {
             window,
             input,
@@ -378,6 +560,9 @@ impl Client {
         self.held_buttons.retain(|(window, _)| *window != id);
         if let Some(window) = self.windows.remove(&id) {
             self.ids.remove(&window.surface);
+            if let Some(viewport) = window.viewport.as_ref() {
+                viewport.destroy();
+            }
             window.toplevel.destroy();
             window.xdg.destroy();
             window.surface.destroy();
@@ -420,6 +605,7 @@ impl Client {
     #[cfg(not(any(target_os = "android", target_os = "macos")))]
     pub fn show(&mut self, id: u32, picture: Converted) -> Result<(), String> {
         self.reap();
+        self.tell_part(id, (picture.width, picture.height));
         let handle = self.handle.clone();
         let dmabuf = self.dmabuf.clone();
         let self_importable = self.importable.clone();
@@ -544,6 +730,7 @@ impl Client {
     #[cfg(any(target_os = "android", target_os = "macos"))]
     pub fn show(&mut self, id: u32, picture: Converted) -> Result<(), String> {
         self.reap();
+        self.tell_part(id, (picture.width.max(1), picture.height.max(1)));
         let handle = self.handle.clone();
         let shm = self.shm.clone();
         let Some(window) = self.windows.get_mut(&id) else {
@@ -746,6 +933,10 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Client {
     }
 }
 
+wayland_client::delegate_noop!(Client: wp_viewporter::WpViewporter);
+wayland_client::delegate_noop!(Client: wp_viewport::WpViewport);
+wayland_client::delegate_noop!(Client: wl_region::WlRegion);
+
 impl Dispatch<spatiand_xr_v1::SpatiandXrV1, ()> for Client {
     fn event(
         _: &mut Self,
@@ -755,7 +946,8 @@ impl Dispatch<spatiand_xr_v1::SpatiandXrV1, ()> for Client {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        // The global has no events.
+        // Nothing the global says is for this client: whether the wearer sees one picture or
+        // two, and that their hands stirred, are for applications that draw.
     }
 }
 
@@ -1219,7 +1411,56 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Client {
 
 #[cfg(test)]
 mod tests {
-    use super::held_modifiers;
+    use super::{held_modifiers, Fitted, Part};
+
+    /// A window with a card hung below it, as a Mac host says it: the window keeps its size,
+    /// the card is beside it, and the pointer is told where it always was.
+    #[test]
+    fn a_part_fits_its_picture_and_no_other() {
+        let part = Part { source: (0, 0, 1472, 1318), across: (1472, 1318), inside: (0, 0, 1472, 913), beside: vec![(900, 880, 420, 438)] };
+        let fitted = part.fitted((1472, 1318));
+        assert_eq!(fitted, Fitted { viewport: None, across: (1472, 1318), inside: (0, 0, 1472, 913), beside: vec![(900, 880, 420, 438)] });
+        assert!(!fitted.is_plain());
+        assert_eq!(fitted.in_picture(1000.0, 1200.0), (1000.0, 1200.0));
+        // Said for another picture than the one in hand (the size before, or after): that
+        // picture is the window, whole, as it always was.
+        assert_eq!(part.fitted((1472, 913)), Fitted::whole((1472, 913)));
+        assert!(Fitted::whole((1472, 913)).is_plain());
+        // Nothing to show is nothing said.
+        assert_eq!(Part::default().fitted((800, 600)), Fitted::whole((800, 600)));
+        assert_eq!(Part { across: (40000, 600), ..part.clone() }.fitted((1472, 1318)), Fitted::whole((1472, 1318)));
+    }
+
+    /// While the capture is being made to fit: the window and the card squeezed into a picture
+    /// of the window's size, shown at the size they are, so the window does not shrink for it;
+    /// and the window by itself in the corner of a picture still the size of both.
+    #[test]
+    fn a_squeezed_picture_is_shown_at_its_size_and_pointed_at_in_its_pixels() {
+        // 1472x1318 squeezed to fit 1472x913: 1020x913 of the picture.
+        let part = Part { source: (0, 0, 1020, 913), across: (1472, 1318), inside: (0, 0, 1472, 913), beside: vec![(900, 880, 420, 438)] };
+        let fitted = part.fitted((1472, 913));
+        assert_eq!(fitted.viewport, Some(((0, 0, 1020, 913), (1472, 1318))));
+        assert_eq!((fitted.across, fitted.inside), ((1472, 1318), (0, 0, 1472, 913)));
+        let (x, y) = fitted.in_picture(1472.0, 1318.0);
+        assert!((x - 1020.0).abs() < 1e-9 && (y - 913.0).abs() < 1e-9);
+        // The window alone, in the corner of a picture of 1472x1318.
+        let alone = Part { source: (0, 0, 1472, 913), across: (1472, 913), inside: (0, 0, 1472, 913), beside: vec![] };
+        let fitted = alone.fitted((1472, 1318));
+        assert_eq!(fitted.viewport, Some(((0, 0, 1472, 913), (1472, 913))));
+        assert_eq!(fitted.inside, (0, 0, 1472, 913));
+        assert_eq!(fitted.in_picture(700.0, 400.0), (700.0, 400.0));
+    }
+
+    /// What is said is cut to the surface, and a window with nothing of it there is all of it.
+    #[test]
+    fn a_part_is_cut_to_its_surface() {
+        let part = Part { source: (0, 0, 1700, 1000), across: (1700, 1000), inside: (228, 87, 1472, 913), beside: vec![(-20, -5, 320, 405), (1690, 990, 50, 50), (2000, 0, 5, 5), (0, 0, 0, 9)] };
+        let fitted = part.fitted((1700, 1000));
+        assert_eq!(fitted.inside, (228, 87, 1472, 913));
+        assert_eq!(fitted.beside, vec![(0, 0, 300, 400), (1690, 990, 10, 10)]);
+        let lost = Part { inside: (5000, 5000, 10, 10), ..part };
+        assert_eq!(lost.fitted((1700, 1000)).inside, (0, 0, 1700, 1000));
+    }
 
     /// Of the keys down as the keyboard arrives, the host is told the modifiers and no others.
     #[test]

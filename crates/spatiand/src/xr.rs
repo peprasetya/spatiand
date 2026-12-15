@@ -205,6 +205,9 @@ struct Pending {
     /// The place this surface's window said it is the inside of, since the last commit: a
     /// token, or empty for none (`set_embedded`). Not in `XrState`, which is copied every frame.
     embedded: Option<String>,
+    /// What the surface said hangs beside its window since the last commit (`set_beside`):
+    /// rectangles in its own coordinates, none for nothing. Not in `XrState` either.
+    beside: Option<Vec<(i32, i32, i32, i32)>>,
 }
 
 /// What a surface said about being the inside of a place since its last commit, taken: the
@@ -230,6 +233,27 @@ struct Applied(Mutex<XrState>);
 /// are sent on.
 #[derive(Debug, Default)]
 struct Object(Mutex<Option<spatiand_xr_surface_v1::SpatiandXrSurfaceV1>>);
+
+/// How many things beside a window are drawn: far more than a window has menus open.
+const BESIDE_MOST: usize = 16;
+
+/// What hangs beside a surface's window, as last committed (`set_beside`).
+#[derive(Debug, Default)]
+struct Beside(Mutex<Vec<(i32, i32, i32, i32)>>);
+
+/// The parts of a surface outside its window that are shown past the window's edge, as
+/// `(x, y, width, height)` in the surface's own coordinates: `set_beside`, as committed. None
+/// for every surface that never said.
+pub fn beside_of(surface: &WlSurface) -> Vec<(i32, i32, i32, i32)> {
+    with_states(surface, |states| states.data_map.get::<Beside>().and_then(|b| b.0.lock().ok().map(|b| b.clone()))).unwrap_or_default()
+}
+
+/// Whether the surface has ever said what hangs beside its window (`set_beside`, a region or
+/// none): one whose window is the part its geometry says, in size too. See
+/// [`crate::scene::window_size`].
+pub fn says_beside(surface: &WlSurface) -> bool {
+    with_states(surface, |states| states.data_map.get::<Beside>().is_some())
+}
 
 /// The name a surface's sound is handed to the session with (`set_sound_key`).
 struct SoundKey(Mutex<Option<String>>);
@@ -262,10 +286,20 @@ pub fn commit(surface: &WlSurface, object: &spatiand_xr_surface_v1::SpatiandXrSu
     let Some(pending) = object.data::<Mutex<Pending>>() else {
         return;
     };
-    let Ok(pending) = pending.lock() else {
+    let Ok(mut pending) = pending.lock() else {
         return;
     };
+    let beside = pending.beside.take();
     with_states(surface, |states| {
+        // What hangs beside its window, with the picture and the geometry it was said for.
+        if let Some(beside) = beside {
+            states.data_map.insert_if_missing_threadsafe(Beside::default);
+            if let Some(held) = states.data_map.get::<Beside>() {
+                if let Ok(mut held) = held.0.lock() {
+                    *held = beside;
+                }
+            }
+        }
         states.data_map.insert_if_missing_threadsafe(Applied::default);
         if let Some(applied) = states.data_map.get::<Applied>() {
             if let Ok(mut applied) = applied.0.lock() {
@@ -520,6 +554,7 @@ impl Dispatch<SpatiandXrV1, ()> for Spatiand {
                         surface: Some(surface.clone()),
                         next: XrState::default(),
                         embedded: None,
+                        beside: None,
                     }),
                 );
                 state.xr_surfaces.push((surface, object));
@@ -768,6 +803,20 @@ impl Dispatch<spatiand_xr_surface_v1::SpatiandXrSurfaceV1, Mutex<Pending>> for S
             }
             spatiand_xr_surface_v1::Request::SetEmbedded { token } => {
                 pending.embedded = Some(token);
+            }
+            spatiand_xr_surface_v1::Request::SetBeside { region } => {
+                // Copied now, as the protocol says: the region may be gone by the commit.
+                // Only what it adds; a region that takes away is not what this is for.
+                pending.beside = Some(match region {
+                    Some(region) => smithay::wayland::compositor::get_region_attributes(&region)
+                        .rects
+                        .iter()
+                        .filter(|(kind, r)| matches!(kind, smithay::wayland::compositor::RectangleKind::Add) && r.size.w > 0 && r.size.h > 0)
+                        .map(|(_, r)| (r.loc.x, r.loc.y, r.size.w, r.size.h))
+                        .take(BESIDE_MOST)
+                        .collect(),
+                    None => Vec::new(),
+                });
             }
             spatiand_xr_surface_v1::Request::PostToHost { message } => {
                 if let Some(surface) = pending.surface.clone() {

@@ -81,6 +81,9 @@ struct Stream {
     viewports: std::collections::VecDeque<(i64, u32)>,
 }
 
+/// How many parts said of a window's pictures wait for their pictures at most: see `parts`.
+const PARTS_WAITING: usize = 32;
+
 /// How many recent viewports and frames are remembered for matching a picture to its head: at the
 /// glasses' rate, several seconds, far longer than anything is in flight.
 const REMEMBERED: usize = 512;
@@ -388,6 +391,10 @@ async fn serve(
     // and the compositor is only told when the pair changes.
     let mut presented: HashMap<u32, (spatiand_stream::Eyes, spatiand_stream::Layer)> =
         HashMap::new();
+    // Which part of each window's pictures is the window, as its host said it
+    // (`HostMessage::Part`), waiting for the picture each begins with: the time that picture
+    // was captured at, and the part. Told the window with that picture, never before it.
+    let mut parts: HashMap<u32, std::collections::VecDeque<(i64, client::Part)>> = HashMap::new();
     // Resizes, held back a little. A drag configures the window on every frame, and the host
     // builds a new encoder for every size it is told — so the whole drag would be a stream of
     // rebuilt encoders and keyframes. One every `RESIZE_EVERY`, and the last one always.
@@ -585,6 +592,7 @@ async fn serve(
                                     streams.remove(&window.0);
                                     windows.remove(&window.0);
                                     presented.remove(&window.0);
+                                    parts.remove(&window.0);
                                 }
                                 HostMessage::Layer { window, layer } => {
                                     let before = presented.get(&window.0).copied().unwrap_or_default();
@@ -628,6 +636,15 @@ async fn serve(
                                 HostMessage::Menu(said) => super::menu::host_said(&config.host, said),
                                 HostMessage::Density { pixels_per_point, .. } => {
                                     super::density_said(&config.host, pixels_per_point);
+                                }
+                                HostMessage::Part { window, from, source, across, inside, beside } => {
+                                    let waiting = parts.entry(window.0).or_default();
+                                    // (A host that said more of these than pictures: the
+                                    // oldest are overtaken anyway.)
+                                    if waiting.len() >= PARTS_WAITING {
+                                        waiting.pop_front();
+                                    }
+                                    waiting.push_back((from.min(i64::MAX as u64) as i64, client::Part { source, across, inside, beside }));
                                 }
                                 HostMessage::Offered { window, title } => {
                                     super::offered_said(&config.host, window.0, title, false);
@@ -992,6 +1009,18 @@ async fn serve(
                             if let Some((seq, orientation)) = drawn_for {
                                 client.set_frame_pose(*id, seq, orientation);
                                 turned += 1;
+                            }
+                            // Which part of it is the window, if its host has said so of this
+                            // picture or one before it: the newest said that is not of a later
+                            // picture. Before the picture is attached, as it goes with it.
+                            if let Some(waiting) = parts.get_mut(id) {
+                                let mut due = None;
+                                while waiting.front().is_some_and(|(from, _)| *from <= picture.timestamp) {
+                                    due = waiting.pop_front();
+                                }
+                                if let Some((_, part)) = due {
+                                    client.set_part(*id, Some(part));
+                                }
                             }
                             if let Err(e) = client.show(*id, converted) {
                                 log::error!("remote: window {id}: {e}");

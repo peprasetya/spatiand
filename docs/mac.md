@@ -189,7 +189,9 @@ check that no worktree on the Mac holds uncommitted fixes the build would leave 
   browser's list of profiles), which bringing the window forward would close. A drag is the
   hand's own events, passed through. Scrolling and pinching over one are left to macOS itself.
 * What hangs beside a window -- a menu dropped from a toolbar, a tooltip past the edge -- is in
-  its picture, and the corners that are neither are seen through.
+  its picture, and the corners that are neither are seen through. Since 2026-12-15 the window
+  itself keeps its size and place in the room meanwhile, and what hangs beside it is drawn past
+  its edge: see "2026-12-15: a window keeps its size with something beside it" below.
 * **A menu button** at the left of a Mac window's bar opens its application's own menus as one of
   the room's lists, read and pressed through Accessibility (`RoomMenus.swift`): the Mac's menu
   bar is on the Mac's screen, out of sight. The room asks through `remote::menu`, which is also
@@ -342,8 +344,8 @@ What a session says (`ClientMessage`):
 What a host says (`HostMessage`): `Microphone` is said by a Mac now. `Rumble` is not: the Mac's
 gamepad is a plain HID one with no motors to be asked for. `Layer`, `CursorDrawn` and a `Stream`
 of two eyes belong to an application that draws the room, which a Mac host has none of. `Cursor`
-and `Exited` are said by no host. `Offered`, `OfferedScreen`, `Density`, `Held` and `Menu` are a
-Mac's only; `Notice` is both's.
+and `Exited` are said by no host. `Offered`, `OfferedScreen`, `Density`, `Held`, `Menu` and `Part` (which part of a
+window's picture is the window, 2026-12-15) are a Mac's only; `Notice` is both's.
 
 What a Linux host's settings let one set (`host.toml`, the settings application's *Network*):
 
@@ -640,7 +642,8 @@ when run from the bundle. **The ones marked ✋ move the Mac's real pointer.**
 
 | | |
 |---|---|
-| `--selftest-pointer` ✋ | points at and clicks a window of its own, sweeps, drags, resizes it; `--popup` clicks in a bubble hung beside it |
+| `--selftest-pointer` ✋ | points at and clicks a window of its own, sweeps, drags, resizes it; `--popup` clicks in a bubble hung beside it; `--menu` presses the middle item of a real menu hung past its edge |
+| `--selftest-beside [--host] [--quiet] [--hold s]` | a window of its own that hangs bubbles past each edge, a card as a tooltip is and (not with `--quiet`, a menu takes the keys) a real menu beside itself, a picture of the room at each (`SPATIAND_SCREENSHOTS`, or the test's folder in `$TMPDIR/spatiand-beside`); `--host` the long way, through this Mac's host on a port and an identity of the test's own |
 | `--selftest-child [--goes] [--tab]` | a window with something beside it, which then goes; or with a second tab chosen |
 | `--selftest-terminal-tabs <title>` | switches the tabs of a real Terminal window |
 | `--selftest-menu <App>` | opens an application's menus as a list, and one level of them |
@@ -742,3 +745,84 @@ been at 21:42 and were gone by the build's end).
     the settings while a window is being recorded says to stop that first, and the other way
     round; Show on screen where the Mac has a screen that is not the glasses': that window on it,
     the mark takes it off, and the settings' row says the same.
+
+## 2026-12-15: a window keeps its size with something beside it
+
+The owner: "Projecting the Mac application sometimes make [weird] resizing of the window. For
+example, the new Claude Code. On some cases, it's give a pop-up view on mouse hovering on some
+topic, and the windows become [weird]." And of the way it was: "The resize window, actually it is
+by design, as in first of spatiand, have menu that come outside the window, so make sure they are
+no conflict each other. I do not want a fix, break previous fix."
+
+It was by design: a window is captured together with what its application hangs past its edge
+(a menu, a list under a field, a card for what the pointer is over), so that those are seen and
+can be pressed, and the room took that whole picture for the window -- which then grew, shrank
+and moved each time something came and went.
+
+**The capture is as it was.** Nothing of `MacCapture`'s taking of pictures, of `frame()`,
+`screenPoint`, `followResize`, the looks or the events is changed. What is new is said beside
+each picture: which part of it is the window, and which parts hang beside the window.
+
+| | |
+|---|---|
+| The Mac says | `MacCapture.CapturePart`: `source` (the part of the picture that is picture, in its pixels), `across` (the size that part stands for: a picture not yet made to fit is squeezed, or sits in the corner of the last size), `inside` (the window in that), `beside` (what hangs beside it). Worked out from the picture's own content rect and the frames the capture already had (`beside(_:)`, the list `together(with:)` was made from), and **said only where they agree to two points**; otherwise the whole picture is the window, as before |
+| To a session | `HostMessage::Part { window, from, source, across, inside, beside }`, a new last message: `from` is the capture time of the first picture it is for, and it is said before the `Stream` of a new size. An older session passes over a message it does not know (`link.rs`); a host that says none -- the Linux one -- leaves every window as it was |
+| To the Mac's own room | `sp_window_picture_part`, with the picture |
+| The room's client (`remote/client.rs`, the same for both) | `Part::fitted`: the window is the surface's xdg window geometry, a picture not yet made to fit is shown by a `wp_viewport`, what hangs beside is `spatiand_xr_surface_v1.set_beside` (version 14, a `wl_region`), all in the commit of the picture they are for. What does not fit the picture that came is not half said: the whole picture is the window |
+| The room | draws the window as its geometry says (`window_part`, as for an application's shadow) and each part beside it past its edge as it draws a menu (`beside_parts`, a `PopupQuad` of the window's own texture, with where it starts in the surface, `within`, so that the pointer goes on being told in the surface's coordinates). A window that says `set_beside` has its size in the room from its geometry (`scene::window_size`); every other window is sized as before |
+| The pointer | what the room tells the window is in the surface; the client turns it back into the picture's pixels (`Fitted::in_picture`), which is what the Mac counts in, before it goes to the host (`InputAt`) or to this Mac (`RoomWindows`) |
+
+On the Beam Pro and in the Mac's room a window's picture is put in place of a placeholder
+buffer when the room draws; a part told for a picture of the same size as the one before can be
+a frame early or late there (the Mac's own room makes a new placeholder for each part, so there
+it is not). The corners between a host's window and what hangs beside it are not drawn at all
+now; in the Mac's own room they were seen through and still are.
+
+**Chromium's copy of the protocol** (`third_party/wayland-protocols/spatiand`, patch 0020) is at
+version 13: SpatiMesh has no use for `set_beside` and binds what it knows. It is brought up to
+date at the next monthly build, as the copy was before.
+
+### What was there before, and how each was looked at again
+
+| Earlier | Looked at again by |
+|---|---|
+| A window shown with what hangs beside it, at full size; lists and tooltips not taken for windows (0b638266) | `--selftest-beside`, both ways: each bubble is in the room's picture past the edge it hangs from, at the window's own scale; the capture's lines are the same as the installed build's beside it in the same log |
+| A press on what hangs beside does not close it; the corners seen through (bef5d0f5) | `--selftest-pointer --popup` ✋ (below); the corners: `sp_window_clear` is told as before, and the parts beside keep their alpha in the Mac's own room |
+| The capture refitted whether or not a picture comes: a still page, a tooltip that came and went (521397a0) | the click target is a still page: "is by itself again" after every bubble in `--selftest-beside`, and the room's window whole again in the next picture |
+| Told, not looked at (552df9b7, 12-11) | no timer added: the part is worked out where a picture arrives, and in the look that was already there while something hangs beside (`besideStill`, which looks and does not schedule) |
+| A menu flipped and slid into its window, a press on it past the edge (c4358d43) | `tools/window-menu-e2e.py` (menu, edge, popup, sbs): all pass; `place_popup` is not touched |
+| A press held on a window keeps its plane past its edges (57780dc6, 0733c79f) | `tools/beside-e2e.py`: a press held in the window and carried out over what hangs beside it and beyond is told on, in the surface's coordinates |
+| An application's shadow is not its window (`window_part`) | its unit tests; a window that never says `set_beside` is sized and drawn as before (the menu rig's pictures) |
+| `keepWithinReach`, the bar's buttons, the window menu, resizing, `Density`, the Mac menu button, what a Mac window shows for dictation and the assistant | the bar's `⋯` opens the window's menu with a part hung over the bar beside it (`beside-e2e`); `Configure` and `Density` count in the window as before (the window is the picture's window part, the size the Mac's window is); the room's client now binds `spatiand_xr_v1` at 14 and would be asked what its windows show: it answers nothing at once and the Mac's own description is taken first (`dictate.rs`, `assist.rs`) -- **not run with a voice** |
+
+### What was run on 2026-12-15, and what was not
+
+- Unit tests: the stream's message, the client's fitting (`Part::fitted`, `in_picture`), the
+  room's placing (`beside_parts`): pass with the room's 622 and the stream's 93.
+- `tools/beside-e2e.py` on deepmagpie (snapshot room, a made-up client): 51 checks pass. The
+  window is the box (653, 407)-(1346, 862) of the view alone, with three things beside it, with a
+  squeezed picture, in a picture's corner and alone again; about 125 000 pixels of what hangs
+  beside are seen outside that box; a press past the edge at the surface's (850, 550) is heard
+  there. `tools/window-menu-e2e.py` (menu, edge, popup, sbs) passes.
+- `--selftest-beside --quiet` on littleotter, the Mac's own room, and `--selftest-beside --host
+  --quiet`, through a host of the test's own on port 47655 (HEVC over the loopback): the target
+  is 640x448 and the capture says 640x448 at 0,0 of 840x608 (a bubble right and below), at 200,0
+  of 840x448 (left), at 0,62 of 640x510 (above), and 640x448 of 640x448 between each; the room's
+  pictures show the window the same size in the same place throughout and each bubble past the
+  edge it hangs from. The installed build, which had the same windows in the owner's room at the
+  time, logged the old way beside it: the window 618x447, 840x608, 640x341, 840x448, 562x448,
+  640x510.
+- A card at a tooltip's level that is not a child window was not noticed by the capture with no
+  pointer moved, by this build or the installed one: nothing changed there.
+
+**Not run**, because the owner was at work in the room on this Mac all afternoon and these take
+the real pointer or the keys: `--selftest-pointer` ✋, `--selftest-pointer --popup` ✋,
+`--selftest-pointer --menu` ✋ (new: a press on a real menu's item past the edge), the real menu
+of `--selftest-beside` without `--quiet`, `--selftest-child --tab`. **So this build is not
+installed on the Mac**: run those first. Also not run: a Linux or Android room showing a Mac
+host's pictures with a part (deepmagpie must not decode a Mac's HEVC by VAAPI beside the owner's
+host; the Beam Pro was not reachable), the glasses, and the Mac crate's own tests.
+
+A test room on the Mac still looks for the computers the app is paired with, under an identity of
+its own that none of them trusts, and the owner's running room shows a test's windows as it
+shows any new window: both were so before, and both happened here.

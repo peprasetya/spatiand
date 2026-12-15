@@ -56,8 +56,17 @@ enum PointerTest {
         view.file = file
         view.autoresizingMask = [.width, .height]
         window.contentView = view
-        window.makeKeyAndOrderFront(nil)
-        application.activate(ignoringOtherApps: true)
+        // With --quiet it comes without the keys and without its application coming forward:
+        // for a test while somebody is at work on this Mac.
+        let quiet = CommandLine.arguments.contains("--quiet")
+        if quiet {
+            window.orderFrontRegardless()
+        } else {
+            window.makeKeyAndOrderFront(nil)
+            application.activate(ignoringOtherApps: true)
+        }
+        if CommandLine.arguments.contains("--beside") { beside(window, file: file, quiet: quiet) }
+        if CommandLine.arguments.contains("--with-menu") { after(9) { menu(window, file: file, held: 40) } }
         // With --with-child, something hung beside the window after a while, sticking out past
         // its right and bottom edges, as a browser's profile menu does: clicks in it are written too.
         if CommandLine.arguments.contains("--with-child") {
@@ -103,6 +112,82 @@ enum PointerTest {
 
     private static func after(_ seconds: Double, _ body: @escaping () -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: body) }
 
+    /// `--beside`: one thing after another hung beside the window and taken away again, each
+    /// for `--beside-hold` seconds (5) with a second of the window alone between, from
+    /// `--beside-at` seconds (12) after it opened: a bubble past its right and bottom edges, one
+    /// past its left edge, one past its top edge over the title bar -- child windows, as a
+    /// browser's bubbles are -- then a card that is a window of its own at a tooltip's level,
+    /// as a tooltip is, past the bottom edge, and last (not with `--quiet`: a menu takes the
+    /// keys while it is open) a real menu dropped near the right edge. What is on, and where,
+    /// is written to `<file>.stages` as it changes; clicks in a bubble to `<file>.child`, and
+    /// the menu's item chosen to `<file>.menu`.
+    private static func beside(_ window: NSWindow, file: String, quiet: Bool) {
+        func number(_ name: String, _ otherwise: Double) -> Double {
+            CommandLine.arguments.firstIndex(of: name).flatMap { CommandLine.arguments.dropFirst($0 + 1).first }.flatMap { Double($0) } ?? otherwise
+        }
+        let hold = number("--beside-hold", 5), start = number("--beside-at", 12)
+        try? FileManager.default.removeItem(atPath: file + ".stages")
+        func note(_ what: String, _ frame: NSRect?) {
+            let w = window.frame
+            let line = String(format: "%@ %.2f window %.0f,%.0f %.0fx%.0f", what, ProcessInfo.processInfo.systemUptime, w.minX, w.minY, w.width, w.height)
+                + (frame.map { String(format: " it %.0f,%.0f %.0fx%.0f", $0.minX - w.minX, w.maxY - $0.maxY, $0.width, $0.height) } ?? "") + "\n"
+            if let handle = FileHandle(forWritingAtPath: file + ".stages") { handle.seekToEndOfFile(); handle.write(line.data(using: .utf8)!); handle.closeFile() }
+            else { try? line.write(toFile: file + ".stages", atomically: true, encoding: .utf8) }
+        }
+        func bubble(_ name: String, _ frame: NSRect, child: Bool, at: Double) {
+            after(at) {
+                let it = KeyableWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+                let inside = ClickTargetView(frame: NSRect(origin: .zero, size: frame.size))
+                inside.file = file + ".child"
+                it.contentView = inside
+                if child { window.addChildWindow(it, ordered: .above) } else { it.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.helpWindow))); it.ignoresMouseEvents = true }
+                it.orderFront(nil)
+                note(name + " on", it.frame)
+                after(hold) {
+                    if child { window.removeChildWindow(it) }
+                    it.orderOut(nil)
+                    note(name + " off", nil)
+                }
+            }
+        }
+        let w = window.frame
+        note("alone", nil)
+        bubble("right-below", NSRect(x: w.maxX - 120, y: w.minY - 160, width: 320, height: 300), child: true, at: start)
+        bubble("left", NSRect(x: w.minX - 200, y: w.midY - 60, width: 260, height: 120), child: true, at: start + hold + 1)
+        bubble("above", NSRect(x: w.midX - 100, y: w.maxY - 60, width: 200, height: 160), child: true, at: start + (hold + 1) * 2)
+        bubble("tip", NSRect(x: w.midX - 150, y: w.minY - 40, width: 300, height: 70), child: false, at: start + (hold + 1) * 3)
+        if !quiet {
+            after(start + (hold + 1) * 4) { note("menu on", nil); menu(window, file: file, held: hold); note("menu off", nil) }
+        }
+    }
+
+    final class MenuTarget: NSObject {
+        var file = ""
+        @objc func chosen(_ item: NSMenuItem) { try? "M \(item.tag)\n".write(toFile: file, atomically: true, encoding: .utf8) }
+    }
+    private static let menuTarget = MenuTarget()
+
+    /// A real menu of three items dropped 60 points in from the window's right edge and 60 up
+    /// from its bottom, so that it hangs past both; put away after `held` seconds if nothing
+    /// of it was chosen. The item chosen is written to `<file>.menu` ("M 1" for the middle one).
+    /// Does not return until the menu is away: a menu is followed where it is dropped.
+    private static func menu(_ window: NSWindow, file: String, held: Double) {
+        guard let view = window.contentView else { return }
+        try? FileManager.default.removeItem(atPath: file + ".menu")
+        menuTarget.file = file + ".menu"
+        let menu = NSMenu()
+        for (n, name) in ["The first thing of a made-up menu", "The second thing of a made-up menu", "The third thing of a made-up menu"].enumerated() {
+            let item = NSMenuItem(title: name, action: #selector(MenuTarget.chosen(_:)), keyEquivalent: "")
+            item.target = menuTarget
+            item.tag = n
+            menu.addItem(item)
+        }
+        let away = Timer(timeInterval: held, repeats: false) { _ in menu.cancelTracking() }
+        RunLoop.main.add(away, forMode: .common)
+        menu.popUp(positioning: nil, at: NSPoint(x: view.bounds.maxX - 60, y: view.isFlipped ? view.bounds.maxY - 60 : 60), in: view)
+        away.invalidate()
+    }
+
     /// Travel of the mouse, as the mouse's own: not marked, so the tap takes it for a hand's.
     /// How far the mouse has travelled since the room's pointer was last known to be in the window.
     static var strayed = (0.0, 0.0)
@@ -136,7 +221,11 @@ enum PointerTest {
         // --popup: the target hangs a bubble beside itself, and the bubble is what is clicked.
         let popup = CommandLine.arguments.contains("--popup")
         for extra in [".child", ".left"] { try? FileManager.default.removeItem(atPath: file + extra) }
-        helper.arguments = ["--click-target", file] + (popup ? ["--with-child", "--child-leaves"] : [])
+        // --menu: the target drops a real menu past its right and bottom edges, and its
+        // middle item is what is clicked.
+        let menu = CommandLine.arguments.contains("--menu")
+        try? FileManager.default.removeItem(atPath: file + ".menu")
+        helper.arguments = ["--click-target", file] + (menu ? ["--with-menu"] : popup ? ["--with-child", "--child-leaves"] : [])
         try? helper.run()
         let application = NSApplication.shared
         application.setActivationPolicy(.accessory)
@@ -164,6 +253,23 @@ enum PointerTest {
                             guard RoomTap.shared.install() else { print("pointer: FAILED, no event tap"); failures += 1; finish(); return }
                             RoomTap.shared.hold(true)
                             let grid: [(Double, Double)] = [(0.5, 0.5), (0.2, 0.3), (0.8, 0.3), (0.2, 0.85), (0.8, 0.85), (0.5, 0.2)]
+                            if menu {
+                                // The menu comes nine seconds after the target does. Where it
+                                // is on the Mac's screen is read from the window list: the
+                                // application's one window on a menu's layer.
+                                after(6) {
+                                    let scale = Double(NSScreen.main?.backingScaleFactor ?? 2)
+                                    let frame = MacWindows.currentFrame(info) ?? info.frame
+                                    let all = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]) ?? []
+                                    let menus = all.filter { ($0[kCGWindowOwnerPID as String] as? Int32) == info.pid && (($0[kCGWindowLayer as String] as? Int) ?? 0) > 0 }
+                                        .compactMap { ($0[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) } }
+                                    guard let it = menus.first else { print("pointer: FAILED, the menu is not on this Mac's screen"); failures += 1; finish(); return }
+                                    print(String(format: "pointer: the menu is %.0fx%.0f at %.0f,%.0f of a window %.0fx%.0f: %.0f past its right edge, %.0f past its bottom", it.width, it.height, it.minX - frame.minX, it.minY - frame.minY, frame.width, frame.height, it.maxX - frame.maxX, it.maxY - frame.maxY))
+                                    let place = CGPoint(x: Double(it.midX - frame.minX) * scale, y: Double(it.midY - frame.minY) * scale)
+                                    round(info, "on the middle item of a menu hung past the window's edge", [], pixels: [place], into: file + ".menu", expect: "M 1") { finish() }
+                                }
+                                return
+                            }
                             if popup {
                                 // The bubble comes nine seconds after the target does; it hangs 200
                                 // points past the right edge and 160 below the bottom one.
@@ -278,7 +384,8 @@ enum PointerTest {
         /// Point at each place in turn and click it; `then` when all are done.
         /// Or, with `pixels`, at those places of the picture, the clicks written to `into` by
         /// something whose top left is at `from` in the picture.
-        func round(_ info: MacWindowInfo, _ what: String, _ places: [(Double, Double)], pixels: [CGPoint]? = nil, into: String? = nil, from: (Double, Double) = (0, 0), then: @escaping () -> Void) {
+        /// With `expect`, what is pressed says so by that line in `into` and not by a place.
+        func round(_ info: MacWindowInfo, _ what: String, _ places: [(Double, Double)], pixels: [CGPoint]? = nil, into: String? = nil, from: (Double, Double) = (0, 0), expect: String? = nil, then: @escaping () -> Void) {
             let size = MacWindows.currentFrame(info)?.size ?? info.frame.size
             let scale = Double(NSScreen.main?.backingScaleFactor ?? 2)
             let file = into ?? file
@@ -322,6 +429,16 @@ enum PointerTest {
                         if into != nil { print("pointer: pressing at \(Date().timeIntervalSince1970)") }
                         button(true)
                         after(0.08) { button(false) }
+                        if let expect {
+                            after(1.0) {
+                                let heard = ((try? String(contentsOfFile: file, encoding: .utf8)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                                let good = heard == expect
+                                if !good { failures += 1 }
+                                print(String(format: "pointer: %@ %@, pointed at %.0f,%.0f of the picture and pressed: the application heard %@ (wanted %@)", good ? "PASSED" : "FAILED", what, at.x, at.y, heard.isEmpty ? "nothing" : heard, expect))
+                                next()
+                            }
+                            return
+                        }
                         after(0.6) {
                             let lines = clicks()
                             guard lines.count > before, let last = lines.last else {

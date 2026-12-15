@@ -1213,6 +1213,109 @@ if CommandLine.arguments.contains("--selftest-child") {
     application.run()
 }
 
+if CommandLine.arguments.contains("--selftest-beside") {
+    // --selftest-beside [--host] [--quiet] [--hold seconds]: the room in a window and the click
+    // target in it, which hangs one thing after another beside itself and takes each away
+    // again (`PointerTest.beside`: bubbles past its right and bottom, its left and its top
+    // edges, a card as a tooltip is, and -- not with --quiet -- a real menu). A picture of the
+    // room is saved at each (SPATIAND_SCREENSHOTS), named in the log as it is taken, with where
+    // the target is on this Mac; what the capture and the room make of each is in the log
+    // ("capture:", "remote window"). The window in the room is to stay the size it is and
+    // where it is throughout.
+    //
+    // With --host the window comes the long way: this Mac's host (a port, an identity and a
+    // trusted list of its own: SPATIAND_HOST_PORT, SPATIAND_HOST_DIR) serves it to the room as
+    // it serves a Deck, over the loopback.
+    setenv("SPATIAND_HMD", "null", 1)
+    let scratch = ProcessInfo.processInfo.environment["SPATIAND_TEST_DIR"] ?? NSTemporaryDirectory() + "spatiand-beside"
+    setenv("XDG_CONFIG_HOME", scratch + "/config", 1)
+    setenv("SPATIAND_SCREENSHOTS", scratch + "/pictures", 0)
+    try? FileManager.default.createDirectory(atPath: scratch + "/config/spatiand", withIntermediateDirectories: true)
+    try? FileManager.default.createDirectory(atPath: scratch + "/pictures", withIntermediateDirectories: true)
+    let hosted = CommandLine.arguments.contains("--host")
+    let quiet = CommandLine.arguments.contains("--quiet")
+    let hold = CommandLine.arguments.firstIndex(of: "--hold").flatMap { CommandLine.arguments.dropFirst($0 + 1).first }.flatMap { Double($0) } ?? 5
+    let file = scratch + "/clicks.txt"
+    let arguments = ["--click-target", file, "--beside", "--beside-at", "14", "--beside-hold", "\(hold)"] + (quiet ? ["--quiet"] : [])
+    let application = NSApplication.shared
+    application.setActivationPolicy(.accessory)
+    func after(_ seconds: Double, _ body: @escaping () -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: body) }
+    var helperApp: NSRunningApplication?
+    // The target is an application of its own -- this program under another name, in a bundle
+    // made beside the test's files -- and the room and the host are shown that application's
+    // windows and no others (`SPATIAND_TEST_ONLY_BUNDLE`): nothing of anyone's own is brought
+    // into a test's room, or into its pictures.
+    let bundleID = "com.example.spatiand-beside-test"
+    setenv("SPATIAND_TEST_ONLY_BUNDLE", bundleID, 1)
+    let app = scratch + "/Spatiand Beside Test.app"
+    try? FileManager.default.removeItem(atPath: app)
+    try? FileManager.default.createDirectory(atPath: app + "/Contents/MacOS", withIntermediateDirectories: true)
+    try? FileManager.default.copyItem(atPath: Bundle.main.executablePath ?? "", toPath: app + "/Contents/MacOS/BesideTest")
+    try? FileManager.default.createSymbolicLink(atPath: app + "/Contents/Frameworks", withDestinationPath: Bundle.main.bundlePath + "/Contents/Frameworks")
+    let plist: [String: Any] = ["CFBundleIdentifier": bundleID, "CFBundleExecutable": "BesideTest", "CFBundleName": "Spatiand Beside Test", "CFBundlePackageType": "APPL"]
+    (plist as NSDictionary).write(toFile: app + "/Contents/Info.plist", atomically: true)
+    if hosted {
+        // The room has the window from the host alone, not also as one of this Mac's own.
+        setenv("SPATIAND_TEST_NO_MAC_WINDOWS", "1", 1)
+        setenv("SPATIAND_HOST_TRUST_SELF", "1", 1)
+        setenv("SPATIAND_HOST_PORT", "47655", 0)
+        setenv("SPATIAND_HOST_DIR", scratch + "/host/identity", 0)
+        try? FileManager.default.createDirectory(atPath: scratch + "/host", withIntermediateDirectories: true)
+        let host = MacHost.shared
+        host.start()
+        guard let link = host.link else { print("beside: FAILED, the host could not start"); exit(1) }
+        // The room's own identity, made now so that the host can be told to trust it.
+        if let room = Link(identityDir: scratch + "/config/spatiand") { link.trust(room.fingerprint); print("beside: the host \(link.fingerprint.prefix(8)) trusts the room \(room.fingerprint.prefix(8))") }
+        try? "[[remote]]\nhost = \"127.0.0.1:\(MacHost.port)\"\nfingerprint = \"\(link.fingerprint)\"\nlaunch = [\"\(bundleID)\"]\n".write(toFile: scratch + "/config/spatiand/prefs.toml", atomically: true, encoding: .utf8)
+    } else {
+        try? FileManager.default.removeItem(atPath: scratch + "/config/spatiand/prefs.toml")
+    }
+    let configuration = NSWorkspace.OpenConfiguration()
+    configuration.arguments = arguments
+    configuration.activates = !quiet
+    configuration.createsNewApplicationInstance = true
+    NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: app), configuration: configuration) { running, error in
+        helperApp = running
+        print("beside: the target application \(running.map { "is \($0.bundleIdentifier ?? "?"), pid \($0.processIdentifier)" } ?? "did not start: \(String(describing: error))")")
+    }
+    let began = Date()
+    func shot(_ at: Double, _ what: String) {
+        after(at) {
+            Task {
+                let info = await MacWindows.list().first(where: { $0.title == PointerTest.title })
+                let frame = info.flatMap { MacWindows.currentFrame($0) } ?? info?.frame
+                print(String(format: "beside: picture %.1f s, %@; the target on this Mac is %@", Date().timeIntervalSince(began), what, frame.map { String(format: "%.0fx%.0f at %.0f,%.0f", $0.width, $0.height, $0.minX, $0.minY) } ?? "not found"))
+                sp_screenshot()
+            }
+        }
+    }
+    DispatchQueue.main.async {
+        Room.shared.start(preview: true)
+        after(1.5) { sp_control(3, true); after(0.1) { sp_control(3, false) } }
+        if !hosted {
+            after(3) { Task { if let info = await MacWindows.list().first(where: { $0.title == PointerTest.title }) { RoomWindows.shared.bring(info) } else { print("beside: FAILED, no target window") } } }
+        }
+        // The target opened about when this did, and its first thing comes 14 seconds after.
+        let step = hold + 1
+        shot(11, "the window alone")
+        for (n, name) in ["a bubble past its right and bottom edges", "a bubble past its left edge", "a bubble past its top edge", "a card as a tooltip is, past its bottom edge"].enumerated() {
+            shot(14.5 + step * Double(n) + hold * 0.6, name)
+            shot(14.5 + step * Double(n) + hold + 0.75, "the window alone again, after " + name)
+        }
+        if !quiet {
+            shot(14.5 + step * 4 + hold * 0.6, "a real menu past its right and bottom edges")
+            shot(14.5 + step * 5 + 2.5, "the window alone again, after the menu")
+        }
+        after(14.5 + step * (quiet ? 4 : 5) + 5) {
+            print("beside: stages, as the target wrote them:\n" + ((try? String(contentsOfFile: file + ".stages", encoding: .utf8)) ?? "none"))
+            helperApp?.terminate()
+            Room.shared.stop()
+            after(0.5) { exit(0) }
+        }
+    }
+    application.run()
+}
+
 if let at = CommandLine.arguments.firstIndex(of: "--picture-settings") {
     // --picture-settings <file>: the settings window, on the page SPATIAND_SETTINGS_PAGE says,
     // drawn into a PNG. For looking at it without sitting at the Mac.

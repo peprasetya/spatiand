@@ -66,6 +66,8 @@ final class MacHost {
         var paused = false
         /// Its share of the host's limit, kbit/s, which its encoder is made with (under `lock`).
         var kbit: Int
+        /// Which part of its pictures is the window, as the session was last told (under `lock`).
+        var partSaid: CapturePart?
         init(id: UInt16, info: MacWindowInfo, kbit: Int) {
             self.id = id
             self.info = info
@@ -825,7 +827,21 @@ final class MacHost {
         guard !s.paused else { return }
         s.lastPixels = pixels
         let w = CVPixelBufferGetWidth(pixels), h = CVPixelBufferGetHeight(pixels)
-        if s.encoder == nil || s.encoder?.width != w || s.encoder?.height != h {
+        // **Which part of this picture is the window**, said when it changes and with every new
+        // stream: with something hung beside the window the picture is of both (`MacCapture`),
+        // and the session keeps the window what it is and shows the rest past its edge
+        // (`HostMessage::Part`). Before the picture it begins with, and before the `Stream` a
+        // new size brings, so the first picture of that size is known for what it is.
+        let part = s.capture.part
+        let anew = s.encoder == nil || s.encoder?.width != w || s.encoder?.height != h
+        if let part, anew || part != s.partSaid {
+            s.partSaid = part
+            let four = { (r: CGRect) in [Int(r.minX), Int(r.minY), Int(r.width), Int(r.height)] }
+            link.say(["Part": ["window": Int(s.id), "from": Int(micros), "source": four(part.source),
+                               "across": [Int(part.across.width), Int(part.across.height)],
+                               "inside": four(part.inside), "beside": part.beside.map(four)]])
+        }
+        if anew {
             s.encoder?.invalidate()
             let id = s.id
             s.encoder = HostEncoder(width: w, height: h, kbit: s.kbit, fps: rateNow) { data, key, us in

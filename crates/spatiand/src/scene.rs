@@ -266,6 +266,11 @@ pub struct PopupQuad {
     /// that only shows something (a browser's status bubble) says nowhere, and the pointer goes
     /// through it to what is behind.
     pub input: Option<smithay::wayland::compositor::RegionAttributes>,
+    /// Where this quad starts within `surface`, in the surface's pixels: nothing for a menu or a
+    /// subsurface, which is all of its own surface. A part of the window's own surface shown
+    /// beside the window (`spatiand_xr_surface_v1.set_beside`) starts where that part does, and
+    /// the pointer on it is told the surface's coordinates, not the quad's.
+    pub within: (i32, i32),
 }
 
 /// A window title, already on the GPU.
@@ -3163,10 +3168,18 @@ impl Scene {
                 .eye_rect_within(window.crop, matches!(eye.side, EyeSide::Left));
             // But one of the Mac's windows with a menu hung beside it is a picture of both, and
             // the corners that are neither are nothing: seen through, not painted black.
+            // (Where it is not known which part of that picture is the window: where it is,
+            // the window is drawn as it is by itself and what hangs beside it apart --
+            // `beside_parts` -- with nothing in between to see through.)
             // And a window that asked for its own alpha (`set_see_through`): a picture shown
             // whole on nothing.
+            // And a window that is a part of its picture, with what hangs beside it apart, is
+            // sampled from the middle of its outermost pixels: stretched, its edge took on
+            // some of the picture's corner beyond it -- which is nothing -- as a hairline.
+            let rect = if crate::xr::says_beside(&window.surface) { inset(rect, window.buffer) } else { rect };
             #[cfg(target_os = "macos")]
-            let seen_through = window.xr.see_through || crate::mac::remote_video::clear_of(&window.surface);
+            let seen_through = window.xr.see_through
+                || (crate::mac::remote_video::clear_of(&window.surface) && !window.popups.iter().any(|p| p.surface == window.surface));
             #[cfg(not(target_os = "macos"))]
             let seen_through = window.xr.see_through;
             for strip in across(0.0, 0.0, width, height, 0.0) {
@@ -4869,6 +4882,7 @@ pub fn collect_windows(
             continue;
         }
         // The window, where its surface is more than its window: see `window_part`.
+        let whole = ((width, height), crop);
         let (origin, (width, height), crop) = window_part(&surface, (width, height), crop);
         let Some(placement) = state.layout.get(&window) else {
             // In the space but with nowhere to be. An X11 window adopted before its placement
@@ -4887,6 +4901,17 @@ pub fn collect_windows(
         // shows is one -- the profile menu, the address bar's suggestions, a login field's list,
         // a permission's question -- and all of them opened unseen.
         let mut popups = Vec::new();
+        // What of its own surface hangs beside the window (`set_beside`): under everything
+        // else of its, as the same picture. A menu of the Mac's own keeps what alpha it has --
+        // its round corners -- where the picture has any; a host's picture has none.
+        #[cfg(target_os = "macos")]
+        let beside_opaque = !crate::mac::remote_video::clear_of(&surface);
+        #[cfg(not(target_os = "macos"))]
+        let beside_opaque = true;
+        for (offset, pixels, crop, within) in beside_parts(&crate::xr::beside_of(&surface), whole.0, whole.1, (origin, (width, height))) {
+            let crop = inset(crop, (buffer.0 as u32, buffer.1 as u32));
+            popups.push(PopupQuad { surface: surface.clone(), texture, offset, pixels, crop, opaque: beside_opaque, input: None, within });
+        }
         push_subsurfaces(renderer, &surface, (-origin.0, -origin.1), &mut popups);
 
         // The windows inside its places (`crate::embed`), over its own picture and under its
@@ -4953,6 +4978,7 @@ pub fn collect_windows(
                     crop,
                     opaque,
                     input: None,
+                    within: (0, 0),
                 });
             }
         }
@@ -5045,6 +5071,30 @@ fn window_part(
     window_part_of(geometry.map(|g| (g.loc.x, g.loc.y, g.size.w, g.size.h)), size, crop)
 }
 
+/// A part of a texture, `crop`, drawn from the middle of its outermost pixels: half a pixel of
+/// the `buffer` in from each edge, whichever way it runs. What lies just outside a part of a
+/// picture is not the part's, and a stretched edge would take some of it on.
+fn inset(crop: [f32; 4], buffer: (u32, u32)) -> [f32; 4] {
+    let [u0, u1, v0, v1] = crop;
+    let du = (0.5 / buffer.0.max(1) as f32).min((u1 - u0).abs() * 0.25) * (u1 - u0).signum();
+    let dv = (0.5 / buffer.1.max(1) as f32).min((v1 - v0).abs() * 0.25) * (v1 - v0).signum();
+    [u0 + du, u1 - du, v0 + dv, v1 - dv]
+}
+
+/// The size of a surface's window, for how big it is in the room: the surface's own, `size`,
+/// but for a surface that says what hangs beside its window (`set_beside`), whose window is the
+/// part its geometry says -- or the window grew in the room by all that hung beside it.
+///
+/// Only those: an application that says a geometry for its shadow (Chromium) has been sized by
+/// its whole surface since it was first shown, a few pixels in a thousand, and stays so.
+pub fn window_size(surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface, size: (i32, i32)) -> (i32, i32) {
+    if !crate::xr::says_beside(surface) || size.0 <= 0 || size.1 <= 0 {
+        return size;
+    }
+    let (_, (w, h), _) = window_part(surface, (size.0 as u32, size.1 as u32), [0.0, 1.0, 0.0, 1.0]);
+    (w as i32, h as i32)
+}
+
 /// [`window_part`]'s arithmetic, on its own: `geometry` as `(x, y, w, h)`.
 fn window_part_of(geometry: Option<(i32, i32, i32, i32)>, size: (u32, u32), crop: [f32; 4]) -> ((i32, i32), (u32, u32), [f32; 4]) {
     let whole = ((0, 0), size, crop);
@@ -5059,6 +5109,46 @@ fn window_part_of(geometry: Option<(i32, i32, i32, i32)>, size: (u32, u32), crop
     let u = |at: i32| u0 + (u1 - u0) * at as f32 / sw as f32;
     let v = |at: i32| v0 + (v1 - v0) * at as f32 / sh as f32;
     ((x, y), (w as u32, h as u32), [u(x), u(x + w), v(y), v(y + h)])
+}
+
+/// What of a window's surface hangs beside the window (`spatiand_xr_surface_v1.set_beside`), as
+/// what a quad for each needs: where it starts in the window's pixels (below nought to the left
+/// of the window and above it), its size, which part of the texture it is, and where it starts
+/// in the surface -- which is what the pointer on it is told from.
+///
+/// `rects` are the surface's own; `size` and `crop` are the whole surface's, and `window` the
+/// window's part of it (where it starts, and its size). Each is cut to the surface, and one
+/// that is wholly inside the window is left out: it is the window's picture already.
+fn beside_parts(
+    rects: &[(i32, i32, i32, i32)],
+    size: (u32, u32),
+    crop: [f32; 4],
+    window: ((i32, i32), (u32, u32)),
+) -> Vec<((i32, i32), (u32, u32), [f32; 4], (i32, i32))> {
+    let (sw, sh) = (size.0 as i32, size.1 as i32);
+    let ((ox, oy), (ww, wh)) = (window.0, (window.1 .0 as i32, window.1 .1 as i32));
+    let [u0, u1, v0, v1] = crop;
+    let u = |at: i32| u0 + (u1 - u0) * at as f32 / sw.max(1) as f32;
+    let v = |at: i32| v0 + (v1 - v0) * at as f32 / sh.max(1) as f32;
+    rects
+        .iter()
+        .filter_map(|&(x, y, w, h)| {
+            let (left, top) = (x.max(0), y.max(0));
+            let (right, bottom) = (x.saturating_add(w).min(sw), y.saturating_add(h).min(sh));
+            if right <= left || bottom <= top {
+                return None;
+            }
+            if left >= ox && top >= oy && right <= ox + ww && bottom <= oy + wh {
+                return None;
+            }
+            Some((
+                (left - ox, top - oy),
+                ((right - left) as u32, (bottom - top) as u32),
+                [u(left), u(right), v(top), v(bottom)],
+                (left, top),
+            ))
+        })
+        .collect()
 }
 
 /// `parent`'s subsurfaces and theirs, at `origin` in the window's pixels, as quads like its menus':
@@ -5136,6 +5226,7 @@ fn push_popups(
             crop,
             opaque,
             input: None,
+            within: (0, 0),
         });
         push_subsurfaces(renderer, &popup_surface, offset, popups);
     }
@@ -5180,7 +5271,7 @@ fn push_guests(
         let offset = (corner.0 - geometry.x, corner.1 - geometry.y);
         #[cfg(target_os = "macos")]
         let texture = crate::mac::remote_video::substitute(renderer, &guest, texture);
-        popups.push(PopupQuad { surface: guest.clone(), texture, offset, pixels: (pw, ph), crop, opaque, input: None });
+        popups.push(PopupQuad { surface: guest.clone(), texture, offset, pixels: (pw, ph), crop, opaque, input: None, within: (0, 0) });
         push_subsurfaces(renderer, &guest, offset, popups);
         push_popups(renderer, &guest, corner, popups);
     }
@@ -5216,7 +5307,7 @@ fn push_subsurfaces(
             // bubble and menu of SpatiMesh's was a clear rectangle: there, and unseen.
             #[cfg(target_os = "macos")]
             let texture = crate::mac::remote_video::substitute(renderer, &child, texture);
-            out.push(PopupQuad { surface: child.clone(), texture, offset: at, pixels: (pw, ph), crop, opaque, input });
+            out.push(PopupQuad { surface: child.clone(), texture, offset: at, pixels: (pw, ph), crop, opaque, input, within: (0, 0) });
         }
         push_subsurfaces(renderer, &child, at, out);
     }
@@ -5712,6 +5803,41 @@ mod tests {
         let sky = towards(head * glam::DQuat::from_axis_angle(glam::DVec3::Y, -0.5) * glam::DVec3::X * 3.0);
         assert!(spatiand_render::intersect_quad(&sky, &keys).is_none());
         assert_eq!(pointed(target(&sky), Some(&keys), &sky).target.map(|(t, _)| t), Some(MenuTarget::Back));
+    }
+
+    #[test]
+    fn what_hangs_beside_a_window_is_placed_from_the_window_and_told_from_the_surface() {
+        let whole = [0.0, 1.0, 0.0, 1.0];
+        // A Mac's window of 1472x913 with a card hung below it: one picture of 1472x1318.
+        let surface = (1472, 1318);
+        let (origin, window, crop) = window_part_of(Some((0, 0, 1472, 913)), surface, whole);
+        assert_eq!((origin, window), ((0, 0), (1472, 913)));
+        assert!((crop[3] - 913.0 / 1318.0).abs() < 1e-6);
+        let parts = beside_parts(&[(900, 880, 420, 438)], surface, whole, (origin, window));
+        assert_eq!(parts.len(), 1);
+        let (offset, pixels, crop, within) = parts[0];
+        // Where it is in the window's pixels, its size, and the surface's coordinates it starts at.
+        assert_eq!((offset, pixels, within), ((900, 880), (420, 438), (900, 880)));
+        assert!((crop[0] - 900.0 / 1472.0).abs() < 1e-6 && (crop[1] - 1320.0 / 1472.0).abs() < 1e-6);
+        assert!((crop[2] - 880.0 / 1318.0).abs() < 1e-6 && (crop[3] - 1.0).abs() < 1e-6);
+
+        // A menu hung to the left of it and above: the window starts inside the picture, and the
+        // menu starts before the window's own first pixel.
+        let surface = (1700, 1000);
+        let (origin, window, _) = window_part_of(Some((228, 87, 1472, 913)), surface, whole);
+        let parts = beside_parts(&[(0, 0, 300, 400)], surface, whole, (origin, window));
+        assert_eq!(parts, vec![((-228, -87), (300, 400), [0.0, 300.0 / 1700.0, 0.0, 0.4], (0, 0))]);
+
+        // Cut to the surface; one inside the window, or with nothing of it in the surface, is
+        // no part to draw; and nothing said is nothing.
+        let parts = beside_parts(&[(-50, 900, 450, 400), (300, 100, 50, 50), (5000, 0, 10, 10), (0, 0, 0, 5)], surface, whole, (origin, window));
+        assert_eq!(parts.len(), 1);
+        assert_eq!((parts[0].0, parts[0].1, parts[0].3), ((-228, 813), (400, 100), (0, 900)));
+        assert!(beside_parts(&[], surface, whole, (origin, window)).is_empty());
+
+        // The texture's part follows a surface that is itself a part of its buffer (a viewport).
+        let parts = beside_parts(&[(0, 0, 850, 1000)], surface, [0.0, 0.5, 0.0, 1.0], (origin, window));
+        assert_eq!(parts[0].2, [0.0, 0.25, 0.0, 1.0]);
     }
 
     #[test]

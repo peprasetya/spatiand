@@ -933,8 +933,54 @@ pub extern "C" fn sp_window_restore(id: u32) {
 #[no_mangle]
 pub unsafe extern "C" fn sp_window_picture(id: u32, surface: *const c_void, x: u32, y: u32, width: u32, height: u32) {
     if !surface.is_null() {
-        local::picture(id, surface, (x, y, width, height));
+        // The part said is the window, whole: nothing beside it.
+        let part = (width > 0 && height > 0).then(|| crate::remote::client::Part {
+            source: (x, y, width, height),
+            across: (width, height),
+            inside: (0, 0, width as i32, height as i32),
+            beside: Vec::new(),
+        });
+        local::picture(id, surface, part);
     }
+}
+
+/// A window's newest picture, and **which part of it is the window**: for one that has
+/// something hanging beside it -- a menu, a list, a card -- and is captured together with it.
+/// `source` is the part of the surface that is picture (x, y, width, height, in its pixels);
+/// `across` the size that is shown at, in the window's own pixels (the source's, unless the
+/// capture squeezed what it shows); `inside` the window within `across`; `beside` each thing
+/// that hangs by it, four numbers each, `beside_count` of them. The window in the room stays
+/// `inside`, and what is beside it is shown past its edge and pressed there; where the
+/// pointer is comes back in the source's pixels, as from `sp_window_picture`. The same as a
+/// host says of its windows (`spatiand_stream::HostMessage::Part`).
+///
+/// # Safety
+/// `surface` must be a live `IOSurfaceRef`; `source` and `inside` four numbers, `across` two,
+/// `beside` four times `beside_count` (or null with none).
+#[no_mangle]
+pub unsafe extern "C" fn sp_window_picture_part(
+    id: u32,
+    surface: *const c_void,
+    source: *const u32,
+    across: *const u32,
+    inside: *const i32,
+    beside: *const i32,
+    beside_count: u32,
+) {
+    if surface.is_null() || source.is_null() || across.is_null() || inside.is_null() {
+        return;
+    }
+    let source = std::slice::from_raw_parts(source, 4);
+    let across = std::slice::from_raw_parts(across, 2);
+    let inside = std::slice::from_raw_parts(inside, 4);
+    let beside: &[i32] = if beside.is_null() { &[] } else { std::slice::from_raw_parts(beside, beside_count.min(64) as usize * 4) };
+    let part = crate::remote::client::Part {
+        source: (source[0], source[1], source[2], source[3]),
+        across: (across[0], across[1]),
+        inside: (inside[0], inside[1], inside[2], inside[3]),
+        beside: beside.chunks_exact(4).map(|r| (r[0], r[1], r[2], r[3])).collect(),
+    };
+    local::picture(id, surface, Some(part));
 }
 
 /// Whether a window's picture has parts that are nothing, to be seen through: it does while a

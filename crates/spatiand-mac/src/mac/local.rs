@@ -22,7 +22,7 @@ use spatiand_video::mac::{Output, Surface};
 use spatiand_video::Converted;
 
 use super::ffi::{self, Asked};
-use crate::remote::client::{self, Client, Told};
+use crate::remote::client::{self, Client, Part, Told};
 use crate::state::ClientState;
 
 /// What this Mac is called among the hosts: its windows' application ids are
@@ -74,17 +74,26 @@ pub fn launch(app: &AppEntry) {
 
 enum Command {
     Open { id: u32, bundle: String, title: String, size: (u32, u32) },
-    /// The window has a picture of this size: show it, or show it at its new size.
-    Show { id: u32, size: (u32, u32) },
+    /// The window has a picture of this size, of which this part is the window: show it, or
+    /// show it at its new size. `output` is where pictures of that size and part come out.
+    Show { id: u32, size: (u32, u32), part: Part, output: Arc<Output> },
     Title { id: u32, title: String },
     Close { id: u32 },
 }
 
 /// One of this Mac's windows, as the compositor's side knows it.
 struct Entry {
+    /// Where its pictures come out: **a new one whenever the picture's size changes or the part
+    /// of it that is the window does** (`picture`). The room draws whichever picture is newest
+    /// in the output its surface names, with no commit; what part of that picture is the
+    /// window it is told with a commit. Put into one output, a picture of the window with a
+    /// menu beside it would be drawn for a frame as the window alone, squeezed -- so those go
+    /// into a new output, which the surface names in the same commit that says the part.
     output: Arc<Output>,
     /// The size of the last picture put in it, or the size it was announced at.
     size: (u32, u32),
+    /// Which part of its pictures is the window, as last said with one.
+    part: Option<Part>,
     /// Its surface's number on the client's connection, which is the same number the compositor
     /// knows that surface by: how a window in the room is known to be this one.
     surface: Option<u32>,
@@ -156,7 +165,7 @@ pub fn open(id: u32, bundle: &str, title: &str, size: (u32, u32), hidden: bool) 
     let Some(windows) = WINDOWS.get() else { return };
     windows.entries.lock().unwrap().insert(
         id,
-        Entry { output: Output::new(), size, surface: None, start_hidden: hidden, show: false, put_away: false, restore: false },
+        Entry { output: Output::new(), size, part: None, surface: None, start_hidden: hidden, show: false, put_away: false, restore: false },
     );
     send(Command::Open { id, bundle: bundle.to_string(), title: title.to_string(), size });
 }
@@ -191,29 +200,36 @@ pub fn show(id: u32) {
     }
 }
 
-/// A window's newest picture.
+/// A window's newest picture, and which part of it is the window (`remote::client::Part`, as a
+/// host says it of its windows): the part of the surface that is picture, the size that is
+/// shown at, the window within that, and what hangs beside it. `None` is all of it.
 ///
 /// # Safety
 /// `surface` must be a live `IOSurfaceRef`.
-pub unsafe fn picture(id: u32, surface: *const std::ffi::c_void, content: (u32, u32, u32, u32)) {
+pub unsafe fn picture(id: u32, surface: *const std::ffi::c_void, part: Option<Part>) {
     let Some(windows) = WINDOWS.get() else { return };
     let mut entries = windows.entries.lock().unwrap();
     let Some(entry) = entries.get_mut(&id) else { return };
     let surface = Surface::hold(surface);
     let whole = surface.size();
-    // The window's part of the picture, in pixels; nothing said is all of it.
-    let (x, y, w, h) = content;
-    let inside = w > 0 && h > 0 && x + w <= whole.0 && y + h <= whole.1;
-    let (crop, size) = if inside {
-        let (ww, wh) = (whole.0 as f32, whole.1 as f32);
-        ([x as f32 / ww, y as f32 / wh, (x + w) as f32 / ww, (y + h) as f32 / wh], (w, h))
+    // One that is not of this picture is not believed: the picture is the window.
+    let all = Part { source: (0, 0, whole.0, whole.1), across: whole, inside: (0, 0, whole.0 as i32, whole.1 as i32), beside: Vec::new() };
+    let part = part
+        .filter(|p| {
+            let (x, y, w, h) = p.source;
+            w > 0 && h > 0 && x.checked_add(w).is_some_and(|right| right <= whole.0) && y.checked_add(h).is_some_and(|bottom| bottom <= whole.1)
+        })
+        .unwrap_or(all);
+    if whole != entry.size || entry.part.as_ref() != Some(&part) {
+        let output = Output::new();
+        output.set_clear(entry.output.clear());
+        output.put(surface, [0.0, 0.0, 1.0, 1.0]);
+        entry.output = output.clone();
+        entry.size = whole;
+        entry.part = Some(part.clone());
+        send(Command::Show { id, size: whole, part, output });
     } else {
-        ([0.0, 0.0, 1.0, 1.0], whole)
-    };
-    entry.output.put(surface, crop);
-    if size != entry.size {
-        entry.size = size;
-        send(Command::Show { id, size });
+        entry.output.put(surface, [0.0, 0.0, 1.0, 1.0]);
     }
 }
 
@@ -279,14 +295,11 @@ fn run(stream: std::os::unix::net::UnixStream, inbox: Receiver<Command>, woken: 
                         }
                     }
                 }
-                Command::Show { id, size } => {
-                    let output = WINDOWS
-                        .get()
-                        .and_then(|w| w.entries.lock().unwrap().get(&id).map(|e| e.output.clone()));
-                    if let Some(output) = output {
-                        if let Err(e) = client.show(id, Converted::of(output, size)) {
-                            log::warn!("Mac window {id}: {e}");
-                        }
+                Command::Show { id, size, part, output } => {
+                    // The part and the picture in one commit: see `Entry::output`.
+                    client.set_part(id, Some(part));
+                    if let Err(e) = client.show(id, Converted::of(output, size)) {
+                        log::warn!("Mac window {id}: {e}");
                     }
                 }
                 Command::Title { id, title } => client.retitle(id, &title),

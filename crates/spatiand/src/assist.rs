@@ -908,8 +908,10 @@ fn describe(state: &Spatiand, id: usize, asked: Asked) {
     let title = window.as_ref().and_then(|w| state.title_of(w)).unwrap_or_default();
     // With the windows shown in its places: a PDF SpatiLoupe shows through SpatiMesh.
     let own = window.as_ref().and_then(|w| w.toplevel()).and_then(|t| crate::embed::ask_description(state, t.wl_surface()));
+    // (One of this Mac's own is asked through its application, whatever its surface has of
+    // the protocol: see `dictate`.)
     #[cfg(target_os = "macos")]
-    let own = own.or_else(|| crate::mac::describe_window(&app));
+    let own = crate::mac::describe_window(&app).or(own);
     let basic = json!({ "app": app, "title": title });
     match own {
         Some(answer) => {

@@ -133,7 +133,12 @@ pub fn substitute(renderer: &mut GlesRenderer, surface: &WlSurface, texture: u32
         return texture;
     };
     let Some(output) = lookup(token) else {
-        return texture;
+        // Its output has gone: the window is closing, or its client has just committed another
+        // placeholder that this side has not read yet. The last picture it showed, for that
+        // frame or two, not the placeholder's own blank.
+        return PICTURES.with(|pictures| {
+            pictures.borrow().slots.get(&token).filter(|slot| slot.size != (0, 0)).map_or(texture, |slot| slot.texture)
+        });
     };
     PICTURES.with(|pictures| {
         let mut pictures = pictures.borrow_mut();

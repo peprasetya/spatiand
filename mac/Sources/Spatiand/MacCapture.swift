@@ -326,6 +326,77 @@ enum MacWindows {
     }
 }
 
+/// **Which part of a window's picture is the window.** The capture of a window is of the window
+/// and whatever its application hangs beside it together (`MacCapture.frame`), which is how a
+/// menu past its edge is seen and pressed at all; shown as one window, the window in the room
+/// changed size and place each time something came and went (the owner, 2026-12-15: "it's give
+/// a pop-up view on mouse hovering on some topic, and the windows become [weird]"). The capture
+/// stays as it is; this says, of each picture, what it is a picture of, and the room keeps the
+/// window what it is and shows the rest past its edge (`spatiand_stream::HostMessage::Part`
+/// for a session, `sp_window_picture_part` for this Mac's own room: the same numbers).
+struct CapturePart: Equatable {
+    /// The part of the picture that is picture, in its pixels.
+    var source: CGRect
+    /// The size that part is shown at, in the window's own pixels: the source's, unless the
+    /// capture squeezed what it shows into a picture too small for it (as it does until it has
+    /// been made to fit).
+    var across: CGSize
+    /// The window within `across`.
+    var inside: CGRect
+    /// Each thing that hangs beside it, within `across`.
+    var beside: [CGRect]
+
+    /// The whole picture is the window: all that is known of it.
+    static func whole(_ picture: CGSize) -> CapturePart {
+        CapturePart(source: CGRect(origin: .zero, size: picture), across: picture, inside: CGRect(origin: .zero, size: picture), beside: [])
+    }
+
+    /// What a picture is of. `picture` is its size in pixels and `content` the part of it the
+    /// capture drew into; `captured` is how big what it drew is on the screen, in points;
+    /// `scale` is how many pixels a point is when nothing is squeezed. `window` is the window on
+    /// the screen, and `all`, with `others`, the window and what hangs beside it as found there
+    /// (nil with nothing found).
+    ///
+    /// **Only what agrees is said.** The capture says how big what it drew is and not where;
+    /// the screen says where things are. A picture as big as the window is the window; one as
+    /// big as the window and what was found beside it is those; any other -- something not
+    /// found, a size in between while the capture is being made to fit -- is said to be the
+    /// window, whole, which is what every picture was taken for before.
+    static func of(picture: CGSize, content: CGRect, captured: CGSize, scale: CGFloat, window: CGRect, all: CGRect?, others: [CGRect]) -> CapturePart {
+        let whole = CapturePart.whole(picture)
+        guard content.width >= 1, content.height >= 1, captured.width >= 1, captured.height >= 1, window.width >= 1, window.height >= 1,
+              content.minX >= 0, content.minY >= 0, content.maxX <= picture.width + 0.5, content.maxY <= picture.height + 0.5 else { return whole }
+        let agrees = { (r: CGRect) in abs(r.width - captured.width) <= 2 && abs(r.height - captured.height) <= 2 }
+        let source = CGRect(x: content.minX.rounded(), y: content.minY.rounded(), width: content.width.rounded(), height: content.height.rounded())
+        let together: CGRect
+        let beside: [CGRect]
+        if let all, agrees(all), all.contains(window) {
+            together = all
+            beside = others
+        } else if agrees(window) {
+            together = window
+            beside = []
+        } else {
+            return whole
+        }
+        // Shown at the size it is: the picture's own pixels, or -- squeezed -- the pixels it
+        // will have once the capture fits it.
+        let squeezed = content.width < together.width * scale * 0.98 || content.height < together.height * scale * 0.98
+        let across = squeezed ? CGSize(width: floor(together.width * scale), height: floor(together.height * scale)) : source.size
+        let (kx, ky) = (across.width / together.width, across.height / together.height)
+        let placed = { (r: CGRect) -> CGRect in
+            let cut = r.intersection(together)
+            guard !cut.isNull, cut.width >= 1, cut.height >= 1 else { return .zero }
+            let (left, top) = (((cut.minX - together.minX) * kx).rounded(), ((cut.minY - together.minY) * ky).rounded())
+            let (right, bottom) = (min(across.width, ((cut.maxX - together.minX) * kx).rounded()), min(across.height, ((cut.maxY - together.minY) * ky).rounded()))
+            return CGRect(x: left, y: top, width: right - left, height: bottom - top)
+        }
+        let inside = together == window ? CGRect(origin: .zero, size: across) : placed(window)
+        guard inside.width >= 1, inside.height >= 1 else { return whole }
+        return CapturePart(source: source, across: across, inside: inside, beside: beside.map(placed).filter { $0.width >= 1 && $0.height >= 1 })
+    }
+}
+
 /// One Mac window being captured: its newest picture, kept for the room to draw.
 final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     let info: MacWindowInfo
@@ -364,6 +435,14 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     private var lastResize = Date.distantPast
     private var lastSize = CGSize.zero
     private(set) var lastContent = CGRect.zero
+    /// Which part of the newest picture is the window (`CapturePart`); nil for a screen, which
+    /// has nothing beside it, and before the first picture. Set on `samples` before `onFrame`
+    /// is said, which is where it is read.
+    private(set) var part: CapturePart?
+    /// What the capture said of the newest picture: its size, the part it drew into, and how big
+    /// what it drew is on the screen. Kept to say the part again when what hangs beside the
+    /// window has changed and no new picture has come (`besideLook`).
+    private var lastShot: (picture: CGSize, content: CGRect, captured: CGSize)?
 
     init(_ info: MacWindowInfo) { self.info = info }
 
@@ -500,11 +579,7 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             guard let self else { return }
             // Whether what hung beside it still does is seen by looking, not by the time since
             // a picture last said so: a menu left open and still sends no pictures either.
-            if self.extent != nil, self.together(with: self.windowFrame()) == nil {
-                print("capture: \(self.info.app) is by itself again")
-                self.extent = nil
-                self.extentSize = .zero
-            }
+            _ = self.besideStill()
             self.followResize()
             // The same look says when the window has been moved or sized, and has stopped.
             let now = self.windowFrame()
@@ -551,14 +626,43 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     /// while something hangs beside it this is looked at again every half second -- only then.
     private var besideDue = false
     private func besideLook() {
-        guard extent != nil else { return }
-        if together(with: windowFrame()) == nil {
+        if besideStill() { lookBesideLater() }
+    }
+
+    /// The look itself: false with nothing beside the window (any more).
+    private func besideStill() -> Bool {
+        guard extent != nil else { return false }
+        let window = windowFrame()
+        guard let (all, others) = beside(window) else {
             print("capture: \(info.app) is by itself again")
             extent = nil
             extentSize = .zero
-            return
+            extentOthers = []
+            return false
         }
-        lookBesideLater()
+        // Something else beside it within the same whole -- a menu's own menu opened where the
+        // first already reached -- changes no size, so the capture says nothing new of it; and
+        // the picture that shows it may have come before the screen listed it. Said with the
+        // newest picture again, or it would be in the picture and not shown past the edge.
+        if all == extent, others != extentOthers {
+            extentOthers = others
+            sayPartAgain(window)
+        }
+        return true
+    }
+
+    /// The newest picture again, with what is beside the window as it is now: on `samples`.
+    private func sayPartAgain(_ window: CGRect) {
+        guard info.display == nil, let shot = lastShot, !isEnded else { return }
+        let now = CapturePart.of(picture: shot.picture, content: shot.content, captured: shot.captured, scale: scale, window: window, all: extent, others: extentOthers)
+        guard now != part else { return }
+        part = now
+        lock.lock()
+        let pixels = newest
+        lock.unlock()
+        guard let pixels else { return }
+        // (The time pictures are stamped with: seconds since the Mac started.)
+        onFrame?(pixels, UInt64(ProcessInfo.processInfo.systemUptime * 1_000_000))
     }
 
     private func lookBesideLater() {
@@ -649,6 +753,9 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         return extent
     }
     private var extent: CGRect?
+    /// What hangs beside the window, each where it is on the screen: what `extent` is the
+    /// window together with.
+    private var extentOthers: [CGRect] = []
     /// Whether the picture is of the window and something beside it, with corners that are neither.
     var hasBeside: Bool { extent != nil }
     private var extentAt = Date.distantPast
@@ -665,6 +772,7 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             if extent != nil { print("capture: \(info.app) is by itself again") }
             extent = nil
             extentSize = .zero
+            extentOthers = []
             return
         }
         extentAt = Date()
@@ -675,30 +783,37 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         // Only what is really there on the screen is believed. What the capture says of its
         // size is not, by itself: while it is being made to fit, that is a size in between,
         // and taken at its word it once made a window shorter than it was.
-        guard let all = together(with: window) else {
+        guard let (all, others) = beside(window) else {
             if extent != nil { print("capture: \(info.app) is by itself again") }
             extent = nil
+            extentOthers = []
             return
         }
         if all != extent { print("capture: \(info.app) has something beside it: \(Int(all.width))x\(Int(all.height)) together, the window \(Int(window.width))x\(Int(window.height))") }
         extent = all
+        extentOthers = others
         lookBesideLater()
     }
 
     /// The window and whatever else of its application's is on screen against it, as one
     /// rectangle; nil if there is nothing against it.
     private func together(with window: CGRect) -> CGRect? {
+        beside(window)?.0
+    }
+
+    /// The same, with each thing found against it, where it is on the screen.
+    private func beside(_ window: CGRect) -> (CGRect, [CGRect])? {
         var all = window
-        var found = false
+        var found: [CGRect] = []
         let near = window.insetBy(dx: -8, dy: -8)
         for other in (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]) ?? [] {
             guard (other[kCGWindowOwnerPID as String] as? pid_t) == info.pid, (other[kCGWindowNumber as String] as? CGWindowID) != info.windowID,
                   let bounds = other[kCGWindowBounds as String] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: bounds),
                   frame.intersects(near), frame.width < window.width * 1.5 else { continue }
             all = all.union(frame)
-            found = true
+            found.append(frame)
         }
-        return found ? all : nil
+        return found.isEmpty ? nil : (all, found)
     }
 
     /// The window's own frame at this moment, in points.
@@ -774,6 +889,17 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             if content != lastContent || whole != lastSize {
                 lastContent = content
                 print("capture: \(info.app) picture \(Int(whole.width))x\(Int(whole.height)), of which the window is \(Int(content.width))x\(Int(content.height)) at \(Int(content.minX)),\(Int(content.minY)); the window is \(Int(frame().width))x\(Int(frame().height)) points")
+            }
+            // Which part of this picture is the window, and what hangs beside it (`CapturePart`).
+            if info.display == nil {
+                let shrunk = (list.first?[SCStreamFrameInfo.contentScale.rawValue] as? NSNumber)?.doubleValue ?? 1
+                let captured = shrunk > 0.01 ? CGSize(width: rect.width / shrunk, height: rect.height / shrunk) : rect.size
+                lastShot = (whole, content, captured)
+                let now = CapturePart.of(picture: whole, content: content, captured: captured, scale: scale, window: windowFrame(), all: extent, others: extentOthers)
+                if now != part, now.inside.size != now.across || part.map({ $0.inside.size != $0.across }) ?? false {
+                    print("capture: \(info.app) is \(Int(now.inside.width))x\(Int(now.inside.height)) at \(Int(now.inside.minX)),\(Int(now.inside.minY)) of \(Int(now.across.width))x\(Int(now.across.height)), with \(now.beside.count) beside it")
+                }
+                part = now
             }
         }
         lock.lock()

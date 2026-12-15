@@ -366,8 +366,11 @@ fn focus_of(state: &crate::state::Spatiand, ask: bool) -> (Description, Option<u
         // With the windows shown in its places (`embed::ask_description`).
         let own = window.as_ref().and_then(|w| w.toplevel()).and_then(|t| crate::embed::ask_description(state, t.wl_surface()));
         // A Mac window says nothing through the protocol: its application is asked instead.
+        // (First, not failing the other: a window that has had something beside it has an
+        // object of the protocol's, `set_beside`, through which it would be asked and say
+        // nothing.)
         #[cfg(target_os = "macos")]
-        let own = own.or_else(|| crate::mac::describe_window(&app));
+        let own = crate::mac::describe_window(&app).or(own);
         own
     } else {
         None

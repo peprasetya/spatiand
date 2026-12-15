@@ -1144,9 +1144,10 @@ fn popup_position_past_edges(
     placement: &crate::window::Placement,
     offset: (i32, i32),
     popup_pixels: (u32, u32),
+    within: (i32, i32),
 ) -> Option<Point<f64, Logical>> {
     let hit = spatiand_render::ray::intersect_plane(ray, &popup_quad(pixels, placement, offset, popup_pixels))?;
-    Some(Point::from((hit.u * popup_pixels.0 as f64, hit.v * popup_pixels.1 as f64)))
+    Some(Point::from((hit.u * popup_pixels.0 as f64 + within.0 as f64, hit.v * popup_pixels.1 as f64 + within.1 as f64)))
 }
 
 /// What a held button makes of where the pointer is told: see [`PointerState::motion`].
@@ -1174,7 +1175,7 @@ impl PointerState {
                     .map_or(Held::Lost, Held::At);
             }
             if let Some(popup) = window.popups.iter().find(|popup| popup.surface == *pressed) {
-                return popup_position_past_edges(ray, window.pixels, &window.placement, popup.offset, popup.pixels)
+                return popup_position_past_edges(ray, window.pixels, &window.placement, popup.offset, popup.pixels, popup.within)
                     .map_or(Held::Lost, Held::At);
             }
         }
@@ -1394,8 +1395,12 @@ impl PointerState {
         // wrong row -- or, where the menu overhangs the window, no row at all.
         let on_popup = aim.popup.and_then(|(w, p, hit)| {
             let popup = windows.get(w)?.popups.get(p)?;
-            let position =
-                Point::from((hit.u * popup.pixels.0 as f64, hit.v * popup.pixels.1 as f64));
+            // (From where the quad starts in its surface: a part of the window's own surface
+            // shown beside it is told the surface's coordinates, as the window is.)
+            let position = Point::from((
+                hit.u * popup.pixels.0 as f64 + popup.within.0 as f64,
+                hit.v * popup.pixels.1 as f64 + popup.within.1 as f64,
+            ));
             Some((popup.surface.clone(), position))
         });
 

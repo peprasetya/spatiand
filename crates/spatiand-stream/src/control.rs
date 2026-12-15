@@ -256,6 +256,39 @@ pub enum HostMessage {
     /// Last, and must stay so: a session built before it reports it as unknown (and is still
     /// told in words, by a `Notice`).
     Held(Held),
+    /// **Which part of a window's pictures is the window**, from the picture captured at
+    /// `from` (the time its packets carry) until the next of these. For a host whose picture
+    /// of a window is at times of more than the window: a Mac's, where a menu dropped from a
+    /// toolbar, a list hung under a field or a card shown for what the pointer is over is a
+    /// window of its own that may hang past the edge, and the capture is then of the window
+    /// and that together (it has to be, for what hangs there to be seen and pressed at all).
+    /// Taken as one, the window in the room changed size and place each time something came
+    /// and went (the owner, 2026-12-15: "it's give a pop-up view on mouse hovering on some
+    /// topic, and the windows become [weird]"). Told this, the session keeps the window what
+    /// it is -- `inside` -- and shows `beside` past its edge, where it is on the host.
+    ///
+    /// `source` is the part of the picture that is picture, in its pixels (x, y, width,
+    /// height): all of it, but for the moment a capture is being made to fit. `across` is the
+    /// size that part is shown at, in the window's own pixels (`Density` is of these): the
+    /// source's, unless the capture squeezed what it shows into a picture too small for it.
+    /// `inside` is the window within `across`, and `beside` each thing that hangs by it
+    /// (it may reach into the window). Where the pointer is goes back as before, in the
+    /// picture's pixels. A window nothing is said of is its whole picture, as is one whose
+    /// `inside` is all of `across`.
+    ///
+    /// Said before the `Stream` it goes with when the picture's size changes too, so that
+    /// the first picture of the new size is already known for what it is.
+    ///
+    /// Last, and must stay so: a session built before it reports it as unknown, and shows
+    /// the whole picture as the window, as before.
+    Part {
+        window: WindowId,
+        from: u64,
+        source: (u32, u32, u32, u32),
+        across: (u32, u32),
+        inside: (i32, i32, i32, i32),
+        beside: Vec<(i32, i32, i32, i32)>,
+    },
 }
 
 /// What is in the way of a host's windows being shown.
@@ -804,6 +837,27 @@ mod tests {
         let bytes = crate::to_bytes(&HostMessage::Menu(MenuSaid::Done)).unwrap();
         let reply = crate::to_bytes(&HostMessage::PairReply { spake: vec![], confirm: vec![] }).unwrap();
         assert_eq!(bytes[0], reply[0] + 1);
+    }
+
+    #[test]
+    fn a_windows_part_crosses_as_the_mac_host_writes_it_and_an_older_session_passes_it_over() {
+        // As MacHost.swift writes it (`say`), read by the core's `from_app_json`.
+        let json = r#"{"Part":{"window":7,"from":123456,"source":[0,0,1472,1318],"across":[1472,1318],"inside":[0,0,1472,913],"beside":[[900,880,420,438]]}}"#;
+        let said: HostMessage = serde_json::from_str(json).unwrap();
+        let part = HostMessage::Part {
+            window: WindowId(7),
+            from: 123456,
+            source: (0, 0, 1472, 1318),
+            across: (1472, 1318),
+            inside: (0, 0, 1472, 913),
+            beside: vec![(900, 880, 420, 438)],
+        };
+        assert_eq!(said, part);
+        let bytes = crate::to_bytes(&part).unwrap();
+        assert_eq!(crate::from_bytes::<HostMessage>(&bytes).unwrap(), part);
+        // The last variant: a tag no older build has.
+        let held = crate::to_bytes(&HostMessage::Held(Held::No)).unwrap();
+        assert_eq!(bytes[0], held[0] + 1);
     }
 
     #[test]

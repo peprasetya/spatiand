@@ -711,6 +711,8 @@ pub fn apply_resize_anchors(state: &mut crate::state::Spatiand) {
         else {
             continue;
         };
+        // (The window's part of it, where it says what hangs beside its window.)
+        let size: smithay::utils::Size<i32, smithay::utils::Logical> = crate::scene::window_size(&surface, (size.w, size.h)).into();
         let Some(placement) = state.layout.get(window) else {
             continue;
         };
