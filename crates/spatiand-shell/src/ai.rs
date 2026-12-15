@@ -20,6 +20,11 @@ pub struct AiView {
     pub everyday: String,
     pub larger: String,
     pub cleanup: String,
+    /// How hard each of the three thinks: "" its role's own way (`spatiand_ai::Models`), else one
+    /// of the words hemera gives for its model, or "off"/"on" for a model with only the switch.
+    pub everyday_effort: String,
+    pub larger_effort: String,
+    pub cleanup_effort: String,
     /// Empty: hemera's choice.
     pub reading: String,
     /// Dictation's languages, as Whisper names them (`en`).
@@ -41,8 +46,55 @@ pub struct Offered {
     pub readers: Vec<String>,
     /// The one it reads with when none is named.
     pub reader_default: Option<String>,
+    /// What each of its text models that think may be set to, besides Default; a model of
+    /// `models` not here does not think.
+    pub efforts: Vec<Efforts>,
     /// Why it could not be asked, for the wearer: a whole sentence.
     pub trouble: Option<String>,
+}
+
+/// What a text model that thinks may be set to: hemera's `thinking` for it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Efforts {
+    pub model: String,
+    /// Its efforts in hemera's order, or "off" and "on" for a model with only the switch.
+    pub choices: Vec<String>,
+    /// The effort it thinks at when none is named, where hemera says.
+    pub default: Option<String>,
+}
+
+impl Offered {
+    /// What hemera says `model` may be set to: `None` while it has not said (not answered, or
+    /// `model` is not among its models), `Some(None)` for a model that does not think.
+    pub fn efforts_of(&self, model: &str) -> Option<Option<&Efforts>> {
+        if !self.models.iter().any(|m| m == model) {
+            return None;
+        }
+        Some(self.efforts.iter().find(|e| e.model == model && !e.choices.is_empty()))
+    }
+
+    /// Whether `effort` may stay set for `model`: Default always, a word only if hemera offers it
+    /// for that model -- or while hemera has not said.
+    pub fn effort_fits(&self, model: &str, effort: &str) -> bool {
+        match self.efforts_of(model) {
+            _ if effort.is_empty() => true,
+            None => true,
+            Some(None) => false,
+            Some(Some(e)) => e.choices.iter().any(|c| c == effort),
+        }
+    }
+}
+
+/// An effort as the card shows it: Default for none named, hemera's words in plain English.
+pub fn effort_name(effort: &str) -> String {
+    match effort {
+        "" => "Default".into(),
+        "xhigh" => "Extra high".into(),
+        word => {
+            let mut c = word.chars();
+            c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+        }
+    }
 }
 
 /// One of the models the card chooses.
@@ -61,6 +113,25 @@ impl Model {
             Model::Larger => "Larger model",
             Model::Cleanup => "Terminal clean-up model",
             Model::Reading => "Text reading model",
+        }
+    }
+
+    /// The row of its thinking effort: only the three that write text have one.
+    pub fn effort_label(self) -> Option<&'static str> {
+        match self {
+            Model::Everyday => Some("Everyday model's thinking"),
+            Model::Larger => Some("Larger model's thinking"),
+            Model::Cleanup => Some("Clean-up model's thinking"),
+            Model::Reading => None,
+        }
+    }
+
+    /// What Default is for it: its role's own way, as it always was.
+    fn effort_default(self, model_default: Option<&str>) -> String {
+        match (self, model_default) {
+            (Model::Larger, Some(d)) => format!("Default: it thinks as its model does when nothing is said ({}).", effort_name(d).to_lowercase()),
+            (Model::Larger, None) => "Default: it thinks as its model does when nothing is said.".into(),
+            _ => "Default: it answers without thinking.".into(),
         }
     }
 
@@ -95,8 +166,11 @@ impl Language {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AiAction {
     Hemera(String),
-    /// A model chosen. For [`Model::Reading`], empty is hemera's choice.
+    /// A model chosen. For [`Model::Reading`], empty is hemera's choice. Its thinking effort, if
+    /// the new model does not take it, is to go back to Default ([`Offered::effort_fits`]).
     Model(Model, String),
+    /// How hard a model thinks: "" Default.
+    Effort(Model, String),
     /// The languages dictation hears.
     Languages(Vec<String>),
     AddWord(String),
@@ -165,6 +239,8 @@ pub enum Page {
     List,
     /// Choosing a model, from hemera's.
     Model(Model),
+    /// Choosing how hard a model thinks, from what hemera says its model takes.
+    Effort(Model),
     /// Choosing a language of text in pictures.
     Language(Language),
     /// The wearer's own words: each one, to forget, and adding another.
@@ -181,6 +257,8 @@ enum Item {
     Heading(&'static str),
     Hemera,
     Model(Model),
+    /// Shown only for a model that thinks ([`Ai::items`]).
+    Effort(Model),
     Languages,
     Words,
     ReadByItself,
@@ -192,8 +270,11 @@ const LIST: &[Item] = &[
     Item::Hemera,
     Item::Heading("Models"),
     Item::Model(Model::Everyday),
+    Item::Effort(Model::Everyday),
     Item::Model(Model::Larger),
+    Item::Effort(Model::Larger),
     Item::Model(Model::Cleanup),
+    Item::Effort(Model::Cleanup),
     Item::Model(Model::Reading),
     Item::Heading("Dictation"),
     Item::Languages,
@@ -256,10 +337,31 @@ impl Ai {
 
     /// The settings as they are kept. The cursor stays on its row, or the last there is.
     pub fn set_view(&mut self, view: AiView) {
+        let place = self.place();
         self.view = view;
         self.armed = None;
+        self.keep_place(place);
         self.cursor = self.cursor.min(self.rows().len().saturating_sub(1));
         self.off_heading(true);
+    }
+
+    /// The list's rows the cursor is on, and is to come back to: kept on them when a thinking row
+    /// comes or goes above them.
+    fn place(&self) -> (Option<Item>, Option<Item>) {
+        let items = self.items();
+        let on = if self.page == Page::List { items.get(self.cursor).copied() } else { None };
+        (on, items.get(self.list_cursor).copied())
+    }
+
+    fn keep_place(&mut self, (on, back): (Option<Item>, Option<Item>)) {
+        let items = self.items();
+        let at = |item: Option<Item>| item.and_then(|i| items.iter().position(|x| *x == i));
+        if let Some(at) = at(on) {
+            self.cursor = at;
+        }
+        if let Some(at) = at(back) {
+            self.list_cursor = at;
+        }
     }
 
     /// What hemera offers, as it answers. A model's page open meanwhile keeps its cursor on the
@@ -267,15 +369,27 @@ impl Ai {
     pub fn set_offered(&mut self, offered: Offered) {
         let on = match self.page {
             Page::Model(m) => self.choices(m).get(self.cursor).cloned(),
+            Page::Effort(m) => self.effort_choices(m).get(self.cursor).cloned(),
             _ => None,
         };
+        let place = self.place();
         self.offered = offered;
-        if let (Page::Model(m), Some(name)) = (self.page, on) {
-            if let Some(at) = self.choices(m).iter().position(|c| *c == name) {
-                self.cursor = at;
+        self.keep_place(place);
+        match (self.page, on) {
+            (Page::Model(m), Some(name)) => {
+                if let Some(at) = self.choices(m).iter().position(|c| *c == name) {
+                    self.cursor = at;
+                }
             }
+            (Page::Effort(m), Some(word)) => {
+                if let Some(at) = self.effort_choices(m).iter().position(|c| *c == word) {
+                    self.cursor = at;
+                }
+            }
+            _ => {}
         }
         self.cursor = self.cursor.min(self.rows().len().saturating_sub(1));
+        self.off_heading(true);
     }
 
     /// What went wrong keeping a change, said on the card until the next is kept; `None` once one is.
@@ -331,6 +445,51 @@ impl Ai {
         choices
     }
 
+    /// The list's rows: a model's thinking only where hemera says its model thinks -- or, while
+    /// hemera has not said, where one is set.
+    fn items(&self) -> Vec<Item> {
+        LIST.iter()
+            .copied()
+            .filter(|item| match *item {
+                Item::Effort(m) => match self.offered.efforts_of(self.model(m)) {
+                    Some(Some(_)) => true,
+                    Some(None) => false,
+                    None => !self.effort(m).is_empty(),
+                },
+                _ => true,
+            })
+            .collect()
+    }
+
+    /// How hard `model` thinks, as kept: "" Default.
+    fn effort(&self, model: Model) -> &str {
+        match model {
+            Model::Everyday => &self.view.everyday_effort,
+            Model::Larger => &self.view.larger_effort,
+            Model::Cleanup => &self.view.cleanup_effort,
+            Model::Reading => "",
+        }
+    }
+
+    /// What a model's thinking page offers: Default, then what hemera says its model takes, in
+    /// hemera's order -- with the one kept after Default if hemera has not said it.
+    fn effort_choices(&self, model: Model) -> Vec<String> {
+        let mut choices = vec![String::new()];
+        if let Some(Some(e)) = self.offered.efforts_of(self.model(model)) {
+            choices.extend(e.choices.iter().cloned());
+        }
+        let now = self.effort(model).to_string();
+        if !choices.contains(&now) {
+            choices.insert(1, now);
+        }
+        choices
+    }
+
+    /// The default effort hemera names for `model`'s model.
+    fn model_default(&self, model: Model) -> Option<&str> {
+        self.offered.efforts_of(self.model(model)).flatten().and_then(|e| e.default.as_deref())
+    }
+
     fn model(&self, model: Model) -> &str {
         match model {
             Model::Everyday => &self.view.everyday,
@@ -377,12 +536,14 @@ impl Ai {
     /// The rows of the page on show.
     pub fn rows(&self) -> Vec<AiRow> {
         match self.page {
-            Page::List => LIST
+            Page::List => self
+                .items()
                 .iter()
                 .map(|item| match *item {
                     Item::Heading(name) => AiRow { label: name.into(), value: None, heading: true },
                     Item::Hemera => AiRow::with("hemera's address", if self.has_hemera() { self.view.hemera.as_str() } else { NOT_SET }),
                     Item::Model(m) => AiRow::with(m.label(), Self::model_name(self.model(m))),
+                    Item::Effort(m) => AiRow::with(m.effort_label().unwrap_or_default(), effort_name(self.effort(m))),
                     Item::Languages => AiRow::with("Languages spoken", Self::spoken(&self.view.languages)),
                     Item::Words => AiRow::with("Your own words", self.words_value()),
                     Item::ReadByItself => AiRow::with("Read text in pictures by itself", if self.view.read_by_itself { "On" } else { "Off" }),
@@ -402,6 +563,10 @@ impl Ai {
                         }
                     })
                     .collect()
+            }
+            Page::Effort(m) => {
+                let now = self.effort(m);
+                self.effort_choices(m).iter().map(|e| if e == now { AiRow::with(effort_name(e), "In use") } else { AiRow::plain(effort_name(e)) }).collect()
             }
             Page::Language(l) => {
                 let now = self.language(l);
@@ -427,6 +592,7 @@ impl Ai {
         match self.page {
             Page::List => "AI".into(),
             Page::Model(m) => m.label().into(),
+            Page::Effort(m) => m.effort_label().unwrap_or_default().into(),
             Page::Language(l) => l.label().into(),
             Page::Words => "Your own words".into(),
             Page::Hemera => "hemera's address".into(),
@@ -437,7 +603,7 @@ impl Ai {
     pub fn footer(&self) -> &'static str {
         match self.page {
             Page::List => "[A] Change  [B] Back",
-            Page::Model(_) | Page::Language(_) => "[A] Choose  [B] Back",
+            Page::Model(_) | Page::Effort(_) | Page::Language(_) => "[A] Choose  [B] Back",
             Page::Words => "[A] Select  [B] Back",
             Page::Hemera | Page::NewWord => "[Enter] Keep  [B] Back",
         }
@@ -446,7 +612,7 @@ impl Ai {
     /// The paragraph under the rows: what the row the cursor is on does, or where the card is.
     pub fn detail(&self) -> String {
         let detail = match self.page {
-            Page::List => match LIST.get(self.cursor) {
+            Page::List => match self.items().get(self.cursor) {
                 Some(Item::Hemera) if !self.has_hemera() => "Where hemera answers: the server every model and voice is on. None is set, so \
                                                               dictation, SpatiPal, translation and reading text in pictures are off until one \
                                                               is. Choose to type its address."
@@ -459,6 +625,11 @@ impl Ai {
                     Some(why) => format!("{} {why}", m.does()),
                     None => format!("{} Choose from hemera's models.", m.does()),
                 },
+                Some(Item::Effort(m)) => format!(
+                    "How hard the {} thinks before it answers. {} Choose to change.",
+                    m.label().to_lowercase(),
+                    m.effort_default(self.model_default(*m))
+                ),
                 Some(Item::Languages) => "The languages you speak, for dictation and SpatiPal's ears. With one, Whisper is told it; with \
                                           several, it hears which, and a sentence that mixes them stays mixed. Choose to change."
                     .to_string(),
@@ -494,6 +665,24 @@ impl Ai {
                 };
                 format!("{what} {state}")
             }
+            Page::Effort(m) => {
+                let state = if self.offered.efforts_of(self.model(m)).is_none() {
+                    match (&self.offered.trouble, self.offered.asking) {
+                        (Some(why), _) => why.clone(),
+                        (None, true) => "Asking hemera for its models\u{2026}".to_string(),
+                        (None, false) => format!("hemera has not said how {} thinks.", self.model(m)),
+                    }
+                } else {
+                    "Chosen here, it is used from the next request on, on every device.".to_string()
+                };
+                let switch_only = matches!(self.offered.efforts_of(self.model(m)), Some(Some(e)) if e.choices == ["off", "on"]);
+                let how = if switch_only {
+                    format!("Whether {} thinks before it answers: it can only be switched off or on.", self.model(m))
+                } else {
+                    format!("How hard {} thinks, in hemera's words: the higher, the longer it thinks before it answers.", self.model(m))
+                };
+                format!("{how} {} {state}", m.effort_default(self.model_default(m)))
+            }
             Page::Language(_) => TEXT_NOTE.to_string(),
             Page::Words => match self.view.words.get(self.cursor) {
                 Some(w) if self.armed == Some(self.cursor) => format!("Press A again to forget {w}."),
@@ -512,7 +701,7 @@ impl Ai {
     }
 
     fn is_heading(&self, index: usize) -> bool {
-        self.page == Page::List && matches!(LIST.get(index), Some(Item::Heading(_)))
+        self.page == Page::List && matches!(self.items().get(index), Some(Item::Heading(_)))
     }
 
     /// The cursor is never on a heading: moved on from one, the way it was going.
@@ -584,7 +773,7 @@ impl Ai {
     /// A or a press: what the row the cursor is on does.
     pub fn activate(&mut self) -> Option<AiAction> {
         match self.page {
-            Page::List => match LIST.get(self.cursor).copied()? {
+            Page::List => match self.items().get(self.cursor).copied()? {
                 Item::Heading(_) => None,
                 Item::Hemera => {
                     self.typed = self.view.hemera.clone();
@@ -595,6 +784,12 @@ impl Ai {
                     let now = self.model(m).to_string();
                     let at = self.choices(m).iter().position(|c| *c == now).unwrap_or(0);
                     self.open_page(Page::Model(m), at);
+                    None
+                }
+                Item::Effort(m) => {
+                    let now = self.effort(m).to_string();
+                    let at = self.effort_choices(m).iter().position(|c| *c == now).unwrap_or(0);
+                    self.open_page(Page::Effort(m), at);
                     None
                 }
                 Item::Languages => {
@@ -619,6 +814,12 @@ impl Ai {
                 let changed = chosen != self.model(m);
                 self.back_to_list();
                 changed.then_some(AiAction::Model(m, chosen))
+            }
+            Page::Effort(m) => {
+                let chosen = self.effort_choices(m).get(self.cursor).cloned()?;
+                let changed = chosen != self.effort(m);
+                self.back_to_list();
+                changed.then_some(AiAction::Effort(m, chosen))
             }
             Page::Language(l) => {
                 let chosen = LANGUAGES.get(self.cursor)?.0.to_string();
@@ -726,6 +927,9 @@ mod tests {
         let mut ai = Ai::default();
         ai.set_view(AiView {
             hemera: "http://deepmagpie:12434".into(),
+            everyday_effort: String::new(),
+            larger_effort: String::new(),
+            cleanup_effort: String::new(),
             everyday: "neohorse-1:4b".into(),
             larger: "Qwen3.8:27b-q3".into(),
             cleanup: "neohorse-1:4b".into(),
@@ -999,6 +1203,117 @@ mod tests {
         ai.activate();
         ai.open();
         assert_eq!((ai.page(), ai.cursor()), (Page::List, row));
+    }
+
+    /// The card with qwen4 for all three (the owner's case, 2026-12-15) and hemera's efforts.
+    fn qwen4_card() -> Ai {
+        let mut ai = card();
+        let mut view = ai.view().clone();
+        view.everyday = "qwen4:magnitude".into();
+        view.larger = "qwen4:magnitude".into();
+        view.cleanup = "qwen4:magnitude".into();
+        ai.set_view(view);
+        ai.set_offered(Offered {
+            models: vec!["neohorse-1:4b".into(), "qwen4:magnitude".into(), "plain".into()],
+            efforts: vec![
+                Efforts { model: "qwen4:magnitude".into(), choices: vec!["xhigh".into(), "high".into(), "low".into(), "off".into()], default: Some("high".into()) },
+                Efforts { model: "neohorse-1:4b".into(), choices: vec!["off".into(), "on".into()], default: None },
+            ],
+            readers: vec!["pp-ocrv6".into()],
+            ..Default::default()
+        });
+        ai
+    }
+
+    #[test]
+    fn a_model_that_thinks_has_its_thinking_under_it_and_one_that_does_not_has_none() {
+        let mut ai = qwen4_card();
+        let labels: Vec<(String, Option<String>)> = ai.rows().iter().filter(|r| !r.heading).take(8).map(|r| (r.label.clone(), r.value.clone())).collect();
+        let row = |l: &str, v: &str| (l.to_string(), Some(v.to_string()));
+        assert_eq!(
+            labels,
+            vec![
+                row("hemera's address", "http://deepmagpie:12434"),
+                row("Everyday model", "qwen4:magnitude"),
+                row("Everyday model's thinking", "Default"),
+                row("Larger model", "qwen4:magnitude"),
+                row("Larger model's thinking", "Default"),
+                row("Terminal clean-up model", "qwen4:magnitude"),
+                row("Clean-up model's thinking", "Default"),
+                row("Text reading model", "hemera's choice"),
+            ]
+        );
+        // What Default is, said for each role.
+        to_row(&mut ai, "Everyday model's thinking");
+        assert!(ai.detail().contains("Default: it answers without thinking."), "{}", ai.detail());
+        to_row(&mut ai, "Larger model's thinking");
+        assert!(ai.detail().contains("Default: it thinks as its model does when nothing is said (high)."), "{}", ai.detail());
+        // Its page: Default, then hemera's words in hemera's order.
+        assert_eq!(ai.activate(), None);
+        assert_eq!(ai.page(), Page::Effort(Model::Larger));
+        assert_eq!(ai.title(), "Larger model's thinking");
+        let shown: Vec<String> = ai.rows().iter().map(|r| r.label.clone()).collect();
+        assert_eq!(shown, ["Default", "Extra high", "High", "Low", "Off"]);
+        assert_eq!(ai.rows()[0], AiRow::with("Default", "In use"));
+        ai.step(Direction::Down);
+        assert_eq!(ai.activate(), Some(AiAction::Effort(Model::Larger, "xhigh".into())));
+        assert_eq!(ai.page(), Page::List);
+        assert_eq!(ai.rows()[ai.cursor()].label, "Larger model's thinking");
+        // A model with only the switch: Default, Off, On. One that does not think: no row.
+        let mut view = ai.view().clone();
+        view.larger_effort = "xhigh".into();
+        view.everyday = "neohorse-1:4b".into();
+        view.cleanup = "plain".into();
+        ai.set_view(view);
+        assert_eq!(ai.rows()[ai.cursor()], AiRow::with("Larger model's thinking", "Extra high"), "the cursor stays on its row");
+        to_row(&mut ai, "Everyday model's thinking");
+        ai.activate();
+        assert_eq!(ai.rows().iter().map(|r| r.label.clone()).collect::<Vec<_>>(), ["Default", "Off", "On"]);
+        ai.back();
+        assert!(!ai.rows().iter().any(|r| r.label == "Clean-up model's thinking"));
+        // Walked top to bottom, every row is reached once.
+        while ai.step(Direction::Up) {}
+        let mut n = 1;
+        while ai.step(Direction::Down) {
+            n += 1;
+        }
+        assert_eq!(n, 12);
+    }
+
+    #[test]
+    fn whether_an_effort_fits_a_model_is_hemera_s_to_say() {
+        let ai = qwen4_card();
+        let o = ai.offered();
+        assert!(o.effort_fits("qwen4:magnitude", "low") && o.effort_fits("qwen4:magnitude", ""));
+        assert!(!o.effort_fits("qwen4:magnitude", "on"));
+        assert!(o.effort_fits("neohorse-1:4b", "on") && !o.effort_fits("neohorse-1:4b", "xhigh"));
+        assert!(!o.effort_fits("plain", "off") && o.effort_fits("plain", ""));
+        // Not among hemera's models, or not answered yet: kept as it is.
+        assert!(o.effort_fits("elsewhere", "xhigh"));
+        assert!(Offered::default().effort_fits("qwen4:magnitude", "xhigh"));
+    }
+
+    #[test]
+    fn an_effort_kept_while_hemera_has_not_said_is_still_shown() {
+        let mut ai = qwen4_card();
+        let mut view = ai.view().clone();
+        view.everyday_effort = "low".into();
+        ai.set_view(view);
+        ai.set_offered(Offered { asking: true, ..Default::default() });
+        let labels: Vec<String> = ai.rows().iter().map(|r| r.label.clone()).collect();
+        assert!(labels.contains(&"Everyday model's thinking".to_string()));
+        assert!(!labels.contains(&"Larger model's thinking".to_string()), "Default, and not known: no row");
+        to_row(&mut ai, "Everyday model's thinking");
+        ai.activate();
+        assert_eq!(ai.rows(), vec![AiRow::plain("Default"), AiRow::with("Low", "In use")]);
+        assert!(ai.detail().ends_with("Asking hemera for its models\u{2026}"), "{}", ai.detail());
+        // hemera answers while the page is open: the cursor stays on Low.
+        let cursor_on = ai.rows()[ai.cursor()].label.clone();
+        assert_eq!(cursor_on, "Low");
+        ai.set_offered(qwen4_card().offered().clone());
+        assert_eq!(ai.rows()[ai.cursor()], AiRow::with("Low", "In use"));
+        assert_eq!(effort_name("off"), "Off");
+        assert_eq!(effort_name("none"), "None");
     }
 
     #[test]

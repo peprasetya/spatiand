@@ -364,8 +364,10 @@ impl Pal {
             models,
             small: ai.models.everyday.clone(),
             prime: brain::prime(&self.settings, &ai, false, self.appearance().as_ref()),
+            effort: brain::prime_effort(&ai, false),
             large: ai.models.larger.clone(),
             prime_large: brain::prime(&self.settings, &ai, true, self.appearance().as_ref()),
+            effort_large: brain::prime_effort(&ai, true),
         };
         warm::warm(Hemera::new(&self.ai.hemera), wanted, now);
     }

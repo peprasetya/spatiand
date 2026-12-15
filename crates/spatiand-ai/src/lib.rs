@@ -39,16 +39,33 @@ pub struct AiSettings {
     pub kept: Map<String, Value>,
 }
 
-/// hemera's models, by name, each for what it does.
+/// hemera's models, by name, each for what it does -- and how hard each of the three that write
+/// text thinks (the owner, 2026-12-15: "the AI model selection for AI should able to change the
+/// effort too... I have qwen4, I want to use it for all case... but different thinking effort").
+///
+/// **An effort** is "" -- the role's own way, as it always was: the everyday model and the
+/// clean-up not thinking, the larger model thinking at its model's default -- or one of the words
+/// hemera's list gives for the model (`hemera.thinking.efforts`: "xhigh", "high", "low", "off",
+/// ...), or "off"/"on" for a model that can only be switched. A word the model does not take (its
+/// model changed since, a pal names its own) is the role's own way: nothing is sent that hemera
+/// would refuse (`spatiand_voice::hemera::thinking_fields`). An older build keeps them as they are
+/// (`kept`).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Models {
     /// The quick one, which every request goes to first: the assistant's answers.
     pub everyday: String,
-    /// For what needs thought: the everyday one hands it over.
+    /// For what needs thought: the everyday one hands it over. The same model as the everyday
+    /// one is fine: the request handed over is then that model at [`Models::larger_effort`].
     pub larger: String,
     /// Turns what is said into a terminal into the command to type.
     pub cleanup: String,
+    /// How hard the everyday model thinks: "" not at all.
+    pub everyday_effort: String,
+    /// How hard the larger model thinks: "" at its model's default.
+    pub larger_effort: String,
+    /// How hard the clean-up model thinks: "" not at all.
+    pub cleanup_effort: String,
     /// Reads the words in pictures. Empty for hemera's own choice: no model is named to it.
     pub reading: String,
     /// Writes down what is said (Whisper). Not offered on the card.
@@ -146,6 +163,9 @@ impl Default for Models {
             everyday: "neohorse-1:4b".into(),
             larger: "Qwen3.8:27b-q3".into(),
             cleanup: "neohorse-1:4b".into(),
+            everyday_effort: String::new(),
+            larger_effort: String::new(),
+            cleanup_effort: String::new(),
             reading: String::new(),
             transcription: "whisper-large-v3-turbo".into(),
             kept: Map::new(),
@@ -456,6 +476,41 @@ mod tests {
         assert_eq!(written["hemera"], "http://h:2");
         assert_eq!(written["models"]["speaking"], "voxcpm3");
         assert_eq!(written["later"]["x"], 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn efforts_are_none_in_an_older_file_and_kept_through_a_round_trip() {
+        let dir = folder("efforts");
+        // ai.json as the builds before 2026-12-15 wrote it: no efforts, each the role's own way.
+        std::fs::write(
+            dir.join(FILE),
+            r#"{"hemera": "http://h:1", "models": {"everyday": "qwen4:magnitude", "larger": "qwen4:magnitude", "cleanup": "neohorse-1:4b", "reading": "", "transcription": "whisper-large-v3-turbo"}}"#,
+        )
+        .unwrap();
+        let mut s = AiSettings::load(&dir);
+        assert_eq!((s.models.everyday_effort.as_str(), s.models.larger_effort.as_str(), s.models.cleanup_effort.as_str()), ("", "", ""));
+        assert!(s.models.kept.is_empty());
+        s.models.everyday_effort = "off".into();
+        s.models.larger_effort = "high".into();
+        s.models.cleanup_effort = "low".into();
+        s.save(&dir).unwrap();
+        let written: Value = serde_json::from_str(&std::fs::read_to_string(dir.join(FILE)).unwrap()).unwrap();
+        assert_eq!(written["models"]["everyday_effort"], "off");
+        assert_eq!(written["models"]["larger_effort"], "high");
+        assert_eq!(AiSettings::load(&dir), s);
+        // An older build reads them as what it does not know, and writes them back as they were.
+        #[derive(Serialize, Deserialize)]
+        struct OlderModels {
+            everyday: String,
+            larger: String,
+            #[serde(flatten)]
+            kept: Map<String, Value>,
+        }
+        let older: OlderModels = serde_json::from_value(written["models"].clone()).unwrap();
+        assert_eq!(older.kept["cleanup_effort"], "low");
+        let back = serde_json::to_value(&older).unwrap();
+        assert_eq!(back["larger_effort"], "high");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -46,7 +46,6 @@ pub fn asked_language(model: &str, text: &str) -> Value {
         "temperature": 0,
         "max_tokens": 8,
         "stream": false,
-        "chat_template_kwargs": {"enable_thinking": false},
     })
 }
 
@@ -74,7 +73,6 @@ pub fn asked_translation(model: &str, text: &str, target: &str) -> Value {
         "temperature": 0,
         "max_tokens": most,
         "stream": false,
-        "chat_template_kwargs": {"enable_thinking": false},
     })
 }
 
@@ -119,8 +117,11 @@ pub fn translation_of(reply: &Value, text: &str) -> Option<String> {
 }
 
 impl Hemera {
-    /// A chat request on a connection of its own, its answer as JSON.
+    /// A chat request on a connection of its own, its answer as JSON: a quick one, not thinking,
+    /// whatever the settings give the roles ([`Hemera::with_thinking`]).
     fn ask_alone(&self, request: &Value, cancel: &Cancel) -> Result<Value, Failure> {
+        let mut request = request.clone();
+        self.with_thinking(&mut request, crate::hemera::OFF, false);
         let reply = post(self, "/v1/chat/completions", "application/json", request.to_string().as_bytes(), WITHIN, cancel)?;
         if reply.status >= 400 {
             return Err(refusal(reply.status, &reply.body));
@@ -177,7 +178,8 @@ mod tests {
         let asked = asked_language("neohorse-1:4b", "Diskon");
         assert_eq!(asked["model"], "neohorse-1:4b");
         assert_eq!(asked["messages"][1]["content"], "Diskon");
-        assert_eq!(asked["chat_template_kwargs"]["enable_thinking"], false);
+        // Its thinking fields are put on as it is sent, as the model takes them: not thinking.
+        assert!(asked.get("chat_template_kwargs").is_none() && asked.get("reasoning_effort").is_none());
         let asked = asked_translation("neohorse-1:4b", "NIK\n: 3171234567890001\n\nNama", "en");
         assert!(asked["messages"][0]["content"].as_str().unwrap().contains("into English, line by line"));
         assert_eq!(asked["messages"][1]["content"], "1| NIK\n2| : 3171234567890001\n3| Nama");

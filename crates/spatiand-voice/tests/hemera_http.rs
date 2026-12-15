@@ -143,3 +143,89 @@ fn four_redirects_are_followed_and_not_five() {
     assert!(hemera.get_json("/hop/4").is_ok());
     assert!(hemera.get_json("/hop/5").is_err());
 }
+
+/// Every chat request carries the thinking fields its model takes, learnt from hemera's list once
+/// (2026-12-15): the assistant's answer at the role's effort, the quick asks not thinking, a
+/// translation not thinking, and nothing for a model that does not think.
+#[test]
+fn every_chat_request_thinks_as_its_model_takes_it() {
+    use spatiand_voice::chat::{converse, Ask};
+    use spatiand_voice::hemera::Cancel;
+    let models = br#"{"data": [
+        {"id": "qwen4", "hemera": {"kind": "text", "thinking": {"on": true, "efforts": ["xhigh", "high", "low", "off"], "default": "high", "switch": true}}},
+        {"id": "neo", "hemera": {"kind": "text", "thinking": {"on": true, "switch": true}}},
+        {"id": "inkling", "hemera": {"kind": "text", "thinking": {"efforts": ["none", "minimal", "max"], "default": "minimal", "switch": false}}},
+        {"id": "plain", "hemera": {"kind": "text"}},
+        {"id": "whisper", "hemera": {"kind": "transcription"}}
+    ]}"#;
+    let (address, seen) = serve(move |request, out| match path(request) {
+        "/v1/models" => reply(out, "200 OK", "application/json", models),
+        _ if request.contains("\"stream\":true") => {
+            reply(out, "200 OK", "text/event-stream", b"data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+        }
+        _ => reply(out, "200 OK", "application/json", br#"{"choices":[{"message":{"content":"en"}}]}"#),
+    });
+    let hemera = Hemera::new(&address);
+    let sent = |seen: &Arc<Mutex<Vec<String>>>| -> serde_json::Value {
+        let last = seen.lock().unwrap().iter().rev().find(|r| r.starts_with("POST /v1/chat/completions")).cloned().unwrap();
+        serde_json::from_str(last.split_once("\r\n\r\n").unwrap().1).unwrap()
+    };
+    let thinking = |r: &serde_json::Value| (r.get("reasoning_effort").cloned(), r.pointer("/chat_template_kwargs/enable_thinking").cloned());
+    // A quick ask: qwen4's "off", neo's switch, inkling's "none", nothing for the plain one.
+    hemera.complete("qwen4", &[Message::user("hi")], 4, Duration::from_secs(5)).unwrap();
+    assert_eq!(thinking(&sent(&seen)), (Some(json!("off")), None));
+    hemera.complete("neo", &[Message::user("hi")], 4, Duration::from_secs(5)).unwrap();
+    assert_eq!(thinking(&sent(&seen)), (None, Some(json!(false))));
+    hemera.complete("inkling", &[Message::user("hi")], 4, Duration::from_secs(5)).unwrap();
+    assert_eq!(thinking(&sent(&seen)), (Some(json!("none")), None));
+    hemera.complete("plain", &[Message::user("hi")], 4, Duration::from_secs(5)).unwrap();
+    assert_eq!(thinking(&sent(&seen)), (None, None));
+    // The clean-up at its effort; a word its model does not take is its own way.
+    hemera.complete_thinking("qwen4", &[Message::user("hi")], 4, Duration::from_secs(5), "low").unwrap();
+    assert_eq!(thinking(&sent(&seen)), (Some(json!("low")), None));
+    hemera.complete_thinking("neo", &[Message::user("hi")], 4, Duration::from_secs(5), "xhigh").unwrap();
+    assert_eq!(thinking(&sent(&seen)), (None, Some(json!(false))));
+    // The assistant's answers: the everyday at "off", the larger at "" (its model's default).
+    let ask = |model: &str, effort: &str, larger: bool| Ask {
+        model: model.into(),
+        messages: vec![json!({"role": "user", "content": "hi"})],
+        tools: Vec::new(),
+        max_tokens: 8,
+        temperature: 0.0,
+        thinking: larger,
+        effort: effort.into(),
+    };
+    converse(&hemera, &ask("qwen4", "off", false), |_| true).unwrap();
+    assert_eq!(thinking(&sent(&seen)), (Some(json!("off")), None));
+    converse(&hemera, &ask("qwen4", "", true), |_| true).unwrap();
+    assert_eq!(thinking(&sent(&seen)), (None, Some(json!(true))));
+    converse(&hemera, &ask("qwen4", "xhigh", true), |_| true).unwrap();
+    assert_eq!(thinking(&sent(&seen)), (Some(json!("xhigh")), None));
+    converse(&hemera, &ask("neo", "on", false), |_| true).unwrap();
+    assert_eq!(thinking(&sent(&seen)), (None, Some(json!(true))));
+    // A translation: two quick asks.
+    hemera.translate("inkling", "Diskon", "en", "id", &Cancel::new()).unwrap();
+    assert_eq!(thinking(&sent(&seen)), (Some(json!("none")), None));
+    // hemera's list was asked once for all of it, and its models are offered with their thinking.
+    assert_eq!(seen.lock().unwrap().iter().filter(|r| r.starts_with("GET /v1/models")).count(), 1);
+    let offered = hemera.models_thinking("text").unwrap();
+    assert_eq!(offered.iter().map(|(n, t)| (n.as_str(), t.as_ref().map(|t| t.choices().len()))).collect::<Vec<_>>(), [("qwen4", Some(4)), ("neo", Some(2)), ("inkling", Some(3)), ("plain", None)]);
+}
+
+/// With hemera's list not to be had, the requests are as they always were: the switch, at the
+/// role's own way.
+#[test]
+fn without_hemera_s_list_the_switch_is_as_before() {
+    let (address, seen) = serve(|request, out| match path(request) {
+        "/v1/models" => reply(out, "500 Internal Server Error", "application/json", br#"{"error":"busy"}"#),
+        _ => reply(out, "200 OK", "application/json", br#"{"choices":[{"message":{"content":"ok"}}]}"#),
+    });
+    let hemera = Hemera::new(&address);
+    hemera.complete_thinking("qwen4", &[Message::user("hi")], 4, Duration::from_secs(5), "high").unwrap();
+    hemera.complete("qwen4", &[Message::user("hi")], 4, Duration::from_secs(5)).unwrap();
+    let seen = seen.lock().unwrap();
+    let chats: Vec<serde_json::Value> = seen.iter().filter(|r| r.starts_with("POST")).map(|r| serde_json::from_str(r.split_once("\r\n\r\n").unwrap().1).unwrap()).collect();
+    assert!(chats.iter().all(|c| c["chat_template_kwargs"]["enable_thinking"] == false && c.get("reasoning_effort").is_none()), "{chats:?}");
+    // Not asked again at once: the next need after a while asks again.
+    assert_eq!(seen.iter().filter(|r| r.starts_with("GET /v1/models")).count(), 1);
+}

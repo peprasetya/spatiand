@@ -23,8 +23,13 @@ pub struct Ask {
     pub tools: Vec<Value>,
     pub max_tokens: u32,
     pub temperature: f32,
-    /// Whether the model may think before it answers. Off is quick; on is for the larger model.
+    /// Whether the role thinks by itself: the larger model's answers do, the everyday model's do
+    /// not. What is sent is [`Ask::effort`] for this model, or this when it names none it takes
+    /// (`Hemera::with_thinking`).
     pub thinking: bool,
+    /// The thinking effort the settings name for the role (`spatiand_ai::Models`): "" for its own
+    /// way, one of the model's efforts, or "off"/"on".
+    pub effort: String,
 }
 
 /// A piece of the answer, as it arrives.
@@ -74,7 +79,7 @@ impl Answer {
 /// Ask, and hear the answer as it is written: `heard` is given each piece, and stops the answer
 /// by returning `false`.
 pub fn converse(hemera: &Hemera, ask: &Ask, heard: impl FnMut(&Piece) -> bool) -> Result<Answer, String> {
-    let reply = hemera.post_stream("/v1/chat/completions", &request(ask), Duration::from_secs(600))?;
+    let reply = hemera.post_stream("/v1/chat/completions", &request(hemera, ask), Duration::from_secs(600))?;
     read(reply, heard, &|| false)
 }
 
@@ -89,7 +94,7 @@ pub fn converse_until(hemera: &Hemera, ask: &Ask, cancel: &Cancel, heard: impl F
     if cancel.cancelled() {
         return Ok(called_off());
     }
-    let reply = match hemera.post_stream_until("/v1/chat/completions", &request(ask), Duration::from_secs(600), cancel) {
+    let reply = match hemera.post_stream_until("/v1/chat/completions", &request(hemera, ask), Duration::from_secs(600), cancel) {
         Ok(reply) => reply,
         Err(_) if cancel.cancelled() => return Ok(called_off()),
         Err(e) => return Err(e),
@@ -99,19 +104,19 @@ pub fn converse_until(hemera: &Hemera, ask: &Ask, cancel: &Cancel, heard: impl F
     answer
 }
 
-/// What is sent for `ask`: OpenAI's streamed chat.
-fn request(ask: &Ask) -> Value {
+/// What is sent for `ask`: OpenAI's streamed chat, thinking as the model takes it.
+fn request(hemera: &Hemera, ask: &Ask) -> Value {
     let mut request = json!({
         "model": ask.model,
         "messages": ask.messages,
         "stream": true,
         "max_tokens": ask.max_tokens,
         "temperature": ask.temperature,
-        "chat_template_kwargs": {"enable_thinking": ask.thinking},
     });
     if !ask.tools.is_empty() {
         request["tools"] = Value::Array(ask.tools.clone());
     }
+    hemera.with_thinking(&mut request, &ask.effort, ask.thinking);
     request
 }
 
@@ -309,7 +314,7 @@ mod tests {
     }
 
     fn ask() -> Ask {
-        Ask { model: "a-model".into(), messages: vec![json!({"role": "user", "content": "hello?"})], tools: Vec::new(), max_tokens: 64, temperature: 0.0, thinking: false }
+        Ask { model: "a-model".into(), messages: vec![json!({"role": "user", "content": "hello?"})], tools: Vec::new(), max_tokens: 64, temperature: 0.0, thinking: false, effort: String::new() }
     }
 
     #[test]

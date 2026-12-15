@@ -24,9 +24,12 @@ pub struct Wanted {
     /// The small model, and a request that begins as every request to it does.
     pub small: String,
     pub prime: Value,
+    /// The effort its requests are asked at: the request read is given the same thinking fields.
+    pub effort: String,
     /// The larger model, and the same for it: read only if it is up already.
     pub large: String,
     pub prime_large: Value,
+    pub effort_large: String,
 }
 
 /// Not looked at again sooner than this.
@@ -56,9 +59,13 @@ pub fn warm(hemera: Hemera, wanted: Wanted, prime: bool) {
             }
         }
         // Asked for, the small model is started if it is not; and each keeps what it read.
-        let read = |model: &str, request: &Value| {
+        let read = |model: &str, request: &Value, effort: &str, larger: bool| {
             let started = Instant::now();
-            match hemera.post_json("/v1/chat/completions", request, Duration::from_secs(180)) {
+            // Thinking as its requests will (`spatiand_voice::hemera::Hemera::with_thinking`): a
+            // template may write the system message differently for it.
+            let mut request = request.clone();
+            hemera.with_thinking(&mut request, effort, larger);
+            match hemera.post_json("/v1/chat/completions", &request, Duration::from_secs(180)) {
                 Ok(reply) => {
                     let tokens = reply.pointer("/timings/prompt_n").and_then(Value::as_u64).unwrap_or(0);
                     log::info!("warm: {model} read the start of every request ({tokens} tokens) in {:.1} s", started.elapsed().as_secs_f32());
@@ -67,10 +74,10 @@ pub fn warm(hemera: Hemera, wanted: Wanted, prime: bool) {
             }
         };
         if !wanted.small.is_empty() && (prime || !up(&wanted.small)) {
-            read(&wanted.small, &wanted.prime);
+            read(&wanted.small, &wanted.prime, &wanted.effort, false);
         }
         if prime && !wanted.large.is_empty() && wanted.large != wanted.small && up(&wanted.large) {
-            read(&wanted.large, &wanted.prime_large);
+            read(&wanted.large, &wanted.prime_large, &wanted.effort_large, true);
         }
     });
     if let Err(e) = spawned {

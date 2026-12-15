@@ -16,6 +16,8 @@ pub struct VoiceSettings {
     pub transcription_model: String,
     /// The small model that turns a phrase said into a terminal into what to type.
     pub cleanup_model: String,
+    /// How hard it thinks (`spatiand_ai::Models::cleanup_effort`): "" not at all.
+    pub cleanup_effort: String,
     /// The wearer's own names and words, put right when Whisper hears them nearly.
     pub words: Vec<String>,
     /// How long a pause ends a phrase, in milliseconds.
@@ -36,6 +38,7 @@ impl VoiceSettings {
             languages: ai.dictation.languages.clone(),
             transcription_model: ai.models.transcription.clone(),
             cleanup_model: ai.models.cleanup.clone(),
+            cleanup_effort: ai.models.cleanup_effort.clone(),
             words: ai.dictation.words.clone(),
             pause_ms: ai.dictation.pause_ms,
         }

@@ -150,6 +150,7 @@ fn a_streamed_answer_calls_a_tool_and_speech_streams() {
         max_tokens: 100,
         temperature: 0.2,
         thinking: false,
+        effort: String::new(),
     };
     let mut pieces = 0;
     let answer = converse(&hemera, &ask, |_: &Piece| {
@@ -188,6 +189,7 @@ fn an_answer_called_off_stops_at_once_and_hemera_is_free_for_the_next() {
         max_tokens,
         temperature: 0.0,
         thinking: false,
+        effort: String::new(),
     };
     let now_ms = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
     // Loaded first, so that what is timed is answering, not loading.
@@ -227,4 +229,66 @@ fn an_answer_called_off_stops_at_once_and_hemera_is_free_for_the_next() {
     .unwrap();
     println!("the next answer's first piece after {first:?}; done at {} ms", now_ms());
     assert!(first.is_some_and(|f| f < Duration::from_secs(3)), "{first:?}");
+}
+
+/// Each role's thinking effort against a real hemera (2026-12-15), from the AI settings saved in
+/// the folder `SPATIAND_APPS_CONFIG` names (a scratch one: its everyday model is asked at each
+/// effort), and a model with only the switch (`SPATIAND_TEST_SWITCH_MODEL`, else `neohorse-1:4b`).
+/// Tiny prompts; it starts no model that hemera has not up already only if both are up.
+#[test]
+#[ignore]
+fn thinking_efforts_against_a_real_hemera() {
+    use spatiand_voice::chat::{converse, Ask, Piece};
+    use spatiand_voice::hemera::Message;
+    let root = PathBuf::from(std::env::var_os("SPATIAND_APPS_CONFIG").expect("SPATIAND_APPS_CONFIG=<a scratch folder>"));
+    let ai = spatiand_ai::AiSettings::load(&root.join("apps"));
+    let hemera = spatiand_voice::Hemera::new(&ai.hemera);
+    let model = ai.models.everyday.clone();
+    println!("{model}: {:?}", hemera.thinking_of(&model));
+    let ask = |model: &str, effort: &str, larger: bool| Ask {
+        model: model.into(),
+        messages: vec![serde_json::json!({"role": "user", "content": "What is 17 + 25? Answer with the number."})],
+        tools: Vec::new(),
+        max_tokens: 2048,
+        temperature: 0.0,
+        thinking: larger,
+        effort: effort.into(),
+    };
+    let run = |model: &str, effort: &str, larger: bool| {
+        let started = Instant::now();
+        let answer = converse(&hemera, &ask(model, effort, larger), |_: &Piece| true).unwrap_or_else(|e| panic!("{model} at {effort:?}: {e}"));
+        println!(
+            "{model} effort {effort:?} (role thinks: {larger}): {:?}, {} characters of thinking, {:.1} s",
+            answer.text.trim(),
+            answer.thinking.chars().count(),
+            started.elapsed().as_secs_f32()
+        );
+        answer
+    };
+    // The everyday role at the settings' effort, then at each the owner would choose.
+    let off = run(&model, "off", false);
+    assert!(off.thinking.is_empty() && off.text.contains("42"));
+    for effort in ["low", "high"] {
+        let a = run(&model, effort, false);
+        assert!(!a.thinking.is_empty(), "{effort} thought");
+        assert!(a.text.contains("42"));
+    }
+    // A word the model does not take, as a changed model leaves it: the role's own way, no error.
+    let fallback = run(&model, "medium", false);
+    assert!(fallback.thinking.is_empty());
+    let larger_default = run(&model, "", true);
+    assert!(!larger_default.thinking.is_empty(), "the larger role's Default thinks");
+    // The clean-up, at the settings' effort ("off" in the scratch settings).
+    let started = Instant::now();
+    let cleaned = hemera
+        .complete_thinking(&ai.models.cleanup, &[Message::system("Turn dictated speech into the exact text to type into a terminal. Output only that text."), Message::user("git status")], 160, Duration::from_secs(30), &ai.models.cleanup_effort)
+        .unwrap();
+    println!("clean-up with {} at {:?}: {cleaned:?} in {:.1} s", ai.models.cleanup, ai.models.cleanup_effort, started.elapsed().as_secs_f32());
+    assert!(cleaned.contains("git status"));
+    // A model with only the switch: off and on by it.
+    let switch = std::env::var("SPATIAND_TEST_SWITCH_MODEL").unwrap_or_else(|_| "neohorse-1:4b".into());
+    println!("{switch}: {:?}", hemera.thinking_of(&switch));
+    assert!(run(&switch, "off", false).thinking.is_empty());
+    assert!(!run(&switch, "on", false).thinking.is_empty());
+    assert!(run(&switch, "xhigh", false).thinking.is_empty(), "a word it does not take: its role's way, not thinking");
 }

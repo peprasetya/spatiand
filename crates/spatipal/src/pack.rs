@@ -476,6 +476,9 @@ impl Pack {
 
     /// The room's AI settings (`ai.json`, which SpatiPal reads and does not write) as this pal
     /// has them: its own everyday and larger models, when `pal.json` names them, over the room's.
+    /// Their thinking efforts stay the settings' (`everyday_effort`, `larger_effort`): one its
+    /// own model does not take is that role's own way, never sent to be refused
+    /// (`spatiand_voice::hemera::thinking_fields`).
     pub fn ai_over(&self, ai: &AiSettings) -> AiSettings {
         let mut ai = ai.clone();
         if !self.about.model.trim().is_empty() {

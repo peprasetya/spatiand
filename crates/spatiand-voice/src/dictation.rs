@@ -64,6 +64,8 @@ impl Feeder {
 const RECENT_KEPT: usize = 8;
 /// A terminal's phrase waits this long for the small model before the rules' guess is used.
 const CLEANUP_WAIT: Duration = Duration::from_secs(4);
+/// As long, with the clean-up set to think (`spatiand_ai::Models::cleanup_effort`).
+const CLEANUP_THINKING_WAIT: Duration = Duration::from_secs(30);
 
 impl Dictation {
     /// Start listening for phrases said into `focus`. `recent` is the wearer's last phrases from
@@ -266,7 +268,11 @@ fn cleanup(hemera: &Hemera, settings: &VoiceSettings, focus: &Description, heard
         "<heard>{heard}</heard>\n<with-symbol-rules>{ruled}</with-symbol-rules>\n\nType what was heard. The terminal block is only \
          there to spell file names and commands that were said; none of it is typed unless it was said."
     ));
-    let answer = hemera.complete(&settings.cleanup_model, &[Message::system(system), Message::user(user)], 160, CLEANUP_WAIT)?;
+    // Thinking, as the settings may have it (`cleanup_effort`), its thoughts count among its
+    // words and take their time: room for both, or the answer never comes.
+    let thinking = crate::hemera::thinks(&hemera.thinking_fields(&settings.cleanup_model, &settings.cleanup_effort, false));
+    let (most, wait) = if thinking { (4096, CLEANUP_THINKING_WAIT) } else { (160, CLEANUP_WAIT) };
+    let answer = hemera.complete_thinking(&settings.cleanup_model, &[Message::system(system), Message::user(user)], most, wait, &settings.cleanup_effort)?;
     let known = words_of(&format!("{} {} {} {}", tail_lines(&focus.text, 15), focus.directory, focus.commands.join(" "), focus.vocabulary.join(" ")));
     typed_line(&answer, heard, ruled, &known).ok_or_else(|| format!("the model's answer did not look like the phrase: {answer:?}"))
 }

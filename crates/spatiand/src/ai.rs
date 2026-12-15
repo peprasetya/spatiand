@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 
 use spatiand_ai::AiSettings;
-use spatiand_shell::ai::{AiAction, AiView, Model, Offered};
+use spatiand_shell::ai::{AiAction, AiView, Efforts, Model, Offered};
 use spatiand_shell::Shell;
 
 /// The folder every machine shares, as the synchronisation has it.
@@ -84,7 +84,7 @@ impl Card {
             }
         };
         let hemera = settings.hemera.clone();
-        apply(&mut settings, &action);
+        apply(&mut settings, &action, shell.ai().offered());
         match settings.save(&folder) {
             Ok(()) => {
                 log::info!("ai: {action:?} kept");
@@ -104,8 +104,19 @@ impl Card {
     }
 }
 
-/// What the wearer changed, made to the settings.
-pub fn apply(settings: &mut AiSettings, action: &AiAction) {
+/// A role's thinking effort in the settings; `None` for the reading model, which has none.
+fn effort_of(settings: &mut AiSettings, model: Model) -> Option<&mut String> {
+    match model {
+        Model::Everyday => Some(&mut settings.models.everyday_effort),
+        Model::Larger => Some(&mut settings.models.larger_effort),
+        Model::Cleanup => Some(&mut settings.models.cleanup_effort),
+        Model::Reading => None,
+    }
+}
+
+/// What the wearer changed, made to the settings. A model changed to one that does not take its
+/// role's effort (as hemera `offered` it) has that effort back at Default.
+pub fn apply(settings: &mut AiSettings, action: &AiAction, offered: &Offered) {
     match action {
         AiAction::Hemera(address) => settings.hemera = address.clone(),
         AiAction::Model(model, name) => {
@@ -116,6 +127,16 @@ pub fn apply(settings: &mut AiSettings, action: &AiAction) {
                 Model::Reading => &mut settings.models.reading,
             };
             *slot = name.clone();
+            if let Some(effort) = effort_of(settings, *model) {
+                if !offered.effort_fits(name, effort) {
+                    effort.clear();
+                }
+            }
+        }
+        AiAction::Effort(model, effort) => {
+            if let Some(slot) = effort_of(settings, *model) {
+                *slot = effort.clone();
+            }
         }
         AiAction::Languages(languages) => settings.dictation.languages = languages.clone(),
         AiAction::AddWord(word) => {
@@ -139,6 +160,9 @@ pub fn view_of(s: &AiSettings) -> AiView {
         everyday: s.models.everyday.clone(),
         larger: s.models.larger.clone(),
         cleanup: s.models.cleanup.clone(),
+        everyday_effort: s.models.everyday_effort.clone(),
+        larger_effort: s.models.larger_effort.clone(),
+        cleanup_effort: s.models.cleanup_effort.clone(),
         reading: s.models.reading.clone(),
         languages: s.dictation.languages.clone(),
         words: s.dictation.words.clone(),
@@ -148,15 +172,23 @@ pub fn view_of(s: &AiSettings) -> AiView {
     }
 }
 
-/// What hemera at `address` offers: its models that write text, as SpatiPal offered them, and
+/// What hemera at `address` offers: its models that write text, as SpatiPal offered them, with
+/// what each may be set to think at (hemera's `thinking`), and
 /// those that read text in pictures, with the one it reads with when none is named. Three GETs,
 /// none of which starts a model.
 fn offered_by(address: &str) -> Offered {
     let hemera = spatiand_voice::Hemera::new(address);
-    match hemera.models("text") {
+    match hemera.models_thinking("text") {
         Ok(models) => Offered {
             asking: false,
-            models,
+            efforts: models
+                .iter()
+                .filter_map(|(name, thinking)| {
+                    let t = thinking.as_ref()?;
+                    Some(Efforts { model: name.clone(), choices: t.choices(), default: t.default.clone() })
+                })
+                .collect(),
+            models: models.into_iter().map(|(name, _)| name).collect(),
             readers: hemera.models("ocr").unwrap_or_default(),
             reader_default: hemera
                 .get_json("/v1/ocr")
@@ -178,6 +210,7 @@ mod tests {
     #[test]
     fn every_change_on_the_card_lands_where_the_apps_read_it() {
         let mut s = AiSettings::default();
+        let apply = |s: &mut AiSettings, a: &AiAction| apply(s, a, &Offered::default());
         apply(&mut s, &AiAction::Hemera("http://elsewhere:12434".into()));
         apply(&mut s, &AiAction::Model(Model::Larger, "Ornith-1.5:35b".into()));
         apply(&mut s, &AiAction::Model(Model::Reading, "pp-ocrv6".into()));
@@ -219,9 +252,45 @@ mod tests {
         assert_eq!(shell.ai().offered(), &Offered::default());
         // Clearing it on the card is kept as no address.
         let mut s = AiSettings { hemera: "http://100.67.14.85:12434".into(), ..AiSettings::default() };
-        apply(&mut s, &AiAction::Hemera(String::new()));
+        apply(&mut s, &AiAction::Hemera(String::new()), &Offered::default());
         assert!(!s.has_hemera());
         assert_eq!(view_of(&s).hemera, "");
+    }
+
+    #[test]
+    fn a_thinking_effort_is_kept_and_goes_back_to_default_for_a_model_that_does_not_take_it() {
+        let offered = Offered {
+            models: vec!["qwen4:magnitude".into(), "neohorse-1:4b".into(), "gemma4:e4b".into(), "plain".into()],
+            efforts: vec![
+                Efforts { model: "qwen4:magnitude".into(), choices: vec!["xhigh".into(), "high".into(), "low".into(), "off".into()], default: Some("high".into()) },
+                Efforts { model: "neohorse-1:4b".into(), choices: vec!["off".into(), "on".into()], default: None },
+                Efforts { model: "gemma4:e4b".into(), choices: vec!["off".into(), "on".into()], default: None },
+            ],
+            ..Default::default()
+        };
+        let mut s = AiSettings::default();
+        // qwen4 for all, at three efforts (the owner's case).
+        for m in [Model::Everyday, Model::Larger, Model::Cleanup] {
+            apply(&mut s, &AiAction::Model(m, "qwen4:magnitude".into()), &offered);
+        }
+        apply(&mut s, &AiAction::Effort(Model::Everyday, "off".into()), &offered);
+        apply(&mut s, &AiAction::Effort(Model::Larger, "xhigh".into()), &offered);
+        apply(&mut s, &AiAction::Effort(Model::Cleanup, "off".into()), &offered);
+        assert_eq!((s.models.everyday_effort.as_str(), s.models.larger_effort.as_str(), s.models.cleanup_effort.as_str()), ("off", "xhigh", "off"));
+        let v = view_of(&s);
+        assert_eq!((v.everyday_effort.as_str(), v.larger_effort.as_str(), v.cleanup_effort.as_str()), ("off", "xhigh", "off"));
+        // "off" fits a model with the switch; "xhigh" does not; nothing fits one that does not think.
+        apply(&mut s, &AiAction::Model(Model::Everyday, "neohorse-1:4b".into()), &offered);
+        apply(&mut s, &AiAction::Model(Model::Larger, "gemma4:e4b".into()), &offered);
+        apply(&mut s, &AiAction::Model(Model::Cleanup, "plain".into()), &offered);
+        assert_eq!((s.models.everyday_effort.as_str(), s.models.larger_effort.as_str(), s.models.cleanup_effort.as_str()), ("off", "", ""));
+        // While hemera has not said, what is kept stays: it is checked again as it is sent.
+        apply(&mut s, &AiAction::Effort(Model::Everyday, "on".into()), &offered);
+        apply(&mut s, &AiAction::Model(Model::Everyday, "something-else".into()), &Offered::default());
+        assert_eq!(s.models.everyday_effort, "on");
+        // The reading model has no effort.
+        apply(&mut s, &AiAction::Effort(Model::Reading, "high".into()), &offered);
+        assert_eq!(s.models.reading, "");
     }
 
     #[test]

@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 /// The text in pictures: read (`POST /v1/ocr`), each line, word and character with where it is.
 pub mod ocr;
@@ -51,6 +51,139 @@ impl Message {
     pub fn user(content: impl Into<String>) -> Message {
         Message { role: "user", content: content.into() }
     }
+}
+
+/// What a text model says of its thinking, in hemera's list of models (`hemera.thinking`,
+/// `docs/media-api.md` in the hemera repository, "Thinking"). A model without it does not think,
+/// and takes no thinking field at all.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Thinking {
+    /// It thinks when the request says nothing about it.
+    pub on: bool,
+    /// The words `reasoning_effort` takes, in the model's own order; "off" (or "none") among
+    /// them stops it thinking. Empty: it takes none.
+    pub efforts: Vec<String>,
+    /// The effort it thinks at when none is named.
+    pub default: Option<String>,
+    /// Thinking can be switched on and off as a whole (`chat_template_kwargs.enable_thinking`).
+    pub switch: bool,
+}
+
+impl Thinking {
+    /// From hemera's `thinking`: `None` for null, or anything not an object.
+    pub fn of(value: &Value) -> Option<Thinking> {
+        let o = value.as_object()?;
+        Some(Thinking {
+            on: o.get("on").and_then(Value::as_bool).unwrap_or(false),
+            efforts: o.get("efforts").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect(),
+            default: o.get("default").and_then(Value::as_str).map(str::to_string),
+            switch: o.get("switch").and_then(Value::as_bool).unwrap_or(false),
+        })
+    }
+
+    /// What the settings may name for it, besides "" (the role's own way): its efforts, in its
+    /// order -- or, for a model with only the switch, "off" and "on". Empty: nothing to choose.
+    pub fn choices(&self) -> Vec<String> {
+        if !self.efforts.is_empty() {
+            self.efforts.clone()
+        } else if self.switch {
+            vec![OFF.to_string(), ON.to_string()]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Whether `effort` is one the settings may name for it ("" always is).
+    pub fn takes(&self, effort: &str) -> bool {
+        effort.is_empty() || self.choices().iter().any(|c| c == effort)
+    }
+}
+
+/// The setting that stops a model thinking: an effort word of some models', and the switch's off.
+pub const OFF: &str = "off";
+/// The switch's on, for a model that has only the switch.
+pub const ON: &str = "on";
+
+/// The thinking fields a chat request may carry, given what is known of its model (`None`: not
+/// known -- hemera's list could not be had, or does not name it; `Some(None)`: it does not think),
+/// the `effort` the settings name for the role, and whether the role thinks by itself
+/// (`role_thinks`: the larger model's answers; every other ask does not). **Never a field the
+/// model would refuse**:
+///
+/// - effort among the model's `efforts`: `reasoning_effort`, that word ("off" too);
+/// - "off" or "on", where it has the `switch`: `enable_thinking`;
+/// - anything else -- "", or a word not this model's (the model was changed, a pal names its
+///   own): the role's own way -- the switch where it has one; with none, a role that does not
+///   think gets the model's "off" or "none" effort if it has one; else nothing;
+/// - a model that does not think: nothing;
+/// - not known: as before efforts were offered, the switch at the role's way.
+pub fn thinking_fields(known: Option<Option<&Thinking>>, effort: &str, role_thinks: bool) -> Map<String, Value> {
+    let mut fields = Map::new();
+    let switch = |fields: &mut Map<String, Value>, on: bool| {
+        fields.insert("chat_template_kwargs".into(), json!({"enable_thinking": on}));
+    };
+    let Some(known) = known else {
+        switch(&mut fields, role_thinks);
+        return fields;
+    };
+    let Some(t) = known else { return fields };
+    if !effort.is_empty() && t.efforts.iter().any(|e| e == effort) {
+        fields.insert("reasoning_effort".into(), json!(effort));
+    } else if (effort == OFF || effort == ON) && t.switch {
+        switch(&mut fields, effort == ON);
+    } else if t.switch {
+        switch(&mut fields, role_thinks);
+    } else if !role_thinks {
+        if let Some(off) = t.efforts.iter().find(|e| *e == OFF || *e == "none") {
+            fields.insert("reasoning_effort".into(), json!(off));
+        }
+    }
+    fields
+}
+
+/// Whether a request with these thinking fields thinks, as far as they say: on by the switch,
+/// or an effort other than "off" or "none". (No field: the model's own way, not said here.)
+pub fn thinks(fields: &Map<String, Value>) -> bool {
+    fields.get("reasoning_effort").and_then(Value::as_str).is_some_and(|e| e != OFF && e != "none")
+        || fields.get("chat_template_kwargs").and_then(|k| k.get("enable_thinking")).and_then(Value::as_bool) == Some(true)
+}
+
+/// `request` with `fields` as its thinking fields, whatever it had before.
+pub fn set_thinking(request: &mut Value, fields: Map<String, Value>) {
+    let Some(r) = request.as_object_mut() else { return };
+    r.remove("reasoning_effort");
+    if let Some(kwargs) = r.get_mut("chat_template_kwargs").and_then(Value::as_object_mut) {
+        kwargs.remove("enable_thinking");
+        if kwargs.is_empty() {
+            r.remove("chat_template_kwargs");
+        }
+    }
+    for (key, value) in fields {
+        match (key.as_str(), r.get_mut("chat_template_kwargs").and_then(Value::as_object_mut), value) {
+            ("chat_template_kwargs", Some(kwargs), Value::Object(more)) => kwargs.extend(more),
+            (_, _, value) => {
+                r.insert(key, value);
+            }
+        }
+    }
+}
+
+/// What a hemera's list said of its models' thinking, and when it was asked.
+struct Listed {
+    at: Instant,
+    /// `None`: the list could not be had.
+    models: Option<std::collections::HashMap<String, Option<Thinking>>>,
+}
+
+/// What was learnt is looked at again, when a request needs it, after this long...
+const LISTED_KEPT: Duration = Duration::from_secs(600);
+/// ...and after this long when the list could not be had, or did not name the model.
+const LISTED_RETRY: Duration = Duration::from_secs(30);
+
+/// Each hemera's list, by its address: the same for every client of this process.
+fn listed() -> &'static Mutex<std::collections::HashMap<String, Listed>> {
+    static LISTED: std::sync::OnceLock<Mutex<std::collections::HashMap<String, Listed>>> = std::sync::OnceLock::new();
+    LISTED.get_or_init(Default::default)
 }
 
 impl Hemera {
@@ -133,19 +266,25 @@ impl Hemera {
         Ok((text, sure as f32))
     }
 
-    /// A short answer from a text model, thinking off: the whole reply at once.
+    /// A short answer from a text model, thinking off: the whole reply at once. The quick asks
+    /// made inside an app -- which model answers, a one-word decision -- are this, whatever
+    /// thinking the settings give the roles.
     pub fn complete(&self, model: &str, messages: &[Message], max_tokens: u32, timeout: Duration) -> Result<String, String> {
+        self.complete_thinking(model, messages, max_tokens, timeout, OFF)
+    }
+
+    /// As [`Hemera::complete`], thinking as `effort` says for a role that does not think by
+    /// itself ([`Hemera::with_thinking`]): dictation's clean-up, at its own effort.
+    pub fn complete_thinking(&self, model: &str, messages: &[Message], max_tokens: u32, timeout: Duration, effort: &str) -> Result<String, String> {
         let messages: Vec<Value> = messages.iter().map(|m| json!({"role": m.role, "content": m.content})).collect();
-        let request = json!({
+        let mut request = json!({
             "model": model,
             "messages": messages,
             "temperature": 0,
             "max_tokens": max_tokens,
             "stream": false,
-            // Qwen's way of asking for an answer without a page of reasoning first; models
-            // that do not think ignore it.
-            "chat_template_kwargs": {"enable_thinking": false},
         });
+        self.with_thinking(&mut request, effort, false);
         let reply = self.post("/v1/chat/completions", "application/json", request.to_string().as_bytes(), timeout)?;
         reply
             .pointer("/choices/0/message/content")
@@ -162,16 +301,79 @@ impl Hemera {
 
     /// hemera's models of one kind (`text`, `transcription`, `speech`), by name.
     pub fn models(&self, kind: &str) -> Result<Vec<String>, String> {
-        let reply = answered(within(self.agent.get(&self.url("/v1/models")?), Duration::from_secs(5)).call(), &self.base)?;
-        let list: Value = json_of(reply).map_err(|e| format!("hemera's list of models was not readable: {e}"))?;
-        Ok(list
+        Ok(self.models_thinking(kind)?.into_iter().map(|(name, _)| name).collect())
+    }
+
+    /// As [`Hemera::models`], with what each says of its thinking (`None`: it does not think).
+    /// What is learnt is also what this process's requests go by from now on ([`Hemera::with_thinking`]).
+    pub fn models_thinking(&self, kind: &str) -> Result<Vec<(String, Option<Thinking>)>, String> {
+        let list = self.list_models()?;
+        let of_kind = list
             .get("data")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
             .filter(|m| m.pointer("/hemera/kind").and_then(Value::as_str) == Some(kind))
-            .filter_map(|m| m.get("id").and_then(Value::as_str).map(str::to_string))
-            .collect())
+            .filter_map(|m| m.get("id").and_then(Value::as_str).map(|id| (id.to_string(), m.pointer("/hemera/thinking").and_then(Thinking::of))))
+            .collect();
+        Ok(of_kind)
+    }
+
+    /// `GET /v1/models`, whole -- and what it says of each model's thinking, kept for this hemera.
+    fn list_models(&self) -> Result<Value, String> {
+        let fetched = (|| {
+            let reply = answered(within(self.agent.get(&self.url("/v1/models")?), Duration::from_secs(5)).call(), &self.base)?;
+            json_of(reply).map_err(|e| format!("hemera's list of models was not readable: {e}"))
+        })();
+        let known = fetched.as_ref().ok().map(|list| {
+            list.get("data")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|m| m.get("id").and_then(Value::as_str).map(|id| (id.to_string(), m.pointer("/hemera/thinking").and_then(Thinking::of))))
+                .collect()
+        });
+        if self.is_set() {
+            listed().lock().unwrap_or_else(|e| e.into_inner()).insert(self.base.clone(), Listed { at: Instant::now(), models: known });
+        }
+        fetched
+    }
+
+    /// What `model` says of its thinking: `None` when that is not known -- hemera's list could not
+    /// be had, or does not name it. Learnt from hemera's list the first time it is needed, and
+    /// kept: looked at again only when a request needs it and what was learnt is old (or the
+    /// model was not in it), never by itself.
+    pub fn thinking_of(&self, model: &str) -> Option<Option<Thinking>> {
+        if !self.is_set() {
+            return None;
+        }
+        let mut all = listed().lock().unwrap_or_else(|e| e.into_inner());
+        let fresh = |l: &Listed| match &l.models {
+            Some(models) if models.contains_key(model) => l.at.elapsed() < LISTED_KEPT,
+            _ => l.at.elapsed() < LISTED_RETRY,
+        };
+        if !all.get(&self.base).is_some_and(fresh) {
+            drop(all);
+            let _ = self.list_models();
+            all = listed().lock().unwrap_or_else(|e| e.into_inner());
+        }
+        all.get(&self.base)?.models.as_ref()?.get(model).cloned()
+    }
+
+    /// The thinking fields a request to `model` carries, for a role that thinks by itself
+    /// (`role_thinks`: the larger model's answers) or not (every other), at the `effort` the
+    /// settings name ("" for the role's own way). [`thinking_fields`], with what hemera says of
+    /// the model.
+    pub fn thinking_fields(&self, model: &str, effort: &str, role_thinks: bool) -> Map<String, Value> {
+        thinking_fields(self.thinking_of(model).as_ref().map(Option::as_ref), effort, role_thinks)
+    }
+
+    /// `request` (OpenAI's chat, its `model` named) given its thinking fields, any it had taken
+    /// off first: **every chat request of the workspace goes through this**.
+    pub fn with_thinking(&self, request: &mut Value, effort: &str, role_thinks: bool) {
+        let model = request.get("model").and_then(Value::as_str).unwrap_or_default().to_string();
+        let fields = self.thinking_fields(&model, effort, role_thinks);
+        set_thinking(request, fields);
     }
 
     /// A POST of JSON, answered in JSON.
@@ -450,6 +652,116 @@ mod tests {
         assert!(hemera.is_set());
         assert_eq!(hemera.base(), "http://hemera.local:12434");
         assert_eq!(hemera.url("/v1/models").unwrap(), "http://hemera.local:12434/v1/models");
+    }
+
+    /// The four shapes hemera's list gave on 2026-12-15.
+    fn qwen4() -> Thinking {
+        Thinking::of(&json!({"on": true, "efforts": ["xhigh", "high", "low", "off"], "default": "high", "switch": true})).unwrap()
+    }
+    fn switch_only() -> Thinking {
+        Thinking::of(&json!({"on": true, "switch": true})).unwrap()
+    }
+    fn gemma4() -> Thinking {
+        Thinking::of(&json!({"on": false, "switch": true})).unwrap()
+    }
+    fn inkling() -> Thinking {
+        Thinking::of(&json!({"efforts": ["none", "minimal", "low", "medium", "high", "xhigh", "max"], "range": [0, 0.99], "default": "medium", "switch": false})).unwrap()
+    }
+
+    fn fields(t: Option<Option<&Thinking>>, effort: &str, role_thinks: bool) -> Value {
+        Value::Object(thinking_fields(t, effort, role_thinks))
+    }
+
+    #[test]
+    fn an_effort_the_model_takes_is_sent_as_its_word() {
+        let q = qwen4();
+        for effort in ["xhigh", "high", "low", "off"] {
+            for role in [false, true] {
+                assert_eq!(fields(Some(Some(&q)), effort, role), json!({"reasoning_effort": effort}), "{effort} {role}");
+            }
+        }
+        let i = inkling();
+        assert_eq!(fields(Some(Some(&i)), "none", true), json!({"reasoning_effort": "none"}));
+        assert_eq!(fields(Some(Some(&i)), "max", false), json!({"reasoning_effort": "max"}));
+        assert!(thinks(&thinking_fields(Some(Some(&q)), "low", false)));
+        assert!(!thinks(&thinking_fields(Some(Some(&q)), "off", true)));
+        assert!(!thinks(&thinking_fields(Some(Some(&i)), "none", true)));
+    }
+
+    #[test]
+    fn off_and_on_go_by_the_switch_where_there_is_one() {
+        let s = switch_only();
+        assert_eq!(fields(Some(Some(&s)), "off", true), json!({"chat_template_kwargs": {"enable_thinking": false}}));
+        assert_eq!(fields(Some(Some(&s)), "on", false), json!({"chat_template_kwargs": {"enable_thinking": true}}));
+        let g = gemma4();
+        assert_eq!(fields(Some(Some(&g)), "on", false), json!({"chat_template_kwargs": {"enable_thinking": true}}));
+        // qwen4 has both: "on" is not one of its words, its switch takes it.
+        assert_eq!(fields(Some(Some(&qwen4())), "on", false), json!({"chat_template_kwargs": {"enable_thinking": true}}));
+        // inkling has no switch and no "off": the role's own way, its "none" for a quick one.
+        assert_eq!(fields(Some(Some(&inkling())), "off", false), json!({"reasoning_effort": "none"}));
+        assert_eq!(fields(Some(Some(&inkling())), "on", true), json!({}));
+    }
+
+    #[test]
+    fn the_role_s_own_way_is_as_it_always_was() {
+        for t in [qwen4(), switch_only(), gemma4()] {
+            assert_eq!(fields(Some(Some(&t)), "", false), json!({"chat_template_kwargs": {"enable_thinking": false}}), "{t:?}");
+            assert_eq!(fields(Some(Some(&t)), "", true), json!({"chat_template_kwargs": {"enable_thinking": true}}), "{t:?}");
+        }
+        // No switch: a role that does not think gets the model's own "none"; one that does, nothing.
+        assert_eq!(fields(Some(Some(&inkling())), "", false), json!({"reasoning_effort": "none"}));
+        assert_eq!(fields(Some(Some(&inkling())), "", true), json!({}));
+        // Efforts without an off, and no switch: nothing can stop it, and nothing is sent.
+        let no_off = Thinking { on: true, efforts: vec!["low".into(), "high".into()], default: Some("low".into()), switch: false };
+        assert_eq!(fields(Some(Some(&no_off)), "", false), json!({}));
+        // One of qwen3.8's (no "off" among its efforts, but a switch).
+        let flash = Thinking::of(&json!({"on": true, "efforts": ["xhigh", "medium", "low"], "default": "medium", "switch": true})).unwrap();
+        assert_eq!(fields(Some(Some(&flash)), "off", true), json!({"chat_template_kwargs": {"enable_thinking": false}}));
+        assert_eq!(fields(Some(Some(&flash)), "medium", false), json!({"reasoning_effort": "medium"}));
+    }
+
+    #[test]
+    fn a_word_not_the_model_s_falls_back_and_nothing_is_refused() {
+        // Stored for qwen4, the model changed to one with only the switch, or to inkling.
+        assert_eq!(fields(Some(Some(&switch_only())), "xhigh", false), json!({"chat_template_kwargs": {"enable_thinking": false}}));
+        assert_eq!(fields(Some(Some(&switch_only())), "high", true), json!({"chat_template_kwargs": {"enable_thinking": true}}));
+        assert_eq!(fields(Some(Some(&inkling())), "off", false), json!({"reasoning_effort": "none"}));
+        assert_eq!(fields(Some(Some(&qwen4())), "medium", false), json!({"chat_template_kwargs": {"enable_thinking": false}}));
+        assert_eq!(fields(Some(Some(&qwen4())), "nonsense", true), json!({"chat_template_kwargs": {"enable_thinking": true}}));
+        // A model that does not think takes no field, whatever is asked.
+        for effort in ["", "off", "on", "high"] {
+            for role in [false, true] {
+                assert_eq!(fields(Some(None), effort, role), json!({}), "{effort} {role}");
+            }
+        }
+        // hemera's list not had: as before, the switch at the role's way.
+        assert_eq!(fields(None, "low", false), json!({"chat_template_kwargs": {"enable_thinking": false}}));
+        assert_eq!(fields(None, "off", true), json!({"chat_template_kwargs": {"enable_thinking": true}}));
+    }
+
+    #[test]
+    fn what_each_model_offers_to_choose() {
+        assert_eq!(qwen4().choices(), ["xhigh", "high", "low", "off"]);
+        assert_eq!(switch_only().choices(), ["off", "on"]);
+        assert_eq!(inkling().choices(), ["none", "minimal", "low", "medium", "high", "xhigh", "max"]);
+        assert!(Thinking::default().choices().is_empty());
+        assert!(qwen4().takes("") && qwen4().takes("low") && !qwen4().takes("on"));
+        assert!(Thinking::of(&Value::Null).is_none());
+    }
+
+    #[test]
+    fn a_request_s_thinking_fields_are_put_in_place_of_what_it_had() {
+        let mut r = json!({"model": "m", "chat_template_kwargs": {"enable_thinking": true, "other": 1}, "reasoning_effort": "high"});
+        set_thinking(&mut r, thinking_fields(Some(Some(&qwen4())), "off", false));
+        assert_eq!(r, json!({"model": "m", "chat_template_kwargs": {"other": 1}, "reasoning_effort": "off"}));
+        set_thinking(&mut r, thinking_fields(Some(Some(&gemma4())), "on", false));
+        assert_eq!(r, json!({"model": "m", "chat_template_kwargs": {"other": 1, "enable_thinking": true}}));
+        set_thinking(&mut r, thinking_fields(Some(None), "", false));
+        assert_eq!(r, json!({"model": "m", "chat_template_kwargs": {"other": 1}}));
+        // With no address, nothing is asked and the fields are as they always were.
+        let mut r = json!({"model": "m"});
+        Hemera::new("").with_thinking(&mut r, "low", false);
+        assert_eq!(r, json!({"model": "m", "chat_template_kwargs": {"enable_thinking": false}}));
     }
 
     #[test]

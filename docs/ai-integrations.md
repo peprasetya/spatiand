@@ -21,7 +21,7 @@ and act.
 | The assistant | A setting, off by default. **Its own process** (a first-party app), with its chat window; Spatiand draws its avatar and plays its voice from where the avatar stands. |
 | Avatar | **VRM** (VRoid and the like: humanoid, expressions, spring bones) and **plain glTF/GLB** (robots, anything). Moods, animations, outfits, a voice of its own. Light: a small skinned mesh, nothing like a game character. In the corner **opposite the pinned windows** -- since 2026-11-20 beside SpatiPal's window while that is on show and the place beside it in sight, and wherever the wearer drags it ([spatipal-pals.md](spatipal-pals.md)); it can be hidden and stay active. |
 | Hearing | Three states: **listening** (continuous), **not listening**, **muted** (answers in text only). In continuous listening, speech counts when it **starts with the character's name**, or comes **within a few seconds of its answer** (a follow-up). |
-| Models | Each role is a **setting**, picked from hemera's list: the assistant's model, dictation clean-up's, and a **larger one for heavy work**. Default small model: **`neohorse-1:4b`** (below). Since 2026-11-19 they are the room's, on the **AI card** of its settings, with hemera's address and dictation's languages and words: more than one app uses them (below, "The AI settings"). |
+| Models | Each role is a **setting**, picked from hemera's list: the assistant's model, dictation clean-up's, and a **larger one for heavy work**. Default small model: **`neohorse-1:4b`** (below). Since 2026-11-19 they are the room's, on the **AI card** of its settings, with hemera's address and dictation's languages and words: more than one app uses them (below, "The AI settings"). Since 2026-12-15 each of the three that write text has a **thinking effort** beside it, from what hemera says its model takes (below, "Thinking effort per role"). |
 | Handing over | **The small model decides, quickly and by itself, to hand a request to the larger one** (changed 2026-10-28 from "offered"). While the larger one thinks, the avatar shows it is thinking; a setting has **the thinking read aloud** as it comes. |
 | Working windows | The assistant does what the wearer does with a window: **reads it** (its description, or a picture for the model to look at), **scrolls, clicks and right-clicks at a point, drags, types, presses keys**. Through the room's own pointer and keyboard, so the same for Spatiand's apps, a Mac's windows and a host's. |
 | Chats and reminders | **Shared across devices**: kept in the folder Spatiand already syncs between linked machines (`~/.config/spatiand/apps`). A setting decides whether a conversation continues the last chat or starts a new one. |
@@ -563,6 +563,7 @@ shared; each loop only opens it, hands it what the wearer changed and ticks it):
 |---|---|---|
 | hemera's address | the server every model and voice is on; **Not set** until one is typed (since 2026-11-20, below) | typed, as a computer's address is (any keyboard, the room's, the phone's, dictation); `http://` added when left out; cleared and kept (Enter on an empty field), none: hemera off |
 | *Models*: Everyday model, Larger model, Terminal clean-up model | named for what they do | from hemera's text models (`/v1/models`, `hemera.kind` `text`, as SpatiPal offered them), a page of their own, the one in use marked |
+| Everyday model's thinking, Larger model's thinking, Clean-up model's thinking (since 2026-12-15) | under each, only for a model that thinks | a page: Default, then the model's efforts in hemera's order (Extra high, High, Low, Off...), or Off and On for a model with only the switch (below) |
 | Text reading model | reads the words in pictures | "hemera's choice" (the default: no model sent; the card says which that is, `/v1/ocr`'s `default_model`) or one of hemera's `ocr` models by name |
 | *Dictation*: Languages spoken | as SpatiPal stepped them: English and Indonesian mixed, English, Indonesian, any | each press the next |
 | Your own words | the word list | a page: each word (A twice forgets it, a card having no question to ask), and "Add a word", typed |
@@ -647,6 +648,69 @@ taking up a change made to `ai.json` from outside within a second, and having he
 everyday model. The Beam Pro's library and SpatiPal type-check for Android. Not checked: the
 glasses; the Deck, the Beam Pro and the Mac themselves (the Mac not built: the owner decides when);
 two paired machines synchronising `ai.json`.
+
+### Thinking effort per role (2026-12-15)
+
+The owner, 2026-12-15: "hemera is updated with report available thinking effort for each models.
+the AI model selection for AI should able to change the effort too... I have qwen4, I want to use
+it for all case... but different thinking effort".
+
+hemera's list says of each text model that thinks what a request may set (`hemera.thinking`:
+`efforts`, the words `reasoning_effort` takes, in the model's order; `switch`, whether
+`chat_template_kwargs.enable_thinking` turns it on and off; `default`), and refuses an effort a
+model does not take. So:
+
+- **Three settings** in `ai.json`'s `models`: `everyday_effort`, `larger_effort`,
+  `cleanup_effort`. "" (what an older file has) is the role's own way, as it always was: the
+  everyday model and the clean-up not thinking, the larger model thinking at its model's default.
+  Else one of the model's efforts, or "off"/"on" for a model with only the switch. An older build
+  keeps them as they are (`kept`). Reading and transcription have none.
+- **One place builds what is sent** (`spatiand_voice::hemera::thinking_fields`,
+  `Hemera::with_thinking`), and every chat request of the workspace goes through it: an effort
+  the model takes is sent as `reasoning_effort` (its "off" too); "off"/"on" by the switch where it
+  has one; anything else -- "", or a word its model does not take (the model changed since, a pal
+  names its own) -- is the role's own way: the switch where there is one, else for a role that does
+  not think the model's own "off" or "none"; a model that does not think gets no field at all.
+  **Nothing hemera would refuse is sent.** What each model takes is learnt from `/v1/models` the
+  first time a request needs it, kept for the process (each hemera by its address), and looked at
+  again only when a request needs it and it is ten minutes old (half a minute when the list could
+  not be had, or did not name the model) -- never by a timer. The card's own listing refreshes it.
+  With no list to be had, requests are as they were before: the switch at the role's way.
+- **The quick asks stay not thinking**, whatever the settings: which model answers (the decision,
+  `wants_larger`), translation and the language question (`hemera::translate`, Live Text), and any
+  `Hemera::complete`. They go through the same function as a role that does not think at "off": a
+  model with efforts gets its "off" (qwen4) or "none" (inkling), one with the switch the switch.
+- **The assistant** asks its everyday model at `everyday_effort` and the larger at
+  `larger_effort`; a SpatiPal pal that names its own models uses the settings' efforts through the
+  same check. The same model for both (the owner's qwen4 for everything) is still handed over to:
+  the small model's decision is asked as before (it used to be skipped when the names were equal),
+  and the request handed over is that model at the larger's effort, with the larger's system
+  message. The warm-up reads each with its own thinking fields and does not read the same model
+  twice. An everyday model set to think is given the larger's room for words (4096 tokens, as its
+  thoughts count among them); the clean-up set to think gets 4096 and 30 s instead of 160 and 4 s.
+- **The card**: under each of the three, "Everyday model's thinking" and the like, shown only when
+  hemera says its model thinks (or, while hemera has not answered, when one is set). Its page lists
+  Default, then the model's words as hemera orders them (xhigh shown as "Extra high"), or Default,
+  Off, On for a switch-only model; the paragraph says what Default is for that role ("it answers
+  without thinking", or "it thinks as its model does when nothing is said (high)"). A model changed
+  to one that does not take its role's effort puts that effort back to Default.
+
+Checked on deepmagpie 2026-12-15: unit tests for every shape hemera gave (qwen4's efforts and
+switch, a switch-only model, gemma4's off-by-default switch, inkling's efforts without a switch,
+Qwen3.8's efforts without "off") and the fallbacks; a stand-in hemera seeing each kind of request
+carry the right fields, its list asked once; old `ai.json` read and the new keys round-tripped and
+kept by an older build's shape; the card's rows and pages. Against the real hemera with a scratch
+`ai.json` (qwen4:magnitude for all three, already loaded; ornith-1.5:9b as the switch-only model,
+already loaded; nothing started or stopped), "What is 17 + 25?": the everyday role at Off
+answered "42" with no thinking; at Low with 2 characters of it, at High with 81; a word qwen4 does
+not take ("medium") fell back to not thinking, no error; the larger role at Default thought (81);
+the clean-up at Off answered in 0.3 s; ornith-1.5:9b at Off did not think, at On thought (132), and
+at "xhigh" (not its word) fell back to not thinking. Low against High on "Is 221 prime?": 25 and 42
+characters of thinking. The card in the snapshot room against the real list: qwen4 for all three,
+and ornith / inkling / an embedding model (no thinking row) -- pictures looked at, not kept. A whole
+SpatiPal turn with one model for both, against a stand-in hemera: the decision asked at "off", the
+everyday answer at "off", handed over, and the larger's request the same model at "xhigh" with
+4096 tokens. Not checked: the glasses; a SpatiPal turn against the real hemera.
 
 ### Live Text: the text in pictures, read by hemera (2026-11-19)
 

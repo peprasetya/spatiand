@@ -463,13 +463,19 @@ fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn
         if stopped() {
             break;
         }
+        // How hard it thinks is the settings' for each role (`everyday_effort`, `larger_effort`),
+        // as the model takes it: the same model for both is the larger one at its own effort.
+        let effort = if large { models.larger_effort.clone() } else { models.everyday_effort.clone() };
+        // Thinking, its thoughts count among its words: room for them, or no answer is left.
+        let thinks = large || spatiand_voice::hemera::thinks(&hemera.thinking_fields(&model, &effort, false));
         let ask = Ask {
             model: model.clone(),
             messages: messages.clone(),
             tools: tools::all(!large, turn.appearance.as_ref()),
-            max_tokens: if large { 4096 } else { 700 },
+            max_tokens: if thinks { 4096 } else { 700 },
             temperature: if large { 0.6 } else { 0.4 },
             thinking: large,
+            effort,
         };
         let mut speaking = String::new();
         let mut in_code = false;
@@ -689,6 +695,9 @@ fn system(s: &Settings, larger: bool) -> String {
 /// A request that begins as every one of a model's does, for it to read before it is needed
 /// (`crate::warm`): its tools and its system message, and a word from no one. The larger
 /// model's when `larger`.
+///
+/// Its thinking fields are put on as it is sent (`crate::warm`), as its requests' are, at the
+/// role's effort ([`prime_effort`]): a template may write the system message differently for it.
 pub fn prime(s: &Settings, ai: &AiSettings, larger: bool, appearance: Option<&Value>) -> Value {
     json!({
         "model": if larger { &ai.models.larger } else { &ai.models.everyday },
@@ -700,9 +709,12 @@ pub fn prime(s: &Settings, ai: &AiSettings, larger: bool, appearance: Option<&Va
         "max_tokens": 1,
         "temperature": 0,
         "stream": false,
-        // As its requests ask: a template may write the system message differently for it.
-        "chat_template_kwargs": {"enable_thinking": larger},
     })
+}
+
+/// The effort a request to the everyday model, or the larger one, is asked at: the settings'.
+pub fn prime_effort(ai: &AiSettings, larger: bool) -> String {
+    if larger { ai.models.larger_effort.clone() } else { ai.models.everyday_effort.clone() }
 }
 
 /// The room as it is now, for the wearer's message: the time, the window the wearer is looking
@@ -1053,6 +1065,7 @@ mod tests {
                 max_tokens: 300,
                 temperature: 0.2,
                 thinking: false,
+                effort: String::new(),
             };
             // A change of clothes is the quick model's: handed to the larger one, it waited for
             // the 27B to load (the snapshot room, 2026-11-19).
@@ -1114,7 +1127,7 @@ mod tests {
                 let mut messages = vec![json!({"role": "system", "content": system(&s, false)})];
                 messages.extend(conversation(&history));
                 messages.push(json!({"role": "user", "content": format!("[It is 21:40.]\n{}\n{now}", pack.note())}));
-                let ask = Ask { model: ai.models.everyday.clone(), messages, tools: tools.clone(), max_tokens: 300, temperature: 0.4, thinking: false };
+                let ask = Ask { model: ai.models.everyday.clone(), messages, tools: tools.clone(), max_tokens: 300, temperature: 0.4, thinking: false, effort: String::new() };
                 let answer = converse(&hemera, &ask, |_| true).expect("hemera answers");
                 eprintln!("{now:42} {:?} {:?}", answer.calls.iter().map(|c| format!("{}({})", c.name, c.arguments)).collect::<Vec<_>>(), answer.text);
                 if answer.text.contains("Done in the room") {
@@ -1213,7 +1226,7 @@ mod tests {
                 ]});
                 let (note, _) = room_note(&windows, &json!({"looking_at": {"window": 3}}));
                 messages.push(json!({"role": "user", "content": format!("{note}\n{}\n{asked}", pack.note())}));
-                let ask = Ask { model: ai.models.everyday.clone(), messages, tools: tools.clone(), max_tokens: 300, temperature: 0.4, thinking: false };
+                let ask = Ask { model: ai.models.everyday.clone(), messages, tools: tools.clone(), max_tokens: 300, temperature: 0.4, thinking: false, effort: String::new() };
                 let answer = converse(&hemera, &ask, |_| true).expect("hemera answers");
                 let body = answer.calls.iter().any(|c| ACTING_TOOLS.contains(&c.name.as_str()));
                 eprintln!("{asked:?} (after {last:?}): decided {}, the small model's calls {:?}, said {:?}", if went { "larger" } else { "quick" }, answer.calls.iter().map(|c| &c.name).collect::<Vec<_>>(), answer.text);
@@ -1268,7 +1281,7 @@ mod tests {
             // As SpatiPal asks: a call refused is answered with why, and the model tries again
             // in the next round (a small model writes its call as text at times, held to no list).
             for round in 0..2 {
-                let ask = Ask { model: model.clone(), messages: messages.clone(), tools: tools.clone(), max_tokens: 600, temperature: 0.2, thinking: false };
+                let ask = Ask { model: model.clone(), messages: messages.clone(), tools: tools.clone(), max_tokens: 600, temperature: 0.2, thinking: false, effort: String::new() };
                 let started = std::time::Instant::now();
                 let answer = converse(&hemera, &ask, |_| true).expect("hemera answers");
                 let calls: Vec<String> = answer.calls.iter().map(|c| format!("{}({})", c.name, c.arguments)).collect();
@@ -1349,6 +1362,7 @@ mod tests {
                 max_tokens: 400,
                 temperature: 0.2,
                 thinking: false,
+                effort: String::new(),
             };
             let started = std::time::Instant::now();
             let answer = converse(&hemera, &ask, |_| true).expect("hemera answers");
@@ -1693,7 +1707,10 @@ mod tests {
 /// the small one starts answering. `None` when there is no larger model to hand to.
 fn decide(hemera: &Hemera, turn: &Turn) -> Option<Receiver<bool>> {
     let models = &turn.ai.models;
-    if models.larger.is_empty() || models.larger == models.everyday {
+    // The same model for both is still handed to: the larger one is then that model thinking
+    // at its own effort (the owner, 2026-12-15: "I have qwen4, I want to use it for all case...
+    // but different thinking effort").
+    if models.larger.is_empty() {
         return None;
     }
     let last = turn.history.iter().rev().find(|said| said.role == "assistant").map(|said| said.text.chars().take(300).collect::<String>()).unwrap_or_default();
@@ -2094,6 +2111,82 @@ pub(crate) mod turns {
         assert!(done.lock().unwrap().is_empty());
     }
 
+    /// The owner's case (2026-12-15): one model for both, at two efforts. The decision is asked
+    /// (it was not, with the two names alike), not thinking; the everyday answer at its effort; the
+    /// larger's, handed over, the same model at the larger's.
+    #[test]
+    fn one_model_for_both_is_handed_over_at_the_larger_s_effort() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let kept = seen.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let seen = kept.clone();
+                std::thread::spawn(move || {
+                    let mut stream = stream;
+                    let mut request = Vec::new();
+                    let mut buffer = [0u8; 65536];
+                    let (head, body) = loop {
+                        let Ok(n) = stream.read(&mut buffer) else { return };
+                        if n == 0 {
+                            return;
+                        }
+                        request.extend_from_slice(&buffer[..n]);
+                        let text = String::from_utf8_lossy(&request).to_string();
+                        if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                            let length = head.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0);
+                            if body.len() >= length {
+                                break (head.to_string(), body.to_string());
+                            }
+                        }
+                    };
+                    let reply = |stream: &mut std::net::TcpStream, kind: &str, body: &str| {
+                        let _ = stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+                    };
+                    if head.starts_with("GET /v1/models") {
+                        let models = json!({"data": [{"id": "qwen4", "hemera": {"kind": "text", "thinking": {"on": true, "efforts": ["xhigh", "high", "low", "off"], "default": "high", "switch": true}}}]});
+                        return reply(&mut stream, "application/json", &models.to_string());
+                    }
+                    seen.lock().unwrap().push(body.clone());
+                    let asked: Value = serde_json::from_str(&body).unwrap_or_default();
+                    if asked["stream"] != true {
+                        // The decision: the larger model's.
+                        return reply(&mut stream, "application/json", &json!({"choices": [{"message": {"content": "larger"}}]}).to_string());
+                    }
+                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n");
+                    let pieces: Vec<&str> = if asked["reasoning_effort"] == "off" { vec!["Let", " me", " see", "..."] } else { vec!["Thought it through."] };
+                    for piece in pieces {
+                        std::thread::sleep(Duration::from_millis(150));
+                        if stream.write_all(format!("data: {}\n\n", json!({"choices": [{"delta": {"content": piece}}]})).as_bytes()).is_err() {
+                            return;
+                        }
+                    }
+                    let _ = stream.write_all(b"data: [DONE]\n\n");
+                });
+            }
+        });
+        let mut t = turn("write me a script that backs up my photos", &server);
+        t.ai.models.everyday = "qwen4".into();
+        t.ai.models.larger = "qwen4".into();
+        t.ai.models.everyday_effort = "off".into();
+        t.ai.models.larger_effort = "xhigh".into();
+        let (tell, told) = channel();
+        let brain = Brain::start(no_room(), Voice::silent(), tell);
+        brain.ask(t).unwrap();
+        let (_, answer) = until_done(&told);
+        assert_eq!(answer, "Thought it through.");
+        let seen: Vec<Value> = seen.lock().unwrap().iter().map(|b| serde_json::from_str(b).unwrap()).collect();
+        let decision = seen.iter().find(|r| r["stream"] != true).expect("the decision was asked");
+        assert_eq!(decision["reasoning_effort"], "off");
+        let streamed: Vec<&Value> = seen.iter().filter(|r| r["stream"] == true).collect();
+        assert_eq!(streamed.first().unwrap()["reasoning_effort"], "off");
+        let larger = streamed.last().unwrap();
+        assert_eq!((larger["model"].as_str(), larger["reasoning_effort"].as_str()), (Some("qwen4"), Some("xhigh")));
+        assert!(larger["chat_template_kwargs"].get("enable_thinking").is_none());
+        assert_eq!(larger["max_tokens"], 4096);
+    }
+
     #[test]
     fn a_stopped_turn_hangs_up_on_its_server_at_once() {
         // The head of an answer, and then not a word; it says when the other end hangs up.
@@ -2106,7 +2199,12 @@ pub(crate) mod turns {
                 std::thread::spawn(move || {
                     let mut stream = stream;
                     let mut buffer = [0u8; 65536];
-                    let _ = stream.read(&mut buffer);
+                    let n = stream.read(&mut buffer).unwrap_or(0);
+                    // hemera's list of models (what each takes of thinking): none here.
+                    if buffer[..n].starts_with(b"GET ") {
+                        let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        return;
+                    }
                     let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n");
                     let _ = stream.flush();
                     // The rest of the request, if any, and then nothing until it goes.
