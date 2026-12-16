@@ -39,6 +39,12 @@ prevented. Checked across the real Mac, deepmagpie and Deck: a device paired on 
 **Since this review:** a device paired with a Mac as a host may ask its SpatiKey with no second pairing (one pairing now
 guards more, which makes 1, 4 and 6 weigh more). Forgetting such a device is still the host's forget-all.
 
+**10, 2026-12-16:** the control stream now allows 33 MiB (`spatiand_stream::link::MAX_CONTROL`), and sync 16 MiB, for a
+pal's figure (the owner: "do B, raise the sync limit"); a file no longer ends the stream. It still travels in order with
+everything else said on it, so a large one holds the input behind it while it is sent -- a second or two on Wi-Fi, when a
+figure changes. Files on a stream of their own would end that; not done. Sync hashes a file again only when its size or
+time changes, so the larger files cost the scan every three seconds nothing more.
+
 **6 fixed on 2026-12-04:** the host's pairing had already left compared digits for a code shown at the host and typed on
 the device (`crate::pairing`); SpatiKey's pairing now commits to a random number of each end's before the digits are
 made, and the Mac lets a device in only once its owner and the device have both said yes (docs/spatikey.md, "Pairing").

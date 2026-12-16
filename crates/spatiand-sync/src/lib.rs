@@ -25,8 +25,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use spatiand_stream::{ConfigFile, ConfigSync};
 
-/// Larger than this is not a setting, and is not sent.
-const LARGEST: u64 = 4 << 20;
+/// Larger than this is not a setting, and is not sent. A pal's figure is one of the settings
+/// (`assistant/pals/<pal>/figure.glb`), and at 4 MiB a figure had to be made coarse to travel
+/// (the owner, 2026-12-16: "do B, raise the sync limit"). 16 MiB is as far as it goes as it is:
+/// a file is one message, under [`spatiand_stream::link::MAX_CONTROL`] (33 MiB), and the Mac's
+/// host passes it on as base64 in JSON, a third larger. It travels down the control stream,
+/// in order with everything else said there, so a large one holds what comes after it for as
+/// long as it takes to send -- a second or two on Wi-Fi, when a figure changes.
+const LARGEST: u64 = 16 << 20;
 
 /// A scan that finds this share of what was here gone, of at least [`MANY_GONE`] files, is taken
 /// for something wrong here (a folder not mounted, a restored backup) and not as deletions.
@@ -75,6 +81,10 @@ pub struct Sync {
     state: State,
     /// The manifest last said to the other end, to say it again only when it changes.
     said: Option<Vec<ConfigFile>>,
+    /// What each file was found to hold, by its size and when it last changed: a file is read
+    /// and hashed again only when either differs. The folder is looked at every few seconds, and
+    /// with figures in it that was tens of megabytes read and hashed each time.
+    hashes: BTreeMap<String, (u64, u64, u64)>,
 }
 
 fn now_ms() -> u64 {
@@ -113,7 +123,7 @@ impl Sync {
         let state_path = local.join("sync-state.json");
         let state = std::fs::read_to_string(&state_path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         let bin = local.join("sync-bin");
-        Sync { shared, bin, state_path, state, said: None }
+        Sync { shared, bin, state_path, state, said: None, hashes: BTreeMap::new() }
     }
 
     /// The usual folders.
@@ -133,7 +143,7 @@ impl Sync {
 
     /// Every file here now, with its time and hash; and what could not be looked at, or is too
     /// large to send, which is not the same as gone. A folder that could not be read is all of it.
-    fn scan(&self) -> (BTreeMap<String, (u64, u64)>, Vec<String>) {
+    fn scan(&mut self) -> (BTreeMap<String, (u64, u64)>, Vec<String>) {
         let mut found = BTreeMap::new();
         let mut unsure = Vec::new();
         let mut stack = vec![PathBuf::new()];
@@ -161,9 +171,18 @@ impl Sync {
                     stack.push(rel_path);
                 } else if meta.is_file() && meta.len() <= LARGEST {
                     let modified = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0);
+                    let key = text(&rel_path);
+                    if let Some(&(len, at, h)) = self.hashes.get(&key) {
+                        if len == meta.len() && at == modified {
+                            found.insert(key, (modified, h));
+                            continue;
+                        }
+                    }
                     match std::fs::read(self.shared.join(&rel_path)) {
                         Ok(bytes) => {
-                            found.insert(text(&rel_path), (modified, hash(&bytes)));
+                            let h = hash(&bytes);
+                            self.hashes.insert(key.clone(), (bytes.len() as u64, modified, h));
+                            found.insert(key, (modified, h));
                         }
                         Err(_) => unsure.push(text(&rel_path)),
                     }
@@ -172,6 +191,7 @@ impl Sync {
                 }
             }
         }
+        self.hashes.retain(|path, _| found.contains_key(path));
         (found, unsure)
     }
 
@@ -325,6 +345,8 @@ impl Sync {
                         match written {
                             Ok(()) => {
                                 log::info!("settings: took {path} from the other end");
+                                // Known by what it holds already: not read again to be hashed.
+                                self.hashes.insert(path.clone(), (bytes.len() as u64, modified_ms, hash(&bytes)));
                                 self.state.deleted.remove(&path);
                                 self.state.known.insert(path);
                                 self.save_state();
@@ -451,6 +473,30 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("spatiand-sync-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         (Sync::open(dir.join("apps"), dir.join("local")), dir)
+    }
+
+    #[test]
+    fn a_figure_travels_and_a_changed_file_is_seen() {
+        // A pal's figure of several megabytes is a setting like any other.
+        let (mut a, dir_a) = end("figure-a");
+        let (mut b, dir_b) = end("figure-b");
+        let figure: Vec<u8> = (0..10u32 << 20).map(|i| (i % 251) as u8).collect();
+        std::fs::create_dir_all(dir_a.join("apps/assistant/pals/her")).unwrap();
+        std::fs::write(dir_a.join("apps/assistant/pals/her/figure.glb"), &figure).unwrap();
+        converse(&mut a, &mut b);
+        assert_eq!(std::fs::read(dir_b.join("apps/assistant/pals/her/figure.glb")).unwrap(), figure);
+        // Looked at again with nothing changed, it is the same; changed, it is seen as changed --
+        // its hash remembered by its size and time, not taken for the old one.
+        let before = a.manifest();
+        assert_eq!(a.manifest(), before);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(dir_a.join("apps/assistant/pals/her/figure.glb"), b"smaller now").unwrap();
+        let after = a.manifest();
+        let was = before.iter().find(|f| f.path.ends_with("figure.glb")).unwrap();
+        let now = after.iter().find(|f| f.path.ends_with("figure.glb")).unwrap();
+        assert_ne!(was.hash, now.hash);
+        converse(&mut a, &mut b);
+        assert_eq!(std::fs::read(dir_b.join("apps/assistant/pals/her/figure.glb")).unwrap(), b"smaller now");
     }
 
     #[test]
