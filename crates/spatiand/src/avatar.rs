@@ -46,6 +46,10 @@ pub mod place;
 /// (`size`) gets a larger one, up to [`PICTURE_MOST`].
 const PICTURE: i32 = 512;
 const PICTURE_MOST: i32 = 1024;
+/// How much finer than the screen it is drawn, and the largest picture that asks for: four
+/// samples a pixel at 1536 is some 56 MB, enough for the Beam Pro.
+const FINER: f32 = 1.5;
+const PICTURE_FINEST: i32 = 1536;
 /// How long a figure's animation takes to blend into the next one, seconds.
 const FADE_S: f32 = 0.3;
 /// A wearer's figure's height, metres at size 1 (as tall as the robot's body and head), and
@@ -141,6 +145,9 @@ uniform vec4 u_base;
 uniform float u_cutoff;
 uniform vec3 u_light;
 uniform vec3 u_eye;
+// What the part is, by its material's name: 0 cloth and the rest, 1 skin, 2 hair, 3 eyes,
+// 4 brows and lashes.
+uniform float u_kind;
 out vec4 f_color;
 void main() {
     vec4 base = texture(u_tex, v_uv) * u_base * v_color;
@@ -159,9 +166,48 @@ void main() {
     if (dot(n, v) < 0.0) {
         n = -n;
     }
-    float diffuse = max(dot(n, normalize(u_light)), 0.0);
+    // The key light from in front of whoever looks, a little above and to one side, as a
+    // portrait is lit: the figure turns to face the wearer, so it is lit the same wherever it
+    // stands (the room's light, from one side of the room, left its face in shade).
+    vec3 up = vec3(0.0, 0.0, 1.0);
+    vec3 side = normalize(cross(up, v) + vec3(1e-4, 0.0, 0.0));
+    vec3 l = normalize(v + up * 0.55 + side * 0.35);
+    float ndl = dot(n, l);
+    bool skin = u_kind > 0.5 && u_kind < 1.5;
+    bool hair = u_kind > 1.5 && u_kind < 2.5;
+    bool eyes = u_kind > 2.5 && u_kind < 3.5;
+    // Light from the sky above and, less, from the floor below, rather than one grey; and the
+    // key light. Skin lets light through: its light wraps past where the surface turns from it,
+    // warmer there, as light that went into the skin comes out red (2026-12-16, of a pal: "why
+    // I feel the model still look ugly... Can it be more realistic?").
+    vec3 ambient = mix(vec3(0.30, 0.29, 0.30), vec3(0.44, 0.45, 0.48), n.z * 0.5 + 0.5);
+    vec3 key = vec3(0.62, 0.60, 0.57);
+    vec3 c;
+    if (skin) {
+        float wrap = clamp((ndl + 0.5) / 1.5, 0.0, 1.0);
+        float through = clamp(wrap - max(ndl, 0.0), 0.0, 1.0);
+        c = base.rgb * (ambient + key * 0.88 * wrap + vec3(0.28, 0.09, 0.05) * through);
+    } else {
+        c = base.rgb * (ambient + key * max(ndl, 0.0));
+    }
+    // Shine from the key light: soft on skin, a bright point in the
+    // eyes (what makes eyes look alive), a band across hair along its strands, faint on cloth.
+    vec3 h = normalize(l + v);
+    float nh = max(dot(n, h), 0.0);
+    if (skin) {
+        c += vec3(1.0, 0.95, 0.92) * pow(nh, 30.0) * 0.07;
+    } else if (eyes) {
+        c += vec3(1.0) * pow(nh, 350.0) * 1.2;
+    } else if (hair) {
+        vec3 along = normalize(vec3(0.0, 0.0, 1.0) - n * n.z + vec3(1e-4));
+        float th = dot(along, h);
+        float s = sqrt(max(1.0 - th * th, 0.0));
+        c += vec3(0.85, 0.82, 0.78) * pow(s, 90.0) * 0.20 + base.rgb * pow(s, 18.0) * 0.35;
+    } else if (u_kind < 0.5) {
+        c += vec3(1.0) * pow(nh, 16.0) * 0.03;
+    }
     float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0);
-    vec3 c = base.rgb * (0.66 + 0.34 * diffuse) + rim * 0.12 * vec3(0.55, 0.85, 1.0);
+    c += rim * (skin ? 0.07 : 0.12) * vec3(0.55, 0.85, 1.0);
     f_color = vec4(c, cover);
 }
 "#;
@@ -408,7 +454,7 @@ impl Avatar {
         let at = |p: u32, s: &str| gl.GetUniformLocation(p, std::ffi::CString::new(s).unwrap().as_ptr());
         let loc = ["u_mvp", "u_model", "u_normal", "u_color", "u_emissive", "u_light", "u_eye", "u_gloss"].map(|n| at(program, n));
         let model_program = crate::gl::link(gl, MODEL_VERT, MODEL_FRAG)?;
-        let model_loc = ["u_mvp", "u_model", "u_normal", "u_tex", "u_base", "u_cutoff", "u_light", "u_eye", "u_unused"].map(|n| at(model_program, n));
+        let model_loc = ["u_mvp", "u_model", "u_normal", "u_tex", "u_base", "u_cutoff", "u_light", "u_eye", "u_kind"].map(|n| at(model_program, n));
         let white = crate::gl::white_texture(gl);
         let lay_program = crate::gl::link(gl, LAY_VERT, LAY_FRAG)?;
         let lay_loc = ["u_mvp", "u_tex", "u_alpha"].map(|n| at(lay_program, n));
@@ -644,23 +690,33 @@ impl Avatar {
             }
             _ => None,
         };
-        // Drawn finer when it is larger in the view: as many pixels to a degree of it. Beside a
-        // window it is larger, and as much further away.
+        // The room's target, to put back.
+        let mut previous_fbo = 0;
+        gl.GetIntegerv(ffi::FRAMEBUFFER_BINDING, &mut previous_fbo);
+        let mut viewport = [0i32; 4];
+        gl.GetIntegerv(ffi::VIEWPORT, viewport.as_mut_ptr());
+
+        // Drawn finer than it is shown, by half again: its picture as many pixels as the screen
+        // gives it was a little coarser than the screen, and blurred her face (2026-12-16, "Can
+        // it be more realistic?"). By how much of the view it takes, and at the least as before
+        // for how large it is: beside a window it is larger, and as much further away.
         let seen = k as f64 * DISTANCE_M / at.length().max(0.3);
-        let px = if seen <= 1.25 {
+        let by_size = if seen <= 1.25 {
             PICTURE
         } else if seen <= 1.75 {
             PICTURE * 3 / 2
         } else {
             PICTURE_MOST
         };
+        let middle = (at + DVec3::new(0.0, 0.0, middle_m)).as_vec3();
+        let shown = eyes
+            .iter()
+            .take(2)
+            .filter_map(|eye| crop_of(&eye.view_projection(), middle, reach_m))
+            .map(|r| (r[3] - r[2]) * 0.5 * viewport[3].max(1) as f32)
+            .fold(0.0f32, f32::max);
+        let px = by_size.max(((shown * FINER / 128.0).ceil() as i32 * 128).min(PICTURE_FINEST));
         self.size_pictures(gl, px);
-
-        // The room's target, to put back.
-        let mut previous_fbo = 0;
-        gl.GetIntegerv(ffi::FRAMEBUFFER_BINDING, &mut previous_fbo);
-        let mut viewport = [0i32; 4];
-        gl.GetIntegerv(ffi::VIEWPORT, viewport.as_mut_ptr());
 
         gl.BindFramebuffer(ffi::FRAMEBUFFER, self.fbo);
         gl.FramebufferRenderbuffer(ffi::FRAMEBUFFER, ffi::DEPTH_ATTACHMENT, ffi::RENDERBUFFER, self.depth);
@@ -674,7 +730,6 @@ impl Avatar {
         let light = Vec3::new(0.55, 0.6, 0.58).normalize();
         gl.Uniform3f(self.loc[5], light.x, light.y, light.z);
         // Upright in the room, as it is drawn.
-        let middle = (at + DVec3::new(0.0, 0.0, middle_m)).as_vec3();
         for (index, eye) in eyes.iter().enumerate().take(2) {
             let slot = match eye.side {
                 EyeSide::Left => 0,
@@ -944,6 +999,7 @@ impl Avatar {
             gl.BindTexture(ffi::TEXTURE_2D, texture);
             gl.Uniform4f(self.model_loc[4], color[0], color[1], color[2], color[3]);
             gl.Uniform1f(self.model_loc[5], material.map_or(0.0, |m| m.cutoff).max(0.02));
+            gl.Uniform1f(self.model_loc[8], material.map_or(0.0, |m| kind_of(&m.name)));
             gl.BindVertexArray(part.vao);
             gl.DrawElements(ffi::TRIANGLES, part.count, ffi::UNSIGNED_INT, std::ptr::null());
         }
@@ -1282,6 +1338,20 @@ unsafe fn quad(gl: &ffi::Gles2) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parts_are_lit_by_what_they_are() {
+        // MakeHuman's names and VRoid's alike.
+        assert_eq!(kind_of("skin"), 1.0);
+        assert_eq!(kind_of("N00_000_00_Body_00_SKIN"), 1.0);
+        assert_eq!(kind_of("hair.001"), 2.0);
+        assert_eq!(kind_of("eyes"), 3.0);
+        assert_eq!(kind_of("N00_000_00_EyeIris_00_EYE"), 3.0);
+        assert_eq!(kind_of("lashes"), 4.0);
+        assert_eq!(kind_of("brows"), 4.0);
+        assert_eq!(kind_of("N00_000_00_FaceEyelash_00_FACE"), 4.0);
+        assert_eq!(kind_of("tshirt"), 0.0);
+    }
 
     #[test]
     fn the_crop_fills_the_picture() {
@@ -1765,5 +1835,24 @@ mod model_tests {
         assert_eq!(colour_of(&json!("#ff0000")), Some([1.0, 0.0, 0.0, 1.0]));
         assert_eq!(colour_of(&json!("red")), None);
         assert_eq!(colour_of(&json!([2.0, -1.0, 0.0, 0.5])), Some([1.0, 0.0, 0.0, 0.5]));
+    }
+}
+
+
+/// What a part is, by its material's name, for how it is lit: 1 skin, 2 hair, 3 eyes, 4 brows and
+/// lashes, 0 anything else. MakeHuman's (skin, hair, eyes, brows, lashes) and VRoid's (..._SKIN,
+/// ..._HAIR, ...EyeIris..., ...FaceEyelash...) names alike.
+fn kind_of(name: &str) -> f32 {
+    let n = name.to_lowercase();
+    if n.contains("lash") || n.contains("brow") || n.contains("eyeline") {
+        4.0
+    } else if n.contains("eye") || n.contains("iris") || n.contains("cornea") {
+        3.0
+    } else if n.contains("hair") {
+        2.0
+    } else if n.contains("skin") || n.contains("body") || n.contains("face") {
+        1.0
+    } else {
+        0.0
     }
 }

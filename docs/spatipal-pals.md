@@ -740,3 +740,30 @@ through the same calls the backends make, not through a backend's own input); a 
 - In the snapshot room (`view:` pictures a twelfth of a second apart, a client running): a doll
   with five chains of two bones in a bob, dancing, from behind -- the bob's ends swing out and back
   with her turns, nothing torn. Not checked: in the glasses.
+
+## How a figure is lit (2026-12-16)
+
+The owner, of a pal: "why I feel the model still look ugly... is it cause low poly? Can it be more
+realistic?" Drawn small, what a face shows is its light more than its triangles, and every part had
+been lit alike: flat colour with a little shade from one light on one side of the room. Now, the
+same on every platform:
+
+- Each part is lit as what it is, known by its material's name (`kind_of`: MakeHuman's `skin`,
+  `hair`, `eyes`, `brows`, `lashes`, and VRoid's `..._SKIN`, `..._HAIR`, `...EyeIris...`,
+  `...FaceEyelash...`): skin with light wrapping past where it turns away, warmer there, and a soft
+  sheen; eyes with a bright point of light; hair with a sheen along its strands; cloth with a
+  faint one.
+- The key light is in front of whoever looks, a little above and to one side, as a portrait is lit
+  -- the figure turns to face the wearer -- with light from the sky above and, less, the floor
+  below, instead of one grey.
+- Its picture is drawn half again finer than the view shows it (at most 1536 pixels square, some
+  56 MB with four samples a pixel): as many pixels as the screen gave it had been a little coarser
+  than the screen, and blurred the face.
+
+### What was checked
+
+- `cargo test -p spatiand --bin spatiand avatar`: parts are named for their light as above.
+- In the snapshot room, two of the owner's pals side by side, before and after each step:
+  hair with a sheen, the shirt showing the body under it, faces lit from the front and sharper.
+  Not checked: in the glasses, and how much more the Beam Pro's GPU works for it.
+
