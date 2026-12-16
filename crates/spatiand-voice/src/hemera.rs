@@ -186,6 +186,56 @@ fn listed() -> &'static Mutex<std::collections::HashMap<String, Listed>> {
     LISTED.get_or_init(Default::default)
 }
 
+/// What Whisper wrote, and how far it believed it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Heard {
+    pub text: String,
+    /// Its belief in its words, 0 to 1, on average; 1 when it said nothing of them.
+    pub sure: f32,
+    /// Each word as it wrote it (a space before it), with its belief in it: in the piece of
+    /// it it believed least.
+    pub words: Vec<(String, f32)>,
+}
+
+impl Heard {
+    /// Text alone, as from somewhere that says nothing of its words.
+    pub fn text(text: &str) -> Heard {
+        Heard { text: text.to_string(), sure: 1.0, words: Vec::new() }
+    }
+
+    /// From hemera's `verbose_json`.
+    pub fn of(reply: &Value) -> Heard {
+        let text = reply.get("text").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+        // What it calls words are its tokens -- " Spot", "ty", "pal" for "Spottypal" -- each
+        // with its own belief: one that begins with a space begins a word.
+        let tokens: Vec<(String, f32)> = reply
+            .get("segments")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .flat_map(|segment| segment.get("words").and_then(Value::as_array).into_iter().flatten())
+            .filter_map(|word| Some((word.get("word")?.as_str()?.to_string(), word.get("probability")?.as_f64()? as f32)))
+            .filter(|(word, _)| word.chars().any(char::is_alphanumeric))
+            .collect();
+        // Told nothing of its words, it is taken at its word. (Over its tokens, as it always
+        // was: what is noise is judged by this, `spatipal::ears::made_up`.)
+        let sure = if tokens.is_empty() { 1.0 } else { tokens.iter().map(|(_, p)| *p as f64).sum::<f64>() as f32 / tokens.len() as f32 };
+        // A word is believed as far as the piece of it believed least: a name it cannot spell
+        // is pieces it knows, some of them written with confidence.
+        let mut words: Vec<(String, f32)> = Vec::new();
+        for (token, p) in tokens {
+            match words.last_mut() {
+                Some((word, least)) if !token.starts_with(char::is_whitespace) => {
+                    word.push_str(&token);
+                    *least = least.min(p);
+                }
+                _ => words.push((token, p)),
+            }
+        }
+        Heard { text, sure, words }
+    }
+}
+
 impl Hemera {
     /// `base` is the server's address, `http://name:12434`; a trailing slash is fine. Empty (or
     /// blank): no hemera -- every request fails at once with [`NOT_SET`], and nothing is sent.
@@ -226,6 +276,13 @@ impl Hemera {
     /// As [`Hemera::transcribe`], with how sure Whisper was of its words, 0 to 1, on average: it
     /// writes words given noise too, but says of them that it barely believes them.
     pub fn transcribe_surely(&self, model: &str, pcm: &[i16], rate: u32, language: Option<&str>, prompt: &str) -> Result<(String, f32), String> {
+        let heard = self.transcribe_words(model, pcm, rate, language, prompt)?;
+        Ok((heard.text, heard.sure))
+    }
+
+    /// As [`Hemera::transcribe`], with Whisper's belief in each word it wrote: a name it could
+    /// not spell is often a word it did not believe (`words::put_right`).
+    pub fn transcribe_words(&self, model: &str, pcm: &[i16], rate: u32, language: Option<&str>, prompt: &str) -> Result<Heard, String> {
         let boundary = "spatiand-voice-a7c3f9e1";
         let mut body = Vec::with_capacity(pcm.len() * 2 + 2048);
         let mut field = |name: &str, value: &str| {
@@ -251,19 +308,7 @@ impl Hemera {
             &body,
             Duration::from_secs(30),
         )?;
-        let text = reply.get("text").and_then(Value::as_str).unwrap_or_default().trim().to_string();
-        let words: Vec<f64> = reply
-            .get("segments")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .flat_map(|segment| segment.get("words").and_then(Value::as_array).into_iter().flatten())
-            .filter(|word| word.get("word").and_then(Value::as_str).is_some_and(|w| w.chars().any(char::is_alphanumeric)))
-            .filter_map(|word| word.get("probability").and_then(Value::as_f64))
-            .collect();
-        // Told nothing of its words, it is taken at its word.
-        let sure = if words.is_empty() { 1.0 } else { words.iter().sum::<f64>() / words.len() as f64 };
-        Ok((text, sure as f32))
+        Ok(Heard::of(&reply))
     }
 
     /// A short answer from a text model, thinking off: the whole reply at once. The quick asks
@@ -770,5 +815,26 @@ mod tests {
         let (back, rate) = read_wav(&wav(&pcm, 16_000)).unwrap();
         assert_eq!(rate, 16_000);
         assert_eq!(back, pcm);
+    }
+}
+
+#[cfg(test)]
+mod heard_tests {
+    use super::*;
+
+    #[test]
+    fn whisper_s_tokens_are_made_words_believed_as_their_weakest_piece() {
+        // As hemera answered for a made voice saying "Please ask SpatiPal to open the browser."
+        let reply = json!({"text": " Please ask Spottypal to open.", "segments": [{"words": [
+            {"word": " Please", "probability": 0.68}, {"word": " ask", "probability": 0.9}, {"word": " Spot", "probability": 0.62},
+            {"word": "ty", "probability": 1.0}, {"word": "pal", "probability": 0.32}, {"word": " to", "probability": 0.99},
+            {"word": " open", "probability": 1.0}, {"word": ".", "probability": 0.83},
+        ]}]});
+        let heard = Heard::of(&reply);
+        assert_eq!(heard.text, "Please ask Spottypal to open.");
+        let words: Vec<(&str, f32)> = heard.words.iter().map(|(w, p)| (w.as_str(), *p)).collect();
+        assert_eq!(words, vec![(" Please", 0.68), (" ask", 0.9), (" Spottypal", 0.32), (" to", 0.99), (" open", 1.0)]);
+        assert!((heard.sure - (0.68 + 0.9 + 0.62 + 1.0 + 0.32 + 0.99 + 1.0) / 7.0).abs() < 1e-5);
+        assert_eq!(Heard::of(&json!({"text": "Okay."})), Heard::text("Okay."));
     }
 }

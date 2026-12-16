@@ -9,12 +9,17 @@
 //! application through the SDK, which tells it when the file changes (`spatiand_app::ai`).
 //!
 //! With no address (a fresh install's), hemera is not asked at all: the card says it is not set.
+//!
+//! The words dictation learnt by itself are not settings: they are the glossary's
+//! (`spatiand_voice::glossary`, in the same shared folder), read for the card each time it is
+//! shown, and a wrong one forgotten there.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 
 use spatiand_ai::AiSettings;
-use spatiand_shell::ai::{AiAction, AiView, Efforts, Model, Offered};
+use spatiand_shell::ai::{AiAction, AiView, Efforts, LearntWord, Model, Offered};
+use spatiand_voice::glossary::{self, Glossary, Store};
 use spatiand_shell::Shell;
 
 /// The folder every machine shares, as the synchronisation has it.
@@ -31,8 +36,9 @@ pub struct Card {
 impl Card {
     /// The card has opened: the settings as they are kept, and hemera asked what it offers.
     pub fn open(&mut self, shell: &mut Shell) {
-        let settings = AiSettings::load(&folder());
-        shell.set_ai(view_of(&settings));
+        let folder = folder();
+        let settings = AiSettings::load(&folder);
+        shell.set_ai(view_in(&settings, &folder));
         shell.set_ai_note(None);
         self.ask(&settings.hemera, shell);
     }
@@ -75,6 +81,21 @@ impl Card {
     /// saved over a file that cannot be read.
     pub fn act(&mut self, action: AiAction, shell: &mut Shell) {
         let folder = folder();
+        // A learnt word forgotten: the glossary's, not the settings'.
+        if let Some(forgotten) = forget_learnt(&folder, &action) {
+            match forgotten {
+                Ok(()) => {
+                    log::info!("ai: a learnt word or mishearing forgotten");
+                    shell.set_ai_note(None);
+                }
+                Err(why) => {
+                    log::warn!("ai: {why}");
+                    shell.set_ai_note(Some(format!("Nothing was forgotten ({why}).")));
+                }
+            }
+            shell.set_ai(view_in(&AiSettings::load(&folder), &folder));
+            return;
+        }
         let mut settings = match AiSettings::read(&folder) {
             Ok(settings) => settings,
             Err(why) => {
@@ -89,7 +110,7 @@ impl Card {
             Ok(()) => {
                 log::info!("ai: {action:?} kept");
                 shell.set_ai_note(None);
-                shell.set_ai(view_of(&settings));
+                shell.set_ai(view_in(&settings, &folder));
                 // Another hemera has other models: asked again.
                 if settings.hemera != hemera {
                     self.ask(&settings.hemera, shell);
@@ -98,7 +119,7 @@ impl Card {
             Err(why) => {
                 log::warn!("ai: {action:?} not kept: {why}");
                 shell.set_ai_note(Some(format!("The change could not be kept ({why}).")));
-                shell.set_ai(view_of(&AiSettings::load(&folder)));
+                shell.set_ai(view_in(&AiSettings::load(&folder), &folder));
             }
         }
     }
@@ -150,7 +171,44 @@ pub fn apply(settings: &mut AiSettings, action: &AiAction, offered: &Offered) {
             settings.text_in_pictures.first_language = first.clone();
             settings.text_in_pictures.second_language = second.clone();
         }
+        // The glossary's, kept there ([`forget_learnt`]).
+        AiAction::UnlearnHeard { .. } | AiAction::ForgetLearnt(_) => {}
     }
+}
+
+/// A learnt word or one of its mishearings forgotten in the glossary in `folder` (the shared
+/// folder); `None` for an action that is the settings'.
+pub fn forget_learnt(folder: &Path, action: &AiAction) -> Option<Result<(), String>> {
+    match action {
+        AiAction::UnlearnHeard { word, heard } => Some(Store::new(folder).unlearn(word, heard)),
+        AiAction::ForgetLearnt(word) => Some(Store::new(folder).forget(word)),
+        _ => None,
+    }
+}
+
+/// The settings and the words learnt in `folder`, as the card shows them.
+fn view_in(settings: &AiSettings, folder: &Path) -> AiView {
+    let (learnt, gathered) = learnt_of(&Glossary::load(folder));
+    AiView { learnt, gathered, ..view_of(settings) }
+}
+
+/// The words dictation learnt by itself, the latest first, and how many more were only gathered.
+pub fn learnt_of(glossary: &Glossary) -> (Vec<LearntWord>, usize) {
+    let learnt = glossary
+        .learnt()
+        .into_iter()
+        .map(|t| {
+            let note = match t.uses {
+                0 if t.sources.contains(glossary::CORRECTED) => "put right".to_string(),
+                0 if t.taught_ms > 0 => "taught".to_string(),
+                0 => String::new(),
+                1 => "said once".to_string(),
+                n => format!("said {n} times"),
+            };
+            LearntWord { word: t.word.clone(), note, heard: t.heard_as.keys().cloned().collect() }
+        })
+        .collect();
+    (learnt, glossary.gathered())
 }
 
 /// The settings, as the card shows them.
@@ -166,6 +224,8 @@ pub fn view_of(s: &AiSettings) -> AiView {
         reading: s.models.reading.clone(),
         languages: s.dictation.languages.clone(),
         words: s.dictation.words.clone(),
+        learnt: Vec::new(),
+        gathered: 0,
         read_by_itself: s.text_in_pictures.read_by_itself,
         first_language: s.text_in_pictures.first_language.clone(),
         second_language: s.text_in_pictures.second_language.clone(),
@@ -291,6 +351,38 @@ mod tests {
         // The reading model has no effort.
         apply(&mut s, &AiAction::Effort(Model::Reading, "high".into()), &offered);
         assert_eq!(s.models.reading, "");
+    }
+
+    #[test]
+    fn learnt_words_are_shown_and_a_wrong_lesson_is_forgotten() {
+        // A scratch shared folder: the glossary keeps this machine's name beside it.
+        let root = std::env::temp_dir().join(format!("spatiand-ai-learnt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let shared = root.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let store = Store::new(&shared);
+        store.teach("Spatiand", Some("Passion"), glossary::TAUGHT).unwrap();
+        store.teach("SpatiQuill", None, glossary::CORRECTED).unwrap();
+        store.used(&["SpatiQuill".to_string()]).unwrap();
+        store.gathered("repo:spatiand", &["Smithay".to_string(), "Wayland".to_string()], true).unwrap();
+        let (learnt, gathered) = learnt_of(&Glossary::load(&shared));
+        assert_eq!(gathered, 2);
+        let spatiand = learnt.iter().find(|l| l.word == "Spatiand").unwrap();
+        assert_eq!((spatiand.note.as_str(), spatiand.heard.clone()), ("taught", vec!["passion".to_string()]));
+        assert_eq!(learnt.iter().find(|l| l.word == "SpatiQuill").unwrap().note, "said once");
+        // The settings are not touched by either; the glossary is.
+        let mut s = AiSettings::default();
+        let before = s.clone();
+        let unlearn = AiAction::UnlearnHeard { word: "Spatiand".into(), heard: "passion".into() };
+        apply(&mut s, &unlearn, &Offered::default());
+        assert_eq!(s, before);
+        assert_eq!(forget_learnt(&shared, &unlearn), Some(Ok(())));
+        assert_eq!(forget_learnt(&shared, &AiAction::ForgetLearnt("SpatiQuill".into())), Some(Ok(())));
+        assert_eq!(forget_learnt(&shared, &AiAction::ReadByItself(true)), None);
+        let (learnt, _) = learnt_of(&Glossary::load(&shared));
+        let words: Vec<(&str, usize)> = learnt.iter().map(|l| (l.word.as_str(), l.heard.len())).collect();
+        assert_eq!(words, [("Spatiand", 0)]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

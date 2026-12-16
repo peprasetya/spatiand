@@ -8,8 +8,9 @@
 //! (`crates/spatiand/src/ai.rs`).
 //!
 //! A list with a page under some of its rows: a model or a language is chosen from a list of its
-//! own, the wearer's words are a list to forget from and add to, and hemera's address and a new
-//! word are typed, as a computer's address is on the remote computers page.
+//! own, the wearer's words are a list to forget from and add to, the words dictation learnt by
+//! itself a list to forget from (a wrong lesson undone), and hemera's address and a new word are
+//! typed, as a computer's address is on the remote computers page.
 
 use crate::grid::Direction;
 
@@ -30,9 +31,25 @@ pub struct AiView {
     /// Dictation's languages, as Whisper names them (`en`).
     pub languages: Vec<String>,
     pub words: Vec<String>,
+    /// The names dictation has learnt by itself (`spatiand_voice::glossary`), the latest first.
+    pub learnt: Vec<LearntWord>,
+    /// How many more were only gathered, from repositories and window titles, and never said.
+    pub gathered: usize,
     pub read_by_itself: bool,
     pub first_language: String,
     pub second_language: String,
+}
+
+/// A name dictation has learnt by itself, as the card shows it: the shell knows nothing of the
+/// glossary, so the room hands it over in words.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LearntWord {
+    /// As it is spelled.
+    pub word: String,
+    /// Beside it, short: "taught", "said 3 times".
+    pub note: String,
+    /// What was written for it before, as the glossary keeps it (lower case).
+    pub heard: Vec<String>,
 }
 
 /// What hemera offers, as last asked.
@@ -175,6 +192,10 @@ pub enum AiAction {
     Languages(Vec<String>),
     AddWord(String),
     ForgetWord(String),
+    /// A mishearing of a learnt name forgotten: `heard` is no longer put right as `word`.
+    UnlearnHeard { word: String, heard: String },
+    /// A learnt name forgotten, on every machine: not gathered again, only taught again.
+    ForgetLearnt(String),
     ReadByItself(bool),
     /// The first and the second language of text in pictures: choosing for one the language the
     /// other had swaps them, so that the two are never the same.
@@ -226,6 +247,9 @@ const TEXT_NOTE: &str = "Text in the first language is translated into the secon
 /// The row that adds a word, after the words.
 pub const ADD_WORD: &str = "Add a word";
 
+/// The most rows the learnt words' page shows: the latest come first.
+const MOST_LEARNT: usize = 200;
+
 /// hemera's address, as its row shows it when there is none (a fresh install's).
 const NOT_SET: &str = "Not set";
 
@@ -245,6 +269,8 @@ pub enum Page {
     Language(Language),
     /// The wearer's own words: each one, to forget, and adding another.
     Words,
+    /// The names dictation learnt by itself, and their mishearings: each one, to forget.
+    Learnt,
     /// Typing hemera's address.
     Hemera,
     /// Typing a word to add.
@@ -261,6 +287,7 @@ enum Item {
     Effort(Model),
     Languages,
     Words,
+    Learnt,
     ReadByItself,
     Language(Language),
 }
@@ -279,11 +306,19 @@ const LIST: &[Item] = &[
     Item::Heading("Dictation"),
     Item::Languages,
     Item::Words,
+    Item::Learnt,
     Item::Heading("Text in pictures"),
     Item::ReadByItself,
     Item::Language(Language::First),
     Item::Language(Language::Second),
 ];
+
+/// A row of the learnt words' page: a mishearing, or a name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Learnt {
+    Heard { word: String, heard: String },
+    Word { word: String, note: String },
+}
 
 /// A row, as drawn.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -533,6 +568,22 @@ impl Ai {
         }
     }
 
+    fn learnt_value(&self) -> String {
+        match self.view.learnt.len() {
+            0 => "None yet".into(),
+            1 => "1 word".into(),
+            n => format!("{n} words"),
+        }
+    }
+
+    /// The learnt words' page: the mishearings first -- a wrong one is what puts right what was
+    /// said rightly -- then the names, at most [`MOST_LEARNT`] rows.
+    fn learnt_rows(&self) -> Vec<Learnt> {
+        let heard = self.view.learnt.iter().flat_map(|l| l.heard.iter().map(|h| Learnt::Heard { word: l.word.clone(), heard: h.clone() }));
+        let words = self.view.learnt.iter().map(|l| Learnt::Word { word: l.word.clone(), note: l.note.clone() });
+        heard.chain(words).take(MOST_LEARNT).collect()
+    }
+
     /// The rows of the page on show.
     pub fn rows(&self) -> Vec<AiRow> {
         match self.page {
@@ -546,6 +597,7 @@ impl Ai {
                     Item::Effort(m) => AiRow::with(m.effort_label().unwrap_or_default(), effort_name(self.effort(m))),
                     Item::Languages => AiRow::with("Languages spoken", Self::spoken(&self.view.languages)),
                     Item::Words => AiRow::with("Your own words", self.words_value()),
+                    Item::Learnt => AiRow::with("Learnt words", self.learnt_value()),
                     Item::ReadByItself => AiRow::with("Read text in pictures by itself", if self.view.read_by_itself { "On" } else { "Off" }),
                     Item::Language(l) => AiRow::with(l.label(), language_name(self.language(l))),
                 })
@@ -583,6 +635,22 @@ impl Ai {
                 rows.push(AiRow::plain(ADD_WORD));
                 rows
             }
+            Page::Learnt => self
+                .learnt_rows()
+                .into_iter()
+                .enumerate()
+                .map(|(i, row)| {
+                    let (label, value) = match row {
+                        Learnt::Heard { word, heard } => (format!("{heard} \u{2192} {word}"), None),
+                        Learnt::Word { word, note } => (word, Some(note)),
+                    };
+                    match (self.armed == Some(i), value) {
+                        (true, _) => AiRow::with(label, "A again to forget"),
+                        (false, Some(note)) if !note.is_empty() => AiRow::with(label, note),
+                        (false, _) => AiRow::plain(label),
+                    }
+                })
+                .collect(),
             // What is being typed, with a bar where the next letter goes.
             Page::Hemera | Page::NewWord => vec![AiRow::plain(format!("{}\u{2502}", self.typed))],
         }
@@ -595,6 +663,7 @@ impl Ai {
             Page::Effort(m) => m.effort_label().unwrap_or_default().into(),
             Page::Language(l) => l.label().into(),
             Page::Words => "Your own words".into(),
+            Page::Learnt => "Learnt words".into(),
             Page::Hemera => "hemera's address".into(),
             Page::NewWord => ADD_WORD.into(),
         }
@@ -604,7 +673,7 @@ impl Ai {
         match self.page {
             Page::List => "[A] Change  [B] Back",
             Page::Model(_) | Page::Effort(_) | Page::Language(_) => "[A] Choose  [B] Back",
-            Page::Words => "[A] Select  [B] Back",
+            Page::Words | Page::Learnt => "[A] Select  [B] Back",
             Page::Hemera | Page::NewWord => "[Enter] Keep  [B] Back",
         }
     }
@@ -636,6 +705,17 @@ impl Ai {
                 Some(Item::Words) => {
                     let words = if self.view.words.is_empty() { "none yet".to_string() } else { self.view.words.join(", ") };
                     format!("Names and words of your own, written as you spell them when dictation hears them nearly: {words}. Choose to add one or forget one.")
+                }
+                Some(Item::Learnt) => {
+                    let gathered = match self.view.gathered {
+                        0 => String::new(),
+                        1 => " 1 more was gathered from your repositories and window titles.".to_string(),
+                        n => format!(" {n} more were gathered from your repositories and window titles."),
+                    };
+                    format!(
+                        "Names dictation has learnt by itself: from what you put right, what you told SpatiPal, and what it \
+                         recognised.{gathered} Choose to see them and forget one learnt wrongly."
+                    )
                 }
                 Some(Item::ReadByItself) => {
                     let what = if self.view.read_by_itself {
@@ -688,6 +768,17 @@ impl Ai {
                 Some(w) if self.armed == Some(self.cursor) => format!("Press A again to forget {w}."),
                 Some(w) => format!("{w}. Press A twice to forget it."),
                 None => "Add a name or a word of your own, so that dictation writes it as you spell it.".to_string(),
+            },
+            Page::Learnt => match self.learnt_rows().get(self.cursor) {
+                Some(Learnt::Heard { word, heard }) if self.armed == Some(self.cursor) => format!("Press A again to forget that {heard} is {word}."),
+                Some(Learnt::Heard { word, heard }) => format!("Dictation writes {heard} as {word}, as it learnt. Press A twice to forget it."),
+                Some(Learnt::Word { word, .. }) if self.armed == Some(self.cursor) => {
+                    format!("Press A again to forget {word}, on every device. It is not gathered again; only teaching it again brings it back.")
+                }
+                Some(Learnt::Word { word, .. }) => format!("{word}. Press A twice to forget it."),
+                None => "Nothing learnt yet. Dictation learns a name when you put it right, when you tell SpatiPal \
+                         (\"it's Spatiand, not Passion\"), and as it recognises it."
+                    .to_string(),
             },
             Page::Hemera => "hemera's address, as http://name:port. Type it and press Enter; B leaves it as it was. Cleared and kept, \
                              there is no hemera: dictation, SpatiPal and text in pictures wait until one is set."
@@ -801,6 +892,10 @@ impl Ai {
                     self.open_page(Page::Words, 0);
                     None
                 }
+                Item::Learnt => {
+                    self.open_page(Page::Learnt, 0);
+                    None
+                }
                 Item::ReadByItself => Some(AiAction::ReadByItself(!self.view.read_by_itself)),
                 Item::Language(l) => {
                     let now = self.language(l).to_string();
@@ -850,6 +945,18 @@ impl Ai {
                     None
                 }
             },
+            Page::Learnt => {
+                let row = self.learnt_rows().into_iter().nth(self.cursor)?;
+                if self.armed != Some(self.cursor) {
+                    self.armed = Some(self.cursor);
+                    return None;
+                }
+                self.armed = None;
+                Some(match row {
+                    Learnt::Heard { word, heard } => AiAction::UnlearnHeard { word, heard },
+                    Learnt::Word { word, .. } => AiAction::ForgetLearnt(word),
+                })
+            }
             Page::Hemera | Page::NewWord => self.submit(),
         }
     }
@@ -936,6 +1043,11 @@ mod tests {
             reading: String::new(),
             languages: vec!["en".into(), "id".into()],
             words: vec!["Spatiand".into(), "hemera".into()],
+            learnt: vec![
+                LearntWord { word: "SpatiPal".into(), note: "said 3 times".into(), heard: vec!["spacipel".into(), "spaci pal".into()] },
+                LearntWord { word: "SpatiQuill".into(), note: "taught".into(), heard: Vec::new() },
+            ],
+            gathered: 340,
             read_by_itself: true,
             first_language: "en".into(),
             second_language: "id".into(),
@@ -973,6 +1085,7 @@ mod tests {
                 ("Text reading model", Some("hemera's choice")),
                 ("Languages spoken", Some("English and Indonesian, mixed")),
                 ("Your own words", Some("2 words")),
+                ("Learnt words", Some("2 words")),
                 ("Read text in pictures by itself", Some("On")),
                 ("First language", Some("English")),
                 ("Second language", Some("Indonesian")),
@@ -988,7 +1101,7 @@ mod tests {
             seen.push(ai.cursor());
         }
         assert!(seen.iter().all(|i| !rows[*i].heading));
-        assert_eq!(seen.len(), 10);
+        assert_eq!(seen.len(), 11);
         // Pointed at, a heading is not taken.
         let heading = rows.iter().position(|r| r.heading).unwrap();
         assert!(!ai.select(heading));
@@ -1100,6 +1213,75 @@ mod tests {
         assert!(ai.back());
         assert_eq!(ai.page(), Page::List);
         assert!(!ai.back());
+    }
+
+    #[test]
+    fn a_learnt_word_or_its_mishearing_is_forgotten_by_pressing_twice() {
+        let mut ai = card();
+        to_row(&mut ai, "Learnt words");
+        assert!(ai.detail().contains("from what you put right, what you told SpatiPal, and what it recognised"), "{}", ai.detail());
+        assert!(ai.detail().contains("340 more were gathered from your repositories and window titles"), "{}", ai.detail());
+        ai.activate();
+        assert_eq!((ai.page(), ai.title().as_str(), ai.cursor()), (Page::Learnt, "Learnt words", 0));
+        // The mishearings first, then the names with what is known of them.
+        assert_eq!(
+            ai.rows(),
+            vec![
+                AiRow::plain("spacipel \u{2192} SpatiPal"),
+                AiRow::plain("spaci pal \u{2192} SpatiPal"),
+                AiRow::with("SpatiPal", "said 3 times"),
+                AiRow::with("SpatiQuill", "taught"),
+            ]
+        );
+        // Nothing to type on this page: adding is the own words' page.
+        assert!(!ai.typing());
+        // Once arms it; moving away lets it go; twice forgets it.
+        assert_eq!(ai.activate(), None);
+        assert_eq!(ai.rows()[0].value.as_deref(), Some("A again to forget"));
+        assert!(ai.detail().starts_with("Press A again to forget that spacipel is SpatiPal"), "{}", ai.detail());
+        ai.step(Direction::Down);
+        ai.step(Direction::Up);
+        assert_eq!(ai.rows()[0].value, None);
+        ai.activate();
+        assert_eq!(ai.activate(), Some(AiAction::UnlearnHeard { word: "SpatiPal".into(), heard: "spacipel".into() }));
+        assert_eq!(ai.page(), Page::Learnt);
+        // A name: forgotten whole.
+        ai.step(Direction::Down);
+        ai.step(Direction::Down);
+        ai.step(Direction::Down);
+        assert_eq!(ai.activate(), None);
+        assert_eq!(ai.rows()[3], AiRow::with("SpatiQuill", "A again to forget"));
+        assert_eq!(ai.activate(), Some(AiAction::ForgetLearnt("SpatiQuill".into())));
+        // Kept, the room hands the card what is left: the cursor stays on the page, on a row.
+        let mut view = ai.view().clone();
+        view.learnt.pop();
+        ai.set_view(view);
+        assert_eq!((ai.page(), ai.cursor()), (Page::Learnt, 2));
+        // B goes back to the list, on its row.
+        assert!(ai.back());
+        assert_eq!(ai.page(), Page::List);
+        assert_eq!(ai.rows()[ai.cursor()].label, "Learnt words");
+    }
+
+    #[test]
+    fn with_nothing_learnt_the_row_says_so_and_the_page_is_capped() {
+        let mut ai = card();
+        let mut view = ai.view().clone();
+        view.learnt.clear();
+        view.gathered = 0;
+        ai.set_view(view.clone());
+        to_row(&mut ai, "Learnt words");
+        assert_eq!(ai.rows()[ai.cursor()].value.as_deref(), Some("None yet"));
+        assert!(!ai.detail().contains("gathered"), "{}", ai.detail());
+        ai.activate();
+        assert!(ai.rows().is_empty());
+        assert_eq!(ai.activate(), None);
+        assert!(ai.detail().starts_with("Nothing learnt yet."));
+        // Hundreds learnt: the latest 200 rows.
+        view.learnt = (0..300).map(|i| LearntWord { word: format!("Name{i}"), note: "taught".into(), heard: Vec::new() }).collect();
+        ai.set_view(view);
+        assert_eq!(ai.rows().len(), MOST_LEARNT);
+        assert_eq!(ai.rows()[0].label, "Name0");
     }
 
     #[test]
@@ -1277,7 +1459,7 @@ mod tests {
         while ai.step(Direction::Down) {
             n += 1;
         }
-        assert_eq!(n, 12);
+        assert_eq!(n, 13);
     }
 
     #[test]

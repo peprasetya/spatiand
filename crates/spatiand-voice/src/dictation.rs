@@ -19,7 +19,8 @@ use crate::context::{tail_words, whisper_prompt, Description};
 use crate::hemera::{Hemera, Message};
 use crate::phrases::{is_hallucination, without_sounds, Phrases};
 use crate::settings::VoiceSettings;
-use crate::{spoken, words, RATE};
+use crate::glossary::Terms;
+use crate::{spoken, RATE};
 
 /// What dictation has to say.
 #[derive(Clone, Debug, PartialEq)]
@@ -119,10 +120,11 @@ impl Dictation {
                     let _ = events_out.send(Event::Done);
                     return;
                 }
+                let mut terms = Terms::open(&settings);
                 while let Ok(Some(phrase)) = phrases_in.recv() {
                     let focus = writer_focus.lock().unwrap().clone();
                     let mine = writer_recent.lock().unwrap().clone();
-                    match write(&hemera, &settings, &focus, &mine, &phrase) {
+                    match write(&hemera, &settings, &mut terms, &focus, &mine, &phrase) {
                         Ok(Some((heard, text))) => {
                             let mut kept = writer_recent.lock().unwrap();
                             kept.push(heard);
@@ -169,9 +171,13 @@ impl Dictation {
 }
 
 /// One phrase: what was heard (for steering the next), and what to type. `None` for nothing said.
-fn write(hemera: &Hemera, settings: &VoiceSettings, focus: &Description, recent: &[String], phrase: &[i16]) -> Result<Option<(String, String)>, String> {
-    let prompt = whisper_prompt(focus, &settings.words, recent, settings.primer());
-    let mut heard = hemera.transcribe(&settings.transcription_model, phrase, RATE, settings.whisper_language(), &prompt)?;
+/// (Public for the rig that measures it, `tests/terms_rig.rs`.)
+pub fn write(hemera: &Hemera, settings: &VoiceSettings, terms: &mut Terms, focus: &Description, recent: &[String], phrase: &[i16]) -> Result<Option<(String, String)>, String> {
+    // The names that fit what has focus: the best of them in the prompt, all of them for
+    // putting right what comes back (`glossary.rs`).
+    let chosen = terms.choose(settings, focus, recent);
+    let prompt = whisper_prompt(focus, &chosen.names, recent, settings.primer());
+    let mut heard = hemera.transcribe_words(&settings.transcription_model, phrase, RATE, settings.whisper_language(), &prompt)?;
     // **Whisper reads its prompt back.** The prompt ends with the wearer's last phrases and
     // what the window shows, which after a while of dictating is mostly what was dictated: of
     // a phrase it cannot make out -- a cough, a short word, a noise that moved like a voice --
@@ -179,21 +185,20 @@ fn write(hemera: &Hemera, settings: &VoiceSettings, focus: &Description, recent:
     // an old sentence came back again and again though it was said once. What was heard is
     // already in the prompt, then it is asked again with none of the wearer's words in it:
     // said twice, a sentence is heard twice; read back, it is not there the second time.
-    if echoes(&heard, recent, &focus.text) {
+    if echoes(&heard.text, recent, &focus.text) {
         let mut bare = focus.clone();
         bare.text.clear();
-        let prompt = whisper_prompt(&bare, &settings.words, &[], "");
-        let again = hemera.transcribe(&settings.transcription_model, phrase, RATE, settings.whisper_language(), &prompt)?;
-        log::info!("dictation: {heard:?} is in the prompt already; heard without it, {again:?}");
+        let prompt = whisper_prompt(&bare, &chosen.names, &[], "");
+        let again = hemera.transcribe_words(&settings.transcription_model, phrase, RATE, settings.whisper_language(), &prompt)?;
+        log::info!("dictation: {:?} is in the prompt already; heard without it, {:?}", heard.text, again.text);
         heard = again;
     }
     // A cough or a noise written down as a word ("*ahem*", "[music]") is not typed, nor kept.
-    let heard = without_sounds(&heard);
-    if is_hallucination(&heard) {
+    let text = without_sounds(&heard.text);
+    if is_hallucination(&text) {
         return Ok(None);
     }
-    let vocabulary: Vec<String> = focus.vocabulary.iter().chain(&settings.words).cloned().collect();
-    let heard = words::correct(&heard, &vocabulary);
+    let heard = terms.put_right(hemera, settings, &chosen, &text, &heard);
     if !focus.is_terminal() {
         return Ok(Some((heard.clone(), heard)));
     }

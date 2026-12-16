@@ -3,7 +3,8 @@
 //! Few and plain, because the everyday model is a small one: one tool for each thing a person
 //! does with a window -- read it, look at it, click it, scroll it, type into it -- rather than a
 //! protocol's worth of options. The room does them (`spatiand_assist_v1`, through [`Room`]);
-//! reminders are kept here.
+//! reminders are kept here, and the names the wearer teaches go into dictation's glossary
+//! (`spatiand_voice::glossary`).
 //!
 //! Places on a window are fractions of it, 0 to 1 from its top left: the model is shown a window's
 //! picture scaled to fit, and a fraction survives the scaling where a pixel would not.
@@ -136,6 +137,17 @@ pub fn all(small: bool, appearance: Option<&Value>) -> Vec<Value> {
         ),
         tool("list_reminders", "The reminders still to come.", json!({}), &[]),
         tool("cancel_reminder", "Cancel a reminder by its number.", json!({"id": {"type": "integer"}}), &["id"]),
+        // Its keys in the schema's order, alphabetical: hemera holds a call's keys to it.
+        tool(
+            "learn_word",
+            "Remember how a name of the wearer's is spelled, so that dictation and you hear it right from now on. Use it when they say a word was written or heard wrong (\"it's Spatiand, not Passion\", \"that should be SpatiQuill\"), or spell a name out for you (\"S-P-A-T-I-A-N-D\": join the letters).",
+            json!({
+                "forget": {"type": "boolean", "description": "true to forget a name learnt by mistake"},
+                "heard": {"type": "string", "description": "The wrong word that was written instead, if they said it"},
+                "word": {"type": "string", "description": "The name exactly as they want it written"},
+            }),
+            &["word"],
+        ),
     ];
     // A pal's own: `appearance`, and with it `make_move` for a figure with a body (`crate::moves`).
     let own = |t: &Value| if small { for_the_small(t) } else { t.clone() };
@@ -538,7 +550,35 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
                 Err(e) => done(format!("The reminder could not be cancelled: {e}"), None),
             }
         }
+        "learn_word" => learn_word(&store::shared(), &args),
         other => done(format!("There is no tool {other:?}."), None),
+    }
+}
+
+/// `learn_word` into the glossary in `folder`, the shared folder: taught, or forgotten. Asks no
+/// yes of the wearer -- a wrong lesson is undone on the AI settings' learnt words.
+fn learn_word(folder: &std::path::Path, args: &Value) -> Done {
+    let text = |k: &str| args.get(k).and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty());
+    let Some(word) = text("word") else { return unreadable("word is the name as it is to be written") };
+    let heard = text("heard");
+    // As models write them: true as text too.
+    let forget = match args.get("forget") {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::String(s)) => s.trim().eq_ignore_ascii_case("true"),
+        _ => false,
+    };
+    let store = spatiand_voice::glossary::Store::new(folder);
+    let kept = match (forget, heard) {
+        (true, Some(heard)) => store.unlearn(word, heard).map(|_| (format!("Forgotten: \"{heard}\" is no longer written as \"{word}\"."), format!("forgot a mishearing of {word}"))),
+        (true, None) => store.forget(word).map(|_| (format!("Forgotten: \"{word}\"."), format!("forgot the word {word}"))),
+        (false, Some(heard)) => store
+            .teach(word, Some(heard), spatiand_voice::glossary::TAUGHT)
+            .map(|_| (format!("Learnt: \"{word}\" (written \"{heard}\" before)."), format!("learnt the word {word}"))),
+        (false, None) => store.teach(word, None, spatiand_voice::glossary::TAUGHT).map(|_| (format!("Learnt: \"{word}\"."), format!("learnt the word {word}"))),
+    };
+    match kept {
+        Ok((content, did)) => done(content, Some(did)),
+        Err(e) => done(format!("That did not work: {e}"), None),
     }
 }
 
@@ -948,6 +988,47 @@ mod tests {
         let held = run(&call("type_text", json!({"text": long})), &terminal).held.unwrap();
         assert!(held.what.starts_with(&format!("typing \"{}\"\u{2026} and", "x".repeat(80))), "{}", held.what);
         assert_eq!(clean_title("a\tb\u{7}c\r\n[d]"), "a b c d");
+    }
+
+    #[test]
+    fn a_word_is_taught_by_voice_and_a_wrong_one_forgotten() {
+        // A scratch shared folder, never the wearer's: the glossary keeps the machine's name
+        // beside it.
+        let root = std::env::temp_dir().join(format!("spatipal-learn-word-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let shared = root.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let learnt = |args: Value| learn_word(&shared, &args);
+        let glossary = || spatiand_voice::glossary::Glossary::load(&shared);
+        let taught = learnt(json!({"word": "Spatiand", "heard": "Passion"}));
+        assert_eq!(taught.content, "Learnt: \"Spatiand\" (written \"Passion\" before).");
+        assert_eq!(taught.did.as_deref(), Some("learnt the word Spatiand"));
+        assert!(taught.held.is_none(), "no yes asked");
+        assert!(learnt(json!({"word": " SpatiQuill ", "heard": ""})).content.starts_with("Learnt: \"SpatiQuill\"."));
+        let g = glossary();
+        let spatiand = g.terms().find(|t| t.word == "Spatiand").expect("taught");
+        assert!(spatiand.taught_ms > 0 && spatiand.sources.contains(spatiand_voice::glossary::TAUGHT));
+        assert_eq!(spatiand.heard_as.keys().collect::<Vec<_>>(), ["passion"]);
+        assert!(g.has("SpatiQuill"));
+        // Forgotten: the mishearing alone, then the name.
+        assert!(learnt(json!({"forget": true, "heard": "Passion", "word": "Spatiand"})).did.is_some());
+        assert!(glossary().terms().find(|t| t.word == "Spatiand").unwrap().heard_as.is_empty());
+        assert!(learnt(json!({"forget": "true", "word": "SpatiQuill"})).did.is_some());
+        assert!(!glossary().has("SpatiQuill") && glossary().has("Spatiand"));
+        // No word, or not a name: said, nothing kept.
+        assert!(learnt(json!({"heard": "Passion"})).content.ends_with("call it again"));
+        let refused = learnt(json!({"word": "one two three four five"}));
+        assert!(refused.content.starts_with("That did not work") && refused.did.is_none(), "{}", refused.content);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn learn_word_s_keys_are_in_the_order_hemera_holds_a_call_to() {
+        let tools = all(true, None);
+        let learn = tools.iter().find(|t| t["function"]["name"] == "learn_word").expect("offered to the small model");
+        let keys: Vec<&String> = learn["function"]["parameters"]["properties"].as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["forget", "heard", "word"]);
+        assert!(all(false, None).iter().any(|t| t["function"]["name"] == "learn_word"));
     }
 
     #[test]

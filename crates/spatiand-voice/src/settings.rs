@@ -22,6 +22,9 @@ pub struct VoiceSettings {
     pub words: Vec<String>,
     /// How long a pause ends a phrase, in milliseconds.
     pub pause_ms: u32,
+    /// The folder every paired machine shares, where the glossary is (`glossary.rs`). None --
+    /// settings made from nothing, a test's -- and only `words` is heard for.
+    pub shared: Option<std::path::PathBuf>,
 }
 
 impl Default for VoiceSettings {
@@ -41,12 +44,19 @@ impl VoiceSettings {
             cleanup_effort: ai.models.cleanup_effort.clone(),
             words: ai.dictation.words.clone(),
             pause_ms: ai.dictation.pause_ms,
+            shared: None,
         }
+    }
+
+    /// With the glossary kept in `folder`, the shared folder.
+    pub fn in_folder(mut self, folder: &std::path::Path) -> VoiceSettings {
+        self.shared = Some(folder.to_path_buf());
+        self
     }
 
     /// The AI settings kept in `folder` (the shared folder), as speech needs them.
     pub fn load(folder: &std::path::Path) -> VoiceSettings {
-        VoiceSettings::of(&AiSettings::load(folder))
+        VoiceSettings::of(&AiSettings::load(folder)).in_folder(folder)
     }
 
     /// Whether hemera's address is set: with none, dictation does not listen

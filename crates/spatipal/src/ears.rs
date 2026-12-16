@@ -175,9 +175,11 @@ pub fn start(
         .name("ears-judge".into())
         .spawn(move || {
             let hemera = Hemera::new(&settings.hemera);
+            let terms = Arc::new(Mutex::new(spatiand_voice::glossary::Terms::open(&settings)));
             let mut ears = Judge {
                 hemera,
                 settings,
+                terms,
                 name,
                 voice,
                 conversation,
@@ -368,6 +370,8 @@ fn test_room() -> Option<SimulatedRoom> {
 struct Judge {
     hemera: Hemera,
     settings: VoiceSettings,
+    /// The wearer's own terms, for Whisper's helpers.
+    terms: Arc<Mutex<spatiand_voice::glossary::Terms>>,
     name: Arc<Mutex<String>>,
     voice: Voice,
     conversation: Arc<Conversation>,
@@ -475,11 +479,24 @@ impl Judge {
         let hemera = self.hemera.clone();
         let model = self.settings.transcription_model.clone();
         let language = self.settings.whisper_language().map(str::to_string);
-        let prompt = prompt(&self.name.lock().unwrap(), &self.settings);
+        let name = self.name.lock().unwrap().clone();
+        let (settings, terms) = (self.settings.clone(), self.terms.clone());
         let answer = self.written_tx.clone();
         let spawned = std::thread::Builder::new().name("ears-write".into()).spawn(move || {
             let started = Instant::now();
-            let text = hemera.transcribe_surely(&model, &samples, RATE, language.as_deref(), &prompt);
+            // The wearer's own terms, as dictation hears them (`spatiand_voice::glossary`): the
+            // ones said lately and the hand-kept list in the prompt, and what comes back put
+            // right against them. The ears know of no window: nothing fits by what has focus.
+            let focus = spatiand_voice::Description::default();
+            let mut terms = terms.lock().unwrap_or_else(|e| e.into_inner());
+            let chosen = terms.choose(&settings, &focus, &[]);
+            let prompt = prompt(&name, &settings, &chosen.names);
+            let text = hemera.transcribe_words(&model, &samples, RATE, language.as_deref(), &prompt).map(|heard| {
+                // Noise is judged by what Whisper believed of it (`made_up`), and is not worth
+                // putting right.
+                let text = if heard.sure < 0.4 { heard.text.clone() } else { terms.put_right(&hemera, &settings, &chosen, &heard.text, &heard) };
+                (text, heard.sure)
+            });
             log::debug!("ears: job {job} written in {:.2} s", started.elapsed().as_secs_f32());
             let _ = answer.send(Said::Written { job, text });
         });
@@ -565,10 +582,15 @@ impl Judge {
 /// **Not the name last**: Whisper given noise reads back the end of its prompt, and "Pixel, can you
 /// check the log?" there was heard, over and over, in a silent room (2026-10-30). And not the name
 /// alone: given "Pixel." it left the name out of "Pixel, write a short Python function...".
-fn prompt(name: &str, settings: &VoiceSettings) -> String {
+///
+/// Between them the wearer's own names, the ones that fit best (`names`, ranked): in a sentence
+/// of their own, since Whisper copies a prompt's style as well as its words.
+fn prompt(name: &str, settings: &VoiceSettings, names: &[String]) -> String {
     let indonesian = settings.languages.iter().any(|l| l == "id");
     let first = if indonesian { format!("{name}, buka browser.") } else { format!("{name}, open the browser.") };
-    format!("{first} {name}, what do you think? {}", settings.primer())
+    let names = spatiand_voice::context::names_sentence(names);
+    let names = if names.is_empty() { String::new() } else { format!("{names}. ") };
+    format!("{first} {name}, what do you think? {names}{}", settings.primer())
 }
 
 /// Why this is not something said, if it is not: Whisper writes something for anything it is given.
@@ -798,11 +820,14 @@ mod tests {
     fn whisper_hears_the_name_as_it_is_said() {
         let both = VoiceSettings::default();
         assert_eq!(
-            prompt("Pixel", &both),
+            prompt("Pixel", &both, &[]),
             format!("Pixel, buka browser. Pixel, what do you think? {}", both.primer())
         );
         let english = VoiceSettings { languages: vec!["en".into()], ..Default::default() };
-        assert!(prompt("Pixel", &english).starts_with("Pixel, open the browser. "));
+        assert!(prompt("Pixel", &english, &[]).starts_with("Pixel, open the browser. "));
+        // The wearer's names between its name and the way they speak, the best fit last.
+        let names = vec!["Spatiand".to_string(), "hemera".to_string()];
+        assert!(prompt("Pixel", &english, &names).contains("what do you think? hemera, Spatiand. Okay, let me"));
     }
 
     #[test]

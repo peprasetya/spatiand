@@ -278,7 +278,7 @@ impl Pal {
                 let waker = self.waker.clone();
                 self.ears = Some(ears::start(
                     microphone,
-                    VoiceSettings::of(&self.ai),
+                    VoiceSettings::of(&self.ai).in_folder(&store::shared()),
                     self.name.clone(),
                     self.voice.clone(),
                     self.conversation.clone(),

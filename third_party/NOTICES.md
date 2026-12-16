@@ -18,12 +18,117 @@ software below, each under its own licence. This file goes inside every build (o
 | ANGLE (libEGL, libGLESv2) | see `mac/fetch-angle.sh` | BSD 3-clause | https://chromium.googlesource.com/angle/angle |
 | libmysofa | 1.3.5 | BSD 3-clause (`mysofa-NOTICE.txt`) | https://github.com/hoene/libmysofa/releases/tag/v1.3.5 |
 | rclone (in the storage service, linked in as a Go module, unchanged: no `replace` in `storage/go.mod`) | v1.76.0 | MIT | https://github.com/rclone/rclone/releases/tag/v1.76.0 (the module and its dependencies: `storage/go.mod`, `storage/go.sum`) |
+| SCOWL's American English word list, as Debian's `wamerican` packages it (`/usr/share/dict/american-english`), compiled into the programs as a Bloom filter of its words of letters only (`crates/spatiand-voice/data/ordinary-en.bloom`): dictation's glossary tells a coined name from an ordinary word by it | wamerican 2020.12.07 (SCOWL's lists of sizes 10 to 50) | SCOWL's own, permissive; the notices of its parts below | http://wordlist.sourceforge.net/ (Debian's `wamerican` package); the filter is made by `tools/gen-ordinary-words.py` |
 
 **FFmpeg is LGPL, and linked dynamically**: the FFmpeg libraries in the app are ordinary shared
 libraries that can be replaced with a build of one's own of the same version. It is configured
 without `--enable-gpl` and without `--enable-nonfree`, and with `--enable-version3` because
 BoringSSL, built into its libraries, is under the Apache licence, which is compatible with LGPL 3,
 not 2.1. The build refuses to finish if FFmpeg ever comes out GPL or non-free.
+
+## The English word list (SCOWL)
+
+The filter in `crates/spatiand-voice/data/ordinary-en.bloom` is made from Debian's `wamerican`
+(SCOWL, Spell Checker Oriented Word Lists, by Kevin Atkinson): its lists of sizes 10 to 50, as
+`/usr/share/doc/wamerican/wamerican.scowl-word-lists-used` names them, of which only the words of
+letters only are taken (so none of the accented forms SCOWL took from UKACD, whose words are in
+its size 80 and up, not here). The notices below are those of
+`/usr/share/doc/wamerican/copyright` for the parts in those lists, verbatim; the parts it says
+are in the public domain (Moby Words II, Brian Kelk's "UK English Wordlist with Frequency
+Classification", the 12Dicts package and its Supplement, the 1990 Census names, the Jargon File
+word lists) need none.
+
+```
+The collective work is Copyright 2000-2011 by Kevin Atkinson as well
+as any of the copyrights mentioned below:
+
+  Copyright 2000-2011 by Kevin Atkinson
+
+  Permission to use, copy, modify, distribute and sell these word
+  lists, the associated scripts, the output created from the scripts,
+  and its documentation for any purpose is hereby granted without fee,
+  provided that the above copyright notice appears in all copies and
+  that both that copyright notice and this permission notice appear in
+  supporting documentation. Kevin Atkinson makes no representations
+  about the suitability of this array for any purpose. It is provided
+  "as is" without express or implied warranty.
+```
+
+The inflections added at its size 35 were made with WordNet:
+
+```
+  This software and database is being provided to you, the LICENSEE,
+  by Princeton University under the following license.  By obtaining,
+  using and/or copying this software and database, you agree that you
+  have read, understood, and will comply with these terms and
+  conditions.:
+
+  Permission to use, copy, modify and distribute this software and
+  database and its documentation for any purpose and without fee or
+  royalty is hereby granted, provided that you agree to comply with
+  the following copyright notice and statements, including the
+  disclaimer, and that the same appear on ALL copies of the software,
+  database and documentation, including modifications that you make
+  for internal use or for distribution.
+
+  WordNet 1.6 Copyright 1997 by Princeton University.  All rights
+  reserved.
+
+  THIS SOFTWARE AND DATABASE IS PROVIDED "AS IS" AND PRINCETON
+  UNIVERSITY MAKES NO REPRESENTATIONS OR WARRANTIES, EXPRESS OR
+  IMPLIED.  BY WAY OF EXAMPLE, BUT NOT LIMITATION, PRINCETON
+  UNIVERSITY MAKES NO REPRESENTATIONS OR WARRANTIES OF MERCHANT-
+  ABILITY OR FITNESS FOR ANY PARTICULAR PURPOSE OR THAT THE USE OF THE
+  LICENSED SOFTWARE, DATABASE OR DOCUMENTATION WILL NOT INFRINGE ANY
+  THIRD PARTY PATENTS, COPYRIGHTS, TRADEMARKS OR OTHER RIGHTS.
+
+  The name of Princeton University or Princeton may not be used in
+  advertising or publicity pertaining to distribution of the software
+  and/or database.  Title to copyright in this software, database and
+  any associated documentation shall at all times remain with
+  Princeton University and LICENSEE agrees to preserve same.
+```
+
+The American list is made with SCOWL's VARCON, from word lists of the Ispell distribution:
+
+```
+  Copyright 1993, Geoff Kuenning, Granada Hills, CA
+  All rights reserved.
+
+  Redistribution and use in source and binary forms, with or without
+  modification, are permitted provided that the following conditions
+  are met:
+
+  1. Redistributions of source code must retain the above copyright
+     notice, this list of conditions and the following disclaimer.
+  2. Redistributions in binary form must reproduce the above copyright
+     notice, this list of conditions and the following disclaimer in the
+     documentation and/or other materials provided with the distribution.
+  3. All modifications to the source code must be clearly marked as
+     such.  Binary redistributions based on modified source code
+     must be clearly marked as modified versions in the documentation
+     and/or other materials provided with the distribution.
+  (clause 4 removed with permission from Geoff Kuenning)
+  5. The name of Geoff Kuenning may not be used to endorse or promote
+     products derived from this software without specific prior
+     written permission.
+
+  THIS SOFTWARE IS PROVIDED BY GEOFF KUENNING AND CONTRIBUTORS ``AS
+  IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+  LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
+  FOR A PARTICULAR PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL GEOFF
+  KUENNING OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+  INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+  BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+  LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+  CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+  LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
+  ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+  POSSIBILITY OF SUCH DAMAGE.
+```
+
+The filter is a modified form of the list (its words lower-cased, hashed into bits): so marked
+here, as clause 3 asks.
 
 ## SpatiMesh (third_party/chromium)
 

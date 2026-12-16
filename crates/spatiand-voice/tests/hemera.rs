@@ -128,6 +128,7 @@ fn a_terminal_gets_commands() {
         commands: vec!["git status".into(), "cargo build --release".into()],
         vocabulary: vec!["Cargo.toml".into(), "crates".into(), "docs".into(), "mac".into(), "android".into()],
         text: "paulus@darkphoenix Spatiand % git status\nOn branch master\nnothing to commit".into(),
+        ..Default::default()
     };
     let typed = dictate(focus, &["l s slash e t c slash h t t p d", "git commit dash m quote fix scroll quote"]);
     println!("{typed:#?}");

@@ -23,6 +23,10 @@ pub struct Description {
     pub directory: String,
     /// A terminal's last commands, the last one last.
     pub commands: Vec<String>,
+    /// The titles of the other windows in the room: what else the wearer has in front of them.
+    /// The room's own knowledge, not part of what a window says of itself.
+    #[serde(skip)]
+    pub around: Vec<String>,
 }
 
 impl Description {
@@ -47,44 +51,114 @@ impl Description {
 
 /// Whisper reads about the last 150 words of its prompt; this keeps a little under that.
 const PROMPT_CHARS: usize = 800;
+/// Whisper reads the last 224 tokens of its prompt (hemera's whisper.cpp: about 220). Counted
+/// here by a guess ([`tokens`]) that errs on the long side, so a little under.
+pub const PROMPT_TOKENS: usize = 200;
+/// The share of them the names get: a few dozen, the best fit of the glossary
+/// (`glossary::Glossary::choose`).
+pub const NAMES_TOKENS: usize = 70;
+/// And the wearer's last phrases, which keep the end.
+const RECENT_TOKENS: usize = 80;
 
-/// Whisper's prompt for a phrase said into `focus`: what it is about, then its words, then the
-/// wearer's own last phrases -- **last**, because Whisper leans hardest on the end, and the
-/// wearer's own way of mixing Indonesian and English is the steer that matters on every phrase.
-/// Before there are any, `primer`: a sentence in the way they speak.
+/// About how many of Whisper's tokens `text` is. A word that is a word is one or two; a coined
+/// name is cut into pieces of two or three letters, and so is a path; each mark is one.
+pub fn tokens(text: &str) -> usize {
+    let mut count = 0;
+    for piece in text.split_whitespace() {
+        for (i, word) in piece.split(|c: char| !c.is_alphanumeric()).enumerate() {
+            // The mark between two words of one piece.
+            count += (i > 0) as usize;
+            let letters = word.chars().count();
+            if letters == 0 {
+                continue;
+            }
+            count += if crate::ordinary::is_ordinary(word) { 1 + letters / 9 } else { letters.div_ceil(3) };
+        }
+    }
+    count
+}
+
+/// The names for a prompt, as many of the ranked `names` as fit their share ([`NAMES_TOKENS`]),
+/// with commas between them: the best fit last, nearest what Whisper leans on. No full stop.
+pub fn names_sentence(names: &[String]) -> String {
+    let mut said: Vec<&str> = Vec::new();
+    let mut spent = 0;
+    for name in names {
+        if said.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+            continue;
+        }
+        spent += tokens(name) + 1;
+        if spent > NAMES_TOKENS || said.len() == 40 {
+            break;
+        }
+        said.push(name);
+    }
+    said.reverse();
+    said.join(", ")
+}
+
+/// Whisper's prompt for a phrase said into `focus`: what it is about, then the names that may
+/// be said, then the wearer's own last phrases -- **last**, because Whisper leans hardest on
+/// the end, and the wearer's own way of mixing Indonesian and English is the steer that matters
+/// on every phrase. Before there are any, `primer`: a sentence in the way they speak.
+///
+/// `names` come ranked, the best fit first (`glossary::Glossary::choose`: the focus's own
+/// vocabulary, the glossary's terms that fit it, the hand-kept list), and only as many as fit
+/// their share go in ([`NAMES_TOKENS`]): the prompt is short, and a name that does not fit
+/// what is in front of the wearer would only push out one that does.
 ///
 /// **Written as sentences.** Whisper copies the prompt's style as well as its words: given a
 /// bare list of capitalised names it wrote back "terus coba Scroll pakai Left Path", with no
 /// full stop anywhere.
-pub fn whisper_prompt(focus: &Description, own_words: &[String], recent: &[String], primer: &str) -> String {
+pub fn whisper_prompt(focus: &Description, names: &[String], recent: &[String], primer: &str) -> String {
+    // From the end, which is kept whatever else is: the wearer's phrases, the newest of them.
+    let mut last = String::new();
+    if !recent.is_empty() {
+        let mut kept: Vec<String> = Vec::new();
+        let mut spent = 0;
+        for phrase in recent.iter().rev().take(4) {
+            let phrase = crate::phrases::without_sounds(phrase);
+            spent += tokens(&phrase);
+            if spent > RECENT_TOKENS && !kept.is_empty() {
+                break;
+            }
+            kept.insert(0, phrase);
+        }
+        last = kept.join(" ");
+    } else if !primer.is_empty() {
+        last = primer.to_string();
+    }
+    let names = names_sentence(names);
+    // What is left is the window's: its title and folder, and as much of what it shows as fits.
+    let mut left = PROMPT_TOKENS.saturating_sub(tokens(&last) + tokens(&names) + 4);
     let mut parts: Vec<String> = Vec::new();
-    if !focus.title.is_empty() {
-        parts.push(focus.title.clone());
-    }
-    if !focus.directory.is_empty() {
-        parts.push(focus.directory.clone());
-    }
-    if !focus.commands.is_empty() {
-        let last: Vec<&str> = focus.commands.iter().rev().take(6).rev().map(String::as_str).collect();
-        parts.push(last.join("; "));
-    } else if !focus.text.is_empty() {
-        // Without the sounds Whisper once wrote there: it would read them back (`without_sounds`).
-        parts.push(tail_words(&crate::phrases::without_sounds(&focus.text), 50));
-    }
-    let mut names: Vec<&str> = Vec::new();
-    for w in focus.vocabulary.iter().chain(own_words) {
-        if !names.iter().any(|n| n.eq_ignore_ascii_case(w)) {
-            names.push(w);
+    for part in [&focus.title, &focus.directory] {
+        if !part.is_empty() && tokens(part) < left {
+            left -= tokens(part) + 1;
+            parts.push(part.clone());
         }
     }
-    if !names.is_empty() {
-        parts.push(names.iter().take(40).copied().collect::<Vec<_>>().join(", "));
+    if !focus.commands.is_empty() {
+        let mut commands: Vec<&str> = Vec::new();
+        for command in focus.commands.iter().rev().take(6) {
+            if tokens(command) + 1 > left {
+                break;
+            }
+            left -= tokens(command) + 1;
+            commands.insert(0, command);
+        }
+        parts.push(commands.join("; "));
+    } else if !focus.text.is_empty() {
+        // Without the sounds Whisper once wrote there: it would read them back (`without_sounds`).
+        let shown = crate::phrases::without_sounds(&focus.text);
+        let mut words = 50;
+        while words > 0 && tokens(&tail_words(&shown, words)) > left {
+            words -= 5;
+        }
+        parts.push(tail_words(&shown, words));
     }
-    if !recent.is_empty() {
-        parts.push(crate::phrases::without_sounds(&recent.iter().rev().take(4).rev().cloned().collect::<Vec<_>>().join(" ")));
-    } else if !primer.is_empty() {
-        parts.push(primer.to_string());
-    }
+    parts.push(names);
+    parts.push(last);
     let prompt = parts
         .iter()
         .map(|p| p.trim())
@@ -142,7 +216,8 @@ mod tests {
             vocabulary: vec!["Cargo.toml".into(), "crates".into()],
             ..Default::default()
         };
-        let p = whisper_prompt(&focus, &["Spatiand".into(), "crates".into()], &["Oke, aku push dulu ya.".into()], "Primer.");
+        let names = crate::glossary::Glossary::default().choose(&["Spatiand".into(), "crates".into()], &focus, &[], None).names;
+        let p = whisper_prompt(&focus, &names, &["Oke, aku push dulu ya.".into()], "Primer.");
         assert!(p.ends_with("Oke, aku push dulu ya."), "{p}");
         assert!(p.contains("git status; cargo build --release"));
         assert_eq!(p.matches("crates").count(), 1, "{p}");
@@ -154,6 +229,36 @@ mod tests {
         let p = whisper_prompt(&focus, &[], &["the end".into()], "");
         assert!(p.chars().count() <= PROMPT_CHARS);
         assert!(p.ends_with("the end."));
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_names_that_fit_best_go_in_and_the_wearers_phrases_keep_the_end() {
+        // A glossary's worth of names, the best fit first.
+        let names: Vec<String> = (0..300).map(|i| format!("Zorbi{}quill", ["a", "e", "i", "o", "u"][i % 5].repeat(1 + i / 5 % 3) + &i.to_string())).collect();
+        let focus = Description { title: "~/zorbi".into(), text: "kata ".repeat(400), ..Default::default() };
+        let recent: Vec<String> = (0..4).map(|i| format!("Ini kalimat nomor {i} yang tadi aku bilang, panjangnya sedang saja.")).collect();
+        let p = whisper_prompt(&focus, &names, &recent, "");
+        assert!(tokens(&p) <= PROMPT_TOKENS + 8, "{} tokens: {p}", tokens(&p));
+        assert!(p.chars().count() <= PROMPT_CHARS);
+        assert!(p.ends_with(&recent[3]), "{p}");
+        // The first names are in, in a sentence, the best nearest the end; the 300th is not.
+        assert!(p.contains(&format!("{}, {}.", names[1], names[0])), "{p}");
+        assert!(!p.contains(&names[299]));
+        let said = names.iter().filter(|n| p.contains(n.as_str())).count();
+        assert!((6..=40).contains(&said), "{said} names: {p}");
+        // The names' share is theirs whatever the window shows.
+        assert!(tokens(&names[..said].join(", ")) <= NAMES_TOKENS + 8);
+    }
+
+    #[test]
+    fn a_coined_name_counts_for_more_tokens_than_a_word() {
+        assert!(tokens("window") <= 2 && tokens("SpatiQuill") >= 3 && tokens("~/Documents/Linux/Spatiand") >= 7);
+        assert_eq!(tokens(""), 0);
     }
 }
 

@@ -679,8 +679,9 @@ fn system(s: &Settings, larger: bool) -> String {
          What the wearer sees comes first. \"This\", \"here\", \"what I see\" mean the window they are looking at, and only the part of it in view. When they ask about it, a picture of exactly what they see comes with their message: describe and answer from that picture -- if it shows one image, it is that image -- not from what you know of the page or the application. Text marked as more than is on screen is there only for what the request needs beyond the view (the rest of an article, the other window); do not describe it as what they see.\n\
          Go to other windows or applications only when the wearer asks for one (\"the other window\", \"open the browser\", \"in the terminal\") or the request cannot be done in the one they are looking at; then you may use that window, or show a result in it. A hidden window is not in the room, and may be something on their computer's own screen: read it, look at it or bring it out only when they name it or ask for it. Asked what is open, talk about what is on show, and mention the hidden ones only if asked.\n\
          Told to go away or that it is all for now, call dismiss, and do nothing to any window.\n\
+         Told that a word was written or heard wrong, or how a name of theirs is spelled (\"it's Spatiand, not Passion\"), call learn_word with the name and the wrong word: saying that you learnt it keeps nothing.\n\
          \n\
-         You act in the room with your tools: open applications, work windows as the wearer would (read them, look at them, click, right-click, scroll, drag, type, press keys), bring the room back in front of the wearer, and keep reminders. To find where to click, look at the window first; places are fractions of the window from 0 to 1, from its top left. Say briefly what you are doing.\n\
+         You act in the room with your tools: open applications, work windows as the wearer would (read them, look at them, click, right-click, scroll, drag, type, press keys), bring the room back in front of the wearer, keep reminders, and learn how the wearer's names are spelled. To find where to click, look at the window first; places are fractions of the window from 0 to 1, from its top left. Say briefly what you are doing.\n\
          Ask the wearer first before closing a window, deleting anything, sending a message, buying anything, or pressing Enter in a terminal.\n\
          {route}",
         name = s.name,
@@ -1078,6 +1079,51 @@ mod tests {
             if let Some(mv) = mv {
                 assert_eq!(args["move"], mv, "{asked:?}");
             }
+        }
+    }
+
+    /// **Against hemera**: told that a name was written wrong, the small model keeps it
+    /// (`learn_word`) with the wrong word beside it, and is not led to it by ordinary talk.
+    /// `HEMERA=<address> cargo test -p spatipal -- --ignored learns_a_name`
+    #[test]
+    #[ignore]
+    fn told_a_word_was_written_wrong_it_learns_a_name() {
+        let about = serde_json::from_value::<crate::pack::About>(serde_json::json!({"name": "Mira"})).unwrap();
+        let pack = crate::pack::Pack::made_up(about, "You are Mira, a helpful assistant.", Default::default());
+        let s = pack.over(&Settings::default());
+        let ai = ai_for_tests();
+        let hemera = Hemera::new(&ai.hemera);
+        let tools = tools::all(true, pack.tool().as_ref());
+        let answer_to = |asked: &str| {
+            let ask = Ask {
+                model: ai.models.everyday.clone(),
+                messages: vec![json!({"role": "system", "content": system(&s, false)}), json!({"role": "user", "content": format!("[It is 22:10.]\n{}\n{asked}", pack.note())})],
+                tools: tools.clone(),
+                max_tokens: 300,
+                temperature: 0.2,
+                thinking: false,
+                effort: String::new(),
+            };
+            converse(&hemera, &ask, |_| true).expect("hemera answers")
+        };
+        for (asked, word, heard) in [
+            ("It's Spatiand, not Passion.", "Spatiand", Some("passion")),
+            ("You wrote Spacipel again. It should be SpatiPal.", "SpatiPal", Some("spacipel")),
+            ("The name is spelled S-P-A-T-I-Q-U-I-L-L.", "SpatiQuill", None),
+        ] {
+            let answer = answer_to(asked);
+            let call = answer.calls.iter().find(|c| c.name == "learn_word").unwrap_or_else(|| panic!("{asked:?}: no learn_word call: {:?} {:?}", answer.text, answer.calls));
+            let args: Value = serde_json::from_str(&call.arguments).unwrap();
+            eprintln!("{asked:?} -> learn_word({args})");
+            assert!(args["word"].as_str().is_some_and(|w| w.eq_ignore_ascii_case(word)), "{asked:?}: {args}");
+            if let Some(heard) = heard {
+                assert!(args["heard"].as_str().is_some_and(|h| h.eq_ignore_ascii_case(heard)), "{asked:?}: {args}");
+            }
+            assert_ne!(args["forget"], true, "{asked:?}: {args}");
+        }
+        for asked in ["My passion is music, not painting.", "What is the weather like, do you think?"] {
+            let answer = answer_to(asked);
+            assert!(!answer.calls.iter().any(|c| c.name == "learn_word"), "{asked:?}: {:?}", answer.calls);
         }
     }
 
@@ -1729,7 +1775,8 @@ fn decide(hemera: &Hemera, turn: &Turn) -> Option<Receiver<bool>> {
 /// The tools that act, each complete in itself: in the room, or with a pal's figure. Not those
 /// that read (what is read may be for the larger model to think about), nor opening an
 /// application or typing, which may begin a piece of writing that is the larger model's.
-const ACTING_TOOLS: [&str; 12] = ["appearance", "make_move", "window", "click", "scroll", "drag", "press_keys", "recentre", "room_control", "set_reminder", "cancel_reminder", "dismiss"];
+const ACTING_TOOLS: [&str; 13] =
+    ["appearance", "make_move", "window", "click", "scroll", "drag", "press_keys", "recentre", "room_control", "set_reminder", "cancel_reminder", "learn_word", "dismiss"];
 
 /// A decision for the larger model let go of, because the small one is answering by acting.
 fn kept_by_body(with_body: bool) -> bool {

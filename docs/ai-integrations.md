@@ -66,16 +66,19 @@ leaves it holding memory until it is stopped (`POST /hemera/api/models/stop {"na
 
 ### The prompt
 
-Whisper reads the last ~150 words of `prompt` and leans towards them; the most relevant goes last.
-In order: the focused thing's vocabulary (names, commands, paths), then its recent text, then the
-owner's **own last few dictated phrases** (so it follows the way they mix the two languages).
-Measured: a mixed example fixed "schedule-nya", "linker-nya"; context fixed "left pad". A coined
-word ("Spatiand" heard as "sepatian") is not fixed by context — that needs the word list.
+Whisper reads the last ~224 tokens of `prompt` and leans towards them; the most relevant goes
+last. In order (`context::whisper_prompt`, about 200 tokens in all): the focused thing's title and
+folder, its last commands or the end of its text, then the names that may be said (a share of 70
+tokens, the glossary's best fit for the focus, below), then the owner's **own last few dictated
+phrases** (80 tokens; so it follows the way they mix the two languages). Measured: a mixed
+example fixed "schedule-nya", "linker-nya"; context fixed "left pad". A coined word ("Spatiand"
+heard as "sepatian") is not fixed by context alone — that needs the putting right after it, below.
 
 ### After Whisper
 
-1. **Word list**: words from the context plus the owner's own list; a near miss in sound and
-   spelling is replaced ("sepatian" → "Spatiand").
+1. **Names** (the glossary, since 2026-12-16, below): a learnt mishearing, then a near miss in
+   sound and spelling of a name, is replaced ("sepatian" → "Spatiand"); a word Whisper barely
+   believed that is still no word goes to the small model with the names that fit.
 2. **Terminal or code**: spoken symbols (`slash` `/`, `dot` `.`, `dash` `-`, `pipe` `|`, `tilde`
    `~`, letters spelled out joined, numbers as digits; Indonesian words for them too), then the
    small model with the terminal's context. Shown before it is typed; never Enter.
@@ -567,6 +570,7 @@ shared; each loop only opens it, hands it what the wearer changed and ticks it):
 | Text reading model | reads the words in pictures | "hemera's choice" (the default: no model sent; the card says which that is, `/v1/ocr`'s `default_model`) or one of hemera's `ocr` models by name |
 | *Dictation*: Languages spoken | as SpatiPal stepped them: English and Indonesian mixed, English, Indonesian, any | each press the next |
 | Your own words | the word list | a page: each word (A twice forgets it, a card having no question to ask), and "Add a word", typed |
+| Learnt words (since 2026-12-16) | the names dictation learnt by itself, and their mishearings (below) | a page: each mishearing, then each name; A twice forgets it |
 | *Text in pictures*: Read text in pictures by itself | on by default | each press |
 | First language, Second language | English and Indonesian to begin with | a page of 24 languages; choosing for one the other's swaps them |
 
@@ -711,6 +715,109 @@ and ornith / inkling / an embedding model (no thinking row) -- pictures looked a
 SpatiPal turn with one model for both, against a stand-in hemera: the decision asked at "off", the
 everyday answer at "off", handed over, and the larger's request the same model at "xhigh" with
 4096 tokens. Not checked: the glasses; a SpatiPal turn against the real hemera.
+
+### The wearer's own terms (2026-12-16)
+
+The owner, 2026-12-16: "make SpatiPal's dictation and voice recognition get my own terms right
+(Spatiand, SpatiPal, Spatimesh, SpatiQuill and the like), without me keeping a word list by
+hand... 2. Learn from my corrections: when I fix a misheard word, add the right term (and the
+mishearing) to the list." "Spatiand" came out "Spatian" or "Passion", "SpatiPal" "Spacipel".
+
+**The glossary** (`crates/spatiand-voice/src/glossary.rs`) keeps the terms, in the shared folder
+as `glossary/<machine>.json`: **a file per machine**, each written by its own machine alone and
+all of them read together (the synchronisation keeps the newest copy of a file, so one file
+written by two machines would lose one's terms). Each term has where it came from, how often and
+how lately dictation recognised it, when it was taught, and what Whisper wrote for it (its
+mishearings, lower case). Forgetting is written down too (`forgotten`, `unlearnt`), so that a
+machine that still has a term does not hand it back and it is not gathered again; only teaching
+it again brings it back. A machine keeps at most 2000; beyond, the gathered ones never said go.
+The hand-kept list (`dictation.words`, "Your own words") stays and always counts.
+
+Where the terms come from, with no list kept by hand:
+
+- **Repositories** (`scan.rs`): when the focused window's directory (a terminal's, an editor's)
+  is in a git folder, its coined names -- crates and packages, files and folders, the headings of
+  its documents and the capitalised words in them that are no words -- are read, the likeliest
+  first, at most 250. Read **once per change**: the repository's `HEAD` and index say whether
+  anything was committed, checked out or staged since; no timer, with limits on depth, entries
+  and documents. A window of another machine's (`remote.`) is not read by the room: its host is
+  to say the names in its `describe` answer's `vocabulary` (`scan::vocabulary_for`). The Mac's
+  own windows do so (`dictate::with_repository_names`, on the Mac's describing queue, for the
+  folder of a window's document); the remote client answers no `describe` and `spatiand-host`
+  builds no description, so a Linux host's or a Mac host's windows in another room bring none yet.
+- **Window titles**: the coined words in the titles of the room's windows, each under its
+  application, when dictation starts.
+- **Said**: the terms dictation recognised are counted, with when; the phrases are never kept.
+- **Put right by hand** (`learn.rs`): what dictation typed into a window is compared with what the
+  window shows the next time dictation looks at it -- as it starts there again, or the focus
+  comes back -- never on a timer. A phrase still there but for one to three words, where what
+  replaced them is a name (a coined word, or one the glossary has), teaches the name and its
+  mishearing; "good" made "great", or a phrase rewritten or gone, teaches nothing.
+- **Told SpatiPal**: its tool `learn_word` (`word`, and `heard`, the wrong one, if said; `forget`
+  to forget one learnt by mistake): "Pixel, it's Spatiand, not Passion", or a name spelled out.
+  Asks no yes: a wrong lesson is undone on the card.
+
+**Choosing** (`Glossary::choose`): the prompt has room for a few dozen names, so each is ranked
+by how well it fits what is in front of the wearer -- named in the window's own vocabulary, in
+its title, folder, commands or text, from its repository or its application's titles, said in
+the last half hour, in another window's title, in the last phrases -- with the wearer's own (the
+hand-kept list, or taught) counting as much as standing in the window, then by how lately, how
+often, and how likely its source made it. The ones that fit go into the prompt's 70 tokens of
+names (at most 40) and are matched nearly; the rest only all but exactly.
+
+**Putting right** what came back, in three steps (`words::put_right`, then
+`glossary::Terms::put_right`): (1) a learnt mishearing -- one that is no word and sounds like its
+name ("spacipel") wherever it is written; one that is a word ("passion") only where the name fits
+the focus *and* Whisper was unsure of it; (2) a near miss of a name, in sound and in spelling
+both, never of a word that is a word ("spatial", "Linus"); (3) a word Whisper barely believed and
+still no word is handed to the clean-up model with the names that fit, held to those names and to
+ones it could have been heard for (4 s, 20 s for a model set to think). Never fails: what cannot be
+done stays as heard. The terms said are counted.
+
+**Ordinary words** (`ordinary.rs`) tell a coined name from a word, for gathering and for putting
+right: English is SCOWL's American list (73 000 words, names of people and places among them) as a
+128 KB Bloom filter, `data/ordinary-en.bloom`, made by `tools/gen-ordinary-words.py` (its notice in
+`third_party/NOTICES.md`); Indonesian a few hundred of the commonest words, written by hand, with the usual endings taken off.
+
+Dictation in the room (`crate::dictate`), its desktop dictation and SpatiPal's ears all use it
+the same way, on the Deck, the Beam Pro and the Mac.
+
+**The card**: "Learnt words" under Dictation, beside "Your own words" ("12 words", "None yet"): its
+paragraph says where they came from and how many more were only gathered from repositories and
+window titles. Its page lists each mishearing ("spacipel → SpatiPal"), then each name with how it
+was learnt ("said 3 times", "taught", "put right"), the latest first, at most 200 rows; A twice
+forgets one -- a mishearing alone, or a name with its mishearings, on every machine. Read from the
+glossary each time the card is shown (`crates/spatiand/src/ai.rs`).
+
+**The rig**: `crates/spatiand-voice/tests/terms_rig.rs` (ignored by default; needs a hemera with a
+speech model): sentences with the terms said by hemera's speech models in several voices, written
+by Whisper and put right as before the glossary (`tests/as_it_was/`) and as now, and sentences
+without them for what either wrongly makes a name of; the glossary made in a scratch folder from
+this repository, nothing of the wearer's.
+
+Measured (2026-12-16, the rig: 16 sentences with 24 terms in all and 12 without, English and
+mixed Indonesian-English, each said in four made voices -- voxcpm2 in three, omnivoice in one --
+and heard both by a window at work in this repository and by one that says nothing of itself;
+the hand-kept list as a fresh install has it):
+
+| | terms right, in the repository | elsewhere | sentences without terms wrongly changed |
+|---|---|---|---|
+| before the glossary | 77/96 (80%) | 80/96 (83%) | 0/48, 0/48 |
+| with it | 87/96 (91%) | 87/96 (91%) | 0/48, 0/48 |
+| after each mishearing was put right once | 96/96 (100%) | 96/96 (100%) | 0/48, 0/48 |
+
+What it showed on the way: hemera's `words` are Whisper's tokens (" Spot", "ty", "pal"), so a word's
+belief is its weakest piece's (`Heard::of`); a repository's 250 names must not push the hand-kept
+list out of the prompt, nor respell it ("Hemera"); two words are a name two letters out when the
+first is the name's own beginning ("Spati Loop"); and the clean-up model asked for "the name that
+sounds like it" made "Spesial Audio" "Spatiand Audio" -- it is asked to doubt, and held to a name
+within a third of the word's letters. Whisper's belief in a word said clearly was 0.6 or more in
+all but a handful (a sentence's first word, "Spatial", fell to 0.13): a learnt mishearing that is a
+word is replaced under 0.7 and only where its name fits. Made voices are not the wearer's: his own
+mishearings ("Passion", "Spacipel") never came from them, and are learnt when he first puts them
+right. In the room: `tools/glossary-e2e.py` (a made-up window, a word changed in it by hand, learnt
+at the next dictation, used at the one after, and "My passion is music" left alone); told by
+voice: `told_a_word_was_written_wrong_it_learns_a_name` in SpatiPal's brain, against hemera.
 
 ### Live Text: the text in pictures, read by hemera (2026-11-19)
 

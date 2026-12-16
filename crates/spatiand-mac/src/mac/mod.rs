@@ -689,6 +689,10 @@ pub fn describe_window(app_id: &str) -> Option<std::sync::mpsc::Receiver<String>
 }
 
 fn described(n: u32, json: String) {
+    // The room counts this Mac's windows as another machine's (`remote.`) and reads none of
+    // their folders: the names of the repository a document is in are said here, on the app's
+    // side's describing queue, not the room's thread.
+    let json = crate::dictate::with_repository_names(json);
     let mut waiting = DESCRIBING.lock().unwrap();
     if let Some(at) = waiting.iter().position(|(m, _)| *m == n) {
         let (_, tx) = waiting.remove(at);

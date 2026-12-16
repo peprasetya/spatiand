@@ -29,7 +29,24 @@ pub struct Dictation {
     /// What the room knows of the focused window by itself, while the window's own account of
     /// itself is awaited (`xr::ask_description`).
     asking: Option<(Description, std::sync::mpsc::Receiver<String>, Instant)>,
+    /// What dictation typed lately and into which window, to be compared with what the window
+    /// shows when it is next looked at: a word the wearer changed since is a word put right,
+    /// and is learnt (`spatiand_voice::learn`). Kept for as long as the room runs, and nowhere
+    /// else -- the glossary keeps the word and its mishearing, never the phrase.
+    typed_there: Option<(usize, Vec<Typed>)>,
+    /// A look for corrections under way: what it learnt, by what was typed for it.
+    learning: Option<std::sync::mpsc::Receiver<Vec<String>>>,
 }
+
+/// A phrase dictation typed, and how often the window has been looked at since.
+struct Typed {
+    text: String,
+    looks: u8,
+}
+
+/// How many typed phrases are kept to be compared, and how often each is.
+const TYPED_KEPT: usize = 8;
+const TYPED_LOOKS: u8 = 3;
 
 struct Running {
     voice: spatiand_voice::Dictation,
@@ -45,7 +62,7 @@ const TROUBLE_FOR: Duration = Duration::from_secs(8);
 
 impl Default for Dictation {
     fn default() -> Self {
-        Dictation { running: None, review: None, trouble: None, recent: Vec::new(), typed: false, window: None, asking: None }
+        Dictation { running: None, review: None, trouble: None, recent: Vec::new(), typed: false, window: None, asking: None, typed_there: None, learning: None }
     }
 }
 
@@ -53,6 +70,14 @@ impl Dictation {
     /// The mic key was pressed: start listening into what has focus, or stop.
     pub fn press(&mut self, state: &crate::state::Spatiand) {
         let (focus, window, answer) = focus_of(state, true);
+        if self.running.is_none() {
+            // The names in the titles of the room's windows are names the wearer may say: into
+            // the glossary, off this thread (a file or two read and written).
+            let windows: Vec<(String, String)> =
+                state.space.elements().filter_map(|w| Some((state.layout.id_of(w).and_then(|id| state.app_id_of_id(id)).unwrap_or_default(), state.title_of(w)?))).collect();
+            let folder = spatiand_sync::default_folders().0;
+            let _ = std::thread::Builder::new().name("glossary-titles".into()).spawn(move || spatiand_voice::glossary::gather_titles(&folder, &windows));
+        }
         self.toggle(focus.clone(), window);
         self.asking = answer.filter(|_| self.running.is_some()).map(|rx| (focus, rx, Instant::now()));
     }
@@ -115,20 +140,79 @@ impl Dictation {
 
     /// The same window, seen again: what is in it now steers the next phrase.
     #[cfg(not(target_os = "android"))]
-    fn refresh_focus(&self, focus: Description) {
+    fn refresh_focus(&mut self, focus: Description) {
+        self.look_for_corrections(&focus.text);
         if let Some(running) = &self.running {
             running.voice.set_focus(focus);
         }
     }
 
+    /// Dictation typed `text` into the window it is in.
+    fn note_typed(&mut self, text: &str) {
+        let Some(window) = self.window else { return };
+        if self.typed_there.as_ref().is_none_or(|(there, _)| *there != window) {
+            self.typed_there = Some((window, Vec::new()));
+        }
+        if let Some((_, typed)) = &mut self.typed_there {
+            typed.push(Typed { text: text.to_string(), looks: 0 });
+            let over = typed.len().saturating_sub(TYPED_KEPT);
+            typed.drain(..over);
+        }
+    }
+
+    /// The window dictation is in shows `shown` now: what the wearer changed in what was
+    /// typed there since is learnt. Only ever when a window has just described itself -- as
+    /// dictation starts in it, or the focus comes back to it -- never on a timer; and off this
+    /// thread, which draws the room.
+    fn look_for_corrections(&mut self, shown: &str) {
+        let Some((there, typed)) = &mut self.typed_there else { return };
+        if Some(*there) != self.window || typed.is_empty() || shown.trim().is_empty() {
+            return;
+        }
+        let phrases: Vec<String> = typed.iter().map(|t| t.text.clone()).collect();
+        // Looked at a few times, a phrase has been left as it is.
+        typed.iter_mut().for_each(|t| t.looks += 1);
+        typed.retain(|t| t.looks < TYPED_LOOKS);
+        let shown = shown.to_string();
+        let folder = spatiand_sync::default_folders().0;
+        let (done, learnt) = std::sync::mpsc::channel();
+        self.learning = Some(learnt);
+        let _ = std::thread::Builder::new().name("glossary-learn".into()).spawn(move || {
+            let words = VoiceSettings::load(&folder).words;
+            let lessons = spatiand_voice::glossary::learn_from_edit(&folder, &words, &phrases, &shown);
+            let _ = done.send(lessons.into_iter().map(|(heard, _)| heard).collect::<Vec<String>>());
+        });
+    }
+
+    /// A phrase a lesson was read off is not read again: the same word would be learnt twice.
+    fn forget_learnt(&mut self) {
+        let Some(learnt) = &self.learning else { return };
+        match learnt.try_recv() {
+            Ok(heard) => {
+                if let Some((_, typed)) = &mut self.typed_there {
+                    typed.retain(|t| {
+                        let text = t.text.to_lowercase();
+                        !heard.iter().any(|h| text.contains(h.as_str()))
+                    });
+                }
+                self.learning = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.learning = None,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+    }
+
     /// Text to type into what has focus now, if a phrase has been written.
     pub fn tick(&mut self) -> Option<String> {
+        self.forget_learnt();
         // The window's account of itself, when it comes, steers the phrases after it.
         if let Some((basic, answer, asked)) = &self.asking {
             match answer.try_recv() {
                 Ok(json) => {
+                    let told = told(basic, &json);
+                    // And shows what the wearer has put right in what was typed there before.
+                    self.look_for_corrections(&told.text);
                     if let Some(running) = &self.running {
-                        let told = told(basic, &json);
                         log::info!(
                             "dictation: {} says it is {:?} ({} words of vocabulary, {} commands)",
                             told.app,
@@ -147,6 +231,7 @@ impl Dictation {
         }
         let running = self.running.as_mut()?;
         let mut out = String::new();
+        let mut typed_now: Vec<String> = Vec::new();
         let mut done = false;
         for event in running.voice.events() {
             match event {
@@ -162,6 +247,7 @@ impl Dictation {
                             out.push(' ');
                         }
                         out.push_str(&text);
+                        typed_now.push(text);
                     }
                 }
                 spatiand_voice::Event::Trouble(why) => {
@@ -176,6 +262,9 @@ impl Dictation {
             self.recent = running.voice.recent();
             self.running = None;
             log::info!("dictation: finished");
+        }
+        for text in &typed_now {
+            self.note_typed(text);
         }
         if out.is_empty() {
             return None;
@@ -220,7 +309,9 @@ impl Dictation {
 
     /// The card was pressed: a terminal's text waiting there, to be typed.
     pub fn take_review(&mut self) -> Option<String> {
-        self.review.take()
+        let text = self.review.take()?;
+        self.note_typed(&text);
+        Some(text)
     }
 
     /// Whether pressing the card is dictation's business.
@@ -376,6 +467,9 @@ fn focus_of(state: &crate::state::Spatiand, ask: bool) -> (Description, Option<u
         None
     };
     let mut description = Description::titled(&app, &title);
+    // What else is in front of the wearer: a name on another window's title fits what they
+    // are about to say (`spatiand_voice::glossary`). The room's own knowledge, sent nowhere.
+    description.around = state.space.elements().filter(|w| state.layout.id_of(w) != Some(id)).filter_map(|w| state.title_of(w)).collect();
     if is_terminal(&app) {
         description.kind = "terminal".into();
         // A shell's title is usually where it is.
@@ -407,11 +501,43 @@ fn told(basic: &Description, json: &str) -> Description {
     if said.directory.is_empty() {
         said.directory = basic.directory.clone();
     }
+    said.around = basic.around.clone();
     // A terminal that says only its text (a Mac's): its commands are on its prompts.
     if said.is_terminal() && said.commands.is_empty() {
         said.commands = spatiand_voice::context::prompt_commands(&said.text);
     }
     said
+}
+
+/// How many of a repository's names a window of this machine's, counted as another's, is given.
+const REPOSITORY_NAMES: usize = 40;
+
+/// A description (`describe`'s JSON) given to the room by the side that shows another machine's
+/// windows, with the names of the repository its `directory` is in added to its `vocabulary`
+/// (none twice, whatever their case): the room reads no folder of a window it counts as
+/// another machine's (`remote.`), so the side that can read them says them
+/// (`spatiand_voice::scan::vocabulary_for`, read again only when the repository has changed).
+/// What is not JSON, or has no directory in a repository, is given back as it came. It reads
+/// the folders: never on the thread that draws the room. Only the Mac's side has such windows
+/// today: the remote client answers no `describe`, and `spatiand-host` builds no description.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn with_repository_names(json: String) -> String {
+    let Ok(serde_json::Value::Object(mut said)) = serde_json::from_str::<serde_json::Value>(&json) else { return json };
+    let Some(directory) = said.get("directory").and_then(serde_json::Value::as_str).map(str::trim).filter(|d| !d.is_empty()).map(str::to_string) else {
+        return json;
+    };
+    let names = spatiand_voice::scan::vocabulary_for(&directory, REPOSITORY_NAMES);
+    if names.is_empty() {
+        return json;
+    }
+    let vocabulary = said.entry("vocabulary").or_insert_with(|| serde_json::Value::Array(Vec::new()));
+    let Some(list) = vocabulary.as_array_mut() else { return json };
+    for name in names {
+        if !list.iter().any(|w| w.as_str().is_some_and(|w| w.eq_ignore_ascii_case(&name))) {
+            list.push(serde_json::Value::String(name));
+        }
+    }
+    serde_json::Value::Object(said).to_string()
 }
 
 /// Whether an application id is a terminal's: ours, the Mac's own and the usual Linux ones, by
@@ -438,6 +564,29 @@ mod tests {
         assert_eq!(said.directory, "~/Documents");
         assert_eq!(said.commands, vec!["ls".to_string()]);
         assert_eq!(told(&basic, "not json"), basic);
+    }
+
+    #[test]
+    fn a_window_in_a_repository_is_given_its_names_once_and_others_as_they_came() {
+        let root = std::env::temp_dir().join(format!("spatiand-dictate-repo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(root.join("README.md"), "# Zorbiand\n\nZorbiand is the room. ZorbiQuill is its terminal; ZorbiQuill types.\n").unwrap();
+        let json = serde_json::json!({"kind": "text", "directory": root.join("docs").to_string_lossy(), "vocabulary": ["zorbiquill", "Cargo.toml"]}).to_string();
+        let given: serde_json::Value = serde_json::from_str(&with_repository_names(json)).unwrap();
+        let vocabulary: Vec<&str> = given["vocabulary"].as_array().unwrap().iter().filter_map(|w| w.as_str()).collect();
+        // The window's own first, as it said them; the repository's after, none twice.
+        assert_eq!(&vocabulary[..2], ["zorbiquill", "Cargo.toml"]);
+        assert!(vocabulary.contains(&"Zorbiand"), "{vocabulary:?}");
+        assert_eq!(vocabulary.iter().filter(|w| w.eq_ignore_ascii_case("zorbiquill")).count(), 1, "{vocabulary:?}");
+        assert_eq!(given["kind"], "text");
+        // No directory, one in no repository, or not JSON: as it came.
+        for json in [r#"{"kind":"web","title":"x"}"#, r#"{"directory":"relative/folder"}"#, "not json"] {
+            assert_eq!(with_repository_names(json.to_string()), json);
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
