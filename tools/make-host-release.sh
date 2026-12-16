@@ -22,7 +22,7 @@
 # in step), so the root's copies of each go in lib/fallback, one folder a library, and the
 # launcher (crates/spatiand-host/dist/spatiand-host.sh) uses one only where the system has none.
 #
-# It writes dist/spatiand-<version>-host-linux-x86_64.tar.gz and its .sha256. What goes in
+# It writes (in dist, or SPATIAND_DIST) spatiand-<version>-host-linux-x86_64.tar.gz and its .sha256. What goes in
 # besides this tree:
 #
 #   SPATIAND_VERSION        the version: today's date
@@ -30,6 +30,9 @@
 #   SPATIAND_FFMPEG         Spatiand's FFmpeg, built in the root: this tree's
 #                           third_party/ffmpeg/out/linux
 #   SPATIAND_FFMPEG_SOURCE  that FFmpeg's source, for its licence text (beside it: ../../src/ffmpeg-<version>)
+#   SPATIAND_TARGET         where it builds (target/host-linux). From a worktree on deepmagpie, name
+#                           a folder on the share: /home/paulus/data/spatiand/target/host-linux
+#   SPATIAND_DIST           where the package is written (dist)
 #   SPATIAND_ROOT           the Ubuntu 22.04 root (SpatiWorld's)
 set -euo pipefail
 
@@ -38,10 +41,13 @@ cd "$REPO"
 VERSION="${SPATIAND_VERSION:-$(date +%Y-%m-%d)}"
 MACHINE=x86_64
 NAME="spatiand-$VERSION-host-linux-$MACHINE"
-DIST="$REPO/dist"
+# Both by their real paths: on deepmagpie `target` is a link to the owner's share (2026-12-16),
+# and the root sees only the folders it is given, below.
+DIST="$(realpath -m "${SPATIAND_DIST:-$REPO/dist}")"
 OUT="$DIST/$NAME"
 P="$OUT/spatiand-host"
-TARGET="$REPO/target/host-linux"
+TARGET="$(realpath -m "${SPATIAND_TARGET:-$REPO/target/host-linux}")"
+mkdir -p "$DIST" "$TARGET"
 ROOT="${SPATIAND_ROOT:-/media/shared/Linux/App/SpatiWorld/buildenv-jammy/root}"
 
 die() { echo "!! $*" >&2; exit 1; }
@@ -88,7 +94,8 @@ inside() {
     local home; home=$(mktemp -d "$(python3 "$REPO/tools/scratch_dir.py" spatiand-host-release-home)/home-XXXXXX")
     bwrap --unshare-user --uid 1000 --gid 1000 --bind "$ROOT" / --dev /dev --tmpfs /dev/shm --proc /proc \
         --bind /tmp /tmp --tmpfs /media --tmpfs /home --bind "$home" "$home" \
-        --bind "$REPO" "$REPO" --ro-bind "$FFMPEG" "$FFMPEG" \
+        --bind "$REPO" "$REPO" --bind "$DIST" "$DIST" --bind "$TARGET" "$TARGET" \
+        --ro-bind "$FFMPEG" "$FFMPEG" \
         --bind "$CARGO_HOME" "$CARGO_HOME" --ro-bind "$RUSTUP_HOME" "$RUSTUP_HOME" \
         --ro-bind /etc/resolv.conf /etc/resolv.conf \
         --setenv HOME "$home" --setenv USER builder --setenv LOGNAME builder \
@@ -263,5 +270,5 @@ compress=$(command -v pigz || command -v gzip)
 tar --owner=0 --group=0 --numeric-owner --sort=name -cf - "$NAME" | "$compress" -9 > "$NAME.tar.gz"
 sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256"
 echo
-echo "wrote dist/$NAME.tar.gz ($(du -h "$NAME.tar.gz" | cut -f1), unpacked $(du -sh "$NAME" | cut -f1)); asks for glibc $ASKS"
+echo "wrote $DIST/$NAME.tar.gz ($(du -h "$NAME.tar.gz" | cut -f1), unpacked $(du -sh "$NAME" | cut -f1)); asks for glibc $ASKS"
 cat "$NAME.tar.gz.sha256"
