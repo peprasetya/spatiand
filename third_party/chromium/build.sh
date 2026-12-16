@@ -25,6 +25,16 @@ CHROMIUM_VERSION=159.0.8154.58   # stable on Linux, 2026-12-08; Termux's patches
 DEPOT_TOOLS_COMMIT=7083aadfb
 
 work=$(cd "${1:?work folder}" && pwd); step=${2:-all}
+# A build folder kept on another disk (deepmagpie's are on the RAID share, bound in place by
+# /etc/fstab; the owner, 2026-12-16): with that disk away it is an empty folder here, and a build
+# would start afresh into it on this one. Refused, where /etc/fstab names it and it is not mounted.
+for out in "$work/chromium/src/out/deck" "$work/chromium/src/out/android"; do
+    if awk -v d="$out" '$1 !~ /^#/ && $2 == d { found = 1 } END { exit !found }' /etc/fstab 2>/dev/null &&
+        ! findmnt -n "$out" >/dev/null 2>&1; then
+        echo "$out is kept on another disk (/etc/fstab) and is not mounted: not building" >&2
+        exit 1
+    fi
+done
 here=$(cd "$(dirname "$0")" && pwd)
 root=${CHROMIUM_ROOT:-/media/shared/Linux/App/SpatiWorld/buildenv-jammy/root}
 target=${CHROMIUM_TARGET:-linux}
