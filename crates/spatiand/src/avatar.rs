@@ -144,7 +144,13 @@ uniform vec3 u_eye;
 out vec4 f_color;
 void main() {
     vec4 base = texture(u_tex, v_uv) * u_base * v_color;
-    if (base.a < u_cutoff) {
+    // A cut-out (hair, lace) fades over a pixel at its edge rather than stopping at it: drawn
+    // into a multisampled picture, that becomes how many of the pixel's samples it covers.
+    float cover = 1.0;
+    if (u_cutoff > 0.021) {
+        cover = clamp((base.a - u_cutoff) / max(fwidth(base.a), 1e-4) + 0.5, 0.0, 1.0);
+    }
+    if (cover <= 0.0) {
         discard;
     }
     vec3 n = normalize(v_normal);
@@ -156,7 +162,7 @@ void main() {
     float diffuse = max(dot(n, normalize(u_light)), 0.0);
     float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0);
     vec3 c = base.rgb * (0.66 + 0.34 * diffuse) + rim * 0.12 * vec3(0.55, 0.85, 1.0);
-    f_color = vec4(c, 1.0);
+    f_color = vec4(c, cover);
 }
 "#;
 
@@ -384,6 +390,10 @@ pub struct Avatar {
     fbo: u32,
     depth: u32,
     pictures: [u32; 2],
+    /// Where the figure is drawn first, several samples to a pixel (framebuffer, colour, depth),
+    /// then resolved into its picture; unused (`samples` 0) where the GL offers no multisampling.
+    msaa: (u32, u32, u32),
+    samples: i32,
     /// The pictures' size now, pixels square.
     picture: std::cell::Cell<i32>,
     started: Instant,
@@ -410,8 +420,7 @@ impl Avatar {
         for t in pictures {
             gl.BindTexture(ffi::TEXTURE_2D, t);
             gl.TexImage2D(ffi::TEXTURE_2D, 0, ffi::RGBA8 as i32, PICTURE, PICTURE, 0, ffi::RGBA, ffi::UNSIGNED_BYTE, std::ptr::null());
-            // Drawn larger than it is shown and shrunk through its mipmaps: smooth edges without
-            // a multisampled target.
+            // Shrunk through its mipmaps where it is drawn smaller than its picture.
             gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MIN_FILTER, ffi::LINEAR_MIPMAP_LINEAR as i32);
             gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MAG_FILTER, ffi::LINEAR as i32);
             gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE as i32);
@@ -423,7 +432,18 @@ impl Avatar {
         gl.RenderbufferStorage(ffi::RENDERBUFFER, ffi::DEPTH_COMPONENT16, PICTURE, PICTURE);
         let mut fbo = 0;
         gl.GenFramebuffers(1, &mut fbo);
-        Ok(Avatar {
+        // Its edges smoothed (the owner, 2026-12-16, of his pal: "too jaggy visually"): drawn with
+        // up to four samples a pixel, its cut-out hair by how much of each pixel it covers.
+        let mut most = 0;
+        gl.GetIntegerv(ffi::MAX_SAMPLES, &mut most);
+        let samples = most.min(4);
+        let mut msaa = (0, 0, 0);
+        if samples > 1 {
+            gl.GenFramebuffers(1, &mut msaa.0);
+            gl.GenRenderbuffers(1, &mut msaa.1);
+            gl.GenRenderbuffers(1, &mut msaa.2);
+        }
+        let avatar = Avatar {
             program,
             loc,
             model_program,
@@ -438,7 +458,9 @@ impl Avatar {
             fbo,
             depth,
             pictures,
-            picture: std::cell::Cell::new(PICTURE),
+            msaa,
+            samples: if samples > 1 { samples } else { 0 },
+            picture: std::cell::Cell::new(0),
             started: Instant::now(),
             live: RefCell::new(Live {
                 at: None,
@@ -464,7 +486,9 @@ impl Avatar {
                 head: DQuat::IDENTITY,
                 grip: place::Grip::default(),
             }),
-        })
+        };
+        avatar.size_pictures(gl, PICTURE);
+        Ok(avatar)
     }
 
     /// Move with the head, take the assistant's mood, and draw the figure for each eye into its
@@ -663,7 +687,11 @@ impl Avatar {
             };
             live.rects[slot] = Some(rect);
             let crop = crop_matrix(rect);
+            gl.BindFramebuffer(ffi::FRAMEBUFFER, self.fbo);
             gl.FramebufferTexture2D(ffi::FRAMEBUFFER, ffi::COLOR_ATTACHMENT0, ffi::TEXTURE_2D, self.pictures[slot], 0);
+            if self.samples > 1 {
+                gl.BindFramebuffer(ffi::FRAMEBUFFER, self.msaa.0);
+            }
             gl.ClearColor(0.0, 0.0, 0.0, 0.0);
             gl.ClearDepthf(1.0);
             gl.Clear(ffi::COLOR_BUFFER_BIT | ffi::DEPTH_BUFFER_BIT);
@@ -685,6 +713,12 @@ impl Avatar {
                 gl.Uniform1f(self.loc[7], part.gloss);
                 gl.BindVertexArray(mesh.vao);
                 gl.DrawElements(ffi::TRIANGLES, mesh.count, ffi::UNSIGNED_SHORT, std::ptr::null());
+            }
+            // The samples into the picture: each pixel as much of the figure as covers it.
+            if self.samples > 1 {
+                gl.BindFramebuffer(ffi::READ_FRAMEBUFFER, self.msaa.0);
+                gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, self.fbo);
+                gl.BlitFramebuffer(0, 0, px, px, 0, 0, px, px, ffi::COLOR_BUFFER_BIT, ffi::NEAREST);
             }
             gl.BindTexture(ffi::TEXTURE_2D, self.pictures[slot]);
             gl.GenerateMipmap(ffi::TEXTURE_2D);
@@ -709,6 +743,20 @@ impl Avatar {
         }
         gl.BindRenderbuffer(ffi::RENDERBUFFER, self.depth);
         gl.RenderbufferStorage(ffi::RENDERBUFFER, ffi::DEPTH_COMPONENT16, px, px);
+        if self.samples > 1 {
+            let (fbo, color, depth) = self.msaa;
+            gl.BindRenderbuffer(ffi::RENDERBUFFER, color);
+            gl.RenderbufferStorageMultisample(ffi::RENDERBUFFER, self.samples, ffi::RGBA8, px, px);
+            gl.BindRenderbuffer(ffi::RENDERBUFFER, depth);
+            gl.RenderbufferStorageMultisample(ffi::RENDERBUFFER, self.samples, ffi::DEPTH_COMPONENT16, px, px);
+            let mut was = 0;
+            gl.GetIntegerv(ffi::FRAMEBUFFER_BINDING, &mut was);
+            gl.BindFramebuffer(ffi::FRAMEBUFFER, fbo);
+            gl.FramebufferRenderbuffer(ffi::FRAMEBUFFER, ffi::COLOR_ATTACHMENT0, ffi::RENDERBUFFER, color);
+            gl.FramebufferRenderbuffer(ffi::FRAMEBUFFER, ffi::DEPTH_ATTACHMENT, ffi::RENDERBUFFER, depth);
+            gl.BindFramebuffer(ffi::FRAMEBUFFER, was as u32);
+        }
+        gl.BindRenderbuffer(ffi::RENDERBUFFER, 0);
     }
 
     /// Wait, up to `timeout`, for a figure being read: for a test's single picture, which would
@@ -884,6 +932,9 @@ impl Avatar {
         gl.Uniform3f(self.model_loc[6], light.x, light.y, light.z);
         gl.Uniform3f(self.model_loc[7], eye.x, eye.y, eye.z);
         gl.ActiveTexture(ffi::TEXTURE0);
+        if self.samples > 1 {
+            gl.Enable(ffi::SAMPLE_ALPHA_TO_COVERAGE);
+        }
         for part in gpu.parts.iter().filter(|p| p.shown) {
             let material = gpu.materials.get(part.material);
             // A colour asked for the material takes the place of its own: a picture on it is
@@ -896,6 +947,7 @@ impl Avatar {
             gl.BindVertexArray(part.vao);
             gl.DrawElements(ffi::TRIANGLES, part.count, ffi::UNSIGNED_INT, std::ptr::null());
         }
+        gl.Disable(ffi::SAMPLE_ALPHA_TO_COVERAGE);
         gl.BindVertexArray(0);
     }
 
