@@ -1312,6 +1312,9 @@ pub struct Field {
     /// The pointer's button, pressed in the field, is held: a press and its letting go can both
     /// come before the press is drawn, and then there is nothing to drag.
     held: bool,
+    /// Where the pointer went with the button held before the press itself was drawn: the
+    /// drag's end so far, put after the press at the same draw.
+    after: Option<f32>,
 }
 
 /// What a press or a drag in a field was, to be put at a character when the field is drawn.
@@ -1517,14 +1520,17 @@ impl Field {
         let before: String = shown.chars().take(self.caret).collect();
         // A trailing space has no ink and so no width as far as the text setter is concerned:
         // measured with something after it, and that something taken off again.
-        let stop = p.measure(gl, "|", em, wide).0;
-        let mut caret = if before.is_empty() { 0.0 } else { p.measure(gl, &format!("{before}|"), em, wide).0 - stop };
+        // Between two bars, and the two bars alone taken off: what is left is how far the text
+        // itself runs. (With one bar after it, the bar's own side bearing -- a quarter of an em
+        // in the room's face -- went with it, and the caret stood that far right of its place.)
+        let stop = p.measure(gl, "||", em, wide).0;
+        let mut caret = if before.is_empty() { 0.0 } else { p.measure(gl, &format!("|{before}|"), em, wide).0 - stop };
         let mut slide = (caret - text.w + 6.0).max(0.0);
         // Text shorter than the field, set in it as `align` says: how far in it starts. (A field
         // too full slides instead, and starts at its left.) The caret after the last letter is
         // in the field's margin.
         let lead = if align > 0.0 && !shown.is_empty() {
-            let full = p.measure(gl, &format!("{shown}|"), em, wide).0 - stop;
+            let full = p.measure(gl, &format!("|{shown}|"), em, wide).0 - stop;
             if full + 6.0 < text.w { (text.w - full) * align } else { 0.0 }
         } else {
             0.0
@@ -1536,16 +1542,9 @@ impl Field {
             let count = shown.chars().count();
             let mut width = |chars: usize| -> f32 {
                 let part: String = shown.chars().take(chars).collect();
-                if part.is_empty() { 0.0 } else { p.measure(gl, &format!("{part}|"), em, wide).0 - stop }
+                if part.is_empty() { 0.0 } else { p.measure(gl, &format!("|{part}|"), em, wide).0 - stop }
             };
-            let x = match aim {
-                Aim::Press { x, .. } | Aim::Drag { x } => x - (text.x - slide),
-            };
-            let at = boundary_at(x, count, &mut width);
-            self.point(aim, at);
-            if !self.held {
-                self.dragging = None;
-            }
+            self.put(aim, text.x - slide, count, &mut width);
             caret = width(self.caret);
             slide = (caret - text.w + 6.0).max(0.0);
         }
@@ -1553,7 +1552,7 @@ impl Field {
         if let Some((from, to)) = self.selection() {
             let width = |p: &mut Painter, chars: usize| {
                 let part: String = shown.chars().take(chars).collect();
-                if part.is_empty() { 0.0 } else { p.measure(gl, &format!("{part}|"), em, wide).0 - stop }
+                if part.is_empty() { 0.0 } else { p.measure(gl, &format!("|{part}|"), em, wide).0 - stop }
             };
             let (a, b) = (width(p, from), width(p, to));
             let wash = Rect::new(text.x + a - slide, rect.y + rect.h * 0.18, (b - a).max(2.0), rect.h * 0.64);
@@ -1572,6 +1571,29 @@ impl Field {
 
     fn byte_at(&self, chars: usize) -> usize {
         self.text.char_indices().nth(chars).map_or(self.text.len(), |(at, _)| at)
+    }
+
+    /// The pointer's doing put at its character: the text starts at `left` and its first `i`
+    /// of `count` characters are `width(i)` wide.
+    fn put(&mut self, aim: Aim, left: f32, count: usize, mut width: impl FnMut(usize) -> f32) {
+        let x = match aim {
+            Aim::Press { x, .. } | Aim::Drag { x } => x - left,
+        };
+        let at = boundary_at(x, count, &mut width);
+        // A press dragged from before it was drawn (and maybe let go of by now) is still a
+        // drag: the press is put as one held, and the drag's end after it.
+        let after = if matches!(aim, Aim::Press { .. }) { self.after.take() } else { None };
+        let held = self.held;
+        self.held = held || after.is_some();
+        self.point(aim, at);
+        if let Some(to) = after {
+            let at = boundary_at(to - left, count, &mut width);
+            self.point(Aim::Drag { x: to }, at);
+        }
+        self.held = held;
+        if !self.held {
+            self.dragging = None;
+        }
     }
 
     /// A press or a drag put at the character boundary `at`.
@@ -1629,7 +1651,11 @@ impl Field {
                 self.pointer = (*x, *y);
                 if self.dragging.is_some() && self.focused {
                     // The press itself, waiting to be drawn, stays: the drag goes on from it.
-                    if !matches!(self.aim, Some(Aim::Press { .. })) {
+                    if matches!(self.aim, Some(Aim::Press { .. })) {
+                        if self.held {
+                            self.after = Some(*x);
+                        }
+                    } else {
                         self.aim = Some(Aim::Drag { x: *x });
                     }
                 }
@@ -1646,6 +1672,7 @@ impl Field {
                 // Held from now on: a move before the next draw is a drag from it.
                 self.dragging = Some(Grab { from: self.caret, to: self.caret, clicks });
                 self.held = true;
+                self.after = None;
             }
             Input::Press { pressed: false, .. } | Input::PointerLeft => {
                 // A drag's last move not yet drawn is drawn first, and that is its end.
@@ -2208,15 +2235,8 @@ mod field_tests {
     /// The pointer's doing put at its character, as a draw does.
     fn drawn(f: &mut Field) {
         if let Some(aim) = f.aim.take() {
-            let x = match aim {
-                Aim::Press { x, .. } | Aim::Drag { x } => x,
-            };
             let count = f.text.chars().count();
-            let at = boundary_at(x, count, |i| i as f32 * 10.0);
-            f.point(aim, at);
-            if !f.held {
-                f.dragging = None;
-            }
+            f.put(aim, 0.0, count, |i| i as f32 * 10.0);
         }
     }
 
@@ -2240,6 +2260,26 @@ mod field_tests {
         drawn(&mut f);
         assert_eq!(f.selected_text().as_deref(), Some("holiday"));
         assert!(!f.is_dragging());
+        // Pressed, moved and let go of before even the press was drawn (a quick drag, or one
+        // done while the window was busy): still what was dragged over.
+        let mut f = field("holiday.jpeg");
+        f.input(&Input::Pointer { x: 0.0, y: 20.0 });
+        f.input(&Input::Press { pressed: true, modifiers: Modifiers::default() });
+        f.input(&Input::Pointer { x: 40.0, y: 20.0 });
+        f.input(&Input::Pointer { x: 70.0, y: 20.0 });
+        release(&mut f);
+        drawn(&mut f);
+        assert_eq!(f.selected_text().as_deref(), Some("holiday"));
+        assert!(!f.is_dragging());
+        // And still held at the draw: the drag goes on from there.
+        let mut f = field("holiday.jpeg");
+        f.input(&Input::Pointer { x: 0.0, y: 20.0 });
+        f.input(&Input::Press { pressed: true, modifiers: Modifiers::default() });
+        f.input(&Input::Pointer { x: 30.0, y: 20.0 });
+        drawn(&mut f);
+        assert_eq!(f.selected_text().as_deref(), Some("hol"));
+        moved(&mut f, 70.0);
+        assert_eq!(f.selected_text().as_deref(), Some("holiday"));
     }
 
     fn press(f: &mut Field, x: f32, shift: bool) {

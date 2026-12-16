@@ -1087,6 +1087,7 @@ fn run(ask: Ask, base: PathBuf) -> Result<Option<Vec<PathBuf>>, String> {
             let done = match input {
                 Input::Pointer { x, y } => {
                     hover = (x, y);
+                    chooser.field.input(&input);
                     chooser.ok.input(&input);
                     chooser.cancel.input(&input);
                     chooser.list.input(&input);
@@ -1094,12 +1095,16 @@ fn run(ask: Ask, base: PathBuf) -> Result<Option<Vec<PathBuf>>, String> {
                 }
                 Input::PointerLeft => {
                     hover = (-1.0, -1.0);
+                    chooser.field.input(&input);
                     chooser.ok.input(&input);
                     chooser.cancel.input(&input);
                     chooser.list.input(&input);
                     None
                 }
                 Input::Press { .. } => {
+                    // The pointer in the field: a press puts the caret, a drag chooses (the
+                    // field heeds only a press that is on it).
+                    chooser.field.input(&input);
                     let ok = chooser.ok.input(&input);
                     let cancel = chooser.cancel.input(&input);
                     if ok {
