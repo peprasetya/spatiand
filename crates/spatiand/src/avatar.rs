@@ -1350,6 +1350,9 @@ struct ModelGpu {
     tints: Vec<Option<[f32; 4]>>,
     /// The motions the assistant made from words, played as its animations (`crate::motion`).
     motions: crate::motion::Motions,
+    /// Its hair swung as it moves (`crate::sway`), and when it last was.
+    sway: crate::sway::Sway,
+    swayed: Option<Instant>,
 }
 
 /// What the figure's body is doing: the animation playing, and the one it is leaving.
@@ -1486,6 +1489,11 @@ impl ModelGpu {
         let top = fit.transform_point3(figure.high).z;
         let wide = size.x.max(size.y) * scale;
         let rest = figure.skeleton.rest();
+        let figure_skeleton_for_sway = &figure.skeleton;
+        let sway = crate::sway::Sway::of(figure_skeleton_for_sway);
+        if !sway.is_empty() {
+            log::info!("avatar: its hair swings ({} bones)", sway.len());
+        }
         let tints = vec![None; figure.materials.len()];
         ModelGpu {
             parts,
@@ -1499,6 +1507,8 @@ impl ModelGpu {
             skeleton: figure.skeleton,
             groups: figure.groups,
             motion: Motion { key: None, since: Instant::now(), moves_seen: 0, moving: None, from: None, last: rest, made: (0, Vec::new()), drawn: false },
+            sway,
+            swayed: None,
             tints,
             motions: Default::default(),
         }
@@ -1608,8 +1618,16 @@ impl ModelGpu {
                 }
             }
         }
+        // Its hair after the body: swung from where the body is now. A picture held at one moment
+        // (`time`) shows the animation as it is.
+        self.motion.last = local.clone();
+        let dt = match (held_at, self.swayed) {
+            (None, Some(at)) => now.duration_since(at).as_secs_f32(),
+            _ => 0.0,
+        };
+        self.swayed = Some(now);
+        self.sway.apply(skeleton, &mut local, dt);
         let world = skeleton.world(&local);
-        self.motion.last = local;
         self.motion.drawn = true;
         Some(world)
     }

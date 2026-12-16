@@ -3274,10 +3274,9 @@ fn draw_room(
             _ => EyeSide::Left,
         };
         let eye = spatiand_render::eye_for(side, orientation, DVec3::ZERO, stereo);
-        if look.settle_figure {
-            if let Some(figure) = std::env::var("SPATIAND_FIGURE").ok().and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok()) {
-                crate::assist::show_for_test(figure);
-            }
+        // The figure asked for, in every picture: a script's pictures (`view:`) show it moving.
+        if let Some(figure) = std::env::var("SPATIAND_FIGURE").ok().and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok()) {
+            crate::assist::show_for_test(figure);
         }
         if !look.waiting {
             // Once to see which figure, then, after waiting for its file, to draw it -- where it

@@ -63,6 +63,7 @@ mod pointer;
 mod motion;
 mod pose;
 mod posing;
+mod sway;
 mod prefs;
 #[cfg(not(target_os = "android"))]
 mod record;

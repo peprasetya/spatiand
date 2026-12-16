@@ -251,6 +251,20 @@ always three digits) is the same option; a node of no group (the body, the eyes)
 An option that is nothing -- no hat -- is an empty node: `hat=none`. A group named `move`, `pose`
 or `face` is not offered (those are the tool's own words).
 
+### Hair that swings
+
+**Bones named `hair...` swing** (and VRoid's secondary bones, `J_Sec_...`): the room makes each a
+spring (`crates/spatiand/src/sway.rs`, after the body is posed, the same on every platform), so
+hair follows a turn of the head a moment late and settles where its animation puts it (the owner,
+2026-12-16: "Animation for the hair"). Each bone's end keeps going as it was going, slowed, and is
+drawn back to where the animation has it, never further than 34 degrees from there; a bone keeps
+its length, and a chain's later bones move with its first. Only skeleton bones swing (a mesh named
+`hair=bob` is no bone), only from the figure's own animation -- carried round the room, it does not
+swing -- and a picture held at one moment (`time`) shows the animation as it is. A chain of two
+bones down the back, two each side and two between is enough for hair to the shoulders: weight its
+hair by how far down it is (its head's at the top, the chain's first bone, then its second) and
+shared between the chains either side of it; a fringe stays with the head.
+
 Options can be whole looks, each a mesh of the figure in other clothes and hair, or parts over one
 body: a body always there, clothes and hair in groups of their own -- a doll, dressed (the owner,
 2026-11-19: "the body is naked... can be dressed... concept like second life avatar"; "dont
@@ -397,8 +411,8 @@ Any GLB or VRM that keeps to the above. Three ways:
 - **By hand in Blender**: a body and an armature, clothes and hair as objects named
   `outfit=...`, `hair=...`, each with an Armature modifier; one action per animation (`idle` and
   the states', then its own); shape keys for the face. Export as below.
-- **VRoid Studio and the like** make VRMs with expressions and spring bones (spring bones are not
-  simulated: hair stays where its bones put it). A VRM's licence is in its meta (`VRMC_vrm.meta`,
+- **VRoid Studio and the like** make VRMs with expressions and spring bones (their secondary
+  bones, `J_Sec_...`, swing with the room's own spring, above, not the VRM's settings). A VRM's licence is in its meta (`VRMC_vrm.meta`,
   0.x's `meta`): many forbid violent or sexual use, or use by anyone but their author.
 - **A doll from MakeHuman**, in Blender: one body, clothes and hair fitted over it as layers,
   MakeHuman's own faces, colours that change. How one was made so on deepmagpie, 2026-11-19 and
@@ -715,3 +729,14 @@ through the same calls the backends make, not through a backend's own input); a 
   dance for me." and "Now balance on one leg." -- each done at once, as its own.
 - Not checked: in the glasses; an SL BVH of a whole body (only Max's hand pose was at hand).
 
+## What was checked: smooth edges and hair that swings (2026-12-16)
+
+- The figure drawn with four samples a pixel and its cut-out hair by how much of each pixel it
+  covers: the same made-up pal photographed in the snapshot room with the old room and the new,
+  side by side -- the outline and the hair stepped before, smooth after.
+- `cargo test -p spatiand --bin spatiand sway`: a lock of two bones lags a 40-degree turn of the
+  head, keeps its length and settles where it hangs within a second; a picture held still shows
+  the animation as it is; flung, it swings no further than it may; a hair mesh is no bone.
+- In the snapshot room (`view:` pictures a twelfth of a second apart, a client running): a doll
+  with five chains of two bones in a bob, dancing, from behind -- the bob's ends swing out and back
+  with her turns, nothing torn. Not checked: in the glasses.

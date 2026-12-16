@@ -66,6 +66,8 @@ mod figure;
 mod motion;
 #[path = "../../spatiand/src/posing.rs"]
 mod posing;
+#[path = "../../spatiand/src/sway.rs"]
+mod sway;
 #[path = "../../spatiand/src/gl.rs"]
 mod gl;
 #[path = "../../spatiand/src/icon.rs"]
