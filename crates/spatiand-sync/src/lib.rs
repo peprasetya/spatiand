@@ -27,12 +27,14 @@ use spatiand_stream::{ConfigFile, ConfigSync};
 
 /// Larger than this is not a setting, and is not sent. A pal's figure is one of the settings
 /// (`assistant/pals/<pal>/figure.glb`), and at 4 MiB a figure had to be made coarse to travel
-/// (the owner, 2026-12-16: "do B, raise the sync limit"). 16 MiB is as far as it goes as it is:
-/// a file is one message, under [`spatiand_stream::link::MAX_CONTROL`] (33 MiB), and the Mac's
-/// host passes it on as base64 in JSON, a third larger. It travels down the control stream,
-/// in order with everything else said there, so a large one holds what comes after it for as
-/// long as it takes to send -- a second or two on Wi-Fi, when a figure changes.
-const LARGEST: u64 = 16 << 20;
+/// (the owner, 2026-12-16: "do B, raise the sync limit", then "make the limit 64MB then").
+const LARGEST: u64 = 64 << 20;
+
+/// A file larger than this travels in pieces of this size ([`ConfigSync::Part`]), each asked for
+/// by the end taking it once it has the one before ([`ConfigSync::More`]). It goes down the
+/// control stream in order with everything else said there, keys and the pointer among them:
+/// one piece at a time, they wait behind half a megabyte at most, not the whole file.
+const PART: u64 = 512 << 10;
 
 /// A scan that finds this share of what was here gone, of at least [`MANY_GONE`] files, is taken
 /// for something wrong here (a folder not mounted, a restored backup) and not as deletions.
@@ -85,6 +87,16 @@ pub struct Sync {
     /// and hashed again only when either differs. The folder is looked at every few seconds, and
     /// with figures in it that was tens of megabytes read and hashed each time.
     hashes: BTreeMap<String, (u64, u64, u64)>,
+    /// Files arriving in pieces: the version, its size, and how much of it is here.
+    arriving: BTreeMap<String, Arriving>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Arriving {
+    modified_ms: u64,
+    hash: u64,
+    total: u64,
+    received: u64,
 }
 
 fn now_ms() -> u64 {
@@ -112,7 +124,7 @@ fn safe(path: &str) -> Option<PathBuf> {
 
 /// Half-written files and the like, which are nobody's settings.
 fn ignored(name: &str) -> bool {
-    name.starts_with('.') || name.ends_with(".new") || name.ends_with(".tmp") || name.ends_with('~')
+    name.starts_with('.') || name.ends_with(".new") || name.ends_with(".part") || name.ends_with(".tmp") || name.ends_with('~')
 }
 
 impl Sync {
@@ -123,7 +135,7 @@ impl Sync {
         let state_path = local.join("sync-state.json");
         let state = std::fs::read_to_string(&state_path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         let bin = local.join("sync-bin");
-        Sync { shared, bin, state_path, state, said: None, hashes: BTreeMap::new() }
+        Sync { shared, bin, state_path, state, said: None, hashes: BTreeMap::new(), arriving: BTreeMap::new() }
     }
 
     /// The usual folders.
@@ -255,7 +267,7 @@ impl Sync {
         ConfigSync::Manifest { files }
     }
 
-    fn file_message(&self, path: &str) -> Option<ConfigSync> {
+    fn file_message(&mut self, path: &str) -> Option<ConfigSync> {
         let rel = safe(path)?;
         if let Some(at) = self.state.deleted.get(path) {
             return Some(ConfigSync::File { path: path.to_string(), modified_ms: *at, bytes: None });
@@ -263,8 +275,116 @@ impl Sync {
         let full = self.shared.join(&rel);
         let meta = std::fs::metadata(&full).ok()?;
         let modified_ms = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0);
+        if meta.len() > PART {
+            // Too large for one message: its first piece, the rest asked for one by one.
+            let hash = self.hash_of(path, &full, meta.len(), modified_ms)?;
+            return self.part_message(path, &full, modified_ms, hash, meta.len(), 0);
+        }
         let bytes = std::fs::read(&full).ok()?;
         Some(ConfigSync::File { path: path.to_string(), modified_ms, bytes: Some(bytes) })
+    }
+
+    /// What a file holds, from what was found when it last looked as it does now.
+    fn hash_of(&mut self, path: &str, full: &Path, len: u64, modified_ms: u64) -> Option<u64> {
+        if let Some(&(l, at, h)) = self.hashes.get(path) {
+            if l == len && at == modified_ms {
+                return Some(h);
+            }
+        }
+        let bytes = std::fs::read(full).ok()?;
+        let h = hash(&bytes);
+        self.hashes.insert(path.to_string(), (bytes.len() as u64, modified_ms, h));
+        Some(h)
+    }
+
+    /// One piece of a file, from `offset`.
+    fn part_message(&self, path: &str, full: &Path, modified_ms: u64, hash: u64, total: u64, offset: u64) -> Option<ConfigSync> {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut file = std::fs::File::open(full).ok()?;
+        file.seek(SeekFrom::Start(offset)).ok()?;
+        let mut bytes = Vec::with_capacity(PART.min(total.saturating_sub(offset)) as usize);
+        file.take(PART).read_to_end(&mut bytes).ok()?;
+        Some(ConfigSync::Part { path: path.to_string(), modified_ms, hash, total, offset, bytes })
+    }
+
+    /// A piece of a file arriving: kept beside it until it is whole, then put in its place.
+    /// Returns what to ask for next.
+    fn take_part(&mut self, path: String, modified_ms: u64, hash: u64, total: u64, offset: u64, bytes: Vec<u8>) -> Vec<ConfigSync> {
+        use std::io::Write;
+        let Some(rel) = safe(&path) else { return Vec::new() };
+        if total > LARGEST {
+            return Vec::new();
+        }
+        let full = self.shared.join(&rel);
+        let scratch = full.with_extension("sync.part");
+        let same = |c: &Arriving| (c.modified_ms, c.hash, c.total) == (modified_ms, hash, total);
+        // A piece of this version already here (sent twice: asked for, and offered as well).
+        if self.arriving.get(&path).is_some_and(|c| same(c) && offset < c.received) {
+            return Vec::new();
+        }
+        if offset == 0 && !self.arriving.get(&path).is_some_and(|c| same(c)) {
+            // Taken only if newer than what is here, as a whole file would be.
+            let mine = self.manifest().into_iter().find(|f| f.path == path);
+            let incoming = ConfigFile { path: path.clone(), modified_ms, hash, deleted: false };
+            if mine.as_ref().is_some_and(|m| !newer(&incoming, m)) {
+                return Vec::new();
+            }
+            if let Some(parent) = full.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if std::fs::write(&scratch, b"").is_err() {
+                return Vec::new();
+            }
+            self.arriving.insert(path.clone(), Arriving { modified_ms, hash, total, received: 0 });
+        }
+        let Some(coming) = self.arriving.get(&path).copied() else { return Vec::new() };
+        if !same(&coming) || coming.received != offset || bytes.is_empty() {
+            // A piece missed, or of another version: what there is of it is let go.
+            self.arriving.remove(&path);
+            let _ = std::fs::remove_file(&scratch);
+            return Vec::new();
+        }
+        let wrote = std::fs::OpenOptions::new().append(true).open(&scratch).and_then(|mut f| f.write_all(&bytes));
+        if let Err(e) = wrote {
+            log::warn!("settings: could not keep a piece of {path}: {e}");
+            self.arriving.remove(&path);
+            let _ = std::fs::remove_file(&scratch);
+            return Vec::new();
+        }
+        let received = offset + bytes.len() as u64;
+        if received < total {
+            self.arriving.insert(path.clone(), Arriving { received, ..coming });
+            return vec![ConfigSync::More { path, modified_ms, hash, offset: received }];
+        }
+        self.arriving.remove(&path);
+        let whole = std::fs::read(&scratch).ok().filter(|b| b.len() as u64 == total && hash_matches(b, hash));
+        if whole.is_none() {
+            log::warn!("settings: {path} did not arrive as it was sent; let go");
+            let _ = std::fs::remove_file(&scratch);
+            return Vec::new();
+        }
+        let placed = (|| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&scratch, std::fs::Permissions::from_mode(0o600));
+            }
+            let file = std::fs::OpenOptions::new().write(true).open(&scratch)?;
+            file.set_modified(UNIX_EPOCH + std::time::Duration::from_millis(modified_ms))?;
+            drop(file);
+            std::fs::rename(&scratch, &full)
+        })();
+        match placed {
+            Ok(()) => {
+                log::info!("settings: took {path} from the other end ({total} bytes, in pieces)");
+                self.hashes.insert(path.clone(), (total, modified_ms, hash));
+                self.state.deleted.remove(&path);
+                self.state.known.insert(path);
+                self.save_state();
+            }
+            Err(e) => log::warn!("settings: could not write {path}: {e}"),
+        }
+        Vec::new()
     }
 
     /// What the other end said, and what to say back.
@@ -312,6 +432,18 @@ impl Sync {
                 replies
             }
             ConfigSync::Want { paths } => paths.iter().filter_map(|p| self.file_message(p)).collect(),
+            ConfigSync::Part { path, modified_ms, hash, total, offset, bytes } => self.take_part(path, modified_ms, hash, total, offset, bytes),
+            ConfigSync::More { path, modified_ms, hash, offset } => {
+                // The next piece, of the version asked for, if it is still the one here.
+                let Some(rel) = safe(&path) else { return Vec::new() };
+                let full = self.shared.join(&rel);
+                let Ok(meta) = std::fs::metadata(&full) else { return Vec::new() };
+                let at = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0);
+                if at != modified_ms || offset >= meta.len() || self.hash_of(&path, &full, meta.len(), at) != Some(hash) {
+                    return Vec::new();
+                }
+                self.part_message(&path, &full, modified_ms, hash, meta.len(), offset).into_iter().collect()
+            }
             ConfigSync::File { path, modified_ms, bytes } => {
                 let Some(rel) = safe(&path) else { return Vec::new() };
                 let mine = self.manifest().into_iter().find(|f| f.path == path);
@@ -461,6 +593,10 @@ impl Sync {
 
 /// Whether `a` is a newer version than `b`: later, or at the same moment the larger hash, so
 /// that both ends make the same choice.
+fn hash_matches(bytes: &[u8], h: u64) -> bool {
+    hash(bytes) == h
+}
+
 fn newer(a: &ConfigFile, b: &ConfigFile) -> bool {
     (a.modified_ms, a.hash) > (b.modified_ms, b.hash)
 }
@@ -497,6 +633,50 @@ mod tests {
         assert_ne!(was.hash, now.hash);
         converse(&mut a, &mut b);
         assert_eq!(std::fs::read(dir_b.join("apps/assistant/pals/her/figure.glb")).unwrap(), b"smaller now");
+    }
+
+    #[test]
+    fn a_large_file_travels_in_pieces_one_asked_at_a_time() {
+        let (mut a, dir_a) = end("pieces-a");
+        let (mut b, dir_b) = end("pieces-b");
+        let big: Vec<u8> = (0..(3 * PART + 1234) as u32).map(|i| (i % 253) as u8).collect();
+        std::fs::write(dir_a.join("apps/big.bin"), &big).unwrap();
+        // The first piece is what is sent when it is asked for; each after it only when asked.
+        let mut to_b = a.handle(ConfigSync::Want { paths: vec!["big.bin".into()] });
+        assert!(matches!(to_b.as_slice(), [ConfigSync::Part { offset: 0, .. }]));
+        let mut pieces = 0;
+        while let Some(m) = to_b.pop() {
+            pieces += 1;
+            let asked = b.handle(m);
+            assert!(asked.len() <= 1, "one piece asked for at a time");
+            for q in asked {
+                assert!(matches!(q, ConfigSync::More { .. }));
+                to_b.extend(a.handle(q));
+            }
+        }
+        assert_eq!(pieces, 4);
+        assert_eq!(std::fs::read(dir_b.join("apps/big.bin")).unwrap(), big);
+        assert!(!dir_b.join("apps/big.sync.part").exists(), "nothing left beside it");
+        assert_eq!(b.manifest().iter().find(|f| f.path == "big.bin").map(|f| f.hash), Some(hash(&big)));
+    }
+
+    #[test]
+    fn a_file_changed_while_it_travels_is_not_taken_half() {
+        let (mut a, dir_a) = end("changed-a");
+        let (mut b, dir_b) = end("changed-b");
+        let first: Vec<u8> = vec![1u8; (2 * PART + 10) as usize];
+        std::fs::write(dir_a.join("apps/big.bin"), &first).unwrap();
+        let part = a.handle(ConfigSync::Want { paths: vec!["big.bin".into()] }).pop().unwrap();
+        let more = b.handle(part).pop().unwrap();
+        // Changed at the sending end before the next piece is asked for.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let second: Vec<u8> = vec![2u8; (2 * PART + 99) as usize];
+        std::fs::write(dir_a.join("apps/big.bin"), &second).unwrap();
+        assert!(a.handle(more).is_empty(), "no piece of another version");
+        assert!(!dir_b.join("apps/big.bin").exists());
+        // The next look brings the new one, whole.
+        converse(&mut a, &mut b);
+        assert_eq!(std::fs::read(dir_b.join("apps/big.bin")).unwrap(), second);
     }
 
     #[test]
@@ -572,7 +752,8 @@ mod tests {
     fn converse(a: &mut Sync, b: &mut Sync) {
         let mut to_b = vec![a.hello()];
         let mut to_a = vec![b.hello()];
-        for _ in 0..10 {
+        // A large file is a piece a round.
+        for _ in 0..400 {
             let mut next_a = Vec::new();
             for m in to_b.drain(..) {
                 next_a.extend(b.handle(m));

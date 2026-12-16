@@ -625,6 +625,14 @@ pub enum ConfigSync {
     Want { paths: Vec<String> },
     /// One file, or its deletion when there are no bytes.
     File { path: String, modified_ms: u64, bytes: Option<Vec<u8>> },
+    /// A piece of a file too large to be one message, from `offset`, of the version said by
+    /// `modified_ms` and `hash`; the file is whole when its pieces reach `total` bytes. After
+    /// `File`, so that an end that predates it reads every message it knew as before and passes
+    /// this one over.
+    Part { path: String, modified_ms: u64, hash: u64, total: u64, offset: u64, bytes: Vec<u8> },
+    /// The next piece of that version of a file, from `offset`: asked for by the end taking it,
+    /// one piece at a time, so that a large file never stands long in front of what else is said.
+    More { path: String, modified_ms: u64, hash: u64, offset: u64 },
 }
 
 /// One file of the settings: its path under the folder, when it last changed (ms since 1970),

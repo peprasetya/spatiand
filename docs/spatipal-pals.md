@@ -19,7 +19,7 @@ choice beside it.
 
 | | |
 |---|---|
-| Where it is kept | `~/.config/spatiand/apps/assistant/pals/<folder>/`: the folder spatiand-sync shares between the wearer's linked machines, peer to peer, so a pal made on one is on all of them -- the Deck, the Mac, the Beam Pro. **A file over 16 MiB is not sent** (spatiand-sync's limit for a setting; 4 MB until 2026-12-16): keep a figure under it, or copy it to each machine. |
+| Where it is kept | `~/.config/spatiand/apps/assistant/pals/<folder>/`: the folder spatiand-sync shares between the wearer's linked machines, peer to peer, so a pal made on one is on all of them -- the Deck, the Mac, the Beam Pro. **A file over 64 MiB is not sent** (spatiand-sync's limit for a setting; 4 MB until 2026-12-16, a file over 512 KiB travelling in pieces): keep a figure under it, or copy it to each machine. |
 | How it is chosen | SpatiPal's Settings, **Pal**: it steps through Pixel (built in) and then each pal there is. The pal chosen is kept in `assistant.json` (`pal`: its folder, empty for Pixel). |
 | What it is | Its own name (the wake word), personality, figure and voice -- none of them Pixel's -- and its models if it names them, over the AI card's. SpatiPal's own lines (start with the room, show its figure, speak answers, listen for its name, while the larger model thinks, go on in the last chat) are the same whichever pal it is. |
 | Its settings | SpatiPal's settings window shows and changes the pal chosen: its name, personality and voice are written into its folder (below, "Its settings, in SpatiPal's window"). |

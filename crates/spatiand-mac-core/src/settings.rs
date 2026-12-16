@@ -81,9 +81,11 @@ pub unsafe extern "C" fn sp_roster_command_line(json: *const c_char) -> i32 {
 fn said(text: &str) -> Option<ConfigSync> {
     use base64::Engine;
     let mut value: serde_json::Value = serde_json::from_str(text).ok()?;
-    if let Some(bytes) = value.pointer_mut("/File/bytes") {
-        if let Some(encoded) = bytes.as_str() {
-            *bytes = serde_json::to_value(base64::engine::general_purpose::STANDARD.decode(encoded).ok()?).ok()?;
+    for at in ["/File/bytes", "/Part/bytes"] {
+        if let Some(bytes) = value.pointer_mut(at) {
+            if let Some(encoded) = bytes.as_str() {
+                *bytes = serde_json::to_value(base64::engine::general_purpose::STANDARD.decode(encoded).ok()?).ok()?;
+            }
         }
     }
     serde_json::from_value(value).ok()
