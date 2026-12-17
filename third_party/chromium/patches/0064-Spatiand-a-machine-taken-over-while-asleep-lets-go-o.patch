@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Thu, 17 Dec 2026 21:29:37 +0700
+Subject: [PATCH] Spatiand: a machine taken over while asleep lets go of the
+ profile
+
+Finding 2 of the 2026-12-17 review. A machine holding a profile let go
+of it only for a newer holder. Taken over while it slept, by a machine
+that has closed the profile again since, it found no newer holder on
+waking, kept holding it with its old logins and wrote its old windows
+over the newer ones every half minute. It now lets go for any hold or
+release made after its own.
+---
+ chrome/browser/spatiand/profile_hold.cc | 15 ++++++++++-----
+ 1 file changed, 10 insertions(+), 5 deletions(-)
+
+diff --git a/chrome/browser/spatiand/profile_hold.cc b/chrome/browser/spatiand/profile_hold.cc
+index 75c917e5f8..77797e220e 100644
+--- a/chrome/browser/spatiand/profile_hold.cc
++++ b/chrome/browser/spatiand/profile_hold.cc
+@@ -1048,10 +1048,13 @@ void ProfileHold::Look(Entry& entry) {
+   switch (entry.phase) {
+     case Phase::kHeld: {
+       if (profile != records_.end()) {
+-        // Taken by another machine since: this one was thought gone. It lets go.
++        // Taken by another machine since: this one was thought gone. It lets go -- also when that
++        // machine has let go of it again since (finding 2 of the 2026-12-17 review: a machine
++        // that slept through being taken over kept holding it, and wrote its old windows over the
++        // newer ones).
+         for (const auto& [machine, record] : profile->second) {
+-          if (machine != machine_ && record.state == kHolding &&
+-              After(record, entry.turn, entry.since)) {
++          if (machine != machine_ && (record.state == kHolding || record.state == kReleased) &&
++              Ms(record) > 0 && After(record, entry.turn, entry.since)) {
+             Yield(entry, record);
+             return;
+           }
+@@ -1202,12 +1205,14 @@ void ProfileHold::Gave(const std::string& id,
+ 
+ void ProfileHold::Yield(Entry& entry, const HoldRecord& to) {
+   LOG(WARNING) << "SpatiMesh: profile " << entry.id << " was taken by " << to.name << " ("
+-               << to.machine << ") while this machine was not heard; its windows here close";
++               << to.machine << ") while this machine was not heard"
++               << (to.state == kHolding ? "" : ", and let go of there since")
++               << "; its windows here close";
+   HoldRecord mine;
+   mine.machine = machine_;
+   mine.name = machine_name_;
+   mine.state = kReleased;
+-  mine.to = to.machine;
++  mine.to = to.state == kHolding ? to.machine : std::string();
+   mine.at = static_cast<double>(NowMs());
+   mine.turn = NextTurn(entry.id);
+   WriteMine(entry.id, mine);
