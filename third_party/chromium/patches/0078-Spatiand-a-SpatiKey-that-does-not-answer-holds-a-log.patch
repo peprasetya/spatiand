@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Thu, 17 Dec 2026 21:41:07 +0700
+Subject: [PATCH] Spatiand: a SpatiKey that does not answer holds a login form
+ 15 s at most
+
+"status", asked before a page's logins are matched, waits 15 s for
+SpatiKey's answer rather than 150 s; what waits for a touch keeps its
+150 s. Sending is limited the same way as reading.
+---
+ components/spatikey/client.cc | 13 ++++++++++---
+ 1 file changed, 10 insertions(+), 3 deletions(-)
+
+diff --git a/components/spatikey/client.cc b/components/spatikey/client.cc
+index 12ca15358d..ede6bb3b9b 100644
+--- a/components/spatikey/client.cc
++++ b/components/spatikey/client.cc
+@@ -42,6 +42,10 @@ constexpr size_t kLongestFrame = 512 * 1024;
+ // A touch is given up on by the service at two minutes; this is only for a service that went away
+ // without closing the socket.
+ constexpr base::TimeDelta kLongestWait = base::Seconds(150);
++// "status" needs no touch and is asked before a page's logins are matched: a service that took it
++// and never answered held every login form that long (finding 19 of the 2026-12-17 review). A
++// machine that looks for its Mac may take some seconds.
++constexpr base::TimeDelta kStatusWait = base::Seconds(15);
+ 
+ // How long what was heard of the service is good for.
+ constexpr base::TimeDelta kUsableFor = base::Seconds(30);
+@@ -82,7 +86,7 @@ bool PeerIsThisUser(int fd) {
+ }
+ 
+ // On a thread that may wait. The whole conversation: connect, ask, and read one answer.
+-Answer AskOnWorker(std::string request) {
++Answer AskOnWorker(std::string request, base::TimeDelta wait) {
+   // A thread sitting here for minutes is no thread for the pool's other work to wait for.
+   base::ScopedBlockingCall blocking(FROM_HERE, base::BlockingType::WILL_BLOCK);
+   base::FilePath path = SocketPath();
+@@ -106,8 +110,9 @@ Answer AskOnWorker(std::string request) {
+     return base::unexpected(Unreachable("no socket"));
+   }
+   timeval longest = {};
+-  longest.tv_sec = kLongestWait.InSeconds();
++  longest.tv_sec = wait.InSeconds();
+   setsockopt(socket_fd.get(), SOL_SOCKET, SO_RCVTIMEO, &longest, sizeof(longest));
++  setsockopt(socket_fd.get(), SOL_SOCKET, SO_SNDTIMEO, &longest, sizeof(longest));
+   if (HANDLE_EINTR(connect(socket_fd.get(), reinterpret_cast<const sockaddr*>(&address),
+                            sizeof(address))) != 0) {
+     return base::unexpected(Unreachable("its service is not running"));
+@@ -193,7 +198,9 @@ void Ask(std::string_view op, base::DictValue fields, AnswerCallback callback) {
+       FROM_HERE,
+       {base::MayBlock(), base::TaskPriority::USER_BLOCKING,
+        base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
+-      base::BindOnce(&AskOnWorker, std::move(request)), std::move(callback));
++      base::BindOnce(&AskOnWorker, std::move(request),
++                     op == "status" ? kStatusWait : kLongestWait),
++      std::move(callback));
+ }
+ 
+ bool Usable() {
