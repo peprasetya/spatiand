@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Thu, 17 Dec 2026 21:41:46 +0700
+Subject: [PATCH] Spatiand: half an emoji at the cut no longer loses the page's
+ description
+
+The page's own account is read with invalid characters replaced, so a
+cut through an emoji (which leaves half of it, written as a lone
+\ud83d) no longer makes the whole description unreadable. Each heading
+is cut at 200 characters.
+---
+ chrome/browser/spatiand/describe.cc | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/chrome/browser/spatiand/describe.cc b/chrome/browser/spatiand/describe.cc
+index 949e225dd6..0132e05f8d 100644
+--- a/chrome/browser/spatiand/describe.cc
++++ b/chrome/browser/spatiand/describe.cc
+@@ -62,7 +62,7 @@ constexpr char kPageDescription[] =
+     "l=e.getAttribute('aria-label')||e.placeholder||e.name||''}"
+     "else if(e&&e.isContentEditable){f=e.innerText||'';l=e.getAttribute('aria-label')||''}return{f:f.slice(-2000),l:l}}"
+     "var a=go(document);var h=[].slice.call(document.querySelectorAll('h1,h2,h3')).slice(0,40)"
+-    ".map(function(x){return(x.innerText||'').trim()}).filter(Boolean);"
++    ".map(function(x){return(x.innerText||'').trim().slice(0,200)}).filter(Boolean);"
+     "var b=document.body?document.body.innerText:'';"
+     "return JSON.stringify({title:document.title,url:location.href,field:a.f,label:a.l,heads:h,text:b.slice(0,8000)})})()";
+ 
+@@ -119,7 +119,10 @@ std::string Description(const std::string& said, const std::string& title, const
+   out.Set("app", "SpatiMesh");
+   out.Set("title", title);
+   out.Set("directory", url);
+-  std::optional<base::DictValue> page = base::JSONReader::ReadDict(said, base::JSON_PARSE_RFC);
++  // Cut where the page's text was cut, half an emoji may be left at the end: replaced, not the
++  // whole description lost (finding 25 of the 2026-12-17 review).
++  std::optional<base::DictValue> page = base::JSONReader::ReadDict(
++      said, base::JSON_PARSE_RFC | base::JSON_REPLACE_INVALID_CHARACTERS);
+   if (page) {
+     auto get = [&page](const char* key) {
+       const std::string* value = page->FindString(key);
