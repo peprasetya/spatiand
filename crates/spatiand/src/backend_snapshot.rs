@@ -701,7 +701,7 @@ pub fn run(
                     Step::Close => close_the_window(&runtime.state, &windows),
                     Step::Thumbs { at, dy, seconds, hover } => {
                         pointer_event(&mut runtime.state, &windows, at, None);
-                        let mut thumbs = ThumbsScroll::new(at, dy, seconds, hover, true);
+                        let mut thumbs = ThumbsScroll::new(at, 0.0, dy, seconds, hover, true);
                         while !thumbs.over() {
                             thumbs.frame(&mut runtime.state, &windows);
                             let screen = runtime.state.screen.clone();
@@ -935,7 +935,7 @@ pub fn run(
                             let mut settle = pace;
                             match &step {
                                 Scripted::Wait(seconds) => settle = *seconds,
-                                Scripted::Thumbs(_, seconds, ..) => settle = *seconds as f32 + 0.6,
+                                Scripted::Thumbs(_, seconds, ..) | Scripted::Fingers(_, _, seconds, _) => settle = *seconds as f32 + 0.6,
                                 Scripted::Resize(.., seconds) => settle = *seconds as f32,
                                 Scripted::Window(_) | Scripted::Dump(_) | Scripted::View(_) => settle = 0.0,
                                 Scripted::Pace(seconds) => {
@@ -1037,7 +1037,8 @@ pub fn run(
                             let mut stopped = false;
                             let gave_up = answered + std::time::Duration::from_secs(30);
                             let mut thumbs = match &step {
-                                Scripted::Thumbs(dy, seconds, hover, stop) => Some(ThumbsScroll::new(pointer_at, *dy, *seconds, *hover, *stop)),
+                                Scripted::Thumbs(dy, seconds, hover, stop) => Some(ThumbsScroll::new(pointer_at, 0.0, *dy, *seconds, *hover, *stop)),
+                                Scripted::Fingers(dx, dy, seconds, rails) => Some(ThumbsScroll::new(pointer_at, *dx, *dy, *seconds, false, true).railed(*rails)),
                                 _ => None,
                             };
                             let resize_began = std::time::Instant::now();
@@ -1944,7 +1945,7 @@ fn swipe_on_the_window(state: &mut Spatiand, windows: &[crate::scene::WindowQuad
 ///
 /// ```text
 /// click:u,v  rclick:u,v  back:u,v  forward:u,v  move:u,v  down:u,v  up:u,v  press  release  drag:u,v,u,v
-/// scroll:dx,dy  thumbs:dy,seconds,hover[,stop]  axisstop  pinch:1.5  key:28  key:ctrl+shift+20  keydown:42  keyup:42  type:hello world  wait:2  pace:0.1  dump:/tmp/a.png  window:<title>
+/// scroll:dx,dy  thumbs:dy,seconds,hover[,stop]  fingers:dx,dy,seconds  axisstop  pinch:1.5  key:28  key:ctrl+shift+20  keydown:42  keyup:42  type:hello world  wait:2  pace:0.1  dump:/tmp/a.png  window:<title>
 /// roomup  notice  dictate:/tmp/said.wav  pad:3,1  clipboard  key:rctrl+46
 /// figure:-0.2,-0.4  figure:0.1,0.7,0.8,0.1  figureback  roommenu:1  roommenu:0  wheel:0,120
 /// control:quick  control:a  command:launcher  command:keyboard  head:90,0  view:/tmp/v.png
@@ -2046,6 +2047,11 @@ enum Scripted {
     /// `thumbs:dy,seconds,hover,0`: the same with no end (`axis_stop`) after it -- what the Mac
     /// room's trackpad gives a client for an up-and-down scroll; `axisstop` ends it later.
     Thumbs(f64, f64, bool, bool),
+    /// `fingers:dx,dy,seconds`: two fingers on a trackpad, as the Mac's give the room: across and
+    /// down together, a part every frame, and their end after. A swipe that is mostly down still
+    /// has some across in it. Kept to the way it began as the Mac's room keeps it
+    /// (`spatiand_input::Rails`); `fingers:dx,dy,seconds,0` sends both as they come.
+    Fingers(f64, f64, f64, bool),
     /// `axisstop`: the finger's end of a scroll, `axis_stop` alone, where the pointer is.
     AxisStop,
     /// Two fingers spreading by this factor over the chosen window, as the room hands a pinch:
@@ -2149,6 +2155,8 @@ fn scripted_steps() -> Vec<Scripted> {
                 ("shaky", [u, v, degrees]) => Scripted::Shaky(*u, *v, *degrees, 1),
                 ("shaky", [u, v, degrees, clicks]) => Scripted::Shaky(*u, *v, *degrees, *clicks as u32),
                 ("scroll", [dx, dy]) => Scripted::Scroll(*dx, *dy),
+                ("fingers", [dx, dy, seconds]) => Scripted::Fingers(*dx, *dy, *seconds, true),
+                ("fingers", [dx, dy, seconds, rails]) => Scripted::Fingers(*dx, *dy, *seconds, *rails != 0.0),
                 ("thumbs", [dy, seconds, hover]) => Scripted::Thumbs(*dy, *seconds, *hover != 0.0, true),
                 ("thumbs", [dy, seconds, hover, stop]) => Scripted::Thumbs(*dy, *seconds, *hover != 0.0, *stop != 0.0),
                 ("axisstop", []) => Scripted::AxisStop,
@@ -3573,6 +3581,7 @@ fn pointer_event_on(
 /// of a second after the last. The right thumb moves the pointer a little every frame.
 struct ThumbsScroll {
     at: (f64, f64),
+    dx: f64,
     dy: f64,
     seconds: f64,
     hover: bool,
@@ -3581,11 +3590,18 @@ struct ThumbsScroll {
     began: std::time::Instant,
     last: f64,
     ended: bool,
+    /// Kept to the way it began, as the Mac's room keeps a trackpad's swipe.
+    rails: Option<spatiand_input::Rails>,
 }
 
 impl ThumbsScroll {
-    fn new(at: (f64, f64), dy: f64, seconds: f64, hover: bool, stop: bool) -> Self {
-        ThumbsScroll { at, dy, seconds, hover, stop, began: std::time::Instant::now(), last: 0.0, ended: false }
+    fn new(at: (f64, f64), dx: f64, dy: f64, seconds: f64, hover: bool, stop: bool) -> Self {
+        ThumbsScroll { at, dx, dy, seconds, hover, stop, began: std::time::Instant::now(), last: 0.0, ended: false, rails: None }
+    }
+
+    fn railed(mut self, rails: bool) -> Self {
+        self.rails = rails.then(spatiand_input::Rails::default);
+        self
     }
 
     /// Its end has been sent, and a little more has gone by.
@@ -3617,9 +3633,21 @@ impl ThumbsScroll {
         }
         if self.last < self.seconds {
             let part = (elapsed.min(self.seconds) - self.last) / self.seconds;
-            let frame = AxisFrame::new(time).source(AxisSource::Finger).value(Axis::Vertical, self.dy * part);
-            pointer.axis(state, frame);
-            pointer.frame(state);
+            let (dx, dy) = match self.rails.as_mut() {
+                Some(rails) => rails.step(self.dx * part, self.dy * part, std::time::Instant::now()),
+                None => (self.dx * part, self.dy * part),
+            };
+            if (dx, dy) != (0.0, 0.0) {
+                let mut frame = AxisFrame::new(time).source(AxisSource::Finger);
+                if dy != 0.0 {
+                    frame = frame.value(Axis::Vertical, dy);
+                }
+                if dx != 0.0 {
+                    frame = frame.value(Axis::Horizontal, dx);
+                }
+                pointer.axis(state, frame);
+                pointer.frame(state);
+            }
         } else if elapsed >= self.seconds + 0.25 && !self.ended {
             self.ended = true;
             if self.stop {
@@ -3806,7 +3834,7 @@ fn act_scripted(state: &mut Spatiand, windows: &[crate::scene::WindowQuad], step
         | Scripted::RoomRClick
         | Scripted::HudRow(_) => {}
         // Done frame by frame by the steps' loop, after the pointer is put there.
-        Scripted::Thumbs(..) => pointer_event(state, windows, *at, None),
+        Scripted::Thumbs(..) | Scripted::Fingers(..) => pointer_event(state, windows, *at, None),
         Scripted::AxisStop => {
             pointer_event(state, windows, *at, None);
             let Some(pointer) = state.seat.get_pointer() else { return };

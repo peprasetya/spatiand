@@ -55,7 +55,7 @@ pub use menu_wheel::MenuWheel;
 pub use pad_press::{PadPress, PressReader};
 pub use press::{PadClicks, Pressed, Sweep};
 pub use report::{Buttons, ControllerState, Pad};
-pub use scroll::{PadScroll, Scroll, ScrollSpread};
+pub use scroll::{PadScroll, Rails, Scroll, ScrollSpread};
 pub use steady::SteadyPad;
 pub use touch::{Contact, TouchEvent, Touchscreen};
 pub use trigger::Trigger;

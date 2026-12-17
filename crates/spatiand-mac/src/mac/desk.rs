@@ -100,6 +100,8 @@ struct Desk {
     /// The one of them the wearer was using.
     active: Option<u32>,
     last_listed: Option<Instant>,
+    /// A trackpad's swipe kept to the way it began, as in the room (`spatiand_input::Rails`).
+    rails: spatiand_input::Rails,
 }
 
 thread_local! {
@@ -376,7 +378,15 @@ fn apply(state: &mut crate::Spatiand, desk: &mut Desk) {
                 pointer.frame(state);
             }
             Input::Scroll(id, dx, dy, wheel) => {
-                if surface(desk, id).is_none() {
+                let Some(on) = surface(desk, id) else { continue };
+                // Two fingers: kept to the way they began (a mouse's wheel goes as it is).
+                let (dx, dy) = if wheel {
+                    (dx, dy)
+                } else {
+                    desk.rails.set_free(crate::xr::state_of(&on).scroll_free);
+                    desk.rails.step(dx, dy, Instant::now())
+                };
+                if (dx, dy) == (0.0, 0.0) {
                     continue;
                 }
                 let Some(pointer) = state.seat.get_pointer() else { continue };

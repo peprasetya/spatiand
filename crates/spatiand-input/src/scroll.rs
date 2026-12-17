@@ -389,6 +389,138 @@ impl ScrollSpread {
     }
 }
 
+/// A trackpad's scroll -- a Mac's two fingers -- kept to the one way it began, as the Deck's pad's
+/// is ([`VERTICAL_AFTER`]).
+///
+/// The owner, 2026-12-17, in SpatiMesh on the Mac: "On GitHub, when open a file ... I cannot
+/// scroll down with ... 2 fingers, swipe up, swipe down, but it can scroll left and right." Two
+/// fingers going down a trackpad go a little sideways too, and both were sent. Chromium keeps a
+/// touchpad gesture to the first thing that can take it, and a GitHub file's code is a box that
+/// scrolls sideways: the swipe was given to it, and the page below never moved. Seen in the
+/// snapshot room: 500 down and 30 across moved the code box 96 sideways and the page not at all.
+///
+/// In points, as a Mac's precise scroll comes. Lopsided as the pad is: up and down once this far
+/// that way and no more than [`SIDEWAYS_RATIO`] times as far across; sideways only once well
+/// across with hardly any up or down. Free both ways over what moves both ways under the hand
+/// (`set_scroll_free`). A gesture ends with the fingers' lifting ([`Rails::end`]), or a pause.
+#[derive(Debug, Default)]
+pub struct Rails {
+    lock: Option<Lock>,
+    held: (f64, f64),
+    last: Option<std::time::Instant>,
+    free: bool,
+}
+
+impl Rails {
+    /// Up or down, this many points, chooses up and down.
+    pub const VERTICAL_AFTER: f64 = 4.0;
+    /// Across, this many points, with hardly any up or down, chooses sideways.
+    pub const SIDEWAYS_AFTER: f64 = 12.0;
+    /// A pause this long between two scrolls makes the second a gesture of its own.
+    pub const GAP: std::time::Duration = std::time::Duration::from_millis(300);
+
+    /// Whether what the pointer is on moves both ways under the hand.
+    pub fn set_free(&mut self, free: bool) {
+        self.free = free;
+    }
+
+    /// The fingers have lifted: the next scroll chooses its way again.
+    pub fn end(&mut self) {
+        self.lock = None;
+        self.held = (0.0, 0.0);
+    }
+
+    /// What of this scroll is sent: one way, once that is chosen; nothing while it is being.
+    pub fn step(&mut self, dx: f64, dy: f64, now: std::time::Instant) -> (f64, f64) {
+        if self.last.is_none_or(|at| now.saturating_duration_since(at) > Self::GAP) {
+            self.end();
+        }
+        self.last = Some(now);
+        if self.free {
+            let held = self.held;
+            self.held = (0.0, 0.0);
+            self.lock = Some(Lock::Free);
+            return (dx + held.0, dy + held.1);
+        }
+        match self.lock {
+            Some(Lock::Vertical) => (0.0, dy),
+            Some(Lock::Horizontal) => (dx, 0.0),
+            Some(Lock::Free) => (dx, dy),
+            None => {
+                self.held.0 += dx;
+                self.held.1 += dy;
+                let (across, down) = (self.held.0.abs(), self.held.1.abs());
+                if down >= Self::VERTICAL_AFTER && across <= down * SIDEWAYS_RATIO as f64 {
+                    self.lock = Some(Lock::Vertical);
+                    let dy = self.held.1;
+                    self.held = (0.0, 0.0);
+                    (0.0, dy)
+                } else if across >= Self::SIDEWAYS_AFTER && across > down * SIDEWAYS_RATIO as f64 {
+                    self.lock = Some(Lock::Horizontal);
+                    let dx = self.held.0;
+                    self.held = (0.0, 0.0);
+                    (dx, 0.0)
+                } else {
+                    (0.0, 0.0)
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod rails_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn swipe(rails: &mut Rails, start: Instant, steps: &[(f64, f64)]) -> (f64, f64) {
+        let mut sent = (0.0, 0.0);
+        for (n, &(dx, dy)) in steps.iter().enumerate() {
+            let (x, y) = rails.step(dx, dy, start + Duration::from_millis(16 * n as u64));
+            sent.0 += x;
+            sent.1 += y;
+        }
+        sent
+    }
+
+    #[test]
+    fn two_fingers_going_down_with_a_drift_across_scroll_down_only() {
+        let mut rails = Rails::default();
+        // 500 down and 30 across, as the snapshot room's GitHub page was given.
+        let sent = swipe(&mut rails, Instant::now(), &[(1.2, 20.0); 25]);
+        assert_eq!(sent.0, 0.0, "nothing across");
+        assert!((sent.1 - 500.0).abs() < 1e-9, "all of it down, none held back: {}", sent.1);
+    }
+
+    #[test]
+    fn a_swipe_across_scrolls_across_and_a_drift_down_is_dropped() {
+        let mut rails = Rails::default();
+        let sent = swipe(&mut rails, Instant::now(), &[(10.0, 0.5); 10]);
+        assert!((sent.0 - 100.0).abs() < 1e-9 && sent.1 == 0.0, "{sent:?}");
+    }
+
+    #[test]
+    fn the_fingers_lifting_or_a_pause_lets_the_next_swipe_choose_again() {
+        let start = Instant::now();
+        let mut rails = Rails::default();
+        swipe(&mut rails, start, &[(0.0, 20.0); 5]);
+        rails.end();
+        let across = swipe(&mut rails, start + Duration::from_millis(100), &[(10.0, 0.0); 5]);
+        assert!(across.0 > 0.0 && across.1 == 0.0);
+        // No end told, but a pause: the same.
+        let down = swipe(&mut rails, start + Duration::from_secs(2), &[(0.0, 20.0); 5]);
+        assert!(down.1 > 0.0 && down.0 == 0.0);
+    }
+
+    #[test]
+    fn over_what_moves_both_ways_both_are_sent() {
+        let mut rails = Rails::default();
+        rails.set_free(true);
+        let sent = swipe(&mut rails, Instant::now(), &[(3.0, 4.0); 10]);
+        assert_eq!(sent, (30.0, 40.0));
+    }
+}
+
 #[cfg(test)]
 mod spread_tests {
     use super::*;

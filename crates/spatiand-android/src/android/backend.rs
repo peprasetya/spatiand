@@ -179,6 +179,8 @@ pub fn run(
     let mut left_scroll = spatiand_input::PadScroll::default();
     // When the wheel (a Mac's trackpad or mouse) last scrolled a gesture not yet ended.
     let mut wheel_scrolled_at: Option<Instant> = None;
+    // A trackpad's swipe kept to the way it began (`spatiand_input::Rails`): a Mac's two fingers.
+    let mut wheel_rails = spatiand_input::Rails::default();
     // Its steps, each spread over the frames after it, as on the Deck. See `spatiand_input::ScrollSpread`.
     let mut left_spread = spatiand_input::ScrollSpread::default();
     // The room's two thumbs, held still while they only wander. See `spatiand_input::steady`.
@@ -1818,7 +1820,11 @@ pub fn run(
                 // A mouse's wheel scrolls what the pointer is on, as the Deck's pad does.
                 let (wheel_right, wheel_up) = controller.take_wheel();
                 if (wheel_right, wheel_up) != (0.0, 0.0) && pointers.drag.is_none() {
-                    pointers.scroll(&mut runtime.state, wheel_right as f64 * 15.0, -(wheel_up as f64) * 15.0, time_ms);
+                    wheel_rails.set_free(pointers.scroll_is_free(&runtime.state));
+                    let (dx, dy) = wheel_rails.step(wheel_right as f64 * 15.0, -(wheel_up as f64) * 15.0, Instant::now());
+                    if (dx, dy) != (0.0, 0.0) {
+                        pointers.scroll(&mut runtime.state, dx, dy, time_ms);
+                    }
                     wheel_scrolled_at = Some(Instant::now());
                 }
                 // A trackpad's fingers have lifted from a scroll (a Mac's): the gesture is ended
@@ -1826,6 +1832,7 @@ pub fn run(
                 if super::scroll_ended() {
                     pointers.scroll_fling(&mut runtime.state, time_ms);
                     wheel_scrolled_at = None;
+                    wheel_rails.end();
                 } else if wheel_scrolled_at.is_some_and(|at| at.elapsed() >= GESTURE_ENDS_AFTER) {
                     // **Every other scroll is ended too, late**, as the Deck's pad ends one its
                     // thumb left mid-pad: an up-and-down one, which the room carries on itself
