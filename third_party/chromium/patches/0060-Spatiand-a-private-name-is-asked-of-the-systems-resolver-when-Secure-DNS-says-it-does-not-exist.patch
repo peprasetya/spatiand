@@ -1,0 +1,492 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Thu, 17 Dec 2026 15:30:56 +0700
+Subject: [PATCH] Spatiand: a private name is asked of the system's
+ resolver when Secure DNS says it does not exist
+
+Cromite's base/0069 (DoH improvements) turns Secure DNS "automatic" into "secure", with OpenDNS when
+no server is named, and in secure mode every name went to the public DoH server and nowhere else: a
+tailnet's (Tailscale's MagicDNS), a VPN's or a router's names could not be found, while every other
+program on the machine found them (on the Mac, http://deepmagpie:12434, "server IP address could not
+be found"). The effective DNS config is moreover made from the DoH overrides alone (the same patch),
+so a single-label name had no search domain and was not even asked (ERR_DNS_SEARCH_EMPTY).
+
+The owner, 2026-12-17: "I want to keep the secure dns... but it also check if third party local dns
+solve or not too... like tailscale". Every name is still asked of Secure DNS first. When it answers
+that the name does not exist (NXDOMAIN, no address, or no name it could ask), a name that looks
+private is then asked of the system's own resolver (getaddrinfo: whatever the system routes, the
+tailnet's, a VPN's, the router's): a single-label name, a name under a search domain of the
+system's DNS config (DnsClient::GetSystemSearchDomains(), the system's list even where the
+effective config has none; a search domain that is itself a public registry, such as "com", is
+ignored), or a name under the reserved private endings .local, .lan, .internal and .home.arpa
+(net::IsLikelyPrivateHostname()). A public name, or a typo of one, is never asked of the system's
+resolver, and neither is a private one when DoH failed in another way (a timeout, a server
+failure), nor when the system task is turned off (the AsyncDnsNoFallback field
+trial, which tests use too). DoH keeps its usual timeout before the fallback (no fast timeout in secure mode), and a
+system answer after a secure failure no longer counts against the insecure DnsClient.
+
+Tests: DNSUtilTest.IsLikelyPrivateHostname; HostResolverManagerDnsTest.
+SecureDnsMode_Secure_PrivateNameFallsBackToSystem, _PublicNameNotToSystem,
+_PrivateNameNotToSystemAfterDohError; SecureDnsMode_Secure's names made public-looking (".test").
+
+NOT YET BUILT INTO A BROWSER OR TESTED IN ONE (2026-12-17). Written on 159.0.8154.58 and kept for the
+160 rebase on the owner's word ("no need deck and beam pro too... just make for 160"). What was done:
+the four changed net/dns files compiled in 159's out/deck, and its unit tests passed in a scratch
+suite of net/dns's tests alone (net_unittests itself does not build with the carried patches): 1094
+passed, among them all of HostResolverManager* and the four tests above; the failures were
+DnsTransactionTestWithMockTime's DoH probe tests (their probe host changed by base/0162) and a
+fuzz test, none in code this touches. To do at 160: carry, build, and in a scratch profile with
+Secure DNS forced on check that a tailnet name (single-label and FQDN) resolves, that a
+single-label name that exists nowhere still fails, and in a NetLog that a public name or a typo
+of one has no HOST_RESOLVER_SYSTEM_TASK. Before the change, on 159 (headless, scratch profile,
+mode "secure" with no template): littleotter ended with ERR_DNS_SEARCH_EMPTY (DoH not even asked)
+and littleotter.tail26824f.ts.net with ERR_NAME_NOT_RESOLVED from DoH, no system task for either.
+---
+ net/dns/dns_client.cc                     |  4 +
+ net/dns/dns_client.h                      |  5 ++
+ net/dns/dns_test_util.cc                  |  4 +
+ net/dns/dns_test_util.h                   |  1 +
+ net/dns/dns_util.cc                       | 47 ++++++++++++
+ net/dns/dns_util.h                        | 13 ++++
+ net/dns/dns_util_unittest.cc              | 39 ++++++++++
+ net/dns/host_resolver_manager.cc          | 23 ++++++
+ net/dns/host_resolver_manager_job.cc      | 25 ++++++-
+ net/dns/host_resolver_manager_unittest.cc | 91 ++++++++++++++++++++++-
+ 10 files changed, 244 insertions(+), 8 deletions(-)
+
+diff --git a/net/dns/dns_client.cc b/net/dns/dns_client.cc
+index fe9caacb80..83332c5cb9 100644
+--- a/net/dns/dns_client.cc
++++ b/net/dns/dns_client.cc
+@@ -340,6 +340,10 @@ class DnsClientImpl : public DnsClient {
+     return dict;
+   }
+ 
++  std::vector<std::string> GetSystemSearchDomains() const override {
++    return system_config_ ? system_config_->search : std::vector<std::string>();
++  }
++
+   std::optional<DnsConfig> GetSystemConfigForTesting() const override {
+     return system_config_;
+   }
+diff --git a/net/dns/dns_client.h b/net/dns/dns_client.h
+index 9b1d244fdb..6470626206 100644
+--- a/net/dns/dns_client.h
++++ b/net/dns/dns_client.h
+@@ -7,6 +7,8 @@
+ 
+ #include <memory>
+ #include <optional>
++#include <string>
++#include <vector>
+ 
+ #include "base/values.h"
+ #include "net/base/ech_mode.h"
+@@ -129,6 +131,9 @@ class NET_EXPORT DnsClient {
+   // Retrieve the current DNS configuration that would be used if transactions
+   // were otherwise currently allowed.
+   virtual const DnsConfig& GetEffectiveConfig() const = 0;
++  // Spatiand: the system's DNS search list, also where the effective config
++  // is made from the DoH overrides alone and so has none.
++  virtual std::vector<std::string> GetSystemSearchDomains() const = 0;
+   virtual const DnsHosts* GetHosts() const = 0;
+ 
+   // Returns all preset addresses for the specified endpoint, if any are
+diff --git a/net/dns/dns_test_util.cc b/net/dns/dns_test_util.cc
+index a44307b334..818db4f882 100644
+--- a/net/dns/dns_test_util.cc
++++ b/net/dns/dns_test_util.cc
+@@ -911,6 +911,10 @@ void MockDnsClient::ClearInsecureFallbackFailures() {
+   fallback_failures_ = 0;
+ }
+ 
++std::vector<std::string> MockDnsClient::GetSystemSearchDomains() const {
++  return config_ ? config_->search : std::vector<std::string>();
++}
++
+ std::optional<DnsConfig> MockDnsClient::GetSystemConfigForTesting() const {
+   return config_;
+ }
+diff --git a/net/dns/dns_test_util.h b/net/dns/dns_test_util.h
+index 7c8e38686e..570314963c 100644
+--- a/net/dns/dns_test_util.h
++++ b/net/dns/dns_test_util.h
+@@ -459,6 +459,7 @@ class MockDnsClient : public DnsClient {
+   void ReplaceCurrentSession() override;
+   DnsSession* GetCurrentSession() override;
+   const DnsConfig& GetEffectiveConfig() const override;
++  std::vector<std::string> GetSystemSearchDomains() const override;
+   const DnsHosts* GetHosts() const override;
+   DnsTransactionFactory* GetTransactionFactory() override;
+   AddressSorter* GetAddressSorter() override;
+diff --git a/net/dns/dns_util.cc b/net/dns/dns_util.cc
+index be1c26124c..92bed5559e 100644
+--- a/net/dns/dns_util.cc
++++ b/net/dns/dns_util.cc
+@@ -20,7 +20,9 @@
+ #include "base/numerics/byte_conversions.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/string_split.h"
++#include "base/strings/string_util.h"
+ #include "build/build_config.h"
++#include "net/base/registry_controlled_domains/registry_controlled_domain.h"
+ #include "net/dns/public/dns_protocol.h"
+ #include "net/dns/public/doh_provider_entry.h"
+ #include "net/dns/public/util.h"
+@@ -208,4 +210,49 @@ std::string SecureDnsModeToString(const SecureDnsMode secure_dns_mode) {
+   }
+ }
+ 
++bool IsLikelyPrivateHostname(std::string_view hostname,
++                             const std::vector<std::string>& search_domains) {
++  if (hostname.ends_with('.')) {
++    hostname.remove_suffix(1);
++  }
++  if (hostname.empty() || hostname.starts_with('.')) {
++    return false;
++  }
++  if (hostname.find('.') == std::string_view::npos) {
++    return true;
++  }
++
++  auto is_under = [hostname](std::string_view domain) {
++    if (base::EqualsCaseInsensitiveASCII(hostname, domain)) {
++      return true;
++    }
++    return hostname.size() > domain.size() &&
++           hostname[hostname.size() - domain.size() - 1] == '.' &&
++           base::EndsWith(hostname, domain,
++                          base::CompareCase::INSENSITIVE_ASCII);
++  };
++
++  static constexpr std::string_view kPrivateEndings[] = {
++      "local", "lan", "internal", "home.arpa"};
++  for (std::string_view ending : kPrivateEndings) {
++    if (is_under(ending)) {
++      return true;
++    }
++  }
++
++  for (const std::string& search_domain : search_domains) {
++    std::string domain = base::ToLowerASCII(
++        base::TrimString(search_domain, ".", base::TRIM_ALL));
++    if (domain.empty() ||
++        registry_controlled_domains::HostIsRegistryIdentifier(
++            domain, registry_controlled_domains::EXCLUDE_PRIVATE_REGISTRIES)) {
++      continue;
++    }
++    if (is_under(domain)) {
++      return true;
++    }
++  }
++  return false;
++}
++
+ }  // namespace net
+diff --git a/net/dns/dns_util.h b/net/dns/dns_util.h
+index f79689c75d..e1bb91e147 100644
+--- a/net/dns/dns_util.h
++++ b/net/dns/dns_util.h
+@@ -8,6 +8,7 @@
+ #include <array>
+ #include <cstdint>
+ #include <string>
++#include <string_view>
+ #include <vector>
+ 
+ #include "base/time/time.h"
+@@ -71,6 +72,18 @@ NET_EXPORT_PRIVATE std::string GetDohProviderIdForHistogramFromNameserver(
+ NET_EXPORT_PRIVATE std::string SecureDnsModeToString(
+     const SecureDnsMode secure_dns_mode);
+ 
++// Spatiand: whether `hostname` looks like a name only a local or private
++// resolver can know (a tailnet's, a VPN's, a router's), so that, in secure DNS
++// mode, the system resolver may be asked for it once DoH has answered that it
++// does not exist. True for a single-label name, a name under one of
++// `search_domains` (the system's DNS search list; one that is itself a public
++// registry such as "com" is ignored), and a name under the reserved private
++// endings "local", "lan", "internal" and "home.arpa". A public name, or a typo
++// of one, is never such a name. Case-insensitive; one trailing dot ignored.
++NET_EXPORT_PRIVATE bool IsLikelyPrivateHostname(
++    std::string_view hostname,
++    const std::vector<std::string>& search_domains);
++
+ }  // namespace net
+ 
+ #endif  // NET_DNS_DNS_UTIL_H_
+diff --git a/net/dns/dns_util_unittest.cc b/net/dns/dns_util_unittest.cc
+index b1e5a73c15..e7d6699b71 100644
+--- a/net/dns/dns_util_unittest.cc
++++ b/net/dns/dns_util_unittest.cc
+@@ -4,7 +4,9 @@
+ 
+ #include "net/dns/dns_util.h"
+ 
++#include <string>
+ #include <string_view>
++#include <vector>
+ 
+ #include "base/test/scoped_feature_list.h"
+ #include "net/dns/dns_test_util.h"
+@@ -121,4 +123,41 @@ TEST_F(DNSUtilTest, GetDohProviderIdForHistogramFromNameserver) {
+                          IPAddress(1, 2, 3, 4), dns_protocol::kDefaultPort)));
+ }
+ 
++TEST_F(DNSUtilTest, IsLikelyPrivateHostname) {
++  const std::vector<std::string> kSearch = {
++      "tail26824f.ts.net", "corp.example.", "com", "co.uk", ""};
++  // Single-label names.
++  EXPECT_TRUE(IsLikelyPrivateHostname("littleotter", {}));
++  EXPECT_TRUE(IsLikelyPrivateHostname("littleotter.", {}));
++  EXPECT_TRUE(IsLikelyPrivateHostname("NAS", {}));
++  // Names under a search domain of the system's config.
++  EXPECT_TRUE(
++      IsLikelyPrivateHostname("littleotter.tail26824f.ts.net", kSearch));
++  EXPECT_TRUE(
++      IsLikelyPrivateHostname("LittleOtter.Tail26824F.ts.net.", kSearch));
++  EXPECT_TRUE(IsLikelyPrivateHostname("tail26824f.ts.net", kSearch));
++  EXPECT_TRUE(IsLikelyPrivateHostname("wiki.corp.example", kSearch));
++  EXPECT_FALSE(IsLikelyPrivateHostname("littleotter.tail26824f.ts.net", {}));
++  EXPECT_FALSE(IsLikelyPrivateHostname("other.ts.net", kSearch));
++  EXPECT_FALSE(IsLikelyPrivateHostname("xtail26824f.ts.net", kSearch));
++  // A search domain that is itself a public registry is ignored.
++  EXPECT_FALSE(IsLikelyPrivateHostname("typo-of-a-site.com", kSearch));
++  EXPECT_FALSE(IsLikelyPrivateHostname("bbc.co.uk", kSearch));
++  // Reserved private endings.
++  EXPECT_TRUE(IsLikelyPrivateHostname("printer.local", {}));
++  EXPECT_TRUE(IsLikelyPrivateHostname("router.lan", {}));
++  EXPECT_TRUE(IsLikelyPrivateHostname("db.internal", {}));
++  EXPECT_TRUE(IsLikelyPrivateHostname("nas.home.arpa", {}));
++  EXPECT_FALSE(IsLikelyPrivateHostname("example.plan", {}));
++  EXPECT_FALSE(IsLikelyPrivateHostname("site.notlocal", {}));
++  EXPECT_FALSE(IsLikelyPrivateHostname("home.arpa.example.com", {}));
++  // Public names and typos of them.
++  EXPECT_FALSE(IsLikelyPrivateHostname("example.com", kSearch));
++  EXPECT_FALSE(IsLikelyPrivateHostname("exmaple.com", kSearch));
++  EXPECT_FALSE(IsLikelyPrivateHostname("www.gogle.co.uk", kSearch));
++  EXPECT_FALSE(IsLikelyPrivateHostname("", kSearch));
++  EXPECT_FALSE(IsLikelyPrivateHostname(".", kSearch));
++  EXPECT_FALSE(IsLikelyPrivateHostname(".com", kSearch));
++}
++
+ }  // namespace net
+diff --git a/net/dns/host_resolver_manager.cc b/net/dns/host_resolver_manager.cc
+index 0e92a6d6f0..267bb9284e 100644
+--- a/net/dns/host_resolver_manager.cc
++++ b/net/dns/host_resolver_manager.cc
+@@ -1495,6 +1495,29 @@ void HostResolverManager::CreateTaskSequence(
+               allow_fallback_to_systemtask_, system_task_allowed,
+               job_key.secure_dns_mode, insecure_dns_mode, allow_cache,
+               prioritize_local_lookups, &*job_key.resolve_context, out_tasks);
++          // Spatiand: in secure mode, a name that looks private (single-label,
++          // under a search domain of the system's DNS config, or under a
++          // reserved private ending) goes on to the system resolver -- a
++          // tailnet's, a VPN's, a router's -- when DoH answers that it does
++          // not exist (Job::OnDnsTaskFailure() drops this task on any other
++          // failure). A public name, or a typo of one, never does.
++          if (job_key.secure_dns_mode == SecureDnsMode::kSecure &&
++              allow_fallback_to_systemtask_ && has_address_type &&
++              ech_mode != EchMode::kStrict &&
++              std::ranges::contains(*out_tasks, TaskType::SECURE_DNS) &&
++              !std::ranges::contains(*out_tasks, TaskType::SYSTEM)) {
++            std::vector<std::string> search_domains =
++                dns_client_->GetSystemSearchDomains();
++            const std::vector<std::string>& effective_search =
++                dns_client_->GetEffectiveConfig().search;
++            search_domains.insert(search_domains.end(),
++                                  effective_search.begin(),
++                                  effective_search.end());
++            if (IsLikelyPrivateHostname(job_key.host.GetHostname(),
++                                        search_domains)) {
++              out_tasks->push_back(TaskType::SYSTEM);
++            }
++          }
+         } else if (system_task_allowed) {
+           out_tasks->push_back(TaskType::SYSTEM);
+         }
+diff --git a/net/dns/host_resolver_manager_job.cc b/net/dns/host_resolver_manager_job.cc
+index 453cac590b..d6d3b19439 100644
+--- a/net/dns/host_resolver_manager_job.cc
++++ b/net/dns/host_resolver_manager_job.cc
+@@ -944,8 +944,11 @@ void HostResolverManager::Job::OnSystemTaskComplete(
+ 
+   if (dns_task_error_ != OK && net_error == OK) {
+     // This HostResolverSystemTask was a fallback resolution after a failed
+-    // insecure DnsTask.
+-    resolver_->OnFallbackResolve(dns_task_error_);
++    // insecure DnsTask. (Spatiand: or after a failed secure DnsTask for a
++    // private-looking name, which says nothing of the insecure DnsClient.)
++    if (key_.secure_dns_mode != SecureDnsMode::kSecure) {
++      resolver_->OnFallbackResolve(dns_task_error_);
++    }
+     fallback_to_system_task_after_dns_task_ = true;
+   }
+ 
+@@ -997,14 +1000,19 @@ void HostResolverManager::Job::StartDnsTask(
+   DCHECK_EQ(dispatched_ ? 1 : 0, num_occupied_job_slots_);
+   DCHECK(!resolver_->ShouldForceSystemResolverDueToTestOverride());
+ 
++  // Spatiand: in secure mode the only task that can follow is the system
++  // resolver for a private-looking name (see CreateTaskSequence()), before
++  // which DoH keeps its usual time: no fast timeout.
++  const bool fallback_available =
++      !tasks_.empty() && key_.secure_dns_mode != SecureDnsMode::kSecure;
++
+   // Need to create the task even if we're going to post a failure instead of
+   // running it, as a "started" job needs a task to be properly cleaned up.
+   dns_task_ = std::make_unique<HostResolverDnsTask>(
+       resolver_->dns_client_.get(), key_.host, key_.network_anonymization_key,
+       key_.query_types, &*key_.resolve_context, attempt_mode,
+       key_.secure_dns_mode, key_.GetTargetNetwork(), this, net_log_,
+-      tick_clock_, !tasks_.empty() /* fallback_available */,
+-      https_svcb_options_);
++      tick_clock_, fallback_available, https_svcb_options_);
+   dns_task_executed_ = true;
+   dns_task_received_results_ = false;
+   if (secure) {
+@@ -1090,6 +1098,15 @@ void HostResolverManager::Job::OnDnsTaskFailure(
+     tasks_.clear();
+   }
+ 
++  // Spatiand: in secure mode, the system resolver follows DoH for a
++  // private-looking name only when DoH answered that the name does not exist,
++  // or had no name to ask (a single-label name with no search domains).
++  if (key_.secure_dns_mode == SecureDnsMode::kSecure &&
++      failure_results.error() != ERR_NAME_NOT_RESOLVED &&
++      failure_results.error() != ERR_DNS_SEARCH_EMPTY) {
++    std::erase(tasks_, TaskType::SYSTEM);
++  }
++
+   RunNextTask();
+ }
+ 
+diff --git a/net/dns/host_resolver_manager_unittest.cc b/net/dns/host_resolver_manager_unittest.cc
+index c9030e4587..a1c271d069 100644
+--- a/net/dns/host_resolver_manager_unittest.cc
++++ b/net/dns/host_resolver_manager_unittest.cc
+@@ -7461,7 +7461,7 @@ TEST_F(HostResolverManagerDnsTest, SecureDnsMode_Automatic_DotActive) {
+ }
+ 
+ TEST_F(HostResolverManagerDnsTest, SecureDnsMode_Secure) {
+-  proc_->AddRuleForAllFamilies("nx_succeed", "192.168.1.100");
++  proc_->AddRuleForAllFamilies("nx_succeed.test", "192.168.1.100");
+   set_allow_fallback_to_systemtask(true);
+ 
+   ChangeDnsConfig(CreateValidDnsConfig());
+@@ -7486,7 +7486,7 @@ TEST_F(HostResolverManagerDnsTest, SecureDnsMode_Secure) {
+   EXPECT_TRUE(!!cache_result);
+ 
+   ResolveHostResponseHelper response_insecure(resolver_->CreateRequest(
+-      HostPortPair("ok", 80), NetworkAnonymizationKey(),
++      HostPortPair("ok.test", 80), NetworkAnonymizationKey(),
+       handles::kInvalidNetworkHandle, NetLogWithSource(), std::nullopt,
+       resolve_context_.get()));
+   ASSERT_THAT(response_insecure.result_error(), IsError(ERR_NAME_NOT_RESOLVED));
+@@ -7494,7 +7494,7 @@ TEST_F(HostResolverManagerDnsTest, SecureDnsMode_Secure) {
+                   ->GetResolveErrorInfo()
+                   .is_secure_network_error);
+   HostCache::Key insecure_key =
+-      HostCache::Key("ok", DnsQueryType::UNSPECIFIED,
++      HostCache::Key("ok.test", DnsQueryType::UNSPECIFIED,
+                      0 /* host_resolver_flags */, HostResolverSource::ANY,
+                      NetworkAnonymizationKey(), handles::kInvalidNetworkHandle);
+   cache_result = GetCacheHit(insecure_key);
+@@ -7502,7 +7502,7 @@ TEST_F(HostResolverManagerDnsTest, SecureDnsMode_Secure) {
+ 
+   // Fallback to HostResolverSystemTask not allowed in SECURE mode.
+   ResolveHostResponseHelper response_system(resolver_->CreateRequest(
+-      HostPortPair("nx_succeed", 80), NetworkAnonymizationKey(),
++      HostPortPair("nx_succeed.test", 80), NetworkAnonymizationKey(),
+       handles::kInvalidNetworkHandle, NetLogWithSource(), std::nullopt,
+       resolve_context_.get()));
+   proc_->SignalMultiple(1u);
+@@ -7585,6 +7585,89 @@ TEST_F(HostResolverManagerDnsTest, SecureDnsMode_Secure_InsecureAsyncDisabled) {
+   EXPECT_TRUE(!!cache_result);
+ }
+ 
++// Spatiand: in secure mode, a name that looks private -- single-label, under
++// a search domain of the system's config, under a reserved private ending --
++// is asked of the system resolver once DoH has answered that it does not
++// exist.
++TEST_F(HostResolverManagerDnsTest,
++       SecureDnsMode_Secure_PrivateNameFallsBackToSystem) {
++  proc_->AddRuleForAllFamilies("littleotter", "192.168.1.100");
++  proc_->AddRuleForAllFamilies("littleotter.tailnet.test", "192.168.1.101");
++  proc_->AddRuleForAllFamilies("router.lan", "192.168.1.102");
++  proc_->SignalMultiple(3u);
++
++  DnsConfig config = CreateValidDnsConfig();
++  config.search = {"tailnet.test"};
++  ChangeDnsConfig(config);
++  DnsConfigOverrides overrides;
++  overrides.secure_dns_mode = SecureDnsMode::kSecure;
++  resolver_->SetDnsConfigOverrides(overrides);
++
++  const struct {
++    const char* name;
++    const char* address;
++  } kCases[] = {{"littleotter", "192.168.1.100"},
++                {"littleotter.tailnet.test", "192.168.1.101"},
++                {"router.lan", "192.168.1.102"}};
++  for (const auto& test_case : kCases) {
++    SCOPED_TRACE(test_case.name);
++    ResolveHostResponseHelper response(resolver_->CreateRequest(
++        HostPortPair(test_case.name, 80), NetworkAnonymizationKey(),
++        handles::kInvalidNetworkHandle, NetLogWithSource(), std::nullopt,
++        resolve_context_.get()));
++    ASSERT_THAT(response.result_error(), IsOk());
++    EXPECT_THAT(response.request()->GetAddressResults(),
++                testing::ElementsAre(CreateExpected(test_case.address, 80)));
++  }
++  EXPECT_EQ(3u, proc_->GetCaptureList().size());
++}
++
++// Spatiand: a public name, or a typo of one, is never asked of the system
++// resolver in secure mode.
++TEST_F(HostResolverManagerDnsTest, SecureDnsMode_Secure_PublicNameNotToSystem) {
++  proc_->AddRuleForAllFamilies("typo-of-a-site.test", "192.168.1.100");
++  proc_->SignalMultiple(1u);
++
++  DnsConfig config = CreateValidDnsConfig();
++  config.search = {"tailnet.test"};
++  ChangeDnsConfig(config);
++  DnsConfigOverrides overrides;
++  overrides.secure_dns_mode = SecureDnsMode::kSecure;
++  resolver_->SetDnsConfigOverrides(overrides);
++
++  ResolveHostResponseHelper response(resolver_->CreateRequest(
++      HostPortPair("typo-of-a-site.test", 80), NetworkAnonymizationKey(),
++      handles::kInvalidNetworkHandle, NetLogWithSource(), std::nullopt,
++      resolve_context_.get()));
++  EXPECT_THAT(response.result_error(), IsError(ERR_NAME_NOT_RESOLVED));
++  EXPECT_TRUE(proc_->GetCaptureList().empty());
++}
++
++// Spatiand: a private-looking name goes on to the system resolver only when
++// DoH answered that it does not exist, not when DoH failed otherwise.
++TEST_F(HostResolverManagerDnsTest,
++       SecureDnsMode_Secure_PrivateNameNotToSystemAfterDohError) {
++  MockDnsClientRuleList rules;
++  AddSecureDnsRule(&rules, "doh_timeout", dns_protocol::kTypeA,
++                   MockDnsClientRule::ResultType::kTimeout, /*delay=*/false);
++  AddSecureDnsRule(&rules, "doh_timeout", dns_protocol::kTypeAAAA,
++                   MockDnsClientRule::ResultType::kTimeout, /*delay=*/false);
++  CreateResolver();
++  UseMockDnsClient(CreateValidDnsConfig(), std::move(rules));
++  DnsConfigOverrides overrides;
++  overrides.secure_dns_mode = SecureDnsMode::kSecure;
++  resolver_->SetDnsConfigOverrides(overrides);
++  proc_->AddRuleForAllFamilies("doh_timeout", "192.168.1.100");
++  proc_->SignalMultiple(1u);
++
++  ResolveHostResponseHelper response(resolver_->CreateRequest(
++      HostPortPair("doh_timeout", 80), NetworkAnonymizationKey(),
++      handles::kInvalidNetworkHandle, NetLogWithSource(), std::nullopt,
++      resolve_context_.get()));
++  EXPECT_THAT(response.result_error(), IsError(ERR_DNS_TIMED_OUT));
++  EXPECT_TRUE(proc_->GetCaptureList().empty());
++}
++
+ TEST_F(HostResolverManagerDnsTest, SecureDnsMode_Secure_Local_CacheMiss) {
+   ChangeDnsConfig(CreateValidDnsConfig());
+   DnsConfigOverrides overrides;

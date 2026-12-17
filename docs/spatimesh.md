@@ -920,7 +920,12 @@ media gaps (above), 0056 (a seek in MPEG-TS or a VOB starts at a keyframe, above
 12-11/12: 0057 (a page's colours, accent and caret Chromium's own, not Qt's or macOS's), 0058 (`hyphens: auto` with
 Chromium's own hyphenation and dictionaries carried, nothing downloaded), 0059 (Noto Sans, Noto Serif and Noto Sans
 Mono as the default faces, carried in each package from `third_party/chromium/fonts`), with the Mac port's Linux
-scrollbars, page theme, menu, page step and web features (docs/spatimesh-platform-differences.md, "Made the same"). The PDF viewer's Text tool is
+scrollbars, page theme, menu, page step and web features (docs/spatimesh-platform-differences.md, "Made the same"). 2026-12-17, for the 160 rebase and not yet built into a browser or tested in one (the owner: "just make
+for 160"; unit tests passed on 159, the patch's header says what was and was not done): 0060 (Secure DNS stays on, and a name that looks private -- single-label, under a search
+domain of the system's DNS config, under .local, .lan, .internal or .home.arpa -- is asked of the system's own resolver
+once DoH answers that it does not exist, so a tailnet's, a VPN's or a router's names are found; a public name or a
+typo of one never leaves DoH; the owner: "I want to keep the secure dns... but it also check if third party local
+dns solve or not too... like tailscale"). The PDF viewer's Text tool is
 Chromium's default in 159, so its switch left the launch lines. Written back by folding every fixup into its
 patch with plumbing alone (`git merge-tree --write-tree`, `git commit-tree`), three mends a carried revert had
 held given to the patches they mend; the files applied to the clean tag (`git apply --cached` on a scratch
