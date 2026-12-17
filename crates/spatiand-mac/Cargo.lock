@@ -2970,6 +2970,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "spatiand-figure"
+version = "0.1.0"
+dependencies = [
+ "glam",
+ "image",
+ "log",
+ "serde_json",
+ "spatiand-voice",
+]
+
+[[package]]
 name = "spatiand-hmd"
 version = "0.1.0"
 dependencies = [
@@ -3007,6 +3018,7 @@ dependencies = [
  "smithay",
  "spatiand-ai",
  "spatiand-audio",
+ "spatiand-figure",
  "spatiand-hmd",
  "spatiand-input",
  "spatiand-mac-core",
