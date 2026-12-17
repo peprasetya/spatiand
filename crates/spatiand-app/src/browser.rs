@@ -28,7 +28,7 @@ pub fn profiles() -> Vec<Profile> {
 }
 
 /// As `profiles_sync` reads them (third_party/chromium, patch 0009): every folder with a
-/// `profile.json`, but the hidden ones and `private`.
+/// `profile.json`, but the hidden ones, `private` and those marked removed.
 pub fn profiles_in(folder: &Path) -> Vec<Profile> {
     let mut found: Vec<(i64, f64, Profile)> = Vec::new();
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
@@ -40,6 +40,10 @@ pub fn profiles_in(folder: &Path) -> Vec<Profile> {
             continue;
         };
         let Some(dict) = file.as_object() else { continue };
+        // Removed on some machine: the record says so in place of the profile (patch 0061).
+        if dict.contains_key("removed") {
+            continue;
+        }
         let name = dict.get("name").and_then(|n| n.as_str()).filter(|n| !n.trim().is_empty()).unwrap_or(&id).to_string();
         let mut colour = [128u8; 3];
         if let Some(c) = dict.get("colour").and_then(|c| c.as_array()).filter(|c| c.len() == 3) {
@@ -77,6 +81,7 @@ mod tests {
         write(&folder, "zz99", r#"{"name":"First","created":900,"position":0}"#);
         write(&folder, "private", r#"{"name":"no"}"#);
         write(&folder, ".hidden", r#"{"name":"no"}"#);
+        write(&folder, "cc33", r#"{"removed":1700000000000}"#);
         std::fs::create_dir_all(folder.join("empty")).unwrap();
         let got = profiles_in(&folder);
         let _ = std::fs::remove_dir_all(&folder);

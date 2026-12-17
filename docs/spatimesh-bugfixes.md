@@ -1,0 +1,39 @@
+# SpatiMesh bug fixes from the 2026-12-17 review
+
+The review's 26 findings, worst first, each fixed in a commit of its own on the branch
+`spatimesh-bugfixes` (not merged). This file is the progress list: whoever carries on (a Claude
+Code session on the owner's machine, say) pulls the branch, reads the table, and takes the next
+open line.
+
+## How the fixes are made
+
+- **A fix to Chromium's side is a new patch**, `third_party/chromium/patches/0061-...` onward,
+  applied after the others by `build.sh` as usual. The existing patches are not rewritten: they are
+  made by a machine from the tree (see `patches/README.md`), and this branch had no Chromium tree.
+- Each new patch was written in a **mini tree** of Spatiand's own files only (the files the
+  patches create, applied in order with `git apply --include`), committed there as
+  `Spatiand build <spatiand@localhost>` and written out with
+  `git format-patch --zero-commit --no-signature --abbrev=10`. Every patch was checked to apply on
+  top of the others in that mini tree. **None was compiled, and none was applied to a real
+  Chromium checkout.** Before merging: `build.sh <work> patch` and a build on deepmagpie, then
+  the checks named in each line below.
+- Once a real tree has them, they can be folded into the patches they fix and written out again,
+  as the README says, or kept as patches of their own (as 0054 is).
+- A fix in Spatiand's own Rust is made in place, with `cargo test` where the crate's tests run
+  here.
+
+## Progress
+
+| # | Finding | State | Commit | Checked here | Still to check |
+|---|---|---|---|---|---|
+| 5 | Missing from the shared folder taken as deleted (profiles, bookmarks, extensions) | fixed: patch 0061 | (this commit) | applies in the mini tree; `spatiand-app` test for the Rust reader passes | build; remove a profile, a bookmark and an extension on one machine and see them go on another; empty `apps/spatimesh/profiles` and see nothing removed and the records written back |
+
+## Notes for whoever carries on
+
+- Finding numbers are those of the review's list (`findings.md`, attached to the review).
+- Order of work, worst first: 5, 1, 6, 14, 2, 7, 8, 9, 10, 15, 21, 22, 23, 3, 11, 12, 16, 24,
+  13, 17, 18, 19, 20, 25, 26, 4.
+- 0061 changes what a removal leaves in the shared folder: a record that says `"removed"` (with
+  the time) in place of the file. A build without 0061 reads such a profile record as a profile with
+  no name, so every machine should get the new build together. A removal made by a build without
+  0061 deletes the files, and a build with 0061 writes them back.
