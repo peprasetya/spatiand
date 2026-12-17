@@ -647,6 +647,16 @@ impl Pack {
         if !moves.is_empty() {
             properties.insert("move".into(), json!({"type": "string", "enum": moves.iter().map(|(n, _)| n).collect::<Vec<_>>(), "description": format!("Something to do once: {}", listed(&moves))}));
             said.push("a move".into());
+            // One done again and again until another is chosen: a dance kept up (the owner,
+            // 2026-12-17: "seems cannot play looped"). Held as a pose is, by its name.
+            let mut names: Vec<&String> = moves.iter().map(|(n, _)| n).collect();
+            let none = "none".to_string();
+            names.push(&none);
+            properties.insert(
+                "keep_doing".into(),
+                json!({"type": "string", "enum": names, "description": "One of your moves done over and over -- dancing on, say -- until you choose a pose, another, or none"}),
+            );
+            said.push("a move kept up".into());
         }
         let body = &self.offers.body;
         // Its own poses, then those made of words for a figure with a body.
@@ -738,6 +748,25 @@ impl Pack {
                         let made = if self.offers.body.is_empty() { "" } else { " -- or make it with make_move, kind move" };
                         return Err(format!("there is no move {value}: choose one of {}{made}", moves.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")));
                     }
+                },
+                "keep_doing" if wanted == "none" => {
+                    if moves.iter().any(|(n, _)| *n == look.pose) {
+                        look.pose.clear();
+                    }
+                    did.push("no move kept up".into());
+                }
+                "keep_doing" => match (named(&moves), named(&poses)) {
+                    (Some(m), _) => {
+                        did.push(format!("{m}, over and over"));
+                        look.pose = m;
+                        look.own_pose.clear();
+                    }
+                    (None, Some(p)) => {
+                        did.push(format!("pose: {p}"));
+                        look.pose = p;
+                        look.own_pose.clear();
+                    }
+                    (None, None) => return Err(format!("there is no move {value}: choose one of {}, or none", moves.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", "))),
                 },
                 "pose" if wanted == "none" => {
                     look.pose.clear();
@@ -938,7 +967,11 @@ impl Pack {
             }
         }
         if !self.look.pose.is_empty() {
-            parts.push(format!("holding the pose {}", self.look.pose));
+            if self.moves_and_poses().0.iter().any(|(n, _)| *n == self.look.pose) {
+                parts.push(format!("doing {} over and over", self.look.pose));
+            } else {
+                parts.push(format!("holding the pose {}", self.look.pose));
+            }
         }
         if self.look.pose.is_empty() && !self.look.own_pose.is_empty() {
             let held: Vec<String> = self.look.own_pose.iter().map(|(part, words)| format!("{part} \"{words}\"")).collect();
@@ -1195,6 +1228,15 @@ mod tests {
         // The same move again is played again.
         let (room, _) = p.apply(&json!({"move": "wave"})).unwrap();
         assert_eq!(room["moves"], 2);
+        // One kept up: held by its name as a pose is, which the room loops, until let go.
+        let props = p.tool().unwrap()["function"]["parameters"]["properties"].clone();
+        assert!(props["keep_doing"]["enum"].as_array().unwrap().contains(&json!("wave")), "{props}");
+        let (room, did) = p.apply(&json!({"keep_doing": "Wave"})).unwrap();
+        assert_eq!((room["pose"].as_str(), did.as_str()), (Some("wave"), "wave, over and over"));
+        assert!(p.note().contains("doing wave over and over"), "{}", p.note());
+        let (room, _) = p.apply(&json!({"keep_doing": "none"})).unwrap();
+        assert_eq!(room["pose"], "");
+        assert!(p.apply(&json!({"keep_doing": "cartwheel"})).unwrap_err().contains("wave"));
         assert_eq!(p.note(), "[How you look now: outfit dress; hair long; your face smirk.]");
         let _ = std::fs::remove_dir_all(&p.dir);
     }

@@ -60,7 +60,7 @@ Every field may be left out; one left out is the room's own, never Pixel's.
 | `private` | See above. |
 | `signs` | `false` takes away the robot's lights over its head (listening, writing down, thinking): for a figure whose own animations show what it is doing. |
 | `options` | Its figure's options in words, by group, for its model: `{"outfit": {"dress": "a short black dress and heels"}}`. |
-| `moves`, `poses` | Its animations in words: `{"wave": "a wave"}`. A move is played once; a pose is held until another is chosen, or none, or the conversation is over (below). An animation in neither is offered as a move, unless it is one the room plays by itself (below). |
+| `moves`, `poses` | Its animations in words: `{"wave": "a wave"}`. A move is played once -- or kept up, done over and over (`keep_doing`, below); a pose is held until another is chosen, or none, or the conversation is over (below). An animation in neither is offered as a move, unless it is one the room plays by itself (below). |
 | `faces` | Its expressions in words: offered to hold (a pout, a smirk). |
 | `colours` | Its materials that may be given another colour, in words: `{"hair": "your hair"}`. |
 
@@ -383,6 +383,13 @@ use in research and commercial", converted to BVH by Bruce Hahne with no further
 packs sold with a licence for use anywhere, one's own. A BVH put in a pal's folder is one of its
 animations:
 
+- **A move kept up (2026-12-17).** The owner: "seems cannot play looped" -- a dance played once and
+  she stood still. Besides `move` (once), the appearance tool offers `keep_doing`: one of its moves
+  done over and over until a pose, another move, or `none` is chosen. It is held as a pose is, by
+  its name (`look.pose`, kept in `look.json`), and the room loops any animation named as a pose.
+  Where an animation's end is not its start (a dance cut from a longer recording), the room blends
+  from the end into the start over half a second each time it starts over (`LAP_FADE_S`), instead of
+  jumping; one that loops of itself (end and start within 0.05 rad a joint, 1 cm) is not blended.
 - `moves/<name>.bvh` is played once, as a move; `poses/<name>.bvh` held, looping, as a pose;
   `moves/idle.bvh` is its idle. The name is the file's, in small letters with `_` for spaces
   (`Happy Dance.bvh` is `happy_dance`); `moves` and `poses` in `pal.json` give it words for its

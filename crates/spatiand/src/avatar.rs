@@ -1443,6 +1443,25 @@ struct Motion {
     /// Drawn since its pose last changed: a figure with no animations is posed again only when
     /// it changes.
     drawn: bool,
+    /// How many times the animation playing has started over (`since`), when it loops.
+    lap: u64,
+}
+
+/// How long the start of an animation looped again takes over from its end, where the two are
+/// not one pose: a dance cut from a longer recording ends elsewhere than it began, and jumped back.
+const LAP_FADE_S: f32 = 0.5;
+
+/// An animation's end and start one pose, near enough that it loops of itself: each joint turned
+/// within this of it (radians), and the body moved within `LAP_STEP` (metres).
+const LAP_TURN: f32 = 0.05;
+const LAP_STEP: f32 = 0.01;
+
+/// Whether an animation looped jumps where it starts over (`crate::figure::Skeleton::sample`).
+fn jumps_at_lap(skeleton: &crate::figure::Skeleton, clip: usize) -> bool {
+    let (mut end, mut start) = (skeleton.rest(), skeleton.rest());
+    skeleton.sample(clip, skeleton.clips[clip].duration, &mut end);
+    skeleton.sample(clip, 0.0, &mut start);
+    end.iter().zip(&start).any(|(a, b)| a.r.angle_between(b.r) > LAP_TURN || a.t.distance(b.t) > LAP_STEP)
 }
 
 /// How long a change into a pose of its own making takes: a person shifting how they stand.
@@ -1576,7 +1595,7 @@ impl ModelGpu {
             weights: Default::default(),
             skeleton: figure.skeleton,
             groups: figure.groups,
-            motion: Motion { key: None, since: Instant::now(), moves_seen: 0, moving: None, from: None, last: rest, made: (0, Vec::new()), drawn: false },
+            motion: Motion { key: None, since: Instant::now(), moves_seen: 0, moving: None, from: None, last: rest, made: (0, Vec::new()), drawn: false, lap: 0 },
             sway,
             swayed: None,
             tints,
@@ -1660,6 +1679,7 @@ impl ModelGpu {
             // The animation under a pose goes on as it was when only the pose changes.
             if self.motion.key.is_none_or(|k| (k.0, k.1, k.2) != (key.0, key.1, key.2)) {
                 self.motion.since = now;
+                self.motion.lap = 0;
             }
             self.motion.key = Some(key);
             self.motion.drawn = false;
@@ -1672,6 +1692,15 @@ impl ModelGpu {
             let duration = skeleton.clips[clip].duration.max(1e-3);
             let elapsed = held_at.unwrap_or_else(|| self.motion.since.elapsed().as_secs_f32());
             let time = if looping { elapsed % duration } else { elapsed.min(duration) };
+            // Started over: from where it ended, if that is not where it starts -- a move kept
+            // up, a dance done again and again (the owner, 2026-12-17: "cannot play looped").
+            let lap = if looping { (elapsed / duration) as u64 } else { 0 };
+            if lap != self.motion.lap {
+                if held_at.is_none() && lap > self.motion.lap && self.motion.from.is_none() && jumps_at_lap(skeleton, clip) {
+                    self.motion.from = Some((self.motion.last.clone(), now, LAP_FADE_S));
+                }
+                self.motion.lap = lap;
+            }
             skeleton.sample(clip, time, &mut local);
         }
         if made_now != 0 {
