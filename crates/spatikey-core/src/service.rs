@@ -913,7 +913,10 @@ impl Service {
             return Err(refuse(Code::BadRequest, "the site takes none of the keys SpatiKey makes (ES256)"));
         }
         let vault = self.vault()?;
-        let key = self.unlock(guard, &vault, who, &format!("make a passkey for {}", request.rp_id))?;
+        // A page asks for a passkey by itself, and SpatiMesh shows no confirmation of its own: a
+        // touch given for something else a minute ago does not cover it (finding 14 of the
+        // 2026-12-17 review), whatever the touch setting says.
+        let key = self.unlock_lingering(guard, &vault, who, &format!("make a passkey for {}", request.rp_id), 0)?;
         let _writing = lock(&self.writing);
         let mut entries = Wiping(vault.entries(&key).map_err(failed)?);
         self.remember_all(&entries);
@@ -971,7 +974,8 @@ impl Service {
         let hash = client_data_hash(&request.client_data_hash)?;
         let allowed = decoded(&request.allow);
         let vault = self.vault()?;
-        let key = self.unlock(guard, &vault, who, &format!("sign in to {} with a passkey", request.rp_id))?;
+        // As for making one: a finger of its own each time (finding 14).
+        let key = self.unlock_lingering(guard, &vault, who, &format!("sign in to {} with a passkey", request.rp_id), 0)?;
         let entries = Wiping(vault.entries(&key).map_err(failed)?);
         self.remember_all(&entries);
         let mut found: Vec<&Entry> = entries

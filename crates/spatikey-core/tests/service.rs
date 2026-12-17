@@ -1234,6 +1234,8 @@ fn a_passkey_is_made_once_per_account_and_signs_in() {
 
     let choices: ChoicesAnswer = answer(ask(&service, next_conn(), sign_in("https://github.com", "github.com", vec![])));
     assert_eq!(guard.last_reason(), "sign in to github.com with a passkey");
+    // A page's passkey is a finger of its own, whatever the touch setting (finding 14).
+    assert_eq!(guard.lingers.lock().unwrap().last(), Some(&0));
     assert_eq!(choices.choices.len(), 1);
     let choice = &choices.choices[0];
     assert_eq!((choice.user_name.as_str(), choice.user_display.as_str()), ("paulus", "PAULUS"));
