@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Thu, 17 Dec 2026 21:34:13 +0700
+Subject: [PATCH] Spatiand: a chosen file's name may hold a new line
+
+SpatiMesh asks the room's chooser with --null, so each chosen path
+comes back ended by a NUL and is kept whole, spaces at its ends too.
+Before, a name with a new line in it read as two paths, the second
+perhaps a file the user never chose.
+---
+ ui/shell_dialogs/select_file_dialog_linux_spatiand.cc | 9 ++++++---
+ 1 file changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/ui/shell_dialogs/select_file_dialog_linux_spatiand.cc b/ui/shell_dialogs/select_file_dialog_linux_spatiand.cc
+index e7bbdc8570..0c61ab9b34 100644
+--- a/ui/shell_dialogs/select_file_dialog_linux_spatiand.cc
++++ b/ui/shell_dialogs/select_file_dialog_linux_spatiand.cc
+@@ -103,15 +103,18 @@ std::optional<std::vector<base::FilePath>> RunChooser(Asked asked) {
+     command.AppendArg("--accept");
+     command.AppendArg(base::JoinString(asked.accept, ","));
+   }
++  // Each path ended by a NUL: a name may hold a new line, or begin or end with a space.
++  command.AppendArg("--null");
+   std::string output;
+   int exit_code = -1;
+   if (!base::GetAppOutputWithExitCode(command, &output, &exit_code) || exit_code != 0) {
+     return std::nullopt;
+   }
+   std::vector<base::FilePath> paths;
+-  for (const std::string& line :
+-       base::SplitString(output, "\n", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
+-    paths.emplace_back(line);
++  for (const std::string& part : base::SplitString(output, std::string(1, '\0'),
++                                                   base::KEEP_WHITESPACE,
++                                                   base::SPLIT_WANT_NONEMPTY)) {
++    paths.emplace_back(part);
+   }
+   if (paths.empty()) {
+     return std::nullopt;
