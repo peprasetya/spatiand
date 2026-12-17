@@ -85,15 +85,15 @@ index b7c81171812..d534b6aedad 100644
    if (spatiand::ProfilesSync* profiles = spatiand::ProfilesSync::Get()) {
      const base::FilePath path = profile().GetPath();
      AddFeatureButton(
-@@ -1242,6 +1246,7 @@ void ProfileMenuView::BuildFeatureButtons() {
-             base::Unretained(this), path),
-         vector_icons::kLockIcon);
+@@ -1254,6 +1258,7 @@ void ProfileMenuView::BuildFeatureButtons() {
+           vector_icons::kWarningIcon);
+     }
    }
 +#endif
    (!identity_manager ||
     !identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSync))
        ? MaybeBuildChromeAccountSettingsButton()
-@@ -1398,6 +1403,7 @@ void ProfileMenuView::BuildProfileManagementFeatureButtons() {
+@@ -1410,6 +1415,7 @@ void ProfileMenuView::BuildProfileManagementFeatureButtons() {
        base::BindRepeating(&ProfileMenuView::OnManageProfilesButtonClicked,
                            base::Unretained(this)));
  
@@ -101,7 +101,7 @@ index b7c81171812..d534b6aedad 100644
    if (spatiand::ProfilesSync* profiles = spatiand::ProfilesSync::Get();
        profiles && profiles->AnyLock()) {
      AddProfileManagementFeatureButton(
-@@ -1411,4 +1417,5 @@ void ProfileMenuView::BuildProfileManagementFeatureButtons() {
+@@ -1423,4 +1429,5 @@ void ProfileMenuView::BuildProfileManagementFeatureButtons() {
              },
              base::Unretained(this)));
    }

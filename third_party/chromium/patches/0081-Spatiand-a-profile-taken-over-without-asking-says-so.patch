@@ -1,0 +1,345 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Thu, 17 Dec 2026 22:18:56 +0700
+Subject: [PATCH] Spatiand: a profile taken over without asking says so, and
+ the menu says when no machine is heard
+
+A profile taken from a machine not heard from (shut with it open, or the folder
+sync down) opens here as before, and then says so in a window of its own: if it
+is still open on that machine, the folder sync between the two may be down.
+Not when the wearer chose "Open it here anyway", which says as much already.
+
+Every machine now says it is on in machines/<machine>.json once a minute,
+holding a profile or not. When none of the others has been heard from for 15
+minutes, though one was on in the last day, the profile menu says "No other
+machine heard from in 15 minutes: sync may be down".
+
+Finding 4 of the 2026-12-17 review; the owner chose this (option c).
+---
+ chrome/browser/spatiand/profile_hold.cc       | 97 +++++++++++++++++++
+ chrome/browser/spatiand/profile_hold.h        | 18 ++++
+ .../browser/spatiand/profile_lock_dialog.cc   | 33 +++++++
+ chrome/browser/spatiand/profile_lock_dialog.h |  6 ++
+ chrome/browser/spatiand/profiles_sync.cc      |  5 +
+ chrome/browser/spatiand/profiles_sync.h       |  3 +
+ .../ui/views/profiles/profile_menu_view.cc    | 12 ++++
+ 7 files changed, 174 insertions(+)
+
+diff --git a/chrome/browser/spatiand/profile_hold.cc b/chrome/browser/spatiand/profile_hold.cc
+index e3536a7219..b827817dc1 100644
+--- a/chrome/browser/spatiand/profile_hold.cc
++++ b/chrome/browser/spatiand/profile_hold.cc
+@@ -89,6 +89,12 @@ constexpr int kMostEntries = 25;
+ constexpr base::TimeDelta kSettle = base::Milliseconds(1500);
+ // A page's state (form fields, scroll) beyond this is left out of an entry.
+ constexpr int kMostEntryBytes = 16 * 1024;
++// Every machine says it is on this often, holding a profile or not; with none of the others heard
++// from for this long, though one was on in the last day by its own clock, the folder sync may be
++// down, and the profile menu says so.
++constexpr base::TimeDelta kMachineBeat = base::Minutes(1);
++constexpr base::TimeDelta kQuiet = base::Minutes(15);
++constexpr double kOnLatelyMs = 24 * 60 * 60 * 1000.0;
+ 
+ constexpr char kHolding[] = "holding";
+ constexpr char kAsking[] = "asking";
+@@ -214,6 +220,30 @@ std::map<std::string, std::map<std::string, HoldRecord>> ReadAll() {
+   return all;
+ }
+ 
++base::FilePath MachinesDir() {
++  return SharedDir().Append("machines");
++}
++
++// This machine's heartbeat written, and every other machine's read: when each last wrote it.
++std::map<std::string, double> WriteAndReadMachines(const std::string& machine,
++                                                   const std::string& name) {
++  base::DictValue mine;
++  mine.Set("name", name);
++  mine.Set("beat", static_cast<double>(NowMs()));
++  WriteJson(MachinesDir().Append(machine + ".json"), base::Value(std::move(mine)));
++  std::map<std::string, double> beats;
++  for (const std::string& other : ListJson(MachinesDir())) {
++    if (other == machine) {
++      continue;
++    }
++    if (std::optional<base::Value> value = ReadJson(MachinesDir().Append(other + ".json"));
++        value && value->is_dict()) {
++      beats[other] = value->GetDict().FindDouble("beat").value_or(0);
++    }
++  }
++  return beats;
++}
++
+ void WriteRecord(const std::string& id, const std::string& machine, base::DictValue dict) {
+   WriteJson(HoldDir(id).Append(machine + ".json"), base::Value(std::move(dict)));
+ }
+@@ -373,6 +403,10 @@ ProfileHold::ProfileHold()
+   browsers_observation_.Observe(GlobalBrowserCollection::GetInstance());
+   manager_observation_.Observe(g_browser_process->profile_manager());
+   timer_.Start(FROM_HERE, kPoll, base::BindRepeating(&ProfileHold::Poll, base::Unretained(this)));
++  started_ = base::TimeTicks::Now();
++  BeatMachine();
++  machine_timer_.Start(FROM_HERE, kMachineBeat,
++                       base::BindRepeating(&ProfileHold::BeatMachine, base::Unretained(this)));
+ }
+ 
+ ProfileHold::~ProfileHold() = default;
+@@ -436,6 +470,57 @@ bool ProfileHold::Alive(const std::string& id,
+   return static_cast<double>(NowMs()) - record.beat < stale.InMillisecondsF() + kClockSlackMs;
+ }
+ 
++void ProfileHold::BeatMachine() {
++  if (beating_machine_) {
++    return;
++  }
++  beating_machine_ = true;
++  files_->PostTaskAndReplyWithResult(
++      FROM_HERE, base::BindOnce(&WriteAndReadMachines, machine_, machine_name_),
++      base::BindOnce(&ProfileHold::OnMachines, weak_factory_.GetWeakPtr()));
++}
++
++void ProfileHold::OnMachines(std::map<std::string, double> beats) {
++  beating_machine_ = false;
++  const base::TimeTicks now = base::TimeTicks::Now();
++  for (const auto& [machine, beat] : beats) {
++    auto [seen, made] = machines_.try_emplace(machine);
++    if (made) {
++      seen->second.first = now;
++      seen->second.beat = beat;
++      // One that appears after the first look was heard from.
++      if (machines_read_) {
++        seen->second.changed = now;
++      }
++    } else if (seen->second.beat != beat) {
++      seen->second.beat = beat;
++      seen->second.changed = now;
++    }
++  }
++  machines_read_ = true;
++}
++
++std::u16string ProfileHold::QuietNote() const {
++  const base::TimeTicks now = base::TimeTicks::Now();
++  if (now - started_ < kQuiet) {
++    return std::u16string();
++  }
++  bool any = false;
++  for (const auto& [machine, seen] : machines_) {
++    // A machine off for days says nothing of the folder.
++    if (seen.changed.is_null() &&
++        static_cast<double>(NowMs()) - seen.beat >= kOnLatelyMs) {
++      continue;
++    }
++    if (!seen.changed.is_null() && now - seen.changed < kQuiet) {
++      return std::u16string();
++    }
++    any = true;
++  }
++  return any ? u"No other machine heard from in 15 minutes: sync may be down"
++             : std::u16string();
++}
++
+ void ProfileHold::NoteBeats() {
+   const base::TimeTicks now = base::TimeTicks::Now();
+   for (const auto& [id, machines] : records_) {
+@@ -621,6 +706,8 @@ void ProfileHold::OnChoice(const std::string& id, MoveChoice choice) {
+         LOG(WARNING) << "SpatiMesh: profile " << id << " opened here without an answer from "
+                      << entry->from;
+         BeginTake(*entry, Latest(id), From::kGone);
++        // The wearer chose it, told what it means.
++        entry->taken_unasked_from.clear();
+       }
+       return;
+     case MoveChoice::kCancel:
+@@ -650,6 +737,7 @@ void ProfileHold::StopWaiting(Entry& entry) {
+ 
+ void ProfileHold::BeginTake(Entry& entry, const HoldRecord* from, From kind) {
+   entry.phase = Phase::kTaking;
++  entry.taken_unasked_from = kind == From::kGone && from ? from->machine : std::string();
+   base::DictValue saved = from ? from->saved.Clone() : base::DictValue();
+   LOG(WARNING) << "SpatiMesh: profile " << entry.id << " being taken from "
+                << (from ? from->name + " (" + from->machine + ", " + from->state + ")"
+@@ -754,6 +842,15 @@ void ProfileHold::Taken(const std::string& id, From kind) {
+             if (entry->dialog) {
+               entry->dialog->Done();
+             }
++            if (!entry->taken_unasked_from.empty()) {
++              LOG(WARNING) << "SpatiMesh: profile " << id << " taken from "
++                           << entry->taken_unasked_from
++                           << " without asking, as it was not heard from: if it is on, the "
++                              "folder sync may be down";
++              ShowProfileTakenNotice(self->NameOf(*entry),
++                                     self->MachineNameOf(id, entry->taken_unasked_from));
++              entry->taken_unasked_from.clear();
++            }
+           },
+           weak_factory_.GetWeakPtr(), id, open_session));
+ }
+diff --git a/chrome/browser/spatiand/profile_hold.h b/chrome/browser/spatiand/profile_hold.h
+index ea972e94c8..99ae261b3e 100644
+--- a/chrome/browser/spatiand/profile_hold.h
++++ b/chrome/browser/spatiand/profile_hold.h
+@@ -103,6 +103,11 @@ class ProfileHold : public BrowserCollectionObserver, public ProfileManagerObser
+   // profile is here, or never.
+   bool DeferShow(Profile* profile, base::OnceClosure show);
+ 
++  // What the profile menu says when no other machine has been heard from for a while, though one
++  // was on lately: the folder sync may be down (finding 4 of the 2026-12-17 review). Empty
++  // otherwise.
++  std::u16string QuietNote() const;
++
+  private:
+   enum class Phase {
+     // Not held here.
+@@ -136,6 +141,9 @@ class ProfileHold : public BrowserCollectionObserver, public ProfileManagerObser
+     base::WeakPtr<ProfileMoveDialog> dialog;
+     // The machine it is coming from, and what it said it saved.
+     std::string from;
++    // Being taken from a machine not heard from, without asking it or the wearer: said in a
++    // window of its own once it is here.
++    std::string taken_unasked_from;
+     // The windows and tabs as last seen while held here, and when they were last written.
+     base::DictValue session;
+     std::string session_written;
+@@ -197,6 +205,9 @@ class ProfileHold : public BrowserCollectionObserver, public ProfileManagerObser
+   bool HasWindows(Profile* profile, BrowserWindowInterface* except) const;
+   void Beat(Entry& entry, bool save_session);
+   void WriteMine(const std::string& id, HoldRecord record);
++  // Says this machine is on, in the folder, and reads when the others last said so.
++  void BeatMachine();
++  void OnMachines(std::map<std::string, double> beats);
+ 
+   // BrowserCollectionObserver:
+   void OnBrowserClosed(BrowserWindowInterface* browser) override;
+@@ -219,6 +230,13 @@ class ProfileHold : public BrowserCollectionObserver, public ProfileManagerObser
+     base::TimeTicks changed;
+   };
+   std::map<std::pair<std::string, std::string>, Seen> seen_;
++  // Each other machine's own heartbeat, every machine's whether it holds a profile or not
++  // (`machines/<machine>.json`): as last seen, and when it was seen to change, by machine.
++  std::map<std::string, Seen> machines_;
++  bool machines_read_ = false;
++  bool beating_machine_ = false;
++  base::TimeTicks started_;
++  base::RepeatingTimer machine_timer_;
+   std::map<std::string, std::unique_ptr<Entry>> entries_;
+ 
+   base::ScopedObservation<GlobalBrowserCollection, BrowserCollectionObserver> browsers_observation_{
+diff --git a/chrome/browser/spatiand/profile_lock_dialog.cc b/chrome/browser/spatiand/profile_lock_dialog.cc
+index 9c94363fbc..9e00c6d4cf 100644
+--- a/chrome/browser/spatiand/profile_lock_dialog.cc
++++ b/chrome/browser/spatiand/profile_lock_dialog.cc
+@@ -600,6 +600,34 @@ class MoveDialog : public OwnWindowDialog, public ProfileMoveDialog {
+   base::WeakPtrFactory<MoveDialog> weak_factory_{this};
+ };
+ 
++class TakenNotice : public OwnWindowDialog {
++ public:
++  TakenNotice(const std::u16string& profile_name, const std::u16string& machine_name) {
++    SetModalType(ui::mojom::ModalType::kNone);
++    SetShowCloseButton(true);
++    SetTitle(profile_name + u" was opened here without asking " + machine_name);
++    SetButtons(static_cast<int>(ui::mojom::DialogButton::kOk));
++    SetButtonLabel(ui::mojom::DialogButton::kOk, u"OK");
++    views::View* contents = SetContentsView(std::make_unique<views::View>());
++    contents->SetLayoutManager(std::make_unique<views::BoxLayout>(
++        views::BoxLayout::Orientation::kVertical, gfx::Insets(16), 10));
++    views::Label* said = AddLabel(
++        contents, machine_name + u" was not heard from, so " + profile_name +
++                      u" is open here as " + machine_name + u" last saved it. If " +
++                      profile_name + u" is still open on " + machine_name +
++                      u", the folder sync between the two may be down: until it is back, " +
++                      u"what you do on each is not kept in step, and the one used last wins.");
++    said->SetMultiLine(true);
++    said->SetMaximumWidth(360);
++  }
++  ~TakenNotice() override = default;
++
++  using OwnWindowDialog::Open;
++
++ private:
++  void Closing() override {}
++};
++
+ }  // namespace
+ 
+ void ShowProfileLockDialog(const std::u16string& profile_name,
+@@ -631,4 +659,9 @@ base::WeakPtr<ProfileMoveDialog> ShowProfileMoveDialog(
+   return weak;
+ }
+ 
++void ShowProfileTakenNotice(const std::u16string& profile_name,
++                            const std::u16string& machine_name) {
++  (new TakenNotice(profile_name, machine_name))->Open();
++}
++
+ }  // namespace spatiand
+diff --git a/chrome/browser/spatiand/profile_lock_dialog.h b/chrome/browser/spatiand/profile_lock_dialog.h
+index acf3fe146c..6a8ce8c59e 100644
+--- a/chrome/browser/spatiand/profile_lock_dialog.h
++++ b/chrome/browser/spatiand/profile_lock_dialog.h
+@@ -54,6 +54,12 @@ base::WeakPtr<ProfileMoveDialog> ShowProfileMoveDialog(
+     bool ask_first,
+     base::RepeatingCallback<void(MoveChoice)> choice);
+ 
++// A profile was taken over here without asking, its machine not heard from: if that machine is
++// still on, with the profile open, the folder sync between them is down, and the wearer is told so
++// (finding 4 of the 2026-12-17 review).
++void ShowProfileTakenNotice(const std::u16string& profile_name,
++                            const std::u16string& machine_name);
++
+ }  // namespace spatiand
+ 
+ #endif  // CHROME_BROWSER_SPATIAND_PROFILE_LOCK_DIALOG_H_
+diff --git a/chrome/browser/spatiand/profiles_sync.cc b/chrome/browser/spatiand/profiles_sync.cc
+index d937571da4..ed4d5f7c56 100644
+--- a/chrome/browser/spatiand/profiles_sync.cc
++++ b/chrome/browser/spatiand/profiles_sync.cc
+@@ -792,6 +792,11 @@ bool ProfilesSync::AnyLock() const {
+                              [](const auto& record) { return !record.second.lock_hash.empty(); });
+ }
+ 
++std::u16string ProfilesSync::QuietNote() const {
++  ProfileHold* hold = ProfileHold::Get();
++  return hold ? hold->QuietNote() : std::u16string();
++}
++
+ void ProfilesSync::EditLock(const base::FilePath& profile_path) {
+   const std::string id = IdOf(profile_path);
+   const auto it = records_.find(id);
+diff --git a/chrome/browser/spatiand/profiles_sync.h b/chrome/browser/spatiand/profiles_sync.h
+index f011ce24e8..e440b385ba 100644
+--- a/chrome/browser/spatiand/profiles_sync.h
++++ b/chrome/browser/spatiand/profiles_sync.h
+@@ -83,6 +83,9 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
+   // Whether this profile's windows ask for something, and whether any profile's do.
+   bool HasLock(const base::FilePath& profile_path) const;
+   bool AnyLock() const;
++  // What the profile menu says when no other machine has been heard from for a while
++  // (ProfileHold::QuietNote), or nothing.
++  std::u16string QuietNote() const;
+   // What this profile's windows ask for, in a window of its own, for every machine.
+   void EditLock(const base::FilePath& profile_path);
+   // Every profile with a PIN or password locked: its windows out of sight and out of hearing until
+diff --git a/chrome/browser/ui/views/profiles/profile_menu_view.cc b/chrome/browser/ui/views/profiles/profile_menu_view.cc
+--- a/chrome/browser/ui/views/profiles/profile_menu_view.cc
++++ b/chrome/browser/ui/views/profiles/profile_menu_view.cc
+@@ -1211,6 +1211,18 @@ void ProfileMenuView::BuildFeatureButtons() {
+             },
+             base::Unretained(this), path),
+         vector_icons::kLockIcon);
++    // Spatiand: no other machine heard from lately, so the folder sync may be down (finding 4 of
++    // the 2026-12-17 review).
++    if (const std::u16string quiet = profiles->QuietNote(); !quiet.empty()) {
++      AddFeatureButton(
++          quiet,
++          base::BindRepeating(
++              [](ProfileMenuView* menu) {
++                menu->GetWidget()->CloseWithReason(views::Widget::ClosedReason::kUnspecified);
++              },
++              base::Unretained(this)),
++          vector_icons::kWarningIcon);
++    }
+   }
+   (!identity_manager ||
+    !identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSync))
