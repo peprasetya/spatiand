@@ -29,7 +29,7 @@ use crate::remote::Asker;
 use crate::vault::{self, TouchDevice, TouchId, Vault, VaultKey};
 use crate::wire::{
     Asking, Choice, ChoicesAnswer, Code, Device, DevicesAnswer, Envelope, Field, FillAnswer, FindAnswer, ForgetAnswer, GetAnswer, Holder,
-    HolderAnswer, IdAnswer, ListAnswer, Login, OpenAnswer, PasskeyCreate, PasskeyGet, Refusal, Reply, Request, RevealAnswer,
+    HolderAnswer, IdAnswer, KeyAnswer, ListAnswer, Login, OpenAnswer, PasskeyCreate, PasskeyGet, Refusal, Reply, Request, RevealAnswer,
     Settings, SettingsAnswer, SetupAnswer, StatusAnswer, TargetAnswer, TotpAnswer, Who,
 };
 use crate::{b64, holders, site, totp, webauthn};
@@ -55,6 +55,18 @@ const ES256: i64 = -7;
 
 /// Names longer than this are cut short in a prompt.
 const LONGEST_NAME: usize = 60;
+
+/// What marks the vault's note that holds SpatiMesh's key for its logins ([`Request::LoginsKey`]).
+pub const LOGINS_KEY_APP: &str = "spatimesh-logins";
+const LOGINS_KEY_BYTES: usize = 32;
+const LOGINS_KEY_REASON: &str = "keep your SpatiMesh logins in step";
+const LOGINS_KEY_NOTE: &str = "SpatiMesh keeps your browser logins in the shared folder under this key, the same on every machine. Deleting this note makes the logins kept there unreadable: each machine then keeps its own until the profile is signed in to again.";
+
+/// The key on the first line of the note, if it is one.
+fn logins_key_in(notes: &str) -> Option<&str> {
+    let text = notes.lines().next()?.trim();
+    b64::decode(text).ok().filter(|bytes| bytes.len() == LOGINS_KEY_BYTES).map(|_| text)
+}
 
 /// What only a holder's own code can do: its biometric key and the prompt for it (the Secure
 /// Enclave and Touch ID on a Mac, the Keystore and BiometricPrompt on Android), and asking its
@@ -374,6 +386,7 @@ impl Service {
                 self.save(guard, &who, &origin, &title, &username, Zeroizing::new(password))
             }
             Request::ProfileUnlock { profile } => self.profile_unlock(guard, &who, &profile),
+            Request::LoginsKey => self.logins_key(guard, &who),
             Request::PasskeyCreate(request) => self.passkey_create(guard, &who, &request),
             Request::PasskeyGet(request) => self.passkey_get(guard, &who, &request),
             Request::Type { session, id, fields, window } => {
@@ -760,6 +773,39 @@ impl Service {
         let vault = self.vault()?;
         self.unlock_lingering(guard, &vault, who, &format!("open the profile {}", shown(profile)), 0)?;
         Ok(json!({}))
+    }
+
+    /// SpatiMesh's key for the logins it keeps in the shared folder: a note in the vault, marked by
+    /// [`LOGINS_KEY_APP`], so that every machine is given the same key, and it outlives a change of
+    /// the vault's own keys (a holder removed). Made here the first time it is asked for. Two made
+    /// at once on two machines, before either's note reached the other, are settled the same way
+    /// everywhere: the older (then the lower id) is the key.
+    fn logins_key(&self, guard: &dyn Guard, who: &Who) -> Result<Value, Refusal> {
+        let vault = self.vault()?;
+        let key = self.unlock(guard, &vault, who, LOGINS_KEY_REASON)?;
+        let _writing = lock(&self.writing);
+        let entries = Wiping(vault.entries(&key).map_err(failed)?);
+        let kept = entries
+            .iter()
+            .filter(|e| e.kind == Kind::Note && e.apps.iter().any(|app| app == LOGINS_KEY_APP))
+            .filter_map(|e| logins_key_in(&e.notes).map(|text| (e.created, &e.id, text)))
+            .min();
+        if let Some((_, _, text)) = kept {
+            return answer(KeyAnswer { key: text.to_string() });
+        }
+        let mut bytes = Zeroizing::new([0u8; LOGINS_KEY_BYTES]);
+        vault::fill_random(bytes.as_mut());
+        let text = Zeroizing::new(b64::encode(bytes.as_ref()));
+        let mut entry = Wiping(Entry {
+            kind: Kind::Note,
+            title: "SpatiMesh: key for browser logins".to_string(),
+            apps: vec![LOGINS_KEY_APP.to_string()],
+            notes: format!("{}\n\n{LOGINS_KEY_NOTE}", text.as_str()),
+            ..Entry::default()
+        });
+        vault.write(&key, &mut entry, &self.short()).map_err(failed)?;
+        self.remember(&entry);
+        answer(KeyAnswer { key: text.to_string() })
     }
 
     fn totp(&self, guard: &dyn Guard, conn: ConnId, who: &Who, session: Option<&str>, id: &str) -> Result<Value, Refusal> {
@@ -1790,6 +1836,7 @@ fn finger_wanted(request: &Request) -> Option<String> {
         Request::Totp { session: None, .. } => Some("get a code".to_string()),
         Request::Reveal { session: None, .. } => Some("type a password".to_string()),
         Request::ProfileUnlock { profile } => Some(format!("open the profile {}", shown(profile))),
+        Request::LoginsKey => Some(LOGINS_KEY_REASON.to_string()),
         Request::PasskeyCreate(request) => Some(format!("add a passkey for {}", request.rp_id)),
         Request::PasskeyGet(request) => Some(format!("sign in to {} with a passkey", request.rp_id)),
         Request::HolderApprove { .. } => Some("add a device to those that open SpatiKey".to_string()),

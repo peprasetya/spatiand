@@ -28,7 +28,7 @@ open line.
 |---|---|---|---|---|---|
 | 5 | Missing from the shared folder taken as deleted (profiles, bookmarks, extensions) | fixed: patch 0061 | f7020ab | applies in the mini tree; `spatiand-app` test for the Rust reader passes | build; remove a profile, a bookmark and an extension on one machine and see them go on another; empty `apps/spatimesh/profiles` and see nothing removed and the records written back |
 | 1 | Who holds a profile decided by two machines' clocks | fixed: patch 0062 | 1f529df | applies in the mini tree | build; two machines with clocks a minute or more apart: a live holder is asked, not taken over; the one that took it last keeps it |
-| 6 | Logins written in plain text to the shared folder | partly fixed: patch 0063 (files 0600) | cc3ff13 | applies in the mini tree | build; `ls -l apps/spatimesh/profiles/*/cookies` shows `-rw-------`. **Open, the owner's call:** encrypting the values needs a key the machines share outside the folder (SpatiKey's vault is one way); not done here |
+| 6 | Logins written in plain text to the shared folder | **fixed** (owner's choice b): patch 0063 (files 0600), then patch 0080 and SpatiKey's new `logins_key` (each cookie's value sealed with AES-256-GCM under a key kept in the vault, the same on every machine) | cc3ff13, 6dbfa77 | applies in the mini tree; `cargo test -p spatikey-core` passes, with a new test of the key | build; at first start each machine asks for one touch ("keep your SpatiMesh logins in step"), then `apps/spatimesh/profiles/*/cookies/*.json` hold `"sealed"` and no `"value"`; a login made on one machine still works on the next. **Every machine needs this build together:** an older build reads a sealed file as a site with no logins |
 | 14 | A page could use a passkey with no prompt while the touch setting is on | fixed in SpatiKey (`spatikey-core` service: passkeys always ask a new touch) | 4ebd226 | `cargo test` in spatikey-core passes, the passkey test too (`--include-ignored`) | on the Mac with "one touch covers 60 s" on: a passkey sign-in right after a password fill still asks for Touch ID |
 | 2 | A machine taken over while asleep kept the profile when the taker had closed it since | fixed: patch 0064 | c22fd3c | applies in the mini tree | build; hold on machine A, sleep it, open and close the profile on B, wake A: A closes its windows and B's tabs stay as B left them |
 | 7 | A profile made during a read of the list was removed at once | fixed: patch 0065 (and 0061, which removes nothing for being missing) | 57c6e35 | applies in the mini tree | build; make several profiles quickly in a row: all stay, on every machine |
@@ -56,8 +56,8 @@ open line.
 ## Notes for whoever carries on
 
 - **State on 2026-12-17:** all 26 findings gone through. Fixed: 5, 1, 14, 2, 7, 9, 10, 15, 21, 22,
-  3, 11, 12, 24, 13, 19, 25 (17). Partly fixed: 6, 17 (2). Closed by design: 8. Not changed, with
-  the reason in the table: 23, 16, 18, 20, 26, 4 (6). Patches 0061 to 0079.
+  3, 11, 12, 24, 13, 19, 25, 6 (18). Partly fixed: 17 (1). Closed by design: 8. Not changed, with
+  the reason in the table: 23, 16, 18, 20, 26, 4 (6). Patches 0061 to 0080.
 - **The owner's choices (2026-12-17):** #6 encrypt the logins with a key kept in SpatiKey (every
   Spatiand device has SpatiKey); #8 left as it is, by design (one browser across one person's
   devices); #4 warn after a takeover and say in the profile menu when no other machine is heard from.

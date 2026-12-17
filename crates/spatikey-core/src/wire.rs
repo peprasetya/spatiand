@@ -217,6 +217,11 @@ pub enum Request {
     ProfileUnlock {
         profile: String,
     },
+    /// The key SpatiMesh keeps a profile's logins (its cookies) under in the shared folder: the
+    /// same on every machine, kept in the vault as a note, and made the first time it is asked
+    /// for (finding 6 of the 2026-12-17 review; the owner: "Encrypt with spatikey. Every spatiand
+    /// device should already have spatikey"). Asks for a touch. Answers [`KeyAnswer`].
+    LoginsKey,
     /// Answers [`CreatedAnswer`], or the error `excluded`.
     PasskeyCreate(PasskeyCreate),
     /// Answers [`ChoicesAnswer`] (one signed answer per account the site has here, newest
@@ -486,6 +491,12 @@ pub struct GetAnswer {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct IdAnswer {
     pub id: String,
+}
+
+/// 32 random bytes, standard base64.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct KeyAnswer {
+    pub key: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -783,6 +794,7 @@ mod tests {
             Request::Fill { origin: "https://a.b".into() },
             Request::Save { origin: "https://a.b".into(), title: "t".into(), username: "u".into(), password: "p".into() },
             Request::ProfileUnlock { profile: "p".into() },
+            Request::LoginsKey,
             Request::PasskeyCreate(PasskeyCreate {
                 origin: "https://a.b".into(),
                 rp_id: "a.b".into(),
