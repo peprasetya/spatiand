@@ -758,7 +758,6 @@ pub fn run(
         // The window shown on the panel in place of the dashboard, if one is
         // (`crate::sidecar::Shown`); offered where there is a panel to show it on.
         let mut on_screen: Option<smithay::desktop::Window> = None;
-        shell.set_on_screen(false);
         if sidecar_ui.is_some() {
             shell.offer_screen();
         } else {
@@ -4104,7 +4103,6 @@ pub fn run(
                 if on_screen.is_some() {
                     screen_sleep.cancel();
                 }
-                shell.set_on_screen(on_screen.is_some());
             }
             if screen_toggle {
                 on_screen = match on_screen.take() {
@@ -4118,7 +4116,6 @@ pub fn run(
                     None if windows.is_empty() => crate::remote::room_word("There is no window to show on the screen.".to_string()),
                     None => {}
                 }
-                shell.set_on_screen(on_screen.is_some());
             }
             // What the panel shows of it this frame. A window that has gone (closed, or hidden)
             // is no longer shown, and the panel is its own again.
@@ -4128,7 +4125,6 @@ pub fn run(
                 .map(crate::sidecar::Shown::of);
             if on_screen.is_some() && shown.is_none() {
                 on_screen = None;
-                shell.set_on_screen(false);
             }
             // A frame drawn this turn, offered to it. After the scene and before the sidecar,
             // which is the Deck's own screen and not in the glasses.

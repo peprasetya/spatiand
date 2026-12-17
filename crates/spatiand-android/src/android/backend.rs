@@ -426,7 +426,6 @@ pub fn run(
             // glasses came back and "Stop showing" was pressed. The Deck's `on_screen` goes with
             // its output; here it outlives the glasses, so it is let go of by hand.
             if on_screen.take().is_some() {
-                shell.set_on_screen(false);
                 super::screen_show(false);
             }
             // Nowhere to draw the world. Keep the clients answered and the panel drawn -- and on
@@ -2239,13 +2238,11 @@ pub fn run(
                 if on_screen.is_none() && windows.is_empty() {
                     crate::remote::room_word("There is no window to show on the screen.".to_string());
                 }
-                shell.set_on_screen(on_screen.is_some());
                 super::screen_show(on_screen.is_some());
             }
             // The window on the device's own screen, chosen in its menu or ended by its mark.
             if let Some(window) = window_tools.screen.take() {
                 on_screen = crate::window_menu::screen_after(on_screen.take(), window);
-                shell.set_on_screen(on_screen.is_some());
                 super::screen_show(on_screen.is_some());
             }
             // What the screen shows of it this frame. A window that has gone (closed, or
@@ -2256,7 +2253,6 @@ pub fn run(
                 .map(crate::sidecar::Shown::of);
             if on_screen.is_some() && shown.is_none() {
                 on_screen = None;
-                shell.set_on_screen(false);
                 super::screen_show(false);
             }
             // A start chosen in the settings waits for the card to have gone (`crate::shot`).

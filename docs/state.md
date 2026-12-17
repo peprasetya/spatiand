@@ -410,8 +410,9 @@ the Beam Pro's are, and pressing it is its default action. The name is asked for
 session it is free. `SPATIAND_NOTIFICATIONS=seconds` in the snapshot waits for one to arrive.
 
 **A window on the device's own screen (2026-12-01, all three; seen only in the Deck's rig).** The
-settings' *Show this window on the screen* (`HudAction::ShowOnScreen`, after the recording's row,
-offered where there is such a screen) puts the window in use on the screen the wearer is not
+window's own menu's *Show on screen* (offered where there is such a screen; until 2026-12-17 also a
+row of the room's settings, *Show this window on the screen*, taken out then -- the owner: "the menu
+showing this window in screen should be not in the setting menu anymore") puts the window on the screen the wearer is not
 looking through, as large as fits and in its own shape, on black, live; chosen again
 (*Stop showing on the screen*), or the window closed, the screen is its own again. For a QR code
 in the glasses that a phone must scan, and for somebody without the glasses. One drawing for all

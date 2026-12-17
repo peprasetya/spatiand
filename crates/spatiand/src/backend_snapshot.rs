@@ -2560,12 +2560,10 @@ impl Session {
         }
         if let Some(window) = self.tools.screen.take() {
             self.on_screen = crate::window_menu::screen_after(self.on_screen.take(), window);
-            room.shell.set_on_screen(self.on_screen.is_some());
             log::info!("window: on the device's screen is {:?}", self.on_screen.as_ref().and_then(|w| room.state.title_of(w)));
         }
         if self.on_screen.as_ref().is_some_and(|window| !room.windows.iter().any(|w| &w.window == window)) {
             self.on_screen = None;
-            room.shell.set_on_screen(false);
         }
         self.tools.mark(room.windows, room.shell, self.on_screen.as_ref());
         if let Some(window) = self.tools.shot_due(room.shell, room.scene.is_dismissing()) {

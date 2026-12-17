@@ -488,7 +488,8 @@ impl Layout {
 ///
 /// The owner, 2026-12-01: "allow a window to display on the physical screen" -- to scan a QR code
 /// that is in the glasses with a phone, and to show a window to somebody who is not wearing them.
-/// Chosen in the room's settings (`HudAction::ShowOnScreen`), and stopped there. While it is on
+/// Chosen in the window's own menu ("Show on screen"), and stopped by its mark there; until
+/// 2026-12-17 a row of the room's settings did it too. While it is on
 /// the panel a touch does nothing: the dashboard's sliders and its exit button are not there to
 /// be seen, and must not be there to be hit by whoever is being shown the window.
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -252,10 +252,6 @@ impl Shell {
         self.hud.withdraw_screen();
     }
 
-    /// Say whether a window is on the device's own screen, so the HUD's row offers the right thing.
-    pub fn set_on_screen(&mut self, showing: bool) {
-        self.hud.set_on_screen(showing);
-    }
 
     /// Say which look is chosen, 0 to 2 (as the system, light, dark), for the look and feel
     /// card's row.
@@ -343,7 +339,7 @@ impl Shell {
     /// Whether the device has a screen of its own a window can be shown on: the settings then
     /// have the row for it, and a window's menu has one too.
     pub fn screen_offered(&self) -> bool {
-        self.hud.items().iter().any(|item| item.action == HudAction::ShowOnScreen)
+        self.hud.screen_offered()
     }
 
     /// Offer the sound devices' list in the settings; see [`Hud::offer_audio`].
