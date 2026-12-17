@@ -4999,6 +4999,7 @@ dependencies = [
  "spatiand-adb",
  "spatiand-ai",
  "spatiand-audio",
+ "spatiand-figure",
  "spatiand-hmd",
  "spatiand-input",
  "spatiand-mapper",
