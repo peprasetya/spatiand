@@ -391,6 +391,14 @@ animations:
   Where an animation's end is not its start (a dance cut from a longer recording), the room blends
   from the end into the start over half a second each time it starts over (`LAP_FADE_S`), instead of
   jumping; one that loops of itself (end and start within 0.05 rad a joint, 1 cm) is not blended.
+- **A body with no animations stands at ease (2026-12-17).** Someone's own human avatar, as made,
+  has no idle of its own, and stood in the pose it was bound in, arms held out. The owner: "When
+  people put the human avatar, it should just work". The room now gives a body (one it finds arms
+  in) that has no animation for what it is doing its arms down by its sides, a little forward
+  (`AT_EASE` in `avatar.rs`, words read by `crate::posing`); a pose asked for, a move or its own
+  animations take over as before. Pixel, with no such body, is as it was. Checked on a made-up
+  MakeHuman man with no animations: SpatiPal's word poses (arms folded, hands on hips, thinking,
+  hand on heart, shrug, point, arms up, hands behind the head) and a CMU dance came out right.
 - **One field for the body (2026-12-17).** The owner: "you make animation and pose on different
   state.. make things more complex". The appearance tool's `move`, `pose` and `keep_doing` were
   one field each; its model filled every field it was offered, `pose` last (hemera keeps a call's

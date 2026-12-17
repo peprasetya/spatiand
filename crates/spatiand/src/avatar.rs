@@ -1340,6 +1340,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_body_with_no_animations_stands_at_ease() {
+        // Its four arm parts read, each aimed down: none of the words is lost to a misreading.
+        assert_eq!(super::AT_EASE.len(), 4);
+        assert!(super::AT_EASE.iter().all(|(part, _)| part.ends_with("_upper_arm") || part.ends_with("_forearm")));
+    }
+
+    #[test]
     fn parts_are_lit_by_what_they_are() {
         // MakeHuman's names and VRoid's alike.
         assert_eq!(kind_of("skin"), 1.0);
@@ -1463,6 +1470,15 @@ fn jumps_at_lap(skeleton: &crate::figure::Skeleton, clip: usize) -> bool {
     skeleton.sample(clip, 0.0, &mut start);
     end.iter().zip(&start).any(|(a, b)| a.r.angle_between(b.r) > LAP_TURN || a.t.distance(b.t) > LAP_STEP)
 }
+
+/// How a body with no animations stands: arms down by its sides, a little forward, as words the
+/// room's posing reads (`crate::posing`).
+static AT_EASE: std::sync::LazyLock<Vec<(String, spatiand_voice::figure::Aim)>> = std::sync::LazyLock::new(|| {
+    crate::posing::read(&serde_json::json!({
+        "left_upper_arm": "down, a little front", "right_upper_arm": "down, a little front",
+        "left_forearm": "down, a little front", "right_forearm": "down, a little front"
+    }))
+});
 
 /// How long a change into a pose of its own making takes: a person shifting how they stand.
 const MADE_FADE_S: f32 = 0.6;
@@ -1705,6 +1721,12 @@ impl ModelGpu {
         }
         if made_now != 0 {
             crate::posing::apply(skeleton, &self.motion.made.1, &mut local);
+        } else if clip.is_none() && !skeleton.bodies.is_empty() {
+            // A body with no animation of its own for what it is doing -- someone's own avatar,
+            // as made -- stands at ease, its arms down by its sides, rather than in the pose it
+            // was bound in, arms held out (2026-12-17, the owner: "When people put the human
+            // avatar, it should just work").
+            crate::posing::apply(skeleton, &AT_EASE, &mut local);
         }
         if let Some((from, at, fade)) = &self.motion.from {
             let k = at.elapsed().as_secs_f32() / fade;
