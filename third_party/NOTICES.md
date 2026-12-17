@@ -18,6 +18,7 @@ software below, each under its own licence. This file goes inside every build (o
 | ANGLE (libEGL, libGLESv2) | see `mac/fetch-angle.sh` | BSD 3-clause | https://chromium.googlesource.com/angle/angle |
 | libmysofa | 1.3.5 | BSD 3-clause (`mysofa-NOTICE.txt`) | https://github.com/hoene/libmysofa/releases/tag/v1.3.5 |
 | rclone (in the storage service, linked in as a Go module, unchanged: no `replace` in `storage/go.mod`) | v1.76.0 | MIT | https://github.com/rclone/rclone/releases/tag/v1.76.0 (the module and its dependencies: `storage/go.mod`, `storage/go.sum`) |
+| ufbx (the FBX reader, compiled into the programs: SpatiLoupe's motion view, the room) | 0.24.0, unchanged | MIT or public domain at one's choice: taken as MIT (its text below) | `third_party/ufbx/` in Spatiand's repository, from https://github.com/ufbx/ufbx/archive/refs/tags/v0.24.0.tar.gz (`ufbx.c`, `ufbx.h`, `LICENSE`) |
 | SCOWL's American English word list, as Debian's `wamerican` packages it (`/usr/share/dict/american-english`), compiled into the programs as a Bloom filter of its words of letters only (`crates/spatiand-voice/data/ordinary-en.bloom`): dictation's glossary tells a coined name from an ordinary word by it | wamerican 2020.12.07 (SCOWL's lists of sizes 10 to 50) | SCOWL's own, permissive; the notices of its parts below | http://wordlist.sourceforge.net/ (Debian's `wamerican` package); the filter is made by `tools/gen-ordinary-words.py` |
 
 **FFmpeg is LGPL, and linked dynamically**: the FFmpeg libraries in the app are ordinary shared
@@ -129,6 +130,30 @@ The American list is made with SCOWL's VARCON, from word lists of the Ispell dis
 
 The filter is a modified form of the list (its words lower-cased, hashed into bits): so marked
 here, as clause 3 asks.
+
+## ufbx
+
+ufbx is compiled into the programs that read FBX files. Its author offers it under the MIT licence
+or as public domain; it is taken here under the MIT licence:
+
+```
+Copyright (c) 2020 Samuli Raivio
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is furnished to do
+so, subject to the following conditions:
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 
 ## SpatiMesh (third_party/chromium)
 

@@ -41,9 +41,11 @@ pub fn kind_of(path: &Path) -> Option<Kind> {
         Some(Kind::Model)
     } else if ["bvh", "vrma"].contains(&ending.as_str()) {
         Some(Kind::Motion)
-    } else if ["json", "anim"].contains(&ending.as_str()) {
-        // Told by what it holds: a body's motion, or not SpatiLoupe's (JSON is anything; Unity's
-        // `.anim` is not Second Life's). Only a file of this machine's is looked into.
+    } else if ["json", "anim", "npy", "npz", "pkl", "pickle", "fbx"].contains(&ending.as_str()) {
+        // Told by what it holds: a body's motion, or not SpatiLoupe's (JSON, NumPy's arrays and
+        // Python's pickles are anything; an `.anim` Second Life's or Unity's, of a body or not; an
+        // FBX with no animation is a model, which SpatiLoupe does not show). Only a file of this
+        // machine's is looked into.
         let name = path.file_name()?.to_str()?;
         let (head, tail) = ends_of(path)?;
         matches!(spatiand_voice::motions::sniff(name, &head, &tail), spatiand_voice::motions::Sniffed::Motion(_)).then_some(Kind::Motion)

@@ -2540,3 +2540,39 @@ pal models. That installed in the SpatiPal."
   last 8 KB, on every platform the same: a motion goes to SpatiLoupe, anything else as before.
 - **Rig**: `tools/motion-view-e2e.py` (made-up BVH, `.anim`, hemera JSON, Three.js clip, and a pal
   pack of its own with a Blender-made mannequin; SpatiShelf's Enter on a JSON).
+
+## 2026-12-17: FBX, Unity's .anim, NumPy's arrays and Python's pickles played too
+
+The owner, 2026-12-17, told which formats were left out and why: "Just apply them all".
+
+- **FBX** (`crates/spatiand-fbx`): ufbx 0.24.0 (`third_party/ufbx`, MIT, in `third_party/NOTICES.md`)
+  compiled into the program by the `cc` crate with the platform's own compiler (the NDK's on the
+  Beam Pro); no system library. Binary and text FBX; geometry and pictures not even loaded; brought
+  to metres, +Y up by ufbx. The first take that turns anything, sampled at the file's rate (at
+  most 30 a second). Its skeleton at rest is its skin's bind pose where it has one (exact, by
+  `motions::rig_of_nodes`); a skeleton alone ("without skin") has no rest to trust -- its file's
+  own is a moment of its animation -- and is laid on SMPL's skeleton by its bones' names from its
+  poses in the world (`unity::rig_from_world`). Mixamo's `mixamorig:` names are known. An FBX with
+  no animation stays a 3D object in SpatiShelf (SpatiLoupe does not show FBX models: as before).
+- **Unity's `.anim`** saved as text (`crates/spatiand-voice/src/unity.rs`, its own small YAML reader):
+  Generic clips by their paths' last names (with every bone's place: rest-independent, from the
+  poses in the world; without: bones taken unturned at rest, as a Three.js clip's); **humanoid
+  clips approximately** -- muscles read with Unity's default ranges about axes taken from Unity's
+  muscle names and its pose of all muscles at 0 (arms 40 down and 30 forward, elbows and knees bent
+  80, legs 30 forward); Unity reads them per avatar, so angles are near, not exact. Binary-saved
+  clips are refused with how to save as text ("Force Text"); a clip that moves no body stays as before.
+- **NumPy `.npy`/`.npz`, Python pickles** (`arrays.rs`, `pickle.rs`): recognised by keys and shapes
+  as JSON is: AMASS (`poses`/`trans`/`mocap_framerate`, SMPL-H/X), SMPL 72 a frame, `root_orient`
+  `pose_body`, AIST++ (`smpl_poses`/`smpl_trans`/`smpl_scaling`, 60 fps), joints `[frames,22,3]`
+  (a place's bones keep their lengths; otherwise SMPL turns), HumanML3D's 263 features (its own
+  `recover_from_ric`). The pickle reader is not Python and runs nothing: data opcodes of protocols
+  0 to 5, and only NumPy's array/dtype/scalar/_frombuffer, `OrderedDict`, `_codecs.encode` and
+  `set` named; any other global, INST/OBJ/NEWOBJ, persistent ids (PyTorch), EXT, out-of-band
+  buffers refuse the file. Bounded: 16 M numbers in all, every length against the bytes there,
+  zip entries no larger inflated than they said.
+- **Tests**: `cargo test -p spatiand-voice` (fixtures `src/arrays/data`, made by
+  `tools/motion_samples.py <dir> fixtures`: the same walk in every format moves within a few degrees
+  of AIST++'s; malicious pickles refused; every cut and random bytes, no crash), `-p spatiand-figure`
+  (Blender-made FBX binary, text, skeleton alone, and a model alone, `src/data`), `-p spatishelf`.
+- **Rig**: `tools/motion-view-e2e.py` cases `fbx fbxtext fbxbare npz npy hml pkl unity humanoid
+  shelfpkl`, the files made by `tools/motion_samples.py` and `tools/motion_samples_fbx.py` (Blender).

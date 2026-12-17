@@ -1,5 +1,6 @@
 //! A motion from any file that holds one: what `spatiand_voice::motions` reads (BVH, Second
-//! Life's `.anim`, JSON of every known kind), and glTF's animations -- `.glb`, `.gltf`, `.vrma` --
+//! Life's and Unity's `.anim`, JSON of every known kind, NumPy's arrays and Python's pickles),
+//! FBX's animations (by ufbx, compiled in: `spatiand_fbx`), and glTF's animations -- `.glb`, `.gltf`, `.vrma` --
 //! read by this crate's figure reader and brought to a rig by `spatiand_voice::motions::rig_of_nodes`.
 //! The room plays what it reads on a pal's figure; SpatiLoupe's motion view on any figure.
 
@@ -29,8 +30,139 @@ pub fn read_file(path: &Path) -> Result<(Motion, Kind), String> {
         let bytes = glb_bytes(path)?;
         return gltf_motion(&bytes, 0).map(|(m, _)| (m, Kind::Gltf));
     }
+    if is_fbx(&name) && size > MOST_GLTF_BYTES {
+        return Err(format!("it is larger than the {} MB an FBX file is read to", MOST_GLTF_BYTES >> 20));
+    }
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    voice::read(&name, &bytes)
+    read_bytes(&name, &bytes)
+}
+
+/// A motion from a file's bytes, by its name: a GLB's or an FBX's first animation, or what
+/// `spatiand_voice::motions::read` reads. (A `.gltf` whose buffers are files beside it is read
+/// with [`read_file`].)
+pub fn read_bytes(name: &str, bytes: &[u8]) -> Result<(Motion, Kind), String> {
+    if is_fbx(name) {
+        return fbx_motion(bytes).map(|(m, _)| (m, Kind::Fbx));
+    }
+    if is_gltf(name) {
+        if !bytes.starts_with(b"glTF") {
+            return Err("a .gltf is read from its folder, with the files beside it".into());
+        }
+        return gltf_motion(bytes, 0).map(|(m, _)| (m, Kind::Gltf));
+    }
+    voice::read(name, bytes)
+}
+
+/// Nodes' places and turns in the world, from their own (each with its size), whatever their
+/// order; a node in a loop is left where it is.
+fn world_of(nodes: &[spatiand_fbx::Node], frame: &[(glam::Vec3, glam::Quat)], sizes: &[glam::Vec3]) -> Vec<(glam::Vec3, glam::Quat)> {
+    let n = nodes.len();
+    let mut m: Vec<Option<glam::Mat4>> = vec![None; n];
+    for _ in 0..n {
+        let mut progressed = false;
+        for i in 0..n {
+            if m[i].is_some() {
+                continue;
+            }
+            let own = glam::Mat4::from_scale_rotation_translation(sizes[i], frame[i].1, frame[i].0);
+            let parent = match nodes[i].parent {
+                Some(p) => match m[p] {
+                    Some(pm) => Some(pm),
+                    None => continue,
+                },
+                None => None,
+            };
+            m[i] = Some(parent.map(|p| p * own).unwrap_or(own));
+            progressed = true;
+        }
+        if !progressed {
+            break;
+        }
+    }
+    m.into_iter()
+        .map(|m| {
+            let m = m.unwrap_or(glam::Mat4::IDENTITY);
+            let m3 = glam::Mat3::from_mat4(m);
+            let r = glam::Quat::from_mat3(&glam::Mat3::from_cols(m3.x_axis.normalize_or_zero(), m3.y_axis.normalize_or_zero(), m3.z_axis.normalize_or_zero())).normalize();
+            (m.w_axis.truncate(), if r.is_finite() { r } else { glam::Quat::IDENTITY })
+        })
+        .collect()
+}
+
+/// Whether a file of this name is FBX.
+pub fn is_fbx(name: &str) -> bool {
+    voice::ending(name) == "fbx"
+}
+
+/// The most nodes times frames an FBX's animation is sampled to (each a place and a turn).
+const MOST_FBX_SAMPLES: usize = 8 << 20;
+
+/// An FBX file's first animation that turns anything (by ufbx, `spatiand_fbx`), and its name:
+/// sampled at the file's own frame rate, or thirty frames a second if it is faster or says none,
+/// and made a motion as a glTF's is -- its nodes at rest, the root the node that moves the body.
+/// Mixamo's names (`mixamorig:Hips`), and every other rig's `bvh` knows, find the body.
+pub fn fbx_motion(bytes: &[u8]) -> Result<(Motion, String), String> {
+    let scene = spatiand_fbx::Scene::read(bytes)?;
+    let takes = scene.takes();
+    let (take, nodes) = (0..takes.len()).map(|k| (k, scene.nodes(k))).find(|(_, nodes)| nodes.iter().any(|n| n.turned)).ok_or("it has no animation that turns anything: a model alone")?;
+    let n = nodes.len();
+    if n == 0 || n > 4 * bvh::MOST_RIG_JOINTS {
+        return Err("its skeleton is empty or larger than is read".into());
+    }
+    let file_fps = scene.fps();
+    let fps = if file_fps.is_finite() && file_fps > 0.5 { file_fps.min(30.0) } else { 30.0 };
+    let (begin, end) = (takes[take].begin, takes[take].end);
+    let length = if begin.is_finite() && end.is_finite() && end > begin { (end - begin).min(3600.0) } else { 0.0 };
+    let frames_n = ((length * fps).ceil() as usize + 1).min(bvh::MOST_RIG_FRAMES);
+    if frames_n.saturating_mul(n) > MOST_FBX_SAMPLES {
+        return Err("its animation is longer, for its skeleton, than is read".into());
+    }
+    let quat = |r: [f64; 4]| {
+        let q = glam::Quat::from_xyzw(r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32).normalize();
+        if q.is_finite() { q } else { glam::Quat::IDENTITY }
+    };
+    let vec = |v: [f64; 3]| {
+        let v = glam::Vec3::new(v[0] as f32, v[1] as f32, v[2] as f32);
+        if v.is_finite() { v } else { glam::Vec3::ZERO }
+    };
+    // Its skeleton at rest: as its skin was bound to it, where it says (a file's own rest is often
+    // a moment of its animation, not the skeleton's rest).
+    let bound = nodes.iter().filter(|x| x.turned).any(|x| x.bound.is_some());
+    let rest: Vec<Node> = nodes
+        .iter()
+        .map(|x| {
+            let (t, r, s) = match x.bound {
+                Some((t, r, s)) if bound => (t, r, s),
+                _ => (x.t, x.r, x.s),
+            };
+            Node { name: x.name.clone(), parent: x.parent, t: vec(t), r: quat(r), s: vec(s) }
+        })
+        .collect();
+    let animated: Vec<bool> = nodes.iter().map(|x| x.turned).collect();
+    let moved: Vec<bool> = nodes.iter().map(|x| x.moved).collect();
+    let mut buf = Vec::new();
+    let mut frames = Vec::with_capacity(frames_n);
+    let mut sizes = Vec::with_capacity(frames_n);
+    for f in 0..frames_n {
+        if !scene.at(take, begin + f as f64 / fps, &mut buf) {
+            return Err("its animation could not be read".into());
+        }
+        frames.push((0..n).map(|i| (vec([buf[i * 10], buf[i * 10 + 1], buf[i * 10 + 2]]), quat([buf[i * 10 + 3], buf[i * 10 + 4], buf[i * 10 + 5], buf[i * 10 + 6]]))).collect::<Vec<_>>());
+        sizes.push((0..n).map(|i| vec([buf[i * 10 + 7], buf[i * 10 + 8], buf[i * 10 + 9]])).collect::<Vec<_>>());
+    }
+    let rig = if bound {
+        voice::rig_of_nodes(&rest, &animated, &moved, fps as f32, &frames)?
+    } else {
+        // No rest of its own to trust: the poses in the world, laid on a person's skeleton by the
+        // bones' names (`spatiand_voice::unity::rig_from_world`), else as its nodes stand.
+        let names: Vec<String> = nodes.iter().map(|x| x.name.clone()).collect();
+        let world: Vec<Vec<(glam::Vec3, glam::Quat)>> = frames.iter().zip(&sizes).map(|(frame, sizes)| world_of(&nodes, frame, sizes)).collect();
+        match spatiand_voice::unity::rig_from_world(&names, &world, fps as f32) {
+            Ok(rig) => rig,
+            Err(_) => voice::rig_of_nodes(&rest, &animated, &moved, fps as f32, &frames)?,
+        }
+    };
+    Ok((bvh::motion_of(&rig)?, takes[take].name.clone()))
 }
 
 /// The largest glTF file read for its animations or its figure.
@@ -269,5 +401,79 @@ mod tests {
         let dir = std::env::temp_dir();
         assert!(fetch("../secret.bin", &dir).unwrap_err().contains("outside"));
         assert!(fetch("/etc/passwd", &dir).unwrap_err().contains("outside"));
+    }
+
+    // FBX made by Blender (tools/motion_samples_fbx.py): Mixamo's skeleton, its bones turned at
+    // rest as Blender lays them, walking; the same written as FBX's text (motion_samples.py's
+    // fbx_to_ascii); and a model alone.
+    const WALK: &[u8] = include_bytes!("data/walk.fbx");
+    const WALK_TEXT: &[u8] = include_bytes!("data/walk-ascii.fbx");
+    const BOX: &[u8] = include_bytes!("data/box.fbx");
+    // The skeleton alone: no bind pose, its file's own rest the walk's last moment.
+    const BARE: &[u8] = include_bytes!("data/walk-bare.fbx");
+    // The same walk as AIST++'s pickle, on SMPL's own skeleton: 12 frames at 60 a second.
+    const AIST: &[u8] = include_bytes!("../../spatiand-voice/src/arrays/data/aist-p4.pkl");
+
+    /// Where each joint of a motion is in frame `f`.
+    fn places(m: &Motion, f: usize) -> Vec<glam::Vec3> {
+        let n = m.skeleton.joints.len();
+        let mut world = vec![(glam::Vec3::ZERO, glam::Quat::IDENTITY); n];
+        for j in 0..n {
+            let q = glam::Quat::from_array(m.frames[f].rotations[j]);
+            world[j] = match m.skeleton.parents[j] {
+                p if p >= 0 => (world[p as usize].0 + world[p as usize].1 * glam::Vec3::from(m.skeleton.offsets[j]), world[p as usize].1 * q),
+                _ => (glam::Vec3::from(m.frames[f].translation), q),
+            };
+        }
+        world.into_iter().map(|(p, _)| p).collect()
+    }
+
+    /// Which way a bone points in frame `f`, from joint to joint.
+    fn bone(m: &Motion, f: usize, from: &str, to: &str) -> glam::Vec3 {
+        let at = places(m, f);
+        (at[m.joint(to).unwrap()] - at[m.joint(from).unwrap()]).normalize()
+    }
+
+    #[test]
+    fn an_fbx_walk_plays_as_the_same_walk_does_on_smpl() {
+        let (smpl, _) = voice::read("aist.pkl", AIST).unwrap();
+        for (what, bytes) in [("binary", WALK), ("text", WALK_TEXT), ("no bind pose", BARE)] {
+            let (m, kind) = read_bytes("walk.fbx", bytes).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!((kind, m.frames.len(), m.fps.round()), (Kind::Fbx, 7, 30.0), "{what}");
+            for f in 0..6 {
+                for (a, b) in [("L_Hip", "L_Knee"), ("R_Knee", "R_Ankle"), ("L_Shoulder", "L_Elbow"), ("R_Elbow", "R_Wrist"), ("Pelvis", "Spine1")] {
+                    let (x, y) = (bone(&m, f, a, b), bone(&smpl, f, a, b));
+                    assert!(x.angle_between(y).to_degrees() < 6.0, "{what}, frame {f}, {a}-{b}: {x} against {y}");
+                }
+            }
+        }
+        // Cut short anywhere, or changed: refused or read, never a crash.
+        for k in (0..WALK.len()).step_by(WALK.len() / 200) {
+            let _ = read_bytes("walk.fbx", &WALK[..k]);
+            let _ = read_bytes("walk.fbx", &WALK_TEXT[..k.min(WALK_TEXT.len())]);
+        }
+        let mut x = 3u64;
+        for _ in 0..200 {
+            let mut c = WALK.to_vec();
+            for _ in 0..6 {
+                x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let at = (x >> 33) as usize % c.len();
+                c[at] = (x >> 17) as u8;
+            }
+            let _ = read_bytes("walk.fbx", &c);
+        }
+    }
+
+    #[test]
+    fn an_fbx_with_no_animation_is_a_model() {
+        use voice::{sniff, Sniffed};
+        let ends = |b: &'static [u8]| if b.len() <= voice::HEAD { (b, &b[..0]) } else { (&b[..voice::HEAD], &b[b.len() - voice::HEAD..]) };
+        let (h, t) = ends(BOX);
+        assert_eq!(sniff("box.fbx", h, t), Sniffed::Other);
+        assert!(read_bytes("box.fbx", BOX).unwrap_err().contains("no animation"));
+        let (h, t) = ends(WALK);
+        assert_eq!(sniff("walk.fbx", h, t), Sniffed::Motion(Kind::Fbx));
+        let (h, t) = ends(WALK_TEXT);
+        assert_eq!(sniff("walk.fbx", h, t), Sniffed::Motion(Kind::Fbx));
     }
 }

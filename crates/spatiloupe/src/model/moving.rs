@@ -102,7 +102,7 @@ pub fn open(path: &Path, shared: &Path) -> Result<Loaded, String> {
     // A remote's, as SpatiLoupe reads a remote's object: whole, through the storage service.
     let (motion, kind) = if crate::place::remote(path).is_some() {
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
-        spatiand_voice::motions::read(&name, &crate::place::read(path)?)?
+        spatiand_figure::motions::read_bytes(&name, &crate::place::read(path)?)?
     } else {
         spatiand_figure::motions::read_file(path)?
     };

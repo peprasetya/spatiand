@@ -1,0 +1,15 @@
+[package]
+name = "spatiand-fbx"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "FBX files read by ufbx (third_party/ufbx, MIT), compiled into the program on every platform: a scene's nodes and its animations"
+
+# ufbx is plain C, one file, compiled by build.rs with the platform's own compiler (the NDK's for
+# Android): no system library is used.
+[dependencies]
+
+[build-dependencies]
+cc = "1"

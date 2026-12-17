@@ -8,6 +8,7 @@
 //! phrases, asking hemera what was said, steering it with what has focus, and turning spoken
 //! symbols and near-miss names into what was meant. See `docs/ai-integrations.md`.
 
+pub mod arrays;
 pub mod bvh;
 pub mod chat;
 pub mod context;
@@ -21,10 +22,12 @@ pub mod motion;
 pub mod motions;
 pub mod ordinary;
 pub mod phrases;
+pub mod pickle;
 pub mod scan;
 pub mod settings;
 pub mod speech;
 pub mod spoken;
+pub mod unity;
 pub mod words;
 
 pub use context::Description;

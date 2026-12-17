@@ -33,6 +33,7 @@ members = [
     "crates/spatiand-sync",
     "crates/spatiand-voice",
     "crates/spatiand-figure",
+    "crates/spatiand-fbx",
     "crates/spatiand-ai",
     "crates/spatikey-core",
     "crates/spatikey",

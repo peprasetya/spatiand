@@ -36,11 +36,13 @@ pub fn own_for(kind: Kind, name: &str) -> Vec<&'static str> {
     all.iter().copied().filter(|p| own_program(p).is_some()).collect()
 }
 
-/// What a thing is opened as: its kind by its name, but for a file told by what it holds -- JSON
-/// that is a body's motion (hemera's, Three.js's, SMPL's ...: `spatiand_voice::motions::sniff`),
-/// which SpatiLoupe plays, and an `.anim` that is Unity's, not Second Life's, which it does not.
-/// Only a file of this machine's is looked into, its first and last few kilobytes; a remote's
-/// stays what its name says. Lottie's JSON, a flat drawing that moves, stays JSON.
+/// What a thing is opened as: its kind by its name, but for a file told by what it holds -- JSON,
+/// NumPy's arrays (`.npy`, `.npz`) and Python's pickles that are a body's motion (hemera's,
+/// Three.js's, SMPL's, AMASS's, AIST++'s, HumanML3D's ...: `spatiand_voice::motions::sniff`),
+/// which SpatiLoupe plays; an `.anim`, Second Life's or Unity's, that moves a body; an FBX that
+/// has an animation (one that has none stays a model). Only a file of this machine's is looked
+/// into, its first and last few kilobytes; a remote's stays what its name says. Lottie's JSON, a
+/// flat drawing that moves, stays JSON.
 pub fn kind_to_open(kind: Kind, name: &str, place: &Place) -> Kind {
     use spatiand_voice::motions::{needs_a_look, sniff, Sniffed};
     if kind == Kind::Folder || !needs_a_look(name) {
@@ -451,6 +453,28 @@ mod page_tests {
         let p = place("dance.anim", &sl);
         assert_eq!(kind_to_open(Kind::of("dance.anim", false), "dance.anim", &p), Kind::Motion);
         assert_eq!(Kind::of("run.BVH", false), Kind::Motion);
+        // NumPy's arrays, Python's pickles: by what they hold (tools/motion_samples.py made these).
+        let p = place("walk_poses.npz", include_bytes!("../../spatiand-voice/src/arrays/data/amass.npz"));
+        assert_eq!(kind_to_open(Kind::of("walk_poses.npz", false), "walk_poses.npz", &p), Kind::Motion);
+        let p = place("dance.pkl", include_bytes!("../../spatiand-voice/src/arrays/data/aist-p4.pkl"));
+        assert_eq!(kind_to_open(Kind::of("dance.pkl", false), "dance.pkl", &p), Kind::Motion);
+        let p = place("evil.pkl", include_bytes!("../../spatiand-voice/src/arrays/data/evil.pkl"));
+        assert_eq!(kind_to_open(Kind::of("evil.pkl", false), "evil.pkl", &p), Kind::Other, "a pickle that would run code is no motion");
+        let mut npy = b"\x93NUMPY\x01\x00".to_vec();
+        let header = format!("{:<117}\n", "{'descr': '<f8', 'fortran_order': False, 'shape': (64, 64), }");
+        npy.extend((header.len() as u16).to_le_bytes());
+        npy.extend(header.as_bytes());
+        npy.extend([0u8; 64 * 64 * 8]);
+        let p = place("image.npy", &npy);
+        assert_eq!(kind_to_open(Kind::of("image.npy", false), "image.npy", &p), Kind::Other);
+        // FBX: a motion when it moves, a model when it does not.
+        let p = place("walk.fbx", include_bytes!("../../spatiand-figure/src/data/walk.fbx"));
+        assert_eq!(kind_to_open(Kind::of("walk.fbx", false), "walk.fbx", &p), Kind::Motion);
+        let p = place("box.fbx", include_bytes!("../../spatiand-figure/src/data/box.fbx"));
+        assert_eq!(kind_to_open(Kind::of("box.fbx", false), "box.fbx", &p), Kind::Model);
+        // Unity's clip of a body: a motion.
+        let p = place("run.anim", include_bytes!("../../spatiand-voice/src/arrays/data/humanoid.anim"));
+        assert_eq!(kind_to_open(Kind::of("run.anim", false), "run.anim", &p), Kind::Motion);
         // A remote's stays what its name says: nothing of it is fetched to tell.
         assert_eq!(kind_to_open(Kind::Code, "wave.json", &Place::Remote("r".into(), "wave.json".into())), Kind::Code);
         let _ = std::fs::remove_dir_all(&dir);

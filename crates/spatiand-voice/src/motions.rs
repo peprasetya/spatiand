@@ -4,8 +4,7 @@
 //!
 //! - **BVH** (`crate::bvh`), by its ending.
 //! - **Second Life's `.anim`**, the viewer's own keyframe format (LLKeyframeMotion, version 1, and
-//!   the old version 0), by its ending and its first bytes -- Unity's `.anim`, YAML, is told
-//!   apart and not played.
+//!   the old version 0), by its ending and its first bytes -- Unity's `.anim` is told apart.
 //! - **JSON**, by what is in it, never by its ending alone (JSON is anything):
 //!   - hemera's motion (`"object": "motion"`), and one kept with the words it was made from;
 //!   - Three.js's `AnimationClip` (`tracks` of `name`/`times`/`values`, `.quaternion` and
@@ -17,6 +16,13 @@
 //!
 //!   Lottie (bodymovin) is recognised and is not a motion of a body: a flat drawing that moves.
 //!   So are Spine's and DragonBones' skeletons, which are flat too.
+//! - **Unity's `.anim`** saved as text (`crate::unity`): Generic clips by their bones' names,
+//!   humanoid clips' muscles approximately, by Unity's default ranges.
+//! - **NumPy's `.npy` and `.npz`, Python's pickles** (`crate::arrays`, `crate::pickle`, read as
+//!   data and never run), by what is in them: SMPL's turns (AMASS, AIST++), joints' places,
+//!   HumanML3D's features.
+//! - **FBX** is read by `spatiand_figure::motions` (with ufbx, compiled in); told here by its
+//!   start and end, so that one with no animation is opened as a model.
 //! - **glTF's animations** (`.glb`, `.gltf`, `.vrma`) are read by the figure reader that reads
 //!   glTF (`spatiand_figure::motions`), and brought here as a [`Rig`] ([`rig_of_nodes`]).
 //!
@@ -29,6 +35,7 @@ use glam::{Mat3, Mat4, Quat, Vec3};
 use serde_json::Value;
 
 use crate::bvh::{self, Joint, Rig};
+use crate::{arrays, pickle, unity};
 use crate::motion::Motion;
 
 /// The largest motion file read: a BVH or JSON of half an hour of capture is well under it.
@@ -38,7 +45,7 @@ pub const MOST_BYTES: u64 = 64 << 20;
 pub const HEAD: usize = 8 * 1024;
 
 /// Frames a second a motion of keys (an `.anim`, a Three.js clip, glTF's) is sampled at.
-const SAMPLED_FPS: f32 = 30.0;
+pub(crate) const SAMPLED_FPS: f32 = 30.0;
 
 /// What kind of motion a file is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +58,10 @@ pub enum Kind {
     Smpl,
     Joints,
     Gltf,
+    HumanMl3d,
+    Fbx,
+    Unity,
+    UnityHumanoid,
 }
 
 impl Kind {
@@ -65,6 +76,10 @@ impl Kind {
             Kind::Smpl => "SMPL motion",
             Kind::Joints => "joints' motion",
             Kind::Gltf => "glTF animation",
+            Kind::HumanMl3d => "HumanML3D motion",
+            Kind::Fbx => "FBX animation",
+            Kind::Unity => "Unity animation",
+            Kind::UnityHumanoid => "Unity humanoid animation (approximate)",
         }
     }
 }
@@ -78,7 +93,7 @@ pub enum Sniffed {
     Lottie,
     /// A flat skeleton's animation -- Spine's, DragonBones' -- named.
     Flat(&'static str),
-    /// Unity's `.anim`: YAML of curves on a scene's paths, with no skeleton of its own.
+    /// Unity's `.anim` that moves no body (a material's, a light's), or one saved in binary.
     Unity,
     /// Anything else: as it was.
     Other,
@@ -99,10 +114,11 @@ pub fn by_ending(name: &str) -> Option<Kind> {
     }
 }
 
-/// Whether a file of this name is told by what it holds: JSON, and `.anim` (Second Life's or
-/// Unity's).
+/// Whether a file of this name is told by what it holds: JSON; `.anim` (Second Life's or
+/// Unity's); NumPy's `.npy` and `.npz` and Python's pickles, which hold any data; and FBX, which
+/// may be a model alone.
 pub fn needs_a_look(name: &str) -> bool {
-    matches!(ending(name).as_str(), "json" | "anim")
+    matches!(ending(name).as_str(), "json" | "anim" | "npy" | "npz" | "pkl" | "pickle" | "fbx")
 }
 
 /// What a file is, by its name and its start (`head`, at most [`HEAD`] bytes) and end (`tail`,
@@ -113,18 +129,39 @@ pub fn sniff(name: &str, head: &[u8], tail: &[u8]) -> Sniffed {
     }
     match ending(name).as_str() {
         "anim" => {
-            let text = head.iter().skip_while(|b| b.is_ascii_whitespace()).take(5).copied().collect::<Vec<u8>>();
-            if text.starts_with(b"%YAML") {
-                Sniffed::Unity
+            if unity::is_yaml(head) {
+                if unity::moves_a_body(head, tail) { Sniffed::Motion(Kind::Unity) } else { Sniffed::Unity }
             } else if is_sl_anim(head) {
                 Sniffed::Motion(Kind::SecondLife)
+            } else if unity::is_binary(head) {
+                Sniffed::Unity
             } else {
                 Sniffed::Other
             }
         }
         "json" => sniff_json(head, tail),
+        "npy" => match arrays::npy_header(head) {
+            Some(h) if arrays::number_type(&h.descr).is_some() && arrays::keys_are_motion(&[(String::new(), Some(h.shape.clone()))]) => Sniffed::Motion(Kind::Joints),
+            _ => Sniffed::Other,
+        },
+        "npz" => if arrays::keys_are_motion(&arrays::npz_keys(head, tail)) { Sniffed::Motion(Kind::Smpl) } else { Sniffed::Other },
+        "pkl" | "pickle" => if arrays::keys_are_motion(&pickle::keys(head, tail)) { Sniffed::Motion(Kind::Smpl) } else { Sniffed::Other },
+        "fbx" => if fbx_moves(head, tail) { Sniffed::Motion(Kind::Fbx) } else { Sniffed::Other },
         _ => Sniffed::Other,
     }
+}
+
+/// Whether an FBX file (binary or text) has an animation, by its start -- its `Definitions`,
+/// which count the animation curves it has -- and its end, where its `Takes` are listed. One whose
+/// start says nothing either way (a long header) is taken to have one: reading it says.
+fn fbx_moves(head: &[u8], tail: &[u8]) -> bool {
+    let binary = head.starts_with(b"Kaydara FBX Binary");
+    if !binary && !contains(head, "FBXHeaderExtension") && !contains(head, "; FBX") {
+        return false;
+    }
+    let curves = contains(head, "AnimationCurve") || contains(tail, "AnimationCurve");
+    let takes = if binary { contains(tail, "\x04Take") } else { contains(tail, "Take: \"") };
+    curves || takes || !contains(head, "Definitions")
 }
 
 /// Second Life's `.anim` by its first bytes: version 1.0, or the old 0.1, then a priority.
@@ -254,13 +291,13 @@ pub fn sniff_json(head: &[u8], tail: &[u8]) -> Sniffed {
     Sniffed::Other
 }
 
-fn contains(bytes: &[u8], needle: &str) -> bool {
+pub(crate) fn contains(bytes: &[u8], needle: &str) -> bool {
     let n = needle.as_bytes();
     !n.is_empty() && bytes.windows(n.len()).any(|w| w == n)
 }
 
 /// The keys joints' places are found under, besides a bare list.
-const JOINT_KEYS: &[&str] = &["joints", "positions", "joints3d", "joints_3d", "keypoints3d", "pred_joints", "motion", "data"];
+pub const JOINT_KEYS: &[&str] = &["joints", "positions", "joints3d", "joints_3d", "keypoints3d", "pred_joints", "motion", "data"];
 
 /// How many points a frame of joints' places has, from a file's start: a list of frames, each a
 /// list of [x, y, z], 22 or 24 or 52 of them -- bare, or under one of [`JOINT_KEYS`].
@@ -294,8 +331,11 @@ pub fn read(name: &str, bytes: &[u8]) -> Result<(Motion, Kind), String> {
     match ending(name).as_str() {
         "bvh" => return Ok((bvh::read(&String::from_utf8_lossy(bytes))?, Kind::Bvh)),
         "anim" => {
-            if bytes.iter().skip_while(|b| b.is_ascii_whitespace()).take(5).eq(b"%YAML".iter()) {
-                return Err("it is Unity's animation, which has no skeleton of its own to play".into());
+            if unity::is_yaml(bytes) || (!is_sl_anim(bytes) && unity::is_binary(bytes)) {
+                let (rig, looping, humanoid) = unity::read(bytes)?;
+                let mut m = bvh::motion_of(&rig)?;
+                m.looping = looping;
+                return Ok((m, if humanoid { Kind::UnityHumanoid } else { Kind::Unity }));
             }
             let (rig, looping) = sl_anim(bytes)?;
             let mut m = bvh::motion_of(&rig)?;
@@ -303,6 +343,20 @@ pub fn read(name: &str, bytes: &[u8]) -> Result<(Motion, Kind), String> {
             return Ok((m, Kind::SecondLife));
         }
         "glb" | "gltf" | "vrma" | "vrm" => return Err("glTF's animations are read with its figure".into()),
+        "fbx" => return Err("FBX's animations are read with the figure reader (spatiand_figure)".into()),
+        "npy" => {
+            let mut budget = arrays::MOST_VALUES;
+            let (rig, kind) = arrays::body_motion(&arrays::read_npy(bytes, &mut budget)?)?;
+            return Ok((bvh::motion_of(&rig)?, kind));
+        }
+        "npz" => {
+            let (rig, kind) = arrays::body_motion(&arrays::read_npz(bytes)?)?;
+            return Ok((bvh::motion_of(&rig)?, kind));
+        }
+        "pkl" | "pickle" => {
+            let (rig, kind) = arrays::body_motion(&pickle::read(bytes)?)?;
+            return Ok((bvh::motion_of(&rig)?, kind));
+        }
         _ => {}
     }
     let v: Value = serde_json::from_slice(bytes).map_err(|e| format!("not JSON: {e}"))?;
@@ -742,12 +796,12 @@ fn track_target(name: &str) -> Option<(String, String)> {
 }
 
 /// One track of a Three.js clip, sampled.
-struct ThreeTrack {
-    bone: String,
-    turn: bool,
-    step: bool,
-    times: Vec<f32>,
-    values: Vec<f32>,
+pub(crate) struct ThreeTrack {
+    pub(crate) bone: String,
+    pub(crate) turn: bool,
+    pub(crate) step: bool,
+    pub(crate) times: Vec<f32>,
+    pub(crate) values: Vec<f32>,
 }
 
 impl ThreeTrack {
@@ -874,7 +928,7 @@ fn three_nodes(node: &Value, parent: Option<usize>, out: &mut Vec<Node>, depth: 
 
 /// A part of a person's body, as a bone's name says it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Part {
+pub(crate) enum Part {
     Hips,
     Spine,
     Neck,
@@ -891,7 +945,7 @@ enum Part {
 
 /// A bone's side and part by its name, and for a spine its place in it (`Spine2` after `Spine1`,
 /// `Chest` after both).
-fn part_of(name: &str) -> Option<(i32, Part, u32)> {
+pub(crate) fn part_of(name: &str) -> Option<(i32, Part, u32)> {
     let (side, base) = bvh::side_and_base(name);
     let number: u32 = name.chars().rev().take_while(char::is_ascii_digit).collect::<String>().chars().rev().collect::<String>().parse().unwrap_or(0);
     let is = |list: &[&str]| list.contains(&base.as_str());
@@ -935,7 +989,7 @@ fn part_of(name: &str) -> Option<(i32, Part, u32)> {
 
 /// Where a part is from the one before it in a person standing in a T-pose, in metres, +Y up, its
 /// left at +X (for its left; mirrored for its right), facing +Z.
-fn template(part: Part) -> Vec3 {
+pub(crate) fn template(part: Part) -> Vec3 {
     match part {
         Part::Hips => Vec3::new(0.0, 0.95, 0.0),
         Part::Spine => Vec3::new(0.0, 0.12, 0.0),
@@ -956,7 +1010,7 @@ fn template(part: Part) -> Vec3 {
 /// from the one before it as the clip's own places say, where it has them for every bone, else
 /// as a person stands in a T-pose. Right for a skeleton whose bones are not turned at rest (a
 /// BVH's, made a clip); one turned at rest has no such clip without its scene (`object`).
-fn three_by_names(tracks: &[ThreeTrack], frames_n: usize) -> Result<Rig, String> {
+pub(crate) fn three_by_names(tracks: &[ThreeTrack], frames_n: usize) -> Result<Rig, String> {
     let mut bones: Vec<(String, i32, Part, u32)> = Vec::new();
     for t in tracks {
         if bones.iter().any(|b| b.0 == t.bone) {
@@ -1163,7 +1217,12 @@ const SMPL_OFFSETS: [[f32; 3]; 22] = [
     [-0.2691, 0.0068, -0.0063],
 ];
 
-fn smpl_joints() -> Vec<Joint> {
+/// An SMPL joint's parent, -1 for the root.
+pub(crate) fn smpl_parent(j: usize) -> i32 {
+    SMPL_JOINTS.get(j).map(|(_, p)| *p).unwrap_or(-1)
+}
+
+pub(crate) fn smpl_joints() -> Vec<Joint> {
     SMPL_JOINTS.iter().zip(SMPL_OFFSETS).map(|((name, parent), o)| Joint { name: name.to_string(), parent: (*parent >= 0).then_some(*parent as usize), offset: Vec3::from(o), end: false }).collect()
 }
 
@@ -1194,7 +1253,7 @@ fn rows(v: Option<&Value>, width_hint: usize) -> Result<Vec<Vec<f32>>, String> {
 }
 
 /// An axis times an angle (radians) as a turn.
-fn axis_angle(v: Vec3) -> Quat {
+pub(crate) fn axis_angle(v: Vec3) -> Quat {
     let angle = v.length();
     if angle < 1e-8 || !angle.is_finite() { Quat::IDENTITY } else { Quat::from_axis_angle(v / angle, angle) }
 }
@@ -1219,12 +1278,24 @@ fn smpl(v: &Value) -> Result<Option<Rig>, String> {
             body.iter().enumerate().map(|(f, b)| orient.get(f).cloned().unwrap_or_else(|| vec![0.0; 3]).into_iter().chain(b.iter().copied()).collect()).collect()
         }
     };
+    let trans = rows(get(&["trans", "transl", "smpl_trans"]), 3)?;
+    let scaling = holder.get("smpl_scaling").and_then(|s| s.as_array().and_then(|a| a.first()).or(Some(s))).and_then(Value::as_f64).filter(|s| *s > 0.0).unwrap_or(1.0) as f32;
+    // AIST++'s (its scaling said) are at 60 frames a second, and do not say so.
+    let aist = holder.get("smpl_scaling").is_some();
+    let fps = ["mocap_framerate", "mocap_frame_rate", "fps", "framerate", "frame_rate"].iter().find_map(|k| holder.get(*k).or(v.get(*k)).and_then(Value::as_f64)).map(|f| f as f32).filter(|f| *f > 0.0 && f.is_finite()).unwrap_or(if aist { 60.0 } else { 30.0 });
+    smpl_rig(&frames_turns, &trans, scaling, fps).map(Some)
+}
+
+/// SMPL's turns made a rig: each frame the root's and the body's 21 joints' turns (an axis times
+/// an angle, three numbers each; more -- SMPL's hands, SMPL-H's and SMPL-X's fingers -- passed
+/// over), where the root is (`trans`, divided by `scaling`), at `fps`. Z-up captures (AMASS's)
+/// are stood up.
+pub fn smpl_rig(frames_turns: &[Vec<f32>], trans: &[Vec<f32>], scaling: f32, fps: f32) -> Result<Rig, String> {
     if frames_turns.is_empty() || frames_turns.iter().any(|f| f.len() < 66) {
         return Err("SMPL's turns of fewer than the body's 22 joints".into());
     }
-    let trans = rows(get(&["trans", "transl", "smpl_trans"]), 3)?;
-    let scaling = holder.get("smpl_scaling").and_then(|s| s.as_array().and_then(|a| a.first()).or(Some(s))).and_then(Value::as_f64).filter(|s| *s > 0.0).unwrap_or(1.0) as f32;
-    let fps = ["mocap_framerate", "mocap_frame_rate", "fps", "framerate", "frame_rate"].iter().find_map(|k| holder.get(*k).or(v.get(*k)).and_then(Value::as_f64)).map(|f| f as f32).filter(|f| *f > 0.0 && f.is_finite()).unwrap_or(30.0);
+    let scaling = if scaling.is_finite() && scaling > 0.0 { scaling } else { 1.0 };
+    let fps = if fps.is_finite() && fps > 0.0 { fps.min(1000.0) } else { 30.0 };
     let joints = smpl_joints();
     let mut frames: Vec<(Vec3, Vec<Quat>)> = frames_turns
         .iter()
@@ -1237,7 +1308,7 @@ fn smpl(v: &Value) -> Result<Option<Rig>, String> {
         })
         .collect();
     stand_up(&joints, &mut frames);
-    Ok(Some(Rig { joints, fps, frames, z_up: Some(false), reference_first: false }))
+    Ok(Rig { joints, fps, frames, z_up: Some(false), reference_first: false })
 }
 
 /// A motion captured +Z up (AMASS's), whose root turns the body from a +Y-up T-pose to lie along
@@ -1276,12 +1347,43 @@ fn joints_places(v: &Value) -> Result<Option<Rig>, String> {
         return Ok(None);
     }
     let fps = ["fps", "framerate", "frame_rate"].iter().find_map(|k| v.get(*k).and_then(Value::as_f64)).map(|f| f as f32).filter(|f| *f > 0.0 && f.is_finite()).unwrap_or(20.0);
+    joints_rig(&frames, fps).map(Some)
+}
+
+/// Frames of joints' places in SMPL's order (22 of them, or 24 or 52 with those first; three
+/// numbers each, +Y up) made a rig: the turns that bring SMPL's T-pose's bones to them.
+pub fn joints_rig(frames: &[Vec<f32>], fps: f32) -> Result<Rig, String> {
+    if frames.is_empty() || frames.iter().any(|f| f.len() < 66) {
+        return Err("joints' places of fewer than the body's 22 joints".into());
+    }
+    let fps = if fps.is_finite() && fps > 0.0 { fps.min(1000.0) } else { 20.0 };
     let joints = smpl_joints();
+    let mut out = Vec::with_capacity(frames.len().min(bvh::MOST_RIG_FRAMES));
+    for f in frames.iter().take(bvh::MOST_RIG_FRAMES) {
+        let p: Vec<Vec3> = (0..22).map(|j| Vec3::new(f[j * 3], f[j * 3 + 1], f[j * 3 + 2])).collect();
+        let world = smpl_world(&p);
+        out.push((p[0], smpl_local(&world)));
+    }
+    let mut joints = joints;
+    joints[0].offset = out[0].0;
+    Ok(Rig { joints, fps, frames: out, z_up: Some(false), reference_first: false })
+}
+
+/// SMPL's 22 joints' turns in the world from their turns from their parents.
+pub(crate) fn smpl_local(world: &[Quat]) -> Vec<Quat> {
+    (0..22).map(|j| SMPL_JOINTS[j].1).enumerate().map(|(j, p)| if p >= 0 { (world[p as usize].inverse() * world[j]).normalize() } else { world[j] }).collect()
+}
+
+/// The turns in the world of SMPL's 22 joints that bring its T-pose's bones to these places (+Y
+/// up): the pelvis by its hips and its spine, the chest by its collars and its neck, every other
+/// joint with a child the least turn from its parent's that points its bone at its child; a joint
+/// with none (the head, a hand, a toe) turned as its parent.
+pub(crate) fn smpl_world(p: &[Vec3]) -> Vec<Quat> {
     let n = 22;
-    // The T-pose's places.
-    let mut rest = vec![Vec3::ZERO; n];
+    let mut rest = [Vec3::ZERO; 22];
     for j in 0..n {
-        rest[j] = joints[j].parent.map(|p| rest[p]).unwrap_or(Vec3::ZERO) + joints[j].offset;
+        let parent = SMPL_JOINTS[j].1;
+        rest[j] = if parent >= 0 { rest[parent as usize] } else { Vec3::ZERO } + Vec3::from(SMPL_OFFSETS[j]);
     }
     // A frame of two directions: the first along `a`, the second towards `b`.
     let frame_of = |a: Vec3, b: Vec3| {
@@ -1290,60 +1392,31 @@ fn joints_places(v: &Value) -> Result<Option<Rig>, String> {
         let e2 = e3.cross(e1);
         Mat3::from_cols(e1, e2, e3)
     };
-    let child = |j: usize| -> Option<usize> {
-        match j {
-            1 => Some(4),
-            2 => Some(5),
-            3 => Some(6),
-            4 => Some(7),
-            5 => Some(8),
-            6 => Some(9),
-            7 => Some(10),
-            8 => Some(11),
-            12 => Some(15),
-            13 => Some(16),
-            14 => Some(17),
-            16 => Some(18),
-            17 => Some(19),
-            18 => Some(20),
-            19 => Some(21),
-            _ => None,
-        }
-    };
-    let mut out = Vec::with_capacity(frames.len().min(bvh::MOST_RIG_FRAMES));
-    for f in frames.iter().take(bvh::MOST_RIG_FRAMES) {
-        let p: Vec<Vec3> = (0..n).map(|j| Vec3::new(f[j * 3], f[j * 3 + 1], f[j * 3 + 2])).collect();
-        let mut world = vec![Quat::IDENTITY; n];
-        for j in 0..n {
-            let parent = joints[j].parent.map(|q| world[q]).unwrap_or(Quat::IDENTITY);
-            world[j] = match j {
-                // The pelvis by its hips and its spine; the chest by its collars and its neck.
-                0 => {
-                    let m = frame_of(p[1] - p[2], p[3] - p[0]) * frame_of(rest[1] - rest[2], rest[3] - rest[0]).transpose();
-                    Quat::from_mat3(&m).normalize()
+    let mut world = vec![Quat::IDENTITY; n];
+    for j in 0..n {
+        let parent = if SMPL_JOINTS[j].1 >= 0 { world[SMPL_JOINTS[j].1 as usize] } else { Quat::IDENTITY };
+        world[j] = match j {
+            0 => Quat::from_mat3(&(frame_of(p[1] - p[2], p[3] - p[0]) * frame_of(rest[1] - rest[2], rest[3] - rest[0]).transpose())).normalize(),
+            9 => Quat::from_mat3(&(frame_of(p[13] - p[14], p[12] - p[9]) * frame_of(rest[13] - rest[14], rest[12] - rest[9]).transpose())).normalize(),
+            _ => match SMPL_CHILD[j] {
+                Some(c) => {
+                    // The parent's turn, then the least turn more that points the bone where it goes.
+                    let had = parent * (rest[c] - rest[j]);
+                    let goes = p[c] - p[j];
+                    if had.length() < 1e-6 || goes.length() < 1e-6 { parent } else { (Quat::from_rotation_arc(had.normalize(), goes.normalize()) * parent).normalize() }
                 }
-                9 => {
-                    let m = frame_of(p[13] - p[14], p[12] - p[9]) * frame_of(rest[13] - rest[14], rest[12] - rest[9]).transpose();
-                    Quat::from_mat3(&m).normalize()
-                }
-                _ => match child(j) {
-                    Some(c) => {
-                        // The parent's turn, then the least turn more that points the bone where it goes.
-                        let had = parent * (rest[c] - rest[j]);
-                        let goes = p[c] - p[j];
-                        if had.length() < 1e-6 || goes.length() < 1e-6 { parent } else { (Quat::from_rotation_arc(had.normalize(), goes.normalize()) * parent).normalize() }
-                    }
-                    None => parent,
-                },
-            };
+                None => parent,
+            },
+        };
+        if !world[j].is_finite() {
+            world[j] = parent;
         }
-        let turns: Vec<Quat> = (0..n).map(|j| joints[j].parent.map(|q| (world[q].inverse() * world[j]).normalize()).unwrap_or(world[j])).collect();
-        out.push((p[0], turns));
     }
-    let mut joints = joints;
-    joints[0].offset = out[0].0;
-    Ok(Some(Rig { joints, fps, frames: out, z_up: Some(false), reference_first: false }))
+    world
 }
+
+/// The joint each SMPL joint's bone points at, where it has one.
+const SMPL_CHILD: [Option<usize>; 22] = [None, Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), Some(10), Some(11), None, None, None, Some(15), Some(16), Some(17), None, Some(18), Some(19), Some(20), Some(21), None, None];
 
 #[cfg(test)]
 mod tests;

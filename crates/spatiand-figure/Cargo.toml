@@ -15,3 +15,5 @@ serde_json = { workspace = true }
 log = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 spatiand-voice = { path = "../spatiand-voice" }
+# FBX's animations, by ufbx compiled in (third_party/ufbx).
+spatiand-fbx = { path = "../spatiand-fbx" }

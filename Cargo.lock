@@ -5076,6 +5076,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "spatiand-fbx"
+version = "0.1.0"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "spatiand-figure"
 version = "0.1.0"
 dependencies = [
@@ -5083,6 +5090,7 @@ dependencies = [
  "image",
  "log",
  "serde_json",
+ "spatiand-fbx",
  "spatiand-voice",
 ]
 
@@ -5352,6 +5360,7 @@ dependencies = [
  "env_logger",
  "glam",
  "log",
+ "miniz_oxide 0.9.1",
  "serde",
  "serde_json",
  "spatiand-ai",

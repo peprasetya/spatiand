@@ -9,8 +9,20 @@ SpatiLoupe as a double click would -- on a scratch folder of the test's own maki
     anim     a Second Life .anim (the viewer's binary keyframes) raising both arms, bending
     hemera   hemera's motion JSON (SMPL's 22 joints): a wave of the right arm
     three    a Three.js AnimationClip JSON on Mixamo's bone names, with no skeleton: a sway
+    fbx      an FBX made by Blender (tools/motion_samples_fbx.py): a skinned figure on Mixamo's
+             skeleton (`mixamorig:Hips` ...), walking
+    fbxtext  the same FBX written as FBX's text (motion_samples.py's fbx_to_ascii)
+    fbxbare  the same walk, the skeleton alone: no bind pose, the file's rest a moment of it
+    npz      AMASS's archive of SMPL-H turns, +Z up        (the walk of tools/motion_samples.py)
+    npy      joints' places, [frames, 22, 3]
+    hml      HumanML3D's 263 features a frame, going round a circle
+    pkl      AIST++'s motion pickle (read as data, never run)
+    unity    Unity's Generic clip (text), Mixamo's paths, bones turned at rest
+    humanoid Unity's humanoid clip: muscles, read approximately by Unity's default ranges
     shelf    SpatiShelf on a folder holding only the hemera JSON: Enter opens it, which must be
              SpatiLoupe's motion view (a JSON file is told by what it holds)
+    shelfpkl SpatiShelf on a folder holding only the pickle: the same (a pickle is told by what
+             it holds, not run)
 
 Each is seen at two moments as it plays (the two pictures must differ), paused (Space) and
 dragged along its bar to a quarter and three quarters (the time said moves with it, the pictures
@@ -250,20 +262,48 @@ def main():
         sys.exit(1)
     json.dump({"name": "Testpal", "figure": "figure.glb"}, open(os.path.join(pal, "pal.json"), "w"))
 
+    import motion_samples as ms
+
+    def write_fbx(path, *extra):
+        r = subprocess.run([BLENDER, "-b", "--python", os.path.join(here, "motion_samples_fbx.py"), "--", path, *extra], capture_output=True, text=True, timeout=300)
+        if not os.path.exists(path):
+            print("FAIL  the FBX was not made:", r.stderr[-400:])
+
+    def write_fbx_text(path):
+        binary = path + ".binary.fbx"
+        write_fbx(binary)
+        ms.fbx_to_ascii(binary, path)
+        os.remove(binary)
+
     cases = {
         "bvh": ("walk.bvh", write_bvh),
         "anim": ("bow.anim", write_anim),
         "hemera": ("wave.json", write_hemera),
         "three": ("sway.json", write_three),
+        "fbx": ("walk.fbx", write_fbx),
+        "fbxtext": ("walk.fbx", write_fbx_text),
+        "fbxbare": ("walk.fbx", lambda p: write_fbx(p, "--bare")),
+        "npz": ("walk_poses.npz", ms.write_amass),
+        "npy": ("walk_joints.npy", ms.write_joints),
+        "hml": ("000021.npy", ms.write_features),
+        "pkl": ("gWA_sFM_cAll_d25_mWA0_ch01.pkl", ms.write_aist),
+        "unity": ("walk.anim", ms.write_unity_generic),
+        "humanoid": ("walk.anim", ms.write_unity_humanoid),
     }
     # Each in a folder of its own: the bar along the foot is then where the rig clicks it, with
     # no strip of the folder's files under it.
     for name, (file, write) in cases.items():
+        if only and name not in only:
+            continue
         os.makedirs(os.path.join(files, name), exist_ok=True)
         write(os.path.join(files, name, file))
     shelf_dir = os.path.join(home, "ShelfOnly")
     os.makedirs(shelf_dir, exist_ok=True)
     write_hemera(os.path.join(shelf_dir, "wave.json"))
+    shelf_pkl = os.path.join(home, "ShelfPickle")
+    os.makedirs(shelf_pkl, exist_ok=True)
+    # 2.5 s: two pictures 0.7 s apart never land on the same moment of a short loop.
+    ms.write_aist(os.path.join(shelf_pkl, "dance.pkl"), frames=150, protocol=4)
 
     logs = {}
 
@@ -337,6 +377,9 @@ def main():
         # SpatiShelf on a folder of one: Enter opens what the cursor is on, as a double click.
         run("shelf", "spatishelf", shelf_dir, ["wait:8", "window:ShelfOnly", "key:28", "wait:10", "window:SpatiLoupe", "describe",
                                                f"dump:{os.path.join(out, 'shelf-a.png')}", "wait:0.7", f"dump:{os.path.join(out, 'shelf-b.png')}", "describe"])
+    if not only or "shelfpkl" in only:
+        run("shelfpkl", "spatishelf", shelf_pkl, ["wait:8", "window:ShelfPickle", "key:28", "wait:10", "window:SpatiLoupe", "describe",
+                                                   f"dump:{os.path.join(out, 'shelfpkl-a.png')}", "wait:0.7", f"dump:{os.path.join(out, 'shelfpkl-b.png')}", "describe"])
 
     failures = []
 
@@ -370,12 +413,14 @@ def main():
         on_pal = differ(os.path.join(out, f"{name}-pal.png"), os.path.join(out, f"{name}-pal-b.png"))
         check(f"{name}: which plays it ({on_pal} pixels between two moments)", on_pal > 300)
         check(f"{name}: SpatiLoupe did not end", "panicked" not in logs[name][1])
-    if "shelf" in logs:
-        d = described("shelf")
+    for shelf, file, kind in (("shelf", "wave.json", "motion made from words"), ("shelfpkl", "dance.pkl", "SMPL motion")):
+        if shelf not in logs:
+            continue
+        d = described(shelf)
         first = d[0] if d else ""
-        check(f"shelf: Enter on the JSON in SpatiShelf opened SpatiLoupe's motion view ({row(first, 'Name')}, {row(first, 'Motion')})", row(first, "Motion") == "motion made from words" and row(first, "Name") == "wave.json")
-        moved = differ(os.path.join(out, "shelf-a.png"), os.path.join(out, "shelf-b.png"))
-        check(f"shelf: and it plays ({moved} pixels)", moved > 300)
+        check(f"{shelf}: Enter on {file} in SpatiShelf opened SpatiLoupe's motion view ({row(first, 'Name')}, {row(first, 'Motion')})", row(first, "Motion") == kind and row(first, "Name") == file)
+        moved = differ(os.path.join(out, f"{shelf}-a.png"), os.path.join(out, f"{shelf}-b.png"))
+        check(f"{shelf}: and it plays ({moved} pixels)", moved > 300)
 
     time.sleep(1)
     left_over = subprocess.run(["pgrep", "-f", work], capture_output=True, text=True).stdout.split()
