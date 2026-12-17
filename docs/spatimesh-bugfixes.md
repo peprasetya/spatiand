@@ -27,7 +27,8 @@ open line.
 | # | Finding | State | Commit | Checked here | Still to check |
 |---|---|---|---|---|---|
 | 5 | Missing from the shared folder taken as deleted (profiles, bookmarks, extensions) | fixed: patch 0061 | f7020ab | applies in the mini tree; `spatiand-app` test for the Rust reader passes | build; remove a profile, a bookmark and an extension on one machine and see them go on another; empty `apps/spatimesh/profiles` and see nothing removed and the records written back |
-| 1 | Who holds a profile decided by two machines' clocks | fixed: patch 0062 | (this commit) | applies in the mini tree | build; two machines with clocks a minute or more apart: a live holder is asked, not taken over; the one that took it last keeps it |
+| 1 | Who holds a profile decided by two machines' clocks | fixed: patch 0062 | 1f529df | applies in the mini tree | build; two machines with clocks a minute or more apart: a live holder is asked, not taken over; the one that took it last keeps it |
+| 6 | Logins written in plain text to the shared folder | partly fixed: patch 0063 (files 0600) | (this commit) | applies in the mini tree | build; `ls -l apps/spatimesh/profiles/*/cookies` shows `-rw-------`. **Open, the owner's call:** encrypting the values needs a key the machines share outside the folder (SpatiKey's vault is one way); not done here |
 
 ## Notes for whoever carries on
 

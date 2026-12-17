@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Thu, 17 Dec 2026 21:27:39 +0700
+Subject: [PATCH] Spatiand: the shared folder's files are this user's alone
+
+Finding 6 of the 2026-12-17 review, in part. Every profile's logins are
+written to the shared folder, and were readable by every user of the
+machine (0644). What SpatiMesh writes there is now 0600, as the
+synchroniser already writes what it brings, and a file written before
+is made so the next time it would have been written unchanged. The
+logins are still not encrypted: that needs a key shared by the owner's
+machines outside the folder.
+---
+ chrome/browser/spatiand/shared_folder.cc | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/chrome/browser/spatiand/shared_folder.cc b/chrome/browser/spatiand/shared_folder.cc
+index 7aa54141c7..438c9ed5b2 100644
+--- a/chrome/browser/spatiand/shared_folder.cc
++++ b/chrome/browser/spatiand/shared_folder.cc
+@@ -18,6 +18,7 @@
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/string_util.h"
+ #include "base/strings/stringprintf.h"
++#include "build/build_config.h"
+ #include "crypto/hash.h"
+ 
+ namespace spatiand {
+@@ -143,6 +144,10 @@ std::optional<base::Value> ReadJson(const base::FilePath& path) {
+ bool WriteJson(const base::FilePath& path, const base::Value& value) {
+   // Unchanged is not written: a write is a change to every machine that syncs it.
+   if (std::optional<base::Value> old = ReadJson(path); old && *old == value) {
++#if BUILDFLAG(IS_POSIX)
++    // One written before files here were kept to this user.
++    base::SetPosixFilePermissions(path, 0600);
++#endif
+     return true;
+   }
+   const base::FilePath dir = path.DirName();
+@@ -156,6 +161,11 @@ bool WriteJson(const base::FilePath& path, const base::Value& value) {
+   if (!base::WriteFile(temporary, text)) {
+     return false;
+   }
++#if BUILDFLAG(IS_POSIX)
++  // For this user alone, as the synchroniser writes what it brings: a profile's logins are among
++  // these files (finding 6 of the 2026-12-17 review: they were readable by every user here).
++  base::SetPosixFilePermissions(temporary, 0600);
++#endif
+   if (!base::ReplaceFile(temporary, path, nullptr)) {
+     base::DeleteFile(temporary);
+     return false;
