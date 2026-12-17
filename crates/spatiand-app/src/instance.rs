@@ -179,16 +179,17 @@ pub struct Listener {
     /// Taken out as it goes, to be closed before its socket is taken away.
     listener: Option<UnixListener>,
     path: PathBuf,
-    /// The socket as the file system knows it (its device and number): what is taken away when
-    /// this goes, and nothing that has taken its place since.
-    file: Option<(u64, u64)>,
+    /// The socket as the file system knows it (its device, number and when it was made): what
+    /// is taken away when this goes, and nothing that has taken its place since. The number
+    /// alone is not enough: a socket taken away and another made at once may get the same one.
+    file: Option<(u64, u64, i64, i64)>,
 }
 
 impl Listener {
     fn bind_at(path: &Path) -> Option<Listener> {
         let listener = UnixListener::bind(path).ok()?;
         let _ = listener.set_nonblocking(true);
-        let file = std::fs::symlink_metadata(path).ok().map(|m| (m.dev(), m.ino()));
+        let file = identity(path);
         Some(Listener { listener: Some(listener), path: path.to_path_buf(), file })
     }
 
@@ -227,15 +228,23 @@ fn read_asking(stream: &mut UnixStream) -> Vec<u8> {
 
 impl Drop for Listener {
     fn drop(&mut self) {
-        // Closed first: a start from now on finds nobody listening and runs itself, and one that
-        // asked and was not answered hears so and asks again (`taken`).
-        drop(self.listener.take());
+        // The lock first, then closed and taken away under it. A start asking again meanwhile
+        // (one that asked and was not answered hears so through `taken`) waits for the lock, then
+        // finds no socket and runs itself. Closed before the lock was had, a start could find
+        // nobody listening, put its own socket in this one's place, and have it taken away here
+        // as this one's -- which CI saw on 2026-12-17, the new socket having this one's number.
         let _lock = Lock::take(&self.path);
-        let now = std::fs::symlink_metadata(&self.path).ok().map(|m| (m.dev(), m.ino()));
+        drop(self.listener.take());
+        let now = identity(&self.path);
         if now.is_some() && now == self.file {
             let _ = std::fs::remove_file(&self.path);
         }
     }
+}
+
+/// A socket's device, number and when it was made, to tell it from one made in its place.
+fn identity(path: &Path) -> Option<(u64, u64, i64, i64)> {
+    std::fs::symlink_metadata(path).ok().map(|m| (m.dev(), m.ino(), m.ctime(), m.ctime_nsec()))
 }
 
 /// What a start says to the one running: `open`, and the place to open its window at, if any,
