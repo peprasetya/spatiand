@@ -377,6 +377,16 @@ def main():
         # SpatiShelf on a folder of one: Enter opens what the cursor is on, as a double click.
         run("shelf", "spatishelf", shelf_dir, ["wait:8", "window:ShelfOnly", "key:28", "wait:10", "window:SpatiLoupe", "describe",
                                                f"dump:{os.path.join(out, 'shelf-a.png')}", "wait:0.7", f"dump:{os.path.join(out, 'shelf-b.png')}", "describe"])
+    if not only or "keep" in only:
+        # The figure chosen stays for the next motion opened while SpatiLoupe runs (the owner,
+        # 2026-12-17): a folder of a BVH and a motion made from words; F on the first, then the next.
+        keep_dir = os.path.join(files, "keep")
+        os.makedirs(keep_dir, exist_ok=True)
+        write_bvh(os.path.join(keep_dir, "a-walk.bvh"))
+        write_hemera(os.path.join(keep_dir, "b-wave.json"))
+        run("keep", "spatiloupe", os.path.join(keep_dir, "a-walk.bvh"),
+            ["wait:8", "window:SpatiLoupe", "describe", f_key, "wait:6", "describe", "key:106", "wait:8", "describe",
+             f"dump:{os.path.join(out, 'keep-next.png')}", "key:105", "wait:8", "describe"])
     if not only or "shelfpkl" in only:
         run("shelfpkl", "spatishelf", shelf_pkl, ["wait:8", "window:ShelfPickle", "key:28", "wait:10", "window:SpatiLoupe", "describe",
                                                    f"dump:{os.path.join(out, 'shelfpkl-a.png')}", "wait:0.7", f"dump:{os.path.join(out, 'shelfpkl-b.png')}", "describe"])
@@ -421,6 +431,14 @@ def main():
         check(f"{shelf}: Enter on {file} in SpatiShelf opened SpatiLoupe's motion view ({row(first, 'Name')}, {row(first, 'Motion')})", row(first, "Motion") == kind and row(first, "Name") == file)
         moved = differ(os.path.join(out, f"{shelf}-a.png"), os.path.join(out, f"{shelf}-b.png"))
         check(f"{shelf}: and it plays ({moved} pixels)", moved > 300)
+
+    if "keep" in logs:
+        d = described("keep")
+        said = [(row(t, "Name"), row(t, "Played on")) for t in d]
+        check(f"keep: the first opens on Neutral ({said[:1]})", len(said) > 0 and said[0][1] == "Neutral")
+        check(f"keep: F puts it on the pal ({said[1:2]})", len(said) > 1 and said[1][1] == "Testpal")
+        check(f"keep: the next file opens on the pal too ({said[2:3]})", len(said) > 2 and said[2] == ("b-wave.json", "Testpal"))
+        check(f"keep: and back to the first, still on the pal ({said[3:4]})", len(said) > 3 and said[3] == ("a-walk.bvh", "Testpal"))
 
     time.sleep(1)
     left_over = subprocess.run(["pgrep", "-f", work], capture_output=True, text=True).stdout.split()

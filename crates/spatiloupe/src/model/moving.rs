@@ -93,8 +93,30 @@ pub fn animated(path: &Path, shared: &Path) -> Option<Result<Loaded, String>> {
     Some(wear(source, Wear::Own, spatiand_figure::pals::installed(shared)))
 }
 
-/// A motion's file, opened on the neutral figure: any kind `spatiand_figure::motions` reads, and a
-/// glTF that is an animation alone (a VRMA).
+/// The figure last chosen for a motion, kept while SpatiLoupe runs (never in a file): every motion
+/// opened after is played on it. The owner, 2026-12-17: "when the model selected, keep the model
+/// as long as the spatiloupe open... no need to save in file for the preferences... just remember
+/// while open". A model's own animation still opens on its own mesh, and the choice is the
+/// wearer's to make there; choosing Neutral is remembered as well.
+static CHOSEN: std::sync::Mutex<Option<Wear>> = std::sync::Mutex::new(None);
+
+/// Remember `wear` as the figure for the motions opened next, unless it is a model's own.
+pub fn remember(wear: &Wear) {
+    if !matches!(wear, Wear::Own) {
+        *CHOSEN.lock().unwrap_or_else(|e| e.into_inner()) = Some(wear.clone());
+    }
+}
+
+/// The figure a motion opens on: the one last chosen, if it is still installed; else Neutral.
+fn chosen(choices: &[Choice]) -> Wear {
+    match CHOSEN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        Some(Wear::Pal(pal)) if choices.iter().any(|c| c.path == pal.path) => Wear::Pal(pal),
+        _ => Wear::Neutral,
+    }
+}
+
+/// A motion's file, opened on the figure last chosen (Neutral at first): any kind
+/// `spatiand_figure::motions` reads, and a glTF that is an animation alone (a VRMA).
 pub fn open(path: &Path, shared: &Path) -> Result<Loaded, String> {
     if let Some(loaded) = animated(path, shared) {
         return loaded;
@@ -107,7 +129,15 @@ pub fn open(path: &Path, shared: &Path) -> Result<Loaded, String> {
         spatiand_figure::motions::read_file(path)?
     };
     let source = Arc::new(Source { motion: Some(motion), own: None, kind: kind.words().into(), name: None });
-    wear(source, Wear::Neutral, spatiand_figure::pals::installed(shared))
+    let choices = spatiand_figure::pals::installed(shared);
+    match chosen(&choices) {
+        Wear::Neutral => wear(source, Wear::Neutral, choices),
+        // A pal that cannot play this one (its figure gone, or no body the motion moves): Neutral.
+        pal => wear(source.clone(), pal, choices.clone()).or_else(|e| {
+            log::warn!("the figure chosen before cannot play it ({e}); on Neutral");
+            wear(source, Wear::Neutral, choices)
+        }),
+    }
 }
 
 /// The source played on `wear`.

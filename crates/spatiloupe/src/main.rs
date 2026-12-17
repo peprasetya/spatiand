@@ -873,6 +873,8 @@ impl Loupe {
             }
             Want::Tell(message) => return self.tell_viewer(&message),
             Want::Wear(source, wear, choices) => {
+                // Kept for the next motion opened, while SpatiLoupe runs.
+                model::moving::remember(&wear);
                 if let Some(ticket) = self.view.as_ref().map(|v| v.ticket) {
                     let job = Job::new(move || Some(Done::Worn { ticket, result: model::moving::wear(source, wear, choices) }));
                     self.calls.send(job.or(move |e| Done::Worn { ticket, result: Err(e) })).ok();
