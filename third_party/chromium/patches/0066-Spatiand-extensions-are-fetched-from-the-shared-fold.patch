@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Thu, 17 Dec 2026 21:30:41 +0700
+Subject: [PATCH] Spatiand: extensions are fetched from the shared folder's
+ records only from the Web Store
+
+Finding 8 of the 2026-12-17 review, in part. A record in the shared
+folder could name any update address, and this browser fetched,
+installed and turned on what was there, its permissions granted. A
+record whose address is not the Chrome Web Store's is now left alone
+(and logged). Extensions loaded from a folder still come with their
+files, and a store extension is still turned on with the permissions
+agreed to elsewhere.
+---
+ chrome/browser/spatiand/extension_sync.cc | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/chrome/browser/spatiand/extension_sync.cc b/chrome/browser/spatiand/extension_sync.cc
+index 4b1b38b295..d436e83189 100644
+--- a/chrome/browser/spatiand/extension_sync.cc
++++ b/chrome/browser/spatiand/extension_sync.cc
+@@ -31,6 +31,7 @@
+ #include "extensions/browser/uninstall_reason.h"
+ #include "extensions/browser/unpacked_installer.h"
+ #include "extensions/common/extension.h"
++#include "extensions/common/extension_urls.h"
+ #include "extensions/common/manifest.h"
+ #include "extensions/common/manifest_constants.h"
+ #include "extensions/common/manifest_handlers/manifest_url_handlers.h"
+@@ -501,6 +502,15 @@ void ExtensionSync::Install(const std::string& extension_id, const base::DictVal
+   if (!update_url || !GURL(*update_url).is_valid()) {
+     return;
+   }
++  // Fetched only from the Chrome Web Store, whatever the record names (finding 8 of the
++  // 2026-12-17 review: anything able to write the shared folder could have this browser fetch,
++  // install and turn on an extension from an address of its own). One that updates from
++  // elsewhere is installed by hand on each machine.
++  if (!extension_urls::IsWebstoreUpdateUrl(GURL(*update_url))) {
++    LOG(WARNING) << "SpatiMesh: the extension " << extension_id
++                 << " is not from the Chrome Web Store; not installed from the shared folder";
++    return;
++  }
+   if (extensions::PendingExtensionManager::Get(profile_)->AddFromSync(
+           extension_id, GURL(*update_url), base::Version(), &ShouldAllowInstall,
+           /*remote_install=*/false)) {
