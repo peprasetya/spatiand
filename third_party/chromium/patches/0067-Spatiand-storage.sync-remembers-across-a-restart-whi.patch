@@ -1,0 +1,140 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Thu, 17 Dec 2026 21:31:29 +0700
+Subject: [PATCH] Spatiand: storage.sync remembers across a restart which keys
+ the folder had
+
+Finding 9 of the 2026-12-17 review. Which keys of an extension's
+storage.sync the shared folder had was kept in memory only, so after a
+restart a key removed on another machine meanwhile was taken for one
+set here first, and written back. It is now kept on this machine
+(`storage-sync-known.json` in the profile's local folder) and read
+before the shared folder is.
+---
+ chrome/browser/spatiand/storage_sync.cc | 56 ++++++++++++++++++++++++-
+ chrome/browser/spatiand/storage_sync.h  |  5 +++
+ 2 files changed, 59 insertions(+), 2 deletions(-)
+
+diff --git a/chrome/browser/spatiand/storage_sync.cc b/chrome/browser/spatiand/storage_sync.cc
+index bde210ac11..c2a20b975f 100644
+--- a/chrome/browser/spatiand/storage_sync.cc
++++ b/chrome/browser/spatiand/storage_sync.cc
+@@ -74,6 +74,26 @@ StorageSync::Folders ReadFolders(const base::FilePath& dir, std::map<std::string
+   return folders;
+ }
+ 
++std::map<std::string, std::set<std::string>> ReadKnown(const base::FilePath& file) {
++  std::map<std::string, std::set<std::string>> known;
++  std::optional<base::Value> value = ReadJson(file);
++  if (!value || !value->is_dict()) {
++    return known;
++  }
++  for (const auto [extension_id, keys] : value->GetDict()) {
++    if (!keys.is_list()) {
++      continue;
++    }
++    std::set<std::string>& set = known[extension_id];
++    for (const base::Value& key : keys.GetList()) {
++      if (key.is_string()) {
++        set.insert(key.GetString());
++      }
++    }
++  }
++  return known;
++}
++
+ void WriteItem(const base::FilePath& file, std::string key, base::Value value) {
+   base::DictValue item;
+   item.Set("key", std::move(key));
+@@ -86,9 +106,39 @@ void WriteItem(const base::FilePath& file, std::string key, base::Value value) {
+ StorageSync::StorageSync(Profile* profile,
+                          const std::string& id,
+                          scoped_refptr<base::SequencedTaskRunner> files)
+-    : profile_(profile), dir_(SharedProfileDir(id).Append("extension-sync")), files_(std::move(files)) {
++    : profile_(profile),
++      dir_(SharedProfileDir(id).Append("extension-sync")),
++      known_file_(LocalProfileDir(id).Append("storage-sync-known.json")),
++      files_(std::move(files)) {
+   extensions::SetSpatiandSyncChanged(base::BindRepeating(&Tell));
+   All()[profile] = this;
++  // What the folder had when this browser last ran, before anything is read from it: a key gone
++  // from it since was removed on another machine, not set here first (finding 9 of the 2026-12-17
++  // review: it was kept in memory only, and every such key came back after a restart).
++  files_->PostTaskAndReplyWithResult(
++      FROM_HERE, base::BindOnce(&ReadKnown, known_file_),
++      base::BindOnce(
++          [](base::WeakPtr<StorageSync> self, std::map<std::string, std::set<std::string>> known) {
++            if (self) {
++              self->known_ = std::move(known);
++              self->known_read_ = true;
++              self->Poll();
++            }
++          },
++          weak_factory_.GetWeakPtr()));
++}
++
++void StorageSync::SaveKnown() {
++  base::DictValue dict;
++  for (const auto& [extension_id, keys] : known_) {
++    base::ListValue list;
++    for (const std::string& key : keys) {
++      list.Append(key);
++    }
++    dict.Set(extension_id, std::move(list));
++  }
++  files_->PostTask(FROM_HERE, base::BindOnce(base::IgnoreResult(&WriteJson), known_file_,
++                                             base::Value(std::move(dict))));
+ }
+ 
+ StorageSync::~StorageSync() {
+@@ -96,7 +146,7 @@ StorageSync::~StorageSync() {
+ }
+ 
+ void StorageSync::Poll() {
+-  if (reading_) {
++  if (reading_ || !known_read_) {
+     return;
+   }
+   reading_ = true;
+@@ -177,6 +227,7 @@ void StorageSync::Merge(const std::string& extension_id, base::DictValue remote,
+   for (const std::string& key : to_remove) {
+     known.erase(key);
+   }
++  SaveKnown();
+   StorageFrontend* frontend = StorageFrontend::Get(profile_);
+   // As if the extension had done it, so that its pages hear storage.onChanged.
+   if (!to_set.empty()) {
+@@ -205,6 +256,7 @@ void StorageSync::Changed(const std::string& extension_id, const base::Value& ch
+       files_->PostTask(FROM_HERE, base::BindOnce(&RemovePath, folder.Append(FileName(key))));
+     }
+   }
++  SaveKnown();
+ }
+ 
+ }  // namespace spatiand
+diff --git a/chrome/browser/spatiand/storage_sync.h b/chrome/browser/spatiand/storage_sync.h
+index 2b6460a51e..2bd1e51c94 100644
+--- a/chrome/browser/spatiand/storage_sync.h
++++ b/chrome/browser/spatiand/storage_sync.h
+@@ -46,9 +46,12 @@ class StorageSync {
+  private:
+   void OnRead(Folders folders);
+   void Merge(const std::string& extension_id, base::DictValue remote, base::DictValue local);
++  // `known_`, on this machine, for the next start.
++  void SaveKnown();
+ 
+   const raw_ptr<Profile> profile_;
+   const base::FilePath dir_;
++  const base::FilePath known_file_;
+   scoped_refptr<base::SequencedTaskRunner> files_;
+   // When each extension's folder was last taken in.
+   std::map<std::string, base::Time> seen_;
+@@ -57,6 +60,8 @@ class StorageSync {
+   std::map<std::string, std::set<std::string>> known_;
+   bool reading_ = false;
+   bool first_ = true;
++  // Whether `known_` has been read from the last run's.
++  bool known_read_ = false;
+ 
+   base::WeakPtrFactory<StorageSync> weak_factory_{this};
+ };
