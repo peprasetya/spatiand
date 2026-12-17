@@ -30,7 +30,8 @@ open line.
 | 1 | Who holds a profile decided by two machines' clocks | fixed: patch 0062 | 1f529df | applies in the mini tree | build; two machines with clocks a minute or more apart: a live holder is asked, not taken over; the one that took it last keeps it |
 | 6 | Logins written in plain text to the shared folder | partly fixed: patch 0063 (files 0600) | cc3ff13 | applies in the mini tree | build; `ls -l apps/spatimesh/profiles/*/cookies` shows `-rw-------`. **Open, the owner's call:** encrypting the values needs a key the machines share outside the folder (SpatiKey's vault is one way); not done here |
 | 14 | A page could use a passkey with no prompt while the touch setting is on | fixed in SpatiKey (`spatikey-core` service: passkeys always ask a new touch) | 4ebd226 | `cargo test` in spatikey-core passes, the passkey test too (`--include-ignored`) | on the Mac with "one touch covers 60 s" on: a passkey sign-in right after a password fill still asks for Touch ID |
-| 2 | A machine taken over while asleep kept the profile when the taker had closed it since | fixed: patch 0064 | (this commit) | applies in the mini tree | build; hold on machine A, sleep it, open and close the profile on B, wake A: A closes its windows and B's tabs stay as B left them |
+| 2 | A machine taken over while asleep kept the profile when the taker had closed it since | fixed: patch 0064 | c22fd3c | applies in the mini tree | build; hold on machine A, sleep it, open and close the profile on B, wake A: A closes its windows and B's tabs stay as B left them |
+| 7 | A profile made during a read of the list was removed at once | fixed: patch 0065 (and 0061, which removes nothing for being missing) | (this commit) | applies in the mini tree | build; make several profiles quickly in a row: all stay, on every machine |
 
 ## Notes for whoever carries on
 
