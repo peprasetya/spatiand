@@ -32,7 +32,7 @@ open line.
 | 14 | A page could use a passkey with no prompt while the touch setting is on | fixed in SpatiKey (`spatikey-core` service: passkeys always ask a new touch) | 4ebd226 | `cargo test` in spatikey-core passes, the passkey test too (`--include-ignored`) | on the Mac with "one touch covers 60 s" on: a passkey sign-in right after a password fill still asks for Touch ID |
 | 2 | A machine taken over while asleep kept the profile when the taker had closed it since | fixed: patch 0064 | c22fd3c | applies in the mini tree | build; hold on machine A, sleep it, open and close the profile on B, wake A: A closes its windows and B's tabs stay as B left them |
 | 7 | A profile made during a read of the list was removed at once | fixed: patch 0065 (and 0061, which removes nothing for being missing) | 57c6e35 | applies in the mini tree | build; make several profiles quickly in a row: all stay, on every machine |
-| 8 | Extensions installed and granted from the shared files silently | partly fixed: patch 0066 (Web Store addresses only) | 229107c | applies in the mini tree | build; an extension from the Web Store still arrives on the next machine. **Open, the owner's call:** unpacked extensions still arrive with their files and load, and a store one is still turned on with the permissions agreed elsewhere, as the feature intends; asking first would change that |
+| 8 | Extensions installed and granted from the shared files silently | **closed by design** (patch 0066 kept: Web Store addresses only) | 229107c | applies in the mini tree | build; an extension from the Web Store still arrives on the next machine. **Owner's decision (2026-12-17):** left as it is. SpatiMesh is one browser across one person's devices, so an extension installed on one machine follows to the others with the permissions already granted, without asking again; asking on each machine would make them separate browsers |
 | 9 | storage.sync deletions came back after a restart | fixed: patch 0067 | 944fb8e | applies in the mini tree | build; with the browser shut on machine A, remove a key of an extension's storage.sync on B; start A: the key stays removed |
 | 10 | storage.sync lost quick successive writes | fixed: patch 0068 | 21a92dc | applies in the mini tree | build; an extension that writes one key several times a second keeps the last value |
 | 15 | The browser did not check whose program listened at SpatiKey's socket; no /tmp fallback | fixed: patch 0069 | af9b3a0 | applies in the mini tree; the Mac's `mac/wip/linux-ui.patch` still applies to `client.cc` (`patch -F 3 --dry-run`, one hunk now with fuzz 1) | build on Linux and the Mac; a fill still works; with `XDG_RUNTIME_DIR` unset, the browser finds the service in `/tmp/spatikey-<uid>` |
@@ -56,8 +56,11 @@ open line.
 ## Notes for whoever carries on
 
 - **State on 2026-12-17:** all 26 findings gone through. Fixed: 5, 1, 14, 2, 7, 9, 10, 15, 21, 22,
-  3, 11, 12, 24, 13, 19, 25 (17). Partly fixed: 6, 8, 17 (3). Not changed, with the reason in the
-  table: 23, 16, 18, 20, 26, 4 (6). Patches 0061 to 0079.
+  3, 11, 12, 24, 13, 19, 25 (17). Partly fixed: 6, 17 (2). Closed by design: 8. Not changed, with
+  the reason in the table: 23, 16, 18, 20, 26, 4 (6). Patches 0061 to 0079.
+- **The owner's choices (2026-12-17):** #6 encrypt the logins with a key kept in SpatiKey (every
+  Spatiand device has SpatiKey); #8 left as it is, by design (one browser across one person's
+  devices); #4 warn after a takeover and say in the profile menu when no other machine is heard from.
 - **Need the Chromium tree (the owner, 2026-12-17: "put noted for 4 need chromium tree"):** #16,
   #18, #20 and #26, and the open part of #17. Each changes or must be checked in Chromium files that
   this branch cannot see (no Chromium tree here), so they wait for the 160 rebase with the tree open.
