@@ -18,6 +18,7 @@ pub mod glossary;
 pub mod hemera;
 pub mod learn;
 pub mod motion;
+pub mod motions;
 pub mod ordinary;
 pub mod phrases;
 pub mod scan;

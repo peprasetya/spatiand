@@ -15,6 +15,7 @@
 use std::path::Path;
 
 mod mesh;
+pub mod moving;
 
 use glam::{Mat3, Mat4, Quat, Vec3, Vec4};
 use spatiand_app::glow::{self, HasContext};
@@ -790,6 +791,19 @@ impl Renderer {
                 floor: scene.floor,
                 canvases: [None, None],
             })
+        }
+    }
+
+    /// The pieces' corners moved (a figure posed anew): each piece's, in order, as many as it
+    /// had.
+    pub fn move_pieces(&mut self, gl: &Gl, vertices: &[Vec<f32>]) {
+        let g = gl.api();
+        unsafe {
+            for (piece, v) in self.pieces.iter().zip(vertices) {
+                g.bind_buffer(glow::ARRAY_BUFFER, Some(piece.buffers[0]));
+                g.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, 0, as_bytes(v));
+            }
+            g.bind_buffer(glow::ARRAY_BUFFER, None);
         }
     }
 

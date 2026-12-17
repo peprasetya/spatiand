@@ -30,6 +30,7 @@ use crate::tools::{Desk, Placed, Said, BAR};
 
 /// Live Text: the text in a picture, chosen, copied and translated.
 mod lens;
+mod playing;
 
 /// The gap between the file looked at and the one beside it on the carousel, beyond the window's
 /// own width: with the room a fitted picture leaves around itself, about what a phone leaves
@@ -515,6 +516,8 @@ pub struct Object {
     turned_at: Instant,
     triangles: usize,
     name: Option<String>,
+    /// A motion played on a figure: its controls and where in it it is.
+    playing: Option<Box<playing::Playing>>,
 }
 
 pub enum Doc {
@@ -542,6 +545,9 @@ pub enum Want {
     /// Something to say to SpatiMesh's viewer of the PDF in its place ([`VIEWER_SAVE`],
     /// [`VIEWER_DISCARD`]), answering SpatiLoupe's question.
     Tell(String),
+    /// The motion shown played on another figure, read on a thread: what is played, the figure,
+    /// and the pals' to choose from after.
+    Wear(std::sync::Arc<model::moving::Source>, model::moving::Wear, Vec<spatiand_figure::pals::Choice>),
 }
 
 /// What follows the yes of a question.
@@ -657,6 +663,8 @@ pub struct View {
     wanted: Option<Want>,
     /// The picture's text (Live Text).
     lens: lens::Lens,
+    /// A figure's renderer let go of for another, to be taken off the GPU when next drawn.
+    retired: Vec<Renderer>,
 }
 
 /// How long what was done stays on show.
@@ -711,6 +719,7 @@ impl View {
             placed: Vec::new(),
             wanted: None,
             lens: lens::Lens::new(),
+            retired: Vec::new(),
         }
     }
 
@@ -1288,9 +1297,51 @@ impl View {
                 orbit: Orbit::default(),
                 turning: true,
                 turned_at: Instant::now(),
+                playing: None,
             })),
             Err(e) => Doc::Failed(format!("This object would not open: {e}")),
         };
+        self.stir();
+    }
+
+    /// A motion read, and the figure that plays it: shown playing, from the start.
+    pub fn moved(&mut self, result: Result<model::moving::Loaded, String>) {
+        self.doc = match result {
+            Ok(loaded) => {
+                let (playing, scene) = playing::Playing::new(loaded);
+                Doc::Model(Box::new(Object {
+                    triangles: scene.triangles,
+                    name: None,
+                    renderer: None,
+                    scene: Some(scene),
+                    // A little nearer than an object: a figure is tall and narrow.
+                    orbit: Orbit { zoom: 1.25, ..Orbit::default() },
+                    turning: false,
+                    turned_at: Instant::now(),
+                    playing: Some(Box::new(playing)),
+                }))
+            }
+            Err(e) => Doc::Failed(format!("This motion would not open: {e}")),
+        };
+        self.stir();
+    }
+
+    /// Another figure read to play the motion, or why it could not.
+    pub fn worn(&mut self, result: Result<model::moving::Loaded, String>) {
+        if let Doc::Model(object) = &mut self.doc {
+            if let Some(playing) = object.playing.as_mut() {
+                if let Some(scene) = playing.worn(result) {
+                    object.triangles = scene.triangles;
+                    if let Some(old) = object.renderer.take() {
+                        self.retired.push(old);
+                    }
+                    object.scene = Some(scene);
+                } else if let Some(why) = playing.trouble.clone() {
+                    self.trouble = Some(why);
+                    self.trouble_at = Some(Instant::now());
+                }
+            }
+        }
         self.stir();
     }
 
@@ -1348,7 +1399,7 @@ impl View {
             // A moving picture is not drawn over and over for it: `next_wake` wakes the program
             // when its next frame is due, and `tick` says it is to be drawn.
             Doc::Picture(shown) => shown.faded_in() < 1.0,
-            Doc::Model(object) => object.turning || object.renderer.is_none(),
+            Doc::Model(object) => object.turning || object.renderer.is_none() || object.playing.as_ref().is_some_and(|p| p.wants_frames()),
             // The dots, while it is copied or SpatiMesh opens it (under SpatiMesh's window, once
             // that is drawn there), or SpatiMesh's viewer saves it.
             Doc::Pdf(paper) => paper.busy() || self.viewer_asked.is_some(),
@@ -1366,7 +1417,7 @@ impl View {
                 let length = if shown.frame == 0 { shown.picture.first } else { shown.picture.frames[shown.frame - 1].1 };
                 Some(length.saturating_sub(shown.frame_since.elapsed()))
             }
-            Doc::Model(object) if object.turning => Some(Duration::from_millis(16)),
+            Doc::Model(object) if object.turning || object.playing.as_ref().is_some_and(|p| p.wants_frames()) => Some(Duration::from_millis(16)),
             // The moment SpatiMesh is to be asked for it.
             Doc::Pdf(paper) if paper.stage == Stage::Opening => Some(PLACE_SETTLE.saturating_sub(paper.since.elapsed())).filter(|left| !left.is_zero()),
             _ => None,
@@ -1519,7 +1570,11 @@ impl View {
                 }
                 false
             }
-            Doc::Model(object) if object.turning => {
+            Doc::Model(object) if object.playing.is_some() || object.turning => {
+                let moved = object.playing.as_mut().is_some_and(|p| p.tick());
+                if !object.turning {
+                    return moved;
+                }
                 let dt = object.turned_at.elapsed().as_secs_f32().min(0.1);
                 object.turned_at = Instant::now();
                 object.orbit.yaw += dt * 0.35;
@@ -1547,7 +1602,16 @@ impl View {
                 }
             }
         }
+        for old in self.retired.drain(..) {
+            old.forget(gl);
+        }
         if let Doc::Model(object) = &mut self.doc {
+            if let (Some(renderer), Some(playing)) = (object.renderer.as_mut(), object.playing.as_mut()) {
+                if playing.posed != Some(playing.time) {
+                    renderer.move_pieces(gl, &playing.moving.pieces_at(playing.time));
+                    playing.posed = Some(playing.time);
+                }
+            }
             if let Some(renderer) = object.renderer.as_mut() {
                 let canvas = (part.w.round() as u32, part.h.round() as u32);
                 let texture = renderer.draw(gl, canvas, &object.orbit, eye, |gl| {
@@ -1740,10 +1804,15 @@ impl View {
             // Its pages and zoom are SpatiMesh's viewer's, which says them in its own bar.
             Doc::Pdf(_) => detail.push("PDF".to_string()),
             Doc::Model(object) => {
-                if let Some(n) = &object.name {
-                    detail.push(n.clone());
+                if let Some(playing) = &object.playing {
+                    detail.push(playing.source.kind.clone());
+                    detail.push(format!("{:.1} s", playing.moving.duration));
+                } else {
+                    if let Some(n) = &object.name {
+                        detail.push(n.clone());
+                    }
+                    detail.push(format!("{} triangles", object.triangles));
                 }
-                detail.push(format!("{} triangles", object.triangles));
             }
             _ => {}
         }
@@ -1858,6 +1927,13 @@ impl View {
             self.foot = foot;
             look::glass(p, gl, foot, 22.0, alpha);
             TILES.with(|tiles| self.strip.draw(p, gl, foot, &tiles.borrow(), width));
+            if let Doc::Model(object) = &mut self.doc {
+                if let Some(playing) = object.playing.as_mut() {
+                    playing.draw(p, gl, all, foot.y - 12.0, alpha);
+                }
+            }
+        } else if let Some(playing) = self.object_mut().and_then(|o| o.playing.as_mut()) {
+            playing.draw(p, gl, all, all.bottom() - 26.0, alpha);
         } else if let Doc::Model(_) = self.doc {
             let foot = Rect::new(all.x + 28.0, all.bottom() - 70.0, all.w - 56.0, 40.0);
             look::keys(p, gl, foot, "[Drag] Turn  [Scroll] Nearer  [Space] Spin  [0] Reset", 0.5, alpha);
@@ -1896,6 +1972,9 @@ impl View {
         // Over everything: markup's colours or weights, open; and a question.
         if let Some(desk) = self.desk.as_mut().filter(|d| d.on) {
             desk.draw_popup(p, gl, all);
+        }
+        if let Some(playing) = self.object_mut().and_then(|o| o.playing.as_mut()) {
+            playing.draw_menu(p, gl, all);
         }
         if let Some((confirm, _)) = &mut self.asking {
             confirm.draw(p, gl, all);
@@ -1998,16 +2077,21 @@ impl View {
                     rows.push(("Copy shown".to_string(), copy.display().to_string()));
                 }
             }
-            Doc::Model(object) => {
-                rows.push(("Triangles".to_string(), object.triangles.to_string()));
-            }
+            Doc::Model(object) => match &object.playing {
+                Some(playing) => rows.extend(playing.about()),
+                None => rows.push(("Triangles".to_string(), object.triangles.to_string())),
+            },
             _ => {}
         }
         rows
     }
 
     fn over_controls(&self, x: f32, y: f32) -> bool {
-        self.chrome() > 0.05 && (self.bar.contains(x, y) || self.foot.contains(x, y) || self.side.contains(x, y))
+        let playing = match &self.doc {
+            Doc::Model(object) => object.playing.as_ref().is_some_and(|p| p.contains(x, y)),
+            _ => false,
+        };
+        self.chrome() > 0.05 && (self.bar.contains(x, y) || self.foot.contains(x, y) || self.side.contains(x, y) || playing)
     }
 
     /// Slide on `by` files, as the arrow keys do: pressed again on the way, one further. The file
@@ -2212,6 +2296,18 @@ impl View {
         if let Some(want) = self.text_input(input) {
             return want;
         }
+        // A motion's controls, and its figures' menu while it is open.
+        let pointer = self.pointer;
+        if let Some(playing) = self.object_mut().and_then(|o| o.playing.as_mut()) {
+            let menu_open = playing.menu.is_some();
+            if menu_open || !matches!(input, Input::Key { .. }) {
+                match playing.input(input, pointer) {
+                    playing::Said::Taken => return Want::Nothing,
+                    playing::Said::Wear(wear) => return Want::Wear(playing.source.clone(), wear, playing.choices.clone()),
+                    playing::Said::Pass => {}
+                }
+            }
+        }
         if self.back.input(input) {
             return self.leave();
         }
@@ -2406,6 +2502,13 @@ impl View {
     fn key(&mut self, key: Key, text: Option<&str>, letter: Option<char>, command: bool, shift: bool) -> Want {
         let all = self.bounds;
         let typed = text.unwrap_or("");
+        if let Some(playing) = self.object_mut().and_then(|o| o.playing.as_mut()) {
+            match playing.key(key, letter, typed) {
+                playing::Said::Taken => return Want::Nothing,
+                playing::Said::Wear(wear) => return Want::Wear(playing.source.clone(), wear, playing.choices.clone()),
+                playing::Said::Pass => {}
+            }
+        }
         // An unmodified letter's shortcut, Shift or not: R and r are one key.
         let letter = letter.filter(|_| !command).map(|l| if shift { l.to_ascii_uppercase() } else { l });
         match key {
@@ -2769,6 +2872,9 @@ impl View {
                 }
             }
             _ => {}
+        }
+        for old in self.retired {
+            old.forget(gl);
         }
     }
 

@@ -48,6 +48,10 @@ enum Done {
     Tile { ticket: u64, tile: Arrived },
     Picture { ticket: u64, result: Result<picture::Picture, String> },
     Model { ticket: u64, result: Result<model::Scene, String> },
+    /// A motion read, and the figure playing it; or a model that moves by itself.
+    Motion { ticket: u64, result: Result<model::moving::Loaded, String> },
+    /// Another figure read, to play the motion shown.
+    Worn { ticket: u64, result: Result<model::moving::Loaded, String> },
     /// A picture marked up, written: where, or why not.
     Saved { ticket: u64, result: Result<PathBuf, String> },
     /// A remote's PDF coming onto this machine, for SpatiMesh to show: how far.
@@ -375,9 +379,21 @@ impl Loupe {
                     self.calls.send(job.or(move |e| Done::Picture { ticket, result: Err(e) })).ok();
                 }
             },
+            // A model that moves by itself plays its own animation (`model::moving`).
             Kind::Model => {
-                let job = Job::new(move || still_wanted().then(|| Done::Model { ticket, result: model::Scene::read(&path) }));
+                let shared = spatiand_app::config::shared();
+                let job = Job::new(move || {
+                    still_wanted().then(|| match model::moving::animated(&path, &shared) {
+                        Some(result) => Done::Motion { ticket, result },
+                        None => Done::Model { ticket, result: model::Scene::read(&path) },
+                    })
+                });
                 self.calls.send(job.or(move |e| Done::Model { ticket, result: Err(e) })).ok();
+            }
+            Kind::Motion => {
+                let shared = spatiand_app::config::shared();
+                let job = Job::new(move || still_wanted().then(|| Done::Motion { ticket, result: model::moving::open(&path, &shared) }));
+                self.calls.send(job.or(move |e| Done::Motion { ticket, result: Err(e) })).ok();
             }
             // Shown by SpatiMesh, in a place in the window ([`Loupe::keep_place`]): a remote's
             // copied onto this machine first ([`Loupe::keep_fetch`]), SpatiMesh being given only
@@ -766,6 +782,22 @@ impl Loupe {
                         view.modelled(result);
                     }
                 }
+                Done::Motion { ticket, result } => {
+                    if let Some(view) = self.view.as_mut().filter(|v| v.ticket == ticket) {
+                        if let Err(e) = &result {
+                            log::warn!("{}: {e}", view.entry.path.display());
+                        }
+                        view.moved(result);
+                    }
+                }
+                Done::Worn { ticket, result } => {
+                    if let Some(view) = self.view.as_mut().filter(|v| v.ticket == ticket) {
+                        if let Err(e) = &result {
+                            log::warn!("{}: another figure: {e}", view.entry.path.display());
+                        }
+                        view.worn(result);
+                    }
+                }
                 Done::Saved { ticket, result } => {
                     if let Some(view) = self.view.as_mut().filter(|v| v.ticket == ticket) {
                         view.saved(result);
@@ -840,6 +872,12 @@ impl Loupe {
                 self.relist();
             }
             Want::Tell(message) => return self.tell_viewer(&message),
+            Want::Wear(source, wear, choices) => {
+                if let Some(ticket) = self.view.as_ref().map(|v| v.ticket) {
+                    let job = Job::new(move || Some(Done::Worn { ticket, result: model::moving::wear(source, wear, choices) }));
+                    self.calls.send(job.or(move |e| Done::Worn { ticket, result: Err(e) })).ok();
+                }
+            }
         }
         true
     }

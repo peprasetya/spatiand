@@ -127,6 +127,10 @@ pub enum Icon {
     AlignLeft,
     AlignCenter,
     AlignRight,
+    /// A person standing, arms out: a body's motion, a figure.
+    Figure,
+    /// Round and back again: played over and over.
+    Repeat,
 }
 
 impl Icon {
@@ -168,6 +172,8 @@ impl Icon {
             Icon::SortName => r#"<path d="M4 6.5h16M4 12h11M4 17.5h6"/>"#,
             Icon::SortRecent => r#"<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>"#,
             Icon::Shuffle => r#"<path d="M3.5 7h3.2c4 0 5.6 10 10.6 10H20M3.5 17h3.2c1.6 0 2.8-1 3.8-2.4M13.5 9.4c1-1.4 2.2-2.4 3.8-2.4H20M17.5 4.5L20 7l-2.5 2.5M17.5 14.5L20 17l-2.5 2.5"/>"#,
+            Icon::Figure => r#"<circle cx="12" cy="4.8" r="2.2"/><path d="M4.5 9h15M12 9v6M12 15l-3.5 6M12 15l3.5 6"/>"#,
+            Icon::Repeat => r#"<path d="M4.5 11V9.5a3 3 0 0 1 3-3H19M16 3.5l3 3-3 3M19.5 13v1.5a3 3 0 0 1-3 3H5M8 20.5l-3-3 3-3"/>"#,
             Icon::Eye => r#"<path d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>"#,
             Icon::Speaker => r#"<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/>"#,
             Icon::Muted => r#"<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M16 9.5l5 5M21 9.5l-5 5"/>"#,

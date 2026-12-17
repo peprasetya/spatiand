@@ -32,22 +32,81 @@ enum Channel {
     Rotation(usize),
 }
 
-#[derive(Debug)]
-struct Joint {
-    name: String,
-    parent: Option<usize>,
-    offset: Vec3,
-    channels: Vec<Channel>,
+/// One joint of a skeleton, as a file has it: its name, its parent (before it in the list), and
+/// where it is from its parent while no joint is turned -- in the file's own frame and units.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Joint {
+    pub name: String,
+    pub parent: Option<usize>,
+    pub offset: Vec3,
     /// An `End Site`: where a bone ends, with no turn of its own.
-    end: bool,
+    pub end: bool,
+}
+
+/// A skeleton and its frames as any file has them, before they are made a [`Motion`]: what every
+/// reader of motions makes (BVH here; Second Life's `.anim`, Three.js's and others' JSON, glTF's
+/// animations: `crate::motions`), so that all are brought to the room's motion the same way.
+///
+/// Each frame is the root's place and each joint's turn from its parent's, the skeleton standing
+/// as its offsets put it while every turn is none -- as a BVH's is. A skeleton whose joints are
+/// turned at rest (glTF's, Three.js's) is brought to this by [`Rig::rested`].
+#[derive(Clone, Debug)]
+pub struct Rig {
+    pub joints: Vec<Joint>,
+    /// Frames a second.
+    pub fps: f32,
+    pub frames: Vec<(Vec3, Vec<Quat>)>,
+    /// Which way is up in the file: `None` to be found from its shape at rest (BVHs are +Y up,
+    /// some +Z); `Some(true)` +Z up (Blender's frame), `Some(false)` +Y up.
+    pub z_up: Option<bool>,
+    /// Whether a first frame of the skeleton at rest is its file's reference, no part of the move
+    /// (an SL BVH's): BVH's alone.
+    pub reference_first: bool,
+}
+
+impl Rig {
+    /// A skeleton whose joints have turns of their own at rest (`rest`, each from its parent's, as
+    /// glTF's nodes have them) and frames of whole turns from the parent's, brought to a rig whose
+    /// rest is no turn at all: each offset laid out in the world as the joint stands at rest, and
+    /// each frame's turns made turns from that rest. The same pose, frame by frame.
+    pub fn rested(joints: Vec<Joint>, rest: &[Quat], fps: f32, frames: Vec<(Vec3, Vec<Quat>)>, z_up: Option<bool>) -> Rig {
+        let n = joints.len();
+        // Each joint's turn in the world at rest.
+        let mut world = vec![Quat::IDENTITY; n];
+        for j in 0..n {
+            let own = rest.get(j).copied().unwrap_or(Quat::IDENTITY);
+            world[j] = joints[j].parent.map(|p| world[p] * own).unwrap_or(own).normalize();
+        }
+        let laid: Vec<Joint> = joints.iter().map(|j| Joint { offset: j.parent.map(|p| world[p] * j.offset).unwrap_or(j.offset), ..j.clone() }).collect();
+        let frames = frames
+            .into_iter()
+            .map(|(root, turns)| {
+                let turned: Vec<Quat> = (0..n)
+                    .map(|j| {
+                        let q = turns.get(j).copied().unwrap_or(Quat::IDENTITY);
+                        let parent_rest = joints[j].parent.map(|p| world[p]).unwrap_or(Quat::IDENTITY);
+                        // W0_parent * q * W0_j^-1: the turn from rest, about the world's axes.
+                        (parent_rest * q * world[j].inverse()).normalize()
+                    })
+                    .collect();
+                (root, turned)
+            })
+            .collect();
+        Rig { joints: laid, fps, frames, z_up, reference_first: false }
+    }
 }
 
 const AXES: [Vec3; 3] = [Vec3::X, Vec3::Y, Vec3::Z];
 
 /// A BVH file's text made a motion, or why not.
 pub fn read(text: &str) -> Result<Motion, String> {
-    let (joints, frame_time, values) = parse(text)?;
-    let per_frame: usize = joints.iter().map(|j| j.channels.len()).sum();
+    motion_of(&rig(text)?)
+}
+
+/// A BVH file's text made a [`Rig`], or why not.
+pub fn rig(text: &str) -> Result<Rig, String> {
+    let (joints, channels, frame_time, values) = parse(text)?;
+    let per_frame: usize = channels.iter().map(Vec::len).sum();
     if per_frame == 0 {
         return Err("the BVH's skeleton moves nothing (it has no channels)".into());
     }
@@ -63,10 +122,10 @@ pub fn read(text: &str) -> Result<Motion, String> {
     for f in 0..frames {
         let mut values = values[f * per_frame..(f + 1) * per_frame].iter();
         // A root with no place in its channels stands where its offset puts it.
-        let mut root = if joints[0].channels.iter().any(|c| matches!(c, Channel::Position(_))) { Vec3::ZERO } else { joints[0].offset };
+        let mut root = if channels[0].iter().any(|c| matches!(c, Channel::Position(_))) { Vec3::ZERO } else { joints[0].offset };
         let mut turns = vec![Quat::IDENTITY; n];
         for (j, joint) in joints.iter().enumerate() {
-            for channel in &joint.channels {
+            for channel in &channels[j] {
                 let v = *values.next().unwrap_or(&0.0);
                 match *channel {
                     Channel::Position(axis) if joint.parent.is_none() => root[axis] = v,
@@ -77,6 +136,30 @@ pub fn read(text: &str) -> Result<Motion, String> {
             }
         }
         raw.push((root, turns));
+    }
+    Ok(Rig { joints, fps, frames: raw, z_up: None, reference_first: true })
+}
+
+/// The most joints and frames a rig made of any file may have: what a broken or hostile file
+/// can cost is bounded by them.
+pub const MOST_RIG_JOINTS: usize = MOST_JOINTS;
+pub const MOST_RIG_FRAMES: usize = 30 * 60 * 30;
+
+/// A rig made a [`Motion`]: its body found, named as hemera's are, and brought to the motion's
+/// frame (the module's words say how).
+pub fn motion_of(rig: &Rig) -> Result<Motion, String> {
+    let joints = &rig.joints;
+    let raw = &rig.frames;
+    let fps = if rig.fps.is_finite() && rig.fps > 0.0 { rig.fps } else { MOST_FPS };
+    let n = joints.len();
+    if n == 0 || raw.is_empty() {
+        return Err("the motion has no skeleton or no frames".into());
+    }
+    if n > MOST_RIG_JOINTS || raw.len() > MOST_RIG_FRAMES {
+        return Err("the motion is too large to play".into());
+    }
+    if joints.iter().enumerate().any(|(j, joint)| joint.parent.is_some_and(|p| p >= j)) || joints.iter().skip(1).any(|j| j.parent.is_none()) || raw.iter().any(|(_, t)| t.len() != n) {
+        return Err("the motion's skeleton does not add up".into());
     }
 
     // Where each joint is at rest, in the file's own frame.
@@ -91,7 +174,8 @@ pub fn read(text: &str) -> Result<Motion, String> {
 
     // Up: a BVH is +Y up, but some are written +Z up (Blender's frame).
     let extent = |axis: usize| file_at.iter().map(|p| p[axis]).fold(f32::MIN, f32::max) - file_at.iter().map(|p| p[axis]).fold(f32::MAX, f32::min);
-    let up_fix = if extent(2) > 1.5 * extent(1) { Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2) } else { Quat::IDENTITY };
+    let z_up = rig.z_up.unwrap_or_else(|| extent(2) > 1.5 * extent(1));
+    let up_fix = if z_up { Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2) } else { Quat::IDENTITY };
 
     // Its own left, from the joints its names put on either side; facing +Z with it at +X.
     let named: Vec<(i32, String)> = joints.iter().map(|j| if j.end { (0, String::new()) } else { side_and_base(&j.name) }).collect();
@@ -113,7 +197,7 @@ pub fn read(text: &str) -> Result<Motion, String> {
     // Which joint is which part of a person's body.
     let parents: Vec<Option<usize>> = joints.iter().map(|j| j.parent).collect();
     let names: Vec<String> = joints.iter().map(|j| j.name.to_lowercase()).collect();
-    let body = by_names(&joints, &named, &parents).or_else(|| figure::body_of(&parents, &motion_at, &names)).ok_or("no person's body was found in the BVH's skeleton")?;
+    let body = by_names(joints, &named, &parents).or_else(|| figure::body_of(&parents, &motion_at, &names)).ok_or("no person's body was found in the motion's skeleton")?;
 
     // The motion's skeleton: the file's joints, those of a body by SMPL's names, then any it lacks.
     let mut skeleton_names: Vec<String> = joints.iter().enumerate().map(|(j, joint)| format!("~{j}:{}", joint.name)).collect();
@@ -190,7 +274,7 @@ pub fn read(text: &str) -> Result<Motion, String> {
     let step = ((fps / MOST_FPS).round() as usize).max(1);
     // A first frame of the skeleton at rest only (an SL BVH's reference) is no part of the move.
     let at_rest = |(_, turns): &(Vec3, Vec<Quat>)| turns.iter().all(|q| q.angle_between(Quat::IDENTITY) < 0.5_f32.to_radians());
-    let first = usize::from(raw.len() > 2 && at_rest(&raw[0]) && !at_rest(&raw[1]));
+    let first = usize::from(rig.reference_first && raw.len() > 2 && at_rest(&raw[0]) && !at_rest(&raw[1]));
     let kept: Vec<&(Vec3, Vec<Quat>)> = raw[first..].iter().step_by(step).collect();
     let conj = |q: Quat| (to_motion * q * to_motion.inverse()).normalize();
 
@@ -201,7 +285,7 @@ pub fn read(text: &str) -> Result<Motion, String> {
     let unturn = Quat::from_rotation_y(-heading);
 
     // World places of the feet, frame by frame: where its ground is.
-    let feet: Vec<usize> = [body.legs[0].end, body.legs[1].end].into_iter().chain(body.legs.iter().filter_map(|l| l.tip)).chain(feet_ends(&joints, &body)).collect();
+    let feet: Vec<usize> = [body.legs[0].end, body.legs[1].end].into_iter().chain(body.legs.iter().filter_map(|l| l.tip)).chain(feet_ends(joints, &body)).collect();
     let mut frames_out = Vec::with_capacity(kept.len());
     let mut ground = f32::MAX;
     let mut world = vec![(Vec3::ZERO, Quat::IDENTITY); n];
@@ -259,13 +343,16 @@ fn feet_ends(joints: &[Joint], body: &figure::Body) -> Vec<usize> {
 }
 
 /// The skeleton and the frames' values: (joints, seconds a frame, values).
-fn parse(text: &str) -> Result<(Vec<Joint>, f32, Vec<f32>), String> {
+type Parsed = (Vec<Joint>, Vec<Vec<Channel>>, f32, Vec<f32>);
+
+fn parse(text: &str) -> Result<Parsed, String> {
     let mut lines = text.lines().map(str::trim).enumerate().filter(|(_, l)| !l.is_empty());
     match lines.next() {
         Some((_, l)) if l.eq_ignore_ascii_case("HIERARCHY") => {}
         _ => return Err("not a BVH file: it does not begin with HIERARCHY".into()),
     }
     let mut joints: Vec<Joint> = Vec::new();
+    let mut channels_of: Vec<Vec<Channel>> = Vec::new();
     // The joint each open brace belongs to.
     let mut open: Vec<usize> = Vec::new();
     let mut pending: Option<usize> = None;
@@ -292,7 +379,8 @@ fn parse(text: &str) -> Result<(Vec<Joint>, f32, Vec<f32>), String> {
                 if joints.len() >= MOST_JOINTS {
                     return Err(format!("more than {MOST_JOINTS} joints"));
                 }
-                joints.push(Joint { name, parent, offset: Vec3::ZERO, channels: Vec::new(), end });
+                joints.push(Joint { name, parent, offset: Vec3::ZERO, end });
+                channels_of.push(Vec::new());
                 pending = Some(joints.len() - 1);
                 if line.ends_with('{') {
                     open.push(joints.len() - 1);
@@ -333,7 +421,7 @@ fn parse(text: &str) -> Result<(Vec<Joint>, f32, Vec<f32>), String> {
                 if channels.len() != count {
                     return Err(bad("channels that do not number as many as they say"));
                 }
-                joints[j].channels = channels;
+                channels_of[j] = channels;
             }
             "MOTION" => {
                 if !open.is_empty() {
@@ -371,19 +459,19 @@ fn parse(text: &str) -> Result<(Vec<Joint>, f32, Vec<f32>), String> {
             }
         }
     }
-    let per_frame: usize = joints.iter().map(|j| j.channels.len()).sum();
+    let per_frame: usize = channels_of.iter().map(Vec::len).sum();
     if let Some(f) = frames {
         // As many frames as it says, of those it has whole.
         values.truncate(f.saturating_mul(per_frame).min(values.len()));
     }
-    Ok((joints, frame_time, values))
+    Ok((joints, channels_of, frame_time, values))
 }
 
 /// A joint's side by its name (1 its own left, -1 its right, 0 neither), and its name without the
 /// side or a rig's prefix, in small letters and without numbers at its end: `LeftUpLeg` (1,
 /// "upleg"), `mHipLeft` (1, "mhip"), `lThigh` (1, "thigh"), `thigh_l` (1, "thigh"), `Bip01 R
 /// Calf` (-1, "calf"), `mixamorig:Neck` (0, "neck"), `Spine1` (0, "spine").
-fn side_and_base(name: &str) -> (i32, String) {
+pub(crate) fn side_and_base(name: &str) -> (i32, String) {
     // Words: split at what is not a letter or a digit, and where a capital starts a word.
     let mut words: Vec<String> = Vec::new();
     let chars: Vec<char> = name.chars().collect();
@@ -421,20 +509,22 @@ fn side_and_base(name: &str) -> (i32, String) {
     (side, base.trim_end_matches(|c: char| c.is_ascii_digit()).to_string())
 }
 
+/// A body's parts by the bases of their joints' names ([`side_and_base`]), as rigs name them.
+pub(crate) const PELVIS: &[&str] = &["hips", "hip", "pelvis", "mpelvis"];
+pub(crate) const HEAD: &[&str] = &["head", "mhead"];
+pub(crate) const NECK: &[&str] = &["neck", "mneck"];
+pub(crate) const COLLAR: &[&str] = &["shoulder", "collar", "clavicle", "mcollar"];
+pub(crate) const UPPER_ARM: &[&str] = &["arm", "upperarm", "uparm", "shldr", "mshoulder", "humerus"];
+pub(crate) const FOREARM: &[&str] = &["forearm", "lowerarm", "elbow", "melbow"];
+pub(crate) const HAND: &[&str] = &["hand", "wrist", "mwrist"];
+pub(crate) const THIGH: &[&str] = &["upleg", "upperleg", "thigh", "hip", "mhip", "femur"];
+pub(crate) const SHIN: &[&str] = &["leg", "lowerleg", "shin", "calf", "knee", "mknee"];
+pub(crate) const ANKLE: &[&str] = &["foot", "ankle", "mankle"];
+pub(crate) const TOE: &[&str] = &["toebase", "toe", "toes", "ball", "mfoot", "mtoe"];
+
 /// The parts of a body by the joints' names, both sides; `None` if any is missing.
 fn by_names(joints: &[Joint], named: &[(i32, String)], parents: &[Option<usize>]) -> Option<figure::Body> {
     let find = |side: i32, bases: &[&str]| named.iter().enumerate().position(|(j, (s, b))| !joints[j].end && *s == side && bases.contains(&b.as_str()));
-    const PELVIS: &[&str] = &["hips", "hip", "pelvis", "mpelvis"];
-    const HEAD: &[&str] = &["head", "mhead"];
-    const NECK: &[&str] = &["neck", "mneck"];
-    const COLLAR: &[&str] = &["shoulder", "collar", "clavicle", "mcollar"];
-    const UPPER_ARM: &[&str] = &["arm", "upperarm", "uparm", "shldr", "mshoulder", "humerus"];
-    const FOREARM: &[&str] = &["forearm", "lowerarm", "elbow", "melbow"];
-    const HAND: &[&str] = &["hand", "wrist", "mwrist"];
-    const THIGH: &[&str] = &["upleg", "upperleg", "thigh", "hip", "mhip", "femur"];
-    const SHIN: &[&str] = &["leg", "lowerleg", "shin", "calf", "knee", "mknee"];
-    const ANKLE: &[&str] = &["foot", "ankle", "mankle"];
-    const TOE: &[&str] = &["toebase", "toe", "toes", "ball", "mfoot", "mtoe"];
     let head = find(0, HEAD)?;
     // The pelvis: one named so above the legs, or the root.
     let hips = find(0, PELVIS).unwrap_or(0);

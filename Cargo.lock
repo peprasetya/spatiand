@@ -4934,6 +4934,7 @@ dependencies = [
  "smithay",
  "spatiand-ai",
  "spatiand-audio",
+ "spatiand-figure",
  "spatiand-hmd",
  "spatiand-input",
  "spatiand-mapper",
@@ -5071,6 +5072,17 @@ dependencies = [
  "serde_json",
  "spatiand-app",
  "spatiand-storage",
+]
+
+[[package]]
+name = "spatiand-figure"
+version = "0.1.0"
+dependencies = [
+ "glam",
+ "image",
+ "log",
+ "serde_json",
+ "spatiand-voice",
 ]
 
 [[package]]
@@ -5402,9 +5414,11 @@ dependencies = [
  "resvg",
  "serde_json",
  "spatiand-app",
+ "spatiand-figure",
  "spatiand-media",
  "spatiand-render",
  "spatiand-storage",
+ "spatiand-voice",
  "tiff",
 ]
 
@@ -5472,6 +5486,7 @@ dependencies = [
  "spatiand-media",
  "spatiand-platform",
  "spatiand-storage",
+ "spatiand-voice",
 ]
 
 [[package]]

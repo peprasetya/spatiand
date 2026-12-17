@@ -11,6 +11,8 @@ spatiand-stream = { path = "../spatiand-stream" }
 spatikey-core = { path = "../spatikey-core" }
 spatiand-sync = { path = "../spatiand-sync" }
 spatiand-voice = { path = "../spatiand-voice" }
+# The figure reader and the player of motions, shared with SpatiLoupe.
+spatiand-figure = { path = "../spatiand-figure" }
 # The AI settings the room's AI card keeps and dictation reads.
 spatiand-ai = { path = "../spatiand-ai" }
 serde_json.workspace = true

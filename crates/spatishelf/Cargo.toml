@@ -16,6 +16,8 @@ description = "SpatiShelf: Spatiand's file manager"
 # Linux, "Open with": the room's own reading of an Exec line and of the icon theme.
 spatiand-platform = { path = "../spatiand-platform" }
 spatiand-app = { path = "../spatiand-app" }
+# What a .json or an .anim holds, told before it is opened: a body's motion goes to SpatiLoupe.
+spatiand-voice = { path = "../spatiand-voice" }
 spatiand-media = { path = "../spatiand-media" }
 spatiand-storage = { path = "../spatiand-storage" }
 log.workspace = true

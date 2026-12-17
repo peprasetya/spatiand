@@ -28,12 +28,47 @@ pub fn own_for(kind: Kind, name: &str) -> Vec<&'static str> {
         return vec!["spatimesh"];
     }
     let all: &[&'static str] = match kind {
-        Kind::Picture | Kind::Pdf | Kind::Model => &["spatiloupe"],
+        Kind::Picture | Kind::Pdf | Kind::Model | Kind::Motion => &["spatiloupe"],
         Kind::Film | Kind::Music => &["spatireel"],
         Kind::Folder => &["spatiquill"],
         _ => &[],
     };
     all.iter().copied().filter(|p| own_program(p).is_some()).collect()
+}
+
+/// What a thing is opened as: its kind by its name, but for a file told by what it holds -- JSON
+/// that is a body's motion (hemera's, Three.js's, SMPL's ...: `spatiand_voice::motions::sniff`),
+/// which SpatiLoupe plays, and an `.anim` that is Unity's, not Second Life's, which it does not.
+/// Only a file of this machine's is looked into, its first and last few kilobytes; a remote's
+/// stays what its name says. Lottie's JSON, a flat drawing that moves, stays JSON.
+pub fn kind_to_open(kind: Kind, name: &str, place: &Place) -> Kind {
+    use spatiand_voice::motions::{needs_a_look, sniff, Sniffed};
+    if kind == Kind::Folder || !needs_a_look(name) {
+        return kind;
+    }
+    let Place::Local(p) = place else { return kind };
+    let Some((head, tail)) = ends_of(&crate::proto::path_of(p)) else { return kind };
+    match sniff(name, &head, &tail) {
+        Sniffed::Motion(_) => Kind::Motion,
+        _ if kind == Kind::Motion => Kind::Other,
+        _ => kind,
+    }
+}
+
+/// A file's first and last few kilobytes, the last empty when the first are all of it.
+fn ends_of(path: &Path) -> Option<(Vec<u8>, Vec<u8>)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let most = spatiand_voice::motions::HEAD as u64;
+    let mut file = std::fs::File::open(path).ok()?;
+    let size = file.metadata().ok()?.len();
+    let mut head = Vec::new();
+    (&mut file).take(most).read_to_end(&mut head).ok()?;
+    let mut tail = Vec::new();
+    if size > most {
+        file.seek(SeekFrom::Start(size.saturating_sub(most).max(most))).ok()?;
+        file.take(most).read_to_end(&mut tail).ok()?;
+    }
+    Some((head, tail))
 }
 
 fn own_name(program: &str) -> String {
@@ -147,7 +182,7 @@ impl Shelf {
                 let path = Self::kind_path(&place);
                 let kind = openwith::type_of(&path, folder);
                 let always = self.opening.always.get(&kind).cloned();
-                let own = own_for(item.kind, &item.name);
+                let own = own_for(kind_to_open(item.kind, &item.name, &place), &item.name);
                 // The system is asked only when nothing nearer says.
                 let system = if always.is_none() && own.is_empty() { self.system_apps(&path, &kind) } else { Vec::new() };
                 openwith::first_choice(always.as_ref(), own.first().copied(), &system)
@@ -282,7 +317,7 @@ impl Shelf {
         let kind = openwith::type_of(&path, folder);
         let words = openwith::kind_words(&item.name, &kind, folder);
         let system = self.system_apps(&path, &kind);
-        let own = own_for(item.kind, &item.name);
+        let own = own_for(kind_to_open(item.kind, &item.name, &place), &item.name);
         let always = self.opening.always.get(&kind).cloned();
         let first = openwith::first_choice(always.as_ref(), own.first().copied(), &system);
         let order = openwith::ordered(first.as_ref(), &own, &system);
@@ -390,5 +425,34 @@ mod page_tests {
         // A folder that happens to be named like one is a folder.
         assert!(!own_for(Kind::Folder, "site.html").contains(&"spatimesh"));
         assert_eq!(own_name("spatimesh"), "SpatiMesh");
+    }
+
+    #[test]
+    fn json_and_anim_are_opened_as_what_they_hold() {
+        let dir = std::env::temp_dir().join(format!("spatishelf-kinds-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let place = |name: &str, bytes: &[u8]| {
+            let path = dir.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            Place::Local(path.to_string_lossy().into_owned())
+        };
+        let clip = br#"{"name":"wave","duration":1,"tracks":[{"name":"Hips.quaternion","times":[0,1],"values":[0,0,0,1,0,0,0,1],"type":"quaternion"}]}"#;
+        let p = place("wave.json", clip);
+        assert_eq!(kind_to_open(Kind::of("wave.json", false), "wave.json", &p), Kind::Motion);
+        assert_eq!(own_for(Kind::Motion, "wave.json").len() <= 1, true);
+        let p = place("package.json", br#"{"name": "x", "version": "1.0.0", "dependencies": {}}"#);
+        assert_eq!(kind_to_open(Kind::Code, "package.json", &p), Kind::Code);
+        let p = place("loader.json", br#"{"v":"5.7.4","fr":30,"ip":0,"op":90,"w":512,"h":512,"layers":[]}"#);
+        assert_eq!(kind_to_open(Kind::Code, "loader.json", &p), Kind::Code, "Lottie stays JSON");
+        let p = place("walk.anim", b"%YAML 1.1\n--- !u!74 &7400000\nAnimationClip:\n");
+        assert_eq!(kind_to_open(Kind::of("walk.anim", false), "walk.anim", &p), Kind::Other, "Unity's .anim is not SpatiLoupe's");
+        let mut sl = vec![1, 0, 0, 0];
+        sl.extend([0u8; 40]);
+        let p = place("dance.anim", &sl);
+        assert_eq!(kind_to_open(Kind::of("dance.anim", false), "dance.anim", &p), Kind::Motion);
+        assert_eq!(Kind::of("run.BVH", false), Kind::Motion);
+        // A remote's stays what its name says: nothing of it is fetched to tell.
+        assert_eq!(kind_to_open(Kind::Code, "wave.json", &Place::Remote("r".into(), "wave.json".into())), Kind::Code);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -155,7 +155,8 @@ pub struct Kept {
 }
 
 /// A folder of kept motions -- a pal's `moves/` -- each as `<name>.json`, which the room reads
-/// by its path (the avatar's `motions`); and BVH files the wearer put there (`crate::bvh`), each
+/// by its path (the avatar's `motions`); and BVH files and Second Life `.anim`s the wearer put there
+/// (`crate::bvh`, `crate::motions`), each
 /// by a name made of its file's (`Happy Dance.bvh`: `happy_dance`), which are theirs: never
 /// written or let go of here. A motion made and kept by the same name is the one played.
 pub struct Shelf {
@@ -200,14 +201,14 @@ impl Shelf {
         all
     }
 
-    /// The BVH files given (put here by the wearer), each by its name and its file.
+    /// The BVH and `.anim` files given (put here by the wearer), each by its name and its file.
     pub fn given(&self) -> Vec<(String, std::path::PathBuf)> {
         let mut all: Vec<(String, std::path::PathBuf)> = std::fs::read_dir(&self.dir)
             .into_iter()
             .flatten()
             .flatten()
             .map(|e| e.path())
-            .filter(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("bvh")) && p.is_file())
+            .filter(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("bvh") || e.eq_ignore_ascii_case("anim")) && p.is_file())
             .filter_map(|p| Some((name_of(p.file_stem()?.to_str()?), p)))
             .filter(|(n, _)| !n.is_empty())
             .collect();
@@ -301,6 +302,9 @@ mod tests {
         // BVH files the wearer put there: by names made of theirs, played by their own file.
         std::fs::write(dir.join("Happy Dance.BVH"), "HIERARCHY").unwrap();
         std::fs::write(dir.join("wave.bvh"), "HIERARCHY").unwrap();
+        std::fs::write(dir.join("Bow.anim"), [1u8, 0, 0, 0]).unwrap();
+        assert_eq!(shelf.names(), ["bow", "happy_dance", "wave"]);
+        std::fs::remove_file(dir.join("Bow.anim")).unwrap();
         assert_eq!(shelf.names(), ["happy_dance", "wave"]);
         assert_eq!((shelf.made(), shelf.is_given("happy_dance")), (Vec::<String>::new(), true));
         assert_eq!(shelf.room()["happy_dance"], json!(dir.join("Happy Dance.BVH")));

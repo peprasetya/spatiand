@@ -174,6 +174,9 @@ pub enum Kind {
     Music,
     Pdf,
     Model,
+    /// A body's motion -- BVH, Second Life's `.anim`, a VRM animation; JSON of one is told at its
+    /// opening, by what it holds (`crate::opening::kind_to_open`).
+    Motion,
     Document,
     Archive,
     Code,
@@ -192,6 +195,7 @@ impl Kind {
             "mp3" | "flac" | "m4a" | "aac" | "ogg" | "opus" | "wav" | "aiff" | "aif" | "wma" | "alac" => Kind::Music,
             "pdf" => Kind::Pdf,
             "glb" | "gltf" | "vrm" | "obj" | "stl" | "3mf" | "fbx" | "usdz" => Kind::Model,
+            "bvh" | "anim" | "vrma" => Kind::Motion,
             "txt" | "md" | "doc" | "docx" | "odt" | "rtf" | "pages" | "xls" | "xlsx" | "ods" | "csv" | "ppt" | "pptx" | "odp" | "key" | "numbers" | "epub" => Kind::Document,
             "zip" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "7z" | "rar" | "zst" | "dmg" | "iso" | "apk" | "deb" | "rpm" | "pkg" => Kind::Archive,
             "rs" | "c" | "h" | "cpp" | "hpp" | "py" | "js" | "tsx" | "jsx" | "go" | "java" | "kt" | "swift" | "sh" | "zsh" | "toml" | "json" | "yaml" | "yml" | "xml" | "html" | "css" | "lua" | "rb" | "php" | "sql" => Kind::Code,
@@ -207,6 +211,7 @@ impl Kind {
             Kind::Music => "Sound",
             Kind::Pdf => "PDF",
             Kind::Model => "3D object",
+            Kind::Motion => "Motion",
             Kind::Document => "Document",
             Kind::Archive => "Archive",
             Kind::Code => "Code",

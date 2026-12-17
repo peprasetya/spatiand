@@ -2502,3 +2502,41 @@ window's coordinates there too, the script lets go off the window and then moves
 
 **Not tried:** the Mac and the Beam Pro (no line only the Mac's compiler sees was touched); the glasses'
 pointer; a remote's tab or a fetch for "Open with" moved (no storage service in the sealed room).
+
+## 2026-12-17: SpatiLoupe plays motions -- BVH, Second Life's .anim, motion JSON -- on a figure
+
+The owner, 2026-12-17: BVH and "animation JSON" to be viewed; "Try to adopt as wide as possible to
+recognize the file"; "Make the figure as options. Force the default neutral built-in figure, and any
+pal models. That installed in the SpatiPal."
+
+- **What is read** (`crates/spatiand-voice/src/motions.rs`, beside `bvh.rs`; every reader made a
+  `bvh::Rig` and brought to the room's `Motion` by `bvh::motion_of`, as a BVH always was): BVH;
+  Second Life's binary `.anim` (version 1 and the old 0; Bento's own bones passed over, Unity's
+  YAML `.anim` told apart and refused); JSON by what it holds, never by its ending -- hemera's
+  motion (and one kept with its words), Three.js's `AnimationClip` (alone, a list, or a Three.js
+  scene with its skeleton; a clip without one laid on a person's skeleton by its bones' names),
+  Three.js's old `bones` + `hierarchy`, SMPL's turns (AMASS `poses`/`trans`, stood up when +Z up;
+  `root_orient`/`pose_body`; SMPL-X `global_orient`/`body_pose`; AIST++ `smpl_poses`), and joints'
+  places of SMPL's 22 (HumanML3D/MotionGPT, bare `[[[x,y,z]...]]` or under `joints`/`positions`...);
+  glTF's animations (`.glb`, `.gltf` with its files beside it, `.vrma` by its humanoid's names) by
+  the figure reader (`crates/spatiand-figure/src/motions.rs`). Bounded: 64 MB a motion file, 512 MB
+  a glTF, 1024 joints, 30 minutes of frames at 30 a second, keys checked against what the file has.
+  Lottie, Spine and DragonBones JSON are recognised as flat drawings that move and left as JSON.
+- **One reader, one player** (`crates/spatiand-figure`): the room's figure reader and its playing of
+  a motion on a figure's body moved out of `crates/spatiand` so that SpatiLoupe uses the very same;
+  the room re-exports them. The room's pals now also play `.anim`s put in their `moves/`.
+- **SpatiLoupe's motion view** (`model/moving.rs`, `view/playing.rs`): the figure posed on the CPU
+  each frame and drawn by its own renderer, turned and neared as any object; play and pause (Space),
+  a bar to drag along, speed (0.25x to 2x; `[` `]`), over and over or once (L), a frame back and on
+  (`,` `.`), and which figure plays it (F, or the figure button's menu): **Neutral** -- built in,
+  a mannequin made in code (`spatiand_figure::neutral`), the figure every motion opens on -- and
+  every pal's figure SpatiPal has installed (`spatiand_figure::pals`: a pal's `pal.json` read for
+  its name and figure's file only, Pixel's `characters/` by file name), each with its first option
+  of each group shown (one named none/nude passed over). A GLB or VRM that moves by itself opens
+  playing its own animation on its own mesh, and, when its animation is a body's, can be played on
+  the others too.
+- **SpatiShelf** (`opening.rs` `kind_to_open`): `.bvh`, `.anim`, `.vrma` are motions by name, with
+  their own mark; a `.json` (and an `.anim`, for Unity's) is told at its opening by its first and
+  last 8 KB, on every platform the same: a motion goes to SpatiLoupe, anything else as before.
+- **Rig**: `tools/motion-view-e2e.py` (made-up BVH, `.anim`, hemera JSON, Three.js clip, and a pal
+  pack of its own with a Blender-made mannequin; SpatiShelf's Enter on a JSON).

@@ -1,0 +1,17 @@
+[package]
+name = "spatiand-figure"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "A person's figure and the motions it plays: read from glTF and VRM, posed and played, the same in the room and in SpatiLoupe"
+
+# The room's figure reader (crates/spatiand used it alone until 2026-12-17) and its playing of
+# motions on a figure, shared with SpatiLoupe's motion view: one reader, one player, everywhere.
+[dependencies]
+glam = { workspace = true }
+serde_json = { workspace = true }
+log = { workspace = true }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+spatiand-voice = { path = "../spatiand-voice" }

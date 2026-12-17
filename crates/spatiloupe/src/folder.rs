@@ -15,6 +15,8 @@ pub enum Kind {
     Picture,
     Pdf,
     Model,
+    /// A body's motion, shown played on a figure (`model::moving`).
+    Motion,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -37,9 +39,34 @@ pub fn kind_of(path: &Path) -> Option<Kind> {
         Some(Kind::Pdf)
     } else if ["glb", "gltf", "vrm", "stl", "3mf", "obj"].contains(&ending.as_str()) {
         Some(Kind::Model)
+    } else if ["bvh", "vrma"].contains(&ending.as_str()) {
+        Some(Kind::Motion)
+    } else if ["json", "anim"].contains(&ending.as_str()) {
+        // Told by what it holds: a body's motion, or not SpatiLoupe's (JSON is anything; Unity's
+        // `.anim` is not Second Life's). Only a file of this machine's is looked into.
+        let name = path.file_name()?.to_str()?;
+        let (head, tail) = ends_of(path)?;
+        matches!(spatiand_voice::motions::sniff(name, &head, &tail), spatiand_voice::motions::Sniffed::Motion(_)).then_some(Kind::Motion)
     } else {
         None
     }
+}
+
+/// A file's first and last few kilobytes (`spatiand_voice::motions::HEAD`), the last empty when
+/// the first are all of it.
+pub fn ends_of(path: &Path) -> Option<(Vec<u8>, Vec<u8>)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    let size = file.metadata().ok()?.len();
+    let most = spatiand_voice::motions::HEAD as u64;
+    let mut head = Vec::new();
+    (&mut file).take(most).read_to_end(&mut head).ok()?;
+    let mut tail = Vec::new();
+    if size > most {
+        file.seek(SeekFrom::Start(size.saturating_sub(most).max(most))).ok()?;
+        file.take(most).read_to_end(&mut tail).ok()?;
+    }
+    Some((head, tail))
 }
 
 /// A Mac's package -- an application, a Photos library -- which Finder shows as one thing and
@@ -124,6 +151,7 @@ pub fn natural(a: &str, b: &str) -> std::cmp::Ordering {
 fn tile_of(e: &Entry) -> Tile {
     let (icon, tint, detail) = match e.kind {
         Kind::Folder => (Some(Icon::Folder), Some(([0.20, 0.55, 0.62, 0.40], [0.10, 0.22, 0.32, 0.25])), None),
+        Kind::Motion => (Some(Icon::Figure), Some(([0.30, 0.62, 0.55, 0.45], [0.10, 0.28, 0.24, 0.25])), Some(format!("Motion  \u{b7}  {}", look::size(e.size)))),
         Kind::Model => (Some(Icon::Cube), Some(([0.45, 0.36, 0.85, 0.45], [0.18, 0.14, 0.40, 0.25])), Some(format!("3D object  \u{b7}  {}", look::size(e.size)))),
         Kind::Pdf => (Some(Icon::Document), None, Some(format!("PDF  \u{b7}  {}", look::size(e.size)))),
         Kind::Picture => (Some(Icon::Picture), None, Some(look::size(e.size))),

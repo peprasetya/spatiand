@@ -16,6 +16,10 @@ libc = "0.2"
 spatiand-app = { path = "../spatiand-app" }
 spatiand-media = { path = "../spatiand-media" }
 spatiand-storage = { path = "../spatiand-storage" }
+# Motions -- BVH, Second Life's .anim, JSON of known kinds, glTF's animations -- read, and played
+# on a figure, by the room's own reader and player of them.
+spatiand-figure = { path = "../spatiand-figure" }
+spatiand-voice = { path = "../spatiand-voice" }
 # A remote's PDF copied here by the storage service's rclone, asked in its own words.
 serde_json.workspace = true
 log.workspace = true
