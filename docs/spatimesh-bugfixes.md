@@ -33,7 +33,8 @@ open line.
 | 2 | A machine taken over while asleep kept the profile when the taker had closed it since | fixed: patch 0064 | c22fd3c | applies in the mini tree | build; hold on machine A, sleep it, open and close the profile on B, wake A: A closes its windows and B's tabs stay as B left them |
 | 7 | A profile made during a read of the list was removed at once | fixed: patch 0065 (and 0061, which removes nothing for being missing) | 57c6e35 | applies in the mini tree | build; make several profiles quickly in a row: all stay, on every machine |
 | 8 | Extensions installed and granted from the shared files silently | partly fixed: patch 0066 (Web Store addresses only) | 229107c | applies in the mini tree | build; an extension from the Web Store still arrives on the next machine. **Open, the owner's call:** unpacked extensions still arrive with their files and load, and a store one is still turned on with the permissions agreed elsewhere, as the feature intends; asking first would change that |
-| 9 | storage.sync deletions came back after a restart | fixed: patch 0067 | (this commit) | applies in the mini tree | build; with the browser shut on machine A, remove a key of an extension's storage.sync on B; start A: the key stays removed |
+| 9 | storage.sync deletions came back after a restart | fixed: patch 0067 | 944fb8e | applies in the mini tree | build; with the browser shut on machine A, remove a key of an extension's storage.sync on B; start A: the key stays removed |
+| 10 | storage.sync lost quick successive writes | fixed: patch 0068 | (this commit) | applies in the mini tree | build; an extension that writes one key several times a second keeps the last value |
 
 ## Notes for whoever carries on
 
