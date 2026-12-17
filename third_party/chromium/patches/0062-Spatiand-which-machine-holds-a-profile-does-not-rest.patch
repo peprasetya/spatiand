@@ -1,0 +1,317 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Thu, 17 Dec 2026 21:26:45 +0700
+Subject: [PATCH] Spatiand: which machine holds a profile does not rest on
+ their clocks
+
+Finding 1 of the 2026-12-17 review. Whether a holder was alive was
+judged by the time written in its heartbeat against this machine's
+clock, and which machine held a profile last by comparing two machines'
+times. With clocks 40 s apart a live holder was taken over without
+asking, and the machine with the faster clock always won. A heartbeat
+is now judged alive by when this machine saw it change, on its own
+clock (the written time, with five minutes' room, only until it has
+been watched for 40 s), and every hold and release carries a turn, one
+more than the highest seen, which orders them (time only for records of
+a build without turns).
+---
+ chrome/browser/spatiand/profile_hold.cc | 97 +++++++++++++++++++++++--
+ chrome/browser/spatiand/profile_hold.h  | 20 +++++
+ 2 files changed, 110 insertions(+), 7 deletions(-)
+
+diff --git a/chrome/browser/spatiand/profile_hold.cc b/chrome/browser/spatiand/profile_hold.cc
+index 30a0b1ba07..75c917e5f8 100644
+--- a/chrome/browser/spatiand/profile_hold.cc
++++ b/chrome/browser/spatiand/profile_hold.cc
+@@ -67,6 +67,10 @@ constexpr base::TimeDelta kBeat = base::Seconds(5);
+ // A holder not heard from for this long is gone: eight beats, for a beat's way through the folder,
+ // a sync that was slow and clocks a few seconds apart.
+ constexpr double kStaleMs = 40 * 1000;
++constexpr base::TimeDelta kStale = base::Milliseconds(kStaleMs);
++// How far apart two machines' clocks are allowed for, before a heartbeat has been watched long
++// enough to be judged on this machine's clock.
++constexpr double kClockSlackMs = 5 * 60 * 1000;
+ // A holder that is alive but has not answered in this long: offered to be done without.
+ constexpr base::TimeDelta kNoAnswer = base::Seconds(45);
+ // A question is said again this often while it waits, and is no question after this long.
+@@ -148,6 +152,7 @@ HoldRecord RecordOf(const base::DictValue& dict) {
+   record.to = text("to");
+   record.answers = text("answers");
+   record.at = dict.FindDouble("at").value_or(0);
++  record.turn = dict.FindDouble("turn").value_or(0);
+   if (const base::DictValue* saved = dict.FindDict("saved")) {
+     record.saved = saved->Clone();
+   }
+@@ -167,6 +172,9 @@ base::DictValue DictOf(const HoldRecord& record) {
+   if (record.beat) {
+     dict.Set("beat", record.beat);
+   }
++  if (record.turn) {
++    dict.Set("turn", record.turn);
++  }
+   if (!record.ask.empty()) {
+     dict.Set("ask", record.ask);
+     dict.Set("asked", record.asked);
+@@ -273,6 +281,21 @@ double Ms(const HoldRecord& record) {
+   return 0;
+ }
+ 
++// Whether `record` held or released it after the hold or release numbered `turn` at `ms`. The
++// turn says it whatever the machines' clocks say (finding 1 of the 2026-12-17 review: the
++// machine with the faster clock always won); a record written by a build without turns is placed
++// by its time.
++bool After(const HoldRecord& record, double turn, double ms) {
++  if (record.turn > 0 && turn > 0 && record.turn != turn) {
++    return record.turn > turn;
++  }
++  return Ms(record) > ms;
++}
++
++bool Later(const HoldRecord& a, const HoldRecord& b) {
++  return After(a, b.turn, Ms(b));
++}
++
+ }  // namespace
+ 
+ HoldRecord::HoldRecord() = default;
+@@ -287,6 +310,7 @@ HoldRecord::HoldRecord(const HoldRecord& other)
+       to(other.to),
+       answers(other.answers),
+       at(other.at),
++      turn(other.turn),
+       saved(other.saved.Clone()) {}
+ HoldRecord& HoldRecord::operator=(const HoldRecord& other) {
+   if (this != &other) {
+@@ -300,6 +324,7 @@ HoldRecord& HoldRecord::operator=(const HoldRecord& other) {
+     to = other.to;
+     answers = other.answers;
+     at = other.at;
++    turn = other.turn;
+     saved = other.saved.Clone();
+   }
+   return *this;
+@@ -333,6 +358,7 @@ ProfileHold::ProfileHold()
+     machine_ = MachineId();
+     records_ = ReadAll();
+   }
++  NoteBeats();
+   // A question this machine left behind (killed while it waited) is asked no more: a holder
+   // answering it would close its windows for nobody.
+   for (auto& [id, machines] : records_) {
+@@ -386,23 +412,70 @@ std::u16string ProfileHold::MachineNameOf(const std::string& id,
+   return u"another machine";
+ }
+ 
++bool ProfileHold::Alive(const std::string& id, const HoldRecord& record) const {
++  // Judged by when this machine saw its heartbeat change, on this machine's own clock, not by the
++  // time the other machine wrote in it (finding 1 of the 2026-12-17 review: with clocks 40 s
++  // apart, a live holder was taken over without asking).
++  const base::TimeTicks now = base::TimeTicks::Now();
++  if (const auto seen = seen_.find({id, record.machine}); seen != seen_.end()) {
++    if (!seen->second.changed.is_null()) {
++      return now - seen->second.changed < kStale;
++    }
++    if (now - seen->second.first >= kStale) {
++      // Watched that long and never heard.
++      return false;
++    }
++  }
++  // Not watched long enough yet (this browser has just started): its own time, with room for
++  // clocks that are some minutes apart.
++  return static_cast<double>(NowMs()) - record.beat < kStaleMs + kClockSlackMs;
++}
++
++void ProfileHold::NoteBeats() {
++  const base::TimeTicks now = base::TimeTicks::Now();
++  for (const auto& [id, machines] : records_) {
++    for (const auto& [machine, record] : machines) {
++      if (machine == machine_) {
++        continue;
++      }
++      auto [seen, made] = seen_.try_emplace({id, machine});
++      if (made) {
++        seen->second.first = now;
++        seen->second.beat = record.beat;
++      } else if (seen->second.beat != record.beat) {
++        seen->second.beat = record.beat;
++        seen->second.changed = now;
++      }
++    }
++  }
++}
++
++double ProfileHold::NextTurn(const std::string& id) const {
++  double turn = 0;
++  if (const auto profile = records_.find(id); profile != records_.end()) {
++    for (const auto& [machine, record] : profile->second) {
++      turn = std::max(turn, record.turn);
++    }
++  }
++  return turn + 1;
++}
++
+ const HoldRecord* ProfileHold::LiveHolder(const std::string& id) const {
+   const auto profile = records_.find(id);
+   if (profile == records_.end()) {
+     return nullptr;
+   }
+-  const double now = static_cast<double>(NowMs());
+   const HoldRecord* holder = nullptr;
+   for (const auto& [machine, record] : profile->second) {
+-    if (machine != machine_ && record.state == kHolding && now - record.beat < kStaleMs &&
+-        (!holder || record.since > holder->since)) {
++    if (machine != machine_ && record.state == kHolding && Alive(id, record) &&
++        (!holder || Later(record, *holder))) {
+       holder = &record;
+     }
+   }
+   // One that held it before this machine took it last is no holder: it has been told.
+   if (holder) {
+     if (const auto mine = profile->second.find(machine_);
+-        mine != profile->second.end() && Ms(mine->second) > holder->since) {
++        mine != profile->second.end() && Ms(mine->second) > 0 && Later(mine->second, *holder)) {
+       return nullptr;
+     }
+   }
+@@ -416,7 +489,7 @@ const HoldRecord* ProfileHold::Latest(const std::string& id) const {
+   }
+   const HoldRecord* latest = nullptr;
+   for (const auto& [machine, record] : profile->second) {
+-    if (Ms(record) > 0 && (!latest || Ms(record) > Ms(*latest))) {
++    if (Ms(record) > 0 && (!latest || Later(record, *latest))) {
+       latest = &record;
+     }
+   }
+@@ -516,6 +589,8 @@ void ProfileHold::Ask(Entry& entry) {
+   mine.ask = entry.ask;
+   mine.asked = static_cast<double>(NowMs());
+   mine.beat = mine.asked;
++  // The last hold or release it has seen: a holder that took it after that is not asked.
++  mine.turn = NextTurn(entry.id) - 1;
+   WriteMine(entry.id, mine);
+   LOG(WARNING) << "SpatiMesh: profile " << entry.id << " asked of " << entry.from;
+   if (!entry.dialog) {
+@@ -797,11 +872,13 @@ void ProfileHold::OpenSession(Entry& entry, const base::DictValue& session) {
+ void ProfileHold::Claim(Entry& entry, bool first_ever) {
+   entry.phase = Phase::kHeld;
+   entry.since = static_cast<double>(NowMs());
++  entry.turn = NextTurn(entry.id);
+   entry.answered.clear();
+   // A question asked before this one held it is none of its business.
+   if (const auto profile = records_.find(entry.id); profile != records_.end()) {
+     for (const auto& [machine, record] : profile->second) {
+-      if (record.state == kAsking && record.asked < entry.since) {
++      if (record.state == kAsking &&
++          (record.turn > 0 ? record.turn < entry.turn : record.asked < entry.since)) {
+         entry.answered.insert(record.ask);
+       }
+     }
+@@ -824,6 +901,7 @@ void ProfileHold::Beat(Entry& entry, bool save_session) {
+   mine.name = machine_name_;
+   mine.state = kHolding;
+   mine.since = entry.since;
++  mine.turn = entry.turn;
+   mine.beat = static_cast<double>(NowMs());
+   WriteMine(entry.id, mine);
+   if (save_session && !entry.session.empty()) {
+@@ -952,6 +1030,7 @@ void ProfileHold::OnRead(std::map<std::string, std::map<std::string, HoldRecord>
+     }
+   }
+   records_ = std::move(records);
++  NoteBeats();
+   std::vector<std::string> ids;
+   for (const auto& [id, entry] : entries_) {
+     ids.push_back(id);
+@@ -971,7 +1050,8 @@ void ProfileHold::Look(Entry& entry) {
+       if (profile != records_.end()) {
+         // Taken by another machine since: this one was thought gone. It lets go.
+         for (const auto& [machine, record] : profile->second) {
+-          if (machine != machine_ && record.state == kHolding && record.since > entry.since) {
++          if (machine != machine_ && record.state == kHolding &&
++              After(record, entry.turn, entry.since)) {
+             Yield(entry, record);
+             return;
+           }
+@@ -1097,6 +1177,7 @@ void ProfileHold::Gave(const std::string& id,
+             mine.to = to;
+             mine.answers = answers;
+             mine.at = static_cast<double>(NowMs());
++            mine.turn = self->NextTurn(id);
+             mine.saved.Set("session", session);
+             mine.saved.Set("cookies", std::move(cookies));
+             self->WriteMine(id, mine);
+@@ -1128,6 +1209,7 @@ void ProfileHold::Yield(Entry& entry, const HoldRecord& to) {
+   mine.state = kReleased;
+   mine.to = to.machine;
+   mine.at = static_cast<double>(NowMs());
++  mine.turn = NextTurn(entry.id);
+   WriteMine(entry.id, mine);
+   entry.phase = Phase::kIdle;
+   entry.cookies->SetHeld(false);
+@@ -1154,6 +1236,7 @@ void ProfileHold::Release(Entry& entry) {
+   mine.name = machine_name_;
+   mine.state = kReleased;
+   mine.at = static_cast<double>(NowMs());
++  mine.turn = NextTurn(entry.id);
+   LOG(WARNING) << "SpatiMesh: profile " << entry.id << " released: its last window closed";
+   if (entry.session.empty()) {
+     WriteMine(entry.id, mine);
+diff --git a/chrome/browser/spatiand/profile_hold.h b/chrome/browser/spatiand/profile_hold.h
+index 9574ce51e8..90ddbd8faf 100644
+--- a/chrome/browser/spatiand/profile_hold.h
++++ b/chrome/browser/spatiand/profile_hold.h
+@@ -9,6 +9,7 @@
+ #include <optional>
+ #include <set>
+ #include <string>
++#include <utility>
+ #include <vector>
+ 
+ #include "base/functional/callback.h"
+@@ -59,6 +60,10 @@ struct HoldRecord {
+   std::string to;
+   std::string answers;
+   double at = 0;
++  // The order of holds and releases: one more than the highest this machine had seen when it
++  // held or released it (and, asking, the highest it had seen), so that which came last does not
++  // rest on the machines' clocks agreeing. 0 in a record written before it was kept.
++  double turn = 0;
+   base::DictValue saved;
+ };
+ 
+@@ -124,6 +129,7 @@ class ProfileHold : public BrowserCollectionObserver, public ProfileManagerObser
+     raw_ptr<CookieSync> cookies = nullptr;
+     Phase phase = Phase::kIdle;
+     double since = 0;
++    double turn = 0;
+     std::string ask;
+     base::TimeTicks asked;
+     std::vector<base::OnceClosure> waiting;
+@@ -152,6 +158,12 @@ class ProfileHold : public BrowserCollectionObserver, public ProfileManagerObser
+ 
+   // The other machine that holds it and is alive, if one does.
+   const HoldRecord* LiveHolder(const std::string& id) const;
++  // Whether another machine's record of `id` has a heartbeat that is still going.
++  bool Alive(const std::string& id, const HoldRecord& record) const;
++  // Notes, on this machine's clock, when each other machine's heartbeat was seen to change.
++  void NoteBeats();
++  // The turn a hold or a release made now is given.
++  double NextTurn(const std::string& id) const;
+   // Whether this machine's logins of it are the newest: no other machine held or released it
+   // after this one last did.
+   bool MineAreNewest(const std::string& id) const;
+@@ -195,6 +207,14 @@ class ProfileHold : public BrowserCollectionObserver, public ProfileManagerObser
+   // No window has shown yet: this is the start.
+   bool starting_ = true;
+   std::map<std::string, std::map<std::string, HoldRecord>> records_;
++  // Each other machine's heartbeat, by profile and machine: as last seen, when it was first seen
++  // and when it was last seen to change, on this machine's clock.
++  struct Seen {
++    double beat = 0;
++    base::TimeTicks first;
++    base::TimeTicks changed;
++  };
++  std::map<std::pair<std::string, std::string>, Seen> seen_;
+   std::map<std::string, std::unique_ptr<Entry>> entries_;
+ 
+   base::ScopedObservation<GlobalBrowserCollection, BrowserCollectionObserver> browsers_observation_{
