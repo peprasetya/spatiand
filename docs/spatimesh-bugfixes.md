@@ -34,7 +34,8 @@ open line.
 | 7 | A profile made during a read of the list was removed at once | fixed: patch 0065 (and 0061, which removes nothing for being missing) | 57c6e35 | applies in the mini tree | build; make several profiles quickly in a row: all stay, on every machine |
 | 8 | Extensions installed and granted from the shared files silently | partly fixed: patch 0066 (Web Store addresses only) | 229107c | applies in the mini tree | build; an extension from the Web Store still arrives on the next machine. **Open, the owner's call:** unpacked extensions still arrive with their files and load, and a store one is still turned on with the permissions agreed elsewhere, as the feature intends; asking first would change that |
 | 9 | storage.sync deletions came back after a restart | fixed: patch 0067 | 944fb8e | applies in the mini tree | build; with the browser shut on machine A, remove a key of an extension's storage.sync on B; start A: the key stays removed |
-| 10 | storage.sync lost quick successive writes | fixed: patch 0068 | (this commit) | applies in the mini tree | build; an extension that writes one key several times a second keeps the last value |
+| 10 | storage.sync lost quick successive writes | fixed: patch 0068 | 21a92dc | applies in the mini tree | build; an extension that writes one key several times a second keeps the last value |
+| 15 | The browser did not check whose program listened at SpatiKey's socket; no /tmp fallback | fixed: patch 0069 | (this commit) | applies in the mini tree; the Mac's `mac/wip/linux-ui.patch` still applies to `client.cc` (`patch -F 3 --dry-run`, one hunk now with fuzz 1) | build on Linux and the Mac; a fill still works; with `XDG_RUNTIME_DIR` unset, the browser finds the service in `/tmp/spatikey-<uid>` |
 
 ## Notes for whoever carries on
 

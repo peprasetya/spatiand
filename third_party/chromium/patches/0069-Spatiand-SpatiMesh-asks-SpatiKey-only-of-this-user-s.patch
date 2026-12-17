@@ -1,0 +1,80 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Thu, 17 Dec 2026 21:32:32 +0700
+Subject: [PATCH] Spatiand: SpatiMesh asks SpatiKey only of this user's service
+
+Finding 15 of the 2026-12-17 review. The browser sent passwords to
+whatever listened at SpatiKey's socket without asking the kernel whose
+it was, which SpatiKey's own client does; and with no runtime folder it
+gave up, where the service listens in /tmp/spatikey-<uid>. It now looks
+there too, and asks nothing of a program at the socket that is not this
+user's (SO_PEERCRED, getpeereid on the Mac).
+---
+ components/spatikey/client.cc | 35 ++++++++++++++++++++++++++++++++++-
+ 1 file changed, 34 insertions(+), 1 deletion(-)
+
+diff --git a/components/spatikey/client.cc b/components/spatikey/client.cc
+index aeda57df2b..12ca15358d 100644
+--- a/components/spatikey/client.cc
++++ b/components/spatikey/client.cc
+@@ -28,7 +28,9 @@
+ #include "base/posix/eintr_wrapper.h"
+ #include "base/task/thread_pool.h"
+ #include "base/threading/scoped_blocking_call.h"
++#include "base/strings/stringprintf.h"
+ #include "base/time/time.h"
++#include "build/build_config.h"
+ 
+ namespace spatikey {
+ 
+@@ -57,11 +59,39 @@ base::FilePath SocketPath() {
+   return runtime ? base::FilePath(*runtime).Append("spatikey.sock") : base::FilePath();
+ }
+ 
++// Whether the program at the other end of `fd` is this user's, as the kernel says: the service's
++// own client checks this too (spatikey-core socket.rs), so that a socket another user made where
++// SpatiKey's would be is never told a password (finding 15 of the 2026-12-17 review).
++bool PeerIsThisUser(int fd) {
++#if BUILDFLAG(IS_APPLE)
++  uid_t uid = 0;
++  gid_t gid = 0;
++  if (getpeereid(fd, &uid, &gid) != 0) {
++    return false;
++  }
++  return uid == getuid();
++#else
++  ucred credentials = {};
++  socklen_t size = sizeof(credentials);
++  if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &credentials, &size) != 0 ||
++      size != sizeof(credentials)) {
++    return false;
++  }
++  return credentials.uid == getuid();
++#endif
++}
++
+ // On a thread that may wait. The whole conversation: connect, ask, and read one answer.
+ Answer AskOnWorker(std::string request) {
+   // A thread sitting here for minutes is no thread for the pool's other work to wait for.
+   base::ScopedBlockingCall blocking(FROM_HERE, base::BlockingType::WILL_BLOCK);
+-  const base::FilePath path = SocketPath();
++  base::FilePath path = SocketPath();
++  if (path.empty()) {
++    // With no runtime folder, where the service then listens (spatikey-core paths::own_runtime),
++    // which it keeps this user's alone.
++    path = base::FilePath(base::StringPrintf("/tmp/spatikey-%u", static_cast<unsigned>(getuid())))
++               .Append("spatikey.sock");
++  }
+   if (path.empty()) {
+     return base::unexpected(Unreachable("there is no runtime folder"));
+   }
+@@ -82,6 +112,9 @@ Answer AskOnWorker(std::string request) {
+                            sizeof(address))) != 0) {
+     return base::unexpected(Unreachable("its service is not running"));
+   }
++  if (!PeerIsThisUser(socket_fd.get())) {
++    return base::unexpected(Unreachable("the program at its socket is not this user's"));
++  }
+   const std::array<uint8_t, 4> sending = base::U32ToBigEndian(static_cast<uint32_t>(request.size()));
+   if (!base::WriteFileDescriptor(socket_fd.get(), base::as_byte_span(sending)) ||
+       !base::WriteFileDescriptor(socket_fd.get(), request)) {
