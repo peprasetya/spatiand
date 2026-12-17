@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Thu, 17 Dec 2026 21:36:19 +0700
+Subject: [PATCH] Spatiand: a profile is handed only to an asker still heard
+ from
+
+The holder closes its windows for an asking machine only while that
+machine's heartbeat is seen to change, on this machine's clock: an
+asker says its question again once a minute, so it is heard from if it
+did so in the last 100 s. Before, a machine that asked and then
+crashed or slept still made the holder close everything, for nobody.
+---
+ chrome/browser/spatiand/profile_hold.cc | 20 ++++++++++++++------
+ chrome/browser/spatiand/profile_hold.h  |  6 +++++-
+ 2 files changed, 19 insertions(+), 7 deletions(-)
+
+diff --git a/chrome/browser/spatiand/profile_hold.cc b/chrome/browser/spatiand/profile_hold.cc
+index 77797e220e..e3536a7219 100644
+--- a/chrome/browser/spatiand/profile_hold.cc
++++ b/chrome/browser/spatiand/profile_hold.cc
+@@ -412,23 +412,28 @@ std::u16string ProfileHold::MachineNameOf(const std::string& id,
+   return u"another machine";
+ }
+ 
+-bool ProfileHold::Alive(const std::string& id, const HoldRecord& record) const {
++bool ProfileHold::Alive(const std::string& id,
++                        const HoldRecord& record,
++                        base::TimeDelta stale) const {
++  if (stale.is_zero()) {
++    stale = kStale;
++  }
+   // Judged by when this machine saw its heartbeat change, on this machine's own clock, not by the
+   // time the other machine wrote in it (finding 1 of the 2026-12-17 review: with clocks 40 s
+   // apart, a live holder was taken over without asking).
+   const base::TimeTicks now = base::TimeTicks::Now();
+   if (const auto seen = seen_.find({id, record.machine}); seen != seen_.end()) {
+     if (!seen->second.changed.is_null()) {
+-      return now - seen->second.changed < kStale;
++      return now - seen->second.changed < stale;
+     }
+-    if (now - seen->second.first >= kStale) {
++    if (now - seen->second.first >= stale) {
+       // Watched that long and never heard.
+       return false;
+     }
+   }
+   // Not watched long enough yet (this browser has just started): its own time, with room for
+   // clocks that are some minutes apart.
+-  return static_cast<double>(NowMs()) - record.beat < kStaleMs + kClockSlackMs;
++  return static_cast<double>(NowMs()) - record.beat < stale.InMillisecondsF() + kClockSlackMs;
+ }
+ 
+ void ProfileHold::NoteBeats() {
+@@ -1059,10 +1064,13 @@ void ProfileHold::Look(Entry& entry) {
+             return;
+           }
+         }
+-        // Asked for.
++        // Asked for, by a machine still heard from (finding 3 of the 2026-12-17 review: every
++        // window was closed for an asker that had crashed or gone to sleep). An asker says its
++        // question again once a minute.
+         for (const auto& [machine, record] : profile->second) {
+           if (machine != machine_ && record.state == kAsking &&
+-              !entry.answered.contains(record.ask) && now - record.asked < kAskLastsMs) {
++              !entry.answered.contains(record.ask) && now - record.asked < kAskLastsMs &&
++              Alive(entry.id, record, kAskAgain + kStale)) {
+             Give(entry, record);
+             return;
+           }
+diff --git a/chrome/browser/spatiand/profile_hold.h b/chrome/browser/spatiand/profile_hold.h
+index 90ddbd8faf..ea972e94c8 100644
+--- a/chrome/browser/spatiand/profile_hold.h
++++ b/chrome/browser/spatiand/profile_hold.h
+@@ -159,7 +159,11 @@ class ProfileHold : public BrowserCollectionObserver, public ProfileManagerObser
+   // The other machine that holds it and is alive, if one does.
+   const HoldRecord* LiveHolder(const std::string& id) const;
+   // Whether another machine's record of `id` has a heartbeat that is still going.
+-  bool Alive(const std::string& id, const HoldRecord& record) const;
++  // Whether `record`'s machine is heard from: its heartbeat changed less than `stale` ago (zero:
++  // a holder's 40 s; an asker says its question again only once a minute).
++  bool Alive(const std::string& id,
++             const HoldRecord& record,
++             base::TimeDelta stale = base::TimeDelta()) const;
+   // Notes, on this machine's clock, when each other machine's heartbeat was seen to change.
+   void NoteBeats();
+   // The turn a hold or a release made now is given.
