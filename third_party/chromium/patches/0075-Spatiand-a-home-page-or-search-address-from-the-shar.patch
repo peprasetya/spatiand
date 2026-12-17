@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Thu, 17 Dec 2026 21:38:47 +0700
+Subject: [PATCH] Spatiand: a home page or search address from the shared
+ folder is a web address
+
+A home page, or a custom search engine's address, read from the shared
+folder is applied only when it is an http or https address; anything
+else (javascript:, file:, chrome:) is left out and the setting here
+stays as it was.
+---
+ chrome/browser/spatiand/settings_sync.cc | 16 +++++++++++++---
+ 1 file changed, 13 insertions(+), 3 deletions(-)
+
+diff --git a/chrome/browser/spatiand/settings_sync.cc b/chrome/browser/spatiand/settings_sync.cc
+index f14fe0b072..4439549e37 100644
+--- a/chrome/browser/spatiand/settings_sync.cc
++++ b/chrome/browser/spatiand/settings_sync.cc
+@@ -72,6 +72,13 @@ void WriteFile(const base::FilePath& file, base::Value value) {
+ }
+ 
+ // Where an engine searches: Chromium's own are written with {google:baseURL}, not as an address.
++// An address that came from the shared folder, taken only as a web page's (finding 24 of the
++// 2026-12-17 review: a home page of "javascript:" or "file:" was applied as it came).
++bool IsWebAddress(const std::string& address) {
++  const GURL url(address);
++  return url.is_valid() && url.SchemeIsHTTPOrHTTPS();
++}
++
+ GURL AddressOf(const TemplateURLService* service, const TemplateURL* engine) {
+   return engine->GenerateSearchURL(service->search_terms_data());
+ }
+@@ -184,8 +191,10 @@ void SettingsSync::OnRead(Files files) {
+   if (const base::Value* value = changed("home"); value && value->is_string()) {
+     const std::string& home = value->GetString();
+     const bool none = home.empty() || home == "about:blank" || home == "chrome://newtab/";
+-    prefs->SetBoolean(prefs::kHomePageIsNewTabPage, none);
+-    if (!none) {
++    if (none) {
++      prefs->SetBoolean(prefs::kHomePageIsNewTabPage, true);
++    } else if (IsWebAddress(home)) {
++      prefs->SetBoolean(prefs::kHomePageIsNewTabPage, false);
+       prefs->SetString(prefs::kHomePage, home);
+     }
+   }
+@@ -220,7 +229,8 @@ void SettingsSync::ApplySearch() {
+   }
+   std::string address;
+   std::string host;
+-  if (!custom.empty() && (name == "Custom" || name.empty()) && custom.find("{}") != std::string::npos) {
++  if (!custom.empty() && (name == "Custom" || name.empty()) && custom.find("{}") != std::string::npos &&
++      IsWebAddress(custom)) {
+     base::ReplaceFirstSubstringAfterOffset(&custom, 0, "{}", "{searchTerms}");
+     address = custom;
+   } else {

@@ -1,0 +1,525 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Thu, 17 Dec 2026 22:15:10 +0700
+Subject: [PATCH] Spatiand: a profile's logins are sealed in the shared folder
+ with SpatiKey's key
+
+Each cookie's value in apps/spatimesh/profiles/<id>/cookies/<site>.json is now
+"sealed": AES-256-GCM, bound to the cookie's name, domain and path, under a key
+SpatiKey keeps in its vault (logins_key), the same on every machine. The key is
+asked once on each machine (one touch) and kept in the machine's own files.
+
+A machine without the key writes nothing to the folder and reads nothing sealed.
+A file it cannot open is no logout: what is here is kept and the file is left,
+unless SpatiKey has just said this machine's key is the vault's, when the logins
+here are written over it. Files in plain text from before are read, and written
+again sealed.
+
+Finding 6 of the 2026-12-17 review; the owner: "Encrypt with spatikey".
+---
+ chrome/browser/spatiand/cookie_sync.cc | 307 ++++++++++++++++++++++++-
+ chrome/browser/spatiand/cookie_sync.h  |  13 ++
+ 2 files changed, 314 insertions(+), 6 deletions(-)
+
+diff --git a/chrome/browser/spatiand/cookie_sync.cc b/chrome/browser/spatiand/cookie_sync.cc
+index 764272460d..c68bfdf916 100644
+--- a/chrome/browser/spatiand/cookie_sync.cc
++++ b/chrome/browser/spatiand/cookie_sync.cc
+@@ -8,21 +8,30 @@
+ #include <set>
+ #include <utility>
+ 
++#include "base/base64.h"
++#include "base/containers/span.h"
+ #include "base/files/file.h"
+ #include "base/files/file_util.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/logging.h"
++#include "base/no_destructor.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/string_util.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/task/thread_pool.h"
+ #include "base/time/time.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/spatiand/shared_folder.h"
+ #include "components/browsing_data/core/pref_names.h"
+ #include "components/prefs/pref_service.h"
++#include "components/spatikey/client.h"
+ #include "content/public/browser/btm_service.h"
+ #include "content/public/browser/storage_partition.h"
+ #include "content/public/common/content_features.h"
++#include "crypto/aead.h"
++#include "crypto/hash.h"
++#include "crypto/random.h"
+ #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
+ #include "net/cookies/cookie_access_result.h"
+ #include "net/cookies/cookie_change_dispatcher.h"
+@@ -210,6 +219,187 @@ base::ListValue CookiesToList(const std::vector<Cookie>& cookies) {
+   return list;
+ }
+ 
++// The logins in the shared folder are sealed (finding 6 of the 2026-12-17 review: they were there
++// in plain text, for whatever else reads the folder or wherever it is synced to; the owner: "Encrypt
++// with spatikey. Every spatiand device should already have spatikey"). A cookie's value is kept as
++// "sealed": "<key id>.<base64 of nonce and AES-256-GCM>", bound to its name, domain and path so
++// that no value can be moved to another cookie; the rest of the file says no more than before
++// which sites there are logins for. The key is SpatiKey's (`logins_key`): one for every machine,
++// kept in its vault as a note, asked for once on each machine (a touch) and kept here, in the
++// machine's own files, after that.
++constexpr size_t kKeyBytes = 32;
++// How long after SpatiKey gave no key it is asked again: not at once, as it asks for a finger.
++constexpr base::TimeDelta kAskKeyAgain = base::Hours(1);
++
++base::FilePath KeyFile() {
++  return LocalDir().Append("logins-key.json");
++}
++
++std::string KeyIdOf(const std::string& key) {
++  return base::ToLowerASCII(base::HexEncode(crypto::hash::Sha256(base::as_byte_span(key))))
++      .substr(0, 8);
++}
++
++std::string BoundTo(const Cookie& cookie) {
++  return cookie.name + '\n' + cookie.domain + '\n' + cookie.path;
++}
++
++std::string Seal(const std::string& key, const Cookie& cookie) {
++  crypto::Aead aead(crypto::Aead::AES_256_GCM);
++  aead.Init(base::as_byte_span(key));
++  std::vector<uint8_t> out(aead.NonceLength());
++  crypto::RandBytes(out);
++  const std::string bound = BoundTo(cookie);
++  const std::vector<uint8_t> sealed =
++      aead.Seal(base::as_byte_span(cookie.value), out, base::as_byte_span(bound));
++  out.insert(out.end(), sealed.begin(), sealed.end());
++  return KeyIdOf(key) + "." + base::Base64Encode(out);
++}
++
++std::optional<std::string> Unseal(const std::string& key,
++                                  const Cookie& cookie,
++                                  const std::string& sealed) {
++  const size_t dot = sealed.find('.');
++  if (dot == std::string::npos || sealed.substr(0, dot) != KeyIdOf(key)) {
++    return std::nullopt;
++  }
++  std::optional<std::vector<uint8_t>> bytes = base::Base64Decode(sealed.substr(dot + 1));
++  crypto::Aead aead(crypto::Aead::AES_256_GCM);
++  aead.Init(base::as_byte_span(key));
++  if (!bytes || bytes->size() < aead.NonceLength()) {
++    return std::nullopt;
++  }
++  const auto [nonce, rest] = base::span(*bytes).split_at(aead.NonceLength());
++  const std::string bound = BoundTo(cookie);
++  std::optional<std::vector<uint8_t>> plain = aead.Open(rest, nonce, base::as_byte_span(bound));
++  if (!plain) {
++    return std::nullopt;
++  }
++  return std::string(plain->begin(), plain->end());
++}
++
++// A site's cookies as the folder keeps them: each value sealed.
++base::ListValue SealedList(const std::string& key, const std::vector<Cookie>& cookies) {
++  base::ListValue list;
++  for (const Cookie& cookie : cookies) {
++    base::DictValue dict = CookieToDict(cookie);
++    dict.Remove("value");
++    dict.Set("sealed", Seal(key, cookie));
++    list.Append(std::move(dict));
++  }
++  return list;
++}
++
++// A site's file as read from the folder.
++struct SiteRead {
++  std::vector<Cookie> cookies;
++  // Every cookie in it could be read; a site is taken whole or not at all.
++  bool readable = true;
++  // One was in plain text, as before 0080: written again, sealed.
++  bool plain = false;
++  // One was sealed under another key than this machine's.
++  bool other_key = false;
++};
++
++SiteRead ReadSite(const std::optional<std::string>& key, const base::ListValue& list) {
++  SiteRead read;
++  for (const base::Value& item : list) {
++    if (!item.is_dict()) {
++      continue;
++    }
++    const base::DictValue& dict = item.GetDict();
++    const std::string* sealed = dict.FindString("sealed");
++    if (!sealed) {
++      if (std::optional<Cookie> cookie = CookieFromDict(dict)) {
++        read.plain = true;
++        read.cookies.push_back(std::move(*cookie));
++      }
++      continue;
++    }
++    base::DictValue with_value = dict.Clone();
++    with_value.Set("value", std::string());
++    std::optional<Cookie> cookie = CookieFromDict(with_value);
++    if (!cookie) {
++      continue;
++    }
++    std::optional<std::string> value = key ? Unseal(*key, *cookie, *sealed) : std::nullopt;
++    if (!value) {
++      read.readable = false;
++      read.other_key |= key && !sealed->starts_with(KeyIdOf(*key) + ".");
++      read.cookies.clear();
++      return read;
++    }
++    cookie->value = std::move(*value);
++    read.cookies.push_back(std::move(*cookie));
++  }
++  return read;
++}
++
++// One question to SpatiKey for every profile at once, since each asks for a finger. Its answer is
++// kept in the machine's own files.
++class KeyAsker {
++ public:
++  using Done = base::OnceCallback<void(std::optional<std::string> key, bool refused)>;
++
++  static KeyAsker& Get() {
++    static base::NoDestructor<KeyAsker> asker;
++    return *asker;
++  }
++
++  void Ask(Done done) {
++    waiting_.push_back(std::move(done));
++    if (waiting_.size() > 1) {
++      return;
++    }
++    spatikey::Ask("logins_key", base::DictValue(),
++                  base::BindOnce(&KeyAsker::Answered, base::Unretained(this)));
++  }
++
++ private:
++  void Answered(spatikey::Answer answer) {
++    std::optional<std::string> key;
++    bool refused = false;
++    if (answer.has_value()) {
++      const std::string* text = answer->FindString("key");
++      std::optional<std::vector<uint8_t>> bytes =
++          text ? base::Base64Decode(*text) : std::nullopt;
++      if (bytes && bytes->size() == kKeyBytes) {
++        key = std::string(bytes->begin(), bytes->end());
++        base::ThreadPool::PostTask(
++            FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
++            base::BindOnce(
++                [](std::string text) {
++                  base::DictValue dict;
++                  dict.Set("key", std::move(text));
++                  WriteJson(KeyFile(), base::Value(std::move(dict)));
++                },
++                *text));
++      } else {
++        LOG(WARNING) << "SpatiMesh: SpatiKey's key for the logins is not 32 bytes of base64";
++      }
++    } else {
++      refused = answer.error().code == "denied";
++      LOG(WARNING) << "SpatiMesh: no key for the logins from SpatiKey (" << answer.error().code
++                   << "): they are not kept in the shared folder until there is";
++      if (!told_) {
++        told_ = true;
++        spatikey::ReportProblem(
++            u"Your logins are not kept in step between machines until SpatiKey gives SpatiMesh "
++            u"its key for them: " +
++            base::UTF8ToUTF16(answer.error().message));
++      }
++    }
++    std::vector<Done> waiting = std::move(waiting_);
++    waiting_.clear();
++    for (Done& done : waiting) {
++      std::move(done).Run(key, refused);
++    }
++  }
++
++  std::vector<Done> waiting_;
++  bool told_ = false;
++};
++
+ std::vector<Cookie> ValuesOf(const Jar& jar) {
+   std::vector<Cookie> cookies;
+   for (const auto& [key, cookie] : jar) {
+@@ -331,6 +521,23 @@ class CookieSync::Files {
+         }
+       }
+     }
++    if (std::optional<base::Value> value = ReadJson(KeyFile()); value && value->is_dict()) {
++      if (const std::string* text = value->GetDict().FindString("key")) {
++        if (std::optional<std::vector<uint8_t>> bytes = base::Base64Decode(*text);
++            bytes && bytes->size() == kKeyBytes) {
++          key_ = std::string(bytes->begin(), bytes->end());
++        }
++      }
++    }
++  }
++
++  bool HasKey() { return key_.has_value(); }
++
++  // SpatiKey's key, just asked: the one to seal with from now, and the folder's files sealed under
++  // another are older than it.
++  void SetKey(std::string key) {
++    key_ = std::move(key);
++    key_confirmed_ = true;
+   }
+ 
+   // As the browser starts, before bounce tracking's first clearing if it can be: every site the
+@@ -362,6 +569,13 @@ class CookieSync::Files {
+     if (!base::DirectoryExists(dir_.DirName())) {
+       return ForChromium();
+     }
++    // Without SpatiKey's key nothing is written to the folder, and what is sealed is not read.
++    if (!key_) {
++      ForChromium out;
++      out.ask_key = true;
++      out.signed_in = signed_in_;
++      return out;
++    }
+     const double now = base::Time::Now().InSecondsFSinceUnixEpoch();
+     const std::map<std::string, Jar> local = BySite(jar, now);
+     // Most of what was agreed gone as the browser starts, or all of it at any time, is no wearer
+@@ -414,6 +628,8 @@ class CookieSync::Files {
+       }
+       Jar shared;
+       double shared_activated = 0;
++      bool plain = false;
++      bool unreadable = false;
+       const base::FilePath file = dir_.Append(site + ".json");
+       base::Time file_time;
+       if (std::ranges::contains(shared_sites, site)) {
+@@ -423,7 +639,11 @@ class CookieSync::Files {
+         if (std::optional<base::Value> value = ReadJson(file); value && value->is_dict()) {
+           shared_activated = value->GetDict().FindDouble("activated").value_or(0);
+           if (const base::ListValue* cookies = value->GetDict().FindList("cookies")) {
+-            std::map<std::string, Jar> by_site = BySite(CookiesFromList(*cookies), now);
++            SiteRead read = ReadSite(key_, *cookies);
++            plain = read.plain;
++            unreadable = !read.readable;
++            out.ask_key |= read.other_key && !key_confirmed_;
++            std::map<std::string, Jar> by_site = BySite(read.cookies, now);
+             if (auto found = by_site.find(site); found != by_site.end()) {
+               shared = std::move(found->second);
+             }
+@@ -434,6 +654,27 @@ class CookieSync::Files {
+       if (const auto it = local.find(site); it != local.end()) {
+         mine = it->second;
+       }
++      // A file this machine cannot open is no news of the site's logins, and no logout: what is
++      // here is kept, and the file is left. Once SpatiKey has said this machine's key is the
++      // vault's, one sealed under another is older than it (a key made on two machines at once,
++      // or the note deleted and made again): the logins here are written over it.
++      if (unreadable) {
++        if (unreadable_told_.insert(site).second) {
++          LOG(WARNING) << "SpatiMesh: the logins for " << site
++                       << " in the shared folder are sealed under another key; "
++                       << (key_confirmed_ && !mine.empty() ? "written again from here"
++                                                           : "left as they are");
++        }
++        if (!key_confirmed_ || mine.empty()) {
++          if (!mine.empty()) {
++            agreed_[site] = ValuesOf(mine);
++            changed = true;
++          }
++          continue;
++        }
++        shared.clear();
++        plain = true;
++      }
+ 
+       // Whole sets, never a mix of two: the newer of the two sides, here being the newer when
+       // both changed. A file is seen to change by its time, from what it was when this browser
+@@ -446,7 +687,7 @@ class CookieSync::Files {
+           seen == seen_.end() ? !file_time.is_null() : seen->second != file_time;
+       const bool changed_here = Differs(mine, base);
+       Jar result;
+-      if (push_all) {
++      if (push_all || unreadable) {
+         result = mine;
+       } else if (lost) {
+         result = shared.empty() ? mine : shared;
+@@ -466,12 +707,12 @@ class CookieSync::Files {
+           here != activated_here.end() && !mine.empty()) {
+         activated = std::max(activated, here->second);
+       }
+-      if (Differs(result, shared) || (!result.empty() && activated > shared_activated)) {
++      if (Differs(result, shared) || (!result.empty() && (plain || activated > shared_activated))) {
+         if (result.empty()) {
+           RemovePath(file);
+         } else {
+           base::DictValue dict;
+-          dict.Set("cookies", CookiesToList(ValuesOf(result)));
++          dict.Set("cookies", SealedList(*key_, ValuesOf(result)));
+           if (activated > 0) {
+             dict.Set("activated", activated);
+           }
+@@ -519,6 +760,7 @@ class CookieSync::Files {
+     const double now = base::Time::Now().InSecondsFSinceUnixEpoch();
+     const std::map<std::string, Jar> local = BySite(jar, now);
+     std::map<std::string, Jar> folder;
++    std::set<std::string> unreadable;
+     seen_.clear();
+     for (const std::string& site : ListJson(dir_)) {
+       const base::FilePath file = dir_.Append(site + ".json");
+@@ -530,8 +772,15 @@ class CookieSync::Files {
+         continue;
+       }
+       if (const base::ListValue* cookies = value->GetDict().FindList("cookies")) {
++        SiteRead read = ReadSite(key_, *cookies);
++        if (!read.readable) {
++          // Not taken, and what is here for it is kept (Merge says why).
++          unreadable.insert(site);
++          out.ask_key |= !key_ || (read.other_key && !key_confirmed_);
++          continue;
++        }
+         std::map<std::string, Jar> by_site =
+-            BySite(CookiesFromList(*cookies), now, /*persistent_only=*/!with_session);
++            BySite(std::move(read.cookies), now, /*persistent_only=*/!with_session);
+         if (auto found = by_site.find(site); found != by_site.end()) {
+           folder[site] = std::move(found->second);
+           if (SignInDue(RegistrableOf(site),
+@@ -553,6 +802,12 @@ class CookieSync::Files {
+     for (const std::string& site : sites) {
+       const auto there = folder.find(site);
+       const auto here = local.find(site);
++      if (unreadable.contains(site)) {
++        if (here != local.end()) {
++          agreed_[site] = ValuesOf(here->second);
++        }
++        continue;
++      }
+       Tell(there == folder.end() ? Jar() : there->second,
+            here == local.end() ? Jar() : here->second, out);
+       if (there != folder.end()) {
+@@ -565,7 +820,8 @@ class CookieSync::Files {
+     SaveSignedIn(out);
+     LOG(WARNING) << "SpatiMesh: the profile's logins taken from the shared folder: " << taken
+                  << " cookies of " << folder.size() << " sites, " << out.set.size()
+-                 << " given to Chromium, " << out.remove.size() << " deleted";
++                 << " given to Chromium, " << out.remove.size() << " deleted, "
++                 << unreadable.size() << " sites not readable here and kept as they were";
+     return out;
+   }
+ 
+@@ -657,6 +913,12 @@ class CookieSync::Files {
+   std::map<std::string, double> signed_in_;
+   bool signed_in_changed_ = false;
+   bool first_merge_ = true;
++  // SpatiKey's key for the logins, and whether SpatiKey gave it in this run (rather than it being
++  // what was kept here from before).
++  std::optional<std::string> key_;
++  bool key_confirmed_ = false;
++  // Sites whose file could not be opened, said once in the log.
++  std::set<std::string> unreadable_told_;
+ };
+ 
+ CookieSync::CookieSync(Profile* profile,
+@@ -672,6 +934,14 @@ CookieSync::CookieSync(Profile* profile,
+             }
+           },
+           weak_factory_.GetWeakPtr()));
++  files_.AsyncCall(&Files::HasKey)
++      .Then(base::BindOnce(
++          [](base::WeakPtr<CookieSync> self, bool has) {
++            if (self && !has) {
++              self->AskKey();
++            }
++          },
++          weak_factory_.GetWeakPtr()));
+   Connect();
+   MergeSoon();
+   every_minute_.Start(FROM_HERE, kEveryMinute,
+@@ -766,6 +1036,9 @@ void CookieSync::OnAllCookiesToTake(bool with_session, const net::CookieList& co
+             if (self) {
+               self->signed_in_ = out.signed_in;
+               self->SignIn(out.sign_in);
++              if (out.ask_key) {
++                self->AskKey();
++              }
+               self->Tell(std::move(out));
+             }
+           },
+@@ -856,6 +1129,25 @@ void CookieSync::OnActivation(const std::string& site, bool activated) {
+   }
+ }
+ 
++void CookieSync::AskKey() {
++  if (asking_key_ || key_refused_ || base::TimeTicks::Now() < ask_key_after_) {
++    return;
++  }
++  asking_key_ = true;
++  KeyAsker::Get().Ask(base::BindOnce(&CookieSync::OnKey, weak_factory_.GetWeakPtr()));
++}
++
++void CookieSync::OnKey(std::optional<std::string> key, bool refused) {
++  asking_key_ = false;
++  ask_key_after_ = base::TimeTicks::Now() + kAskKeyAgain;
++  key_refused_ = refused;
++  if (key) {
++    files_.AsyncCall(&Files::SetKey)
++        .WithArgs(std::move(*key))
++        .Then(base::BindOnce(&CookieSync::MergeSoon, weak_factory_.GetWeakPtr()));
++  }
++}
++
+ void CookieSync::SignIn(const std::set<std::string>& sites) {
+   if (sites.empty()) {
+     return;
+@@ -874,6 +1166,9 @@ void CookieSync::SignIn(const std::set<std::string>& sites) {
+ void CookieSync::OnMerged(ForChromium out) {
+   signed_in_ = out.signed_in;
+   SignIn(out.sign_in);
++  if (out.ask_key) {
++    AskKey();
++  }
+   // No longer held while it was merging: the merge was already written, but nothing is given here.
+   if (held_) {
+     Tell(std::move(out));
+diff --git a/chrome/browser/spatiand/cookie_sync.h b/chrome/browser/spatiand/cookie_sync.h
+index 3ca332a119..00aeb60e41 100644
+--- a/chrome/browser/spatiand/cookie_sync.h
++++ b/chrome/browser/spatiand/cookie_sync.h
+@@ -51,6 +51,9 @@ namespace spatiand {
+ // shared as a logout. Such a site is now told to bounce tracking as signed in to (as Chrome tells
+ // it of a Chrome sign-in), here, whenever the folder says it was used elsewhere in the time bounce
+ // tracking remembers a use.
++//
++// The values are sealed with a key SpatiKey keeps for them, the same on every machine (see
++// `Seal` in the .cc); a machine without it writes none and reads none that are sealed.
+ class CookieSync : public network::mojom::CookieChangeListener {
+  public:
+   CookieSync(Profile* profile,
+@@ -112,6 +115,9 @@ class CookieSync : public network::mojom::CookieChangeListener {
+     std::set<std::string> sign_in;
+     // When each site was last told so here, in ms.
+     std::map<std::string, double> signed_in;
++    // SpatiKey's key for the logins is wanted: there is none here, or the folder has files sealed
++    // under another.
++    bool ask_key = false;
+   };
+ 
+   class Files;
+@@ -131,6 +137,8 @@ class CookieSync : public network::mojom::CookieChangeListener {
+   void AskActivations(const std::set<std::string>& sites);
+   void OnActivation(const std::string& site, bool activated);
+   void SignIn(const std::set<std::string>& sites);
++  void AskKey();
++  void OnKey(std::optional<std::string> key, bool refused);
+ 
+   // network::mojom::CookieChangeListener:
+   void OnCookieChange(const net::CookieChangeInfo& change) override;
+@@ -156,6 +164,11 @@ class CookieSync : public network::mojom::CookieChangeListener {
+   std::map<std::string, double> activated_here_;
+   std::map<std::string, base::TimeTicks> asked_;
+   std::map<std::string, double> signed_in_;
++  // Asking SpatiKey for the logins' key: under way, not again before, and not again in this run
++  // once the wearer said no.
++  bool asking_key_ = false;
++  base::TimeTicks ask_key_after_;
++  bool key_refused_ = false;
+   base::WeakPtrFactory<CookieSync> weak_factory_{this};
+ };
+ 

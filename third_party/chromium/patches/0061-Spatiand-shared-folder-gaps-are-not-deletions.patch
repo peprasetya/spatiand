@@ -1,0 +1,599 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Thu, 17 Dec 2026 21:24:30 +0700
+Subject: [PATCH] Spatiand: shared folder gaps are not deletions
+
+Finding 5 of the 2026-12-17 review. A profile, bookmark or extension
+missing from the shared folder was taken as removed on another machine,
+so a shared folder that was reset, emptied, half synced or in conflict
+removed them here too. A removal now leaves its record in place, saying
+it was removed, and only that word removes anything elsewhere. A record
+that is there but not readable is left alone, and one that is missing
+is written back from this machine (a profile with its lock, as last
+read).
+---
+ chrome/browser/spatiand/bookmark_sync.cc  |  62 ++++++++++-
+ chrome/browser/spatiand/bookmark_sync.h   |   8 +-
+ chrome/browser/spatiand/extension_sync.cc |  57 +++++++---
+ chrome/browser/spatiand/extension_sync.h  |  17 ++-
+ chrome/browser/spatiand/profiles_sync.cc  | 129 +++++++++++++++++-----
+ chrome/browser/spatiand/profiles_sync.h   |  14 ++-
+ 6 files changed, 236 insertions(+), 51 deletions(-)
+
+diff --git a/chrome/browser/spatiand/bookmark_sync.cc b/chrome/browser/spatiand/bookmark_sync.cc
+index 595bbf0e26..ecee8e6464 100644
+--- a/chrome/browser/spatiand/bookmark_sync.cc
++++ b/chrome/browser/spatiand/bookmark_sync.cc
+@@ -11,6 +11,7 @@
+ #include "base/files/file_util.h"
+ #include "base/functional/bind.h"
+ #include "base/location.h"
++#include "base/logging.h"
+ #include "base/strings/string_util.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "chrome/browser/bookmarks/bookmark_model_factory.h"
+@@ -154,9 +155,15 @@ BookmarkSync::Read BookmarkSync::ReadIfChanged(const base::FilePath& dir, base::
+   for (const std::string& id : ListJson(dir)) {
+     std::optional<base::Value> file = ReadJson(dir.Append(id + ".json"));
+     if (!file || !file->is_dict()) {
++      // There, but not readable (half synced, or in conflict): it is not gone.
++      read.unreadable.insert(id);
+       continue;
+     }
+     const base::DictValue& dict = file->GetDict();
++    if (dict.contains("removed")) {
++      read.removed.insert(id);
++      continue;
++    }
+     Record record;
+     if (const std::string* parent = dict.FindString("parent")) {
+       record.parent = *parent;
+@@ -186,7 +193,7 @@ void BookmarkSync::OnRead(int changes_when_asked, Read read) {
+     return;
+   }
+   last_changed_ = read.changed;
+-  Reconcile(std::move(read.records));
++  Reconcile(std::move(read.records), read.removed, read.unreadable);
+ }
+ 
+ std::map<std::string, const BookmarkNode*> BookmarkSync::CollectNodes(
+@@ -246,21 +253,38 @@ const BookmarkNode* BookmarkSync::ParentFor(
+   return it != nodes.end() && it->second->is_folder() ? it->second : nullptr;
+ }
+ 
+-void BookmarkSync::Reconcile(Records records) {
++void BookmarkSync::Reconcile(Records records,
++                             const std::set<std::string>& removed,
++                             const std::set<std::string>& unreadable) {
+   base::AutoReset<bool> applying(&applying_, true);
+   const auto source = bookmarks::metrics::BookmarkEditSource::kOther;
+ 
+   std::vector<const BookmarkNode*> unnamed;
+   std::map<std::string, const BookmarkNode*> nodes = CollectNodes(&unnamed);
+ 
+-  // Gone from the files: removed on another machine. Parents after their children would be
+-  // removed twice, so what is gone is looked up again each time.
++  // Marked removed in the files: removed on another machine. Parents after their children would be
++  // removed twice, so what is gone is looked up again each time. One merely missing from the files
++  // is not removed (finding 5 of the 2026-12-17 review: an emptied or reset shared folder removed
++  // every bookmark here); it is written back, as it was read last when it was.
+   std::vector<std::string> gone;
++  std::set<std::string> restored;
+   for (const auto& [id, node] : nodes) {
+-    if (!records.contains(id)) {
++    if (records.contains(id) || unreadable.contains(id)) {
++      continue;
++    }
++    if (removed.contains(id)) {
+       gone.push_back(id);
++    } else if (const auto old = records_.find(id); old != records_.end()) {
++      records.emplace(id, old->second);
++      restored.insert(id);
++    } else {
++      restored.insert(id);
+     }
+   }
++  if (!restored.empty()) {
++    LOG(WARNING) << "SpatiMesh: " << restored.size()
++                 << " bookmarks are missing from the shared folder; they are written there again";
++  }
+   for (const std::string& id : gone) {
+     const auto current = CollectNodes(nullptr);
+     const auto it = current.find(id);
+@@ -368,8 +392,14 @@ void BookmarkSync::Reconcile(Records records) {
+   }
+   for (const BookmarkNode* folder : folders) {
+     std::vector<const BookmarkNode*> ordered;
++    bool unplaced = false;
+     for (const auto& child : folder->children()) {
+       ordered.push_back(child.get());
++      unplaced |= restored.contains(IdOf(child.get())) && !records.contains(IdOf(child.get()));
++    }
++    if (unplaced) {
++      // Written back below from where it is, which is the order kept.
++      continue;
+     }
+     const auto key = [this, &records](const BookmarkNode* node) {
+       const std::string id = IdOf(node);
+@@ -386,6 +416,20 @@ void BookmarkSync::Reconcile(Records records) {
+ 
+   records_ = std::move(records);
+ 
++  for (const std::string& id : restored) {
++    if (const auto it = records_.find(id); it != records_.end()) {
++      Write(id, it->second);
++    }
++  }
++  for (const BookmarkNode* folder : folders) {
++    for (const auto& child : folder->children()) {
++      const std::string id = IdOf(child.get());
++      if (restored.contains(id) && !records_.contains(id)) {
++        WriteNode(child.get());
++      }
++    }
++  }
++
+   for (const auto& [id, record] : written) {
+     const std::map<std::string, const BookmarkNode*> current = CollectNodes(nullptr);
+     const auto it = current.find(id);
+@@ -471,7 +515,13 @@ void BookmarkSync::Write(const std::string& id, const Record& record) {
+ void BookmarkSync::RemoveFile(const std::string& id) {
+   ++changes_;
+   records_.erase(id);
+-  files_->PostTask(FROM_HERE, base::BindOnce(&RemovePath, dir_.Append(id + ".json")));
++  // Its file stays, saying it was removed: the other machines remove it for that word, and never
++  // for a file that is merely missing.
++  base::DictValue removed;
++  removed.Set("removed", static_cast<double>(NowMs()));
++  files_->PostTask(FROM_HERE,
++                   base::BindOnce(base::IgnoreResult(&WriteJson), dir_.Append(id + ".json"),
++                                  base::Value(std::move(removed))));
+ }
+ 
+ void BookmarkSync::BookmarkModelLoaded(bool ids_reassigned) {
+diff --git a/chrome/browser/spatiand/bookmark_sync.h b/chrome/browser/spatiand/bookmark_sync.h
+index 4d0d5f29a3..2a7eee3539 100644
+--- a/chrome/browser/spatiand/bookmark_sync.h
++++ b/chrome/browser/spatiand/bookmark_sync.h
+@@ -6,6 +6,7 @@
+ 
+ #include <map>
+ #include <optional>
++#include <set>
+ #include <string>
+ #include <string_view>
+ 
+@@ -65,11 +66,16 @@ class BookmarkSync : public bookmarks::BookmarkModelObserver {
+     base::Time changed;
+     bool unchanged = false;
+     Records records;
++    // Marked removed, and there but not readable.
++    std::set<std::string> removed;
++    std::set<std::string> unreadable;
+   };
+ 
+   static Read ReadIfChanged(const base::FilePath& dir, base::Time last);
+   void OnRead(int changes_when_asked, Read read);
+-  void Reconcile(Records records);
++  void Reconcile(Records records,
++                 const std::set<std::string>& removed,
++                 const std::set<std::string>& unreadable);
+ 
+   bool InTree(const bookmarks::BookmarkNode* node) const;
+   std::string IdOf(const bookmarks::BookmarkNode* node) const;
+diff --git a/chrome/browser/spatiand/extension_sync.cc b/chrome/browser/spatiand/extension_sync.cc
+index 09fb5f02b0..4b1b38b295 100644
+--- a/chrome/browser/spatiand/extension_sync.cc
++++ b/chrome/browser/spatiand/extension_sync.cc
+@@ -69,15 +69,20 @@ bool Syncs(const Extension* extension) {
+   return extension->is_extension() && (FromFolder(extension) || FromStore(extension));
+ }
+ 
+-ExtensionSync::Records ReadRecords(const base::FilePath& dir) {
+-  ExtensionSync::Records records;
++ExtensionSync::Read ReadRecords(const base::FilePath& dir) {
++  ExtensionSync::Read read;
+   for (const std::string& id : ListJson(dir)) {
+-    if (std::optional<base::Value> value = ReadJson(dir.Append(id + ".json"));
+-        value && value->is_dict()) {
+-      records.emplace(id, std::move(*value).TakeDict());
++    std::optional<base::Value> value = ReadJson(dir.Append(id + ".json"));
++    if (!value || !value->is_dict()) {
++      // There, but not readable (half synced, or in conflict): it is not gone.
++      read.unreadable.insert(id);
++    } else if (value->GetDict().contains("removed")) {
++      read.removed.insert(id);
++    } else {
++      read.records.emplace(id, std::move(*value).TakeDict());
+     }
+   }
+-  return records;
++  return read;
+ }
+ 
+ // What of an extension's folder is shared: not what the synchroniser leaves out (a name beginning
+@@ -248,6 +253,10 @@ ExtensionSync::ExtensionSync(Profile* profile,
+ }
+ 
+ ExtensionSync::~ExtensionSync() = default;
++ExtensionSync::Read::Read() = default;
++ExtensionSync::Read::Read(Read&&) = default;
++ExtensionSync::Read& ExtensionSync::Read::operator=(Read&&) = default;
++ExtensionSync::Read::~Read() = default;
+ 
+ void ExtensionSync::OnReady() {
+   observation_.Observe(registry_);
+@@ -291,16 +300,16 @@ void ExtensionSync::Poll() {
+       base::BindOnce(&ExtensionSync::OnRead, weak_factory_.GetWeakPtr(), changes_));
+ }
+ 
+-void ExtensionSync::OnRead(int changes_when_asked, Records records) {
++void ExtensionSync::OnRead(int changes_when_asked, Read read) {
+   reading_ = false;
+-  if (changes_when_asked == changes_ && records != records_) {
+-    Reconcile(std::move(records));
+-  } else if (records_.empty() && changes_when_asked == changes_) {
+-    Reconcile(std::move(records));
++  if (changes_when_asked == changes_ && (read.records != records_ || records_.empty())) {
++    Reconcile(std::move(read.records), read.removed, read.unreadable);
+   }
+ }
+ 
+-void ExtensionSync::Reconcile(Records records) {
++void ExtensionSync::Reconcile(Records records,
++                              const std::set<std::string>& removed,
++                              const std::set<std::string>& unreadable) {
+   base::AutoReset<bool> applying(&applying_, true);
+   extensions::ExtensionRegistrar* registrar = extensions::ExtensionRegistrar::Get(profile_);
+   bool known_changed = false;
+@@ -363,18 +372,30 @@ void ExtensionSync::Reconcile(Records records) {
+       // (it was taken out three seconds after it was loaded).
+       continue;
+     }
+-    if (known_.contains(extension->id())) {
+-      // It was in the list, and is gone from it: removed on another machine.
++    if (unreadable.contains(extension->id())) {
++      continue;
++    }
++    if (known_.contains(extension->id()) && removed.contains(extension->id())) {
++      // Marked removed in the list: removed on another machine. One merely missing from it is not
++      // (finding 5 of the 2026-12-17 review: an emptied or reset shared folder uninstalled every
++      // extension here); it is written there again, below.
+       known_.erase(extension->id());
+       known_changed = true;
+       std::u16string error;
+       registrar->UninstallExtension(extension->id(), extensions::UNINSTALL_REASON_SYNC, &error);
+     } else {
++      if (known_.contains(extension->id())) {
++        LOG(WARNING) << "SpatiMesh: the extension " << extension->id()
++                     << " is missing from the shared folder; it is written there again";
++      }
+       base::AutoReset<bool> not_applying(&applying_, false);
+       WriteLocal(extension.get());
+       known_changed = true;
+     }
+   }
++  for (const std::string& id : removed) {
++    known_changed |= known_.erase(id) > 0;
++  }
+   for (auto& [id, record] : records) {
+     records_[id] = std::move(record);
+   }
+@@ -601,7 +622,13 @@ void ExtensionSync::OnExtensionUninstalled(content::BrowserContext* browser_cont
+   }
+   ++changes_;
+   records_.erase(id);
+-  files_->PostTask(FROM_HERE, base::BindOnce(&RemovePath, dir_.Append(id + ".json")));
++  // Its record stays, saying it was removed: the other machines uninstall it for that word, and
++  // never for a record that is merely missing.
++  base::DictValue gone;
++  gone.Set("removed", static_cast<double>(NowMs()));
++  files_->PostTask(FROM_HERE,
++                   base::BindOnce(base::IgnoreResult(&WriteJson), dir_.Append(id + ".json"),
++                                  base::Value(std::move(gone))));
+   files_->PostTask(FROM_HERE, base::BindOnce(&RemovePath, files_dir_.Append(id)));
+   SaveKnown();
+ }
+diff --git a/chrome/browser/spatiand/extension_sync.h b/chrome/browser/spatiand/extension_sync.h
+index 636ac1f815..113274d7f6 100644
+--- a/chrome/browser/spatiand/extension_sync.h
++++ b/chrome/browser/spatiand/extension_sync.h
+@@ -49,12 +49,23 @@ class ExtensionSync : public extensions::ExtensionRegistryObserver {
+   void Poll();
+ 
+   using Records = std::map<std::string, base::DictValue>;
++  // The list as read: its records, those marked removed, and those there but not readable.
++  struct Read {
++    Read();
++    Read(Read&&);
++    Read& operator=(Read&&);
++    ~Read();
++    Records records;
++    std::set<std::string> removed;
++    std::set<std::string> unreadable;
++  };
+ 
+  private:
+-  struct Read;
+   void OnReady();
+-  void OnRead(int changes_when_asked, Records records);
+-  void Reconcile(Records records);
++  void OnRead(int changes_when_asked, Read read);
++  void Reconcile(Records records,
++                 const std::set<std::string>& removed,
++                 const std::set<std::string>& unreadable);
+   void Await(const std::string& extension_id, const std::string& signature, bool reload);
+   void CheckWaiting();
+   void OnChecked(const std::string& extension_id, const std::string& signature, bool complete);
+diff --git a/chrome/browser/spatiand/profiles_sync.cc b/chrome/browser/spatiand/profiles_sync.cc
+index e6d1faaea5..f24ef1d335 100644
+--- a/chrome/browser/spatiand/profiles_sync.cc
++++ b/chrome/browser/spatiand/profiles_sync.cc
+@@ -89,8 +89,9 @@ SkColor ColourOf(const base::DictValue& file) {
+   return SkColorSetRGB((*colour)[0].GetInt(), (*colour)[1].GetInt(), (*colour)[2].GetInt());
+ }
+ 
+-std::map<std::string, ProfileRecord> ReadRecords() {
+-  std::map<std::string, ProfileRecord> records;
++ProfilesSync::List ReadList() {
++  ProfilesSync::List list;
++  std::map<std::string, ProfileRecord>& records = list.records;
+   base::FileEnumerator folders(SharedDir().Append("profiles"), /*recursive=*/false,
+                                base::FileEnumerator::DIRECTORIES);
+   for (base::FilePath folder = folders.Next(); !folder.empty(); folder = folders.Next()) {
+@@ -100,9 +101,17 @@ std::map<std::string, ProfileRecord> ReadRecords() {
+     }
+     std::optional<base::Value> file = ReadJson(folder.Append("profile.json"));
+     if (!file || !file->is_dict()) {
++      // There, but not readable (half synced, or in conflict): it is not gone.
++      list.unreadable.insert(id);
+       continue;
+     }
+     const base::DictValue& dict = file->GetDict();
++    if (dict.contains("removed")) {
++      // Removed on some machine, which left this word of it in place of its record: missing is
++      // no such word (a folder being reset, or not synced yet).
++      list.removed.insert(id);
++      continue;
++    }
+     ProfileRecord record;
+     if (const std::string* name = dict.FindString("name")) {
+       record.name = *name;
+@@ -122,7 +131,7 @@ std::map<std::string, ProfileRecord> ReadRecords() {
+     }
+     records.emplace(id, std::move(record));
+   }
+-  return records;
++  return list;
+ }
+ 
+ std::map<std::string, std::string> ReadStringMap(const base::FilePath& file) {
+@@ -153,7 +162,8 @@ std::set<std::string> ReadStringSet(const base::FilePath& file) {
+ // list) as it is.
+ void UpdateRecordFile(const std::string& id, const ProfileRecord& record) {
+   base::DictValue dict;
+-  if (std::optional<base::Value> old = ReadJson(RecordFile(id)); old && old->is_dict()) {
++  if (std::optional<base::Value> old = ReadJson(RecordFile(id));
++      old && old->is_dict() && !old->GetDict().contains("removed")) {
+     dict = std::move(*old).TakeDict();
+   } else {
+     dict.Set("created", record.created);
+@@ -188,6 +198,54 @@ void UpdateLockFile(const std::string& id,
+   WriteJson(RecordFile(id), base::Value(std::move(dict)));
+ }
+ 
++// A profile this machine had in the list and the list has lost, written back as it was read last
++// (with its lock and its place), unless something has been written there since.
++void RestoreRecordFile(const std::string& id, const ProfileRecord& record) {
++  if (base::PathExists(RecordFile(id))) {
++    return;
++  }
++  base::DictValue dict;
++  dict.Set("name", record.name);
++  dict.Set("colour", base::ListValue()
++                         .Append(static_cast<int>(SkColorGetR(record.colour)))
++                         .Append(static_cast<int>(SkColorGetG(record.colour)))
++                         .Append(static_cast<int>(SkColorGetB(record.colour))));
++  dict.Set("created", record.created);
++  if (record.position) {
++    dict.Set("position", *record.position);
++  }
++  if (!record.lock_kind.empty()) {
++    base::DictValue lock;
++    lock.Set("kind", record.lock_kind);
++    lock.Set("salt", record.lock_salt);
++    lock.Set("hash", record.lock_hash);
++    dict.Set("lock", std::move(lock));
++  }
++  WriteJson(RecordFile(id), base::Value(std::move(dict)));
++}
++
++// A removed profile's folder keeps only its record, which now says it was removed: the other
++// machines remove it for that word, and never for a record that is merely missing.
++void MarkRemoved(const std::string& id, int64_t when) {
++  const base::FilePath folder = RecordFile(id).DirName();
++  if (!base::DirectoryExists(folder)) {
++    return;
++  }
++  std::optional<base::Value> old = ReadJson(RecordFile(id));
++  if (!old || !old->is_dict() || !old->GetDict().contains("removed")) {
++    base::DictValue dict;
++    dict.Set("removed", static_cast<double>(when));
++    WriteJson(RecordFile(id), base::Value(std::move(dict)));
++  }
++  base::FileEnumerator entries(folder, /*recursive=*/false,
++                               base::FileEnumerator::FILES | base::FileEnumerator::DIRECTORIES);
++  for (base::FilePath entry = entries.Next(); !entry.empty(); entry = entries.Next()) {
++    if (entry.BaseName() != RecordFile(id).BaseName()) {
++      base::DeletePathRecursively(entry);
++    }
++  }
++}
++
+ void WriteFirstRecord(const std::string& name, SkColor colour) {
+   base::DictValue dict;
+   dict.Set("name", name);
+@@ -206,6 +264,10 @@ ProfileRecord::ProfileRecord(const ProfileRecord&) = default;
+ ProfileRecord& ProfileRecord::operator=(const ProfileRecord&) = default;
+ ProfileRecord::~ProfileRecord() = default;
+ bool ProfileRecord::operator==(const ProfileRecord&) const = default;
++ProfilesSync::List::List() = default;
++ProfilesSync::List::List(List&&) = default;
++ProfilesSync::List& ProfilesSync::List::operator=(List&&) = default;
++ProfilesSync::List::~List() = default;
+ 
+ std::string LockHash(const std::string& salt, const std::string& secret) {
+   std::array<uint8_t, crypto::hash::kSha256Size> digest =
+@@ -239,7 +301,7 @@ ProfilesSync::ProfilesSync()
+     base::ScopedAllowBlockingForTesting allowed;
+     dirs_ = ReadStringMap(DirsFile());
+     known_ = ReadStringSet(KnownFile());
+-    OnRead(ReadRecords());
++    OnRead(ReadList());
+   }
+   ForgetLockedAsLastUsed();
+   storage_observation_.Observe(&manager->GetProfileAttributesStorage());
+@@ -340,18 +402,19 @@ void ProfilesSync::Poll() {
+     return;
+   }
+   reading_ = true;
+-  files_->PostTaskAndReplyWithResult(FROM_HERE, base::BindOnce(&ReadRecords),
++  files_->PostTaskAndReplyWithResult(FROM_HERE, base::BindOnce(&ReadList),
+                                      base::BindOnce(&ProfilesSync::OnRead,
+                                                     weak_factory_.GetWeakPtr()));
+ }
+ 
+-void ProfilesSync::OnRead(std::map<std::string, ProfileRecord> records) {
++void ProfilesSync::OnRead(List list) {
+   reading_ = false;
++  std::map<std::string, ProfileRecord>& records = list.records;
+   ProfileManager* manager = g_browser_process->profile_manager();
+   ProfileAttributesStorage& storage = manager->GetProfileAttributesStorage();
+   base::AutoReset<bool> applying(&applying_, true);
+ 
+-  if (records.empty()) {
++  if (records.empty() && list.removed.empty() && list.unreadable.empty()) {
+     // Nothing shared yet: the first profile, which every machine makes for itself.
+     ProfileAttributesEntry* entry =
+         storage.GetProfileAttributesWithPath(PathOf(kFirstId));
+@@ -370,22 +433,23 @@ void ProfilesSync::OnRead(std::map<std::string, ProfileRecord> records) {
+     Apply(id, record, old == records_.end() || !(old->second == record));
+     known_changed |= known_.insert(id).second;
+   }
+-  // Gone from the list: removed on another machine.
+-  std::vector<std::string> gone;
+-  for (const std::string& id : known_) {
+-    if (!records.contains(id)) {
+-      gone.push_back(id);
+-    }
+-  }
++  // Marked removed in the list: removed on another machine. One that is merely missing from it
++  // is not (finding 5 of the 2026-12-17 review): a shared folder that was reset, emptied or is
++  // not synced yet had every profile here removed.
++  std::set<std::string> gone(list.removed.begin(), list.removed.end());
+   for (const std::string& id : gone) {
+-    removing_.insert(id);
+-    Remove(id);
+-    known_.erase(id);
+-    known_changed = true;
++    if (!removing_.contains(id) && storage.GetProfileAttributesWithPath(PathOf(id))) {
++      removing_.insert(id);
++      Remove(id);
++      // What else of it is still in its shared folder goes too.
++      files_->PostTask(FROM_HERE, base::BindOnce(&MarkRemoved, id, NowMs()));
++    }
++    known_changed |= known_.erase(id) > 0;
+   }
+   if (records != records_) {
+     ApplyOrder(records);
+   }
++  std::map<std::string, ProfileRecord> before = std::move(records_);
+   records_ = std::move(records);
+ 
+   // A profile this browser has that the list does not: one it made before it was told of the
+@@ -393,7 +457,21 @@ void ProfilesSync::OnRead(std::map<std::string, ProfileRecord> records) {
+   for (ProfileAttributesEntry* entry : storage.GetAllProfilesAttributes()) {
+     const base::FilePath path = entry->GetPath();
+     const std::string id = IdOf(path);
+-    if (!records_.contains(id) && !removing_.contains(id)) {
++    if (records_.contains(id) || removing_.contains(id) || gone.contains(id) ||
++        list.unreadable.contains(id)) {
++      continue;
++    }
++    if (const auto it = before.find(id); it != before.end()) {
++      // In the list when it was read last, and missing now: written back as it was, its lock
++      // with it.
++      LOG(WARNING) << "SpatiMesh: the profile " << id
++                   << " is missing from the shared folder; it is written there again";
++      files_->PostTask(FROM_HERE, base::BindOnce(&RestoreRecordFile, id, it->second));
++      records_.emplace(id, it->second);
++      known_changed |= known_.insert(id).second;
++      continue;
++    }
++    {
+       ProfileRecord record;
+       record.name = base::UTF16ToUTF8(entry->GetLocalProfileName());
+       const std::array<uint8_t, 3>& colour = kColours[records_.size() % kColours.size()];
+@@ -406,15 +484,15 @@ void ProfilesSync::OnRead(std::map<std::string, ProfileRecord> records) {
+   }
+ 
+   if (known_changed) {
+-    base::ListValue list;
++    base::ListValue known;
+     for (const std::string& id : known_) {
+-      list.Append(id);
++      known.Append(id);
+     }
+     files_->PostTask(FROM_HERE, base::BindOnce(
+                                     [](base::ListValue known) {
+                                       WriteJson(KnownFile(), base::Value(std::move(known)));
+                                     },
+-                                    std::move(list)));
++                                    std::move(known)));
+   }
+ }
+ 
+@@ -601,10 +679,11 @@ void ProfilesSync::OnProfileWasRemoved(const base::FilePath& profile_path,
+   if (id.empty() || !records_.contains(id)) {
+     return;
+   }
+-  // Removed here: with its bookmarks, on every machine, as removing a profile is everywhere.
++  // Removed here: with its bookmarks, on every machine, as removing a profile is everywhere. Its
++  // record stays, saying so; the rest of its shared folder goes.
+   records_.erase(id);
+   known_.erase(id);
+-  files_->PostTask(FROM_HERE, base::BindOnce(&RemovePath, SharedProfileDir(id)));
++  files_->PostTask(FROM_HERE, base::BindOnce(&MarkRemoved, id, NowMs()));
+   files_->PostTask(FROM_HERE, base::BindOnce(&RemovePath, LocalProfileDir(id)));
+ }
+ 
+diff --git a/chrome/browser/spatiand/profiles_sync.h b/chrome/browser/spatiand/profiles_sync.h
+index 8f909196b1..6e44aa4d23 100644
+--- a/chrome/browser/spatiand/profiles_sync.h
++++ b/chrome/browser/spatiand/profiles_sync.h
+@@ -89,12 +89,24 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
+   // it is given. Their pages run on behind the lock.
+   void LockNow();
+ 
++  // The shared list as read: the records, the profiles marked removed there, and the folders
++  // there whose record could not be read.
++  struct List {
++    List();
++    List(List&&);
++    List& operator=(List&&);
++    ~List();
++    std::map<std::string, ProfileRecord> records;
++    std::set<std::string> removed;
++    std::set<std::string> unreadable;
++  };
++
+  private:
+   ProfilesSync();
+   ~ProfilesSync() override;
+ 
+   void Poll();
+-  void OnRead(std::map<std::string, ProfileRecord> records);
++  void OnRead(List list);
+   // At start: what this machine remembers as last used and last open, and the start's own
+   // --profile-directory, name no profile with a lock, which would otherwise greet the start with
+   // its PIN window. With every profile locked, the start makes a new one.

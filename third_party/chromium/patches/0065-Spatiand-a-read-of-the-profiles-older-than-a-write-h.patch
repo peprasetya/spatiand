@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Thu, 17 Dec 2026 21:30:11 +0700
+Subject: [PATCH] Spatiand: a read of the profiles older than a write here is
+ not believed
+
+Finding 7 of the 2026-12-17 review. A read of the shared list asked for
+just before a profile was made here came back without it, and the
+profile made was taken as removed elsewhere. Since 0061 nothing missing
+is removed, but the stale read still put the list back as it was; a
+read asked for before the last write made here is now let go, and the
+next one taken.
+---
+ chrome/browser/spatiand/profiles_sync.cc | 14 +++++++++++---
+ chrome/browser/spatiand/profiles_sync.h  |  4 +++-
+ 2 files changed, 14 insertions(+), 4 deletions(-)
+
+diff --git a/chrome/browser/spatiand/profiles_sync.cc b/chrome/browser/spatiand/profiles_sync.cc
+index f24ef1d335..03c76d4a94 100644
+--- a/chrome/browser/spatiand/profiles_sync.cc
++++ b/chrome/browser/spatiand/profiles_sync.cc
+@@ -301,7 +301,7 @@ ProfilesSync::ProfilesSync()
+     base::ScopedAllowBlockingForTesting allowed;
+     dirs_ = ReadStringMap(DirsFile());
+     known_ = ReadStringSet(KnownFile());
+-    OnRead(ReadList());
++    OnRead(changes_, ReadList());
+   }
+   ForgetLockedAsLastUsed();
+   storage_observation_.Observe(&manager->GetProfileAttributesStorage());
+@@ -404,11 +404,16 @@ void ProfilesSync::Poll() {
+   reading_ = true;
+   files_->PostTaskAndReplyWithResult(FROM_HERE, base::BindOnce(&ReadList),
+                                      base::BindOnce(&ProfilesSync::OnRead,
+-                                                    weak_factory_.GetWeakPtr()));
++                                                    weak_factory_.GetWeakPtr(), changes_));
+ }
+ 
+-void ProfilesSync::OnRead(List list) {
++void ProfilesSync::OnRead(int changes_when_asked, List list) {
+   reading_ = false;
++  if (changes_when_asked != changes_) {
++    // Written here while that was being read (a profile made, say, which the read would not have):
++    // read again next time (finding 7 of the 2026-12-17 review).
++    return;
++  }
+   std::map<std::string, ProfileRecord>& records = list.records;
+   ProfileManager* manager = g_browser_process->profile_manager();
+   ProfileAttributesStorage& storage = manager->GetProfileAttributesStorage();
+@@ -630,6 +635,7 @@ void ProfilesSync::SaveDirs() {
+ }
+ 
+ void ProfilesSync::WriteRecord(const std::string& id, const ProfileRecord& record) {
++  ++changes_;
+   files_->PostTask(FROM_HERE, base::BindOnce(&UpdateRecordFile, id, record));
+ }
+ 
+@@ -683,6 +689,7 @@ void ProfilesSync::OnProfileWasRemoved(const base::FilePath& profile_path,
+   // record stays, saying so; the rest of its shared folder goes.
+   records_.erase(id);
+   known_.erase(id);
++  ++changes_;
+   files_->PostTask(FROM_HERE, base::BindOnce(&MarkRemoved, id, NowMs()));
+   files_->PostTask(FROM_HERE, base::BindOnce(&RemovePath, LocalProfileDir(id)));
+ }
+@@ -778,6 +785,7 @@ void ProfilesSync::LockChanged(const std::string& id,
+   }
+   // Whoever just said this is looking at it: its windows stay open, until the last of them closes.
+   unlocked_.insert(id);
++  ++changes_;
+   files_->PostTask(FROM_HERE, base::BindOnce(&UpdateLockFile, id, kind, salt, hash));
+ }
+ 
+diff --git a/chrome/browser/spatiand/profiles_sync.h b/chrome/browser/spatiand/profiles_sync.h
+index 6e44aa4d23..f011ce24e8 100644
+--- a/chrome/browser/spatiand/profiles_sync.h
++++ b/chrome/browser/spatiand/profiles_sync.h
+@@ -106,7 +106,7 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
+   ~ProfilesSync() override;
+ 
+   void Poll();
+-  void OnRead(List list);
++  void OnRead(int changes_when_asked, List list);
+   // At start: what this machine remembers as last used and last open, and the start's own
+   // --profile-directory, name no profile with a lock, which would otherwise greet the start with
+   // its PIN window. With every profile locked, the start makes a new one.
+@@ -150,6 +150,8 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
+   base::RepeatingTimer timer_;
+   bool reading_ = false;
+   bool applying_ = false;
++  // Writes made here, counted: a read asked for before the last of them is not believed.
++  int changes_ = 0;
+ 
+   // The list as last read, and what each folder Chromium named itself is called there.
+   std::map<std::string, ProfileRecord> records_;

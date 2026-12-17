@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Thu, 17 Dec 2026 21:40:11 +0700
+Subject: [PATCH] Spatiand: SpatiKey's problems are never shown in an Incognito
+ tab
+
+A problem SpatiKey reports shows in the active tab of the window used
+last that is not Incognito; with only Incognito windows open, it goes
+to the log alone.
+---
+ chrome/browser/spatiand/spatikey_window.cc | 20 +++++++++++++++++---
+ 1 file changed, 17 insertions(+), 3 deletions(-)
+
+diff --git a/chrome/browser/spatiand/spatikey_window.cc b/chrome/browser/spatiand/spatikey_window.cc
+index 0f75c9cc54..bf160b8b78 100644
+--- a/chrome/browser/spatiand/spatikey_window.cc
++++ b/chrome/browser/spatiand/spatikey_window.cc
+@@ -14,6 +14,7 @@
+ #include "base/files/file_path.h"
+ #include "base/files/file_util.h"
+ #include "base/functional/bind.h"
++#include "base/logging.h"
+ #include "base/process/launch.h"
+ #include "base/process/process.h"
+ #include "base/path_service.h"
+@@ -24,7 +25,9 @@
+ #include "chrome/browser/infobars/confirm_infobar_creation_allowlist.h"
+ #include "chrome/browser/infobars/infobar_spec.h"
+ #include "chrome/browser/infobars/simple_alert_infobar_creator.h"
++#include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+ #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+ #include "components/infobars/content/content_infobar_manager.h"
+ #include "components/infobars/core/infobar_delegate.h"
+@@ -75,10 +78,21 @@ void Launch() {
+ // Chromium's own callers do, this takes the first when it is there and the second otherwise, and
+ // is named in the allowlist for that. No buttons; it goes at the next navigation.
+ void ShowSpatiKeyProblem(const std::u16string& message) {
+-  BrowserWindowInterface* browser = GlobalBrowserCollection::GetInstance()->GetLastActiveBrowser();
+-  tabs::TabInterface* tab = browser ? browser->GetActiveTabInterface() : nullptr;
+-  content::WebContents* contents = tab ? tab->GetContents() : nullptr;
++  // The window used last that is not Incognito (finding 17 of the 2026-12-17 review: a message
++  // naming a site of an ordinary profile could show in an Incognito tab). Which tab asked is not
++  // known here; where only Incognito windows are open, the message goes to the log alone.
++  content::WebContents* contents = nullptr;
++  ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
++      [&contents](BrowserWindowInterface* browser) {
++        if (browser->GetProfile()->IsOffTheRecord()) {
++          return true;
++        }
++        tabs::TabInterface* tab = browser->GetActiveTabInterface();
++        contents = tab ? tab->GetContents() : nullptr;
++        return !contents;
++      });
+   if (!contents) {
++    LOG(WARNING) << "SpatiKey: " << message;
+     return;
+   }
+   const auto id = infobars::InfoBarDelegate::SPATIAND_SPATIKEY_PROBLEM_INFOBAR;

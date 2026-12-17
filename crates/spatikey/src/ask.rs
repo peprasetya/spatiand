@@ -201,6 +201,7 @@ pub fn op(request: &Request) -> &'static str {
         Request::Fill { .. } => "fill",
         Request::Save { .. } => "save",
         Request::ProfileUnlock { .. } => "profile_unlock",
+        Request::LoginsKey => "logins_key",
         Request::PasskeyCreate(_) => "passkey_create",
         Request::PasskeyGet(_) => "passkey_get",
         Request::Type { .. } => "type",

@@ -1234,6 +1234,8 @@ fn a_passkey_is_made_once_per_account_and_signs_in() {
 
     let choices: ChoicesAnswer = answer(ask(&service, next_conn(), sign_in("https://github.com", "github.com", vec![])));
     assert_eq!(guard.last_reason(), "sign in to github.com with a passkey");
+    // A page's passkey is a finger of its own, whatever the touch setting (finding 14).
+    assert_eq!(guard.lingers.lock().unwrap().last(), Some(&0));
     assert_eq!(choices.choices.len(), 1);
     let choice = &choices.choices[0];
     assert_eq!((choice.user_name.as_str(), choice.user_display.as_str()), ("paulus", "PAULUS"));
@@ -1319,4 +1321,40 @@ fn random_key() -> p256::SecretKey {
             return secret;
         }
     }
+}
+
+#[test]
+fn the_logins_key_is_made_once_and_the_oldest_is_kept() {
+    let place = Place::new("logins-key");
+    let (service, guard, _key) = ready(&place);
+    let first = answer::<KeyAnswer>(ask(&service, next_conn(), Request::LoginsKey)).key;
+    assert_eq!(guard.last_reason(), "keep your SpatiMesh logins in step");
+    assert_eq!(b64::decode(&first).unwrap().len(), 32);
+    // Asked again, from anywhere: the same key, and no second note.
+    assert_eq!(answer::<KeyAnswer>(ask(&service, next_conn(), Request::LoginsKey)).key, first);
+    let conn = next_conn();
+    let session = open(&service, conn);
+    let notes = |service: &Service| {
+        answer::<ListAnswer>(ask(service, conn, Request::List { session: session.clone() }))
+            .entries
+            .into_iter()
+            .filter(|e| e.kind == Kind::Note && e.apps == vec!["spatimesh-logins".to_string()])
+            .count()
+    };
+    assert_eq!(notes(&service), 1);
+    // A second key made on another machine before the first reached it: the older is everyone's.
+    let older = b64::encode(&[9u8; 32]);
+    let note = |key: &str, created: u64| Entry {
+        kind: Kind::Note,
+        title: "SpatiMesh: key for browser logins".into(),
+        apps: vec!["spatimesh-logins".into()],
+        notes: format!("{key}\n\nwords"),
+        created,
+        ..Entry::default()
+    };
+    put(&service, conn, &session, note(&older, 1));
+    put(&service, conn, &session, note(&b64::encode(&[8u8; 32]), u64::MAX / 2));
+    // Not a key: passed over.
+    put(&service, conn, &session, note("short", 0));
+    assert_eq!(answer::<KeyAnswer>(ask(&service, next_conn(), Request::LoginsKey)).key, older);
 }

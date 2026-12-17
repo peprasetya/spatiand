@@ -72,6 +72,9 @@ struct Ask {
     name: String,
     /// The endings asked for, lower case without the dot; empty for any.
     accept: Vec<String>,
+    /// Each chosen path ended by a NUL rather than a new line (`--null`), so that a name with a
+    /// new line in it comes back as one path: SpatiMesh asks this way.
+    null: bool,
 }
 
 fn home() -> PathBuf {
@@ -79,7 +82,7 @@ fn home() -> PathBuf {
 }
 
 fn ask_from_args(args: &[String], base: &Path) -> Result<Ask, String> {
-    let mut ask = Ask { mode: Mode::Open, title: String::new(), dir: Place::Local(home()), name: String::new(), accept: Vec::new() };
+    let mut ask = Ask { mode: Mode::Open, title: String::new(), dir: Place::Local(home()), name: String::new(), accept: Vec::new(), null: false };
     let mut dir = None;
     let mut args = args.iter().cloned();
     while let Some(arg) = args.next() {
@@ -97,6 +100,7 @@ fn ask_from_args(args: &[String], base: &Path) -> Result<Ask, String> {
             "--title" => ask.title = value()?,
             "--dir" => dir = Some(value()?),
             "--name" => ask.name = value()?,
+            "--null" => ask.null = true,
             "--accept" => {
                 ask.accept = value()?
                     .split(',')
@@ -1009,11 +1013,29 @@ fn main() {
             std::process::exit(2);
         }
     };
+    let null = ask.null;
     match run(ask, base) {
         Ok(Some(paths)) => {
+            use std::io::Write;
+            use std::os::unix::ffi::OsStrExt;
+            let mut out = std::io::stdout().lock();
             for path in paths {
-                println!("{}", path.display());
+                if null {
+                    let _ = out.write_all(path.as_os_str().as_bytes());
+                    let _ = out.write_all(b"\0");
+                } else {
+                    // A name with a new line in it would read as two paths, the second perhaps
+                    // one the user never chose: such a choice is left out.
+                    let bytes = path.as_os_str().as_bytes();
+                    if bytes.contains(&b'\n') {
+                        log::warn!("left out a chosen path with a new line in it: {}", path.display());
+                        continue;
+                    }
+                    let _ = out.write_all(bytes);
+                    let _ = out.write_all(b"\n");
+                }
             }
+            let _ = out.flush();
         }
         Ok(None) => std::process::exit(1),
         Err(e) => {
@@ -1187,11 +1209,21 @@ mod tests {
     use std::sync::Mutex;
 
     fn ask(mode: Mode, dir: &Path) -> Ask {
-        Ask { mode, title: String::new(), dir: Place::Local(dir.to_path_buf()), name: "page.html".into(), accept: vec!["png".into()] }
+        Ask { mode, title: String::new(), dir: Place::Local(dir.to_path_buf()), name: "page.html".into(), accept: vec!["png".into()], null: false }
     }
 
     fn local(path: PathBuf) -> Place {
         Place::Local(path)
+    }
+
+    #[test]
+    fn null_is_asked_for_by_flag() {
+        let base = std::env::temp_dir();
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(ask_from_args(&args(&["--mode", "open", "--null"]), &base).unwrap().null);
+        assert!(!ask_from_args(&args(&["--mode", "open"]), &base).unwrap().null);
+        // A title that reads "--null" is a title.
+        assert!(!ask_from_args(&args(&["--title", "--null"]), &base).unwrap().null);
     }
 
     /// A chooser with its own folders in `base`, and no sending.

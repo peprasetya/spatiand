@@ -1,0 +1,129 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Thu, 17 Dec 2026 21:31:53 +0700
+Subject: [PATCH] Spatiand: storage.sync keeps a key changed here after the
+ folder was read
+
+Finding 10 of the 2026-12-17 review. A read of the shared folder made
+between two quick writes of a key here came back with the older value,
+which was then set again over the newer one. Each key's last change
+here is now counted, and a read asked for before it leaves that key
+alone, set or removed.
+---
+ chrome/browser/spatiand/storage_sync.cc | 37 +++++++++++++++++++------
+ chrome/browser/spatiand/storage_sync.h  | 11 ++++++--
+ 2 files changed, 38 insertions(+), 10 deletions(-)
+
+diff --git a/chrome/browser/spatiand/storage_sync.cc b/chrome/browser/spatiand/storage_sync.cc
+index c2a20b975f..e5905974ee 100644
+--- a/chrome/browser/spatiand/storage_sync.cc
++++ b/chrome/browser/spatiand/storage_sync.cc
+@@ -152,10 +152,10 @@ void StorageSync::Poll() {
+   reading_ = true;
+   files_->PostTaskAndReplyWithResult(
+       FROM_HERE, base::BindOnce(&ReadFolders, dir_, seen_, first_),
+-      base::BindOnce(&StorageSync::OnRead, weak_factory_.GetWeakPtr()));
++      base::BindOnce(&StorageSync::OnRead, weak_factory_.GetWeakPtr(), changes_));
+ }
+ 
+-void StorageSync::OnRead(Folders folders) {
++void StorageSync::OnRead(int changes_when_asked, Folders folders) {
+   reading_ = false;
+   extensions::ExtensionRegistry* registry = extensions::ExtensionRegistry::Get(profile_);
+   StorageFrontend* frontend = StorageFrontend::Get(profile_);
+@@ -182,23 +182,42 @@ void StorageSync::OnRead(Folders folders) {
+     frontend->GetValues(
+         base::WrapRefCounted(extension), StorageAreaNamespace::kSync, std::nullopt,
+         base::BindOnce(
+-            [](base::WeakPtr<StorageSync> self, std::string id, base::DictValue remote,
+-               StorageFrontend::GetResult local) {
++            [](base::WeakPtr<StorageSync> self, std::string id, int changes_when_asked,
++               base::DictValue remote, StorageFrontend::GetResult local) {
+               if (self && local.data) {
+-                self->Merge(id, std::move(remote), std::move(*local.data));
++                self->Merge(id, changes_when_asked, std::move(remote), std::move(*local.data));
+               }
+             },
+-            weak_factory_.GetWeakPtr(), id, std::move(folder.items)));
++            weak_factory_.GetWeakPtr(), id, changes_when_asked, std::move(folder.items)));
+   }
+ }
+ 
+-void StorageSync::Merge(const std::string& extension_id, base::DictValue remote, base::DictValue local) {
++void StorageSync::Merge(const std::string& extension_id,
++                        int changes_when_asked,
++                        base::DictValue remote,
++                        base::DictValue local) {
+   extensions::ExtensionRegistry* registry = extensions::ExtensionRegistry::Get(profile_);
+   const extensions::Extension* extension = registry->enabled_extensions().GetByID(extension_id);
+   if (!extension) {
+     return;
+   }
+   std::set<std::string>& known = known_[extension_id];
++  // A key set or removed here after the folder was read: the folder has it as it was before, and
++  // what is here is newer (finding 10 of the 2026-12-17 review: the older value was put back).
++  std::map<std::string, int>& changed = changed_[extension_id];
++  const auto newer_here = [&changed, changes_when_asked](const std::string& key) {
++    const auto it = changed.find(key);
++    return it != changed.end() && it->second > changes_when_asked;
++  };
++  std::vector<std::string> newer;
++  for (const auto [key, value] : remote) {
++    if (newer_here(key)) {
++      newer.push_back(key);
++    }
++  }
++  for (const std::string& key : newer) {
++    remote.Remove(key);
++  }
+   base::DictValue to_set;
+   for (const auto [key, value] : remote) {
+     const base::Value* here = local.Find(key);
+@@ -208,7 +227,7 @@ void StorageSync::Merge(const std::string& extension_id, base::DictValue remote,
+   }
+   std::vector<std::string> to_remove;
+   for (const auto [key, value] : local) {
+-    if (remote.contains(key)) {
++    if (remote.contains(key) || newer_here(key)) {
+       continue;
+     }
+     if (known.contains(key)) {
+@@ -246,7 +265,9 @@ void StorageSync::Changed(const std::string& extension_id, const base::Value& ch
+   }
+   const base::FilePath folder = dir_.Append(extension_id);
+   std::set<std::string>& known = known_[extension_id];
++  std::map<std::string, int>& changed = changed_[extension_id];
+   for (const auto [key, change] : changes.GetDict()) {
++    changed[key] = ++changes_;
+     const base::Value* now = change.is_dict() ? change.GetDict().Find("newValue") : nullptr;
+     if (now) {
+       known.insert(key);
+diff --git a/chrome/browser/spatiand/storage_sync.h b/chrome/browser/spatiand/storage_sync.h
+index 2bd1e51c94..d94056c5d4 100644
+--- a/chrome/browser/spatiand/storage_sync.h
++++ b/chrome/browser/spatiand/storage_sync.h
+@@ -44,8 +44,11 @@ class StorageSync {
+   using Folders = std::map<std::string, Folder>;
+ 
+  private:
+-  void OnRead(Folders folders);
+-  void Merge(const std::string& extension_id, base::DictValue remote, base::DictValue local);
++  void OnRead(int changes_when_asked, Folders folders);
++  void Merge(const std::string& extension_id,
++             int changes_when_asked,
++             base::DictValue remote,
++             base::DictValue local);
+   // `known_`, on this machine, for the next start.
+   void SaveKnown();
+ 
+@@ -62,6 +65,10 @@ class StorageSync {
+   bool first_ = true;
+   // Whether `known_` has been read from the last run's.
+   bool known_read_ = false;
++  // Changes made here, counted, and the count at each key's last change, by extension: a read
++  // asked for before a key's last change says nothing of it.
++  int changes_ = 0;
++  std::map<std::string, std::map<std::string, int>> changed_;
+ 
+   base::WeakPtrFactory<StorageSync> weak_factory_{this};
+ };

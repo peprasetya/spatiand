@@ -28,7 +28,7 @@ pub fn profiles() -> Vec<Profile> {
 }
 
 /// As `profiles_sync` reads them (third_party/chromium, patch 0009): every folder with a
-/// `profile.json`, but the hidden ones and `private`.
+/// `profile.json`, but the hidden ones, `private` and those marked removed.
 pub fn profiles_in(folder: &Path) -> Vec<Profile> {
     let mut found: Vec<(i64, f64, Profile)> = Vec::new();
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
@@ -40,6 +40,10 @@ pub fn profiles_in(folder: &Path) -> Vec<Profile> {
             continue;
         };
         let Some(dict) = file.as_object() else { continue };
+        // Removed on some machine: the record says so in place of the profile (patch 0061).
+        if dict.contains_key("removed") {
+            continue;
+        }
         let name = dict.get("name").and_then(|n| n.as_str()).filter(|n| !n.trim().is_empty()).unwrap_or(&id).to_string();
         let mut colour = [128u8; 3];
         if let Some(c) = dict.get("colour").and_then(|c| c.as_array()).filter(|c| c.len() == 3) {
@@ -47,7 +51,14 @@ pub fn profiles_in(folder: &Path) -> Vec<Profile> {
                 *to = from.as_u64().unwrap_or(128).min(255) as u8;
             }
         }
-        let locked = dict.get("lock").and_then(|l| l.as_object()).is_some_and(|l| ["kind", "salt", "hash"].iter().all(|k| l.get(*k).is_some_and(|v| v.is_string())));
+        let whole = |l: &serde_json::Value| l.as_object().is_some_and(|l| ["kind", "salt", "hash"].iter().all(|k| l.get(*k).is_some_and(|v| v.is_string())));
+        // The lock's own file where it is readable (patch 0074; `{}` is no lock), else the copy
+        // in the record.
+        let own = std::fs::read(entry.path().join("lock.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).filter(|l| l.is_object());
+        let locked = match own {
+            Some(lock) => whole(&lock),
+            None => dict.get("lock").is_some_and(whole),
+        };
         // With a place of its own first, in that order; then as they were made, `default` first.
         let position = dict.get("position").and_then(|p| p.as_i64()).unwrap_or(i64::MAX);
         let created = if id == "default" { -1.0 } else { dict.get("created").and_then(|c| c.as_f64()).unwrap_or(0.0) };
@@ -77,11 +88,18 @@ mod tests {
         write(&folder, "zz99", r#"{"name":"First","created":900,"position":0}"#);
         write(&folder, "private", r#"{"name":"no"}"#);
         write(&folder, ".hidden", r#"{"name":"no"}"#);
+        write(&folder, "cc33", r#"{"removed":1700000000000}"#);
+        // A lock taken off on a machine with the lock's own file, the record's copy not yet.
+        write(&folder, "dd44", r#"{"name":"Di","created":300,"lock":{"kind":"pin","salt":"s","hash":"h"}}"#);
+        std::fs::write(folder.join("dd44/lock.json"), "{}").unwrap();
+        // A lock set there, over a record written without it.
+        write(&folder, "ee55", r#"{"name":"Ed","created":400}"#);
+        std::fs::write(folder.join("ee55/lock.json"), r#"{"kind":"password","salt":"s","hash":"h"}"#).unwrap();
         std::fs::create_dir_all(folder.join("empty")).unwrap();
         let got = profiles_in(&folder);
         let _ = std::fs::remove_dir_all(&folder);
-        assert_eq!(got.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["First", "Ada", "Bo", "Cy"]);
-        assert_eq!(got.iter().map(|p| p.locked).collect::<Vec<_>>(), [false, false, false, true], "half a lock is no lock, as in SpatiMesh");
+        assert_eq!(got.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["First", "Ada", "Bo", "Cy", "Di", "Ed"]);
+        assert_eq!(got.iter().map(|p| p.locked).collect::<Vec<_>>(), [false, false, false, true, false, true], "half a lock is no lock, and the lock's own file wins, as in SpatiMesh");
         assert_eq!(got[1].colour, [236, 206, 60]);
         assert_eq!(got[0].colour, [128, 128, 128]);
         assert_eq!(got[3].id, "bb22");
