@@ -170,8 +170,8 @@ pub fn begun(name: &str, kind: Kind) -> String {
         Kind::Idle => ("your new idle".to_string(), "from then on you stand in it whenever you are idle"),
     };
     let after = match kind {
-        Kind::Move => format!(" Once made it is yours to do again (appearance, move {name})."),
-        Kind::Pose => format!(" Once made it is yours to take again (appearance, pose {name})."),
+        Kind::Move => format!(" Once made it is yours to do again (appearance, body {name})."),
+        Kind::Pose => format!(" Once made it is yours to take again (appearance, body {name})."),
         Kind::Idle => String::new(),
     };
     format!(
@@ -247,7 +247,7 @@ mod tests {
         // The window's thread was woken for it.
         woken.recv_timeout(std::time::Duration::from_secs(1)).expect("woken");
         assert!(!dir.join("wave.json").exists());
-        assert!(begun("twirl", Kind::Move).contains("appearance, move twirl") && begun("twirl", Kind::Move).contains("Not ready yet"));
-        assert!(begun("one_leg", Kind::Pose).contains("appearance, pose one_leg"));
+        assert!(begun("twirl", Kind::Move).contains("appearance, body twirl") && begun("twirl", Kind::Move).contains("Not ready yet"));
+        assert!(begun("one_leg", Kind::Pose).contains("appearance, body one_leg"));
     }
 }

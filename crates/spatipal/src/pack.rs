@@ -187,6 +187,9 @@ pub struct About {
     /// (`hand_on_hip`), in words. One in neither is a move, if it is not one of the states'.
     pub moves: BTreeMap<String, String>,
     pub poses: BTreeMap<String, String>,
+    /// Its moves done over and over until another is chosen, by name (a dance): the rest of its
+    /// moves are done once. Poses are always held.
+    pub loops: Vec<String>,
     /// Its expressions, in words: offered to hold (a pout, a smirk).
     pub faces: BTreeMap<String, String>,
     /// Its materials that may be given another colour, in words: `{"hair": "your hair"}`.
@@ -553,6 +556,12 @@ impl Pack {
 
     /// Its animations played once, and those held: each with its words, if `pal.json` has them;
     /// and the moves it made from words, played once too.
+    /// Whether a move of its own is kept up, done over and over, rather than done once: named in
+    /// its pal.json's `loops`.
+    pub fn loops(&self, name: &str) -> bool {
+        self.about.loops.iter().any(|l| l.eq_ignore_ascii_case(name.trim()))
+    }
+
     fn moves_and_poses(&self) -> (Named, Named) {
         let (mut moves, mut poses) = (Vec::new(), Vec::new());
         // Its words in pal.json, for a BVH the wearer gave it; else what it is.
@@ -644,34 +653,35 @@ impl Pack {
             said.push(group.clone());
         }
         let (moves, poses) = self.moves_and_poses();
-        if !moves.is_empty() {
-            properties.insert("move".into(), json!({"type": "string", "enum": moves.iter().map(|(n, _)| n).collect::<Vec<_>>(), "description": format!("Something to do once: {}", listed(&moves))}));
-            said.push("a move".into());
-            // One done again and again until another is chosen: a dance kept up (the owner,
-            // 2026-12-17: "seems cannot play looped"). Held as a pose is, by its name.
-            let mut names: Vec<&String> = moves.iter().map(|(n, _)| n).collect();
-            let none = "none".to_string();
-            names.push(&none);
-            properties.insert(
-                "keep_doing".into(),
-                json!({"type": "string", "enum": names, "description": "One of your moves done over and over -- dancing on, say -- until you choose a pose, another, or none"}),
-            );
-            said.push("a move kept up".into());
-        }
         let body = &self.offers.body;
         // Its own poses, then those made of words for a figure with a body.
         let poses: Named = poses.into_iter().chain(self.stock().into_iter().map(|(n, w, _)| (n, w))).collect();
-        if !poses.is_empty() || !body.is_empty() {
-            let mut names: Vec<&String> = poses.iter().map(|(n, _)| n).collect();
+        // One field for all it does with its body (the owner, 2026-12-17: "you make animation and
+        // pose on different state.. make things more complex"): a move, a pose and a move kept up
+        // were three fields, its model filled all three, and the last undid the first -- asked to
+        // dance, she danced some times and not others. Each animation says itself whether it is
+        // held (a pose, a dance) or done once (a wave).
+        if !moves.is_empty() || !poses.is_empty() || !body.is_empty() {
+            let mut names: Vec<&String> = poses.iter().map(|(n, _)| n).chain(moves.iter().map(|(n, _)| n)).collect();
             let none = "none".to_string();
             names.push(&none);
-            let description = match (poses.is_empty(), body.is_empty()) {
-                (false, true) => format!("A pose to hold until you choose another, or none: {}", listed(&poses)),
-                (false, false) => format!("A pose to hold until you choose another, or none (or make your own with own_pose): {}", listed(&poses)),
-                _ => "none: no pose held (make one with own_pose)".to_string(),
-            };
-            properties.insert("pose".into(), json!({"type": "string", "enum": names, "description": description}));
-            said.push("a pose".into());
+            let mut kept: Named = poses.clone();
+            let mut once: Named = Vec::new();
+            for (n, w) in &moves {
+                if self.loops(n) { kept.push((n.clone(), w.clone())) } else { once.push((n.clone(), w.clone())) }
+            }
+            let mut description = String::from("What you do with your body, one at a time.");
+            if !kept.is_empty() {
+                description.push_str(&format!(" Kept up until you choose another, or none: {}.", listed(&kept)));
+            }
+            if !once.is_empty() {
+                description.push_str(&format!(" Done once, then you go back to what you were doing: {}.", listed(&once)));
+            }
+            if !body.is_empty() {
+                description.push_str(" Or make a pose of your own with own_pose.");
+            }
+            properties.insert("body".into(), json!({"type": "string", "enum": names, "description": description}));
+            said.push("what you do with your body".into());
         }
         if !body.is_empty() {
             // Its parts named in words, not as the object's properties: a model's call is held to
@@ -681,7 +691,7 @@ impl Pack {
             let named: Vec<&str> = poses.iter().map(|(n, _)| n.as_str()).collect();
             let mut description = format!("{OWN_POSE} Your parts: {}.", body.join(", "));
             if !named.is_empty() {
-                description.push_str(&format!(" Not for {}: choose those in pose.", named.join(", ")));
+                description.push_str(&format!(" Not for {}: choose those in body.", named.join(", ")));
             }
             properties.insert("own_pose".into(), json!({"type": "object", "description": description, "additionalProperties": {"type": "string"}}));
             said.push("a pose of your own".into());
@@ -749,6 +759,11 @@ impl Pack {
                         return Err(format!("there is no move {value}: choose one of {}{made}", moves.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")));
                     }
                 },
+                "body" => {
+                    let all: Vec<String> = poses.iter().map(|(n, _)| n.clone()).chain(self.stock().into_iter().map(|(n, _, _)| n)).chain(moves.iter().map(|(n, _)| n.clone())).collect();
+                    let made = if self.offers.body.is_empty() { "" } else { " -- or make it with make_move" };
+                    return Err(format!("you have nothing called {value}: choose one of {}, or none{made}", all.join(", ")));
+                }
                 "keep_doing" if wanted == "none" => {
                     if moves.iter().any(|(n, _)| *n == look.pose) {
                         look.pose.clear();
@@ -850,6 +865,33 @@ impl Pack {
             o.insert("pose".into(), json!(name));
         }
         let given = |o: &serde_json::Map<String, Value>, key: &str| o.get(key).and_then(Value::as_str).map(str::to_string);
+        // `body`, the one field for what it does with its body, said in the three it is done by
+        // here: a pose held, a move done once, a move kept up. It wins over any of those given
+        // beside it (a model fills every field it knows), and they are still read alone, as a
+        // pal's model taught the older three may write them.
+        if let Some(b) = given(o, "body") {
+            o.remove("body");
+            for k in ["pose", "move", "keep_doing", "own_pose"] {
+                o.remove(k);
+            }
+            let b = b.trim().to_string();
+            if b.eq_ignore_ascii_case("none") {
+                o.insert("pose".into(), json!("none"));
+            } else if let Some(p) = pose_named(&b) {
+                o.insert("pose".into(), json!(p));
+            } else if let Some(m) = move_named(&b) {
+                o.insert(if self.loops(&m) { "keep_doing" } else { "move" }.into(), json!(m));
+            } else {
+                o.insert("body".into(), json!(b));
+            }
+            return mended;
+        }
+        // A move kept up wins over a pose in the same call (the older fields): a pose of "none"
+        // or the one held, given beside "keep_doing", stopped the dance just begun.
+        if given(o, "keep_doing").is_some_and(|k| !k.trim().is_empty() && !k.eq_ignore_ascii_case("none")) {
+            o.remove("pose");
+            o.remove("own_pose");
+        }
         if let Some(m) = given(o, "move").filter(|m| move_named(m).is_none()) {
             if let (Some(p), false) = (pose_named(&m), o.contains_key("pose")) {
                 o.remove("move");
@@ -1205,8 +1247,7 @@ mod tests {
         assert_eq!(props["outfit"]["enum"], json!(["casual", "dress"]));
         assert!(props["outfit"]["description"].as_str().unwrap().contains("dress (a short black dress)"));
         // The states' animations are the room's; `wave` is a move, `hand_on_hip` a pose.
-        assert_eq!(props["move"]["enum"], json!(["wave"]));
-        assert_eq!(props["pose"]["enum"], json!(["hand_on_hip", "none"]));
+        assert_eq!(props["body"]["enum"], json!(["hand_on_hip", "wave", "none"]));
         // Blinking and the mouth are the room's.
         assert_eq!(props["face"]["enum"], json!(["smirk", "pout", "none"]));
         assert!(props.get("hair_colour").is_some());
@@ -1228,15 +1269,35 @@ mod tests {
         // The same move again is played again.
         let (room, _) = p.apply(&json!({"move": "wave"})).unwrap();
         assert_eq!(room["moves"], 2);
-        // One kept up: held by its name as a pose is, which the room loops, until let go.
+        // One field for the body: its moves and poses in it, none of the older three offered.
         let props = p.tool().unwrap()["function"]["parameters"]["properties"].clone();
-        assert!(props["keep_doing"]["enum"].as_array().unwrap().contains(&json!("wave")), "{props}");
+        assert!(props["body"]["enum"].as_array().unwrap().contains(&json!("wave")), "{props}");
+        assert!(props.get("move").is_none() && props.get("pose").is_none() && props.get("keep_doing").is_none(), "{props}");
+        // A move done once by it; kept up when its pal.json names it in `loops`; beside a pose
+        // given too (as a model fills every field), the body's wins.
+        let (room, _) = p.apply(&json!({"body": "wave"})).unwrap();
+        assert_eq!((room["move"].as_str(), room["moves"].as_u64()), (Some("wave"), Some(3)));
+        p.about.loops = vec!["Wave".into()];
+        let (room, did) = p.apply(&json!({"body": "wave", "pose": "none", "face": "smirk"})).unwrap();
+        assert_eq!(room["pose"], "wave", "{did}");
+        assert!(props["body"]["description"].as_str().unwrap().contains("Done once"), "{props}");
+        assert!(p.tool().unwrap()["function"]["parameters"]["properties"]["body"]["description"].as_str().unwrap().contains("Kept up until you choose another, or none: hand_on_hip"));
+        let (room, _) = p.apply(&json!({"body": "none"})).unwrap();
+        assert_eq!(room["pose"], "");
+        assert!(p.apply(&json!({"body": "cartwheel"})).unwrap_err().contains("nothing called cartwheel"));
+        p.about.loops.clear();
         let (room, did) = p.apply(&json!({"keep_doing": "Wave"})).unwrap();
         assert_eq!((room["pose"].as_str(), did.as_str()), (Some("wave"), "wave, over and over"));
         assert!(p.note().contains("doing wave over and over"), "{}", p.note());
         let (room, _) = p.apply(&json!({"keep_doing": "none"})).unwrap();
         assert_eq!(room["pose"], "");
         assert!(p.apply(&json!({"keep_doing": "cartwheel"})).unwrap_err().contains("wave"));
+        // Given beside a pose, as its model gives every field: the move is kept up, the pose
+        // left; a pose alone (or a move kept up of none) still takes over.
+        let (room, _) = p.apply(&json!({"face": "smirk", "keep_doing": "wave", "pose": "none"})).unwrap();
+        assert_eq!(room["pose"], "wave");
+        let (room, _) = p.apply(&json!({"keep_doing": "none", "pose": "none"})).unwrap();
+        assert_eq!(room["pose"], "");
         assert_eq!(p.note(), "[How you look now: outfit dress; hair long; your face smirk.]");
         let _ = std::fs::remove_dir_all(&p.dir);
     }
@@ -1302,7 +1363,7 @@ mod tests {
         // One made of words, by its name: held as its words; one the figure has its own of is
         // its own; and one using a part it has not (shoulders) without it.
         let tool = p.tool().unwrap();
-        let names = tool["function"]["parameters"]["properties"]["pose"]["enum"].clone();
+        let names = tool["function"]["parameters"]["properties"]["body"]["enum"].clone();
         assert!(names.as_array().unwrap().iter().any(|n| n == "hands_on_hips"), "{names}");
         assert_eq!(p.known("Hands_Behind_Back", true).as_deref(), Some("hands_behind_back"));
         // By the only name that has all its words; none when several do, or none.
@@ -1353,11 +1414,11 @@ mod tests {
         std::fs::write(p.moves_dir().join("idle.bvh"), "HIERARCHY").unwrap();
         let tool = p.tool().unwrap();
         let props = &tool["function"]["parameters"]["properties"];
-        let moves = props["move"]["description"].as_str().unwrap();
+        let moves = props["body"]["description"].as_str().unwrap();
         // Its words in pal.json, or what it is; the idle is the room's, not a move.
         assert!(moves.contains("happy_dance (a little happy dance)") && moves.contains("cartwheel (a move you were given)"), "{moves}");
-        assert!(!props["move"]["enum"].as_array().unwrap().iter().any(|n| n == "idle"));
-        assert!(props["pose"]["description"].as_str().unwrap().contains("kneel (a pose you were given)"));
+        assert!(!props["body"]["enum"].as_array().unwrap().iter().any(|n| n == "idle"));
+        assert!(moves.contains("kneel (a pose you were given)"), "{moves}");
         // Told to the room by their own files, its idle among them.
         let room = p.figure_request(true);
         assert_eq!(room["motions"]["happy_dance"], json!(p.moves_dir().join("Happy Dance.bvh")));
@@ -1382,8 +1443,8 @@ mod tests {
         // An idle made is the room's, not a move.
         p.shelf().keep("idle", &ask, &motion).unwrap();
         let tool = p.tool().unwrap();
-        let moves = tool["function"]["parameters"]["properties"]["move"]["enum"].clone();
-        assert_eq!(moves, json!(["twirl", "wave"]), "{moves}");
+        let moves = tool["function"]["parameters"]["properties"]["body"]["enum"].clone();
+        assert!(moves.as_array().unwrap().iter().any(|n| n == "twirl") && moves.as_array().unwrap().iter().any(|n| n == "wave"), "{moves}");
         let room = p.figure_request(true);
         assert_eq!(room["motions"]["twirl"], json!(twirl));
         assert!(room["motions"].get("idle").is_some());
@@ -1392,7 +1453,7 @@ mod tests {
         // A pose made is held by its name, told to the room with the moves, and let go of.
         let one_leg = p.pose_shelf().keep("one_leg", &ask, &motion).unwrap();
         let tool = p.tool().unwrap();
-        assert!(tool["function"]["parameters"]["properties"]["pose"]["enum"].as_array().unwrap().iter().any(|n| n == "one_leg"));
+        assert!(tool["function"]["parameters"]["properties"]["body"]["enum"].as_array().unwrap().iter().any(|n| n == "one_leg"));
         let (room, _) = p.apply(&json!({"pose": "one_leg"})).unwrap();
         assert_eq!(room["pose"], "one_leg");
         assert_eq!(room["motions"]["one_leg"], json!(one_leg));
