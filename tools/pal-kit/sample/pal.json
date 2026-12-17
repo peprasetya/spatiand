@@ -1,0 +1,55 @@
+{
+  "name": "Arlo",
+  "persona": "persona.md",
+  "figure": "figure.glb",
+  "size": 1.0,
+  "described": "A calm, friendly man's voice, warm and unhurried.",
+  "options": {
+    "outfit": {
+      "casual": "a casual suit jacket over a plain top, jeans and sneakers",
+      "smart": "a dark suit and brown oxford shoes",
+      "summer": "a light blue polo shirt, denim shorts and flip-flops"
+    },
+    "hair": {
+      "short": "short hair, neatly cut",
+      "swept": "short hair with a little volume on top"
+    }
+  },
+  "moves": {
+    "wave": "a wave hello or goodbye",
+    "shrug": "a shrug",
+    "laugh": "laughing",
+    "clap": "clapping",
+    "point": "pointing ahead",
+    "beckon": "beckoning someone closer",
+    "jump": "a little jump for joy",
+    "stretch": "a stretch",
+    "facepalm": "a facepalm",
+    "eye_roll": "rolling the eyes",
+    "stomp": "a stomp of the foot",
+    "spin": "a spin on the spot",
+    "dance": "a dance"
+  },
+  "poses": {
+    "hand_on_hip": "one hand on the hip",
+    "hands_on_hips": "both hands on the hips",
+    "arms_crossed": "arms crossed",
+    "shy": "standing shyly",
+    "lean_in": "leaning in to listen closely"
+  },
+  "loops": ["dance"],
+  "faces": {
+    "smile": "a smile",
+    "grin": "a broad grin",
+    "wink": "a wink",
+    "kiss": "puckered lips",
+    "angry": "an angry face",
+    "sad": "a sad face",
+    "eyebrow_raise": "one eyebrow raised"
+  },
+  "colours": {
+    "hair": "your hair",
+    "suit": "your suit jacket",
+    "shirt": "your shirt"
+  }
+}

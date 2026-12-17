@@ -1,0 +1,49 @@
+{
+  "out": "figure.glb",
+
+  "macros": {
+    "gender": 1.0, "age": 0.5, "muscle": 0.55, "weight": 0.5, "height": 0.55,
+    "proportions": 0.5, "caucasian": 0.34, "asian": 0.33, "african": 0.33
+  },
+  "skin": "young_caucasian_male",
+  "eyes": "low-poly",
+  "eyebrows": "eyebrow001",
+  "eyelashes": "eyelashes01",
+  "eye_tint": {"hue": 0.08, "saturation": 0.55, "value": 0.85},
+
+  "hair": {
+    "short": {"asset": "short02"},
+    "swept": {"asset": "short04", "volume": 0.06}
+  },
+  "hair_colour": [0.16, 0.10, 0.06],
+  "hair_alpha": {"lo": 0.2, "hi": 0.5, "flat": 0.55, "blur": 1, "solid": true},
+  "hair_swing": true,
+  "face_hair": "short",
+
+  "outfits": {
+    "casual": ["male_casualsuit02", "culturalibre_sneakers"],
+    "smart": ["male_elegantsuit01", {"asset": "mindfront_shoes_oxford_male", "tint": [0.35, 0.22, 0.14]}],
+    "summer": [
+      {"asset": "namuhekam_male_polo_shirt", "tint": [0.55, 0.75, 0.95]},
+      {"asset": "cortu_jeans_shorts", "ratio": 0.6},
+      "elvs_male_flip_flop_sandals1"
+    ]
+  },
+  "colour_names": {
+    "male_casualsuit02": "suit",
+    "male_elegantsuit01": "suit",
+    "namuhekam_male_polo_shirt": "shirt"
+  },
+  "face_outfit": "casual",
+  "stand_off": 0.004,
+
+  "makeup": {"concealer": {"strength": 0.4}},
+  "soften_mouth": {"keys": ["happy", "smile", "grin"], "factor": 0.5, "radius": 0.04},
+  "mouth_material": {"colour": [0.10, 0.03, 0.03]},
+  "keep_face": {"below": 0.03, "factor": 1.0},
+
+  "body_ratio": 0.6,
+  "texture": {"skin": 2048, "cut": 512, "other": 1024},
+  "frame_step": 2,
+  "jpeg_quality": 82
+}

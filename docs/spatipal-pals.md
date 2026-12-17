@@ -506,6 +506,9 @@ The scripts for that figure are its owner's and are not here; the steps are all 
 
 ### A doll from MakeHuman
 
+The general parts of the script that made it are the **pal builder kit**, `tools/pal-kit/` --
+settings, steps and a made-up sample pal in `docs/pal-kit.md`.
+
 [MPFB](https://static.makehumancommunity.org/mpfb.html) 2 (MakeHuman's Blender extension; 2.0.18
 in Blender 5.3 on deepmagpie), its body and its assets -- clothes, hair, brows, lashes, eyes,
 skins, made for its body, each with its own fitting and weights -- scripted with
