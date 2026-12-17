@@ -1,0 +1,105 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Thu, 17 Dec 2026 21:39:38 +0700
+Subject: [PATCH] Spatiand: an extension the list names and is not here is
+ tried again
+
+At a look that finds the list of extensions as it was, a copy still
+waiting for its files is looked at again, and one that failed to load
+or to be fetched is tried again every five minutes. Before, the list
+was acted on only when it changed, so an extension whose record came
+before its files never loaded.
+---
+ chrome/browser/spatiand/extension_sync.cc | 38 ++++++++++++++++++++++-
+ chrome/browser/spatiand/extension_sync.h  |  4 +++
+ 2 files changed, 41 insertions(+), 1 deletion(-)
+
+diff --git a/chrome/browser/spatiand/extension_sync.cc b/chrome/browser/spatiand/extension_sync.cc
+index d436e83189..6d69346859 100644
+--- a/chrome/browser/spatiand/extension_sync.cc
++++ b/chrome/browser/spatiand/extension_sync.cc
+@@ -48,6 +48,9 @@ using extensions::mojom::ManifestLocation;
+ // The synchroniser sends nothing larger, and an extension's files are not worth more than this.
+ constexpr int64_t kLargestFile = 4 << 20;
+ constexpr int64_t kLargestExtension = 64 << 20;
++// How often one the list names that is not here is tried again: a failed fetch, a copy that did
++// not load.
++constexpr base::TimeDelta kRetryEvery = base::Minutes(5);
+ 
+ bool ShouldAllowInstall(const Extension* extension, content::BrowserContext* context) {
+   return !extension->is_theme();
+@@ -303,11 +306,43 @@ void ExtensionSync::Poll() {
+ 
+ void ExtensionSync::OnRead(int changes_when_asked, Read read) {
+   reading_ = false;
+-  if (changes_when_asked == changes_ && (read.records != records_ || records_.empty())) {
++  if (changes_when_asked != changes_) {
++    return;
++  }
++  if (read.records != records_ || records_.empty()) {
+     Reconcile(std::move(read.records), read.removed, read.unreadable);
++  } else {
++    RetryMissing();
+   }
+ }
+ 
++// Finding 13 of the 2026-12-17 review: the list was looked at again only when it changed, so an
++// extension whose record came before its files, or whose fetch failed, was never installed.
++void ExtensionSync::RetryMissing() {
++  const base::TimeTicks now = base::TimeTicks::Now();
++  for (const auto& [id, record] : records_) {
++    if (registry_->GetInstalledExtension(id) || waiting_.contains(id)) {
++      continue;
++    }
++    if (const auto tried = tried_.find(id);
++        tried != tried_.end() && now - tried->second < kRetryEvery) {
++      continue;
++    }
++    // A fetch asked for that long ago and never heard of again is asked for again.
++    installing_.erase(id);
++    const std::string* from = record.FindString("from");
++    const std::string* signature = record.FindString("signature");
++    if (from && *from == "folder" && signature) {
++      tried_[id] = now;
++      Await(id, *signature, /*reload=*/false);
++    } else {
++      Install(id, record);
++    }
++  }
++  // Copies still coming: looked at again, as their files arrive without the list changing.
++  CheckWaiting();
++}
++
+ void ExtensionSync::Reconcile(Records records,
+                               const std::set<std::string>& removed,
+                               const std::set<std::string>& unreadable) {
+@@ -477,6 +512,7 @@ void ExtensionSync::OnChecked(const std::string& extension_id,
+ }
+ 
+ void ExtensionSync::Install(const std::string& extension_id, const base::DictValue& record) {
++  tried_[extension_id] = base::TimeTicks::Now();
+   const std::string* from = record.FindString("from");
+   if (from && *from == "folder") {
+     const base::FilePath path = files_dir_.Append(extension_id);
+diff --git a/chrome/browser/spatiand/extension_sync.h b/chrome/browser/spatiand/extension_sync.h
+index 113274d7f6..3a5c8fffb2 100644
+--- a/chrome/browser/spatiand/extension_sync.h
++++ b/chrome/browser/spatiand/extension_sync.h
+@@ -68,6 +68,8 @@ class ExtensionSync : public extensions::ExtensionRegistryObserver {
+                  const std::set<std::string>& unreadable);
+   void Await(const std::string& extension_id, const std::string& signature, bool reload);
+   void CheckWaiting();
++  // At a look that finds the list as it was: what it names and is not here yet is tried again.
++  void RetryMissing();
+   void OnChecked(const std::string& extension_id, const std::string& signature, bool complete);
+   void WriteLocal(const extensions::Extension* extension);
+   void Install(const std::string& extension_id, const base::DictValue& record);
+@@ -99,6 +101,8 @@ class ExtensionSync : public extensions::ExtensionRegistryObserver {
+   std::set<std::string> known_;
+   // Being installed here because the list says so.
+   std::set<std::string> installing_;
++  // When each was last asked to be installed here, so that one that failed is asked again later.
++  std::map<std::string, base::TimeTicks> tried_;
+   // Copies from another machine waiting for all of their files, to be loaded (again) then.
+   struct Waiting {
+     std::string signature;
