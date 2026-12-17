@@ -1,0 +1,120 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Thu, 17 Dec 2026 21:37:55 +0700
+Subject: [PATCH] Spatiand: a profile's lock is kept in a file of its own
+
+A profile's lock is written to lock.json beside its record ({} for no
+lock), and read from there before the record's copy, so a rename on
+another machine, which writes the whole record, no longer takes away a
+lock set meanwhile. The record keeps a copy for older builds.
+---
+ chrome/browser/spatiand/profiles_sync.cc | 68 +++++++++++++++++-------
+ 1 file changed, 49 insertions(+), 19 deletions(-)
+
+diff --git a/chrome/browser/spatiand/profiles_sync.cc b/chrome/browser/spatiand/profiles_sync.cc
+index 03c76d4a94..d937571da4 100644
+--- a/chrome/browser/spatiand/profiles_sync.cc
++++ b/chrome/browser/spatiand/profiles_sync.cc
+@@ -72,6 +72,37 @@ base::FilePath RecordFile(const std::string& id) {
+   return SharedProfileDir(id).Append("profile.json");
+ }
+ 
++// A profile's lock, in a file of its own beside its record (finding 12 of the 2026-12-17 review: a
++// rename on one machine wrote the whole record over a lock just set on another). `{}` is no lock.
++// The record keeps a copy for builds before this one; this file wins where both are.
++base::FilePath LockFile(const std::string& id) {
++  return SharedProfileDir(id).Append("lock.json");
++}
++
++// Kind, salt and hash, from a dict with all three; false where any is missing.
++bool ReadLock(const base::DictValue& lock, ProfileRecord& record) {
++  const std::string* kind = lock.FindString("kind");
++  const std::string* salt = lock.FindString("salt");
++  const std::string* hash = lock.FindString("hash");
++  if (!kind || !salt || !hash) {
++    return false;
++  }
++  record.lock_kind = *kind;
++  record.lock_salt = *salt;
++  record.lock_hash = *hash;
++  return true;
++}
++
++base::DictValue LockDict(const std::string& kind, const std::string& salt, const std::string& hash) {
++  base::DictValue lock;
++  if (!kind.empty()) {
++    lock.Set("kind", kind);
++    lock.Set("salt", salt);
++    lock.Set("hash", hash);
++  }
++  return lock;
++}
++
+ base::FilePath DirsFile() {
+   return LocalDir().Append("profile-dirs.json");
+ }
+@@ -119,15 +150,16 @@ ProfilesSync::List ReadList() {
+     record.colour = ColourOf(dict);
+     record.created = dict.FindDouble("created").value_or(0);
+     record.position = dict.FindInt("position");
+-    if (const base::DictValue* lock = dict.FindDict("lock")) {
+-      const std::string* kind = lock->FindString("kind");
+-      const std::string* salt = lock->FindString("salt");
+-      const std::string* hash = lock->FindString("hash");
+-      if (kind && salt && hash) {
+-        record.lock_kind = *kind;
+-        record.lock_salt = *salt;
+-        record.lock_hash = *hash;
++    if (std::optional<base::Value> lock = ReadJson(folder.Append("lock.json"));
++        lock && lock->is_dict()) {
++      ReadLock(lock->GetDict(), record);
++    } else if (base::PathExists(folder.Append("lock.json"))) {
++      // There, but not readable: the lock as the record has it, or none.
++      if (const base::DictValue* in_record = dict.FindDict("lock")) {
++        ReadLock(*in_record, record);
+       }
++    } else if (const base::DictValue* in_record = dict.FindDict("lock")) {
++      ReadLock(*in_record, record);
+     }
+     records.emplace(id, std::move(record));
+   }
+@@ -182,18 +214,16 @@ void UpdateLockFile(const std::string& id,
+                     const std::string& salt,
+                     const std::string& hash) {
+   std::optional<base::Value> old = ReadJson(RecordFile(id));
+-  if (!old || !old->is_dict()) {
++  if (!old || !old->is_dict() || old->GetDict().contains("removed")) {
+     return;
+   }
++  WriteJson(LockFile(id), base::Value(LockDict(kind, salt, hash)));
++  // The copy builds before the lock's own file read.
+   base::DictValue dict = std::move(*old).TakeDict();
+   if (kind.empty()) {
+     dict.Remove("lock");
+   } else {
+-    base::DictValue lock;
+-    lock.Set("kind", kind);
+-    lock.Set("salt", salt);
+-    lock.Set("hash", hash);
+-    dict.Set("lock", std::move(lock));
++    dict.Set("lock", LockDict(kind, salt, hash));
+   }
+   WriteJson(RecordFile(id), base::Value(std::move(dict)));
+ }
+@@ -215,11 +245,11 @@ void RestoreRecordFile(const std::string& id, const ProfileRecord& record) {
+     dict.Set("position", *record.position);
+   }
+   if (!record.lock_kind.empty()) {
+-    base::DictValue lock;
+-    lock.Set("kind", record.lock_kind);
+-    lock.Set("salt", record.lock_salt);
+-    lock.Set("hash", record.lock_hash);
+-    dict.Set("lock", std::move(lock));
++    dict.Set("lock", LockDict(record.lock_kind, record.lock_salt, record.lock_hash));
++  }
++  if (!base::PathExists(LockFile(id))) {
++    WriteJson(LockFile(id),
++              base::Value(LockDict(record.lock_kind, record.lock_salt, record.lock_hash)));
+   }
+   WriteJson(RecordFile(id), base::Value(std::move(dict)));
+ }
