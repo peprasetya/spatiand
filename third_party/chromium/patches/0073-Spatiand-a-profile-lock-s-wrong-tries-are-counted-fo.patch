@@ -1,0 +1,148 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Thu, 17 Dec 2026 21:36:53 +0700
+Subject: [PATCH] Spatiand: a profile lock's wrong tries are counted for the
+ lock
+
+The count of wrong tries at a profile's PIN or password is kept for the
+lock while the browser runs, not by each dialog, so closing the dialog
+no longer gives five new tries; each round of five waits twice as long
+as the last, up to an hour. A right answer starts the count again.
+---
+ .../browser/spatiand/profile_lock_dialog.cc   | 40 ++++++++++++++-----
+ 1 file changed, 31 insertions(+), 9 deletions(-)
+
+diff --git a/chrome/browser/spatiand/profile_lock_dialog.cc b/chrome/browser/spatiand/profile_lock_dialog.cc
+index 4a26163098..9c94363fbc 100644
+--- a/chrome/browser/spatiand/profile_lock_dialog.cc
++++ b/chrome/browser/spatiand/profile_lock_dialog.cc
+@@ -4,6 +4,7 @@
+ #include "chrome/browser/spatiand/profile_lock_dialog.h"
+ 
+ #include <algorithm>
++#include <map>
+ #include <memory>
+ #include <utility>
+ 
+@@ -11,6 +12,8 @@
+ #include "base/functional/callback.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
++#include "base/no_destructor.h"
++#include "base/strings/string_number_conversions.h"
+ #include "base/strings/string_util.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/task/thread_pool.h"
+@@ -41,11 +44,15 @@ namespace {
+ 
+ constexpr int kTriesBeforeWaiting = 5;
+ constexpr base::TimeDelta kWait = base::Seconds(30);
++constexpr base::TimeDelta kLongestWait = base::Hours(1);
+ 
+ const char kPin[] = "pin";
+ const char kPassword[] = "password";
+ 
+-// Wrong tries in a row, and what they have earned.
++// Wrong tries in a row, and what they have earned. Kept for each lock (by its salt) as long as the
++// browser runs, not by each dialog (finding 11 of the 2026-12-17 review: closing the dialog and
++// opening it again gave five new tries at once); each round of five waits twice as long as the
++// last, up to an hour.
+ struct Tries {
+   // Whether another may be made now.
+   bool Allowed() const { return base::Time::Now() >= wait_until; }
+@@ -53,16 +60,29 @@ struct Tries {
+   std::u16string Wrong() {
+     if (++wrong >= kTriesBeforeWaiting) {
+       wrong = 0;
+-      wait_until = base::Time::Now() + kWait;
+-      return u"Too many wrong tries: wait half a minute.";
++      const base::TimeDelta wait = std::min(kWait * (1 << std::min(rounds, 7)), kLongestWait);
++      ++rounds;
++      wait_until = base::Time::Now() + wait;
++      if (wait < base::Minutes(1)) {
++        return u"Too many wrong tries: wait half a minute.";
++      }
++      const int minutes = wait.InMinutes();
++      return u"Too many wrong tries: wait " + base::NumberToString16(minutes) +
++             (minutes == 1 ? u" minute." : u" minutes.");
+     }
+     return u"That is not it.";
+   }
+ 
+   int wrong = 0;
++  int rounds = 0;
+   base::Time wait_until;
+ };
+ 
++Tries& TriesFor(const std::string& salt) {
++  static base::NoDestructor<std::map<std::string, Tries>> all;
++  return (*all)[salt];
++}
++
+ views::Textfield* AddSecretField(views::View* contents, const std::u16string& name) {
+   auto* field = contents->AddChildView(std::make_unique<views::Textfield>());
+   field->SetTextInputType(ui::TEXT_INPUT_TYPE_PASSWORD);
+@@ -246,7 +266,7 @@ class ProfileLockDialog : public OwnWindowDialog {
+     if (checking_) {
+       return false;
+     }
+-    if (!tries_.Allowed()) {
++    if (!tries().Allowed()) {
+       Say(said_, u"Too many wrong tries: wait a moment.");
+       return false;
+     }
+@@ -261,13 +281,14 @@ class ProfileLockDialog : public OwnWindowDialog {
+   void Tried(std::string hash) {
+     checking_ = false;
+     if (hash == hash_) {
++      tries() = Tries();
+       Finish(true);
+       GetWidget()->Close();
+       return;
+     }
+     field_->SetText(std::u16string());
+     field_->RequestFocus();
+-    Say(said_, tries_.Wrong());
++    Say(said_, tries().Wrong());
+   }
+ 
+   void Finish(bool opened) {
+@@ -284,7 +305,7 @@ class ProfileLockDialog : public OwnWindowDialog {
+   raw_ptr<views::Label> said_ = nullptr;
+   raw_ptr<views::MdTextButton> finger_ = nullptr;
+   bool checking_ = false;
+-  Tries tries_;
++  Tries& tries() { return TriesFor(salt_); }
+   base::WeakPtrFactory<ProfileLockDialog> weak_factory_{this};
+ };
+ 
+@@ -407,7 +428,7 @@ class ProfileLockSettings : public OwnWindowDialog {
+       Save();
+       return false;
+     }
+-    if (!tries_.Allowed()) {
++    if (!tries().Allowed()) {
+       Say(said_, u"Too many wrong tries: wait a moment.");
+       return false;
+     }
+@@ -424,9 +445,10 @@ class ProfileLockSettings : public OwnWindowDialog {
+     if (hash != hash_) {
+       present_->SetText(std::u16string());
+       present_->RequestFocus();
+-      Say(said_, tries_.Wrong());
++      Say(said_, tries().Wrong());
+       return;
+     }
++    tries() = Tries();
+     Save();
+   }
+ 
+@@ -463,7 +485,7 @@ class ProfileLockSettings : public OwnWindowDialog {
+   raw_ptr<views::Textfield> again_ = nullptr;
+   raw_ptr<views::Label> said_ = nullptr;
+   bool working_ = false;
+-  Tries tries_;
++  Tries& tries() { return TriesFor(salt_); }
+   base::WeakPtrFactory<ProfileLockSettings> weak_factory_{this};
+ };
+ 
