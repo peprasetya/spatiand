@@ -736,6 +736,24 @@ impl Service {
                 return Err(refuse(Code::Stale, "the entry changed on another device since this change was begun"));
             }
         }
+        // The note that holds SpatiMesh's key for the logins in the shared folder: its key is not
+        // changed by an edit (the logins sealed under it would be unreadable on every machine,
+        // and nothing would say so). The rest of the note may be. Deleting it makes a new key.
+        if !id.is_empty() && vault.contains(&id) {
+            let old = Wiping(vault.read(&key, &id).map_err(failed)?);
+            if !old.0.deleted && old.0.apps.iter().any(|app| app == LOGINS_KEY_APP) {
+                if let Some(old_key) = logins_key_in(&old.0.notes) {
+                    if logins_key_in(&entry.notes) != Some(old_key)
+                        || !entry.apps.iter().any(|app| app == LOGINS_KEY_APP)
+                    {
+                        return Err(refuse(
+                            Code::BadRequest,
+                            "this note holds SpatiMesh's key for your logins: its first line is kept as it is",
+                        ));
+                    }
+                }
+            }
+        }
         if let Some(passkey) = entry.passkey.as_mut().filter(|p| p.key.is_empty()) {
             // Given out without its private key: the key is the one in the vault, if it is the
             // same passkey.

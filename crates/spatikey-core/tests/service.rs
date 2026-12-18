@@ -1358,3 +1358,32 @@ fn the_logins_key_is_made_once_and_the_oldest_is_kept() {
     put(&service, conn, &session, note("short", 0));
     assert_eq!(answer::<KeyAnswer>(ask(&service, next_conn(), Request::LoginsKey)).key, older);
 }
+
+#[test]
+fn the_logins_key_note_keeps_its_key_through_an_edit() {
+    let place = Place::new("logins-key-edit");
+    let (service, _guard, _key) = ready(&place);
+    let key = answer::<KeyAnswer>(ask(&service, next_conn(), Request::LoginsKey)).key;
+    let conn = next_conn();
+    let session = open(&service, conn);
+    let id = answer::<ListAnswer>(ask(&service, conn, Request::List { session: session.clone() }))
+        .entries
+        .into_iter()
+        .find(|e| e.apps == vec!["spatimesh-logins".to_string()])
+        .unwrap()
+        .id;
+    let mut note = get(&service, conn, &session, &id);
+    // Its key changed: refused, and the key is as it was.
+    note.notes = format!("{}\n\nmine now", b64::encode(&[7u8; 32]));
+    assert!(ask(&service, conn, Request::Put { session: session.clone(), entry: note.clone(), based_on: None }).is_err());
+    // Its app taken off: refused too.
+    let mut untied = get(&service, conn, &session, &id);
+    untied.apps.clear();
+    assert!(ask(&service, conn, Request::Put { session: session.clone(), entry: untied, based_on: None }).is_err());
+    // The words after it changed: kept.
+    let mut worded = get(&service, conn, &session, &id);
+    worded.notes = format!("{key}\n\nmy own words");
+    put(&service, conn, &session, worded);
+    assert_eq!(answer::<KeyAnswer>(ask(&service, next_conn(), Request::LoginsKey)).key, key);
+    assert!(get(&service, conn, &session, &id).notes.ends_with("my own words"));
+}
