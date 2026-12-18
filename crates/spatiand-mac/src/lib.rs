@@ -36,6 +36,8 @@ mod backend_drm {
 mod ai;
 #[path = "../../spatiand/src/assist.rs"]
 mod assist;
+#[path = "../../spatiand/src/page.rs"]
+mod page;
 #[path = "../../spatiand/src/spatikey.rs"]
 mod spatikey;
 #[path = "../../spatiand/src/avatar.rs"]
