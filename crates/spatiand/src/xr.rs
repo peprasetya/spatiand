@@ -402,6 +402,20 @@ pub fn ask_description(surface: &WlSurface) -> Option<std::sync::mpsc::Receiver<
     Some(rx)
 }
 
+/// Hand a surface one end of a stream socket to speak for its page over (`page`, since 15), and
+/// keep the other: `None` for a surface that cannot be asked -- no extension object, or a client
+/// older than 15. `wide` is the access it is told to give (`crate::page::wide`). What is spoken
+/// over it is `crate::page`'s.
+pub fn open_page(surface: &WlSurface, wide: bool) -> Option<std::os::unix::net::UnixStream> {
+    use std::os::fd::AsFd;
+    let object = with_states(surface, |states| states.data_map.get::<Object>().and_then(|o| o.0.lock().ok()?.clone()));
+    let object = object.filter(|o| o.is_alive() && o.version() >= 15)?;
+    // (`pair` makes both ends close-on-exec: neither is a program's the room starts.)
+    let (ours, theirs) = std::os::unix::net::UnixStream::pair().ok()?;
+    object.page(theirs.as_fd(), if wide { spatiand_xr_surface_v1::PageAccess::Wide } else { spatiand_xr_surface_v1::PageAccess::Narrow });
+    Some(ours)
+}
+
 /// How visible this surface should be drawn, 0..1.
 ///
 /// One line, because [`crate::attention`] keeps no per-surface state: the answer is a pure

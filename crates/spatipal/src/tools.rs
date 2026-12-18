@@ -149,6 +149,8 @@ pub fn all(small: bool, appearance: Option<&Value>) -> Vec<Value> {
             &["word"],
         ),
     ];
+    // A page of SpatiMesh's, from the inside (`crate::page`).
+    tools.extend(crate::page::tools(small));
     // A pal's own: `appearance`, and with it `make_move` for a figure with a body (`crate::moves`).
     let own = |t: &Value| if small { for_the_small(t) } else { t.clone() };
     match appearance {
@@ -197,15 +199,18 @@ pub enum HeldKind {
     Close,
     /// It types, or presses keys: Enter in a terminal, typing into a window after a read.
     Keys,
+    /// It acts in a web page or on the browser (`crate::page`): a script, a form submitted, a
+    /// page sent elsewhere, something changed in the browser. No word names it: a plain yes.
+    Page,
 }
 
-fn done(content: impl Into<String>, did: Option<String>) -> Done {
+pub(crate) fn done(content: impl Into<String>, did: Option<String>) -> Done {
     Done { content: content.into(), picture: None, did, held: None }
 }
 
 /// Held, on the window it was meant for: the window resolved now is written into the call, so
 /// that a yes acts on the window the wearer was asked about, not on whichever is looked at then.
-fn held(call: &ToolCall, what: String, window: Option<u64>, kind: HeldKind) -> Done {
+pub(crate) fn held(call: &ToolCall, what: String, window: Option<u64>, kind: HeldKind) -> Done {
     let mut call = call.clone();
     if let Some(w) = window {
         let mut args: Value = serde_json::from_str(&call.arguments).unwrap_or_else(|_| json!({}));
@@ -240,7 +245,7 @@ impl Guard {
     /// Whether a call brings back a window's own words or picture: what it reads is the window's.
     pub fn reads(name: &str) -> bool {
         // The list of windows carries every window's title, which a page sets as it likes.
-        matches!(name, "read_window" | "look_at_window" | "list_windows")
+        matches!(name, "read_window" | "look_at_window" | "list_windows") || crate::page::reads(name)
     }
 }
 
@@ -263,7 +268,7 @@ pub fn run_held(held: &Held, room: &Room) -> Done {
 /// done with stand-ins** -- arguments cut off by the answer's length were read as none, and
 /// typing typed nothing and said "typed", a click clicked the middle of the window, a scroll went
 /// a page down, and a window's number written as text acted on the window looked at instead.
-fn unreadable(why: &str) -> Done {
+pub(crate) fn unreadable(why: &str) -> Done {
     done(format!("That did not work: {why}; call it again"), None)
 }
 
@@ -551,6 +556,12 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
             }
         }
         "learn_word" => learn_word(&store::shared(), &args),
+        // A page of SpatiMesh's, from the inside.
+        name if crate::page::is_page_tool(name) => {
+            // A tab opened in a new place is no window's; the rest are about the window resolved.
+            let about = if name == "open_page" && !matches!(get("where").as_str(), Some("here" | "reload" | "back" | "forward")) { named } else { window() };
+            crate::page::run(call, room, about, &args, agreed, guard)
+        }
         other => done(format!("There is no tool {other:?}."), None),
     }
 }
@@ -634,7 +645,7 @@ fn due(in_minutes: Option<f64>, at: Option<&str>, now: u64) -> Option<u64> {
 }
 
 /// A window by the name the wearer knows it by: its application and title.
-fn window_name(room: &Room, window: Option<u64>) -> String {
+pub(crate) fn window_name(room: &Room, window: Option<u64>) -> String {
     let list = room.ask(json!({"do": "windows"}));
     let windows = list.get("windows").and_then(Value::as_array).cloned().unwrap_or_default();
     let it = match window {
@@ -665,7 +676,7 @@ pub fn clean_title(title: &str) -> String {
 
 /// Text to be typed, as the wearer is shown it while it waits for their yes: quoted, its line
 /// ends shown as \n, cut to 80 characters.
-fn shown_typed(text: &str) -> String {
+pub(crate) fn shown_typed(text: &str) -> String {
     let cut: String = text.chars().take(80).collect();
     let more = if text.chars().count() > 80 { "\u{2026}" } else { "" };
     format!("{cut:?}{more}")

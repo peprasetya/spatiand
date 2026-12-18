@@ -260,6 +260,11 @@ pub enum Event {
     /// leans its spelling towards what is said (a terminal's commands, a page's words), and the
     /// assistant reads a window this way. Not answered, the room makes do with the title.
     Describe { window: WindowId },
+    /// The room hands the window a way to speak for the page it shows, for the room's assistant
+    /// (`spatiand_xr_surface_v1.page`, since 15): take it with [`App::take_page`], or it is
+    /// closed when the next comes. Only a client that bound that version is ever told (a test's
+    /// stand-in for SpatiMesh; see `examples/page.rs`).
+    Page { window: WindowId },
     /// The room tells its assistant something (`spatiand_assist_v1.happened`), as JSON. Only the
     /// assistant hears these.
     Room { json: String },
@@ -329,6 +334,7 @@ impl Event {
             | Event::Pinch { window, .. }
             | Event::MediaKey { window, .. }
             | Event::Describe { window }
+            | Event::Page { window }
             | Event::DragEntered { window, .. }
             | Event::DragMoved { window, .. }
             | Event::DragLeft { window }
@@ -734,6 +740,13 @@ impl App {
                 log::debug!("the room stopped waiting for a description: {e}");
             }
         }
+    }
+
+    /// The way the room handed over with [`Event::Page`]: a stream socket to speak Chromium's
+    /// DevTools protocol over, each message ended by a zero byte, and whether the room said the
+    /// access is the wide one. Dropped, it is closed, which the room takes for no page.
+    pub fn take_page(&mut self, window: WindowId) -> Option<(std::os::unix::net::UnixStream, bool)> {
+        self.wire.paging.remove(&window).map(|(fd, wide)| (std::os::unix::net::UnixStream::from(fd), wide))
     }
 
     /// Pinching over the window zooms what it shows, told as [`Event::Pinch`], rather than

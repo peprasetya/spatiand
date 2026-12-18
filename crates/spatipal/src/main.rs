@@ -17,6 +17,7 @@ mod brain;
 mod ears;
 mod moves;
 mod pack;
+mod page;
 mod store;
 mod time;
 mod tools;

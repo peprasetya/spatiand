@@ -66,6 +66,12 @@ impl Asked {
         self.answer(json!({ "error": why }));
     }
 
+    /// A question as a test makes one, its answer written into `answer`.
+    #[cfg(test)]
+    pub fn for_test(what: Value, answer: OwnedFd) -> Asked {
+        Asked { what, answer }
+    }
+
     fn get(&self, key: &str) -> Option<&Value> {
         self.what.get(key)
     }
@@ -247,6 +253,7 @@ impl Dispatch<SpatiandAssistV1, Trust> for Spatiand {
             spatiand_assist_v1::Request::Destroy => {
                 if trust.0.load(Ordering::Relaxed) {
                     STOP_EARS.store(true, Ordering::Relaxed);
+                    crate::page::close_all();
                 }
             }
             _ => {}
@@ -256,6 +263,8 @@ impl Dispatch<SpatiandAssistV1, Trust> for Spatiand {
     fn destroyed(_: &mut Self, _: smithay::reexports::wayland_server::backend::ClientId, _: &SpatiandAssistV1, trust: &Trust) {
         if trust.0.load(Ordering::Relaxed) {
             STOP_EARS.store(true, Ordering::Relaxed);
+            // Its ways to pages go with it: a window's sign that it is worked with too.
+            crate::page::close_all();
         }
     }
 }
@@ -348,6 +357,8 @@ pub fn serve(
     tend_ears();
     tend_view_owed();
     tend_closing(state);
+    tend_opening(state);
+    crate::page::tend(|id| state.space.elements().any(|w| state.layout.id_of(w) == Some(id)));
     let mut events = Vec::new();
     if let Some(shell) = shell {
         events.extend(keep_running(state, shell));
@@ -592,6 +603,45 @@ pub fn serve(
                     }
                 }
             }
+            // The page a window shows, asked in Chromium's DevTools protocol (`crate::page`).
+            "page" | "page_events" | "page_close" => {
+                let window = window_of(state, &asked).and_then(|id| state.space.elements().find(|w| state.layout.id_of(w) == Some(id)).cloned().map(|w| (id, w)));
+                let Some((id, window)) = window else {
+                    asked.refuse("no such window");
+                    continue;
+                };
+                // Never its own, nor one it may not see or work: SpatiKey's, a profile's lock.
+                if is_own(&window) {
+                    asked.refuse(OWN_WINDOW);
+                    continue;
+                }
+                if secret(state, &window) {
+                    asked.refuse(NOT_WORKED);
+                    continue;
+                }
+                match what.as_str() {
+                    "page" => match window.toplevel() {
+                        Some(toplevel) => crate::page::ask(id, toplevel.wl_surface(), asked),
+                        None => asked.refuse("that window has no page the assistant can work with"),
+                    },
+                    "page_events" => crate::page::events(id, asked),
+                    _ => {
+                        let closed = crate::page::close(id);
+                        asked.answer(json!({ "done": "page_close", "window": id, "was_open": closed }));
+                    }
+                }
+            }
+            // An address of the web opened in SpatiMesh, answered once the room sees where.
+            "open_link" => {
+                let before = meshes(state);
+                let reply = crate::own::open_link_for_assistant(state, asked.str("url"), asked.get("new_window").and_then(Value::as_bool) == Some(true));
+                let reply: Value = serde_json::from_str(&reply).unwrap_or(Value::Null);
+                if reply.get("error").is_some() {
+                    asked.answer(reply);
+                } else {
+                    OPENING.lock().unwrap().push((asked, before, std::time::Instant::now()));
+                }
+            }
             "notice" => {
                 *NOTICE.lock().unwrap() = Some((asked.str("text").to_string(), std::time::Instant::now()));
                 asked.answer(json!({ "done": "notice" }));
@@ -714,6 +764,54 @@ pub fn notice_pressed() -> bool {
         tell(json!({ "notice_pressed": true }));
     }
     had
+}
+
+/// Links asked to be opened and not yet answered: the question, SpatiMesh's windows as they
+/// were (number and title), and when it was asked.
+static OPENING: Mutex<Vec<(Asked, Vec<(usize, String)>, std::time::Instant)>> = Mutex::new(Vec::new());
+
+/// How long the room looks for the window a link opened in: a SpatiMesh that is running shows
+/// it within a second; one that has to start takes longer, and is waited for longer.
+const OPEN_WAIT: std::time::Duration = std::time::Duration::from_secs(4);
+const OPEN_WAIT_STARTING: std::time::Duration = std::time::Duration::from_secs(12);
+
+/// SpatiMesh's windows, here or from a host: each one's number and its title.
+fn meshes(state: &Spatiand) -> Vec<(usize, String)> {
+    let is = |app: &str| app == crate::audio::CHROMIUM_APP_ID || app.ends_with(&format!(".{}", crate::audio::CHROMIUM_APP_ID));
+    state
+        .space
+        .elements()
+        .filter(|w| !crate::embed::is_guest_window(state, w) && is(&state.app_id_of(w).unwrap_or_default()))
+        .filter_map(|w| Some((state.layout.id_of(w)?, state.title_of(w).unwrap_or_default())))
+        .collect()
+}
+
+/// Which window a link came to, by SpatiMesh's windows `before` and `now`: a new one; else the
+/// one whose title changed (a new tab shown in it). None while neither is seen.
+fn opened_in(before: &[(usize, String)], now: &[(usize, String)]) -> Option<(usize, bool)> {
+    if let Some((id, _)) = now.iter().find(|(id, _)| !before.iter().any(|(b, _)| b == id)) {
+        return Some((*id, true));
+    }
+    now.iter().find(|(id, title)| before.iter().any(|(b, was)| b == id && was != title)).map(|(id, _)| (*id, false))
+}
+
+/// The links asked for, each answered once the room sees the window it came to, or once it
+/// has had its wait. Looked at as the room answers its questions, each frame: a deadline of
+/// each one's own, not a timer.
+fn tend_opening(state: &Spatiand) {
+    let mut opening = OPENING.lock().unwrap();
+    if opening.is_empty() {
+        return;
+    }
+    let now = meshes(state);
+    for (asked, before, at) in std::mem::take(&mut *opening) {
+        let wait = if before.is_empty() { OPEN_WAIT_STARTING } else { OPEN_WAIT };
+        match opened_in(&before, &now) {
+            Some((id, new)) => asked.answer(json!({ "ok": true, "window": id, "new_window": new })),
+            None if at.elapsed() >= wait => asked.answer(json!({ "ok": true })),
+            None => opening.push((asked, before, at)),
+        }
+    }
 }
 
 /// The closes asked for, answered once their window has gone, or once it has had
@@ -1402,7 +1500,17 @@ fn encode(image: image::RgbaImage, largest: u32) -> Result<(Vec<u8>, u32, u32), 
 
 #[cfg(test)]
 mod tests {
-    use super::{close_answer, hello, keys_of, on_show, secret_by, typing, Hello, Sight, Typed, CLOSE_WAIT};
+    use super::{close_answer, hello, keys_of, on_show, opened_in, secret_by, typing, Hello, Sight, Typed, CLOSE_WAIT};
+
+    #[test]
+    fn a_link_is_said_to_have_come_to_the_new_window_or_the_one_whose_title_changed() {
+        let t = |list: &[(usize, &str)]| list.iter().map(|(id, title)| (*id, title.to_string())).collect::<Vec<_>>();
+        assert_eq!(opened_in(&t(&[(3, "News")]), &t(&[(3, "News")])), None);
+        assert_eq!(opened_in(&t(&[(3, "News")]), &t(&[(3, "Example Domain")])), Some((3, false)));
+        assert_eq!(opened_in(&t(&[(3, "News")]), &t(&[(3, "News"), (6, "")])), Some((6, true)));
+        assert_eq!(opened_in(&[], &t(&[(2, "New Tab")])), Some((2, true)));
+        assert_eq!(opened_in(&t(&[(3, "News"), (4, "Mail")]), &t(&[(4, "Mail")])), None, "a window closed is not one opened");
+    }
     use serde_json::json;
 
     /// The first assistant keeps the room while it is connected; a second saying the key is

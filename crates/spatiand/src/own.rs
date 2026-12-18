@@ -461,6 +461,38 @@ pub fn open_link(state: &mut crate::state::Spatiand, url: &str, profile: Option<
     }
 }
 
+/// A link for SpatiMesh as the room's assistant asks for one (`spatiand_assist_v1`, `open_link`):
+/// an address of the web only -- a file of the wearer's is theirs to open, never a page's words'
+/// through the assistant -- in a new tab of the window SpatiMesh used last, or, `new_window`, in
+/// a window of its own (Chromium's own `--new-window`). What to answer it.
+pub fn open_link_for_assistant(state: &mut crate::state::Spatiand, url: &str, new_window: bool) -> String {
+    match assistant_link_entry(url, new_window) {
+        Ok(app) => {
+            log::info!("the assistant asked for a link to be opened in SpatiMesh{}", if new_window { ", in a new window" } else { "" });
+            match &mut state.own_launches {
+                Some(waiting) => waiting.push(app),
+                None => launch(&app, &state.socket_name.clone(), &[]),
+            }
+            r#"{"ok":true}"#.to_string()
+        }
+        Err(why) => serde_json::json!({ "error": why }).to_string(),
+    }
+}
+
+/// See [`open_link_for_assistant`].
+fn assistant_link_entry(url: &str, new_window: bool) -> Result<AppEntry, String> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("Only an address of the web (http or https) is opened for the assistant.".into());
+    }
+    let mut app = link_entry(url, None)?;
+    if new_window {
+        let address = format!(" \"{url}\"");
+        let start = app.exec.strip_suffix(&address).ok_or("That is not an address SpatiMesh can be given.")?;
+        app.exec = format!("{start} --new-window{address}");
+    }
+    Ok(app)
+}
+
 /// Start one, as a client of this compositor.
 pub fn launch(app: &AppEntry, wayland_display: &str, extra: &[(String, String)]) {
     let mut extra = extra.to_vec();
@@ -1065,6 +1097,13 @@ mod assistant_tests {
         }
         for profile in ["", "../Default", "Default --no-sandbox", "a b", "aa11\""] {
             assert!(link_entry("https://a.example/", Some(profile)).is_err(), "{profile:?} is no profile");
+        }
+        // For the assistant, the web only; and a window of its own where asked.
+        for url in ["file:///home/a/page.html", "chrome://settings", "javascript:alert(1)", "", "https://a.example/ --no-sandbox"] {
+            assert!(assistant_link_entry(url, false).is_err(), "{url:?} is not opened for the assistant");
+        }
+        if let Ok(app) = assistant_link_entry("https://a.example/x", true) {
+            assert!(app.exec.ends_with(" --new-window \"https://a.example/x\""), "{}", app.exec);
         }
         // A page kept as a file is an address too, written as one (a name's spaces as %20).
         if let Ok(app) = link_entry("file:///home/a/My%20page.html", None) {

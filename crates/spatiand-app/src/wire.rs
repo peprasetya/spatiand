@@ -140,6 +140,9 @@ pub(crate) struct Wire {
     /// Where each window's account of itself is to be written, while the room waits for it
     /// (`describe`, see [`crate::App::describe`]).
     pub(crate) describing: HashMap<WindowId, std::os::fd::OwnedFd>,
+    /// The room's ways to a window's page, handed over and not yet taken (`page`, since 15: see
+    /// [`crate::App::take_page`]): the socket, and whether the access is the wide one.
+    pub(crate) paging: HashMap<WindowId, (std::os::fd::OwnedFd, bool)>,
     /// The room's assistant protocol, for the one process given its key (`spatiand_assist_v1`).
     assist: Option<spatiand_assist_v1::SpatiandAssistV1>,
     /// The room's pose channel, once asked for (`spatiand_xr_pose_channel_v1`), ...
@@ -341,8 +344,11 @@ impl Wire {
         let data_device = data_devices.as_ref().map(|m| m.get_data_device(&seat, &handle, ()));
         let dmabuf = globals.bind(&handle, 3..=3, ()).ok();
         // SPATIAND_XR_MOST, for tests only: a client as old as that version of the room's protocol
-        // (tools/spatiloupe-pdf-e2e.py's SpatiMesh too old for places binds 12).
-        let most = std::env::var("SPATIAND_XR_MOST").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(13).clamp(1, 13);
+        // (tools/spatiloupe-pdf-e2e.py's SpatiMesh too old for places binds 12) -- or as new as
+        // 15, where the room hands a window a way to its page (`page`): none of Spatiand's own
+        // applications has a page to speak for, so none binds it; a test's stand-in for
+        // SpatiMesh does (examples/page.rs).
+        let most = std::env::var("SPATIAND_XR_MOST").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(13).clamp(1, 15);
         let xr: Option<spatiand_xr_v1::SpatiandXrV1> = globals.bind(&handle, 1..=most, ()).ok();
         // Only a process the room gave its assistant's key to has any business here, and it says
         // the key at once: every question before that is refused.
@@ -398,6 +404,7 @@ impl Wire {
             dragging: None,
             over: None,
             describing: HashMap::new(),
+            paging: HashMap::new(),
             assist,
             poses: None,
             pose_channel: None,
@@ -1345,6 +1352,12 @@ impl Dispatch<spatiand_xr_surface_v1::SpatiandXrSurfaceV1, WindowId> for Wire {
             }
             spatiand_xr_surface_v1::Event::HostMessage { message } => {
                 state.events.push(Event::HostMessage { window: *id, message });
+            }
+            spatiand_xr_surface_v1::Event::Page { fd, access } => {
+                // A second replaces the first, which is closed by that.
+                let wide = matches!(access, wayland_client::WEnum::Value(spatiand_xr_surface_v1::PageAccess::Wide));
+                state.paging.insert(*id, (fd, wide));
+                state.events.push(Event::Page { window: *id });
             }
             _ => {}
         }

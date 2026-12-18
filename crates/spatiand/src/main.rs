@@ -58,6 +58,7 @@ mod notifications;
 mod notices;
 mod embed;
 mod own;
+mod page;
 mod pip;
 mod pointer;
 mod motion;

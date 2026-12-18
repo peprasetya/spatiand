@@ -204,6 +204,29 @@ impl AiSettings {
         !self.hemera.trim().is_empty()
     }
 
+    /// **Whether every model these settings name is the wearer's own**: served by hemera, their
+    /// own server, so that nothing a model is given leaves their machines. Today that is all there
+    /// is -- one address, no provider and no key -- so it is true unless the file says something
+    /// of a provider this build does not know (a newer build's `providers`, `provider`, `cloud`
+    /// or `api_key`, kept as they came): then it is not, rather than guessed.
+    ///
+    /// **The rule that rests on it** (the owner, 2026-12-18): what the assistant is given beyond
+    /// what the wearer sees -- a browser's cookies and storage, its other tabs and windows,
+    /// private windows, the values of password and card fields
+    /// ([`AiSettings::assistant_wide_access`]) -- is given because its models are private. A
+    /// build that adds a provider must answer false here while any role is served by it.
+    pub fn models_are_private(&self) -> bool {
+        !["providers", "provider", "cloud", "api_key", "api_keys"].iter().any(|key| self.kept.get(*key).is_some_and(|v| !v.is_null()))
+    }
+
+    /// Whether the assistant has the wide access to a page (`spatiand_xr_surface_v1.page`): while
+    /// every model is the wearer's own, or, with a provider's, only when the wearer has turned it
+    /// on for that (`"assistant_wide_access_with_cloud": true`; no settings page writes it yet,
+    /// as there is no provider yet).
+    pub fn assistant_wide_access(&self) -> bool {
+        self.models_are_private() || self.kept.get("assistant_wide_access_with_cloud").and_then(Value::as_bool) == Some(true)
+    }
+
     /// The settings in `folder` (the shared folder), or the defaults when they cannot be read.
     ///
     /// With no `ai.json` there yet, they are made from what an older build kept (see the crate's
@@ -334,6 +357,23 @@ pub fn stamp(folder: &Path) -> Option<(SystemTime, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_assistants_wide_access_rests_on_every_model_being_the_wearers_own() {
+        let own: AiSettings = serde_json::from_str(r#"{"hemera": "http://deepmagpie:12434"}"#).unwrap();
+        assert!(own.models_are_private() && own.assistant_wide_access());
+        assert!(AiSettings::default().assistant_wide_access());
+        // A newer build's provider, which this one does not know: not private, rather than guessed.
+        for cloud in [r#"{"providers": [{"name": "x", "api_key": "k"}]}"#, r#"{"provider": "x"}"#, r#"{"api_key": "k"}"#, r#"{"cloud": {}}"#] {
+            let s: AiSettings = serde_json::from_str(cloud).unwrap();
+            assert!(!s.models_are_private() && !s.assistant_wide_access(), "{cloud}");
+        }
+        // Unless the wearer turned it on for that.
+        let on: AiSettings = serde_json::from_str(r#"{"provider": "x", "assistant_wide_access_with_cloud": true}"#).unwrap();
+        assert!(!on.models_are_private() && on.assistant_wide_access());
+        let null: AiSettings = serde_json::from_str(r#"{"provider": null}"#).unwrap();
+        assert!(null.models_are_private());
+    }
 
     fn folder(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("spatiand-ai-{name}-{}", std::process::id()));

@@ -1,0 +1,1045 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Fri, 18 Dec 2026 10:01:31 +0700
+Subject: [PATCH] Spatiand: the room's assistant speaks with a page
+
+NOT YET BUILT (2026-12-18): written against 160.0.8195.60 as carried, its
+four C++ files compiled alone against that tree's headers (-fsyntax-only),
+never linked or run. To be built with the next SpatiMesh build and tested
+in a real browser on each system (docs/ai-integrations.md in Spatiand,
+"The assistant and a page").
+
+The room hands a window a way to speak for the page it shows, with the
+room's assistant (spatiand_xr_surface_v1.page, version 15, which this
+brings the copy of the protocol and the binding up to): a stream socket
+over which the browser speaks its own DevTools protocol, as
+--remote-debugging-pipe does, for the tab on show in that window. Only
+the room can hand one over; there is no port.
+
+The limits are kept here, by the access the room names. Wide, for an
+assistant whose models are all the wearer's own (the owner, 2026-12-18):
+a trusted client's whole protocol, the browser's other tabs, cookies,
+storage and private windows included. Narrow, for one with a model that
+is not: a short list of methods, nothing of a private window, requests
+told without headers or bodies, no value of a field that may be a secret
+(as the page's account keeps them out), and no script while a field holds
+one. In both: never the browser's own pages or an extension's, never a
+file read or written over the protocol, a page or a new tab sent only to
+an http or https address. While it lasts every tab shows Chromium's bar
+for a debugger attached, as "SpatiPal"; its Cancel ends it, and the tabs
+it was working are not worked again.
+---
+ chrome/browser/BUILD.gn                       |   2 +
+ chrome/browser/spatiand/main_parts.cc         |   2 +
+ chrome/browser/spatiand/page.cc               | 653 ++++++++++++++++++
+ chrome/browser/spatiand/page.h                |  28 +
+ .../spatiand/spatiand-xr-v1.xml               | 133 +++-
+ ui/ozone/platform/wayland/host/spatiand_xr.cc |  16 +-
+ ui/ozone/platform/wayland/host/spatiand_xr.h  |   6 +-
+ ui/platform_window/platform_window.cc         |  17 +
+ ui/platform_window/platform_window.h          |  12 +
+ 9 files changed, 861 insertions(+), 8 deletions(-)
+ create mode 100644 chrome/browser/spatiand/page.cc
+ create mode 100644 chrome/browser/spatiand/page.h
+
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index f2f4597e44..e2a057a34d 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1963,6 +1963,8 @@ source_set("core") {
+       "spatiand/main_parts.h",
+       "spatiand/ocr.cc",
+       "spatiand/ocr.h",
++      "spatiand/page.cc",
++      "spatiand/page.h",
+       "spatiand/profile_lock_dialog.cc",
+       "spatiand/profile_hold.cc",
+       "spatiand/profile_hold.h",
+diff --git a/chrome/browser/spatiand/main_parts.cc b/chrome/browser/spatiand/main_parts.cc
+index 097e4c1294..d5a1c70faf 100644
+--- a/chrome/browser/spatiand/main_parts.cc
++++ b/chrome/browser/spatiand/main_parts.cc
+@@ -4,6 +4,7 @@
+ #include "chrome/browser/spatiand/main_parts.h"
+ 
+ #include "chrome/browser/spatiand/describe.h"
++#include "chrome/browser/spatiand/page.h"
+ #include "chrome/browser/spatiand/place.h"
+ #include "chrome/browser/spatiand/profile_hold.h"
+ #include "chrome/browser/spatiand/profiles_sync.h"
+@@ -15,6 +16,7 @@ void MainParts::PreProfileInit() {
+   ProfilesSync::Start();
+   ProfileHold::Start();
+   StartDescribe();
++  StartPage();
+   StartPlaces();
+   ShowSpatiKeyProblems();
+ }
+diff --git a/chrome/browser/spatiand/page.cc b/chrome/browser/spatiand/page.cc
+new file mode 100644
+index 0000000000..8cab117bad
+--- /dev/null
++++ b/chrome/browser/spatiand/page.cc
+@@ -0,0 +1,653 @@
++// Copyright 2026 Spatiand. Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/spatiand/page.h"
++
++#include <sys/socket.h>
++#include <unistd.h>
++
++#include <map>
++#include <memory>
++#include <optional>
++#include <string>
++#include <string_view>
++#include <utility>
++#include <vector>
++
++#include "base/callback_list.h"
++#include "base/containers/span.h"
++#include "base/files/file_util.h"
++#include "base/files/scoped_file.h"
++#include "base/functional/bind.h"
++#include "base/json/json_reader.h"
++#include "base/json/json_writer.h"
++#include "base/memory/ref_counted.h"
++#include "base/memory/scoped_refptr.h"
++#include "base/memory/weak_ptr.h"
++#include "base/no_destructor.h"
++#include "base/posix/eintr_wrapper.h"
++#include "base/strings/string_util.h"
++#include "base/strings/string_view_util.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/supports_user_data.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/task/task_traits.h"
++#include "base/task/thread_pool.h"
++#include "base/values.h"
++#include "chrome/browser/extensions/api/debugger/extension_dev_tools_infobar_delegate.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/common/chrome_isolated_world_ids.h"
++#include "content/public/browser/browser_context.h"
++#include "content/public/browser/devtools_agent_host.h"
++#include "content/public/browser/devtools_agent_host_client.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/browser/web_contents_observer.h"
++#include "ui/aura/window.h"
++#include "ui/aura/window_tree_host.h"
++#include "ui/platform_window/platform_window.h"
++#include "url/gurl.h"
++
++namespace spatiand {
++
++namespace {
++
++// The longest message taken from the room: its questions are one Wayland message each, a few
++// kilobytes. One longer ends the way.
++constexpr size_t kLongestAsked = 1024 * 1024;
++
++// spatiand_xr_surface_v1.page_access.
++constexpr uint32_t kWide = 1;
++
++// **What is answered with the narrow access**, the same list the room keeps
++// (crates/spatiand/src/page.rs, `allowed`; the protocol's description of `page` has it in words):
++// changed together.
++constexpr std::string_view kNarrow[] = {
++    "Accessibility.getFullAXTree",
++    "Accessibility.getPartialAXTree",
++    "Accessibility.queryAXTree",
++    "DOM.enable",
++    "DOM.disable",
++    "DOM.getDocument",
++    "DOM.querySelector",
++    "DOM.querySelectorAll",
++    "DOM.describeNode",
++    "DOM.getOuterHTML",
++    "DOM.getAttributes",
++    "DOM.resolveNode",
++    "DOM.requestNode",
++    "DOM.getBoxModel",
++    "DOM.performSearch",
++    "DOM.getSearchResults",
++    "DOM.discardSearchResults",
++    "DOM.focus",
++    "DOM.scrollIntoViewIfNeeded",
++    "Runtime.enable",
++    "Runtime.disable",
++    "Runtime.evaluate",
++    "Runtime.callFunctionOn",
++    "Runtime.getProperties",
++    "Runtime.releaseObject",
++    "Runtime.releaseObjectGroup",
++    "Log.enable",
++    "Log.disable",
++    "Log.clear",
++    "Network.enable",
++    "Network.disable",
++    "Input.insertText",
++    "Input.dispatchKeyEvent",
++    "Input.dispatchMouseEvent",
++    "Page.enable",
++    "Page.disable",
++    "Page.navigate",
++    "Page.reload",
++    "Page.getNavigationHistory",
++    "Page.navigateToHistoryEntry",
++};
++
++bool AnsweredNarrow(std::string_view method) {
++  for (std::string_view allowed : kNarrow) {
++    if (method == allowed) {
++      return true;
++    }
++  }
++  return false;
++}
++
++// What runs a script of the asker's in the page: refused, narrow, while a field holds a secret.
++bool RunsScript(std::string_view method) {
++  return method == "Runtime.evaluate" || method == "Runtime.callFunctionOn" ||
++         method == "Runtime.getProperties";
++}
++
++// The values the page's fields hold that may be secrets, as a JSON array of strings: read in a
++// world of the browser's own, by describe.cc's own test of a field (a password, one shown for the
++// moment as text, a one-time code, a card's number, date or code), in every frame of the same
++// origin and every open shadow tree.
++constexpr char kSecretValues[] =
++    "(function(){function secret(e){if(e.tagName!=='INPUT')return false;"
++    "if(e.type==='password')return true;"
++    "if(/password|one-time-code|cc-/i.test(e.autocomplete||''))return true;"
++    "var r=/pass(word|wd)?|pwd|otp|cvc|cvv|csc|card.?num|cc.?num|(^|[^a-z])pin$/i;"
++    "if(r.test(e.name||'')||r.test(e.id||''))return true;"
++    "try{var t=e.ownerDocument.defaultView.getComputedStyle(e).webkitTextSecurity;if(t&&t!=='none')return true}catch(x){}"
++    "return false}"
++    "var out=[];function go(d){var a=d.querySelectorAll('*');for(var i=0;i<a.length;i++){var e=a[i];"
++    "if(e.tagName==='INPUT'){if(e.value&&secret(e))out.push(e.value)}"
++    "else if(e.tagName==='IFRAME'||e.tagName==='FRAME'){try{if(e.contentDocument)go(e.contentDocument)}catch(x){}}"
++    "if(e.shadowRoot)go(e.shadowRoot)}}"
++    "go(document);return JSON.stringify(out)})()";
++
++// A secret no shorter than this is taken out of a longer text it is found in; a shorter one (a
++// card's three-digit code) only where it is the whole of a value, as it would be found in any text.
++constexpr size_t kFoundWithin = 6;
++
++// `value` with every secret taken out of its strings, all the way down.
++void Scrub(base::Value& value, const std::vector<std::string>& secrets) {
++  if (value.is_string()) {
++    std::string text = value.GetString();
++    bool changed = false;
++    for (const std::string& secret : secrets) {
++      if (secret.empty()) {
++        continue;
++      }
++      if (text == secret) {
++        text.clear();
++        changed = true;
++      } else if (secret.size() >= kFoundWithin && text.find(secret) != std::string::npos) {
++        base::ReplaceSubstringsAfterOffset(&text, 0, secret, std::string_view());
++        changed = true;
++      }
++    }
++    if (changed) {
++      value = base::Value(std::move(text));
++    }
++  } else if (value.is_dict()) {
++    for (auto pair : value.GetDict()) {
++      Scrub(pair.second, secrets);
++    }
++  } else if (value.is_list()) {
++    for (base::Value& item : value.GetList()) {
++      Scrub(item, secrets);
++    }
++  }
++}
++
++// A request's or an answer's event, narrow: cut down to what says which request it was and how it
++// went -- no headers, no cookies, no bodies. Nothing for an event that is not passed on.
++std::optional<base::DictValue> ReducedNetworkEvent(const std::string& method,
++                                                   const base::DictValue* params) {
++  if (!params) {
++    return std::nullopt;
++  }
++  base::DictValue out;
++  auto copy = [&out](const base::DictValue* from, std::string_view key) {
++    if (const base::Value* value = from ? from->Find(key) : nullptr) {
++      if (value->is_string() || value->is_int() || value->is_double() || value->is_bool()) {
++        out.Set(key, value->Clone());
++      }
++    }
++  };
++  copy(params, "requestId");
++  copy(params, "type");
++  if (method == "Network.requestWillBeSent") {
++    base::DictValue request;
++    if (const base::DictValue* from = params->FindDict("request")) {
++      for (std::string_view key : {"url", "method"}) {
++        if (const std::string* text = from->FindString(key)) {
++          request.Set(key, *text);
++        }
++      }
++    }
++    out.Set("request", std::move(request));
++  } else if (method == "Network.responseReceived") {
++    base::DictValue response;
++    if (const base::DictValue* from = params->FindDict("response")) {
++      for (std::string_view key : {"url", "statusText", "mimeType"}) {
++        if (const std::string* text = from->FindString(key)) {
++          response.Set(key, *text);
++        }
++      }
++      if (std::optional<int> status = from->FindInt("status")) {
++        response.Set("status", *status);
++      }
++    }
++    out.Set("response", std::move(response));
++  } else if (method == "Network.loadingFailed") {
++    copy(params, "errorText");
++    copy(params, "canceled");
++    copy(params, "blockedReason");
++  } else if (method != "Network.loadingFinished") {
++    return std::nullopt;
++  }
++  return out;
++}
++
++// An address a page may be sent to, or attached at.
++bool IsWeb(const GURL& url) {
++  return url.is_valid() && url.SchemeIsHTTPOrHTTPS();
++}
++
++bool MayBeSpokenFor(const GURL& url) {
++  return url.is_empty() || url.IsAboutBlank() || IsWeb(url) || url.SchemeIsFile();
++}
++
++// The room's end of the way, shared with the threads that read and write it: closed when the last
++// of them lets go, shut down (which ends the reading) when the browser is done with it.
++class Socket : public base::RefCountedThreadSafe<Socket> {
++ public:
++  explicit Socket(base::ScopedFD fd) : fd_(std::move(fd)) {}
++
++  int get() const { return fd_.get(); }
++  void ShutDown() { shutdown(fd_.get(), SHUT_RDWR); }
++
++ private:
++  friend class base::RefCountedThreadSafe<Socket>;
++  ~Socket() = default;
++
++  base::ScopedFD fd_;
++};
++
++void WriteMessage(scoped_refptr<Socket> socket, std::string message) {
++  message.push_back('\0');
++  base::WriteFileDescriptor(socket->get(), message);
++}
++
++void WriteLastAndShutDown(scoped_refptr<Socket> socket, std::string message) {
++  WriteMessage(socket, std::move(message));
++  socket->ShutDown();
++}
++
++std::string Ending(std::string_view method, std::string_view reason) {
++  base::DictValue params;
++  params.Set("reason", reason);
++  base::DictValue said;
++  said.Set("method", method);
++  said.Set("params", std::move(params));
++  return base::WriteJson(said).value_or("{}");
++}
++
++// A way refused before it began: said, and closed.
++void Refuse(base::ScopedFD fd, std::string_view reason) {
++  base::ThreadPool::PostTask(
++      FROM_HERE, {base::MayBlock(), base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
++      base::BindOnce(&WriteLastAndShutDown, base::MakeRefCounted<Socket>(std::move(fd)),
++                     Ending("Spatiand.refused", reason)));
++}
++
++// The tab on show in the window whose surface this is (as describe.cc finds it).
++content::WebContents* PageShownIn(uint32_t surface_id) {
++  content::WebContents* found = nullptr;
++  ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
++      [surface_id, &found](BrowserWindowInterface* browser) {
++        TabStripModel* tabs = browser->GetTabStripModel();
++        content::WebContents* contents = tabs ? tabs->GetActiveWebContents() : nullptr;
++        gfx::NativeWindow window = contents ? contents->GetTopLevelNativeWindow() : nullptr;
++        if (window && window->GetHost() &&
++            window->GetHost()->GetSpatiandSurfaceId() == surface_id) {
++          found = contents;
++          return false;
++        }
++        return true;
++      });
++  return found;
++}
++
++// On a tab the wearer told to stop being worked (the bar's Cancel): refused until it closes.
++const void* const kStoppedKey = &kStoppedKey;
++
++class PageBridge;
++
++std::map<uint32_t, std::unique_ptr<PageBridge>>& Bridges() {
++  static base::NoDestructor<std::map<uint32_t, std::unique_ptr<PageBridge>>> bridges;
++  return *bridges;
++}
++
++// The bar's own life: held while any way is open.
++base::CallbackListSubscription& Sign() {
++  static base::NoDestructor<base::CallbackListSubscription> sign;
++  return *sign;
++}
++
++void StopAll();
++
++// One window's page, spoken for.
++class PageBridge : public content::DevToolsAgentHostClient, public content::WebContentsObserver {
++ public:
++  PageBridge(uint32_t surface_id, content::WebContents* contents, base::ScopedFD fd, bool wide)
++      : content::WebContentsObserver(contents),
++        surface_id_(surface_id),
++        wide_(wide),
++        socket_(base::MakeRefCounted<Socket>(std::move(fd))),
++        writer_(base::ThreadPool::CreateSequencedTaskRunner(
++            {base::MayBlock(), base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN})) {}
++
++  PageBridge(const PageBridge&) = delete;
++  PageBridge& operator=(const PageBridge&) = delete;
++
++  ~PageBridge() override {
++    if (host_) {
++      host_->DetachClient(this);
++    }
++    // (Ended with a last word to the room, the way is shut down once that is written.)
++    if (!ended_) {
++      socket_->ShutDown();
++    }
++  }
++
++  // False where the browser would not have it attached.
++  bool Begin() {
++    host_ = content::DevToolsAgentHost::GetOrCreateFor(web_contents());
++    if (!host_ || !host_->AttachClient(this)) {
++      host_ = nullptr;
++      return false;
++    }
++    // Read on a thread of its own, which waits in `read` until the room asks or closes.
++    base::ThreadPool::PostTask(
++        FROM_HERE, {base::MayBlock(), base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
++        base::BindOnce(&PageBridge::Read, socket_, base::SequencedTaskRunner::GetCurrentDefault(),
++                       weak_.GetWeakPtr()));
++    return true;
++  }
++
++  // Ended by this browser, with why: said to the room, and the way closed.
++  void End(std::string_view reason) {
++    if (ended_) {
++      return;
++    }
++    ended_ = true;
++    writer_->PostTask(FROM_HERE, base::BindOnce(&WriteLastAndShutDown, socket_,
++                                                Ending("Spatiand.detached", reason)));
++    Remove();
++  }
++
++  void MarkStopped() {
++    if (web_contents()) {
++      web_contents()->SetUserData(kStoppedKey, std::make_unique<base::SupportsUserData::Data>());
++    }
++  }
++
++  // content::DevToolsAgentHostClient:
++  void DispatchProtocolMessage(content::DevToolsAgentHost* agent_host,
++                               base::span<const uint8_t> message) override {
++    std::string json(base::as_string_view(message));
++    if (wide_) {
++      Write(std::move(json));
++      return;
++    }
++    // Narrow: read, cut down and scrubbed before it is passed on.
++    std::optional<base::DictValue> said = base::JSONReader::ReadDict(
++        json, base::JSON_PARSE_RFC | base::JSON_REPLACE_INVALID_CHARACTERS);
++    if (!said || said->contains("sessionId")) {
++      return;
++    }
++    if (const std::string* method = said->FindString("method")) {
++      if (base::StartsWith(*method, "Network.")) {
++        std::optional<base::DictValue> reduced =
++            ReducedNetworkEvent(*method, said->FindDict("params"));
++        if (!reduced) {
++          return;
++        }
++        said->Set("params", std::move(*reduced));
++      }
++    }
++    base::Value all(std::move(*said));
++    Scrub(all, secrets_);
++    Write(base::WriteJson(all).value_or("{}"));
++  }
++
++  void AgentHostClosed(content::DevToolsAgentHost* agent_host) override {
++    // The tab closed, or went where this client may not follow (MayAttachToURL).
++    host_ = nullptr;
++    End("the page closed, or became one the assistant is not given");
++  }
++
++  bool MayAttachToURL(const GURL& url, bool is_webui) override {
++    return !is_webui && MayBeSpokenFor(url);
++  }
++
++  bool IsTrusted() override { return wide_; }
++  bool MayReadLocalFiles() override { return false; }
++  bool MayWriteLocalFiles() override { return false; }
++
++  // content::WebContentsObserver:
++  void WebContentsDestroyed() override {
++    host_ = nullptr;
++    End("the tab closed");
++  }
++
++ private:
++  // On the reading thread.
++  static void Read(scoped_refptr<Socket> socket,
++                   scoped_refptr<base::SequencedTaskRunner> browser,
++                   base::WeakPtr<PageBridge> bridge) {
++    std::string pending;
++    char buffer[16 * 1024];
++    while (true) {
++      const ssize_t n = HANDLE_EINTR(read(socket->get(), buffer, sizeof(buffer)));
++      if (n <= 0) {
++        break;
++      }
++      pending.append(buffer, static_cast<size_t>(n));
++      size_t end;
++      while ((end = pending.find('\0')) != std::string::npos) {
++        browser->PostTask(FROM_HERE, base::BindOnce(&PageBridge::Asked, bridge,
++                                                    pending.substr(0, end)));
++        pending.erase(0, end + 1);
++      }
++      if (pending.size() > kLongestAsked) {
++        break;
++      }
++    }
++    browser->PostTask(FROM_HERE, base::BindOnce(&PageBridge::Closed, bridge));
++  }
++
++  // The room closed its end: its assistant is done, or has not asked for a while.
++  void Closed() {
++    if (!ended_) {
++      ended_ = true;
++      Remove();
++    }
++  }
++
++  void Write(std::string json) {
++    writer_->PostTask(FROM_HERE, base::BindOnce(&WriteMessage, socket_, std::move(json)));
++  }
++
++  void Error(const base::Value* id, std::string_view why) {
++    base::DictValue error;
++    error.Set("code", -32000);
++    error.Set("message", why);
++    base::DictValue said;
++    if (id) {
++      said.Set("id", id->Clone());
++    }
++    said.Set("error", std::move(error));
++    Write(base::WriteJson(said).value_or("{}"));
++  }
++
++  void Forward(const std::string& json) {
++    if (host_ && !ended_) {
++      host_->DispatchProtocolMessage(this, base::as_byte_span(json));
++    }
++  }
++
++  // One question from the room.
++  void Asked(std::string json) {
++    if (ended_ || !host_) {
++      return;
++    }
++    std::optional<base::DictValue> asked = base::JSONReader::ReadDict(json, base::JSON_PARSE_RFC);
++    if (!asked) {
++      return;
++    }
++    const base::Value* id = asked->Find("id");
++    const std::string* method = asked->FindString("method");
++    if (!method) {
++      Error(id, "a question names a method");
++      return;
++    }
++    // In either access, a page is sent only to the web, and a tab is opened only there (or
++    // empty): never at a file, which attaching to it would then read.
++    if (*method == "Page.navigate" || *method == "Target.createTarget") {
++      const base::DictValue* params = asked->FindDict("params");
++      const std::string* url = params ? params->FindString("url") : nullptr;
++      const bool empty_tab =
++          *method == "Target.createTarget" && (!url || url->empty() || *url == "about:blank");
++      if (!empty_tab && (!url || !IsWeb(GURL(*url)))) {
++        Error(id, "a page is sent only to an address of the web (http or https)");
++        return;
++      }
++    }
++    if (wide_) {
++      Forward(json);
++      return;
++    }
++    // Narrow: only the tab on show in the window, only the list, and no session of another target.
++    if (PageShownIn(surface_id_) != web_contents()) {
++      End("another tab is shown in the window");
++      return;
++    }
++    if (asked->contains("sessionId") || !AnsweredNarrow(*method)) {
++      Error(id, *method + " is not answered for the assistant while a model that is not the "
++                          "wearer's own is in use");
++      return;
++    }
++    if (RunsScript(*method)) {
++      if (base::DictValue* params = asked->FindDict("params")) {
++        params->Remove("includeCommandLineAPI");
++        params->Remove("userGesture");
++      }
++    }
++    // What the page's fields hold that may be a secret, read anew for each question: its answer
++    // and what the page says meanwhile are passed on without them, and no script is run while
++    // there is one.
++    content::RenderFrameHost* frame = web_contents()->GetPrimaryMainFrame();
++    if (!frame || !frame->IsRenderFrameLive()) {
++      Error(id, "the page is not there to ask");
++      return;
++    }
++    frame->ExecuteJavaScriptInIsolatedWorld(
++        base::UTF8ToUTF16(std::string_view(kSecretValues)),
++        base::BindOnce(&PageBridge::AskedWithSecrets, weak_.GetWeakPtr(), std::move(*asked)),
++        ISOLATED_WORLD_ID_CHROME_INTERNAL);
++  }
++
++  void AskedWithSecrets(base::DictValue asked, base::Value found) {
++    if (ended_ || !host_) {
++      return;
++    }
++    const base::Value* id = asked.Find("id");
++    const std::string* method = asked.FindString("method");
++    // Not read (the page went meanwhile, or would not say): nothing is passed on unscrubbed that
++    // could have been, so the question is refused rather than answered blind.
++    std::optional<base::ListValue> values;
++    if (found.is_string()) {
++      values = base::JSONReader::ReadList(found.GetString(), base::JSON_PARSE_RFC |
++                                                                 base::JSON_REPLACE_INVALID_CHARACTERS);
++    }
++    if (!values || !method) {
++      Error(id, "the page could not be asked what its fields hold, so it is not asked this");
++      return;
++    }
++    secrets_.clear();
++    for (const base::Value& value : *values) {
++      if (value.is_string() && !value.GetString().empty()) {
++        secrets_.push_back(value.GetString());
++      }
++    }
++    if (!secrets_.empty() && RunsScript(*method)) {
++      Error(id, "a field of this page holds a password, a code or a card's number: no script is "
++                "run in it for the assistant while a model that is not the wearer's own is in use");
++      return;
++    }
++    Forward(base::WriteJson(asked).value_or("{}"));
++  }
++
++  // Out of the list, and deleted after this turn of the loop (it may be in a call of its own).
++  void Remove() {
++    auto it = Bridges().find(surface_id_);
++    if (it != Bridges().end() && it->second.get() == this) {
++      base::SequencedTaskRunner::GetCurrentDefault()->DeleteSoon(FROM_HERE, std::move(it->second));
++      Bridges().erase(it);
++    }
++    if (Bridges().empty()) {
++      // The last one: the bar goes, a few seconds on.
++      Sign() = base::CallbackListSubscription();
++    }
++  }
++
++  const uint32_t surface_id_;
++  const bool wide_;
++  bool ended_ = false;
++  scoped_refptr<Socket> socket_;
++  scoped_refptr<base::SequencedTaskRunner> writer_;
++  scoped_refptr<content::DevToolsAgentHost> host_;
++  // The secret values the page's fields held when it was last asked (narrow).
++  std::vector<std::string> secrets_;
++  base::WeakPtrFactory<PageBridge> weak_{this};
++};
++
++// The bar's Cancel: every tab being worked is let go of, and not taken up again.
++void StopAll() {
++  std::vector<PageBridge*> all;
++  for (auto& [surface, bridge] : Bridges()) {
++    all.push_back(bridge.get());
++  }
++  for (PageBridge* bridge : all) {
++    bridge->MarkStopped();
++    bridge->End("the wearer stopped it in the browser: that tab is not worked again");
++  }
++}
++
++void Page(uint32_t surface_id, base::ScopedFD fd, uint32_t access) {
++  const bool wide = access == kWide;
++  // A second for a window replaces the first.
++  auto old = Bridges().find(surface_id);
++  if (old != Bridges().end()) {
++    old->second->End("the room asked for the page again");
++  }
++  content::WebContents* contents = surface_id ? PageShownIn(surface_id) : nullptr;
++  if (!contents || !contents->GetPrimaryMainFrame()) {
++    // A dialog of the browser's own, a profile's lock.
++    Refuse(std::move(fd), "that window shows no page");
++    return;
++  }
++  if (!MayBeSpokenFor(contents->GetLastCommittedURL())) {
++    Refuse(std::move(fd),
++           "that is one of the browser's own pages or an extension's: the assistant is not given it");
++    return;
++  }
++  if (!wide && contents->GetBrowserContext()->IsOffTheRecord()) {
++    Refuse(std::move(fd), "that is a private window: the assistant is not given its page while a "
++                          "model that is not the wearer's own is in use");
++    return;
++  }
++  if (contents->GetUserData(kStoppedKey)) {
++    Refuse(std::move(fd), "the wearer stopped the assistant on that tab: it is not worked again");
++    return;
++  }
++  // The fd is the bridge's from here: a refusal below is said through it.
++  auto bridge = std::make_unique<PageBridge>(surface_id, contents, std::move(fd), wide);
++  PageBridge* made = bridge.get();
++  Bridges()[surface_id] = std::move(bridge);
++  if (!made->Begin()) {
++    made->End("the browser would not have that page attached");
++    return;
++  }
++  // The sign, on every tab, with its Cancel: Chromium's own for a debugger attached.
++  if (!Sign()) {
++    Sign() = extensions::ExtensionDevToolsInfoBarDelegate::Create(
++        "spatiand-assistant", "SpatiPal", base::BindOnce(&StopAll));
++  }
++}
++
++}  // namespace
++
++void StartPage() {
++  ui::SetSpatiandPage(base::BindRepeating(&Page));
++}
++
++}  // namespace spatiand
+diff --git a/chrome/browser/spatiand/page.h b/chrome/browser/spatiand/page.h
+new file mode 100644
+index 0000000000..cdb0499c30
+--- /dev/null
++++ b/chrome/browser/spatiand/page.h
+@@ -0,0 +1,28 @@
++// Copyright 2026 Spatiand. Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_SPATIAND_PAGE_H_
++#define CHROME_BROWSER_SPATIAND_PAGE_H_
++
++namespace spatiand {
++
++// The room handing a window a way to speak for the page it shows, with the room's assistant
++// (spatiand_xr_surface_v1.page, since 15; docs/ai-integrations.md in Spatiand, "The assistant and a
++// page"): a stream socket over which this browser speaks Chromium's own DevTools protocol, as its
++// --remote-debugging-pipe does (JSON, each message ended by a zero byte), for the tab on show in
++// that window. Only the room can hand one over; there is no port and nothing another program can
++// open.
++//
++// The limits are kept here, by the access the room names. Wide, for an assistant whose models are
++// all the wearer's own: the whole protocol as a trusted client's, the browser's other tabs, its
++// cookies and storage and its private windows included. Narrow, for one with a model that is not:
++// a short list of methods, nothing of a private window, no value of a field that may be a secret,
++// and no script while a field of the page holds one. In both: never the browser's own pages, never
++// a file read or written over the protocol, a page sent only to an http or https address, and a
++// bar on every tab while it lasts ("SpatiPal" started debugging this browser), whose Cancel ends
++// it for the tabs it was working. Called once, before any window opens.
++void StartPage();
++
++}  // namespace spatiand
++
++#endif  // CHROME_BROWSER_SPATIAND_PAGE_H_
+diff --git a/third_party/wayland-protocols/spatiand/spatiand-xr-v1.xml b/third_party/wayland-protocols/spatiand/spatiand-xr-v1.xml
+index fca8a6ce00..d6234340b8 100644
+--- a/third_party/wayland-protocols/spatiand/spatiand-xr-v1.xml
++++ b/third_party/wayland-protocols/spatiand/spatiand-xr-v1.xml
+@@ -52,7 +52,7 @@
+     The per-frame values are not on the wire at all -- see the pose channel.
+   </description>
+ 
+-  <interface name="spatiand_xr_v1" version="14">
++  <interface name="spatiand_xr_v1" version="15">
+     <description summary="stereoscopic and head-tracked surfaces">
+       The factory. Binding it says nothing and changes nothing.
+     </description>
+@@ -191,7 +191,7 @@
+     </enum>
+   </interface>
+ 
+-  <interface name="spatiand_xr_surface_v1" version="14">
++  <interface name="spatiand_xr_surface_v1" version="15">
+     <description summary="how a surface is drawn for two eyes">
+       All state here is double-buffered: it takes effect on the next
+       wl_surface.commit, like everything else about a surface. Changing layout
+@@ -701,9 +701,110 @@
+       </description>
+       <arg name="region" type="object" interface="wl_region" allow-null="true"/>
+     </request>
++
++    <event name="page" since="15">
++      <description summary="speak for the page this surface shows, with the room's assistant">
++        The room hands this surface's window one end of a stream socket, over
++        which the window speaks for the page it shows -- a browser's window for
++        the tab on show in it, and for nothing else: no other tab, window or
++        profile, and nothing of the browser itself. It is how the room's
++        assistant reads a page's structure and its console, fills in a form,
++        runs a script or goes to another address when the wearer asks it to
++        (spatiand_assist_v1, "page"); the picture of the window, the pointer and
++        the keyboard on it are the room's own and do not come this way.
++
++        Only the room asks: this is an event, and no client has a request by
++        which to reach another's page. The room hands the other end to no one;
++        it carries its assistant's questions over it and the answers back.
++
++        What is spoken is Chromium's DevTools protocol, as its
++        --remote-debugging-pipe speaks it: JSON messages, each ended by one
++        zero byte, in both directions. From the room `{"id": n, "method":
++        "Domain.name", "params": {...}}`; from the window the answer `{"id": n,
++        "result": {...}}` or `{"id": n, "error": {"message": "..."}}`, and
++        events `{"method": "Domain.name", "params": {...}}` as they happen.
++        There are no sessions and no targets: the page is the only one.
++
++        THE WINDOW KEEPS THE LIMITS, not the asker, and `access` says which:
++
++        WIDE (1) is for an assistant whose every model is the wearer's own --
++        served by their own server, nothing of what it reads leaving their
++        machines (the owner, 2026-12-18: such an assistant may have the
++        cookies, the storage, the browser's own control and private windows;
++        it sees the room and starts its applications already). The window
++        speaks the whole protocol as a trusted DevTools client's is spoken, for
++        its page and, through Target.* (attachToTarget with `flatten`, whose
++        `sessionId` then goes with each message both ways), for the browser's
++        other tabs and windows and the browser itself: cookies and storage
++        read and written, tabs listed, opened, closed and brought forward, a
++        private (Incognito) window's page like any other, a field's value
++        whatever the field. What is still never given, in either access: a
++        local file read or written over the protocol (IO.*,
++        DOM.setFileInputFiles, a download's folder), the browser's own pages
++        (settings, the password pages, extensions' pages, a profile's lock),
++        and a page sent (Page.navigate) anywhere but to an http or https
++        address.
++
++        NARROW (0) is for an assistant any of whose models is someone else's
++        (a provider's, in a cloud): the room gives it unless the wearer has
++        said otherwise for that provider. The window then answers a short list
++        of methods and refuses every other with an error:
++
++        - reading: Accessibility.getFullAXTree, getPartialAXTree, queryAXTree;
++          DOM.enable, disable, getDocument, querySelector, querySelectorAll,
++          describeNode, getOuterHTML, getAttributes, resolveNode, requestNode,
++          getBoxModel, performSearch, getSearchResults, discardSearchResults;
++        - the console: Runtime.enable, disable; Log.enable, disable, clear;
++        - requests and their failures: Network.enable, disable -- of whose
++          events only requestWillBeSent, responseReceived, loadingFinished and
++          loadingFailed are passed on, cut down to the request's id, address,
++          method, kind, status and error: no headers, no cookies, no bodies;
++        - acting: Runtime.evaluate, callFunctionOn, getProperties,
++          releaseObject, releaseObjectGroup; DOM.focus,
++          scrollIntoViewIfNeeded; Input.insertText, dispatchKeyEvent,
++          dispatchMouseEvent; Page.enable, disable, navigate, reload,
++          getNavigationHistory, navigateToHistoryEntry.
++
++        Narrow, there are no sessions and no targets (a message with a
++        `sessionId` is refused): the page is the only one. Never cookies or
++        storage, the browser, security overrides, interception, screenshots,
++        scripts left for later pages, or emulation; and nothing at all of a
++        private (Incognito) window. A field's value is withheld where it may be
++        a secret, as `describe` withholds it: a password, a one-time code, a
++        card's number, date or code. No answer or event carries such a value
++        while the field holds it, and while any field of the page does, no
++        script is run (Runtime.evaluate, callFunctionOn, getProperties are
++        refused), as a script could read it in a way no filter would see.
++
++        A window refuses the whole of it -- it says `{"method":
++        "Spatiand.refused", "params": {"reason": "..."}}`, the reason in words
++        fit to show, and closes -- where it has no page of the web or a file
++        to speak for (the browser's own pages, an extension's, a profile's
++        lock), narrow for a private window, and where the wearer has told it
++        to stop. It ends one it had begun the same way (`Spatiand.detached`)
++        when its page becomes one of those, when another tab is shown in the
++        window, or when the tab closes. A client with no page closes the
++        descriptor at once.
++
++        While it speaks for its page the window shows that it does, in a way
++        the wearer can end (a browser's "is being debugged" bar, with its
++        Cancel); the room closes its end when its assistant has not asked for
++        a while, and the sign goes.
++
++        The room sends one at a time for a surface: a second `page` replaces
++        the first, which the window ends.
++      </description>
++      <arg name="fd" type="fd" summary="one end of a stream socket"/>
++      <arg name="access" type="uint" enum="page_access"/>
++    </event>
++
++    <enum name="page_access" since="15">
++      <entry name="narrow" value="0" summary="a short list of methods, secrets withheld, no private windows"/>
++      <entry name="wide" value="1" summary="the whole protocol: for an assistant whose models are the wearer's own"/>
++    </enum>
+   </interface>
+ 
+-  <interface name="spatiand_xr_embed_v1" version="14">
++  <interface name="spatiand_xr_embed_v1" version="15">
+     <description summary="a place in a window for another application's window">
+       Made with spatiand_xr_surface_v1.get_embed, on the window that keeps the
+       place -- the host. The room sends `token` at once: the name of this
+@@ -890,6 +991,32 @@
+         further in. The wearer may press and drag it elsewhere -- remembered
+         for each `character` -- and a double press puts it back.
+ 
++        `{"do": "page", "window": w, "method": "Domain.name", "params":
++        {...}}` asks the page a window shows (spatiand_xr_surface_v1.page,
++        whose description lists what a page answers and what it never does):
++        one method of Chromium's DevTools protocol, answered `{"result":
++        {...}}` as the page answered it, or `{"error": "..."}`. The room
++        opens the way to the window's page with the first such question and
++        keeps it while they come, wide while every model in the AI settings is
++        the wearer's own and narrow otherwise (`"session": id` goes with a
++        question for another target attached wide); narrow, it refuses the
++        methods the page would refuse without asking it; and always the
++        windows the assistant never works (SpatiKey's, a profile's lock, its
++        own). `{"do": "page_events",
++        "window": w}` is what the page said meanwhile without being asked --
++        console messages, errors, requests -- `{"events": [{"method", "params"},
++        ...]}`, each given once, the oldest dropped past a few hundred; with
++        `"gone": reason` when the page ended it and `"access"`, "wide" or
++        "narrow", as it was opened. `{"do": "page_close",
++        "window": w}` ends it at once.
++
++        `{"do": "open_link", "url": u, "new_window": bool}` opens an address
++        of the web in SpatiMesh as spatiand_xr_v1.ask_system's `open_link`
++        does -- in a new tab of the window used last, or a window of its own
++        -- and answers `{"ok": true, "window": w}` once the room sees which
++        window it came to (a new one, or the one whose title changed), or
++        `{"ok": true}` alone when it has not seen that in a few seconds.
++
+         Only the room and the assistant use this interface: a copy of this
+         file in a client (Chromium's) needs no change for what is added here,
+         and is brought up to date with that client's next monthly build.
+diff --git a/ui/ozone/platform/wayland/host/spatiand_xr.cc b/ui/ozone/platform/wayland/host/spatiand_xr.cc
+index 0e96103fe8..87cd39bee9 100644
+--- a/ui/ozone/platform/wayland/host/spatiand_xr.cc
++++ b/ui/ozone/platform/wayland/host/spatiand_xr.cc
+@@ -26,10 +26,12 @@ namespace ui {
+ 
+ namespace {
+ 
+-// `describe` came in version 9; a window inside another's place (`set_embedded`) in 13, which is
+-// the newest this side knows: bound at the newest both know, and used by what it has.
++// `describe` came in version 9; a window inside another's place (`set_embedded`) in 13; the way to
++// a window's page for the room's assistant (`page`) in 15, which is the newest this side knows
++// (14 added a request this side has no use for): bound at the newest both know, and used by what
++// it has.
+ constexpr uint32_t kMinVersion = 9;
+-constexpr uint32_t kMaxVersion = 13;
++constexpr uint32_t kMaxVersion = 15;
+ 
+ // The longest message said to a host (post_to_host): libwayland takes a request of a little under
+ // 4 KiB, and one longer would end the connection.
+@@ -74,6 +76,13 @@ void OnDescribe(void* data, spatiand_xr_surface_v1*, int32_t fd) {
+   // which the room takes for nothing to say.
+   RunSpatiandDescribe(id, std::move(owned));
+ }
++// The room hands the window a way to speak for its page: the browser's to take up, or closed.
++void OnPage(void* data, spatiand_xr_surface_v1*, int32_t fd, uint32_t access) {
++  base::ScopedFD owned(fd);
++  auto* window = static_cast<WaylandWindow*>(data);
++  const uint32_t id = window->root_surface() ? window->root_surface()->get_surface_id() : 0u;
++  RunSpatiandPage(id, std::move(owned), access);
++}
+ constexpr spatiand_xr_surface_v1_listener kSurfaceListener = {
+     .layer_refused = &OnLayerRefused,
+     .layer_lost = &OnLayerLost,
+@@ -81,6 +90,7 @@ constexpr spatiand_xr_surface_v1_listener kSurfaceListener = {
+     .describe = &OnDescribe,
+     .media_key = &OnMediaKey,
+     .host_message = &OnHostMessage,
++    .page = &OnPage,
+ };
+ 
+ // Says `message` to the host of the window whose surface is `surface_id`, if it is the inside of a
+diff --git a/ui/ozone/platform/wayland/host/spatiand_xr.h b/ui/ozone/platform/wayland/host/spatiand_xr.h
+index c9e851ebef..9d3917e97c 100644
+--- a/ui/ozone/platform/wayland/host/spatiand_xr.h
++++ b/ui/ozone/platform/wayland/host/spatiand_xr.h
+@@ -19,8 +19,10 @@ class WaylandWindow;
+ // (`describe`, since 9) for its dictation and its assistant. The answer is the browser's
+ // (ui::RunSpatiandDescribe); asked of a window no one answers for, it is closed at once. A window
+ // that is the inside of a place in another application's window (`set_embedded`, 13) and that
+-// application say things to each other through it (ui/platform_window/spatiand_place.h). Nothing
+-// else of the protocol is asked for, so the room treats the window as before.
++// application say things to each other through it (ui/platform_window/spatiand_place.h). The room
++// may hand a window a way to speak for its page with the room's assistant (`page`, 15), which is
++// the browser's to take up (ui::RunSpatiandPage). Nothing else of the protocol is asked for, so the
++// room treats the window as before.
+ class SpatiandXr : public wl::GlobalObjectRegistrar<SpatiandXr> {
+  public:
+   static constexpr char kInterfaceName[] = "spatiand_xr_v1";
+diff --git a/ui/platform_window/platform_window.cc b/ui/platform_window/platform_window.cc
+index 85c344897a..621e7ee264 100644
+--- a/ui/platform_window/platform_window.cc
++++ b/ui/platform_window/platform_window.cc
+@@ -102,4 +102,21 @@ void RunSpatiandDescribe(uint32_t surface_id, base::ScopedFD fd) {
+   }
+ }
+ 
++namespace {
++SpatiandPageCallback& SpatiandPage() {
++  static base::NoDestructor<SpatiandPageCallback> callback;
++  return *callback;
++}
++}  // namespace
++
++void SetSpatiandPage(SpatiandPageCallback callback) {
++  SpatiandPage() = std::move(callback);
++}
++
++void RunSpatiandPage(uint32_t surface_id, base::ScopedFD fd, uint32_t access) {
++  if (SpatiandPage()) {
++    SpatiandPage().Run(surface_id, std::move(fd), access);
++  }
++}
++
+ }  // namespace ui
+diff --git a/ui/platform_window/platform_window.h b/ui/platform_window/platform_window.h
+index d917557d8c..0b298c9a4f 100644
+--- a/ui/platform_window/platform_window.h
++++ b/ui/platform_window/platform_window.h
+@@ -231,6 +231,18 @@ void SetSpatiandDescribe(SpatiandDescribeCallback callback);
+ COMPONENT_EXPORT(PLATFORM_WINDOW)
+ void RunSpatiandDescribe(uint32_t surface_id, base::ScopedFD fd);
+ 
++// Spatiand: the room handing a window a way to speak for the page it shows, with the room's
++// assistant (spatiand_xr_surface_v1.page, since 15): `fd` is one end of a stream socket, `access`
++// the protocol's page_access (0 narrow, 1 wide). The browser's to take up
++// (chrome/browser/spatiand/page.cc); set once by it.
++using SpatiandPageCallback =
++    base::RepeatingCallback<void(uint32_t surface_id, base::ScopedFD fd, uint32_t access)>;
++COMPONENT_EXPORT(PLATFORM_WINDOW)
++void SetSpatiandPage(SpatiandPageCallback callback);
++// Hands it over; with no one to take it, `fd` is closed at once (no page).
++COMPONENT_EXPORT(PLATFORM_WINDOW)
++void RunSpatiandPage(uint32_t surface_id, base::ScopedFD fd, uint32_t access);
++
+ }  // namespace ui
+ 
+ #endif  // UI_PLATFORM_WINDOW_PLATFORM_WINDOW_H_

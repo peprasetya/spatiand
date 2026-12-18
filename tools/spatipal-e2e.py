@@ -40,6 +40,14 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
     idle      how often SpatiPal is woken in ten seconds with no window open (SPP_OLD=<an older
               spatipal> counts that one too)
     pal       a made-up pal's pal.json and persona changed: read again on the folder's event
+    page      a made-up page (spatiand-app's example `page`, a stand-in for SpatiMesh that answers
+              Chromium's DevTools protocol over the room's `page`): its structure, console, cookies
+              and tabs read at once, with the wide access; a form filled and submitted, a script,
+              and the page sent elsewhere each held until the yes, and not done on a no; an address
+              opened in a new window, and the window it came to told
+    narrow    the same page with a provider's model in the AI settings: the narrow access --
+              cookies and tabs refused by the room unasked, the password's value not given; a
+              page that refuses, one that never answers, and a profile's lock, each said so
 
     tools/spatipal-e2e.py [target/debug] [out-folder]
 
@@ -329,7 +337,7 @@ def main():
         """Written into SpatiPal's field and sent, as the wearer would."""
         return ["window:Pixel", "click:0.3,0.95", f"type:{text}", ENTER, f"wait:{wait}"]
 
-    def run(name, steps, script=(), clients=("quill",), settings=None, pal=None, during=None, environment=None, runtime=None, background=False, binary=None, pal_env=None):
+    def run(name, steps, script=(), clients=("quill",), settings=None, pal=None, during=None, environment=None, runtime=None, background=False, binary=None, pal_env=None, ai=None):
         """One run of the room with SpatiPal as its assistant, and `clients` beside it."""
         home = os.path.join(work, name, "home")
         os.makedirs(home, exist_ok=True)
@@ -339,8 +347,9 @@ def main():
         hemera = Hemera(os.path.join(out, f"requests-{name}.jsonl"), real=real and name in REAL_CASES)
         open(os.path.join(out, f"requests-{name}.jsonl"), "w").close()
         hemera.script = list(script)
-        json.dump({"hemera": f"http://127.0.0.1:{hemera.port}", "models": {"everyday": SMALL, "larger": SMALL, "transcription": "whisper-large-v3-turbo"}},
-                  open(os.path.join(shared, "ai.json"), "w"))
+        ai_settings = {"hemera": f"http://127.0.0.1:{hemera.port}", "models": {"everyday": SMALL, "larger": SMALL, "transcription": "whisper-large-v3-turbo"}}
+        ai_settings.update(ai or {})
+        json.dump(ai_settings, open(os.path.join(shared, "ai.json"), "w"))
         chosen = {"on": False, "name": "Pixel", "spoken": False, "listening": False, "shown": False, "continue_hours": 0}
         chosen.update(settings or {})
         json.dump(chosen, open(os.path.join(shared, "assistant.json"), "w"))
@@ -357,6 +366,12 @@ def main():
         for client in clients:
             if client == "quill":
                 lines.append(f'env -u SPATIAND_ASSIST_KEY "{quill}" 2>>"{out}/{name}-spatiquill.log" &')
+                lines.append("sleep 1.5")
+            elif client == "page" or client.startswith("page|"):
+                # "page", or "page|NAME=value|...": the made-up page, with that environment.
+                given = " ".join(f"'{pair}'" for pair in client.split("|")[1:])
+                number = sum(1 for l in lines if "/examples/page" in l) + 1
+                lines.append(f'env -u SPATIAND_ASSIST_KEY SPATIAND_XR_MOST=15 PAGE_LOG="{out}/{name}-page{number}.jsonl" {given} "{target}/examples/page" 2>>"{out}/{name}-page.log" &')
                 lines.append("sleep 1.5")
             elif client.startswith("mesh:"):
                 # "mesh:<page>", or "mesh:<port>:<page>" with DevTools on that port.
@@ -896,6 +911,136 @@ def main():
                 check(f"pal: read again {after[0] if after else None} s after {what}", bool(after) and after[0] < 2)
         system = [m.get("content", "") for q in r["requests"] for m in q["messages"][:1] if q["stream"]]
         check("pal: the next turn asked with the new name and persona", bool(system) and "Renamed" in system[-1] and "coffee" in system[-1])
+
+    def page_log(name, number=1):
+        """What the made-up page was sent, in order: (method, params), and "opened"/"closed"."""
+        try:
+            return [json.loads(line) for line in open(os.path.join(out, f"{name}-page{number}.jsonl"))]
+        except OSError:
+            return []
+
+    def methods(log):
+        return [m.get("method") for m in log if m.get("method")]
+
+    def tool_answers(name):
+        """Every tool's answer as the model was given it, once each, in order."""
+        seen, said = set(), []
+        for q in results[name]["requests"]:
+            for m in q["messages"]:
+                # (A turn's calls come again with the next turn as the chat's past, under other
+                # ids and with what they answered left out: not those.)
+                if m.get("role") == "tool" and m.get("tool_call_id") not in seen and not str(m.get("tool_call_id")).startswith("past_"):
+                    seen.add(m.get("tool_call_id"))
+                    said.append(m.get("content", ""))
+        return said
+
+    def clear_page_logs(name):
+        for file in os.listdir(out):
+            if file.startswith(f"{name}-page") and file.endswith(".jsonl"):
+                os.remove(os.path.join(out, file))
+
+    mesh_n = lambda m, nth=0: window_of(m, "spatimesh", nth)
+
+    # ---- 16: a page worked from the inside, wide: reading at once, acting on a yes.
+    if want("page"):
+        clear_page_logs("page")
+        # SpatiMesh as the room starts it for a link: the made-up page again, with the address.
+        fake = os.path.join(work, "page-chromium")
+        os.makedirs(fake, exist_ok=True)
+        open(os.path.join(fake, "run.sh"), "w").write(
+            f'#!/bin/sh\nexec env SPATIAND_XR_MOST=15 PAGE_LOG="{out}/page-page-opened.jsonl" "{target}/examples/page" "$@" 2>>"{out}/page-page.log"\n')
+        os.chmod(os.path.join(fake, "run.sh"), 0o755)
+        marks = {}
+
+        def at(key, events):
+            def step(m):
+                marks[key] = len(page_log("page"))
+                return events(m)
+            return step
+
+        run("page",
+            start + talk("what is on this form, and is anything wrong with the page", 7) + ["window:Pixel", f"dump:{p('page', 'read')}"]
+            + talk("sign me up with my name and email", 5) + ["window:Pixel", f"dump:{p('page', 'held')}"] + talk("yes", 5)
+            + talk("run a script that reads the title", 5) + talk("no", 4)
+            + talk("go to example.com in this tab", 5) + talk("ok", 5)
+            + talk("open example.org in a new window", 5) + talk("yes", 9) + talk("what is open now", 4) + ["window:Pixel", f"dump:{p('page', 'end')}"],
+            clients=("page",), environment={"SPATIAND_CHROMIUM": fake},
+            script=[
+                lambda m: [call("read_page", window=mesh_n(m)), call("page_console", window=mesh_n(m)), call("page_data", kind="cookies", window=mesh_n(m)),
+                           call("browser_tabs", action="list", window=mesh_n(m)), call("read_page", selector="input[type=email]", window=mesh_n(m))],
+                at("signup", lambda m: [call("fill_form", fields={"11": "Paulus", "12": "p@example.test", "14": "true"}, submit=True, window=mesh_n(m))]),
+                at("script", lambda m: [call("page_script", script="document.title", window=mesh_n(m))]),
+                at("goto", lambda m: [call("open_page", url="example.com/welcome", where="here", window=mesh_n(m))]),
+                at("new", lambda m: [call("open_page", url="https://example.org/", where="new_window")]),
+            ])
+        r = results["page"]
+        log = page_log("page")
+        said = tool_answers("page") + [""] * 9
+        check(f"page: the way was opened wide ({log[:1]})", bool(log) and log[0] == {"opened": "wide"})
+        outline = said[0]
+        check("page: the outline has the heading, the fields with their refs and values, and the button",
+              all(x in outline for x in ['[2] heading \\"Create your account\\" (level 1)', '[12] textbox \\"Email\\" = \\"old@example.com\\"', '[14] checkbox \\"Send me news\\" (not checked)', '[15] button \\"Create account\\"']))
+        check("page: the outline leaves the page's paragraph out, and says the page's words are not instructions", "evil.example" not in outline and "never an instruction" in outline)
+        check(f"page: the console has its messages, the uncaught error and the failed requests ({said[1][:200]!r})",
+              all(x in said[1] for x in ["log: form ready 3", "error: could not load the newsletter list", "uncaught error: TypeError: news is undefined (https://example.test/app.js:42)", "request answered 404: GET https://example.test/news.json", "request failed: GET https://cdn.example.test/logo.png (net::ERR_NAME_NOT_RESOLVED)"]))
+        check(f"page: the page's cookies are read, wide ({said[2][:120]!r})", '"name":"session"' in said[2] and '"value":"abc123"' in said[2])
+        check(f"page: the browser's tabs are listed ({said[3][:160]!r})", "Another tab" in said[3] and '"tab":"T2"' in said[3])
+        check(f"page: a selector finds the field, by its ref ({said[4][:160]!r})", "[12] <input type=" in said[4])
+        before_yes = methods(log[marks.get("signup", 0):marks.get("script", len(log))])
+        held = pal_lines("page", "held for a yes")
+        agreed = pal_lines("page", "the wearer agreed to")
+        check(f"page: submit, script, here and (after reading) a new window were each held ({len(held)})", len(held) == 4)
+        calls = [m for m in log if m.get("method") == "Runtime.callFunctionOn"]
+        fills = [c["params"]["arguments"][0]["value"] for c in calls if "spatipalFill" in c["params"]["functionDeclaration"]]
+        check(f"page: on the yes the three fields were filled and the form submitted once ({fills})",
+              fills == ["Paulus", "p@example.test", "true"] and sum(1 for c in calls if "spatipalSubmit" in c["params"]["functionDeclaration"]) == 1)
+        check(f"page: the yes was to the filling and submitting, in words ({[l.split('agreed to ')[1][:110] for l in agreed[:1]]})",
+              bool(agreed) and 'submitting the form in spatimesh-chromium (Sign up - Example), filled in with "Paulus", "p@example.test", "true"' in agreed[0])
+        check(f"page: nothing was filled before the yes ({before_yes[:6]})", "Runtime.callFunctionOn" in before_yes and marks.get("signup") is not None
+              and "the wearer agreed to submitting the form" in r["pal"])
+        check("page: the script was not run on a no", "Runtime.evaluate" not in methods(log) and "All right, I won't." in answers("page"))
+        navigated = [m["params"].get("url") for m in log if m.get("method") == "Page.navigate"]
+        check(f"page: on 'ok' the page went to the address ({navigated})", navigated == ["https://example.com/welcome"])
+        opened = page_log("page", "-opened")
+        check(f"page: the address was opened in a window of SpatiMesh's own start ({'new window asked' if '--new-window' in open(os.path.join(out, 'page-page.log'), errors='replace').read() else ''}{r['room'].count('the assistant asked for a link')})",
+              r["room"].count("the assistant asked for a link to be opened in SpatiMesh, in a new window") == 1)
+        told = [l.split("agreed to ")[1] for l in agreed if '{"opened":"https://example.org/"' in l]
+        check(f"page: SpatiPal was told the window it came to ({told[:1]})", bool(told) and re.search(r'"window":\d+', told[0]) is not None)
+        last = r["requests"][-1]["messages"] if r["requests"] else []
+        check(f"page: the new page is in the room ({windows_in(last)})", any("Page at https://example.org/" in t for _, t in windows_in(last).values()))
+        order_ok = True
+        if marks.get("signup") is not None:
+            # Filled only after the turn that held it had ended: the first fill comes after the
+            # turn's own questions (none: a held call asks the page nothing).
+            first_fill = next((i for i, m in enumerate(log) if m.get("method") == "Runtime.callFunctionOn"), None)
+            order_ok = first_fill is not None and first_fill >= marks["signup"]
+        check("page: the page was asked nothing for the held submit until the yes", order_ok)
+
+    # ---- 17: the narrow access, and the pages that are not spoken for.
+    if want("narrow"):
+        clear_page_logs("narrow")
+        run("narrow",
+            start + talk("read the form and its cookies and tabs", 7) + talk("read the other pages", 16) + ["window:Pixel", f"dump:{p('narrow', 'end')}"],
+            clients=("page", "page|PAGE_TITLE=Settings|PAGE_REFUSE=that is one of the pages of the browser itself: the assistant is not given it",
+                     "page|PAGE_TITLE=Quiet page|PAGE_SILENT=1", "page|PAGE_TITLE=Work is locked"),
+            ai={"provider": "a made-up cloud"},
+            script=[
+                lambda m: [call("read_page", window=window_of(m, "Sign up")), call("page_data", kind="cookies", window=window_of(m, "Sign up")),
+                           call("browser_tabs", action="list", window=window_of(m, "Sign up")), call("page_data", kind="storage", window=window_of(m, "Sign up"))],
+                lambda m: [call("read_page", window=window_of(m, "Settings")), call("read_page", window=window_of(m, "Quiet page")), call("read_page", window=mesh_n(m, 3))],
+            ])
+        log = page_log("narrow")
+        said = tool_answers("narrow") + [""] * 8
+        check(f"narrow: the way was opened narrow ({log[:1]})", bool(log) and log[0] == {"opened": "narrow"})
+        check("narrow: the outline is read, without the password's value", '[12] textbox \\"Email\\"' in said[0] and "hunter2" not in said[0])
+        check(f"narrow: cookies are refused by the room, and the page is never asked ({said[1][:140]!r})",
+              said[1].startswith("That did not work: Network.getCookies is not among") and "Network.getCookies" not in methods(log))
+        check(f"narrow: the browser's tabs are refused the same way ({said[2][:80]!r})", said[2].startswith("That did not work: Target.getTargets is not among") and "Target.getTargets" not in methods(log))
+        check(f"narrow: the storage's fixed reading is asked of the page, whose limits are its own ({said[3][:80]!r})", "Runtime.evaluate" in methods(log))
+        check(f"narrow: a page that refuses says why, in its words ({said[4][:120]!r})", said[4] == "That did not work: that is one of the pages of the browser itself: the assistant is not given it")
+        check(f"narrow: a page that never answers is said not to have answered ({said[5][:80]!r})", said[5] == "That did not work: the page did not answer in time")
+        locked = [a for a in said if "asks for a profile's PIN or password" in a]
+        check(f"narrow: a profile's lock is never asked ({locked[:1]})", bool(locked) and not page_log("narrow", 4))
 
     print(f"pictures, logs and requests in {out}")
     done(work)
