@@ -30,6 +30,9 @@ for a debugger attached, as "SpatiPal"; its Cancel ends it, and the tabs
 it was working are not worked again.
 ---
  chrome/browser/BUILD.gn                       |   2 +
+ .../devtools/global_confirm_info_bar.cc       |   8 +
+ .../extension_dev_tools_infobar_delegate.cc   |  13 +
+ .../extension_dev_tools_infobar_delegate.h    |   1 +
  chrome/browser/spatiand/main_parts.cc         |   2 +
  chrome/browser/spatiand/page.cc               | 653 ++++++++++++++++++
  chrome/browser/spatiand/page.h                |  28 +
@@ -38,7 +41,7 @@ it was working are not worked again.
  ui/ozone/platform/wayland/host/spatiand_xr.h  |   6 +-
  ui/platform_window/platform_window.cc         |  17 +
  ui/platform_window/platform_window.h          |  12 +
- 9 files changed, 861 insertions(+), 8 deletions(-)
+ 12 files changed, 883 insertions(+), 8 deletions(-)
  create mode 100644 chrome/browser/spatiand/page.cc
  create mode 100644 chrome/browser/spatiand/page.h
 
@@ -55,6 +58,68 @@ index f2f4597e44..e2a057a34d 100644
        "spatiand/profile_lock_dialog.cc",
        "spatiand/profile_hold.cc",
        "spatiand/profile_hold.h",
+diff --git a/chrome/browser/devtools/global_confirm_info_bar.cc b/chrome/browser/devtools/global_confirm_info_bar.cc
+index 4f6212ca12..a23379c502 100644
+--- a/chrome/browser/devtools/global_confirm_info_bar.cc
++++ b/chrome/browser/devtools/global_confirm_info_bar.cc
+@@ -51,6 +51,8 @@ class GlobalConfirmInfoBar::DelegateProxy : public ConfirmInfoBarDelegate {
+   bool Cancel() override;
+   bool IsCloseable() const override;
+   bool ShouldAnimate() const override;
++  // Spatiand: a global bar is as pressing on each tab as the one it stands for.
++  infobars::InfoBarDelegate::InfobarPriority GetPriority() const override;
+ 
+   base::WeakPtr<GlobalConfirmInfoBar> global_info_bar_;
+ };
+@@ -82,6 +84,12 @@ bool GlobalConfirmInfoBar::DelegateProxy::IsCloseable() const {
+                           : ConfirmInfoBarDelegate::IsCloseable();
+ }
+ 
++infobars::InfoBarDelegate::InfobarPriority
++GlobalConfirmInfoBar::DelegateProxy::GetPriority() const {
++  return global_info_bar_ ? global_info_bar_->delegate_->GetPriority()
++                          : ConfirmInfoBarDelegate::GetPriority();
++}
++
+ bool GlobalConfirmInfoBar::DelegateProxy::ShouldAnimate() const {
+   return global_info_bar_ ? global_info_bar_->delegate_->ShouldAnimate()
+                           : ConfirmInfoBarDelegate::ShouldAnimate();
+diff --git a/chrome/browser/extensions/api/debugger/extension_dev_tools_infobar_delegate.cc b/chrome/browser/extensions/api/debugger/extension_dev_tools_infobar_delegate.cc
+index 98d9146787..0ee0601af1 100644
+--- a/chrome/browser/extensions/api/debugger/extension_dev_tools_infobar_delegate.cc
++++ b/chrome/browser/extensions/api/debugger/extension_dev_tools_infobar_delegate.cc
+@@ -80,6 +80,19 @@ bool ExtensionDevToolsInfoBarDelegate::ShouldExpire(
+   return false;
+ }
+ 
++// Spatiand: the bar that says the room's assistant is working this browser's pages
++// (chrome/browser/spatiand/page.cc) is not made to wait behind another bar. Chromium shows one
++// bar of the usual kind on a tab at a time and keeps the rest back until it is closed, so this
++// one, asked for while any other was up -- SpatiKey's word that its service is not running, say
++// -- was not shown at all (seen in the room, 2026-12-18); a bar of the pressing kind is shown
++// beside it. An extension's own stays as Chromium has it.
++infobars::InfoBarDelegate::InfobarPriority
++ExtensionDevToolsInfoBarDelegate::GetPriority() const {
++  return extension_id_ == "spatiand-assistant"
++             ? InfobarPriority::kCriticalSecurity
++             : ConfirmInfoBarDelegate::GetPriority();
++}
++
+ std::u16string ExtensionDevToolsInfoBarDelegate::GetMessageText() const {
+   return l10n_util::GetStringFUTF16(
+       IDS_DEV_TOOLS_INFOBAR_LABEL,
+diff --git a/chrome/browser/extensions/api/debugger/extension_dev_tools_infobar_delegate.h b/chrome/browser/extensions/api/debugger/extension_dev_tools_infobar_delegate.h
+index b8f91ab592..f83abd055e 100644
+--- a/chrome/browser/extensions/api/debugger/extension_dev_tools_infobar_delegate.h
++++ b/chrome/browser/extensions/api/debugger/extension_dev_tools_infobar_delegate.h
+@@ -47,6 +47,7 @@ class ExtensionDevToolsInfoBarDelegate : public ConfirmInfoBarDelegate {
+   // ConfirmInfoBarDelegate:
+   infobars::InfoBarDelegate::InfoBarIdentifier GetIdentifier() const override;
+   bool ShouldExpire(const NavigationDetails& details) const override;
++  infobars::InfoBarDelegate::InfobarPriority GetPriority() const override;
+   std::u16string GetMessageText() const override;
+   gfx::ElideBehavior GetMessageElideBehavior() const override;
+   int GetButtons() const override;
 diff --git a/chrome/browser/spatiand/main_parts.cc b/chrome/browser/spatiand/main_parts.cc
 index 097e4c1294..d5a1c70faf 100644
 --- a/chrome/browser/spatiand/main_parts.cc

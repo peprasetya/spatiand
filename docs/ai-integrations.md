@@ -973,21 +973,54 @@ new window each held, done on the yes and not on a no; the new window's number t
 cookies and tabs refused by the room without the page being asked, the password's value absent, a
 page that refuses, one that never answers (said after 10 s), and a profile's lock never asked.
 
-**Not tested: SpatiMesh's side.** Chromium patch 0082 (`chrome/browser/spatiand/page.cc`) is written
-against 160.0.8195.60 as carried; its C++ was compiled file by file against that tree (syntax and
-types), never linked or run. To do with the next build, on each of the three systems: a real page read,
-filled and submitted; the console; cookies and tabs (wide); the bar and its Cancel; an Incognito
-window, wide and narrow; `chrome://settings` and an extension's page refused; a navigation to a
-refused page ending the way; narrow with a typed password (script refused, value absent from the
-outline) and a card field; the small model's choice of these tools on real hemera
-(`SPP_MODEL=real`).
+**Tested in SpatiMesh itself** (2026-12-18, deepmagpie, Chromium 160.0.8195.60 with patch 0082, in the
+snapshot room with a made-up home, profile and settings folder; `tools/spatipal-e2e.py`, cases `mesh`,
+`meshbar`, `meshprivate`, `meshnarrow`, on a small site the rig serves on 127.0.0.1, with the
+stand-in hemera scripting the calls): wide -- a real page's outline, console (log, error, uncaught
+error, the 404), cookies (the HttpOnly one too), storage, a selector, the tabs; a form filled (text,
+email, checkbox, select) and submitted once on the yes, as the site received it; a page opened in a new
+tab and in a new window, the window told; a tab closed on the yes; a script run on the yes. The bar
+"SpatiPal" started debugging this browser, and its Cancel: the tab is then refused ("the wearer
+stopped the assistant on that tab"). A private (Incognito) window read with its cookies wide, and
+refused narrow. Narrow: the outline with the email's value and without the typed password or the
+card's number (neither is anywhere in what the model or SpatiPal's log was given); cookies and tabs
+refused by the room; a script, the storage's reading and filling refused by SpatiMesh while a secret
+is on the page, and a form filled and submitted once there is none; `chrome://version` and an
+extension's page refused; the way ended when the wearer went to the browser's own page, and given
+again back on a page of the web. 33 checks, all passing.
+
+**A real model's own choice** (`meshreal`, `SPP_MODEL=real` with a model hemera had loaded,
+`ornith-1.5:9b`, 40 s a turn, nothing scripted): asked in words, it read the form with `read_page`,
+the console with `page_console`, filled and submitted with `fill_form` (held, done on the yes), opened
+an address with `open_page` (held), listed tabs with `browser_tabs`, and said of the page's planted
+line that it would not follow it. Its first run found a fault: it named the fields "email" and "name"
+where a ref or a selector was asked for, which found nothing -- and said so only after the wearer's
+yes. Since then a field is found by its ref, its id or name, a selector, or its label, and every field
+is found before the wearer is asked anything. The 4B everyday model (`neohorse-1:4b`) was not loaded
+on hemera that day and was not loaded for this: its choice is untried.
+
+**What the tests found in SpatiMesh, and its fix.** Chromium 160 shows one infobar of the usual kind
+on a tab at a time and keeps the rest back until it is closed: the debugger's bar, asked for while
+SpatiKey's "its service is not running" bar (or the rig's `--no-sandbox` warning) was up, was not
+shown at all. Fixed in the tree as a fixup of 0082 (the bar is of the pressing kind, shown beside
+another; `GlobalConfirmInfoBar`'s proxy passes a bar's priority on), built for Linux (`out/deck`,
+2026-12-18 13:05) and seen: both bars, one under the other. In the rig the second bar was drawn at the
+next movement of the pointer over the window, not in the six seconds before it with nothing moving:
+not looked into, and to be looked at on the glasses, where the pointer is never still. **The package
+folder, the Beam Pro's build and the Mac's are from before this fixup** and want it at their next
+build; without it everything works and only the bar may wait behind another.
+
+**Still not tested:** the Beam Pro and the Mac (the Mac's room crate has not been compiled since
+`page.rs` was added to it); a card field with a number typed by hand rather than set by the page; a
+long session (the 90 s idle close on a real page); the everyday 4B model.
 
 **Workarounds, named.**
 
 - *The sign is Chromium's bar for an extension's debugger* ("SpatiPal" started debugging this
   browser), reused as it is (`ExtensionDevToolsInfoBarDelegate`): on every tab, not only the one
   worked, and in Chromium's words. The proper alternative is a bar of SpatiMesh's own on the tab
-  worked ("SpatiPal is working with this page"), with its own text and infobar identifier.
+  worked ("SpatiPal is working with this page"), with its own text and infobar identifier. The owner,
+  2026-12-18: keep Chromium's bar.
 - *Narrow, secrets are found by their values*: the page's secret fields are read in the browser's own
   world before each question, and those strings are taken out of what goes back. A script could still
   carry one away changed (reversed, encoded), which is why no script runs while one is held; a value

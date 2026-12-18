@@ -52,7 +52,7 @@ pub fn tools(small: bool) -> Vec<Value> {
         // `fields` takes its keys in any order (hemera holds named properties to the schema's).
         tool(
             "fill_form",
-            "Fill in fields of a web page's form in SpatiMesh, and submit it if asked. fields: each key a field's ref number from read_page (or a CSS selector), its value the text to put in it (true or false for a checkbox). Submitting waits for the wearer's yes. Never for a password: the wearer types those.",
+            "Fill in fields of a web page's form in SpatiMesh, and submit it if asked. fields: each key a field's ref number from read_page (or its label, its name, or a CSS selector), its value the text to put in it (true or false for a checkbox). Submitting waits for the wearer's yes. Never for a password: the wearer types those.",
             json!({"fields": {"type": "object", "additionalProperties": {"type": "string"}}, "submit": {"type": "boolean"}, "window": window}),
             &[],
         ),
@@ -376,19 +376,56 @@ e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('ch
 /// The form an element is in, submitted as its button would submit it (its checks run).
 const SUBMIT: &str = "function spatipalSubmit(){var f=this.form||(this.closest&&this.closest('form'));if(!f)return'no form';if(f.requestSubmit)f.requestSubmit();else f.submit();return'ok'}";
 
-/// The page's object for a field named by its ref (a number) or a CSS selector.
+/// The roles a field named by its label is looked for among.
+const FIELDS: &[&str] = &["textbox", "searchbox", "combobox", "listbox", "checkbox", "radio", "switch", "slider", "spinbutton"];
+
+/// The page's object for a field, **named as a model names one**: by its ref from `read_page` (a
+/// number); by its id or its name ("email": a real model's first choice, 2026-12-18, where a
+/// selector was asked for); by a CSS selector; or by its label as the outline gives it ("Email").
 fn object_of(room: &Room, window: Option<u64>, field: &str) -> Result<String, String> {
-    let resolved = match field.trim().trim_matches(|c| c == '[' || c == ']').parse::<u64>() {
-        Ok(reference) => ask(room, window, "DOM.resolveNode", json!({"backendNodeId": reference}))?,
-        Err(_) => {
-            let root = ask(room, window, "DOM.getDocument", json!({"depth": 0}))?;
-            let root = root.pointer("/root/nodeId").and_then(Value::as_u64).ok_or("the page has no document")?;
-            let node = ask(room, window, "DOM.querySelector", json!({"nodeId": root, "selector": field}))?;
-            let node = node.get("nodeId").and_then(Value::as_u64).filter(|n| *n > 0).ok_or_else(|| format!("nothing on the page matches {field:?}"))?;
-            ask(room, window, "DOM.resolveNode", json!({"nodeId": node}))?
+    let key = field.trim().trim_matches(|c| c == '[' || c == ']').trim();
+    let object = |resolved: Value| resolved.pointer("/object/objectId").and_then(Value::as_str).map(str::to_string);
+    if let Ok(reference) = key.parse::<u64>() {
+        return object(ask(room, window, "DOM.resolveNode", json!({"backendNodeId": reference}))?).ok_or_else(|| format!("the page has no field {field:?}"));
+    }
+    let root = ask(room, window, "DOM.getDocument", json!({"depth": 0}))?;
+    let root = root.pointer("/root/nodeId").and_then(Value::as_u64).ok_or("the page has no document")?;
+    // A plain word or words: an id, a name or a label, before it is a tag's name.
+    let plain = !key.is_empty() && key.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | ' ' | '.'));
+    let mut selectors = Vec::new();
+    if plain {
+        selectors.push(format!("[id=\"{key}\"],[name=\"{key}\"]"));
+    }
+    if !plain || !key.contains(' ') {
+        selectors.push(key.to_string());
+    }
+    for selector in selectors {
+        // (A selector the page cannot read is an error of its own: the next way is tried.)
+        let found = ask(room, window, "DOM.querySelector", json!({"nodeId": root, "selector": selector})).ok().and_then(|n| n.get("nodeId").and_then(Value::as_u64)).filter(|n| *n > 0);
+        if let Some(node) = found {
+            if let Some(object) = object(ask(room, window, "DOM.resolveNode", json!({"nodeId": node}))?) {
+                return Ok(object);
+            }
         }
-    };
-    resolved.pointer("/object/objectId").and_then(Value::as_str).map(str::to_string).ok_or_else(|| format!("the page has no field {field:?}"))
+    }
+    if plain {
+        let tree = ask(room, window, "Accessibility.getFullAXTree", json!({}))?;
+        let wanted = key.to_lowercase();
+        let said = |node: &Value, key: &str| node.get(key).and_then(|v| v.get("value")).and_then(Value::as_str).unwrap_or_default().trim().to_lowercase();
+        let labelled = tree.get("nodes").and_then(Value::as_array).and_then(|nodes| {
+            nodes
+                .iter()
+                .filter(|n| n.get("ignored").and_then(Value::as_bool) != Some(true) && FIELDS.contains(&said(n, "role").as_str()))
+                .find(|n| said(n, "name") == wanted)
+                .and_then(|n| n.get("backendDOMNodeId").and_then(Value::as_u64))
+        });
+        if let Some(reference) = labelled {
+            if let Some(object) = object(ask(room, window, "DOM.resolveNode", json!({"backendNodeId": reference}))?) {
+                return Ok(object);
+            }
+        }
+    }
+    Err(format!("nothing on the page is a field called {field:?}: name a field by its ref number from read_page"))
 }
 
 fn call_on(room: &Room, window: Option<u64>, object: &str, function: &str, arguments: Value) -> Result<String, String> {
@@ -416,6 +453,13 @@ fn fill_form(call: &ToolCall, room: &Room, window: Option<u64>, args: &Value, ag
         return unreadable("fill_form needs fields, or submit");
     }
     if !agreed {
+        // Each field found before anything is asked of the wearer: one that is not there is said
+        // now, to be named again, not after their yes.
+        for (field, _) in &fields {
+            if let Err(why) = object_of(room, window, field) {
+                return failed(&why);
+            }
+        }
         // What is put in, not the fields' numbers, which mean nothing to the wearer; and what
         // it does first, where a bar cuts the words.
         let filling = fields.iter().take(4).map(|(_, v)| shown_typed(v)).collect::<Vec<_>>().join(", ");
@@ -444,7 +488,7 @@ fn fill_form(call: &ToolCall, room: &Room, window: Option<u64>, args: &Value, ag
             }
             Ok((_, said)) if said == "password" => return failed(&format!("{} is a password field: the wearer types passwords, or SpatiKey fills them ({filled} field(s) were filled before it)", line(field, 40))),
             Ok((_, said)) => return failed(&format!("{}: {} ({filled} field(s) were filled before it)", line(field, 40), if said.is_empty() { "it could not be filled" } else { &said })),
-            Err(why) => return failed(&format!("{}: {why} ({filled} field(s) were filled before it)", line(field, 40))),
+            Err(why) => return failed(&format!("{why} ({filled} field(s) were filled before it)")),
         }
     }
     if submit {
@@ -728,7 +772,15 @@ mod tests {
             Some("open_link") => json!({"ok": true, "window": 6, "new_window": true}),
             Some("page_events") => json!({"events": []}),
             Some("page") => match what["method"].as_str().unwrap_or_default() {
+                "DOM.resolveNode" if what["params"].get("nodeId").is_some() => json!({"result": {"object": {"objectId": format!("node-{}", what["params"]["nodeId"])}}}),
                 "DOM.resolveNode" => json!({"result": {"object": {"objectId": format!("node-{}", what["params"]["backendNodeId"])}}}),
+                "DOM.getDocument" => json!({"result": {"root": {"nodeId": 1}}}),
+                // The page has one field with an id, "name" (node 11), and one only a label names.
+                "DOM.querySelector" => json!({"result": {"nodeId": if what["params"]["selector"].as_str().is_some_and(|s| s.contains("\"name\"")) { 11 } else { 0 }}}),
+                "Accessibility.getFullAXTree" => json!({"result": {"nodes": [
+                    {"ignored": false, "role": {"value": "StaticText"}, "name": {"value": "Email"}, "backendDOMNodeId": 30},
+                    {"ignored": false, "role": {"value": "textbox"}, "name": {"value": "Email"}, "backendDOMNodeId": 12},
+                ]}}),
                 "Runtime.callFunctionOn" if what["params"]["objectId"] == "node-13" => json!({"result": {"result": {"value": "password"}}}),
                 "Runtime.callFunctionOn" => json!({"result": {"result": {"value": "ok"}}}),
                 "Runtime.evaluate" => json!({"result": {"result": {"type": "number", "value": 42}}}),
@@ -823,11 +875,20 @@ mod tests {
         let filled = run_now(&call("fill_form", json!({"fields": {"12": "a@b.example", "14": "true"}})), &page, fresh);
         assert_eq!(filled.did.as_deref(), Some("filled 2 field(s)"));
         let methods: Vec<String> = asked.lock().unwrap().drain(..).map(|w| w["method"].as_str().unwrap().to_string()).collect();
-        assert_eq!(methods, ["DOM.resolveNode", "Runtime.callFunctionOn", "DOM.resolveNode", "Runtime.callFunctionOn"]);
+        assert_eq!(methods, ["DOM.resolveNode", "DOM.resolveNode", "DOM.resolveNode", "Runtime.callFunctionOn", "DOM.resolveNode", "Runtime.callFunctionOn"], "each found first, then each filled");
+        // As a model names them: by an id or a name, and by the label the outline gives.
+        let filled = run_now(&call("fill_form", json!({"fields": {"name": "Paulus", "Email": "a@b.example"}})), &page, fresh);
+        assert_eq!(filled.did.as_deref(), Some("filled 2 field(s)"), "{}", filled.content);
+        let on: Vec<String> = asked.lock().unwrap().drain(..).filter(|w| w["method"] == "Runtime.callFunctionOn").map(|w| w["params"]["objectId"].as_str().unwrap().to_string()).collect();
+        assert_eq!(on, ["node-12", "node-11"], "Email by its label (the field, not its text), name by its id");
+        // One that is not there is said at once, before any yes is asked.
+        let missing = run_now(&call("fill_form", json!({"fields": {"Telephone": "1"}, "submit": true})), &page, fresh);
+        assert!(missing.held.is_none() && missing.content.contains("name a field by its ref number"), "{}", missing.content);
+        asked.lock().unwrap().clear();
         // Submitting: held, what is filled in the words; then filled and submitted.
         let h = run_now(&call("fill_form", json!({"fields": {"12": "a@b.example"}, "submit": true})), &page, fresh).held.expect("held");
         assert_eq!(h.what, "submitting the form in spatimesh-chromium (Shop), filled in with \"a@b.example\"");
-        assert!(asked.lock().unwrap().is_empty());
+        assert!(!asked.lock().unwrap().drain(..).any(|w| w["method"] == "Runtime.callFunctionOn"), "found, not filled, before the yes");
         assert_eq!(crate::tools::run_held(&h, &page).did.as_deref(), Some("filled 1 field(s) and submitted the form"));
         let last = asked.lock().unwrap().drain(..).last().unwrap();
         assert!(last["params"]["functionDeclaration"].as_str().unwrap().starts_with("function spatipalSubmit"));
