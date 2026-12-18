@@ -749,7 +749,7 @@ index 0000000..db4443e
 +    return angle::Result::Continue;
 +}
 +
-+void AHardwareBufferImageSiblingVkSpatiand::onDestroy(const egl::Display *display)
++void AHardwareBufferImageSiblingVkSpatiand::onDestroy(const egl::ThreadSafeDisplay *display)
 +{
 +    if (mAcquired)
 +    {
@@ -864,7 +864,7 @@ index 0000000..f121d41
 +                                             const egl::AttributeMap &attribs);
 +
 +    egl::Error initialize(const egl::Display *display) override;
-+    void onDestroy(const egl::Display *display) override;
++    void onDestroy(const egl::ThreadSafeDisplay *display) override;
 +
 +    // ExternalImageSiblingImpl interface
 +    gl::Format getFormat() const override;

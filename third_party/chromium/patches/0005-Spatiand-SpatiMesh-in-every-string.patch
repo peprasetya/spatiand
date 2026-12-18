@@ -6,11 +6,11 @@ Subject: [PATCH] Spatiand: SpatiMesh in every string
 Cromite's grit renames Chrome, Chromium and Bromite at build time; the name is SpatiMesh, Cromite's
 own strings included.
 ---
- tools/grit/grit/grd_reader.py | 31 +++++++++++++++++++++++--------
- 1 file changed, 23 insertions(+), 8 deletions(-)
+ tools/grit/grit/grd_reader.py | 53 ++++++++++++++++++++++++++++-------
+ 1 file changed, 43 insertions(+), 10 deletions(-)
 
 diff --git a/tools/grit/grit/grd_reader.py b/tools/grit/grit/grd_reader.py
-index 46b1b31bc8..e4c2542937 100755
+index 46b1b31bc8..a298edcff9 100755
 --- a/tools/grit/grit/grd_reader.py
 +++ b/tools/grit/grit/grd_reader.py
 @@ -6,6 +6,7 @@
@@ -21,7 +21,52 @@ index 46b1b31bc8..e4c2542937 100755
  import sys
  import xml.sax
  import xml.sax.handler
-@@ -151,6 +152,13 @@ class GrdContentHandler(xml.sax.handler.ContentHandler):
+@@ -55,6 +56,19 @@ class GrdContentHandler(xml.sax.handler.ContentHandler):
+     self.translate_genders = translate_genders
+ 
+   def startElement(self, name, attrs):
++    self.spatiand_after_ph = None
++    if name == 'ph':
++      self.spatiand_ph = attrs.get('name')
++    self.spatiand_start_element(name, attrs)
++
++  def endElement(self, name):
++    if name == 'ph':
++      self.spatiand_after_ph = getattr(self, 'spatiand_ph', None)
++    else:
++      self.spatiand_after_ph = None
++    self.spatiand_end_element(name)
++
++  def spatiand_start_element(self, name, attrs):
+     if self.ignore_depth or name in self.tags_to_ignore:
+       if self.debug and self.ignore_depth == 0:
+         print("Ignoring element %s and its children" % name)
+@@ -91,7 +105,7 @@ class GrdContentHandler(xml.sax.handler.ContentHandler):
+     for attr, attrval in attrs.items():
+       node.HandleAttribute(attr, attrval)
+ 
+-  def endElement(self, name):
++  def spatiand_end_element(self, name):
+     if self.ignore_depth:
+       self.ignore_depth -= 1
+       return
+@@ -137,9 +151,14 @@ class GrdContentHandler(xml.sax.handler.ContentHandler):
+       raise StopParsingException()
+ 
+   def characters(self, content):
++    # Spatiand: the browser is made possible by the Chromium project: the text of the link to it keeps
++    # Chromium's name (the owner, 2026-12-18), wherever a string puts it between that link's tags.
++    after_ph = getattr(self, 'spatiand_after_ph', None)
++    self.spatiand_after_ph = None
+     if self.ignore_depth == 0:
+       if self.stack[-1]:
+-        content = self.replace_browser(content)
++        if not (after_ph == 'BEGIN_LINK_CHROMIUM' and content == 'Chromium'):
++          content = self.replace_browser(content)
+         self.stack[-1].AppendContent(content)
+ 
+   def ignorableWhitespace(self, whitespace):
+@@ -151,6 +170,13 @@ class GrdContentHandler(xml.sax.handler.ContentHandler):
      content = content_orig.replace("Chromiumdontreplace", "zzzyyyyxxxx1")
      content = content.replace("Chromedontreplace", "zzzyyyyxxxx2")
      content = content.replace("chromedontreplace", "zzzyyyyxxxx3")
@@ -35,7 +80,7 @@ index 46b1b31bc8..e4c2542937 100755
      content = content.replace("//chrome", "zzzyyyyxxxx4")
      content = content.replace("chrome://", "zzzyyyyxxxx5")
      content = content.replace("/chrome/", "zzzyyyyxxxx6")
-@@ -158,14 +166,20 @@ class GrdContentHandler(xml.sax.handler.ContentHandler):
+@@ -158,14 +184,20 @@ class GrdContentHandler(xml.sax.handler.ContentHandler):
      content = content.replace(".chromium.org", "zzzyyyyxxxx8")
      content = content.replace("chromebook", "zzzyyyyxxxx9")
      content = content.replace("chromeos", "zzzyyyyxxxxA")
@@ -64,7 +109,7 @@ index 46b1b31bc8..e4c2542937 100755
  
      content = content.replace("zzzyyyyxxxx1", "Chromium")
      content = content.replace("zzzyyyyxxxx2", "Chrome")
-@@ -177,6 +191,7 @@ class GrdContentHandler(xml.sax.handler.ContentHandler):
+@@ -177,6 +209,7 @@ class GrdContentHandler(xml.sax.handler.ContentHandler):
      content = content.replace("zzzyyyyxxxx8", ".chromium.org")
      content = content.replace("zzzyyyyxxxx9", "chromebook")
      content = content.replace("zzzyyyyxxxxA", "chromeos")

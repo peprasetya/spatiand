@@ -1,0 +1,61 @@
+diff --git a/build/rust/crubit/BUILD.gn b/build/rust/crubit/BUILD.gn
+index ca3909b4bf..4cfe41d65f 100644
+--- a/build/rust/crubit/BUILD.gn
++++ b/build/rust/crubit/BUILD.gn
+@@ -143,9 +143,19 @@ if (enable_rust_api_from_cpp) {
+   # `cc_std` below refers to the in-tree libc++ headers (and Crubit's
+   # hand-written `cc_std_impl/*.rs` files assume libc++ layout of standard
+   # library types).
+-  assert(use_custom_libcxx,
++  # Spatiand: Android's libc builds against the NDK's libc++ (android-libc/termux), which is
++  # LLVM's libc++ as the in-tree one is, under another inline namespace.
++  assert(use_custom_libcxx || spatiand_android_libc,
+          "`rust_api_from_cpp` requires `use_custom_libcxx = true`")
+ 
++  # Spatiand: on Android's libc the bindings are of the NDK's libc++, which the program is compiled
++  # with (its std::optional is in <optional> itself).
++  _std_prefix = "${libcxx_prefix}/include"
++  _std_optional = "${libcxx_prefix}/include/__optional/optional.h"
++  if (spatiand_android_libc && !use_custom_libcxx) {
++    _std_prefix = "$target_sysroot/usr/include/c++/v1"
++    _std_optional = "$_std_prefix/optional"
++  }
+   rust_api_from_cpp("cc_std") {
+     bindings_target = ":cc_std_empty_target"
+ 
+@@ -164,12 +174,12 @@ if (enable_rust_api_from_cpp) {
+     # TODO(crbug.com/40226863): std::shared_ptr.
+     # TODO(crbug.com/40226863): Other headers from Crubit's `headers.bzl`.
+     public_headers = [
+-      "${libcxx_prefix}/include/compare",
+-      "${libcxx_prefix}/include/memory",
+-      "${libcxx_prefix}/include/optional",
+-      "${libcxx_prefix}/include/string",
+-      "${libcxx_prefix}/include/string_view",
+-      "${libcxx_prefix}/include/vector",
++      "$_std_prefix/compare",
++      "$_std_prefix/memory",
++      "$_std_prefix/optional",
++      "$_std_prefix/string",
++      "$_std_prefix/string_view",
++      "$_std_prefix/vector",
+ 
+       # Helpers used by `allocator.rs` (e.g. `cpp_new` and `cpp_delete`).
+       "${crubit_src_dir}/support/cc_std_impl/allocator.h",
+@@ -188,11 +198,11 @@ if (enable_rust_api_from_cpp) {
+     # `std::input_iterator_tag` without including their public header).  This
+     # also requires solving the IWYU problem described in crbug.com/582820843
+     internal_headers = [
+-      "${libcxx_prefix}/include/__compare/ordering.h",
+-      "${libcxx_prefix}/include/__fwd/string_view.h",
+-      "${libcxx_prefix}/include/__memory/unique_ptr.h",
+-      "${libcxx_prefix}/include/__optional/optional.h",
+-      "${libcxx_prefix}/include/__vector/vector.h",
++      "$_std_prefix/__compare/ordering.h",
++      "$_std_prefix/__fwd/string_view.h",
++      "$_std_prefix/__memory/unique_ptr.h",
++      _std_optional,
++      "$_std_prefix/__vector/vector.h",
+     ]
+ 
+     # Hand-written Rust code from Crubit (e.g. `cc_std::std::optional<T>`),

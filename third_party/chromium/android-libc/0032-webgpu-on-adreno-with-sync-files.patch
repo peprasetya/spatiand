@@ -128,22 +128,22 @@ diff --git a/gpu/command_buffer/service/shared_image/external_vk_image_dawn_repr
 index 12bad7fe72..0295b84894 100644
 --- a/gpu/command_buffer/service/shared_image/external_vk_image_dawn_representation.cc
 +++ b/gpu/command_buffer/service/shared_image/external_vk_image_dawn_representation.cc
-@@ -170,8 +170,15 @@ void ExternalVkImageDawnImageRepresentation::EndAccess() {
-     DCHECK(export_info.semaphoreHandles.size() == 1);
+@@ -177,8 +177,15 @@ void ExternalVkImageDawnImageRepresentation::EndAccess() {
+   DCHECK(export_info.semaphoreHandles.size() == 1);
  
-     // Wrap file descriptor in a handle
+   // Wrap file descriptor in a handle
 +#if defined(__TERMUX__)
-+    // Spatiand: Dawn exports sync files where the libc is Android's (Android's
-+    // GPU drivers share no opaque semaphores).
-+    SemaphoreHandle handle(VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
-+                           base::ScopedFD(export_info.semaphoreHandles[0]));
++  // Spatiand: Dawn exports sync files where the libc is Android's (Android's
++  // GPU drivers share no opaque semaphores).
++  SemaphoreHandle handle(VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
++                         base::ScopedFD(export_info.semaphoreHandles[0]));
 +#else
-     SemaphoreHandle handle(VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT_KHR,
-                            base::ScopedFD(export_info.semaphoreHandles[0]));
+   SemaphoreHandle handle(VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT_KHR,
+                          base::ScopedFD(export_info.semaphoreHandles[0]));
 +#endif
  
-     auto semaphore = ExternalSemaphore::CreateFromHandle(
-         backing_impl()->context_provider(), std::move(handle));
+   auto semaphore = ExternalSemaphore::CreateFromHandle(
+       backing_impl()->context_provider(), std::move(handle));
 diff --git a/gpu/command_buffer/service/shared_image/external_vk_image_gl_representation.cc b/gpu/command_buffer/service/shared_image/external_vk_image_gl_representation.cc
 index 3e5b162d9d..243fb497f6 100644
 --- a/gpu/command_buffer/service/shared_image/external_vk_image_gl_representation.cc

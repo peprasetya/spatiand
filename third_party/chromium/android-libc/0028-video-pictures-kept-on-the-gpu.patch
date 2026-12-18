@@ -1324,7 +1324,7 @@ index cb432e7..2183f6b 100644
 +    return angle::Result::Continue;
 +}
 +
- void AHardwareBufferImageSiblingVkSpatiand::onDestroy(const egl::Display *display)
+ void AHardwareBufferImageSiblingVkSpatiand::onDestroy(const egl::ThreadSafeDisplay *display)
  {
      if (mAcquired)
 @@ -252,7 +412,7 @@ bool AHardwareBufferImageSiblingVkSpatiand::isTexturable(const gl::Context *cont

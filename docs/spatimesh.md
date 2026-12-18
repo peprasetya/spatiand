@@ -856,7 +856,7 @@ lets only listed downloads out; the spell-check dictionary is listed now, so it 
 
 ## The monthly update (from 2026-11-14)
 
-**SpatiMesh's patches are for Chromium 159.0.8154.58 (`CHROMIUM_VERSION`, written back 2026-12-09; built that day on all three; installed that night on the Mac and the Beam Pro, and in the public release of 2026-12-09 for the Mac and the Beam Pro; the Deck still runs 157.0.8103.78 until its owner is back), and they are Spatiand's own**
+**SpatiMesh's patches are for Chromium 160.0.8195.60 (`CHROMIUM_VERSION`, written back 2026-12-18; before that 159.0.8154.58, written back 2026-12-09; built that day on all three; installed that night on the Mac and the Beam Pro, and in the public release of 2026-12-09 for the Mac and the Beam Pro; the Deck still runs 157.0.8103.78 until its owner is back), and they are Spatiand's own**
 (the owner, 2026-11-13: Cromite had stopped at 153 on 2026-09-15, and he would not wait for it;
 meanwhile 157 mended a hole in use against people, CVE-2026-125350). What was taken over from
 Cromite, what was left, and how the patches are kept: `third_party/chromium/patches/README.md`.
@@ -931,6 +931,27 @@ patch with plumbing alone (`git merge-tree --write-tree`, `git commit-tree`), th
 held given to the patches they mend; the files applied to the clean tag (`git apply --cached` on a scratch
 index) give the built tree exactly, as do the dependencies' and, through `patch -F 3` as `build.sh` does it,
 the Beam Pro's.
+
+**The third carry, 159 to 160.0.8195.60 (2026-12-17/18):** Linux stable was still 159 that day; 160 was Android's and,
+as .45, the Mac's stable (the owner: "rebase it the new chromium too"). One tree per machine from now on, updated in
+place (the owner, 2026-12-18): deepmagpie `/media/shared/Linux/App/spatimesh-chromium` (and `android/`, its worktree;
+build folders and HOME's caches on the RAID share), littleotter `~/Developer/spatimesh-mac-chromium`. The 373 commits
+carried in memory (`rebase/replay-drive.sh`, about 45 conflicts by hand, each in
+`/home/paulus/data/spatimesh-chromium/carry160/resolve.log`), 0061-0081 and `sub/` applied clean, then fixed past every
+build error on the three; written back by folding each fix into its patch in memory (`writeback160/fold.py` on the
+share) and checked: the files applied to the clean tag give the built tree. Where 160 moved code a patch changed:
+Cromite's two search engines now in `TemplateURLPrepopulateData::Resolver`, the proxy page's reverse bypass in
+`proxy_prefs_utils.cc`, crash reporting off in `crash_report_utils.cc`, the disabled-policies switch in
+`CreateLocalState`, SpatiKey as platform authenticator in `is_uvpaa.cc`, MP3 kept on our FFmpeg through
+`SymphoniaAudioDecoder::IsCodecSupported`, `chrome/browser/ai`'s features built without model execution. Android's
+libc: Clang's Android runtimes are fetched apart since 160 (build.sh), Crubit's C++ standard library bindings made
+from the NDK's libc++ (android-libc 0033), 0027 and 0032 moved to 160's code. New: 0082 (the room's assistant speaks
+with a page) and 0083 (SpatiMesh's mark in place of Chromium's logo, no update check on the About page; the
+credit line names the Chromium project, 0005). Left for a later build: the Mac's `app.icns`/`Assets.car` (the helper's
+icon), `product_logo_22_mono.png`, `product_logo_name_22*.png`, the Linux `.xpm`, Chrome Web Store icons, the
+favicons WebUI pages draw from Chromium's own vector sets. Tested 2026-12-18: docs/spatimesh-bugfixes.md (0060, 0080's
+transitions, 0061, 0075, 0078, 0081), page, H.264/HEVC/VP9/MP3, PDF viewer, the GitHub two-finger scroll on Linux and
+the Mac.
 
 **Checked 2026-12-11 on the rigs** (a test job, no product code changed; evidence in
 `spatimesh-159/test/checklist-1211/` on deepmagpie: `deepmagpie/`, `mac/`, `beam-pro/`, one folder per rig run).

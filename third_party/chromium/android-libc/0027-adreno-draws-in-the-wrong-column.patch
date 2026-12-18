@@ -158,23 +158,33 @@ index 237cc4a..236dbdf 100644
          return getRotatedCompleteRenderArea(contextVk);
      }
 diff --git a/third_party/angle/src/libANGLE/renderer/vulkan/UtilsVk.cpp b/third_party/angle/src/libANGLE/renderer/vulkan/UtilsVk.cpp
-index 57e38b9..0aa3c71 100644
+index 348db9e518..5b0a8526c8 100644
 --- a/third_party/angle/src/libANGLE/renderer/vulkan/UtilsVk.cpp
 +++ b/third_party/angle/src/libANGLE/renderer/vulkan/UtilsVk.cpp
-@@ -3008,6 +3008,12 @@ angle::Result UtilsVk::clearFramebuffer(ContextVk *contextVk,
-                               contextVk->pipelineProtectedAccess());
-     pipelineDesc.setColorWriteMasks(0, gl::DrawBufferMask(), gl::DrawBufferMask());
-     pipelineDesc.setSingleColorWriteMask(params.colorAttachmentIndexGL, params.colorMaskFlags);
+@@ -3071,6 +3071,22 @@ angle::Result UtilsVk::clearFramebuffer(ContextVk *contextVk,
+         pipelineDesc.setColorWriteMasks(0, gl::DrawBufferMask(), gl::DrawBufferMask());
+         pipelineDesc.setSingleColorWriteMask(params.colorAttachmentIndexGL, params.colorMaskFlags);
+     }
 +    if (params.preserveContents)
 +    {
 +        ASSERT(params.clearColor && !params.clearDepth && !params.clearStencil);
-+        pipelineDesc.setSingleBlend(params.colorAttachmentIndexGL, true, VK_BLEND_OP_ADD,
-+                                    VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_ONE);
++        // 160 has no setSingleBlend: the same through the pipeline's blend state.
++        const uint32_t index = params.colorAttachmentIndexGL;
++        gl::BlendStateExt blend(index + 1);
++        blend.setEnabledIndexed(index, true);
++        blend.setFactorsIndexed(index, GL_ZERO, GL_ONE, GL_ZERO, GL_ONE);
++        blend.setEquationsIndexed(index, GL_FUNC_ADD, GL_FUNC_ADD);
++        gl::DrawBufferMask attachment;
++        attachment.set(index);
++        vk::GraphicsPipelineTransitionBits transition;
++        pipelineDesc.updateBlendEnabled(&transition, blend.getEnabledMask());
++        pipelineDesc.updateBlendFuncs(&transition, blend, attachment);
++        pipelineDesc.updateBlendEquations(&transition, blend, attachment);
 +    }
      if (!renderer->getFeatures().supportsRasterizationSamplesDynamicState.enabled)
      {
          pipelineDesc.setRasterizationSamples(framebuffer->getSamples());
-@@ -5509,7 +5515,8 @@ UtilsVk::ClearFramebufferParameters::ClearFramebufferParameters()
+@@ -5662,7 +5678,8 @@ UtilsVk::ClearFramebufferParameters::ClearFramebufferParameters()
        colorAttachmentIndexGL(0),
        colorFormat(nullptr),
        colorClearValue{},
