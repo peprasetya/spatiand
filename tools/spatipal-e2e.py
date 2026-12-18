@@ -23,7 +23,7 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
               character is said as skipped
     accents   "Café crème, naïve résumé, Ünïcödé" typed into a page's field and into SpatiQuill:
               every accent kept (they were dropped before typing until 2026-12-11); the field
-              read over DevTools (SPP_CRQ, spatimesh-159/test/crq.py)
+              read over DevTools (SPP_CRQ, spatimesh-chromium/test/crq.py)
     long      1500 Chinese characters typed: whole, in two requests
     wide      typed while SpatiPal has the keyboard: 300 Chinese characters and an emoji into
               SpatiQuill, all of them arriving; an emoji into a page's field, arriving whole and
@@ -76,8 +76,8 @@ spec.loader.exec_module(e2e)
 ENTER = "key:28"
 SMALL = os.environ.get("SPP_SMALL", "neohorse-1:4b")
 REAL = os.environ.get("SPP_HEMERA", "127.0.0.1:12434")
-MESH = os.environ.get("SPP_MESH", "/media/shared/Linux/App/spatimesh-159/package/spatiand-chromium/run.sh")
-CRQ = os.environ.get("SPP_CRQ", "/media/shared/Linux/App/spatimesh-159/test/crq.py")
+MESH = os.environ.get("SPP_MESH", "/media/shared/Linux/App/spatimesh-chromium/package/spatiand-chromium/run.sh")
+CRQ = os.environ.get("SPP_CRQ", "/media/shared/Linux/App/spatimesh-chromium/test/crq.py")
 
 
 def switches(pid):

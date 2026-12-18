@@ -1,11 +1,11 @@
 #!/bin/bash
 # The Mac's Linux-UI SpatiMesh build, on littleotter (docs/spatimesh-mac-port.md): copied to the work
-# folder there (W, ~/Developer/spatimesh-mac-159 for Chromium 159) and run through its idle-run.sh,
+# folder there (W, ~/Developer/spatimesh-mac-chromium for Chromium 159) and run through its idle-run.sh,
 # which stops it while the Mac is in use or its memory runs low:
-#   cd ~/Developer/spatimesh-mac-159 && IDLE_BUSY=0 IDLE_FIRST=0 nohup ./idle-run.sh build-ozoneN ./ozbuild.sh &
+#   cd ~/Developer/spatimesh-mac-chromium && IDLE_BUSY=0 IDLE_FIRST=0 nohup ./idle-run.sh build-ozoneN ./ozbuild.sh &
 # (IDLE_BUSY=0 IDLE_FIRST=0 when the owner allows building while he uses the Mac; the memory and disk
 # guards stay). It goes on from what was built before, so a pass stopped by a shutdown is simply run again.
-W=${SPATIMESH_MAC:-$HOME/Developer/spatimesh-mac-159}
+W=${SPATIMESH_MAC:-$HOME/Developer/spatimesh-mac-chromium}
 cd "$W/chromium/src" || exit 1
 export PATH="$W/depot_tools:$PWD/third_party/cpython3/host/bin:$PATH" DEPOT_TOOLS_UPDATE=0 DEPOT_TOOLS_METRICS=0
 echo "start $(date)"

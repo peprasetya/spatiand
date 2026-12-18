@@ -1,6 +1,6 @@
 #!/bin/bash
 # Stops this tree build (only it) when the disk has under 5 GB left.
-W=${SPATIMESH_MAC:-$HOME/Developer/spatimesh-mac-159}
+W=${SPATIMESH_MAC:-$HOME/Developer/spatimesh-mac-chromium}
 while sleep 60; do
     f=$(df -g ~ | tail -1 | awk "{print \$4}")
     if [ "$f" -lt 5 ]; then

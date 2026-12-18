@@ -9,7 +9,7 @@
 # Memory: the first 159 build ran 161 python actions at once, filled the 32 GB and the Mac ended in
 # a watchdog panic (2026-12-09 07:35). Under 25 % free the build is stopped as if the Mac were in use.
 name=$1; shift
-W=${SPATIMESH_MAC:-$HOME/Developer/spatimesh-mac-159}
+W=${SPATIMESH_MAC:-$HOME/Developer/spatimesh-mac-chromium}
 stage=$W/logs/$name.stage; log=$W/logs/$name.log
 idle() { ioreg -c IOHIDSystem | awk '/HIDIdleTime/ {print int($NF/1000000000); exit}'; }
 memfree() { m=$(memory_pressure 2>/dev/null | awk -F': ' '/free percentage/ {print int($2)}'); echo "${m:-100}"; }

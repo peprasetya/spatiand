@@ -1,7 +1,7 @@
 #!/bin/bash
 # Each git dependency brought to the revision 159's DEPS names, shallow: gclient's own sync fetched the whole
 # history of every dependency into the shallow clones (26 GB in ten minutes), which this disk has not got.
-W=${SPATIMESH_MAC:-$HOME/Developer/spatimesh-mac-159}; cd $W/chromium || exit 1
+W=${SPATIMESH_MAC:-$HOME/Developer/spatimesh-mac-chromium}; cd $W/chromium || exit 1
 marker=$W/sync159.sh
 grep -E '^src/[^:]+: https://.*@[0-9a-f]{40}$' $W/logs/revinfo159.txt | while IFS= read -r line; do
     path=${line%%: *}; rev=${line##*@}; url=${line#*: }; url=${url%@*}

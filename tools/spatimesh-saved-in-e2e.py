@@ -29,7 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from scratch_dir import done, scratch  # noqa: E402  (a rig's files go on disk, not in /tmp's memory)
 
 sys.dont_write_bytecode = True
-CHROMIUM = os.environ.get("SPATIAND_CHROMIUM_BIN", "/media/shared/Linux/App/spatimesh-159/chromium/src/out/deck/chrome")
+CHROMIUM = os.environ.get("SPATIAND_CHROMIUM_BIN", "/media/shared/Linux/App/spatimesh-chromium/chromium/src/out/deck/chrome")
 
 
 def main():
