@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Tue, 11 Jan 2022 13:59:32 +0000
-Subject: [PATCH 001/310] Do not link with libatomic
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:49:46 +0700
+Subject: [PATCH] Do not link with libatomic
 
 Compiler has built-in support thus libatomic linking is no more needed
 This patch allows building with use_sysroot=false
@@ -14,10 +14,10 @@ FILE:Do-not-link-with-libatomic.patch
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/base/BUILD.gn b/base/BUILD.gn
-index 76fb572811..6be5e633c8 100644
+index ce01ff2a30..e25227743f 100644
 --- a/base/BUILD.gn
 +++ b/base/BUILD.gn
-@@ -1229,7 +1229,7 @@ component("base") {
+@@ -1237,7 +1237,7 @@ component("base") {
    # more robust check for this.
    if (!use_sysroot && (is_android || is_chromeos || (is_linux && !is_castos)) &&
        host_toolchain != "//build/toolchain/cros:host") {

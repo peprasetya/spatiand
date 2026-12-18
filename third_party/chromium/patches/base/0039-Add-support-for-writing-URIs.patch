@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Tue, 12 Apr 2022 15:58:01 +0000
-Subject: [PATCH 039/310] Add support for writing URIs
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:01 +0700
+Subject: [PATCH] Add support for writing URIs
 
 Allows native-side URI file writing
 
@@ -14,10 +14,10 @@ FILE:Add-support-for-writing-URIs.patch
  2 files changed, 14 insertions(+)
 
 diff --git a/base/android/content_uri_utils.cc b/base/android/content_uri_utils.cc
-index e57e6bf0ad..2151b7b602 100644
+index e47f8d0286..5534671cb2 100644
 --- a/base/android/content_uri_utils.cc
 +++ b/base/android/content_uri_utils.cc
-@@ -184,6 +184,16 @@ ContentUriOwner ResolveContentUriOwner(const FilePath& content_uri) {
+@@ -163,6 +163,16 @@ ContentUriOwner ResolveContentUriOwner(const FilePath& content_uri) {
        Java_ContentUriUtils_resolveContentUriOwner(env, content_uri.value()));
  }
  
@@ -35,10 +35,10 @@ index e57e6bf0ad..2151b7b602 100644
    JNIEnv* env = android::AttachCurrentThread();
    return Java_ContentUriUtils_getMimeType(env, content_uri.value());
 diff --git a/base/android/content_uri_utils.h b/base/android/content_uri_utils.h
-index 7730ca5859..50c0ec2a95 100644
+index bff9fdeeab..11765767c7 100644
 --- a/base/android/content_uri_utils.h
 +++ b/base/android/content_uri_utils.h
-@@ -55,6 +55,10 @@ int ContentUriGetFd(
+@@ -74,6 +74,10 @@ int ContentUriGetFd(
  void ContentUriClose(
      const base::android::JavaRef<jobject>& java_parcel_file_descriptor);
  

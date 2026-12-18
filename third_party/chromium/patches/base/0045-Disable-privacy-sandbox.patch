@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Sat, 13 Nov 2021 09:17:06 +0000
-Subject: [PATCH 045/310] Disable privacy sandbox
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:04 +0700
+Subject: [PATCH] Disable privacy sandbox
 
 Remove UI from the settings and set the flags to inactive
 Permanently removes FLoC support, disabling the download of LSH clusters,
@@ -12,42 +12,19 @@ Original License: GPL-2.0-or-later - https://spdx.org/licenses/GPL-2.0-or-later.
 License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
 FILE:Disable-privacy-sandbox.patch
 ---
- chrome/browser/privacy_sandbox/privacy_sandbox_service_impl.cc | 3 ++-
- .../privacy_sandbox_attestations.cc                            | 2 --
- components/privacy_sandbox/privacy_sandbox_features.cc         | 2 ++
- components/privacy_sandbox/privacy_sandbox_prefs.cc            | 2 +-
- .../content/common/features_cc/Disable-privacy-sandbox.inc     | 1 +
- .../common/content_features_cc/Disable-privacy-sandbox.inc     | 1 +
- .../network/public/cpp/features_cc/Disable-privacy-sandbox.inc | 1 +
- .../blink/common/features_cc/Disable-privacy-sandbox.inc       | 1 +
- third_party/blink/common/features.cc                           | 1 +
- 9 files changed, 10 insertions(+), 4 deletions(-)
+ .../privacy_sandbox_attestations.cc                             | 2 --
+ components/privacy_sandbox/privacy_sandbox_features.cc          | 2 ++
+ .../content/common/features_cc/Disable-privacy-sandbox.inc      | 1 +
+ .../common/content_features_cc/Disable-privacy-sandbox.inc      | 1 +
+ .../network/public/cpp/features_cc/Disable-privacy-sandbox.inc  | 1 +
+ .../blink/common/features_cc/Disable-privacy-sandbox.inc        | 1 +
+ third_party/blink/common/features.cc                            | 1 +
+ 7 files changed, 7 insertions(+), 2 deletions(-)
  create mode 100644 cromite_flags/content/common/features_cc/Disable-privacy-sandbox.inc
  create mode 100644 cromite_flags/content/public/common/content_features_cc/Disable-privacy-sandbox.inc
  create mode 100644 cromite_flags/services/network/public/cpp/features_cc/Disable-privacy-sandbox.inc
  create mode 100644 cromite_flags/third_party/blink/common/features_cc/Disable-privacy-sandbox.inc
 
-diff --git a/chrome/browser/privacy_sandbox/privacy_sandbox_service_impl.cc b/chrome/browser/privacy_sandbox/privacy_sandbox_service_impl.cc
-index 2d7307c50a..55d86bc4c2 100644
---- a/chrome/browser/privacy_sandbox/privacy_sandbox_service_impl.cc
-+++ b/chrome/browser/privacy_sandbox/privacy_sandbox_service_impl.cc
-@@ -89,7 +89,7 @@ void PrivacySandboxServiceImpl::Shutdown() {
- void PrivacySandboxServiceImpl::SetRelatedWebsiteSetsDataAccessEnabled(
-     bool enabled) {
-   pref_service_->SetBoolean(prefs::kPrivacySandboxRelatedWebsiteSetsEnabled,
--                            enabled);
-+                            false);
- }
- 
- bool PrivacySandboxServiceImpl::IsRelatedWebsiteSetsDataAccessEnabled() const {
-@@ -137,6 +137,7 @@ void PrivacySandboxServiceImpl::RecordFirstPartySetsStateHistogram() {
- }
- 
- void PrivacySandboxServiceImpl::LogPrivacySandboxState() {
-+  if ((true)) return;
-   // Do not record metrics for non-regular profiles.
-   if (!IsRegularProfile(profile_type_)) {
-     return;
 diff --git a/components/privacy_sandbox/privacy_sandbox_attestations/privacy_sandbox_attestations.cc b/components/privacy_sandbox/privacy_sandbox_attestations/privacy_sandbox_attestations.cc
 index f8bcd654d3..6257dd8c0f 100644
 --- a/components/privacy_sandbox/privacy_sandbox_attestations/privacy_sandbox_attestations.cc
@@ -62,29 +39,16 @@ index f8bcd654d3..6257dd8c0f 100644
  
    SetIsPreInstalled(is_pre_installed);
 diff --git a/components/privacy_sandbox/privacy_sandbox_features.cc b/components/privacy_sandbox/privacy_sandbox_features.cc
-index 578d3d012f..3692a34bc2 100644
+index 7b6d43f41f..0a3f53ed34 100644
 --- a/components/privacy_sandbox/privacy_sandbox_features.cc
 +++ b/components/privacy_sandbox/privacy_sandbox_features.cc
-@@ -19,4 +19,6 @@ BASE_FEATURE(kRelatedWebsiteSetsUi, base::FEATURE_DISABLED_BY_DEFAULT);
+@@ -17,4 +17,6 @@ BASE_FEATURE(kDefaultAllowPrivacySandboxAttestations,
  BASE_FEATURE(kPrivacySandboxAdPrivacyUxDeprecation,
               base::FEATURE_ENABLED_BY_DEFAULT);
  
 +SET_CROMITE_FEATURE_DISABLED(kEnforcePrivacySandboxAttestations);
 +
  }  // namespace privacy_sandbox
-diff --git a/components/privacy_sandbox/privacy_sandbox_prefs.cc b/components/privacy_sandbox/privacy_sandbox_prefs.cc
-index 3fad8a7681..49705a9f6c 100644
---- a/components/privacy_sandbox/privacy_sandbox_prefs.cc
-+++ b/components/privacy_sandbox/privacy_sandbox_prefs.cc
-@@ -23,7 +23,7 @@ void RegisterProfilePrefs(PrefRegistrySimple* registry) {
-       prefs::kPrivacySandboxRelatedWebsiteSetsDataAccessAllowedInitialized,
-       false);
-   registry->RegisterBooleanPref(
--      prefs::kPrivacySandboxRelatedWebsiteSetsEnabled, true,
-+      prefs::kPrivacySandboxRelatedWebsiteSetsEnabled, false,  // must be disabled
-       user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
- }
- 
 diff --git a/cromite_flags/content/common/features_cc/Disable-privacy-sandbox.inc b/cromite_flags/content/common/features_cc/Disable-privacy-sandbox.inc
 new file mode 100644
 index 0000000000..4715caf4b0
@@ -114,10 +78,10 @@ index 0000000000..a31afd3147
 @@ -0,0 +1 @@
 +SET_CROMITE_FEATURE_DISABLED(kFencedFrames);
 diff --git a/third_party/blink/common/features.cc b/third_party/blink/common/features.cc
-index 650511ce92..f6e3a5ffc4 100644
+index be4ef41fbd..9f21a7ed15 100644
 --- a/third_party/blink/common/features.cc
 +++ b/third_party/blink/common/features.cc
-@@ -2525,6 +2525,7 @@ BASE_FEATURE(kXrDevice, base::FEATURE_DISABLED_BY_DEFAULT);
+@@ -2444,6 +2444,7 @@ BASE_FEATURE(kXrDevice, base::FEATURE_DISABLED_BY_DEFAULT);
  // constants for features in the section above.
  
  bool IsAllowURNsInIframeEnabled() {

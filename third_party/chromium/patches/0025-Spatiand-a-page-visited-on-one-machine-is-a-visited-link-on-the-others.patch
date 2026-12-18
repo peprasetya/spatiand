@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Spatiand-build <claude@prasetya.id>
-Date: Thu, 12 Nov 2026 06:10:00 +0700
-Subject: [PATCH 305/310] Spatiand: a page visited on one machine is a visited
- link on the others
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:52:10 +0700
+Subject: [PATCH] Spatiand: a page visited on one machine is a visited link on
+ the others
 
 Visits taken in from the other machines (HistorySync, patch 0009) were in the
 history page and never coloured as visited: Chromium colours a link by its
@@ -313,10 +313,10 @@ index 825ff9cb2c..9d76dcccfb 100644
    base::OneShotTimer save_timer_;
    std::optional<Visit> last_;
 diff --git a/components/history/core/browser/history_service.cc b/components/history/core/browser/history_service.cc
-index 63ebe1d825..d1eeadacf8 100644
+index 23fe56706c..50185924dc 100644
 --- a/components/history/core/browser/history_service.cc
 +++ b/components/history/core/browser/history_service.cc
-@@ -723,6 +723,20 @@ void HistoryService::AddPage(HistoryAddPageArgs add_page_args) {
+@@ -721,6 +721,20 @@ void HistoryService::AddPage(HistoryAddPageArgs add_page_args) {
                                add_page_args));
  }
  
@@ -338,7 +338,7 @@ index 63ebe1d825..d1eeadacf8 100644
      const HistoryAddPageArgs& args) {
    // Ensure that we can communicate to our in-memory hashtable.
 diff --git a/components/history/core/browser/history_service.h b/components/history/core/browser/history_service.h
-index a20d070718..cb73b7ee45 100644
+index 4bcd762697..257414dc4b 100644
 --- a/components/history/core/browser/history_service.h
 +++ b/components/history/core/browser/history_service.h
 @@ -222,6 +222,14 @@ class HistoryService : public KeyedService,

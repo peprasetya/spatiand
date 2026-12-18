@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Mon, 12 Feb 2018 21:28:11 +0100
-Subject: [PATCH 026/310] ungoogled-chromium: Disable untraceable URLs
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:49:56 +0700
+Subject: [PATCH] ungoogled-chromium: Disable untraceable URLs
 
 Disable additional URLs that are not caught by the "trk" scheme
 
@@ -14,7 +14,7 @@ FILE:ungoogled-chromium-Disable-untraceable-URLs.patch
  3 files changed, 3 insertions(+), 4 deletions(-)
 
 diff --git a/rlz/lib/financial_ping.cc b/rlz/lib/financial_ping.cc
-index 23b505ddb3..46fa8caf9f 100644
+index c820554a2e..a1c3a6a4f7 100644
 --- a/rlz/lib/financial_ping.cc
 +++ b/rlz/lib/financial_ping.cc
 @@ -230,6 +230,7 @@ bool FinancialPing::SetURLLoaderFactory(
@@ -25,7 +25,7 @@ index 23b505ddb3..46fa8caf9f 100644
    // Copy the pointer to stack because g_URLLoaderFactory may be set to NULL
    // in different thread. The instance is guaranteed to exist while
    // the method is running.
-@@ -292,13 +293,13 @@ void PingRlzServer(std::string url,
+@@ -293,13 +294,13 @@ void PingRlzServer(std::string url,
  
  FinancialPing::PingResponse FinancialPing::PingServer(const char* request,
                                                        std::string* response) {

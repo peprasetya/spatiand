@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Thu, 28 Dec 2023 14:58:09 +0000
-Subject: [PATCH 210/310] Chrome web store protection
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:31 +0700
+Subject: [PATCH] Chrome web store protection
 
 The amount of information sent is minimized without disabling
 the ability to install extensions (which is under user control)
@@ -45,17 +45,17 @@ FILE:Chrome-web-store-protection.patch
  .../browser/updater/extension_downloader.cc   | 53 ++++++----------
  .../browser/updater/extension_downloader.h    |  1 -
  .../browser/updater/manifest_fetch_data.cc    |  8 +--
- .../browser/updater/safe_manifest_parser.cc   |  1 +
+ .../browser/updater/safe_manifest_parser.cc   |  2 +
  extensions/browser/webstore_install_helper.cc |  2 +-
  extensions/browser/webstore_installer.cc      |  2 +-
  extensions/common/extension_features.cc       |  8 +++
  extensions/common/extension_features.h        | 11 ++++
  .../definitions/developer_private.d.ts        |  2 +
- 36 files changed, 256 insertions(+), 96 deletions(-)
+ 36 files changed, 257 insertions(+), 96 deletions(-)
  create mode 100644 cromite_flags/chrome/browser/about_flags_cc/Webstore-protection.inc
 
 diff --git a/chrome/app/extensions_strings.grdp b/chrome/app/extensions_strings.grdp
-index ca3344d954..2cf41c5536 100644
+index 03b9dedf0f..5afc6d9370 100644
 --- a/chrome/app/extensions_strings.grdp
 +++ b/chrome/app/extensions_strings.grdp
 @@ -82,6 +82,12 @@
@@ -273,7 +273,7 @@ index fc052a6b4b..74a6a185f0 100644
  }
  
 diff --git a/chrome/browser/extensions/updater/extension_updater.cc b/chrome/browser/extensions/updater/extension_updater.cc
-index fd6684c925..17d17f2e1a 100644
+index 07ddb9203e..32de4d6c2b 100644
 --- a/chrome/browser/extensions/updater/extension_updater.cc
 +++ b/chrome/browser/extensions/updater/extension_updater.cc
 @@ -56,6 +56,7 @@
@@ -284,7 +284,7 @@ index fd6684c925..17d17f2e1a 100644
  #include "extensions/common/extension_set.h"
  #include "extensions/common/extension_updater_uma.h"
  #include "extensions/common/extension_urls.h"
-@@ -230,6 +231,10 @@ void ExtensionUpdater::Start() {
+@@ -217,6 +218,10 @@ void ExtensionUpdater::Start() {
    CHECK(!weak_ptr_factory_.HasWeakPtrs(), base::NotFatalUntil::M161);
    CHECK(registry_, base::NotFatalUntil::M161);
    alive_ = true;
@@ -295,7 +295,7 @@ index fd6684c925..17d17f2e1a 100644
    // Check soon, and set up the first delayed check.
    if (!g_skip_scheduled_checks_for_tests) {
      CheckSoon();
-@@ -420,6 +425,8 @@ void ExtensionUpdater::EraseUnupdatableIds(std::set<ExtensionId>& ids) const {
+@@ -407,6 +412,8 @@ void ExtensionUpdater::EraseUnupdatableIds(std::set<ExtensionId>& ids) const {
        }
        // Remove extensions that aren't in an autoupdatable location.
        if (!Manifest::IsAutoUpdateableLocation(extension->location())) {
@@ -304,7 +304,7 @@ index fd6684c925..17d17f2e1a 100644
          return true;
        }
      } else {
-@@ -436,6 +443,12 @@ void ExtensionUpdater::EraseUnupdatableIds(std::set<ExtensionId>& ids) const {
+@@ -423,6 +430,12 @@ void ExtensionUpdater::EraseUnupdatableIds(std::set<ExtensionId>& ids) const {
  }
  
  void ExtensionUpdater::CheckNow(CheckParams params) {
@@ -317,7 +317,7 @@ index fd6684c925..17d17f2e1a 100644
    std::unique_ptr<ScopedProfileKeepAlive> keep_alive =
        ScopedProfileKeepAlive::TryAcquire(
            profile_, ProfileKeepAliveOrigin::kExtensionUpdater);
-@@ -449,7 +462,7 @@ void ExtensionUpdater::CheckNow(CheckParams params) {
+@@ -436,7 +449,7 @@ void ExtensionUpdater::CheckNow(CheckParams params) {
    CHECK(pending_extension_manager_);
  
    int request_id = next_request_id_++;
@@ -326,7 +326,7 @@ index fd6684c925..17d17f2e1a 100644
  
    EnsureDownloaderCreated();
  
-@@ -525,7 +538,7 @@ void ExtensionUpdater::CheckNow(CheckParams params) {
+@@ -512,7 +525,7 @@ void ExtensionUpdater::CheckNow(CheckParams params) {
  
      // Note: If an extension is both installed and pending, but can't use
      // update_service, pending_info takes priority.
@@ -335,7 +335,7 @@ index fd6684c925..17d17f2e1a 100644
        update_check_params.update_info[id] = GetExtensionUpdateData(id);
        update_check_params.update_info[id].is_corrupt_reinstall =
            is_corrupt_reinstall;
-@@ -537,6 +550,8 @@ void ExtensionUpdater::CheckNow(CheckParams params) {
+@@ -524,6 +537,8 @@ void ExtensionUpdater::CheckNow(CheckParams params) {
        InstallStageTrackerFactory::GetForBrowserContext(profile_)
            ->ReportInstallationStage(id,
                                      InstallStageTracker::Stage::DOWNLOADING);
@@ -344,7 +344,7 @@ index fd6684c925..17d17f2e1a 100644
      } else if (pending_info) {
        InstallStageTrackerFactory::GetForBrowserContext(profile_)->ReportFailure(
            id, InstallStageTracker::FailureReason::DOWNLOADER_ADD_FAILED);
-@@ -688,7 +703,7 @@ void ExtensionUpdater::OnExtensionDownloadFinished(
+@@ -675,7 +690,7 @@ void ExtensionUpdater::OnExtensionDownloadFinished(
                                  InstallStageTracker::Stage::INSTALLING);
    UpdatePingData(file.extension_id, ping);
  
@@ -353,7 +353,7 @@ index fd6684c925..17d17f2e1a 100644
  
    FetchedCRXFile fetched(file, file_ownership_passed, request_ids,
                           std::move(callback));
-@@ -699,6 +714,7 @@ void ExtensionUpdater::OnExtensionDownloadFinished(
+@@ -686,6 +701,7 @@ void ExtensionUpdater::OnExtensionDownloadFinished(
  
  bool ExtensionUpdater::GetPingDataForExtension(const ExtensionId& id,
                                                 DownloadPingData* ping_data) {
@@ -361,7 +361,7 @@ index fd6684c925..17d17f2e1a 100644
    CHECK(alive_, base::NotFatalUntil::M161);
    ping_data->rollcall_days =
        CalculatePingDaysForExtension(extension_prefs_->LastPingDay(id));
-@@ -810,7 +826,7 @@ bool ExtensionUpdater::CanUseUpdateService(
+@@ -797,7 +813,7 @@ bool ExtensionUpdater::CanUseUpdateService(
  void ExtensionUpdater::InstallCRXFile(FetchedCRXFile crx_file) {
    std::set<int> request_ids;
  
@@ -370,7 +370,7 @@ index fd6684c925..17d17f2e1a 100644
            << crx_file.info.path.value();
  
    // The delegate is now responsible for cleaning up the temp file at
-@@ -1021,7 +1037,7 @@ void ExtensionUpdater::NotifyIfFinished(int request_id) {
+@@ -1008,7 +1024,7 @@ void ExtensionUpdater::NotifyIfFinished(int request_id) {
    if (!request.in_progress_ids.empty() || request.awaiting_update_service) {
      return;  // This request is not done yet.
    }
@@ -380,10 +380,10 @@ index fd6684c925..17d17f2e1a 100644
      std::move(request.callback).Run();
    }
 diff --git a/chrome/browser/extensions/updater/extension_updater.h b/chrome/browser/extensions/updater/extension_updater.h
-index c5cb7f1404..9d62ad277d 100644
+index a0fd297076..df4c528507 100644
 --- a/chrome/browser/extensions/updater/extension_updater.h
 +++ b/chrome/browser/extensions/updater/extension_updater.h
-@@ -91,6 +91,8 @@ class ExtensionUpdater : public KeyedService,
+@@ -81,6 +81,8 @@ class ExtensionUpdater : public KeyedService,
      // right away.
      bool install_immediately = false;
  
@@ -392,7 +392,7 @@ index c5cb7f1404..9d62ad277d 100644
      // An extension update check can be originated by a user or by a scheduled
      // task. When the value of |fetch_priority| is FOREGROUND, the update
      // request was initiated by a user.
-@@ -403,6 +405,8 @@ class ExtensionUpdater : public KeyedService,
+@@ -388,6 +390,8 @@ class ExtensionUpdater : public KeyedService,
    base::TimeDelta frequency_;
    bool will_check_soon_ = false;
  
@@ -414,7 +414,7 @@ index 2d8fea7941..c7d2dd79ed 100644
      ?is-child-account="${this.isChildAccount_}"
      ?dev-mode-controlled-by-policy="${this.devModeControlledByPolicy}"
 diff --git a/chrome/browser/resources/extensions/manager.ts b/chrome/browser/resources/extensions/manager.ts
-index 522e280c93..1f4fa33a46 100644
+index 762087fcc0..c4eb69fbe6 100644
 --- a/chrome/browser/resources/extensions/manager.ts
 +++ b/chrome/browser/resources/extensions/manager.ts
 @@ -145,6 +145,8 @@ export class ExtensionsManagerElement extends ExtensionsManagerElementBase {
@@ -618,10 +618,10 @@ index c397eaf149..37f23da63d 100644
  
  // static
 diff --git a/chrome/common/extensions/api/developer_private.webidl b/chrome/common/extensions/api/developer_private.webidl
-index d9b76df495..6a246dfff8 100644
+index aa1f3fc250..56b3acdeaf 100644
 --- a/chrome/common/extensions/api/developer_private.webidl
 +++ b/chrome/common/extensions/api/developer_private.webidl
-@@ -267,6 +267,7 @@ dictionary ProfileInfo {
+@@ -271,6 +271,7 @@ dictionary ProfileInfo {
    required boolean isChildAccount;
    required boolean isMv2DeprecationNoticeDismissed;
    required boolean extensionsPinnedByDefault;
@@ -629,7 +629,7 @@ index d9b76df495..6a246dfff8 100644
  };
  
  dictionary GetExtensionsInfoOptions {
-@@ -291,6 +292,7 @@ dictionary ProfileConfigurationUpdate {
+@@ -295,6 +296,7 @@ dictionary ProfileConfigurationUpdate {
    boolean inDeveloperMode;
    boolean isMv2DeprecationNoticeDismissed;
    boolean extensionsPinnedByDefault;
@@ -852,10 +852,10 @@ index 07e7e01fb5..68e6fc8bb7 100644
                                                ->Get(browser_context())
                                                ->GetDelegate();
 diff --git a/extensions/browser/api/webstore_private/webstore_private_api.cc b/extensions/browser/api/webstore_private/webstore_private_api.cc
-index 67f640a769..ed875bb41c 100644
+index c9ee2ca7aa..7f77417937 100644
 --- a/extensions/browser/api/webstore_private/webstore_private_api.cc
 +++ b/extensions/browser/api/webstore_private/webstore_private_api.cc
-@@ -301,6 +301,10 @@ content::BrowserContext* GetContextForAlwaysIncognito(
+@@ -303,6 +303,10 @@ content::BrowserContext* GetContextForAlwaysIncognito(
  // there was previously stored data, or an empty string otherwise. The Set will
  // overwrite any previous login.
  std::string GetWebstoreLogin(content::BrowserContext* browser_context) {
@@ -866,7 +866,7 @@ index 67f640a769..ed875bb41c 100644
    PrefService* prefs = user_prefs::UserPrefs::Get(browser_context);
    if (prefs->HasPrefPath(kWebstoreLogin)) {
      return prefs->GetString(kWebstoreLogin);
-@@ -310,11 +314,19 @@ std::string GetWebstoreLogin(content::BrowserContext* browser_context) {
+@@ -312,11 +316,19 @@ std::string GetWebstoreLogin(content::BrowserContext* browser_context) {
  
  void SetWebstoreLogin(content::BrowserContext* browser_context,
                        const std::string& login) {
@@ -886,7 +886,7 @@ index 67f640a769..ed875bb41c 100644
    switch (status) {
      case kCanRequest:
        return api::webstore_private::ExtensionInstallStatus::kCanRequest;
-@@ -1433,6 +1445,8 @@ WebstorePrivateIsInIncognitoModeFunction::Run() {
+@@ -1435,6 +1447,8 @@ WebstorePrivateIsInIncognitoModeFunction::Run() {
    content::BrowserContext* original_context =
        ExtensionsBrowserClient::Get()->GetOriginalContext(effective_context);
    return RespondNow(ArgumentList(IsInIncognitoMode::Results::Create(
@@ -895,7 +895,7 @@ index 67f640a769..ed875bb41c 100644
        effective_context != original_context)));
  }
  
-@@ -1534,11 +1548,17 @@ WebstorePrivateGetReferrerChainFunction::Run() {
+@@ -1536,11 +1550,17 @@ WebstorePrivateGetReferrerChainFunction::Run() {
    request.mutable_referrer_chain_options()->set_recent_navigations_to_collect(
        recent_navigations_to_collect);
  
@@ -1144,10 +1144,18 @@ index c162e6c835..b0307b0100 100644
  
    // Append brand code, rollcall and active ping parameters.
 diff --git a/extensions/browser/updater/safe_manifest_parser.cc b/extensions/browser/updater/safe_manifest_parser.cc
-index e76def9bdf..50216b15b4 100644
+index e76def9bdf..52f20f06bf 100644
 --- a/extensions/browser/updater/safe_manifest_parser.cc
 +++ b/extensions/browser/updater/safe_manifest_parser.cc
-@@ -202,6 +202,7 @@ void ParseXmlDone(ParseUpdateManifestCallback callback,
+@@ -9,6 +9,7 @@
+ #include <utility>
+ 
+ #include "base/functional/bind.h"
++#include "base/logging.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/types/expected_macros.h"
+ #include "base/values.h"
+@@ -202,6 +203,7 @@ void ParseXmlDone(ParseUpdateManifestCallback callback,
          std::move(callback).Run(/*results=*/nullptr, std::move(error));
        });
  
@@ -1156,7 +1164,7 @@ index e76def9bdf..50216b15b4 100644
  
    // Parse the first <daystart> if it's present.
 diff --git a/extensions/browser/webstore_install_helper.cc b/extensions/browser/webstore_install_helper.cc
-index 915811f8f0..202f99e19c 100644
+index 317a188281..6ce738effb 100644
 --- a/extensions/browser/webstore_install_helper.cc
 +++ b/extensions/browser/webstore_install_helper.cc
 @@ -74,7 +74,7 @@ class WebstoreInstallHelper : public base::RefCounted<WebstoreInstallHelper> {
@@ -1169,10 +1177,10 @@ index 915811f8f0..202f99e19c 100644
            FROM_HERE, base::BindOnce(std::move(callback_),
                                      WebstoreParsedData{
 diff --git a/extensions/browser/webstore_installer.cc b/extensions/browser/webstore_installer.cc
-index fd67930f53..c2491b2558 100644
+index b7d24d57cf..0593034cb4 100644
 --- a/extensions/browser/webstore_installer.cc
 +++ b/extensions/browser/webstore_installer.cc
-@@ -590,7 +590,7 @@ void WebstoreInstaller::StartDownload(const ExtensionId& extension_id,
+@@ -591,7 +591,7 @@ void WebstoreInstaller::StartDownload(const ExtensionId& extension_id,
        render_frame_host->CreateDownloadUrlParameters(download_url_,
                                                       traffic_annotation);
    params->set_file_path(file);
@@ -1182,10 +1190,10 @@ index fd67930f53..c2491b2558 100644
          download_url_,
          content::Referrer(controller.GetVisibleEntry()->GetURL(),
 diff --git a/extensions/common/extension_features.cc b/extensions/common/extension_features.cc
-index 6b015bca61..51e1177d31 100644
+index 1ff8349ab6..6ee94e5363 100644
 --- a/extensions/common/extension_features.cc
 +++ b/extensions/common/extension_features.cc
-@@ -298,4 +298,12 @@ BASE_FEATURE(kRestrictGeneratedPathsInWebAccessibleResources,
+@@ -304,4 +304,12 @@ BASE_FEATURE(kRestrictGeneratedPathsInWebAccessibleResources,
  BASE_FEATURE(kRestrictMessagingReceiverFramesToExtensionProcesses,
               base::FEATURE_ENABLED_BY_DEFAULT);
  
@@ -1199,10 +1207,10 @@ index 6b015bca61..51e1177d31 100644
 +
  }  // namespace extensions_features
 diff --git a/extensions/common/extension_features.h b/extensions/common/extension_features.h
-index 59c184de2e..0ab98bc1f2 100644
+index f0a0344500..f04237fd26 100644
 --- a/extensions/common/extension_features.h
 +++ b/extensions/common/extension_features.h
-@@ -397,6 +397,17 @@ BASE_DECLARE_FEATURE(kWebRequestSecurityInfo);
+@@ -421,6 +421,17 @@ BASE_DECLARE_FEATURE(kWebRequestSecurityInfo);
  // optimizations like preconnect.
  BASE_DECLARE_FEATURE(kOptimizeWebRequestProxy);
  
@@ -1221,10 +1229,10 @@ index 59c184de2e..0ab98bc1f2 100644
  // renderer context (using the parent event name) instead of once per listener
  // (using per-listener synthetic sub-event names). The renderer matches
 diff --git a/tools/typescript/definitions/developer_private.d.ts b/tools/typescript/definitions/developer_private.d.ts
-index 7e7fbc9ea9..b8b296a468 100644
+index 507b0030d2..3a858dfc47 100644
 --- a/tools/typescript/definitions/developer_private.d.ts
 +++ b/tools/typescript/definitions/developer_private.d.ts
-@@ -267,6 +267,7 @@ declare global {
+@@ -270,6 +270,7 @@ declare global {
          isChildAccount: boolean;
          isMv2DeprecationNoticeDismissed: boolean;
          extensionsPinnedByDefault: boolean;
@@ -1232,7 +1240,7 @@ index 7e7fbc9ea9..b8b296a468 100644
        }
  
        export interface ExtensionConfigurationUpdate {
-@@ -285,6 +286,7 @@ declare global {
+@@ -288,6 +289,7 @@ declare global {
          inDeveloperMode?: boolean;
          isMv2DeprecationNoticeDismissed?: boolean;
          extensionsPinnedByDefault?: boolean;

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Fri, 20 Oct 2023 14:53:41 +0000
-Subject: [PATCH 202/310] Disable prefers-reduced-transparency media query
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:26 +0700
+Subject: [PATCH] Disable prefers-reduced-transparency media query
 
 This feature can be used for fingerprinting as it exposes a user preference
 FILE:Disable-prefers-reduced-transparency-media-query.patch
@@ -13,7 +13,7 @@ FILE:Disable-prefers-reduced-transparency-media-query.patch
  4 files changed, 8 insertions(+), 4 deletions(-)
 
 diff --git a/third_party/blink/renderer/core/css/media_query_exp.cc b/third_party/blink/renderer/core/css/media_query_exp.cc
-index 6da099f12e..ea6b37f99f 100644
+index c67bc1b744..4c085640bc 100644
 --- a/third_party/blink/renderer/core/css/media_query_exp.cc
 +++ b/third_party/blink/renderer/core/css/media_query_exp.cc
 @@ -136,7 +136,7 @@ static inline bool FeatureWithValidIdent(const AtomicString& media_feature,
@@ -53,10 +53,10 @@ index ddd88bdb6e..c9284babd7 100644
    [RuntimeEnabled=PrefersReducedData] readonly attribute PreferenceObject reducedData;
  };
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index a6d672fd5f..8d7bb96738 100644
+index 16ea84bf69..5b2b863bd8 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -5297,6 +5297,10 @@
+@@ -5599,6 +5599,10 @@
        name: "PrefersReducedData",
        status: "experimental",
      },

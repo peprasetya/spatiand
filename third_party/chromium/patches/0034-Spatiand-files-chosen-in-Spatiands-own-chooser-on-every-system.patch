@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Spatiand build <claude@prasetya.id>
-Date: Fri, 27 Nov 2026 01:29:16 +0700
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:52:13 +0700
 Subject: [PATCH] Spatiand: files chosen in Spatiand's own chooser, on every
  system
 
@@ -14,13 +14,6 @@ there, as spatiand-choose or, in an APK's library folder, libspatiand-choose.so;
 desktop's own, as before. It starts where the page asked, else where the last choice was, else
 Downloads, else Android's own Download folder where Spatiand may read it. Replaces android-libc/0019
 and the Mac port's copy.
-
-Found on the Mac (2026-12-09, a page's Save as, Ctrl+S) and folded in for every system: without
-D-Bus (Android's libc, the Mac) the room's chooser is asked even where LinuxUi exists, as that is
-the fallback one, whose dialog is nullptr (the browser ended in SelectFileDialog::SelectFile when
-the chooser was not in SPATIAND_APPS_DIR); and a choice is answered with the type the caller
-offered first, 1-based, not 0, which SavePackageFilePicker reads as no kind of page (a CHECK in
-GetMimeTypeForSaveType ended the browser on every system, the Deck's room too).
 ---
  ui/shell_dialogs/BUILD.gn                     |   2 +
  .../select_file_dialog_linux_spatiand.cc      | 229 ++++++++++++++++++
@@ -31,18 +24,18 @@ GetMimeTypeForSaveType ended the browser on every system, the Deck's room too).
  create mode 100644 ui/shell_dialogs/select_file_dialog_linux_spatiand.h
 
 diff --git a/ui/shell_dialogs/BUILD.gn b/ui/shell_dialogs/BUILD.gn
-index 088708fefa..2da5d8bcdc 100644
+index 9aa6ea649a..3a2de93a23 100644
 --- a/ui/shell_dialogs/BUILD.gn
 +++ b/ui/shell_dialogs/BUILD.gn
-@@ -53,6 +53,8 @@ component("shell_dialogs") {
-     sources += [
+@@ -57,6 +57,8 @@ component("shell_dialogs") {
+       "activation_key_tracker_linux.h",
        "select_file_dialog_linux.cc",
        "select_file_dialog_linux.h",
 +      "select_file_dialog_linux_spatiand.cc",
 +      "select_file_dialog_linux_spatiand.h",
        "shell_dialog_linux.cc",
      ]
-     deps += [ "//ui/linux:linux_ui" ]
+     deps += [
 diff --git a/ui/shell_dialogs/select_file_dialog_linux_spatiand.cc b/ui/shell_dialogs/select_file_dialog_linux_spatiand.cc
 new file mode 100644
 index 0000000000..e7bbdc8570

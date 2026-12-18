@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Mon, 31 Jan 2022 12:49:39 +0000
-Subject: [PATCH 046/310] History number of days privacy setting
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:04 +0700
+Subject: [PATCH] History number of days privacy setting
 
 Adds a new option in the privacy settings that allows the selection of
 the days to keep in the browsing history.
@@ -34,10 +34,10 @@ FILE:History-number-of-days-privacy-setting.patch
  create mode 100644 components/cromite_components_strings_grd/History-number-of-days-privacy-setting.grdp
 
 diff --git a/chrome/browser/extensions/api/settings_private/prefs_util.cc b/chrome/browser/extensions/api/settings_private/prefs_util.cc
-index 17655bedbb..e4b4e304fa 100644
+index 728f1ed501..68d962bbea 100644
 --- a/chrome/browser/extensions/api/settings_private/prefs_util.cc
 +++ b/chrome/browser/extensions/api/settings_private/prefs_util.cc
-@@ -47,6 +47,7 @@
+@@ -46,6 +46,7 @@
  #include "components/contextual_search/pref_names.h"
  #include "components/contextual_tasks/public/prefs.h"
  #include "components/drive/drive_pref_names.h"
@@ -45,7 +45,7 @@ index 17655bedbb..e4b4e304fa 100644
  #include "components/embedder_support/pref_names.h"
  #include "components/language/core/browser/pref_names.h"
  #include "components/live_caption/pref_names.h"
-@@ -316,6 +317,9 @@ const PrefsUtil::TypedPrefMap& PrefsUtil::GetAllowlistedKeys() {
+@@ -307,6 +308,9 @@ const PrefsUtil::TypedPrefMap& PrefsUtil::GetAllowlistedKeys() {
    (*s_allowlist)[::prefs::kSplitViewDragAndDropEnabled] =
        settings_api::PrefType::kBoolean;
  
@@ -56,10 +56,10 @@ index 17655bedbb..e4b4e304fa 100644
    (*s_allowlist)[::prefs::kCtrlTabMru] = settings_api::PrefType::kBoolean;
    (*s_allowlist)[::prefs::kCurrentThemeID] = settings_api::PrefType::kString;
 diff --git a/chrome/browser/history/history_service_factory.cc b/chrome/browser/history/history_service_factory.cc
-index 4db893d66e..4b947d5d9f 100644
+index 9ccea4128f..832812a571 100644
 --- a/chrome/browser/history/history_service_factory.cc
 +++ b/chrome/browser/history/history_service_factory.cc
-@@ -27,6 +27,8 @@ std::unique_ptr<KeyedService> BuildHistoryService(
+@@ -28,6 +28,8 @@ std::unique_ptr<KeyedService> BuildHistoryService(
        /*device_info_tracker=*/nullptr, /*local_device_info_provider=*/nullptr);
    history_service->Init(history::HistoryDatabaseParamsForPath(
        context->GetPath(), chrome::GetChannel()));
@@ -69,10 +69,10 @@ index 4db893d66e..4b947d5d9f 100644
  }
  
 diff --git a/chrome/browser/profiles/profile_impl.cc b/chrome/browser/profiles/profile_impl.cc
-index 5683a13745..d939e6d672 100644
+index cb7acf49f1..eac2775ddf 100644
 --- a/chrome/browser/profiles/profile_impl.cc
 +++ b/chrome/browser/profiles/profile_impl.cc
-@@ -403,6 +403,7 @@ std::unique_ptr<Profile> Profile::CreateProfile(const base::FilePath& path,
+@@ -400,6 +400,7 @@ std::unique_ptr<Profile> Profile::CreateProfile(const base::FilePath& path,
  void ProfileImpl::RegisterProfilePrefs(
      user_prefs::PrefRegistrySyncable* registry) {
    registry->RegisterBooleanPref(prefs::kSavingBrowserHistoryDisabled, false);
@@ -81,10 +81,10 @@ index 5683a13745..d939e6d672 100644
    registry->RegisterBooleanPref(policy::policy_prefs::kForceGoogleSafeSearch,
                                  false);
 diff --git a/chrome/browser/resources/settings/privacy_page/privacy_page.html.ts b/chrome/browser/resources/settings/privacy_page/privacy_page.html.ts
-index 6ab1a26f1e..c8b4bf9abb 100644
+index 87fca507f2..c27110d64a 100644
 --- a/chrome/browser/resources/settings/privacy_page/privacy_page.html.ts
 +++ b/chrome/browser/resources/settings/privacy_page/privacy_page.html.ts
-@@ -50,6 +50,15 @@ export function getHtml(this: SettingsPrivacyPageElement) {
+@@ -54,6 +54,15 @@ export function getHtml(this: SettingsPrivacyPageElement) {
        @click="${this.onSiteSettingsLinkRowClick_}"
        role-description="$i18n{subpageArrowRoleDescription}">
    </cr-link-row>
@@ -101,7 +101,7 @@ index 6ab1a26f1e..c8b4bf9abb 100644
      <div>${this.dbdDeletionConfirmationToastLabel_}</div>
    </cr-toast>
 diff --git a/chrome/browser/resources/settings/privacy_page/privacy_page.ts b/chrome/browser/resources/settings/privacy_page/privacy_page.ts
-index 3d6dba860b..1359a3aea4 100644
+index 7d10a1e92d..8b41d94487 100644
 --- a/chrome/browser/resources/settings/privacy_page/privacy_page.ts
 +++ b/chrome/browser/resources/settings/privacy_page/privacy_page.ts
 @@ -7,6 +7,7 @@
@@ -113,7 +113,7 @@ index 3d6dba860b..1359a3aea4 100644
  import 'chrome://resources/cr_elements/cr_link_row/cr_link_row.js';
  import 'chrome://resources/cr_elements/cr_toast/cr_toast.js';
 @@ -24,6 +25,7 @@ import {I18nMixinLit} from 'chrome://resources/cr_elements/i18n_mixin_lit.js';
- import {assert, assertNotReached} from 'chrome://resources/js/assert.js';
+ import {assert, assertNotReached, assertNotReachedCase} from 'chrome://resources/js/assert.js';
  import {focusWithoutInk} from 'chrome://resources/js/focus_without_ink.js';
  import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 +import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
@@ -144,7 +144,7 @@ index 3d6dba860b..1359a3aea4 100644
        showClearBrowsingDataDialog_: {type: Boolean},
        showPrivacyGuideDialog_: {type: Boolean},
  
-@@ -84,6 +103,7 @@ export class SettingsPrivacyPageElement extends SettingsPrivacyPageElementBase {
+@@ -82,6 +101,7 @@ export class SettingsPrivacyPageElement extends SettingsPrivacyPageElementBase {
      };
    }
  
@@ -153,10 +153,10 @@ index 3d6dba860b..1359a3aea4 100644
    protected accessor showPrivacyGuideDialog_: boolean = false;
    protected accessor dbdDeletionConfirmationToastLabel_: string = '';
 diff --git a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
-index f7eca2dda7..ab17da5d92 100644
+index 417b0088bf..4245544310 100644
 --- a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
 +++ b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
-@@ -2756,6 +2756,11 @@ void AddPrivacyStrings(content::WebUIDataSource* html_source,
+@@ -2696,6 +2696,11 @@ void AddPrivacyStrings(content::WebUIDataSource* html_source,
         IDS_SETTINGS_SAFEBROWSING_ENHANCED_THINGS_TO_CONSIDER_BULLET_THREE},
        {"safeBrowsingStandard", IDS_SETTINGS_SAFEBROWSING_STANDARD},
        {"safeBrowsingStandardDesc", IDS_SETTINGS_SAFEBROWSING_STANDARD_DESC},
@@ -193,10 +193,10 @@ index 0000000000..835f3bacb3
 +    </message>
 +</grit-part>
 diff --git a/components/history/core/browser/browsing_history_service.cc b/components/history/core/browser/browsing_history_service.cc
-index d4309fd6f3..d7ee3be7cc 100644
+index a5ef1ef201..4d8f37b04a 100644
 --- a/components/history/core/browser/browsing_history_service.cc
 +++ b/components/history/core/browser/browsing_history_service.cc
-@@ -906,7 +906,7 @@ void BrowsingHistoryService::QueryComplete(
+@@ -989,7 +989,7 @@ void BrowsingHistoryService::QueryComplete(
      // Exhausted the local results; continue querying to get remote results.
      // Start querying at the point where local history ends.
      base::Time expiry_treshold =
@@ -205,7 +205,7 @@ index d4309fd6f3..d7ee3be7cc 100644
      if (state->remote_end_time_for_continuation.is_null()) {
        state->remote_end_time_for_continuation = base::Time::Max();
      }
-@@ -1057,7 +1057,7 @@ void BrowsingHistoryService::RecordResultsMetrics(
+@@ -1151,7 +1151,7 @@ void BrowsingHistoryService::RecordResultsMetrics(
    // Count the number of local, remote, and combined entries, each split by
    // entries before vs after the local expiry threshold (90 days).
    const base::Time local_expiry_threshold =
@@ -215,10 +215,10 @@ index d4309fd6f3..d7ee3be7cc 100644
    base::flat_map<HistoryEntry::EntryType, size_t> post_expiry_counts;
    for (const HistoryEntry& entry : results) {
 diff --git a/components/history/core/browser/expire_history_backend.cc b/components/history/core/browser/expire_history_backend.cc
-index e35d018039..3f80a4036f 100644
+index 44e90695e0..9b11f4e34f 100644
 --- a/components/history/core/browser/expire_history_backend.cc
 +++ b/components/history/core/browser/expire_history_backend.cc
-@@ -403,7 +403,7 @@ ExpireHistoryBackend::GetAutoSubframeVisitsReader() {
+@@ -453,7 +453,7 @@ ExpireHistoryBackend::GetAutoSubframeVisitsReader() {
  
  void ExpireHistoryBackend::StartExpiringOldStuff(
      base::TimeDelta expiration_threshold) {
@@ -227,7 +227,7 @@ index e35d018039..3f80a4036f 100644
  
    // Remove all readers, just in case this was method was called before.
    readers_.clear();
-@@ -419,6 +419,11 @@ void ExpireHistoryBackend::StartExpiringOldStuff(
+@@ -469,6 +469,11 @@ void ExpireHistoryBackend::StartExpiringOldStuff(
    ScheduleExpire();
  }
  
@@ -239,7 +239,7 @@ index e35d018039..3f80a4036f 100644
  void ExpireHistoryBackend::DeleteFaviconsIfPossible(DeleteEffects* effects) {
    if (!favicon_db_) {
      return;
-@@ -675,6 +680,12 @@ void ExpireHistoryBackend::DoExpireIteration() {
+@@ -726,6 +731,12 @@ void ExpireHistoryBackend::DoExpireIteration() {
      return;
    }
  
@@ -253,10 +253,10 @@ index e35d018039..3f80a4036f 100644
    bool more_to_expire = ExpireSomeOldHistory(GetCurrentExpirationTime(), reader,
                                               kNumExpirePerIteration);
 diff --git a/components/history/core/browser/expire_history_backend.h b/components/history/core/browser/expire_history_backend.h
-index 7660bab888..6e23b5729c 100644
+index 52caaf7f62..8e9f5b242f 100644
 --- a/components/history/core/browser/expire_history_backend.h
 +++ b/components/history/core/browser/expire_history_backend.h
-@@ -84,6 +84,8 @@ class ExpireHistoryBackend {
+@@ -92,6 +92,8 @@ class ExpireHistoryBackend {
    // will continue until the object is deleted.
    void StartExpiringOldStuff(base::TimeDelta expiration_threshold);
  
@@ -266,10 +266,10 @@ index 7660bab888..6e23b5729c 100644
    void DeleteURL(const GURL& url, base::Time end_time);
  
 diff --git a/components/history/core/browser/history_backend.cc b/components/history/core/browser/history_backend.cc
-index 95349790f9..5c3bc37ca7 100644
+index f8c6722bb7..1d56d0446d 100644
 --- a/components/history/core/browser/history_backend.cc
 +++ b/components/history/core/browser/history_backend.cc
-@@ -174,6 +174,10 @@ const int kCommitIntervalSeconds = 10;
+@@ -175,6 +175,10 @@ const int kCommitIntervalSeconds = 10;
  // deleting some.
  const int kMaxRedirectCount = 32;
  
@@ -280,7 +280,7 @@ index 95349790f9..5c3bc37ca7 100644
  // The maximum number of days for which domain visit metrics are computed
  // each time HistoryBackend::GetDomainDiversity() is called.
  constexpr int kDomainDiversityMaxBacktrackedDays = 7;
-@@ -1374,6 +1378,19 @@ void HistoryBackend::InitImpl(
+@@ -1375,6 +1379,19 @@ void HistoryBackend::InitImpl(
    expirer_.StartExpiringOldStuff(base::Days(kExpireDaysThreshold));
  }
  
@@ -301,7 +301,7 @@ index 95349790f9..5c3bc37ca7 100644
    // Reset to avoid dangling pointers to the database.
    history_sync_bridge_.reset();
 diff --git a/components/history/core/browser/history_backend.h b/components/history/core/browser/history_backend.h
-index 02ab7db79e..e21a157bc4 100644
+index 0d444bf41a..4896e07501 100644
 --- a/components/history/core/browser/history_backend.h
 +++ b/components/history/core/browser/history_backend.h
 @@ -206,10 +206,6 @@ class HistoryBackend : public base::RefCountedThreadSafe<HistoryBackend>,
@@ -325,7 +325,7 @@ index 02ab7db79e..e21a157bc4 100644
    // the refs owned by the delegate and any pending transaction, so it will
    // actually be deleted.
 diff --git a/components/history/core/browser/history_service.cc b/components/history/core/browser/history_service.cc
-index 24acbc3e64..63ebe1d825 100644
+index c9c9f3ba62..23fe56706c 100644
 --- a/components/history/core/browser/history_service.cc
 +++ b/components/history/core/browser/history_service.cc
 @@ -41,6 +41,9 @@
@@ -336,9 +336,9 @@ index 24acbc3e64..63ebe1d825 100644
 +#include "components/prefs/pref_change_registrar.h"
 +#include "components/history/core/common/pref_names.h"
  #include "components/history/core/browser/download_row.h"
- #include "components/history/core/browser/features.h"
  #include "components/history/core/browser/history_backend.h"
-@@ -565,6 +568,33 @@ base::CancelableTaskTracker::TaskId HistoryService::ScheduleDBTask(
+ #include "components/history/core/browser/history_backend_client.h"
+@@ -564,6 +567,33 @@ base::CancelableTaskTracker::TaskId HistoryService::ScheduleDBTask(
    return task_id;
  }
  
@@ -372,7 +372,7 @@ index 24acbc3e64..63ebe1d825 100644
  void HistoryService::ScheduleDBTaskForUI(
      base::OnceCallback<void(HistoryBackend*, URLDatabase*)> callback) {
    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-@@ -1538,6 +1568,9 @@ void HistoryService::Cleanup() {
+@@ -1536,6 +1566,9 @@ void HistoryService::Cleanup() {
      return;
    }
  
@@ -383,7 +383,7 @@ index 24acbc3e64..63ebe1d825 100644
  
    weak_ptr_factory_.InvalidateWeakPtrs();
 diff --git a/components/history/core/browser/history_service.h b/components/history/core/browser/history_service.h
-index 127fcf3bc7..a20d070718 100644
+index 5dc6d84818..4bcd762697 100644
 --- a/components/history/core/browser/history_service.h
 +++ b/components/history/core/browser/history_service.h
 @@ -38,6 +38,8 @@
@@ -465,7 +465,7 @@ index 5e9ee6225f..e455ef50c8 100644
      }
    }
 diff --git a/components/user_data_importer/utility/safari_data_importer.cc b/components/user_data_importer/utility/safari_data_importer.cc
-index 1d375fbe3e..9eed1929dd 100644
+index acdb82f6d2..0e7dc1efd8 100644
 --- a/components/user_data_importer/utility/safari_data_importer.cc
 +++ b/components/user_data_importer/utility/safari_data_importer.cc
 @@ -148,7 +148,7 @@ bool IsSkippedEntry(const user_data_importer::SafariHistoryEntry& entry) {

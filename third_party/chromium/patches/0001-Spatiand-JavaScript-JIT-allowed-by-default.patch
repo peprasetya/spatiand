@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Spatiand build <claude@prasetya.id>
-Date: Thu, 29 Oct 2026 18:39:03 +0000
-Subject: [PATCH 281/310] Spatiand: JavaScript JIT allowed by default
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:52:01 +0700
+Subject: [PATCH] Spatiand: JavaScript JIT allowed by default
 
 Cromite blocks the JIT for every site unless allowed one by one, which leaves heavy pages
 (YouTube, Google Sheets, Inoreader) crawling on the Deck; upstream Chromium allows it. The
@@ -11,10 +11,10 @@ per-site setting stays, to block it where wanted.
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/components/content_settings/core/browser/content_settings_registry.cc b/components/content_settings/core/browser/content_settings_registry.cc
-index 1a22bae34a..b1a421ab27 100644
+index 813dae79f4..ce147af7a2 100644
 --- a/components/content_settings/core/browser/content_settings_registry.cc
 +++ b/components/content_settings/core/browser/content_settings_registry.cc
-@@ -554,7 +554,7 @@ void ContentSettingsRegistry::Init() {
+@@ -568,7 +568,7 @@ void ContentSettingsRegistry::Init() {
             PermissionSettingsInfo::EXCEPTIONS_ON_SECURE_ORIGINS_ONLY);
  
    Register(ContentSettingsType::JAVASCRIPT_JIT, "javascript-jit",

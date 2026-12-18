@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Spatiand build <spatiand@localhost>
 Date: Fri, 11 Dec 2026 23:00:39 +0700
-Subject: [PATCH] Spatiand: hyphens: auto breaks words on every system,
+Subject: [PATCH] 159: Spatiand: hyphens: auto breaks words on every system,
  from dictionaries SpatiMesh carries
 
 A page's `hyphens: auto` broke words on the Mac (Apple's hyphenation) and nowhere else: Cromite's
@@ -23,10 +23,10 @@ it; this patch sets the switch after it.
  4 files changed, 25 insertions(+), 20 deletions(-)
 
 diff --git a/chrome/BUILD.gn b/chrome/BUILD.gn
-index 208a368058..0b0de2425b 100644
+index 2342d51daa..64206ad414 100644
 --- a/chrome/BUILD.gn
 +++ b/chrome/BUILD.gn
-@@ -322,6 +322,13 @@ if (!is_android && !is_mac) {
+@@ -328,6 +328,13 @@ if (!is_android && !is_mac) {
          "//content/public/app",
        ]
  
@@ -41,10 +41,10 @@ index 208a368058..0b0de2425b 100644
          # Needs to be public for installer to consume files from
          # linux_cros_extra_data.
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index 06017b9b6f..93e4d9bed2 100644
+index 9c3edb39eb..445263a787 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -8879,25 +8879,15 @@ bool ChromeContentBrowserClient::SetupEmbedderSandboxParameters(
+@@ -9033,25 +9033,15 @@ bool ChromeContentBrowserClient::SetupEmbedderSandboxParameters(
  void ChromeContentBrowserClient::GetHyphenationDictionary(
      base::OnceCallback<void(const base::FilePath&)> callback) {
  #if BUILDFLAG(USE_MINIKIN_HYPHENATION) && !BUILDFLAG(IS_ANDROID)
@@ -79,10 +79,10 @@ index 06017b9b6f..93e4d9bed2 100644
  }
  
 diff --git a/chrome/browser/component_updater/registration.cc b/chrome/browser/component_updater/registration.cc
-index 1cd68bfb77..0286cac73a 100644
+index 43c35fa910..ec52e7b22b 100644
 --- a/chrome/browser/component_updater/registration.cc
 +++ b/chrome/browser/component_updater/registration.cc
-@@ -185,7 +185,9 @@ void RegisterComponentsForUpdate() {
+@@ -186,7 +186,9 @@ void RegisterComponentsForUpdate() {
    apps::chrome_app_deprecation::RegisterAllowlistComponentUpdater(cus);
  #endif  // BUILDFLAG(IS_CHROMEOS)
  

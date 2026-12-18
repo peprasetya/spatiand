@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Spatiand build <claude@prasetya.id>
-Date: Fri, 27 Nov 2026 06:10:02 +0700
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:52:15 +0700
 Subject: [PATCH] Spatiand: Live Text in the page's menu -- the text chosen
  translated, a scan read when asked, a PDF's page told to the room
 MIME-Version: 1.0
@@ -43,10 +43,10 @@ viewer's now; of SpatiLoupe's Live Text, choosing, copying and finding a page's 
  create mode 100644 chrome/browser/spatiand/translate.h
 
 diff --git a/chrome/app/chrome_command_ids.h b/chrome/app/chrome_command_ids.h
-index 0756115e09..67278ab302 100644
+index c0914fd561..5595f3374c 100644
 --- a/chrome/app/chrome_command_ids.h
 +++ b/chrome/app/chrome_command_ids.h
-@@ -395,6 +395,9 @@
+@@ -396,6 +396,9 @@
  #define IDC_CONTENT_CONTEXT_USE_PASSKEY_FROM_ANOTHER_DEVICE 50194
  // Listen to this page context menu.
  #define IDC_CONTENT_CONTEXT_LISTEN_TO_THIS_PAGE 50195
@@ -57,10 +57,10 @@ index 0756115e09..67278ab302 100644
  #define IDC_CONTENT_CONTEXT_OPEN_WITH1 50200
  // Context menu items that provide fast access to input methods.
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index b13ff1c307..2cdd8dc44a 100644
+index fdd2065403..bd2aa5d2d7 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1954,6 +1954,8 @@ source_set("core") {
+@@ -1975,6 +1975,8 @@ source_set("core") {
        "spatiand/spatikey_window.cc",
        "spatiand/storage_sync.cc",
        "spatiand/storage_sync.h",
@@ -69,19 +69,19 @@ index b13ff1c307..2cdd8dc44a 100644
        "spatiand/spatikey_window.h",
        "spatiand/shared_folder.h",
        "fullscreen_linux.cc",
-@@ -2144,6 +2146,7 @@ source_set("core") {
+@@ -2161,6 +2163,7 @@ source_set("core") {
+     deps += [
        "//chrome/browser/pdf",
-       "//chrome/browser/pdf:pdf_pref_names",
        "//chrome/browser/ui/pdf",
 +      "//components/pdf/browser",
        "//components/pdf/browser:interceptors",
      ]
    }
 diff --git a/chrome/browser/chrome_browser_interface_binders.cc b/chrome/browser/chrome_browser_interface_binders.cc
-index eee415f6c6..98f1f4da54 100644
+index bb237937ee..6a8a1bf64b 100644
 --- a/chrome/browser/chrome_browser_interface_binders.cc
 +++ b/chrome/browser/chrome_browser_interface_binders.cc
-@@ -425,15 +425,14 @@ void BindMediaFoundationPreferences(
+@@ -458,15 +458,14 @@ void BindMediaFoundationPreferences(
  void BindScreenAIAnnotator(
      content::RenderFrameHost* frame_host,
      mojo::PendingReceiver<screen_ai::mojom::ScreenAIAnnotator> receiver) {
@@ -99,17 +99,17 @@ index eee415f6c6..98f1f4da54 100644
  #else
 +  content::BrowserContext* browser_context =
 +      frame_host->GetProcess()->GetBrowserContext();
-   screen_ai::ScreenAIServiceRouterFactory::GetForBrowserContext(browser_context)
-       ->BindScreenAIAnnotator(std::move(receiver));
- #endif
+   // Some profiles have no handler, like the System profile.
+   if (auto* handler = screen_ai::OcrServiceHandlerFactory::GetForBrowserContext(
+           browser_context)) {
 diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
-index 70d13eabe6..937fbae7db 100644
+index 153960cb89..e7a1aa0fd9 100644
 --- a/chrome/browser/renderer_context_menu/render_view_context_menu.cc
 +++ b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
-@@ -109,6 +109,10 @@
- #include "chrome/browser/search_engines/template_url_service_factory.h"
+@@ -114,6 +114,10 @@
  #include "chrome/browser/send_tab_to_self/send_tab_to_self_util.h"
  #include "chrome/browser/sharing_hub/sharing_hub_features.h"
+ #include "chrome/browser/signin/identity_manager_factory.h"
 +#if BUILDFLAG(IS_LINUX)
 +#include "chrome/browser/spatiand/ocr.h"
 +#include "chrome/browser/spatiand/translate.h"
@@ -117,7 +117,7 @@ index 70d13eabe6..937fbae7db 100644
  #include "chrome/browser/spellchecker/spellcheck_service.h"
  #include "chrome/browser/supervised_user/supervised_user_url_filtering_service_factory.h"
  #include "chrome/browser/sync/send_tab_to_self_sync_service_factory.h"
-@@ -707,6 +711,9 @@ int UmaEnumForCommand(int key, UmaEnumIdLookupType type) {
+@@ -714,6 +718,9 @@ int UmaEnumForCommand(int key, UmaEnumIdLookupType type) {
         {IDC_CONTENT_CONTEXT_GLIC_SMART_SUGGESTION, 172},
         {IDC_CONTENT_CONTEXT_INDIGO, 173},
         {IDC_CONTENT_CONTEXT_BROWSE_MEMORY_BANKS, 174},
@@ -127,7 +127,7 @@ index 70d13eabe6..937fbae7db 100644
         // To add new items:
         //   - Add one more line above this comment block, using the UMA value
         //     from the line below this comment block.
-@@ -1465,6 +1472,19 @@ void RenderViewContextMenu::InitMenu() {
+@@ -1473,6 +1480,19 @@ void RenderViewContextMenu::InitMenu() {
      AppendLinkToTextItems();
    }
  
@@ -147,7 +147,7 @@ index 70d13eabe6..937fbae7db 100644
    if (content_type_->SupportsGroup(
            ContextMenuContentType::ITEM_GROUP_EXISTING_LINK_TO_TEXT)) {
      AppendLinkToTextItems();
-@@ -3896,6 +3916,12 @@ bool RenderViewContextMenu::IsCommandIdEnabled(int id) const {
+@@ -3901,6 +3921,12 @@ bool RenderViewContextMenu::IsCommandIdEnabled(int id) const {
      case IDC_CONTENT_CONTEXT_BROWSE_MEMORY_BANKS:
        return true;
  
@@ -160,7 +160,7 @@ index 70d13eabe6..937fbae7db 100644
      case IDC_CONTENT_PASTE_FROM_CLIPBOARD:
  #if BUILDFLAG(IS_CHROMEOS)
        return ash::ClipboardHistoryController::Get()->HasAvailableHistoryItems();
-@@ -4411,6 +4437,16 @@ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
+@@ -4418,6 +4444,16 @@ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
        source_web_contents_->Copy();
        break;
  
@@ -178,10 +178,10 @@ index 70d13eabe6..937fbae7db 100644
        source_web_contents_->Paste();
        break;
 diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.h b/chrome/browser/renderer_context_menu/render_view_context_menu.h
-index c306d7d723..ba3742b692 100644
+index 0eb0f5d64c..2d28890f46 100644
 --- a/chrome/browser/renderer_context_menu/render_view_context_menu.h
 +++ b/chrome/browser/renderer_context_menu/render_view_context_menu.h
-@@ -402,6 +402,13 @@ class RenderViewContextMenu
+@@ -403,6 +403,13 @@ class RenderViewContextMenu
    bool IsPasswordField() const;
    bool ShouldUseSimplifiedTextSelection() const;
  

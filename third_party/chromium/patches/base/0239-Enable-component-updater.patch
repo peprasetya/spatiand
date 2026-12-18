@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Wed, 29 Jan 2025 12:50:13 +0000
-Subject: [PATCH 239/310] Enable component updater
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:44 +0700
+Subject: [PATCH] Enable component updater
 
 Activates component updaters in one-shot mode: downloading occurs
 only once and updates are inhibited.
@@ -36,10 +36,10 @@ FILE:Enable-component-updater.patch
  23 files changed, 137 insertions(+), 53 deletions(-)
 
 diff --git a/chrome/browser/component_updater/registration.cc b/chrome/browser/component_updater/registration.cc
-index 78a34df1df..1cd68bfb77 100644
+index 2e1d3741b7..43c35fa910 100644
 --- a/chrome/browser/component_updater/registration.cc
 +++ b/chrome/browser/component_updater/registration.cc
-@@ -145,6 +145,8 @@ void DeleteOldComponents(const base::FilePath& user_data_dir) {
+@@ -146,6 +146,8 @@ void DeleteOldComponents(const base::FilePath& user_data_dir) {
  void RegisterComponentsForUpdate() {
    auto* const cus = g_browser_process->component_updater();
  
@@ -49,7 +49,7 @@ index 78a34df1df..1cd68bfb77 100644
    RegisterRecoveryImprovedComponent(cus, g_browser_process->local_state());
  #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
 diff --git a/components/component_updater/component_installer.cc b/components/component_updater/component_installer.cc
-index cc7858e826..cb1cef860d 100644
+index 8676cf9612..56d39e5f2d 100644
 --- a/components/component_updater/component_installer.cc
 +++ b/components/component_updater/component_installer.cc
 @@ -103,7 +103,9 @@ ComponentInstaller::ComponentInstaller(
@@ -221,7 +221,7 @@ index cc7858e826..cb1cef860d 100644
      }
    }
  
-@@ -610,7 +624,7 @@ void ComponentInstaller::FinishRegistration(
+@@ -619,7 +633,7 @@ void ComponentInstaller::FinishRegistration(
    if (registration_info->manifest) {
      ComponentReady(std::move(*registration_info->manifest));
    } else {
@@ -230,7 +230,7 @@ index cc7858e826..cb1cef860d 100644
    }
  
    if (!callback.is_null()) {
-@@ -619,7 +633,7 @@ void ComponentInstaller::FinishRegistration(
+@@ -628,7 +642,7 @@ void ComponentInstaller::FinishRegistration(
  }
  
  void ComponentInstaller::ComponentReady(base::DictValue manifest) {
@@ -240,10 +240,10 @@ index cc7858e826..cb1cef860d 100644
    installer_policy_->ComponentReady(current_version_, current_install_dir_,
                                      std::move(manifest));
 diff --git a/components/component_updater/component_installer.h b/components/component_updater/component_installer.h
-index 6383d33c9e..a41bb7b279 100644
+index 091e9d7c19..3a3770d0f7 100644
 --- a/components/component_updater/component_installer.h
 +++ b/components/component_updater/component_installer.h
-@@ -152,7 +152,7 @@ class ComponentInstaller final : public update_client::CrxInstaller {
+@@ -155,7 +155,7 @@ class ComponentInstaller final : public update_client::CrxInstaller {
    // |cus| provides the registration logic.
    // The passed |callback| will be called once the initial check for installed
    // versions is done and the component has been registered.
@@ -252,7 +252,7 @@ index 6383d33c9e..a41bb7b279 100644
  
    // Registers the component for update checks and installs.
    // |register_callback| is called to do the registration.
-@@ -162,7 +162,7 @@ class ComponentInstaller final : public update_client::CrxInstaller {
+@@ -165,7 +165,7 @@ class ComponentInstaller final : public update_client::CrxInstaller {
        base::OnceClosure callback,
        const base::Version& registered_version = base::Version(kNullVersion),
        const base::Version& max_previous_product_version =
@@ -261,7 +261,7 @@ index 6383d33c9e..a41bb7b279 100644
  
    // Overrides for update_client::CrxInstaller.
    void Install(const base::FilePath& unpack_path,
-@@ -217,7 +217,7 @@ class ComponentInstaller final : public update_client::CrxInstaller {
+@@ -220,7 +220,7 @@ class ComponentInstaller final : public update_client::CrxInstaller {
                          RegisterCallback register_callback,
                          base::OnceClosure callback,
                          const base::Version& registered_version,
@@ -464,10 +464,10 @@ index 0bf25996e1..4594b676bf 100644
  }  // namespace crx_file
  
 diff --git a/components/optimization_guide/core/delivery/prediction_model_download_manager.cc b/components/optimization_guide/core/delivery/prediction_model_download_manager.cc
-index b331f0ac5c..c28d5dbe73 100644
+index 6a9dfe4a29..4799305046 100644
 --- a/components/optimization_guide/core/delivery/prediction_model_download_manager.cc
 +++ b/components/optimization_guide/core/delivery/prediction_model_download_manager.cc
-@@ -319,7 +319,7 @@ bool PredictionModelDownloadManager::VerifyDownload(
+@@ -320,7 +320,7 @@ bool PredictionModelDownloadManager::VerifyDownload(
          download_file_path, crx_file::VerifierFormat::CRX3,
          /*required_key_hashes=*/{},
          /*required_file_hash=*/{}, &public_key,
@@ -477,10 +477,10 @@ index b331f0ac5c..c28d5dbe73 100644
        RecordPredictionModelDownloadStatus(
            PredictionModelDownloadStatus::kFailedCrxVerification);
 diff --git a/components/update_client/component.cc b/components/update_client/component.cc
-index 1c0abde897..188998699c 100644
+index b9f27b2f8b..2009663c09 100644
 --- a/components/update_client/component.cc
 +++ b/components/update_client/component.cc
-@@ -380,6 +380,19 @@ void Component::StateChecking::DoHandle() {
+@@ -376,6 +376,19 @@ void Component::StateChecking::DoHandle() {
      return;
    }
  
@@ -501,10 +501,10 @@ index 1c0abde897..188998699c 100644
      TransitionState(std::make_unique<StateCanUpdate>(&component));
      return;
 diff --git a/components/update_client/crx_downloader.cc b/components/update_client/crx_downloader.cc
-index 091339d81d..944d39b695 100644
+index b3947e1d97..bf94bafaad 100644
 --- a/components/update_client/crx_downloader.cc
 +++ b/components/update_client/crx_downloader.cc
-@@ -36,6 +36,7 @@
+@@ -37,6 +37,7 @@
  #include "components/update_client/url_fetcher_downloader.h"
  #include "components/update_client/utils.h"
  #include "url/gurl.h"
@@ -512,17 +512,17 @@ index 091339d81d..944d39b695 100644
  
  namespace update_client {
  
-@@ -106,6 +107,9 @@ base::OnceClosure CrxDownloader::StartDownload(
+@@ -106,6 +107,9 @@ CancelCallback CrxDownloader::StartDownload(
    download_callback_ = std::move(download_callback);
    progress_callback_ = progress_callback;
  
 +  LOG(INFO) << "CrxDownloader: StartDownload"
 +            << " current_url_=" << *current_url_
 +            << " expected_hash=" << expected_hash;
-   return DoStartDownload(*current_url_);
+   StartAttempt(*current_url_);
+   return base::BindOnce(&CrxDownloader::CancelDownload, this);
  }
- 
-@@ -138,6 +142,7 @@ void CrxDownloader::OnDownloadComplete(
+@@ -172,6 +176,7 @@ void CrxDownloader::OnDownloadComplete(
                return CrxDownloaderError::NONE;
              }
              DeleteFileAndEmptyParentDirectory(filepath);
@@ -531,10 +531,10 @@ index 091339d81d..944d39b695 100644
            },
            result.response, expected_hash_),
 diff --git a/components/update_client/net/network_impl.cc b/components/update_client/net/network_impl.cc
-index e6569f86da..acc68e5de0 100644
+index 65d51bf9d4..7f782b9029 100644
 --- a/components/update_client/net/network_impl.cc
 +++ b/components/update_client/net/network_impl.cc
-@@ -127,7 +127,7 @@ void NetworkFetcherImpl::PostRequest(
+@@ -130,7 +130,7 @@ void NetworkFetcherImpl::PostRequest(
      PostRequestCompleteCallback post_request_complete_callback) {
    auto resource_request = std::make_unique<network::ResourceRequest>();
    resource_request->url = url;
@@ -543,7 +543,7 @@ index e6569f86da..acc68e5de0 100644
    resource_request->load_flags = net::LOAD_DISABLE_CACHE;
    resource_request->credentials_mode = network::mojom::CredentialsMode::kOmit;
    for (const auto& [name, value] : post_additional_headers) {
-@@ -141,7 +141,9 @@ void NetworkFetcherImpl::PostRequest(
+@@ -144,7 +144,9 @@ void NetworkFetcherImpl::PostRequest(
        network::SimpleURLLoader::RETRY_ON_NETWORK_CHANGE);
    // The `Content-Type` header set by |AttachStringForUpload| overwrites any
    // `Content-Type` header present in the |ResourceRequest| above.
@@ -567,7 +567,7 @@ index adc5609308..4f247bee0c 100644
  }
  
 diff --git a/components/update_client/protocol_parser.cc b/components/update_client/protocol_parser.cc
-index c54a82b577..a6a1263030 100644
+index 587ee6fa63..bbadf949f8 100644
 --- a/components/update_client/protocol_parser.cc
 +++ b/components/update_client/protocol_parser.cc
 @@ -7,6 +7,8 @@
@@ -579,7 +579,7 @@ index c54a82b577..a6a1263030 100644
  namespace update_client {
  
  ProtocolParser::ProtocolParser() = default;
-@@ -62,6 +64,7 @@ void ProtocolParser::ParseError(std::string_view details) {
+@@ -17,6 +19,7 @@ void ProtocolParser::ParseError(std::string_view details) {
      errors_ += "\r\n";
    }
    errors_.append(details);
@@ -588,7 +588,7 @@ index c54a82b577..a6a1263030 100644
  
  bool ProtocolParser::Parse(const std::string& response) {
 diff --git a/components/update_client/protocol_parser_json.cc b/components/update_client/protocol_parser_json.cc
-index bbc419fd2f..da616ba11a 100644
+index 107034b304..3404caf017 100644
 --- a/components/update_client/protocol_parser_json.cc
 +++ b/components/update_client/protocol_parser_json.cc
 @@ -14,6 +14,7 @@
@@ -633,10 +633,10 @@ index 1eac39b178..9e706d7ed0 100644
    if (!error) {
      if (!use_signing_) {
 diff --git a/components/update_client/unpacker.cc b/components/update_client/unpacker.cc
-index b0d12e3a06..dc292224f3 100644
+index 3ecb620760..5d199dd3f9 100644
 --- a/components/update_client/unpacker.cc
 +++ b/components/update_client/unpacker.cc
-@@ -72,16 +72,17 @@ void Unpacker::Unpack(const std::string& app_id,
+@@ -70,16 +70,17 @@ void Unpacker::Unpack(const std::string& app_id,
                        const std::vector<uint8_t>& pk_hash,
                        const base::FilePath& path,
                        std::unique_ptr<Unzipper> unzipper,
@@ -656,7 +656,7 @@ index b0d12e3a06..dc292224f3 100644
    TRACE_EVENT("update_client", "Unpacker::Verify",
                perfetto::Flow::FromPointer(this));
    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-@@ -96,7 +97,7 @@ void Unpacker::Verify(const std::vector<uint8_t>& pk_hash,
+@@ -94,7 +95,7 @@ void Unpacker::Verify(const std::vector<uint8_t>& pk_hash,
    }
    const crx_file::VerifierResult result = crx_file::Verify(
        path_, crx_format, required_keys, std::vector<uint8_t>(), &public_key_,
@@ -666,10 +666,10 @@ index b0d12e3a06..dc292224f3 100644
      EndUnpacking(UnpackerError::kInvalidFile, static_cast<int>(result));
      return;
 diff --git a/components/update_client/unpacker.h b/components/update_client/unpacker.h
-index f9a043909b..b96828918b 100644
+index 7bdfda2d8a..cc133c5e9b 100644
 --- a/components/update_client/unpacker.h
 +++ b/components/update_client/unpacker.h
-@@ -75,6 +75,7 @@ class Unpacker : public base::RefCountedThreadSafe<Unpacker> {
+@@ -73,6 +73,7 @@ class Unpacker : public base::RefCountedThreadSafe<Unpacker> {
                       const std::vector<uint8_t>& pk_hash,
                       const base::FilePath& path,
                       std::unique_ptr<Unzipper> unzipper,
@@ -677,7 +677,7 @@ index f9a043909b..b96828918b 100644
                       crx_file::VerifierFormat crx_format,
                       bool is_foreground,
                       base::OnceCallback<void(const Result& result)> callback);
-@@ -99,7 +100,8 @@ class Unpacker : public base::RefCountedThreadSafe<Unpacker> {
+@@ -97,7 +98,8 @@ class Unpacker : public base::RefCountedThreadSafe<Unpacker> {
    // `BeginUnzipping` if successful. Triggers `EndUnpacking` if an early error
    // is encountered.
    void Verify(const std::vector<uint8_t>& pk_hash,
@@ -688,10 +688,10 @@ index f9a043909b..b96828918b 100644
    // The next step of unpacking is to unzip. Triggers `EndUnzipping` if
    // successful. Triggers `EndUnpacking` if an early error is encountered.
 diff --git a/components/update_client/update_checker.cc b/components/update_client/update_checker.cc
-index 83d5c223fa..e4fc6074b7 100644
+index 3951b28add..63c9703183 100644
 --- a/components/update_client/update_checker.cc
 +++ b/components/update_client/update_checker.cc
-@@ -261,6 +261,10 @@ void UpdateCheckerImpl::CheckForUpdatesHelper(
+@@ -263,6 +263,10 @@ void UpdateCheckerImpl::CheckForUpdatesHelper(
        config_->GetDownloadPreference(), config_->IsMachineExternallyManaged(),
        additional_attributes, updater_state_attributes, std::move(apps));
  
@@ -699,10 +699,10 @@ index 83d5c223fa..e4fc6074b7 100644
 +#if BUILDFLAG(IS_ANDROID)
 +  enabled_cup_signing = false;
 +#endif
-   cancellation_->OnCancel(
+   cancellation_->OnCancel(base::IgnoreArgs<CancelMode>(
        base::MakeRefCounted<RequestSender>(config_->GetNetworkFetcherFactory())
            ->Send({url},
-@@ -270,7 +274,7 @@ void UpdateCheckerImpl::CheckForUpdatesHelper(
+@@ -272,7 +276,7 @@ void UpdateCheckerImpl::CheckForUpdatesHelper(
                   config_->GetProtocolHandlerFactory()
                       ->CreateSerializer()
                       ->Serialize(request),
@@ -712,10 +712,10 @@ index 83d5c223fa..e4fc6074b7 100644
                       &UpdateCheckerImpl::OnRequestSenderComplete,
                       weak_factory_.GetWeakPtr(), context,
 diff --git a/components/update_client/update_engine.cc b/components/update_client/update_engine.cc
-index f76cb9e929..9838c26e9e 100644
+index c53b2e3e6e..a733654e62 100644
 --- a/components/update_client/update_engine.cc
 +++ b/components/update_client/update_engine.cc
-@@ -223,6 +223,15 @@ void UpdateEngine::StartOperation(
+@@ -224,6 +224,15 @@ void UpdateEngine::StartOperation(
        component->set_crx_component(*crx_component);
        component->set_previous_version(component->crx_component()->version);
        component->set_previous_fp(component->crx_component()->fingerprint);
@@ -732,7 +732,7 @@ index f76cb9e929..9838c26e9e 100644
      } else {
        // |CrxDataCallback| did not return a CrxComponent instance for this
 diff --git a/components/update_client/utils.cc b/components/update_client/utils.cc
-index 81e002f092..a31a34958a 100644
+index 42f534c017..88eb9ad712 100644
 --- a/components/update_client/utils.cc
 +++ b/components/update_client/utils.cc
 @@ -24,6 +24,7 @@
@@ -741,9 +741,9 @@ index 81e002f092..a31a34958a 100644
  #include "base/functional/function_ref.h"
 +#include "base/logging.h"
  #include "base/json/json_file_value_serializer.h"
+ #include "base/numerics/safe_conversions.h"
  #include "base/path_service.h"
- #include "base/strings/string_number_conversions.h"
-@@ -110,6 +111,9 @@ bool VerifyFileHash256(const base::FilePath& filepath,
+@@ -124,6 +125,9 @@ bool VerifyFileHash256(const base::FilePath& filepath,
      return false;
    }
  

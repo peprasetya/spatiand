@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Wed, 10 Sep 2025 07:51:21 +0000
-Subject: [PATCH 249/310] Set caret blink interval to default
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:48 +0700
+Subject: [PATCH] Set caret blink interval to default
 
 Disable the use of the system setting for the caret blink interval
 
@@ -12,10 +12,10 @@ FILE:Set-caret-blink-interval-to-default.patch
  1 file changed, 1 insertion(+), 3 deletions(-)
 
 diff --git a/third_party/blink/renderer/core/exported/web_view_impl.cc b/third_party/blink/renderer/core/exported/web_view_impl.cc
-index e86e12d356..15899d48ef 100644
+index 14f7136b10..7692959c6c 100644
 --- a/third_party/blink/renderer/core/exported/web_view_impl.cc
 +++ b/third_party/blink/renderer/core/exported/web_view_impl.cc
-@@ -3888,9 +3888,7 @@ void WebViewImpl::UpdateRendererPreferences(
+@@ -3884,9 +3884,7 @@ void WebViewImpl::UpdateRendererPreferences(
    UpdateFontRenderingFromRendererPrefs();
  
    blink::SetCaretBlinkInterval(

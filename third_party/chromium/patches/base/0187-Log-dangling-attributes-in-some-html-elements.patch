@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Mon, 5 Jun 2023 17:06:03 +0000
-Subject: [PATCH 187/310] Log dangling attributes in some html elements
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:16 +0700
+Subject: [PATCH] Log dangling attributes in some html elements
 
 Log for iframes and the base tag all attributes
 containing newlines or the less-then sign that can be exploited
@@ -43,10 +43,10 @@ index 0000000000..a624e9e8aa
 +
 +#endif
 diff --git a/third_party/blink/renderer/core/dom/document.cc b/third_party/blink/renderer/core/dom/document.cc
-index 4b8448cc88..b534d7dcb3 100644
+index 841357c46f..008ad1956a 100644
 --- a/third_party/blink/renderer/core/dom/document.cc
 +++ b/third_party/blink/renderer/core/dom/document.cc
-@@ -5182,6 +5182,14 @@ void Document::ProcessBaseElement() {
+@@ -5212,6 +5212,14 @@ void Document::ProcessBaseElement() {
    KURL base_element_url;
    if (!href.IsNull()) {
      StringView stripped_href = StripLeadingAndTrailingHtmlSpaces(href);
@@ -61,7 +61,7 @@ index 4b8448cc88..b534d7dcb3 100644
      if (!stripped_href.empty())
        base_element_url = KURL(FallbackBaseURL(), stripped_href);
    }
-@@ -5199,6 +5207,14 @@ void Document::ProcessBaseElement() {
+@@ -5229,6 +5237,14 @@ void Document::ProcessBaseElement() {
          !GetExecutionContext()->GetSecurityOrigin()->CanRequest(
              base_element_url)) {
        UseCounter::Count(*this, WebFeature::kBaseWithCrossOriginHref);
@@ -76,7 +76,7 @@ index 4b8448cc88..b534d7dcb3 100644
      }
    }
  
-@@ -5232,6 +5248,8 @@ void Document::ProcessBaseElement() {
+@@ -5262,6 +5278,8 @@ void Document::ProcessBaseElement() {
        UseCounter::Count(*this, WebFeature::kBaseWithOpenBracketInTarget);
      }
      base_target_ = target;
@@ -86,10 +86,10 @@ index 4b8448cc88..b534d7dcb3 100644
      base_target_ = g_null_atom;
    }
 diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
-index 04d1cb1356..2a8c4bb4bc 100644
+index 3c81b37b05..e76da41bae 100644
 --- a/third_party/blink/renderer/core/dom/element.cc
 +++ b/third_party/blink/renderer/core/dom/element.cc
-@@ -4216,8 +4216,26 @@ void Element::StripScriptingAttributes(
+@@ -4291,8 +4291,26 @@ void Element::StripScriptingAttributes(
    attribute_vector.Shrink(destination);
  }
  
@@ -118,10 +118,10 @@ index 04d1cb1356..2a8c4bb4bc 100644
    // safe to batch the AttributeChanged notifications the way we do, since on
    // elements that are not newly-created, AttributeChanged might run script.
 diff --git a/third_party/blink/renderer/core/dom/element.h b/third_party/blink/renderer/core/dom/element.h
-index 0e7e7e0fd6..71ba3f4563 100644
+index 6387608118..d4e4966679 100644
 --- a/third_party/blink/renderer/core/dom/element.h
 +++ b/third_party/blink/renderer/core/dom/element.h
-@@ -888,7 +888,8 @@ class CORE_EXPORT Element : public ContainerNode {
+@@ -900,7 +900,8 @@ class CORE_EXPORT Element : public ContainerNode {
    virtual bool HasLegalLinkAttribute(const QualifiedName&) const;
  
    // Only called by the parser immediately after element construction.
@@ -132,19 +132,19 @@ index 0e7e7e0fd6..71ba3f4563 100644
    // Remove attributes that might introduce scripting from the vector leaving
    // the element unchanged.
 diff --git a/third_party/blink/renderer/core/editing/serializers/markup_formatter.cc b/third_party/blink/renderer/core/editing/serializers/markup_formatter.cc
-index 4dd0034446..0e3f151caf 100644
+index 802eb317c2..a5a9024d7f 100644
 --- a/third_party/blink/renderer/core/editing/serializers/markup_formatter.cc
 +++ b/third_party/blink/renderer/core/editing/serializers/markup_formatter.cc
-@@ -29,6 +29,8 @@
+@@ -30,6 +30,8 @@
+ #include <string_view>
  
- #include "base/memory/raw_ptr_exclusion.h"
  #include "third_party/blink/renderer/core/dom/cdata_section.h"
 +#include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 +#include "third_party/blink/renderer/core/inspector/console_message.h"
  #include "third_party/blink/renderer/core/dom/comment.h"
  #include "third_party/blink/renderer/core/dom/document.h"
  #include "third_party/blink/renderer/core/dom/document_fragment.h"
-@@ -247,6 +249,16 @@ void MarkupFormatter::AppendEndMarkup(const Element& element,
+@@ -242,6 +244,16 @@ void MarkupFormatter::AppendEndMarkup(const Element& element,
  void MarkupFormatter::AppendAttributeValue(const String& attribute,
                                             SerializationType type,
                                             StringBuilder& result) {
@@ -162,10 +162,10 @@ index 4dd0034446..0e3f151caf 100644
                                 ? kEntityMaskInHtmlAttributeValue
                                 : kEntityMaskInAttributeValue;
 diff --git a/third_party/blink/renderer/core/html/forms/html_form_element.cc b/third_party/blink/renderer/core/html/forms/html_form_element.cc
-index f59bc64fb5..c0e1edf55f 100644
+index d90d8dd668..31c4492ad9 100644
 --- a/third_party/blink/renderer/core/html/forms/html_form_element.cc
 +++ b/third_party/blink/renderer/core/html/forms/html_form_element.cc
-@@ -725,7 +725,7 @@ void HTMLFormElement::PrepareForSubmission(const Event* event,
+@@ -739,7 +739,7 @@ void HTMLFormElement::PrepareForSubmission(const Event* event,
      if (form_control_element && form_control_element->BlocksFormSubmission()) {
        UseCounter::Count(GetDocument(),
                          WebFeature::kFormSubmittedWithUnclosedFormControl);
@@ -226,7 +226,7 @@ index 5a885b4e22..b97c93d519 100644
      SetMarginWidth(ParseMarginAttribute(value));
    } else if (name == html_names::kMarginheightAttr) {
 diff --git a/third_party/blink/renderer/core/html/html_iframe_element.cc b/third_party/blink/renderer/core/html/html_iframe_element.cc
-index 5618b6e036..55aa5dbeb9 100644
+index fbe4c8dcfa..05122f61aa 100644
 --- a/third_party/blink/renderer/core/html/html_iframe_element.cc
 +++ b/third_party/blink/renderer/core/html/html_iframe_element.cc
 @@ -209,6 +209,12 @@ void HTMLIFrameElement::CollectStyleForPresentationAttribute(
@@ -273,10 +273,10 @@ index 518c657d83..6927540517 100644
    void SetCollapsed(bool) override;
  
 diff --git a/third_party/blink/renderer/core/loader/frame_load_request.cc b/third_party/blink/renderer/core/loader/frame_load_request.cc
-index dbd62ee055..32858c742d 100644
+index 7bc73b4497..c811230755 100644
 --- a/third_party/blink/renderer/core/loader/frame_load_request.cc
 +++ b/third_party/blink/renderer/core/loader/frame_load_request.cc
-@@ -11,6 +11,7 @@
+@@ -12,6 +12,7 @@
  #include "third_party/blink/public/platform/web_url_request.h"
  #include "third_party/blink/renderer/bindings/core/v8/capture_source_location.h"
  #include "third_party/blink/renderer/core/events/current_input_event.h"
@@ -284,7 +284,7 @@ index dbd62ee055..32858c742d 100644
  #include "third_party/blink/renderer/core/fileapi/public_url_manager.h"
  #include "third_party/blink/renderer/core/frame/local_dom_window.h"
  #include "third_party/blink/renderer/core/frame/local_frame.h"
-@@ -179,6 +180,14 @@ void FrameLoadRequest::ResolveBlobURLIfNeeded() {
+@@ -180,6 +181,14 @@ void FrameLoadRequest::ResolveBlobURLIfNeeded() {
  const AtomicString& FrameLoadRequest::CleanNavigationTarget(
      const AtomicString& target) const {
    if (ContainsNewLineAndLessThan(target)) {
@@ -298,7 +298,7 @@ index dbd62ee055..32858c742d 100644
 +    }
      LogDanglingMarkupHistogram(origin_window_, target);
      if (RuntimeEnabledFeatures::RemoveDanglingMarkupInTargetEnabled()) {
-       DEFINE_STATIC_LOCAL(const AtomicString, blank,
+       static const base::NoDestructor<AtomicString> blank(
 diff --git a/third_party/blink/renderer/core/page/frame_tree.cc b/third_party/blink/renderer/core/page/frame_tree.cc
 index 0dd2971632..33e549fe23 100644
 --- a/third_party/blink/renderer/core/page/frame_tree.cc
@@ -346,10 +346,10 @@ index 0dd2971632..33e549fe23 100644
    Frame* frame = FindFrameForNavigationInternal(name, url, &request);
    bool new_window = false;
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index c856c3afa0..aa2552e7b5 100644
+index 4d8a85137c..c76a233ef1 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -4378,6 +4378,12 @@
+@@ -4627,6 +4627,12 @@
        name: "MacFontWeightFromOS2",
        status: "stable",
      },

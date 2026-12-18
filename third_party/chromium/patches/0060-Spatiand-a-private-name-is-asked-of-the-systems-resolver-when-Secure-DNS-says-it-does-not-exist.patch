@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Spatiand build <spatiand@localhost>
 Date: Thu, 17 Dec 2026 15:30:56 +0700
-Subject: [PATCH] Spatiand: a private name is asked of the system's
+Subject: [PATCH] 159: Spatiand: a private name is asked of the system's
  resolver when Secure DNS says it does not exist
 
 Cromite's base/0069 (DoH improvements) turns Secure DNS "automatic" into "secure", with OpenDNS when
@@ -29,18 +29,11 @@ Tests: DNSUtilTest.IsLikelyPrivateHostname; HostResolverManagerDnsTest.
 SecureDnsMode_Secure_PrivateNameFallsBackToSystem, _PublicNameNotToSystem,
 _PrivateNameNotToSystemAfterDohError; SecureDnsMode_Secure's names made public-looking (".test").
 
-NOT YET BUILT INTO A BROWSER OR TESTED IN ONE (2026-12-17). Written on 159.0.8154.58 and kept for the
-160 rebase on the owner's word ("no need deck and beam pro too... just make for 160"). What was done:
-the four changed net/dns files compiled in 159's out/deck, and its unit tests passed in a scratch
-suite of net/dns's tests alone (net_unittests itself does not build with the carried patches): 1094
-passed, among them all of HostResolverManager* and the four tests above; the failures were
-DnsTransactionTestWithMockTime's DoH probe tests (their probe host changed by base/0162) and a
-fuzz test, none in code this touches. To do at 160: carry, build, and in a scratch profile with
-Secure DNS forced on check that a tailnet name (single-label and FQDN) resolves, that a
-single-label name that exists nowhere still fails, and in a NetLog that a public name or a typo
-of one has no HOST_RESOLVER_SYSTEM_TASK. Before the change, on 159 (headless, scratch profile,
-mode "secure" with no template): littleotter ended with ERR_DNS_SEARCH_EMPTY (DoH not even asked)
-and littleotter.tail26824f.ts.net with ERR_NAME_NOT_RESOLVED from DoH, no system task for either.
+Tried in a browser on Chromium 160 (2026-12-18, deepmagpie, a scratch profile with Secure DNS
+"secure" over Cloudflare, NetLog): littleotter and littleotter.tail26824f.ts.net were asked of DoH,
+then of the system's resolver, and found; zzqx-nothere-single the same, and not found
+(ERR_NAME_NOT_RESOLVED); example.com and a typo of a public name were asked of DoH alone (the typo
+not found, no system task); deepmagpie.local went to the system's resolver as upstream sends .local.
 ---
  net/dns/dns_client.cc                     |  4 +
  net/dns/dns_client.h                      |  5 ++
@@ -93,10 +86,10 @@ index 9b1d244fdb..6470626206 100644
  
    // Returns all preset addresses for the specified endpoint, if any are
 diff --git a/net/dns/dns_test_util.cc b/net/dns/dns_test_util.cc
-index a44307b334..818db4f882 100644
+index b02b8f92c6..e90b9e4da4 100644
 --- a/net/dns/dns_test_util.cc
 +++ b/net/dns/dns_test_util.cc
-@@ -911,6 +911,10 @@ void MockDnsClient::ClearInsecureFallbackFailures() {
+@@ -897,6 +897,10 @@ void MockDnsClient::ClearInsecureFallbackFailures() {
    fallback_failures_ = 0;
  }
  
@@ -108,10 +101,10 @@ index a44307b334..818db4f882 100644
    return config_;
  }
 diff --git a/net/dns/dns_test_util.h b/net/dns/dns_test_util.h
-index 7c8e38686e..570314963c 100644
+index eac40cd39e..ad809bd1c9 100644
 --- a/net/dns/dns_test_util.h
 +++ b/net/dns/dns_test_util.h
-@@ -459,6 +459,7 @@ class MockDnsClient : public DnsClient {
+@@ -455,6 +455,7 @@ class MockDnsClient : public DnsClient {
    void ReplaceCurrentSession() override;
    DnsSession* GetCurrentSession() override;
    const DnsConfig& GetEffectiveConfig() const override;
@@ -271,10 +264,10 @@ index b1e5a73c15..e7d6699b71 100644
 +
  }  // namespace net
 diff --git a/net/dns/host_resolver_manager.cc b/net/dns/host_resolver_manager.cc
-index 0e92a6d6f0..267bb9284e 100644
+index 18090349f2..f221b3d881 100644
 --- a/net/dns/host_resolver_manager.cc
 +++ b/net/dns/host_resolver_manager.cc
-@@ -1495,6 +1495,29 @@ void HostResolverManager::CreateTaskSequence(
+@@ -1543,6 +1543,29 @@ void HostResolverManager::CreateTaskSequence(
                allow_fallback_to_systemtask_, system_task_allowed,
                job_key.secure_dns_mode, insecure_dns_mode, allow_cache,
                prioritize_local_lookups, &*job_key.resolve_context, out_tasks);
@@ -305,7 +298,7 @@ index 0e92a6d6f0..267bb9284e 100644
            out_tasks->push_back(TaskType::SYSTEM);
          }
 diff --git a/net/dns/host_resolver_manager_job.cc b/net/dns/host_resolver_manager_job.cc
-index 453cac590b..d6d3b19439 100644
+index 0ca0098681..c04816d74d 100644
 --- a/net/dns/host_resolver_manager_job.cc
 +++ b/net/dns/host_resolver_manager_job.cc
 @@ -944,8 +944,11 @@ void HostResolverManager::Job::OnSystemTaskComplete(
@@ -361,10 +354,10 @@ index 453cac590b..d6d3b19439 100644
  }
  
 diff --git a/net/dns/host_resolver_manager_unittest.cc b/net/dns/host_resolver_manager_unittest.cc
-index c9030e4587..a1c271d069 100644
+index 692738a6a4..71bac18d3b 100644
 --- a/net/dns/host_resolver_manager_unittest.cc
 +++ b/net/dns/host_resolver_manager_unittest.cc
-@@ -7461,7 +7461,7 @@ TEST_F(HostResolverManagerDnsTest, SecureDnsMode_Automatic_DotActive) {
+@@ -7884,7 +7884,7 @@ TEST_F(HostResolverManagerDnsTest, SecureDnsMode_Automatic_DotActive) {
  }
  
  TEST_F(HostResolverManagerDnsTest, SecureDnsMode_Secure) {
@@ -373,7 +366,7 @@ index c9030e4587..a1c271d069 100644
    set_allow_fallback_to_systemtask(true);
  
    ChangeDnsConfig(CreateValidDnsConfig());
-@@ -7486,7 +7486,7 @@ TEST_F(HostResolverManagerDnsTest, SecureDnsMode_Secure) {
+@@ -7909,7 +7909,7 @@ TEST_F(HostResolverManagerDnsTest, SecureDnsMode_Secure) {
    EXPECT_TRUE(!!cache_result);
  
    ResolveHostResponseHelper response_insecure(resolver_->CreateRequest(
@@ -382,7 +375,7 @@ index c9030e4587..a1c271d069 100644
        handles::kInvalidNetworkHandle, NetLogWithSource(), std::nullopt,
        resolve_context_.get()));
    ASSERT_THAT(response_insecure.result_error(), IsError(ERR_NAME_NOT_RESOLVED));
-@@ -7494,7 +7494,7 @@ TEST_F(HostResolverManagerDnsTest, SecureDnsMode_Secure) {
+@@ -7917,7 +7917,7 @@ TEST_F(HostResolverManagerDnsTest, SecureDnsMode_Secure) {
                    ->GetResolveErrorInfo()
                    .is_secure_network_error);
    HostCache::Key insecure_key =
@@ -391,7 +384,7 @@ index c9030e4587..a1c271d069 100644
                       0 /* host_resolver_flags */, HostResolverSource::ANY,
                       NetworkAnonymizationKey(), handles::kInvalidNetworkHandle);
    cache_result = GetCacheHit(insecure_key);
-@@ -7502,7 +7502,7 @@ TEST_F(HostResolverManagerDnsTest, SecureDnsMode_Secure) {
+@@ -7925,7 +7925,7 @@ TEST_F(HostResolverManagerDnsTest, SecureDnsMode_Secure) {
  
    // Fallback to HostResolverSystemTask not allowed in SECURE mode.
    ResolveHostResponseHelper response_system(resolver_->CreateRequest(
@@ -400,7 +393,7 @@ index c9030e4587..a1c271d069 100644
        handles::kInvalidNetworkHandle, NetLogWithSource(), std::nullopt,
        resolve_context_.get()));
    proc_->SignalMultiple(1u);
-@@ -7585,6 +7585,89 @@ TEST_F(HostResolverManagerDnsTest, SecureDnsMode_Secure_InsecureAsyncDisabled) {
+@@ -8008,6 +8008,89 @@ TEST_F(HostResolverManagerDnsTest, SecureDnsMode_Secure_InsecureAsyncDisabled) {
    EXPECT_TRUE(!!cache_result);
  }
  

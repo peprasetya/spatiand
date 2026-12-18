@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Spatiand build <spatiand@localhost>
 Date: Fri, 11 Dec 2026 23:00:58 +0700
-Subject: [PATCH] Spatiand: a page's default faces are Noto on every
+Subject: [PATCH] 159: Spatiand: a page's default faces are Noto on every
  system
 
 A page that names no face, or a generic one, was drawn in three different sets: on the Deck

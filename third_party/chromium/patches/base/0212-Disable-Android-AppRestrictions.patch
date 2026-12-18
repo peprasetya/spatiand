@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Fri, 5 Jan 2024 17:02:29 +0000
-Subject: [PATCH 212/310] Disable Android AppRestrictions
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:32 +0700
+Subject: [PATCH] Disable Android AppRestrictions
 
 License: GPL-2.0-or-later - https://spdx.org/licenses/GPL-2.0-or-later.html
 FILE:Disable-Android-AppRestrictions.patch
@@ -16,7 +16,7 @@ FILE:Disable-Android-AppRestrictions.patch
  create mode 100644 cromite_flags/chrome/browser/flags/android/chrome_feature_list_h/disable-android-app-restriction.inc
 
 diff --git a/chrome/browser/flags/BUILD.gn b/chrome/browser/flags/BUILD.gn
-index f63e57495f..2bba3a27a3 100644
+index ef0dd4c14d..6c983b74e0 100644
 --- a/chrome/browser/flags/BUILD.gn
 +++ b/chrome/browser/flags/BUILD.gn
 @@ -29,6 +29,7 @@ android_library("java") {

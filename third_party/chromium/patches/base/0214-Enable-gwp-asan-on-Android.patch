@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Fri, 12 Jan 2024 15:04:40 +0000
-Subject: [PATCH 214/310] Enable gwp asan on Android
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:32 +0700
+Subject: [PATCH] Enable gwp asan on Android
 
 the patch enables gwp asan in android and changes the activation
 conditions to 50% for all build configs.
@@ -16,10 +16,10 @@ FILE:Enable-gwp-asan-on-Android.patch
  5 files changed, 45 insertions(+), 8 deletions(-)
 
 diff --git a/build/config/compiler/compiler.gni b/build/config/compiler/compiler.gni
-index a312b04c07..0959cb38cf 100644
+index 06b014404d..1cba55e0b8 100644
 --- a/build/config/compiler/compiler.gni
 +++ b/build/config/compiler/compiler.gni
-@@ -308,10 +308,11 @@ if (is_chromeos || (enable_cast_receiver && is_linux)) {
+@@ -310,10 +310,11 @@ if (is_chromeos || (enable_cast_receiver && is_linux)) {
      enable_frame_pointers = true
    }
  } else if (is_android) {
@@ -33,10 +33,10 @@ index a312b04c07..0959cb38cf 100644
        # (crbug.com/762629). Enabling frame pointers grows the code size slightly
        # but overall shrinks binaries considerably by avoiding huge unwind
 diff --git a/chrome/app/chrome_main_delegate.cc b/chrome/app/chrome_main_delegate.cc
-index 7f490ebd8e..c690d66c72 100644
+index 674b131e84..b3c2ead007 100644
 --- a/chrome/app/chrome_main_delegate.cc
 +++ b/chrome/app/chrome_main_delegate.cc
-@@ -2037,7 +2037,7 @@ void ChromeMainDelegate::InitializeMemorySystem() {
+@@ -2075,7 +2075,7 @@ void ChromeMainDelegate::InitializeMemorySystem() {
    const std::string process_type =
        command_line->GetSwitchValueASCII(switches::kProcessType);
    const bool is_browser_process = process_type.empty();
@@ -46,20 +46,20 @@ index 7f490ebd8e..c690d66c72 100644
        allocation_recorder_inclusion =
            is_browser_process ? memory_system::DispatcherParameters::
 diff --git a/chrome/browser/platform_util_android.cc b/chrome/browser/platform_util_android.cc
-index a5ad2091e4..01c4f59772 100644
+index f34fe8d9e1..7e525dc906 100644
 --- a/chrome/browser/platform_util_android.cc
 +++ b/chrome/browser/platform_util_android.cc
-@@ -10,6 +10,7 @@
- #include "base/android/jni_string.h"
+@@ -13,6 +13,7 @@
  #include "base/files/file_path.h"
  #include "base/files/file_util.h"
+ #include "base/functional/bind.h"
 +#include "base/logging.h"
  #include "base/notimplemented.h"
+ #include "base/task/thread_pool.h"
  #include "chrome/browser/platform_util_internal.h"
- #include "ui/android/view_android.h"
-@@ -81,4 +82,36 @@ bool IsVisible(gfx::NativeView view) {
+@@ -103,4 +104,36 @@ bool IsVisible(gfx::NativeView view) {
  
- } // namespace platform_util
+ }  // namespace platform_util
  
 +namespace {
 +

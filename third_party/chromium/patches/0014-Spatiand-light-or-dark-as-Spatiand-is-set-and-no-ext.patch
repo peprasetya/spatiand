@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Spatiand build <claude@prasetya.id>
-Date: Sat, 31 Oct 2026 11:39:19 +0700
-Subject: [PATCH 294/310] Spatiand: light or dark as Spatiand is set, and no
- extensions from the machine
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:52:06 +0700
+Subject: [PATCH] Spatiand: light or dark as Spatiand is set, and no extensions
+ from the machine
 
 The dark mode manager reads the look Spatiand's other applications read, every second, in place of the desktop portal. What the machine's packages put in /usr/share/chromium/extensions (KDE's Plasma Integration on a Deck) is not installed.
 ---
@@ -27,7 +27,7 @@ index ba8b69a1b0..217ea1b43e 100644
          service,
          base::MakeRefCounted<ExternalPrefLoader>(
 diff --git a/ui/linux/portal_settings_linux.cc b/ui/linux/portal_settings_linux.cc
-index d897dd0b31..9d35aff4e9 100644
+index a1bebeba6f..962c5d63e6 100644
 --- a/ui/linux/portal_settings_linux.cc
 +++ b/ui/linux/portal_settings_linux.cc
 @@ -4,6 +4,19 @@
@@ -104,7 +104,7 @@ index d897dd0b31..9d35aff4e9 100644
  PortalSettingsLinux::PortalSettingsLinux()
      : PortalSettingsLinux(dbus_thread_linux::GetSharedSessionBus(),
                            &ui::GetLinuxUiThemes()) {}
-@@ -38,10 +98,11 @@ PortalSettingsLinux::PortalSettingsLinux(
+@@ -37,10 +97,11 @@ PortalSettingsLinux::PortalSettingsLinux(
        settings_proxy_(bus_->GetObjectProxy(
            kFreedesktopSettingsService,
            dbus::ObjectPath(kFreedesktopSettingsObjectPath))) {
@@ -120,7 +120,7 @@ index d897dd0b31..9d35aff4e9 100644
    // No seeding is needed: until the portal preference (if any) arrives, the
    // toolkit OsSettingsProviders source the toolkit-derived color scheme for
    // the web NativeTheme.
-@@ -49,6 +110,22 @@ PortalSettingsLinux::PortalSettingsLinux(
+@@ -48,6 +109,22 @@ PortalSettingsLinux::PortalSettingsLinux(
  
  PortalSettingsLinux::~PortalSettingsLinux() = default;
  
@@ -144,7 +144,7 @@ index d897dd0b31..9d35aff4e9 100644
  NativeTheme::PreferredColorScheme
  PortalSettingsLinux::FreedesktopColorSchemeToNativeThemeColorScheme(
 diff --git a/ui/linux/portal_settings_linux.h b/ui/linux/portal_settings_linux.h
-index bd94198357..104ab94812 100644
+index 4d5443cdba..cc1176d41e 100644
 --- a/ui/linux/portal_settings_linux.h
 +++ b/ui/linux/portal_settings_linux.h
 @@ -13,6 +13,7 @@
@@ -155,7 +155,7 @@ index bd94198357..104ab94812 100644
  #include "components/dbus/utils/call_method.h"
  #include "components/dbus/utils/connect_to_signal.h"
  #include "components/dbus/utils/variant.h"
-@@ -91,6 +92,12 @@ class PortalSettingsLinux {
+@@ -90,6 +91,12 @@ class PortalSettingsLinux {
  
    void SetAccentColor(dbus_utils::Variant variant);
  
@@ -165,6 +165,6 @@ index bd94198357..104ab94812 100644
 +  std::optional<bool> spatiand_dark_;
 +  base::RepeatingTimer spatiand_look_timer_;
 +
-   raw_ptr<const std::vector<raw_ptr<LinuxUiTheme, VectorExperimental>>>
-       linux_ui_themes_;
+   raw_ptr<const std::vector<raw_ptr<LinuxUiTheme>>> linux_ui_themes_;
  
+   scoped_refptr<dbus::Bus> bus_;

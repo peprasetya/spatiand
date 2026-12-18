@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Wed, 19 Apr 2023 09:59:18 +0000
-Subject: [PATCH 166/310] Clear CORS Preflight Cache on clearing data
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:04 +0700
+Subject: [PATCH] Clear CORS Preflight Cache on clearing data
 
 License: GPL-2.0-or-later - https://spdx.org/licenses/GPL-2.0-or-later.html
 FILE:Clear-CORS-Preflight-Cache-on-clearing-data.patch
@@ -15,10 +15,10 @@ FILE:Clear-CORS-Preflight-Cache-on-clearing-data.patch
  6 files changed, 14 insertions(+), 1 deletion(-)
 
 diff --git a/services/network/cors/preflight_cache.cc b/services/network/cors/preflight_cache.cc
-index 0765e9777f..6a2d9f8d6c 100644
+index 2e91d00b44..f226e357ce 100644
 --- a/services/network/cors/preflight_cache.cc
 +++ b/services/network/cors/preflight_cache.cc
-@@ -254,6 +254,10 @@ void PreflightCache::MayPurgeForTesting(
+@@ -253,6 +253,10 @@ void PreflightCache::MayPurgeForTesting(
    }
  }
  
@@ -30,10 +30,10 @@ index 0765e9777f..6a2d9f8d6c 100644
                                size_t max_entries,
                                size_t purge_unit) {
 diff --git a/services/network/cors/preflight_cache.h b/services/network/cors/preflight_cache.h
-index 08eb52aa39..d287bfb67c 100644
+index 1efaf27299..64ba565c8e 100644
 --- a/services/network/cors/preflight_cache.h
 +++ b/services/network/cors/preflight_cache.h
-@@ -106,6 +106,8 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) PreflightCache final {
+@@ -105,6 +105,8 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) PreflightCache final {
        size_t max_entries,
        size_t purge_unit);
  
@@ -43,10 +43,10 @@ index 08eb52aa39..d287bfb67c 100644
    // Key for exact entry lookup within a top-frame site partition.
    using EntryKey = std::tuple<url::Origin /* origin */,
 diff --git a/services/network/cors/preflight_controller.cc b/services/network/cors/preflight_controller.cc
-index 07480083a4..e6a729c1b2 100644
+index 82fa7e8df3..e35b1df663 100644
 --- a/services/network/cors/preflight_controller.cc
 +++ b/services/network/cors/preflight_controller.cc
-@@ -661,6 +661,10 @@ void PreflightController::ClearCorsPreflightCache(
+@@ -656,6 +656,10 @@ void PreflightController::ClearCorsPreflightCache(
    cache_.ClearCache(std::move(url_filter));
  }
  
@@ -71,10 +71,10 @@ index e9fccd7758..5e91492723 100644
    // the preflight cache max age is capped to 2hrs. in Chrome.
    // It clears origins selectively when the url filter is not null, otherwise
 diff --git a/services/network/cors/preflight_result.cc b/services/network/cors/preflight_result.cc
-index 91993b7ea5..9c980b4f21 100644
+index 73bee426e1..303eb5315d 100644
 --- a/services/network/cors/preflight_result.cc
 +++ b/services/network/cors/preflight_result.cc
-@@ -37,7 +37,7 @@ constexpr base::TimeDelta kDefaultTimeout = base::Seconds(5);
+@@ -34,7 +34,7 @@ constexpr base::TimeDelta kDefaultTimeout = base::Seconds(5);
  // Maximum cache expiry time. Even if a CORS-preflight response contains
  // Access-Control-Max-Age header that specifies a longer expiry time, this
  // maximum time is applied.
@@ -84,10 +84,10 @@ index 91993b7ea5..9c980b4f21 100644
  // Holds TickClock instance to overwrite TimeTicks::Now() for testing.
  const base::TickClock* tick_clock_for_testing = nullptr;
 diff --git a/services/network/network_context.cc b/services/network/network_context.cc
-index f172b38810..2c2268bf65 100644
+index 510a5c3f05..94d4822afd 100644
 --- a/services/network/network_context.cc
 +++ b/services/network/network_context.cc
-@@ -1610,6 +1610,7 @@ void NetworkContext::ClearHttpCache(base::Time start_time,
+@@ -1643,6 +1643,7 @@ void NetworkContext::ClearHttpCache(base::Time start_time,
                                      base::Time end_time,
                                      mojom::ClearDataFilterPtr filter,
                                      ClearHttpCacheCallback callback) {

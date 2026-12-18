@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Sat, 5 Sep 2020 21:38:15 +0200
-Subject: [PATCH 080/310] Hardening against incognito mode detection
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:19 +0700
+Subject: [PATCH] Hardening against incognito mode detection
 
 License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
 FILE:Hardening-against-incognito-mode-detection.patch
@@ -11,7 +11,7 @@ FILE:Hardening-against-incognito-mode-detection.patch
  2 files changed, 2 insertions(+), 2 deletions(-)
 
 diff --git a/storage/browser/quota/quota_manager_impl.cc b/storage/browser/quota/quota_manager_impl.cc
-index 169a7db7e8..9bbe48d230 100644
+index aa2389609d..c8dd809d2d 100644
 --- a/storage/browser/quota/quota_manager_impl.cc
 +++ b/storage/browser/quota/quota_manager_impl.cc
 @@ -1659,7 +1659,7 @@ int64_t QuotaManagerImpl::GetQuotaForStorageKey(

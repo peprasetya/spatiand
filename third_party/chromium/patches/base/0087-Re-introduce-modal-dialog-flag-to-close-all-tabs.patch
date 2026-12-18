@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Mon, 8 Aug 2022 02:35:35 +0200
-Subject: [PATCH 087/310] Re-introduce modal dialog flag to close all tabs
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:22 +0700
+Subject: [PATCH] Re-introduce modal dialog flag to close all tabs
 
 Revert "[Tab Management] Cleanup close all tabs modal dialog flags"
 
@@ -20,10 +20,10 @@ FILE:Re-introduce-modal-dialog-flag-to-close-all-tabs.patch
  create mode 100644 cromite_flags/chrome/browser/flags/android/chrome_feature_list_h/Re-introduce-modal-dialog-flag-to-close-all-tabs.inc
 
 diff --git a/chrome/browser/flags/android/chrome_feature_list.cc b/chrome/browser/flags/android/chrome_feature_list.cc
-index 629ca0b1e7..854c37e250 100644
+index 8bad3dbe18..ea0df90a68 100644
 --- a/chrome/browser/flags/android/chrome_feature_list.cc
 +++ b/chrome/browser/flags/android/chrome_feature_list.cc
-@@ -390,6 +390,7 @@ const base::Feature* const kFeaturesExposedToJava[] = {
+@@ -386,6 +386,7 @@ const base::Feature* const kFeaturesExposedToJava[] = {
      &kClankStartupTabOptimizations,
      &kClankWhatsNew,
      &kClearIntentWhenRecreated,

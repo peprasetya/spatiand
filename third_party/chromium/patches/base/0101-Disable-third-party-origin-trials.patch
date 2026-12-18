@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Thu, 4 Nov 2021 09:19:24 +0100
-Subject: [PATCH 101/310] Disable third-party origin trials
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:28 +0700
+Subject: [PATCH] Disable third-party origin trials
 
 License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
 FILE:Disable-third-party-origin-trials.patch
@@ -66,10 +66,10 @@ index 19ee95663f..c44c57c221 100644
    std::set<std::string> disabled_features_;
    std::set<std::string> disabled_tokens_;
 diff --git a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
-index 838e5026bf..91551c3dfc 100644
+index c8a9254d0f..663dc10b53 100644
 --- a/content/browser/renderer_host/navigation_request.cc
 +++ b/content/browser/renderer_host/navigation_request.cc
-@@ -11543,7 +11543,6 @@ void NavigationRequest::SetSourceSiteInstanceToInitiatorIfNeeded() {
+@@ -11735,7 +11735,6 @@ void NavigationRequest::SetSourceSiteInstanceToInitiatorIfNeeded() {
  void NavigationRequest::ForceEnableOriginTrials(
      const std::vector<std::string>& trials) {
    CHECK(!HasCommitted());
@@ -108,10 +108,10 @@ index 044f92d2f9..ac437b96e9 100644
  
  void OriginTrialStateHostImpl::EnablePersistentTrial(
 diff --git a/content/renderer/render_frame_impl.cc b/content/renderer/render_frame_impl.cc
-index ca04d96bd8..fc75e2bca1 100644
+index 05d01edc80..adf213c1f9 100644
 --- a/content/renderer/render_frame_impl.cc
 +++ b/content/renderer/render_frame_impl.cc
-@@ -543,10 +543,6 @@ void FillNavigationParamsRequest(
+@@ -496,10 +496,6 @@ void FillNavigationParamsRequest(
          common_params.initiator_origin.value();
    }
  
@@ -122,7 +122,7 @@ index ca04d96bd8..fc75e2bca1 100644
    navigation_params->was_discarded = commit_params.was_discarded;
    navigation_params->document_ukm_source_id =
        commit_params.document_ukm_source_id;
-@@ -569,8 +565,8 @@ void FillNavigationParamsRequest(
+@@ -522,8 +518,8 @@ void FillNavigationParamsRequest(
    navigation_params->had_transient_user_activation =
        common_params.has_possibly_filtered_user_gesture;
  
@@ -133,7 +133,7 @@ index ca04d96bd8..fc75e2bca1 100644
  
    navigation_params->early_hints_preloaded_resources.reserve(
        commit_params.early_hints_preloaded_resources.size());
-@@ -686,7 +682,7 @@ blink::mojom::CommonNavigationParamsPtr MakeCommonNavigationParams(
+@@ -639,7 +635,7 @@ blink::mojom::CommonNavigationParamsPtr MakeCommonNavigationParams(
        info->url_request.HasUserGesture(),
        info->url_request.HasTextFragmentToken(),
        info->should_check_main_world_content_security_policy,
@@ -185,10 +185,10 @@ index 800c90312b..9d9ad256b4 100644
    return policy && policy->IsOriginTrialsSupported() &&
           policy->IsOriginSecure(url);
 diff --git a/third_party/blink/renderer/core/loader/document_loader.cc b/third_party/blink/renderer/core/loader/document_loader.cc
-index e3c446eee2..59563814bd 100644
+index 7bfafb5c2c..9295c43d3d 100644
 --- a/third_party/blink/renderer/core/loader/document_loader.cc
 +++ b/third_party/blink/renderer/core/loader/document_loader.cc
-@@ -208,13 +208,6 @@ namespace {
+@@ -212,13 +212,6 @@ namespace {
  Vector<mojom::blink::OriginTrialFeature> CopyInitiatorOriginTrials(
      const std::vector<int>& initiator_origin_trial_features) {
    Vector<mojom::blink::OriginTrialFeature> result;
@@ -202,7 +202,7 @@ index e3c446eee2..59563814bd 100644
    return result;
  }
  
-@@ -228,16 +221,13 @@ std::vector<int> CopyInitiatorOriginTrials(
+@@ -232,16 +225,13 @@ std::vector<int> CopyInitiatorOriginTrials(
  Vector<String> CopyForceEnabledOriginTrials(
      const std::vector<WebString>& force_enabled_origin_trials) {
    Vector<String> result;
@@ -221,7 +221,7 @@ index e3c446eee2..59563814bd 100644
  }
  
  HeapVector<Member<HistoryItem>> CopyWebHistoryItems(
-@@ -3539,10 +3529,6 @@ void DocumentLoader::CreateParserPostCommit() {
+@@ -3627,10 +3617,6 @@ void DocumentLoader::CreateParserPostCommit() {
            mojom::blink::OriginTrialFeature::kTouchEventFeatureDetection);
      }
  
@@ -246,7 +246,7 @@ index e9263c3b94..de7bb02d10 100644
    // For meta tags injected by script, process the token with the origin of the
    // external script, if available. Get the top 3 script urls from the stack, as
 diff --git a/third_party/blink/renderer/core/origin_trials/origin_trial_context.cc b/third_party/blink/renderer/core/origin_trials/origin_trial_context.cc
-index c003ab9d33..1ffc1df295 100644
+index 3b09def750..0c700a4295 100644
 --- a/third_party/blink/renderer/core/origin_trials/origin_trial_context.cc
 +++ b/third_party/blink/renderer/core/origin_trials/origin_trial_context.cc
 @@ -311,6 +311,9 @@ void OriginTrialContext::AddToken(const String& token) {

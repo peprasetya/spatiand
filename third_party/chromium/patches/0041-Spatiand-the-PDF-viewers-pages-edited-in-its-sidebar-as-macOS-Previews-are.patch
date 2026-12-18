@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Spatiand build <spatiand@localhost>
 Date: Fri, 4 Dec 2026 23:52:30 +0700
-Subject: [PATCH] Spatiand: the PDF viewer's pages edited in its sidebar,
+Subject: [PATCH] 159: Spatiand: the PDF viewer's pages edited in its sidebar,
  as macOS Preview's are
 
 The owner, 2026-12-04, in SpatiLoupe on the Mac: "on editing pdf....can it add page from other image
@@ -73,7 +73,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../pdf/elements/viewer_pdf_sidenav.ts        |   1 +
  .../pdf/elements/viewer_thumbnail_bar.ts      |  37 +-
  chrome/browser/resources/pdf/ink2_manager.ts  |  39 +
- chrome/browser/resources/pdf/pdf_viewer.ts    |  64 +-
+ chrome/browser/resources/pdf/pdf_viewer.ts    |  67 +-
  .../browser/resources/pdf/spatiand_images.ts  | 202 +++++
  .../resources/pdf/spatiand_pdf_editor.ts      | 749 ++++++++++++++++++
  chrome/browser/resources/pdf/spatiand_save.ts |  42 +-
@@ -85,7 +85,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  pdf/pdfium/spatiand_page_editor.cc            | 549 +++++++++++++
  pdf/pdfium/spatiand_page_editor.h             |  97 +++
  pdf/spatiand_page_editing.cc                  | 170 ++++
- 24 files changed, 2825 insertions(+), 21 deletions(-)
+ 24 files changed, 2827 insertions(+), 22 deletions(-)
  create mode 100644 chrome/browser/resources/pdf/elements/spatiand_page_bar.css
  create mode 100644 chrome/browser/resources/pdf/elements/spatiand_page_bar.html.ts
  create mode 100644 chrome/browser/resources/pdf/elements/spatiand_page_bar.ts
@@ -97,7 +97,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 pdf/spatiand_page_editing.cc
 
 diff --git a/chrome/browser/resources/pdf/BUILD.gn b/chrome/browser/resources/pdf/BUILD.gn
-index ed8248bc8f..236076ffb9 100644
+index eb2b98835b..b5714afb68 100644
 --- a/chrome/browser/resources/pdf/BUILD.gn
 +++ b/chrome/browser/resources/pdf/BUILD.gn
 @@ -94,6 +94,13 @@ build_webui("build") {
@@ -114,7 +114,7 @@ index ed8248bc8f..236076ffb9 100644
    ]
  
    if (enable_pdf_ink2) {
-@@ -179,6 +186,9 @@ build_webui("build") {
+@@ -184,6 +191,9 @@ build_webui("build") {
      # Spatiand: Save and Save as... (spatiand_save.ts).
      "elements/spatiand_save_controls.css",
      "elements/spatiand_toast.css",
@@ -125,10 +125,10 @@ index ed8248bc8f..236076ffb9 100644
  
    if (enable_pdf_ink2) {
 diff --git a/chrome/browser/resources/pdf/controller.ts b/chrome/browser/resources/pdf/controller.ts
-index 6e0a2dce99..874b5f2578 100644
+index 06e427adfe..054b7c2212 100644
 --- a/chrome/browser/resources/pdf/controller.ts
 +++ b/chrome/browser/resources/pdf/controller.ts
-@@ -573,6 +573,21 @@ export class PluginController implements ContentController {
+@@ -637,6 +637,21 @@ export class PluginController implements ContentController {
      return promiseResolver.promise;
    }
  
@@ -675,7 +675,7 @@ index a43d0177b7..221ed05687 100644
  
    private clickThumbnailForPage(pageNumber: number) {
 diff --git a/chrome/browser/resources/pdf/ink2_manager.ts b/chrome/browser/resources/pdf/ink2_manager.ts
-index 0f4ec811f4..e1c63b028c 100644
+index 1979eb05f4..031ca7d421 100644
 --- a/chrome/browser/resources/pdf/ink2_manager.ts
 +++ b/chrome/browser/resources/pdf/ink2_manager.ts
 @@ -80,6 +80,8 @@ export class Ink2Manager extends EventTarget {
@@ -687,7 +687,7 @@ index 0f4ec811f4..e1c63b028c 100644
  
    constructor() {
      super();
-@@ -724,6 +726,43 @@ export class Ink2Manager extends EventTarget {
+@@ -727,6 +729,43 @@ export class Ink2Manager extends EventTarget {
      this.dispatchEvent(new CustomEvent('annotations-updated'));
    }
  
@@ -732,10 +732,10 @@ index 0f4ec811f4..e1c63b028c 100644
      this.stack_.initiateSave();
    }
 diff --git a/chrome/browser/resources/pdf/pdf_viewer.ts b/chrome/browser/resources/pdf/pdf_viewer.ts
-index c87b53bbe4..a7fbf46085 100644
+index f4ca775a96..0f52a1986b 100644
 --- a/chrome/browser/resources/pdf/pdf_viewer.ts
 +++ b/chrome/browser/resources/pdf/pdf_viewer.ts
-@@ -87,6 +87,7 @@ import type {DocumentDimensionsMessageData} from './pdf_viewer_utils.js';
+@@ -88,6 +88,7 @@ import type {DocumentDimensionsMessageData} from './pdf_viewer_utils.js';
  import {getSaveToDriveManageStorageUrl, getSaveToDriveOpenInDriveUrl} from './pdf_viewer_utils.js';
  // </if> enable_pdf_save_to_drive
  import {hasCtrlModifier, hasCtrlModifierOnly, shouldIgnoreKeyEvents, verifyPdfHeader} from './pdf_viewer_utils.js';
@@ -743,7 +743,7 @@ index c87b53bbe4..a7fbf46085 100644
  import {SpatiandSaveState, SpatiandSaveTargetKind} from './spatiand_save.js';
  // <if expr="enable_pdf_ink2">
  import {getTextStyleForShortcut} from './pdf_viewer_utils.js';
-@@ -591,6 +592,13 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+@@ -624,6 +625,13 @@ export class PdfViewerElement extends PdfViewerBaseElement {
          () => this.setShowBeforeUnloadDialog_(
              this.shouldShowBeforeUnloadDialog_()));
      // </if>
@@ -755,9 +755,9 @@ index c87b53bbe4..a7fbf46085 100644
 +      pageSizePoints: page => this.spatiandPageSizePoints_(page),
 +    });
  
-     if (this.pdfOopifEnabled && !this.embedded_) {
+     if (!this.embedded_) {
        // Give the full page PDF viewer focus so it can handle keyboard events
-@@ -814,6 +822,10 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+@@ -860,6 +868,10 @@ export class PdfViewerElement extends PdfViewerBaseElement {
          !Ink2Manager.getInstance().isInitializationStarted()) {
        await Ink2Manager.getInstance().initializeBrush();
      }
@@ -767,11 +767,12 @@ index c87b53bbe4..a7fbf46085 100644
 +    }
      if (newAnnotationMode === AnnotationMode.TEXT &&
          !Ink2Manager.getInstance().isTextInitializationComplete()) {
-       await Ink2Manager.getInstance().initializeTextAnnotations();
-@@ -991,9 +1003,11 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+       await Ink2Manager.getInstance().initializeTextAnnotations(
+@@ -1043,11 +1055,13 @@ export class PdfViewerElement extends PdfViewerBaseElement {
        this.loadProgress_ = progress;
      }
      super.updateProgress(progress);
+-  }
 -    // Spatiand: the document can be saved once it is in.
 +    // Spatiand: the document can be saved, and its pages edited, once it is
 +    // in.
@@ -779,9 +780,11 @@ index c87b53bbe4..a7fbf46085 100644
        SpatiandSaveState.getInstance().documentLoaded(progress === 100);
 +      SpatiandPdfEditor.getInstance().documentLoaded(progress === 100);
      }
++  }
  
-     // Text fragment directives should be handled after the document is set to
-@@ -1349,6 +1363,8 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+   override handleUrlParams(params: OpenPdfParams) {
+     super.handleUrlParams(params);
+@@ -1446,6 +1460,8 @@ export class PdfViewerElement extends PdfViewerBaseElement {
      if (this.toolbarEnabled_) {
        this.docLength_ = this.documentDimensions!.pageDimensions.length;
      }
@@ -790,7 +793,7 @@ index c87b53bbe4..a7fbf46085 100644
    }
  
    /** Handles a beep request from the current controller. */
-@@ -2071,7 +2087,7 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+@@ -2153,7 +2169,7 @@ export class PdfViewerElement extends PdfViewerBaseElement {
     */
    private shouldShowBeforeUnloadDialog_(): boolean {
      let showBeforeUnloadDialog = this.hasUnsavedEdits_;
@@ -799,7 +802,7 @@ index c87b53bbe4..a7fbf46085 100644
      showBeforeUnloadDialog =
          showBeforeUnloadDialog || SpatiandSaveState.getInstance().dirty;
      // <if expr="enable_pdf_save_to_drive">
-@@ -2366,7 +2382,7 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+@@ -2431,7 +2447,7 @@ export class PdfViewerElement extends PdfViewerBaseElement {
     */
    private async spatiandSave_(saveAs: boolean): Promise<void> {
      const state = SpatiandSaveState.getInstance();
@@ -808,7 +811,7 @@ index c87b53bbe4..a7fbf46085 100644
        return;
      }
      if (!state.dirty) {
-@@ -2463,6 +2479,48 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+@@ -2528,6 +2544,49 @@ export class PdfViewerElement extends PdfViewerBaseElement {
      }
    }
  
@@ -829,7 +832,8 @@ index c87b53bbe4..a7fbf46085 100644
 +          Ink2Manager.getInstance().spatiandResendBrush();
 +        }
 +        if (this.annotationMode_ === AnnotationMode.TEXT) {
-+          await Ink2Manager.getInstance().initializeTextAnnotations();
++          await Ink2Manager.getInstance().initializeTextAnnotations(
++              this.docLength_);
 +        }
 +      }
 +    }
@@ -2380,10 +2384,10 @@ index 0000000000..3a03f5c018
 +  }
 +}
 diff --git a/pdf/BUILD.gn b/pdf/BUILD.gn
-index c5ae3c5ee7..34e051d9db 100644
+index 67b1de4c95..93943936a4 100644
 --- a/pdf/BUILD.gn
 +++ b/pdf/BUILD.gn
-@@ -192,6 +192,10 @@ if (enable_pdf) {
+@@ -194,6 +194,10 @@ if (enable_pdf) {
        "ui/file_name.h",
        "ui/thumbnail.cc",
        "ui/thumbnail.h",
@@ -2394,7 +2398,7 @@ index c5ae3c5ee7..34e051d9db 100644
      ]
  
      public_configs = [ ":pdfium_includes" ]
-@@ -411,6 +415,9 @@ if (enable_pdf) {
+@@ -417,6 +421,9 @@ if (enable_pdf) {
        "post_message_receiver.cc",
        "post_message_receiver.h",
        "v8_value_converter.h",
@@ -2405,10 +2409,10 @@ index c5ae3c5ee7..34e051d9db 100644
  
      if (enable_pdf_save_to_drive) {
 diff --git a/pdf/pdf_view_web_plugin.cc b/pdf/pdf_view_web_plugin.cc
-index b1d8730189..33a75b25e0 100644
+index 6c6955cc5b..57017c01a4 100644
 --- a/pdf/pdf_view_web_plugin.cc
 +++ b/pdf/pdf_view_web_plugin.cc
-@@ -596,6 +596,7 @@ bool PdfViewWebPlugin::InitializeCommon() {
+@@ -597,6 +597,7 @@ bool PdfViewWebPlugin::InitializeCommon() {
  
    engine_ = client_->CreateEngine(this, params->script_option);
    DCHECK(engine_);
@@ -2416,7 +2420,7 @@ index b1d8730189..33a75b25e0 100644
  
    SendSetSmoothScrolling();
  
-@@ -1309,6 +1310,15 @@ void PdfViewWebPlugin::CaretChanged(const gfx::Rect& caret_rect) {
+@@ -1310,6 +1311,15 @@ void PdfViewWebPlugin::CaretChanged(const gfx::Rect& caret_rect) {
  
  void PdfViewWebPlugin::GetDocumentPassword(
      base::OnceCallback<void(const std::string&)> callback) {
@@ -2432,7 +2436,7 @@ index b1d8730189..33a75b25e0 100644
    DCHECK(password_callback_.is_null());
    password_callback_ = std::move(callback);
  
-@@ -1530,7 +1540,9 @@ void PdfViewWebPlugin::DocumentLoadComplete() {
+@@ -1531,7 +1541,9 @@ void PdfViewWebPlugin::DocumentLoadComplete() {
  void PdfViewWebPlugin::OnFirstContentPainted() {
    // Only a full-page PDF represents what the user navigated to; a PDF embedded
    // in an HTML page is already covered by that page's own paint timing.
@@ -2443,7 +2447,7 @@ index b1d8730189..33a75b25e0 100644
      return;
    }
  
-@@ -1927,6 +1939,10 @@ void PdfViewWebPlugin::OnMessage(const base::DictValue& message) {
+@@ -1930,6 +1942,10 @@ void PdfViewWebPlugin::OnMessage(const base::DictValue& message) {
            {"setPresentationMode",
             &PdfViewWebPlugin::HandleSetPresentationModeMessage},
            {"setTwoUpView", &PdfViewWebPlugin::HandleSetTwoUpViewMessage},
@@ -2454,7 +2458,7 @@ index b1d8730189..33a75b25e0 100644
            {"stopScrolling", &PdfViewWebPlugin::HandleStopScrollingMessage},
            {"viewport", &PdfViewWebPlugin::HandleViewportMessage},
        });
-@@ -1992,7 +2008,9 @@ void PdfViewWebPlugin::HandleGetPageBoundingBoxMessage(
+@@ -1995,7 +2011,9 @@ void PdfViewWebPlugin::HandleGetPageBoundingBoxMessage(
  void PdfViewWebPlugin::HandleGetPasswordCompleteMessage(
      const base::DictValue& message) {
    DCHECK(password_callback_);
@@ -2465,7 +2469,7 @@ index b1d8730189..33a75b25e0 100644
  }
  
  void PdfViewWebPlugin::HandleGetSelectedTextMessage(
-@@ -2029,6 +2047,15 @@ void PdfViewWebPlugin::HandleGetThumbnailMessage(
+@@ -2032,6 +2050,15 @@ void PdfViewWebPlugin::HandleGetThumbnailMessage(
      const base::DictValue& message) {
    const int page_index = message.FindInt("pageIndex").value();
    base::DictValue reply = PrepareReplyMessage(message);
@@ -2482,10 +2486,10 @@ index b1d8730189..33a75b25e0 100644
    engine_->RequestThumbnail(
        page_index, device_scale_,
 diff --git a/pdf/pdf_view_web_plugin.h b/pdf/pdf_view_web_plugin.h
-index 376bcf1524..40660459d4 100644
+index 956a79133b..65cd542e5a 100644
 --- a/pdf/pdf_view_web_plugin.h
 +++ b/pdf/pdf_view_web_plugin.h
-@@ -657,6 +657,14 @@ class PdfViewWebPlugin final : public PDFiumEngineClient,
+@@ -666,6 +666,14 @@ class PdfViewWebPlugin final : public PDFiumEngineClient,
    void HandleStopScrollingMessage(const base::DictValue& message);
    void HandleViewportMessage(const base::DictValue& message);
  
@@ -2500,7 +2504,7 @@ index 376bcf1524..40660459d4 100644
    void SaveToBuffer(pdf::mojom::SaveRequestType request_type,
                      const std::string& token);
    void SaveToFile(const std::string& token);
-@@ -850,11 +858,25 @@ class PdfViewWebPlugin final : public PDFiumEngineClient,
+@@ -859,11 +867,25 @@ class PdfViewWebPlugin final : public PDFiumEngineClient,
    //
    // `ink_module_client_` must outlive `ink_module_`.
    std::unique_ptr<PdfInkModuleClient> const ink_module_client_;
@@ -2528,10 +2532,10 @@ index 376bcf1524..40660459d4 100644
    std::string url_;
  
 diff --git a/pdf/pdfium/pdfium_engine.h b/pdf/pdfium/pdfium_engine.h
-index b02095cbbf..d84812e909 100644
+index 34c8da341e..45851a5b15 100644
 --- a/pdf/pdfium/pdfium_engine.h
 +++ b/pdf/pdfium/pdfium_engine.h
-@@ -224,6 +224,13 @@ class PDFiumEngine : public DocumentLoader::Client,
+@@ -220,6 +220,13 @@ class PDFiumEngine : public DocumentLoader::Client,
    bool HandleDocumentLoad(std::unique_ptr<UrlLoader> loader,
                            const std::string& original_url);
  
@@ -2547,7 +2551,7 @@ index b02095cbbf..d84812e909 100644
    virtual void PageOffsetUpdated(const gfx::Vector2d& page_offset);
 diff --git a/pdf/pdfium/spatiand_page_editor.cc b/pdf/pdfium/spatiand_page_editor.cc
 new file mode 100644
-index 0000000000..e81df74469
+index 0000000000..10a9ed89bf
 --- /dev/null
 +++ b/pdf/pdfium/spatiand_page_editor.cc
 @@ -0,0 +1,549 @@
@@ -2672,7 +2676,7 @@ index 0000000000..e81df74469
 +            const std::string& document_password,
 +            const base::DictValue& op,
 +            std::string& error) {
-+  const base::Value::BlobStorage* source = op.FindBlob("source");
++  std::optional<base::span<const uint8_t>> source = op.FindBlob("source");
 +  if (!source || source->empty()) {
 +    error = "bad";
 +    return false;
@@ -2846,7 +2850,7 @@ index 0000000000..e81df74469
 +
 +bool Image(FPDF_DOCUMENT doc, const base::DictValue& op, std::string& error) {
 +  const std::string* kind = op.FindString("kind");
-+  const base::Value::BlobStorage* data = op.FindBlob("data");
++  std::optional<base::span<const uint8_t>> data = op.FindBlob("data");
 +  std::optional<int> width = AsInt(op.Find("width"));
 +  std::optional<int> height = AsInt(op.Find("height"));
 +  if (!kind || !data || data->empty() || !width || !height || *width <= 0 ||
@@ -2971,7 +2975,7 @@ index 0000000000..e81df74469
 +  }
 +
 +  if (*name == "replace") {
-+    const base::Value::BlobStorage* bytes = op.FindBlob("bytes");
++    std::optional<base::span<const uint8_t>> bytes = op.FindBlob("bytes");
 +    if (!bytes || bytes->empty()) {
 +      result.error = "bad";
 +      return result;
@@ -2981,7 +2985,7 @@ index 0000000000..e81df74469
 +      return result;
 +    }
 +    result.page_count = FPDF_GetPageCount(check.get());
-+    result.bytes = *bytes;
++    result.bytes.assign(bytes->begin(), bytes->end());
 +    return result;
 +  }
 +

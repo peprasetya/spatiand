@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Sun, 24 Oct 2021 16:54:04 +0000
-Subject: [PATCH 054/310] Enable native Android autofill
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:08 +0700
+Subject: [PATCH] Enable native Android autofill
 
 There are 2 different types of autofill: one managed via GCM and the
 native Android one that uses the provider assigned by the user
@@ -17,6 +17,7 @@ Original License: GPL-2.0-or-later - https://spdx.org/licenses/GPL-2.0-or-later.
 License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
 FILE:Enable-native-Android-autofill.patch
 ---
+ chrome/browser/actor/actor_surface_impl.cc    |  5 +-
  ...tor_one_time_token_filling_service_impl.cc |  8 --
  .../chrome_password_manager_client.cc         |  6 ++
  .../chrome_password_manager_client.h          |  2 +
@@ -45,10 +46,26 @@ FILE:Enable-native-Android-autofill.patch
  .../core/browser/password_form_manager.cc     |  4 +
  .../core/browser/password_manager_client.cc   |  2 +
  .../core/browser/password_manager_client.h    |  2 +
- 28 files changed, 90 insertions(+), 120 deletions(-)
+ 29 files changed, 92 insertions(+), 123 deletions(-)
 
+diff --git a/chrome/browser/actor/actor_surface_impl.cc b/chrome/browser/actor/actor_surface_impl.cc
+index 7c08eb09ff..bdeb0a8d96 100644
+--- a/chrome/browser/actor/actor_surface_impl.cc
++++ b/chrome/browser/actor/actor_surface_impl.cc
+@@ -30,9 +30,8 @@ void AttachHelpers(content::WebContents* contents) {
+   autofill::AutofillClientProvider& autofill_client_provider =
+       autofill::AutofillClientProviderFactory::GetForProfile(profile);
+   autofill_client_provider.CreateClientForWebContents(contents);
+-  if (!autofill_client_provider.uses_platform_autofill()) {
+-    ChromePasswordManagerClient::CreateForWebContents(contents);
+-  }
++  // Cromite: no platform (Android) autofill, so always Chrome's password manager.
++  ChromePasswordManagerClient::CreateForWebContents(contents);
+ }
+ 
+ }  // namespace
 diff --git a/chrome/browser/autofill/actor/one_time_tokens/actor_one_time_token_filling_service_impl.cc b/chrome/browser/autofill/actor/one_time_tokens/actor_one_time_token_filling_service_impl.cc
-index dc06175320..e386de8022 100644
+index 505af8a45f..22447c47eb 100644
 --- a/chrome/browser/autofill/actor/one_time_tokens/actor_one_time_token_filling_service_impl.cc
 +++ b/chrome/browser/autofill/actor/one_time_tokens/actor_one_time_token_filling_service_impl.cc
 @@ -89,14 +89,6 @@ GetAutofillManager(content::WebContents& web_contents) {
@@ -67,10 +84,10 @@ index dc06175320..e386de8022 100644
    ContentAutofillClient* const client =
        ContentAutofillClient::FromWebContents(&web_contents);
 diff --git a/chrome/browser/password_manager/chrome_password_manager_client.cc b/chrome/browser/password_manager/chrome_password_manager_client.cc
-index 5bfb17c6fe..fb92c20b08 100644
+index fb155afd7d..3d65663666 100644
 --- a/chrome/browser/password_manager/chrome_password_manager_client.cc
 +++ b/chrome/browser/password_manager/chrome_password_manager_client.cc
-@@ -556,6 +556,12 @@ bool ChromePasswordManagerClient::PromptUserToChooseCredentials(
+@@ -621,6 +621,12 @@ bool ChromePasswordManagerClient::PromptUserToChooseCredentials(
  }
  
  #if BUILDFLAG(IS_ANDROID)
@@ -84,10 +101,10 @@ index 5bfb17c6fe..fb92c20b08 100644
      password_manager::ErrorMessageFlowType flow_type,
      password_manager::PasswordStoreBackendErrorType error_type) {
 diff --git a/chrome/browser/password_manager/chrome_password_manager_client.h b/chrome/browser/password_manager/chrome_password_manager_client.h
-index 754bb7fb34..d15862f3d8 100644
+index 81371297ac..418ef5d168 100644
 --- a/chrome/browser/password_manager/chrome_password_manager_client.h
 +++ b/chrome/browser/password_manager/chrome_password_manager_client.h
-@@ -174,6 +174,8 @@ class ChromePasswordManagerClient
+@@ -175,6 +175,8 @@ class ChromePasswordManagerClient
        const url::Origin& origin,
        CredentialsCallback callback) override;
  #if BUILDFLAG(IS_ANDROID)
@@ -263,10 +280,10 @@ index 2f002d15c1..903cbd6216 100644
  
  }  // namespace autofill
 diff --git a/chrome/browser/ui/tabs/tab_features.cc b/chrome/browser/ui/tabs/tab_features.cc
-index aaef65951a..a4943a4370 100644
+index bc809130c3..af17c45ce8 100644
 --- a/chrome/browser/ui/tabs/tab_features.cc
 +++ b/chrome/browser/ui/tabs/tab_features.cc
-@@ -443,9 +443,7 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
+@@ -445,9 +445,7 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
    autofill::AutofillClientProvider& autofill_client_provider =
        autofill::AutofillClientProviderFactory::GetForProfile(profile);
    autofill_client_provider.CreateClientForWebContents(tab.GetContents());
@@ -277,7 +294,7 @@ index aaef65951a..a4943a4370 100644
  
    CreateSubresourceFilterWebContentsHelper(tab.GetContents());
  
-@@ -1533,9 +1531,7 @@ void TabFeatures::WillDiscardContents(tabs::TabInterface* tab,
+@@ -1545,9 +1543,7 @@ void TabFeatures::WillDiscardContents(tabs::TabInterface* tab,
    autofill::AutofillClientProvider& autofill_client_provider =
        autofill::AutofillClientProviderFactory::GetForProfile(profile);
    autofill_client_provider.CreateClientForWebContents(new_contents);
@@ -302,7 +319,7 @@ index 4b8afe8ed7..c10229de5a 100644
    // If initialization had already happened, request facets from all sources
    // again to ensure the affiliations cache gets properly updated, otherwise
 diff --git a/components/android_autofill/browser/BUILD.gn b/components/android_autofill/browser/BUILD.gn
-index a34e9ffc76..4769bb46c2 100644
+index e87aee01f9..0a0ae4fa34 100644
 --- a/components/android_autofill/browser/BUILD.gn
 +++ b/components/android_autofill/browser/BUILD.gn
 @@ -46,6 +46,7 @@ android_library("java") {
@@ -314,7 +331,7 @@ index a34e9ffc76..4769bb46c2 100644
      "java/src/org/chromium/components/autofill/FormFieldData.java",
      "java/src/org/chromium/components/autofill/PrefillRequest.java",
 diff --git a/components/android_autofill/browser/android_autofill_manager.cc b/components/android_autofill/browser/android_autofill_manager.cc
-index 942bbb639e..1cd341a408 100644
+index a176a411ba..e88be551eb 100644
 --- a/components/android_autofill/browser/android_autofill_manager.cc
 +++ b/components/android_autofill/browser/android_autofill_manager.cc
 @@ -122,6 +122,8 @@ AndroidAutofillManager::~AndroidAutofillManager() {
@@ -327,10 +344,10 @@ index 942bbb639e..1cd341a408 100644
    return weak_ptr_factory_.GetWeakPtr();
  }
 diff --git a/components/android_autofill/browser/android_autofill_manager.h b/components/android_autofill/browser/android_autofill_manager.h
-index 66458efdbb..753b87e2a2 100644
+index 60a776dfbc..51e8db072a 100644
 --- a/components/android_autofill/browser/android_autofill_manager.h
 +++ b/components/android_autofill/browser/android_autofill_manager.h
-@@ -40,6 +40,8 @@ class AndroidAutofillManager : public AutofillManager,
+@@ -39,6 +39,8 @@ class AndroidAutofillManager : public AutofillManager {
  
    ~AndroidAutofillManager() override;
  
@@ -340,10 +357,10 @@ index 66458efdbb..753b87e2a2 100644
      return weak_ptr_factory_.GetWeakPtr();
    }
 diff --git a/components/autofill/content/browser/content_autofill_driver.cc b/components/autofill/content/browser/content_autofill_driver.cc
-index f0a6a9c81e..ebc997a223 100644
+index f82e47bbb3..95a60c44e4 100644
 --- a/components/autofill/content/browser/content_autofill_driver.cc
 +++ b/components/autofill/content/browser/content_autofill_driver.cc
-@@ -310,6 +310,13 @@ void RouteToManager(
+@@ -326,6 +326,13 @@ void RouteToManager(
          (manager.*manager_fun)(
              WithNewVersion(std::forward<ManagerArgs>(args))...,
              ContentAutofillDriverAttorney::autofill_manager_pass_key());
@@ -357,7 +374,7 @@ index f0a6a9c81e..ebc997a223 100644
        },
        source, Lift(source, std::forward<ActualArgs>(args))...);
  }
-@@ -794,6 +801,10 @@ ContentAutofillDriver::GetCustomFormControlAgent() {
+@@ -829,6 +836,10 @@ ContentAutofillDriver::GetCustomFormControlAgent() {
    return custom_form_control_agent_;
  }
  
@@ -369,12 +386,12 @@ index f0a6a9c81e..ebc997a223 100644
      const FormFieldData& field,
      FieldType filled_type,
 diff --git a/components/autofill/content/browser/content_autofill_driver.h b/components/autofill/content/browser/content_autofill_driver.h
-index 4f7306514f..b84d114a45 100644
+index d6473c6118..6fcf231437 100644
 --- a/components/autofill/content/browser/content_autofill_driver.h
 +++ b/components/autofill/content/browser/content_autofill_driver.h
-@@ -146,6 +146,12 @@ class ContentAutofillDriver : public AutofillDriver,
+@@ -144,6 +144,12 @@ class ContentAutofillDriver : public AutofillDriver,
    // AutofillDriverFactory. Called on certain types of navigations.
-   void Reset(ContentAutofillDriverFactoryPassKey pass_key);
+   void Reset(base::PassKey<ContentAutofillDriverFactory> pass_key);
  
 +  void set_secondary_autofill_manager(
 +      std::unique_ptr<AutofillManager> secondary_autofill_manager) {
@@ -385,7 +402,7 @@ index 4f7306514f..b84d114a45 100644
    content::RenderFrameHost* render_frame_host() { return &*render_frame_host_; }
    const content::RenderFrameHost* render_frame_host() const {
      return &*render_frame_host_;
-@@ -373,6 +379,10 @@ class ContentAutofillDriver : public AutofillDriver,
+@@ -371,6 +377,10 @@ class ContentAutofillDriver : public AutofillDriver,
    // The factory that created this driver. Outlives `this`.
    const raw_ref<ContentAutofillDriverFactory> owner_;
  
@@ -397,7 +414,7 @@ index 4f7306514f..b84d114a45 100644
  
    mojo::AssociatedRemote<mojom::AutofillAgent> autofill_agent_;
 diff --git a/components/autofill/content/browser/content_autofill_driver_factory.cc b/components/autofill/content/browser/content_autofill_driver_factory.cc
-index eff114fb24..2093f07c66 100644
+index 8021e9264b..0e0f01350a 100644
 --- a/components/autofill/content/browser/content_autofill_driver_factory.cc
 +++ b/components/autofill/content/browser/content_autofill_driver_factory.cc
 @@ -24,6 +24,12 @@
@@ -413,7 +430,7 @@ index eff114fb24..2093f07c66 100644
  namespace autofill {
  
  class ScopedAutofillManagersObservation;
-@@ -138,6 +144,12 @@ ContentAutofillDriver* ContentAutofillDriverFactory::DriverForFrame(
+@@ -139,6 +145,12 @@ ContentAutofillDriver* ContentAutofillDriverFactory::DriverForFrame(
        return nullptr;
      }
      driver = std::make_unique<ContentAutofillDriver>(render_frame_host, this);
@@ -427,10 +444,10 @@ index eff114fb24..2093f07c66 100644
      for (auto& observer : observers()) {
        observer.OnAutofillDriverCreated(*this, *driver);
 diff --git a/components/autofill/content/renderer/autofill_agent.cc b/components/autofill/content/renderer/autofill_agent.cc
-index daca3552c1..4732b3ddce 100644
+index f6d43701b4..4fb27250cb 100644
 --- a/components/autofill/content/renderer/autofill_agent.cc
 +++ b/components/autofill/content/renderer/autofill_agent.cc
-@@ -1780,9 +1780,6 @@ void AutofillAgent::ShowSuggestions(
+@@ -1791,9 +1791,6 @@ void AutofillAgent::ShowSuggestions(
          password_generation_agent_->ShowPasswordGenerationSuggestions(
              input_element, form_cache)) {
        is_popup_possibly_visible_ = true;
@@ -441,10 +458,10 @@ index daca3552c1..4732b3ddce 100644
    }
  
 diff --git a/components/autofill/content/renderer/password_autofill_agent.cc b/components/autofill/content/renderer/password_autofill_agent.cc
-index 3dc222f007..6a3c600148 100644
+index e75789c710..a3697be584 100644
 --- a/components/autofill/content/renderer/password_autofill_agent.cc
 +++ b/components/autofill/content/renderer/password_autofill_agent.cc
-@@ -865,7 +865,10 @@ void PasswordAutofillAgent::UpdatePasswordStateForTextChange(
+@@ -856,7 +856,10 @@ void PasswordAutofillAgent::UpdatePasswordStateForTextChange(
  
  void PasswordAutofillAgent::TrackAutofilledElement(
      const WebFormControlElement& element) {
@@ -473,7 +490,7 @@ index 91783313c0..2259cdcf3e 100644
            client.GetAutofillManagerForPrimaryMainFrame()) {
      return static_cast<BrowserAutofillManager&>(*autofill_manager);
 diff --git a/components/autofill/core/browser/foundations/autofill_driver.h b/components/autofill/core/browser/foundations/autofill_driver.h
-index cc8156409e..691fb9cc8a 100644
+index f7b8380a07..74e12e825b 100644
 --- a/components/autofill/core/browser/foundations/autofill_driver.h
 +++ b/components/autofill/core/browser/foundations/autofill_driver.h
 @@ -186,6 +186,8 @@ class AutofillDriver {
@@ -501,10 +518,10 @@ index 1615254fac..dd435abccf 100644
  
  }  // namespace autofill
 diff --git a/components/autofill/core/browser/foundations/autofill_manager.h b/components/autofill/core/browser/foundations/autofill_manager.h
-index c59dd557b4..7231489bd7 100644
+index b67f23165c..a0da4c5789 100644
 --- a/components/autofill/core/browser/foundations/autofill_manager.h
 +++ b/components/autofill/core/browser/foundations/autofill_manager.h
-@@ -321,6 +321,8 @@ class AutofillManager
+@@ -349,6 +349,8 @@ class AutofillManager
        LifecycleState new_state,
        base::PassKey<AutofillDriverFactory> pass_key);
  
@@ -514,10 +531,10 @@ index c59dd557b4..7231489bd7 100644
    const AutofillClient& client() const { return driver_->GetAutofillClient(); }
  
 diff --git a/components/autofill/core/browser/foundations/browser_autofill_manager.cc b/components/autofill/core/browser/foundations/browser_autofill_manager.cc
-index b8cf10d441..ec2ff742a5 100644
+index e8838d1c15..2d4795c815 100644
 --- a/components/autofill/core/browser/foundations/browser_autofill_manager.cc
 +++ b/components/autofill/core/browser/foundations/browser_autofill_manager.cc
-@@ -871,6 +871,8 @@ base::WeakPtr<AutofillManager> BrowserAutofillManager::GetWeakPtr() {
+@@ -992,6 +992,8 @@ base::WeakPtr<AutofillManager> BrowserAutofillManager::GetWeakPtr() {
    return weak_ptr_factory_.GetWeakPtr();
  }
  
@@ -527,10 +544,10 @@ index b8cf10d441..ec2ff742a5 100644
    if (!credit_card_access_manager_) {
      credit_card_access_manager_ =
 diff --git a/components/autofill/core/browser/foundations/browser_autofill_manager.h b/components/autofill/core/browser/foundations/browser_autofill_manager.h
-index 7036585be6..e1e598cd50 100644
+index 22f3190db3..b8c80fae41 100644
 --- a/components/autofill/core/browser/foundations/browser_autofill_manager.h
 +++ b/components/autofill/core/browser/foundations/browser_autofill_manager.h
-@@ -497,6 +497,8 @@ class BrowserAutofillManager : public AutofillManager {
+@@ -512,6 +512,8 @@ class BrowserAutofillManager : public AutofillManager {
    // latter check is needed because IPC messages can arrive out of order.
    void UpdateInitialInteractionTimestamp(base::TimeTicks interaction_timestamp);
  
@@ -540,10 +557,10 @@ index 7036585be6..e1e598cd50 100644
    // kLimitBeforeRefill after the filling and records metrics for this. This
    // method should be called after we learned that JavaScript modified an
 diff --git a/components/autofill/core/common/autofill_prefs.cc b/components/autofill/core/common/autofill_prefs.cc
-index 9b613ea1e9..0c8adc465a 100644
+index 3994552303..7cf4b341d9 100644
 --- a/components/autofill/core/common/autofill_prefs.cc
 +++ b/components/autofill/core/common/autofill_prefs.cc
-@@ -112,6 +112,8 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
+@@ -143,6 +143,8 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
    registry->RegisterBooleanPref(kAutofillCreditCardFidoAuthOfferCheckboxState,
                                  true);
  #endif
@@ -552,7 +569,7 @@ index 9b613ea1e9..0c8adc465a 100644
    registry->RegisterIntegerPref(kAutocompleteLastVersionRetentionPolicy, 0);
    registry->RegisterStringPref(kAutofillUploadEncodingSeed, "");
    registry->RegisterDictionaryPref(kAutofillVoteUploadEvents);
-@@ -141,7 +143,7 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
+@@ -172,7 +174,7 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
  #endif
  
  #if BUILDFLAG(IS_ANDROID)
@@ -562,7 +579,7 @@ index 9b613ea1e9..0c8adc465a 100644
                                  true);
    registry->RegisterStringPref(
 diff --git a/components/autofill/core/common/autofill_prefs.h b/components/autofill/core/common/autofill_prefs.h
-index 7fc868f765..98fffa1110 100644
+index c2d0cb4a6c..bb360dbc6e 100644
 --- a/components/autofill/core/common/autofill_prefs.h
 +++ b/components/autofill/core/common/autofill_prefs.h
 @@ -211,6 +211,11 @@ inline constexpr char kAutofillWasNameAndEmailProfileUsed[] =
@@ -578,10 +595,10 @@ index 7fc868f765..98fffa1110 100644
      BUILDFLAG(IS_IOS) || BUILDFLAG(IS_CHROMEOS)
  // Boolean that is set when payment methods mandatory re-auth is enabled by the
 diff --git a/components/password_manager/core/browser/password_form_manager.cc b/components/password_manager/core/browser/password_form_manager.cc
-index 7e8bb30716..78db27b58f 100644
+index 2202bb1079..ec5f85e3f1 100644
 --- a/components/password_manager/core/browser/password_form_manager.cc
 +++ b/components/password_manager/core/browser/password_form_manager.cc
-@@ -1219,6 +1219,10 @@ void PasswordFormManager::FillNow() {
+@@ -1229,6 +1229,10 @@ void PasswordFormManager::FillNow() {
    }
    autofills_left_--;
  
@@ -593,7 +610,7 @@ index 7e8bb30716..78db27b58f 100644
    // filling and saving mode might be different so it is better not to cache
    // parse result, but to parse each time again.
 diff --git a/components/password_manager/core/browser/password_manager_client.cc b/components/password_manager/core/browser/password_manager_client.cc
-index 68cb82efa3..31c2ce67c9 100644
+index 62adf2366a..a93523461d 100644
 --- a/components/password_manager/core/browser/password_manager_client.cc
 +++ b/components/password_manager/core/browser/password_manager_client.cc
 @@ -54,6 +54,8 @@ bool PasswordManagerClient::IsAutoSignInEnabled() const {
@@ -606,7 +623,7 @@ index 68cb82efa3..31c2ce67c9 100644
      ErrorMessageFlowType flow_type,
      password_manager::PasswordStoreBackendErrorType error_type) {}
 diff --git a/components/password_manager/core/browser/password_manager_client.h b/components/password_manager/core/browser/password_manager_client.h
-index 41adc1d00d..141e1626ea 100644
+index e8cbf96836..b6073dbe4d 100644
 --- a/components/password_manager/core/browser/password_manager_client.h
 +++ b/components/password_manager/core/browser/password_manager_client.h
 @@ -261,6 +261,8 @@ class PasswordManagerClient {

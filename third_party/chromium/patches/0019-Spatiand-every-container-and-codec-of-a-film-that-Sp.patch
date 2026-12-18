@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Spatiand build <claude@prasetya.id>
-Date: Tue, 10 Nov 2026 09:33:17 +0700
-Subject: [PATCH 299/310] Spatiand: every container and codec of a film that
- Spatiand's FFmpeg plays, and MP3 again
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:52:08 +0700
+Subject: [PATCH] Spatiand: every container and codec of a film that Spatiand's
+ FFmpeg plays, and MP3 again
 
 Chromium hands FFmpeg only the containers and codecs of its own build. Spatiand's FFmpeg reads and
 decodes far more, as SpatiReel does: AVI, MPEG transport and program streams, Flash video, Windows
@@ -20,11 +20,11 @@ decoded. Not yet: H.264 and HEVC in a transport stream (no frame decoded, and a 
 StrictFFmpegCodecs), an MPEG program stream (VOB: "PTS is not defined"), MP2 sound, and a film's
 own subtitle tracks.
 ---
- media/base/supported_types.cc         | 10 +++++++---
- media/ffmpeg/ffmpeg_common.cc         | 24 ++++++++++++++++++++----
- media/filters/ffmpeg_glue.cc          | 22 ++++++++++++++++++++++
- media/filters/ffmpeg_video_decoder.cc | 11 ++++++++---
- 4 files changed, 57 insertions(+), 10 deletions(-)
+ media/base/supported_types.cc         | 10 +++++---
+ media/ffmpeg/ffmpeg_common.cc         | 35 ++++++++++++++++++++++-----
+ media/filters/ffmpeg_glue.cc          | 22 +++++++++++++++++
+ media/filters/ffmpeg_video_decoder.cc | 11 ++++++---
+ 4 files changed, 66 insertions(+), 12 deletions(-)
 
 diff --git a/media/base/supported_types.cc b/media/base/supported_types.cc
 index f02d8e3c99..0298c78f16 100644
@@ -63,7 +63,7 @@ index f02d8e3c99..0298c78f16 100644
      case AudioCodec::kDTSE:
        return BUILDFLAG(ENABLE_PLATFORM_DTS_AUDIO);
 diff --git a/media/ffmpeg/ffmpeg_common.cc b/media/ffmpeg/ffmpeg_common.cc
-index b05f744b7a..e196df9689 100644
+index c7af92f304..6b8f29f9e3 100644
 --- a/media/ffmpeg/ffmpeg_common.cc
 +++ b/media/ffmpeg/ffmpeg_common.cc
 @@ -65,8 +65,9 @@ VideoColorSpace GetGuessedColorSpace(const VideoColorSpace& color_space) {
@@ -96,7 +96,7 @@ index b05f744b7a..e196df9689 100644
      case AudioCodec::kMP3:
        return AV_CODEC_ID_MP3;
      case AudioCodec::kPCM:
-@@ -244,6 +249,11 @@ static VideoCodec CodecIDToVideoCodec(AVCodecID codec_id) {
+@@ -244,14 +249,21 @@ static VideoCodec CodecIDToVideoCodec(AVCodecID codec_id) {
        return VideoCodec::kTheora;
      case AV_CODEC_ID_MPEG4:
        return VideoCodec::kMPEG4;
@@ -108,7 +108,17 @@ index b05f744b7a..e196df9689 100644
      case AV_CODEC_ID_VP8:
        return VideoCodec::kVP8;
      case AV_CODEC_ID_VP9:
-@@ -268,6 +278,10 @@ AVCodecID VideoCodecToCodecID(VideoCodec video_codec) {
+       return VideoCodec::kVP9;
+     case AV_CODEC_ID_AV1:
+       return VideoCodec::kAV1;
++#if !BUILDFLAG(USE_SYSTEM_FFMPEG)  // Spatiand's FFmpeg has no AV2 (Chromium's own has).
+     case AV_CODEC_ID_AV2:
+       return VideoCodec::kAV2;
++#endif
+     default:
+       DVLOG(1) << "Unknown video CodecID: " << codec_id;
+   }
+@@ -270,14 +282,20 @@ AVCodecID VideoCodecToCodecID(VideoCodec video_codec) {
        return AV_CODEC_ID_THEORA;
      case VideoCodec::kMPEG4:
        return AV_CODEC_ID_MPEG4;
@@ -119,7 +129,31 @@ index b05f744b7a..e196df9689 100644
      case VideoCodec::kVP8:
        return AV_CODEC_ID_VP8;
      case VideoCodec::kVP9:
-@@ -1128,8 +1142,10 @@ const char* GetAllowedAudioDecoders() {
+       return AV_CODEC_ID_VP9;
+     case VideoCodec::kAV1:
+       return AV_CODEC_ID_AV1;
++#if !BUILDFLAG(USE_SYSTEM_FFMPEG)  // Spatiand's FFmpeg has no AV2 (Chromium's own has).
+     case VideoCodec::kAV2:
+       return AV_CODEC_ID_AV2;
++#endif
+     default:
+       DVLOG(1) << "Unknown VideoCodec: " << video_codec;
+   }
+@@ -804,8 +822,11 @@ bool AVStreamToVideoDecoderConfig(const AVStream* stream,
+     // to make it behave correctly from the get-go.
+     // TODO(hubbe): Skip this inference for all codecs.
+     if (codec_context->codec_id != AV_CODEC_ID_VP9 &&
+-        codec_context->codec_id != AV_CODEC_ID_AV1 &&
+-        codec_context->codec_id != AV_CODEC_ID_AV2) {
++        codec_context->codec_id != AV_CODEC_ID_AV1
++#if !BUILDFLAG(USE_SYSTEM_FFMPEG)  // Spatiand's FFmpeg has no AV2 (Chromium's own has).
++        && codec_context->codec_id != AV_CODEC_ID_AV2
++#endif
++    ) {
+       // Otherwise, assume that SD video is usually Rec.601, and HD is usually
+       // Rec.709.
+       color_space = (natural_size.height() < 720) ? VideoColorSpace::REC601()
+@@ -1182,8 +1203,10 @@ const char* GetAllowedAudioDecoders() {
    static constexpr std::string_view kAllowedAudioCodecs =
        "vorbis,libopus,flac,pcm_u8,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le,"
        "mp3,pcm_s16be,pcm_s24be,pcm_mulaw,pcm_alaw"
@@ -173,10 +207,10 @@ index 7eac4a33ff..8bce0f8284 100644
  
    // For a successfully opened file, we will get a container we've compiled in.
 diff --git a/media/filters/ffmpeg_video_decoder.cc b/media/filters/ffmpeg_video_decoder.cc
-index 82a2c03573..299cd5f33e 100644
+index 3e34fc31f5..7c223c5620 100644
 --- a/media/filters/ffmpeg_video_decoder.cc
 +++ b/media/filters/ffmpeg_video_decoder.cc
-@@ -72,18 +72,19 @@ static int GetFFmpegVideoDecoderThreadCount(const VideoDecoderConfig& config) {
+@@ -84,18 +84,19 @@ static int GetFFmpegVideoDecoderThreadCount(const VideoDecoderConfig& config) {
    // Only add more threads for those codecs that we know will benefit.
    switch (config.codec()) {
      case VideoCodec::kUnknown:
@@ -199,7 +233,7 @@ index 82a2c03573..299cd5f33e 100644
      case VideoCodec::kHEVC:
      case VideoCodec::kH264:
        // Normalize to three threads for 1080p content, then scale linearly
-@@ -129,6 +130,10 @@ bool FFmpegVideoDecoder::IsCodecSupported(VideoCodec codec) {
+@@ -141,6 +142,10 @@ bool FFmpegVideoDecoder::IsCodecSupported(VideoCodec codec) {
    if (codec == VideoCodec::kHEVC) {
      return true;
    }

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Spatiand build <spatiand@localhost>
 Date: Sat, 5 Dec 2026 06:52:39 +0700
-Subject: [PATCH] Spatiand: a save written in place says when the disk is
+Subject: [PATCH] 159: Spatiand: a save written in place says when the disk is
  full
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8

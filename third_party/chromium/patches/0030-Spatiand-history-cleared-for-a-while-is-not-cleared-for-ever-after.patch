@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Spatiand-build <claude@prasetya.id>
-Date: Fri, 13 Nov 2026 08:40:00 +0700
-Subject: [PATCH 309/310] Spatiand: history cleared for a while is not cleared
- for ever after, on any machine
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:52:12 +0700
+Subject: [PATCH] Spatiand: history cleared for a while is not cleared for ever
+ after, on any machine
 
 "Clear browsing data: the last hour" reaches HistorySync as a range from then
 until the end of time, and was shared so: every machine reading it took out

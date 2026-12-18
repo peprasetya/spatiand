@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Spatiand build <claude@prasetya.id>
-Date: Tue, 10 Nov 2026 09:33:18 +0700
-Subject: [PATCH 300/310] Spatiand: each window says what it shows, for the
- room's dictation and assistant
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:52:08 +0700
+Subject: [PATCH] Spatiand: each window says what it shows, for the room's
+ dictation and assistant
 
 The room asks a window what it shows (spatiand_xr_surface_v1.describe, since version 9 of Spatiand's
 own protocol, crates/spatiand-proto in Spatiand): dictation leans its spelling towards a page's words,
@@ -21,20 +21,20 @@ headings, a password field and a message box; with the message box focused the a
 "Message: Hello Wor", its vocabulary the headings then the names (SpatiQuill, SpatiShelf, ...); with
 the password field focused, no field at all and the password nowhere in it.
 ---
- chrome/browser/BUILD.gn                       |   3 +
- chrome/browser/spatiand/describe.cc           | 219 ++++
- chrome/browser/spatiand/describe.h            |  18 +
- chrome/browser/spatiand/main_parts.cc         |   2 +
- third_party/wayland-protocols/BUILD.gn        |   5 +
- .../spatiand/spatiand-xr-v1.xml               | 985 ++++++++++++++++++
- ui/ozone/platform/wayland/BUILD.gn            |   3 +
- ui/ozone/platform/wayland/host/spatiand_xr.cc | 114 ++
- ui/ozone/platform/wayland/host/spatiand_xr.h  |  40 +
- .../wayland/host/wayland_connection.cc        |   3 +
- .../wayland/host/wayland_toplevel_window.cc   |   5 +
- ui/platform_window/platform_window.cc         |  18 +
- ui/platform_window/platform_window.h          |  14 +
- 13 files changed, 1429 insertions(+)
+ chrome/browser/BUILD.gn                       |    3 +
+ chrome/browser/spatiand/describe.cc           |  219 ++++
+ chrome/browser/spatiand/describe.h            |   18 +
+ chrome/browser/spatiand/main_parts.cc         |    2 +
+ third_party/wayland-protocols/BUILD.gn        |    5 +
+ .../spatiand/spatiand-xr-v1.xml               | 1031 +++++++++++++++++
+ ui/ozone/platform/wayland/BUILD.gn            |    3 +
+ ui/ozone/platform/wayland/host/spatiand_xr.cc |  114 ++
+ ui/ozone/platform/wayland/host/spatiand_xr.h  |   40 +
+ .../wayland/host/wayland_connection.cc        |    3 +
+ .../wayland/host/wayland_toplevel_window.cc   |    5 +
+ ui/platform_window/platform_window.cc         |   18 +
+ ui/platform_window/platform_window.h          |   14 +
+ 13 files changed, 1475 insertions(+)
  create mode 100644 chrome/browser/spatiand/describe.cc
  create mode 100644 chrome/browser/spatiand/describe.h
  create mode 100644 third_party/wayland-protocols/spatiand/spatiand-xr-v1.xml
@@ -42,10 +42,10 @@ the password field focused, no field at all and the password nowhere in it.
  create mode 100644 ui/ozone/platform/wayland/host/spatiand_xr.h
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 318a16fa07..f65691ec05 100644
+index ac9b207c93..daa6fa8b85 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1932,6 +1932,8 @@ source_set("core") {
+@@ -1953,6 +1953,8 @@ source_set("core") {
        "spatiand/bookmark_sync.h",
        "spatiand/cookie_sync.cc",
        "spatiand/cookie_sync.h",
@@ -54,7 +54,7 @@ index 318a16fa07..f65691ec05 100644
        "spatiand/extension_sync.cc",
        "spatiand/extension_sync.h",
        "spatiand/history_sync.cc",
-@@ -1961,6 +1963,7 @@ source_set("core") {
+@@ -1982,6 +1984,7 @@ source_set("core") {
        "//components/os_crypt/browser:posix_key_provider",
        "//third_party/libxml:xml_writer",
        "//ui/linux:display_server_utils",
@@ -349,10 +349,10 @@ index 071994748e..51bc144d57 100644
  }
 diff --git a/third_party/wayland-protocols/spatiand/spatiand-xr-v1.xml b/third_party/wayland-protocols/spatiand/spatiand-xr-v1.xml
 new file mode 100644
-index 0000000000..a056ad9b57
+index 0000000000..fca8a6ce00
 --- /dev/null
 +++ b/third_party/wayland-protocols/spatiand/spatiand-xr-v1.xml
-@@ -0,0 +1,985 @@
+@@ -0,0 +1,1031 @@
 +<?xml version="1.0" encoding="UTF-8"?>
 +<protocol name="spatiand_xr_v1">
 +
@@ -407,7 +407,7 @@ index 0000000000..a056ad9b57
 +    The per-frame values are not on the wire at all -- see the pose channel.
 +  </description>
 +
-+  <interface name="spatiand_xr_v1" version="13">
++  <interface name="spatiand_xr_v1" version="14">
 +    <description summary="stereoscopic and head-tracked surfaces">
 +      The factory. Binding it says nothing and changes nothing.
 +    </description>
@@ -462,8 +462,9 @@ index 0000000000..a056ad9b57
 +
 +        And one the room answers itself, on every system:
 +
-+        - `{"do": "open_link", "url": u, "profile": id}`: open that address of
-+          the web in SpatiMesh -- started if it is not running, else handed to
++        - `{"do": "open_link", "url": u, "profile": id}`: open that address --
++          of the web, or `file:` for a file of the wearer's, a page kept as a
++          file -- in SpatiMesh, started if it is not running, else handed to
 +          the one that is. `profile`, where given, is one of SpatiMesh's
 +          profiles as its folder in the shared data is named
 +          (its folder in `apps/spatimesh/profiles`); without it SpatiMesh opens the
@@ -478,6 +479,15 @@ index 0000000000..a056ad9b57
 +          tabs, no address bar, no frame. `profile` as for `open_link`.
 +          `{"ok": true}` once it is on its way; the place says `attached`
 +          when it has it.
++        - `{"do": "open_own", "app": program, "args": [a, ...]}`: start one
++          of Spatiand's own applications that open things -- `spatireel`,
++          `spatiloupe` or `spatiquill` -- with these arguments (a file's
++          path, an address), as the room starts it from its launcher: the
++          room's, not the asker's child, so that its sound is its own and
++          placed at its own windows, and it does not end with the asker.
++          Arguments are text, none empty or beginning with `-`.
++          `{"ok": true}` once it is on its way; a room older than this
++          answers `{"error": ...}`, and the asker may start it itself.
 +        - `{"do": "notify", "app": name, "summary": s, "body": b}` (since
 +          13): a notice on the room's card, from `name`, as the system's own
 +          notifications are shown -- for what an application wants the wearer
@@ -536,7 +546,7 @@ index 0000000000..a056ad9b57
 +    </enum>
 +  </interface>
 +
-+  <interface name="spatiand_xr_surface_v1" version="13">
++  <interface name="spatiand_xr_surface_v1" version="14">
 +    <description summary="how a surface is drawn for two eyes">
 +      All state here is double-buffered: it takes effect on the next
 +      wl_surface.commit, like everything else about a surface. Changing layout
@@ -1010,9 +1020,45 @@ index 0000000000..a056ad9b57
 +      </description>
 +      <arg name="message" type="string"/>
 +    </event>
++
++    <request name="set_beside" since="14">
++      <description summary="parts of this surface that hang beside its window">
++        A window's surface may be more than its window: xdg_surface's
++        set_window_geometry says which part of it the window is, and the room
++        draws that part alone -- what a client leaves round it is its shadow,
++        and windows here cast none.
++
++        This says that parts of what lies outside ARE to be shown: each
++        rectangle of the region, in the surface's own coordinates, is drawn
++        where it is, past the window's edge at the window's own scale and on
++        its plane, and is pointed at and pressed like the rest of the surface,
++        whose coordinates the pointer goes on being told in. The window itself
++        -- its size and place in the room, its title bar and its edges -- is
++        what its geometry says and does not change with what hangs beside it.
++        A rectangle may reach into the window; nothing is drawn of it beyond
++        the surface.
++
++        It is for a window whose picture is made elsewhere and comes with what
++        belongs to it already in it. A Mac's window is captured together with
++        the menu dropped from its toolbar, the list under its field or the card
++        shown for what the pointer is over, each of which may hang past its
++        edge; taken for one window, it changed size and place in the room each
++        time something came and went. The room's own client for such windows
++        (a host's, and this Mac's own) says the window with its geometry and
++        what hangs beside it with this. A client that draws its own menus has
++        xdg_popup and wl_subsurface for them, which the room places and keeps
++        within reach; this places nothing.
++
++        Double-buffered: it takes effect with the next commit, together with
++        the geometry and the picture it goes with, so that no frame shows one
++        without the other. The region is copied; it may be destroyed at once.
++        A null region is nothing beside the window, which is the default.
++      </description>
++      <arg name="region" type="object" interface="wl_region" allow-null="true"/>
++    </request>
 +  </interface>
 +
-+  <interface name="spatiand_xr_embed_v1" version="13">
++  <interface name="spatiand_xr_embed_v1" version="14">
 +    <description summary="a place in a window for another application's window">
 +      Made with spatiand_xr_surface_v1.get_embed, on the window that keeps the
 +      place -- the host. The room sends `token` at once: the name of this
@@ -1339,7 +1385,7 @@ index 0000000000..a056ad9b57
 +
 +</protocol>
 diff --git a/ui/ozone/platform/wayland/BUILD.gn b/ui/ozone/platform/wayland/BUILD.gn
-index 1872235b7d..eddda5a26b 100644
+index cf9205976a..22f1b9a5ac 100644
 --- a/ui/ozone/platform/wayland/BUILD.gn
 +++ b/ui/ozone/platform/wayland/BUILD.gn
 @@ -71,6 +71,8 @@ source_set("wayland") {
@@ -1547,7 +1593,7 @@ index c9efd828a4..9f9949c065 100644
                                &ToplevelIconManager::Instantiate);
    RegisterGlobalObjectFactory(WaylandCursorShape::kInterfaceName,
 diff --git a/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc b/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
-index 2d345c0d80..072f624ae8 100644
+index 95d4f52f2c..b321bd0d32 100644
 --- a/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
 +++ b/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
 @@ -2,6 +2,7 @@
@@ -1558,16 +1604,16 @@ index 2d345c0d80..072f624ae8 100644
  #include "ui/ozone/platform/wayland/host/wayland_toplevel_window.h"
  
  #include <algorithm>
-@@ -65,6 +66,8 @@ WaylandToplevelWindow::WaylandToplevelWindow(PlatformWindowDelegate* delegate,
- }
+@@ -70,6 +71,8 @@ WaylandToplevelWindow::WaylandToplevelWindow(PlatformWindowDelegate* delegate,
  
  WaylandToplevelWindow::~WaylandToplevelWindow() {
+   set_shutting_down();
 +  // Spatiand: its room object goes before its surface does.
 +  SpatiandXr::Detach(this);
    // Child popups must be unmapped before `xdg_toplevel_` is destroyed.
    HideChildPopups();
  }
-@@ -104,6 +107,8 @@ bool WaylandToplevelWindow::CreateXdgToplevel() {
+@@ -110,6 +113,8 @@ bool WaylandToplevelWindow::CreateXdgToplevel() {
      TriggerStateChanges(GetPlatformWindowState(), display::kInvalidDisplayId);
    }
    SetUpShellIntegration();

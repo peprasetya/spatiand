@@ -16,10 +16,10 @@ agreed to elsewhere.
  1 file changed, 10 insertions(+)
 
 diff --git a/chrome/browser/spatiand/extension_sync.cc b/chrome/browser/spatiand/extension_sync.cc
-index 4b1b38b295..d436e83189 100644
+index eafbe865a3..03a7b16fb8 100644
 --- a/chrome/browser/spatiand/extension_sync.cc
 +++ b/chrome/browser/spatiand/extension_sync.cc
-@@ -31,6 +31,7 @@
+@@ -32,6 +32,7 @@
  #include "extensions/browser/uninstall_reason.h"
  #include "extensions/browser/unpacked_installer.h"
  #include "extensions/common/extension.h"
@@ -27,7 +27,7 @@ index 4b1b38b295..d436e83189 100644
  #include "extensions/common/manifest.h"
  #include "extensions/common/manifest_constants.h"
  #include "extensions/common/manifest_handlers/manifest_url_handlers.h"
-@@ -501,6 +502,15 @@ void ExtensionSync::Install(const std::string& extension_id, const base::DictVal
+@@ -502,6 +503,15 @@ void ExtensionSync::Install(const std::string& extension_id, const base::DictVal
    if (!update_url || !GURL(*update_url).is_valid()) {
      return;
    }

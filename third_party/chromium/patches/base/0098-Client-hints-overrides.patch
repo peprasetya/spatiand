@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Thu, 22 Jul 2021 23:10:52 +0200
-Subject: [PATCH 098/310] Client hints overrides
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:26 +0700
+Subject: [PATCH] Client hints overrides
 
 Disable critical client hints and network early hints
 Use Google Chrome branding for client hints
@@ -53,10 +53,10 @@ index e62c46635a..7523c742ae 100644
        primary_url, GURL(), ContentSettingsType::CLIENT_HINTS,
        base::Value(std::move(client_hints_dictionary)), constraints);
 diff --git a/components/embedder_support/user_agent_utils.cc b/components/embedder_support/user_agent_utils.cc
-index 89c16d5bc2..1ca0cfc6fa 100644
+index fe49c98daa..ef203e78a7 100644
 --- a/components/embedder_support/user_agent_utils.cc
 +++ b/components/embedder_support/user_agent_utils.cc
-@@ -159,9 +159,7 @@ const blink::UserAgentBrandList GetUserAgentBrandList(
+@@ -162,9 +162,7 @@ const blink::UserAgentBrandList GetUserAgentBrandList(
    bool parse_result = base::StringToInt(major_version, &major_version_number);
    DCHECK(parse_result);
    std::optional<std::string> brand;
@@ -67,7 +67,7 @@ index 89c16d5bc2..1ca0cfc6fa 100644
  
    std::string brand_version =
        output_version_type == blink::UserAgentBrandVersionType::kFullVersion
-@@ -659,6 +657,7 @@ blink::UserAgentMetadata GetUserAgentMetadata(bool only_low_entropy_ch) {
+@@ -662,6 +660,7 @@ blink::UserAgentMetadata GetUserAgentMetadata(bool only_low_entropy_ch) {
    }
  
    // High entropy client hints.
@@ -149,7 +149,7 @@ index 0000000000..a3dbe9b11b
 @@ -0,0 +1 @@
 +SET_CROMITE_FEATURE_ENABLED(kAcceptCHFrame);
 diff --git a/net/http/http_network_transaction.cc b/net/http/http_network_transaction.cc
-index 5c1d435898..7a7b5a12e2 100644
+index fc09b8dc3c..ad1b1d609a 100644
 --- a/net/http/http_network_transaction.cc
 +++ b/net/http/http_network_transaction.cc
 @@ -148,6 +148,7 @@ bool AreUsingSameProxyChain(const ProxyInfo& a, const ProxyInfo& b) {
@@ -161,10 +161,10 @@ index 5c1d435898..7a7b5a12e2 100644
      case HttpConnectionInfo::kHTTP0_9:
      case HttpConnectionInfo::kHTTP1_0:
 diff --git a/services/network/public/cpp/client_hints.cc b/services/network/public/cpp/client_hints.cc
-index 702973e1c6..14fdd8fca3 100644
+index 64859c498a..0bbd641994 100644
 --- a/services/network/public/cpp/client_hints.cc
 +++ b/services/network/public/cpp/client_hints.cc
-@@ -57,7 +57,7 @@ constexpr auto kDecodeMap = MakeDecodeMap();
+@@ -47,7 +47,7 @@ constexpr auto kDecodeMap =
  }  // namespace
  
  std::optional<std::vector<network::mojom::WebClientHintsType>>
@@ -246,7 +246,7 @@ index d75832c657..440d03bb7b 100644
    // client hints returned by navigator.userAgentData.getHighEntropyValues(),
    // we need to check the "ch-ua-high-entropy-values" policy:
 diff --git a/third_party/blink/renderer/core/frame/navigator_ua_data.idl b/third_party/blink/renderer/core/frame/navigator_ua_data.idl
-index 5edd01e17a..102913c5f2 100644
+index 884d2932b2..12a230cdc8 100644
 --- a/third_party/blink/renderer/core/frame/navigator_ua_data.idl
 +++ b/third_party/blink/renderer/core/frame/navigator_ua_data.idl
 @@ -4,7 +4,10 @@
@@ -262,7 +262,7 @@ index 5edd01e17a..102913c5f2 100644
    [MeasureAs=NavigatorUAData_Mobile]  readonly attribute boolean mobile;
    [MeasureAs=NavigatorUAData_Platform] readonly attribute DOMString platform;
 diff --git a/third_party/blink/renderer/core/loader/frame_fetch_context.cc b/third_party/blink/renderer/core/loader/frame_fetch_context.cc
-index b1d3d098c8..b41ca8e3e7 100644
+index dc951c682d..da37aad995 100644
 --- a/third_party/blink/renderer/core/loader/frame_fetch_context.cc
 +++ b/third_party/blink/renderer/core/loader/frame_fetch_context.cc
 @@ -226,6 +226,8 @@ bool ShouldSendClientHint(const network::PermissionsPolicy& policy,
@@ -284,10 +284,10 @@ index b1d3d098c8..b41ca8e3e7 100644
      if (ua_changed) {
        last_ua_ = *ua;
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 14c162fed4..1b2b5fbc82 100644
+index dfb46a4e07..1347d21b2f 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -779,6 +779,11 @@
+@@ -829,6 +829,11 @@
        name: "AriaNotifyV2",
        status: {"Android": "test", "Win": "test", "Mac": "test", "Linux": "test"},
      },

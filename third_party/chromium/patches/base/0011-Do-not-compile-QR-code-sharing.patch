@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Thu, 27 Feb 2020 23:23:59 +0100
-Subject: [PATCH 011/310] Do not compile QR code sharing
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:49:50 +0700
+Subject: [PATCH] Do not compile QR code sharing
 
 License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
 FILE:Do-not-compile-QR-code-sharing.patch
@@ -15,10 +15,10 @@ FILE:Do-not-compile-QR-code-sharing.patch
  6 files changed, 6 insertions(+), 5 deletions(-)
 
 diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browser_prefs.cc
-index 625a8a421a..a33dd3e163 100644
+index fab06ad26c..6cdb129cfc 100644
 --- a/chrome/browser/prefs/browser_prefs.cc
 +++ b/chrome/browser/prefs/browser_prefs.cc
-@@ -2084,7 +2084,7 @@ void RegisterLocalState(PrefRegistrySimple* registry) {
+@@ -2124,7 +2124,7 @@ void RegisterLocalState(PrefRegistrySimple* registry) {
    registry->RegisterBooleanPref(prefs::kChromeForTestingAllowed, true);
  #endif
  
@@ -28,7 +28,7 @@ index 625a8a421a..a33dd3e163 100644
    registry->RegisterIntegerPref(prefs::kChromeDataRegionSetting, 0);
  
 diff --git a/chrome/browser/share/BUILD.gn b/chrome/browser/share/BUILD.gn
-index 736632cc44..5066089c34 100644
+index 9a48a44208..9aaf295794 100644
 --- a/chrome/browser/share/BUILD.gn
 +++ b/chrome/browser/share/BUILD.gn
 @@ -62,7 +62,6 @@ source_set("impl") {
@@ -40,10 +40,10 @@ index 736632cc44..5066089c34 100644
        "share_ranking.cc",
      ]
 diff --git a/chrome/browser/sharing_hub/sharing_hub_features.cc b/chrome/browser/sharing_hub/sharing_hub_features.cc
-index 4ae3f73a0b..7d6f4ee034 100644
+index f998e2b563..1a4c2a9842 100644
 --- a/chrome/browser/sharing_hub/sharing_hub_features.cc
 +++ b/chrome/browser/sharing_hub/sharing_hub_features.cc
-@@ -70,7 +70,7 @@ BASE_FEATURE(kDesktopScreenshots, base::FEATURE_DISABLED_BY_DEFAULT);
+@@ -71,7 +71,7 @@ BASE_FEATURE(kDesktopScreenshots, base::FEATURE_DISABLED_BY_DEFAULT);
  
  #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS)
  void RegisterProfilePrefs(PrefRegistrySimple* registry) {
@@ -53,10 +53,10 @@ index 4ae3f73a0b..7d6f4ee034 100644
  #endif
  
 diff --git a/chrome/browser/ui/browser_command_controller.cc b/chrome/browser/ui/browser_command_controller.cc
-index 9c46985bfe..3cbf7cd942 100644
+index d9c2776a57..576f0b0094 100644
 --- a/chrome/browser/ui/browser_command_controller.cc
 +++ b/chrome/browser/ui/browser_command_controller.cc
-@@ -2540,9 +2540,9 @@ void BrowserCommandController::UpdateCommandsForFullscreenMode() {
+@@ -1420,9 +1420,9 @@ void BrowserCommandController::UpdateCommandsForFullscreenMode() {
    command_updater_->UpdateCommandEnabled(IDC_CHROME_TIPS, show_main_ui);
    command_updater_->UpdateCommandEnabled(IDC_CHROME_WHATS_NEW, show_main_ui);
  #endif
@@ -69,10 +69,10 @@ index 9c46985bfe..3cbf7cd942 100644
    command_updater_->UpdateCommandEnabled(IDC_SHOW_MANAGEMENT_PAGE, true);
  
 diff --git a/chrome/browser/ui/browser_commands.cc b/chrome/browser/ui/browser_commands.cc
-index 99a8ccd83b..d549a318d2 100644
+index 9d29638d02..47510d5b1b 100644
 --- a/chrome/browser/ui/browser_commands.cc
 +++ b/chrome/browser/ui/browser_commands.cc
-@@ -2362,6 +2362,7 @@ void SendTabToSelf(BrowserWindowInterface* browser) {
+@@ -2428,6 +2428,7 @@ void SendTabToSelf(BrowserWindowInterface* browser) {
  }
  
  bool CanGenerateQrCode(BrowserWindowInterface* browser) {

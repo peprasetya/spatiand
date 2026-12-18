@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Jan Engelhardt <jengelh@inai.de>
-Date: Thu, 29 Jan 2015 10:46:40 +0100
-Subject: [PATCH 097/310] mime_util: force text/x-suse-ymp to be downloaded
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:26 +0700
+Subject: [PATCH] mime_util: force text/x-suse-ymp to be downloaded
 
 YMP files (YaST One Click Install) are plaintext XML, but also not
 very interesting in themselves. Force them to be stored.

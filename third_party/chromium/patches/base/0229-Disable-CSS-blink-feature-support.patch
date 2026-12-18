@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Mon, 29 Jul 2024 06:48:25 +0000
-Subject: [PATCH 229/310] Disable CSS blink-feature support
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:40 +0700
+Subject: [PATCH] Disable CSS blink-feature support
 
 the function is not currently exposed to websites but is only allowed for testing.
 disabled as it is an potentially advanced fingerprinting mechanism.
@@ -127,10 +127,10 @@ index 0da3497ae8..b9441e4eb5 100644
          MakeGarbageCollected<CSSParserContext>(*execution_context);
      for (auto* raw_selector : raw_selectors) {
 diff --git a/third_party/blink/renderer/platform/BUILD.gn b/third_party/blink/renderer/platform/BUILD.gn
-index cab74e32a4..16cd820a90 100644
+index f8bd1d8d56..e1161a8ac0 100644
 --- a/third_party/blink/renderer/platform/BUILD.gn
 +++ b/third_party/blink/renderer/platform/BUILD.gn
-@@ -47,6 +47,23 @@ make_names("font_family_names") {
+@@ -48,6 +48,23 @@ make_names("font_family_names") {
    output_dir = blink_platform_output_dir
  }
  
@@ -154,15 +154,15 @@ index cab74e32a4..16cd820a90 100644
  blink_python_runner("runtime_enabled_features") {
    script = "../build/scripts/make_runtime_features.py"
  
-@@ -177,6 +194,7 @@ group("make_platform_generated") {
-     ":color_data",
+@@ -180,6 +197,7 @@ group("make_platform_generated") {
+     ":font_buildflags",
      ":font_family_names",
      ":runtime_enabled_features",
 +    ":generate_cromite_enabled_features",
      ":runtime_feature_state_override_context",
      "//third_party/blink/public:buildflags",
      "//third_party/blink/public/common:buildflags",
-@@ -1745,6 +1763,9 @@ component("platform") {
+@@ -1769,6 +1787,9 @@ component("platform") {
        sources += [ _output ]
      }
    }

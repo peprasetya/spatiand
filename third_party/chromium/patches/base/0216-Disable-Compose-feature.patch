@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Mon, 26 Feb 2024 16:35:16 +0000
-Subject: [PATCH 216/310] Disable Compose feature
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:33 +0700
+Subject: [PATCH] Disable Compose feature
 
 License: GPL-2.0-or-later - https://spdx.org/licenses/GPL-2.0-or-later.html
 FILE:Disable-Compose-feature.patch
@@ -11,15 +11,15 @@ FILE:Disable-Compose-feature.patch
  .../settings/site_settings/site_settings_list.ts | 10 +++++++---
  chrome/browser/ui/webui/settings/BUILD.gn        |  7 +++++++
  chrome/browser/ui/webui/settings/settings_ui.cc  | 16 ++++++++--------
- .../compose/core/browser/compose_features.cc     |  3 +++
+ .../compose/core/browser/compose_features.cc     |  2 ++
  components/compose/features.gni                  |  2 +-
- 7 files changed, 34 insertions(+), 15 deletions(-)
+ 7 files changed, 33 insertions(+), 15 deletions(-)
 
 diff --git a/chrome/browser/glic/BUILD.gn b/chrome/browser/glic/BUILD.gn
-index 5fcae4a2e5..ce85c93d4f 100644
+index 85a2d62f4b..1e3168cb62 100644
 --- a/chrome/browser/glic/BUILD.gn
 +++ b/chrome/browser/glic/BUILD.gn
-@@ -1460,6 +1460,11 @@ if (!is_android) {
+@@ -1610,6 +1610,11 @@ if (!is_android) {
        "//content/test:test_support",
        "//ui/display:test_support",
      ]
@@ -29,10 +29,10 @@ index 5fcae4a2e5..ce85c93d4f 100644
 +      ]
 +    }
      if (enable_pdf) {
-       deps += [
-         "//chrome/browser/pdf:pdf_extension_test_utils",
+       deps += [ "//chrome/browser/pdf:pdf_extension_test_utils" ]
+     }
 diff --git a/chrome/browser/renderer_context_menu/BUILD.gn b/chrome/browser/renderer_context_menu/BUILD.gn
-index 691b776eb8..8ca1092460 100644
+index 6ab8934048..82017e1f7e 100644
 --- a/chrome/browser/renderer_context_menu/BUILD.gn
 +++ b/chrome/browser/renderer_context_menu/BUILD.gn
 @@ -121,7 +121,7 @@ source_set("impl") {
@@ -53,7 +53,7 @@ index 691b776eb8..8ca1092460 100644
        "//chrome/browser/indigo",
      ]
    }
-@@ -407,7 +407,7 @@ if (!is_android) {
+@@ -410,7 +410,7 @@ if (!is_android) {
        ":test_support",
        "//base/test:test_support",
        "//chrome/browser",
@@ -63,7 +63,7 @@ index 691b776eb8..8ca1092460 100644
        "//chrome/browser/contextual_tasks",
        "//chrome/browser/devtools",
 diff --git a/chrome/browser/resources/settings/site_settings/site_settings_list.ts b/chrome/browser/resources/settings/site_settings/site_settings_list.ts
-index 6fa4766faf..20688ee0df 100644
+index 595c8c21b5..0ad65c553e 100644
 --- a/chrome/browser/resources/settings/site_settings/site_settings_list.ts
 +++ b/chrome/browser/resources/settings/site_settings/site_settings_list.ts
 @@ -119,9 +119,13 @@ class SettingsSiteSettingsListElement extends
@@ -84,7 +84,7 @@ index 6fa4766faf..20688ee0df 100644
  
    override ready() {
 diff --git a/chrome/browser/ui/webui/settings/BUILD.gn b/chrome/browser/ui/webui/settings/BUILD.gn
-index adf8811df6..9c2ce105a8 100644
+index 2810aaf936..584dce3a23 100644
 --- a/chrome/browser/ui/webui/settings/BUILD.gn
 +++ b/chrome/browser/ui/webui/settings/BUILD.gn
 @@ -6,6 +6,7 @@ import("//build/config/ozone.gni")
@@ -95,7 +95,7 @@ index adf8811df6..9c2ce105a8 100644
  
  assert(is_win || is_mac || is_linux || is_chromeos)
  
-@@ -370,6 +371,12 @@ source_set("impl") {
+@@ -372,6 +373,12 @@ source_set("impl") {
      "//v8:v8_version",
    ]
  
@@ -109,7 +109,7 @@ index adf8811df6..9c2ce105a8 100644
      sources += [
        "settings_default_browser_handler.cc",
 diff --git a/chrome/browser/ui/webui/settings/settings_ui.cc b/chrome/browser/ui/webui/settings/settings_ui.cc
-index 51bb1cf05e..36f0a10ce8 100644
+index cfde451f3c..f8ac1513c8 100644
 --- a/chrome/browser/ui/webui/settings/settings_ui.cc
 +++ b/chrome/browser/ui/webui/settings/settings_ui.cc
 @@ -21,7 +21,7 @@
@@ -121,7 +121,7 @@ index 51bb1cf05e..36f0a10ce8 100644
  #include "chrome/browser/contextual_cueing/features.h"
  #include "chrome/browser/contextual_tasks/contextual_tasks_context_service.h"
  #include "chrome/browser/dictation/dictation_keyed_service.h"
-@@ -419,7 +419,7 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
+@@ -414,7 +414,7 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
        base::FeatureList::IsEnabled(permissions::features::kKeyboardLockPrompt));
  
  #if BUILDFLAG(ENABLE_COMPOSE)
@@ -130,7 +130,7 @@ index 51bb1cf05e..36f0a10ce8 100644
    const bool compose_visible = ComposeEnabling::IsSettingVisible(profile);
  #else
    const bool compose_enabled = false;
-@@ -687,9 +687,11 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
+@@ -760,9 +760,11 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
    // Within the AI subpage are separate sections for Glic, for GEIC, and for all
    // other AI features. The visibility of these is separately controlled, but
    // we want to show the subpage if any of them are enabled.
@@ -145,7 +145,7 @@ index 51bb1cf05e..36f0a10ce8 100644
    html_source->AddBoolean("showAiPageAiFeatureSection",
                            show_ai_features_section);
  
-@@ -983,9 +985,7 @@ void SettingsUI::UpdateAiSettingsSection() {
+@@ -1033,9 +1035,7 @@ void SettingsUI::UpdateAiSettingsSection() {
    base::DictValue update;
    update.Set("aiSettingsSection", ai_settings_section);
    update.Set("glicDisallowedByAdmin", enablement.DisallowedByAdmin());
@@ -157,14 +157,13 @@ index 51bb1cf05e..36f0a10ce8 100644
    content::WebUIDataSource::Update(
        web_ui()->GetWebContents()->GetBrowserContext(),
 diff --git a/components/compose/core/browser/compose_features.cc b/components/compose/core/browser/compose_features.cc
-index bc0d7b5a05..c61fed2e29 100644
+index a3a4aec0f6..161fcab809 100644
 --- a/components/compose/core/browser/compose_features.cc
 +++ b/components/compose/core/browser/compose_features.cc
-@@ -76,4 +76,7 @@ BASE_FEATURE(kComposeUpfrontInputModes, base::FEATURE_ENABLED_BY_DEFAULT);
+@@ -53,4 +53,6 @@ BASE_FEATURE(kHappinessTrackingSurveysForComposeNudgeClose,
  BASE_FEATURE(kComposeHideComposeNudgesAsynchronously,
               base::FEATURE_ENABLED_BY_DEFAULT);
  
-+SET_CROMITE_FEATURE_DISABLED(kEnableCompose);
 +SET_CROMITE_FEATURE_DISABLED(kComposeEligible);
 +
  }  // namespace compose::features

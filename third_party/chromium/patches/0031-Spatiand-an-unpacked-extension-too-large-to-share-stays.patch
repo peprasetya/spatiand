@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Spatiand-build <claude@prasetya.id>
-Date: Fri, 13 Nov 2026 08:40:00 +0700
-Subject: [PATCH 310/310] Spatiand: an unpacked extension too large to share
- stays where it was loaded
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:52:12 +0700
+Subject: [PATCH] Spatiand: an unpacked extension too large to share stays
+ where it was loaded
 
 ExtensionSync notes an extension as shared when it asks for its copy; the copy
 of a folder too large is refused and no record written, and three seconds
@@ -14,7 +14,7 @@ out for not being in the list.
  1 file changed, 242 insertions(+), 35 deletions(-)
 
 diff --git a/chrome/browser/spatiand/extension_sync.cc b/chrome/browser/spatiand/extension_sync.cc
-index b5f0aa3d4f..09fb5f02b0 100644
+index 3d8313e8ae..50dd37c241 100644
 --- a/chrome/browser/spatiand/extension_sync.cc
 +++ b/chrome/browser/spatiand/extension_sync.cc
 @@ -16,11 +16,15 @@
@@ -33,7 +33,7 @@ index b5f0aa3d4f..09fb5f02b0 100644
  #include "extensions/browser/extension_registrar.h"
  #include "extensions/browser/extension_system.h"
  #include "extensions/browser/pending_extension_manager.h"
-@@ -48,10 +52,11 @@ bool ShouldAllowInstall(const Extension* extension, content::BrowserContext* con
+@@ -49,10 +53,11 @@ bool ShouldAllowInstall(const Extension* extension, content::BrowserContext* con
    return !extension->is_theme();
  }
  
@@ -48,7 +48,7 @@ index b5f0aa3d4f..09fb5f02b0 100644
  }
  
  bool FromStore(const Extension* extension) {
-@@ -75,63 +80,154 @@ ExtensionSync::Records ReadRecords(const base::FilePath& dir) {
+@@ -76,63 +81,154 @@ ExtensionSync::Records ReadRecords(const base::FilePath& dir) {
    return records;
  }
  
@@ -226,7 +226,7 @@ index b5f0aa3d4f..09fb5f02b0 100644
    }
    WriteJson(file, base::Value(std::move(record)));
  }
-@@ -182,7 +278,11 @@ void ExtensionSync::OnReady() {
+@@ -183,7 +279,11 @@ void ExtensionSync::OnReady() {
  }
  
  void ExtensionSync::Poll() {
@@ -239,7 +239,7 @@ index b5f0aa3d4f..09fb5f02b0 100644
      return;
    }
    reading_ = true;
-@@ -208,12 +308,25 @@ void ExtensionSync::Reconcile(Records records) {
+@@ -209,12 +309,25 @@ void ExtensionSync::Reconcile(Records records) {
    for (const auto& [id, record] : records) {
      known_changed |= known_.insert(id).second;
      const Extension* installed = registry_->GetInstalledExtension(id);
@@ -266,7 +266,7 @@ index b5f0aa3d4f..09fb5f02b0 100644
      const bool wanted = record.FindBool("enabled").value_or(true);
      const bool enabled = registry_->enabled_extensions().Contains(id);
      if (wanted && !enabled) {
-@@ -229,7 +342,25 @@ void ExtensionSync::Reconcile(Records records) {
+@@ -230,7 +343,25 @@ void ExtensionSync::Reconcile(Records records) {
      installed.push_back(extension);
    }
    for (const scoped_refptr<const Extension>& extension : installed) {
@@ -293,7 +293,7 @@ index b5f0aa3d4f..09fb5f02b0 100644
        continue;
      }
      if (known_.contains(extension->id())) {
-@@ -250,9 +381,77 @@ void ExtensionSync::Reconcile(Records records) {
+@@ -251,9 +382,77 @@ void ExtensionSync::Reconcile(Records records) {
    std::erase_if(records_, [this](const auto& item) {
      return !known_.contains(item.first);
    });
@@ -371,7 +371,7 @@ index b5f0aa3d4f..09fb5f02b0 100644
  }
  
  void ExtensionSync::Install(const std::string& extension_id, const base::DictValue& record) {
-@@ -294,17 +493,20 @@ void ExtensionSync::WriteLocal(const Extension* extension) {
+@@ -295,17 +494,20 @@ void ExtensionSync::WriteLocal(const Extension* extension) {
      return;
    }
    base::DictValue record;
@@ -398,7 +398,7 @@ index b5f0aa3d4f..09fb5f02b0 100644
      record.Set("from", "store");
      const GURL update_url = extensions::ManifestURL::GetUpdateURL(extension);
      record.Set("update_url", update_url.is_empty()
-@@ -350,6 +552,11 @@ void ExtensionSync::OnExtensionUnloaded(content::BrowserContext* browser_context
+@@ -351,6 +553,11 @@ void ExtensionSync::OnExtensionUnloaded(content::BrowserContext* browser_context
    if (applying_ || !ready_ || reason != extensions::UnloadedExtensionReason::DISABLE) {
      return;
    }

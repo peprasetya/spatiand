@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Spatiand-build <claude@prasetya.id>
-Date: Wed, 11 Nov 2026 06:14:56 +0700
-Subject: [PATCH 303/310] Spatiand: H.264 and HEVC in MPEG-TS to hardware
- decoders, Opus and MP2 in files, a VOB's timestamps
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:52:10 +0700
+Subject: [PATCH] Spatiand: H.264 and HEVC in MPEG-TS to hardware decoders,
+ Opus and MP2 in files, a VOB's timestamps
 
 A stream whose extra data is already Annex B (MPEG-TS, an elementary stream) is passed on as it
 is: read as an MP4 decoder configuration record, every packet of it was dropped once a hardware
@@ -19,7 +19,7 @@ VOB) gives most packets no PTS: FFmpeg makes them, as its own players do.
  4 files changed, 49 insertions(+), 2 deletions(-)
 
 diff --git a/media/ffmpeg/ffmpeg_common.cc b/media/ffmpeg/ffmpeg_common.cc
-index e196df9689..e3200715cd 100644
+index 6b8f29f9e3..8dcd030455 100644
 --- a/media/ffmpeg/ffmpeg_common.cc
 +++ b/media/ffmpeg/ffmpeg_common.cc
 @@ -146,6 +146,12 @@ AudioCodec CodecIDToAudioCodec(AVCodecID codec_id) {
@@ -35,7 +35,7 @@ index e196df9689..e3200715cd 100644
      case AV_CODEC_ID_VORBIS:
        return AudioCodec::kVorbis;
      case AV_CODEC_ID_PCM_U8:
-@@ -1144,8 +1150,10 @@ const char* GetAllowedAudioDecoders() {
+@@ -1205,8 +1211,10 @@ const char* GetAllowedAudioDecoders() {
        "mp3,pcm_s16be,pcm_s24be,pcm_mulaw,pcm_alaw"
        // Spatiand: Dolby Digital and Dolby Digital Plus, and DTS, by Spatiand's FFmpeg; and
        // FFmpeg's own MP3 decoder, which is the one it gives for MP3 (Chromium's FFmpeg is built

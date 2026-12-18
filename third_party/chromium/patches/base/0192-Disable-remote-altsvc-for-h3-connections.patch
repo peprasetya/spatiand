@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Tue, 1 Aug 2023 13:56:42 +0000
-Subject: [PATCH 192/310] Disable remote altsvc for h3 connections
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:20 +0700
+Subject: [PATCH] Disable remote altsvc for h3 connections
 
 and only sets the use of port 443
 
@@ -27,10 +27,10 @@ index 213e308677..105d4cfa4d 100644
  const char kServerKey[] = "server";
  const char kQuicServerIdKey[] = "server_id";
 diff --git a/net/http/http_stream_factory_job_controller.cc b/net/http/http_stream_factory_job_controller.cc
-index 2783d4d0b5..af23053140 100644
+index c303e2786c..d91689f959 100644
 --- a/net/http/http_stream_factory_job_controller.cc
 +++ b/net/http/http_stream_factory_job_controller.cc
-@@ -1479,11 +1479,7 @@ HttpStreamFactory::JobController::GetAdvertisedAltSvcInternal(
+@@ -1484,11 +1484,7 @@ HttpStreamFactory::JobController::GetAdvertisedAltSvcInternal(
      // single user on a multi-user system to hijack the alternate protocol.
      // These systems also enforce ports <1024 as restricted ports.  So don't
      // allow protocol upgrades to user-controllable ports.
@@ -43,7 +43,7 @@ index 2783d4d0b5..af23053140 100644
        continue;
      }
  
-@@ -1528,8 +1524,7 @@ HttpStreamFactory::JobController::GetAdvertisedAltSvcInternal(
+@@ -1533,8 +1529,7 @@ HttpStreamFactory::JobController::GetAdvertisedAltSvcInternal(
  
      GURL destination = CreateAltSvcUrl(
          request_info.url, alternative_service_info.GetHostPortPair());

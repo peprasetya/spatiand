@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Mon, 21 Feb 2022 01:24:11 +0100
-Subject: [PATCH 221/310] Allow building without supervised users
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:35 +0700
+Subject: [PATCH] Allow building without supervised users
 
 License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
 FILE:Allow-building-without-supervised-users.patch
@@ -21,10 +21,10 @@ FILE:Allow-building-without-supervised-users.patch
  12 files changed, 12 insertions(+), 29 deletions(-)
 
 diff --git a/chrome/browser/prefs/chrome_pref_service_factory.cc b/chrome/browser/prefs/chrome_pref_service_factory.cc
-index c200e84b24..49b3aa0da9 100644
+index 8961d74d60..24ac775549 100644
 --- a/chrome/browser/prefs/chrome_pref_service_factory.cc
 +++ b/chrome/browser/prefs/chrome_pref_service_factory.cc
-@@ -380,13 +380,6 @@ void PrepareFactory(
+@@ -391,13 +391,6 @@ void PrepareFactory(
    PrepareFactory(factory, pref_filename, policy_service,
                   std::move(user_pref_store), std::move(extension_prefs), async,
                   policy_connector);
@@ -39,10 +39,10 @@ index c200e84b24..49b3aa0da9 100644
  
  class ResetOnLoadObserverImpl : public prefs::mojom::ResetOnLoadObserver {
 diff --git a/chrome/browser/profiles/profile_attributes_entry.cc b/chrome/browser/profiles/profile_attributes_entry.cc
-index ca5098ca13..c07f265ffd 100644
+index 0bcba9e83e..1b1f1b0a23 100644
 --- a/chrome/browser/profiles/profile_attributes_entry.cc
 +++ b/chrome/browser/profiles/profile_attributes_entry.cc
-@@ -465,7 +465,7 @@ bool ProfileAttributesEntry::IsSigninRequired() const {
+@@ -453,7 +453,7 @@ bool ProfileAttributesEntry::IsSigninRequired() const {
  }
  
  std::string ProfileAttributesEntry::GetSupervisedUserId() const {
@@ -52,10 +52,10 @@ index ca5098ca13..c07f265ffd 100644
  
  bool ProfileAttributesEntry::IsEphemeral() const {
 diff --git a/chrome/browser/profiles/profile_impl.cc b/chrome/browser/profiles/profile_impl.cc
-index 4da5f8ca72..213f5c9489 100644
+index bb4330287c..91343958b4 100644
 --- a/chrome/browser/profiles/profile_impl.cc
 +++ b/chrome/browser/profiles/profile_impl.cc
-@@ -777,10 +777,6 @@ void ProfileImpl::DoFinalInit(CreateMode create_mode) {
+@@ -772,10 +772,6 @@ void ProfileImpl::DoFinalInit(CreateMode create_mode) {
      prefs->SetTime(prefs::kProfileCreationTime, path_creation_time_);
  
    pref_change_registrar_.Init(prefs);
@@ -66,7 +66,7 @@ index 4da5f8ca72..213f5c9489 100644
  
    // Changes in the profile avatar.
    pref_change_registrar_.Add(
-@@ -1759,6 +1755,7 @@ GURL ProfileImpl::GetHomePage() {
+@@ -1745,6 +1741,7 @@ GURL ProfileImpl::GetHomePage() {
  }
  
  void ProfileImpl::UpdateSupervisedUserIdInStorage() {
@@ -75,10 +75,10 @@ index 4da5f8ca72..213f5c9489 100644
    ProfileAttributesEntry* entry = profile_manager->GetProfileAttributesStorage()
                                        .GetProfileAttributesWithPath(GetPath());
 diff --git a/chrome/browser/profiles/profile_manager.cc b/chrome/browser/profiles/profile_manager.cc
-index 8532d4246a..b79fe1c443 100644
+index f60f01e109..4f9f7ea5b0 100644
 --- a/chrome/browser/profiles/profile_manager.cc
 +++ b/chrome/browser/profiles/profile_manager.cc
-@@ -1305,10 +1305,6 @@ void ProfileManager::InitProfileUserPrefs(Profile* profile) {
+@@ -1301,10 +1301,6 @@ void ProfileManager::InitProfileUserPrefs(Profile* profile) {
      profile->GetPrefs()->SetString(prefs::kProfileName, profile_name);
    }
  
@@ -89,7 +89,7 @@ index 8532d4246a..b79fe1c443 100644
  }
  
  void ProfileManager::RegisterTestingProfile(std::unique_ptr<Profile> profile,
-@@ -2111,9 +2107,6 @@ void ProfileManager::AddProfileToStorage(Profile* profile) {
+@@ -2095,9 +2091,6 @@ void ProfileManager::AddProfileToStorage(Profile* profile) {
    init_params.icon_index = profiles::GetSanitizedAvatarIndex(
        profile->GetPrefs()->GetInteger(prefs::kProfileAvatarIndex));
  
@@ -127,10 +127,10 @@ index 370a9c0f54..b1608a4671 100644
  
  void ManagedUIHandler::RemoveObservers() {
 diff --git a/chrome/browser/ui/webui/management/management_ui_handler.cc b/chrome/browser/ui/webui/management/management_ui_handler.cc
-index 9cb0970c95..0ac8fed34d 100644
+index 9bd7e8f7cc..e97be99b6f 100644
 --- a/chrome/browser/ui/webui/management/management_ui_handler.cc
 +++ b/chrome/browser/ui/webui/management/management_ui_handler.cc
-@@ -663,10 +663,6 @@ bool ManagementUIHandler::managed() const {
+@@ -664,10 +664,6 @@ bool ManagementUIHandler::managed() const {
  
  void ManagementUIHandler::RegisterPrefChange(
      PrefChangeRegistrar& pref_registrar) {
@@ -155,10 +155,10 @@ index c930b9faec..5611c7c8a0 100644
  }
  
 diff --git a/components/supervised_user/core/browser/supervised_user_pref_store.cc b/components/supervised_user/core/browser/supervised_user_pref_store.cc
-index 2657e8a1f1..c8bd1e418f 100644
+index 54a2068da8..e86e88346f 100644
 --- a/components/supervised_user/core/browser/supervised_user_pref_store.cc
 +++ b/components/supervised_user/core/browser/supervised_user_pref_store.cc
-@@ -157,6 +157,7 @@ void SupervisedUserPrefStore::RecreatePreferences() {
+@@ -149,6 +149,7 @@ void SupervisedUserPrefStore::RecreatePreferences() {
      return;
    }
  
@@ -167,10 +167,10 @@ index 2657e8a1f1..c8bd1e418f 100644
    prefs_ = std::make_unique<PrefValueMap>();
  
 diff --git a/components/supervised_user/core/browser/supervised_user_preferences.cc b/components/supervised_user/core/browser/supervised_user_preferences.cc
-index d6463c3dd0..eb652ccbee 100644
+index 55a3864cce..d56d02b067 100644
 --- a/components/supervised_user/core/browser/supervised_user_preferences.cc
 +++ b/components/supervised_user/core/browser/supervised_user_preferences.cc
-@@ -157,6 +157,10 @@ void RegisterProfilePrefs(PrefRegistrySimple* registry) {
+@@ -154,6 +154,10 @@ void RegisterProfilePrefs(PrefRegistrySimple* registry) {
  }
  
  void EnableParentalControls(PrefService& pref_service) {
@@ -181,7 +181,7 @@ index d6463c3dd0..eb652ccbee 100644
    pref_service.SetString(prefs::kSupervisedUserId,
                           supervised_user::kChildAccountSUID);
  #if BUILDFLAG(IS_CHROMEOS)
-@@ -180,7 +184,7 @@ bool IsChildAccountStatusKnown(const PrefService& pref_service) {
+@@ -177,7 +181,7 @@ bool IsChildAccountStatusKnown(const PrefService& pref_service) {
  #endif
  
  bool IsSubjectToParentalControls(const PrefService& pref_service) {

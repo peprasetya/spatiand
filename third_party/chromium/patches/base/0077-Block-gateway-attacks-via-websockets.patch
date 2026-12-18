@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Tue, 28 Jul 2020 12:28:58 +0200
-Subject: [PATCH 077/310] Block gateway attacks via websockets
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:18 +0700
+Subject: [PATCH] Block gateway attacks via websockets
 
 This approach is not comprehensive, see also:
 * https://bugs.chromium.org/p/chromium/issues/detail?id=590714
@@ -23,7 +23,7 @@ FILE:Block-gateway-attacks-via-websockets.patch
  11 files changed, 123 insertions(+), 1 deletion(-)
 
 diff --git a/third_party/blink/renderer/core/execution_context/execution_context.h b/third_party/blink/renderer/core/execution_context/execution_context.h
-index 483d3d3c96..767c0e806d 100644
+index 912af9d3f6..7bf8db54bc 100644
 --- a/third_party/blink/renderer/core/execution_context/execution_context.h
 +++ b/third_party/blink/renderer/core/execution_context/execution_context.h
 @@ -414,6 +414,7 @@ class CORE_EXPORT ExecutionContext : public Supplementable<ExecutionContext>,
@@ -48,17 +48,17 @@ index b5443c323a..b4a3efc1e7 100644
    CreateWebSocketHandshakeThrottle() = 0;
  
 diff --git a/third_party/blink/renderer/core/loader/frame_fetch_context.cc b/third_party/blink/renderer/core/loader/frame_fetch_context.cc
-index 422b8e9d3a..b1d3d098c8 100644
+index db9d7af4d6..dc951c682d 100644
 --- a/third_party/blink/renderer/core/loader/frame_fetch_context.cc
 +++ b/third_party/blink/renderer/core/loader/frame_fetch_context.cc
-@@ -129,6 +129,7 @@ BASE_FEATURE(kFastMemoryCacheWithDevTools, base::FEATURE_ENABLED_BY_DEFAULT);
+@@ -130,6 +130,7 @@ BASE_FEATURE(kFastMemoryCacheWithDevTools, base::FEATURE_ENABLED_BY_DEFAULT);
  #include "third_party/blink/renderer/platform/network/http_names.h"
  #include "third_party/blink/renderer/platform/network/mime/mime_type_registry.h"
  #include "third_party/blink/renderer/platform/network/network_state_notifier.h"
 +#include "third_party/blink/renderer/platform/network/network_utils.h"
  #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
  #include "third_party/blink/renderer/platform/weborigin/scheme_registry.h"
- #include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
+ #include "third_party/blink/renderer/platform/wtf/text/atomic_string.h"
 @@ -1104,6 +1105,26 @@ bool FrameFetchContext::ShouldBlockRequestByInspector(const KURL& url) const {
    return should_block_request;
  }
@@ -101,7 +101,7 @@ index 118a0861d5..bb985f1519 100644
        mojom::blink::RequestContextType request_context,
        network::mojom::blink::IPAddressSpace target_address_space,
 diff --git a/third_party/blink/renderer/core/loader/worker_fetch_context.cc b/third_party/blink/renderer/core/loader/worker_fetch_context.cc
-index 0c6724a03d..cd552d36bc 100644
+index 22cf1b5229..c045891b33 100644
 --- a/third_party/blink/renderer/core/loader/worker_fetch_context.cc
 +++ b/third_party/blink/renderer/core/loader/worker_fetch_context.cc
 @@ -28,6 +28,7 @@
@@ -167,10 +167,10 @@ index c6ef497c3c..59cab4494f 100644
  
  ContentSecurityPolicyResponseHeaders
 diff --git a/third_party/blink/renderer/modules/background_fetch/background_fetch_manager.cc b/third_party/blink/renderer/modules/background_fetch/background_fetch_manager.cc
-index 2faa8c1b32..827f364d1c 100644
+index 1a4125538a..86ca025dcc 100644
 --- a/third_party/blink/renderer/modules/background_fetch/background_fetch_manager.cc
 +++ b/third_party/blink/renderer/modules/background_fetch/background_fetch_manager.cc
-@@ -108,6 +108,30 @@ bool ShouldBlockDanglingMarkup(const KURL& request_url) {
+@@ -109,6 +109,30 @@ bool ShouldBlockDanglingMarkup(const KURL& request_url) {
           request_url.ProtocolIsInHttpFamily();
  }
  
@@ -201,7 +201,7 @@ index 2faa8c1b32..827f364d1c 100644
  scoped_refptr<BlobDataHandle> ExtractBlobHandle(
      Request* request,
      ExceptionState& exception_state) {
-@@ -269,6 +293,13 @@ ScriptPromise<BackgroundFetchRegistration> BackgroundFetchManager::fetch(
+@@ -270,6 +294,13 @@ ScriptPromise<BackgroundFetchRegistration> BackgroundFetchManager::fetch(
                                   exception_state);
      }
  
@@ -216,10 +216,10 @@ index 2faa8c1b32..827f364d1c 100644
        return RejectWithTypeError(script_state, request_url,
                                   "that port is not allowed", exception_state);
 diff --git a/third_party/blink/renderer/modules/websockets/websocket_channel_impl.cc b/third_party/blink/renderer/modules/websockets/websocket_channel_impl.cc
-index ff3dd99e98..f6e66d8916 100644
+index 6765985dfe..6814c4d2fe 100644
 --- a/third_party/blink/renderer/modules/websockets/websocket_channel_impl.cc
 +++ b/third_party/blink/renderer/modules/websockets/websocket_channel_impl.cc
-@@ -297,6 +297,12 @@ bool WebSocketChannelImpl::Connect(
+@@ -296,6 +296,12 @@ bool WebSocketChannelImpl::Connect(
      return false;
    }
  
@@ -233,7 +233,7 @@ index ff3dd99e98..f6e66d8916 100644
      if (!RuntimeEnabledFeatures::DisconnectWebSocketOnBFCacheEnabled() ||
          base::CommandLine::ForCurrentProcess()->HasSwitch(
 diff --git a/third_party/blink/renderer/modules/websockets/websocket_common.cc b/third_party/blink/renderer/modules/websockets/websocket_common.cc
-index 27fe209fd3..ce1536f672 100644
+index 42dc5f6b93..ab7dda69e3 100644
 --- a/third_party/blink/renderer/modules/websockets/websocket_common.cc
 +++ b/third_party/blink/renderer/modules/websockets/websocket_common.cc
 @@ -142,9 +142,39 @@ WebSocketCommon::ConnectResult WebSocketCommon::Connect(

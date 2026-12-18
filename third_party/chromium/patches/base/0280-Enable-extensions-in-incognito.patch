@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Thu, 20 Nov 2025 12:53:28 +0000
-Subject: [PATCH 280/310] Enable extensions in incognito
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:52:01 +0700
+Subject: [PATCH] Enable extensions in incognito
 
 Full activation of incognito mode in experimental extension
 
@@ -32,20 +32,20 @@ index 206f2b8290..dbe5fa588a 100644
            safety_hub::SafetyHubModuleType::EXTENSIONS);
    return RespondNow(NoArguments());
 diff --git a/chrome/browser/extensions/extension_tab_util.cc b/chrome/browser/extensions/extension_tab_util.cc
-index 91501be296..89ed52d820 100644
+index 263c9d4d74..50b816b99f 100644
 --- a/chrome/browser/extensions/extension_tab_util.cc
 +++ b/chrome/browser/extensions/extension_tab_util.cc
-@@ -1220,7 +1220,7 @@ bool ExtensionTabUtil::OpenOptionsPageFromWebContents(
+@@ -1226,7 +1226,7 @@ bool ExtensionTabUtil::OpenOptionsPageFromWebContents(
    if (!url) {
      return false;
    }
 -  const bool open_in_tab = ShouldOpenInTab(extension);
 +  const bool open_in_tab = false; //ShouldOpenInTab(extension);
-   BrowserWindowInterface* browser =
-       browser_window_util::GetBrowserForTabContents(*web_contents);
-   if (!browser) {
+   WindowController* controller = GetWindowControllerOfTab(web_contents);
+   return controller &&
+          controller->OpenOptionsPage(extension, *url, open_in_tab);
 diff --git a/chrome/browser/performance_manager/decorators/helpers/page_live_state_decorator_helper.cc b/chrome/browser/performance_manager/decorators/helpers/page_live_state_decorator_helper.cc
-index 059f9271ad..f3536a5f56 100644
+index 5b0b8031d6..e649661778 100644
 --- a/chrome/browser/performance_manager/decorators/helpers/page_live_state_decorator_helper.cc
 +++ b/chrome/browser/performance_manager/decorators/helpers/page_live_state_decorator_helper.cc
 @@ -83,6 +83,14 @@ class ActiveTabTracker : public TabModelObserver {
@@ -80,10 +80,10 @@ index 059f9271ad..f3536a5f56 100644
        tracker_map_ GUARDED_BY_CONTEXT(sequence_checker_);
  
 diff --git a/chrome/browser/ui/extensions/extensions_menu_view_model.cc b/chrome/browser/ui/extensions/extensions_menu_view_model.cc
-index b1fa79dc01..5fa2bdf794 100644
+index c966d1db99..4d28a60089 100644
 --- a/chrome/browser/ui/extensions/extensions_menu_view_model.cc
 +++ b/chrome/browser/ui/extensions/extensions_menu_view_model.cc
-@@ -930,6 +930,7 @@ ExtensionsMenuViewModel::GetMenuEntryState(
+@@ -948,6 +948,7 @@ ExtensionsMenuViewModel::GetMenuEntryState(
    content::WebContents* web_contents = GetActiveWebContents();
  
    MenuEntryState entry_state;
@@ -91,7 +91,7 @@ index b1fa79dc01..5fa2bdf794 100644
    entry_state.extension_id = extension_id;
    entry_state.action_button =
        GetActionButtonState(extension_id, action_icon_size);
-@@ -1461,5 +1462,9 @@ content::WebContents* ExtensionsMenuViewModel::GetActiveWebContents() {
+@@ -1479,5 +1480,9 @@ content::WebContents* ExtensionsMenuViewModel::GetActiveWebContents() {
      return nullptr;
    }
    auto* tab = tab_list->GetActiveTab();
@@ -134,7 +134,7 @@ index 63e64438e6..9c9154aa7a 100644
    // the current site.
    const std::vector<extensions::ExtensionId>& host_access_requests() {
 diff --git a/components/tabs/impl/tab_collection.cc b/components/tabs/impl/tab_collection.cc
-index 169d687b6f..b47e22122a 100644
+index 418f7a2326..2bf15ac998 100644
 --- a/components/tabs/impl/tab_collection.cc
 +++ b/components/tabs/impl/tab_collection.cc
 @@ -18,6 +18,10 @@
@@ -171,15 +171,15 @@ index 169d687b6f..b47e22122a 100644
  
  void TabCollection::AddObserver(TabCollectionObserver* observer) const {
 diff --git a/components/tabs/impl/tab_strip_collection.cc b/components/tabs/impl/tab_strip_collection.cc
-index bfb0b51275..0a67c1be63 100644
+index 03d241b165..0f9b3260cd 100644
 --- a/components/tabs/impl/tab_strip_collection.cc
 +++ b/components/tabs/impl/tab_strip_collection.cc
-@@ -332,13 +332,13 @@ ScopedTab TabStripCollection::RemoveTabAtIndexRecursive(size_t index) {
+@@ -347,13 +347,13 @@ ScopedTab TabStripCollection::RemoveTab(TabInterface* tab,
  
  ScopedTab TabStripCollection::MaybeRemoveTab(TabInterface* tab) {
    CHECK(tab);
 -  return nullptr;
-+  return RemoveTabImpl(tab);
++  return RemoveTab(tab);
  }
  
  std::unique_ptr<TabCollection> TabStripCollection::MaybeRemoveCollection(

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Sun, 7 May 2023 13:13:47 +0000
-Subject: [PATCH 170/310] Disable GetInstalledRelatedApps API
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:05 +0700
+Subject: [PATCH] Disable GetInstalledRelatedApps API
 
 License: GPL-2.0-or-later - https://spdx.org/licenses/GPL-2.0-or-later.html
 FILE:Disable-GetInstalledRelatedApps-API.patch
@@ -49,10 +49,10 @@ index 0000000000..a1aba02023
 +SET_CROMITE_FEATURE_DISABLED(kInstalledApp);
 +SET_CROMITE_FEATURE_DISABLED(kInstalledAppProvider);
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index acca9c6116..c856c3afa0 100644
+index b9e422ba1a..4d8a85137c 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -4066,9 +4066,8 @@
+@@ -4280,9 +4280,8 @@
        status: "stable",
      },
      {

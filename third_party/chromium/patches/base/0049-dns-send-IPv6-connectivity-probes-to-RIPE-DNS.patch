@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Jan Engelhardt <jengelh@inai.de>
-Date: Mon, 15 Sep 2014 10:58:42 +0200
-Subject: [PATCH 049/310] dns: send IPv6 connectivity probes to RIPE DNS
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:06 +0700
+Subject: [PATCH] dns: send IPv6 connectivity probes to RIPE DNS
 
 Short of disabling the code (we may do that in a subsequent patch
 anyway), avoid sending to Google.
@@ -16,10 +16,10 @@ FILE:dns-send-IPv6-connectivity-probes-to-RIPE-DNS.patch
  2 files changed, 10 insertions(+), 5 deletions(-)
 
 diff --git a/net/dns/host_resolver_manager.cc b/net/dns/host_resolver_manager.cc
-index f848fce787..b73d7a4a64 100644
+index d1c6c35298..713c3bae0e 100644
 --- a/net/dns/host_resolver_manager.cc
 +++ b/net/dns/host_resolver_manager.cc
-@@ -154,12 +154,12 @@ const size_t kMaxHostLength = 4096;
+@@ -155,12 +155,12 @@ const size_t kMaxHostLength = 4096;
  
  // Time between IPv6 probes, i.e. for how long results of each IPv6 probe are
  // cached.
@@ -35,8 +35,8 @@ index f848fce787..b73d7a4a64 100644
 +    { 0x20, 0x01, 0x07, 0xfd, 0x00, 0x00, 0x00, 0x00,
 +      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01 };
  
- // True if |hostname| ends with either ".local" or ".local.".
- bool ResemblesMulticastDNSName(std::string_view hostname) {
+ // Port used for globally reachability checks.
+ // See https://crbug.com/1403182 for details on why this port is used.
 diff --git a/net/dns/host_resolver_manager_request_impl.cc b/net/dns/host_resolver_manager_request_impl.cc
 index 9792d40543..3f8003a9d7 100644
 --- a/net/dns/host_resolver_manager_request_impl.cc

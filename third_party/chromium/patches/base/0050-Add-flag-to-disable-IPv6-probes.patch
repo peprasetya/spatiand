@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Sun, 18 Nov 2018 13:06:49 +0100
-Subject: [PATCH 050/310] Add flag to disable IPv6 probes
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:06 +0700
+Subject: [PATCH] Add flag to disable IPv6 probes
 
 License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
 FILE:Add-flag-to-disable-IPv6-probes.patch
@@ -48,19 +48,19 @@ index 0000000000..4f3d296397
 +// Enable IPv6 ping probes to RIPE DNS.
 +NET_EXPORT BASE_DECLARE_FEATURE(kIPv6Probing);
 diff --git a/net/BUILD.gn b/net/BUILD.gn
-index 67db0dea15..ce7f1f0fd7 100644
+index c31b734899..01b17de605 100644
 --- a/net/BUILD.gn
 +++ b/net/BUILD.gn
-@@ -1277,6 +1277,7 @@ component("net") {
+@@ -1336,6 +1336,7 @@ component("net") {
      ":net_deps",
      "//components/network_time/time_tracker",
      "//components/unexportable_keys",
 +    "//components/network_session_configurator/common",
      "//net/http:transport_security_state_generated_files",
-     "//third_party/rust/sfv/v0_15/wrapper",
+     "//third_party/rust/sfv/v0_16/wrapper",
      "//third_party/simdutf",
 diff --git a/net/dns/host_resolver_manager.cc b/net/dns/host_resolver_manager.cc
-index b73d7a4a64..2fe9eb803f 100644
+index 713c3bae0e..f40ab9a474 100644
 --- a/net/dns/host_resolver_manager.cc
 +++ b/net/dns/host_resolver_manager.cc
 @@ -115,6 +115,7 @@
@@ -70,8 +70,8 @@ index b73d7a4a64..2fe9eb803f 100644
 +#include "services/network/public/cpp/features.h"
  #include "net/log/net_log_with_source.h"
  #include "net/socket/client_socket_factory.h"
- #include "net/url_request/url_request_context.h"
-@@ -1602,6 +1603,13 @@ int HostResolverManager::StartIPv6ReachabilityCheck(
+ #include "net/socket/socket_pool_additional_capacity.h"
+@@ -1650,6 +1651,13 @@ int HostResolverManager::StartIPv6ReachabilityCheck(
      return OK;
    }
  

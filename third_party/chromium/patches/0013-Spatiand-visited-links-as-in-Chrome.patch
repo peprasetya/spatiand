@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Spatiand build <claude@prasetya.id>
-Date: Sat, 31 Oct 2026 10:49:40 +0700
-Subject: [PATCH 293/310] Spatiand: visited links as in Chrome
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:52:06 +0700
+Subject: [PATCH] Spatiand: visited links as in Chrome
 
 Cromite's 'Disable visited pseudo class' made every link report not visited and recorded none, so pages that colour visited links never did. Undone: Chrome's own partitioned :visited stands.
 ---

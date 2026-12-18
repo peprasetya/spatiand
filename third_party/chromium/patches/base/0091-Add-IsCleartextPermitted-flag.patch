@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Mon, 26 Apr 2021 15:04:11 +0000
-Subject: [PATCH 091/310] Add IsCleartextPermitted flag
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:24 +0700
+Subject: [PATCH] Add IsCleartextPermitted flag
 
 Original License: GPL-2.0-or-later - https://spdx.org/licenses/GPL-2.0-or-later.html
 License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
@@ -47,10 +47,10 @@ index 0000000000..d01b4ad808
 @@ -0,0 +1 @@
 +NET_EXPORT BASE_DECLARE_FEATURE(kIsCleartextPermitted);
 diff --git a/net/url_request/url_request_http_job.cc b/net/url_request/url_request_http_job.cc
-index aa65f8356c..c526b5d9ba 100644
+index 77293718fa..442c227b0c 100644
 --- a/net/url_request/url_request_http_job.cc
 +++ b/net/url_request/url_request_http_job.cc
-@@ -395,6 +395,11 @@ std::unique_ptr<URLRequestJob> URLRequestHttpJob::Create(URLRequest* request) {
+@@ -401,6 +401,11 @@ std::unique_ptr<URLRequestJob> URLRequestHttpJob::Create(URLRequest* request) {
        }
      }
  

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Fri, 8 Apr 2022 11:04:04 +0000
-Subject: [PATCH 117/310] Add lifetime options for permissions
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:37 +0700
+Subject: [PATCH] Add lifetime options for permissions
 
 Indicate the session mode for content-settings by using the constraint `content_settings::SessionModel` as
 UserSession when setting the value, and also make use of an expiration time value.
@@ -80,11 +80,11 @@ FILE:Add-lifetime-options-for-permissions.patch
  .../permissions/permission_context_base.cc    | 64 +++++++++++++++++--
  .../permissions/permission_context_base.h     | 30 ++++++++-
  components/permissions/permission_prompt.h    |  4 +-
- components/permissions/permission_request.cc  | 43 ++++++++++++-
+ components/permissions/permission_request.cc  | 40 +++++++++++-
  components/permissions/permission_request.h   | 17 ++++-
  .../permissions/permission_request_manager.cc | 53 +++++++++------
  .../permissions/permission_request_manager.h  | 10 ++-
- 30 files changed, 419 insertions(+), 68 deletions(-)
+ 30 files changed, 416 insertions(+), 68 deletions(-)
 
 diff --git a/chrome/browser/permissions/last_tab_standing_tracker.cc b/chrome/browser/permissions/last_tab_standing_tracker.cc
 index 5df1981731..40761f7131 100644
@@ -252,10 +252,10 @@ index 79092a2937..6568080e50 100644
 +  return std::make_unique<OneTimePermissionsTracker>(context);
  }
 diff --git a/chrome/browser/ui/views/permissions/chip/chip_controller.cc b/chrome/browser/ui/views/permissions/chip/chip_controller.cc
-index 223b7d39bb..41ba9f6391 100644
+index 15a1009810..51cec330d1 100644
 --- a/chrome/browser/ui/views/permissions/chip/chip_controller.cc
 +++ b/chrome/browser/ui/views/permissions/chip/chip_controller.cc
-@@ -219,7 +219,7 @@ void ChipController::OnWidgetDestroyed(views::Widget* widget) {
+@@ -220,7 +220,7 @@ void ChipController::OnWidgetDestroyed(views::Widget* widget) {
        break;
      case permissions::PermissionAction::GRANTED_ONCE:
        active_chip_permission_request_manager_.value()->AcceptThisTime(
@@ -291,10 +291,10 @@ index 08a60a2a17..ebab1fddef 100644
      delegate_->Accept(/*prompt_options=*/std::monostate());
    } else if (button == ButtonType::kNeverAllow) {
 diff --git a/chrome/browser/ui/views/permissions/permission_prompt_bubble_base_view.cc b/chrome/browser/ui/views/permissions/permission_prompt_bubble_base_view.cc
-index eb6dc01caf..8a1417e04c 100644
+index ce603d5375..2723c6cd14 100644
 --- a/chrome/browser/ui/views/permissions/permission_prompt_bubble_base_view.cc
 +++ b/chrome/browser/ui/views/permissions/permission_prompt_bubble_base_view.cc
-@@ -323,7 +323,7 @@ void PermissionPromptBubbleBaseView::RunButtonCallback(int button_id) {
+@@ -328,7 +328,7 @@ void PermissionPromptBubbleBaseView::RunButtonCallback(int button_id) {
        delegate_->Accept(/*prompt_options=*/std::monostate());
        return;
      case PermissionDialogButton::kAcceptOnce:
@@ -304,10 +304,10 @@ index eb6dc01caf..8a1417e04c 100644
      case PermissionDialogButton::kDeny:
  #if BUILDFLAG(ENABLE_SMART_CARD)
 diff --git a/components/content_settings/core/browser/content_settings_utils.cc b/components/content_settings/core/browser/content_settings_utils.cc
-index 78ca81660b..802fcb3e96 100644
+index a49e4a1c22..7b1f2096a4 100644
 --- a/components/content_settings/core/browser/content_settings_utils.cc
 +++ b/components/content_settings/core/browser/content_settings_utils.cc
-@@ -182,6 +182,42 @@ bool IsConstraintPersistent(const ContentSettingConstraints& constraints) {
+@@ -184,6 +184,42 @@ bool IsConstraintPersistent(const ContentSettingConstraints& constraints) {
    return constraints.session_model() == mojom::SessionModel::DURABLE;
  }
  
@@ -350,7 +350,7 @@ index 78ca81660b..802fcb3e96 100644
  bool CanTrackLastVisit(ContentSettingsType type) {
    DCHECK(WebsiteSettingsRegistry::GetInstance()->Get(type)) << type;
  
-@@ -252,10 +288,6 @@ const std::vector<ContentSettingsType>& GetTypesWithTemporaryGrants() {
+@@ -254,10 +290,6 @@ const std::vector<ContentSettingsType>& GetTypesWithTemporaryGrants() {
        ContentSettingsType::CAPTURED_SURFACE_CONTROL,
  #endif
        ContentSettingsType::KEYBOARD_LOCK,
@@ -361,7 +361,7 @@ index 78ca81660b..802fcb3e96 100644
        ContentSettingsType::SENSORS,
        ContentSettingsType::HAND_TRACKING,
        ContentSettingsType::SMART_CARD_DATA,
-@@ -272,10 +304,6 @@ const std::vector<ContentSettingsType>& GetTypesWithTemporaryGrantsInHcsm() {
+@@ -274,10 +306,6 @@ const std::vector<ContentSettingsType>& GetTypesWithTemporaryGrantsInHcsm() {
        ContentSettingsType::CAPTURED_SURFACE_CONTROL,
  #endif
        ContentSettingsType::KEYBOARD_LOCK,
@@ -373,10 +373,10 @@ index 78ca81660b..802fcb3e96 100644
        ContentSettingsType::HAND_TRACKING,
        ContentSettingsType::AR,
 diff --git a/components/content_settings/core/browser/content_settings_utils.h b/components/content_settings/core/browser/content_settings_utils.h
-index a721b11bc3..8b8b9a5b0e 100644
+index ea15557e37..1fe35126f2 100644
 --- a/components/content_settings/core/browser/content_settings_utils.h
 +++ b/components/content_settings/core/browser/content_settings_utils.h
-@@ -78,6 +78,12 @@ bool IsConstraintPersistent(const ContentSettingConstraints& constraints);
+@@ -82,6 +82,12 @@ bool IsConstraintPersistent(const ContentSettingConstraints& constraints);
  // Returns whether the given type supports tracking last_visit timestamps.
  bool CanTrackLastVisit(ContentSettingsType type);
  
@@ -452,10 +452,10 @@ index 2fcf8ec7d6..b11233bd06 100644
  
    Java_PageInfoController_updatePermissionDisplay(env, controller_jobject_);
 diff --git a/components/page_info/page_info.cc b/components/page_info/page_info.cc
-index 929a3b29ee..653427b048 100644
+index ec1e85ea44..d69bd484ae 100644
 --- a/components/page_info/page_info.cc
 +++ b/components/page_info/page_info.cc
-@@ -1339,6 +1339,8 @@ void PageInfo::PopulatePermissionInfo(PermissionInfo& permission_info,
+@@ -1319,6 +1319,8 @@ void PageInfo::PopulatePermissionInfo(PermissionInfo& permission_info,
    permission_info.is_one_time =
        (info.metadata.session_model() ==
         content_settings::mojom::SessionModel::ONE_TIME);
@@ -465,7 +465,7 @@ index 929a3b29ee..653427b048 100644
    auto* setting_info =
        content_settings::PermissionSettingsRegistry::GetInstance()->Get(
 diff --git a/components/page_info/page_info.h b/components/page_info/page_info.h
-index 4972c46b29..a18badd859 100644
+index a550421030..1e15b6eb56 100644
 --- a/components/page_info/page_info.h
 +++ b/components/page_info/page_info.h
 @@ -151,6 +151,7 @@ class PageInfo : private content_settings::CookieControlsObserver,
@@ -773,7 +773,7 @@ index fb76cb39e2..3925f31e9f 100644
    std::unique_ptr<LocationSettings> location_settings_;
  
 diff --git a/components/permissions/permission_context_base.cc b/components/permissions/permission_context_base.cc
-index 1d66869835..102b9f544f 100644
+index 0f9da61980..ac882954d8 100644
 --- a/components/permissions/permission_context_base.cc
 +++ b/components/permissions/permission_context_base.cc
 @@ -312,6 +312,17 @@ PermissionContextBase::CreatePermissionRequest(
@@ -864,8 +864,8 @@ index 1d66869835..102b9f544f 100644
 +                      use_lifetime_option, lifetime_option);
    }
  
-   // Note that rfh may be null, see crbug.com/426909787.
-@@ -863,6 +901,16 @@ void PermissionContextBase::UpdateSetting(
+   if (decision.is_final) {
+@@ -866,6 +904,16 @@ void PermissionContextBase::UpdateSetting(
      const PermissionRequestData& request_data,
      const PermissionSetting& setting,
      bool is_one_time) {
@@ -882,7 +882,7 @@ index 1d66869835..102b9f544f 100644
    auto* info = content_settings::PermissionSettingsRegistry::GetInstance()->Get(
        content_settings_type_);
    CHECK(info);
-@@ -877,6 +925,8 @@ void PermissionContextBase::UpdateSetting(
+@@ -880,6 +928,8 @@ void PermissionContextBase::UpdateSetting(
    constraints.set_session_model(
        is_one_time ? content_settings::mojom::SessionModel::ONE_TIME
                    : content_settings::mojom::SessionModel::DURABLE);
@@ -977,7 +977,7 @@ index a126ac33eb..b63ae81846 100644
      virtual void Ignore(const PromptOptions& prompt_options) = 0;
      virtual void SwitchToLoudPrompt() = 0;
 diff --git a/components/permissions/permission_request.cc b/components/permissions/permission_request.cc
-index e021114a22..8ea36bba8d 100644
+index 656a6f8386..2fd43e2aa8 100644
 --- a/components/permissions/permission_request.cc
 +++ b/components/permissions/permission_request.cc
 @@ -50,6 +50,16 @@ PermissionRequest::PermissionRequest(
@@ -997,33 +997,37 @@ index e021114a22..8ea36bba8d 100644
  PermissionRequest::~PermissionRequest() {
    std::move(request_finished_callback_).Run();
  }
-@@ -518,7 +528,19 @@ PermissionRequest::GetGeolocationPromptType() const {
+@@ -518,12 +528,21 @@ PermissionRequest::GetGeolocationPromptType() const {
  }
  
  void PermissionRequest::PermissionGranted(const PromptOptions& prompt_options,
 -                                          bool is_one_time) {
 +                                          bool is_one_time,
 +                                          content_settings::mojom::LifetimeMode lifetime_option) {
+   const PermissionDecision overall_decision =
+       is_one_time ? PermissionDecision::kAllowThisTime
+                   : PermissionDecision::kAllow;
+   CHECK(!final_decision_.has_value());
+   final_decision_ = overall_decision;
 +  if (permission_decided_callback_withlifetime_) {
 +    std::move(permission_decided_callback_withlifetime_)
-+        .Run(PermissionPromptDecision{.overall_decision =
-+                                          is_one_time
-+                                              ? PermissionDecision::kAllowThisTime
-+                                              : PermissionDecision::kAllow,
++        .Run(PermissionPromptDecision{.overall_decision = overall_decision,
 +                                      .prompt_options = prompt_options,
 +                                      .is_final = true},
 +            /*request_data=*/*data_, lifetime_option);
 +    return;
 +  }
    std::move(permission_decided_callback_)
-       .Run(PermissionPromptDecision{.overall_decision =
-                                         is_one_time
-@@ -529,7 +551,16 @@ void PermissionRequest::PermissionGranted(const PromptOptions& prompt_options,
+       .Run(PermissionPromptDecision{.overall_decision = overall_decision,
+                                     .prompt_options = prompt_options,
+@@ -531,9 +550,18 @@ void PermissionRequest::PermissionGranted(const PromptOptions& prompt_options,
             /*request_data=*/*data_);
  }
  
 -void PermissionRequest::PermissionDenied() {
 +void PermissionRequest::PermissionDenied(content_settings::mojom::LifetimeMode lifetime_option) {
+   CHECK(!final_decision_.has_value());
+   final_decision_ = PermissionDecision::kDeny;
 +  if (permission_decided_callback_withlifetime_) {
 +    std::move(permission_decided_callback_withlifetime_)
 +        .Run(PermissionPromptDecision{.overall_decision =
@@ -1036,7 +1040,7 @@ index e021114a22..8ea36bba8d 100644
    std::move(permission_decided_callback_)
        .Run(PermissionPromptDecision{.overall_decision =
                                          PermissionDecision::kDeny,
-@@ -539,6 +570,14 @@ void PermissionRequest::PermissionDenied() {
+@@ -543,6 +571,14 @@ void PermissionRequest::PermissionDenied() {
  }
  
  void PermissionRequest::Cancelled(bool is_final_decision) {
@@ -1048,11 +1052,11 @@ index e021114a22..8ea36bba8d 100644
 +        /*request_data=*/*data_, content_settings::mojom::LifetimeMode::ALWAYS);
 +    return;
 +  }
-   if (permission_decided_callback_) {
-     permission_decided_callback_.Run(
-         PermissionPromptDecision{.overall_decision = PermissionDecision::kNone,
+   PermissionDecidedCallback callback;
+   if (is_final_decision) {
+     if (!final_decision_.has_value()) {
 diff --git a/components/permissions/permission_request.h b/components/permissions/permission_request.h
-index 721eff44fd..80b4ad66bb 100644
+index 37bae78c82..f4550a1b62 100644
 --- a/components/permissions/permission_request.h
 +++ b/components/permissions/permission_request.h
 @@ -55,6 +55,11 @@ class PermissionRequest {
@@ -1092,9 +1096,9 @@ index 721eff44fd..80b4ad66bb 100644
  
    // Called when the user has cancelled the permission request. This
    // corresponds to a denial, but is segregated in case the context needs to
-@@ -269,6 +279,9 @@ class PermissionRequest {
-   // Called once a decision is made about the permission.
-   PermissionDecidedCallback permission_decided_callback_;
+@@ -283,6 +293,9 @@ class PermissionRequest {
+   // `Cancelled(/*is_final_decision=*/true)`) is made.
+   std::optional<PermissionDecision> final_decision_;
  
 +  // Called once a decision is made about the permission (with lifetime option).
 +  PermissionDecidedCallbackWithLifetime permission_decided_callback_withlifetime_;
@@ -1103,7 +1107,7 @@ index 721eff44fd..80b4ad66bb 100644
    base::OnceClosure request_finished_callback_;
  
 diff --git a/components/permissions/permission_request_manager.cc b/components/permissions/permission_request_manager.cc
-index 070b8fd845..9acc6e35e7 100644
+index 1c4f8cfcd9..889694bf18 100644
 --- a/components/permissions/permission_request_manager.cc
 +++ b/components/permissions/permission_request_manager.cc
 @@ -227,12 +227,12 @@ void PermissionRequestManager::AddRequest(
@@ -1133,7 +1137,7 @@ index 070b8fd845..9acc6e35e7 100644
      }
      return;
    }
-@@ -738,7 +738,8 @@ void PermissionRequestManager::Accept(const PromptOptions& prompt_options) {
+@@ -742,7 +742,8 @@ void PermissionRequestManager::Accept(const PromptOptions& prompt_options) {
      StorePermissionActionForUMA(request->requesting_origin(),
                                  request->request_type(), action);
      PermissionGrantedIncludingDuplicates(request.get(), prompt_options,
@@ -1143,17 +1147,17 @@ index 070b8fd845..9acc6e35e7 100644
  
  #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
      std::optional<ContentSettingsType> content_settings_type =
-@@ -757,7 +758,8 @@ void PermissionRequestManager::Accept(const PromptOptions& prompt_options) {
+@@ -761,7 +762,8 @@ void PermissionRequestManager::Accept(const PromptOptions& prompt_options) {
  }
  
  void PermissionRequestManager::AcceptThisTime(
 -    const PromptOptions& prompt_options) {
 +    const PromptOptions& prompt_options,
 +    content_settings::mojom::LifetimeMode mode) {
-   CHECK(requests_[0]->GetContentSettingsType() ==
-             ContentSettingsType::GEOLOCATION_WITH_OPTIONS ||
-         std::holds_alternative<std::monostate>(prompt_options))
-@@ -775,7 +777,7 @@ void PermissionRequestManager::AcceptThisTime(
+   if (is_deciding_current_requests_) {
+     return;
+   }
+@@ -783,7 +785,7 @@ void PermissionRequestManager::AcceptThisTime(
      StorePermissionActionForUMA(request->requesting_origin(),
                                  request->request_type(), action);
      PermissionGrantedIncludingDuplicates(request.get(), prompt_options,
@@ -1162,10 +1166,10 @@ index 070b8fd845..9acc6e35e7 100644
    }
  
    NotifyRequestDecided(action);
-@@ -783,6 +785,18 @@ void PermissionRequestManager::AcceptThisTime(
- }
- 
- void PermissionRequestManager::Deny(const PromptOptions& prompt_options) {
+@@ -794,6 +796,18 @@ void PermissionRequestManager::Deny(const PromptOptions& prompt_options) {
+   if (is_deciding_current_requests_) {
+     return;
+   }
 +  Deny_(prompt_options, content_settings::mojom::LifetimeMode::ALWAYS);
 +}
 +
@@ -1181,7 +1185,7 @@ index 070b8fd845..9acc6e35e7 100644
    CHECK(requests_[0]->GetContentSettingsType() ==
              ContentSettingsType::GEOLOCATION_WITH_OPTIONS ||
          std::holds_alternative<std::monostate>(prompt_options))
-@@ -809,7 +823,7 @@ void PermissionRequestManager::Deny(const PromptOptions& prompt_options) {
+@@ -821,7 +835,7 @@ void PermissionRequestManager::Deny(const PromptOptions& prompt_options) {
    for (const auto& request : requests_) {
      StorePermissionActionForUMA(request->requesting_origin(),
                                  request->request_type(), action);
@@ -1190,7 +1194,7 @@ index 070b8fd845..9acc6e35e7 100644
    }
  
    NotifyRequestDecided(action);
-@@ -1659,32 +1673,33 @@ PermissionRequestManager::VisitDuplicateRequests(
+@@ -1715,32 +1729,33 @@ PermissionRequestManager::VisitDuplicateRequests(
  void PermissionRequestManager::PermissionGrantedIncludingDuplicates(
      PermissionRequest* request,
      const PromptOptions& prompt_options,
@@ -1234,7 +1238,7 @@ index 070b8fd845..9acc6e35e7 100644
        request);
  }
  
-@@ -1980,7 +1995,7 @@ void PermissionRequestManager::LogWarningToConsole(const char* message) {
+@@ -2036,7 +2051,7 @@ void PermissionRequestManager::LogWarningToConsole(const char* message) {
  void PermissionRequestManager::DoAutoResponseForTesting() {
    switch (auto_response_for_test_) {
      case ACCEPT_ONCE:
@@ -1244,7 +1248,7 @@ index 070b8fd845..9acc6e35e7 100644
      case ACCEPT_ALL:
        Accept(auto_response_prompt_options_for_test_);
 diff --git a/components/permissions/permission_request_manager.h b/components/permissions/permission_request_manager.h
-index 0b4b3bac77..8cc924834e 100644
+index 4449e096e8..5e27decdc2 100644
 --- a/components/permissions/permission_request_manager.h
 +++ b/components/permissions/permission_request_manager.h
 @@ -199,8 +199,10 @@ class PermissionRequestManager

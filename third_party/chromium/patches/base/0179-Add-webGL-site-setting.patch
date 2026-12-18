@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Tue, 3 May 2022 14:44:11 +0000
-Subject: [PATCH 179/310] Add webGL site setting
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:10 +0700
+Subject: [PATCH] Add webGL site setting
 
 Do not provide any device information when serving context creation errors.
 
@@ -92,10 +92,10 @@ index 0000000000..30dc2ff2d1
 @@ -0,0 +1 @@
 +  WEBGL,
 diff --git a/third_party/blink/renderer/core/execution_context/execution_context.cc b/third_party/blink/renderer/core/execution_context/execution_context.cc
-index 5bd8fa8067..03280bec8d 100644
+index a1177e1cd2..34f48517d7 100644
 --- a/third_party/blink/renderer/core/execution_context/execution_context.cc
 +++ b/third_party/blink/renderer/core/execution_context/execution_context.cc
-@@ -87,6 +87,13 @@ blink::WebContentSettingsClient* GetContentSettingsClientFor(
+@@ -90,6 +90,13 @@ blink::WebContentSettingsClient* GetContentSettingsClientFor(
    return settings;
  }
  
@@ -110,7 +110,7 @@ index 5bd8fa8067..03280bec8d 100644
                                     Agent* agent,
                                     bool is_window)
 diff --git a/third_party/blink/renderer/core/execution_context/execution_context.h b/third_party/blink/renderer/core/execution_context/execution_context.h
-index 65609132d2..7267b37427 100644
+index 55f9cd70d7..6a1b111fb7 100644
 --- a/third_party/blink/renderer/core/execution_context/execution_context.h
 +++ b/third_party/blink/renderer/core/execution_context/execution_context.h
 @@ -115,6 +115,8 @@ enum ReasonForCallingCanExecuteScripts {
@@ -123,7 +123,7 @@ index 65609132d2..7267b37427 100644
  // properties of script execution environments on the web (i.e, common between
  // script executing in a window and script executing in a worker), such as:
 diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
-index 44aa417551..56d9959f0a 100644
+index 77543ffc17..3d7f311483 100644
 --- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
 +++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
 @@ -491,6 +491,13 @@ void WebGLRenderingContextBase::InitializeWebGLContextLimits(
@@ -177,10 +177,10 @@ index 44aa417551..56d9959f0a 100644
         !host->IsWebGL1Enabled()) ||
        (context_type == Platform::kWebGL2ContextType &&
 diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h
-index bcd1dae957..a51a86d242 100644
+index 8b2344f686..60ccf783f5 100644
 --- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h
 +++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h
-@@ -1949,6 +1949,8 @@ class MODULES_EXPORT WebGLRenderingContextBase
+@@ -1964,6 +1964,8 @@ class MODULES_EXPORT WebGLRenderingContextBase
                          DOMArrayBufferView* pixels,
                          int64_t offset);
  

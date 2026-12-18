@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Wed, 24 Jan 2024 12:19:44 +0000
-Subject: [PATCH 215/310] Disable Read Aloud by default
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:32 +0700
+Subject: [PATCH] Disable Read Aloud by default
 
 FILE:Disable-Read-Aloud-by-default.patch
 ---
@@ -11,10 +11,10 @@ FILE:Disable-Read-Aloud-by-default.patch
  create mode 100644 cromite_flags/chrome/browser/flags/android/chrome_feature_list_cc/Disable-Read-Aloud.inc
 
 diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browser_prefs.cc
-index b853d04b27..8d83333e44 100644
+index 0a52497888..f484031a6e 100644
 --- a/chrome/browser/prefs/browser_prefs.cc
 +++ b/chrome/browser/prefs/browser_prefs.cc
-@@ -1877,7 +1877,7 @@ void RegisterLocalState(PrefRegistrySimple* registry) {
+@@ -1921,7 +1921,7 @@ void RegisterLocalState(PrefRegistrySimple* registry) {
    registry->RegisterBooleanPref(prefs::kAppRatingPolicyEnabled, true);
    registry->RegisterBooleanPref(policy::policy_prefs::kBackForwardCacheEnabled,
                                  true);

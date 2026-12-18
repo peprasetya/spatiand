@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Spatiand build <spatiand@localhost>
 Date: Fri, 11 Dec 2026 18:35:21 +0700
-Subject: [PATCH] Spatiand: a seek in an MPEG transport or program stream
+Subject: [PATCH] 159: Spatiand: a seek in an MPEG transport or program stream
  starts at a keyframe
 
 H.264 or HEVC in MPEG-TS or M2TS (and MPEG-2 with B-frames in TS, or in a VOB) lost its first group
@@ -36,10 +36,10 @@ those 31 seconds, FFmpeg's own seek as before.
  1 file changed, 131 insertions(+)
 
 diff --git a/media/filters/ffmpeg_demuxer.cc b/media/filters/ffmpeg_demuxer.cc
-index cedca7b010..50a265e943 100644
+index 068ea6f79d..c7ae3310a0 100644
 --- a/media/filters/ffmpeg_demuxer.cc
 +++ b/media/filters/ffmpeg_demuxer.cc
-@@ -86,6 +86,119 @@ int AVSeekFrame(AVFormatContext* s, int stream_index, int64_t timestamp) {
+@@ -85,6 +85,119 @@ int AVSeekFrame(AVFormatContext* s, int stream_index, int64_t timestamp) {
    return av_seek_frame(s, stream_index, timestamp, 0);
  }
  
@@ -159,7 +159,7 @@ index cedca7b010..50a265e943 100644
  bool IsStreamEnabled(container_names::MediaContainerName container,
                       AVStream* stream) {
    // Track enabled state is only handled for MP4 files.
-@@ -1183,6 +1296,24 @@ void FFmpegDemuxer::SeekInternal(base::TimeDelta time,
+@@ -1182,6 +1295,24 @@ void FFmpegDemuxer::SeekInternal(base::TimeDelta time,
  
    // The MP4 demuxer seeks each stream individually, so metadata samples needed
    // after the seek will be demuxed again.

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Sun, 27 Oct 2019 10:18:39 +0100
-Subject: [PATCH 066/310] Increase number of autocomplete matches to 10
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:14 +0700
+Subject: [PATCH] Increase number of autocomplete matches to 10
 
 Patch adapted from https://github.com/Eloston/ungoogled-chromium/issues/814#issuecomment-526874703
 
@@ -13,10 +13,10 @@ FILE:Increase-number-of-autocomplete-matches-to-10.patch
  2 files changed, 8 insertions(+), 3 deletions(-)
 
 diff --git a/components/omnibox/browser/autocomplete_result.cc b/components/omnibox/browser/autocomplete_result.cc
-index 3d652e5ab6..a25544c250 100644
+index ab51c77872..35a54a931f 100644
 --- a/components/omnibox/browser/autocomplete_result.cc
 +++ b/components/omnibox/browser/autocomplete_result.cc
-@@ -135,10 +135,11 @@ bool ShouldRemoveActionInSuggest(const scoped_refptr<OmniboxAction>& action,
+@@ -145,10 +145,11 @@ bool ShouldRemoveActionInSuggest(const scoped_refptr<OmniboxAction>& action,
  size_t AutocompleteResult::GetMaxMatches(
      bool is_zero_suggest,
      AutocompleteInput::FeaturedKeywordMode featured_keyword_mode) {

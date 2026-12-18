@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Mon, 12 Feb 2018 21:30:30 +0100
-Subject: [PATCH 029/310] ungoogled-chromium: Disable intranet detector
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:49:57 +0700
+Subject: [PATCH] ungoogled-chromium: Disable intranet detector
 
 Disables the intranet redirect detector. It generates extra DNS requests and the functionality using this is disabled.
 

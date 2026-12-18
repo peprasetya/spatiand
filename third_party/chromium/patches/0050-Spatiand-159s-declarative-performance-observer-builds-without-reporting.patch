@@ -8,14 +8,30 @@ No patch's file: args.gn builds without the Reporting API (enable_reporting=fals
 argument), and upstream's new QueueAndSendReport calls NetworkContext::QueueReport, which exists
 only with it, outside the #if its neighbours are under. Its body under the same #if.
 ---
- .../declarative_performance_observer.cc                         | 2 ++
- 1 file changed, 2 insertions(+)
+ .../declarative_performance_observer.cc                     | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
 
 diff --git a/content/browser/declarative_performance_observer/declarative_performance_observer.cc b/content/browser/declarative_performance_observer/declarative_performance_observer.cc
-index c298d25c13..f4a98ace69 100644
+index 73348f2d48..5f690512b5 100644
 --- a/content/browser/declarative_performance_observer/declarative_performance_observer.cc
 +++ b/content/browser/declarative_performance_observer/declarative_performance_observer.cc
-@@ -254,6 +254,7 @@ StoragePartition* DeclarativePerformanceObserver::GetStoragePartition() const {
+@@ -32,6 +32,7 @@ namespace {
+ #if BUILDFLAG(ENABLE_REPORTING)
+ constexpr char kDeclarativePerformanceObserverReportType[] =
+     "performance-observer";
++#endif
+ 
+ base::DictValue BuildNavigationEntry(const GURL& sanitized_url,
+                                      NavigationHandle* navigation_handle) {
+@@ -92,7 +93,6 @@ base::DictValue BuildSessionEndEntry(base::TimeTicks navigation_start) {
+   entry.Set("duration", 0.0);
+   return entry;
+ }
+-#endif
+ }  // namespace
+ 
+ DeclarativePerformanceObserver::DeclarativePerformanceObserver(
+@@ -270,6 +270,7 @@ StoragePartition* DeclarativePerformanceObserver::GetStoragePartition() const {
  
  void DeclarativePerformanceObserver::QueueAndSendReport(const GURL& url,
                                                          base::DictValue body) {
@@ -23,7 +39,7 @@ index c298d25c13..f4a98ace69 100644
    StoragePartition* storage_partition = GetStoragePartition();
    if (!storage_partition) {
      return;
-@@ -268,6 +269,7 @@ void DeclarativePerformanceObserver::QueueAndSendReport(const GURL& url,
+@@ -284,6 +285,7 @@ void DeclarativePerformanceObserver::QueueAndSendReport(const GURL& url,
    // reports, BackForwardCache entry, or session end) are delivered as soon as
    // they are queued rather than waiting for the periodic Reporting API timer.
    network_context->SendReportsForSource(reporting_source_);
@@ -31,3 +47,19 @@ index c298d25c13..f4a98ace69 100644
  }
  
  void DeclarativePerformanceObserver::FlushMetrics() {
+@@ -552,6 +554,7 @@ void DeclarativePerformanceObserver::FlushAbortedPostHeaderNavigation(
+   }
+   entries.Append(BuildSessionEndEntry(handle->NavigationStart()));
+ 
++#if BUILDFLAG(ENABLE_REPORTING)  // Spatiand: built with enable_reporting=false.
+   // `SetDocumentReportingEndpoints` requires
+   // `IsolationInfo::RequestType::kOther` rather than
+   // `NavigationHandle::GetIsolationInfo()` (`kMainFrame`).
+@@ -571,6 +574,7 @@ void DeclarativePerformanceObserver::FlushAbortedPostHeaderNavigation(
+       isolation_info.network_anonymization_key(),
+       base::DictValue().Set("entries", std::move(entries)));
+   network_context->SendReportsAndRemoveSource(reporting_source);
++#endif  // BUILDFLAG(ENABLE_REPORTING)
+ }
+ 
+ DeclarativePerformanceObserverStore*

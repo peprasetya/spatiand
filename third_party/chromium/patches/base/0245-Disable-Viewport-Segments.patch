@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Sat, 28 Jun 2025 08:17:07 +0000
-Subject: [PATCH 245/310] Disable Viewport Segments
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:46 +0700
+Subject: [PATCH] Disable Viewport Segments
 
 Disable Viewport Segments API, specifically for foldable devices,
 since it exposes the geometry of the fold.
@@ -22,10 +22,10 @@ index 0000000000..3aaccba938
 @@ -0,0 +1 @@
 +SET_CROMITE_FEATURE_DISABLED(kViewportSegments);
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 0bde045459..a67708aa8b 100644
+index a2aa83d2a3..a0e6b4d0ff 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -7412,8 +7412,7 @@
+@@ -7861,8 +7861,7 @@
        status: "stable",
      },
      {

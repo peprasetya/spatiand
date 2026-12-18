@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Tue, 12 Dec 2023 16:38:10 +0000
-Subject: [PATCH 209/310] Use list mode for tab switcher
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:30 +0700
+Subject: [PATCH] Use list mode for tab switcher
 
 Added a setting for the option
 

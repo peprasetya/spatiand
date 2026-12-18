@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Mon, 7 Aug 2023 11:05:03 +0000
-Subject: [PATCH 195/310] allow the download of clang for windows crossbuild
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:21 +0700
+Subject: [PATCH] allow the download of clang for windows crossbuild
 
 In the linux2win crossbuild some libraries are not checkout by default
 and launching tools/clang/scripts/update.py deletes by default the
@@ -14,7 +14,7 @@ FILE:allow-the-download-of-clang-for-windows-crossbuild.patch
  1 file changed, 12 insertions(+), 3 deletions(-)
 
 diff --git a/tools/clang/scripts/update.py b/tools/clang/scripts/update.py
-index 14a51945c3..22dad4072c 100755
+index 672c5ab73f..f381877703 100755
 --- a/tools/clang/scripts/update.py
 +++ b/tools/clang/scripts/update.py
 @@ -12,6 +12,8 @@ near-tip-of-tree clang version:

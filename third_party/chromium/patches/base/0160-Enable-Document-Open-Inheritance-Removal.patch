@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Tue, 28 Mar 2023 15:43:18 +0000
-Subject: [PATCH 160/310] Enable Document Open Inheritance Removal
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:01 +0700
+Subject: [PATCH] Enable Document Open Inheritance Removal
 
 License: GPL-2.0-or-later - https://spdx.org/licenses/GPL-2.0-or-later.html
 FILE:Enable-Document-Open-Inheritance-Removal.patch
@@ -11,10 +11,10 @@ FILE:Enable-Document-Open-Inheritance-Removal.patch
  2 files changed, 65 deletions(-)
 
 diff --git a/third_party/blink/renderer/core/dom/document.cc b/third_party/blink/renderer/core/dom/document.cc
-index 4be41b37ab..4b8448cc88 100644
+index 007b5adf7b..841357c46f 100644
 --- a/third_party/blink/renderer/core/dom/document.cc
 +++ b/third_party/blink/renderer/core/dom/document.cc
-@@ -3956,70 +3956,6 @@ void Document::open(LocalDOMWindow* entered_window,
+@@ -3973,70 +3973,6 @@ void Document::open(LocalDOMWindow* entered_window,
          // https://chromestatus.com/metrics/feature/timeline/popularity/4375
          CountUse(WebFeature::kDocumentOpenMutateSandbox);
        }
@@ -86,10 +86,10 @@ index 4be41b37ab..4b8448cc88 100644
    }
  
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 77e31adb09..acca9c6116 100644
+index f15e0ed63a..b9e422ba1a 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -2711,7 +2711,6 @@
+@@ -2831,7 +2831,6 @@
      {
        name: "DocumentOpenSandboxInheritanceRemoval",
        status: "stable",

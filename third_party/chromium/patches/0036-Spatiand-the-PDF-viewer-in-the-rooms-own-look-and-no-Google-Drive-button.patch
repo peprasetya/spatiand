@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Spatiand build <claude@prasetya.id>
-Date: Fri, 27 Nov 2026 01:51:33 +0700
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:52:14 +0700
 Subject: [PATCH] Spatiand: the PDF viewer in the room's own look, and no
  Google Drive button
 
@@ -15,8 +15,8 @@ quiet rounded fields. The ground around the pages (pdf_viewer.ts, and the first 
 pdf_util.cc) is the room's. Save to Google Drive is off by default (kPdfSaveToDrive): nothing of
 Google's in the room.
 ---
- .../resources/pdf/elements/pdf_shared.css     | 16 +++----
- .../resources/pdf/elements/shared_vars.css    | 48 +++++++++++++++----
+ .../resources/pdf/elements/pdf_shared.css     | 14 +++---
+ .../resources/pdf/elements/shared_vars.css    | 50 +++++++++++++++----
  .../pdf/elements/side_panel_shared.css        |  3 +-
  .../pdf/elements/viewer_page_selector.css     |  7 +--
  .../pdf/elements/viewer_pdf_sidenav.css       |  4 +-
@@ -29,7 +29,7 @@ Google's in the room.
  11 files changed, 75 insertions(+), 32 deletions(-)
 
 diff --git a/chrome/browser/resources/pdf/elements/pdf_shared.css b/chrome/browser/resources/pdf/elements/pdf_shared.css
-index 5db40d5543..20b847b467 100644
+index 11970f6d3c..e4c1e37871 100644
 --- a/chrome/browser/resources/pdf/elements/pdf_shared.css
 +++ b/chrome/browser/resources/pdf/elements/pdf_shared.css
 @@ -15,7 +15,7 @@ cr-icon-button {
@@ -59,7 +59,7 @@ index 5db40d5543..20b847b467 100644
    --cr-action-menu-disabled-item-color: var(--cr-primary-text-color);
    --cr-action-menu-disabled-item-opacity: var(--cr-disabled-opacity);
  }
-@@ -41,13 +41,13 @@ viewer-bookmark {
+@@ -41,9 +41,9 @@ viewer-bookmark {
  .md-select {
    --cr-fallback-color-neutral-outline: rgb(117, 117, 117);
    --cr-focus-outline-color: var(--viewer-icon-focus-outline-color);
@@ -71,16 +71,11 @@ index 5db40d5543..20b847b467 100644
    background-image: url(chrome://resources/images/dark/arrow_down.svg);
  }
  
- .md-select:hover {
-   /* --cr-fallback-color-state-hover-on-subtle_ in dark mode */
--  background-color: rgba(253, 252, 251, .10);
-+  background-color: var(--spatiand-hover);
- }
 diff --git a/chrome/browser/resources/pdf/elements/shared_vars.css b/chrome/browser/resources/pdf/elements/shared_vars.css
-index 0ecae8d93e..f4bb2d54a3 100644
+index d986b41d93..029be3239f 100644
 --- a/chrome/browser/resources/pdf/elements/shared_vars.css
 +++ b/chrome/browser/resources/pdf/elements/shared_vars.css
-@@ -8,15 +8,30 @@
+@@ -8,17 +8,32 @@
   * #css_wrapper_metadata_end */
  
  html {
@@ -102,8 +97,11 @@ index 0ecae8d93e..f4bb2d54a3 100644
    --iron-icon-height: 20px;
    --iron-icon-width: 20px;
 -  --viewer-border-color: rgb(94, 94, 94);
--  --viewer-icon-focus-outline-color: var(--google-grey-500);
 +  --viewer-border-color: var(--spatiand-separator);
+   /* --cr-fallback-color-state-hover-on-subtle_ in dark mode */
+-  --viewer-hover-on-subtle-background-color: rgba(253, 252, 251, 0.1);
+-  --viewer-icon-focus-outline-color: var(--google-grey-500);
++  --viewer-hover-on-subtle-background-color: var(--spatiand-hover);
 +  --viewer-icon-focus-outline-color: var(--spatiand-mark);
  <if expr="enable_pdf_ink2">
 -  --viewer-icon-ink-background-color: rgb(143, 143, 143);
@@ -117,7 +115,7 @@ index 0ecae8d93e..f4bb2d54a3 100644
    /* Always use light mode version of cr-fallback-color-primary. */
    --viewer-text-annotation-active-color: rgb(11, 87, 208);
  
-@@ -52,7 +67,22 @@ html {
+@@ -54,7 +69,22 @@ html {
    --viewer-text-annotation-padding-y-rotated:
        calc(2 * var(--viewer-text-annotation-offset-y-rotated));
  </if>
@@ -144,7 +142,7 @@ index 0ecae8d93e..f4bb2d54a3 100644
 +  }
  }
 diff --git a/chrome/browser/resources/pdf/elements/side_panel_shared.css b/chrome/browser/resources/pdf/elements/side_panel_shared.css
-index f0f9bbc9b0..889757fbe0 100644
+index 76fc173036..8a6fc247b1 100644
 --- a/chrome/browser/resources/pdf/elements/side_panel_shared.css
 +++ b/chrome/browser/resources/pdf/elements/side_panel_shared.css
 @@ -10,7 +10,8 @@
@@ -206,10 +204,10 @@ index 4dfee8f4e5..d682a8f52d 100644
    overflow-x: hidden;
  }
 diff --git a/chrome/browser/resources/pdf/elements/viewer_toolbar.css b/chrome/browser/resources/pdf/elements/viewer_toolbar.css
-index 5a42aee345..8b5d5a6e0d 100644
+index 2396727543..94e2e29901 100644
 --- a/chrome/browser/resources/pdf/elements/viewer_toolbar.css
 +++ b/chrome/browser/resources/pdf/elements/viewer_toolbar.css
-@@ -22,7 +22,8 @@
+@@ -23,7 +23,8 @@
  #toolbar {
    align-items: center;
    background-color: var(--viewer-pdf-toolbar-background-color);
@@ -219,7 +217,7 @@ index 5a42aee345..8b5d5a6e0d 100644
    display: flex;
    height: var(--viewer-pdf-toolbar-height);
    padding: 0 16px;
-@@ -116,8 +117,9 @@ input {
+@@ -117,8 +118,9 @@ input {
  }
  
  input {
@@ -268,10 +266,10 @@ index d3936e97a3..84cf2d37e4 100644
  }
  
 diff --git a/chrome/browser/resources/pdf/pdf_viewer.ts b/chrome/browser/resources/pdf/pdf_viewer.ts
-index f4948cfcbf..53861eac00 100644
+index 8a34131fc4..d05004f073 100644
 --- a/chrome/browser/resources/pdf/pdf_viewer.ts
 +++ b/chrome/browser/resources/pdf/pdf_viewer.ts
-@@ -171,7 +171,9 @@ export const LOCAL_STORAGE_TWO_UP_VIEW_ENABLED_KEY: string = 'twoUpViewEnabled';
+@@ -179,7 +179,9 @@ export const LOCAL_STORAGE_TWO_UP_VIEW_ENABLED_KEY: string = 'twoUpViewEnabled';
   * The background color used for the regular viewer.
   */
  // LINT.IfChange(PdfBackgroundColor)
@@ -282,7 +280,7 @@ index f4948cfcbf..53861eac00 100644
  // clang-format off
  // LINT.ThenChange(//components/pdf/common/pdf_util.cc:PdfBackgroundColor)
  // clang-format on
-@@ -492,7 +494,10 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+@@ -528,7 +530,10 @@ export class PdfViewerElement extends PdfViewerBaseElement {
    }
  
    getBackgroundColor(): number {
@@ -309,10 +307,10 @@ index 47178da0b6..284f520f28 100644
  // LINT.ThenChange(//chrome/browser/resources/pdf/pdf_viewer.ts:PdfBackgroundColor)
  // clang-format on
 diff --git a/pdf/pdf_features.cc b/pdf/pdf_features.cc
-index d25312fc8e..b89c343f2e 100644
+index 0bc8e7861d..1cc266d216 100644
 --- a/pdf/pdf_features.cc
 +++ b/pdf/pdf_features.cc
-@@ -85,7 +85,8 @@ const base::FeatureParam<bool> kPdfInk2TextAnnotationsExtraStyles{
+@@ -83,7 +83,8 @@ const base::FeatureParam<bool> kPdfInk2TextAnnotationsExtraStyles{
  
  #if BUILDFLAG(ENABLE_PDF_SAVE_TO_DRIVE)
  // Saves the PDF file to Google Drive.

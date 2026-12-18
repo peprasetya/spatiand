@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: thermatk <thermatk@thermatk.com>
-Date: Fri, 22 Jun 2018 17:05:17 +0200
-Subject: [PATCH 009/310] kill Location, fall back to system
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:49:49 +0700
+Subject: [PATCH] kill Location, fall back to system
 
 License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
 FILE:kill-Location-fall-back-to-system.patch
@@ -11,7 +11,7 @@ FILE:kill-Location-fall-back-to-system.patch
  2 files changed, 2 insertions(+), 2 deletions(-)
 
 diff --git a/services/device/geolocation/BUILD.gn b/services/device/geolocation/BUILD.gn
-index 728b9707f4..38fefe24f7 100644
+index 13ddab6549..c1b4d8c085 100644
 --- a/services/device/geolocation/BUILD.gn
 +++ b/services/device/geolocation/BUILD.gn
 @@ -157,7 +157,6 @@ if (is_android) {
@@ -23,10 +23,10 @@ index 728b9707f4..38fefe24f7 100644
  
      deps = [
 diff --git a/services/device/public/cpp/device_features.cc b/services/device/public/cpp/device_features.cc
-index 9719aa98bc..1212ac9242 100644
+index c1e6474b2c..bb1759b560 100644
 --- a/services/device/public/cpp/device_features.cc
 +++ b/services/device/public/cpp/device_features.cc
-@@ -119,6 +119,7 @@ BASE_FEATURE(kLocationProviderManager, base::FEATURE_ENABLED_BY_DEFAULT);
+@@ -127,6 +127,7 @@ BASE_FEATURE(kLocationProviderManager, base::FEATURE_ENABLED_BY_DEFAULT);
  #else
  BASE_FEATURE(kLocationProviderManager, base::FEATURE_DISABLED_BY_DEFAULT);
  #endif  // BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
@@ -34,7 +34,7 @@ index 9719aa98bc..1212ac9242 100644
  
  #if BUILDFLAG(IS_ANDROID)
  // Enables registering & unregistering of the Battery Status Manager broadcast
-@@ -170,7 +171,7 @@ const base::FeatureParam<device::mojom::LocationProviderManagerMode>
+@@ -178,7 +179,7 @@ const base::FeatureParam<device::mojom::LocationProviderManagerMode>
  const base::FeatureParam<device::mojom::LocationProviderManagerMode>
      kLocationProviderManagerParam{
          &kLocationProviderManager, "LocationProviderManagerMode",

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Fri, 19 May 2023 12:26:37 +0000
-Subject: [PATCH 266/310] TEMP Add a log to track strange behavior
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:55 +0700
+Subject: [PATCH] TEMP Add a log to track strange behavior
 
 License: GPL-2.0-or-later - https://spdx.org/licenses/GPL-2.0-or-later.html
 FILE:TEMP-Add-a-log-to-track-strange-behavior.patch
@@ -10,10 +10,10 @@ FILE:TEMP-Add-a-log-to-track-strange-behavior.patch
  1 file changed, 1 insertion(+)
 
 diff --git a/net/spdy/spdy_session.cc b/net/spdy/spdy_session.cc
-index 8ff78b7c8a..ccc7fd4414 100644
+index 015fffd998..27a2def1f8 100644
 --- a/net/spdy/spdy_session.cc
 +++ b/net/spdy/spdy_session.cc
-@@ -3198,6 +3198,7 @@ void SpdySession::OnHeaders(spdy::SpdyStreamId stream_id,
+@@ -3328,6 +3328,7 @@ void SpdySession::OnHeaders(spdy::SpdyStreamId stream_id,
    if (it == active_streams_.end()) {
      // NOTE:  it may just be that the stream was cancelled.
      LOG(WARNING) << "Received HEADERS for invalid stream " << stream_id;

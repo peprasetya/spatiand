@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Thu, 24 Feb 2022 07:54:36 +0000
-Subject: [PATCH 175/310] Content settings infrastructure
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:08 +0700
+Subject: [PATCH] Content settings infrastructure
 
 This patch is used by other patches to provide the UI for Bromite-specific
 site settings.
@@ -14,6 +14,7 @@ Require: bromite-build-utils.patch
 FILE:Content-settings-infrastructure.patch
 ---
  ...page_specific_content_settings_delegate.cc |   2 +-
+ .../pwc/pwc_content_settings_policy.cc        |   5 +
  .../privacy_page/privacy_page_index.html      |   1 +
  .../privacy_page/privacy_page_index.ts        |  83 +++++++-
  chrome/browser/resources/settings/route.ts    |   2 +
@@ -61,7 +62,7 @@ FILE:Content-settings-infrastructure.patch
  .../platform/web_content_settings_client.h    |  13 ++
  .../execution_context/execution_context.cc    |  16 ++
  .../execution_context/execution_context.h     |   5 +
- 48 files changed, 970 insertions(+), 59 deletions(-)
+ 49 files changed, 975 insertions(+), 59 deletions(-)
  create mode 100644 components/browser_ui/strings/bromite_content_settings/placeholder.txt
  create mode 100644 components/content_settings/core/browser/bromite_content_settings/placeholder.txt
  create mode 100644 components/content_settings/core/common/bromite_content_settings/placeholder.txt
@@ -79,6 +80,22 @@ index 511d5db123..09124cc759 100644
    rules->mixed_content_rules.push_back(ContentSettingPatternSource(
        ContentSettingsPattern::Wildcard(), ContentSettingsPattern::Wildcard(),
        content_settings::ContentSettingToValue(CONTENT_SETTING_BLOCK),
+diff --git a/chrome/browser/pwc/pwc_content_settings_policy.cc b/chrome/browser/pwc/pwc_content_settings_policy.cc
+index 8d091d0937..47167b44dd 100644
+--- a/chrome/browser/pwc/pwc_content_settings_policy.cc
++++ b/chrome/browser/pwc/pwc_content_settings_policy.cc
+@@ -155,6 +155,11 @@ PwcContentSettingPolicy GetPwcContentSettingPolicy(ContentSettingsType type) {
+     case ContentSettingsType::SUSPICIOUS_NOTIFICATION_SHOW_ORIGINAL:
+     case ContentSettingsType::SUSPICIOUS_SITE_WARNING_DATA:
+     case ContentSettingsType::WEBAUTHN_AMBIENT_SIGNIN_DATA:
++    // Bromite/Cromite site settings (bromite_content_settings).
++    case ContentSettingsType::INSECURE_PRIVATE_NETWORK:
++    case ContentSettingsType::TIMEZONE_OVERRIDE:
++    case ContentSettingsType::WEBGL:
++    case ContentSettingsType::WEBRTC:
+       return PwcContentSettingPolicy::kBlocked;
+   }
+ }
 diff --git a/chrome/browser/resources/settings/privacy_page/privacy_page_index.html b/chrome/browser/resources/settings/privacy_page/privacy_page_index.html
 index a01e3621e1..ab6b3c143b 100644
 --- a/chrome/browser/resources/settings/privacy_page/privacy_page_index.html
@@ -90,7 +107,7 @@ index a01e3621e1..ab6b3c143b 100644
 +  <div id="bromite-placeholder"></div>
  </cr-view-manager>
 diff --git a/chrome/browser/resources/settings/privacy_page/privacy_page_index.ts b/chrome/browser/resources/settings/privacy_page/privacy_page_index.ts
-index 6f32888aed..96610e41ac 100644
+index eab53a8194..4d0f10949f 100644
 --- a/chrome/browser/resources/settings/privacy_page/privacy_page_index.ts
 +++ b/chrome/browser/resources/settings/privacy_page/privacy_page_index.ts
 @@ -8,6 +8,7 @@ import '../settings_page/settings_section.js';
@@ -99,8 +116,8 @@ index 6f32888aed..96610e41ac 100644
  import './privacy_page.js';
 +import '../controls/settings_dropdown_menu.js';
  
- import {PrefServiceObserverMixin} from '/shared/settings/prefs2/pref_service_observer_mixin.js';
  import type {CrViewManagerElement} from 'chrome://resources/cr_elements/cr_view_manager/cr_view_manager.js';
+ import {assert} from 'chrome://resources/js/assert.js';
 @@ -28,6 +29,8 @@ import {PrivacyGuideAvailabilityMixin} from './privacy_guide/privacy_guide_avail
  import type {PrivacyGuideBrowserProxy} from './privacy_guide/privacy_guide_browser_proxy.js';
  import {MAX_PRIVACY_GUIDE_PROMO_IMPRESSION, PrivacyGuideBrowserProxyImpl} from './privacy_guide/privacy_guide_browser_proxy.js';
@@ -199,7 +216,7 @@ index 6f32888aed..96610e41ac 100644
  
    static get properties() {
 diff --git a/chrome/browser/resources/settings/route.ts b/chrome/browser/resources/settings/route.ts
-index cd626871da..54257835c0 100644
+index d9c9d73755..286ba97640 100644
 --- a/chrome/browser/resources/settings/route.ts
 +++ b/chrome/browser/resources/settings/route.ts
 @@ -8,6 +8,7 @@ import {loadTimeData} from './i18n_setup.js';
@@ -210,19 +227,19 @@ index cd626871da..54257835c0 100644
  
  // LINT.IfChange(AiSettingsSection)
  export enum AiSettingsSection {
-@@ -142,6 +143,7 @@ function addPrivacyChildRoutes(r: Partial<SettingsRoutes>) {
-     r.SITE_SETTINGS_LOOPBACK_NETWORK =
-         r.SITE_SETTINGS.createChild('loopbackNetwork');
+@@ -182,6 +183,7 @@ function addPrivacyChildRoutes(r: Partial<SettingsRoutes>) {
+     r.SITE_SETTINGS_LOOPBACK_NETWORK = r.SITE_SETTINGS.createChild(
+         'loopbackNetwork', 'settings20:desktop-windows');
    }
 +  setupContentSettingsRoutes(r);
  }
  
  /**
 diff --git a/chrome/browser/resources/settings/site_settings/site_details.html b/chrome/browser/resources/settings/site_settings/site_details.html
-index 723e251c8a..d08b6b52f4 100644
+index 2d5274f972..a9c6348b49 100644
 --- a/chrome/browser/resources/settings/site_settings/site_details.html
 +++ b/chrome/browser/resources/settings/site_settings/site_details.html
-@@ -347,5 +347,6 @@
+@@ -329,5 +329,6 @@
              label="$i18n{siteSettingsLoopbackNetwork}">
          </site-details-permission>
        </template>
@@ -230,10 +247,10 @@ index 723e251c8a..d08b6b52f4 100644
      </div>
    </settings-subpage>
 diff --git a/chrome/browser/resources/settings/site_settings/site_details.ts b/chrome/browser/resources/settings/site_settings/site_details.ts
-index 275e1a505e..4545edb3de 100644
+index 097a681ae9..f7a4dbcaf2 100644
 --- a/chrome/browser/resources/settings/site_settings/site_details.ts
 +++ b/chrome/browser/resources/settings/site_settings/site_details.ts
-@@ -74,8 +74,39 @@ export class SiteDetailsElement extends SiteDetailsElementBase {
+@@ -72,8 +72,39 @@ export class SiteDetailsElement extends SiteDetailsElementBase {
      return 'site-details';
    }
  
@@ -301,18 +318,18 @@ index 46b4d7824e..d51564b16f 100644
          </select>
        </div>
 diff --git a/chrome/browser/resources/settings/site_settings/site_details_permission.ts b/chrome/browser/resources/settings/site_settings/site_details_permission.ts
-index a8b8cdca7f..4b7316d933 100644
+index 6c96b3706d..0497b3ecdd 100644
 --- a/chrome/browser/resources/settings/site_settings/site_details_permission.ts
 +++ b/chrome/browser/resources/settings/site_settings/site_details_permission.ts
-@@ -19,6 +19,7 @@ import {I18nMixin} from 'chrome://resources/cr_elements/i18n_mixin.js';
- import {assert, assertNotReached} from 'chrome://resources/js/assert.js';
+@@ -18,6 +18,7 @@ import {I18nMixin} from 'chrome://resources/cr_elements/i18n_mixin.js';
+ import {assert, assertNotReached, assertNotReachedCase} from 'chrome://resources/js/assert.js';
  import {sanitizeInnerHtml} from 'chrome://resources/js/parse_html_subset.js';
  import {PolymerElement} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
 +import {loadTimeData} from '../i18n_setup.js';
  
- import {ChooserType, ContentSetting, ContentSettingsTypes, SiteSettingSource} from './constants.js';
- import {ListPropertyUpdateMixin} from './list_property_update_mixin.js';
-@@ -304,14 +305,27 @@ export class SiteDetailsPermissionElement extends
+ import {WebUiListenerMixin} from '../web_ui_listener_mixin.js';
+ 
+@@ -305,14 +306,27 @@ export class SiteDetailsPermissionElement extends
        return this.i18n('siteSettingsActionBlockOnUnfamiliarSitesDefaultMenu');
      }
  
@@ -340,7 +357,7 @@ index a8b8cdca7f..4b7316d933 100644
        if (this.useCustomSoundLabels_(category)) {
          return this.i18n('siteSettingsActionMuteDefault');
        }
-@@ -330,12 +344,40 @@ export class SiteDetailsPermissionElement extends
+@@ -331,12 +345,40 @@ export class SiteDetailsPermissionElement extends
    private blockSettingString_(
        category: ContentSettingsTypes, blockString: string,
        muteString: string): string {
@@ -381,7 +398,7 @@ index a8b8cdca7f..4b7316d933 100644
    /**
     * @return true if |this| should be hidden.
     */
-@@ -426,6 +468,8 @@ export class SiteDetailsPermissionElement extends
+@@ -427,6 +469,8 @@ export class SiteDetailsPermissionElement extends
    private showAskSetting_(
        category: ContentSettingsTypes, setting: ContentSetting,
        source: SiteSettingSource): boolean {
@@ -440,7 +457,7 @@ index a2712cad4d..8d2ed25bec 100644
    toUrl(originOrPattern: string): URL|null;
    expandSiteException(exception: RawSiteException): SiteException;
 diff --git a/chrome/browser/resources/settings/site_settings/site_settings_page.ts b/chrome/browser/resources/settings/site_settings/site_settings_page.ts
-index a43ca98946..c1bf5747b9 100644
+index 6f5c2262ad..4a15033a80 100644
 --- a/chrome/browser/resources/settings/site_settings/site_settings_page.ts
 +++ b/chrome/browser/resources/settings/site_settings/site_settings_page.ts
 @@ -52,7 +52,7 @@ function getCategoryItemMap(): Map<ContentSettingsTypes, CategoryListItem> {
@@ -500,10 +517,10 @@ index a43ca98946..c1bf5747b9 100644
                Id.JAVASCRIPT,
                Id.IMAGES,
 diff --git a/chrome/browser/resources/settings/site_settings/site_settings_util.ts b/chrome/browser/resources/settings/site_settings/site_settings_util.ts
-index 482541e4ab..c81d2485b2 100644
+index 77d227a903..5114e38e19 100644
 --- a/chrome/browser/resources/settings/site_settings/site_settings_util.ts
 +++ b/chrome/browser/resources/settings/site_settings/site_settings_util.ts
-@@ -6,6 +6,55 @@ import {assertNotReached} from 'chrome://resources/js/assert.js';
+@@ -6,6 +6,55 @@ import {assertNotReachedCase} from 'chrome://resources/js/assert.js';
  
  import {ContentSetting, ContentSettingsTypes} from './constants.js';
  
@@ -570,11 +587,11 @@ index 482541e4ab..c81d2485b2 100644
 +          return `brSiteSettings${name}MidSentence`;
 +        }
 +      }
-       assertNotReached();
+       assertNotReachedCase(contentSettingsType);
    }
  }
 diff --git a/chrome/browser/resources/settings_shared/prefs2/pref_service.ts b/chrome/browser/resources/settings_shared/prefs2/pref_service.ts
-index c6426284b0..1f709a426f 100644
+index 32db16fd4c..c2903c0d75 100644
 --- a/chrome/browser/resources/settings_shared/prefs2/pref_service.ts
 +++ b/chrome/browser/resources/settings_shared/prefs2/pref_service.ts
 @@ -3,6 +3,7 @@
@@ -636,7 +653,7 @@ index 81676e1073..de30f3de47 100644
    gfx::Size FlexRule(const views::View* view,
                       const views::SizeBounds& maximum_size) const;
 diff --git a/chrome/browser/ui/views/page_info/BUILD.gn b/chrome/browser/ui/views/page_info/BUILD.gn
-index 978a682c5d..59cd56b4bb 100644
+index 0a123addac..3711de5a12 100644
 --- a/chrome/browser/ui/views/page_info/BUILD.gn
 +++ b/chrome/browser/ui/views/page_info/BUILD.gn
 @@ -105,6 +105,7 @@ source_set("impl") {
@@ -661,7 +678,7 @@ index 9711ed59ce..ba02d58f48 100644
  
  void PageInfoBubbleView::OpenSecurityPage() {
 diff --git a/chrome/browser/ui/views/page_info/page_info_main_view.cc b/chrome/browser/ui/views/page_info/page_info_main_view.cc
-index 8dc9c71156..81c886dc45 100644
+index aebcc77ea6..07b4bc96ad 100644
 --- a/chrome/browser/ui/views/page_info/page_info_main_view.cc
 +++ b/chrome/browser/ui/views/page_info/page_info_main_view.cc
 @@ -58,6 +58,7 @@
@@ -779,10 +796,10 @@ index 6f6ba99aa3..7cc67a8337 100644
        // not shown in the Page Info bubble.
        NOTREACHED();
 diff --git a/chrome/browser/ui/views/page_info/page_info_view_factory.h b/chrome/browser/ui/views/page_info/page_info_view_factory.h
-index 769578d928..dfe57f6a7d 100644
+index b7d106653b..4747b04de3 100644
 --- a/chrome/browser/ui/views/page_info/page_info_view_factory.h
 +++ b/chrome/browser/ui/views/page_info/page_info_view_factory.h
-@@ -105,6 +105,11 @@ class PageInfoViewFactory {
+@@ -104,6 +104,11 @@ class PageInfoViewFactory {
        const PageInfo::PermissionInfo& info,
        bool blocked_on_system_level = false);
  
@@ -1097,10 +1114,10 @@ index 760131a507..72601f054a 100644
    raw_ptr<PageInfoNavigationHandler, DanglingUntriaged> navigation_handler_ =
        nullptr;
 diff --git a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
-index b09dc4e860..1a97a997bb 100644
+index 49ede08d8a..10ade9f794 100644
 --- a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
 +++ b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
-@@ -16,6 +16,7 @@
+@@ -18,6 +18,7 @@
  #include "base/strings/escape.h"
  #include "base/strings/string_number_conversions.h"
  #include "base/strings/utf_string_conversions.h"
@@ -1108,8 +1125,8 @@ index b09dc4e860..1a97a997bb 100644
  #include "build/branding_buildflags.h"
  #include "build/build_config.h"
  #include "build/buildflag.h"
-@@ -91,6 +92,9 @@
- #include "components/autofill/core/common/autofill_prefs.h"
+@@ -81,6 +82,9 @@
+ #include "components/autofill/core/common/autofill_payments_features.h"
  #include "components/commerce/core/commerce_constants.h"
  #include "components/content_settings/core/common/features.h"
 +#include "components/content_settings/core/browser/content_settings_registry.h"
@@ -1118,7 +1135,7 @@ index b09dc4e860..1a97a997bb 100644
  #include "components/google/core/common/google_util.h"
  #include "components/history/core/common/pref_names.h"
  #include "components/lens/lens_features.h"
-@@ -4649,6 +4653,56 @@ void AddLocalizedStrings(content::WebUIDataSource* html_source,
+@@ -4585,6 +4589,56 @@ void AddLocalizedStrings(content::WebUIDataSource* html_source,
    policy_indicator::AddLocalizedStrings(html_source);
    AddSecurityKeysStrings(html_source);
  
@@ -1176,7 +1193,7 @@ index b09dc4e860..1a97a997bb 100644
  }
  
 diff --git a/chrome/browser/ui/webui/settings/site_settings_helper.cc b/chrome/browser/ui/webui/settings/site_settings_helper.cc
-index 2e912c6eb4..0cb4d6280c 100644
+index ff74a5500c..d14f61c6df 100644
 --- a/chrome/browser/ui/webui/settings/site_settings_helper.cc
 +++ b/chrome/browser/ui/webui/settings/site_settings_helper.cc
 @@ -50,6 +50,8 @@
@@ -1188,8 +1205,8 @@ index 2e912c6eb4..0cb4d6280c 100644
  #include "components/content_settings/core/common/content_settings.h"
  #include "components/content_settings/core/common/content_settings_pattern.h"
  #include "components/content_settings/core/common/content_settings_types.h"
-@@ -257,13 +259,13 @@ constexpr auto kContentSettingsTypeGroupNames = std::to_array<
-     {ContentSettingsType::WEBAUTHN_AMBIENT_SIGNIN_DATA, nullptr},
+@@ -259,13 +261,13 @@ constexpr auto kContentSettingsTypeGroupNames = std::to_array<
+      nullptr},
  });
  
 -static_assert(
@@ -1209,7 +1226,7 @@ index 2e912c6eb4..0cb4d6280c 100644
  
  struct SiteSettingSourceStringMapping {
    SiteSettingSource source;
-@@ -527,6 +529,13 @@ bool HasRegisteredGroupName(ContentSettingsType type) {
+@@ -547,6 +549,13 @@ bool HasRegisteredGroupName(ContentSettingsType type) {
        return true;
      }
    }
@@ -1223,7 +1240,7 @@ index 2e912c6eb4..0cb4d6280c 100644
    return false;
  }
  
-@@ -540,11 +549,24 @@ ContentSettingsType ContentSettingsTypeFromGroupName(std::string_view name) {
+@@ -560,11 +569,24 @@ ContentSettingsType ContentSettingsTypeFromGroupName(std::string_view name) {
        return entry.type;
      }
    }
@@ -1249,7 +1266,7 @@ index 2e912c6eb4..0cb4d6280c 100644
    for (const auto& entry : kContentSettingsTypeGroupNames) {
      if (type == entry.type) {
        // Content setting types that aren't represented in the settings UI
-@@ -559,7 +581,6 @@ std::string_view ContentSettingsTypeToGroupName(ContentSettingsType type) {
+@@ -579,7 +601,6 @@ std::string_view ContentSettingsTypeToGroupName(ContentSettingsType type) {
        return entry.name ? entry.name : std::string_view();
      }
    }
@@ -1257,7 +1274,7 @@ index 2e912c6eb4..0cb4d6280c 100644
    NOTREACHED() << static_cast<int32_t>(type)
                 << " is not a recognized content settings type.";
  }
-@@ -662,6 +683,14 @@ std::vector<ContentSettingsType> GetVisiblePermissionCategories(
+@@ -682,6 +703,14 @@ std::vector<ContentSettingsType> GetVisiblePermissionCategories(
        base_types->push_back(ContentSettingsType::LOOPBACK_NETWORK);
      }
  
@@ -1280,30 +1297,23 @@ index 0000000000..5174b09c22
 @@ -0,0 +1 @@
 +this file is intentionally empty
 diff --git a/components/content_settings/core/browser/BUILD.gn b/components/content_settings/core/browser/BUILD.gn
-index a04bf7fe60..217d2d1e39 100644
+index 61fa8566e7..9a3b495827 100644
 --- a/components/content_settings/core/browser/BUILD.gn
 +++ b/components/content_settings/core/browser/BUILD.gn
-@@ -82,6 +82,8 @@ static_library("browser") {
+@@ -81,6 +81,13 @@ static_library("browser") {
+       "//services/device/public/cpp:device_features",
      ]
    }
- 
-+  deps += [ ":bromite_content_settings" ]
 +
-   # TODO(crbug.com/40145057): remove deprecated RWS and this include.
-   # Allow access to /components/privacy_sandbox/privacy_sandbox_prefs.h
-   # from /chrome/browser/ui/page_info/page_info_unittest.cc
-@@ -90,6 +92,11 @@ static_library("browser") {
-   public_deps += [ "//components/privacy_sandbox:privacy_sandbox_prefs" ]
- }
- 
++  deps += [ ":bromite_content_settings" ]
++}
++
 +cpp_bromite_include("bromite_content_settings") {
 +  inputs = [ "bromite_content_settings/placeholder.txt" ]
 +  output_file = "bromite_content_settings.inc"
-+}
-+
+ }
+ 
  source_set("cookie_settings") {
-   sources = [
-     "cookie_settings.cc",
 diff --git a/components/content_settings/core/browser/bromite_content_settings/placeholder.txt b/components/content_settings/core/browser/bromite_content_settings/placeholder.txt
 new file mode 100644
 index 0000000000..5174b09c22
@@ -1312,7 +1322,7 @@ index 0000000000..5174b09c22
 @@ -0,0 +1 @@
 +this file is intentionally empty
 diff --git a/components/content_settings/core/browser/content_settings_registry.cc b/components/content_settings/core/browser/content_settings_registry.cc
-index eb8978d30e..cded468ab0 100644
+index 86973441d9..62a42777ad 100644
 --- a/components/content_settings/core/browser/content_settings_registry.cc
 +++ b/components/content_settings/core/browser/content_settings_registry.cc
 @@ -18,6 +18,7 @@
@@ -1321,12 +1331,12 @@ index eb8978d30e..cded468ab0 100644
  #include "components/content_settings/core/common/features.h"
 +#include "components/strings/grit/components_strings.h"
  
- namespace content_settings {
- 
-@@ -819,6 +820,7 @@ void ContentSettingsRegistry::Init() {
+ #if BUILDFLAG(USE_BLINK)
+ #include "services/device/public/cpp/device_features.h"
+@@ -845,6 +846,7 @@ void ContentSettingsRegistry::Init() {
             WebsiteSettingsRegistry::DESKTOP,
-            ContentSettingsInfo::INHERIT_IN_INCOGNITO,
-            PermissionSettingsInfo::EXCEPTIONS_ON_SECURE_AND_INSECURE_ORIGINS);
+            ContentSettingsInfo::INHERIT_IF_LESS_PERMISSIVE,
+            PermissionSettingsInfo::EXCEPTIONS_ON_SECURE_ORIGINS_ONLY);
 +#include "components/content_settings/core/browser/bromite_content_settings.inc"
  }
  
@@ -1349,7 +1359,7 @@ index a920b1dd19..0dfd97e3d9 100644
    auto found = content_settings::kContentSettingsTypeToHistogramValue.find(
        content_setting);
 diff --git a/components/content_settings/core/browser/content_settings_utils.cc b/components/content_settings/core/browser/content_settings_utils.cc
-index 802fcb3e96..bcb626e2cd 100644
+index 7b1f2096a4..f14af5ce4f 100644
 --- a/components/content_settings/core/browser/content_settings_utils.cc
 +++ b/components/content_settings/core/browser/content_settings_utils.cc
 @@ -19,6 +19,7 @@
@@ -1360,7 +1370,7 @@ index 802fcb3e96..bcb626e2cd 100644
  #include "components/content_settings/core/common/content_settings.h"
  #include "components/content_settings/core/common/content_settings_types.h"
  #include "components/content_settings/core/common/content_settings_utils.h"
-@@ -133,6 +134,17 @@ PatternPair ParsePatternString(const std::string& pattern_str) {
+@@ -135,6 +136,17 @@ PatternPair ParsePatternString(const std::string& pattern_str) {
  
  void GetRendererContentSettingRules(const HostContentSettingsMap* map,
                                      RendererContentSettingRules* rules) {
@@ -1435,7 +1445,7 @@ index 30354d068f..98297e77d1 100644
  
  }  // namespace content_settings
 diff --git a/components/content_settings/core/browser/website_settings_registry.cc b/components/content_settings/core/browser/website_settings_registry.cc
-index f643eee848..ef684883cf 100644
+index acb195da94..e42aac130e 100644
 --- a/components/content_settings/core/browser/website_settings_registry.cc
 +++ b/components/content_settings/core/browser/website_settings_registry.cc
 @@ -45,6 +45,12 @@ const WebsiteSettingsInfo* WebsiteSettingsRegistry::Get(
@@ -1464,10 +1474,10 @@ index 9fc5048633..7f257abc20 100644
  
    // Register a new website setting. This maps an origin to an arbitrary
 diff --git a/components/content_settings/core/common/BUILD.gn b/components/content_settings/core/common/BUILD.gn
-index f15853baee..f5aa968863 100644
+index 097453236a..083585ed2d 100644
 --- a/components/content_settings/core/common/BUILD.gn
 +++ b/components/content_settings/core/common/BUILD.gn
-@@ -52,6 +52,13 @@ static_library("common") {
+@@ -56,6 +56,13 @@ static_library("common") {
      "//net",
      "//url",
    ]
@@ -1481,7 +1491,7 @@ index f15853baee..f5aa968863 100644
  }
  
  source_set("unit_tests") {
-@@ -85,6 +92,7 @@ mojom("content_settings_types") {
+@@ -89,6 +96,7 @@ mojom("content_settings_types") {
    sources = [ "content_settings_types.mojom" ]
  
    public_deps = [ "//mojo/public/mojom/base" ]
@@ -1590,10 +1600,10 @@ index 882dc2e387..0643b6d48b 100644
    // Filters all the rules by matching the primary pattern with
    // |outermost_main_frame_url|. Any new type added below that needs to match
 diff --git a/components/content_settings/core/common/content_settings.mojom b/components/content_settings/core/common/content_settings.mojom
-index 08b3576a02..58ff279a44 100644
+index 86bd6183c7..033d64c323 100644
 --- a/components/content_settings/core/common/content_settings.mojom
 +++ b/components/content_settings/core/common/content_settings.mojom
-@@ -73,6 +73,11 @@ struct RuleMetaData {
+@@ -71,6 +71,11 @@ struct RuleMetaData {
    bool autorevocation_bypassed_by_user;
  };
  
@@ -1605,7 +1615,7 @@ index 08b3576a02..58ff279a44 100644
  // This mirrors the C++ type in content_settings.h.
  struct ContentSettingPatternSource {
    ContentSettingsPattern primary_pattern;
-@@ -86,5 +91,6 @@ struct ContentSettingPatternSource {
+@@ -84,5 +89,6 @@ struct ContentSettingPatternSource {
  // This mirrors the C++ type in content_settings.h.
  // TODO(crbug.com/40282541): This should be removed.
  struct RendererContentSettingRules {
@@ -1613,10 +1623,10 @@ index 08b3576a02..58ff279a44 100644
    array<ContentSettingPatternSource> mixed_content_rules;
  };
 diff --git a/components/content_settings/core/common/content_settings_mojom_traits.cc b/components/content_settings/core/common/content_settings_mojom_traits.cc
-index 7e8b417089..f0eb39dee8 100644
+index 7ca6a9dced..010f5c97b8 100644
 --- a/components/content_settings/core/common/content_settings_mojom_traits.cc
 +++ b/components/content_settings/core/common/content_settings_mojom_traits.cc
-@@ -113,12 +113,22 @@ bool StructTraits<content_settings::mojom::ContentSettingPatternSourceDataView,
+@@ -111,12 +111,22 @@ bool StructTraits<content_settings::mojom::ContentSettingPatternSourceDataView,
           data.ReadMetadata(&out->metadata) && data.ReadSource(&out->source);
  }
  
@@ -1641,10 +1651,10 @@ index 7e8b417089..f0eb39dee8 100644
  
  }  // namespace mojo
 diff --git a/components/content_settings/core/common/content_settings_mojom_traits.h b/components/content_settings/core/common/content_settings_mojom_traits.h
-index 06bfcac639..1eaaebc393 100644
+index 29f342aa3a..a1fe8fb192 100644
 --- a/components/content_settings/core/common/content_settings_mojom_traits.h
 +++ b/components/content_settings/core/common/content_settings_mojom_traits.h
-@@ -181,10 +181,34 @@ struct StructTraits<
+@@ -176,10 +176,34 @@ struct StructTraits<
        ContentSettingPatternSource* out);
  };
  
@@ -1680,10 +1690,10 @@ index 06bfcac639..1eaaebc393 100644
        const RendererContentSettingRules& r) {
      return r.mixed_content_rules;
 diff --git a/components/content_settings/core/common/content_settings_types.mojom b/components/content_settings/core/common/content_settings_types.mojom
-index 9a77a8fb00..06fa17d757 100644
+index e067b6e37e..79300e98d8 100644
 --- a/components/content_settings/core/common/content_settings_types.mojom
 +++ b/components/content_settings/core/common/content_settings_types.mojom
-@@ -454,6 +454,7 @@ enum ContentSettingsType {
+@@ -450,6 +450,7 @@ enum ContentSettingsType {
  
    // Controls the display of the inline cue menu in a website.
    INLINE_CUE_MENU,
@@ -1847,7 +1857,7 @@ index b11233bd06..8394ea0937 100644
    // are set to the default.
    if (permission.type == ContentSettingsType::ADS) {
 diff --git a/components/page_info/page_info.cc b/components/page_info/page_info.cc
-index 653427b048..2a4cd2839f 100644
+index d69bd484ae..55ed9037b4 100644
 --- a/components/page_info/page_info.cc
 +++ b/components/page_info/page_info.cc
 @@ -25,6 +25,7 @@
@@ -1858,7 +1868,7 @@ index 653427b048..2a4cd2839f 100644
  #include "components/content_settings/browser/ui/cookie_controls_controller.h"
  #include "components/content_settings/core/browser/content_settings_registry.h"
  #include "components/content_settings/core/browser/content_settings_uma_util.h"
-@@ -1448,6 +1449,14 @@ bool PageInfo::ShouldShowPermission(
+@@ -1428,6 +1429,14 @@ bool PageInfo::ShouldShowPermission(
    }
  #endif  // BUILDFLAG(IS_ANDROID)
  
@@ -1873,7 +1883,7 @@ index 653427b048..2a4cd2839f 100644
    // Note |ContentSettingsType::ADS| will show up regardless of its default
    // value when it has been activated on the current origin.
    if (info.type == ContentSettingsType::ADS) {
-@@ -1587,7 +1596,19 @@ void PageInfo::PresentSitePermissions() {
+@@ -1564,7 +1573,19 @@ void PageInfo::PresentSitePermissions() {
  
    HostContentSettingsMap* content_settings = GetContentSettings();
    DCHECK(web_contents_);
@@ -1895,7 +1905,7 @@ index 653427b048..2a4cd2839f 100644
      permission_info.type = type;
  
 diff --git a/components/page_info/page_info_ui.cc b/components/page_info/page_info_ui.cc
-index a4c1c51327..4f52b8be27 100644
+index 27bf535719..4a912ac58f 100644
 --- a/components/page_info/page_info_ui.cc
 +++ b/components/page_info/page_info_ui.cc
 @@ -16,6 +16,7 @@
@@ -1920,7 +1930,7 @@ index a4c1c51327..4f52b8be27 100644
    switch (type) {
      case ContentSettingsType::GEOLOCATION:
        message_id = IDS_PAGE_INFO_STATE_TEXT_LOCATION_ASK;
-@@ -560,6 +568,12 @@ PageInfoUI::~PageInfoUI() = default;
+@@ -555,6 +563,12 @@ PageInfoUI::~PageInfoUI() = default;
  
  // static
  std::u16string PageInfoUI::PermissionTypeToUIString(ContentSettingsType type) {
@@ -1933,7 +1943,7 @@ index a4c1c51327..4f52b8be27 100644
    for (const PermissionUIInfo& info : GetContentSettingsUIInfo()) {
      if (info.type == type)
        return l10n_util::GetStringUTF16(info.string_id);
-@@ -570,6 +584,12 @@ std::u16string PageInfoUI::PermissionTypeToUIString(ContentSettingsType type) {
+@@ -565,6 +579,12 @@ std::u16string PageInfoUI::PermissionTypeToUIString(ContentSettingsType type) {
  // static
  std::u16string PageInfoUI::PermissionTypeToUIStringMidSentence(
      ContentSettingsType type) {
@@ -1946,7 +1956,7 @@ index a4c1c51327..4f52b8be27 100644
    for (const PermissionUIInfo& info : GetContentSettingsUIInfo()) {
      if (info.type == type)
        return l10n_util::GetStringUTF16(info.string_id_mid_sentence);
-@@ -963,6 +983,11 @@ bool PageInfoUI::ContentSettingsTypeInPageInfo(ContentSettingsType type) {
+@@ -958,6 +978,11 @@ bool PageInfoUI::ContentSettingsTypeInPageInfo(ContentSettingsType type) {
      if (info.type == type)
        return true;
    }
@@ -2001,10 +2011,10 @@ index 36410ff29d..791016c8f5 100644
    virtual bool AllowRunningInsecureContent(bool enabled_per_settings,
                                             const WebURL&) {
 diff --git a/third_party/blink/renderer/core/execution_context/execution_context.cc b/third_party/blink/renderer/core/execution_context/execution_context.cc
-index cbfc40eebe..5bd8fa8067 100644
+index c77e5342b8..a1177e1cd2 100644
 --- a/third_party/blink/renderer/core/execution_context/execution_context.cc
 +++ b/third_party/blink/renderer/core/execution_context/execution_context.cc
-@@ -71,6 +71,22 @@
+@@ -74,6 +74,22 @@
  
  namespace blink {
  
@@ -2028,7 +2038,7 @@ index cbfc40eebe..5bd8fa8067 100644
                                     Agent* agent,
                                     bool is_window)
 diff --git a/third_party/blink/renderer/core/execution_context/execution_context.h b/third_party/blink/renderer/core/execution_context/execution_context.h
-index 767c0e806d..65609132d2 100644
+index 7bf8db54bc..55f9cd70d7 100644
 --- a/third_party/blink/renderer/core/execution_context/execution_context.h
 +++ b/third_party/blink/renderer/core/execution_context/execution_context.h
 @@ -46,6 +46,7 @@

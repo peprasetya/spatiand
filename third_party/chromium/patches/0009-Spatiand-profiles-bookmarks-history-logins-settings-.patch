@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Spatiand build <claude@prasetya.id>
-Date: Fri, 30 Oct 2026 18:21:43 +0700
-Subject: [PATCH 289/310] Spatiand: profiles, bookmarks, history, logins,
- settings and extensions shared
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:52:05 +0700
+Subject: [PATCH] Spatiand: profiles, bookmarks, history, logins, settings and
+ extensions shared
 
 chrome/browser/spatiand reads and writes the files every Spatiand machine shares
 (apps/spatimesh/, docs/spatimesh.md), so Chromium's own profile menu, bookmarks, history and settings
@@ -18,7 +18,7 @@ than removing it from every machine; clearing browsing data is told apart by the
  chrome/browser/spatiand/bookmark_sync.h       | 125 ++++
  chrome/browser/spatiand/cookie_sync.cc        | 688 ++++++++++++++++++
  chrome/browser/spatiand/cookie_sync.h         | 122 ++++
- chrome/browser/spatiand/extension_sync.cc     | 402 ++++++++++
+ chrome/browser/spatiand/extension_sync.cc     | 403 ++++++++++
  chrome/browser/spatiand/extension_sync.h      | 115 +++
  chrome/browser/spatiand/history_sync.cc       | 437 +++++++++++
  chrome/browser/spatiand/history_sync.h        |  96 +++
@@ -38,7 +38,7 @@ than removing it from every machine; clearing browsing data is told apart by the
  chrome/browser/spatiand/spatikey_window.h     |  26 +
  chrome/browser/ui/views/frame/browser_view.cc |  23 +
  components/browsing_data/core/pref_names.cc   |   3 +-
- 28 files changed, 4540 insertions(+), 2 deletions(-)
+ 28 files changed, 4541 insertions(+), 2 deletions(-)
  create mode 100644 chrome/browser/spatiand/bookmark_sync.cc
  create mode 100644 chrome/browser/spatiand/bookmark_sync.h
  create mode 100644 chrome/browser/spatiand/cookie_sync.cc
@@ -63,10 +63,10 @@ than removing it from every machine; clearing browsing data is told apart by the
  create mode 100644 chrome/browser/spatiand/spatikey_window.h
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index d229649c0b..d0decf6156 100644
+index c41ee917bd..516200210e 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1927,6 +1927,28 @@ source_set("core") {
+@@ -1948,6 +1948,28 @@ source_set("core") {
        "chrome_browser_main_extra_parts_linux.cc",
        "chrome_browser_main_extra_parts_linux.h",
        "chrome_browser_main_linux.h",
@@ -96,10 +96,10 @@ index d229649c0b..d0decf6156 100644
        "icon_loader_auralinux.cc",
        "shell_integration_linux.cc",
 diff --git a/chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc b/chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc
-index 103ec3f0aa..0965d86a28 100644
+index a09eb48f14..58932c6b7b 100644
 --- a/chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc
 +++ b/chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc
-@@ -116,6 +116,7 @@
+@@ -115,6 +115,7 @@
  #include "components/heavy_ad_intervention/heavy_ad_blocklist.h"
  #include "components/heavy_ad_intervention/heavy_ad_service.h"
  #include "components/history/core/browser/history_service.h"
@@ -107,7 +107,7 @@ index 103ec3f0aa..0965d86a28 100644
  #include "components/history/core/common/pref_names.h"
  #include "components/keyed_service/core/service_access_type.h"
  #include "components/language/core/browser/url_language_histogram.h"
-@@ -633,6 +634,9 @@ void ChromeBrowsingDataRemoverDelegate::RemoveEmbedderData(
+@@ -635,6 +636,9 @@ void ChromeBrowsingDataRemoverDelegate::RemoveEmbedderData(
    if ((remove_mask & content::BrowsingDataRemover::DATA_TYPE_COOKIES) &&
        (origin_type_mask &
         content::BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB)) {
@@ -118,10 +118,10 @@ index 103ec3f0aa..0965d86a28 100644
  
      network::mojom::NetworkContext* safe_browsing_context = nullptr;
 diff --git a/chrome/browser/chrome_browser_main.cc b/chrome/browser/chrome_browser_main.cc
-index 3b4b01ad28..9503a484f4 100644
+index c550e06b21..f0dcd55f89 100644
 --- a/chrome/browser/chrome_browser_main.cc
 +++ b/chrome/browser/chrome_browser_main.cc
-@@ -350,6 +350,7 @@
+@@ -345,6 +345,7 @@
  
  #if BUILDFLAG(IS_LINUX)
  #include "chrome/browser/chrome_browser_main_extra_parts_linux.h"
@@ -129,7 +129,7 @@ index 3b4b01ad28..9503a484f4 100644
  #elif BUILDFLAG(IS_OZONE)
  #include "chrome/browser/chrome_browser_main_extra_parts_ozone.h"
  #endif
-@@ -846,6 +847,8 @@ std::unique_ptr<content::BrowserMainParts> ChromeBrowserMainParts::Create(
+@@ -879,6 +880,8 @@ std::unique_ptr<content::BrowserMainParts> ChromeBrowserMainParts::Create(
  
  #if BUILDFLAG(IS_LINUX)
    main_parts->AddParts(std::make_unique<ChromeBrowserMainExtraPartsLinux>());
@@ -139,10 +139,10 @@ index 3b4b01ad28..9503a484f4 100644
    main_parts->AddParts(std::make_unique<ChromeBrowserMainExtraPartsOzone>());
  #endif
 diff --git a/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc b/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc
-index 830bcdeb6d..3ef38fdbb1 100644
+index 8e3f055451..964bba8842 100644
 --- a/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc
 +++ b/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc
-@@ -443,6 +443,9 @@
+@@ -441,6 +441,9 @@
  #if !BUILDFLAG(IS_CHROMEOS)
  #include "chrome/browser/download/bubble/download_bubble_update_service_factory.h"
  #include "chrome/browser/profiles/profile_statistics_factory.h"
@@ -152,7 +152,7 @@ index 830bcdeb6d..3ef38fdbb1 100644
  #include "chrome/browser/ui/startup/first_run_service.h"
  #endif
  
-@@ -1373,6 +1376,9 @@ void ChromeBrowserMainExtraPartsProfiles::
+@@ -1393,6 +1396,9 @@ void ChromeBrowserMainExtraPartsProfiles::
  #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS)
    ProfileStatisticsFactory::GetInstance();
  #endif
@@ -1701,10 +1701,10 @@ index 0000000000..3ee4989382
 +#endif  // CHROME_BROWSER_SPATIAND_COOKIE_SYNC_H_
 diff --git a/chrome/browser/spatiand/extension_sync.cc b/chrome/browser/spatiand/extension_sync.cc
 new file mode 100644
-index 0000000000..b5f0aa3d4f
+index 0000000000..3d8313e8ae
 --- /dev/null
 +++ b/chrome/browser/spatiand/extension_sync.cc
-@@ -0,0 +1,402 @@
+@@ -0,0 +1,403 @@
 +// Copyright 2026 Spatiand. Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
@@ -1731,6 +1731,7 @@ index 0000000000..b5f0aa3d4f
 +#include "extensions/browser/extension_registrar.h"
 +#include "extensions/browser/extension_system.h"
 +#include "extensions/browser/pending_extension_manager.h"
++#include "extensions/browser/unloaded_extension_reason.h"
 +#include "extensions/browser/uninstall_reason.h"
 +#include "extensions/browser/unpacked_installer.h"
 +#include "extensions/common/extension.h"
@@ -4776,7 +4777,7 @@ index 0000000000..0d2e091f9e
 +
 +#endif  // CHROME_BROWSER_SPATIAND_SPATIKEY_WINDOW_H_
 diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
-index 0dabb77645..a9cc39297c 100644
+index 27d2638697..93f38e43da 100644
 --- a/chrome/browser/ui/views/frame/browser_view.cc
 +++ b/chrome/browser/ui/views/frame/browser_view.cc
 @@ -4,6 +4,10 @@
@@ -4790,7 +4791,7 @@ index 0dabb77645..a9cc39297c 100644
  #include <stdint.h>
  
  #include <algorithm>
-@@ -1655,6 +1659,16 @@ void BrowserView::Show() {
+@@ -1415,6 +1419,16 @@ void BrowserView::Show() {
      return;
    }
  
@@ -4807,7 +4808,7 @@ index 0dabb77645..a9cc39297c 100644
    if (auto* manager = InitialWebUIManager::From(browser())) {
      if (manager->RequestDeferShow(base::BindOnce(
              &BrowserView::Show, weak_ptr_factory_.GetWeakPtr()))) {
-@@ -1715,6 +1729,15 @@ void BrowserView::Show() {
+@@ -1475,6 +1489,15 @@ void BrowserView::Show() {
  }
  
  void BrowserView::ShowInactive() {
@@ -4820,9 +4821,9 @@ index 0dabb77645..a9cc39297c 100644
 +    return;
 +  }
 +#endif
-   if (!browser_widget_->IsVisible()) {
-     browser_widget_->ShowInactive();
-   }
+   // Attempts to show closed windows should no-op.
+   if (browser_widget_->IsClosed() || browser_widget_->IsVisible()) {
+     return;
 diff --git a/components/browsing_data/core/pref_names.cc b/components/browsing_data/core/pref_names.cc
 index 7a288f5df4..9970ee6c34 100644
 --- a/components/browsing_data/core/pref_names.cc

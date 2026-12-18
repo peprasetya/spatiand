@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Spatiand build <claude@prasetya.id>
-Date: Fri, 27 Nov 2026 02:21:23 +0700
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:52:15 +0700
 Subject: [PATCH] Spatiand: a scanned PDF's words, read by the room's own
  reader
 
@@ -29,10 +29,10 @@ is logged, never what.
  create mode 100644 chrome/browser/spatiand/ocr.h
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 5f28c84b44..b13ff1c307 100644
+index 0f8300f383..fdd2065403 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1940,6 +1940,8 @@ source_set("core") {
+@@ -1961,6 +1961,8 @@ source_set("core") {
        "spatiand/history_sync.h",
        "spatiand/main_parts.cc",
        "spatiand/main_parts.h",
@@ -42,7 +42,7 @@ index 5f28c84b44..b13ff1c307 100644
        "spatiand/profile_lock_dialog.h",
        "spatiand/profile_service.cc",
 diff --git a/chrome/browser/chrome_browser_interface_binders.cc b/chrome/browser/chrome_browser_interface_binders.cc
-index d2299aa672..eee415f6c6 100644
+index 9ed7c7c67e..bb237937ee 100644
 --- a/chrome/browser/chrome_browser_interface_binders.cc
 +++ b/chrome/browser/chrome_browser_interface_binders.cc
 @@ -10,6 +10,9 @@
@@ -55,7 +55,7 @@ index d2299aa672..eee415f6c6 100644
  #include "chrome/browser/accessibility/accessibility_labels_service.h"
  #include "chrome/browser/accessibility/accessibility_labels_service_factory.h"
  #include "chrome/browser/actor/actor_script_tool_receiver.h"
-@@ -425,8 +428,15 @@ void BindScreenAIAnnotator(
+@@ -458,11 +461,18 @@ void BindScreenAIAnnotator(
    content::BrowserContext* browser_context =
        frame_host->GetProcess()->GetBrowserContext();
  
@@ -65,8 +65,11 @@ index d2299aa672..eee415f6c6 100644
 +  spatiand::BindOcrAnnotator(browser_context, std::move(receiver));
 +  return;
 +#else
-   screen_ai::ScreenAIServiceRouterFactory::GetForBrowserContext(browser_context)
-       ->BindScreenAIAnnotator(std::move(receiver));
+   // Some profiles have no handler, like the System profile.
+   if (auto* handler = screen_ai::OcrServiceHandlerFactory::GetForBrowserContext(
+           browser_context)) {
+     handler->BindService(std::move(receiver));
+   }
 +#endif
  }
  

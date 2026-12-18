@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Thu, 12 Oct 2017 08:15:17 +0200
-Subject: [PATCH 021/310] Disable NTP remote suggestions by default
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:49:54 +0700
+Subject: [PATCH] Disable NTP remote suggestions by default
 
 License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
 FILE:Disable-NTP-remote-suggestions-by-default.patch

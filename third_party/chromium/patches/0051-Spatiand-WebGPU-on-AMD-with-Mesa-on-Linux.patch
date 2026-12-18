@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Spatiand build <spatiand@localhost>
 Date: Wed, 9 Dec 2026 03:25:49 +0700
-Subject: [PATCH] Spatiand: WebGPU on AMD with Mesa on Linux
+Subject: [PATCH] 159: Spatiand: WebGPU on AMD with Mesa on Linux
 
 Chromium's software rendering list, entry 186 ("Disable webgpu on vk via gl interop",
 crbug 442791440 and 475935650), turns the feature webgpu_on_vk_via_gl_interop off on every Linux
@@ -15,7 +15,7 @@ list is touched.
  1 file changed, 8 insertions(+)
 
 diff --git a/gpu/config/software_rendering_list.json b/gpu/config/software_rendering_list.json
-index 4361199ee1..09cee4d4de 100644
+index f76fc0951f..a88a8f872a 100644
 --- a/gpu/config/software_rendering_list.json
 +++ b/gpu/config/software_rendering_list.json
 @@ -1470,6 +1470,14 @@

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Wed, 27 Jun 2018 11:02:38 +0200
-Subject: [PATCH 015/310] Always use new tab page for default home page
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:49:52 +0700
+Subject: [PATCH] Always use new tab page for default home page
 
 Ignore any partner-provided home page.
 
@@ -14,7 +14,7 @@ FILE:Always-use-new-tab-page-for-default-home-page.patch
  create mode 100755 cromite_flags/chrome/browser/flags/android/chrome_feature_list_cc/always-use-new-tab-page-for-default-home-page.inc
 
 diff --git a/components/search_engines/android/template_url_service_android.cc b/components/search_engines/android/template_url_service_android.cc
-index bb27c75477..06c97bce2b 100644
+index eafe5ed6e7..6a1225503a 100644
 --- a/components/search_engines/android/template_url_service_android.cc
 +++ b/components/search_engines/android/template_url_service_android.cc
 @@ -439,6 +439,7 @@ bool TemplateUrlServiceAndroid::SetPlayAPISearchEngine(

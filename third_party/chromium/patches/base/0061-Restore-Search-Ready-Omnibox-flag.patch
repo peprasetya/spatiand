@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Thu, 10 Oct 2019 23:30:16 +0200
-Subject: [PATCH 061/310] Restore Search Ready Omnibox flag
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:11 +0700
+Subject: [PATCH] Restore Search Ready Omnibox flag
 
 Revert "Cleanup Search Ready Omnibox flag since it has launched"
 This reverts commit ae458edcc8422d0815d0e82261e71fe10d7d6fc2.

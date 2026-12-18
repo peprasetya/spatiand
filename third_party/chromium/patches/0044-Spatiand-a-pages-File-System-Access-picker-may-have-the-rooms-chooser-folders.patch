@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Spatiand build <spatiand@localhost>
 Date: Sat, 5 Dec 2026 04:56:29 +0700
-Subject: [PATCH] Spatiand: a page's File System Access picker may have
+Subject: [PATCH] 159: Spatiand: a page's File System Access picker may have
  the room's chooser's own folders
 
 The room's chooser (ui/shell_dialogs/select_file_dialog_linux_spatiand.cc, patch 0034) gives a picker
@@ -35,7 +35,7 @@ turned on the remote); nothing left running.
  1 file changed, 64 insertions(+)
 
 diff --git a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
-index 1353aecf7e..744e42b6d4 100644
+index 14924458ad..da20fb9944 100644
 --- a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
 +++ b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
 @@ -15,6 +15,7 @@
@@ -46,7 +46,7 @@ index 1353aecf7e..744e42b6d4 100644
  #include "base/feature_list.h"
  #include "base/files/file_path.h"
  #include "base/files/file_util.h"
-@@ -481,6 +482,62 @@ using BlockType = ChromeFileSystemAccessPermissionContext::BlockType;
+@@ -482,6 +483,62 @@ using BlockType = ChromeFileSystemAccessPermissionContext::BlockType;
  // TODO(crbug.com/375490221): Improve the ChromeOS blocklist logic.
  constexpr bool kUseProfilePathForDirHome = BUILDFLAG(IS_CHROMEOS);
  
@@ -109,7 +109,7 @@ index 1353aecf7e..744e42b6d4 100644
  std::unique_ptr<ChromeFileSystemAccessPermissionContext::BlockPathRules>
  GenerateBlockPaths(bool should_normalize_file_path) {
    using BlockPath = ChromeFileSystemAccessPermissionContext::BlockPath;
-@@ -748,6 +805,13 @@ GenerateBlockPaths(bool should_normalize_file_path) {
+@@ -744,6 +801,13 @@ GenerateBlockPaths(bool should_normalize_file_path) {
                                                       blocked_path.block_type);
    }
  

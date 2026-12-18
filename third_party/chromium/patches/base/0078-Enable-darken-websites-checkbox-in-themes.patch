@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Thu, 20 Aug 2020 20:15:34 +0200
-Subject: [PATCH 078/310] Enable darken websites checkbox in themes
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:19 +0700
+Subject: [PATCH] Enable darken websites checkbox in themes
 
 Unexpire #darken-websites-checkbox-in-themes-setting
 
@@ -14,16 +14,16 @@ FILE:Enable-darken-websites-checkbox-in-themes.patch
  create mode 100644 cromite_flags/components/content_settings/core/common/features_cc/Enable-darken-websites-checkbox-in-themes.inc
 
 diff --git a/chrome/browser/flag-metadata.json b/chrome/browser/flag-metadata.json
-index d37b80de56..933e11e706 100644
+index 074cec3b9b..f3df345f9c 100644
 --- a/chrome/browser/flag-metadata.json
 +++ b/chrome/browser/flag-metadata.json
-@@ -2835,9 +2835,9 @@
+@@ -2811,9 +2811,9 @@
      "expiry_milestone": 160
    },
    {
 -    "name": "darken-websites-checkbox-in-themes-setting",
 -    "owners": [ "nemco@google.com", "wenyufu@google.com", "twellington@chromium.org" ],
--    "expiry_milestone": 160
+-    "expiry_milestone": 180
 +    "name": "darken-websites-checkbox-in-themes-setting", // this is always enabled in Bromite
 +    "owners": [ "nemco@google.com", "wenyufu@google.com", "twellington@chromium.org" ], // -
 +    "expiry_milestone": -1

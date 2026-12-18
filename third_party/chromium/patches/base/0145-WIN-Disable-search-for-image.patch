@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Sat, 3 Jun 2023 15:39:31 +0000
-Subject: [PATCH 145/310] WIN Disable search for image
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:54 +0700
+Subject: [PATCH] WIN Disable search for image
 
 FILE:WIN-Disable-search-for-image.patch
 ---
@@ -9,7 +9,7 @@ FILE:WIN-Disable-search-for-image.patch
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/components/renderer_context_menu/context_menu_content_type.cc b/components/renderer_context_menu/context_menu_content_type.cc
-index 6288e51bbc..431ba70aa5 100644
+index 1e9c60460f..ac6387e95e 100644
 --- a/components/renderer_context_menu/context_menu_content_type.cc
 +++ b/components/renderer_context_menu/context_menu_content_type.cc
 @@ -98,7 +98,7 @@ bool ContextMenuContentType::SupportsGroupInternal(int group) {

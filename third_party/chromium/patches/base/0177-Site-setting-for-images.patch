@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Tue, 5 Oct 2021 08:38:52 +0000
-Subject: [PATCH 177/310] Site setting for images
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:08 +0700
+Subject: [PATCH] Site setting for images
 
 Original License: GPL-2.0-or-later - https://spdx.org/licenses/GPL-2.0-or-later.html
 License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
@@ -69,10 +69,10 @@ index 0000000000..fb8d4a9a15
 +    .set_title_ui(IDS_SITE_SETTINGS_TYPE_IMAGES)
 +    .set_mid_sentence_ui(IDS_SITE_SETTINGS_TYPE_IMAGES_MID_SENTENCE);
 diff --git a/components/content_settings/core/browser/content_settings_registry.cc b/components/content_settings/core/browser/content_settings_registry.cc
-index 963958d0df..c765dda946 100644
+index f2bd357b9b..09c3414383 100644
 --- a/components/content_settings/core/browser/content_settings_registry.cc
 +++ b/components/content_settings/core/browser/content_settings_registry.cc
-@@ -106,8 +106,7 @@ void ContentSettingsRegistry::Init() {
+@@ -110,8 +110,7 @@ void ContentSettingsRegistry::Init() {
              kChromeUIUntrustedScheme},
             /*valid_settings=*/{CONTENT_SETTING_ALLOW, CONTENT_SETTING_BLOCK},
             WebsiteSettingsInfo::TOP_ORIGIN_ONLY_SCOPE,
@@ -138,10 +138,10 @@ index 791016c8f5..8b9ec0f94a 100644
    virtual bool AllowRunningInsecureContent(bool enabled_per_settings,
                                             const WebURL&) {
 diff --git a/third_party/blink/renderer/core/frame/local_frame.cc b/third_party/blink/renderer/core/frame/local_frame.cc
-index ae398e0b5a..a4efea981c 100644
+index 6bb49f6626..212715adf0 100644
 --- a/third_party/blink/renderer/core/frame/local_frame.cc
 +++ b/third_party/blink/renderer/core/frame/local_frame.cc
-@@ -4461,19 +4461,6 @@ bool LocalFrame::IsSameOrigin() {
+@@ -4487,19 +4487,6 @@ bool LocalFrame::IsSameOrigin() {
    return security_origin->IsSameOriginWith(top_security_origin);
  }
  
@@ -162,10 +162,10 @@ index ae398e0b5a..a4efea981c 100644
    DCHECK(!IsDetached());
    // If this is called in the middle of detach, GetDocumentLoader() might
 diff --git a/third_party/blink/renderer/core/frame/local_frame.h b/third_party/blink/renderer/core/frame/local_frame.h
-index 4467166cd4..e7cd404b8f 100644
+index a3afe6313f..d39b658ae0 100644
 --- a/third_party/blink/renderer/core/frame/local_frame.h
 +++ b/third_party/blink/renderer/core/frame/local_frame.h
-@@ -979,12 +979,6 @@ class CORE_EXPORT LocalFrame final
+@@ -978,12 +978,6 @@ class CORE_EXPORT LocalFrame final
      return *v8_local_compile_hints_producer_;
    }
  
@@ -179,7 +179,7 @@ index 4467166cd4..e7cd404b8f 100644
    // convenience method that checks both renderer content settings and frame
    // settings.
 diff --git a/third_party/blink/renderer/core/html/image_document.cc b/third_party/blink/renderer/core/html/image_document.cc
-index 3fbb242409..2ce2fe27ca 100644
+index 78232fc547..55fee1fbf1 100644
 --- a/third_party/blink/renderer/core/html/image_document.cc
 +++ b/third_party/blink/renderer/core/html/image_document.cc
 @@ -146,7 +146,14 @@ void ImageDocumentParser::AppendBytes(base::span<const uint8_t> data) {
@@ -199,7 +199,7 @@ index 3fbb242409..2ce2fe27ca 100644
      auto* client = frame->GetContentSettingsClient();
      if (client) {
 diff --git a/third_party/blink/renderer/core/loader/frame_fetch_context.cc b/third_party/blink/renderer/core/loader/frame_fetch_context.cc
-index b41ca8e3e7..f045643d12 100644
+index da37aad995..6c91911c30 100644
 --- a/third_party/blink/renderer/core/loader/frame_fetch_context.cc
 +++ b/third_party/blink/renderer/core/loader/frame_fetch_context.cc
 @@ -311,6 +311,7 @@ ResourceFetcher* FrameFetchContext::CreateFetcherForCommittedDocument(
@@ -246,10 +246,10 @@ index bb985f1519..5de7c0f154 100644
    void CheckGuardrailsPolicyForAssetSize(GuardrailPolicyAssetType asset_type,
                                           size_t bytes,
 diff --git a/third_party/blink/renderer/core/page/page.cc b/third_party/blink/renderer/core/page/page.cc
-index 68b71d7787..51f4d5833f 100644
+index 53183fe05e..371bf22cf0 100644
 --- a/third_party/blink/renderer/core/page/page.cc
 +++ b/third_party/blink/renderer/core/page/page.cc
-@@ -1037,9 +1037,8 @@ void Page::SettingsChanged(ChangeType change_type) {
+@@ -1054,9 +1054,8 @@ void Page::SettingsChanged(ChangeType change_type) {
        for (Frame* frame = MainFrame(); frame;
             frame = frame->Tree().TraverseNext()) {
          if (auto* local_frame = DynamicTo<LocalFrame>(frame)) {
@@ -275,10 +275,10 @@ index 194a1e009b..903b0c8bff 100644
        ResourceType,
        const ResourceRequest&,
 diff --git a/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.cc b/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.cc
-index a4c4382be0..d0d35fd903 100644
+index c7c3ed3ae3..1bece334d4 100644
 --- a/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.cc
 +++ b/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.cc
-@@ -837,6 +837,7 @@ ResourceFetcher::ResourceFetcher(const ResourceFetcherInit& init)
+@@ -906,6 +906,7 @@ ResourceFetcher::ResourceFetcher(const ResourceFetcherInit& init)
        blob_registry_remote_(init.context_lifecycle_notifier),
        context_lifecycle_notifier_(init.context_lifecycle_notifier),
        auto_load_images_(true),
@@ -286,7 +286,7 @@ index a4c4382be0..d0d35fd903 100644
        allow_stale_resources_(false),
        image_fetched_(false) {
    InstanceCounters::IncrementCounter(InstanceCounters::kResourceFetcherCounter);
-@@ -2087,7 +2088,7 @@ bool ResourceFetcher::IsImageResourceDisallowedToBeReused(
+@@ -2156,7 +2157,7 @@ bool ResourceFetcher::IsImageResourceDisallowedToBeReused(
      return false;
    }
  
@@ -295,7 +295,7 @@ index a4c4382be0..d0d35fd903 100644
  }
  
  ResourceFetcher::RevalidationPolicy
-@@ -2340,8 +2341,20 @@ void ResourceFetcher::SetAutoLoadImages(bool enable) {
+@@ -2413,8 +2414,20 @@ void ResourceFetcher::SetAutoLoadImages(bool enable) {
    ReloadImagesIfNotDeferred();
  }
  
@@ -318,7 +318,7 @@ index a4c4382be0..d0d35fd903 100644
  }
  
 diff --git a/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h b/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h
-index f9b8f7f5d1..c6484875d8 100644
+index d39a98d016..262a4895c5 100644
 --- a/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h
 +++ b/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h
 @@ -231,6 +231,7 @@ class PLATFORM_EXPORT ResourceFetcher
@@ -329,8 +329,8 @@ index f9b8f7f5d1..c6484875d8 100644
  
    FetchContext& Context() const;
    void ClearContext();
-@@ -751,6 +752,7 @@ class PLATFORM_EXPORT ResourceFetcher
-   bool is_in_request_resource_ = false;
+@@ -760,6 +761,7 @@ class PLATFORM_EXPORT ResourceFetcher
+   bool is_initiating_request_ = false;
  
    bool auto_load_images_ : 1;
 +  bool images_enabled_ : 1;

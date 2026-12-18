@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Fri, 2 May 2025 14:20:38 +0000
-Subject: [PATCH 242/310] Disable CSSDynamicRangeLimit
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:45 +0700
+Subject: [PATCH] Disable CSSDynamicRangeLimit
 
 Disables the ability for pages to limit the maximum brightness of HDR content
 since use as screen fingerprinting is possible.
@@ -15,10 +15,10 @@ FILE:Disable-CSSDynamicRangeLimit.patch
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 1a0eb9cdf8..adca6e33e4 100644
+index 3fc843d1fc..41c7d5ea18 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -1826,7 +1826,7 @@
+@@ -1942,7 +1942,7 @@
      },
      {
        name: "CSSDynamicRangeLimit",

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Jan Engelhardt <jengelh@inai.de>
-Date: Fri, 13 Feb 2015 01:04:21 +0100
-Subject: [PATCH 058/310] prefs: always prompt for download directory
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:09 +0700
+Subject: [PATCH] prefs: always prompt for download directory
 
 If the user opens a link, one of two things might happen. The URI
 resolves to a "web page" and will be displayed, then everything is
@@ -31,10 +31,10 @@ FILE:prefs-always-prompt-for-download-directory.patch
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/chrome/browser/download/download_prefs.cc b/chrome/browser/download/download_prefs.cc
-index 05a009d7a5..b3f5d273de 100644
+index 757ba9c56a..c5ccde2648 100644
 --- a/chrome/browser/download/download_prefs.cc
 +++ b/chrome/browser/download/download_prefs.cc
-@@ -354,7 +354,7 @@ void DownloadPrefs::RegisterProfilePrefs(
+@@ -376,7 +376,7 @@ void DownloadPrefs::RegisterProfilePrefs(
      user_prefs::PrefRegistrySyncable* registry) {
    registry->RegisterBooleanPref(
        prefs::kPromptForDownload,

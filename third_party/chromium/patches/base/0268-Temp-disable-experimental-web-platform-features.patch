@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Mon, 2 Sep 2024 07:05:25 +0000
-Subject: [PATCH 268/310] Temp disable experimental-web-platform-features
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:56 +0700
+Subject: [PATCH] Temp disable experimental-web-platform-features
 
 FILE:Temp-disable-experimental-web-platform-features.patch
 ---
@@ -9,10 +9,10 @@ FILE:Temp-disable-experimental-web-platform-features.patch
  1 file changed, 4 insertions(+), 4 deletions(-)
 
 diff --git a/chrome/browser/about_flags.cc b/chrome/browser/about_flags.cc
-index 4b88d35156..36d0e3a850 100644
+index 04abe90a9e..db1d6cd8be 100644
 --- a/chrome/browser/about_flags.cc
 +++ b/chrome/browser/about_flags.cc
-@@ -5607,10 +5607,10 @@ const FeatureEntry kFeatureEntries[] = {
+@@ -5379,10 +5379,10 @@ const FeatureEntry kFeatureEntries[] = {
       flag_descriptions::kVariableSystemFontSupportOnWindowsDescription, kOsWin,
       FEATURE_VALUE_TYPE(blink::features::kVariableSystemFontSupportOnWindows)},
  #endif  // BUILDFLAG(IS_WIN)

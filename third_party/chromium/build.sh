@@ -21,7 +21,7 @@
 set -e
 
 # Every pinned version, in one place.
-CHROMIUM_VERSION=159.0.8154.58   # stable on Linux, 2026-12-08; Termux's patches (android-libc/termux) are made for 158 and apply to 159
+CHROMIUM_VERSION=160.0.8195.60   # stable on Android 2026-12-17 (Mac .45, Linux still 159 that day; the owner: "rebase it the new chromium too"); Termux's patches (android-libc/termux) made for 158 apply to 160 with 7001 moved
 DEPOT_TOOLS_COMMIT=7083aadfb
 
 work=$(cd "${1:?work folder}" && pwd); step=${2:-all}
@@ -225,6 +225,9 @@ ARGS=$(sed -e 's/^  target_cpu = "x64"/  target_cpu = "arm64"/' \
            -e 's/^enable_av1_decoder=true/enable_av1_decoder=false/' \
            /cr/args.gn)
 CLANG=/cr/chromium/src/third_party/llvm-build/Release+Asserts
+# The Clang runtimes for Android ship apart since 160, fetched only for a target_os android checkout.
+ls $CLANG/lib/clang/*/lib/linux/libclang_rt.builtins-aarch64-android.a >/dev/null 2>&1 ||
+    python3 -c 'import sys; sys.path.insert(0, "tools/clang/scripts"); import update; update.DownloadAndUnpackClangAndroidRuntime(update.LLVM_BUILD_DIR)'
 mkdir -p out/android
 cat > out/android/args.gn <<GN
 target_os = "linux"

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Tue, 14 May 2024 15:33:59 +0000
-Subject: [PATCH 222/310] Keep ComputePressure disabled
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:36 +0700
+Subject: [PATCH] Keep ComputePressure disabled
 
 License: GPL-2.0-or-later - https://spdx.org/licenses/GPL-2.0-or-later.html
 FILE:Keep-ComputePressure-disabled.patch
@@ -10,10 +10,10 @@ FILE:Keep-ComputePressure-disabled.patch
  1 file changed, 3 insertions(+), 5 deletions(-)
 
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 8d7bb96738..314bb2e516 100644
+index 5b2b863bd8..6dca248533 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -1482,11 +1482,9 @@
+@@ -1584,11 +1584,9 @@
        status: "experimental",
      },
      {

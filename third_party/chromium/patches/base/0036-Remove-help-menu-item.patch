@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Wed, 27 Jun 2018 01:32:28 +0200
-Subject: [PATCH 036/310] Remove help menu item
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:00 +0700
+Subject: [PATCH] Remove help menu item
 
 License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
 FILE:Remove-help-menu-item.patch
@@ -10,10 +10,10 @@ FILE:Remove-help-menu-item.patch
  1 file changed, 9 insertions(+)
 
 diff --git a/chrome/browser/ui/chrome_pages.cc b/chrome/browser/ui/chrome_pages.cc
-index ce0f03d8c6..1cd0b7acb3 100644
+index 7826c64b13..aba90e4781 100644
 --- a/chrome/browser/ui/chrome_pages.cc
 +++ b/chrome/browser/ui/chrome_pages.cc
-@@ -144,6 +144,15 @@ void LaunchReleaseNotesImpl(Profile* profile, apps::LaunchSource source) {
+@@ -148,6 +148,15 @@ void LaunchReleaseNotesImpl(Profile* profile, apps::LaunchSource source) {
  void ShowHelpImpl(BrowserWindowInterface* browser,
                    Profile* profile,
                    HelpSource source) {

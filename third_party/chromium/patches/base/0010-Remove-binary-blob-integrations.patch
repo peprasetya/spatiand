@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Mon, 5 Apr 2021 21:37:12 +0200
-Subject: [PATCH 010/310] Remove binary blob integrations
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:49:50 +0700
+Subject: [PATCH] Remove binary blob integrations
 
 Remove dependency on com.google.android.gms.auth
 kill GCM
@@ -29,7 +29,7 @@ FILE:Remove-binary-blob-integrations.patch
  .../push_messaging/push_messaging_service_factory.cc   |  3 +--
  .../notification_telemetry_service.cc                  |  1 +
  chrome/browser/ui/webui/chrome_web_ui_configs.cc       |  1 -
- chrome/browser/webid/BUILD.gn                          |  3 ---
+ chrome/browser/webid/BUILD.gn                          |  4 ----
  components/gcm_driver/gcm_client_impl.cc               |  3 +++
  .../browser/push_messaging/push_messaging_manager.cc   |  2 +-
  content/test/BUILD.gn                                  |  4 ----
@@ -38,7 +38,7 @@ FILE:Remove-binary-blob-integrations.patch
  services/device/geolocation/BUILD.gn                   |  4 ----
  services/shape_detection/BUILD.gn                      |  2 --
  third_party/cardboard/BUILD.gn                         |  4 ----
- 12 files changed, 6 insertions(+), 34 deletions(-)
+ 12 files changed, 6 insertions(+), 35 deletions(-)
 
 diff --git a/chrome/browser/push_messaging/push_messaging_service_factory.cc b/chrome/browser/push_messaging/push_messaging_service_factory.cc
 index 337a07eb34..31be99dc96 100644
@@ -67,10 +67,10 @@ index 2afdfdb52d..5086b7e38d 100644
        &NotificationTelemetryService::OnNewNotificationServiceWorkerSubscription,
        base::Unretained(this)));
 diff --git a/chrome/browser/ui/webui/chrome_web_ui_configs.cc b/chrome/browser/ui/webui/chrome_web_ui_configs.cc
-index 4503ab6e34..8c1be60177 100644
+index 85d248f624..b354608d84 100644
 --- a/chrome/browser/ui/webui/chrome_web_ui_configs.cc
 +++ b/chrome/browser/ui/webui/chrome_web_ui_configs.cc
-@@ -297,7 +297,6 @@ void RegisterChromeWebUIConfigs() {
+@@ -292,7 +292,6 @@ void RegisterChromeWebUIConfigs() {
    map.AddWebUIConfig(std::make_unique<FlagsUIConfig>());
    map.AddWebUIConfig(std::make_unique<glic::GlicExperimentalOptInUIConfig>());
    map.AddWebUIConfig(std::make_unique<glic::GlicUIConfig>());
@@ -79,10 +79,10 @@ index 4503ab6e34..8c1be60177 100644
        std::make_unique<
            history_clusters_internals::HistoryClustersInternalsUIConfig>());
 diff --git a/chrome/browser/webid/BUILD.gn b/chrome/browser/webid/BUILD.gn
-index 13c5d45bc5..645dde955a 100644
+index 8b53d67612..d60dde7d8e 100644
 --- a/chrome/browser/webid/BUILD.gn
 +++ b/chrome/browser/webid/BUILD.gn
-@@ -19,8 +19,6 @@ if (is_android) {
+@@ -20,8 +20,6 @@ if (is_android) {
        "android/java/src/org/chromium/chrome/browser/webid/VerifiedOriginResolver.java",
      ]
      deps = [
@@ -91,19 +91,20 @@ index 13c5d45bc5..645dde955a 100644
        "//base:base_java",
        "//chrome/browser/android/browserservices/verification:java",
        "//components/content_relationship_verification/android:java",
-@@ -56,7 +54,6 @@ if (is_android) {
+@@ -58,8 +56,6 @@ if (is_android) {
  
      deps = [
        ":java",
 -      "$google_play_services_package:google_play_services_identity_credentials_java",
+-      "$google_play_services_package:google_play_services_tasks_java",
        "//base:base_junit_test_support",
        "//base:promise_java",
        "//content/public/android:content_java",
 diff --git a/components/gcm_driver/gcm_client_impl.cc b/components/gcm_driver/gcm_client_impl.cc
-index 22e45ac293..a6e53f32fa 100644
+index 9c51caf620..5f861f2a3e 100644
 --- a/components/gcm_driver/gcm_client_impl.cc
 +++ b/components/gcm_driver/gcm_client_impl.cc
-@@ -335,6 +335,7 @@ void GCMClientImpl::StartGCM() {
+@@ -268,6 +268,7 @@ void GCMClientImpl::StartGCM() {
  
  void GCMClientImpl::InitializeMCSClient() {
    DCHECK(network_connection_tracker_);
@@ -111,7 +112,7 @@ index 22e45ac293..a6e53f32fa 100644
    std::vector<GURL> endpoints;
    endpoints.push_back(gservices_settings_.GetMCSMainEndpoint());
    GURL fallback_endpoint = gservices_settings_.GetMCSFallbackEndpoint();
-@@ -448,6 +449,7 @@ void GCMClientImpl::GetInstanceIDData(const std::string& app_id,
+@@ -396,6 +397,7 @@ void GCMClientImpl::WaitForInitialConnectionReady(base::OnceClosure callback) {
  
  void GCMClientImpl::StartCheckin() {
    DCHECK(io_task_runner_->RunsTasksInCurrentSequence());
@@ -119,7 +120,7 @@ index 22e45ac293..a6e53f32fa 100644
  
    // Make sure no checkin is in progress.
    if (checkin_request_) {
-@@ -523,6 +525,7 @@ void GCMClientImpl::SetGServicesSettingsCallback(bool success) {
+@@ -473,6 +475,7 @@ void GCMClientImpl::SetGServicesSettingsCallback(bool success) {
  
  void GCMClientImpl::SchedulePeriodicCheckin() {
    DCHECK(io_task_runner_->RunsTasksInCurrentSequence());
@@ -128,10 +129,10 @@ index 22e45ac293..a6e53f32fa 100644
    // Make sure no checkin is in progress.
    if (checkin_request_.get()) {
 diff --git a/content/browser/push_messaging/push_messaging_manager.cc b/content/browser/push_messaging/push_messaging_manager.cc
-index 342ba19bf7..689dd8d19b 100644
+index cd247bffcd..392eb396d1 100644
 --- a/content/browser/push_messaging/push_messaging_manager.cc
 +++ b/content/browser/push_messaging/push_messaging_manager.cc
-@@ -847,7 +847,7 @@ void PushMessagingManager::GetSubscriptionInfo(
+@@ -850,7 +850,7 @@ void PushMessagingManager::GetSubscriptionInfo(
  }
  
  PushMessagingService* PushMessagingManager::GetService() {
@@ -141,10 +142,10 @@ index 342ba19bf7..689dd8d19b 100644
  
  }  // namespace content
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index c26af3af07..e2389de02a 100644
+index 0f8cb79068..caeeb755b0 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3931,10 +3931,6 @@ if (is_android) {
+@@ -3969,10 +3969,6 @@ if (is_android) {
      testonly = true
      sources = content_java_sources_needing_jni
      deps = [
@@ -156,10 +157,10 @@ index c26af3af07..e2389de02a 100644
        "//content/public/android:content_java",
        "//third_party/jni_zero:jni_zero_java",
 diff --git a/device/BUILD.gn b/device/BUILD.gn
-index 741410776e..a005f4d72b 100644
+index 94bfca1967..c44f52a4dd 100644
 --- a/device/BUILD.gn
 +++ b/device/BUILD.gn
-@@ -524,9 +524,6 @@ if (is_android) {
+@@ -525,9 +525,6 @@ if (is_android) {
        "vr/public/junit/src/org/chromium/device/vr/XrFeatureStatusTest.java",
      ]
      deps = [
@@ -170,10 +171,10 @@ index 741410776e..a005f4d72b 100644
        "//base:base_java_test_support",
        "//base:base_junit_test_support",
 diff --git a/services/BUILD.gn b/services/BUILD.gn
-index a0eaa7d938..98c514ec57 100644
+index 6e021f6b4b..f2641202b9 100644
 --- a/services/BUILD.gn
 +++ b/services/BUILD.gn
-@@ -203,12 +203,6 @@ if (is_android) {
+@@ -208,12 +208,6 @@ if (is_android) {
        "shape_detection/android/junit/src/org/chromium/shape_detection/BitmapUtilsTest.java",
      ]
      deps = [
@@ -186,7 +187,7 @@ index a0eaa7d938..98c514ec57 100644
        "//base:base_java",
        "//base:base_java_test_support",
        "//base:base_junit_test_support",
-@@ -251,10 +245,6 @@ if (is_android) {
+@@ -258,10 +252,6 @@ if (is_android) {
        "shape_detection/android/javatests/src/org/chromium/shape_detection/TextDetectionImplTest.java",
      ]
      deps = [
@@ -198,13 +199,13 @@ index a0eaa7d938..98c514ec57 100644
        "//base:base_java_test_support",
        "//mojo/public/java:base_java",
 diff --git a/services/device/geolocation/BUILD.gn b/services/device/geolocation/BUILD.gn
-index 38fefe24f7..228ea8c1f5 100644
+index c1b4d8c085..27761511ce 100644
 --- a/services/device/geolocation/BUILD.gn
 +++ b/services/device/geolocation/BUILD.gn
-@@ -161,10 +161,6 @@ if (is_android) {
+@@ -160,10 +160,6 @@ if (is_android) {
+     ]
  
      deps = [
-       ":geolocation_jni_headers",
 -      "$google_play_services_package:google_play_services_base_java",
 -      "$google_play_services_package:google_play_services_basement_java",
 -      "$google_play_services_package:google_play_services_location_java",

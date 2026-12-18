@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Sun, 15 Oct 2017 21:45:46 +0200
-Subject: [PATCH 022/310] Disable references to fonts.googleapis.com
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:49:54 +0700
+Subject: [PATCH] Disable references to fonts.googleapis.com
 
 License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
 FILE:Disable-references-to-fonts.googleapis.com.patch
@@ -14,10 +14,10 @@ FILE:Disable-references-to-fonts.googleapis.com.patch
  5 files changed, 4 insertions(+), 11 deletions(-)
 
 diff --git a/chrome/browser/resources/side_panel/read_anything/app/read_anything_toolbar.ts b/chrome/browser/resources/side_panel/read_anything/app/read_anything_toolbar.ts
-index 3abf47b38a..2ba9461887 100644
+index 6fcc1f23ed..22e218c789 100644
 --- a/chrome/browser/resources/side_panel/read_anything/app/read_anything_toolbar.ts
 +++ b/chrome/browser/resources/side_panel/read_anything/app/read_anything_toolbar.ts
-@@ -295,9 +295,7 @@ export class ReadAnythingToolbarElement extends ReadAnythingToolbarElementBase {
+@@ -293,9 +293,7 @@ export class ReadAnythingToolbarElement extends ReadAnythingToolbarElementBase {
      const link = document.createElement('link');
      link.rel = 'preload';
      link.as = 'style';
@@ -29,7 +29,7 @@ index 3abf47b38a..2ba9461887 100644
      link.addEventListener('load', () => {
        link.media = 'all';
 diff --git a/components/web_distiller/content/browser/web_distiller_viewer_source.cc b/components/web_distiller/content/browser/web_distiller_viewer_source.cc
-index 827d98a215..fc888d6c6c 100644
+index 6315825fdb..7992fbc910 100644
 --- a/components/web_distiller/content/browser/web_distiller_viewer_source.cc
 +++ b/components/web_distiller/content/browser/web_distiller_viewer_source.cc
 @@ -329,7 +329,7 @@ std::string WebDistillerViewerSource::GetContentSecurityPolicy(

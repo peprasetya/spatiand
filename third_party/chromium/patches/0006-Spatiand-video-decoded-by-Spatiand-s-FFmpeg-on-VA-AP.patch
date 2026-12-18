@@ -1,8 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Spatiand-build <claude@prasetya.id>
-Date: Fri, 30 Oct 2026 11:08:48 +0700
-Subject: [PATCH 286/310] Spatiand: video decoded by Spatiand's FFmpeg on
- VA-API
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:52:03 +0700
+Subject: [PATCH] Spatiand: video decoded by Spatiand's FFmpeg on VA-API
 
 SpatiandVideoDecoder takes VaapiVideoDecoder's place in the GPU process: the pipeline's frame
 pool allocates its buffers as VA surfaces through VaapiWrapper, FFmpeg decodes each picture into
@@ -19,7 +18,7 @@ nothing copied. H.264, HEVC (8 and 10 bit), VP8, VP9 and AV1, as far as the GPU 
  create mode 100644 media/gpu/vaapi/spatiand_video_decoder.h
 
 diff --git a/media/gpu/chromeos/video_decoder_pipeline.cc b/media/gpu/chromeos/video_decoder_pipeline.cc
-index 7452bce1c4..a4d9f08445 100644
+index ca0bc8a059..a481d677f2 100644
 --- a/media/gpu/chromeos/video_decoder_pipeline.cc
 +++ b/media/gpu/chromeos/video_decoder_pipeline.cc
 @@ -38,6 +38,7 @@
@@ -805,10 +804,10 @@ index 0000000000..c2308da2f2
 +
 +#endif  // MEDIA_GPU_VAAPI_SPATIAND_VIDEO_DECODER_H_
 diff --git a/media/gpu/vaapi/vaapi_wrapper.h b/media/gpu/vaapi/vaapi_wrapper.h
-index 93f4eee19d..c5eb7e2808 100644
+index 653a20e7bf..c01441ec0b 100644
 --- a/media/gpu/vaapi/vaapi_wrapper.h
 +++ b/media/gpu/vaapi/vaapi_wrapper.h
-@@ -476,6 +476,10 @@ class MEDIA_GPU_EXPORT VaapiWrapper
+@@ -477,6 +477,10 @@ class MEDIA_GPU_EXPORT VaapiWrapper
    // between contexts.
    [[nodiscard]] bool SyncSurface(VASurfaceID va_surface_id);
  

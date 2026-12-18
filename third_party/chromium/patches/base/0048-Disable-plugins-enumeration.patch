@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Thu, 22 Mar 2018 22:38:00 +0100
-Subject: [PATCH 048/310] Disable plugins enumeration
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:05 +0700
+Subject: [PATCH] Disable plugins enumeration
 
 License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
 FILE:Disable-plugins-enumeration.patch
@@ -10,10 +10,10 @@ FILE:Disable-plugins-enumeration.patch
  1 file changed, 1 insertion(+), 4 deletions(-)
 
 diff --git a/third_party/blink/renderer/core/frame/local_frame.cc b/third_party/blink/renderer/core/frame/local_frame.cc
-index 64d0e9b015..bb610e56e5 100644
+index 4238b369e2..1077f26659 100644
 --- a/third_party/blink/renderer/core/frame/local_frame.cc
 +++ b/third_party/blink/renderer/core/frame/local_frame.cc
-@@ -2472,10 +2472,7 @@ WebAutofillClient* LocalFrame::GetAutofillClient() {
+@@ -2492,10 +2492,7 @@ WebAutofillClient* LocalFrame::GetAutofillClient() {
  }
  
  PluginData* LocalFrame::GetPluginData() const {

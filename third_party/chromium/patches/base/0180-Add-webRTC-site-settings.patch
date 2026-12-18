@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Fri, 6 May 2022 14:27:17 +0000
-Subject: [PATCH 180/310] Add webRTC site settings
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:10 +0700
+Subject: [PATCH] Add webRTC site settings
 
 Requires patch: Content-settings-infrastructure.patch
 
@@ -91,7 +91,7 @@ index 0000000000..9af8b04d79
 @@ -0,0 +1 @@
 +  WEBRTC,
 diff --git a/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc b/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
-index d99253b294..f1b045569b 100644
+index e6cbaafb0c..698adc012a 100644
 --- a/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
 +++ b/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
 @@ -59,6 +59,7 @@
@@ -102,7 +102,7 @@ index d99253b294..f1b045569b 100644
  #include "third_party/blink/public/web/modules/mediastream/media_stream_video_source.h"
  #include "third_party/blink/public/web/web_document.h"
  #include "third_party/blink/public/web/web_local_frame.h"
-@@ -1088,6 +1089,11 @@ PeerConnectionDependencyFactory::CreatePortAllocator(
+@@ -1087,6 +1088,11 @@ PeerConnectionDependencyFactory::CreatePortAllocator(
        // |request_multiple_routes|. Whether local IP addresses could be
        // collected depends on if mic/camera permission is granted for this
        // origin.
@@ -115,10 +115,10 @@ index d99253b294..f1b045569b 100644
          // TODO(guoweis): specify the flag of disabling local candidate
          // collection when webrtc is updated.
 diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_rtp_receiver.cc b/third_party/blink/renderer/modules/peerconnection/rtc_rtp_receiver.cc
-index 48b5aca781..49e1c76430 100644
+index a6b106cec6..e5ba1efc12 100644
 --- a/third_party/blink/renderer/modules/peerconnection/rtc_rtp_receiver.cc
 +++ b/third_party/blink/renderer/modules/peerconnection/rtc_rtp_receiver.cc
-@@ -25,6 +25,9 @@
+@@ -22,6 +22,9 @@
  #include "base/threading/thread_checker.h"
  #include "third_party/blink/public/platform/modules/webrtc/webrtc_logging.h"
  #include "third_party/blink/renderer/bindings/core/v8/script_promise.h"
@@ -128,7 +128,7 @@ index 48b5aca781..49e1c76430 100644
  #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
  #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_insertable_streams.h"
  #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_rtcp_parameters.h"
-@@ -308,6 +311,14 @@ RTCRtpCapabilities* RTCRtpReceiver::getCapabilities(ScriptState* state,
+@@ -305,6 +308,14 @@ RTCRtpCapabilities* RTCRtpReceiver::getCapabilities(ScriptState* state,
    if (kind != "audio" && kind != "video")
      return nullptr;
  
@@ -144,10 +144,10 @@ index 48b5aca781..49e1c76430 100644
    capabilities->setCodecs(HeapVector<Member<RTCRtpCodecCapability>>());
    capabilities->setHeaderExtensions(
 diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_rtp_sender.cc b/third_party/blink/renderer/modules/peerconnection/rtc_rtp_sender.cc
-index 461d678b21..b85693eead 100644
+index d9fd76e1d8..52667daa2f 100644
 --- a/third_party/blink/renderer/modules/peerconnection/rtc_rtp_sender.cc
 +++ b/third_party/blink/renderer/modules/peerconnection/rtc_rtp_sender.cc
-@@ -32,6 +32,9 @@
+@@ -29,6 +29,9 @@
  #include "third_party/blink/public/platform/task_type.h"
  #include "third_party/blink/renderer/bindings/core/v8/idl_types.h"
  #include "third_party/blink/renderer/bindings/core/v8/script_promise.h"
@@ -157,7 +157,7 @@ index 461d678b21..b85693eead 100644
  #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
  #include "third_party/blink/renderer/bindings/core/v8/script_value.h"
  #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_degradation_preference.h"
-@@ -1077,6 +1080,14 @@ RTCRtpCapabilities* RTCRtpSender::getCapabilities(ScriptState* state,
+@@ -1128,6 +1131,14 @@ RTCRtpCapabilities* RTCRtpSender::getCapabilities(ScriptState* state,
    if (kind != "audio" && kind != "video")
      return nullptr;
  

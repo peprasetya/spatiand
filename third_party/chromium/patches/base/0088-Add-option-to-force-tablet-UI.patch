@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Sun, 5 May 2024 09:34:39 +0000
-Subject: [PATCH 088/310] Add option to force tablet UI
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:23 +0700
+Subject: [PATCH] Add option to force tablet UI
 
 License: GPL-2.0-or-later - https://spdx.org/licenses/GPL-2.0-or-later.html
 FILE:Add-option-to-force-tablet-UI.patch
@@ -10,7 +10,7 @@ FILE:Add-option-to-force-tablet-UI.patch
  1 file changed, 1 insertion(+)
 
 diff --git a/chrome/browser/preferences/BUILD.gn b/chrome/browser/preferences/BUILD.gn
-index 5e4abb19e0..94a47597a5 100644
+index 2b062d8e2c..e6ce78abde 100644
 --- a/chrome/browser/preferences/BUILD.gn
 +++ b/chrome/browser/preferences/BUILD.gn
 @@ -25,6 +25,7 @@ android_library("java") {

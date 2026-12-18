@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Tue, 18 Jun 2024 15:31:12 +0000
-Subject: [PATCH 231/310] Ask to restart on connection change
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:41 +0700
+Subject: [PATCH] Ask to restart on connection change
 
 Experimental use of the OfflineDetector to identify network change, disabled by default.
 If it is active, when the network change is detected by the android API,
@@ -38,10 +38,10 @@ FILE:Ask-for-restart-on-connection-change.patch
  create mode 100644 cromite_flags/chrome/browser/flags/android/chrome_feature_list_h/Ask-for-restart-on-connection-change.inc
 
 diff --git a/content/browser/web_contents/web_contents_android.cc b/content/browser/web_contents/web_contents_android.cc
-index 63c6cf4683..099694056c 100644
+index fe1ccbae0e..7b4fd9fe35 100644
 --- a/content/browser/web_contents/web_contents_android.cc
 +++ b/content/browser/web_contents/web_contents_android.cc
-@@ -880,6 +880,22 @@ void WebContentsAndroid::SetFocus(JNIEnv* env, bool focused) {
+@@ -878,6 +878,22 @@ void WebContentsAndroid::SetFocus(JNIEnv* env, bool focused) {
    view->SetFocus(focused);
  }
  
@@ -77,10 +77,10 @@ index 1dbbfc2abf..56cf8ffe8d 100644
  
    void SetDisplayCutoutSafeArea(JNIEnv* env,
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index e7f6c1b13d..bac6c641d2 100644
+index d1616856b0..ffdb09db87 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -4471,8 +4471,10 @@ void WebContentsImpl::Stop() {
+@@ -4520,8 +4520,10 @@ void WebContentsImpl::Stop() {
  void WebContentsImpl::SetPageFrozen(bool frozen) {
    TRACE_EVENT1("content", "WebContentsImpl::SetPageFrozen", "frozen", frozen);
  
@@ -127,10 +127,10 @@ index 0000000000..1a81cdb23b
 @@ -0,0 +1 @@
 +BASE_DECLARE_FEATURE(kAskForRestartOnConnectionChange);
 diff --git a/third_party/blink/renderer/core/dom/document.cc b/third_party/blink/renderer/core/dom/document.cc
-index b534d7dcb3..cfff634b1f 100644
+index 008ad1956a..c7fbef7685 100644
 --- a/third_party/blink/renderer/core/dom/document.cc
 +++ b/third_party/blink/renderer/core/dom/document.cc
-@@ -4777,6 +4777,7 @@ void Document::DispatchUnloadEvents(
+@@ -4807,6 +4807,7 @@ void Document::DispatchUnloadEvents(
  }
  
  void Document::DispatchFreezeEvent() {
@@ -139,10 +139,10 @@ index b534d7dcb3..cfff634b1f 100644
    DispatchEvent(*Event::Create(event_type_names::kFreeze));
    SetFreezingInProgress(false);
 diff --git a/third_party/blink/renderer/core/frame/local_frame.cc b/third_party/blink/renderer/core/frame/local_frame.cc
-index f9cf039508..3634cae0ea 100644
+index 9e91d28f59..39aafc9da0 100644
 --- a/third_party/blink/renderer/core/frame/local_frame.cc
 +++ b/third_party/blink/renderer/core/frame/local_frame.cc
-@@ -3504,6 +3504,7 @@ void LocalFrame::DidFreeze() {
+@@ -3525,6 +3525,7 @@ void LocalFrame::DidFreeze() {
    LoaderFreezeMode freeze_mode = GetLoaderFreezeMode();
    GetDocument()->Fetcher()->SetDefersLoading(freeze_mode);
    Loader().SetDefersLoading(freeze_mode);
@@ -150,7 +150,7 @@ index f9cf039508..3634cae0ea 100644
  }
  
  void LocalFrame::DidResume() {
-@@ -3518,6 +3519,7 @@ void LocalFrame::DidResume() {
+@@ -3539,6 +3540,7 @@ void LocalFrame::DidResume() {
    GetDocument()->Fetcher()->SetDefersLoading(LoaderFreezeMode::kNone);
    Loader().SetDefersLoading(LoaderFreezeMode::kNone);
  
@@ -159,7 +159,7 @@ index f9cf039508..3634cae0ea 100644
    // event.
    DCHECK_NE(DomWindow()->ContextPauseState(),
 diff --git a/third_party/blink/renderer/platform/scheduler/main_thread/frame_scheduler_impl.cc b/third_party/blink/renderer/platform/scheduler/main_thread/frame_scheduler_impl.cc
-index 78949df26d..1832a71658 100644
+index ad966e8f37..3a8e8e7e89 100644
 --- a/third_party/blink/renderer/platform/scheduler/main_thread/frame_scheduler_impl.cc
 +++ b/third_party/blink/renderer/platform/scheduler/main_thread/frame_scheduler_impl.cc
 @@ -1021,7 +1021,9 @@ SchedulingLifecycleState FrameSchedulerImpl::CalculateLifecycleState(
@@ -173,7 +173,7 @@ index 78949df26d..1832a71658 100644
    }
    if (subresource_loading_paused_ && type == ObserverType::kLoader)
 diff --git a/third_party/blink/renderer/platform/scheduler/main_thread/page_scheduler_impl.cc b/third_party/blink/renderer/platform/scheduler/main_thread/page_scheduler_impl.cc
-index c263cf2dc7..9aa9bab00c 100644
+index 2c6bb577d5..23fe01b22a 100644
 --- a/third_party/blink/renderer/platform/scheduler/main_thread/page_scheduler_impl.cc
 +++ b/third_party/blink/renderer/platform/scheduler/main_thread/page_scheduler_impl.cc
 @@ -219,10 +219,12 @@ void PageSchedulerImpl::SetPageFrozen(bool frozen) {
@@ -189,7 +189,7 @@ index c263cf2dc7..9aa9bab00c 100644
    PolicyUpdater policy_updater;
    SetPageFrozenImpl(frozen, policy_updater);
  }
-@@ -793,7 +795,12 @@ bool PageSchedulerImpl::IsBackgrounded() const {
+@@ -790,7 +792,12 @@ bool PageSchedulerImpl::IsBackgrounded() const {
    // expire immediately when a page is backgrounded, which is undesirable in
    // headless mode. To prevent that, a page is never considerer backgrounded
    // when virtual time is enabled.

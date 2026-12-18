@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Tue, 30 May 2023 15:13:31 +0000
-Subject: [PATCH 116/310] Restore LastTabStandingTracker
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:37 +0700
+Subject: [PATCH] Restore LastTabStandingTracker
 
 License: GPL-2.0-or-later - https://spdx.org/licenses/GPL-2.0-or-later.html
 FILE:Restore-LastTabStandingTracker.patch
@@ -27,10 +27,10 @@ FILE:Restore-LastTabStandingTracker.patch
  create mode 100644 chrome/browser/permissions/last_tab_standing_tracker_tab_helper.h
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 5ce70fb2bc..19df41b799 100644
+index 7a22b1c167..5ab3f46b00 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1033,6 +1033,13 @@ source_set("core") {
+@@ -1035,6 +1035,13 @@ source_set("core") {
      "unexpire_flags.cc",
      "unexpire_flags.h",
      "universal_web_contents_observers.cc",
@@ -389,7 +389,7 @@ index 0000000000..e282172d0d
 +
 +#endif  // CHROME_BROWSER_PERMISSIONS_LAST_TAB_STANDING_TRACKER_TAB_HELPER_H_
 diff --git a/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc b/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc
-index 1023ec042e..21011c2114 100644
+index 30444bf0ce..f644b98939 100644
 --- a/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc
 +++ b/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc
 @@ -176,6 +176,7 @@
@@ -400,7 +400,7 @@ index 1023ec042e..21011c2114 100644
  #include "chrome/browser/permissions/notifications_engagement_service_factory.h"
  #include "chrome/browser/permissions/one_time_permissions_tracker_factory.h"
  #include "chrome/browser/permissions/origin_keyed_permission_action_service_factory.h"
-@@ -1228,6 +1229,7 @@ void ChromeBrowserMainExtraPartsProfiles::
+@@ -1248,6 +1249,7 @@ void ChromeBrowserMainExtraPartsProfiles::
  #if BUILDFLAG(ENABLE_ON_DEVICE_TRANSLATION)
    on_device_translation::ServiceControllerManagerFactory::GetInstance();
  #endif
@@ -409,18 +409,18 @@ index 1023ec042e..21011c2114 100644
  #if BUILDFLAG(ENABLE_WEBUI_NTP)
    OneGoogleBarServiceFactory::GetInstance();
 diff --git a/chrome/browser/ui/tabs/tab_features.cc b/chrome/browser/ui/tabs/tab_features.cc
-index 5b566f28e6..6bc254bb30 100644
+index f60d36bdab..04e0339017 100644
 --- a/chrome/browser/ui/tabs/tab_features.cc
 +++ b/chrome/browser/ui/tabs/tab_features.cc
-@@ -81,6 +81,7 @@
+@@ -80,6 +80,7 @@
+ #include "chrome/browser/page_info/page_info_features.h"
  #include "chrome/browser/page_load_metrics/page_load_metrics_initialize.h"
  #include "chrome/browser/password_manager/chrome_password_manager_client.h"
- #include "chrome/browser/payments/web_payments_observer.h"
 +#include "chrome/browser/permissions/last_tab_standing_tracker_tab_helper.h"
  #include "chrome/browser/permissions/one_time_permissions_tracker_helper.h"
  #include "chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.h"
  #include "chrome/browser/predictors/loading_predictor_factory.h"
-@@ -444,6 +445,7 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
+@@ -446,6 +447,7 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
    autofill::AutofillClientProvider& autofill_client_provider =
        autofill::AutofillClientProviderFactory::GetForProfile(profile);
    autofill_client_provider.CreateClientForWebContents(tab.GetContents());
@@ -428,7 +428,7 @@ index 5b566f28e6..6bc254bb30 100644
    ChromePasswordManagerClient::CreateForWebContents(tab.GetContents());
  
    CreateSubresourceFilterWebContentsHelper(tab.GetContents());
-@@ -1529,6 +1531,7 @@ void TabFeatures::WillDiscardContents(tabs::TabInterface* tab,
+@@ -1541,6 +1543,7 @@ void TabFeatures::WillDiscardContents(tabs::TabInterface* tab,
    autofill::AutofillClientProvider& autofill_client_provider =
        autofill::AutofillClientProviderFactory::GetForProfile(profile);
    autofill_client_provider.CreateClientForWebContents(new_contents);

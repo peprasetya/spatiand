@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Mon, 19 Jan 2026 12:01:31 +0000
-Subject: [PATCH 258/310] Keep disabled CpuPerformance
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:53 +0700
+Subject: [PATCH] Keep disabled CpuPerformance
 
 Keep disabled CpuPerformance due to potential privacy issues
 see https://github.com/explainers-by-googlers/cpu-performance?tab=readme-ov-file#accessibility-privacy-and-security-considerations
@@ -13,10 +13,10 @@ FILE:Keep-disabled-CpuPerformance.patch
  1 file changed, 12 insertions(+), 9 deletions(-)
 
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 4ae50059b3..d5f2c756b9 100644
+index e132990eb0..ce52bbc5eb 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -472,11 +472,13 @@
+@@ -511,11 +511,13 @@
      },
      {
        name: "AIPromptAPI",
@@ -32,7 +32,7 @@ index 4ae50059b3..d5f2c756b9 100644
          "ChromeOS": "stable",
          "default": "",
        },
-@@ -501,8 +503,6 @@
+@@ -540,8 +542,6 @@
        name: "AIPromptAPIMultimodalInput",
        status: {
          "Win": "stable",
@@ -41,7 +41,7 @@ index 4ae50059b3..d5f2c756b9 100644
          "ChromeOS": "stable",
          "default": "",
        },
-@@ -577,10 +577,12 @@
+@@ -628,10 +628,12 @@
      },
      {
        name: "AISummarizationAPI",
@@ -56,7 +56,7 @@ index 4ae50059b3..d5f2c756b9 100644
          "ChromeOS": "stable",
          "default": "",
        },
-@@ -1590,9 +1592,7 @@
+@@ -1703,9 +1705,7 @@
        // https://chromestatus.com/feature/5189864286978048
        // https://github.com/WICG/cpu-performance/
        name: "CpuPerformance",
@@ -67,7 +67,7 @@ index 4ae50059b3..d5f2c756b9 100644
      },
      {
        name: "CrashReportingStorageAPI",
-@@ -7647,6 +7647,8 @@
+@@ -8100,6 +8100,8 @@
  
      // WebBluetooth is enabled by default on Android, ChromeOS, iOS, macOS and
      // Windows.
@@ -76,7 +76,7 @@ index 4ae50059b3..d5f2c756b9 100644
      {
        name: "WebBluetooth",
        public: true,
-@@ -7654,6 +7656,7 @@
+@@ -8107,6 +8109,7 @@
          "Android": "stable",
          "ChromeOS": "stable",
          "iOS": "stable",

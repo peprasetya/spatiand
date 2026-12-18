@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Spatiand build <claude@prasetya.id>
-Date: Tue, 10 Nov 2026 09:33:18 +0700
-Subject: [PATCH 301/310] Spatiand: what extensions keep in storage.sync, on
- every machine
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:52:09 +0700
+Subject: [PATCH] Spatiand: what extensions keep in storage.sync, on every
+ machine
 
 Without Google's sync Chrome keeps an extension's storage.sync on the machine alone. It is now kept
 in the shared folder as the Rust SpatiMesh kept it: profiles/<id>/extension-sync/<extension>/<key in
@@ -28,10 +28,10 @@ extension's storage.sync within seconds, and its onChanged heard all three.
  create mode 100644 chrome/browser/spatiand/storage_sync.h
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index f65691ec05..5f28c84b44 100644
+index daa6fa8b85..0f8300f383 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1950,6 +1950,8 @@ source_set("core") {
+@@ -1971,6 +1971,8 @@ source_set("core") {
        "spatiand/settings_sync.h",
        "spatiand/shared_folder.cc",
        "spatiand/spatikey_window.cc",
@@ -411,7 +411,7 @@ index 635d64e014..4a8f7bc212 100644
    EventRouter* event_router = EventRouter::Get(browser_context_);
  
 diff --git a/extensions/browser/api/storage/storage_frontend.h b/extensions/browser/api/storage/storage_frontend.h
-index d8d4788704..fe8c9a2ec5 100644
+index 45de840776..23287e3afd 100644
 --- a/extensions/browser/api/storage/storage_frontend.h
 +++ b/extensions/browser/api/storage/storage_frontend.h
 @@ -33,6 +33,12 @@ class ValueStoreFactory;

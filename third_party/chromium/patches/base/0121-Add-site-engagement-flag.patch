@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Mon, 2 May 2022 11:48:03 +0000
-Subject: [PATCH 121/310] Add site engagement flag
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:40 +0700
+Subject: [PATCH] Add site engagement flag
 
 Disabled by default.
 
@@ -26,10 +26,10 @@ FILE:Add-site-engagement-flag.patch
  create mode 100644 cromite_flags/chrome/browser/about_flags_cc/Add-site-engagement-flag.inc
 
 diff --git a/chrome/browser/about_flags.cc b/chrome/browser/about_flags.cc
-index 8283b2d109..c2eee29b9d 100644
+index 9b8ff5ac7e..dddd85db66 100644
 --- a/chrome/browser/about_flags.cc
 +++ b/chrome/browser/about_flags.cc
-@@ -178,6 +178,7 @@
+@@ -173,6 +173,7 @@
  #include "components/sensitive_content/features.h"
  #include "components/services/storage/dom_storage/features.h"
  #include "components/sessions/core/command_storage_features.h"
@@ -128,7 +128,7 @@ index 48bff18c64..8f2d420556 100644
    stats::RecordNotifyEvent(event, configuration_.get(),
                             event_model_provider_->IsReady());
 diff --git a/components/feature_engagement/public/feature_configurations.cc b/components/feature_engagement/public/feature_configurations.cc
-index bcf9d2cc35..33a5255ebb 100644
+index e0b9c96095..53ca6102a5 100644
 --- a/components/feature_engagement/public/feature_configurations.cc
 +++ b/components/feature_engagement/public/feature_configurations.cc
 @@ -6,6 +6,7 @@
@@ -139,7 +139,7 @@ index bcf9d2cc35..33a5255ebb 100644
  #include "components/feature_engagement/public/configuration.h"
  #include "components/feature_engagement/public/event_constants.h"
  #include "components/feature_engagement/public/feature_constants.h"
-@@ -105,6 +106,12 @@ std::optional<FeatureConfig> CreateNewUserGestureInProductHelpConfig(
+@@ -104,6 +105,12 @@ std::optional<FeatureConfig> CreateNewUserGestureInProductHelpConfig(
  
  std::optional<FeatureConfig> GetClientSideFeatureConfig(
      const base::Feature* feature) {

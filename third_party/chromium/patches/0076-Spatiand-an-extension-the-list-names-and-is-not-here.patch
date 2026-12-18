@@ -15,10 +15,10 @@ before its files never loaded.
  2 files changed, 41 insertions(+), 1 deletion(-)
 
 diff --git a/chrome/browser/spatiand/extension_sync.cc b/chrome/browser/spatiand/extension_sync.cc
-index d436e83189..6d69346859 100644
+index 03a7b16fb8..7340441f66 100644
 --- a/chrome/browser/spatiand/extension_sync.cc
 +++ b/chrome/browser/spatiand/extension_sync.cc
-@@ -48,6 +48,9 @@ using extensions::mojom::ManifestLocation;
+@@ -49,6 +49,9 @@ using extensions::mojom::ManifestLocation;
  // The synchroniser sends nothing larger, and an extension's files are not worth more than this.
  constexpr int64_t kLargestFile = 4 << 20;
  constexpr int64_t kLargestExtension = 64 << 20;
@@ -28,7 +28,7 @@ index d436e83189..6d69346859 100644
  
  bool ShouldAllowInstall(const Extension* extension, content::BrowserContext* context) {
    return !extension->is_theme();
-@@ -303,11 +306,43 @@ void ExtensionSync::Poll() {
+@@ -304,11 +307,43 @@ void ExtensionSync::Poll() {
  
  void ExtensionSync::OnRead(int changes_when_asked, Read read) {
    reading_ = false;
@@ -73,7 +73,7 @@ index d436e83189..6d69346859 100644
  void ExtensionSync::Reconcile(Records records,
                                const std::set<std::string>& removed,
                                const std::set<std::string>& unreadable) {
-@@ -477,6 +512,7 @@ void ExtensionSync::OnChecked(const std::string& extension_id,
+@@ -478,6 +513,7 @@ void ExtensionSync::OnChecked(const std::string& extension_id,
  }
  
  void ExtensionSync::Install(const std::string& extension_id, const base::DictValue& record) {

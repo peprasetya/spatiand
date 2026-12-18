@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Tue, 15 Jun 2021 11:49:43 +0000
-Subject: [PATCH 095/310] Logcat crash reports UI
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:25 +0700
+Subject: [PATCH] Logcat crash reports UI
 
 Original License: GPL-2.0-or-later - https://spdx.org/licenses/GPL-2.0-or-later.html
 License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
@@ -542,11 +542,11 @@ index db8b09fdf9..efee2b8000 100644
  
      <div id="crashList">
 diff --git a/components/crash/core/browser/resources/crashes.ts b/components/crash/core/browser/resources/crashes.ts
-index 87a7170b4e..0029cc39e5 100644
+index f0ad59ed3a..4c6568a386 100644
 --- a/components/crash/core/browser/resources/crashes.ts
 +++ b/components/crash/core/browser/resources/crashes.ts
 @@ -12,7 +12,7 @@ import '/strings.m.js';
- import {assert} from 'chrome://resources/js/assert.js';
+ import {assert, assertNotReachedCase} from 'chrome://resources/js/assert.js';
  import {addWebUiListener} from 'chrome://resources/js/cr.js';
  import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 -import {appendParam, getRequiredElement} from 'chrome://resources/js/util.js';

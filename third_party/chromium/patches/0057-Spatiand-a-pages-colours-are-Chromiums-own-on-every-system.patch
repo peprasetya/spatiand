@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Spatiand build <spatiand@localhost>
 Date: Fri, 11 Dec 2026 22:59:33 +0700
-Subject: [PATCH] Spatiand: a page's colours are Chromium's own on every
+Subject: [PATCH] 159: Spatiand: a page's colours are Chromium's own on every
  system
 
 Text chosen in a page, its focus ring, its accent colour (form controls, accent-color: auto) and
@@ -14,15 +14,15 @@ chosen #1967D2 under white (grey #C8C8C8 under #323232 when the window is not in
 The Mac's page engine asks macOS for the same colours itself (layout_theme_mac.mm): the Mac's
 port gives its Linux UI Linux's page theme (mac/wip).
 ---
- chrome/browser/renderer_preferences_util.cc | 24 ++++++---------------
+ chrome/browser/renderer_preferences_util.cc | 25 +++++----------------
  ui/native_theme/native_theme.cc             |  8 +++++--
- 2 files changed, 12 insertions(+), 20 deletions(-)
+ 2 files changed, 12 insertions(+), 21 deletions(-)
 
 diff --git a/chrome/browser/renderer_preferences_util.cc b/chrome/browser/renderer_preferences_util.cc
-index ad23d58652..0bd9178a32 100644
+index e3f26b62d0..eb9f02625d 100644
 --- a/chrome/browser/renderer_preferences_util.cc
 +++ b/chrome/browser/renderer_preferences_util.cc
-@@ -118,8 +118,12 @@ void UpdateFromSystemSettings(blink::RendererPreferences* prefs,
+@@ -115,8 +115,12 @@ void UpdateFromSystemSettings(blink::RendererPreferences* prefs,
      BUILDFLAG(IS_WIN)
    content::UpdateFontRendererPreferencesFromSystemSettings(prefs);
  #endif
@@ -37,13 +37,14 @@ index ad23d58652..0bd9178a32 100644
  #if defined(USE_AURA)
  #if BUILDFLAG(IS_CHROMEOS)
    // This color is 0x544d90fe modulated with 0xffffff.
-@@ -128,22 +132,6 @@ void UpdateFromSystemSettings(blink::RendererPreferences* prefs,
+@@ -125,23 +129,6 @@ void UpdateFromSystemSettings(blink::RendererPreferences* prefs,
    prefs->inactive_selection_bg_color = SkColorSetRGB(0xEA, 0xEA, 0xEA);
    prefs->inactive_selection_fg_color = SK_ColorBLACK;
  #endif
 -
 -#if BUILDFLAG(IS_LINUX)
--  if (auto* linux_ui_theme = ui::LinuxUiTheme::GetForProfile(profile)) {
+-  if (auto* linux_ui_theme =
+-          ThemeServiceAuraLinux::GetLinuxUiThemeForProfile(profile)) {
 -    if (ThemeServiceFactory::GetForProfile(profile)->UsingSystemTheme()) {
 -      linux_ui_theme->GetFocusRingColor(&prefs->focus_ring_color);
 -      linux_ui_theme->GetActiveSelectionBgColor(

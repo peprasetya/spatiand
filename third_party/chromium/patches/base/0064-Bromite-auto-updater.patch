@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Thu, 7 Oct 2021 14:27:12 +0000
-Subject: [PATCH 064/310] Bromite auto updater
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:13 +0700
+Subject: [PATCH] Bromite auto updater
 
 Enable checking for new versions, with notifications and proxy support.
 Restore InlineUpdateFlow feature.
@@ -10,32 +10,33 @@ Some parts authored by csagan5.
 License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
 FILE:Bromite-auto-updater.patch
 ---
- chrome/browser/endpoint_fetcher/BUILD.gn      |  32 +++++
+ chrome/browser/endpoint_fetcher/BUILD.gn      |  32 ++++
  chrome/browser/endpoint_fetcher/DEPS          |   3 +
  chrome/browser/endpoint_fetcher/OWNERS        |   1 +
- .../endpoint_fetcher_android.cc               | 109 +++++++++++++++
+ .../endpoint_fetcher_android.cc               | 109 +++++++++++
  .../access_code_cast_discovery_interface.cc   |   2 +-
  .../browser/save_to_drive/drive_uploader.cc   |   2 +-
  .../ui/lens/lens_overlay_query_controller.cc  |   2 +-
- .../upstream_message_client.cc                |   3 +-
+ .../upstream_message_client.cc                | 174 ++++++++++++++++++
  components/commerce/core/account_checker.cc   |   2 +-
  .../subscriptions_server_proxy.cc             |   2 +-
  .../internal/composebox_query_controller.cc   |   2 +-
  .../data_sharing_network_loader_impl.cc       |   2 +-
  .../internal/preview_server_proxy.cc          |   2 +-
- .../endpoint_fetcher/endpoint_fetcher.cc      | 127 ++++++++++++++----
- .../endpoint_fetcher/endpoint_fetcher.h       |  28 +++-
+ .../endpoint_fetcher/endpoint_fetcher.cc      | 127 ++++++++++---
+ .../endpoint_fetcher/endpoint_fetcher.h       |  28 ++-
  components/manta/base_provider.cc             |   4 +-
  .../notebooks_network_service_impl.cc         |   2 +-
  .../site_token_provider.cc                    |   3 +-
  .../device_authorization_keys_fetcher.cc      |   3 +-
  .../Bromite-auto-updater.inc                  |   3 +
  .../Bromite-auto-updater.inc                  |   1 +
- 21 files changed, 295 insertions(+), 40 deletions(-)
+ 21 files changed, 467 insertions(+), 39 deletions(-)
  create mode 100644 chrome/browser/endpoint_fetcher/BUILD.gn
  create mode 100644 chrome/browser/endpoint_fetcher/DEPS
  create mode 100644 chrome/browser/endpoint_fetcher/OWNERS
  create mode 100644 chrome/browser/endpoint_fetcher/endpoint_fetcher_android.cc
+ create mode 100644 components/browser_actuator/internal/transport/upstream_message_client/upstream_message_client.cc
  create mode 100644 cromite_flags/chrome/browser/flags/android/chrome_feature_list_cc/Bromite-auto-updater.inc
  create mode 100644 cromite_flags/chrome/browser/flags/android/chrome_feature_list_h/Bromite-auto-updater.inc
 
@@ -209,10 +210,10 @@ index 0000000000..35cbf424f9
 +
 +DEFINE_JNI(EndpointFetcher)
 diff --git a/chrome/browser/media/router/discovery/access_code/access_code_cast_discovery_interface.cc b/chrome/browser/media/router/discovery/access_code/access_code_cast_discovery_interface.cc
-index 923e1f8832..ce3bd709e7 100644
+index edfa591eb1..12c07a8e09 100644
 --- a/chrome/browser/media/router/discovery/access_code/access_code_cast_discovery_interface.cc
 +++ b/chrome/browser/media/router/discovery/access_code/access_code_cast_discovery_interface.cc
-@@ -266,7 +266,7 @@ AccessCodeCastDiscoveryInterface::CreateEndpointFetcher(
+@@ -258,7 +258,7 @@ AccessCodeCastDiscoveryInterface::CreateEndpointFetcher(
            .SetTimeout(kTimeout)
            .SetUrl(GURL(base::StrCat({GetDiscoveryUrl(), "/", access_code})))
            .SetPostData(kEmptyPostData)
@@ -235,10 +236,10 @@ index 2541a764ba..c301a57d14 100644
  
  DriveUploaderType DriveUploader::get_drive_uploader_type() const {
 diff --git a/chrome/browser/ui/lens/lens_overlay_query_controller.cc b/chrome/browser/ui/lens/lens_overlay_query_controller.cc
-index ec6d6f432f..c37f35547f 100644
+index b0b45c08ff..ed2bd437a3 100644
 --- a/chrome/browser/ui/lens/lens_overlay_query_controller.cc
 +++ b/chrome/browser/ui/lens/lens_overlay_query_controller.cc
-@@ -744,7 +744,7 @@ LensOverlayQueryController::CreateEndpointFetcher(
+@@ -745,7 +745,7 @@ LensOverlayQueryController::CreateEndpointFetcher(
            .SetTimeout(timeout)
            .SetUrl(fetch_url)
            .SetUploadProgressCallback(std::move(upload_progress_callback))
@@ -248,19 +249,185 @@ index ec6d6f432f..c37f35547f 100644
  
  void LensOverlayQueryController::SendLatencyGen204IfEnabled(
 diff --git a/components/browser_actuator/internal/transport/upstream_message_client/upstream_message_client.cc b/components/browser_actuator/internal/transport/upstream_message_client/upstream_message_client.cc
-index a04d503cb6..80a7e385b5 100644
---- a/components/browser_actuator/internal/transport/upstream_message_client/upstream_message_client.cc
+new file mode 100644
+index 0000000000..80a7e385b5
+--- /dev/null
 +++ b/components/browser_actuator/internal/transport/upstream_message_client/upstream_message_client.cc
-@@ -132,7 +132,8 @@ ActuatorUpstreamMessage UpstreamMessageClient::SendUpstreamMessage(
-       .SetRedirectMode(network::mojom::RedirectMode::kError);
- 
-   auto fetcher = std::make_unique<endpoint_fetcher::EndpointFetcher>(
--      url_loader_factory_, identity_manager_, params_builder.Build());
+@@ -0,0 +1,174 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "components/browser_actuator/internal/transport/upstream_message_client/upstream_message_client.h"
++
++#include <algorithm>
++#include <string>
++#include <utility>
++
++#include "base/check.h"
++#include "base/functional/bind.h"
++#include "base/location.h"
++#include "base/notreached.h"
++#include "base/strings/strcat.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/time/time.h"
++#include "base/uuid.h"
++#include "components/browser_actuator/internal/transport/features.h"
++#include "components/browser_actuator/internal/transport/metrics_utils.h"
++#include "components/browser_actuator/internal/transport/proto/transport_messages.pb.h"
++#include "components/endpoint_fetcher/endpoint_fetcher.h"
++#include "components/signin/public/base/oauth_consumer_id.h"
++#include "components/signin/public/identity_manager/identity_manager.h"
++#include "net/base/is_potentially_trustworthy.h"
++#include "net/http/http_status_code.h"
++#include "net/traffic_annotation/network_traffic_annotation.h"
++#include "services/network/public/cpp/shared_url_loader_factory.h"
++#include "services/network/public/mojom/fetch_api.mojom-shared.h"
++
++namespace browser_actuator::transport {
++
++namespace {
++
++ActuatorUpstreamPayloadType ToProtoPayloadType(PayloadType payload_type) {
++  switch (payload_type) {
++    case PayloadType::kUnspecified:
++      CHECK(false);
++    case PayloadType::kControl:
++      return ACTUATOR_UPSTREAM_PAYLOAD_TYPE_CONTROL_COMMAND;
++    case PayloadType::kExperimentalTriggering:
++      return ACTUATOR_UPSTREAM_PAYLOAD_TYPE_EXPERIMENTAL_TRIGGERING;
++    case PayloadType::kActuation:
++      return ACTUATOR_UPSTREAM_PAYLOAD_TYPE_ACTUATION;
++    case PayloadType::kTaskIngress:
++      return ACTUATOR_UPSTREAM_PAYLOAD_TYPE_TASK_INGRESS;
++    case PayloadType::kProbe:
++      return ACTUATOR_UPSTREAM_PAYLOAD_TYPE_PROBE;
++  }
++  NOTREACHED();
++}
++
++}  // namespace
++
++UpstreamMessageClient::UpstreamMessageClient(
++    scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory,
++    signin::IdentityManager* identity_manager,
++    GURL endpoint,
++    net::NetworkTrafficAnnotationTag traffic_annotation)
++    : url_loader_factory_(std::move(url_loader_factory)),
++      identity_manager_(identity_manager),
++      endpoint_(std::move(endpoint)),
++      traffic_annotation_(traffic_annotation) {
++  CHECK(identity_manager_);
++}
++
++UpstreamMessageClient::~UpstreamMessageClient() {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++}
++
++void UpstreamMessageClient::CancelPendingRequests() {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  pending_requests_.clear();
++}
++
++size_t UpstreamMessageClient::GetPendingRequestsCountForTesting() const {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  return pending_requests_.size();
++}
++
++ActuatorUpstreamMessage UpstreamMessageClient::SendUpstreamMessage(
++    std::string_view session_id,
++    int64_t client_sequence_number,
++    std::optional<int64_t> responding_to_sequence_number,
++    PayloadType payload_type,
++    const google::protobuf::MessageLite& message,
++    SendCompleteCallback callback) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++
++  SendSessionMessageRequest request;
++  request.set_request_id(base::Uuid::GenerateRandomV4().AsLowercaseString());
++
++  ActuatorUpstreamMessage* upstream =
++      request.mutable_actuator_upstream_message();
++  upstream->set_session_id(session_id);
++  upstream->set_client_sequence_number(client_sequence_number);
++  if (responding_to_sequence_number.has_value()) {
++    upstream->set_responding_to_sequence_number(*responding_to_sequence_number);
++  }
++
++  // Pack payload into Any.
++  ActuatorUpstreamTypedPayload* typed_payload = upstream->add_typed_payloads();
++  google::protobuf::Any* any_proto = typed_payload->mutable_proto_payload();
++  any_proto->set_type_url(
++      base::StrCat({"type.googleapis.com/", message.GetTypeName()}));
++  any_proto->set_value(message.SerializeAsString());
++  typed_payload->set_payload_type(ToProtoPayloadType(payload_type));
++
++  const size_t max_pending_requests =
++      static_cast<size_t>(std::max(1, kMaxPendingUpstreamRequests.Get()));
++  if (!endpoint_.is_valid() || !net::IsUrlPotentiallyTrustworthy(endpoint_) ||
++      pending_requests_.size() >= max_pending_requests) {
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(std::move(callback), /*success=*/false,
++                                  /*response_code=*/-1));
++    return std::move(*upstream);
++  }
++
++  UpstreamRequestLog metrics_log(payload_type);
++  metrics_log.RecordPayloadSize(message.ByteSizeLong());
++
++  endpoint_fetcher::EndpointFetcher::RequestParams::Builder params_builder(
++      endpoint_fetcher::HttpMethod::kPost, traffic_annotation_);
++  params_builder.SetUrl(endpoint_)
++      .SetPostData(request.SerializeAsString())
++      .SetContentType("application/x-protobuf")
++      .SetAuthType(endpoint_fetcher::AuthType::OAUTH)
++      .SetOAuthConsumerId(signin::OAuthConsumerId::kBrowserActuator)
++      .SetConsentLevel(signin::ConsentLevel::kSignin)
++      .SetTimeout(
++          std::max(base::Seconds(1), kBrowserActuatorUpstreamTimeout.Get()))
++      .SetRedirectMode(network::mojom::RedirectMode::kError);
++
++  auto fetcher = std::make_unique<endpoint_fetcher::EndpointFetcher>(
 +      url_loader_factory_, identity_manager_, params_builder.Build(),
 +      traffic_annotation_);
- 
-   auto* fetcher_ptr = fetcher.get();
-   pending_requests_.emplace(fetcher_ptr, std::move(fetcher));
++
++  auto* fetcher_ptr = fetcher.get();
++  pending_requests_.emplace(fetcher_ptr, std::move(fetcher));
++
++  fetcher_ptr->Fetch(base::BindOnce(
++      &UpstreamMessageClient::OnMessageSent, weak_ptr_factory_.GetWeakPtr(),
++      fetcher_ptr, std::move(metrics_log), std::move(callback)));
++
++  return std::move(*upstream);
++}
++
++void UpstreamMessageClient::OnMessageSent(
++    endpoint_fetcher::EndpointFetcher* fetcher,
++    UpstreamRequestLog metrics_log,
++    SendCompleteCallback callback,
++    std::unique_ptr<endpoint_fetcher::EndpointResponse> response) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++
++  int response_code = response ? response->http_status_code : -1;
++  bool success = response_code == net::HTTP_OK;
++
++  metrics_log.RecordResponse(
++      response ? std::make_optional(response->http_status_code) : std::nullopt);
++
++  // Move the fetcher out of pending_requests_ so it is owned by local stack
++  // and stays alive until this function returns, even if `callback` destroys
++  // `this`.
++  auto it = pending_requests_.find(fetcher);
++  std::unique_ptr<endpoint_fetcher::EndpointFetcher> owned_fetcher;
++  if (it != pending_requests_.end()) {
++    owned_fetcher = std::move(it->second);
++    pending_requests_.erase(it);
++  }
++
++  std::move(callback).Run(success, response_code);
++}
++
++}  // namespace browser_actuator::transport
 diff --git a/components/commerce/core/account_checker.cc b/components/commerce/core/account_checker.cc
 index ffeee9fcd3..2f2593c220 100644
 --- a/components/commerce/core/account_checker.cc
@@ -288,10 +455,10 @@ index d19075a8ed..25a17f966f 100644
  
  void SubscriptionsServerProxy::HandleManageSubscriptionsResponses(
 diff --git a/components/contextual_search/internal/composebox_query_controller.cc b/components/contextual_search/internal/composebox_query_controller.cc
-index 98feb70bef..2357279bc9 100644
+index 6b050c4135..338a1c0850 100644
 --- a/components/contextual_search/internal/composebox_query_controller.cc
 +++ b/components/contextual_search/internal/composebox_query_controller.cc
-@@ -1651,7 +1651,7 @@ ComposeboxQueryController::CreateEndpointFetcher(
+@@ -1677,7 +1677,7 @@ ComposeboxQueryController::CreateEndpointFetcher(
            .SetTimeout(timeout)
            .SetUploadProgressCallback(std::move(upload_progress_callback))
            .SetUrl(fetch_url)
@@ -314,10 +481,10 @@ index 2cfe2b2225..e2d528b0c2 100644
  
  void DataSharingNetworkLoaderImpl::OnDownloadComplete(
 diff --git a/components/data_sharing/internal/preview_server_proxy.cc b/components/data_sharing/internal/preview_server_proxy.cc
-index 7dc58629e9..ee7300a827 100644
+index 579d7a1d65..446847d22b 100644
 --- a/components/data_sharing/internal/preview_server_proxy.cc
 +++ b/components/data_sharing/internal/preview_server_proxy.cc
-@@ -337,7 +337,7 @@ std::unique_ptr<EndpointFetcher> PreviewServerProxy::CreateEndpointFetcher(
+@@ -336,7 +336,7 @@ std::unique_ptr<EndpointFetcher> PreviewServerProxy::CreateEndpointFetcher(
            .SetContentType(kContentType)
            .SetTimeout(kTimeout)
            .SetUrl(url)
@@ -626,10 +793,10 @@ index 26df86de0a..334b1a51b9 100644
  };
  
 diff --git a/components/manta/base_provider.cc b/components/manta/base_provider.cc
-index d578fbd162..2893f165fb 100644
+index 562545dad5..6d15235db3 100644
 --- a/components/manta/base_provider.cc
 +++ b/components/manta/base_provider.cc
-@@ -140,7 +140,7 @@ std::unique_ptr<EndpointFetcher> BaseProvider::CreateEndpointFetcher(
+@@ -141,7 +141,7 @@ std::unique_ptr<EndpointFetcher> BaseProvider::CreateEndpointFetcher(
            .SetUrl(url)
            .SetOAuthConsumerId(signin::OAuthConsumerId::kManta)
            .SetPostData(post_data)
@@ -638,7 +805,7 @@ index d578fbd162..2893f165fb 100644
  }
  
  std::unique_ptr<EndpointFetcher> BaseProvider::CreateEndpointFetcherForDemoMode(
-@@ -158,7 +158,7 @@ std::unique_ptr<EndpointFetcher> BaseProvider::CreateEndpointFetcherForDemoMode(
+@@ -159,7 +159,7 @@ std::unique_ptr<EndpointFetcher> BaseProvider::CreateEndpointFetcherForDemoMode(
            .SetTimeout(timeout)
            .SetPostData(post_data)
            .SetChannel(provider_params_.chrome_channel)

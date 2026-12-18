@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Sat, 2 Oct 2021 13:20:36 +0200
-Subject: [PATCH 041/310] Add an always-incognito mode
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:02 +0700
+Subject: [PATCH] Add an always-incognito mode
 
 Add a preference that causes all new tabs and all clicked links to launch in incognito.
 Make sure initial incognito status is correctly recognized.
@@ -58,10 +58,10 @@ FILE:Add-an-always-incognito-mode.patch
  create mode 100644 cromite_flags/components/offline_pages/core/offline_page_feature_h/add-an-always-incognito-mode.inc
 
 diff --git a/chrome/browser/autocomplete/chrome_autocomplete_provider_client.cc b/chrome/browser/autocomplete/chrome_autocomplete_provider_client.cc
-index deae01cae3..5769301a9d 100644
+index 89a050c458..b48f035d2b 100644
 --- a/chrome/browser/autocomplete/chrome_autocomplete_provider_client.cc
 +++ b/chrome/browser/autocomplete/chrome_autocomplete_provider_client.cc
-@@ -520,6 +520,15 @@ AiModeButtonService* ChromeAutocompleteProviderClient::GetAiModeButtonService()
+@@ -490,6 +490,15 @@ AiModeButtonService* ChromeAutocompleteProviderClient::GetAiModeButtonService()
    return AiModeButtonServiceFactory::GetForProfile(profile_);
  }
  
@@ -165,7 +165,7 @@ index 162c3dca73..eca4669846 100644
    // These must be registered before before the HostSettings are passed over to
    // the IOThread.  Simplest to do this on construction.
 diff --git a/chrome/browser/history/history_tab_helper.cc b/chrome/browser/history/history_tab_helper.cc
-index 90b18a1b27..2ff8404e73 100644
+index ecd3a73127..b5ddb886b5 100644
 --- a/chrome/browser/history/history_tab_helper.cc
 +++ b/chrome/browser/history/history_tab_helper.cc
 @@ -17,11 +17,14 @@
@@ -183,7 +183,7 @@ index 90b18a1b27..2ff8404e73 100644
  #include "components/no_state_prefetch/browser/no_state_prefetch_manager.h"
  #include "components/sessions/content/navigation_task_id.h"
  #include "components/sessions/content/session_tab_helper.h"
-@@ -650,6 +653,15 @@ void HistoryTabHelper::TitleWasSet(NavigationEntry* entry) {
+@@ -678,6 +681,15 @@ void HistoryTabHelper::TitleWasSet(NavigationEntry* entry) {
  history::HistoryService* HistoryTabHelper::GetHistoryService() {
    Profile* profile =
        Profile::FromBrowserContext(web_contents()->GetBrowserContext());
@@ -199,7 +199,7 @@ index 90b18a1b27..2ff8404e73 100644
    if (profile->IsOffTheRecord()) {
      return nullptr;
    }
-@@ -658,6 +670,14 @@ history::HistoryService* HistoryTabHelper::GetHistoryService() {
+@@ -686,6 +698,14 @@ history::HistoryService* HistoryTabHelper::GetHistoryService() {
        profile, ServiceAccessType::IMPLICIT_ACCESS);
  }
  
@@ -388,7 +388,7 @@ index 7e08ef422f..765c4f54b9 100644
  
  }  // namespace offline_pages
 diff --git a/chrome/browser/offline_pages/recent_tab_helper.cc b/chrome/browser/offline_pages/recent_tab_helper.cc
-index ca4c4ced87..ab4b3313a7 100644
+index 3c5ed208b1..065101c06c 100644
 --- a/chrome/browser/offline_pages/recent_tab_helper.cc
 +++ b/chrome/browser/offline_pages/recent_tab_helper.cc
 @@ -28,6 +28,11 @@
@@ -418,7 +418,7 @@ index ca4c4ced87..ab4b3313a7 100644
  
    if (snapshots_enabled_) {
      page_model_ = OfflinePageModelFactory::GetForBrowserContext(
-@@ -350,7 +363,8 @@ void RecentTabHelper::WebContentsWasHidden() {
+@@ -351,7 +364,8 @@ void RecentTabHelper::WebContentsWasHidden() {
        GetRecentPagesClientId(),
        base::BindOnce(&RecentTabHelper::ContinueSnapshotWithIdsToPurge,
                       weak_ptr_factory_.GetWeakPtr(),
@@ -428,7 +428,7 @@ index ca4c4ced87..ab4b3313a7 100644
  
    last_n_latest_saved_snapshot_info_.reset();
  }
-@@ -416,11 +430,12 @@ void RecentTabHelper::SaveSnapshotForDownloads(bool replace_latest) {
+@@ -417,11 +431,12 @@ void RecentTabHelper::SaveSnapshotForDownloads(bool replace_latest) {
          downloads_latest_saved_snapshot_info_->request_id,
          downloads_latest_saved_snapshot_info_->origin);
      std::vector<int64_t> ids{downloads_latest_saved_snapshot_info_->request_id};
@@ -442,7 +442,7 @@ index ca4c4ced87..ab4b3313a7 100644
                                 OfflinePageModel::DeletePageResult::SUCCESS);
    }
  }
-@@ -437,6 +452,7 @@ void RecentTabHelper::SaveSnapshotForDownloads(bool replace_latest) {
+@@ -438,6 +453,7 @@ void RecentTabHelper::SaveSnapshotForDownloads(bool replace_latest) {
  // for early termination in case of errors.
  void RecentTabHelper::ContinueSnapshotWithIdsToPurge(
      SnapshotProgressInfo* snapshot_info,
@@ -450,7 +450,7 @@ index ca4c4ced87..ab4b3313a7 100644
      const std::vector<int64_t>& page_ids) {
    CHECK(snapshot_info, base::NotFatalUntil::M161);
  
-@@ -446,13 +462,20 @@ void RecentTabHelper::ContinueSnapshotWithIdsToPurge(
+@@ -447,13 +463,20 @@ void RecentTabHelper::ContinueSnapshotWithIdsToPurge(
    criteria.offline_ids = page_ids;
    page_model_->DeletePagesWithCriteria(
        criteria, base::BindOnce(&RecentTabHelper::ContinueSnapshotAfterPurge,
@@ -521,10 +521,10 @@ index f826269a32..5125359582 100644
  
  }  // namespace offline_pages
 diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browser_prefs.cc
-index d066c610b9..56dfb597a6 100644
+index e8e88fa259..f0acb2a93b 100644
 --- a/chrome/browser/prefs/browser_prefs.cc
 +++ b/chrome/browser/prefs/browser_prefs.cc
-@@ -286,6 +286,7 @@
+@@ -285,6 +285,7 @@
  
  #if BUILDFLAG(IS_ANDROID)
  #include "chrome/browser/accessibility/accessibility_prefs/accessibility_prefs_controller.h"
@@ -532,7 +532,7 @@ index d066c610b9..56dfb597a6 100644
  #include "chrome/browser/android/ntp/recent_tabs_page_prefs.h"
  #include "chrome/browser/android/oom_intervention/oom_intervention_decider.h"
  #include "chrome/browser/android/preferences/browser_prefs_android.h"
-@@ -2360,6 +2361,10 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
+@@ -2404,6 +2405,10 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
    usage_stats::UsageStatsBridge::RegisterProfilePrefs(registry);
    variations::VariationsService::RegisterProfilePrefs(registry);
    webapps::InstallPromptPrefs::RegisterProfilePrefs(registry);
@@ -621,10 +621,10 @@ index 7c61d9feb5..5c15dfcd69 100644
        keyword, osdd_url, entry->GetFavicon().url,
        frame->GetLastCommittedOrigin(), url_loader_factory.get(),
 diff --git a/chrome/common/pref_names.h b/chrome/common/pref_names.h
-index 0aa7b40153..d98b106cc9 100644
+index 86920468b6..9bbc5355b9 100644
 --- a/chrome/common/pref_names.h
 +++ b/chrome/common/pref_names.h
-@@ -2933,6 +2933,12 @@ inline constexpr char kOutOfProcessSystemDnsResolutionEnabled[] =
+@@ -2917,6 +2917,12 @@ inline constexpr char kOutOfProcessSystemDnsResolutionEnabled[] =
      "net.out_of_process_system_dns_resolution_enabled";
  #endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX)
  
@@ -638,10 +638,10 @@ index 0aa7b40153..d98b106cc9 100644
  inline constexpr char kHttpAllowlist[] = "https_upgrades.policy.http_allowlist";
  
 diff --git a/components/content_settings/core/browser/content_settings_pref_provider.cc b/components/content_settings/core/browser/content_settings_pref_provider.cc
-index eea230b7f7..e8e925490a 100644
+index 4cab02b985..606198fee6 100644
 --- a/components/content_settings/core/browser/content_settings_pref_provider.cc
 +++ b/components/content_settings/core/browser/content_settings_pref_provider.cc
-@@ -147,10 +147,12 @@ void PrefProvider::RegisterProfilePrefs(
+@@ -152,10 +152,12 @@ void PrefProvider::RegisterProfilePrefs(
  
  PrefProvider::PrefProvider(PrefService* prefs,
                             bool off_the_record,
@@ -654,7 +654,7 @@ index eea230b7f7..e8e925490a 100644
        store_last_modified_(store_last_modified),
        clock_(base::DefaultClock::GetInstance()) {
    TRACE_EVENT_BEGIN("startup", "PrefProvider::PrefProvider");
-@@ -173,10 +175,12 @@ PrefProvider::PrefProvider(PrefService* prefs,
+@@ -178,10 +180,12 @@ PrefProvider::PrefProvider(PrefService* prefs,
    WebsiteSettingsRegistry* website_settings =
        WebsiteSettingsRegistry::GetInstance();
    for (const WebsiteSettingsInfo* info : *website_settings) {
@@ -689,7 +689,7 @@ index 27a6553fa7..50c1cdc60b 100644
    bool store_last_modified_;
  
 diff --git a/components/content_settings/core/browser/host_content_settings_map.cc b/components/content_settings/core/browser/host_content_settings_map.cc
-index 722d27a152..e0b6320cc1 100644
+index f76d7d1e84..09fb966642 100644
 --- a/components/content_settings/core/browser/host_content_settings_map.cc
 +++ b/components/content_settings/core/browser/host_content_settings_map.cc
 @@ -278,6 +278,7 @@ struct ContentSettingEntry {
@@ -718,7 +718,7 @@ index 722d27a152..e0b6320cc1 100644
    content_settings_providers_[ProviderType::kPrefProvider] =
        std::move(pref_provider_ptr);
 diff --git a/components/content_settings/core/browser/host_content_settings_map.h b/components/content_settings/core/browser/host_content_settings_map.h
-index 23d6b5fe34..bcee832b2d 100644
+index 845006e86a..8b593d8af5 100644
 --- a/components/content_settings/core/browser/host_content_settings_map.h
 +++ b/components/content_settings/core/browser/host_content_settings_map.h
 @@ -83,6 +83,7 @@ class HostContentSettingsMap : public content_settings::Observer,
@@ -729,7 +729,7 @@ index 23d6b5fe34..bcee832b2d 100644
                           bool store_last_modified,
                           bool restore_session,
                           bool should_record_metrics);
-@@ -571,6 +572,8 @@ class HostContentSettingsMap : public content_settings::Observer,
+@@ -569,6 +570,8 @@ class HostContentSettingsMap : public content_settings::Observer,
    // Whether this settings map is for an incognito or guest session.
    bool is_off_the_record_;
  
@@ -766,10 +766,10 @@ index b5e09fac90..620082ed70 100644
    virtual bool SearchSuggestEnabled() const = 0;
  
 diff --git a/components/omnibox/browser/base_search_provider.cc b/components/omnibox/browser/base_search_provider.cc
-index d21f651bf0..fd96a1e552 100644
+index d59a1c3658..50355ad3d0 100644
 --- a/components/omnibox/browser/base_search_provider.cc
 +++ b/components/omnibox/browser/base_search_provider.cc
-@@ -406,7 +406,7 @@ bool BaseSearchProvider::CanSendSuggestRequest(
+@@ -405,7 +405,7 @@ bool BaseSearchProvider::CanSendSuggestRequest(
  
    // Don't make a suggest request if in incognito mode; unless for the Lens
    // searchboxes.
@@ -779,10 +779,10 @@ index d21f651bf0..fd96a1e552 100644
      return false;
    }
 diff --git a/components/omnibox/browser/search_provider.cc b/components/omnibox/browser/search_provider.cc
-index 4fad769790..27f922f803 100644
+index 2e1cbc8c84..507009d745 100644
 --- a/components/omnibox/browser/search_provider.cc
 +++ b/components/omnibox/browser/search_provider.cc
-@@ -969,7 +969,8 @@ std::unique_ptr<network::SimpleURLLoader> SearchProvider::CreateSuggestLoader(
+@@ -957,7 +957,8 @@ std::unique_ptr<network::SimpleURLLoader> SearchProvider::CreateSuggestLoader(
    // is required.
    // Request for suggestions in OTR contexts is not allowed; except for the Lens
    // searchboxes.
@@ -835,7 +835,7 @@ index 0000000000..78d0eabf7b
 @@ -0,0 +1 @@
 +BASE_DECLARE_FEATURE(kOfflinePagesAutoSaveFeature);
 diff --git a/extensions/browser/api/webstore_private/webstore_private_api.cc b/extensions/browser/api/webstore_private/webstore_private_api.cc
-index 1447e9595c..67f640a769 100644
+index cfc19b7d9f..c9ee2ca7aa 100644
 --- a/extensions/browser/api/webstore_private/webstore_private_api.cc
 +++ b/extensions/browser/api/webstore_private/webstore_private_api.cc
 @@ -31,6 +31,9 @@
@@ -848,7 +848,7 @@ index 1447e9595c..67f640a769 100644
  #include "components/crx_file/id_util.h"
  #include "components/enterprise/browser/reporting/common_pref_names.h"
  #include "components/keyed_service/content/browser_context_keyed_service_shutdown_notifier_factory.h"
-@@ -280,6 +283,18 @@ const int kExtensionReferrerUserGestureLimit = 2;
+@@ -282,6 +285,18 @@ const int kExtensionReferrerUserGestureLimit = 2;
  
  WebstorePrivateApi::Delegate* test_delegate = nullptr;
  
@@ -867,7 +867,7 @@ index 1447e9595c..67f640a769 100644
  // We allow the web store to set a string containing login information when a
  // purchase is made, so that when a user logs into sync with a different
  // account we can recognize the situation. The Get function returns the login if
-@@ -546,7 +561,7 @@ WebstorePrivateBeginInstallWithManifest3Function::Run() {
+@@ -548,7 +563,7 @@ WebstorePrivateBeginInstallWithManifest3Function::Run() {
    params_ = Params::Create(args());
    EXTENSION_FUNCTION_VALIDATE(params_);
  
@@ -876,7 +876,7 @@ index 1447e9595c..67f640a769 100644
    if (!crx_file::id_util::IdIsValid(details().id)) {
      return RespondNow(BuildResponse(api::webstore_private::Result::kInvalidId,
                                      kWebstoreInvalidIdError));
-@@ -1244,8 +1259,10 @@ WebstorePrivateCompleteInstallFunction::Run() {
+@@ -1246,8 +1261,10 @@ WebstorePrivateCompleteInstallFunction::Run() {
    std::optional<CompleteInstall::Params> params =
        CompleteInstall::Params::Create(args());
    EXTENSION_FUNCTION_VALIDATE(params);
@@ -889,7 +889,7 @@ index 1447e9595c..67f640a769 100644
      return RespondNow(Error(kIncognitoError));
    }
  
-@@ -1253,7 +1270,7 @@ WebstorePrivateCompleteInstallFunction::Run() {
+@@ -1255,7 +1272,7 @@ WebstorePrivateCompleteInstallFunction::Run() {
      return RespondNow(Error(kWebstoreInvalidIdError));
    }
  
@@ -898,7 +898,7 @@ index 1447e9595c..67f640a769 100644
                                                      params->expected_id);
    if (!approval_) {
      return RespondNow(
-@@ -1267,13 +1284,13 @@ WebstorePrivateCompleteInstallFunction::Run() {
+@@ -1269,13 +1286,13 @@ WebstorePrivateCompleteInstallFunction::Run() {
    }
  
    scoped_active_install_ = std::make_unique<ScopedActiveInstall>(
@@ -914,7 +914,7 @@ index 1447e9595c..67f640a769 100644
        base::BindOnce(
            &WebstorePrivateCompleteInstallFunction::OnExtensionInstallSuccess,
            this),
-@@ -1411,10 +1428,12 @@ WebstorePrivateIsInIncognitoModeFunction::
+@@ -1413,10 +1430,12 @@ WebstorePrivateIsInIncognitoModeFunction::
  
  ExtensionFunction::ResponseAction
  WebstorePrivateIsInIncognitoModeFunction::Run() {
@@ -929,7 +929,7 @@ index 1447e9595c..67f640a769 100644
  }
  
  WebstorePrivateIsPendingCustodianApprovalFunction::
-@@ -1554,7 +1573,8 @@ WebstorePrivateGetExtensionStatusFunction::Run() {
+@@ -1556,7 +1575,8 @@ WebstorePrivateGetExtensionStatusFunction::Run() {
      return RespondNow(Error(kWebstoreInvalidManifestError));
    }
  
@@ -939,7 +939,7 @@ index 1447e9595c..67f640a769 100644
      return RespondNow(Error(kWebstoreUserCancelledError));
    }
  
-@@ -1583,7 +1603,8 @@ ExtensionFunction::ResponseValue
+@@ -1585,7 +1605,8 @@ ExtensionFunction::ResponseValue
  WebstorePrivateGetExtensionStatusFunction::BuildResponseWithoutManifest(
      const ExtensionId& extension_id) {
    ExtensionInstallStatus status =

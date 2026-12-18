@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Wed, 22 May 2024 07:41:34 +0000
-Subject: [PATCH 223/310] Android Toolbar Scroll Ablation setting
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:36 +0700
+Subject: [PATCH] Android Toolbar Scroll Ablation setting
 
 Adds a setting for blocking the toolbar hiding
 

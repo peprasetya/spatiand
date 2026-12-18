@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Sun, 6 Mar 2022 17:39:15 +0100
-Subject: [PATCH 110/310] Disable safety check
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:32 +0700
+Subject: [PATCH] Disable safety check
 
 License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
 FILE:Disable-safety-check.patch
@@ -12,7 +12,7 @@ FILE:Disable-safety-check.patch
  create mode 100644 cromite_flags/chrome/common/chrome_features_cc/Disable-safety-check.inc
 
 diff --git a/chrome/browser/resources/settings/privacy_page/privacy_page_index.ts b/chrome/browser/resources/settings/privacy_page/privacy_page_index.ts
-index 483b6a272f..6f32888aed 100644
+index 946e65b24b..eab53a8194 100644
 --- a/chrome/browser/resources/settings/privacy_page/privacy_page_index.ts
 +++ b/chrome/browser/resources/settings/privacy_page/privacy_page_index.ts
 @@ -226,7 +226,7 @@ export class SettingsPrivacyPageIndexElement extends

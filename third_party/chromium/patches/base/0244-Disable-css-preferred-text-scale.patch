@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Sat, 28 Jun 2025 08:16:28 +0000
-Subject: [PATCH 244/310] Disable css preferred text scale
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:46 +0700
+Subject: [PATCH] Disable css preferred text scale
 
 Do not expose the user's preferred font scale to CSS.
 
@@ -24,10 +24,10 @@ index 0000000000..b551c64c02
 @@ -0,0 +1 @@
 +SET_CROMITE_FEATURE_DISABLED(kCSSPreferredTextScale);
 diff --git a/third_party/blink/renderer/core/css/document_style_environment_variables.cc b/third_party/blink/renderer/core/css/document_style_environment_variables.cc
-index dcd1e465e5..783fb50164 100644
+index cc8b0d1746..25a378076d 100644
 --- a/third_party/blink/renderer/core/css/document_style_environment_variables.cc
 +++ b/third_party/blink/renderer/core/css/document_style_environment_variables.cc
-@@ -151,6 +151,7 @@ void DocumentStyleEnvironmentVariables::RecordVariableUsage(
+@@ -156,6 +156,7 @@ void DocumentStyleEnvironmentVariables::RecordVariableUsage(
  }
  
  void DocumentStyleEnvironmentVariables::UpdatePreferredTextScaleFromDocument() {
@@ -36,10 +36,10 @@ index dcd1e465e5..783fb50164 100644
  
    Settings* settings = document_->GetSettings();
 diff --git a/third_party/blink/renderer/core/css/style_environment_variables.cc b/third_party/blink/renderer/core/css/style_environment_variables.cc
-index 190241729a..f0c51bdc10 100644
+index 2cbc17f912..6d7652664e 100644
 --- a/third_party/blink/renderer/core/css/style_environment_variables.cc
 +++ b/third_party/blink/renderer/core/css/style_environment_variables.cc
-@@ -52,7 +52,9 @@ void SetDefaultEnvironmentVariables(StyleEnvironmentVariables* instance) {
+@@ -53,7 +53,9 @@ void SetDefaultEnvironmentVariables(StyleEnvironmentVariables* instance) {
    instance->SetVariable(UADefinedVariable::kKeyboardInsetHeight,
                          kKeyboardInsetDefault);
  
@@ -51,10 +51,10 @@ index 190241729a..f0c51bdc10 100644
  
  }  // namespace.
 diff --git a/third_party/blink/renderer/core/page/page.cc b/third_party/blink/renderer/core/page/page.cc
-index 51f4d5833f..43e04659a2 100644
+index 371bf22cf0..c2ac237931 100644
 --- a/third_party/blink/renderer/core/page/page.cc
 +++ b/third_party/blink/renderer/core/page/page.cc
-@@ -1045,7 +1045,9 @@ void Page::SettingsChanged(ChangeType change_type) {
+@@ -1062,7 +1062,9 @@ void Page::SettingsChanged(ChangeType change_type) {
        }
        break;
      case ChangeType::kFontScaleFactor:
@@ -66,10 +66,10 @@ index 51f4d5833f..43e04659a2 100644
             frame = frame->Tree().TraverseNext()) {
          LocalFrame* local_frame = DynamicTo<LocalFrame>(frame);
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index adca6e33e4..0bde045459 100644
+index 41c7d5ea18..a2aa83d2a3 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -2053,6 +2053,9 @@
+@@ -2167,6 +2167,9 @@
        name: "CSSPrivate",
        status: "experimental",
      },

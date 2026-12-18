@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Your Name <you@example.com>
-Date: Tue, 31 Oct 2023 16:16:08 +0000
-Subject: [PATCH 203/310] Block Intents While Locked
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:27 +0700
+Subject: [PATCH] Block Intents While Locked
 
 see  https://source.chromium.org/chromium/chromium/src/+/c5b50f4c2d42e7b808fd3e6fb3545cdb3f4d82c9
 FILE:Block-Intents-While-Locked.patch

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Wed, 15 Oct 2025 13:58:11 +0000
-Subject: [PATCH 254/310] Enable ClientHello Segmentation
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:50 +0700
+Subject: [PATCH] Enable ClientHello Segmentation
 
 Allows the ClientHello packet to be sent by segmenting it into multiple packets.
 Can be useful for circumventing censorship via DIP introspection.
@@ -15,20 +15,22 @@ Based on the work of Shukan (https://habr.com/ru/articles/954284)
 License: GPL-2.0-or-later - https://spdx.org/licenses/GPL-2.0-or-later.html
 FILE:Enable-ClientHello-Segmentation.patch
 ---
- .../Enable-clienthello-fragmentation.inc      |  8 ++++++
+ .../Enable-clienthello-fragmentation.inc      |  8 +++++
  .../Enable-clienthello-fragmentation.inc      |  3 ++
  .../Enable-clienthello-fragmentation.inc      |  1 +
  net/http/http_proxy_connect_job.cc            |  3 +-
  net/http/http_proxy_connect_job.h             |  2 +-
- net/socket/connect_job.cc                     |  9 ++++--
+ net/socket/connect_job.cc                     |  9 +++--
  net/socket/connect_job.h                      |  2 +-
  net/socket/ssl_client_socket.h                |  2 ++
- net/socket/ssl_client_socket_impl.cc          | 14 +++++++++-
+ net/socket/ssl_client_socket_impl.cc          | 14 +++++++-
  net/socket/ssl_client_socket_impl.h           |  3 ++
- net/socket/ssl_connect_job.cc                 | 28 +++++++++++++++++--
- net/socket/ssl_connect_job.h                  |  3 ++
+ net/socket/ssl_connect_job.cc                 | 33 +++++++++++++++----
+ net/socket/ssl_connect_job.h                  |  4 ++-
+ net/socket/tcp_connect_job.cc                 |  3 +-
+ net/socket/tcp_connect_job.h                  |  2 +-
  net/ssl/ssl_config.h                          |  2 ++
- 13 files changed, 71 insertions(+), 9 deletions(-)
+ 15 files changed, 75 insertions(+), 16 deletions(-)
  create mode 100644 cromite_flags/chrome/browser/about_flags_cc/Enable-clienthello-fragmentation.inc
  create mode 100644 cromite_flags/net/base/features_cc/Enable-clienthello-fragmentation.inc
  create mode 100644 cromite_flags/net/base/features_h/Enable-clienthello-fragmentation.inc
@@ -64,10 +66,10 @@ index 0000000000..f7cb3b0fba
 @@ -0,0 +1 @@
 +NET_EXPORT BASE_DECLARE_FEATURE(kClientHelloFragmentation);
 diff --git a/net/http/http_proxy_connect_job.cc b/net/http/http_proxy_connect_job.cc
-index 691dc686cf..4d2e7a94af 100644
+index d38d2c1825..d9de1a1832 100644
 --- a/net/http/http_proxy_connect_job.cc
 +++ b/net/http/http_proxy_connect_job.cc
-@@ -892,7 +892,7 @@ void HttpProxyConnectJob::ChangePriorityInternal(RequestPriority priority) {
+@@ -906,7 +906,7 @@ void HttpProxyConnectJob::ChangePriorityInternal(RequestPriority priority) {
    }
  }
  
@@ -76,7 +78,7 @@ index 691dc686cf..4d2e7a94af 100644
    // Only record latency for connections to the first proxy in a chain.
    if (next_state_ == STATE_TRANSPORT_CONNECT_COMPLETE &&
        params_->proxy_chain_index() == 0) {
-@@ -901,6 +901,7 @@ void HttpProxyConnectJob::OnTimedOutInternal() {
+@@ -915,6 +915,7 @@ void HttpProxyConnectJob::OnTimedOutInternal() {
                         HttpConnectResult::kTimedOut,
                         base::TimeTicks::Now() - connect_start_time_);
    }
@@ -85,10 +87,10 @@ index 691dc686cf..4d2e7a94af 100644
  
  void HttpProxyConnectJob::OnAuthChallenge() {
 diff --git a/net/http/http_proxy_connect_job.h b/net/http/http_proxy_connect_job.h
-index ef8e49c4d2..e8845e4747 100644
+index f058329e89..77a00bc3a9 100644
 --- a/net/http/http_proxy_connect_job.h
 +++ b/net/http/http_proxy_connect_job.h
-@@ -294,7 +294,7 @@ class NET_EXPORT_PRIVATE HttpProxyConnectJob : public ConnectJob,
+@@ -298,7 +298,7 @@ class NET_EXPORT_PRIVATE HttpProxyConnectJob : public ConnectJob,
  
    // ConnectJob implementation.
    void ChangePriorityInternal(RequestPriority priority) override;
@@ -98,10 +100,10 @@ index ef8e49c4d2..e8845e4747 100644
    void OnAuthChallenge();
  
 diff --git a/net/socket/connect_job.cc b/net/socket/connect_job.cc
-index cd070a009c..7ec853b9dc 100644
+index 43303c4ccf..b118f3e4e3 100644
 --- a/net/socket/connect_job.cc
 +++ b/net/socket/connect_job.cc
-@@ -237,16 +237,19 @@ void ConnectJob::StopTimerAndLogConnectCompletion(int net_error) {
+@@ -251,16 +251,19 @@ void ConnectJob::StopTimerAndLogConnectCompletion(int net_error) {
  }
  
  void ConnectJob::OnTimeout() {
@@ -125,10 +127,10 @@ index cd070a009c..7ec853b9dc 100644
  
  }  // namespace net
 diff --git a/net/socket/connect_job.h b/net/socket/connect_job.h
-index 741268c65c..8f767db013 100644
+index b9e2019474..57e9a6cf85 100644
 --- a/net/socket/connect_job.h
 +++ b/net/socket/connect_job.h
-@@ -348,7 +348,7 @@ class NET_EXPORT_PRIVATE ConnectJob {
+@@ -356,7 +356,7 @@ class NET_EXPORT_PRIVATE ConnectJob {
    void OnTimeout();
  
    // Invoked to notify subclasses that the has request timed out.
@@ -151,7 +153,7 @@ index 59d977ace8..3829d5be2d 100644
    // SSLClientSockets are created.
    //
 diff --git a/net/socket/ssl_client_socket_impl.cc b/net/socket/ssl_client_socket_impl.cc
-index e5caccbef4..6f7c3ddd98 100644
+index 0243056aaa..c869866b98 100644
 --- a/net/socket/ssl_client_socket_impl.cc
 +++ b/net/socket/ssl_client_socket_impl.cc
 @@ -347,6 +347,10 @@ void SSLClientSocketImpl::SetSSLKeyLogger(
@@ -176,7 +178,7 @@ index e5caccbef4..6f7c3ddd98 100644
    // Set SSL to client mode. Handshake happens in the loop below.
    SSL_set_connect_state(ssl_.get());
  
-@@ -955,6 +963,7 @@ int SSLClientSocketImpl::DoHandshake() {
+@@ -958,6 +966,7 @@ int SSLClientSocketImpl::DoHandshake() {
  
    int rv = SSL_do_handshake(ssl_.get());
    int net_error = OK;
@@ -184,7 +186,7 @@ index e5caccbef4..6f7c3ddd98 100644
    if (rv <= 0) {
      int ssl_error = SSL_get_error(ssl_.get(), rv);
      if (ssl_error == SSL_ERROR_WANT_X509_LOOKUP && !send_client_cert_) {
-@@ -981,8 +990,11 @@ int SSLClientSocketImpl::DoHandshake() {
+@@ -984,8 +993,11 @@ int SSLClientSocketImpl::DoHandshake() {
        return ERR_IO_PENDING;
      }
  
@@ -198,10 +200,10 @@ index e5caccbef4..6f7c3ddd98 100644
                         net_error, ssl_error, error_info);
    }
 diff --git a/net/socket/ssl_client_socket_impl.h b/net/socket/ssl_client_socket_impl.h
-index bcf1111c61..2e70fa65a1 100644
+index 0f08b34377..2bff49c48c 100644
 --- a/net/socket/ssl_client_socket_impl.h
 +++ b/net/socket/ssl_client_socket_impl.h
-@@ -77,6 +77,7 @@ class NET_EXPORT_PRIVATE SSLClientSocketImpl
+@@ -90,6 +90,7 @@ class NET_EXPORT_PRIVATE SSLClientSocketImpl
    // SSLClientSocket implementation.
    std::vector<uint8_t> GetECHRetryConfigs() override;
    std::vector<std::vector<uint8_t>> GetServerTrustAnchorIDs() override;
@@ -209,7 +211,7 @@ index bcf1111c61..2e70fa65a1 100644
  
    // SSLSocket implementation.
    int ExportKeyingMaterial(std::string_view label,
-@@ -261,6 +262,8 @@ class NET_EXPORT_PRIVATE SSLClientSocketImpl
+@@ -274,6 +275,8 @@ class NET_EXPORT_PRIVATE SSLClientSocketImpl
    // network.
    bool was_ever_used_ = false;
  
@@ -219,10 +221,10 @@ index bcf1111c61..2e70fa65a1 100644
  
    // Stores the value of SSLClientSessionCache's generation number at the time
 diff --git a/net/socket/ssl_connect_job.cc b/net/socket/ssl_connect_job.cc
-index 52d259d6c5..2bcd49a1bf 100644
+index d43946166f..9832a3899b 100644
 --- a/net/socket/ssl_connect_job.cc
 +++ b/net/socket/ssl_connect_job.cc
-@@ -43,6 +43,7 @@ namespace {
+@@ -48,6 +48,7 @@ namespace {
  
  // Timeout for the SSL handshake portion of the connect.
  constexpr base::TimeDelta kSSLHandshakeTimeout(base::Seconds(30));
@@ -230,7 +232,7 @@ index 52d259d6c5..2bcd49a1bf 100644
  
  bool IsEchEnabled(SSLClientContext* ssl_client_context,
                    const HostPortPair& host_and_port) {
-@@ -107,7 +108,10 @@ SSLConnectJob::SSLConnectJob(
+@@ -112,7 +113,10 @@ SSLConnectJob::SSLConnectJob(
            NetLogEventType::SSL_CONNECT_JOB_CONNECT),
        params_(std::move(params)),
        callback_(base::BindRepeating(&SSLConnectJob::OnIOComplete,
@@ -241,8 +243,8 @@ index 52d259d6c5..2bcd49a1bf 100644
 +}
  
  SSLConnectJob::~SSLConnectJob() {
-   // In the case the job was canceled, need to delete nested job first to
-@@ -365,7 +369,10 @@ int SSLConnectJob::DoSSLConnect() {
+   MaybeRecordHistograms(std::nullopt);
+@@ -381,7 +385,10 @@ int SSLConnectJob::DoSSLConnect() {
    next_state_ = STATE_SSL_CONNECT_COMPLETE;
  
    // Set the timeout to just the time allowed for the SSL handshake.
@@ -254,7 +256,7 @@ index 52d259d6c5..2bcd49a1bf 100644
  
    // Get the transport's connect start and DNS times.
    const LoadTimingInfo::ConnectTiming& socket_connect_timing =
-@@ -425,6 +432,7 @@ int SSLConnectJob::DoSSLConnect() {
+@@ -441,6 +448,7 @@ int SSLConnectJob::DoSSLConnect() {
    }
    ssl_config.server_padding_to_request =
        ssl_client_context()->config().RequestServerPadding();
@@ -262,7 +264,7 @@ index 52d259d6c5..2bcd49a1bf 100644
  
    net_log().AddEvent(NetLogEventType::SSL_CONNECT_JOB_SSL_CONNECT, [&] {
      base::DictValue dict;
-@@ -482,6 +490,12 @@ int SSLConnectJob::DoSSLConnectComplete(int result) {
+@@ -503,6 +511,12 @@ int SSLConnectJob::DoSSLConnectComplete(int result) {
    // retry on a potentially unreliably network connection.
    //
    // TODO(crbug.com/40085786): Remove this now redundant retry.
@@ -275,7 +277,7 @@ index 52d259d6c5..2bcd49a1bf 100644
    if (disable_legacy_crypto_with_fallback_ &&
        (result == ERR_CONNECTION_CLOSED || result == ERR_CONNECTION_RESET ||
         result == ERR_SSL_PROTOCOL_ERROR ||
-@@ -552,6 +566,16 @@ SSLConnectJob::State SSLConnectJob::GetInitialState(
+@@ -585,6 +599,17 @@ SSLConnectJob::State SSLConnectJob::GetInitialState(
    NOTREACHED();
  }
  
@@ -286,17 +288,29 @@ index 52d259d6c5..2bcd49a1bf 100644
 +    next_state_ = GetInitialState(params_->GetConnectionType());
 +    return false;
 +  }
++  MaybeRecordHistograms(ERR_TIMED_OUT);
 +  return true;
 +}
 +
  int SSLConnectJob::ConnectInternal() {
+   job_start_time_ = base::TimeTicks::Now();
    next_state_ = GetInitialState(params_->GetConnectionType());
-   return DoLoop(OK);
+@@ -601,10 +626,6 @@ void SSLConnectJob::ChangePriorityInternal(RequestPriority priority) {
+   }
+ }
+ 
+-void SSLConnectJob::OnTimedOutInternal() {
+-  MaybeRecordHistograms(ERR_TIMED_OUT);
+-}
+-
+ void SSLConnectJob::ResetStateForRestart() {
+   ResetTimer(base::TimeDelta());
+   tcp_connect_job_ = nullptr;
 diff --git a/net/socket/ssl_connect_job.h b/net/socket/ssl_connect_job.h
-index c9f7180695..1838f69714 100644
+index 1905304f4d..e68e309763 100644
 --- a/net/socket/ssl_connect_job.h
 +++ b/net/socket/ssl_connect_job.h
-@@ -169,6 +169,8 @@ class NET_EXPORT_PRIVATE SSLConnectJob : public ConnectJob,
+@@ -192,6 +192,8 @@ class NET_EXPORT_PRIVATE SSLConnectJob : public ConnectJob,
    int DoSSLConnect();
    int DoSSLConnectComplete(int result);
  
@@ -305,7 +319,15 @@ index c9f7180695..1838f69714 100644
    // Returns the initial state for the state machine based on the
    // |connection_type|.
    static State GetInitialState(SSLSocketParams::ConnectionType connection_type);
-@@ -201,6 +203,7 @@ class NET_EXPORT_PRIVATE SSLConnectJob : public ConnectJob,
+@@ -201,7 +203,6 @@ class NET_EXPORT_PRIVATE SSLConnectJob : public ConnectJob,
+   // Otherwise, it returns a net error code.
+   int ConnectInternal() override;
+   void ChangePriorityInternal(RequestPriority priority) override;
+-  void OnTimedOutInternal() override;
+ 
+   void ResetStateForRestart();
+ 
+@@ -232,6 +233,7 @@ class NET_EXPORT_PRIVATE SSLConnectJob : public ConnectJob,
    // attempt. On error, the connection will be retried with legacy crypto
    // enabled.
    bool disable_legacy_crypto_with_fallback_ = true;
@@ -313,6 +335,34 @@ index c9f7180695..1838f69714 100644
  
    scoped_refptr<SSLCertRequestInfo> ssl_cert_request_info_;
  
+diff --git a/net/socket/tcp_connect_job.cc b/net/socket/tcp_connect_job.cc
+index 99227f4c22..d80e9fbc33 100644
+--- a/net/socket/tcp_connect_job.cc
++++ b/net/socket/tcp_connect_job.cc
+@@ -264,8 +264,9 @@ void TcpConnectJob::ChangePriorityInternal(RequestPriority priority) {
+   }
+ }
+ 
+-void TcpConnectJob::OnTimedOutInternal() {
++bool TcpConnectJob::OnTimedOutInternal() {
+   RecordCompletionHistograms(ERR_TIMED_OUT, /*winning_connector=*/nullptr);
++  return true;
+ }
+ 
+ int TcpConnectJob::DoServiceEndpointsUpdated(
+diff --git a/net/socket/tcp_connect_job.h b/net/socket/tcp_connect_job.h
+index 20a1d1d652..4e812175be 100644
+--- a/net/socket/tcp_connect_job.h
++++ b/net/socket/tcp_connect_job.h
+@@ -251,7 +251,7 @@ class NET_EXPORT_PRIVATE TcpConnectJob
+   // Remaining ConnectJob methods:
+   int ConnectInternal() override;
+   void ChangePriorityInternal(RequestPriority priority) override;
+-  void OnTimedOutInternal() override;
++  bool OnTimedOutInternal() override;
+ 
+   // One of the three principal methods running the the TcpConnectJob's state
+   // machine. Returns either final error code of the TcpConnectJob if complete,
 diff --git a/net/ssl/ssl_config.h b/net/ssl/ssl_config.h
 index 91a9be2256..c3ffcee678 100644
 --- a/net/ssl/ssl_config.h

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Thu, 16 Mar 2023 14:17:22 +0000
-Subject: [PATCH 158/310] Partition HSTS cache by NAK
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:00 +0700
+Subject: [PATCH] Partition HSTS cache by NAK
 
 License: GPL-2.0-or-later - https://spdx.org/licenses/GPL-2.0-or-later.html
 FILE:Partition-HSTS-cache-by-NAK.patch
@@ -98,10 +98,10 @@ index 5e543ada1e..30f3497496 100644
        mojo::WrapCallbackWithDropHandler(
            base::BindOnce(&HSTSCallbackHelper::ReportResult, callback_helper),
 diff --git a/components/private_ai/attestation/oak_ct_verifier.cc b/components/private_ai/attestation/oak_ct_verifier.cc
-index d76a16d2a5..330816a289 100644
+index 8ed7b271ee..fb29131fc4 100644
 --- a/components/private_ai/attestation/oak_ct_verifier.cc
 +++ b/components/private_ai/attestation/oak_ct_verifier.cc
-@@ -19,6 +19,7 @@
+@@ -20,6 +20,7 @@
  #include "components/base32/base32.h"
  #include "crypto/hash.h"
  #include "mojo/public/cpp/bindings/callback_helpers.h"
@@ -109,7 +109,7 @@ index d76a16d2a5..330816a289 100644
  #include "net/base/host_port_pair.h"
  #include "net/base/net_errors.h"
  #include "net/cert/cert_verify_result.h"
-@@ -138,6 +139,9 @@ void OakCtVerifier::Verify(network::mojom::NetworkContext* network_context,
+@@ -151,6 +152,9 @@ void OakCtVerifier::Verify(network::mojom::NetworkContext* network_context,
    // closed with kVerifierDisconnected.
    network_context->VerifyCert(
        std::move(certificate), net::HostPortPair(*hostname, kOakCtPort),
@@ -120,7 +120,7 @@ index d76a16d2a5..330816a289 100644
        base::BindOnce(&OnVerifyCertResult,
                       mojo::WrapCallbackWithDefaultInvokeIfNotRun(
 diff --git a/content/browser/web_package/signed_exchange_handler.cc b/content/browser/web_package/signed_exchange_handler.cc
-index d78b8db914..46df1f4db7 100644
+index b0fb890ae1..a027c25827 100644
 --- a/content/browser/web_package/signed_exchange_handler.cc
 +++ b/content/browser/web_package/signed_exchange_handler.cc
 @@ -96,6 +96,7 @@ using VerifyCallback =
@@ -612,10 +612,10 @@ index 712b6ea544..f32f175899 100644
    if (result != OK) {
      std::string error_string = ErrorToString(result);
 diff --git a/net/quic/quic_chromium_client_session.cc b/net/quic/quic_chromium_client_session.cc
-index acb94e65f5..efb8d94631 100644
+index 553ca927c8..990f73af09 100644
 --- a/net/quic/quic_chromium_client_session.cc
 +++ b/net/quic/quic_chromium_client_session.cc
-@@ -1667,7 +1667,7 @@ bool QuicChromiumClientSession::CanPool(
+@@ -1742,7 +1742,7 @@ bool QuicChromiumClientSession::CanPool(
  
    return SpdySession::CanPool(transport_security_state_, ssl_info,
                                *ssl_config_service_, session_key_.host(),
@@ -625,10 +625,10 @@ index acb94e65f5..efb8d94631 100644
  
  bool QuicChromiumClientSession::ShouldCreateIncomingStream(
 diff --git a/net/socket/ssl_client_socket_impl.cc b/net/socket/ssl_client_socket_impl.cc
-index 8de5b6c9b1..e5caccbef4 100644
+index 53e00561b6..0243056aaa 100644
 --- a/net/socket/ssl_client_socket_impl.cc
 +++ b/net/socket/ssl_client_socket_impl.cc
-@@ -1279,7 +1279,8 @@ ssl_verify_result_t SSLClientSocketImpl::HandleVerifyResult() {
+@@ -1282,7 +1282,8 @@ ssl_verify_result_t SSLClientSocketImpl::HandleVerifyResult() {
          context_->transport_security_state()->CheckPublicKeyPins(
              host_and_port_.host(),
              server_cert_verify_result_.is_issued_by_known_root,
@@ -638,7 +638,7 @@ index 8de5b6c9b1..e5caccbef4 100644
      switch (pin_validity) {
        case TransportSecurityState::PKPStatus::VIOLATED:
          server_cert_verify_result_.cert_status |=
-@@ -1299,7 +1300,7 @@ ssl_verify_result_t SSLClientSocketImpl::HandleVerifyResult() {
+@@ -1302,7 +1303,7 @@ ssl_verify_result_t SSLClientSocketImpl::HandleVerifyResult() {
        IsCertStatusError(server_cert_verify_result_.cert_status) &&
        result != ERR_CERT_KNOWN_INTERCEPTION_BLOCKED &&
        context_->transport_security_state()->ShouldSSLErrorsBeFatal(
@@ -648,10 +648,10 @@ index 8de5b6c9b1..e5caccbef4 100644
    if (IsCertificateError(result)) {
      if (!GetECHNameOverride().empty()) {
 diff --git a/net/spdy/spdy_session.cc b/net/spdy/spdy_session.cc
-index 47b78cf052..8ff78b7c8a 100644
+index 4c52912e2d..015fffd998 100644
 --- a/net/spdy/spdy_session.cc
 +++ b/net/spdy/spdy_session.cc
-@@ -724,7 +724,8 @@ bool SpdySession::CanPool(TransportSecurityState* transport_security_state,
+@@ -737,7 +737,8 @@ bool SpdySession::CanPool(TransportSecurityState* transport_security_state,
                            const SSLInfo& ssl_info,
                            const SSLConfigService& ssl_config_service,
                            std::string_view old_hostname,
@@ -661,7 +661,7 @@ index 47b78cf052..8ff78b7c8a 100644
    // Pooling is prohibited if the server cert is not valid for the new domain,
    // and for connections on which client certs were sent. It is also prohibited
    // when channel ID was sent if the hosts are from different eTLDs+1.
-@@ -742,7 +743,7 @@ bool SpdySession::CanPool(TransportSecurityState* transport_security_state,
+@@ -755,7 +756,7 @@ bool SpdySession::CanPool(TransportSecurityState* transport_security_state,
  
    if (transport_security_state->CheckPublicKeyPins(
            new_hostname, ssl_info.is_issued_by_known_root,
@@ -670,7 +670,7 @@ index 47b78cf052..8ff78b7c8a 100644
        TransportSecurityState::PKPStatus::VIOLATED) {
      return false;
    }
-@@ -1007,7 +1008,8 @@ bool SpdySession::VerifyDomainAuthentication(std::string_view domain) const {
+@@ -1063,7 +1064,8 @@ bool SpdySession::VerifyDomainAuthentication(std::string_view domain) const {
      return true;  // This is not a secure session, so all domains are okay.
  
    return CanPool(transport_security_state_, ssl_info, *ssl_config_service_,
@@ -680,7 +680,7 @@ index 47b78cf052..8ff78b7c8a 100644
  }
  
  void SpdySession::EnqueueStreamWrite(
-@@ -3240,7 +3242,8 @@ void SpdySession::OnAltSvc(
+@@ -3370,7 +3372,8 @@ void SpdySession::OnAltSvc(
      if (!gurl.SchemeIs(url::kHttpsScheme))
        return;
      if (!CanPool(transport_security_state_, ssl_info, *ssl_config_service_,
@@ -691,10 +691,10 @@ index 47b78cf052..8ff78b7c8a 100644
      }
      scheme_host_port = url::SchemeHostPort(gurl);
 diff --git a/net/spdy/spdy_session.h b/net/spdy/spdy_session.h
-index 276eac8336..5bc217699d 100644
+index dd5c7b5f78..7d904d1c74 100644
 --- a/net/spdy/spdy_session.h
 +++ b/net/spdy/spdy_session.h
-@@ -333,7 +333,8 @@ class NET_EXPORT SpdySession
+@@ -369,7 +369,8 @@ class NET_EXPORT SpdySession
                        const SSLInfo& ssl_info,
                        const SSLConfigService& ssl_config_service,
                        std::string_view old_hostname,
@@ -730,10 +730,10 @@ index dd9f02403d..d3a3de4b67 100644
    if (http_server_properties_) {
      context->set_http_server_properties(std::move(http_server_properties_));
 diff --git a/net/url_request/url_request_http_job.cc b/net/url_request/url_request_http_job.cc
-index f1cc6b1195..86f57d0222 100644
+index 8251966775..783de62220 100644
 --- a/net/url_request/url_request_http_job.cc
 +++ b/net/url_request/url_request_http_job.cc
-@@ -365,6 +365,7 @@ std::unique_ptr<URLRequestJob> URLRequestHttpJob::Create(URLRequest* request) {
+@@ -371,6 +371,7 @@ std::unique_ptr<URLRequestJob> URLRequestHttpJob::Create(URLRequest* request) {
    if (TransportSecurityState* hsts =
            request->context()->transport_security_state()) {
      upgrade_decision = hsts->GetSSLUpgradeDecision(
@@ -741,7 +741,7 @@ index f1cc6b1195..86f57d0222 100644
          url.GetHost(),
          /*is_top_level_nav=*/
          request->isolation_info().IsOutermostMainFrameRequest(),
-@@ -1214,7 +1215,7 @@ void URLRequestHttpJob::ProcessStrictTransportSecurityHeader() {
+@@ -1307,7 +1308,7 @@ void URLRequestHttpJob::ProcessStrictTransportSecurityHeader() {
    std::optional<std::string_view> value;
    if ((value =
             headers->EnumerateHeader(nullptr, "Strict-Transport-Security"))) {
@@ -750,7 +750,7 @@ index f1cc6b1195..86f57d0222 100644
    }
  }
  
-@@ -1294,7 +1295,7 @@ void URLRequestHttpJob::OnStartCompleted(int result) {
+@@ -1387,7 +1388,7 @@ void URLRequestHttpJob::OnStartCompleted(int result) {
      TransportSecurityState* state = context->transport_security_state();
      NotifySSLCertificateError(
          result, transaction_->GetResponseInfo()->ssl_info,
@@ -760,10 +760,10 @@ index f1cc6b1195..86f57d0222 100644
    } else if (result == ERR_SSL_CLIENT_AUTH_CERT_NEEDED) {
      NotifyCertificateRequested(
 diff --git a/services/network/network_context.cc b/services/network/network_context.cc
-index fac16fec17..025e6741e6 100644
+index a3d2572e72..098d030d6f 100644
 --- a/services/network/network_context.cc
 +++ b/services/network/network_context.cc
-@@ -2768,6 +2768,7 @@ void NetworkContext::CreateHostResolver(
+@@ -2862,6 +2862,7 @@ void NetworkContext::CreateHostResolver(
  void NetworkContext::VerifyCertInternal(
      const scoped_refptr<net::X509Certificate>& certificate,
      const net::HostPortPair& host_port,
@@ -771,7 +771,7 @@ index fac16fec17..025e6741e6 100644
      const std::string& ocsp_response,
      const std::string& sct_list,
      CTVerificationMode ct_verification_mode,
-@@ -2779,6 +2780,7 @@ void NetworkContext::VerifyCertInternal(
+@@ -2873,6 +2874,7 @@ void NetworkContext::VerifyCertInternal(
    pending_cert_verify->result = std::make_unique<net::CertVerifyResult>();
    pending_cert_verify->certificate = certificate;
    pending_cert_verify->host_port = host_port;
@@ -779,7 +779,7 @@ index fac16fec17..025e6741e6 100644
    net::CertVerifier* cert_verifier =
        g_cert_verifier_for_testing ? g_cert_verifier_for_testing
                                    : url_request_context_->cert_verifier();
-@@ -2809,20 +2811,22 @@ void NetworkContext::VerifyCertInternal(
+@@ -2903,20 +2905,22 @@ void NetworkContext::VerifyCertInternal(
  void NetworkContext::VerifyCert(
      const scoped_refptr<net::X509Certificate>& certificate,
      const net::HostPortPair& host_port,
@@ -804,7 +804,7 @@ index fac16fec17..025e6741e6 100644
                       CTVerificationMode::kSignedExchange, std::move(callback));
  }
  
-@@ -2876,17 +2880,19 @@ void NetworkContext::SetCorsOriginAccessListsForOrigin(
+@@ -2970,17 +2974,19 @@ void NetworkContext::SetCorsOriginAccessListsForOrigin(
    std::move(callback).Run();
  }
  
@@ -827,7 +827,7 @@ index fac16fec17..025e6741e6 100644
                                           bool is_top_level_nav,
                                           IsHSTSActiveForHostCallback callback) {
    net::TransportSecurityState* security_state =
-@@ -2898,10 +2904,10 @@ void NetworkContext::IsHSTSActiveForHost(const std::string& host,
+@@ -2992,10 +2998,10 @@ void NetworkContext::IsHSTSActiveForHost(const std::string& host,
    }
  
    std::move(callback).Run(
@@ -840,7 +840,7 @@ index fac16fec17..025e6741e6 100644
                                    GetHSTSStateCallback callback) {
    base::DictValue result;
  
-@@ -2926,7 +2932,7 @@ void NetworkContext::GetHSTSState(const std::string& domain,
+@@ -3020,7 +3026,7 @@ void NetworkContext::GetHSTSState(const std::string& domain,
  
        net::TransportSecurityState::STSState dynamic_sts_state;
        bool found_sts_dynamic = transport_security_state->GetDynamicSTSState(
@@ -849,7 +849,7 @@ index fac16fec17..025e6741e6 100644
  
        if (found_sts_dynamic) {
          result.Set("dynamic_upgrade_mode",
-@@ -2952,6 +2958,7 @@ void NetworkContext::GetHSTSState(const std::string& domain,
+@@ -3046,6 +3052,7 @@ void NetworkContext::GetHSTSState(const std::string& domain,
  }
  
  void NetworkContext::DeleteDynamicDataForHost(
@@ -857,7 +857,7 @@ index fac16fec17..025e6741e6 100644
      const std::string& host,
      DeleteDynamicDataForHostCallback callback) {
    net::TransportSecurityState* transport_security_state =
-@@ -2962,7 +2969,7 @@ void NetworkContext::DeleteDynamicDataForHost(
+@@ -3056,7 +3063,7 @@ void NetworkContext::DeleteDynamicDataForHost(
    }
  
    std::move(callback).Run(
@@ -866,7 +866,7 @@ index fac16fec17..025e6741e6 100644
  }
  
  void NetworkContext::ReinitializeKeyPinningForTesting(
-@@ -3025,7 +3032,7 @@ void NetworkContext::PreconnectSockets(
+@@ -3119,7 +3126,7 @@ void NetworkContext::PreconnectSockets(
      }
    }
  
@@ -875,7 +875,7 @@ index fac16fec17..025e6741e6 100644
  
    // |PreconnectSockets| may receive arguments from the renderer, which is not
    // guaranteed to validate them.
-@@ -3929,7 +3936,9 @@ void NetworkContext::OnConnectionError() {
+@@ -4023,7 +4030,9 @@ void NetworkContext::OnConnectionError() {
    }
  }
  
@@ -886,7 +886,7 @@ index fac16fec17..025e6741e6 100644
    // TODO(lilyhoughton) This needs to be gotten rid of once explicit
    // construction with a URLRequestContext is no longer supported.
  
-@@ -3955,6 +3964,7 @@ GURL NetworkContext::GetHSTSRedirectForPreconnect(const GURL& original_url) {
+@@ -4049,6 +4058,7 @@ GURL NetworkContext::GetHSTSRedirectForPreconnect(const GURL& original_url) {
    // top-level navigation so we need to disallow HSTS upgrades for every
    // preconnect.
    if (!url_request_context_->transport_security_state()->ShouldUpgradeToSSL(
@@ -894,7 +894,7 @@ index fac16fec17..025e6741e6 100644
            original_url.host(), /*is_top_level_nav=*/false)) {
      RecordHSTSPreconnectUpgradeReason(
          HSTSRedirectUpgradeReason::kNotUpgradedNoHSTSPin);
-@@ -4020,7 +4030,8 @@ void NetworkContext::OnVerifyCertComplete(uint64_t cert_verify_id, int result) {
+@@ -4114,7 +4124,8 @@ void NetworkContext::OnVerifyCertComplete(uint64_t cert_verify_id, int result) {
          url_request_context_->transport_security_state()->CheckPublicKeyPins(
              pending_cert_verify->host_port.host(),
              pending_cert_verify->result->is_issued_by_known_root,
@@ -905,10 +905,10 @@ index fac16fec17..025e6741e6 100644
        case net::TransportSecurityState::PKPStatus::VIOLATED:
          pending_cert_verify->result->cert_status |=
 diff --git a/services/network/network_context.h b/services/network/network_context.h
-index deb50c837c..a42d734da8 100644
+index 86c0d8aafe..cf8a7d190e 100644
 --- a/services/network/network_context.h
 +++ b/services/network/network_context.h
-@@ -495,12 +495,14 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
+@@ -507,12 +507,14 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
        mojo::PendingReceiver<mojom::HostResolver> receiver) override;
    void VerifyCert(const scoped_refptr<net::X509Certificate>& certificate,
                    const net::HostPortPair& host_port,
@@ -923,7 +923,7 @@ index deb50c837c..a42d734da8 100644
        const std::string& ocsp_response,
        const std::string& sct_list,
        VerifyCertCallback callback) override;
-@@ -509,16 +511,18 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
+@@ -521,16 +523,18 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
        const std::string& hostname,
        const scoped_refptr<net::X509Certificate>& tls_certificate,
        Verify2QwacCertBindingCallback callback) override;
@@ -945,7 +945,7 @@ index deb50c837c..a42d734da8 100644
        const std::string& host,
        DeleteDynamicDataForHostCallback callback) override;
    void SetCorsOriginAccessListsForOrigin(
-@@ -979,7 +983,9 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
+@@ -1012,7 +1016,9 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
    // On disconnect of owned RCMs references need to be cleaned up.
    void OnRCMDisconnect(const network::RestrictedCookieManager* rcm);
  
@@ -956,7 +956,7 @@ index deb50c837c..a42d734da8 100644
  
  #if BUILDFLAG(IS_P2P_ENABLED)
    void DestroySocketManager(P2PSocketManager* socket_manager);
-@@ -991,6 +997,7 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
+@@ -1024,6 +1030,7 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
    void VerifyCertInternal(
        const scoped_refptr<net::X509Certificate>& certificate,
        const net::HostPortPair& host_port,
@@ -964,7 +964,7 @@ index deb50c837c..a42d734da8 100644
        const std::string& ocsp_response,
        const std::string& sct_list,
        CTVerificationMode ct_verification_mode,
-@@ -1230,6 +1237,7 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
+@@ -1278,6 +1285,7 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
      VerifyCertCallback callback;
      scoped_refptr<net::X509Certificate> certificate;
      net::HostPortPair host_port;
@@ -973,10 +973,10 @@ index deb50c837c..a42d734da8 100644
    std::map<uint64_t, std::unique_ptr<PendingCertVerify>>
        cert_verifier_requests_;
 diff --git a/services/network/public/mojom/network_context.mojom b/services/network/public/mojom/network_context.mojom
-index 59a5258709..9d869eab0b 100644
+index 1f76b043c8..e3c1883466 100644
 --- a/services/network/public/mojom/network_context.mojom
 +++ b/services/network/public/mojom/network_context.mojom
-@@ -1799,6 +1799,7 @@ interface NetworkContext {
+@@ -1861,6 +1861,7 @@ interface NetworkContext {
    // Checks the given certificate against the CertVerifier and CTVerifier.
    VerifyCert(X509Certificate certificate,
               HostPortPair host_port,
@@ -984,7 +984,7 @@ index 59a5258709..9d869eab0b 100644
               string ocsp_response,
               string sct_list)
        => (int32 error_code, CertVerifyResult cv_result, bool pkp_bypassed);
-@@ -1807,6 +1808,7 @@ interface NetworkContext {
+@@ -1869,6 +1870,7 @@ interface NetworkContext {
    // This implementation is specific for use by Signed Exchange.
    VerifyCertForSignedExchange(X509Certificate certificate,
                                HostPortPair host_port,
@@ -992,7 +992,7 @@ index 59a5258709..9d869eab0b 100644
                                string ocsp_response,
                                string sct_list)
        => (int32 error_code, CertVerifyResult cv_result, bool pkp_bypassed);
-@@ -1820,18 +1822,18 @@ interface NetworkContext {
+@@ -1882,18 +1884,18 @@ interface NetworkContext {
  
    // Adds explicitly-specified data as if it was processed from an
    // HSTS header. Used by tests and implementation of chrome://net-internals.
@@ -1014,7 +1014,7 @@ index 59a5258709..9d869eab0b 100644
  
    // Sets allowed and blocked origins respectively for the URLLoaderFactory
    // consumers to access beyond the same-origin policy. The list is managed per
-@@ -1850,7 +1852,7 @@ interface NetworkContext {
+@@ -1912,7 +1914,7 @@ interface NetworkContext {
    // Deletes any dynamic data stored for |host| from the transport
    // security state. Returns true iff an entry was deleted.
    // See net::TransportSecurityState::DeleteDynamicDataForHost for more detail.

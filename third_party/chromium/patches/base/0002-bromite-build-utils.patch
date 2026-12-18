@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Fri, 9 Jun 2023 15:11:46 +0000
-Subject: [PATCH 002/310] bromite build utils
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:49:46 +0700
+Subject: [PATCH] bromite build utils
 
 FILE:bromite-build-utils.patch
 ---
@@ -297,17 +297,17 @@ index 0000000000..cfaccd9373
 +../../zip_helpers.py
 +java_bromite_impl.py
 diff --git a/build/config/BUILDCONFIG.gn b/build/config/BUILDCONFIG.gn
-index 7e5ebec419..4868ca43ee 100644
+index 4e1a4d6bb7..518d4586aa 100644
 --- a/build/config/BUILDCONFIG.gn
 +++ b/build/config/BUILDCONFIG.gn
-@@ -892,3 +892,5 @@ if (is_component_build) {
+@@ -894,3 +894,5 @@ if (is_component_build) {
  set_defaults("component") {
    configs = default_component_configs
  }
 +
 +import("//build/bromite/bromite_utils.gni")
 diff --git a/chrome/browser/flags/BUILD.gn b/chrome/browser/flags/BUILD.gn
-index 592cf245fb..7604d46172 100644
+index c83c26ec8d..9f26451b51 100644
 --- a/chrome/browser/flags/BUILD.gn
 +++ b/chrome/browser/flags/BUILD.gn
 @@ -8,7 +8,8 @@ import("//extensions/buildflags/buildflags.gni")
@@ -460,7 +460,7 @@ index 0000000000..db44defd1e
 +
 +#endif  // CHROME_BROWSER_FLAGS_ANDROID_CROMITE_NATIVE_UTILS_H_
 diff --git a/mojo/public/tools/mojom/mojom_parser.py b/mojo/public/tools/mojom/mojom_parser.py
-index a6cf62db60..b54da93cd4 100755
+index eb6c84ef47..13d8a05113 100755
 --- a/mojo/public/tools/mojom/mojom_parser.py
 +++ b/mojo/public/tools/mojom/mojom_parser.py
 @@ -19,6 +19,7 @@ import os
@@ -471,7 +471,7 @@ index a6cf62db60..b54da93cd4 100755
  from collections import defaultdict
  
  from mojom.generate import module
-@@ -202,14 +203,33 @@ def _CollectAllowedImportsFromBuildMetadata(build_metadata_filename):
+@@ -203,14 +204,33 @@ def _CollectAllowedImportsFromBuildMetadata(build_metadata_filename):
    return allowed_imports
  
  
@@ -507,7 +507,7 @@ index a6cf62db60..b54da93cd4 100755
      conditional_features.RemoveDisabledDefinitions(ast, enabled_features)
      return mojom_abspath, ast
  
-@@ -335,7 +355,7 @@ def _ParseMojoms(
+@@ -336,7 +356,7 @@ def _ParseMojoms(
  
    logging.info('Parsing %d .mojom into ASTs', len(mojom_files_to_parse))
    map_args = (
@@ -555,10 +555,10 @@ index 6a9f69e8c1..03d16ada29 100755
      if self.debug:
        print("End parsing of element %s" % name)
 diff --git a/tools/grit/grit_rule.gni b/tools/grit/grit_rule.gni
-index 419bd3e56b..188aa40d8c 100644
+index 6f75cf6509..181c29f93b 100644
 --- a/tools/grit/grit_rule.gni
 +++ b/tools/grit/grit_rule.gni
-@@ -365,7 +365,7 @@ template("grit") {
+@@ -400,7 +400,7 @@ template("grit") {
        _gritdeps_lines = read_file(invoker.gritdeps, "list lines")
        _gritdeps_entries = filter_exclude(_gritdeps_lines, [ "#*" ])
        inputs += rebase_path(_gritdeps_entries, ".", "//")

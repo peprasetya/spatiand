@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Spatiand build <claude@prasetya.id>
-Date: Thu, 29 Oct 2026 23:52:33 +0000
-Subject: [PATCH 283/310] Spatiand: media on Spatiand's FFmpeg
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:52:02 +0700
+Subject: [PATCH] Spatiand: media on Spatiand's FFmpeg
 
 Chromium links Spatiand's FFmpeg 9.0.2 (build/linux/unbundle/ffmpeg.gn, staged by Spatiand's
 build.sh, its linker flags given to every program that depends on it), which decodes HEVC in
@@ -11,10 +11,10 @@ software where there is no GPU decoder for it, and Dolby Digital (Plus).
  media/base/supported_types.cc         | 11 +---------
  media/ffmpeg/ffmpeg_common.cc         | 14 +++++++++++--
  media/ffmpeg/ffmpeg_common.h          |  6 ++++++
- media/filters/ffmpeg_demuxer.cc       | 24 ++++++++++++----------
+ media/filters/ffmpeg_demuxer.cc       | 25 ++++++++++++-----------
  media/filters/ffmpeg_glue.cc          |  2 ++
  media/filters/ffmpeg_video_decoder.cc |  8 ++++----
- 7 files changed, 61 insertions(+), 33 deletions(-)
+ 7 files changed, 61 insertions(+), 34 deletions(-)
 
 diff --git a/build/linux/unbundle/ffmpeg.gn b/build/linux/unbundle/ffmpeg.gn
 index c0f0e21620..e29b9a7e37 100644
@@ -95,7 +95,7 @@ index c68f663fb6..f02d8e3c99 100644
    return false;
  #endif  // BUILDFLAG(ENABLE_PLATFORM_HEVC)
 diff --git a/media/ffmpeg/ffmpeg_common.cc b/media/ffmpeg/ffmpeg_common.cc
-index e4c443001d..b05f744b7a 100644
+index e178a079ab..c7af92f304 100644
 --- a/media/ffmpeg/ffmpeg_common.cc
 +++ b/media/ffmpeg/ffmpeg_common.cc
 @@ -65,7 +65,8 @@ VideoColorSpace GetGuessedColorSpace(const VideoColorSpace& color_space) {
@@ -122,7 +122,7 @@ index e4c443001d..b05f744b7a 100644
  #endif
      default:
        DVLOG(1) << "Unknown AudioCodec: " << audio_codec;
-@@ -1119,7 +1127,9 @@ const char* GetAllowedAudioDecoders() {
+@@ -1173,7 +1181,9 @@ const char* GetAllowedAudioDecoders() {
    // This should match the configured lists in //third_party/ffmpeg.
    static constexpr std::string_view kAllowedAudioCodecs =
        "vorbis,libopus,flac,pcm_u8,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le,"
@@ -154,10 +154,10 @@ index c8760c378e..d51d12574a 100644
  
  inline base::span<uint8_t> AVCodecContextExtraDataToSpan(
 diff --git a/media/filters/ffmpeg_demuxer.cc b/media/filters/ffmpeg_demuxer.cc
-index 83f0ac1398..e05937abb3 100644
+index e690bb19ab..facc8623f8 100644
 --- a/media/filters/ffmpeg_demuxer.cc
 +++ b/media/filters/ffmpeg_demuxer.cc
-@@ -56,6 +56,11 @@
+@@ -55,6 +55,11 @@
  #include "media/filters/ffmpeg_h265_to_annex_b_bitstream_converter.h"
  #endif
  
@@ -169,16 +169,17 @@ index 83f0ac1398..e05937abb3 100644
  namespace media {
  
  namespace {
-@@ -119,17 +124,8 @@ static base::TimeDelta ExtractStartTime(AVStream* stream) {
+@@ -118,18 +123,8 @@ static base::TimeDelta ExtractStartTime(AVStream* stream) {
    if (stream->start_time != kNoFFmpegTimestamp)
      start_time = ConvertFromTimeBase(stream->time_base, stream->start_time);
  
 -  // Next try to use the first DTS value, for codecs where we know PTS == DTS
--  // (excludes all H26x codecs). The start time must be returned in PTS.
+-  // (excludes all H26x codecs and AV2). The start time must be returned in PTS.
 -  if (av_stream_get_first_dts(stream) != kNoFFmpegTimestamp &&
 -      stream->codecpar->codec_id != AV_CODEC_ID_HEVC &&
 -      stream->codecpar->codec_id != AV_CODEC_ID_H264 &&
--      stream->codecpar->codec_id != AV_CODEC_ID_MPEG4) {
+-      stream->codecpar->codec_id != AV_CODEC_ID_MPEG4 &&
+-      stream->codecpar->codec_id != AV_CODEC_ID_AV2) {
 -    const base::TimeDelta first_pts =
 -        ConvertFromTimeBase(stream->time_base, av_stream_get_first_dts(stream));
 -    if (first_pts < start_time)
@@ -189,7 +190,7 @@ index 83f0ac1398..e05937abb3 100644
  
    return start_time;
  }
-@@ -1317,6 +1313,9 @@ FFmpegDemuxer::MetadataTrackMap FFmpegDemuxer::BuildMetadataTracks(
+@@ -1317,6 +1312,9 @@ FFmpegDemuxer::MetadataTrackMap FFmpegDemuxer::BuildMetadataTracks(
      return result;
    }
  
@@ -199,7 +200,7 @@ index 83f0ac1398..e05937abb3 100644
    for (const AVStreamGroup* stream_group :
         AVFormatContextStreamGroupsToSpan(format_context)) {
      if (stream_group->type != AV_STREAM_GROUP_PARAMS_TREF) {
-@@ -1346,6 +1345,7 @@ FFmpegDemuxer::MetadataTrackMap FFmpegDemuxer::BuildMetadataTracks(
+@@ -1346,6 +1344,7 @@ FFmpegDemuxer::MetadataTrackMap FFmpegDemuxer::BuildMetadataTracks(
        entry.render_stream_indices.insert(stream->index);
      }
    }
@@ -207,7 +208,7 @@ index 83f0ac1398..e05937abb3 100644
    return result;
  }
  
-@@ -1463,11 +1463,13 @@ void FFmpegDemuxer::OnFindStreamInfoDone(int result) {
+@@ -1463,11 +1462,13 @@ void FFmpegDemuxer::OnFindStreamInfoDone(int result) {
      } else if (codec_type == AVMEDIA_TYPE_SUBTITLE) {
        stream->discard = AVDISCARD_ALL;
        continue;
@@ -236,10 +237,10 @@ index a8fb5de0b5..7eac4a33ff 100644
    // Ensures format parsing errors will bail out. From an audit on 11/2017, all
    // instances were real failures. Solves bugs like http://crbug.com/710791.
 diff --git a/media/filters/ffmpeg_video_decoder.cc b/media/filters/ffmpeg_video_decoder.cc
-index fe506b576f..82a2c03573 100644
+index f51d6a3654..3e34fc31f5 100644
 --- a/media/filters/ffmpeg_video_decoder.cc
 +++ b/media/filters/ffmpeg_video_decoder.cc
-@@ -74,7 +74,6 @@ static int GetFFmpegVideoDecoderThreadCount(const VideoDecoderConfig& config) {
+@@ -86,7 +86,6 @@ static int GetFFmpegVideoDecoderThreadCount(const VideoDecoderConfig& config) {
      case VideoCodec::kUnknown:
      case VideoCodec::kVC1:
      case VideoCodec::kMPEG2:
@@ -247,7 +248,7 @@ index fe506b576f..82a2c03573 100644
      case VideoCodec::kVP9:
      case VideoCodec::kAV1:
      case VideoCodec::kAV2:
-@@ -85,6 +84,7 @@ static int GetFFmpegVideoDecoderThreadCount(const VideoDecoderConfig& config) {
+@@ -97,6 +96,7 @@ static int GetFFmpegVideoDecoderThreadCount(const VideoDecoderConfig& config) {
        // We do not compile ffmpeg with support for any of these codecs.
        NOTREACHED();
  
@@ -255,7 +256,7 @@ index fe506b576f..82a2c03573 100644
      case VideoCodec::kH264:
        // Normalize to three threads for 1080p content, then scale linearly
        // with number of pixels.
-@@ -124,11 +124,11 @@ bool FFmpegVideoDecoder::IsCodecSupported(VideoCodec codec) {
+@@ -136,11 +136,11 @@ bool FFmpegVideoDecoder::IsCodecSupported(VideoCodec codec) {
      return false;
    }
  #endif

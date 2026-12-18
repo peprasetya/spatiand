@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Wed, 30 Sep 2020 07:40:01 +0000
-Subject: [PATCH 183/310] Timezone customization
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:13 +0700
+Subject: [PATCH] Timezone customization
 
 Allow specifying a custom timezone, or using a random one.
 
@@ -115,10 +115,10 @@ index 0000000000..3e87b6a020
 +    .set_blocked_exceptions_ui(IDS_WEBSITE_SETTINGS_CATEGORY_TIMEZONE_OVERRIDE_RANDOM)
 +    .set_mid_sentence_ui(IDS_SITE_SETTINGS_TIMEZONE_OVERRIDE_TITLE);
 diff --git a/components/content_settings/core/browser/content_settings_pref_provider.cc b/components/content_settings/core/browser/content_settings_pref_provider.cc
-index e8e925490a..bb69164148 100644
+index 606198fee6..6ee79b7339 100644
 --- a/components/content_settings/core/browser/content_settings_pref_provider.cc
 +++ b/components/content_settings/core/browser/content_settings_pref_provider.cc
-@@ -115,6 +115,8 @@ void PrefProvider::RegisterProfilePrefs(
+@@ -118,6 +118,8 @@ void PrefProvider::RegisterProfilePrefs(
                                       info->GetPrefRegistrationFlags());
    }
  
@@ -127,7 +127,7 @@ index e8e925490a..bb69164148 100644
    // Obsolete prefs ----------------------------------------------------------
  
    // These prefs have been removed, but need to be registered so they can
-@@ -206,6 +208,10 @@ PrefProvider::PrefProvider(PrefService* prefs,
+@@ -211,6 +213,10 @@ PrefProvider::PrefProvider(PrefService* prefs,
      event_args->set_number_of_exceptions(
          num_exceptions);  // PrefProvider::PrefProvider.
    });
@@ -138,7 +138,7 @@ index e8e925490a..bb69164148 100644
  }
  
  PrefProvider::~PrefProvider() {
-@@ -640,4 +646,14 @@ void PrefProvider::SetClockForTesting(const base::Clock* clock) {
+@@ -646,4 +652,14 @@ void PrefProvider::SetClockForTesting(const base::Clock* clock) {
    }
  }
  
@@ -176,10 +176,10 @@ index 50c1cdc60b..1e07612e8e 100644
  
  }  // namespace content_settings
 diff --git a/components/content_settings/core/browser/content_settings_utils.cc b/components/content_settings/core/browser/content_settings_utils.cc
-index bcb626e2cd..8575f7f7c7 100644
+index f14af5ce4f..b3a642a45f 100644
 --- a/components/content_settings/core/browser/content_settings_utils.cc
 +++ b/components/content_settings/core/browser/content_settings_utils.cc
-@@ -156,6 +156,11 @@ void GetRendererContentSettingRules(const HostContentSettingsMap* map,
+@@ -158,6 +158,11 @@ void GetRendererContentSettingRules(const HostContentSettingsMap* map,
        ContentSettingToValue(CONTENT_SETTING_BLOCK), ProviderType::kNone,
        map->IsOffTheRecord()));
  #endif
@@ -192,10 +192,10 @@ index bcb626e2cd..8575f7f7c7 100644
  
  bool IsMorePermissive(ContentSetting a, ContentSetting b) {
 diff --git a/components/content_settings/core/browser/host_content_settings_map.cc b/components/content_settings/core/browser/host_content_settings_map.cc
-index e0b6320cc1..5c9bd195d0 100644
+index 09fb966642..b154f37d53 100644
 --- a/components/content_settings/core/browser/host_content_settings_map.cc
 +++ b/components/content_settings/core/browser/host_content_settings_map.cc
-@@ -741,6 +741,14 @@ void HostContentSettingsMap::SetClockForTesting(const base::Clock* clock) {
+@@ -739,6 +739,14 @@ void HostContentSettingsMap::SetClockForTesting(const base::Clock* clock) {
    }
  }
  
@@ -211,7 +211,7 @@ index e0b6320cc1..5c9bd195d0 100644
    auto* content_setting_registry =
        content_settings::ContentSettingsRegistry::GetInstance();
 diff --git a/components/content_settings/core/browser/host_content_settings_map.h b/components/content_settings/core/browser/host_content_settings_map.h
-index bcee832b2d..7dafaa0efc 100644
+index 8b593d8af5..d472cfafea 100644
 --- a/components/content_settings/core/browser/host_content_settings_map.h
 +++ b/components/content_settings/core/browser/host_content_settings_map.h
 @@ -424,6 +424,9 @@ class HostContentSettingsMap : public content_settings::Observer,
@@ -245,20 +245,20 @@ index 0643b6d48b..a284c02c59 100644
  
  namespace content_settings {
 diff --git a/components/content_settings/core/common/content_settings.mojom b/components/content_settings/core/common/content_settings.mojom
-index 58ff279a44..483030add5 100644
+index 033d64c323..b4926f5b33 100644
 --- a/components/content_settings/core/common/content_settings.mojom
 +++ b/components/content_settings/core/common/content_settings.mojom
-@@ -93,4 +93,5 @@ struct ContentSettingPatternSource {
+@@ -91,4 +91,5 @@ struct ContentSettingPatternSource {
  struct RendererContentSettingRules {
    array<ContentSettingRuleSource> settings_rules;
    array<ContentSettingPatternSource> mixed_content_rules;
 +  string timezone_override_value;
  };
 diff --git a/components/content_settings/core/common/content_settings_mojom_traits.cc b/components/content_settings/core/common/content_settings_mojom_traits.cc
-index f0eb39dee8..d4786a4e62 100644
+index 010f5c97b8..da598a2042 100644
 --- a/components/content_settings/core/common/content_settings_mojom_traits.cc
 +++ b/components/content_settings/core/common/content_settings_mojom_traits.cc
-@@ -128,7 +128,8 @@ bool StructTraits<content_settings::mojom::RendererContentSettingRulesDataView,
+@@ -126,7 +126,8 @@ bool StructTraits<content_settings::mojom::RendererContentSettingRulesDataView,
      Read(content_settings::mojom::RendererContentSettingRulesDataView data,
           RendererContentSettingRules* out) {
    return data.ReadSettingsRules(&out->settings_rules) &&
@@ -269,10 +269,10 @@ index f0eb39dee8..d4786a4e62 100644
  
  }  // namespace mojo
 diff --git a/components/content_settings/core/common/content_settings_mojom_traits.h b/components/content_settings/core/common/content_settings_mojom_traits.h
-index 1eaaebc393..50d1563ea3 100644
+index a1fe8fb192..b6b304bf97 100644
 --- a/components/content_settings/core/common/content_settings_mojom_traits.h
 +++ b/components/content_settings/core/common/content_settings_mojom_traits.h
-@@ -214,6 +214,11 @@ struct StructTraits<
+@@ -209,6 +209,11 @@ struct StructTraits<
      return r.mixed_content_rules;
    }
  
@@ -285,10 +285,10 @@ index 1eaaebc393..50d1563ea3 100644
        content_settings::mojom::RendererContentSettingRulesDataView data,
        RendererContentSettingRules* out);
 diff --git a/components/content_settings/core/common/pref_names.h b/components/content_settings/core/common/pref_names.h
-index d62d1284c9..4f48f4139d 100644
+index 145b5de8ae..612c3ff6e5 100644
 --- a/components/content_settings/core/common/pref_names.h
 +++ b/components/content_settings/core/common/pref_names.h
-@@ -284,6 +284,9 @@ inline constexpr char kDesktopSiteWindowSettingEnabled[] =
+@@ -307,6 +307,9 @@ inline constexpr char kDesktopSiteWindowSettingEnabled[] =
      "desktop_site.window_setting";
  #endif
  
@@ -526,10 +526,10 @@ index 0000000000..68ba81c418
 +
 +#endif  // THIRD_PARTY_BLINK_RENDERER_CORE_TIMEZONE_EXTERNAL_TIMEZONE_CONTROLLER_H_
 diff --git a/third_party/blink/renderer/core/timezone/timezone_controller.cc b/third_party/blink/renderer/core/timezone/timezone_controller.cc
-index 270c78bfd0..4ccf10e65b 100644
+index 99c9a68afc..7e4fd32422 100644
 --- a/third_party/blink/renderer/core/timezone/timezone_controller.cc
 +++ b/third_party/blink/renderer/core/timezone/timezone_controller.cc
-@@ -149,8 +149,6 @@ TimeZoneController::TimeZoneOverrideResult
+@@ -150,8 +150,6 @@ TimeZoneController::TimeZoneOverrideResult
  TimeZoneController::SetTimeZoneOverride(const String& timezone_id) {
    DCHECK(!timezone_id.empty());
  
@@ -538,7 +538,7 @@ index 270c78bfd0..4ccf10e65b 100644
    if (timezone_id == instance().TimeZoneIdOverride()) {
      // Do nothing.
      return {TimeZoneOverrideStatus::kSuccess, nullptr};
-@@ -176,20 +174,16 @@ TimeZoneController::SetTimeZoneOverride(const String& timezone_id) {
+@@ -177,20 +175,16 @@ TimeZoneController::SetTimeZoneOverride(const String& timezone_id) {
  
  // static
  bool TimeZoneController::HasTimeZoneOverride() {
@@ -559,7 +559,7 @@ index 270c78bfd0..4ccf10e65b 100644
    DCHECK(HasTimeZoneOverride());
  
    if (!CanonicalEquals(instance().GetHostTimezoneId(),
-@@ -205,8 +199,6 @@ void TimeZoneController::ClearTimeZoneOverride() {
+@@ -206,8 +200,6 @@ void TimeZoneController::ClearTimeZoneOverride() {
  void TimeZoneController::ChangeTimeZoneOverride(const String& timezone_id) {
    DCHECK(!timezone_id.empty());
  
@@ -568,7 +568,7 @@ index 270c78bfd0..4ccf10e65b 100644
    if (!HasTimeZoneOverride()) {
      VLOG(1) << "Cannot change if there are no existing timezone override.";
      return;
-@@ -251,8 +243,6 @@ bool TimeZoneController::SetIcuTimeZoneAndNotifyV8(const String& timezone_id) {
+@@ -252,8 +244,6 @@ bool TimeZoneController::SetIcuTimeZoneAndNotifyV8(const String& timezone_id) {
  void TimeZoneController::OnTimeZoneChange(const String& timezone_id) {
    DCHECK(IsMainThread());
  
@@ -577,7 +577,7 @@ index 270c78bfd0..4ccf10e65b 100644
    // Remember requested timezone id so we can set it when timezone
    // override is removed.
    instance().host_timezone_id_ = timezone_id;
-@@ -262,7 +252,6 @@ void TimeZoneController::OnTimeZoneChange(const String& timezone_id) {
+@@ -263,7 +253,6 @@ void TimeZoneController::OnTimeZoneChange(const String& timezone_id) {
  }
  
  const String& TimeZoneController::GetHostTimezoneId() {
@@ -586,10 +586,10 @@ index 270c78bfd0..4ccf10e65b 100644
      CHECK(base::FeatureList::IsEnabled(kLazyBlinkTimezoneInit));
      host_timezone_id_ = GetCurrentTimezoneId();
 diff --git a/third_party/blink/renderer/core/timezone/timezone_controller.h b/third_party/blink/renderer/core/timezone/timezone_controller.h
-index 3a64ead085..ed87016151 100644
+index 74df9fe927..a26acf0228 100644
 --- a/third_party/blink/renderer/core/timezone/timezone_controller.h
 +++ b/third_party/blink/renderer/core/timezone/timezone_controller.h
-@@ -12,6 +12,7 @@
+@@ -13,6 +13,7 @@
  #include "services/device/public/mojom/time_zone_monitor.mojom-blink.h"
  #include "third_party/blink/renderer/core/core_export.h"
  #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
@@ -597,7 +597,7 @@ index 3a64ead085..ed87016151 100644
  
  namespace blink {
  
-@@ -26,6 +27,7 @@ namespace blink {
+@@ -27,6 +28,7 @@ namespace blink {
  // current host system time zone is assumed.
  class CORE_EXPORT TimeZoneController final
      : public device::mojom::blink::TimeZoneMonitorClient {
@@ -605,7 +605,7 @@ index 3a64ead085..ed87016151 100644
   public:
    ~TimeZoneController() override;
  
-@@ -61,7 +63,9 @@ class CORE_EXPORT TimeZoneController final
+@@ -62,7 +64,9 @@ class CORE_EXPORT TimeZoneController final
        ChangeTimeZoneOverride(timezone_id);
      }
  
@@ -616,7 +616,7 @@ index 3a64ead085..ed87016151 100644
    };
  
    struct TimeZoneOverrideResult {
-@@ -96,10 +100,8 @@ class CORE_EXPORT TimeZoneController final
+@@ -99,10 +103,8 @@ class CORE_EXPORT TimeZoneController final
    // by Oilpan.
    mojo::Receiver<device::mojom::blink::TimeZoneMonitorClient> receiver_{this};
  

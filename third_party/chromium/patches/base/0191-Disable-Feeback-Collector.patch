@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Sat, 22 Jul 2023 13:58:40 +0000
-Subject: [PATCH 191/310] Disable Feeback Collector
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:19 +0700
+Subject: [PATCH] Disable Feeback Collector
 
 License: GPL-2.0-or-later - https://spdx.org/licenses/GPL-2.0-or-later.html
 FILE:Disable-Feeback-Collector.patch
@@ -10,7 +10,7 @@ FILE:Disable-Feeback-Collector.patch
  1 file changed, 4 insertions(+), 4 deletions(-)
 
 diff --git a/chrome/browser/feedback/BUILD.gn b/chrome/browser/feedback/BUILD.gn
-index c4ed98193d..627f2bac9f 100644
+index c8a67567f8..bcf01b120a 100644
 --- a/chrome/browser/feedback/BUILD.gn
 +++ b/chrome/browser/feedback/BUILD.gn
 @@ -26,10 +26,10 @@ source_set("feedback") {

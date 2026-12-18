@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Spatiand build <claude@prasetya.id>
-Date: Fri, 27 Nov 2026 01:29:16 +0700
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:52:14 +0700
 Subject: [PATCH] Spatiand: a page shown inside a place in another
  application's window
 
@@ -76,10 +76,10 @@ index bb297d387a..5195726a77 100644
  // Records the restored app launch for UMA.
  void RecordExtensionAppLaunchOnTabRestored(Profile* profile, const GURL& url);
 diff --git a/chrome/browser/ui/browser_window/internal/create_browser_window_non_android.cc b/chrome/browser/ui/browser_window/internal/create_browser_window_non_android.cc
-index f10f9855db..b3685e9954 100644
+index cdb36260f4..8664d216eb 100644
 --- a/chrome/browser/ui/browser_window/internal/create_browser_window_non_android.cc
 +++ b/chrome/browser/ui/browser_window/internal/create_browser_window_non_android.cc
-@@ -48,6 +48,7 @@ BrowserWindowCreateParams BrowserWindowCreateParams::Clone() const {
+@@ -49,6 +49,7 @@ BrowserWindowCreateParams BrowserWindowCreateParams::Clone() const {
  #endif
  #if BUILDFLAG(IS_LINUX)
    clone.startup_id = startup_id;
@@ -104,10 +104,10 @@ index 0bf187196b..9c1c86c6a5 100644
  
  #if BUILDFLAG(IS_OZONE)
 diff --git a/chrome/browser/ui/extensions/application_launch.cc b/chrome/browser/ui/extensions/application_launch.cc
-index 08a121d6c1..5ac1a76ac1 100644
+index 1476cd4003..091b6cbd66 100644
 --- a/chrome/browser/ui/extensions/application_launch.cc
 +++ b/chrome/browser/ui/extensions/application_launch.cc
-@@ -526,6 +526,9 @@ BrowserWindowInterface* CreateApplicationWindow(
+@@ -529,6 +529,9 @@ BrowserWindowInterface* CreateApplicationWindow(
  
    browser_params.initial_show_state =
        DetermineWindowShowState(profile, params.container, extension);
@@ -117,7 +117,7 @@ index 08a121d6c1..5ac1a76ac1 100644
  
    return CreateBrowserWindow(std::move(browser_params));
  }
-@@ -606,13 +609,20 @@ void OpenApplicationWithReenablePrompt(Profile* profile,
+@@ -609,13 +612,20 @@ void OpenApplicationWithReenablePrompt(Profile* profile,
    OpenEnabledApplication(profile, std::move(params));
  }
  
@@ -156,24 +156,24 @@ index 472eaf2110..e6b8f7bf2f 100644
  // Whether the extension can be launched by sending a
  // chrome.app.runtime.onLaunched event.
 diff --git a/chrome/browser/ui/startup/startup_browser_creator.cc b/chrome/browser/ui/startup/startup_browser_creator.cc
-index 3d036df0ca..3d2803a26c 100644
+index e9687f7f8b..c96057be03 100644
 --- a/chrome/browser/ui/startup/startup_browser_creator.cc
 +++ b/chrome/browser/ui/startup/startup_browser_creator.cc
-@@ -424,7 +424,7 @@ bool MaybeLaunchAppShortcutWindow(const base::CommandLine& command_line,
-     if (url.SchemeIsHTTPOrHTTPS() || url.SchemeIs(url::kFileScheme) ||
-         policy->IsWebSafeScheme(url.GetScheme())) {
-       const content::WebContents* web_contents =
--          apps::OpenExtensionAppShortcutWindow(profile, url);
-+          apps::OpenExtensionAppShortcutWindow(profile, url, &command_line);
-       if (web_contents) {
-         web_app::startup::FinalizeWebAppLaunch(
-             web_app::startup::OpenMode::kInWindowByUrl, command_line,
+@@ -411,7 +411,7 @@ bool LaunchAppShortcutWindow(const base::CommandLine& command_line,
+                              const GURL& url,
+                              Profile* profile) {
+   const content::WebContents* web_contents =
+-      apps::OpenExtensionAppShortcutWindow(profile, url);
++      apps::OpenExtensionAppShortcutWindow(profile, url, &command_line);
+   if (!web_contents) {
+     return false;
+   }
 diff --git a/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.cc b/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.cc
-index 59ecaf66bb..88959c993a 100644
+index 90152b0c79..508bc195cc 100644
 --- a/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.cc
 +++ b/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.cc
-@@ -106,6 +106,11 @@ void BrowserDesktopWindowTreeHostLinux::AddAdditionalInitProperties(
-   const auto* linux_ui_theme = ui::LinuxUiTheme::GetForProfile(profile);
+@@ -108,6 +108,11 @@ void BrowserDesktopWindowTreeHostLinux::AddAdditionalInitProperties(
+       ThemeServiceAuraLinux::GetLinuxUiThemeForProfile(profile);
    properties->prefer_dark_theme =
        linux_ui_theme && linux_ui_theme->PreferDarkTheme();
 +  // Spatiand: the place in another application's window this one is the inside of, if any.
@@ -287,10 +287,10 @@ index 34a59a4417..ba1374cb5c 100644
  };
  
 diff --git a/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc b/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
-index 072f624ae8..d55a64f8a4 100644
+index b321bd0d32..7775acafa3 100644
 --- a/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
 +++ b/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
-@@ -108,7 +108,7 @@ bool WaylandToplevelWindow::CreateXdgToplevel() {
+@@ -114,7 +114,7 @@ bool WaylandToplevelWindow::CreateXdgToplevel() {
    }
    SetUpShellIntegration();
    // Spatiand: the room may ask this window what it shows (spatiand_xr.h).
@@ -299,7 +299,7 @@ index 072f624ae8..d55a64f8a4 100644
    OnDecorationModeChanged();
  
    // If session management is supported and session data was passed in at
-@@ -823,6 +823,7 @@ bool WaylandToplevelWindow::OnInitialize(
+@@ -1073,6 +1073,7 @@ bool WaylandToplevelWindow::OnInitialize(
    state->window_state = PlatformWindowState::kNormal;
  
    app_id_ = properties.wayland_app_id;
@@ -308,10 +308,10 @@ index 072f624ae8..d55a64f8a4 100644
      pending_configure_activation_token_ = properties.startup_id;
    }
 diff --git a/ui/ozone/platform/wayland/host/wayland_toplevel_window.h b/ui/ozone/platform/wayland/host/wayland_toplevel_window.h
-index 580fe44da3..74f1f2de14 100644
+index e581d9c9be..ad396943a9 100644
 --- a/ui/ozone/platform/wayland/host/wayland_toplevel_window.h
 +++ b/ui/ozone/platform/wayland/host/wayland_toplevel_window.h
-@@ -307,6 +307,9 @@ class WaylandToplevelWindow : public WaylandWindow,
+@@ -350,6 +350,9 @@ class WaylandToplevelWindow : public WaylandWindow,
    // compositor to identify the app, unite it's windows into the same stack of
    // windows and find *.desktop file to set various preferences including icons.
    std::string app_id_;

@@ -1,8 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Spatiand build <claude@prasetya.id>
-Date: Sun, 8 Nov 2026 08:21:34 +0700
-Subject: [PATCH 297/310] Spatiand: each tab's sound at its window built on
- Linux only
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:52:07 +0700
+Subject: [PATCH] Spatiand: each tab's sound at its window built on Linux only
 
 It finds a tab's window through aura, which Android has not got, and only Linux starts it
 (browser_main_loop.cc): built there alone, so the same patches build for Android.
@@ -11,19 +10,19 @@ It finds a tab's window through aura, which Android has not got, and only Linux 
  1 file changed, 9 insertions(+), 2 deletions(-)
 
 diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
-index 65d2158006..9dd18d09f7 100644
+index 3e105cd8d2..aa956e01e8 100644
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
-@@ -1263,8 +1263,6 @@ source_set("browser") {
-     "media/flinging_renderer.cc",
-     "media/flinging_renderer.h",
+@@ -1257,8 +1257,6 @@ source_set("browser") {
+     "media/desktop_media_window_registry.h",
+     "media/desktop_media_window_registry_aura.cc",
      "media/forwarding_audio_stream_factory.cc",
 -    "media/spatiand_window_audio.cc",
 -    "media/spatiand_window_audio.h",
      "media/forwarding_audio_stream_factory.h",
      "media/frameless_media_interface_proxy.cc",
      "media/frameless_media_interface_proxy.h",
-@@ -2577,6 +2575,15 @@ source_set("browser") {
+@@ -2583,6 +2581,15 @@ source_set("browser") {
      ]
    }
  

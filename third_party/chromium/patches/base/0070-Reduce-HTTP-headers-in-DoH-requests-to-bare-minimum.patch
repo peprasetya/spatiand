@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Sat, 28 Apr 2018 08:30:26 +0200
-Subject: [PATCH 070/310] Reduce HTTP headers in DoH requests to bare minimum
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:15 +0700
+Subject: [PATCH] Reduce HTTP headers in DoH requests to bare minimum
 
 License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
 FILE:Reduce-HTTP-headers-in-DoH-requests-to-bare-minimum.patch
@@ -25,10 +25,10 @@ index c10df92f30..eee526cdb6 100644
 +
  // See note at top of file about why adding LoadFlags is often a bad idea.
 diff --git a/net/dns/dns_http_attempt.cc b/net/dns/dns_http_attempt.cc
-index 1f049eb708..7edbde4644 100644
+index cb16955131..a8e93aae70 100644
 --- a/net/dns/dns_http_attempt.cc
 +++ b/net/dns/dns_http_attempt.cc
-@@ -176,7 +176,7 @@ DnsHTTPAttempt::DnsHTTPAttempt(base::WeakPtr<ResolveContext> resolve_context,
+@@ -173,7 +173,7 @@ DnsHTTPAttempt::DnsHTTPAttempt(base::WeakPtr<ResolveContext> resolve_context,
    // avoid deadlock and enable the use of preconfigured IP addresses.
    request_->SetSecureDnsPolicy(SecureDnsPolicy::kBootstrap);
    request_->SetLoadFlags(request_->load_flags() | LOAD_DISABLE_CACHE |
@@ -38,10 +38,10 @@ index 1f049eb708..7edbde4644 100644
    request_->set_isolation_info(GetDohIsolationInfo());
  }
 diff --git a/net/url_request/url_request_http_job.cc b/net/url_request/url_request_http_job.cc
-index 3c8bd18bb5..aa65f8356c 100644
+index dc383706ea..77293718fa 100644
 --- a/net/url_request/url_request_http_job.cc
 +++ b/net/url_request/url_request_http_job.cc
-@@ -483,6 +483,7 @@ void URLRequestHttpJob::Start() {
+@@ -490,6 +490,7 @@ void URLRequestHttpJob::Start() {
    // fields in the referrer.
    GURL referrer(request_->referrer());
  
@@ -49,7 +49,7 @@ index 3c8bd18bb5..aa65f8356c 100644
    // Our consumer should have made sure that this is a safe referrer (e.g. via
    // URLRequestJob::ComputeReferrerForPolicy).
    if (referrer.is_valid()) {
-@@ -490,11 +491,14 @@ void URLRequestHttpJob::Start() {
+@@ -497,11 +498,14 @@ void URLRequestHttpJob::Start() {
      request_info_.extra_headers.SetHeader(HttpRequestHeaders::kReferer,
                                            referer_value);
    }
@@ -64,7 +64,7 @@ index 3c8bd18bb5..aa65f8356c 100644
  
    AddExtraHeaders();
  
-@@ -763,10 +767,10 @@ void URLRequestHttpJob::StartTransactionInternal() {
+@@ -793,10 +797,10 @@ void URLRequestHttpJob::StartTransactionInternal() {
  void URLRequestHttpJob::AddExtraHeaders() {
    request_info_.extra_headers.SetAcceptEncodingIfMissing(
        request()->url(), request()->accepted_stream_types(),

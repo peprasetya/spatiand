@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Fri, 21 Apr 2023 13:10:20 +0000
-Subject: [PATCH 168/310] Add a flag to disable GamePad API
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:04 +0700
+Subject: [PATCH] Add a flag to disable GamePad API
 
 Adds restrict-gamepad-access flag (default active) to disable GamePad API.
 License: GPL-2.0-or-later - https://spdx.org/licenses/GPL-2.0-or-later.html
@@ -16,7 +16,7 @@ FILE:Add-a-flag-to-disable-GamePad-API.patch
  create mode 100644 cromite_flags/chrome/browser/about_flags_cc/Add-a-flag-to-disable-GamePad-API.inc
 
 diff --git a/content/child/runtime_features.cc b/content/child/runtime_features.cc
-index aa814f8cb7..c838180b4d 100644
+index bf944d3073..ad7b1838c5 100644
 --- a/content/child/runtime_features.cc
 +++ b/content/child/runtime_features.cc
 @@ -187,6 +187,8 @@ void SetRuntimeFeaturesFromChromiumFeatures() {
@@ -24,7 +24,7 @@ index aa814f8cb7..c838180b4d 100644
            {wf::EnablePaymentApp, features::kServiceWorkerPaymentApps},
            {wf::EnablePeriodicBackgroundSync, features::kPeriodicBackgroundSync},
 +          {wf::EnableRestrictGamepadAccess,
-+           features::kRestrictGamepadAccess},
++           raw_ref(features::kRestrictGamepadAccess)},
            {wf::EnableSecurePaymentConfirmation,
             features::kSecurePaymentConfirmation},
            {wf::EnableSecurePaymentConfirmationDebug,

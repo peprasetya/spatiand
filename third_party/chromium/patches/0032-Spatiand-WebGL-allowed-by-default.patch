@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Spatiand build <claude@prasetya.id>
-Date: Fri, 20 Nov 2026 11:30:00 +0700
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:52:13 +0700
 Subject: [PATCH] Spatiand: WebGL allowed by default
 
 Cromite blocks WebGL for every site unless allowed one by one, so a page asking for a WebGL

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Wed, 12 Apr 2023 08:22:00 +0000
-Subject: [PATCH 161/310] Add setting to invert tap and long tap
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:01 +0700
+Subject: [PATCH] Add setting to invert tap and long tap
 
 Reverses single tap to long tap in android for accessibility reasons.
 The feature can be activated from the accessibility settings.
@@ -55,7 +55,7 @@ index 0000000000..69a3e5e1b2
 @@ -0,0 +1 @@
 +BLINK_COMMON_EXPORT BASE_DECLARE_FEATURE(kShowAlwaysContextMenuOnLinks);
 diff --git a/third_party/blink/renderer/core/html/html_anchor_element.cc b/third_party/blink/renderer/core/html/html_anchor_element.cc
-index 72f1f82cdf..7f1e0a557f 100644
+index 79fbccbdb3..0e0b79bf36 100644
 --- a/third_party/blink/renderer/core/html/html_anchor_element.cc
 +++ b/third_party/blink/renderer/core/html/html_anchor_element.cc
 @@ -68,6 +68,7 @@
@@ -163,7 +163,7 @@ index 3925525a7f..a16e94b33c 100644
    unsigned link_relations_ : 31;
    mutable LinkHash cached_visited_link_hash_;
 diff --git a/third_party/blink/renderer/core/html/html_image_element.cc b/third_party/blink/renderer/core/html/html_image_element.cc
-index e3ed0b6b2f..032a403646 100644
+index 2ef7b290ff..1ac2dddf4d 100644
 --- a/third_party/blink/renderer/core/html/html_image_element.cc
 +++ b/third_party/blink/renderer/core/html/html_image_element.cc
 @@ -41,6 +41,7 @@
@@ -182,7 +182,7 @@ index e3ed0b6b2f..032a403646 100644
  #include "third_party/blink/renderer/core/paint/timing/paint_timing.h"
  #include "third_party/blink/renderer/core/probe/core_probes.h"
  #include "third_party/blink/renderer/core/resize_observer/resize_observer_entry.h"
-@@ -918,6 +920,21 @@ void HTMLImageElement::DidFinishLayout() {
+@@ -936,6 +938,21 @@ void HTMLImageElement::DidFinishLayout() {
    }
  }
  
@@ -205,7 +205,7 @@ index e3ed0b6b2f..032a403646 100644
    // Image elements are draggable by default.
    return !EqualIgnoringAsciiCase(FastGetAttribute(html_names::kDraggableAttr),
 diff --git a/third_party/blink/renderer/core/html/html_image_element.h b/third_party/blink/renderer/core/html/html_image_element.h
-index db8d3a1f03..8574d8e7f8 100644
+index 05725280c6..e7a1955bcb 100644
 --- a/third_party/blink/renderer/core/html/html_image_element.h
 +++ b/third_party/blink/renderer/core/html/html_image_element.h
 @@ -245,6 +245,8 @@ class CORE_EXPORT HTMLImageElement
@@ -218,7 +218,7 @@ index db8d3a1f03..8574d8e7f8 100644
    void ParseAttribute(const AttributeModificationParams&) override;
    bool IsPresentationAttribute(const QualifiedName&) const override;
 diff --git a/third_party/blink/renderer/core/page/context_menu_controller.cc b/third_party/blink/renderer/core/page/context_menu_controller.cc
-index 28819bf670..05113f3083 100644
+index a12f095ba4..5099299fa5 100644
 --- a/third_party/blink/renderer/core/page/context_menu_controller.cc
 +++ b/third_party/blink/renderer/core/page/context_menu_controller.cc
 @@ -230,15 +230,17 @@ void ContextMenuController::DocumentDetached(Document* document) {
@@ -242,7 +242,7 @@ index 28819bf670..05113f3083 100644
      mouse_event->SetDefaultHandled();
  }
  
-@@ -484,7 +486,8 @@ bool ContextMenuController::ShowContextMenu(
+@@ -459,7 +461,8 @@ bool ContextMenuController::ShowContextMenu(
      LocalFrame* frame,
      const PhysicalOffset& point,
      ui::mojom::blink::MenuSourceType source_type,
@@ -252,7 +252,7 @@ index 28819bf670..05113f3083 100644
    // Displaying the context menu in this function is a big hack as we don't
    // have context, i.e. whether this is being invoked via a script or in
    // response to user input (Mouse event WM_RBUTTONDOWN,
-@@ -507,6 +510,16 @@ bool ContextMenuController::ShowContextMenu(
+@@ -482,6 +485,16 @@ bool ContextMenuController::ShowContextMenu(
    if (!result.InnerNodeOrImageMapImage())
      return false;
  
@@ -269,7 +269,7 @@ index 28819bf670..05113f3083 100644
    // Clear any previously set cached results if we are resetting the hit test
    // result.
    image_selection_cached_result_ = nullptr;
-@@ -907,7 +920,7 @@ bool ContextMenuController::ShowContextMenu(
+@@ -892,7 +905,7 @@ bool ContextMenuController::ShowContextMenu(
  
    SetAutofillData(result.InnerNode(), data);
  
@@ -279,7 +279,7 @@ index 28819bf670..05113f3083 100644
  
    WebLocalFrameImpl* selected_web_frame =
 diff --git a/third_party/blink/renderer/core/page/context_menu_controller.h b/third_party/blink/renderer/core/page/context_menu_controller.h
-index c5c7991719..ad5fe3a965 100644
+index 1c995c93ab..dff213e857 100644
 --- a/third_party/blink/renderer/core/page/context_menu_controller.h
 +++ b/third_party/blink/renderer/core/page/context_menu_controller.h
 @@ -57,7 +57,7 @@ class CORE_EXPORT ContextMenuController
@@ -291,7 +291,7 @@ index c5c7991719..ad5fe3a965 100644
    void ShowContextMenuAtPoint(LocalFrame*,
                                float x,
                                float y,
-@@ -127,7 +127,8 @@ class CORE_EXPORT ContextMenuController
+@@ -103,7 +103,8 @@ class CORE_EXPORT ContextMenuController
    virtual bool ShowContextMenu(LocalFrame*,
                                 const PhysicalOffset&,
                                 ui::mojom::blink::MenuSourceType,

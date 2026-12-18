@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Sat, 28 Jun 2025 08:17:35 +0000
-Subject: [PATCH 246/310] Keep disabled cache sharing for pervasive scripts
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:47 +0700
+Subject: [PATCH] Keep disabled cache sharing for pervasive scripts
 
 Keeps disabled the new feature that allows bypassing the cache partition for specific urls.
 

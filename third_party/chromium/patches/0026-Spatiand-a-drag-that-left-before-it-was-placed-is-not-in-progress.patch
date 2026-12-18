@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Spatiand-build <claude@prasetya.id>
-Date: Thu, 12 Nov 2026 06:00:00 +0700
-Subject: [PATCH 306/310] Spatiand: a drag that left before it was placed is
- not in progress
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:52:11 +0700
+Subject: [PATCH] Spatiand: a drag that left before it was placed is not in
+ progress
 
 WebContentsViewAura finds what a drag entered over asynchronously (another
 site's frame under the pointer has to be asked), and DragEnteredCallback set
@@ -19,10 +19,10 @@ Mac in the room (2026-11-12); the code is every platform's.
  1 file changed, 7 insertions(+), 2 deletions(-)
 
 diff --git a/content/browser/web_contents/web_contents_view_aura.cc b/content/browser/web_contents/web_contents_view_aura.cc
-index e4fbe0f670..382de7c2d7 100644
+index 338a0d0038..4b76b9571f 100644
 --- a/content/browser/web_contents/web_contents_view_aura.cc
 +++ b/content/browser/web_contents/web_contents_view_aura.cc
-@@ -1543,8 +1543,11 @@ void WebContentsViewAura::DragEnteredCallback(
+@@ -1594,8 +1594,11 @@ void WebContentsViewAura::DragEnteredCallback(
      std::unique_ptr<DropData> drop_data,
      base::WeakPtr<RenderWidgetHostViewBase> target,
      std::optional<gfx::PointF> transformed_pt) {
@@ -36,7 +36,7 @@ index e4fbe0f670..382de7c2d7 100644
      return;
    }
    drag_in_progress_ = true;
-@@ -1771,6 +1774,8 @@ void WebContentsViewAura::OnDropExit(uint64_t drag_session_id) {
+@@ -1822,6 +1825,8 @@ void WebContentsViewAura::OnDropExit(uint64_t drag_session_id) {
      return;
    }
    drag_in_progress_ = false;

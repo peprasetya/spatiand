@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Wed, 29 Aug 2018 11:03:44 +0200
-Subject: [PATCH 044/310] Add custom tab intents privacy option
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:03 +0700
+Subject: [PATCH] Add custom tab intents privacy option
 
 Add custom tab intents privacy option and force
 open external links in incognito flag.
@@ -20,12 +20,12 @@ FILE:Add-custom-tab-intents-privacy-option.patch
  create mode 100644 cromite_flags/chrome/browser/flags/android/chrome_feature_list_cc/add-custom-tab-intents-privacy-option.inc
 
 diff --git a/components/language/core/common/language_experiments.cc b/components/language/core/common/language_experiments.cc
-index 5a4108a9e4..bafdc0e141 100644
+index e7a43a6f98..3d1af07a38 100644
 --- a/components/language/core/common/language_experiments.cc
 +++ b/components/language/core/common/language_experiments.cc
-@@ -30,4 +30,5 @@ BASE_FEATURE_PARAM(int,
-                    /*name=*/"MaxAcceptLanguage",
-                    /*default_value=*/10);
+@@ -17,4 +17,5 @@ BASE_FEATURE(kGmsCoreUlp, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kGrammaticalGenderLocalization, base::FEATURE_DISABLED_BY_DEFAULT);
  
 +SET_CROMITE_FEATURE_DISABLED(kCctAutoTranslate);
  }  // namespace language

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Mon, 17 Sep 2018 21:50:15 +0200
-Subject: [PATCH 031/310] ungoogled-chromium: Disable Network Time Tracker
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:49:58 +0700
+Subject: [PATCH] ungoogled-chromium: Disable Network Time Tracker
 
 This connects to Google to check if the system time is correct when a website certificate
 date seems incorrect, according to https://bugs.chromium.org/p/chromium/issues/detail?id=725232
@@ -15,10 +15,10 @@ FILE:ungoogled-chromium-Disable-Network-Time-Tracker.patch
  1 file changed, 2 insertions(+), 2 deletions(-)
 
 diff --git a/components/network_time/network_time_tracker.cc b/components/network_time/network_time_tracker.cc
-index f3db3a0334..965450ebfe 100644
+index 845c3dbadd..6bb803472d 100644
 --- a/components/network_time/network_time_tracker.cc
 +++ b/components/network_time/network_time_tracker.cc
-@@ -76,6 +76,7 @@ BASE_FEATURE(kNetworkTimeServiceQuerying, base::FEATURE_DISABLED_BY_DEFAULT);
+@@ -79,6 +79,7 @@ BASE_FEATURE(kNetworkTimeServiceQuerying, base::FEATURE_DISABLED_BY_DEFAULT);
  #else
  BASE_FEATURE(kNetworkTimeServiceQuerying, base::FEATURE_ENABLED_BY_DEFAULT);
  #endif
@@ -26,7 +26,7 @@ index f3db3a0334..965450ebfe 100644
  
  namespace {
  
-@@ -454,8 +455,7 @@ void NetworkTimeTracker::UpdateNetworkTime(base::Time network_time,
+@@ -469,8 +470,7 @@ void NetworkTimeTracker::UpdateNetworkTime(base::Time network_time,
  }
  
  bool NetworkTimeTracker::AreTimeFetchesEnabled() const {

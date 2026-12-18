@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Fri, 10 Jun 2022 14:20:02 +0200
-Subject: [PATCH 122/310] Enable Certificate Transparency
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:41 +0700
+Subject: [PATCH] Enable Certificate Transparency
 
 Reporting/auditing functionalities are disabled; a flag is exposed.
 Add guard to make sure that certificate transparency stays enabled
@@ -24,7 +24,7 @@ FILE:Enable-Certificate-Transparency.patch
  create mode 100644 cromite_flags/chrome/common/chrome_features_cc/Enable-Certificate-Transparency.inc
 
 diff --git a/chrome/browser/browser_features.h b/chrome/browser/browser_features.h
-index e706ee2d79..253ede4cd5 100644
+index ce36389290..6185b2cf9c 100644
 --- a/chrome/browser/browser_features.h
 +++ b/chrome/browser/browser_features.h
 @@ -36,6 +36,7 @@ BASE_DECLARE_FEATURE(kAutocompleteActionPredictorConfidenceCutoff);
@@ -36,10 +36,10 @@ index e706ee2d79..253ede4cd5 100644
  BASE_DECLARE_FEATURE(kCertVerificationNetworkTime);
  BASE_DECLARE_FEATURE(kClearUserDataUponProfileDestruction);
 diff --git a/chrome/browser/net/system_network_context_manager.cc b/chrome/browser/net/system_network_context_manager.cc
-index 354b52af50..dd0e5ac752 100644
+index fc7f6828f8..802d4c141d 100644
 --- a/chrome/browser/net/system_network_context_manager.cc
 +++ b/chrome/browser/net/system_network_context_manager.cc
-@@ -1185,7 +1185,7 @@ bool SystemNetworkContextManager::IsCertificateTransparencyEnabled() {
+@@ -1209,7 +1209,7 @@ bool SystemNetworkContextManager::IsCertificateTransparencyEnabled() {
    //   - on an opt-in basis for other builds and embedders, controlled with the
    //     kCertificateTransparencyAskBeforeEnabling flag
    return base::FeatureList::IsEnabled(

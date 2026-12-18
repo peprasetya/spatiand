@@ -22,11 +22,11 @@ Finding 4 of the 2026-12-17 review; the owner chose this (option c).
  chrome/browser/spatiand/profile_lock_dialog.h |  6 ++
  chrome/browser/spatiand/profiles_sync.cc      |  5 +
  chrome/browser/spatiand/profiles_sync.h       |  3 +
- .../ui/views/profiles/profile_menu_view.cc    | 12 ++++
+ .../ui/views/profiles/profile_menu_view.cc    | 12 +++
  7 files changed, 174 insertions(+)
 
 diff --git a/chrome/browser/spatiand/profile_hold.cc b/chrome/browser/spatiand/profile_hold.cc
-index e3536a7219..b827817dc1 100644
+index c163d5bb6f..dca823971f 100644
 --- a/chrome/browser/spatiand/profile_hold.cc
 +++ b/chrome/browser/spatiand/profile_hold.cc
 @@ -89,6 +89,12 @@ constexpr int kMostEntries = 25;
@@ -73,7 +73,7 @@ index e3536a7219..b827817dc1 100644
  void WriteRecord(const std::string& id, const std::string& machine, base::DictValue dict) {
    WriteJson(HoldDir(id).Append(machine + ".json"), base::Value(std::move(dict)));
  }
-@@ -373,6 +403,10 @@ ProfileHold::ProfileHold()
+@@ -380,6 +410,10 @@ ProfileHold::ProfileHold()
    browsers_observation_.Observe(GlobalBrowserCollection::GetInstance());
    manager_observation_.Observe(g_browser_process->profile_manager());
    timer_.Start(FROM_HERE, kPoll, base::BindRepeating(&ProfileHold::Poll, base::Unretained(this)));
@@ -84,7 +84,7 @@ index e3536a7219..b827817dc1 100644
  }
  
  ProfileHold::~ProfileHold() = default;
-@@ -436,6 +470,57 @@ bool ProfileHold::Alive(const std::string& id,
+@@ -443,6 +477,57 @@ bool ProfileHold::Alive(const std::string& id,
    return static_cast<double>(NowMs()) - record.beat < stale.InMillisecondsF() + kClockSlackMs;
  }
  
@@ -142,7 +142,7 @@ index e3536a7219..b827817dc1 100644
  void ProfileHold::NoteBeats() {
    const base::TimeTicks now = base::TimeTicks::Now();
    for (const auto& [id, machines] : records_) {
-@@ -621,6 +706,8 @@ void ProfileHold::OnChoice(const std::string& id, MoveChoice choice) {
+@@ -628,6 +713,8 @@ void ProfileHold::OnChoice(const std::string& id, MoveChoice choice) {
          LOG(WARNING) << "SpatiMesh: profile " << id << " opened here without an answer from "
                       << entry->from;
          BeginTake(*entry, Latest(id), From::kGone);
@@ -151,7 +151,7 @@ index e3536a7219..b827817dc1 100644
        }
        return;
      case MoveChoice::kCancel:
-@@ -650,6 +737,7 @@ void ProfileHold::StopWaiting(Entry& entry) {
+@@ -657,6 +744,7 @@ void ProfileHold::StopWaiting(Entry& entry) {
  
  void ProfileHold::BeginTake(Entry& entry, const HoldRecord* from, From kind) {
    entry.phase = Phase::kTaking;
@@ -159,7 +159,7 @@ index e3536a7219..b827817dc1 100644
    base::DictValue saved = from ? from->saved.Clone() : base::DictValue();
    LOG(WARNING) << "SpatiMesh: profile " << entry.id << " being taken from "
                 << (from ? from->name + " (" + from->machine + ", " + from->state + ")"
-@@ -754,6 +842,15 @@ void ProfileHold::Taken(const std::string& id, From kind) {
+@@ -761,6 +849,15 @@ void ProfileHold::Taken(const std::string& id, From kind) {
              if (entry->dialog) {
                entry->dialog->Done();
              }
@@ -322,9 +322,10 @@ index f011ce24e8..e440b385ba 100644
    void EditLock(const base::FilePath& profile_path);
    // Every profile with a PIN or password locked: its windows out of sight and out of hearing until
 diff --git a/chrome/browser/ui/views/profiles/profile_menu_view.cc b/chrome/browser/ui/views/profiles/profile_menu_view.cc
+index a75edcef99..cdca3e3187 100644
 --- a/chrome/browser/ui/views/profiles/profile_menu_view.cc
 +++ b/chrome/browser/ui/views/profiles/profile_menu_view.cc
-@@ -1211,6 +1211,18 @@ void ProfileMenuView::BuildFeatureButtons() {
+@@ -1228,6 +1228,18 @@ void ProfileMenuView::BuildFeatureButtons() {
              },
              base::Unretained(this), path),
          vector_icons::kLockIcon);

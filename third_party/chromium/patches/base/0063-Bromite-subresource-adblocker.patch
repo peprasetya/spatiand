@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Sat, 14 Sep 2019 10:20:08 +0200
-Subject: [PATCH 063/310] Bromite subresource adblocker
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:12 +0700
+Subject: [PATCH] Bromite subresource adblocker
 
 Add option to configure the ad blocker filters URL
 Disable look-alike, metrics, ablation and navigation throttles
@@ -21,11 +21,11 @@ FILE:Bromite-subresource-adblocker.patch
  chrome/browser/browser_process_impl.h         |   2 +
  chrome/browser/chrome_browser_main.cc         |   3 +
  chrome/browser/flags/BUILD.gn                 |   3 +
- .../flags/android/adblock_native_gateway.cc   |  33 ++
+ .../flags/android/adblock_native_gateway.cc   |  33 +++
  .../net/system_network_context_manager.cc     |   4 +
  chrome/common/pref_names.h                    |   5 +
  components/component_updater/BUILD.gn         |   8 +
- .../adblock_updater_service.cc                | 281 ++++++++++++++++++
+ .../adblock_updater_service.cc                | 280 ++++++++++++++++++
  .../adblock_updater_service.h                 | 103 +++++++
  .../download_filters_task.cc                  | 250 ++++++++++++++++
  .../component_updater/download_filters_task.h | 129 ++++++++
@@ -38,7 +38,7 @@ FILE:Bromite-subresource-adblocker.patch
  .../browser/subresource_filter_features.cc    | 112 +------
  .../core/browser/verified_ruleset_dealer.cc   |   4 +
  .../core/common/indexed_ruleset.cc            |   5 +-
- 24 files changed, 948 insertions(+), 117 deletions(-)
+ 24 files changed, 947 insertions(+), 117 deletions(-)
  create mode 100755 chrome/browser/flags/android/adblock_native_gateway.cc
  create mode 100644 components/component_updater/adblock_updater_service.cc
  create mode 100644 components/component_updater/adblock_updater_service.h
@@ -46,10 +46,10 @@ FILE:Bromite-subresource-adblocker.patch
  create mode 100644 components/component_updater/download_filters_task.h
 
 diff --git a/chrome/app/generated_resources.grd b/chrome/app/generated_resources.grd
-index 49ae288c45..a263a30729 100644
+index abee8d241a..8e0386f516 100644
 --- a/chrome/app/generated_resources.grd
 +++ b/chrome/app/generated_resources.grd
-@@ -16456,6 +16456,16 @@ Please help our engineers fix this problem. Tell us what happened right before y
+@@ -16200,6 +16200,16 @@ Please help our engineers fix this problem. Tell us what happened right before y
  
      <!-- Font Access chooser -->
  
@@ -67,7 +67,7 @@ index 49ae288c45..a263a30729 100644
      <message name="IDS_BLOCKED_ADS_PROMPT_TOOLTIP" desc="Explanation that Chrome blocked ads on this site. To be shown as a tooltip on the Ads blocked desktop bubble">
        Ads blocked on this site
 diff --git a/chrome/browser/after_startup_task_utils.cc b/chrome/browser/after_startup_task_utils.cc
-index 52bfcc6e5d..f84bbab765 100644
+index 1d8c9582aa..f32dc3c4a0 100644
 --- a/chrome/browser/after_startup_task_utils.cc
 +++ b/chrome/browser/after_startup_task_utils.cc
 @@ -41,6 +41,9 @@
@@ -80,7 +80,7 @@ index 52bfcc6e5d..f84bbab765 100644
  using content::BrowserThread;
  
  namespace {
-@@ -146,6 +149,8 @@ void SetBrowserStartupIsComplete(StartupIsCompleteReason reason) {
+@@ -144,6 +147,8 @@ void SetBrowserStartupIsComplete(StartupIsCompleteReason reason) {
    }
    GetAfterStartupTasks().clear();
    GetAfterStartupTasks().shrink_to_fit();
@@ -113,10 +113,10 @@ index 526f88cf6b..951c96a415 100644
  #if BUILDFLAG(IS_CHROMEOS)
    virtual MediaFileSystemRegistry* media_file_system_registry() = 0;
 diff --git a/chrome/browser/browser_process_impl.cc b/chrome/browser/browser_process_impl.cc
-index 5ae45d8c82..70d19bf6f6 100644
+index 46cf5a3a15..348c7c1e2c 100644
 --- a/chrome/browser/browser_process_impl.cc
 +++ b/chrome/browser/browser_process_impl.cc
-@@ -193,6 +193,8 @@
+@@ -192,6 +192,8 @@
  #include "ui/message_center/message_center.h"
  #endif
  
@@ -125,7 +125,7 @@ index 5ae45d8c82..70d19bf6f6 100644
  #if BUILDFLAG(IS_ANDROID)
  #include "chrome/browser/flags/android/chrome_feature_list.h"
  #include "chrome/browser/ssl/chrome_security_state_client.h"
-@@ -1530,6 +1532,34 @@ BrowserProcessImpl::component_updater() {
+@@ -1533,6 +1535,34 @@ BrowserProcessImpl::component_updater() {
    return component_updater_.get();
  }
  
@@ -161,10 +161,10 @@ index 5ae45d8c82..70d19bf6f6 100644
    if (is_keeping_alive) {
      Pin();
 diff --git a/chrome/browser/browser_process_impl.h b/chrome/browser/browser_process_impl.h
-index 17a0f042fe..2531e162dd 100644
+index 5071c4698b..2dd48a1d84 100644
 --- a/chrome/browser/browser_process_impl.h
 +++ b/chrome/browser/browser_process_impl.h
-@@ -228,6 +228,7 @@ class BrowserProcessImpl : public BrowserProcess,
+@@ -227,6 +227,7 @@ class BrowserProcessImpl : public BrowserProcess,
    activity_reporter::ActivityReporter* activity_reporter() override;
  #endif  // !BUILDFLAG(IS_CHROMEOS)
    component_updater::ComponentUpdateService* component_updater() override;
@@ -172,7 +172,7 @@ index 17a0f042fe..2531e162dd 100644
  #if BUILDFLAG(IS_CHROMEOS)
    MediaFileSystemRegistry* media_file_system_registry() override;
  #endif
-@@ -469,6 +470,7 @@ class BrowserProcessImpl : public BrowserProcess,
+@@ -463,6 +464,7 @@ class BrowserProcessImpl : public BrowserProcess,
    // to concerns over integrity of data shared between profiles,
    // but some users of component updater only install per-user.
    std::unique_ptr<component_updater::ComponentUpdateService> component_updater_;
@@ -181,10 +181,10 @@ index 17a0f042fe..2531e162dd 100644
  #if !BUILDFLAG(IS_ANDROID)
    // Used to create a singleton instance of SodaInstallerImpl, which can be
 diff --git a/chrome/browser/chrome_browser_main.cc b/chrome/browser/chrome_browser_main.cc
-index 453c09d931..bca3160556 100644
+index 1cb6a68e7c..4b0af9a81e 100644
 --- a/chrome/browser/chrome_browser_main.cc
 +++ b/chrome/browser/chrome_browser_main.cc
-@@ -513,6 +513,9 @@ StartupProfileInfo CreateInitialProfile(
+@@ -500,6 +500,9 @@ StartupProfileInfo CreateInitialProfile(
    // missing code in the above test.
    CHECK(profile_info.profile) << "Cannot get default profile.";
  
@@ -195,7 +195,7 @@ index 453c09d931..bca3160556 100644
    profile_info =
        GetStartupProfile(/*cur_dir=*/base::FilePath(), parsed_command_line);
 diff --git a/chrome/browser/flags/BUILD.gn b/chrome/browser/flags/BUILD.gn
-index 74f5c33057..f63e57495f 100644
+index 83c9e3a3cf..ef0dd4c14d 100644
 --- a/chrome/browser/flags/BUILD.gn
 +++ b/chrome/browser/flags/BUILD.gn
 @@ -10,6 +10,7 @@ import("//third_party/jni_zero/jni_zero.gni")
@@ -262,10 +262,10 @@ index 0000000000..962f9a31fd
 +
 +DEFINE_JNI(AdBlockNativeGateway)
 diff --git a/chrome/browser/net/system_network_context_manager.cc b/chrome/browser/net/system_network_context_manager.cc
-index addfceaf2b..354b52af50 100644
+index a324570ad9..fc7f6828f8 100644
 --- a/chrome/browser/net/system_network_context_manager.cc
 +++ b/chrome/browser/net/system_network_context_manager.cc
-@@ -740,6 +740,10 @@ void SystemNetworkContextManager::RegisterPrefs(PrefRegistrySimple* registry) {
+@@ -749,6 +749,10 @@ void SystemNetworkContextManager::RegisterPrefs(PrefRegistrySimple* registry) {
    DefaultDnsOverHttpsConfigSource::RegisterPrefs(registry);
    NetworkProcessLaunchWatcher::RegisterPrefs(registry);
  
@@ -277,23 +277,23 @@ index addfceaf2b..354b52af50 100644
    registry->RegisterStringPref(prefs::kAuthSchemes,
                                 "basic,digest,ntlm,negotiate");
 diff --git a/chrome/common/pref_names.h b/chrome/common/pref_names.h
-index d98b106cc9..e49166e041 100644
+index 9bbc5355b9..44dfcb4036 100644
 --- a/chrome/common/pref_names.h
 +++ b/chrome/common/pref_names.h
-@@ -2097,6 +2097,11 @@ static_assert(std::string_view(kAudioCaptureAllowed) ==
- inline constexpr char kAudioCaptureAllowedUrls[] =
-     "hardware.audio_capture_allowed_urls";
+@@ -30,6 +30,11 @@
+ 
+ namespace prefs {
  
 +// Holds the URL to an indexed subresource filters file.
 +inline constexpr char kAdBlockFiltersURL[] = "adblock.filters_url";
 +
 +inline constexpr char kAdBlockEnabled[] = "adblock.enabled";
 +
- // A pref holding the value of the policy used to explicitly allow or deny
- // access to video capture devices.  When enabled or not set, the user is
- // prompted for device access.  When disabled, access to video capture devices
+ // *************** PROFILE PREFS ***************
+ // These are attached to the user profile
+ 
 diff --git a/components/component_updater/BUILD.gn b/components/component_updater/BUILD.gn
-index 31b516cde4..ff97c99cab 100644
+index 5f2cc4db53..99d631b2d4 100644
 --- a/components/component_updater/BUILD.gn
 +++ b/components/component_updater/BUILD.gn
 @@ -21,6 +21,12 @@ static_library("component_updater") {
@@ -323,10 +323,10 @@ index 31b516cde4..ff97c99cab 100644
  
 diff --git a/components/component_updater/adblock_updater_service.cc b/components/component_updater/adblock_updater_service.cc
 new file mode 100644
-index 0000000000..ec994996ea
+index 0000000000..73603e194c
 --- /dev/null
 +++ b/components/component_updater/adblock_updater_service.cc
-@@ -0,0 +1,281 @@
+@@ -0,0 +1,280 @@
 +/*
 +    This file is part of Bromite.
 +
@@ -423,11 +423,10 @@ index 0000000000..ec994996ea
 +      base::Seconds(initial_check_delay),
 +      base::Seconds(next_check_delay),
 +      base::BindRepeating(&AdBlockUpdaterService::OnDemandScheduledUpdate,
-+                 base::Unretained(this)), base::DoNothing());
++                 base::Unretained(this)));
 +}
 +
-+void AdBlockUpdaterService::OnDemandScheduledUpdate(component_updater::UpdateScheduler::OnFinishedCallback on_finished) {
-+  //TODO: call on_finished
++void AdBlockUpdaterService::OnDemandScheduledUpdate() {
 +  OnDemandUpdateAsNeeded(false, Callback());
 +}
 +
@@ -610,7 +609,7 @@ index 0000000000..ec994996ea
 +}  // namespace adblock_updater
 diff --git a/components/component_updater/adblock_updater_service.h b/components/component_updater/adblock_updater_service.h
 new file mode 100644
-index 0000000000..e6de576e35
+index 0000000000..ecf39c27b8
 --- /dev/null
 +++ b/components/component_updater/adblock_updater_service.h
 @@ -0,0 +1,103 @@
@@ -694,7 +693,7 @@ index 0000000000..e6de576e35
 +
 + private:
 +  void NotifyObservers(Event event);
-+  void OnDemandScheduledUpdate(component_updater::UpdateScheduler::OnFinishedCallback on_finished);
++  void OnDemandScheduledUpdate();
 +  bool OnDemandUpdateAsNeeded(bool is_foreground, Callback on_finished);
 +  void OnUpdateComplete(Callback callback, scoped_refptr<DownloadFiltersTask> task, Error error);
 +
@@ -1109,7 +1108,7 @@ index 0000000000..e5aeb7c9a7
 +
 +#endif  // COMPONENTS_DOWNLOAD_FILTERS_TASK_H_
 diff --git a/components/subresource_filter/content/browser/content_subresource_filter_throttle_manager.cc b/components/subresource_filter/content/browser/content_subresource_filter_throttle_manager.cc
-index 8395752843..1883ae7abe 100644
+index bee91374de..3951c994fb 100644
 --- a/components/subresource_filter/content/browser/content_subresource_filter_throttle_manager.cc
 +++ b/components/subresource_filter/content/browser/content_subresource_filter_throttle_manager.cc
 @@ -17,7 +17,10 @@
@@ -1123,7 +1122,7 @@ index 8395752843..1883ae7abe 100644
  #include "components/subresource_filter/content/browser/ad_tagging_utils.h"
  #include "components/subresource_filter/content/browser/content_subresource_filter_web_contents_helper.h"
  #include "components/subresource_filter/content/browser/page_load_statistics.h"
-@@ -113,6 +116,7 @@ ContentSubresourceFilterThrottleManager::
+@@ -114,6 +117,7 @@ ContentSubresourceFilterThrottleManager::
        profile_interaction_manager_(
            std::make_unique<subresource_filter::ProfileInteractionManager>(
                profile_context)),
@@ -1131,7 +1130,7 @@ index 8395752843..1883ae7abe 100644
        web_contents_helper_(web_contents_helper) {}
  
  ContentSubresourceFilterThrottleManager::TrackedFrame::TrackedFrame(
-@@ -681,6 +685,17 @@ ContentSubresourceFilterThrottleManager::
+@@ -689,6 +693,17 @@ ContentSubresourceFilterThrottleManager::
        throttle->NotifyPageActivationWithRuleset(EnsureRulesetHandle(),
                                                  ad_tagging_state);
      }
@@ -1150,10 +1149,10 @@ index 8395752843..1883ae7abe 100644
    }
  
 diff --git a/components/subresource_filter/content/browser/content_subresource_filter_throttle_manager.h b/components/subresource_filter/content/browser/content_subresource_filter_throttle_manager.h
-index 2852732513..07734befc6 100644
+index 50c3953cde..4334862df6 100644
 --- a/components/subresource_filter/content/browser/content_subresource_filter_throttle_manager.h
 +++ b/components/subresource_filter/content/browser/content_subresource_filter_throttle_manager.h
-@@ -409,6 +409,8 @@ class ContentSubresourceFilterThrottleManager
+@@ -408,6 +408,8 @@ class ContentSubresourceFilterThrottleManager
  
    std::unique_ptr<ProfileInteractionManager> profile_interaction_manager_;
  

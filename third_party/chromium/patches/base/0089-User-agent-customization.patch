@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Fri, 9 Apr 2021 20:09:08 +0000
-Subject: [PATCH 089/310] User agent customization
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:23 +0700
+Subject: [PATCH] User agent customization
 
 Add possibility to define a custom User agent for mobile and desktop mode.
 Add possibility to reactivate the metatag view for desktop mode.
@@ -24,10 +24,10 @@ FILE:User-agent-customization.patch
  create mode 100644 components/browser_ui/strings/bromite_content_settings/request_desktop_site.grdp
 
 diff --git a/base/base_switches.h b/base/base_switches.h
-index ceda2075cb..1b779b6e07 100644
+index 35bd1448c9..54815287c8 100644
 --- a/base/base_switches.h
 +++ b/base/base_switches.h
-@@ -177,6 +177,8 @@ inline constexpr char kEnableIdleTracing[] = "enable-idle-tracing";
+@@ -178,6 +178,8 @@ inline constexpr char kEnableIdleTracing[] = "enable-idle-tracing";
  inline constexpr char kForceDesktopAndroid[] = "force-desktop-android";
  #endif
  
@@ -37,23 +37,22 @@ index ceda2075cb..1b779b6e07 100644
  // Override the default scheduling boosting value for urgent tasks.
  // This can be adjusted if a specific chromeos device shows better perf/power
 diff --git a/chrome/browser/content_settings/request_desktop_site_web_contents_observer_android.cc b/chrome/browser/content_settings/request_desktop_site_web_contents_observer_android.cc
-index 44347aed1c..363eda8f28 100644
+index c0e3b11766..cd96f8f5e7 100644
 --- a/chrome/browser/content_settings/request_desktop_site_web_contents_observer_android.cc
 +++ b/chrome/browser/content_settings/request_desktop_site_web_contents_observer_android.cc
-@@ -14,10 +14,12 @@
+@@ -7,9 +7,11 @@
+ #include "base/android/device_info.h"
+ #include "base/command_line.h"
  #include "base/metrics/histogram_functions.h"
- #include "base/strings/string_split.h"
- #include "base/strings/string_util.h"
 +#include "chrome/browser/android/tab_android.h"
  #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
- #include "chrome/browser/flags/android/chrome_feature_list.h"
  #include "chrome/browser/preferences/android/chrome_shared_preferences.h"
  #include "chrome/browser/profiles/profile.h"
 +#include "chrome/browser/ui/android/tab_model/tab_model.h"
  #include "chrome/common/chrome_switches.h"
  #include "components/content_settings/core/common/content_settings_utils.h"
  #include "components/content_settings/core/common/pref_names.h"
-@@ -62,6 +64,16 @@ void RequestDesktopSiteWebContentsObserverAndroid::DidStartNavigation(
+@@ -52,6 +54,16 @@ void RequestDesktopSiteWebContentsObserverAndroid::DidStartNavigation(
      return;
    }
  
@@ -71,10 +70,10 @@ index 44347aed1c..363eda8f28 100644
                          ? navigation_handle->GetParentFrameOrOuterDocument()
                                ->GetOutermostMainFrame()
 diff --git a/chrome/common/pref_names.h b/chrome/common/pref_names.h
-index 6d217ffad6..23627eb518 100644
+index 98ff4b3a86..636940539a 100644
 --- a/chrome/common/pref_names.h
 +++ b/chrome/common/pref_names.h
-@@ -1043,6 +1043,14 @@ inline constexpr char kNaviOnboardGroup[] = "browser.navi_onboard_group";
+@@ -1056,6 +1056,14 @@ inline constexpr char kNaviOnboardGroup[] = "browser.navi_onboard_group";
  inline constexpr char kHadThreeConsecutiveNotificationPermissionDenies[] =
      "profile.content_settings.had_three_consecutive_denies.notifications";
  
@@ -126,10 +125,10 @@ index 84945344e6..ce45a812a9 100644
        bool has_user_gesture,
        bool should_clear_history_list,
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index 03bdfa57e2..d0141c8bed 100644
+index 563fda10f9..8490e92a87 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
-@@ -4118,6 +4118,7 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
+@@ -4109,6 +4109,7 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
  #if BUILDFLAG(IS_CHROMEOS)
        switches::kSchedulerBoostUrgent,
  #endif
@@ -138,7 +137,7 @@ index 03bdfa57e2..d0141c8bed 100644
    renderer_cmd->CopySwitchesFrom(browser_cmd, kSwitchNames);
  
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index 861b89ba9b..d59a92fe0b 100644
+index 2765c3426c..d1a88e31af 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
 @@ -19,6 +19,7 @@
@@ -149,7 +148,7 @@ index 861b89ba9b..d59a92fe0b 100644
  #include "base/check_op.h"
  #include "base/command_line.h"
  #include "base/containers/flat_set.h"
-@@ -2605,8 +2606,6 @@ void WebContentsImpl::SetUserAgentOverride(
+@@ -2643,8 +2644,6 @@ void WebContentsImpl::SetUserAgentOverride(
    OPTIONAL_TRACE_EVENT2("content", "WebContentsImpl::SetUserAgentOverride",
                          "ua_override", ua_override.ua_string_override,
                          "override_in_new_tabs", override_in_new_tabs);
@@ -158,7 +157,7 @@ index 861b89ba9b..d59a92fe0b 100644
  
    if (GetUserAgentOverride() == ua_override) {
      return;
-@@ -4140,6 +4139,9 @@ const blink::web_pref::WebPreferences WebContentsImpl::ComputeWebPreferences(
+@@ -4189,6 +4188,9 @@ const blink::web_pref::WebPreferences WebContentsImpl::ComputeWebPreferences(
  #else
      prefs.viewport_meta_enabled = false;
  #endif
@@ -169,10 +168,10 @@ index 861b89ba9b..d59a92fe0b 100644
  
    prefs.spatial_navigation_enabled =
 diff --git a/content/renderer/render_thread_impl.cc b/content/renderer/render_thread_impl.cc
-index 591c2d4e01..ec82362191 100644
+index 820c133d68..8998bfe5e9 100644
 --- a/content/renderer/render_thread_impl.cc
 +++ b/content/renderer/render_thread_impl.cc
-@@ -863,7 +863,6 @@ void RenderThreadImpl::InitializeRenderer(
+@@ -883,7 +883,6 @@ void RenderThreadImpl::InitializeRenderer(
      uint64_t trace_id) {
    TRACE_EVENT("navigation", "RenderThreadImpl::InitializeRenderer",
                perfetto::TerminatingFlow::Global(trace_id));

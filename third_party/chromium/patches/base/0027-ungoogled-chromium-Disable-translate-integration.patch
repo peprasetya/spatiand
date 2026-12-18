@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Mon, 12 Feb 2018 21:28:53 +0100
-Subject: [PATCH 027/310] ungoogled-chromium: Disable translate integration
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:49:56 +0700
+Subject: [PATCH] ungoogled-chromium: Disable translate integration
 
 Remove translate offer
 
@@ -29,10 +29,10 @@ FILE:ungoogled-chromium-Disable-translate-integration.patch
  18 files changed, 50 insertions(+), 29 deletions(-)
 
 diff --git a/chrome/browser/accessibility/BUILD.gn b/chrome/browser/accessibility/BUILD.gn
-index dbcd076438..c54c94d5c1 100644
+index fc3fb4dec3..195957e072 100644
 --- a/chrome/browser/accessibility/BUILD.gn
 +++ b/chrome/browser/accessibility/BUILD.gn
-@@ -114,6 +114,10 @@ source_set("impl") {
+@@ -107,6 +107,10 @@ source_set("impl") {
        "//components/live_caption:live_translate",
        "//components/on_device_translation",
      ]
@@ -44,10 +44,10 @@ index dbcd076438..c54c94d5c1 100644
  
    if (!is_android && !is_chromeos) {
 diff --git a/chrome/browser/accessibility/live_caption/BUILD.gn b/chrome/browser/accessibility/live_caption/BUILD.gn
-index 4c95a73f79..a3bc5457e0 100644
+index b9e4825360..2f43250fb2 100644
 --- a/chrome/browser/accessibility/live_caption/BUILD.gn
 +++ b/chrome/browser/accessibility/live_caption/BUILD.gn
-@@ -57,6 +57,11 @@ source_set("impl") {
+@@ -56,6 +56,11 @@ source_set("impl") {
      "//ui/accessibility",
    ]
  
@@ -59,7 +59,7 @@ index 4c95a73f79..a3bc5457e0 100644
    if (is_chromeos) {
      deps += [
        "//chrome/browser/ash/accessibility",
-@@ -139,6 +144,9 @@ source_set("browser_tests") {
+@@ -138,6 +143,9 @@ source_set("browser_tests") {
      "//content/test:test_support",
      "//testing/gtest",
    ]
@@ -94,13 +94,13 @@ index 993f491a57..a8d16e9292 100644
        google_apis::GetAPIKey(), context);
  
 diff --git a/chrome/browser/global_features.h b/chrome/browser/global_features.h
-index 71c24f2345..c09e600c5c 100644
+index d4b279cd0b..efe7c237f0 100644
 --- a/chrome/browser/global_features.h
 +++ b/chrome/browser/global_features.h
-@@ -381,8 +381,10 @@ class GlobalFeatures {
- #if !BUILDFLAG(IS_ANDROID)
-   std::unique_ptr<child_module::ChildModuleManager> child_module_manager_;
+@@ -388,8 +388,10 @@ class GlobalFeatures {
+ #endif  // BUILDFLAG(ENABLE_DEVICE_BOUND_SESSIONS)
  
+ #if !BUILDFLAG(IS_ANDROID)
 +#if false  // BUILDFLAG(ENABLE_ON_DEVICE_TRANSLATION)
    std::unique_ptr<on_device_translation::OnDeviceTranslationInstaller>
        on_device_translation_installer_;
@@ -109,18 +109,18 @@ index 71c24f2345..c09e600c5c 100644
    std::unique_ptr<ProfileLaunchObserver> profile_launch_observer_;
  
 diff --git a/chrome/browser/on_device_translation/BUILD.gn b/chrome/browser/on_device_translation/BUILD.gn
-index 1466b1b013..6c87fc0f4d 100644
+index 250fcb19ca..dd46b92f08 100644
 --- a/chrome/browser/on_device_translation/BUILD.gn
 +++ b/chrome/browser/on_device_translation/BUILD.gn
-@@ -12,7 +12,7 @@ source_set("on_device_translation") {
-     "../component_updater/translate_kit_component_installer.h",
-     "../component_updater/translate_kit_language_pack_component_installer.cc",
-     "../component_updater/translate_kit_language_pack_component_installer.h",
+@@ -16,7 +16,7 @@ source_set("on_device_translation") {
+     "component_update_util.h",
+     "component_updater_library_source.cc",
+     "component_updater_library_source.h",
 -    "installer_impl.cc",
 +    # "installer_impl.cc",
      "installer_impl.h",
-     "service_controller_manager_factory.cc",
-     "service_controller_manager_factory.h",
+     "library_source.cc",
+     "library_source.h",
 diff --git a/chrome/browser/speech/on_device_speech_recognition_impl.cc b/chrome/browser/speech/on_device_speech_recognition_impl.cc
 index e03a15d411..7d333c7e97 100644
 --- a/chrome/browser/speech/on_device_speech_recognition_impl.cc
@@ -156,10 +156,10 @@ index 39c65635c4..68f751a2bd 100644
  
    mojo::Receiver<media::mojom::OnDeviceSpeechRecognition> receiver_{this};
 diff --git a/chrome/browser/ui/webui/on_device_translation_internals/BUILD.gn b/chrome/browser/ui/webui/on_device_translation_internals/BUILD.gn
-index a023b01311..3aa5aff90f 100644
+index c9baba09df..82d9b38f18 100644
 --- a/chrome/browser/ui/webui/on_device_translation_internals/BUILD.gn
 +++ b/chrome/browser/ui/webui/on_device_translation_internals/BUILD.gn
-@@ -33,5 +33,8 @@ if (is_win || is_mac || is_linux) {
+@@ -34,5 +34,8 @@ if (enable_on_device_translation && !is_chromeos) {
        "//mojo/public/cpp/bindings",
        "//ui/webui",
      ]
@@ -274,10 +274,10 @@ index 9b67d724c9..536ee4b128 100644
  mojom("mojom") {
    sources = [
 diff --git a/components/translate/core/browser/translate_manager.cc b/components/translate/core/browser/translate_manager.cc
-index 5dae8b4359..3f2fbf77f8 100644
+index f47d3997ad..04aa83eb9c 100644
 --- a/components/translate/core/browser/translate_manager.cc
 +++ b/components/translate/core/browser/translate_manager.cc
-@@ -988,8 +988,9 @@ void TranslateManager::FilterIsTranslatePossible(
+@@ -1009,8 +1009,9 @@ void TranslateManager::FilterIsTranslatePossible(
          TriggerDecision::kDisabledOffline);
    }
  
@@ -319,10 +319,10 @@ index 29fd9dc733..5c74536c04 100644
      // Load embedded translate.js.
      data_.append(ui::ResourceBundle::GetSharedInstance().LoadDataResourceString(
 diff --git a/content/browser/speech/on_device_speech_recognition_engine_impl.cc b/content/browser/speech/on_device_speech_recognition_engine_impl.cc
-index fea329f58a..7143bfb696 100644
+index 902576d8f4..5d3952649e 100644
 --- a/content/browser/speech/on_device_speech_recognition_engine_impl.cc
 +++ b/content/browser/speech/on_device_speech_recognition_engine_impl.cc
-@@ -223,6 +223,7 @@ void OnDeviceSpeechRecognitionEngine::Core::CreateModelClient(
+@@ -289,6 +289,7 @@ void OnDeviceSpeechRecognitionEngine::Core::CreateModelClient(
      return;
    }
  
@@ -330,7 +330,7 @@ index fea329f58a..7143bfb696 100644
    model_broker_client_ = GetContentClient()->browser()->CreateModelBrokerClient(
        rfh->GetBrowserContext());
  
-@@ -239,6 +240,7 @@ void OnDeviceSpeechRecognitionEngine::Core::CreateModelClient(
+@@ -305,6 +306,7 @@ void OnDeviceSpeechRecognitionEngine::Core::CreateModelClient(
      model_broker_client_->GetSubscriber(feature).WaitForClient(base::BindOnce(
          &Core::OnModelClientAvailable, weak_factory_.GetWeakPtr()));
    }
@@ -339,10 +339,10 @@ index fea329f58a..7143bfb696 100644
  
  void OnDeviceSpeechRecognitionEngine::Core::OnModelClientAvailable(
 diff --git a/content/browser/speech/on_device_speech_recognition_engine_impl.h b/content/browser/speech/on_device_speech_recognition_engine_impl.h
-index 9bc4df055c..aa21250173 100644
+index 1c4c1c11b6..7b4938b943 100644
 --- a/content/browser/speech/on_device_speech_recognition_engine_impl.h
 +++ b/content/browser/speech/on_device_speech_recognition_engine_impl.h
-@@ -93,7 +93,10 @@ class CONTENT_EXPORT OnDeviceSpeechRecognitionEngine
+@@ -104,7 +104,10 @@ class CONTENT_EXPORT OnDeviceSpeechRecognitionEngine
  
      mojo::Remote<on_device_model::mojom::Session> session_;
      base::WeakPtr<optimization_guide::ModelClient> model_client_;
@@ -354,10 +354,10 @@ index 9bc4df055c..aa21250173 100644
  
      std::optional<int> sample_rate_hz_;
 diff --git a/media/base/media_switches.cc b/media/base/media_switches.cc
-index 12b3009c04..80a6e48023 100644
+index 7cea645d6d..138a69ef8f 100644
 --- a/media/base/media_switches.cc
 +++ b/media/base/media_switches.cc
-@@ -1903,6 +1903,7 @@ bool IsIamfAudioDecodingSupported() {
+@@ -1894,6 +1894,7 @@ bool IsIamfAudioDecodingSupported() {
  }
  
  bool IsLiveTranslateEnabled() {

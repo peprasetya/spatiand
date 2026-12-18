@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Spatiand build <spatiand@localhost>
 Date: Fri, 11 Dec 2026 11:34:32 +0700
-Subject: [PATCH] Spatiand: a film's own text subtitles as its text tracks
+Subject: [PATCH] 159: Spatiand: a film's own text subtitles as its text tracks
 
 Chromium removed in-band text tracks long ago: a film's subtitle streams were discarded, and a page
 saw no textTracks, so neither its own player nor the media controls' captions menu could show
@@ -49,18 +49,18 @@ index 420ed2deab..b6a035ccb0 100644
  ForwardingTrackManager::ForwardingTrackManager(
      base::RepeatingCallback<void(const MediaTrack&)> add,
 diff --git a/media/base/media_track.h b/media/base/media_track.h
-index 12565abc80..a7c135b322 100644
+index ab60d0d02d..9336b14351 100644
 --- a/media/base/media_track.h
 +++ b/media/base/media_track.h
-@@ -8,6 +8,7 @@
- #include <string>
+@@ -10,6 +10,7 @@
  
  #include "base/functional/callback.h"
+ #include "base/strings/string_number_conversions.h"
 +#include "base/time/time.h"
  #include "base/types/strong_alias.h"
  #include "media/base/media_export.h"
  #include "media/base/stream_parser.h"
-@@ -125,12 +126,33 @@ class MEDIA_EXPORT MediaTrack {
+@@ -132,12 +133,33 @@ class MEDIA_EXPORT MediaTrack {
  // Interface for requiring track manager methods on different implementations
  // that either forward them or handle them directly, like WebMediaPlayerImpl
  // and HTMLMediaElement.
@@ -95,11 +95,11 @@ index 12565abc80..a7c135b322 100644
  
  class MEDIA_EXPORT ForwardingTrackManager : public TrackManager {
 diff --git a/media/filters/demuxer_manager.cc b/media/filters/demuxer_manager.cc
-index bf5624040d..c0b2746294 100644
+index 960ffa66f2..9725878d5e 100644
 --- a/media/filters/demuxer_manager.cc
 +++ b/media/filters/demuxer_manager.cc
-@@ -408,7 +408,7 @@ std::unique_ptr<Demuxer> DemuxerManager::CreateChunkDemuxer() {
- 
+@@ -470,7 +470,7 @@ std::unique_ptr<Demuxer> DemuxerManager::CreateChunkDemuxer() {
+ #if BUILDFLAG(ENABLE_FFMPEG)
  std::unique_ptr<Demuxer> DemuxerManager::CreateFFmpegDemuxer() {
    DCHECK(data_source_);
 -  return std::make_unique<FFmpegDemuxer>(
@@ -107,9 +107,9 @@ index bf5624040d..c0b2746294 100644
        media_task_runner_, data_source_.get(),
        base::BindPostTaskToCurrentDefault(
            base::BindRepeating(&DemuxerManager::OnEncryptedMediaInitData,
-@@ -417,6 +417,16 @@ std::unique_ptr<Demuxer> DemuxerManager::CreateFFmpegDemuxer() {
-           base::BindRepeating(&DemuxerManager::OnFFmpegMediaTracksUpdated,
-                               weak_factory_.GetWeakPtr())),
+@@ -478,6 +478,16 @@ std::unique_ptr<Demuxer> DemuxerManager::CreateFFmpegDemuxer() {
+       base::BindPostTaskToCurrentDefault(base::BindRepeating(
+           &DemuxerManager::OnMediaTracksUpdated, weak_factory_.GetWeakPtr())),
        media_log_.get(), IsLocalFile(loaded_url_));
 +  // Spatiand: the film's own text subtitles, as text tracks of the media element.
 +  demuxer->SetInbandTextCB(base::BindPostTaskToCurrentDefault(base::BindRepeating(
@@ -122,22 +122,22 @@ index bf5624040d..c0b2746294 100644
 +    client_->AddInbandText(text);
 +  }
  }
+ #endif  // BUILDFLAG(ENABLE_FFMPEG)
  
- void DemuxerManager::OnFFmpegMediaTracksUpdated(
 diff --git a/media/filters/demuxer_manager.h b/media/filters/demuxer_manager.h
-index 3455c5c0a1..fa7b0787ef 100644
+index 46f6da72c7..5bf7ed39c5 100644
 --- a/media/filters/demuxer_manager.h
 +++ b/media/filters/demuxer_manager.h
 @@ -149,6 +149,7 @@ class MEDIA_EXPORT DemuxerManager {
+ 
  #if BUILDFLAG(ENABLE_FFMPEG)
    std::unique_ptr<Demuxer> CreateFFmpegDemuxer();
-   void OnFFmpegMediaTracksUpdated(std::unique_ptr<MediaTracks> tracks);
 +  void OnFFmpegInbandText(const InbandText& text);  // Spatiand
  #endif  // BUILDFLAG(ENABLE_FFMPEG)
  
- #if BUILDFLAG(ENABLE_HLS_DEMUXER)
+ #if BUILDFLAG(ENABLE_SYMPHONIA_DEMUXER)
 diff --git a/media/filters/ffmpeg_demuxer.cc b/media/filters/ffmpeg_demuxer.cc
-index e8d94d1a77..cedca7b010 100644
+index aea9c2defb..068ea6f79d 100644
 --- a/media/filters/ffmpeg_demuxer.cc
 +++ b/media/filters/ffmpeg_demuxer.cc
 @@ -9,6 +9,7 @@
@@ -148,7 +148,7 @@ index e8d94d1a77..cedca7b010 100644
  #include <utility>
  
  #include "base/base64.h"
-@@ -909,6 +910,18 @@ std::string FFmpegDemuxerStream::GetMetadata(const char* key) const {
+@@ -908,6 +909,18 @@ std::string FFmpegDemuxerStream::GetMetadata(const char* key) const {
  //
  // FFmpegDemuxer
  //
@@ -167,7 +167,7 @@ index e8d94d1a77..cedca7b010 100644
  FFmpegDemuxer::FFmpegDemuxer(
      const scoped_refptr<base::SequencedTaskRunner>& task_runner,
      DataSource* data_source,
-@@ -1475,7 +1488,10 @@ void FFmpegDemuxer::OnFindStreamInfoDone(int result) {
+@@ -1474,7 +1487,10 @@ void FFmpegDemuxer::OnFindStreamInfoDone(int result) {
        }
  #endif
      } else if (codec_type == AVMEDIA_TYPE_SUBTITLE) {
@@ -179,7 +179,7 @@ index e8d94d1a77..cedca7b010 100644
        continue;
  #if SPATIAND_FFMPEG_HAS_ITUT_T35
      } else if (codec_id == AV_CODEC_ID_ITUT_T35) {
-@@ -1687,6 +1703,17 @@ void FFmpegDemuxer::OnFindStreamInfoDone(int result) {
+@@ -1686,6 +1702,17 @@ void FFmpegDemuxer::OnFindStreamInfoDone(int result) {
    LogMetadata(format_context, max_duration);
    media_tracks_updated_cb_.Run(std::move(media_tracks));
  
@@ -197,7 +197,7 @@ index e8d94d1a77..cedca7b010 100644
    RunInitCB(PIPELINE_OK);
  }
  
-@@ -1917,6 +1944,232 @@ bool FFmpegDemuxer::TryAttachMetadata(DecoderBuffer& buffer,
+@@ -1916,6 +1943,232 @@ bool FFmpegDemuxer::TryAttachMetadata(DecoderBuffer& buffer,
    return all_attached;
  }
  
@@ -430,7 +430,7 @@ index e8d94d1a77..cedca7b010 100644
  bool FFmpegDemuxer::CacheMetadataPacket(const AVPacket& packet) {
    DCHECK(task_runner_->RunsTasksInCurrentSequence());
  
-@@ -2018,6 +2271,8 @@ void FFmpegDemuxer::OnReadFrameDone(ScopedAVPacket packet, int result) {
+@@ -2017,6 +2270,8 @@ void FFmpegDemuxer::OnReadFrameDone(ScopedAVPacket packet, int result) {
            host_->SetDuration(duration_);
          }
        }
@@ -440,7 +440,7 @@ index e8d94d1a77..cedca7b010 100644
        NotifyMetadataAvailable(packet->stream_index);
      }
 diff --git a/media/filters/ffmpeg_demuxer.h b/media/filters/ffmpeg_demuxer.h
-index f4a2a28489..93b23d3acd 100644
+index 0d330deb08..e4fb9a56ac 100644
 --- a/media/filters/ffmpeg_demuxer.h
 +++ b/media/filters/ffmpeg_demuxer.h
 @@ -25,6 +25,7 @@
@@ -497,18 +497,18 @@ index f4a2a28489..93b23d3acd 100644
    // FFmpegDemuxerStreams encapsluating AVStream objects at the same index.
    //
 diff --git a/third_party/blink/renderer/core/html/media/html_media_element.cc b/third_party/blink/renderer/core/html/media/html_media_element.cc
-index de57919b16..8c7fd79598 100644
+index 504c6b8476..6fc5c3c8e7 100644
 --- a/third_party/blink/renderer/core/html/media/html_media_element.cc
 +++ b/third_party/blink/renderer/core/html/media/html_media_element.cc
-@@ -95,6 +95,7 @@
- #include "third_party/blink/renderer/core/html/track/loadable_text_track.h"
+@@ -99,6 +99,7 @@
+ #include "third_party/blink/renderer/core/html/track/text_track.h"
  #include "third_party/blink/renderer/core/html/track/text_track_container.h"
  #include "third_party/blink/renderer/core/html/track/text_track_list.h"
 +#include "third_party/blink/renderer/core/html/track/vtt/vtt_cue.h"
  #include "third_party/blink/renderer/core/html/track/video_track.h"
  #include "third_party/blink/renderer/core/html/track/video_track_list.h"
  #include "third_party/blink/renderer/core/html_names.h"
-@@ -3663,6 +3664,31 @@ void HTMLMediaElement::AddTrack(const media::MediaTrack& track) {
+@@ -3820,6 +3821,31 @@ void HTMLMediaElement::AddTrack(const media::MediaTrack& track) {
    }
  }
  
@@ -540,7 +540,7 @@ index de57919b16..8c7fd79598 100644
  void HTMLMediaElement::RemoveTrack(const media::MediaTrack& track) {
    switch (track.type()) {
      case media::MediaTrack::Type::kVideo: {
-@@ -3699,6 +3725,9 @@ void HTMLMediaElement::SetTrackState(const media::MediaTrack& track,
+@@ -3856,6 +3882,9 @@ void HTMLMediaElement::SetTrackState(const media::MediaTrack& track,
  void HTMLMediaElement::ForgetResourceSpecificTracks() {
    audio_tracks_->RemoveAll();
    video_tracks_->RemoveAll();
@@ -551,10 +551,10 @@ index de57919b16..8c7fd79598 100644
    audio_tracks_timer_.Stop();
  }
 diff --git a/third_party/blink/renderer/core/html/media/html_media_element.h b/third_party/blink/renderer/core/html/media/html_media_element.h
-index dfbc60a092..85b96e45b1 100644
+index 84db308d61..da3d8e658c 100644
 --- a/third_party/blink/renderer/core/html/media/html_media_element.h
 +++ b/third_party/blink/renderer/core/html/media/html_media_element.h
-@@ -616,6 +616,7 @@ class CORE_EXPORT HTMLMediaElement
+@@ -629,6 +629,7 @@ class CORE_EXPORT HTMLMediaElement
    void SetCcLayer(cc::Layer*) override;
  
    void AddTrack(const media::MediaTrack&) final;
@@ -701,10 +701,10 @@ index 2058b10270..cabe0618ff 100644
  
  }  // namespace blink
 diff --git a/third_party/blink/renderer/platform/media/web_media_player_impl.cc b/third_party/blink/renderer/platform/media/web_media_player_impl.cc
-index aadf92633f..a489e0063e 100644
+index 0f7f7a3fa4..52e9e6c328 100644
 --- a/third_party/blink/renderer/platform/media/web_media_player_impl.cc
 +++ b/third_party/blink/renderer/platform/media/web_media_player_impl.cc
-@@ -1738,6 +1738,10 @@ void WebMediaPlayerImpl::AddTrack(const media::MediaTrack& track) {
+@@ -1737,6 +1737,10 @@ void WebMediaPlayerImpl::AddTrack(const media::MediaTrack& track) {
    client_->AddTrack(track);
  }
  
@@ -716,11 +716,11 @@ index aadf92633f..a489e0063e 100644
    client_->RemoveTrack(track);
  }
 diff --git a/third_party/blink/renderer/platform/media/web_media_player_impl.h b/third_party/blink/renderer/platform/media/web_media_player_impl.h
-index 90c2712120..c40b0d7476 100644
+index d640f976c7..9d9637e243 100644
 --- a/third_party/blink/renderer/platform/media/web_media_player_impl.h
 +++ b/third_party/blink/renderer/platform/media/web_media_player_impl.h
-@@ -461,6 +461,7 @@ class PLATFORM_EXPORT WebMediaPlayerImpl
-   void UpdateLoadedUrl(const GURL& url) override;
+@@ -462,6 +462,7 @@ class PLATFORM_EXPORT WebMediaPlayerImpl
+   void RestartForDemuxerChange(bool is_hls) override;
    void DemuxerRequestsSeek(base::TimeDelta seek_time) override;
    void AddTrack(const media::MediaTrack&) override;
 +  void AddInbandText(const media::InbandText&) override;  // Spatiand

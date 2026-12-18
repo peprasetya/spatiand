@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Thu, 29 Sep 2022 11:27:35 +0000
-Subject: [PATCH 278/310] Eyeo Adblock for Cromite
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:52:00 +0700
+Subject: [PATCH] Eyeo Adblock for Cromite
 
 Change the normal behaviour of Eyeo Chromium SDK to
 suit Cromite logic.
@@ -21,7 +21,7 @@ FILE:Eyeo-Adblock-for-Cromite.patch
  .../settings/adblock_page/adblock_page.html   |  218 +
  .../settings/adblock_page/adblock_page.ts     |  324 +
  .../resources/settings/page_visibility.ts     |    1 +
- chrome/browser/resources/settings/route.ts    |    4 +
+ chrome/browser/resources/settings/route.ts    |    5 +
  chrome/browser/resources/settings/router.ts   |    1 +
  chrome/browser/resources/settings/settings.ts |    1 +
  .../settings_main/settings_main.html.ts       |    6 +
@@ -32,9 +32,9 @@ FILE:Eyeo-Adblock-for-Cromite.patch
  .../common/extensions/api/adblock_private.idl |    8 +
  .../adblock/android/adblock_controller_jni.cc |   85 +-
  components/adblock/content/browser/BUILD.gn   |   24 +-
- .../content/browser/adblock_blocking_page.cc  |  183 +
+ .../content/browser/adblock_blocking_page.cc  |  184 +
  .../content/browser/adblock_blocking_page.h   |   75 +
- .../browser/adblock_content_browser_client.h  |  241 +-
+ .../browser/adblock_content_browser_client.h  |  247 +-
  .../browser/adblock_internals_page_handler.cc |    9 +-
  .../browser/adblock_url_loader_factory.cc     |   73 +-
  .../adblock_web_ui_controller_factory.cc      |    1 +
@@ -110,8 +110,8 @@ FILE:Eyeo-Adblock-for-Cromite.patch
  .../browser/bromite_content_settings/ads.inc  |    3 +
  components/error_page_strings.grdp            |   16 +
  .../resources/interstitial_enterprisewarn.css |    7 +
- .../websockets/websocket_connector_impl.cc    |    8 +-
- .../public/browser/content_browser_client.cc  |    4 +-
+ .../websockets/websocket_connector_impl.cc    |    7 +-
+ .../public/browser/content_browser_client.cc  |    6 +-
  .../public/browser/content_browser_client.h   |    6 +-
  content/public/common/isolated_world_ids.h    |    2 +-
  .../about_flags_cc/Stricter-popup-blocker.inc |   14 +
@@ -121,7 +121,7 @@ FILE:Eyeo-Adblock-for-Cromite.patch
  .../renderer/core/exported/web_document.cc    |   13 +-
  .../blink/renderer/core/html/html_element.cc  |    8 +-
  .../definitions/adblock_private.d.ts          |   14 +
- 114 files changed, 9345 insertions(+), 670 deletions(-)
+ 114 files changed, 9354 insertions(+), 670 deletions(-)
  create mode 100644 chrome/browser/resources/settings/adblock_page/adblock_page.html
  create mode 100644 chrome/browser/resources/settings/adblock_page/adblock_page.ts
  create mode 100644 components/adblock/content/browser/adblock_blocking_page.cc
@@ -263,21 +263,21 @@ index 7e4226f493..1161e840cc 100644
      </messages>
    </release>
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index 40e9642892..06017b9b6f 100644
+index 76e133aeec..9c3edb39eb 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -7155,7 +7155,9 @@ ChromeContentBrowserClient::
- }
+@@ -7240,7 +7240,9 @@ ChromeContentBrowserClient::
  
  bool ChromeContentBrowserClient::WillInterceptWebSocket(
--    content::RenderFrameHost* frame) {
-+    content::RenderFrameHost* frame,
+     content::RenderFrameHost* frame,
+-    content::BrowserContext* browser_context) {
++    content::BrowserContext* browser_context,
 +    content::RenderProcessHost* process,
 +    const url::Origin& origin) {
  #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
    if (!frame) {
      return false;
-@@ -7190,9 +7192,11 @@ ChromeContentBrowserClient::GetWebSocketOptions(
+@@ -7275,9 +7277,11 @@ ChromeContentBrowserClient::GetWebSocketOptions(
  }
  
  void ChromeContentBrowserClient::CreateWebSocket(
@@ -290,17 +290,17 @@ index 40e9642892..06017b9b6f 100644
      const std::optional<std::string>& user_agent,
      mojo::PendingRemote<network::mojom::WebSocketHandshakeClient>
 diff --git a/chrome/browser/chrome_content_browser_client.h b/chrome/browser/chrome_content_browser_client.h
-index d5c5ea55f1..c795b21416 100644
+index c8852e2457..70a108c952 100644
 --- a/chrome/browser/chrome_content_browser_client.h
 +++ b/chrome/browser/chrome_content_browser_client.h
-@@ -752,13 +752,17 @@ class ChromeContentBrowserClient : public content::ContentBrowserClient {
-       int64_t navigation_id,
-       scoped_refptr<base::SequencedTaskRunner> navigation_response_task_runner)
+@@ -754,13 +754,17 @@ class ChromeContentBrowserClient : public content::ContentBrowserClient {
        override;
--  bool WillInterceptWebSocket(content::RenderFrameHost* frame) override;
-+  bool WillInterceptWebSocket(content::RenderFrameHost* frame,
-+                              content::RenderProcessHost* process,
-+                              const url::Origin& origin) override;
+   bool WillInterceptWebSocket(
+       content::RenderFrameHost* frame,
+-      content::BrowserContext* browser_context) override;
++      content::BrowserContext* browser_context,
++      content::RenderProcessHost* process,
++      const url::Origin& origin) override;
    content::ContentBrowserClient::WebSocketOptions GetWebSocketOptions(
        content::RenderFrameHost* frame) override;
    void CreateWebSocket(
@@ -555,10 +555,10 @@ index 2fc68ae3ca..e60cbfd3ae 100644
    }
    return result;
 diff --git a/chrome/browser/extensions/api/settings_private/prefs_util.cc b/chrome/browser/extensions/api/settings_private/prefs_util.cc
-index 36133e5f96..d4b5b136c2 100644
+index d6cb76f3e0..e577419f08 100644
 --- a/chrome/browser/extensions/api/settings_private/prefs_util.cc
 +++ b/chrome/browser/extensions/api/settings_private/prefs_util.cc
-@@ -37,6 +37,7 @@
+@@ -36,6 +36,7 @@
  #include "chrome/browser/ui/toolbar/toolbar_pref_names.h"
  #include "chrome/common/extensions/api/settings_private.h"
  #include "chrome/common/pref_names.h"
@@ -566,7 +566,7 @@ index 36133e5f96..d4b5b136c2 100644
  #include "components/autofill/core/common/autofill_prefs.h"
  #include "components/bookmarks/common/bookmark_pref_names.h"
  #include "components/browsing_data/core/pref_names.h"
-@@ -224,6 +225,19 @@ const PrefsUtil::TypedPrefMap& PrefsUtil::GetAllowlistedKeys() {
+@@ -219,6 +220,19 @@ const PrefsUtil::TypedPrefMap& PrefsUtil::GetAllowlistedKeys() {
    }
    s_allowlist = new PrefsUtil::TypedPrefMap();
  
@@ -587,10 +587,10 @@ index 36133e5f96..d4b5b136c2 100644
    (*s_allowlist)[::embedder_support::kAlternateErrorPagesEnabled] =
        settings_api::PrefType::kBoolean;
 diff --git a/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc b/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc
-index 857f44ff80..830bcdeb6d 100644
+index e62b81a10e..8e3f055451 100644
 --- a/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc
 +++ b/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc
-@@ -303,7 +303,6 @@
+@@ -305,7 +305,6 @@
  #include "chrome/common/buildflags.h"
  #include "chrome/common/chrome_features.h"
  #include "components/adblock/content/browser/factories/adblock_request_throttle_factory.h"
@@ -598,7 +598,7 @@ index 857f44ff80..830bcdeb6d 100644
  #include "components/adblock/content/browser/factories/content_security_policy_injector_factory.h"
  #include "components/adblock/content/browser/factories/element_hider_factory.h"
  #include "components/adblock/content/browser/factories/resource_classification_runner_factory.h"
-@@ -1057,7 +1056,6 @@ void ChromeBrowserMainExtraPartsProfiles::
+@@ -1075,7 +1074,6 @@ void ChromeBrowserMainExtraPartsProfiles::
    FederatedIdentityApiPermissionContextFactory::GetInstance();
    FederatedIdentityAutoReauthnPermissionContextFactory::GetInstance();
    FederatedIdentityPermissionContextFactory::GetInstance();
@@ -607,18 +607,18 @@ index 857f44ff80..830bcdeb6d 100644
    adblock::ContentSecurityPolicyInjectorFactory::GetInstance();
    adblock::ElementHiderFactory::GetInstance();
 diff --git a/chrome/browser/resources/settings/BUILD.gn b/chrome/browser/resources/settings/BUILD.gn
-index 3c7b10d771..3c56f0f850 100644
+index 4ebb45533f..957ca75d72 100644
 --- a/chrome/browser/resources/settings/BUILD.gn
 +++ b/chrome/browser/resources/settings/BUILD.gn
-@@ -51,6 +51,7 @@ build_webui("build") {
+@@ -52,6 +52,7 @@ build_webui("build") {
  
    # -----------------web_component_files start ---------------------------------
    web_component_files = [
 +    "adblock_page/adblock_page.ts",
      "privacy_page/privacy_page_index.ts",
      "site_settings/ads_page.ts",
-     "site_settings/all_sites.ts",
-@@ -802,6 +803,7 @@ build_webui("build") {
+     "site_settings/ar_page.ts",
+@@ -845,6 +846,7 @@ build_webui("build") {
    ts_definitions = [
      "//tools/typescript/definitions/autofill_private.d.ts",
      "//tools/typescript/definitions/chrome_event.d.ts",
@@ -852,7 +852,7 @@ index 0000000000..9f35d062d9
 +</settings-section>
 diff --git a/chrome/browser/resources/settings/adblock_page/adblock_page.ts b/chrome/browser/resources/settings/adblock_page/adblock_page.ts
 new file mode 100644
-index 0000000000..f453cd5a03
+index 0000000000..537ed05a04
 --- /dev/null
 +++ b/chrome/browser/resources/settings/adblock_page/adblock_page.ts
 @@ -0,0 +1,324 @@
@@ -891,7 +891,7 @@ index 0000000000..f453cd5a03
 +import {BaseMixin} from '../base_mixin.js';
 +import {PolymerElement} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
 +import {SettingsToggleButtonElement} from '../controls/settings_toggle_button.js';
-+import {PrefServiceObserverMixin} from '/shared/settings/prefs2/pref_service_observer_mixin.js';
++import {PrefServiceObserverMixin} from '../pref_service_observer_mixin.js';
 +import {CrCheckboxElement} from 'chrome://resources/cr_elements/cr_checkbox/cr_checkbox.js';
 +import {getTemplate} from './adblock_page.html.js';
 +import {getToastManager} from 'chrome://resources/cr_elements/cr_toast/cr_toast_manager.js';
@@ -1193,22 +1193,23 @@ index dc95893096..c944d5983e 100644
    appearance?: boolean|AppearancePageVisibility;
    autofill?: boolean;
 diff --git a/chrome/browser/resources/settings/route.ts b/chrome/browser/resources/settings/route.ts
-index 54257835c0..a4401521df 100644
+index 286ba97640..dd4beee8db 100644
 --- a/chrome/browser/resources/settings/route.ts
 +++ b/chrome/browser/resources/settings/route.ts
-@@ -297,6 +297,10 @@ function createRoutes(): SettingsRoutes {
-         '/onStartup', 'onStartup', loadTimeData.getString('onStartup'));
+@@ -372,6 +372,11 @@ function createRoutes(): SettingsRoutes {
+         'settings:power-settings-new');
    }
  
 +  if (visibility.adblock !== false) {
-+    r.ADBLOCK = r.BASIC.createSection('/adblock', 'adblock');
++    r.ADBLOCK = r.BASIC.createSection(
++        '/adblock', 'adblock', 'Adblock', 'settings:block');
 +  }
 +
    // Advanced Routes
    r.ADVANCED = new Route('/advanced');
  
 diff --git a/chrome/browser/resources/settings/router.ts b/chrome/browser/resources/settings/router.ts
-index 69edaad2ff..7a55c96e25 100644
+index 6694608bcf..389d519568 100644
 --- a/chrome/browser/resources/settings/router.ts
 +++ b/chrome/browser/resources/settings/router.ts
 @@ -15,6 +15,7 @@ import {loadTimeData} from './i18n_setup.js';
@@ -1220,22 +1221,22 @@ index 69edaad2ff..7a55c96e25 100644
    ADDRESSES: Route;
    ADVANCED: Route;
 diff --git a/chrome/browser/resources/settings/settings.ts b/chrome/browser/resources/settings/settings.ts
-index 42f803c21b..77d0a51b0c 100644
+index 82c0cef5af..3529cb60b7 100644
 --- a/chrome/browser/resources/settings/settings.ts
 +++ b/chrome/browser/resources/settings/settings.ts
-@@ -77,6 +77,7 @@ export {SettingsAutofillPageV2Element} from './autofill_page/autofill_page_v2.js
+@@ -73,6 +73,7 @@ export {SettingsAutofillPageV2Element} from './autofill_page/autofill_page_v2.js
  export {CollapsibleAutofillSettingsCardElement} from './autofill_page/collapsible_autofill_settings_card.js';
  export {PasswordManagerImpl, PasswordManagerPage} from './autofill_page/passwords/password_manager_proxy.js';
  export type {PasswordManagerProxy} from './autofill_page/passwords/password_manager_proxy.js';
 +export {SettingsAdblockPageElement} from './adblock_page/adblock_page.js';
- export {BaseMixin} from './base_mixin.js';
+ export {DataManagementSurvey, SavedInfoHandlerImpl} from './autofill_page/saved_info_handler_proxy.js';
+ export type {PasswordCount, SavedInfoHandlerProxy} from './autofill_page/saved_info_handler_proxy.js';
  // <if expr="not is_chromeos">
- export {DefaultBrowserBrowserProxyImpl} from './default_browser_page/default_browser_browser_proxy.js';
 diff --git a/chrome/browser/resources/settings/settings_main/settings_main.html.ts b/chrome/browser/resources/settings/settings_main/settings_main.html.ts
-index 790d5b23e8..6c03a2f253 100644
+index 59322d516c..a5e5c9bf02 100644
 --- a/chrome/browser/resources/settings/settings_main/settings_main.html.ts
 +++ b/chrome/browser/resources/settings/settings_main/settings_main.html.ts
-@@ -152,6 +152,12 @@ ${this.showResetProfileBanner_ ? html`
+@@ -153,6 +153,12 @@ ${this.showResetProfileBanner_ ? html`
      </div>
    ` : ''}
  
@@ -1249,10 +1250,10 @@ index 790d5b23e8..6c03a2f253 100644
            this.showPage_(this.pageVisibility_?.general) ?
        html`
 diff --git a/chrome/browser/resources/settings/settings_main/settings_main.ts b/chrome/browser/resources/settings/settings_main/settings_main.ts
-index 5aabe7982d..6addb67319 100644
+index bad51306b5..24bbda87a0 100644
 --- a/chrome/browser/resources/settings/settings_main/settings_main.ts
 +++ b/chrome/browser/resources/settings/settings_main/settings_main.ts
-@@ -19,6 +19,7 @@ import '../performance_page/performance_page_index.js';
+@@ -20,6 +20,7 @@ import '../performance_page/performance_page_index.js';
  import '../privacy_page/privacy_page_index.js';
  import '../reset_page/reset_profile_banner.js';
  import '../search_page/search_page_index.js';
@@ -1261,10 +1262,10 @@ index 5aabe7982d..6addb67319 100644
  import '../default_browser_page/default_browser_page.js';
  
 diff --git a/chrome/browser/resources/settings/settings_menu/settings_menu.html.ts b/chrome/browser/resources/settings/settings_menu/settings_menu.html.ts
-index ee93c18821..3c2a408eaf 100644
+index 0c05fb0958..16f31c9832 100644
 --- a/chrome/browser/resources/settings/settings_menu/settings_menu.html.ts
 +++ b/chrome/browser/resources/settings/settings_menu/settings_menu.html.ts
-@@ -115,6 +115,12 @@ export function getHtml(this: SettingsMenuElement) {
+@@ -117,6 +117,12 @@ export function getHtml(this: SettingsMenuElement) {
        <span class="menu-label">$i18n{a11yPageTitle}</span>
        <cr-ripple></cr-ripple>
      </a>
@@ -1275,13 +1276,13 @@ index ee93c18821..3c2a408eaf 100644
 +      <cr-ripple></cr-ripple>
 +    </a>
      ${this.settingsRefresh2026Enabled_ ? html`
-       <a role="menuitem" id="search" href="/search" class="cr-nav-menu-item">
-         <cr-icon icon="settings:search"></cr-icon>
+       <a role="menuitem" id="search" href="/search"
+           class="cr-nav-menu-item menu-item">
 diff --git a/chrome/browser/ui/tabs/tab_features.cc b/chrome/browser/ui/tabs/tab_features.cc
-index 85ca2ef987..dbe472e9f0 100644
+index 2df916c75e..546801085e 100644
 --- a/chrome/browser/ui/tabs/tab_features.cc
 +++ b/chrome/browser/ui/tabs/tab_features.cc
-@@ -454,7 +454,9 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
+@@ -456,7 +456,9 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
      auto* original_profile = profile->GetOriginalProfile();
      adblock::EnsureBackgroundServicesStarted(original_profile);
      adblock::RegisterAdblockWebContentObserver<
@@ -1292,7 +1293,7 @@ index 85ca2ef987..dbe472e9f0 100644
    }
  
    CreateSubresourceFilterWebContentsHelper(tab.GetContents());
-@@ -1547,7 +1549,9 @@ void TabFeatures::WillDiscardContents(tabs::TabInterface* tab,
+@@ -1559,7 +1561,9 @@ void TabFeatures::WillDiscardContents(tabs::TabInterface* tab,
      auto* original_profile = profile->GetOriginalProfile();
      adblock::EnsureBackgroundServicesStarted(original_profile);
      adblock::RegisterAdblockWebContentObserver<
@@ -1590,10 +1591,10 @@ index f562501f90..4296254652 100644
  }
 diff --git a/components/adblock/content/browser/adblock_blocking_page.cc b/components/adblock/content/browser/adblock_blocking_page.cc
 new file mode 100644
-index 0000000000..e342e1fda0
+index 0000000000..c15025bea8
 --- /dev/null
 +++ b/components/adblock/content/browser/adblock_blocking_page.cc
-@@ -0,0 +1,183 @@
+@@ -0,0 +1,184 @@
 +/*
 +    This file is part of Cromite.
 +
@@ -1615,6 +1616,7 @@ index 0000000000..e342e1fda0
 +
 +#include <utility>
 +
++#include "base/i18n/icubridge/default_icu_locale.h"
 +#include "base/i18n/rtl.h"
 +#include "base/strings/escape.h"
 +#include "base/strings/strcat.h"
@@ -1659,7 +1661,7 @@ index 0000000000..e342e1fda0
 +      std::make_unique<
 +          security_interstitials::SecurityInterstitialControllerClient>(
 +          web_contents, GetMetricsHelper(url), /*pref_service*/nullptr,
-+          base::i18n::GetConfiguredLocale(), GURL(url::kAboutBlankURL),
++          std::string(base::i18n::GetDefaultIcuLocale().tag_string()), GURL(url::kAboutBlankURL),
 +          /*settings_page_helper=*/nullptr));
 +}
 +
@@ -1859,7 +1861,7 @@ index 0000000000..d690fba51f
 +
 +#endif  // COMPONENTS_ADBLOCK_CONTENT_BROWSER_ADBLOCK_BLOCKING_PAGE_H_
 diff --git a/components/adblock/content/browser/adblock_content_browser_client.h b/components/adblock/content/browser/adblock_content_browser_client.h
-index 86e1ae1f35..5c53450b7e 100644
+index 86e1ae1f35..c051348d33 100644
 --- a/components/adblock/content/browser/adblock_content_browser_client.h
 +++ b/components/adblock/content/browser/adblock_content_browser_client.h
 @@ -27,6 +27,7 @@
@@ -1878,12 +1880,13 @@ index 86e1ae1f35..5c53450b7e 100644
  #include "url/url_util.h"
  
  #ifdef EYEO_INTERCEPT_DEBUG_URL
-@@ -76,16 +78,45 @@ class AdblockContentBrowserClient : public ContentBrowserClientBase {
+@@ -76,16 +78,46 @@ class AdblockContentBrowserClient : public ContentBrowserClientBase {
    static void ForceAdblockProxyForTesting();
  #endif
  
 -  bool WillInterceptWebSocket(content::RenderFrameHost* frame) override;
 +  bool WillInterceptWebSocket(content::RenderFrameHost* frame,
++      content::BrowserContext* browser_context,
 +      content::RenderProcessHost* process,
 +      const url::Origin& origin) override;
    void CreateWebSocket(
@@ -1925,7 +1928,7 @@ index 86e1ae1f35..5c53450b7e 100644
    void WillCreateURLLoaderFactory(
        content::BrowserContext* browser_context,
        content::RenderFrameHost* frame,
-@@ -110,7 +141,8 @@ class AdblockContentBrowserClient : public ContentBrowserClientBase {
+@@ -110,7 +142,8 @@ class AdblockContentBrowserClient : public ContentBrowserClientBase {
        mojo::BinderMapWithContext<content::RenderFrameHost*>* map) override;
  
   protected:
@@ -1935,7 +1938,7 @@ index 86e1ae1f35..5c53450b7e 100644
  
    // current_browser_context is the BrowserContext relevant for the currently
    // processed request. It might be an off-the-record browser context. This
-@@ -119,6 +151,8 @@ class AdblockContentBrowserClient : public ContentBrowserClientBase {
+@@ -119,6 +152,8 @@ class AdblockContentBrowserClient : public ContentBrowserClientBase {
    // "original" BrowserContext, depending on platform.
    virtual content::BrowserContext* GetBrowserContextForEyeoFactories(
        content::BrowserContext* current_browser_context) = 0;
@@ -1944,7 +1947,7 @@ index 86e1ae1f35..5c53450b7e 100644
  
   private:
    content::BrowserContext* GetBrowserContext(content::RenderFrameHost* frame) {
-@@ -128,9 +162,11 @@ class AdblockContentBrowserClient : public ContentBrowserClientBase {
+@@ -128,9 +163,11 @@ class AdblockContentBrowserClient : public ContentBrowserClientBase {
    }
  
    void OnWebSocketFilterCheckCompleted(
@@ -1956,7 +1959,7 @@ index 86e1ae1f35..5c53450b7e 100644
        const net::SiteForCookies& site_for_cookies,
        const absl::optional<std::string>& user_agent,
        mojo::PendingRemote<network::mojom::WebSocketHandshakeClient>
-@@ -138,6 +174,16 @@ class AdblockContentBrowserClient : public ContentBrowserClientBase {
+@@ -138,6 +175,16 @@ class AdblockContentBrowserClient : public ContentBrowserClientBase {
        content::ContentBrowserClient::WebSocketOptions options,
        adblock::FilterMatchResult result);
  
@@ -1973,20 +1976,23 @@ index 86e1ae1f35..5c53450b7e 100644
    base::WeakPtrFactory<AdblockContentBrowserClient<ContentBrowserClientBase>>
        weak_factory_{this};
  
-@@ -162,42 +208,47 @@ void AdblockContentBrowserClient<
+@@ -162,42 +209,51 @@ void AdblockContentBrowserClient<
  
  template <class ContentBrowserClientBase>
  bool AdblockContentBrowserClient<ContentBrowserClientBase>::
 -    WillInterceptWebSocket(content::RenderFrameHost* frame) {
 -  if (frame && IsFilteringNeeded(GetBrowserContext(frame))) {
 +    WillInterceptWebSocket(content::RenderFrameHost* frame,
++      content::BrowserContext* browser_context,
 +      content::RenderProcessHost* process,
 +      const url::Origin& origin) {
-+  if (IsFilteringNeeded(frame, origin.GetURL())) {
++  // 160: `frame` is null for service and shared workers' sockets.
++  if (frame && IsFilteringNeeded(frame, origin.GetURL())) {
      return true;
    }
 -  return ContentBrowserClientBase::WillInterceptWebSocket(frame);
-+  return ContentBrowserClientBase::WillInterceptWebSocket(frame, process, origin);
++  return ContentBrowserClientBase::WillInterceptWebSocket(frame, browser_context,
++                                                          process, origin);
  }
  
  template <class ContentBrowserClientBase>
@@ -2026,12 +2032,13 @@ index 86e1ae1f35..5c53450b7e 100644
    } else {
 -    DCHECK(ContentBrowserClientBase::WillInterceptWebSocket(frame));
 -    ContentBrowserClientBase::CreateWebSocket(frame, std::move(factory), url,
-+    DCHECK(ContentBrowserClientBase::WillInterceptWebSocket(frame, process, initiator_origin));
++    DCHECK(ContentBrowserClientBase::WillInterceptWebSocket(
++        frame, GetBrowserContext(frame), process, initiator_origin));
 +    ContentBrowserClientBase::CreateWebSocket(process, frame, std::move(factory), url, initiator_origin,
                                                site_for_cookies, user_agent,
                                                std::move(handshake_client),
                                                std::move(options));
-@@ -216,6 +267,97 @@ void AdblockContentBrowserClient<ContentBrowserClientBase>::
+@@ -216,6 +272,97 @@ void AdblockContentBrowserClient<ContentBrowserClientBase>::
        adblock::AdblockInternalsUI>(map);
  }
  
@@ -2129,7 +2136,7 @@ index 86e1ae1f35..5c53450b7e 100644
  template <class ContentBrowserClientBase>
  void AdblockContentBrowserClient<ContentBrowserClientBase>::
      WillCreateURLLoaderFactory(
-@@ -256,29 +398,8 @@ void AdblockContentBrowserClient<ContentBrowserClientBase>::
+@@ -256,29 +403,8 @@ void AdblockContentBrowserClient<ContentBrowserClientBase>::
    auto* eyeo_browser_context =
        GetBrowserContextForEyeoFactories(browser_context);
    bool use_adblock_proxy =
@@ -2161,7 +2168,7 @@ index 86e1ae1f35..5c53450b7e 100644
  
    if (use_adblock_proxy) {
      auto [proxied_receiver, target_factory_remote] = factory_builder.Append();
-@@ -288,16 +409,18 @@ void AdblockContentBrowserClient<ContentBrowserClientBase>::
+@@ -288,16 +414,18 @@ void AdblockContentBrowserClient<ContentBrowserClientBase>::
      AdblockContextData::StartProxying(
          eyeo_browser_context, initiator, std::move(proxied_receiver),
          std::move(target_factory_remote),
@@ -2181,20 +2188,21 @@ index 86e1ae1f35..5c53450b7e 100644
          const net::SiteForCookies& site_for_cookies,
          const absl::optional<std::string>& user_agent,
          mojo::PendingRemote<network::mojom::WebSocketHandshakeClient>
-@@ -312,9 +435,9 @@ void AdblockContentBrowserClient<ContentBrowserClientBase>::
+@@ -312,9 +440,10 @@ void AdblockContentBrowserClient<ContentBrowserClientBase>::
        result == adblock::FilterMatchResult::kBlockRule;
    if (!has_blocking_filter) {
      VLOG(1) << "[eyeo] Web socket allowed for " << url;
 -    if (ContentBrowserClientBase::WillInterceptWebSocket(frame)) {
 -      ContentBrowserClientBase::CreateWebSocket(frame, std::move(factory), url,
 -                                                site_for_cookies, user_agent,
-+    if (ContentBrowserClientBase::WillInterceptWebSocket(frame, process, initiator_origin)) {
++    if (ContentBrowserClientBase::WillInterceptWebSocket(
++            frame, GetBrowserContext(frame), process, initiator_origin)) {
 +      ContentBrowserClientBase::CreateWebSocket(process, frame, std::move(factory), url,
 +                                                initiator_origin, site_for_cookies, user_agent,
                                                  std::move(handshake_client), std::move(options));
        return;
      }
-@@ -331,16 +454,42 @@ void AdblockContentBrowserClient<ContentBrowserClientBase>::
+@@ -331,16 +460,42 @@ void AdblockContentBrowserClient<ContentBrowserClientBase>::
    VLOG(1) << "[eyeo] Web socket blocked for " << url;
  }
  
@@ -12769,10 +12777,10 @@ index 0000000000..10fb48b5e7
 +    ->GetMutable(ContentSettingsType::ADS)
 +    ->set_show_into_info_page();
 diff --git a/components/error_page_strings.grdp b/components/error_page_strings.grdp
-index a695329f23..0412f5db84 100644
+index a471390a06..f6795abec8 100644
 --- a/components/error_page_strings.grdp
 +++ b/components/error_page_strings.grdp
-@@ -263,6 +263,22 @@
+@@ -269,6 +269,22 @@
      Your organization doesn’t allow you to view this site
    </message>
  
@@ -12811,16 +12819,15 @@ index c0bf4a0e79..bc8ab15d60 100644
 +    padding: 14px;
 +}
 diff --git a/content/browser/websockets/websocket_connector_impl.cc b/content/browser/websockets/websocket_connector_impl.cc
-index eaf7d1eb13..8c0c4e55e0 100644
+index b6c1f5e66a..3140b95493 100644
 --- a/content/browser/websockets/websocket_connector_impl.cc
 +++ b/content/browser/websockets/websocket_connector_impl.cc
-@@ -143,10 +143,12 @@ void WebSocketConnectorImpl::Connect(
-       options.options, std::move(throttling_profile_id),
+@@ -144,10 +144,11 @@ void WebSocketConnectorImpl::Connect(
        network_restrictions_id_, target_address_space, target_network);
  
--  if (GetContentClient()->browser()->WillInterceptWebSocket(frame)) {
-+  if (GetContentClient()->browser()->WillInterceptWebSocket(frame, process,
-+                                                             origin_)) {
+   if (GetContentClient()->browser()->WillInterceptWebSocket(
+-          frame, process->GetBrowserContext())) {
++          frame, process->GetBrowserContext(), process, origin_)) {
      GetContentClient()->browser()->CreateWebSocket(
 -        frame, std::move(factory), url, isolation_info_.site_for_cookies(),
 -        user_agent, std::move(handshake_client), std::move(options));
@@ -12831,19 +12838,21 @@ index eaf7d1eb13..8c0c4e55e0 100644
    }
  
 diff --git a/content/public/browser/content_browser_client.cc b/content/public/browser/content_browser_client.cc
-index 3b1deaf461..320235f4b5 100644
+index 0950f6254a..2b981d37e9 100644
 --- a/content/public/browser/content_browser_client.cc
 +++ b/content/public/browser/content_browser_client.cc
-@@ -1152,7 +1152,7 @@ void ContentBrowserClient::WillCreateURLLoaderFactory(
-   DCHECK(browser_context);
+@@ -1140,7 +1140,9 @@ void ContentBrowserClient::WillCreateURLLoaderFactory(
  }
  
--bool ContentBrowserClient::WillInterceptWebSocket(RenderFrameHost*) {
-+bool ContentBrowserClient::WillInterceptWebSocket(RenderFrameHost*, RenderProcessHost*, const url::Origin& origin) {
+ bool ContentBrowserClient::WillInterceptWebSocket(RenderFrameHost*,
+-                                                  BrowserContext*) {
++                                                  BrowserContext*,
++                                                  RenderProcessHost*,
++                                                  const url::Origin& origin) {
    return false;
  }
  
-@@ -1169,9 +1169,11 @@ ContentBrowserClient::GetWebSocketOptions(RenderFrameHost* frame) {
+@@ -1157,9 +1159,11 @@ ContentBrowserClient::GetWebSocketOptions(RenderFrameHost* frame) {
  }
  
  void ContentBrowserClient::CreateWebSocket(
@@ -12856,21 +12865,21 @@ index 3b1deaf461..320235f4b5 100644
      const std::optional<std::string>& user_agent,
      mojo::PendingRemote<network::mojom::WebSocketHandshakeClient>
 diff --git a/content/public/browser/content_browser_client.h b/content/public/browser/content_browser_client.h
-index 41e8367731..3ce05384a7 100644
+index 2fa1be2886..8bc5f81be1 100644
 --- a/content/public/browser/content_browser_client.h
 +++ b/content/public/browser/content_browser_client.h
-@@ -2066,7 +2066,9 @@ class CONTENT_EXPORT ContentBrowserClient {
-       bool is_for_network_service);
- 
-   // Returns true when the embedder wants to intercept a websocket connection.
--  virtual bool WillInterceptWebSocket(RenderFrameHost* frame);
-+  virtual bool WillInterceptWebSocket(RenderFrameHost* frame,
+@@ -2062,7 +2062,9 @@ class CONTENT_EXPORT ContentBrowserClient {
+   // `browser_context` is the context of the frame or worker that initiated the
+   // connection, and is never null.
+   virtual bool WillInterceptWebSocket(RenderFrameHost* frame,
+-                                      BrowserContext* browser_context);
++                                      BrowserContext* browser_context,
 +                                      RenderProcessHost* process,
 +                                      const url::Origin& origin);
  
    struct CONTENT_EXPORT WebSocketOptions {
      WebSocketOptions();
-@@ -2101,9 +2103,11 @@ class CONTENT_EXPORT ContentBrowserClient {
+@@ -2097,9 +2099,11 @@ class CONTENT_EXPORT ContentBrowserClient {
    // Always called on the UI thread and only when the Network Service is
    // enabled.
    virtual void CreateWebSocket(
@@ -12916,10 +12925,10 @@ index 0000000000..86f63bcdb5
 +
 +#endif // ifdef FLAG_SECTION
 diff --git a/third_party/blink/renderer/core/css/style_engine.cc b/third_party/blink/renderer/core/css/style_engine.cc
-index f36114d919..ceee236aea 100644
+index 24c3564918..af06826d1f 100644
 --- a/third_party/blink/renderer/core/css/style_engine.cc
 +++ b/third_party/blink/renderer/core/css/style_engine.cc
-@@ -657,6 +657,14 @@ void StyleEngine::PrepareUpdateActiveStyleSheetsInShadow(
+@@ -660,6 +660,14 @@ void StyleEngine::PrepareUpdateActiveStyleSheetsInShadow(
    collection->PrepareUpdateActiveStyleSheets();
  }
  
@@ -12935,10 +12944,10 @@ index f36114d919..ceee236aea 100644
    DCHECK(user_style_dirty_);
  
 diff --git a/third_party/blink/renderer/core/css/style_engine.h b/third_party/blink/renderer/core/css/style_engine.h
-index cf23252c9b..91be2253ac 100644
+index c74438de8f..961d91d2a7 100644
 --- a/third_party/blink/renderer/core/css/style_engine.h
 +++ b/third_party/blink/renderer/core/css/style_engine.h
-@@ -298,6 +298,7 @@ class CORE_EXPORT StyleEngine final : public GarbageCollected<StyleEngine>,
+@@ -328,6 +328,7 @@ class CORE_EXPORT StyleEngine final : public GarbageCollected<StyleEngine>,
        const ComputedStyle* embedder_style) const;
    void ViewportStyleSettingChanged();
  
@@ -12947,10 +12956,10 @@ index cf23252c9b..91be2253ac 100644
                     StyleSheetContents*,
                     WebCssOrigin = WebCssOrigin::kAuthor);
 diff --git a/third_party/blink/renderer/core/dom/events/event_target.cc b/third_party/blink/renderer/core/dom/events/event_target.cc
-index 88c8d4d142..0c660b9b63 100644
+index af7a1559a0..198ef364c1 100644
 --- a/third_party/blink/renderer/core/dom/events/event_target.cc
 +++ b/third_party/blink/renderer/core/dom/events/event_target.cc
-@@ -875,10 +875,7 @@ bool EventTarget::dispatchEventForBindings(Event* event,
+@@ -949,10 +949,7 @@ bool EventTarget::dispatchEventForBindings(Event* event,
    if (!GetExecutionContext())
      return false;
  
@@ -12963,7 +12972,7 @@ index 88c8d4d142..0c660b9b63 100644
    // Return whether the event was cancelled or not to JS not that it
    // might have actually been default handled; so check only against
 diff --git a/third_party/blink/renderer/core/exported/web_document.cc b/third_party/blink/renderer/core/exported/web_document.cc
-index 5f34aae2c9..f87dd83bee 100644
+index 18146ebfa2..237f58d75a 100644
 --- a/third_party/blink/renderer/core/exported/web_document.cc
 +++ b/third_party/blink/renderer/core/exported/web_document.cc
 @@ -323,6 +323,16 @@ WebStyleSheetKey WebDocument::InsertAbpElemhideStylesheet(
@@ -12994,10 +13003,10 @@ index 5f34aae2c9..f87dd83bee 100644
    return injection_key;
  }
 diff --git a/third_party/blink/renderer/core/html/html_element.cc b/third_party/blink/renderer/core/html/html_element.cc
-index 26b1745608..a1d9e72304 100644
+index d6b17f379b..0e865218ae 100644
 --- a/third_party/blink/renderer/core/html/html_element.cc
 +++ b/third_party/blink/renderer/core/html/html_element.cc
-@@ -3802,13 +3802,7 @@ void HTMLElement::setSpellcheck(bool enable) {
+@@ -3949,13 +3949,7 @@ void HTMLElement::setSpellcheck(bool enable) {
  }
  
  void HTMLElement::click() {

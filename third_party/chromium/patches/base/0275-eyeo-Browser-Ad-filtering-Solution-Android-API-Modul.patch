@@ -1,8 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: chromium-sdk <project_26591639_bot@noreply.gitlab.com>
-Date: Fri, 14 Feb 2025 08:26:39 +0100
-Subject: [PATCH 275/310] eyeo Browser Ad filtering Solution: Android API
- Module
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:59 +0700
+Subject: [PATCH] eyeo Browser Ad filtering Solution: Android API Module
 
 Based on Chromium 133.0.6943.49
 

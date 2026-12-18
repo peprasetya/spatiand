@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Mon, 15 May 2023 13:35:24 +0000
-Subject: [PATCH 144/310] WIN Add some prefs to secure preferences
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:54 +0700
+Subject: [PATCH] WIN Add some prefs to secure preferences
 
 FILE:WIN-Add-some-prefs-to-secure-preferences.patch
 ---
@@ -10,12 +10,12 @@ FILE:WIN-Add-some-prefs-to-secure-preferences.patch
  2 files changed, 9 insertions(+), 1 deletion(-)
 
 diff --git a/chrome/browser/prefs/chrome_pref_service_factory.cc b/chrome/browser/prefs/chrome_pref_service_factory.cc
-index 404803c259..bf9ff9422a 100644
+index acae8a3714..65ca6ba58b 100644
 --- a/chrome/browser/prefs/chrome_pref_service_factory.cc
 +++ b/chrome/browser/prefs/chrome_pref_service_factory.cc
-@@ -116,6 +116,14 @@ bool g_disable_domain_check_for_testing = false;
- // See CleanupDeprecatedTrackedPreferences() in pref_hash_filter.cc to remove a
- // deprecated tracked preference.
+@@ -126,6 +126,14 @@ bool g_disable_domain_check_for_testing = false;
+ // losing data, register a new protected pref and migrate the value through the
+ // PrefService. See services/preferences/tracked/README.md.
  const auto kTrackedPrefs = std::to_array<prefs::TrackedPreferenceMetadata>({
 +#if BUILDFLAG(IS_WIN)
 +    {200, prefs::kFileOrDirectoryPickerWithoutGestureAllowedForOrigins, EnforcementLevel::ENFORCE_ON_LOAD,
@@ -29,7 +29,7 @@ index 404803c259..bf9ff9422a 100644
       PrefTrackingStrategy::ATOMIC, ValueType::IMPERSONAL},
      {1, prefs::kHomePageIsNewTabPage, EnforcementLevel::ENFORCE_ON_LOAD,
 diff --git a/services/preferences/tracked/pref_hash_filter.cc b/services/preferences/tracked/pref_hash_filter.cc
-index 60c392be34..4c7daf173d 100644
+index 3a62e39e64..578aac6697 100644
 --- a/services/preferences/tracked/pref_hash_filter.cc
 +++ b/services/preferences/tracked/pref_hash_filter.cc
 @@ -134,7 +134,7 @@ PrefHashFilter::PrefHashFilter(

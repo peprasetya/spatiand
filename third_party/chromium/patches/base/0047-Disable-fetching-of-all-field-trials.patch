@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Sun, 8 Jul 2018 18:16:34 +0200
-Subject: [PATCH 047/310] Disable fetching of all field trials
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:05 +0700
+Subject: [PATCH] Disable fetching of all field trials
 
 Disable seed-based field trials.
 Disable reporting of Omnibox suggestions header.
@@ -53,10 +53,10 @@ index fafdfcf241..39e97c2390 100644
    static const char kSampledGroup_Other[] = "Sampled_NoSeed_Other";
    const char* sampled_group = kSampledGroup_Other;
 diff --git a/chrome/browser/net/system_network_context_manager.cc b/chrome/browser/net/system_network_context_manager.cc
-index 90028aefa2..addfceaf2b 100644
+index a094cc375a..a324570ad9 100644
 --- a/chrome/browser/net/system_network_context_manager.cc
 +++ b/chrome/browser/net/system_network_context_manager.cc
-@@ -984,8 +984,6 @@ void SystemNetworkContextManager::AddSSLConfigToNetworkContextParams(
+@@ -993,8 +993,6 @@ void SystemNetworkContextManager::AddSSLConfigToNetworkContextParams(
  
  void SystemNetworkContextManager::ConfigureDefaultNetworkContextParams(
      network::mojom::NetworkContextParams* network_context_params) {
@@ -78,7 +78,7 @@ index 55d4825a6c..3451ed7cc5 100644
        GetInstance()->GetServiceForBrowserContext(context, true));
  }
 diff --git a/components/ukm/ukm_recorder_impl.cc b/components/ukm/ukm_recorder_impl.cc
-index 6692965d60..ab6582869a 100644
+index f1a78a200b..5f9b3746a3 100644
 --- a/components/ukm/ukm_recorder_impl.cc
 +++ b/components/ukm/ukm_recorder_impl.cc
 @@ -193,6 +193,9 @@ std::string WebDXFeaturesToStringForDebug(const std::set<int32_t>& features) {
@@ -168,7 +168,7 @@ index fff84179f9..ae203129d6 100644
    JSONFileValueDeserializer file_deserializer(json_seed_path);
    int error_code;
 diff --git a/components/variations/service/variations_service.cc b/components/variations/service/variations_service.cc
-index b65a0d3553..baef204e2e 100644
+index 3e2f8e877a..19aa499fff 100644
 --- a/components/variations/service/variations_service.cc
 +++ b/components/variations/service/variations_service.cc
 @@ -290,22 +290,7 @@ bool GetInstanceManipulations(const net::HttpResponseHeaders* headers,
@@ -194,8 +194,8 @@ index b65a0d3553..baef204e2e 100644
 +  return false;
  }
  
- // Returns the already downloaded first run seed, and clear the seed from the
-@@ -786,6 +771,10 @@ void VariationsService::DoFetchFromURL(const GURL& url,
+ // Returns the already downloaded first-run seed from native staging storage if
+@@ -808,6 +793,10 @@ void VariationsService::DoFetchFromURL(const GURL& url,
    DCHECK(IsFetchingEnabled());
    DCHECK(!pending_seed_request_);
  
@@ -207,7 +207,7 @@ index b65a0d3553..baef204e2e 100644
    safe_seed_manager_.RecordFetchStarted(state_manager_->startup_visibility());
  
 diff --git a/content/browser/loader/url_loader_throttles.cc b/content/browser/loader/url_loader_throttles.cc
-index c09e2d0f06..5a57e161f1 100644
+index 5baa4eb3ff..f4d297d235 100644
 --- a/content/browser/loader/url_loader_throttles.cc
 +++ b/content/browser/loader/url_loader_throttles.cc
 @@ -51,8 +51,6 @@ CreateContentBrowserURLLoaderThrottles(
@@ -219,7 +219,7 @@ index c09e2d0f06..5a57e161f1 100644
  
    ClientHintsControllerDelegate* client_hint_delegate =
        browser_context->GetClientHintsControllerDelegate();
-@@ -140,11 +138,6 @@ CreateContentBrowserURLLoaderThrottlesForKeepAlive(
+@@ -138,11 +136,6 @@ CreateContentBrowserURLLoaderThrottlesForKeepAlive(
    std::vector<std::unique_ptr<blink::URLLoaderThrottle>> throttles =
        GetContentClient()->browser()->CreateURLLoaderThrottlesForKeepAlive(
            browser_context, frame_tree_node_id);
@@ -245,10 +245,10 @@ index 4749baf011..4247171cd1 100644
    }
    size_t iter = 0;
 diff --git a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
-index d19a504aa6..838e5026bf 100644
+index 40d64434e9..c8a9254d0f 100644
 --- a/content/browser/renderer_host/navigation_request.cc
 +++ b/content/browser/renderer_host/navigation_request.cc
-@@ -884,6 +884,7 @@ void PersistOriginTrialsFromHeaders(
+@@ -871,6 +871,7 @@ void PersistOriginTrialsFromHeaders(
      const network::mojom::URLResponseHead* response,
      BrowserContext* browser_context,
      ukm::SourceId source_id) {
@@ -290,10 +290,10 @@ index 0000000000..4bd8276f34
 @@ -0,0 +1 @@
 +// empty file
 diff --git a/third_party/blink/renderer/core/loader/document_loader.cc b/third_party/blink/renderer/core/loader/document_loader.cc
-index 2f6e51b799..e3c446eee2 100644
+index 706cd17bbe..7bfafb5c2c 100644
 --- a/third_party/blink/renderer/core/loader/document_loader.cc
 +++ b/third_party/blink/renderer/core/loader/document_loader.cc
-@@ -222,13 +222,6 @@ std::vector<int> CopyInitiatorOriginTrials(
+@@ -226,13 +226,6 @@ std::vector<int> CopyInitiatorOriginTrials(
      const Vector<mojom::blink::OriginTrialFeature>&
          initiator_origin_trial_features) {
    std::vector<int> result;
@@ -308,10 +308,10 @@ index 2f6e51b799..e3c446eee2 100644
  }
  
 diff --git a/third_party/blink/renderer/platform/loader/fetch/resource_request.h b/third_party/blink/renderer/platform/loader/fetch/resource_request.h
-index d8bb6e4d72..0288ce066d 100644
+index 6d2bf72445..7618431d23 100644
 --- a/third_party/blink/renderer/platform/loader/fetch/resource_request.h
 +++ b/third_party/blink/renderer/platform/loader/fetch/resource_request.h
-@@ -550,7 +550,6 @@ class PLATFORM_EXPORT ResourceRequestHead {
+@@ -544,7 +544,6 @@ class PLATFORM_EXPORT ResourceRequestHead {
    }
    void SetTrustTokenParams(
        std::optional<network::mojom::blink::TrustTokenParams> params) {

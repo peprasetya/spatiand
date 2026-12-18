@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Spatiand build <spatiand@localhost>
 Date: Sat, 5 Dec 2026 04:17:32 +0700
-Subject: [PATCH] Spatiand: the PDF viewer's Save and page editing, done
+Subject: [PATCH] 159: Spatiand: the PDF viewer's Save and page editing, done
  properly
 
 The workarounds patches 0040-0042 were built with, each named in their commits with its proper
@@ -143,10 +143,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 chrome/browser/spatiand/resources/spatiand_strings.grd
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index c3a0025182..3f04d8f207 100644
+index 2336b105f1..6bd02317c3 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1942,8 +1942,6 @@ source_set("core") {
+@@ -1963,8 +1963,6 @@ source_set("core") {
        "spatiand/main_parts.h",
        "spatiand/ocr.cc",
        "spatiand/ocr.h",
@@ -155,7 +155,7 @@ index c3a0025182..3f04d8f207 100644
        "spatiand/profile_lock_dialog.cc",
        "spatiand/profile_lock_dialog.h",
        "spatiand/profile_service.cc",
-@@ -1970,6 +1968,8 @@ source_set("core") {
+@@ -1991,6 +1989,8 @@ source_set("core") {
        ":fullscreen",
        ":shell_integration_linux",
        "//chrome/browser/lifetime",
@@ -165,7 +165,7 @@ index c3a0025182..3f04d8f207 100644
        "//third_party/libxml:xml_writer",
        "//ui/linux:display_server_utils",
 diff --git a/chrome/browser/extensions/api/pdf_viewer_private/BUILD.gn b/chrome/browser/extensions/api/pdf_viewer_private/BUILD.gn
-index f36cd7bc3a..213d1c996f 100644
+index 5e7ccb1e4a..29aa952dbe 100644
 --- a/chrome/browser/extensions/api/pdf_viewer_private/BUILD.gn
 +++ b/chrome/browser/extensions/api/pdf_viewer_private/BUILD.gn
 @@ -15,7 +15,8 @@ source_set("pdf_viewer_private") {
@@ -607,10 +607,10 @@ index a72d5994e3..6767303d0b 100644
      "//chrome/browser/content_settings",
      "//chrome/browser/content_settings:content_settings_factory",
 diff --git a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
-index d1521c57de..1353aecf7e 100644
+index 3155a9ca08..14924458ad 100644
 --- a/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
 +++ b/chrome/browser/file_system_access/chrome_file_system_access_permission_context.cc
-@@ -41,6 +41,7 @@
+@@ -42,6 +42,7 @@
  #include "chrome/browser/download/download_prefs.h"
  #include "chrome/browser/file_system_access/file_system_access_features.h"
  #include "chrome/browser/file_system_access/file_system_access_permission_request_manager.h"
@@ -618,7 +618,7 @@ index d1521c57de..1353aecf7e 100644
  #include "chrome/browser/permissions/one_time_permissions_tracker_factory.h"
  #include "chrome/browser/permissions/one_time_permissions_tracker_observer.h"
  #include "chrome/browser/permissions/permission_decision_auto_blocker_factory.h"
-@@ -3020,6 +3021,11 @@ void ChromeFileSystemAccessPermissionContext::SetLastPickedDirectory(
+@@ -3012,6 +3013,11 @@ void ChromeFileSystemAccessPermissionContext::SetLastPickedDirectory(
      const std::string& id,
      const content::PathInfo& path_info) {
    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -630,7 +630,7 @@ index d1521c57de..1353aecf7e 100644
    base::Value value = content_settings()->GetWebsiteSetting(
        origin.GetURL(), origin.GetURL(),
        ContentSettingsType::FILE_SYSTEM_LAST_PICKED_DIRECTORY,
-@@ -3051,6 +3057,15 @@ ChromeFileSystemAccessPermissionContext::GetLastPickedDirectory(
+@@ -3043,6 +3049,15 @@ ChromeFileSystemAccessPermissionContext::GetLastPickedDirectory(
      const url::Origin& origin,
      const std::string& id) {
    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -646,7 +646,7 @@ index d1521c57de..1353aecf7e 100644
    base::Value value = content_settings()->GetWebsiteSetting(
        origin.GetURL(), origin.GetURL(),
        ContentSettingsType::FILE_SYSTEM_LAST_PICKED_DIRECTORY,
-@@ -3124,6 +3139,13 @@ std::u16string ChromeFileSystemAccessPermissionContext::GetPickerTitle(
+@@ -3116,6 +3131,13 @@ std::u16string ChromeFileSystemAccessPermissionContext::GetPickerTitle(
      const blink::mojom::FilePickerOptionsPtr& options) {
    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
  
@@ -849,7 +849,7 @@ index 0000000000..cc7a878858
 +
 +#endif  // CHROME_BROWSER_FILE_SYSTEM_ACCESS_SPATIAND_PDF_SAVE_AS_H_
 diff --git a/chrome/browser/pdf/BUILD.gn b/chrome/browser/pdf/BUILD.gn
-index 229d00c4a2..badf6f4eca 100644
+index b44b50b310..a703a60d13 100644
 --- a/chrome/browser/pdf/BUILD.gn
 +++ b/chrome/browser/pdf/BUILD.gn
 @@ -37,6 +37,7 @@ source_set("pdf") {
@@ -861,7 +861,7 @@ index 229d00c4a2..badf6f4eca 100644
      "//chrome/common",
      "//components/pdf/browser:interceptors",
 diff --git a/chrome/browser/pdf/pdf_extension_util.cc b/chrome/browser/pdf/pdf_extension_util.cc
-index eeeea6cfa7..44c93378f0 100644
+index 0d61a6b4ad..0319cf7531 100644
 --- a/chrome/browser/pdf/pdf_extension_util.cc
 +++ b/chrome/browser/pdf/pdf_extension_util.cc
 @@ -19,6 +19,7 @@
@@ -872,7 +872,7 @@ index eeeea6cfa7..44c93378f0 100644
  #include "chrome/common/chrome_features.h"
  #include "chrome/common/extensions/api/pdf_viewer_private.h"
  #include "chrome/common/url_constants.h"
-@@ -256,6 +257,75 @@ base::DictValue GetPdfViewerStrings() {
+@@ -255,6 +256,75 @@ base::DictValue GetPdfViewerStrings() {
    return dict;
  }
  
@@ -948,7 +948,7 @@ index eeeea6cfa7..44c93378f0 100644
  bool IsPrintingEnabled(content::BrowserContext* context) {
  #if BUILDFLAG(IS_CHROMEOS)
    return ash::IsUserBrowserContext(context);
-@@ -365,6 +435,7 @@ base::DictValue GetStrings(PdfViewerContext context) {
+@@ -364,6 +434,7 @@ base::DictValue GetStrings(PdfViewerContext context) {
    if (context == PdfViewerContext::kPdfViewer ||
        context == PdfViewerContext::kAll) {
      dict.Merge(GetPdfViewerStrings());
@@ -957,7 +957,7 @@ index eeeea6cfa7..44c93378f0 100644
    if (context == PdfViewerContext::kPrintPreview ||
        context == PdfViewerContext::kAll) {
 diff --git a/chrome/browser/resources/pdf/BUILD.gn b/chrome/browser/resources/pdf/BUILD.gn
-index 658281ecb6..0ca2df6d09 100644
+index 704f2e3698..414b60e805 100644
 --- a/chrome/browser/resources/pdf/BUILD.gn
 +++ b/chrome/browser/resources/pdf/BUILD.gn
 @@ -39,8 +39,6 @@ build_webui("build") {
@@ -1155,7 +1155,7 @@ index 4a2abaacfe..fa6061851f 100644
  <!--_html_template_end_-->`;
  }
 diff --git a/chrome/browser/resources/pdf/elements/viewer_toolbar.ts b/chrome/browser/resources/pdf/elements/viewer_toolbar.ts
-index a829bc3aa1..1e35a83e5c 100644
+index e9920c50ef..12a78e443b 100644
 --- a/chrome/browser/resources/pdf/elements/viewer_toolbar.ts
 +++ b/chrome/browser/resources/pdf/elements/viewer_toolbar.ts
 @@ -10,7 +10,6 @@ import 'chrome://resources/cr_elements/cr_icon/cr_icon.js';
@@ -1167,10 +1167,10 @@ index a829bc3aa1..1e35a83e5c 100644
  // <if expr="enable_pdf_save_to_drive">
  import './viewer_save_to_drive_controls.js';
 diff --git a/chrome/browser/resources/pdf/pdf_viewer.ts b/chrome/browser/resources/pdf/pdf_viewer.ts
-index 2661b84dcd..95f47726b8 100644
+index 03f94602a2..9da95b351c 100644
 --- a/chrome/browser/resources/pdf/pdf_viewer.ts
 +++ b/chrome/browser/resources/pdf/pdf_viewer.ts
-@@ -89,7 +89,7 @@ import {getSaveToDriveManageStorageUrl, getSaveToDriveOpenInDriveUrl} from './pd
+@@ -90,7 +90,7 @@ import {getSaveToDriveManageStorageUrl, getSaveToDriveOpenInDriveUrl} from './pd
  import {hasCtrlModifier, hasCtrlModifierOnly, shouldIgnoreKeyEvents, verifyPdfHeader} from './pdf_viewer_utils.js';
  import {SpatiandPdfEditor} from './spatiand_pdf_editor.js';
  import {SpatiandPlace} from './spatiand_place.js';
@@ -1179,7 +1179,7 @@ index 2661b84dcd..95f47726b8 100644
  // <if expr="enable_pdf_ink2">
  import {getTextStyleForShortcut} from './pdf_viewer_utils.js';
  // </if>
-@@ -1089,6 +1089,9 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+@@ -1153,6 +1153,9 @@ export class PdfViewerElement extends PdfViewerBaseElement {
  
    override handleStrings(strings: LoadTimeDataRaw) {
      super.handleStrings(strings);
@@ -1189,7 +1189,7 @@ index 2661b84dcd..95f47726b8 100644
  
      this.pdfGetSaveDataInBlocks_ =
          loadTimeData.getBoolean('pdfGetSaveDataInBlocks');
-@@ -2293,9 +2296,8 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+@@ -2368,9 +2371,8 @@ export class PdfViewerElement extends PdfViewerBaseElement {
  
    /** The name a copy is suggested under: the document's, as a .pdf. */
    private spatiandSuggestedName_(): string {
@@ -1201,7 +1201,7 @@ index 2661b84dcd..95f47726b8 100644
      if (!name.toLowerCase().endsWith('.pdf')) {
        name += '.pdf';
      }
-@@ -2350,23 +2352,49 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+@@ -2425,23 +2427,49 @@ export class PdfViewerElement extends PdfViewerBaseElement {
      return whole.buffer;
    }
  
@@ -1263,7 +1263,7 @@ index 2661b84dcd..95f47726b8 100644
            sticky: true,
          });
        }
-@@ -2405,17 +2433,20 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+@@ -2480,17 +2508,20 @@ export class PdfViewerElement extends PdfViewerBaseElement {
        return '';
      }
      if (state.saving || state.busy || !state.canSaveAs) {
@@ -1288,7 +1288,7 @@ index 2661b84dcd..95f47726b8 100644
          sticky: true,
        });
        return why;
-@@ -2425,7 +2456,7 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+@@ -2500,7 +2531,7 @@ export class PdfViewerElement extends PdfViewerBaseElement {
        // Asked first, while the press that asked for it counts as one.
        handle = await this.spatiandPickFile_();
        if (!handle) {
@@ -1297,7 +1297,7 @@ index 2661b84dcd..95f47726b8 100644
        }
      } else if (kind === SpatiandSaveTargetKind.HANDLE) {
        handle = state.saveHandle;
-@@ -2468,7 +2499,7 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+@@ -2543,7 +2574,7 @@ export class PdfViewerElement extends PdfViewerBaseElement {
        // <if expr="enable_pdf_ink2 or enable_pdf_save_to_drive">
        this.setShowBeforeUnloadDialog_(this.shouldShowBeforeUnloadDialog_());
        // </if>
@@ -1306,7 +1306,7 @@ index 2661b84dcd..95f47726b8 100644
        this.fire('save-completed-for-testing');
        return '';
      }
-@@ -2481,26 +2512,29 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+@@ -2556,26 +2587,29 @@ export class PdfViewerElement extends PdfViewerBaseElement {
      let why: string;
      switch (error) {
        case 'readOnly':
@@ -1345,10 +1345,10 @@ index 2661b84dcd..95f47726b8 100644
      });
      this.fire('save-completed-for-testing');
 diff --git a/chrome/browser/resources/pdf/pdf_viewer_wrapper.ts b/chrome/browser/resources/pdf/pdf_viewer_wrapper.ts
-index 8f4f03ac43..5a11cac110 100644
+index ccf3f99ed9..f9381d1d2b 100644
 --- a/chrome/browser/resources/pdf/pdf_viewer_wrapper.ts
 +++ b/chrome/browser/resources/pdf/pdf_viewer_wrapper.ts
-@@ -48,7 +48,6 @@ export {ViewerBottomToolbarDropdownElement} from './elements/viewer_bottom_toolb
+@@ -51,7 +51,6 @@ export {ViewerBottomToolbarDropdownElement} from './elements/viewer_bottom_toolb
  export {ChangePageOrigin, ViewerBookmarkElement} from './elements/viewer_bookmark.js';
  export type {ChangePageAndXyDetail, ChangePageDetail, ChangeZoomDetail, NavigateDetail} from './elements/viewer_bookmark.js';
  export {ViewerDocumentOutlineElement} from './elements/viewer_document_outline.js';
@@ -1923,10 +1923,10 @@ index 0000000000..0a2f326b70
 +  </release>
 +</grit>
 diff --git a/chrome/browser/ui/BUILD.gn b/chrome/browser/ui/BUILD.gn
-index 06d6744dcc..f417246b6d 100644
+index 317aad031e..92e72284c1 100644
 --- a/chrome/browser/ui/BUILD.gn
 +++ b/chrome/browser/ui/BUILD.gn
-@@ -652,6 +652,12 @@ if (!is_android) {
+@@ -643,6 +643,12 @@ if (!is_android) {
          "//chrome/browser/ui/chromeos/locked_state",
        ]
      }
@@ -1956,7 +1956,7 @@ index 7dbf9fb2fd..93f9448887 100644
    }
  }
 diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
-index a3572ba66a..43ac12414a 100644
+index ec22ca66fa..5e26668ffe 100644
 --- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
 +++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
 @@ -126,7 +126,7 @@
@@ -1982,32 +1982,32 @@ index dc0aca6f82..4cf5080133 100644
  
  DEFINE_USER_DATA(UnloadController);
 diff --git a/chrome/browser/ui/views/frame/BUILD.gn b/chrome/browser/ui/views/frame/BUILD.gn
-index 70eb3d5ac8..94eef97070 100644
+index c5d86ed076..a84dc1012c 100644
 --- a/chrome/browser/ui/views/frame/BUILD.gn
 +++ b/chrome/browser/ui/views/frame/BUILD.gn
-@@ -2632,6 +2632,7 @@ if (is_linux) {
-       "//base",
+@@ -2715,6 +2715,7 @@ if (is_linux) {
        "//build:buildflag_header_h",
        "//build/config/linux/dbus:buildflags",
+       "//chrome/browser/themes",
 +      "//chrome/browser/spatiand:place",
        "//chrome/browser/ui:browser_init_state",
        "//chrome/browser/ui/exclusive_access",
        "//chrome/browser/ui/tabs:tab_strip",
 diff --git a/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.cc b/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.cc
-index 6a8fb43214..3f840b2fa1 100644
+index 4add627cbe..abf40372a0 100644
 --- a/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.cc
 +++ b/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.cc
-@@ -9,7 +9,7 @@
- 
+@@ -10,7 +10,7 @@
  #include "base/no_destructor.h"
  #include "build/build_config.h"
+ #include "chrome/browser/themes/theme_service_aura_linux.h"
 -#include "chrome/browser/spatiand/place.h"  // nogncheck
 +#include "chrome/browser/spatiand/place.h"
  #include "chrome/browser/ui/browser_init_state.h"
  #include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
  #include "chrome/browser/ui/exclusive_access/fullscreen_controller.h"
 diff --git a/chrome/chrome_repack_locales.gni b/chrome/chrome_repack_locales.gni
-index 3a1b238d8e..9668e50ddf 100644
+index 4bb9f6ae12..d12ad2debd 100644
 --- a/chrome/chrome_repack_locales.gni
 +++ b/chrome/chrome_repack_locales.gni
 @@ -126,6 +126,10 @@ template("chrome_repack_locales") {
@@ -2067,10 +2067,10 @@ index 91aba47f44..f73ac5a53a 100644
      // viewer's window is the inside of -- a place in that window, as
      // SpatiLoupe shows its PDFs (spatiand_xr_v1's post_to_host), in the words
 diff --git a/content/browser/file_system_access/file_system_access_manager_impl.cc b/content/browser/file_system_access/file_system_access_manager_impl.cc
-index c0595a6d9e..e499bc7cc3 100644
+index f2c8fce50b..dcd58c7ba5 100644
 --- a/content/browser/file_system_access/file_system_access_manager_impl.cc
 +++ b/content/browser/file_system_access/file_system_access_manager_impl.cc
-@@ -935,14 +935,7 @@ void FileSystemAccessManagerImpl::SetDefaultPathAndShowPicker(
+@@ -940,14 +940,7 @@ void FileSystemAccessManagerImpl::SetDefaultPathAndShowPicker(
      }
    }
  
@@ -2087,7 +2087,7 @@ index c0595a6d9e..e499bc7cc3 100644
                               : std::u16string();
    FileSystemChooser::Options file_system_chooser_options(
 diff --git a/extensions/browser/extension_function_histogram_value.h b/extensions/browser/extension_function_histogram_value.h
-index 147494cb6f..addc4af72c 100644
+index ca2ae3bac0..6a8d620cea 100644
 --- a/extensions/browser/extension_function_histogram_value.h
 +++ b/extensions/browser/extension_function_histogram_value.h
 @@ -1820,13 +1820,18 @@ enum HistogramValue {
@@ -2113,10 +2113,10 @@ index 147494cb6f..addc4af72c 100644
    SMARTCARDPROVIDERPRIVATE_REPORTCONNECTRESULT = 1768,
    DELETED_SMARTCARDPROVIDERPRIVATE_REPORTDISCONNECTRESULT = 1769,
 diff --git a/pdf/pdf_ink_module.cc b/pdf/pdf_ink_module.cc
-index 4249039b11..53404d6e04 100644
+index 7b4d703922..4da78dc1ec 100644
 --- a/pdf/pdf_ink_module.cc
 +++ b/pdf/pdf_ink_module.cc
-@@ -787,6 +787,25 @@ void PdfInkModule::MaybeFinishStrokeForMissingMouseUpEvent() {
+@@ -763,6 +763,25 @@ void PdfInkModule::MaybeFinishStrokeForMissingMouseUpEvent() {
    CHECK(mouse_up_result);
  }
  
@@ -2142,7 +2142,7 @@ index 4249039b11..53404d6e04 100644
  bool PdfInkModule::StartStroke(const gfx::PointF& position,
                                 base::TimeTicks timestamp,
                                 ink::StrokeInput::ToolType tool_type,
-@@ -1595,6 +1614,8 @@ void PdfInkModule::HandleSetAnnotationModeMessage(
+@@ -1561,6 +1580,8 @@ void PdfInkModule::HandleSetAnnotationModeMessage(
      const base::DictValue& message) {
    const std::string* mode = message.FindString("mode");
    CHECK(mode);
@@ -2152,10 +2152,10 @@ index 4249039b11..53404d6e04 100644
      mode_ = InkAnnotationMode::kOff;
    } else if (*mode == "draw") {
 diff --git a/pdf/pdf_ink_module.h b/pdf/pdf_ink_module.h
-index bae7762168..4966fae8be 100644
+index 9e949e53b1..63c23cdf7b 100644
 --- a/pdf/pdf_ink_module.h
 +++ b/pdf/pdf_ink_module.h
-@@ -81,6 +81,14 @@ class PdfInkModule {
+@@ -82,6 +82,14 @@ class PdfInkModule {
    // Informs PdfInkModule that the plugin geometry changed.
    void OnGeometryChanged();
  
@@ -2190,10 +2190,10 @@ index 2bf0334ead..0bd71158ee 100644
      before = engine_->GetSaveData();
      if (before.empty()) {
 diff --git a/tools/gritsettings/resource_ids.spec b/tools/gritsettings/resource_ids.spec
-index 129c512eeb..9575bc516f 100644
+index d91bfd7cd2..3e4231137c 100644
 --- a/tools/gritsettings/resource_ids.spec
 +++ b/tools/gritsettings/resource_ids.spec
-@@ -1833,6 +1833,12 @@
+@@ -1841,6 +1841,12 @@
      "includes": [12000],
    },
  
@@ -2207,10 +2207,10 @@ index 129c512eeb..9575bc516f 100644
    # Everything but chrome/, components/, content/, and ios/
  
 diff --git a/tools/metrics/histograms/metadata/extensions/enums.xml b/tools/metrics/histograms/metadata/extensions/enums.xml
-index 0db632fa7a..8f49e07734 100644
+index a3ba3ba6b9..b3004949ed 100644
 --- a/tools/metrics/histograms/metadata/extensions/enums.xml
 +++ b/tools/metrics/histograms/metadata/extensions/enums.xml
-@@ -2687,13 +2687,13 @@ Called by update_extension_histograms.py.-->
+@@ -2689,13 +2689,13 @@ Called by update_extension_histograms.py.-->
    <int value="1757" label="OS_TELEMETRY_GETAUDIOINFO"/>
    <int value="1758" label="OS_TELEMETRY_GETMARKETINGINFO"/>
    <int value="1759" label="OS_TELEMETRY_GETUSBBUSINFO"/>
@@ -2228,10 +2228,10 @@ index 0db632fa7a..8f49e07734 100644
    <int value="1768" label="SMARTCARDPROVIDERPRIVATE_REPORTCONNECTRESULT"/>
    <int value="1769"
 diff --git a/tools/typescript/definitions/pdf_viewer_private.d.ts b/tools/typescript/definitions/pdf_viewer_private.d.ts
-index cbc083b92b..cdc09bac71 100644
+index aade2a1b09..287f0cc470 100644
 --- a/tools/typescript/definitions/pdf_viewer_private.d.ts
 +++ b/tools/typescript/definitions/pdf_viewer_private.d.ts
-@@ -116,6 +116,8 @@ declare global {
+@@ -110,6 +110,8 @@ declare global {
        export function glicSummarize(): void;
        // Spatiand: the viewer's Save (spatiand_save.ts).
        export function saveToSource(data: ArrayBuffer): Promise<string>;

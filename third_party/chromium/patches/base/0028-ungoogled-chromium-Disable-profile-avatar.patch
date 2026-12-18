@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Mon, 12 Feb 2018 21:29:30 +0100
-Subject: [PATCH 028/310] ungoogled-chromium: Disable profile avatar
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:49:57 +0700
+Subject: [PATCH] ungoogled-chromium: Disable profile avatar
 
 Added some Bromite-specific further improvements
 
@@ -14,10 +14,10 @@ FILE:ungoogled-chromium-Disable-profile-avatar.patch
  3 files changed, 1 insertion(+), 11 deletions(-)
 
 diff --git a/chrome/browser/profiles/BUILD.gn b/chrome/browser/profiles/BUILD.gn
-index b4ba2767a9..be12e26a33 100644
+index 4b2bbf598d..2ed38ce6dd 100644
 --- a/chrome/browser/profiles/BUILD.gn
 +++ b/chrome/browser/profiles/BUILD.gn
-@@ -49,8 +49,6 @@ source_set("misc") {
+@@ -50,8 +50,6 @@ source_set("misc") {
      "incognito_helpers.cc",
      "off_the_record_profile_impl.cc",
      "off_the_record_profile_impl.h",
@@ -27,7 +27,7 @@ index b4ba2767a9..be12e26a33 100644
      "profile_impl.h",
      "profile_key.cc",
 diff --git a/chrome/browser/profiles/profile_attributes_entry.cc b/chrome/browser/profiles/profile_attributes_entry.cc
-index 687bbe669b..ca5098ca13 100644
+index 4039253c57..0bcba9e83e 100644
 --- a/chrome/browser/profiles/profile_attributes_entry.cc
 +++ b/chrome/browser/profiles/profile_attributes_entry.cc
 @@ -367,14 +367,6 @@ ProfileAttributesEntry::GetAvatarIconWithType(
@@ -46,10 +46,10 @@ index 687bbe669b..ca5098ca13 100644
    // TODO(crbug.com/40138086): After launch, remove the treatment of placeholder
    // avatars from GetHighResAvatar() and from any other places.
 diff --git a/chrome/browser/profiles/profile_attributes_storage.cc b/chrome/browser/profiles/profile_attributes_storage.cc
-index e0faf368d4..f0fae10f21 100644
+index c5f3692950..c35d84713f 100644
 --- a/chrome/browser/profiles/profile_attributes_storage.cc
 +++ b/chrome/browser/profiles/profile_attributes_storage.cc
-@@ -1012,7 +1012,7 @@ void ProfileAttributesStorage::DownloadHighResAvatarIfNeeded(
+@@ -1051,7 +1051,7 @@ void ProfileAttributesStorage::DownloadHighResAvatarIfNeeded(
  void ProfileAttributesStorage::DownloadHighResAvatar(
      size_t icon_index,
      const base::FilePath& profile_path) {

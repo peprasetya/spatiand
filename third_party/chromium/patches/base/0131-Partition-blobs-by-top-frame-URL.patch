@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Tue, 20 Sep 2022 07:20:01 +0000
-Subject: [PATCH 131/310] Partition blobs by top frame URL
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:45 +0700
+Subject: [PATCH] Partition blobs by top frame URL
 
 Introduce a global site-isolation mechanism in Cromite that strictly
 partitions the registration, resolution, and token exchange of Blob
@@ -60,10 +60,10 @@ FILE:Partition-blobs-by-top-frame-URL.patch
  create mode 100644 cromite_flags/third_party/blink/common/features_cc/Partition-blobs-by-top-frame-URL.inc
 
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index 42aef64659..c82c47cc28 100644
+index 38d8d532bc..0b1765eb25 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
-@@ -14072,6 +14072,8 @@ void RenderFrameHostImpl::ReportBlockingCrossPartitionBlobURL(
+@@ -14069,6 +14069,8 @@ void RenderFrameHostImpl::ReportBlockingCrossPartitionBlobURL(
  }
  
  bool RenderFrameHostImpl::IsFullCookieAccessAllowed() {

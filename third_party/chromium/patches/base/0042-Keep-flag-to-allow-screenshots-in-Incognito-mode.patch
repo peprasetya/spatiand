@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Sat, 9 May 2020 08:33:15 +0200
-Subject: [PATCH 042/310] Keep flag to allow screenshots in Incognito mode
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:03 +0700
+Subject: [PATCH] Keep flag to allow screenshots in Incognito mode
 
 See also:
 * https://github.com/bromite/bromite/issues/551
@@ -15,11 +15,11 @@ FILE:Keep-flag-to-allow-screenshots-in-Incognito-mode.patch
  1 file changed, 3 insertions(+), 3 deletions(-)
 
 diff --git a/chrome/browser/flag-metadata.json b/chrome/browser/flag-metadata.json
-index e8ed4adb86..2b2c39f3fd 100644
+index 2bf69a9a6d..7df6a66980 100644
 --- a/chrome/browser/flag-metadata.json
 +++ b/chrome/browser/flag-metadata.json
-@@ -6378,10 +6378,10 @@
-     "expiry_milestone": 160
+@@ -6369,10 +6369,10 @@
+     "expiry_milestone": 170
    },
    {
 -    "name": "incognito-screenshot",

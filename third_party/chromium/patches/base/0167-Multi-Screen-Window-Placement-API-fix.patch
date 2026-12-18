@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Thu, 20 Apr 2023 07:45:37 +0000
-Subject: [PATCH 167/310] Multi-Screen Window Placement API fix
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:04 +0700
+Subject: [PATCH] Multi-Screen Window Placement API fix
 
 Links the use of screen.isExtended to WINDOW_MANAGEMENT permission
 granted by user
@@ -45,10 +45,10 @@ index b58b591089..ad3094e982 100644
    friend class CachedPermissionStatusTest;
  
 diff --git a/third_party/blink/renderer/core/frame/screen.cc b/third_party/blink/renderer/core/frame/screen.cc
-index ed5028943e..2c67debf4f 100644
+index 8bc2c67f4b..f04ce30895 100644
 --- a/third_party/blink/renderer/core/frame/screen.cc
 +++ b/third_party/blink/renderer/core/frame/screen.cc
-@@ -42,7 +42,18 @@
+@@ -43,7 +43,18 @@
  namespace blink {
  
  Screen::Screen(LocalDOMWindow* window, int64_t display_id)
@@ -68,7 +68,7 @@ index ed5028943e..2c67debf4f 100644
  
  // static
  bool Screen::AreWebExposedScreenPropertiesEqual(
-@@ -166,7 +177,7 @@ bool Screen::isExtended() const {
+@@ -167,7 +178,7 @@ bool Screen::isExtended() const {
      return false;
    }
  
@@ -77,8 +77,8 @@ index ed5028943e..2c67debf4f 100644
  }
  
  gfx::Rect Screen::GetRect(bool available) const {
-@@ -196,4 +207,24 @@ const display::ScreenInfo& Screen::GetScreenInfo() const {
-   return kEmptyScreenInfo;
+@@ -197,4 +208,24 @@ const display::ScreenInfo& Screen::GetScreenInfo() const {
+   return *kEmptyScreenInfo;
  }
  
 +void Screen::OnPermissionStatusChange(mojom::blink::PermissionName name,

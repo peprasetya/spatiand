@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Thu, 22 Mar 2018 22:11:57 +0100
-Subject: [PATCH 017/310] Battery API: return nothing
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:49:52 +0700
+Subject: [PATCH] Battery API: return nothing
 
 Include @thestinger's fix for correct charging/unknown values
 

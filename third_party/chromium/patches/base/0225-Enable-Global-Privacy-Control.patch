@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Wed, 29 May 2024 13:43:50 +0000
-Subject: [PATCH 225/310] Enable Global Privacy Control
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:37 +0700
+Subject: [PATCH] Enable Global Privacy Control
 
 License: GPL-2.0-or-later - https://spdx.org/licenses/GPL-2.0-or-later.html
 FILE:Enable-Global-Privacy-Control.patch
@@ -30,10 +30,10 @@ FILE:Enable-Global-Privacy-Control.patch
  create mode 100644 chrome/browser/resources/settings/privacy_page/gpc_toggle.ts
 
 diff --git a/chrome/app/settings_strings.grdp b/chrome/app/settings_strings.grdp
-index 3a4fa1871d..01c6f289d0 100644
+index bb86d20aa9..8fb3d6b35f 100644
 --- a/chrome/app/settings_strings.grdp
 +++ b/chrome/app/settings_strings.grdp
-@@ -1797,6 +1797,21 @@
+@@ -1589,6 +1589,21 @@
      <message name="IDS_SETTINGS_UNIVERSAL_OPT_OUT_SUB_LABEL" desc="Subtitle of a setting. It appears below the title: ‘Send an opt-out request to sites regarding use of your data’. Users choose whether they want to send a request to sites about how to treat their user data. This string explains that sites may not respond to the user’s request even when this toggle is on; and, even when they do respond, sites may handle opt-out requests differently based on regional laws. On desktop computers, this string appears in the ‘Site requests’ section of the ‘Third-party cookies and site data’ page. On mobile devices, this string appears on its own subpage. The tone should be informative.">
        The sites you visit, including Google, are responsible for determining how they respond to this request. Depending on the laws in your region, sites may respond by limiting the sale and sharing of your data or its use for personalized ads.
      </message>
@@ -56,10 +56,10 @@ index 3a4fa1871d..01c6f289d0 100644
        Controls what information sites can use and show (location, camera, pop-ups, and more)
      </message>
 diff --git a/chrome/browser/extensions/api/settings_private/prefs_util.cc b/chrome/browser/extensions/api/settings_private/prefs_util.cc
-index 950e5b1d6d..36133e5f96 100644
+index 9ebfb749a1..d6cb76f3e0 100644
 --- a/chrome/browser/extensions/api/settings_private/prefs_util.cc
 +++ b/chrome/browser/extensions/api/settings_private/prefs_util.cc
-@@ -500,6 +500,7 @@ const PrefsUtil::TypedPrefMap& PrefsUtil::GetAllowlistedKeys() {
+@@ -483,6 +483,7 @@ const PrefsUtil::TypedPrefMap& PrefsUtil::GetAllowlistedKeys() {
    (*s_allowlist)[::prefs::kEnableDoNotTrack] = settings_api::PrefType::kBoolean;
    (*s_allowlist)[universal_optout::prefs::kUniversalOptOutEnabled] =
        settings_api::PrefType::kBoolean;
@@ -68,10 +68,10 @@ index 950e5b1d6d..36133e5f96 100644
    // Sync and personalization page.
    (*s_allowlist)[::prefs::kSearchSuggestEnabled] =
 diff --git a/chrome/browser/renderer_preferences_util.cc b/chrome/browser/renderer_preferences_util.cc
-index 68ab8b4e4d..ad23d58652 100644
+index 0441752341..e3f26b62d0 100644
 --- a/chrome/browser/renderer_preferences_util.cc
 +++ b/chrome/browser/renderer_preferences_util.cc
-@@ -166,6 +166,8 @@ void UpdateFromSystemSettings(blink::RendererPreferences* prefs,
+@@ -164,6 +164,8 @@ void UpdateFromSystemSettings(blink::RendererPreferences* prefs,
      prefs->is_global_privacy_control_setting_enabled = pref_service->GetBoolean(
          universal_optout::prefs::kUniversalOptOutEnabled);
    }
@@ -81,10 +81,10 @@ index 68ab8b4e4d..ad23d58652 100644
        pref_service->GetBoolean(prefs::kEnableEncryptedMedia);
  
 diff --git a/chrome/browser/resources/settings/BUILD.gn b/chrome/browser/resources/settings/BUILD.gn
-index 5bbc68b047..3c7b10d771 100644
+index f5de261917..4ebb45533f 100644
 --- a/chrome/browser/resources/settings/BUILD.gn
 +++ b/chrome/browser/resources/settings/BUILD.gn
-@@ -353,6 +353,8 @@ build_webui("build") {
+@@ -371,6 +371,8 @@ build_webui("build") {
      "privacy_page/cookies_page.ts",
      "privacy_page/do_not_track_toggle.html.ts",
      "privacy_page/do_not_track_toggle.ts",
@@ -94,10 +94,10 @@ index 5bbc68b047..3c7b10d771 100644
      "privacy_page/personalization_options.html.ts",
      "privacy_page/personalization_options.ts",
 diff --git a/chrome/browser/resources/settings/privacy_page/cookies_page.html.ts b/chrome/browser/resources/settings/privacy_page/cookies_page.html.ts
-index 81bb042f0c..63add4ff8a 100644
+index 64c612d26a..cbd2ee6f0e 100644
 --- a/chrome/browser/resources/settings/privacy_page/cookies_page.html.ts
 +++ b/chrome/browser/resources/settings/privacy_page/cookies_page.html.ts
-@@ -162,6 +162,7 @@ export function getHtml(this: SettingsCookiesPageElement) {
+@@ -102,6 +102,7 @@ export function getHtml(this: SettingsCookiesPageElement) {
          learn-more-url="$i18n{universalOptOutLearnMoreURL}">
      </settings-toggle-button>
    ` : ''}
@@ -106,10 +106,10 @@ index 81bb042f0c..63add4ff8a 100644
        label="$i18n{cookiePageAllSitesLink}"
        role-description="$i18n{subpageArrowRoleDescription}">
 diff --git a/chrome/browser/resources/settings/privacy_page/cookies_page.ts b/chrome/browser/resources/settings/privacy_page/cookies_page.ts
-index 60840371c9..c06f985354 100644
+index 5cafcd2fb7..677885193b 100644
 --- a/chrome/browser/resources/settings/privacy_page/cookies_page.ts
 +++ b/chrome/browser/resources/settings/privacy_page/cookies_page.ts
-@@ -20,6 +20,7 @@ import '../icons.html.js';
+@@ -19,6 +19,7 @@ import '../icons.html.js';
  import '../privacy_icons.html.js';
  import '../settings_page/settings_subpage.js';
  import '../site_settings/site_list.js';
@@ -266,10 +266,10 @@ index 0000000000..21a72f030a
 +
 +customElements.define(SettingsGpcToggleElement.is, SettingsGpcToggleElement);
 diff --git a/chrome/browser/ui/browser_ui_prefs.cc b/chrome/browser/ui/browser_ui_prefs.cc
-index 9d9f0e356c..8c609c5ade 100644
+index a1de20eedf..8a2c51319b 100644
 --- a/chrome/browser/ui/browser_ui_prefs.cc
 +++ b/chrome/browser/ui/browser_ui_prefs.cc
-@@ -155,6 +155,7 @@ void RegisterBrowserUserPrefs(user_prefs::PrefRegistrySyncable* registry) {
+@@ -153,6 +153,7 @@ void RegisterBrowserUserPrefs(user_prefs::PrefRegistrySyncable* registry) {
    registry->RegisterBooleanPref(
        prefs::kEnableDoNotTrack, false,
        user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
@@ -278,10 +278,10 @@ index 9d9f0e356c..8c609c5ade 100644
    registry->RegisterBooleanPref(prefs::kPrintPreviewUseSystemDefaultPrinter,
                                  false);
 diff --git a/chrome/browser/ui/prefs/pref_watcher.cc b/chrome/browser/ui/prefs/pref_watcher.cc
-index d9780ccbf1..68794adcd0 100644
+index 8b57465e54..91aec9f8e2 100644
 --- a/chrome/browser/ui/prefs/pref_watcher.cc
 +++ b/chrome/browser/ui/prefs/pref_watcher.cc
-@@ -158,6 +158,8 @@ PrefWatcher::PrefWatcher(Profile* profile) : profile_(profile) {
+@@ -157,6 +157,8 @@ PrefWatcher::PrefWatcher(Profile* profile) : profile_(profile) {
                                       renderer_callback);
    profile_pref_change_registrar_.Add(prefs::kEnableDoNotTrack,
                                       renderer_callback);
@@ -289,12 +289,12 @@ index d9780ccbf1..68794adcd0 100644
 +                                     renderer_callback);
    profile_pref_change_registrar_.Add(
        universal_optout::prefs::kUniversalOptOutEnabled, renderer_callback);
-   profile_pref_change_registrar_.Add(autofill::prefs::kAutofillAtMemoryShortcut,
+ 
 diff --git a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
-index 1a97a997bb..3fa0f8dc16 100644
+index 10ade9f794..b947579bd1 100644
 --- a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
 +++ b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
-@@ -2672,6 +2672,9 @@ void AddPrivacyStrings(content::WebUIDataSource* html_source,
+@@ -2612,6 +2612,9 @@ void AddPrivacyStrings(content::WebUIDataSource* html_source,
        {"doNotTrackDialogMessage", IDS_SETTINGS_ENABLE_DO_NOT_TRACK_DIALOG_TEXT},
        {"doNotTrackDialogLearnMoreA11yLabel",
         IDS_SETTINGS_ENABLE_DO_NOT_TRACK_DIALOG_LEARN_MORE_ACCESSIBILITY_LABEL},
@@ -305,10 +305,10 @@ index 1a97a997bb..3fa0f8dc16 100644
        {"securityPageTitle", IDS_SETTINGS_SECURITY},
        {"securityPageDescription", IDS_SETTINGS_SECURITY_DESCRIPTION},
 diff --git a/chrome/common/pref_names.h b/chrome/common/pref_names.h
-index 6cf2ba114a..78d60956c7 100644
+index 565d959092..3ab22427da 100644
 --- a/chrome/common/pref_names.h
 +++ b/chrome/common/pref_names.h
-@@ -770,6 +770,8 @@ inline constexpr char kEnableReferrers[] = "enable_referrers";
+@@ -783,6 +783,8 @@ inline constexpr char kEnableReferrers[] = "enable_referrers";
  // Whether to send the DNT header.
  inline constexpr char kEnableDoNotTrack[] = "enable_do_not_track";
  
@@ -334,7 +334,7 @@ index 0cce5820f4..4ffaaa5242 100644
      return false;
    }
 diff --git a/third_party/blink/common/renderer_preferences/renderer_preferences_mojom_traits.cc b/third_party/blink/common/renderer_preferences/renderer_preferences_mojom_traits.cc
-index 63d141c841..0cc6f82c6d 100644
+index cdf40bc8a9..1e276e1b15 100644
 --- a/third_party/blink/common/renderer_preferences/renderer_preferences_mojom_traits.cc
 +++ b/third_party/blink/common/renderer_preferences/renderer_preferences_mojom_traits.cc
 @@ -55,6 +55,7 @@ bool StructTraits<blink::mojom::RendererPreferencesDataView,
@@ -346,10 +346,10 @@ index 63d141c841..0cc6f82c6d 100644
  
    if (!data.ReadWebrtcIpHandlingPolicy(&out->webrtc_ip_handling_policy))
 diff --git a/third_party/blink/public/common/renderer_preferences/renderer_preferences.h b/third_party/blink/public/common/renderer_preferences/renderer_preferences.h
-index b7bad104b6..80f28aec93 100644
+index 5a72ee9d6c..219c75e98f 100644
 --- a/third_party/blink/public/common/renderer_preferences/renderer_preferences.h
 +++ b/third_party/blink/public/common/renderer_preferences/renderer_preferences.h
-@@ -54,6 +54,7 @@ struct BLINK_COMMON_EXPORT RendererPreferences {
+@@ -53,6 +53,7 @@ struct BLINK_COMMON_EXPORT RendererPreferences {
    uint32_t referrers_policy{2};
    bool allow_cross_origin_auth_prompt{false};
    bool enable_do_not_track{false};
@@ -358,7 +358,7 @@ index b7bad104b6..80f28aec93 100644
  #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || \
      BUILDFLAG(IS_WIN)
 diff --git a/third_party/blink/public/common/renderer_preferences/renderer_preferences_mojom_traits.h b/third_party/blink/public/common/renderer_preferences/renderer_preferences_mojom_traits.h
-index 3851a3a49a..04ac02e030 100644
+index 7b97aa60f9..b8834a56f4 100644
 --- a/third_party/blink/public/common/renderer_preferences/renderer_preferences_mojom_traits.h
 +++ b/third_party/blink/public/common/renderer_preferences/renderer_preferences_mojom_traits.h
 @@ -125,6 +125,11 @@ struct BLINK_COMMON_EXPORT
@@ -374,10 +374,10 @@ index 3851a3a49a..04ac02e030 100644
        const ::blink::RendererPreferences& data) {
      return data.enable_encrypted_media;
 diff --git a/third_party/blink/public/mojom/renderer_preferences.mojom b/third_party/blink/public/mojom/renderer_preferences.mojom
-index 88f561eac9..b113e2f2d6 100644
+index 2eb11ec2ec..55678cd416 100644
 --- a/third_party/blink/public/mojom/renderer_preferences.mojom
 +++ b/third_party/blink/public/mojom/renderer_preferences.mojom
-@@ -89,6 +89,8 @@ struct RendererPreferences {
+@@ -88,6 +88,8 @@ struct RendererPreferences {
    // Set to true to indicate that the preference to set DNT to 1 is enabled.
    bool enable_do_not_track = false;
  
@@ -387,10 +387,10 @@ index 88f561eac9..b113e2f2d6 100644
    // the use of Clear Key key system which is always allowed as required by the
    // spec.
 diff --git a/third_party/blink/renderer/core/exported/web_view_impl.cc b/third_party/blink/renderer/core/exported/web_view_impl.cc
-index 8f1bbc293b..e86e12d356 100644
+index b197d6d346..14f7136b10 100644
 --- a/third_party/blink/renderer/core/exported/web_view_impl.cc
 +++ b/third_party/blink/renderer/core/exported/web_view_impl.cc
-@@ -3920,6 +3920,9 @@ void WebViewImpl::UpdateRendererPreferences(
+@@ -3916,6 +3916,9 @@ void WebViewImpl::UpdateRendererPreferences(
    GetSettings()->SetCaretBrowsingEnabled(
        renderer_preferences_.caret_browsing_enabled);
  
@@ -401,10 +401,10 @@ index 8f1bbc293b..e86e12d356 100644
    GetSettings()->SetSelectionClipboardBufferAvailable(
        renderer_preferences_.selection_clipboard_buffer_available);
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 314bb2e516..1a0eb9cdf8 100644
+index 6dca248533..3fc843d1fc 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -3685,14 +3685,6 @@
+@@ -3845,14 +3845,6 @@
        name: "GetUserMediaEchoCancellationModes",
        status: "stable",
      },
@@ -419,7 +419,7 @@ index 314bb2e516..1a0eb9cdf8 100644
      {
        // Gates the navigator.globalPrivacyControl JavaScript API.
        name: "GlobalPrivacyControlApi",
-@@ -4520,6 +4512,11 @@
+@@ -4763,6 +4755,11 @@
        status: "stable",
        base_feature: "none",
      },

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Blaise <BlaiseD@GMail.com>
-Date: Sat, 22 Aug 2020 08:52:40 -0500
-Subject: [PATCH 092/310] Add flag for omnibox autocomplete filtering
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:24 +0700
+Subject: [PATCH] Add flag for omnibox autocomplete filtering
 
 Adds a flag that restricts whether search history, clipboard, bookmarks
 and internal chrome:// pages will be used for the autocomplete results.
@@ -9,16 +9,16 @@ and internal chrome:// pages will be used for the autocomplete results.
 License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
 FILE:Add-flag-for-omnibox-autocomplete-filtering.patch
 ---
- .../browser/autocomplete_controller.cc        | 19 +++++++++++
+ .../browser/autocomplete_controller.cc        | 17 ++++++++++
  .../omnibox/browser/history_url_provider.cc   |  3 ++
  components/omnibox/browser/search_provider.cc |  4 +++
  components/url_formatter/url_fixer.cc         |  3 ++
  ...lag-for-omnibox-autocomplete-filtering.inc | 32 +++++++++++++++++++
- 5 files changed, 61 insertions(+)
+ 5 files changed, 59 insertions(+)
  create mode 100644 cromite_flags/chrome/browser/about_flags_cc/Add-flag-for-omnibox-autocomplete-filtering.inc
 
 diff --git a/components/omnibox/browser/autocomplete_controller.cc b/components/omnibox/browser/autocomplete_controller.cc
-index 60fd8cd4dd..5d3b328a5c 100644
+index 68c4ede1fb..967dc5de17 100644
 --- a/components/omnibox/browser/autocomplete_controller.cc
 +++ b/components/omnibox/browser/autocomplete_controller.cc
 @@ -22,6 +22,7 @@
@@ -29,7 +29,7 @@ index 60fd8cd4dd..5d3b328a5c 100644
  #include "base/feature_list.h"
  #include "base/format_macros.h"
  #include "base/functional/bind.h"
-@@ -553,6 +554,24 @@ AutocompleteController::AutocompleteController(
+@@ -552,6 +553,22 @@ AutocompleteController::AutocompleteController(
            provider_client_->GetOmniboxTriggeredFeatureService()),
        steady_state_omnibox_position_(OEP::UNKNOWN_POSITION),
        config_(config) {
@@ -39,17 +39,15 @@ index 60fd8cd4dd..5d3b328a5c 100644
 +        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
 +            "omnibox-autocomplete-filtering");
 +    config_.provider_types &=
-+        static_cast<int>(AutocompleteProvider::Type::kKeyword |
-+                         AutocompleteProvider::Type::kSearch |
-+                         AutocompleteProvider::Type::kHistoryUrl |
-+                         AutocompleteProvider::Type::kBookmark |
-+                         AutocompleteProvider::Type::kBuiltin);
++        AutocompleteProvider::TYPE_KEYWORD |
++        AutocompleteProvider::TYPE_SEARCH |
++        AutocompleteProvider::TYPE_HISTORY_URL |
++        AutocompleteProvider::TYPE_BOOKMARK |
++        AutocompleteProvider::TYPE_BUILTIN;
 +    if (!flag_value.contains("bookmarks"))
-+      config_.provider_types &=
-+          ~static_cast<int>(AutocompleteProvider::Type::kBookmark);
++      config_.provider_types &= ~AutocompleteProvider::TYPE_BOOKMARK;
 +    if (!flag_value.contains("chrome"))
-+      config_.provider_types &=
-+          ~static_cast<int>(AutocompleteProvider::Type::kBuiltin);
++      config_.provider_types &= ~AutocompleteProvider::TYPE_BUILTIN;
 +  }
    config_.provider_types &= ~OmniboxFieldTrial::GetDisabledProviderTypes();
  
@@ -69,7 +67,7 @@ index 5067628f1f..232c8b3887 100644
    history::HistoryService* const history_service =
        client()->GetHistoryService();
 diff --git a/components/omnibox/browser/search_provider.cc b/components/omnibox/browser/search_provider.cc
-index 27f922f803..9e5daffeee 100644
+index 507009d745..2a9af67f84 100644
 --- a/components/omnibox/browser/search_provider.cc
 +++ b/components/omnibox/browser/search_provider.cc
 @@ -17,6 +17,7 @@
@@ -80,7 +78,7 @@ index 27f922f803..9e5daffeee 100644
  #include "base/functional/callback.h"
  #include "base/i18n/break_iterator.h"
  #include "base/i18n/case_conversion.h"
-@@ -681,6 +682,9 @@ void SearchProvider::Run(bool query_is_private) {
+@@ -684,6 +685,9 @@ void SearchProvider::Run(bool query_is_private) {
  }
  
  void SearchProvider::DoHistoryQuery(bool minimal_changes) {
@@ -91,7 +89,7 @@ index 27f922f803..9e5daffeee 100644
    // we still have the last results and don't need to do anything.
    if (minimal_changes)
 diff --git a/components/url_formatter/url_fixer.cc b/components/url_formatter/url_fixer.cc
-index f707431519..13e44bf722 100644
+index c3e9422938..7b308d0cd5 100644
 --- a/components/url_formatter/url_fixer.cc
 +++ b/components/url_formatter/url_fixer.cc
 @@ -11,6 +11,7 @@

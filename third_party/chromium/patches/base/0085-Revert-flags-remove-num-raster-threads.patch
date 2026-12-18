@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Sat, 23 Jan 2021 17:47:21 +0100
-Subject: [PATCH 085/310] Revert "flags: remove num-raster-threads"
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:21 +0700
+Subject: [PATCH] Revert "flags: remove num-raster-threads"
 
 This reverts commit 2a51528a1737e9038f7f96f29403032a6a845a25.
 

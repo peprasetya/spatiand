@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Tue, 27 Jun 2023 11:11:53 +0000
-Subject: [PATCH 186/310] Remove support for device memory and cpu recovery
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:15 +0700
+Subject: [PATCH] Remove support for device memory and cpu recovery
 
 License: GPL-2.0-or-later - https://spdx.org/licenses/GPL-2.0-or-later.html
 FILE:Remove-support-for-device-memory-and-cpu-recovery.patch
@@ -62,7 +62,7 @@ index 0000000000..b2cab307e3
 +BLINK_COMMON_EXPORT BASE_DECLARE_FEATURE(
 +    kWebMeasureMemoryViaPerformanceManager);
 diff --git a/storage/browser/blob/blob_memory_controller.cc b/storage/browser/blob/blob_memory_controller.cc
-index 6c663a5fb5..2cf7f96b77 100644
+index 601c097245..b26e438797 100644
 --- a/storage/browser/blob/blob_memory_controller.cc
 +++ b/storage/browser/blob/blob_memory_controller.cc
 @@ -58,6 +58,15 @@ using MemoryAllocation = BlobMemoryController::MemoryAllocation;
@@ -214,11 +214,11 @@ index 92f8b01075..71b08389d5 100644
      return ApiStatus::kNotAvailableDueToResourceCoordinator;
    }
 diff --git a/third_party/blink/renderer/core/timing/memory_info.cc b/third_party/blink/renderer/core/timing/memory_info.cc
-index 2c2ecad0b6..a704bc185a 100644
+index 4a6433107f..ab815e24c0 100644
 --- a/third_party/blink/renderer/core/timing/memory_info.cc
 +++ b/third_party/blink/renderer/core/timing/memory_info.cc
-@@ -35,6 +35,8 @@
- #include "base/memory/raw_ptr_exclusion.h"
+@@ -36,6 +36,8 @@
+ #include "base/no_destructor.h"
  #include "base/time/default_tick_clock.h"
  #include "base/time/time.h"
 +#include "base/rand_util.h"
@@ -226,7 +226,7 @@ index 2c2ecad0b6..a704bc185a 100644
  #include "third_party/blink/renderer/core/frame/settings.h"
  #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
  #include "third_party/blink/renderer/platform/wtf/math_extras.h"
-@@ -44,15 +46,21 @@ namespace blink {
+@@ -45,15 +47,21 @@ namespace blink {
  
  static constexpr base::TimeDelta kTwentyMinutes = base::Minutes(20);
  static constexpr base::TimeDelta kFiftyMs = base::Milliseconds(50);
@@ -252,10 +252,10 @@ index 2c2ecad0b6..a704bc185a 100644
  
  class HeapSizeCache {
 diff --git a/third_party/blink/renderer/core/timing/window_performance.cc b/third_party/blink/renderer/core/timing/window_performance.cc
-index 41c58cf4a9..330b376bc1 100644
+index 63f1d03ca7..102985730f 100644
 --- a/third_party/blink/renderer/core/timing/window_performance.cc
 +++ b/third_party/blink/renderer/core/timing/window_performance.cc
-@@ -364,7 +364,7 @@ MemoryInfo* WindowPerformance::memory(ScriptState* script_state) const {
+@@ -366,7 +366,7 @@ MemoryInfo* WindowPerformance::memory(ScriptState* script_state) const {
    const bool is_locked_to_site = Platform::Current()->IsLockedToSite();
    auto* memory_info = MakeGarbageCollected<MemoryInfo>(
        is_locked_to_site ? MemoryInfo::Precision::kPrecise

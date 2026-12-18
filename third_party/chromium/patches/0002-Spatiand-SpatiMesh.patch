@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Spatiand build <claude@prasetya.id>
-Date: Thu, 29 Oct 2026 23:52:32 +0000
-Subject: [PATCH 282/310] Spatiand: SpatiMesh
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:52:02 +0700
+Subject: [PATCH] Spatiand: SpatiMesh
 
 The product's name and icon (assets/apps/spatimesh.svg) in place of Cromite's.
 ---

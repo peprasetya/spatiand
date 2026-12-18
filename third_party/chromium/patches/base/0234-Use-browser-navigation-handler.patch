@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Sat, 21 Sep 2024 15:32:02 +0000
-Subject: [PATCH 234/310] Use browser navigation handler
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:42 +0700
+Subject: [PATCH] Use browser navigation handler
 
 Added a flag in the settings to restore the pre-A12 navigation mode.
 Pulling the edge to the right will go backwards, pulling it further forwards.

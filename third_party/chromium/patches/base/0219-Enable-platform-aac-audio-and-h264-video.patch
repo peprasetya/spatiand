@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Wed, 6 Mar 2024 12:05:52 +0000
-Subject: [PATCH 219/310] Enable platform aac audio and h264 video
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:34 +0700
+Subject: [PATCH] Enable platform aac audio and h264 video
 
 Allows the activation in android and windows of aac and
 h264 decoding via the s.o. libraries, replacing ffmpeg which does
@@ -36,7 +36,7 @@ index 0000000000..9950dde213
 +
 +#endif
 diff --git a/media/BUILD.gn b/media/BUILD.gn
-index 9cc1dabfb6..7d2ebee3e6 100644
+index 95771518c0..a59448b071 100644
 --- a/media/BUILD.gn
 +++ b/media/BUILD.gn
 @@ -27,6 +27,8 @@ buildflag_header("media_buildflags") {
@@ -71,10 +71,10 @@ index f3bbe0e334..abda533b52 100644
    if (sample_format == kSampleFormatDts ||
        sample_format == kSampleFormatDtsxP2 ||
 diff --git a/media/filters/ffmpeg_audio_decoder.cc b/media/filters/ffmpeg_audio_decoder.cc
-index 729c35f9fe..5a5c320672 100644
+index 8f9bffc0a0..3d464c24f4 100644
 --- a/media/filters/ffmpeg_audio_decoder.cc
 +++ b/media/filters/ffmpeg_audio_decoder.cc
-@@ -154,6 +154,16 @@ void FFmpegAudioDecoder::Initialize(const AudioDecoderConfig& config,
+@@ -151,6 +151,16 @@ void FFmpegAudioDecoder::Initialize(const AudioDecoderConfig& config,
      return;
    }
  
@@ -92,7 +92,7 @@ index 729c35f9fe..5a5c320672 100644
    if (config.profile() == AudioCodecProfile::kXHE_AAC) {
      std::move(bound_init_cb)
 diff --git a/media/filters/ffmpeg_demuxer.cc b/media/filters/ffmpeg_demuxer.cc
-index 5db07aa59b..83f0ac1398 100644
+index b789aa4d8e..e690bb19ab 100644
 --- a/media/filters/ffmpeg_demuxer.cc
 +++ b/media/filters/ffmpeg_demuxer.cc
 @@ -770,6 +770,7 @@ void FFmpegDemuxerStream::InitBitstreamConverter() {
@@ -104,10 +104,10 @@ index 5db07aa59b..83f0ac1398 100644
          bitstream_converter_ =
              std::make_unique<FFmpegAACBitstreamConverter>(stream_->codecpar);
 diff --git a/media/filters/ffmpeg_video_decoder.cc b/media/filters/ffmpeg_video_decoder.cc
-index 07a4be8b49..fe506b576f 100644
+index 85d1c292a3..f51d6a3654 100644
 --- a/media/filters/ffmpeg_video_decoder.cc
 +++ b/media/filters/ffmpeg_video_decoder.cc
-@@ -18,6 +18,7 @@
+@@ -19,6 +19,7 @@
  #include "base/numerics/safe_conversions.h"
  #include "base/task/bind_post_task.h"
  #include "base/task/sequenced_task_runner.h"
@@ -115,7 +115,7 @@ index 07a4be8b49..fe506b576f 100644
  #include "media/base/decoder_buffer.h"
  #include "media/base/limits.h"
  #include "media/base/media_log.h"
-@@ -118,6 +119,16 @@ static void ReleaseVideoBufferImpl(void* opaque, uint8_t* data) {
+@@ -130,6 +131,16 @@ static void ReleaseVideoBufferImpl(void* opaque, uint8_t* data) {
  
  // static
  bool FFmpegVideoDecoder::IsCodecSupported(VideoCodec codec) {
@@ -165,7 +165,7 @@ index 01b833a0f0..4621850760 100644
      supported_resolutions[profile] = h264_profile;
  
 diff --git a/media/media_options.gni b/media/media_options.gni
-index 7f05ffcb32..f73b75a3f9 100644
+index 48367c2510..d25a1d8490 100644
 --- a/media/media_options.gni
 +++ b/media/media_options.gni
 @@ -53,6 +53,14 @@ declare_args() {

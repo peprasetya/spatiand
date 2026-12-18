@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Your Name <you@example.com>
-Date: Wed, 28 Dec 2022 15:46:59 +0000
-Subject: [PATCH 138/310] WIN disable annotate downloads
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:50 +0700
+Subject: [PATCH] WIN disable annotate downloads
 
 FILE:WIN-disable-annotate-downloads.patch
 ---

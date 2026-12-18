@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Sat, 7 Nov 2020 21:59:18 +0000
-Subject: [PATCH 176/310] Add autoplay site setting
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:08 +0700
+Subject: [PATCH] Add autoplay site setting
 
 Original License: GPL-2.0-or-later - https://spdx.org/licenses/GPL-2.0-or-later.html
 License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
@@ -63,10 +63,10 @@ index 0000000000..8d7a0eb1a4
 +    .set_blocked_exceptions_ui(IDS_SETTINGS_SITE_SETTINGS_AUTOPLAY_BLOCKED_EXCEPTIONS)
 +    .set_mid_sentence_ui(IDS_AUTOPLAY_PERMISSION_TITLE);
 diff --git a/components/content_settings/core/browser/content_settings_registry.cc b/components/content_settings/core/browser/content_settings_registry.cc
-index cded468ab0..963958d0df 100644
+index 62a42777ad..f2bd357b9b 100644
 --- a/components/content_settings/core/browser/content_settings_registry.cc
 +++ b/components/content_settings/core/browser/content_settings_registry.cc
-@@ -254,7 +254,7 @@ void ContentSettingsRegistry::Init() {
+@@ -259,7 +259,7 @@ void ContentSettingsRegistry::Init() {
             ContentSettingsInfo::INHERIT_IN_INCOGNITO,
             PermissionSettingsInfo::EXCEPTIONS_ON_SECURE_ORIGINS_ONLY);
  
@@ -76,7 +76,7 @@ index cded468ab0..963958d0df 100644
             /*valid_settings=*/{CONTENT_SETTING_ALLOW, CONTENT_SETTING_BLOCK},
             WebsiteSettingsInfo::TOP_ORIGIN_ONLY_SCOPE,
 diff --git a/third_party/blink/renderer/core/html/media/autoplay_policy.cc b/third_party/blink/renderer/core/html/media/autoplay_policy.cc
-index 6a713a6dfe..2511735839 100644
+index 91db850dad..af08292ebf 100644
 --- a/third_party/blink/renderer/core/html/media/autoplay_policy.cc
 +++ b/third_party/blink/renderer/core/html/media/autoplay_policy.cc
 @@ -9,6 +9,7 @@
@@ -87,7 +87,7 @@ index 6a713a6dfe..2511735839 100644
  #include "third_party/blink/public/platform/web_media_player.h"
  #include "third_party/blink/public/web/web_local_frame.h"
  #include "third_party/blink/public/web/web_local_frame_client.h"
-@@ -337,6 +338,8 @@ void AutoplayPolicy::TryUnlockingUserGesture() {
+@@ -349,6 +350,8 @@ void AutoplayPolicy::TryUnlockingUserGesture() {
  }
  
  bool AutoplayPolicy::IsGestureNeededForPlayback() const {
@@ -96,7 +96,7 @@ index 6a713a6dfe..2511735839 100644
    if (!IsLockedPendingUserGesture())
      return false;
  
-@@ -440,6 +443,17 @@ void AutoplayPolicy::MaybeSetAutoplayInitiated() {
+@@ -445,6 +448,17 @@ void AutoplayPolicy::MaybeSetAutoplayInitiated() {
    }
  }
  
@@ -115,10 +115,10 @@ index 6a713a6dfe..2511735839 100644
    if (!element_->GetExecutionContext() ||
        element_->GetExecutionContext()->IsSandboxed(
 diff --git a/third_party/blink/renderer/core/html/media/autoplay_policy.h b/third_party/blink/renderer/core/html/media/autoplay_policy.h
-index 516c7a49d9..ee8406f2eb 100644
+index 83d0895624..0abe107e01 100644
 --- a/third_party/blink/renderer/core/html/media/autoplay_policy.h
 +++ b/third_party/blink/renderer/core/html/media/autoplay_policy.h
-@@ -139,6 +139,10 @@ class CORE_EXPORT AutoplayPolicy final
+@@ -144,6 +144,10 @@ class CORE_EXPORT AutoplayPolicy final
    // should use, if checking to see if an action is allowed.
    bool IsLockedPendingUserGesture() const;
  

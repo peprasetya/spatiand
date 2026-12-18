@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Sun, 3 Oct 2021 16:18:24 +0000
-Subject: [PATCH 094/310] Enable share intent
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:25 +0700
+Subject: [PATCH] Enable share intent
 
 This patch allows to activate the management of android.intent.action.SEND
 with new flag "shared-intent-ui" default active.

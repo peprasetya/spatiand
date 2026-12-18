@@ -182,10 +182,10 @@ index 4d0d5f29a3..2a7eee3539 100644
    bool InTree(const bookmarks::BookmarkNode* node) const;
    std::string IdOf(const bookmarks::BookmarkNode* node) const;
 diff --git a/chrome/browser/spatiand/extension_sync.cc b/chrome/browser/spatiand/extension_sync.cc
-index 09fb5f02b0..4b1b38b295 100644
+index 50dd37c241..eafbe865a3 100644
 --- a/chrome/browser/spatiand/extension_sync.cc
 +++ b/chrome/browser/spatiand/extension_sync.cc
-@@ -69,15 +69,20 @@ bool Syncs(const Extension* extension) {
+@@ -70,15 +70,20 @@ bool Syncs(const Extension* extension) {
    return extension->is_extension() && (FromFolder(extension) || FromStore(extension));
  }
  
@@ -212,7 +212,7 @@ index 09fb5f02b0..4b1b38b295 100644
  }
  
  // What of an extension's folder is shared: not what the synchroniser leaves out (a name beginning
-@@ -248,6 +253,10 @@ ExtensionSync::ExtensionSync(Profile* profile,
+@@ -249,6 +254,10 @@ ExtensionSync::ExtensionSync(Profile* profile,
  }
  
  ExtensionSync::~ExtensionSync() = default;
@@ -223,7 +223,7 @@ index 09fb5f02b0..4b1b38b295 100644
  
  void ExtensionSync::OnReady() {
    observation_.Observe(registry_);
-@@ -291,16 +300,16 @@ void ExtensionSync::Poll() {
+@@ -292,16 +301,16 @@ void ExtensionSync::Poll() {
        base::BindOnce(&ExtensionSync::OnRead, weak_factory_.GetWeakPtr(), changes_));
  }
  
@@ -246,7 +246,7 @@ index 09fb5f02b0..4b1b38b295 100644
    base::AutoReset<bool> applying(&applying_, true);
    extensions::ExtensionRegistrar* registrar = extensions::ExtensionRegistrar::Get(profile_);
    bool known_changed = false;
-@@ -363,18 +372,30 @@ void ExtensionSync::Reconcile(Records records) {
+@@ -364,18 +373,30 @@ void ExtensionSync::Reconcile(Records records) {
        // (it was taken out three seconds after it was loaded).
        continue;
      }
@@ -279,7 +279,7 @@ index 09fb5f02b0..4b1b38b295 100644
    for (auto& [id, record] : records) {
      records_[id] = std::move(record);
    }
-@@ -601,7 +622,13 @@ void ExtensionSync::OnExtensionUninstalled(content::BrowserContext* browser_cont
+@@ -602,7 +623,13 @@ void ExtensionSync::OnExtensionUninstalled(content::BrowserContext* browser_cont
    }
    ++changes_;
    records_.erase(id);

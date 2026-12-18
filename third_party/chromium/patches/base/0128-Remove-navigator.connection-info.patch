@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Thu, 14 Jul 2022 09:48:45 +0000
-Subject: [PATCH 128/310] Remove navigator.connection info
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:44 +0700
+Subject: [PATCH] Remove navigator.connection info
 
 Change the result of navigator.connection to default values
 and disable observers
@@ -61,10 +61,10 @@ index 81df80e2b5..a95a876514 100644
      DCHECK(connection_observer_handle_);
      connection_observer_handle_ = nullptr;
 diff --git a/third_party/blink/renderer/platform/network/network_state_notifier.cc b/third_party/blink/renderer/platform/network/network_state_notifier.cc
-index ad1c85e337..b35563067b 100644
+index 76ecb3b113..b991f5756a 100644
 --- a/third_party/blink/renderer/platform/network/network_state_notifier.cc
 +++ b/third_party/blink/renderer/platform/network/network_state_notifier.cc
-@@ -105,6 +105,21 @@ NetworkStateNotifier::ScopedNotifier::~ScopedNotifier() {
+@@ -104,6 +104,21 @@ NetworkStateNotifier::ScopedNotifier::~ScopedNotifier() {
    }
  }
  
@@ -87,10 +87,10 @@ index ad1c85e337..b35563067b 100644
      NetworkStateNotifier* notifier,
      NetworkStateNotifier::ObserverType type,
 diff --git a/third_party/blink/renderer/platform/network/network_state_notifier.h b/third_party/blink/renderer/platform/network/network_state_notifier.h
-index 931199134e..fe18ffe1b1 100644
+index 290b4ec012..7c500f6cf4 100644
 --- a/third_party/blink/renderer/platform/network/network_state_notifier.h
 +++ b/third_party/blink/renderer/platform/network/network_state_notifier.h
-@@ -124,7 +124,7 @@ class PLATFORM_EXPORT NetworkStateNotifier {
+@@ -125,7 +125,7 @@ class PLATFORM_EXPORT NetworkStateNotifier {
      const ObserverListUniqueId id_;
    };
  

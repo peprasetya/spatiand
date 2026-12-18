@@ -1,22 +1,23 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Sun, 5 Nov 2023 17:59:54 +0000
-Subject: [PATCH 206/310] Disable Real Box
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:29 +0700
+Subject: [PATCH] Disable Real Box
 
 Real-box is search box in ntp
 FILE:Disable-Real-Box.patch
 ---
  chrome/browser/prefs/browser_prefs.cc         |  2 +-
- .../browser/resources/new_tab_page/app.html   | 22 +------------------
+ .../browser/resources/new_tab_page/app.html   | 23 +------------------
+ chrome/browser/resources/new_tab_page/app.ts  | 12 ++++++++++
  .../searchbox/searchbox_handler.cc            |  2 ++
- components/search/ntp_features.cc             | 11 +++-------
- 4 files changed, 7 insertions(+), 30 deletions(-)
+ components/search/ntp_features.cc             | 11 +++------
+ 5 files changed, 19 insertions(+), 31 deletions(-)
 
 diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browser_prefs.cc
-index a888ff6d3f..b853d04b27 100644
+index 194869b98c..0a52497888 100644
 --- a/chrome/browser/prefs/browser_prefs.cc
 +++ b/chrome/browser/prefs/browser_prefs.cc
-@@ -2567,7 +2567,7 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
+@@ -2612,7 +2612,7 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
        user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
  #endif
  #if BUILDFLAG(ENABLE_LENS_DESKTOP) || BUILDFLAG(ENABLE_WEBUI_NTP)
@@ -24,22 +25,23 @@ index a888ff6d3f..b853d04b27 100644
 +  registry->RegisterBooleanPref(prefs::kLensDesktopNTPSearchEnabled, false);
  #endif
  
-   registry->RegisterBooleanPref(prefs::kDisableScreenshots, false);
+   registry->RegisterBooleanPref(policy::policy_prefs::kDisableScreenshots,
 diff --git a/chrome/browser/resources/new_tab_page/app.html b/chrome/browser/resources/new_tab_page/app.html
-index 67705458c2..a8cb02d46c 100644
+index 349f1471a2..7b37880a89 100644
 --- a/chrome/browser/resources/new_tab_page/app.html
 +++ b/chrome/browser/resources/new_tab_page/app.html
-@@ -48,27 +48,7 @@ import {SubmitButtonIconType} from 'chrome://resources/cr_components/composebox/
+@@ -56,28 +56,7 @@ import {SubmitButtonIconType} from 'chrome://resources/cr_components/composebox/
        <div id="searchboxContainer"
            @focusin="${this.onSearchboxContainerFocusin_}"
            @focusout="${this.onSearchboxContainerFocusout_}">
 -        <ntp-searchbox id="searchbox" ?is-dark="${this.isThemeDark_()}"
--            placeholder-text="$i18n{searchBoxPlaceholder}"
+-            placeholder-text="${this.i18n('searchBoxPlaceholder')}"
 -            ?color-source-is-baseline="${this.colorSourceIsBaseline}"
 -            @open-composebox="${this.onOpenComposebox_}"
 -            @open-lens-search="${this.onOpenLensSearch_}"
 -            @open-voice-search="${this.onOpenVoiceSearch_}" ?shown="${this.realboxShown_}"
 -            @context-menu-entrypoint-click="${this.onContextMenuEntrypointClick_}"
+-            @contextual-entrypoint-changed="${this.onContextualEntrypointChanged_}"
 -            ?can-show-secondary-side="${this.realboxCanShowSecondarySide}"
 -            ?compose-button-enabled="${this.composeButtonEnabled}"
 -            ?composebox-enabled="${this.composeboxEnabled}"
@@ -58,11 +60,58 @@ index 67705458c2..a8cb02d46c 100644
          <div id="dialogAnchor"></div>
          ${this.showComposebox_ ? html`
            <div id="composeboxDialog">
+diff --git a/chrome/browser/resources/new_tab_page/app.ts b/chrome/browser/resources/new_tab_page/app.ts
+index 3c29336b82..18ce74f3a4 100644
+--- a/chrome/browser/resources/new_tab_page/app.ts
++++ b/chrome/browser/resources/new_tab_page/app.ts
+@@ -2,6 +2,10 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++// Cromite: the realbox, composebox and Lens entry points are not in the template
++// (Disable Real Box); 160's lint would have each member private.
++/* eslint-disable @webui-eslint/lit-member-visibility */
++
+ import './logo.js';
+ import './ntp_searchbox.js';
+ import './left_hand_side.js';
+@@ -394,9 +398,13 @@ export class AppElement extends AppElementBase {
+   protected accessor backgroundImageAttribution1_: string = '';
+   protected accessor backgroundImageAttribution2_: string = '';
+   protected accessor backgroundImageAttributionUrl_: string = '';
++  // Cromite: the realbox is not in the template (Disable Real Box).
++  // eslint-disable-next-line @webui-eslint/lit-member-visibility
+   protected accessor colorSourceIsBaseline: boolean = false;
+   private accessor logoColor_: SkColor|null = null;
+   protected accessor singleColoredLogo_: boolean = false;
++  // Cromite: the realbox is not in the template (Disable Real Box).
++  // eslint-disable-next-line @webui-eslint/lit-member-visibility
+   protected accessor realboxShown_: boolean = false;
+   private accessor wasComposeboxOpened_: boolean = false;
+   protected accessor showLensUploadDialog_: boolean = false;
+@@ -424,6 +432,8 @@ export class AppElement extends AppElementBase {
+   protected readonly microsoftModuleEnabled_: boolean =
+       loadTimeData.getBoolean('microsoftModuleEnabled');
+   protected accessor microsoftAuthIframePath_: string = MSAL_IFRAME_ORIGIN;
++  // Cromite: the realbox is not in the template (Disable Real Box).
++  // eslint-disable-next-line @webui-eslint/lit-member-visibility
+   protected readonly multiLineEnabled_: boolean =
+       loadTimeData.getBoolean('multiLineEnabled');
+   protected accessor modulesLoaded_: boolean = false;
+@@ -439,6 +449,8 @@ export class AppElement extends AppElementBase {
+   protected accessor isFooterVisible_: boolean = false;
+   protected accessor ntpRealboxNextEnabled_: boolean =
+       loadTimeData.getBoolean('ntpRealboxNextEnabled');
++  // Cromite: the realbox is not in the template (Disable Real Box).
++  // eslint-disable-next-line @webui-eslint/lit-member-visibility
+   protected readonly searchboxCyclingPlaceholders_: boolean =
+       loadTimeData.getBoolean('searchboxCyclingPlaceholders');
+   protected readonly ntpNextFeaturesEnabled_: boolean =
 diff --git a/chrome/browser/ui/webui/cr_components/searchbox/searchbox_handler.cc b/chrome/browser/ui/webui/cr_components/searchbox/searchbox_handler.cc
-index 7e0b794dfe..667d510aa4 100644
+index 9b1834afe8..170787915d 100644
 --- a/chrome/browser/ui/webui/cr_components/searchbox/searchbox_handler.cc
 +++ b/chrome/browser/ui/webui/cr_components/searchbox/searchbox_handler.cc
-@@ -368,6 +368,8 @@ base::DictValue SearchboxHandler::GetWebUIDataSourceDict(
+@@ -364,6 +364,8 @@ base::DictValue SearchboxHandler::GetWebUIDataSourceDict(
  // static
  base::DictValue SearchboxHandler::GetProfileIndependentWebUIDataSourceDict(
      ProfileIndependentWebUIDataSourceOptions options) {
@@ -72,10 +121,10 @@ index 7e0b794dfe..667d510aa4 100644
  
    // The WebUI Omnibox code will override this to `true` to adjust various
 diff --git a/components/search/ntp_features.cc b/components/search/ntp_features.cc
-index 88c8acadf3..ba717a2f31 100644
+index 5e3dd681fb..7664e5af19 100644
 --- a/components/search/ntp_features.cc
 +++ b/components/search/ntp_features.cc
-@@ -146,7 +146,7 @@ BASE_FEATURE(kNtpGoogleLogo26, base::FEATURE_ENABLED_BY_DEFAULT);
+@@ -145,7 +145,7 @@ BASE_FEATURE(kNtpGoogleLogo26, base::FEATURE_ENABLED_BY_DEFAULT);
  
  // If enabled, logo will be shown.
  // This is a kill switch. Keep indefinitely.
@@ -84,7 +133,7 @@ index 88c8acadf3..ba717a2f31 100644
  
  // If enabled, middle slot promo will be shown.
  // This is a kill switch. Keep indefinitely.
-@@ -174,14 +174,9 @@ BASE_FEATURE(kNtpModulesLoadedWithOtherModulesMaxInstanceCount,
+@@ -173,14 +173,9 @@ BASE_FEATURE(kNtpModulesLoadedWithOtherModulesMaxInstanceCount,
  // requirement for all modules.
  BASE_FEATURE(kNtpModuleSignInRequirement, base::FEATURE_ENABLED_BY_DEFAULT);
  

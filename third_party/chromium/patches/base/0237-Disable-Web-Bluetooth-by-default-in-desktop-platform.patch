@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Fri, 24 Jan 2025 14:32:14 +0000
-Subject: [PATCH 237/310] Disable Web Bluetooth by default in desktop platforms
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:43 +0700
+Subject: [PATCH] Disable Web Bluetooth by default in desktop platforms
 
 On desktop platforms, disable Bluetooth by default and activate the user-manageable content setting ui.
 
@@ -14,10 +14,10 @@ FILE:Disable-Web-Bluetooth-by-default-in-desktop-platforms.patch
  create mode 100644 cromite_flags/content/public/common/content_features_cc/Disable-Web-Bluetooth-by-default.inc
 
 diff --git a/components/content_settings/core/browser/content_settings_registry.cc b/components/content_settings/core/browser/content_settings_registry.cc
-index 82276e45ab..1a22bae34a 100644
+index bc7af3f18b..813dae79f4 100644
 --- a/components/content_settings/core/browser/content_settings_registry.cc
 +++ b/components/content_settings/core/browser/content_settings_registry.cc
-@@ -325,8 +325,13 @@ void ContentSettingsRegistry::Init() {
+@@ -330,8 +330,13 @@ void ContentSettingsRegistry::Init() {
             ContentSettingsInfo::INHERIT_IF_LESS_PERMISSIVE,
             PermissionSettingsInfo::EXCEPTIONS_ON_SECURE_AND_INSECURE_ORIGINS);
  

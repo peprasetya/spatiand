@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Fri, 30 May 2025 10:29:39 +0000
-Subject: [PATCH 243/310] Disable prefers reduced motion
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:45 +0700
+Subject: [PATCH] Disable prefers reduced motion
 
 Disables the possibility of retrieving the device user setting via
 css prefers-reduced-motion

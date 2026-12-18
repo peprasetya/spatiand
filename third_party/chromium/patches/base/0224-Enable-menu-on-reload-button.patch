@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Sat, 25 May 2024 10:34:38 +0000
-Subject: [PATCH 224/310] Enable menu on reload button
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:37 +0700
+Subject: [PATCH] Enable menu on reload button
 
 Activate right-button submenu in reload (desktop platforms).
 Patch derived from the ungoogled-chromium patch of the same name.
@@ -14,10 +14,10 @@ FILE:Enable-menu-on-reload-button.patch
  2 files changed, 3 insertions(+), 3 deletions(-)
 
 diff --git a/chrome/app/generated_resources.grd b/chrome/app/generated_resources.grd
-index 8d36f473d1..285fb4a9fe 100644
+index 364e99f1ff..ceba3001a5 100644
 --- a/chrome/app/generated_resources.grd
 +++ b/chrome/app/generated_resources.grd
-@@ -4618,10 +4618,10 @@ are declared in tools/grit/grit_args.gni.
+@@ -4492,10 +4492,10 @@ are declared in tools/grit/grit_args.gni.
          Normal Reload
        </message>
        <message name="IDS_RELOAD_MENU_HARD_RELOAD_ITEM" desc="Menu item displayed in the Reload dropdown menu when in dev mode">
@@ -31,10 +31,10 @@ index 8d36f473d1..285fb4a9fe 100644
  
        <!-- Tab sharing infobar -->
 diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.cc b/chrome/browser/ui/views/toolbar/toolbar_view.cc
-index 92f0a46aa4..9f611b0a2b 100644
+index 6c8c3d3fb1..5e6ff26a33 100644
 --- a/chrome/browser/ui/views/toolbar/toolbar_view.cc
 +++ b/chrome/browser/ui/views/toolbar/toolbar_view.cc
-@@ -1230,7 +1230,7 @@ void ToolbarView::Update(WebContents* tab) {
+@@ -1289,7 +1289,7 @@ void ToolbarView::Update(WebContents* tab) {
  
    if (ReloadControl* reload_control = GetReloadButton(); reload_control) {
      reload_control->SetDevToolsStatus(

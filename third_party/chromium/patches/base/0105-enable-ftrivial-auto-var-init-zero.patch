@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Daniel Micay <danielmicay@gmail.com>
-Date: Wed, 8 Apr 2020 20:48:17 -0400
-Subject: [PATCH 105/310] enable -ftrivial-auto-var-init=zero
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:29 +0700
+Subject: [PATCH] enable -ftrivial-auto-var-init=zero
 
 Original License: MIT - https://spdx.org/licenses/MIT.html
 License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
@@ -11,10 +11,10 @@ FILE:enable-ftrivial-auto-var-init-zero.patch
  1 file changed, 4 insertions(+)
 
 diff --git a/build/config/compiler/BUILD.gn b/build/config/compiler/BUILD.gn
-index f006f12093..511d195c77 100644
+index 0b44ebd387..8209b57cc1 100644
 --- a/build/config/compiler/BUILD.gn
 +++ b/build/config/compiler/BUILD.gn
-@@ -444,6 +444,10 @@ config("compiler") {
+@@ -442,6 +442,10 @@ config("compiler") {
      # --------------------------------
      cflags += [ "-fno-strict-aliasing" ]  # See http://crbug.com/32204
  

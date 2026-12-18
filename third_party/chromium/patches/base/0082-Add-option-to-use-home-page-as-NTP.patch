@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Sat, 20 Nov 2021 15:36:54 +0000
-Subject: [PATCH 082/310] Add option to use home page as NTP
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:20 +0700
+Subject: [PATCH] Add option to use home page as NTP
 
 And allow use about:blank as default homepage
 
@@ -13,10 +13,10 @@ FILE:Add-option-to-use-home-page-as-NTP.patch
  2 files changed, 6 insertions(+)
 
 diff --git a/chrome/browser/ui/browser_ui_prefs.cc b/chrome/browser/ui/browser_ui_prefs.cc
-index cfcf46dedb..9d9f0e356c 100644
+index 8169b2e1a6..a1de20eedf 100644
 --- a/chrome/browser/ui/browser_ui_prefs.cc
 +++ b/chrome/browser/ui/browser_ui_prefs.cc
-@@ -140,6 +140,8 @@ void RegisterBrowserUserPrefs(user_prefs::PrefRegistrySyncable* registry) {
+@@ -138,6 +138,8 @@ void RegisterBrowserUserPrefs(user_prefs::PrefRegistrySyncable* registry) {
                                  pref_registration_flags);
    registry->RegisterBooleanPref(prefs::kPinSplitTabButton, false,
                                  pref_registration_flags);
@@ -26,10 +26,10 @@ index cfcf46dedb..9d9f0e356c 100644
    registry->RegisterBooleanPref(prefs::kWebAppCreateOnDesktop, true);
    registry->RegisterBooleanPref(prefs::kWebAppCreateInAppsMenu, true);
 diff --git a/chrome/common/pref_names.h b/chrome/common/pref_names.h
-index e49166e041..6d217ffad6 100644
+index 44dfcb4036..98ff4b3a86 100644
 --- a/chrome/common/pref_names.h
 +++ b/chrome/common/pref_names.h
-@@ -550,6 +550,10 @@ inline constexpr char kSplitViewDragAndDropNudgeUsedCount[] =
+@@ -567,6 +567,10 @@ inline constexpr char kSplitViewDragAndDropNudgeUsedCount[] =
  // recently used tabs.
  inline constexpr char kCtrlTabMru[] = "browser.ctrl_tab_mru";
  

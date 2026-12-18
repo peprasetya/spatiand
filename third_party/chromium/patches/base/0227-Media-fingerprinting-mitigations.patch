@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Thu, 30 May 2024 11:42:21 +0000
-Subject: [PATCH 227/310] Media fingerprinting mitigations
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:39 +0700
+Subject: [PATCH] Media fingerprinting mitigations
 
 Removes the ability to understand the capabilities of the video card in windows.
 See https://github.com/uazo/cromite/issues/862
@@ -13,7 +13,7 @@ FILE:Media-fingerprinting-mitigations.patch
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/third_party/blink/renderer/modules/webcodecs/video_decoder.cc b/third_party/blink/renderer/modules/webcodecs/video_decoder.cc
-index 12a8eaa37d..4ff529f353 100644
+index 8dc472da92..d9c9e0574e 100644
 --- a/third_party/blink/renderer/modules/webcodecs/video_decoder.cc
 +++ b/third_party/blink/renderer/modules/webcodecs/video_decoder.cc
 @@ -301,7 +301,7 @@ ScriptPromise<VideoDecoderSupport> VideoDecoder::isConfigSupported(

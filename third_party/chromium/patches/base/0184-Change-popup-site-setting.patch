@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Sun, 4 Feb 2024 16:02:48 +0000
-Subject: [PATCH 184/310] Change popup site setting
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:14 +0700
+Subject: [PATCH] Change popup site setting
 
 In site settings added ability to block all popups per site
 
@@ -22,11 +22,11 @@ FILE:Change-popup-site-setting.patch
  create mode 100644 components/content_settings/core/browser/bromite_content_settings/popups.inc
 
 diff --git a/chrome/browser/resources/settings/site_settings/popups_page.html b/chrome/browser/resources/settings/site_settings/popups_page.html
-index 7068e3df75..9b0574c860 100644
+index 13b8835713..3b59a2836d 100644
 --- a/chrome/browser/resources/settings/site_settings/popups_page.html
 +++ b/chrome/browser/resources/settings/site_settings/popups_page.html
-@@ -10,6 +10,8 @@
-       category="[[contentSettingsTypesEnum_.POPUPS]]"
+@@ -13,6 +13,8 @@ import {ContentSettingsTypes} from './constants.js';
+       .category="${ContentSettingsTypes.POPUPS}"
        allow-option-label="$i18n{siteSettingsPopupsAllowed}"
        allow-option-icon="cr:open-in-new"
 +      ask-option-label="$i18n{brSiteSettingspopupsAsk}"
@@ -192,10 +192,10 @@ index 0000000000..d22740c87b
 +    .set_blocked_exceptions_ui(IDS_WEBSITE_SETTINGS_CATEGORY_POPUP_BLOCKED)
 +    .set_mid_sentence_ui(IDS_WEBSITE_SETTINGS_CATEGORY_POPUP);
 diff --git a/components/content_settings/core/browser/content_settings_registry.cc b/components/content_settings/core/browser/content_settings_registry.cc
-index ffb37c1b5d..82276e45ab 100644
+index ea7fe02c99..bc7af3f18b 100644
 --- a/components/content_settings/core/browser/content_settings_registry.cc
 +++ b/components/content_settings/core/browser/content_settings_registry.cc
-@@ -139,7 +139,7 @@ void ContentSettingsRegistry::Init() {
+@@ -143,7 +143,7 @@ void ContentSettingsRegistry::Init() {
             WebsiteSettingsInfo::SYNCABLE,
             /*allowlisted_primary_schemes=*/
             {kChromeUIScheme, kChromeDevToolsScheme, kExtensionScheme},

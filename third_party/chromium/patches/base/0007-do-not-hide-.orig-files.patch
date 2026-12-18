@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Mon, 21 Jan 2019 09:17:05 +0100
-Subject: [PATCH 007/310] do not hide .orig files
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:49:48 +0700
+Subject: [PATCH] do not hide .orig files
 
 License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
 FILE:do-not-hide-.orig-files.patch
@@ -10,7 +10,7 @@ FILE:do-not-hide-.orig-files.patch
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/.gitignore b/.gitignore
-index 5b3019f681..2457ffbf76 100644
+index a5eb55f3f9..8bd079cde0 100644
 --- a/.gitignore
 +++ b/.gitignore
 @@ -5,7 +5,7 @@

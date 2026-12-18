@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Thu, 16 Jan 2025 09:43:07 +0000
-Subject: [PATCH 238/310] Enable Cert Management UI
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:43 +0700
+Subject: [PATCH] Enable Cert Management UI
 
 Activates the ui of certificate management in desktop platforms,
 disabling the use of system certificates by default (which can be activated from the ui).
@@ -15,10 +15,10 @@ FILE:Enable-Cert-Management-UI.patch
  create mode 100644 cromite_flags/chrome/common/chrome_features_cc/Enable-Cert-Management-UI.inc
 
 diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/browser/net/profile_network_context_service.cc
-index c9b7ae3652..ccb4db6266 100644
+index 696a005ca0..cb00c0ff69 100644
 --- a/chrome/browser/net/profile_network_context_service.cc
 +++ b/chrome/browser/net/profile_network_context_service.cc
-@@ -660,7 +660,12 @@ void ProfileNetworkContextService::RegisterProfilePrefs(
+@@ -661,7 +661,12 @@ void ProfileNetworkContextService::RegisterProfilePrefs(
    registry->RegisterStringPref(kHttpCacheFinchExperimentGroups, "");
  #if !BUILDFLAG(IS_CHROMEOS)
    // Include user added platform certs by default.

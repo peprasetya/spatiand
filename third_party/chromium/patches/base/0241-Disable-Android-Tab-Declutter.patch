@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Tue, 1 Apr 2025 11:37:52 +0000
-Subject: [PATCH 241/310] Disable Android Tab Declutter
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:45 +0700
+Subject: [PATCH] Disable Android Tab Declutter
 
 Original License: GPL-2.0-or-later - https://spdx.org/licenses/GPL-2.0-or-later.html
 License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html

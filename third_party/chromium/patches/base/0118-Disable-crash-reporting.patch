@@ -1,21 +1,21 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Sat, 9 Apr 2022 21:43:35 +0200
-Subject: [PATCH 118/310] Disable crash reporting
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:38 +0700
+Subject: [PATCH] Disable crash reporting
 
 FILE:Disable-crash-reporting.patch
 ---
  chrome/browser/chrome_content_browser_client.cc          | 9 ---------
- content/browser/renderer_host/render_frame_host_impl.cc  | 1 +
+ content/browser/renderer_host/crash_report_utils.cc      | 1 +
  content/browser/web_contents/web_contents_impl.cc        | 2 +-
  .../controller/javascript_call_stack_collector.cc        | 2 +-
  4 files changed, 3 insertions(+), 11 deletions(-)
 
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index 8279254506..b0f6b1b1e8 100644
+index 4a96bf32c8..637daf023e 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -3122,15 +3122,6 @@ void ChromeContentBrowserClient::AppendExtraCommandLineSwitches(
+@@ -3215,15 +3215,6 @@ void ChromeContentBrowserClient::AppendExtraCommandLineSwitches(
          base::NumberToString(pid));
    }
  #endif
@@ -31,23 +31,23 @@ index 8279254506..b0f6b1b1e8 100644
  #endif
  
    if (logging::DialogsAreSuppressed()) {
-diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index df606798c1..42aef64659 100644
---- a/content/browser/renderer_host/render_frame_host_impl.cc
-+++ b/content/browser/renderer_host/render_frame_host_impl.cc
-@@ -17767,6 +17767,7 @@ void RenderFrameHostImpl::MaybeGenerateCrashReport(
-   }
-   has_reported_crash_ = true;
+diff --git a/content/browser/renderer_host/crash_report_utils.cc b/content/browser/renderer_host/crash_report_utils.cc
+index 2ec7637800..43e6ae550d 100644
+--- a/content/browser/renderer_host/crash_report_utils.cc
++++ b/content/browser/renderer_host/crash_report_utils.cc
+@@ -302,6 +302,7 @@ std::optional<std::string> DetermineReason(
  
+ void MaybeGenerate(RenderFrameHostImpl& rfh,
+                    const ChildProcessTerminationInfo& info) {
 +  if ((true)) return;
-   if (!last_committed_url_.SchemeIsHTTPOrHTTPS()) {
+   if (!rfh.MarkCrashReportAttempted()) {
      return;
    }
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
-index d59a92fe0b..e7f6c1b13d 100644
+index d1a88e31af..d1616856b0 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -11525,7 +11525,7 @@ void WebContentsImpl::RendererUnresponsive(
+@@ -11648,7 +11648,7 @@ void WebContentsImpl::RendererUnresponsive(
    base::UmaHistogramEnumeration(
        "ReportingAndNEL.UnresponsiveRenderer.CrashReportOutcome", outcome);
  
@@ -57,10 +57,10 @@ index d59a92fe0b..e7f6c1b13d 100644
        this->GetLastCommittedURL().SchemeIsHTTPOrHTTPS()) {
      RenderProcessHost* rph = render_widget_host->GetProcess();
 diff --git a/third_party/blink/renderer/controller/javascript_call_stack_collector.cc b/third_party/blink/renderer/controller/javascript_call_stack_collector.cc
-index c58417c8e6..a63854372c 100644
+index 9d6d841d07..2af7f6fde3 100644
 --- a/third_party/blink/renderer/controller/javascript_call_stack_collector.cc
 +++ b/third_party/blink/renderer/controller/javascript_call_stack_collector.cc
-@@ -97,7 +97,7 @@ void GenerateJavaScriptCallStack(v8::Isolate* isolate, void* data) {
+@@ -100,7 +100,7 @@ void GenerateJavaScriptCallStack(v8::Isolate* isolate, void* data) {
      return;
    }
    ExecutionContext* execution_context = ToExecutionContext(script_state);

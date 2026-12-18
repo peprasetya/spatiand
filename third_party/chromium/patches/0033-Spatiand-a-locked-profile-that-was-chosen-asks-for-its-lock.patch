@@ -1,7 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Spatiand build <claude@prasetya.id>
-Date: Tue, 24 Nov 2026 09:00:00 +0700
-Subject: [PATCH] Spatiand: a locked profile that was chosen asks for its lock at the start
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:52:13 +0700
+Subject: [PATCH] Spatiand: a locked profile that was chosen asks for its lock
+ at the start
 
 A start naming a locked profile opens the unlocked one used last (0012): nothing opens a locked
 profile by itself. But a link the wearer sends to a profile from another application (SpatiReel's

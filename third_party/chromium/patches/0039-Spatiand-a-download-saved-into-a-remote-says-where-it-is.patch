@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Spatiand build <claude@prasetya.id>
-Date: Fri, 27 Nov 2026 06:54:31 +0700
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:52:15 +0700
 Subject: [PATCH] Spatiand: a download saved into a remote says where it is
 
 The owner, 2026-11-27: "How can it land in deleted? New download just say ad where it's
@@ -28,10 +28,10 @@ update service, which hears of every download, and by the page.
  create mode 100644 chrome/browser/spatiand/saved_in.h
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 2cdd8dc44a..2c3c78eb3c 100644
+index bd2aa5d2d7..1d622bc826 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1948,6 +1948,8 @@ source_set("core") {
+@@ -1969,6 +1969,8 @@ source_set("core") {
        "spatiand/profile_service.h",
        "spatiand/profiles_sync.cc",
        "spatiand/profiles_sync.h",
@@ -41,7 +41,7 @@ index 2cdd8dc44a..2c3c78eb3c 100644
        "spatiand/settings_sync.h",
        "spatiand/shared_folder.cc",
 diff --git a/chrome/browser/download/bubble/download_bubble_update_service.cc b/chrome/browser/download/bubble/download_bubble_update_service.cc
-index 8d33131ca6..16e22c4ff1 100644
+index cdc821604f..2c47966bb2 100644
 --- a/chrome/browser/download/bubble/download_bubble_update_service.cc
 +++ b/chrome/browser/download/bubble/download_bubble_update_service.cc
 @@ -10,6 +10,10 @@
@@ -68,7 +68,7 @@ index 8d33131ca6..16e22c4ff1 100644
    // When persisted web app download items are restored from the history
    // database, we first get a OnDownloadCreated() notification about the item
 diff --git a/chrome/browser/download/download_ui_model.cc b/chrome/browser/download/download_ui_model.cc
-index e76b10b83e..3e5b0e9f37 100644
+index ceae0ed1e5..54a944d331 100644
 --- a/chrome/browser/download/download_ui_model.cc
 +++ b/chrome/browser/download/download_ui_model.cc
 @@ -13,6 +13,9 @@
@@ -96,7 +96,7 @@ index e76b10b83e..3e5b0e9f37 100644
      return l10n_util::GetStringUTF16(IDS_DOWNLOAD_STATUS_REMOVED);
    }
 diff --git a/chrome/browser/resources/downloads/item.ts b/chrome/browser/resources/downloads/item.ts
-index 3b41624ed3..ccfbadc33c 100644
+index 42e0e8f76f..321f0bddee 100644
 --- a/chrome/browser/resources/downloads/item.ts
 +++ b/chrome/browser/resources/downloads/item.ts
 @@ -209,7 +209,8 @@ export class DownloadsItemElement extends DownloadsItemElementBase {
@@ -109,7 +109,7 @@ index 3b41624ed3..ccfbadc33c 100644
        return false;
      }
      switch (this.data.state) {
-@@ -774,7 +775,8 @@ export class DownloadsItemElement extends DownloadsItemElementBase {
+@@ -788,7 +789,8 @@ export class DownloadsItemElement extends DownloadsItemElementBase {
      if (!this.data) {
        return true;
      }
@@ -119,7 +119,7 @@ index 3b41624ed3..ccfbadc33c 100644
        return false;
      }
      switch (this.data.state) {
-@@ -990,6 +992,10 @@ export class DownloadsItemElement extends DownloadsItemElementBase {
+@@ -1001,6 +1003,10 @@ export class DownloadsItemElement extends DownloadsItemElementBase {
        case State.kInterrupted:
          return this.data.lastReasonText;
        case State.kComplete:

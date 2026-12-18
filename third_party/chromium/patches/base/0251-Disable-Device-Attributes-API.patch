@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Wed, 10 Sep 2025 07:46:17 +0000
-Subject: [PATCH 251/310] Disable Device Attributes API
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:49 +0700
+Subject: [PATCH] Disable Device Attributes API
 
 License: GPL-2.0-or-later - https://spdx.org/licenses/GPL-2.0-or-later.html
 FILE:Disable-Device-Attributes-API.patch

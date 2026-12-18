@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Fri, 2 Sep 2022 07:44:58 +0000
-Subject: [PATCH 132/310] Override Navigator Language
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:46 +0700
+Subject: [PATCH] Override Navigator Language
 
 Uses the first of the accept-languages as the system language for blink
 and fix the selection in the UI for the browser language
@@ -14,10 +14,10 @@ FILE:Override-Navigator-Language.patch
  1 file changed, 7 insertions(+), 3 deletions(-)
 
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index d0141c8bed..55d60c2158 100644
+index 8490e92a87..670667f7bc 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
-@@ -78,6 +78,7 @@
+@@ -79,6 +79,7 @@
  #include "components/input/features.h"
  #include "components/input/utils.h"
  #include "components/metrics/histogram_controller.h"
@@ -25,7 +25,7 @@ index d0141c8bed..55d60c2158 100644
  #include "components/metrics/single_sample_metrics.h"
  #include "components/services/storage/privileged/mojom/indexed_db_control.mojom.h"
  #include "components/services/storage/public/cpp/buckets/bucket_id.h"
-@@ -3870,9 +3871,12 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
+@@ -3862,9 +3863,12 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
    PropagateBrowserCommandLineToRenderer(browser_command_line, command_line);
  
    // Pass on the browser locale.

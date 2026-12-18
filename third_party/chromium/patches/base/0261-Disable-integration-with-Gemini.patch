@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Fri, 21 Apr 2023 13:10:20 +0000
-Subject: [PATCH 261/310] Disable integration with Gemini
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:54 +0700
+Subject: [PATCH] Disable integration with Gemini
 
 Due to errors, some points are not covered by the gn arg check.
 This patch fixes build errors.
@@ -11,6 +11,7 @@ FILE:Disable-integration-with-Gemini.patch
 ---
  chrome/browser/BUILD.gn                       |  6 +-
  chrome/browser/actor/BUILD.gn                 |  4 --
+ chrome/browser/ai/BUILD.gn                    |  4 +-
  ..._interface_binders_webui_parts_features.cc | 10 +--
  .../browser/chrome_content_browser_client.cc  |  4 +-
  chrome/browser/component_updater/BUILD.gn     |  4 +-
@@ -20,7 +21,7 @@ FILE:Disable-integration-with-Gemini.patch
  .../api/experimental_ai_data/BUILD.gn         |  2 +-
  .../experimental_ai_data_api.cc               | 67 ++-----------------
  .../api/glic_private/glic_private_api.cc      |  2 +-
- .../api/pdf_viewer_private/BUILD.gn           |  3 -
+ .../api/pdf_viewer_private/BUILD.gn           |  4 --
  .../pdf_viewer_private_api.cc                 | 52 +-------------
  chrome/browser/glic/public/glic_enabling.cc   | 23 +++----
  .../optimization_guide_keyed_service.cc       | 18 ++---
@@ -28,8 +29,7 @@ FILE:Disable-integration-with-Gemini.patch
  chrome/browser/profiles/BUILD.gn              |  2 +-
  ...hrome_browser_main_extra_parts_profiles.cc |  2 +-
  chrome/browser/sync/BUILD.gn                  |  4 +-
- chrome/browser/sync/test/integration/BUILD.gn |  2 +-
- chrome/browser/ui/BUILD.gn                    |  2 +-
+ chrome/browser/ui/BUILD.gn                    |  4 +-
  chrome/browser/ui/pdf/BUILD.gn                |  1 -
  .../pdf/chrome_pdf_document_helper_client.cc  |  2 +
  .../browser/ui/webui/chrome_web_ui_configs.cc |  4 +-
@@ -43,13 +43,13 @@ FILE:Disable-integration-with-Gemini.patch
  .../autofill/core/common/autofill_prefs.cc    |  2 +-
  components/browser_sync/BUILD.gn              |  2 +-
  components/skills/internal/skills_fetcher.cc  |  2 +-
- 34 files changed, 69 insertions(+), 190 deletions(-)
+ 34 files changed, 72 insertions(+), 192 deletions(-)
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 848f437ef1..f693bc54d8 100644
+index 5251c2f7e7..6942902309 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1109,7 +1109,7 @@ source_set("core") {
+@@ -1114,7 +1114,7 @@ source_set("core") {
      "//chrome/browser/accessibility/accessibility_prefs",
      "//chrome/browser/actor",
      "//chrome/browser/actor:impl",
@@ -58,9 +58,9 @@ index 848f437ef1..f693bc54d8 100644
      "//chrome/browser/app_mode",
      "//chrome/browser/autocomplete:aim_eligibility_service",
      "//chrome/browser/back_forward_cache",
-@@ -2314,8 +2314,8 @@ source_set("browser") {
-     "//chrome/browser/actor",
+@@ -2340,8 +2340,8 @@ source_set("browser") {
      "//chrome/browser/actor:impl",
+     "//chrome/browser/actor/task_ui",
      "//chrome/browser/affiliations",
 -    "//chrome/browser/ai",
 -    "//chrome/browser/ai:impl",
@@ -70,10 +70,10 @@ index 848f437ef1..f693bc54d8 100644
      "//chrome/browser/autocomplete:impl",
      "//chrome/browser/autofill",
 diff --git a/chrome/browser/actor/BUILD.gn b/chrome/browser/actor/BUILD.gn
-index 51949b13a7..fc60cd6ed2 100644
+index 3920c289cd..bb83f5a6cb 100644
 --- a/chrome/browser/actor/BUILD.gn
 +++ b/chrome/browser/actor/BUILD.gn
-@@ -645,10 +645,6 @@ source_set("browser_tests") {
+@@ -708,10 +708,6 @@ source_set("browser_tests") {
      "//chrome/browser/affiliations",
      "//chrome/browser/autofill/actor",
      "//chrome/browser/bookmarks",
@@ -84,11 +84,37 @@ index 51949b13a7..fc60cd6ed2 100644
      "//chrome/browser/history",
      "//chrome/browser/lookalikes:test_support",
      "//chrome/browser/optimization_guide",
+diff --git a/chrome/browser/ai/BUILD.gn b/chrome/browser/ai/BUILD.gn
+index a25393c93f..1bd39d474d 100644
+--- a/chrome/browser/ai/BUILD.gn
++++ b/chrome/browser/ai/BUILD.gn
+@@ -7,7 +7,7 @@ import("//components/optimization_guide/features.gni")
+ import("//pdf/features.gni")
+ import("//services/on_device_model/on_device_model.gni")
+ 
+-assert(build_with_model_execution)
++# Spatiand: without model execution only ":features" is built (160 uses it from optimization_guide and context_hub).
+ assert(is_win || is_mac || is_linux || is_chromeos || is_android)
+ 
+ source_set("features") {
+@@ -20,6 +20,7 @@ source_set("features") {
+   public_deps = [ "//base" ]
+ }
+ 
++if (build_with_model_execution) {
+ source_set("ai") {
+   sources = [
+     "ai_context_bound_object.h",
+@@ -289,3 +290,4 @@ if (!is_android && !is_chromeos_device) {
+     ]
+   }
+ }
++}  # build_with_model_execution
 diff --git a/chrome/browser/chrome_browser_interface_binders_webui_parts_features.cc b/chrome/browser/chrome_browser_interface_binders_webui_parts_features.cc
-index 9e5ff58848..56cd3e3ef8 100644
+index 47875e0b1c..365efda853 100644
 --- a/chrome/browser/chrome_browser_interface_binders_webui_parts_features.cc
 +++ b/chrome/browser/chrome_browser_interface_binders_webui_parts_features.cc
-@@ -196,11 +196,11 @@ void PopulateChromeWebUIFrameBindersPartsFeatures(
+@@ -205,11 +205,11 @@ void PopulateChromeWebUIFrameBindersPartsFeatures(
                                           WatermarkUI>(map);
  #endif
  
@@ -103,13 +129,13 @@ index 9e5ff58848..56cd3e3ef8 100644
 +  //       private_ai::PrivateAiInternalsUI>(map);
 +  // }
  
- #if BUILDFLAG(FULL_SAFE_BROWSING)
+ #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
    RegisterWebUIControllerInterfaceBinder<::mojom::ResetPasswordHandler,
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index 109731c12c..40e9642892 100644
+index b59297f820..76e133aeec 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -870,8 +870,6 @@ using web_app::ChromeContentBrowserClientIsolatedWebAppsPart;
+@@ -885,8 +885,6 @@ BASE_FEATURE(kSeparateRendererAlpfBucket, base::FEATURE_ENABLED_BY_DEFAULT);
  
  namespace {
  
@@ -118,7 +144,7 @@ index 109731c12c..40e9642892 100644
  #if BUILDFLAG(IS_MAC)
  constexpr char kSecurePaymentConfirmationKeychainAccessGroup[] =
      MAC_TEAM_IDENTIFIER_STRING "." MAC_BUNDLE_IDENTIFIER_STRING
-@@ -9736,6 +9734,7 @@ void ChromeContentBrowserClient::BindAIManager(
+@@ -9906,6 +9904,7 @@ void ChromeContentBrowserClient::BindAIManager(
      base::SupportsUserData* context_user_data,
      content::RenderFrameHost* rfh,
      mojo::PendingReceiver<blink::mojom::AIManager> receiver) {
@@ -126,7 +152,7 @@ index 109731c12c..40e9642892 100644
    if (!context_user_data->GetUserData(kAIManagerUserDataKey)) {
      context_user_data->SetUserData(
          kAIManagerUserDataKey,
-@@ -9745,6 +9744,7 @@ void ChromeContentBrowserClient::BindAIManager(
+@@ -9915,6 +9914,7 @@ void ChromeContentBrowserClient::BindAIManager(
    AIManager* ai_manager = static_cast<AIManager*>(
        context_user_data->GetUserData(kAIManagerUserDataKey));
    ai_manager->AddReceiver(std::move(receiver));
@@ -135,10 +161,10 @@ index 109731c12c..40e9642892 100644
  
  #if BUILDFLAG(ENABLE_ON_DEVICE_TRANSLATION)
 diff --git a/chrome/browser/component_updater/BUILD.gn b/chrome/browser/component_updater/BUILD.gn
-index c0ab68c0b3..90c44eea57 100644
+index a22f62e0b7..e70826e120 100644
 --- a/chrome/browser/component_updater/BUILD.gn
 +++ b/chrome/browser/component_updater/BUILD.gn
-@@ -152,7 +152,7 @@ source_set("impl") {
+@@ -153,7 +153,7 @@ source_set("impl") {
      "//chrome/browser:global_features",
      "//chrome/browser/accessibility",
      "//chrome/browser/actor:impl",
@@ -147,20 +173,20 @@ index c0ab68c0b3..90c44eea57 100644
      "//chrome/browser/media",
      "//chrome/browser/net",
      "//chrome/browser/net:key_pinning_proto",
-@@ -351,7 +351,7 @@ source_set("unit_tests") {
+@@ -356,7 +356,7 @@ source_set("unit_tests") {
      ":impl",
      "//base",
      "//base/test:test_support",
 -    "//chrome/browser/ai",
 +    #"//chrome/browser/ai",
+     "//chrome/browser/media",
      "//chrome/browser/optimization_guide:optimization_guide_on_device_model_installer",
      "//chrome/test:test_support",
-     "//chrome/test/base:testing_browser_process",
 diff --git a/chrome/browser/extensions/api/BUILD.gn b/chrome/browser/extensions/api/BUILD.gn
-index 96c5936bcb..e69ce8e284 100644
+index 3178cc7061..a1ac19a3c9 100644
 --- a/chrome/browser/extensions/api/BUILD.gn
 +++ b/chrome/browser/extensions/api/BUILD.gn
-@@ -179,7 +179,7 @@ function_registration("api_registration") {
+@@ -180,7 +180,7 @@ function_registration("api_registration") {
      "//components/policy/proto",
  
      # Different APIs include headers from these targets.
@@ -185,10 +211,10 @@ index d0cd173e10..a7ffbcc7d6 100644
      "//components/actor/core:task_id",
    ]
 diff --git a/chrome/browser/extensions/api/experimental_actor/experimental_actor_api.cc b/chrome/browser/extensions/api/experimental_actor/experimental_actor_api.cc
-index b3a3d8280b..c83dfbd50b 100644
+index c4abed4ae6..ab065b8a4a 100644
 --- a/chrome/browser/extensions/api/experimental_actor/experimental_actor_api.cc
 +++ b/chrome/browser/extensions/api/experimental_actor/experimental_actor_api.cc
-@@ -118,17 +118,10 @@ ExperimentalActorApiFunction::ExperimentalActorApiFunction() = default;
+@@ -119,17 +119,10 @@ ExperimentalActorApiFunction::ExperimentalActorApiFunction() = default;
  ExperimentalActorApiFunction::~ExperimentalActorApiFunction() = default;
  
  bool ExperimentalActorApiFunction::PreRunValidation(std::string* error) {
@@ -331,10 +357,10 @@ index a4dc4b84fc..5dbabfeee3 100644
  
  ExperimentalAiDataGetApcSnapshotFunction::
 diff --git a/chrome/browser/extensions/api/glic_private/glic_private_api.cc b/chrome/browser/extensions/api/glic_private/glic_private_api.cc
-index 602c6ac1e1..1b640ae276 100644
+index 8c933b224f..09e4db4c32 100644
 --- a/chrome/browser/extensions/api/glic_private/glic_private_api.cc
 +++ b/chrome/browser/extensions/api/glic_private/glic_private_api.cc
-@@ -334,7 +334,7 @@ void GetPromptFromId(Profile& profile,
+@@ -355,7 +355,7 @@ void GetPromptFromId(Profile& profile,
            .SetContentType("application/json")
            .SetConsentLevel(signin::ConsentLevel::kSignin)
            .SetPostData(post_data)
@@ -344,7 +370,7 @@ index 602c6ac1e1..1b640ae276 100644
    auto* fetcher_ptr = fetcher.get();
    fetcher_ptr->Fetch(base::BindOnce(&OnEndpointFetcherResponse,
 diff --git a/chrome/browser/extensions/api/pdf_viewer_private/BUILD.gn b/chrome/browser/extensions/api/pdf_viewer_private/BUILD.gn
-index 2a36346959..c78b68d21d 100644
+index a8ce360bbd..a426ab80c5 100644
 --- a/chrome/browser/extensions/api/pdf_viewer_private/BUILD.gn
 +++ b/chrome/browser/extensions/api/pdf_viewer_private/BUILD.gn
 @@ -19,7 +19,6 @@ source_set("pdf_viewer_private") {
@@ -355,14 +381,15 @@ index 2a36346959..c78b68d21d 100644
      "//chrome/browser/pdf",
      "//chrome/browser/pdf:pdf_pref_names",
      "//chrome/browser/profiles:profile",
-@@ -51,8 +50,6 @@ source_set("browser_tests") {
+@@ -51,9 +50,6 @@ source_set("browser_tests") {
    sources = [ "pdf_viewer_private_browsertest.cc" ]
    deps = [
      ":pdf_viewer_private",
 -    "//chrome/browser/glic",
+-    "//chrome/browser/glic/public:provider_features",
 -    "//chrome/browser/glic/test_support",
-     "//chrome/test:test_support",
      "//content/test:test_support",
+     "//extensions:test_support",
    ]
 diff --git a/chrome/browser/extensions/api/pdf_viewer_private/pdf_viewer_private_api.cc b/chrome/browser/extensions/api/pdf_viewer_private/pdf_viewer_private_api.cc
 index 4bcd16190c..09bf8af1f0 100644
@@ -435,10 +462,10 @@ index 4bcd16190c..09bf8af1f0 100644
  
  }  // namespace extensions
 diff --git a/chrome/browser/glic/public/glic_enabling.cc b/chrome/browser/glic/public/glic_enabling.cc
-index 528dc3c745..ef4af442e5 100644
+index ca12594945..600b7ce72d 100644
 --- a/chrome/browser/glic/public/glic_enabling.cc
 +++ b/chrome/browser/glic/public/glic_enabling.cc
-@@ -634,18 +634,15 @@ GlicEnabling::ProfileEnablement ComputeProfileEnablement(
+@@ -636,18 +636,15 @@ GlicEnabling::ProfileEnablement ComputeProfileEnablement(
        g_browser_process->GetFeatures()->glic_global_enabling();
  
    result.feature_flag_enabled = base::FeatureList::IsEnabled(features::kGlic);
@@ -466,7 +493,7 @@ index 528dc3c745..ef4af442e5 100644
  
    // The global criteria are shared by all providers. There is no
    // `features::kGeic` check for Gemini Enterprise here: a profile is only
-@@ -1039,6 +1036,7 @@ bool GlicEnabling::IsLikelyDogfoodClient() {
+@@ -1057,6 +1054,7 @@ bool GlicEnabling::IsLikelyDogfoodClient() {
  
  // static
  bool GlicEnabling::IsProfileEligible(Profile* profile) {
@@ -474,7 +501,7 @@ index 528dc3c745..ef4af442e5 100644
    if (g_bypass_enablement_checks_for_testing) {
      return true;
    }
-@@ -1116,6 +1114,7 @@ void GlicEnabling::RecordProfileIneligibilityMetricsAtStartup(
+@@ -1134,6 +1132,7 @@ void GlicEnabling::RecordProfileIneligibilityMetricsAtStartup(
  
  // static
  bool GlicEnabling::IsEnabledForProfile(Profile* profile) {
@@ -483,7 +510,7 @@ index 528dc3c745..ef4af442e5 100644
  }
  
 diff --git a/chrome/browser/optimization_guide/optimization_guide_keyed_service.cc b/chrome/browser/optimization_guide/optimization_guide_keyed_service.cc
-index 7e3b77eefb..a4a5dacea8 100644
+index ab8c5cd504..f782e0d044 100644
 --- a/chrome/browser/optimization_guide/optimization_guide_keyed_service.cc
 +++ b/chrome/browser/optimization_guide/optimization_guide_keyed_service.cc
 @@ -153,18 +153,7 @@ class [[maybe_unused]] ModelExecutionDelegate
@@ -506,7 +533,7 @@ index 7e3b77eefb..a4a5dacea8 100644
    }
  
   private:
-@@ -480,6 +469,7 @@ OptimizationGuideKeyedService::StartStreamingSession(
+@@ -477,6 +466,7 @@ OptimizationGuideKeyedService::StartStreamingSession(
      optimization_guide::OptimizationGuideModelExecutionStreamingCallback
          callback) {
    CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
@@ -514,7 +541,7 @@ index 7e3b77eefb..a4a5dacea8 100644
    Profile* profile = Profile::FromBrowserContext(browser_context_);
    return optimization_guide::RemoteModelExecutionSession::Create(
        feature, options, std::move(callback),
-@@ -493,6 +483,10 @@ OptimizationGuideKeyedService::StartStreamingSession(
+@@ -490,6 +480,10 @@ OptimizationGuideKeyedService::StartStreamingSession(
            profile->GetWeakPtr()),
        IdentityManagerFactory::GetForProfile(profile),
        optimization_guide_logger_.get());
@@ -526,7 +553,7 @@ index 7e3b77eefb..a4a5dacea8 100644
  
  void OptimizationGuideKeyedService::PrewarmModelExecution(
 diff --git a/chrome/browser/pdf/BUILD.gn b/chrome/browser/pdf/BUILD.gn
-index 96d6164e6b..229d00c4a2 100644
+index 9ce4a2d6f5..b44b50b310 100644
 --- a/chrome/browser/pdf/BUILD.gn
 +++ b/chrome/browser/pdf/BUILD.gn
 @@ -34,7 +34,6 @@ source_set("pdf") {
@@ -538,10 +565,10 @@ index 96d6164e6b..229d00c4a2 100644
      "//chrome/browser/profiles:profile",
      "//chrome/browser/resources/pdf:resources",
 diff --git a/chrome/browser/profiles/BUILD.gn b/chrome/browser/profiles/BUILD.gn
-index 565164c930..06c5a8cc0e 100644
+index 947830f706..ed81b77bfa 100644
 --- a/chrome/browser/profiles/BUILD.gn
 +++ b/chrome/browser/profiles/BUILD.gn
-@@ -755,7 +755,7 @@ source_set("profiles_extra_parts_impl") {
+@@ -758,7 +758,7 @@ source_set("profiles_extra_parts_impl") {
      "//chrome/browser/accessibility",
      "//chrome/browser/account_settings",
      "//chrome/browser/affiliations",
@@ -551,10 +578,10 @@ index 565164c930..06c5a8cc0e 100644
      "//chrome/browser/autocomplete:aim_eligibility_service",
      "//chrome/browser/autofill",
 diff --git a/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc b/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc
-index cf3c267098..bf037c226a 100644
+index bb5a529b8c..444158ce72 100644
 --- a/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc
 +++ b/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc
-@@ -758,7 +758,7 @@ void ChromeBrowserMainExtraPartsProfiles::
+@@ -770,7 +770,7 @@ void ChromeBrowserMainExtraPartsProfiles::
    AffiliationServiceFactory::GetInstance();
    actor_login::ActorLoginPermissionCleaningServiceFactory::GetInstance();
    actor_login::ActorLoginPermissionServiceFactory::GetInstance();
@@ -564,7 +591,7 @@ index cf3c267098..bf037c226a 100644
    AimEligibilityServiceFactory::GetInstance();
  #if BUILDFLAG(IS_ANDROID)
 diff --git a/chrome/browser/sync/BUILD.gn b/chrome/browser/sync/BUILD.gn
-index 6f8be30599..dce4d6d479 100644
+index 3198567864..8bc456261d 100644
 --- a/chrome/browser/sync/BUILD.gn
 +++ b/chrome/browser/sync/BUILD.gn
 @@ -108,7 +108,7 @@ source_set("sync") {
@@ -576,7 +603,7 @@ index 6f8be30599..dce4d6d479 100644
      "//chrome/browser/subscription_eligibility",
      "//chrome/browser/supervised_user",
      "//chrome/browser/ui/navigator",
-@@ -159,7 +159,7 @@ source_set("sync") {
+@@ -160,7 +160,7 @@ source_set("sync") {
      "//components/saved_tab_groups/public",
      "//components/send_tab_to_self",
      "//components/sharing_message",
@@ -585,24 +612,20 @@ index 6f8be30599..dce4d6d479 100644
      "//components/spellcheck:buildflags",
      "//components/spellcheck/browser",
      "//components/strings:components_strings_grit",
-diff --git a/chrome/browser/sync/test/integration/BUILD.gn b/chrome/browser/sync/test/integration/BUILD.gn
-index 14d80ded33..b00583da95 100644
---- a/chrome/browser/sync/test/integration/BUILD.gn
-+++ b/chrome/browser/sync/test/integration/BUILD.gn
-@@ -274,7 +274,7 @@ source_set("sync_integration_tests_impl") {
-       "//chrome/browser/send_tab_to_self",
-       "//chrome/browser/send_tab_to_self:impl",
-       "//chrome/browser/sharing",
--      "//chrome/browser/skills",
-+      #"//chrome/browser/skills",
-       "//chrome/browser/themes",
-       "//chrome/browser/ui:browser_commands",
-       "//chrome/browser/ui:browser_tabstrip",
 diff --git a/chrome/browser/ui/BUILD.gn b/chrome/browser/ui/BUILD.gn
-index 8efc130eb6..bab01cadf0 100644
+index 3dacee3a72..700cdb0ca1 100644
 --- a/chrome/browser/ui/BUILD.gn
 +++ b/chrome/browser/ui/BUILD.gn
-@@ -1372,7 +1372,7 @@ if (!is_android) {
+@@ -296,7 +296,7 @@ if (!is_android) {
+       "//build:branding_buildflags",
+       "//chrome/app:command_ids",
+       "//chrome/app/vector_icons",
+-      "//chrome/browser/ai",
++      # "//chrome/browser/ai",  # Spatiand: no model execution (160 added this dep)
+       "//chrome/browser/browsing_data",
+       "//chrome/browser/contextual_cueing",
+       "//chrome/browser/contextual_tasks:ui",
+@@ -1321,7 +1321,7 @@ if (!is_android) {
        "//chrome/browser:browser_process",
        "//chrome/browser:buildflags",
        "//chrome/browser:defaults",
@@ -644,10 +667,10 @@ index 7f05e1760c..1b7dc182bf 100644
  
  }  // namespace
 diff --git a/chrome/browser/ui/webui/chrome_web_ui_configs.cc b/chrome/browser/ui/webui/chrome_web_ui_configs.cc
-index 47f3cbe557..b5b2db2f37 100644
+index 15d55ed46b..159b3bb54e 100644
 --- a/chrome/browser/ui/webui/chrome_web_ui_configs.cc
 +++ b/chrome/browser/ui/webui/chrome_web_ui_configs.cc
-@@ -321,8 +321,8 @@ void RegisterChromeWebUIConfigs() {
+@@ -316,8 +316,8 @@ void RegisterChromeWebUIConfigs() {
    map.AddWebUIConfig(std::make_unique<PasswordManagerInternalsUIConfig>());
    map.AddWebUIConfig(std::make_unique<PolicyUIConfig>());
    map.AddWebUIConfig(std::make_unique<PredictorsUIConfig>());
@@ -693,7 +716,7 @@ index ac21d4b03a..e5f7e4a5dd 100644
      "private_ai_internals_ui.cc",
      "private_ai_internals_ui.h",
 diff --git a/chrome/common/BUILD.gn b/chrome/common/BUILD.gn
-index a4a211e64d..5558d793c0 100644
+index 88ec422aa6..e004a0dc6a 100644
 --- a/chrome/common/BUILD.gn
 +++ b/chrome/common/BUILD.gn
 @@ -62,6 +62,7 @@ buildflag_header("buildflags") {
@@ -705,17 +728,17 @@ index a4a211e64d..5558d793c0 100644
      "ENABLE_PDF_SAVE_TO_DRIVE=$enable_pdf_save_to_drive",
      "ENABLE_SEPARATE_RENDERER_BINARY=$enable_separate_renderer_binary",
 diff --git a/chrome/common/chrome_features.cc b/chrome/common/chrome_features.cc
-index 341d86dcdb..cb90b8774a 100644
+index 4a52ebfda7..375b249521 100644
 --- a/chrome/common/chrome_features.cc
 +++ b/chrome/common/chrome_features.cc
-@@ -546,6 +546,7 @@ BASE_FEATURE(kGlic,
+@@ -540,6 +540,7 @@ BASE_FEATURE(kGlic,
               base::FEATURE_DISABLED_BY_DEFAULT
  #endif
  );
 +SET_CROMITE_FEATURE_DISABLED(kGlic);
  
- BASE_FEATURE(kGlicBackgroundActuation, base::FEATURE_DISABLED_BY_DEFAULT);
- 
+ BASE_FEATURE(kGlicBackgroundActuation,
+ #if BUILDFLAG(IS_ANDROID)
 diff --git a/chrome/common/features.gni b/chrome/common/features.gni
 index 586c16444c..055ebb5993 100644
 --- a/chrome/common/features.gni
@@ -730,10 +753,10 @@ index 586c16444c..055ebb5993 100644
    # will eventually be removed once migration is done. Adding this flag likely
    # means the code needs to be adapted for Android. Once adapted, the final code
 diff --git a/chrome/test/BUILD.gn b/chrome/test/BUILD.gn
-index 757f117787..33f0bc21b6 100644
+index 8151eda117..8212dc2019 100644
 --- a/chrome/test/BUILD.gn
 +++ b/chrome/test/BUILD.gn
-@@ -687,7 +687,7 @@ if (is_android) {
+@@ -703,7 +703,7 @@ if (is_android) {
        "//chrome/browser/enterprise/signals:android_browsertests",
        "//chrome/browser/feed",
        "//chrome/browser/flags:flags_android",
@@ -742,7 +765,7 @@ index 757f117787..33f0bc21b6 100644
        "//chrome/browser/glic/android:test_support_java",
        "//chrome/browser/history",
        "//chrome/browser/keyboard_accessory/android",
-@@ -1227,7 +1227,7 @@ if (!is_android) {
+@@ -1244,7 +1244,7 @@ if (!is_android) {
        "//chrome/browser/accessibility/phrase_segmentation:browser_tests",
        "//chrome/browser/actor:browser_tests",
        "//chrome/browser/actor/ui:browser_tests",
@@ -751,7 +774,7 @@ index 757f117787..33f0bc21b6 100644
        "//chrome/browser/autocomplete:browser_tests",
        "//chrome/browser/autofill:browser_tests",
        "//chrome/browser/back_forward_cache:browser_tests",
-@@ -1272,7 +1272,7 @@ if (!is_android) {
+@@ -1289,7 +1289,7 @@ if (!is_android) {
        "//chrome/browser/file_system_access:browser_tests",
        "//chrome/browser/first_run:browser_tests",
        "//chrome/browser/geolocation:browser_tests",
@@ -760,7 +783,7 @@ index 757f117787..33f0bc21b6 100644
        "//chrome/browser/headless:browser_tests",
        "//chrome/browser/heavy_ad_intervention:browser_tests",
        "//chrome/browser/hid:browser_tests",
-@@ -2686,7 +2686,7 @@ test("unit_tests") {
+@@ -2713,7 +2713,7 @@ test("unit_tests") {
    # CfT bypasses On Device model installation throttling breaking most of the
    # tests below. See https://crbug.com/514435730.
    if (!is_chrome_for_testing) {
@@ -769,7 +792,7 @@ index 757f117787..33f0bc21b6 100644
    }
  
    # Duplicate these tests here because PathService has more providers in
-@@ -3777,7 +3777,7 @@ if (!is_android && !is_chromeos_device) {
+@@ -3675,7 +3675,7 @@ if (!is_android && !is_chromeos_device) {
  
      deps = [
        "//chrome/browser/actor/ui:interactive_ui_tests",
@@ -799,10 +822,10 @@ index 65631d81a3..1db01fc0ab 100644
  
  #if BUILDFLAG(ENABLE_MEDIA_REMOTING_REDIRECTION)
 diff --git a/components/autofill/core/common/autofill_prefs.cc b/components/autofill/core/common/autofill_prefs.cc
-index 0c8adc465a..6ae3d0aa2e 100644
+index 7cf4b341d9..ed0541bfbe 100644
 --- a/components/autofill/core/common/autofill_prefs.cc
 +++ b/components/autofill/core/common/autofill_prefs.cc
-@@ -105,7 +105,7 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
+@@ -135,7 +135,7 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
        kAutofillAiPrivateInferenceNoticeAcknowledgedTimestamp, base::Time());
    registry->RegisterTimePref(kAutofillAiPrivateInferenceNoticeShownTimestamp,
                               base::Time());
@@ -810,15 +833,15 @@ index 0c8adc465a..6ae3d0aa2e 100644
 +  registry->RegisterBooleanPref(kAutofillEmailVerificationEnabled, false);
    registry->RegisterDictionaryPref(kAutofillEmailVerificationState);
    registry->RegisterBooleanPref(kAutofillCreditCardFidoAuthEnabled, false);
- #if BUILDFLAG(IS_ANDROID)
+   registry->RegisterBooleanPref(kAutofillOffersAndLoyaltyCardsMigrated, false);
 diff --git a/components/browser_sync/BUILD.gn b/components/browser_sync/BUILD.gn
-index 3ef9666512..8cc8419c2f 100644
+index f6f3828bf7..ca4d19305b 100644
 --- a/components/browser_sync/BUILD.gn
 +++ b/components/browser_sync/BUILD.gn
-@@ -48,7 +48,7 @@ static_library("browser_sync") {
+@@ -47,7 +47,7 @@ static_library("browser_sync") {
+     "//components/search_engines",
      "//components/send_tab_to_self",
      "//components/sharing_message",
-     "//components/skills:features",
 -    "//components/skills/public",
 +    #"//components/skills/public",
      "//components/supervised_user/core/common:buildflags",

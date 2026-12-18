@@ -1,8 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: chromium-sdk <project_26591639_bot@noreply.gitlab.com>
-Date: Fri, 14 Feb 2025 08:26:41 +0100
-Subject: [PATCH 277/310] eyeo Browser Ad filtering Solution: Extension API
- Module
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:59 +0700
+Subject: [PATCH] eyeo Browser Ad filtering Solution: Extension API Module
 
 Based on Chromium 133.0.6943.49
 
@@ -38,10 +37,10 @@ FILE:eyeo-133.0.6943.49-extension_api.patch
  create mode 100644 tools/typescript/definitions/eyeo_filtering_private.d.ts
 
 diff --git a/chrome/browser/extensions/BUILD.gn b/chrome/browser/extensions/BUILD.gn
-index 98d4104877..a8687ac294 100644
+index c3f280ffa4..63afcfddc0 100644
 --- a/chrome/browser/extensions/BUILD.gn
 +++ b/chrome/browser/extensions/BUILD.gn
-@@ -655,6 +655,16 @@ source_set("extensions") {
+@@ -657,6 +657,16 @@ source_set("extensions") {
      "//ui/native_window_tracker",
      "//ui/shell_dialogs",
    ]
@@ -59,7 +58,7 @@ index 98d4104877..a8687ac294 100644
      "//chrome/browser/extensions/api/messaging",
      "//chrome/browser/media/webrtc",
 diff --git a/chrome/browser/extensions/api/BUILD.gn b/chrome/browser/extensions/api/BUILD.gn
-index e69ce8e284..146b28d319 100644
+index a1ac19a3c9..1f90476644 100644
 --- a/chrome/browser/extensions/api/BUILD.gn
 +++ b/chrome/browser/extensions/api/BUILD.gn
 @@ -1,6 +1,9 @@
@@ -72,7 +71,7 @@ index e69ce8e284..146b28d319 100644
  
  import("//chrome/common/extensions/api/api_sources.gni")
  import("//chrome/common/features.gni")
-@@ -195,6 +198,7 @@ function_registration("api_registration") {
+@@ -196,6 +199,7 @@ function_registration("api_registration") {
      # include generated headers from these targets.
      # TODO(brettw) this should be made unnecessary if possible.
      "//chrome/common/extensions/api",
@@ -2428,7 +2427,7 @@ index 0000000000..4add7f11d9
 +
 +#endif  // CHROME_BROWSER_EXTENSIONS_API_EYEO_FILTERING_PRIVATE_EYEO_FILTERING_PRIVATE_API_H_
 diff --git a/chrome/common/extensions/api/_api_features.json b/chrome/common/extensions/api/_api_features.json
-index 61dc6790bb..3d7a979811 100644
+index de51bdc488..73af334a21 100644
 --- a/chrome/common/extensions/api/_api_features.json
 +++ b/chrome/common/extensions/api/_api_features.json
 @@ -1,6 +1,10 @@
@@ -2704,7 +2703,7 @@ index 0000000000..6cad537a20
 +
 +};
 diff --git a/chrome/common/extensions/api/api_sources.gni b/chrome/common/extensions/api/api_sources.gni
-index 60af02a129..4f21ee9801 100644
+index deb0594b58..34cd09de3a 100644
 --- a/chrome/common/extensions/api/api_sources.gni
 +++ b/chrome/common/extensions/api/api_sources.gni
 @@ -1,6 +1,9 @@
@@ -2717,7 +2716,7 @@ index 60af02a129..4f21ee9801 100644
  
  import("//chrome/common/features.gni")
  import("//components/guest_view/buildflags/buildflags.gni")
-@@ -42,6 +45,8 @@ schema_sources_ = [
+@@ -43,6 +46,8 @@ schema_sources_ = [
    "tab_groups.json",
    "tabs.json",
    "web_navigation.json",
@@ -2940,7 +2939,7 @@ index 0000000000..ed4c740b99
 +  };
 +};
 diff --git a/chrome/common/extensions/permissions/chrome_api_permissions.cc b/chrome/common/extensions/permissions/chrome_api_permissions.cc
-index cfe3f43a94..c8c83b8dad 100644
+index 3d2d44a77d..d5912330d5 100644
 --- a/chrome/common/extensions/permissions/chrome_api_permissions.cc
 +++ b/chrome/common/extensions/permissions/chrome_api_permissions.cc
 @@ -1,6 +1,10 @@
@@ -2973,7 +2972,7 @@ index cfe3f43a94..c8c83b8dad 100644
       APIPermissionInfo::kFlagDoesNotRequireManagedSessionFullLoginWarning},
      {APIPermissionID::kEnterpriseWebrtc, "enterprise.webrtc",
 diff --git a/extensions/browser/extension_event_histogram_value.h b/extensions/browser/extension_event_histogram_value.h
-index 103a7200e6..87e4e28b6f 100644
+index 3c4759b9f3..e3d1919a85 100644
 --- a/extensions/browser/extension_event_histogram_value.h
 +++ b/extensions/browser/extension_event_histogram_value.h
 @@ -1,6 +1,10 @@
@@ -3022,7 +3021,7 @@ index 6552fb8834..0476d08f4d 100644
    // Add new entries at the end of the enum and be sure to update the
    // "ExtensionPermission3" enum in
 diff --git a/tools/metrics/histograms/enums.xml b/tools/metrics/histograms/enums.xml
-index b527c8e034..e7313821e6 100644
+index db4634cd6c..816376cf55 100644
 --- a/tools/metrics/histograms/enums.xml
 +++ b/tools/metrics/histograms/enums.xml
 @@ -17,6 +17,9 @@ https://chromium.googlesource.com/chromium/src.git/+/HEAD/tools/metrics/histogra

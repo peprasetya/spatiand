@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Sun, 27 Feb 2022 23:58:22 +0100
-Subject: [PATCH 108/310] Disable minidump upload scheduling
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:31 +0700
+Subject: [PATCH] Disable minidump upload scheduling
 
 License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
 FILE:Disable-minidump-upload-scheduling.patch

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Sun, 7 May 2023 14:01:56 +0000
-Subject: [PATCH 171/310] Disable GSA by default
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:06 +0700
+Subject: [PATCH] Disable GSA by default
 
 License: GPL-2.0-or-later - https://spdx.org/licenses/GPL-2.0-or-later.html
 FILE:Disable-GSA-by-default.patch

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Sun, 27 Jun 2021 17:35:39 +0200
-Subject: [PATCH 096/310] Add flag to disable vibration
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:26 +0700
+Subject: [PATCH] Add flag to disable vibration
 
 License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
 FILE:Add-flag-to-disable-vibration.patch
@@ -20,10 +20,10 @@ FILE:Add-flag-to-disable-vibration.patch
  create mode 100644 cromite_flags/content/public/common/content_features_h/Add-flag-to-disable-vibration.inc
 
 diff --git a/content/child/runtime_features.cc b/content/child/runtime_features.cc
-index f569923702..aa814f8cb7 100644
+index b76dacbf6f..bf944d3073 100644
 --- a/content/child/runtime_features.cc
 +++ b/content/child/runtime_features.cc
-@@ -598,6 +598,11 @@ void SetRuntimeFeaturesDefaultsAndUpdateFromArgs(
+@@ -600,6 +600,11 @@ void SetRuntimeFeaturesDefaultsAndUpdateFromArgs(
      WebRuntimeFeatures::EnableExperimentalFeatures(true);
    }
  
@@ -67,10 +67,10 @@ index 0000000000..bda94d3022
 @@ -0,0 +1 @@
 +CONTENT_EXPORT BASE_DECLARE_FEATURE(kVibration);
 diff --git a/third_party/blink/public/platform/web_runtime_features.h b/third_party/blink/public/platform/web_runtime_features.h
-index dff4c401f6..d58aa0f7a3 100644
+index 75e5334e1d..e8cea910cd 100644
 --- a/third_party/blink/public/platform/web_runtime_features.h
 +++ b/third_party/blink/public/platform/web_runtime_features.h
-@@ -71,6 +71,7 @@ class BLINK_PLATFORM_EXPORT WebRuntimeFeatures : public WebRuntimeFeaturesBase {
+@@ -91,6 +91,7 @@ class BLINK_PLATFORM_EXPORT WebRuntimeFeatures : public WebRuntimeFeaturesBase {
    static void EnableOverlayScrollbars(bool);
    static void EnableFluentScrollbars(bool);
    static void EnableDesktopAndroidScrollbars(bool);
@@ -101,10 +101,10 @@ index 3ba3da135c..af74d1bb73 100644
  }
  
 diff --git a/third_party/blink/renderer/platform/exported/web_runtime_features.cc b/third_party/blink/renderer/platform/exported/web_runtime_features.cc
-index e37c545748..cd81403516 100644
+index 74f0af6a41..a677fc4028 100644
 --- a/third_party/blink/renderer/platform/exported/web_runtime_features.cc
 +++ b/third_party/blink/renderer/platform/exported/web_runtime_features.cc
-@@ -80,6 +80,10 @@ void WebRuntimeFeatures::EnableTestOnlyFeatures(bool enable) {
+@@ -95,6 +95,10 @@ void WebRuntimeFeatures::EnableTestOnlyFeatures(bool enable) {
    RuntimeEnabledFeatures::SetTestFeaturesEnabled(enable);
  }
  
@@ -116,10 +116,10 @@ index e37c545748..cd81403516 100644
    RuntimeEnabledFeatures::SetOriginTrialControlledFeaturesEnabled(enable);
  }
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 242dba420f..14c162fed4 100644
+index 3a49ce1dd1..dfb46a4e07 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -1437,6 +1437,11 @@
+@@ -1539,6 +1539,11 @@
      {
        name: "CompositingDecisionAtAnimationPhaseBoundaries"
      },

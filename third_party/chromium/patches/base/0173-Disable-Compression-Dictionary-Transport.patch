@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Sat, 3 Jun 2023 15:04:55 +0000
-Subject: [PATCH 173/310] Disable Compression Dictionary Transport
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:07 +0700
+Subject: [PATCH] Disable Compression Dictionary Transport
 
 License: GPL-2.0-or-later - https://spdx.org/licenses/GPL-2.0-or-later.html
 FILE:Disable-Compression-Dictionary-Transport.patch
@@ -12,10 +12,10 @@ FILE:Disable-Compression-Dictionary-Transport.patch
  create mode 100644 cromite_flags/services/network/public/cpp/features_cc/Disable-Compression-Dictionary-Transport.inc
 
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index b0f6b1b1e8..43154d0e0d 100644
+index 637daf023e..0cb6ca47ea 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -1672,8 +1672,7 @@ void ChromeContentBrowserClient::RegisterProfilePrefs(
+@@ -1797,8 +1797,7 @@ void ChromeContentBrowserClient::RegisterProfilePrefs(
    registry->RegisterBooleanPref(prefs::kSandboxExternalProtocolBlocked, true);
    registry->RegisterBooleanPref(prefs::kSSLErrorOverrideAllowed, true);
    registry->RegisterListPref(prefs::kSSLErrorOverrideAllowedForOrigins);

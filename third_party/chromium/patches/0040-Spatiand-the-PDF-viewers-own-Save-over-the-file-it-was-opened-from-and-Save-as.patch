@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Spatiand build <spatiand@localhost>
 Date: Fri, 4 Dec 2026 23:52:01 +0700
-Subject: [PATCH] Spatiand: the PDF viewer's own Save, over the file it
+Subject: [PATCH] 159: Spatiand: the PDF viewer's own Save, over the file it
  was opened from, and Save as...
 
 The owner, 2026-12-04, in SpatiLoupe on the Mac: "saving method right now is ugly, using the
@@ -83,7 +83,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 chrome/browser/resources/pdf/spatiand_save.ts
 
 diff --git a/chrome/browser/extensions/api/pdf_viewer_private/BUILD.gn b/chrome/browser/extensions/api/pdf_viewer_private/BUILD.gn
-index c78b68d21d..db050aabea 100644
+index a426ab80c5..37c60efe63 100644
 --- a/chrome/browser/extensions/api/pdf_viewer_private/BUILD.gn
 +++ b/chrome/browser/extensions/api/pdf_viewer_private/BUILD.gn
 @@ -14,6 +14,9 @@ source_set("pdf_viewer_private") {
@@ -328,7 +328,7 @@ index 0000000000..59b586beb9
 +
 +}  // namespace extensions
 diff --git a/chrome/browser/resources/pdf/BUILD.gn b/chrome/browser/resources/pdf/BUILD.gn
-index 98a4e5e904..ed8248bc8f 100644
+index 3ae461a3a2..eb2b98835b 100644
 --- a/chrome/browser/resources/pdf/BUILD.gn
 +++ b/chrome/browser/resources/pdf/BUILD.gn
 @@ -86,6 +86,14 @@ build_webui("build") {
@@ -346,7 +346,7 @@ index 98a4e5e904..ed8248bc8f 100644
    ]
  
    if (enable_pdf_ink2) {
-@@ -167,6 +175,10 @@ build_webui("build") {
+@@ -172,6 +180,10 @@ build_webui("build") {
      "elements/viewer_zoom_button.css",
      "elements/viewer_zoom_toolbar.css",
      "pdf_viewer_print.css",
@@ -761,7 +761,7 @@ index 0000000000..d1860f6da5
 +
 +customElements.define(SpatiandToastElement.is, SpatiandToastElement);
 diff --git a/chrome/browser/resources/pdf/elements/viewer_toolbar.html b/chrome/browser/resources/pdf/elements/viewer_toolbar.html
-index 51f1404752..e5ddd130a8 100644
+index e4ea4658f2..81a55e3523 100644
 --- a/chrome/browser/resources/pdf/elements/viewer_toolbar.html
 +++ b/chrome/browser/resources/pdf/elements/viewer_toolbar.html
 @@ -118,13 +118,8 @@ import {AnnotationMode} from '../constants.js';
@@ -781,7 +781,7 @@ index 51f1404752..e5ddd130a8 100644
          ?hidden="${!this.printingEnabled_}" title="$i18n{tooltipPrint}"
          aria-label="$i18n{tooltipPrint}" @click="${this.onPrintClick_}">
 diff --git a/chrome/browser/resources/pdf/elements/viewer_toolbar.ts b/chrome/browser/resources/pdf/elements/viewer_toolbar.ts
-index 0797c4b1a9..a829bc3aa1 100644
+index 57d8c69c5a..e9920c50ef 100644
 --- a/chrome/browser/resources/pdf/elements/viewer_toolbar.ts
 +++ b/chrome/browser/resources/pdf/elements/viewer_toolbar.ts
 @@ -9,6 +9,7 @@ import 'chrome://resources/cr_elements/cr_icon_button/cr_icon_button.js';
@@ -793,10 +793,10 @@ index 0797c4b1a9..a829bc3aa1 100644
  import './viewer_page_selector.js';
  // <if expr="enable_pdf_save_to_drive">
 diff --git a/chrome/browser/resources/pdf/pdf_viewer.html b/chrome/browser/resources/pdf/pdf_viewer.html
-index 9f90d57467..b2514c4f86 100644
+index 629d3de30a..23a4bbc35b 100644
 --- a/chrome/browser/resources/pdf/pdf_viewer.html
 +++ b/chrome/browser/resources/pdf/pdf_viewer.html
-@@ -110,6 +110,7 @@ import {AnnotationMode} from './constants.js';
+@@ -111,6 +111,7 @@ import {AnnotationMode} from './constants.js';
      <div class="spinner"></div>
      <span>$i18n{searchifyInProgress}</span>
    </cr-toast>
@@ -805,7 +805,7 @@ index 9f90d57467..b2514c4f86 100644
  
  ${this.showErrorDialog ? html`<viewer-error-dialog id="error-dialog">
 diff --git a/chrome/browser/resources/pdf/pdf_viewer.ts b/chrome/browser/resources/pdf/pdf_viewer.ts
-index 53861eac00..c87b53bbe4 100644
+index d05004f073..f4ca775a96 100644
 --- a/chrome/browser/resources/pdf/pdf_viewer.ts
 +++ b/chrome/browser/resources/pdf/pdf_viewer.ts
 @@ -25,6 +25,7 @@ import './elements/viewer_properties_dialog.js';
@@ -816,7 +816,7 @@ index 53861eac00..c87b53bbe4 100644
  
  import {PdfHelpBubbleProxyImpl} from 'chrome://resources/cr_components/help_bubble/pdf_help_bubble_proxy.js';
  import type {CrToastElement} from 'chrome://resources/cr_elements/cr_toast/cr_toast.js';
-@@ -86,6 +87,7 @@ import type {DocumentDimensionsMessageData} from './pdf_viewer_utils.js';
+@@ -87,6 +88,7 @@ import type {DocumentDimensionsMessageData} from './pdf_viewer_utils.js';
  import {getSaveToDriveManageStorageUrl, getSaveToDriveOpenInDriveUrl} from './pdf_viewer_utils.js';
  // </if> enable_pdf_save_to_drive
  import {hasCtrlModifier, hasCtrlModifierOnly, shouldIgnoreKeyEvents, verifyPdfHeader} from './pdf_viewer_utils.js';
@@ -824,7 +824,7 @@ index 53861eac00..c87b53bbe4 100644
  // <if expr="enable_pdf_ink2">
  import {getTextStyleForShortcut} from './pdf_viewer_utils.js';
  // </if>
-@@ -165,6 +167,37 @@ function hasCtrlModifierMaybeWithShift(e: KeyboardEvent): boolean {
+@@ -173,6 +175,37 @@ function hasCtrlAndAltModifiersOnly(e: KeyboardEvent): boolean {
  
  const LOCAL_STORAGE_SIDENAV_COLLAPSED_KEY: string = 'sidenavCollapsed';
  
@@ -862,7 +862,7 @@ index 53861eac00..c87b53bbe4 100644
  export const LOCAL_STORAGE_TWO_UP_VIEW_ENABLED_KEY: string = 'twoUpViewEnabled';
  
  /**
-@@ -420,6 +453,9 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+@@ -456,6 +489,9 @@ export class PdfViewerElement extends PdfViewerBaseElement {
    protected accessor viewportZoom_: number = 1;
    protected accessor zoomBounds_: ZoomBounds = {min: 0, max: 0};
    private hasSearchifyText_: boolean = false;
@@ -872,9 +872,9 @@ index 53861eac00..c87b53bbe4 100644
  
    constructor() {
      PdfHelpBubbleProxyImpl.createConnectedInstance();
-@@ -543,6 +579,19 @@ export class PdfViewerElement extends PdfViewerBaseElement {
- 
+@@ -576,6 +612,19 @@ export class PdfViewerElement extends PdfViewerBaseElement {
      this.embedded_ = this.browserApi!.getStreamInfo().embedded;
+     this.originalOrigin_ = parseAllowedOrigin(this.originalUrl);
  
 +    // Spatiand: the viewer's own Save (spatiand_save.ts).
 +    const spatiandSave = SpatiandSaveState.getInstance();
@@ -889,21 +889,21 @@ index 53861eac00..c87b53bbe4 100644
 +            this.shouldShowBeforeUnloadDialog_()));
 +    // </if>
 +
-     if (this.pdfOopifEnabled && !this.embedded_) {
+     if (!this.embedded_) {
        // Give the full page PDF viewer focus so it can handle keyboard events
        // immediately.
-@@ -942,6 +991,10 @@ export class PdfViewerElement extends PdfViewerBaseElement {
-       this.loadProgress_ = progress;
+@@ -995,6 +1044,10 @@ export class PdfViewerElement extends PdfViewerBaseElement {
      }
      super.updateProgress(progress);
+   }
 +    // Spatiand: the document can be saved once it is in.
 +    if (progress === 100 || progress === -1) {
 +      SpatiandSaveState.getInstance().documentLoaded(progress === 100);
 +    }
  
-     // Text fragment directives should be handled after the document is set to
-     // finished loading.
-@@ -1220,6 +1273,9 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+   override handleUrlParams(params: OpenPdfParams) {
+     super.handleUrlParams(params);
+@@ -1317,6 +1370,9 @@ export class PdfViewerElement extends PdfViewerBaseElement {
        case 'setIsEditing':
          // Editing mode can only be entered once, and cannot be exited.
          this.hasEdits_ = true;
@@ -913,15 +913,15 @@ index 53861eac00..c87b53bbe4 100644
          return;
        case 'setHasSearchifyText':
          this.hasSearchifyText_ = true;
-@@ -1363,6 +1419,7 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+@@ -1459,6 +1515,7 @@ export class PdfViewerElement extends PdfViewerBaseElement {
    /** Handles a new ink stroke in annotation mode. */
    private handleFinishInkStroke_(modified: boolean) {
      if (modified) {
 +      SpatiandSaveState.getInstance().noteInkStroke();
        this.hasCommittedInk2Edits_ = true;
        this.hasUnsavedEdits_ = true;
-       this.setShowBeforeUnloadDialog_(true);
-@@ -1482,6 +1539,13 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+       this.showBeforeUnloadDialog_ = true;
+@@ -1578,6 +1635,13 @@ export class PdfViewerElement extends PdfViewerBaseElement {
        return;
      }
  
@@ -935,16 +935,16 @@ index 53861eac00..c87b53bbe4 100644
      let shouldSaveWithAnnotation = false;
      // <if expr="enable_pdf_ink2">
      if (this.pdfInk2Enabled_) {
-@@ -1702,6 +1766,8 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+@@ -1796,6 +1860,8 @@ export class PdfViewerElement extends PdfViewerBaseElement {
        e: CustomEvent<UndoRedoStateChangedDetail>) {
      this.hasCommittedInk2Edits_ = e.detail.canUndo;
      this.hasUnsavedEdits_ = e.detail.hasUnsavedEdits;
 +    SpatiandSaveState.getInstance().noteInkState(
 +        e.detail.hasUnsavedEdits, !this.spatiandMarkingSaved_);
-     this.setShowBeforeUnloadDialog_(this.shouldShowBeforeUnloadDialog_());
+     this.showBeforeUnloadDialog_ = this.shouldShowBeforeUnloadDialog_();
    }
    // </if>
-@@ -2005,6 +2071,9 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+@@ -2087,6 +2153,9 @@ export class PdfViewerElement extends PdfViewerBaseElement {
     */
    private shouldShowBeforeUnloadDialog_(): boolean {
      let showBeforeUnloadDialog = this.hasUnsavedEdits_;
@@ -954,7 +954,7 @@ index 53861eac00..c87b53bbe4 100644
      // <if expr="enable_pdf_save_to_drive">
      // If Save to Drive is uploading, block closing the window.
      showBeforeUnloadDialog =
-@@ -2133,6 +2202,8 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+@@ -2215,6 +2284,8 @@ export class PdfViewerElement extends PdfViewerBaseElement {
  
    protected onTextBoxStateChanged_(e: CustomEvent<TextBoxState>) {
      this.textboxState_ = e.detail;
@@ -963,7 +963,7 @@ index 53861eac00..c87b53bbe4 100644
      if (e.detail === TextBoxState.INACTIVE) {
        this.focusPlugin_();
      } else if (e.detail === TextBoxState.EDITED) {
-@@ -2178,6 +2249,220 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+@@ -2243,6 +2314,220 @@ export class PdfViewerElement extends PdfViewerBaseElement {
      }
    }
    // </if>
@@ -1069,7 +1069,7 @@ index 53861eac00..c87b53bbe4 100644
 +      return;
 +    }
 +    this.title_ = name;
-+    if (this.pdfOopifEnabled && !this.embedded_) {
++    if (!this.embedded_) {
 +      PdfViewerPrivateProxyImpl.getInstance().setPdfDocumentTitle(name);
 +    } else {
 +      document.title = name;
@@ -1418,10 +1418,10 @@ index 863815ce07..2871901504 100644
  
    interface Events {
 diff --git a/content/browser/file_system_access/file_system_access_manager_impl.cc b/content/browser/file_system_access/file_system_access_manager_impl.cc
-index e499bc7cc3..c0595a6d9e 100644
+index dcd58c7ba5..f2c8fce50b 100644
 --- a/content/browser/file_system_access/file_system_access_manager_impl.cc
 +++ b/content/browser/file_system_access/file_system_access_manager_impl.cc
-@@ -935,7 +935,14 @@ void FileSystemAccessManagerImpl::SetDefaultPathAndShowPicker(
+@@ -940,7 +940,14 @@ void FileSystemAccessManagerImpl::SetDefaultPathAndShowPicker(
      }
    }
  
@@ -1438,10 +1438,10 @@ index e499bc7cc3..c0595a6d9e 100644
                               : std::u16string();
    FileSystemChooser::Options file_system_chooser_options(
 diff --git a/pdf/pdf_view_web_plugin.cc b/pdf/pdf_view_web_plugin.cc
-index 81f6d1ef44..b1d8730189 100644
+index 9a7c7adf0b..6c6955cc5b 100644
 --- a/pdf/pdf_view_web_plugin.cc
 +++ b/pdf/pdf_view_web_plugin.cc
-@@ -524,10 +524,11 @@ PdfViewWebPlugin::PdfViewWebPlugin(
+@@ -525,10 +525,11 @@ PdfViewWebPlugin::PdfViewWebPlugin(
        max_save_buffer_size_(kMaxSaveBufferSize) {
    DCHECK(pdf_host_);
    pdf_host_->SetListener(listener_receiver_.BindNewPipeAndPassRemote());
@@ -1458,10 +1458,10 @@ index 81f6d1ef44..b1d8730189 100644
  
  PdfViewWebPlugin::~PdfViewWebPlugin() = default;
 diff --git a/pdf/pdfium/pdfium_engine.cc b/pdf/pdfium/pdfium_engine.cc
-index ca4fd196ef..3eb2417c1d 100644
+index 4ead2c56ba..14898ee773 100644
 --- a/pdf/pdfium/pdfium_engine.cc
 +++ b/pdf/pdfium/pdfium_engine.cc
-@@ -4878,10 +4878,9 @@ void PDFiumEngine::SetSelecting(bool selecting) {
+@@ -4955,10 +4955,9 @@ void PDFiumEngine::SetSelecting(bool selecting) {
  }
  
  void PDFiumEngine::EnteredEditMode() {
@@ -1476,10 +1476,10 @@ index ca4fd196ef..3eb2417c1d 100644
    client_->EnteredEditMode();
  }
 diff --git a/tools/typescript/definitions/pdf_viewer_private.d.ts b/tools/typescript/definitions/pdf_viewer_private.d.ts
-index c8dc307de7..8359f13cb1 100644
+index d002c19239..5acad6e190 100644
 --- a/tools/typescript/definitions/pdf_viewer_private.d.ts
 +++ b/tools/typescript/definitions/pdf_viewer_private.d.ts
-@@ -114,6 +114,8 @@ declare global {
+@@ -108,6 +108,8 @@ declare global {
        export function setPdfPluginAttributes(attributes: PdfPluginAttributes):
            void;
        export function glicSummarize(): void;

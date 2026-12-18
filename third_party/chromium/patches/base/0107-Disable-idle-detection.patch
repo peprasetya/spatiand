@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Sat, 19 Feb 2022 12:01:33 +0100
-Subject: [PATCH 107/310] Disable idle detection
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:30 +0700
+Subject: [PATCH] Disable idle detection
 
 License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
 FILE:Disable-idle-detection.patch
@@ -33,7 +33,7 @@ index 0000000000..65ea5dcefb
 @@ -0,0 +1 @@
 +CONTENT_EXPORT BASE_DECLARE_FEATURE(kIdleDetection);
 diff --git a/services/network/public/cpp/permissions_policy/permissions_policy_features.json5 b/services/network/public/cpp/permissions_policy/permissions_policy_features.json5
-index eb14685659..c225a7aa40 100644
+index 5f0831a9c3..f0fc7b7ef5 100644
 --- a/services/network/public/cpp/permissions_policy/permissions_policy_features.json5
 +++ b/services/network/public/cpp/permissions_policy/permissions_policy_features.json5
 @@ -376,6 +376,7 @@
@@ -59,10 +59,10 @@ index 969a8d267f..16ef1557c5 100644
    [CallWith=ScriptState] constructor();
    readonly attribute UserIdleState? userState;
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 4d6060e73b..0b16e17348 100644
+index a5fc7a8ecc..a3c382d9b6 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -251,6 +251,11 @@
+@@ -268,6 +268,11 @@
        name: "AcceleratedSmallCanvases",
        status: "stable",
      },

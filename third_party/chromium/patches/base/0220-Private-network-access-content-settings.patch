@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Wed, 17 Apr 2024 18:45:54 +0000
-Subject: [PATCH 220/310] Private network access content settings
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:35 +0700
+Subject: [PATCH] Private network access content settings
 
 Block access to the local network by default in android while allowing
 user choice in desktop platforms.
@@ -23,10 +23,10 @@ FILE:Private-network-access-content-settings.patch
  create mode 100644 cromite_flags/services/network/public/cpp/features_cc/Private-network-access-content-settings.inc
 
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index 320dd18dbd..d76a047512 100644
+index e6cb8ad6d0..4893ca7645 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -4240,6 +4240,31 @@ bool ShouldPromptOnMultipleMatchingCertificates(const Profile* profile) {
+@@ -4325,6 +4325,31 @@ bool ShouldPromptOnMultipleMatchingCertificates(const Profile* profile) {
    return false;
  }
  
@@ -58,7 +58,7 @@ index 320dd18dbd..d76a047512 100644
  }  // namespace
  
  base::OnceClosure ChromeContentBrowserClient::SelectClientCertificate(
-@@ -8524,12 +8549,17 @@ content::ContentBrowserClient::LocalNetworkAccessRequestPolicyOverride
+@@ -8680,12 +8705,17 @@ content::ContentBrowserClient::LocalNetworkAccessRequestPolicyOverride
  ChromeContentBrowserClient::ShouldOverrideLocalNetworkAccessRequestPolicy(
      content::BrowserContext* browser_context,
      const url::Origin& origin) {
@@ -181,10 +181,10 @@ index 0000000000..1eb8b66b49
 +SET_CROMITE_FEATURE_ENABLED(kLocalNetworkAccessChecks);
 +SET_CROMITE_FEATURE_ENABLED(kLocalNetworkAccessChecksWebRTC);
 diff --git a/services/network/public/cpp/features.cc b/services/network/public/cpp/features.cc
-index 3031712942..5c0a82b0ba 100644
+index 127bc85370..a87c08e709 100644
 --- a/services/network/public/cpp/features.cc
 +++ b/services/network/public/cpp/features.cc
-@@ -214,7 +214,7 @@ BASE_FEATURE_PARAM(bool,
+@@ -184,7 +184,7 @@ BASE_FEATURE_PARAM(bool,
                     kLocalNetworkAccessChecksWarn,
                     &kLocalNetworkAccessChecks,
                     /*name=*/"LocalNetworkAccessChecksWarn",

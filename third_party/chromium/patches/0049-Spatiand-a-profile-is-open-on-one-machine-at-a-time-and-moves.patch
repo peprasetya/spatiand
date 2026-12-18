@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Spatiand build <spatiand@localhost>
 Date: Sat, 5 Dec 2026 20:53:45 +0700
-Subject: [PATCH] Spatiand: a profile is open on one machine at a time,
+Subject: [PATCH] 159: Spatiand: a profile is open on one machine at a time,
  and moves
 
 The owner, 2026-12-05: "If one open a profile, and other device have
@@ -60,10 +60,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 chrome/browser/spatiand/profile_hold.h
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 3f04d8f207..fcbc658c04 100644
+index 6bd02317c3..f2f4597e44 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1943,6 +1943,8 @@ source_set("core") {
+@@ -1964,6 +1964,8 @@ source_set("core") {
        "spatiand/ocr.cc",
        "spatiand/ocr.h",
        "spatiand/profile_lock_dialog.cc",

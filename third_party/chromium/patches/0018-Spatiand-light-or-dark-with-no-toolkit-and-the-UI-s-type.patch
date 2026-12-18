@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Spatiand build <claude@prasetya.id>
-Date: Mon, 9 Nov 2026 12:15:00 +0700
-Subject: [PATCH 298/310] Spatiand: light or dark with no toolkit, and the UI's
- type at a toolkit's size
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:52:08 +0700
+Subject: [PATCH] Spatiand: light or dark with no toolkit, and the UI's type at
+ a toolkit's size
 
 Patch 0014 hands Spatiand's look to the toolkits' settings providers, and a build with no
 toolkit -- Chromium's Linux browser built for Android's libc, SpatiMesh on the Beam Pro -- has
@@ -18,7 +18,7 @@ the Deck, where Chromium's own default is 12.
  3 files changed, 48 insertions(+), 2 deletions(-)
 
 diff --git a/ui/linux/fallback_linux_ui.cc b/ui/linux/fallback_linux_ui.cc
-index e9f8975c82..d88a4b7b46 100644
+index 07bd0624ed..e7eddae1cd 100644
 --- a/ui/linux/fallback_linux_ui.cc
 +++ b/ui/linux/fallback_linux_ui.cc
 @@ -53,7 +53,10 @@ bool FallbackLinuxUi::Initialize() {
@@ -34,7 +34,7 @@ index e9f8975c82..d88a4b7b46 100644
    query.weight = gfx::Font::Weight::NORMAL;
    query.device_scale_factor = display_config().primary_scale;
 diff --git a/ui/linux/portal_settings_linux.cc b/ui/linux/portal_settings_linux.cc
-index 9d35aff4e9..51f9e2f4b6 100644
+index 962c5d63e6..54f8d482c3 100644
 --- a/ui/linux/portal_settings_linux.cc
 +++ b/ui/linux/portal_settings_linux.cc
 @@ -35,6 +35,7 @@
@@ -83,7 +83,7 @@ index 9d35aff4e9..51f9e2f4b6 100644
  PortalSettingsLinux::PortalSettingsLinux()
      : PortalSettingsLinux(dbus_thread_linux::GetSharedSessionBus(),
                            &ui::GetLinuxUiThemes()) {}
-@@ -99,7 +131,11 @@ PortalSettingsLinux::PortalSettingsLinux(
+@@ -98,7 +130,11 @@ PortalSettingsLinux::PortalSettingsLinux(
            kFreedesktopSettingsService,
            dbus::ObjectPath(kFreedesktopSettingsObjectPath))) {
    // Not the portal: Spatiand's own setting, which outranks the desktop's, and is read as often as
@@ -96,7 +96,7 @@ index 9d35aff4e9..51f9e2f4b6 100644
    CheckSpatiandLook();
    spatiand_look_timer_.Start(FROM_HERE, base::Seconds(1), this,
                               &PortalSettingsLinux::CheckSpatiandLook);
-@@ -121,6 +157,9 @@ void PortalSettingsLinux::CheckSpatiandLook() {
+@@ -120,6 +156,9 @@ void PortalSettingsLinux::CheckSpatiandLook() {
  void PortalSettingsLinux::OnSpatiandLook(bool dark) {
    if (spatiand_dark_ != dark) {
      spatiand_dark_ = dark;
@@ -107,7 +107,7 @@ index 9d35aff4e9..51f9e2f4b6 100644
                          : NativeTheme::PreferredColorScheme::kLight);
    }
 diff --git a/ui/linux/portal_settings_linux.h b/ui/linux/portal_settings_linux.h
-index 104ab94812..8e827b90f8 100644
+index cc1176d41e..fcf1835a3c 100644
 --- a/ui/linux/portal_settings_linux.h
 +++ b/ui/linux/portal_settings_linux.h
 @@ -5,6 +5,7 @@
@@ -118,7 +118,7 @@ index 104ab94812..8e827b90f8 100644
  #include <optional>
  #include <string>
  #include <vector>
-@@ -97,6 +98,9 @@ class PortalSettingsLinux {
+@@ -96,6 +97,9 @@ class PortalSettingsLinux {
    void OnSpatiandLook(bool dark);
    std::optional<bool> spatiand_dark_;
    base::RepeatingTimer spatiand_look_timer_;
@@ -126,5 +126,5 @@ index 104ab94812..8e827b90f8 100644
 +  class SpatiandLook;
 +  std::unique_ptr<SpatiandLook> spatiand_look_;
  
-   raw_ptr<const std::vector<raw_ptr<LinuxUiTheme, VectorExperimental>>>
-       linux_ui_themes_;
+   raw_ptr<const std::vector<raw_ptr<LinuxUiTheme>>> linux_ui_themes_;
+ 

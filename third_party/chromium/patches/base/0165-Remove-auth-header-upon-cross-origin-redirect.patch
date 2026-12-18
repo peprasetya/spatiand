@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Wed, 19 Apr 2023 06:53:19 +0000
-Subject: [PATCH 165/310] Remove auth header upon cross origin redirect
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:03 +0700
+Subject: [PATCH] Remove auth header upon cross origin redirect
 
 License: GPL-2.0-or-later - https://spdx.org/licenses/GPL-2.0-or-later.html
 FILE:Remove-auth-header-upon-cross-origin-redirect.patch
@@ -11,7 +11,7 @@ FILE:Remove-auth-header-upon-cross-origin-redirect.patch
  2 files changed, 7 insertions(+)
 
 diff --git a/third_party/blink/renderer/platform/loader/fetch/resource_loader.cc b/third_party/blink/renderer/platform/loader/fetch/resource_loader.cc
-index 239c797930..0e15fc412d 100644
+index 0f947466f8..66da0b3c0f 100644
 --- a/third_party/blink/renderer/platform/loader/fetch/resource_loader.cc
 +++ b/third_party/blink/renderer/platform/loader/fetch/resource_loader.cc
 @@ -557,6 +557,9 @@ bool ResourceLoader::WillFollowRedirect(
@@ -25,10 +25,10 @@ index 239c797930..0e15fc412d 100644
  
    // TODO(https://crbug.com/471397, https://crbug.com/1406737): Reconsider
 diff --git a/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context.cc b/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context.cc
-index a4fb749f57..988cbbb5ea 100644
+index 016e223ae5..22687965b2 100644
 --- a/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context.cc
 +++ b/third_party/blink/renderer/platform/loader/fetch/url_loader/sync_load_context.cc
-@@ -211,6 +211,10 @@ void SyncLoadContext::FollowRedirect(std::vector<std::string> removed_headers,
+@@ -228,6 +228,10 @@ void SyncLoadContext::FollowRedirect(std::vector<std::string> removed_headers,
      return;
    }
  
@@ -37,5 +37,5 @@ index a4fb749f57..988cbbb5ea 100644
 +  }
 +
    response_->redirect_info.reset();
-   *context_for_redirect_ = nullptr;
    std::move(follow_redirect_callback_)
+       .Run(std::move(removed_headers), std::move(modified_headers));

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Wed, 15 Apr 2026 14:23:46 +0000
-Subject: [PATCH 211/310] Enables keyword-based site search on Android devices
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:31 +0700
+Subject: [PATCH] Enables keyword-based site search on Android devices
 
 Enables keyword-based site search functionality on Android devices
 
@@ -12,10 +12,10 @@ FILE:Enables-keyword-based-site-search-on-Android-devices.patch
  1 file changed, 1 insertion(+)
 
 diff --git a/components/omnibox/common/omnibox_features.cc b/components/omnibox/common/omnibox_features.cc
-index 4fb515673d..7c223c6d77 100644
+index 3e8234d5e9..ead0ca14ba 100644
 --- a/components/omnibox/common/omnibox_features.cc
 +++ b/components/omnibox/common/omnibox_features.cc
-@@ -461,6 +461,7 @@ BASE_FEATURE(kAndroidTabSearchCloseTabButton, DISABLED);
+@@ -450,6 +450,7 @@ BASE_FEATURE(kAndroidTabSearchCloseTabButton, DISABLED);
  
  // Enables keyword-based site search functionality on Android devices.
  BASE_FEATURE(kOmniboxSiteSearch, DISABLED);

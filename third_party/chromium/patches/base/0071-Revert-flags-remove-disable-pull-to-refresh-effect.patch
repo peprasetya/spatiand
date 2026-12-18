@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Mon, 2 Dec 2019 21:15:32 +0100
-Subject: [PATCH 071/310] Revert "flags: remove disable-pull-to-refresh-effect"
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:16 +0700
+Subject: [PATCH] Revert "flags: remove disable-pull-to-refresh-effect"
 
 This reverts commit 4e598f38a0e6dd3dbede009c6a99b2a520a94e1f.
 
@@ -18,10 +18,10 @@ FILE:Revert-flags-remove-disable-pull-to-refresh-effect.patch
  create mode 100644 cromite_flags/chrome/browser/about_flags_cc/Revert-flags-remove-disable-pull-to-refresh-effect.inc
 
 diff --git a/chrome/browser/flag-metadata.json b/chrome/browser/flag-metadata.json
-index 2b2c39f3fd..d37b80de56 100644
+index 7df6a66980..074cec3b9b 100644
 --- a/chrome/browser/flag-metadata.json
 +++ b/chrome/browser/flag-metadata.json
-@@ -3261,6 +3261,10 @@
+@@ -3205,6 +3205,10 @@
        "alexmos@google.com", "creis@google.com", "lbrady@google.com" ],
      "expiry_milestone": 170
    },

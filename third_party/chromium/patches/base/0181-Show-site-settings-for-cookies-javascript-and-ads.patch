@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Sat, 28 Dec 2019 10:23:04 +0100
-Subject: [PATCH 181/310] Show site settings for cookies, javascript and ads
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:11 +0700
+Subject: [PATCH] Show site settings for cookies, javascript and ads
 
 Avoid displaying info about intrusive ads
 

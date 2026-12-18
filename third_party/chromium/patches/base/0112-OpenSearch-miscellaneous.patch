@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Sun, 6 Mar 2022 18:55:58 +0100
-Subject: [PATCH 112/310] OpenSearch: miscellaneous
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:34 +0700
+Subject: [PATCH] OpenSearch: miscellaneous
 
 Fix upstream bug with recently added engines prematurely discarded
 because they have no last-visit timestamp
@@ -154,18 +154,18 @@ index 5c15dfcd69..8a37ee52f9 100644
      return;
    }
 diff --git a/chrome/renderer/chrome_render_frame_observer.cc b/chrome/renderer/chrome_render_frame_observer.cc
-index 0cd3d2a1fb..272e0f823f 100644
+index 286e699c07..6060f29c66 100644
 --- a/chrome/renderer/chrome_render_frame_observer.cc
 +++ b/chrome/renderer/chrome_render_frame_observer.cc
-@@ -16,6 +16,7 @@
- #include "base/base_switches.h"
+@@ -17,6 +17,7 @@
  #include "base/command_line.h"
+ #include "base/containers/fixed_flat_map.h"
  #include "base/functional/bind.h"
 +#include "base/logging.h"
  #include "base/no_destructor.h"
  #include "base/strings/string_number_conversions.h"
  #include "base/strings/string_util.h"
-@@ -327,6 +328,7 @@ void ChromeRenderFrameObserver::DidFinishLoad() {
+@@ -329,6 +330,7 @@ void ChromeRenderFrameObserver::DidFinishLoad() {
  
    GURL osdd_url = frame->GetDocument().OpenSearchDescriptionURL();
    if (!osdd_url.is_empty()) {
@@ -299,7 +299,7 @@ index 31238edfe8..9811628b1a 100644
                         return nullptr;
                       });
 diff --git a/components/search_engines/template_url_service.h b/components/search_engines/template_url_service.h
-index 308b85d4f0..a416384c9b 100644
+index c4556ce702..cb9ad5ad8d 100644
 --- a/components/search_engines/template_url_service.h
 +++ b/components/search_engines/template_url_service.h
 @@ -396,7 +396,10 @@ class TemplateURLService final : public WebDataServiceConsumer,
@@ -314,7 +314,7 @@ index 308b85d4f0..a416384c9b 100644
    // regardless of |url| if the default search provider is managed by policy or
    // controlled by an extension.
    bool CanMakeDefault(const TemplateURL* url) const;
-@@ -819,9 +822,6 @@ class TemplateURLService final : public WebDataServiceConsumer,
+@@ -822,9 +825,6 @@ class TemplateURLService final : public WebDataServiceConsumer,
    // SetKeywordSearchTermsForURL is invoked.
    void UpdateKeywordSearchTermsForURL(const URLVisitedDetails& details);
  

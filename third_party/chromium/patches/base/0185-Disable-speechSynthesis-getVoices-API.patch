@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Thu, 20 Apr 2023 15:03:13 +0000
-Subject: [PATCH 185/310] Disable speechSynthesis getVoices API
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:14 +0700
+Subject: [PATCH] Disable speechSynthesis getVoices API
 
 Adds flag disable-speechsynthesis-voice-list to disable
 SpeechSynthesis.getVoices() call.
@@ -30,10 +30,10 @@ FILE:Disable-speechSynthesis-getVoices-API.patch
  create mode 100644 cromite_flags/third_party/blink/common/features_h/Disable-speechSynthesis-getVoices-API.inc
 
 diff --git a/chrome/renderer/chrome_content_renderer_client.cc b/chrome/renderer/chrome_content_renderer_client.cc
-index 3bde8e6bec..0c6bdbd832 100644
+index a2067513e5..b56d076bdd 100644
 --- a/chrome/renderer/chrome_content_renderer_client.cc
 +++ b/chrome/renderer/chrome_content_renderer_client.cc
-@@ -1521,7 +1521,7 @@ ChromeContentRendererClient::CreateWorkerContentSettingsClient(
+@@ -1554,7 +1554,7 @@ ChromeContentRendererClient::CreateWorkerContentSettingsClient(
  std::unique_ptr<media::SpeechRecognitionClient>
  ChromeContentRendererClient::CreateSpeechRecognitionClient(
      content::RenderFrame* render_frame) {

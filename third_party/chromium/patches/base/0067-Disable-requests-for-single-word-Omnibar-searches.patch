@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Sun, 27 Oct 2019 10:21:19 +0100
-Subject: [PATCH 067/310] Disable requests for single-word Omnibar searches
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:14 +0700
+Subject: [PATCH] Disable requests for single-word Omnibar searches
 
 Patch from https://github.com/Eloston/ungoogled-chromium/issues/814#issuecomment-526873727
 

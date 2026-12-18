@@ -1,8 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Wed, 29 Oct 2025 13:01:41 +0000
-Subject: [PATCH 255/310] Disable Sticky User Activation Across Same Origin
- Navigation
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:51 +0700
+Subject: [PATCH] Disable Sticky User Activation Across Same Origin Navigation
 
 Do not retains the user activation status after navigating
 from one page to another page of the same origin.
@@ -15,10 +14,10 @@ FILE:Disable-Sticky-User-Activation-Across-Same-Origin-Navigation.patch
  1 file changed, 2 insertions(+), 2 deletions(-)
 
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index a67708aa8b..4ae50059b3 100644
+index a0e6b4d0ff..e132990eb0 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -6618,8 +6618,8 @@
+@@ -7039,8 +7039,8 @@
      {
        // Preserves the sticky user activation state after a page navigates to
        // another same-origin page. https://crbug.com/433729626

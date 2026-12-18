@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Mon, 11 Apr 2022 23:29:29 +0200
-Subject: [PATCH 053/310] autofill: miscellaneous
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:07 +0700
+Subject: [PATCH] autofill: miscellaneous
 
 Make sure that autofill is disabled by default (Jan Engelhardt <jengelh@inai.de>)
 Disable autofill download manager (Jan Engelhardt <jengelh@inai.de>)
@@ -28,10 +28,10 @@ FILE:autofill-miscellaneous.patch
  12 files changed, 9 insertions(+), 108 deletions(-)
 
 diff --git a/chrome/browser/password_manager/chrome_password_manager_client.cc b/chrome/browser/password_manager/chrome_password_manager_client.cc
-index 22ae6c2dab..5bfb17c6fe 100644
+index 59e45f1f1c..fb155afd7d 100644
 --- a/chrome/browser/password_manager/chrome_password_manager_client.cc
 +++ b/chrome/browser/password_manager/chrome_password_manager_client.cc
-@@ -1167,10 +1167,6 @@ ChromePasswordManagerClient::GetHttpAuthManager() {
+@@ -1232,10 +1232,6 @@ ChromePasswordManagerClient::GetHttpAuthManager() {
  
  autofill::AutofillCrowdsourcingManager*
  ChromePasswordManagerClient::GetAutofillCrowdsourcingManager() {
@@ -43,10 +43,10 @@ index 22ae6c2dab..5bfb17c6fe 100644
  }
  
 diff --git a/chrome/browser/ui/autofill/chrome_autofill_client.cc b/chrome/browser/ui/autofill/chrome_autofill_client.cc
-index 9afc7ce950..f1f7d8c0e3 100644
+index 94e1bfb832..6d62acf9db 100644
 --- a/chrome/browser/ui/autofill/chrome_autofill_client.cc
 +++ b/chrome/browser/ui/autofill/chrome_autofill_client.cc
-@@ -466,15 +466,6 @@ ChromeAutofillClient::GetURLLoaderFactory() {
+@@ -454,15 +454,6 @@ ChromeAutofillClient::GetURLLoaderFactory() {
        ->GetURLLoaderFactoryForBrowserProcess();
  }
  
@@ -63,10 +63,10 @@ index 9afc7ce950..f1f7d8c0e3 100644
    return votes_uploader_;
  }
 diff --git a/chrome/browser/ui/autofill/chrome_autofill_client.h b/chrome/browser/ui/autofill/chrome_autofill_client.h
-index a4fbc53605..2d9e71970a 100644
+index bc3bbfed77..0a8dce2c47 100644
 --- a/chrome/browser/ui/autofill/chrome_autofill_client.h
 +++ b/chrome/browser/ui/autofill/chrome_autofill_client.h
-@@ -154,7 +154,6 @@ class ChromeAutofillClient : public ContentAutofillClient {
+@@ -138,7 +138,6 @@ class ChromeAutofillClient : public ContentAutofillClient {
    const subscription_eligibility::SubscriptionEligibilityService*
    GetSubscriptionEligibilityService() const final;
    scoped_refptr<network::SharedURLLoaderFactory> GetURLLoaderFactory() final;
@@ -75,7 +75,7 @@ index a4fbc53605..2d9e71970a 100644
    AutofillOptimizationGuideDecider* GetAutofillOptimizationGuideDecider()
        const final;
 diff --git a/components/android_autofill/browser/android_autofill_client.cc b/components/android_autofill/browser/android_autofill_client.cc
-index e4c5a31b9d..a230fca741 100644
+index b4fb604220..31d3fe1d6b 100644
 --- a/components/android_autofill/browser/android_autofill_client.cc
 +++ b/components/android_autofill/browser/android_autofill_client.cc
 @@ -103,17 +103,6 @@ AndroidAutofillClient::GetURLLoaderFactory() {
@@ -97,11 +97,11 @@ index e4c5a31b9d..a230fca741 100644
    return votes_uploader_;
  }
 diff --git a/components/android_autofill/browser/android_autofill_client.h b/components/android_autofill/browser/android_autofill_client.h
-index 36022bfbc0..1fb2f8eadc 100644
+index cb2ab303d5..ba859f0035 100644
 --- a/components/android_autofill/browser/android_autofill_client.h
 +++ b/components/android_autofill/browser/android_autofill_client.h
 @@ -100,7 +100,6 @@ class AndroidAutofillClient : public autofill::ContentAutofillClient,
-   const std::string& GetAppLocale() const final;
+   const base::i18n::LanguageTag& GetAppLocale() const final;
    bool IsOffTheRecord() const final;
    scoped_refptr<network::SharedURLLoaderFactory> GetURLLoaderFactory() final;
 -  autofill::AutofillCrowdsourcingManager& GetCrowdsourcingManager() final;
@@ -109,10 +109,10 @@ index 36022bfbc0..1fb2f8eadc 100644
    bool HasPersonalDataManager() const final;
    autofill::PersonalDataManager& GetPersonalDataManager() final;
 diff --git a/components/autofill/core/browser/crowdsourcing/autofill_crowdsourcing_manager.cc b/components/autofill/core/browser/crowdsourcing/autofill_crowdsourcing_manager.cc
-index 9633eabfcf..a33a034289 100644
+index be238086e2..0d0ee07bf9 100644
 --- a/components/autofill/core/browser/crowdsourcing/autofill_crowdsourcing_manager.cc
 +++ b/components/autofill/core/browser/crowdsourcing/autofill_crowdsourcing_manager.cc
-@@ -519,33 +519,6 @@ std::optional<std::string> GetUploadPayloadForApi(
+@@ -531,33 +531,6 @@ std::optional<std::string> GetUploadPayloadForApi(
    return std::move(payload);
  }
  
@@ -146,7 +146,7 @@ index 9633eabfcf..a33a034289 100644
  // Gets HTTP body payload for API POST request.
  std::optional<std::string> GetAPIBodyPayload(std::string payload,
                                               CrowdsourcingRequestType type) {
-@@ -577,15 +550,7 @@ std::optional<std::string> GetAPIQueryPayload(
+@@ -587,15 +560,7 @@ std::optional<std::string> GetAPIQueryPayload(
  }
  
  std::string GetAPIKeyForUrl(version_info::Channel channel) {
@@ -163,7 +163,7 @@ index 9633eabfcf..a33a034289 100644
  }
  
  std::optional<std::vector<variations::VariationID>>& GetActiveExperiments() {
-@@ -911,31 +876,13 @@ size_t AutofillCrowdsourcingManager::GetPayloadLength(
+@@ -950,31 +915,13 @@ size_t AutofillCrowdsourcingManager::GetPayloadLength(
  
  std::tuple<GURL, std::string> AutofillCrowdsourcingManager::GetRequestURLAndMethod(
      const FormRequestData& request_data) const {
@@ -200,7 +200,7 @@ index 9633eabfcf..a33a034289 100644
    // RenderFrameHostImpl::DidCommitNavigation() is called, in which case
    // AutofillDriver::IsolationInfo() may crash because there is no committing
 diff --git a/components/autofill/core/browser/crowdsourcing/autofill_crowdsourcing_manager.h b/components/autofill/core/browser/crowdsourcing/autofill_crowdsourcing_manager.h
-index 78aeb6c554..3b5ebbbc0b 100644
+index 9e4821361c..57379b9e13 100644
 --- a/components/autofill/core/browser/crowdsourcing/autofill_crowdsourcing_manager.h
 +++ b/components/autofill/core/browser/crowdsourcing/autofill_crowdsourcing_manager.h
 @@ -41,8 +41,6 @@ namespace autofill {
@@ -213,10 +213,10 @@ index 78aeb6c554..3b5ebbbc0b 100644
  // experiments do not interfere with one another.
  struct ScopedActiveAutofillExperiments {
 diff --git a/components/autofill/core/browser/crowdsourcing/votes_uploader.cc b/components/autofill/core/browser/crowdsourcing/votes_uploader.cc
-index e4c70fcd9d..9a99abaad5 100644
+index c920aa7cc9..d8943a47ad 100644
 --- a/components/autofill/core/browser/crowdsourcing/votes_uploader.cc
 +++ b/components/autofill/core/browser/crowdsourcing/votes_uploader.cc
-@@ -460,9 +460,6 @@ void VotesUploader::UploadVote(
+@@ -461,9 +461,6 @@ void VotesUploader::UploadVote(
          client_->GetUkmRecorder(), ukm_source_id, *submitted_form,
          submission_timestamp);
    }
@@ -227,10 +227,10 @@ index e4c70fcd9d..9a99abaad5 100644
  
  }  // namespace autofill
 diff --git a/components/autofill/core/browser/foundations/autofill_client.h b/components/autofill/core/browser/foundations/autofill_client.h
-index 9df9256f57..f15a4b49cb 100644
+index 56ee444271..25531d7b11 100644
 --- a/components/autofill/core/browser/foundations/autofill_client.h
 +++ b/components/autofill/core/browser/foundations/autofill_client.h
-@@ -412,10 +412,6 @@ class AutofillClient {
+@@ -436,10 +436,6 @@ class AutofillClient {
    // Returns the VotesUploader.
    virtual VotesUploader& GetVotesUploader() = 0;
  
@@ -242,10 +242,10 @@ index 9df9256f57..f15a4b49cb 100644
    //
    // TODO(crbug.com/455121491) This is a temporary fix to avoid crashes when
 diff --git a/components/autofill/core/browser/foundations/autofill_manager.cc b/components/autofill/core/browser/foundations/autofill_manager.cc
-index 4c07d5a04d..c1f7acec01 100644
+index 8e69f453d0..7bbe03103b 100644
 --- a/components/autofill/core/browser/foundations/autofill_manager.cc
 +++ b/components/autofill/core/browser/foundations/autofill_manager.cc
-@@ -341,12 +341,6 @@ void AutofillManager::QueryServerPredictions(
+@@ -364,12 +364,6 @@ void AutofillManager::QueryServerPredictions(
    // StartQueryRequest() expects to include the queried forms. This would allow
    // StartQueryRequest() to provide the queried forms to the callback
    // automatically, instead of passing them in separately here.
@@ -259,10 +259,10 @@ index 4c07d5a04d..c1f7acec01 100644
  
  void AutofillManager::OnFormsParsed(const std::vector<FormData>& forms) {
 diff --git a/components/autofill/core/common/autofill_prefs.cc b/components/autofill/core/common/autofill_prefs.cc
-index 7220f12bf6..9b613ea1e9 100644
+index 24289eab4c..3994552303 100644
 --- a/components/autofill/core/common/autofill_prefs.cc
 +++ b/components/autofill/core/common/autofill_prefs.cc
-@@ -42,7 +42,7 @@ constexpr char kAutofillAiSyncedOptInStatusDeprecated[] =
+@@ -69,7 +69,7 @@ void MigrateOffersAndLoyaltyCards(PrefService* prefs) {
  void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
    // Synced prefs. Used for cross-device choices, e.g., credit card Autofill.
    registry->RegisterBooleanPref(
@@ -271,7 +271,7 @@ index 7220f12bf6..9b613ea1e9 100644
        user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
    registry->RegisterIntegerPref(
        kAutofillLastVersionDeduped, 0,
-@@ -73,10 +73,10 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
+@@ -100,13 +100,13 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
        kAutofillHasSeenIban, false,
        user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
    registry->RegisterBooleanPref(
@@ -279,12 +279,15 @@ index 7220f12bf6..9b613ea1e9 100644
 +      kAutofillCreditCardEnabled, false,
        user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
    registry->RegisterBooleanPref(
+       kAutofillOffersAndLoyaltyCardsEnabled, true,
+       user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
+   registry->RegisterBooleanPref(
 -      kAutofillPaymentCvcStorage, true,
 +      kAutofillPaymentCvcStorage, false,
        user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
    registry->RegisterBooleanPref(
        kAutofillPaymentCardBenefits, true,
-@@ -206,7 +206,7 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
+@@ -228,7 +228,7 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
        user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
  
    // Deprecated prefs registered for migration.

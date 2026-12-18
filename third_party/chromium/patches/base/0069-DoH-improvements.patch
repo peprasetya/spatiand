@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Sat, 26 Sep 2020 14:23:19 +0100
-Subject: [PATCH 069/310] DoH improvements
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:15 +0700
+Subject: [PATCH] DoH improvements
 
 Enable secure mode by default
 Always enforce DoH even with inconsistent system DNS configuration
@@ -47,10 +47,10 @@ index 7d314a0502..c5ff848548 100644
    }
    return matches;
 diff --git a/chrome/browser/net/stub_resolver_config_reader.cc b/chrome/browser/net/stub_resolver_config_reader.cc
-index 6b059fcccf..548ff10f27 100644
+index 6df783ce1f..f2f7322a54 100644
 --- a/chrome/browser/net/stub_resolver_config_reader.cc
 +++ b/chrome/browser/net/stub_resolver_config_reader.cc
-@@ -57,6 +57,7 @@ namespace {
+@@ -56,6 +56,7 @@ namespace {
  
  #if BUILDFLAG(IS_WIN)
  bool ShouldDisableDohForWindowsParentalControls() {
@@ -58,7 +58,7 @@ index 6b059fcccf..548ff10f27 100644
    return GetWinParentalControls().web_filter;
  }
  
-@@ -246,6 +247,7 @@ void StubResolverConfigReader::UpdateNetworkService(bool record_metrics) {
+@@ -243,6 +244,7 @@ void StubResolverConfigReader::UpdateNetworkService(bool record_metrics) {
  }
  
  bool StubResolverConfigReader::ShouldDisableDohForManaged() {
@@ -66,7 +66,7 @@ index 6b059fcccf..548ff10f27 100644
  // This function ignores cloud policies which are loaded on a per-profile basis.
  #if BUILDFLAG(IS_ANDROID)
    // Check for MDM/management/owner apps. android_has_owner_ is true if either a
-@@ -274,6 +276,7 @@ bool StubResolverConfigReader::ShouldDisableDohForManaged() {
+@@ -271,6 +273,7 @@ bool StubResolverConfigReader::ShouldDisableDohForManaged() {
  }
  
  bool StubResolverConfigReader::ShouldDisableDohForParentalControls() {
@@ -74,7 +74,7 @@ index 6b059fcccf..548ff10f27 100644
    if (parental_controls_testing_override_.has_value())
      return parental_controls_testing_override_.value();
  
-@@ -431,6 +434,10 @@ SecureDnsConfig StubResolverConfigReader::GetAndUpdateConfiguration(
+@@ -428,6 +431,10 @@ SecureDnsConfig StubResolverConfigReader::GetAndUpdateConfiguration(
    if (secure_dns_mode != net::SecureDnsMode::kOff) {
      doh_config = net::DnsOverHttpsConfig::FromStringLax(
          GetDnsOverHttpsConfigSource()->GetDnsOverHttpsTemplates());
@@ -86,10 +86,10 @@ index 6b059fcccf..548ff10f27 100644
                               *GetDnsOverHttpsConfigSource())) {
        mode_details =
 diff --git a/chrome/browser/privacy/secure_dns_bridge.cc b/chrome/browser/privacy/secure_dns_bridge.cc
-index b21ad41649..677ec65878 100644
+index 181dfb2e26..0c6e32a91f 100644
 --- a/chrome/browser/privacy/secure_dns_bridge.cc
 +++ b/chrome/browser/privacy/secure_dns_bridge.cc
-@@ -109,7 +109,7 @@ static ScopedJavaLocalRef<jobjectArray> JNI_SecureDnsBridge_GetProviders(
+@@ -104,7 +104,7 @@ static ScopedJavaLocalRef<jobjectArray> JNI_SecureDnsBridge_GetProviders(
        providers, std::back_inserter(ret),
        [](const net::DohProviderEntry* entry) -> std::vector<std::u16string> {
          net::DnsOverHttpsConfig config({entry->doh_server_config});
@@ -99,10 +99,10 @@ index b21ad41649..677ec65878 100644
                  base::UTF8ToUTF16(entry->privacy_policy)};
        });
 diff --git a/chrome/browser/ui/webui/settings/settings_secure_dns_handler.cc b/chrome/browser/ui/webui/settings/settings_secure_dns_handler.cc
-index c7a9e97793..0a7af6e458 100644
+index f1534aea85..2a3b9c4c35 100644
 --- a/chrome/browser/ui/webui/settings/settings_secure_dns_handler.cc
 +++ b/chrome/browser/ui/webui/settings/settings_secure_dns_handler.cc
-@@ -127,7 +127,7 @@ base::ListValue SecureDnsHandler::GetSecureDnsResolverList() {
+@@ -151,7 +151,7 @@ base::ListValue SecureDnsHandler::GetSecureDnsResolverList() {
    for (const net::DohProviderEntry* entry : providers_) {
      net::DnsOverHttpsConfig doh_config({entry->doh_server_config});
      base::DictValue dict;
@@ -127,10 +127,10 @@ index cc88bf4e53..fe9caacb80 100644
      } else {
        config = config_overrides_.ApplyOverrides(
 diff --git a/net/dns/host_resolver_manager.cc b/net/dns/host_resolver_manager.cc
-index 2fe9eb803f..0e92a6d6f0 100644
+index f40ab9a474..18090349f2 100644
 --- a/net/dns/host_resolver_manager.cc
 +++ b/net/dns/host_resolver_manager.cc
-@@ -695,6 +695,7 @@ void HostResolverManager::SetDnsConfigOverrides(DnsConfigOverrides overrides) {
+@@ -736,6 +736,7 @@ void HostResolverManager::SetDnsConfigOverrides(DnsConfigOverrides overrides) {
    bool changed = dns_client_->SetConfigOverrides(std::move(overrides));
  
    if (changed) {
@@ -139,7 +139,7 @@ index 2fe9eb803f..0e92a6d6f0 100644
  
      // Only invalidate cache if new overrides have resulted in a config change.
 diff --git a/net/dns/public/doh_provider_entry.cc b/net/dns/public/doh_provider_entry.cc
-index f48d26044b..a2a874d6b9 100644
+index efe7a80a8f..38ec086973 100644
 --- a/net/dns/public/doh_provider_entry.cc
 +++ b/net/dns/public/doh_provider_entry.cc
 @@ -437,15 +437,12 @@ DohProviderEntry::DohProviderEntry(
@@ -162,7 +162,7 @@ index f48d26044b..a2a874d6b9 100644
      DCHECK_EQ(2u, display_country.size());
    }
 diff --git a/net/dns/public/doh_provider_entry.h b/net/dns/public/doh_provider_entry.h
-index 93a30451be..2e5c31297a 100644
+index 837214687b..77a7de058b 100644
 --- a/net/dns/public/doh_provider_entry.h
 +++ b/net/dns/public/doh_provider_entry.h
 @@ -50,7 +50,7 @@ struct NET_EXPORT DohProviderEntry {

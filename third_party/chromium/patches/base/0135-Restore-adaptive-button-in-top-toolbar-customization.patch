@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Wed, 7 Dec 2022 20:32:15 +0100
-Subject: [PATCH 135/310] Restore adaptive-button-in-top-toolbar-customization
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:48 +0700
+Subject: [PATCH] Restore adaptive-button-in-top-toolbar-customization
 
 This reverts commit 18d03b9cca4e90d2a446ea28266876d8c5fdc4f0.
 Voice button and legacy share/voice functionality is not restored.

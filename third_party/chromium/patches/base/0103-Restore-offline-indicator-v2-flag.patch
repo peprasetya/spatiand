@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Sat, 4 Dec 2021 11:41:31 +0100
-Subject: [PATCH 103/310] Restore offline-indicator-v2 flag
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:28 +0700
+Subject: [PATCH] Restore offline-indicator-v2 flag
 
 Reverts acc8b6f4542703211e5f3c5181914fd3374c9e84
 
@@ -18,17 +18,17 @@ FILE:Restore-offline-indicator-v2-flag.patch
  create mode 100644 cromite_flags/chrome/browser/flags/android/chrome_feature_list_h/Restore-offline-indicator-v2-flag.inc
 
 diff --git a/chrome/browser/flags/android/chrome_feature_list.cc b/chrome/browser/flags/android/chrome_feature_list.cc
-index a2cea94f3c..5a49ae654e 100644
+index b204a3bd21..411c2fda82 100644
 --- a/chrome/browser/flags/android/chrome_feature_list.cc
 +++ b/chrome/browser/flags/android/chrome_feature_list.cc
-@@ -478,6 +478,7 @@ const base::Feature* const kFeaturesExposedToJava[] = {
+@@ -476,6 +476,7 @@ const base::Feature* const kFeaturesExposedToJava[] = {
+     &kNtpAurora,
      &kNtpAuroraV2,
-     &kNtpMvcRefactor,
      &kNtpVision,
 +    &kOfflineIndicatorV2,
      &kOmahaMinSdkVersionAndroid,
-     &kOnDemandBackgroundTabContextCapture,
      &kOnDemandBackgroundTabContextCaptureOptimization,
+     &kOnStartupSettingsUiDesktop,
 diff --git a/cromite_flags/chrome/browser/about_flags_cc/Restore-offline-indicator-v2-flag.inc b/cromite_flags/chrome/browser/about_flags_cc/Restore-offline-indicator-v2-flag.inc
 new file mode 100644
 index 0000000000..53e9183ab5

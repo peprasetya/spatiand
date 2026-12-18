@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Jan Engelhardt <jengelh@inai.de>
-Date: Tue, 28 Oct 2014 18:45:19 +0100
-Subject: [PATCH 051/310] profile-resetter: disable send-settings
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:06 +0700
+Subject: [PATCH] profile-resetter: disable send-settings
 
 When the user wishes to reset his preferences, Chromium would suggest
 to send over the old settings to Google. I presume that this is for
@@ -18,7 +18,7 @@ FILE:profile-resetter-disable-send-settings.patch
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/chrome/browser/profile_resetter/reset_report_uploader.cc b/chrome/browser/profile_resetter/reset_report_uploader.cc
-index 38cd08856f..2627eceb3b 100644
+index 6a3ebad8c3..045673aee6 100644
 --- a/chrome/browser/profile_resetter/reset_report_uploader.cc
 +++ b/chrome/browser/profile_resetter/reset_report_uploader.cc
 @@ -24,7 +24,7 @@

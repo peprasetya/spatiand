@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Sun, 31 Jul 2022 22:13:11 +0200
-Subject: [PATCH 129/310] Disable PrivacyGuide
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:44 +0700
+Subject: [PATCH] Disable PrivacyGuide
 
 License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
 FILE:Disable-PrivacyGuide.patch
@@ -11,10 +11,10 @@ FILE:Disable-PrivacyGuide.patch
  2 files changed, 2 insertions(+), 4 deletions(-)
 
 diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browser_prefs.cc
-index 4b53adbc9c..a888ff6d3f 100644
+index 703a03dbaf..194869b98c 100644
 --- a/chrome/browser/prefs/browser_prefs.cc
 +++ b/chrome/browser/prefs/browser_prefs.cc
-@@ -2598,7 +2598,7 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
+@@ -2644,7 +2644,7 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
    registry->RegisterBooleanPref(webauthn::pref_names::kAllowWithBrokenCerts,
                                  false);
  
@@ -24,10 +24,10 @@ index 4b53adbc9c..a888ff6d3f 100644
    RegisterProfilePrefsForMigration(registry);
  
 diff --git a/chrome/browser/ui/webui/settings/settings_ui.cc b/chrome/browser/ui/webui/settings/settings_ui.cc
-index 8b71e2d226..51bb1cf05e 100644
+index 114ac1d7df..cfde451f3c 100644
 --- a/chrome/browser/ui/webui/settings/settings_ui.cc
 +++ b/chrome/browser/ui/webui/settings/settings_ui.cc
-@@ -400,9 +400,7 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
+@@ -395,9 +395,7 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
    html_source->AddBoolean("isOSSettings", false);
  #endif  // BUILDFLAG(IS_CHROMEOS)
  

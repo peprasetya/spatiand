@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Sat, 21 Sep 2024 14:36:25 +0000
-Subject: [PATCH 269/310] Block leakage of urls in sandbox iframes
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:57 +0700
+Subject: [PATCH] Block leakage of urls in sandbox iframes
 
 Preventing url base fallback leakage in cross orgin sandbox iframe.
 Addition of the ""block-url-leakage-sandbox-iframe" flag disabled by default.
@@ -25,10 +25,10 @@ FILE:Block-leakage-of-urls-in-sandbox-iframes.patch
  create mode 100644 cromite_flags/third_party/blink/common/features_h/Block-url-leakage-sandbox-iframe.inc
 
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index 32403be5a8..24f3f35d53 100644
+index 9ad2868ba6..5ce2686cf1 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
-@@ -5842,7 +5842,17 @@ void RenderFrameHostImpl::SetLastCommittedOrigin(const url::Origin& origin) {
+@@ -5884,7 +5884,17 @@ void RenderFrameHostImpl::SetLastCommittedOrigin(const url::Origin& origin) {
  }
  
  void RenderFrameHostImpl::SetInheritedBaseUrl(const GURL& inherited_base_url) {
@@ -78,7 +78,7 @@ index 0000000000..b57480676e
 @@ -0,0 +1 @@
 +BLINK_COMMON_EXPORT BASE_DECLARE_FEATURE(kBlockUrlLeakageSandboxIframe);
 diff --git a/third_party/blink/renderer/core/frame/location.cc b/third_party/blink/renderer/core/frame/location.cc
-index 69e701eef7..abb20c44c1 100644
+index a3c888d842..bbe056aea2 100644
 --- a/third_party/blink/renderer/core/frame/location.cc
 +++ b/third_party/blink/renderer/core/frame/location.cc
 @@ -28,6 +28,7 @@
@@ -116,10 +116,10 @@ index 69e701eef7..abb20c44c1 100644
            frame->GetSecurityContext()->GetSecurityOrigin()->ToString());
      }
 diff --git a/third_party/blink/renderer/core/loader/document_loader.cc b/third_party/blink/renderer/core/loader/document_loader.cc
-index 03e96a21f8..19020de313 100644
+index 4ee30acb66..0900744e12 100644
 --- a/third_party/blink/renderer/core/loader/document_loader.cc
 +++ b/third_party/blink/renderer/core/loader/document_loader.cc
-@@ -902,6 +902,11 @@ WebString DocumentLoader::HttpMethod() const {
+@@ -925,6 +925,11 @@ WebString DocumentLoader::HttpMethod() const {
  }
  
  const AtomicString& DocumentLoader::GetReferrer() const {
@@ -131,9 +131,9 @@ index 03e96a21f8..19020de313 100644
    return referrer_;
  }
  
-@@ -3193,6 +3198,13 @@ void DocumentLoader::CommitNavigation() {
-         response_.HttpHeaderField(http_names::kDocumentPolicyReportOnly));
-   }
+@@ -3283,6 +3288,13 @@ void DocumentLoader::CommitNavigation() {
+   base::UmaHistogramBoolean("API.StorageAccess.DocumentInheritedStorageAccess",
+                             inherited_has_storage_access);
  
 +  if (base::FeatureList::IsEnabled(features::kBlockUrlLeakageSandboxIframe) &&
 +      frame_->DomWindow()->GetSecurityContext().IsSandboxed(
@@ -146,10 +146,10 @@ index 03e96a21f8..19020de313 100644
        mojom::blink::DocumentPolicyFeature::kForceLoadAtTop);
  
 diff --git a/third_party/blink/renderer/core/loader/document_loader.h b/third_party/blink/renderer/core/loader/document_loader.h
-index de83c37e34..a6c73b59a7 100644
+index 181f90370d..d6bae98d37 100644
 --- a/third_party/blink/renderer/core/loader/document_loader.h
 +++ b/third_party/blink/renderer/core/loader/document_loader.h
-@@ -841,7 +841,7 @@ class CORE_EXPORT DocumentLoader : public GarbageCollected<DocumentLoader>,
+@@ -836,7 +836,7 @@ class CORE_EXPORT DocumentLoader : public GarbageCollected<DocumentLoader>,
    // |archive_|, but won't have |loading_main_document_from_mhtml_archive_| set.
    bool loading_main_document_from_mhtml_archive_ = false;
    const bool loading_srcdoc_ = false;

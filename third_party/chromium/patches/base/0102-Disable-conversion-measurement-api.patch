@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Mon, 15 Nov 2021 09:43:29 +0000
-Subject: [PATCH 102/310] Disable conversion measurement api
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:28 +0700
+Subject: [PATCH] Disable conversion measurement api
 
 Disable Conversion Measurement API by disabling the flag and removing
 support for the AttributionReporting provider. it also removes
@@ -14,7 +14,7 @@ License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
 FILE:Disable-conversion-measurement-api.patch
 ---
  .../privacy_page/privacy_page_index.html      |  9 -------
- chrome/browser/resources/settings/route.ts    |  2 +-
+ chrome/browser/resources/settings/route.ts    |  4 ++--
  .../site_settings/site_settings_page.ts       |  1 +
  components/attribution_reporting/features.cc  |  1 +
  .../core/browser/content_settings_registry.cc |  2 +-
@@ -25,7 +25,7 @@ FILE:Disable-conversion-measurement-api.patch
  services/network/network_context.cc           | 24 ++++---------------
  .../platform/runtime_enabled_features.json5   |  6 ++---
  ui/events/android/motion_event_android.cc     |  8 +++++--
- 12 files changed, 30 insertions(+), 36 deletions(-)
+ 12 files changed, 31 insertions(+), 37 deletions(-)
  create mode 100644 cromite_flags/services/network/public/cpp/features_cc/Disable-conversion-measurement-api.inc
  create mode 100644 cromite_flags/third_party/blink/common/features_cc/Disable-conversion-measurement-api.inc
 
@@ -50,20 +50,22 @@ index 65a6fefdf8..a01e3621e1 100644
        routes_.SITE_SETTINGS_AUTO_PICTURE_IN_PICTURE, currentRoute,
        inSearchMode)]]" update-when-false>
 diff --git a/chrome/browser/resources/settings/route.ts b/chrome/browser/resources/settings/route.ts
-index ebc2df151c..cd626871da 100644
+index 6fc01d20aa..d9c9d73755 100644
 --- a/chrome/browser/resources/settings/route.ts
 +++ b/chrome/browser/resources/settings/route.ts
-@@ -73,7 +73,7 @@ function addPrivacyChildRoutes(r: Partial<SettingsRoutes>) {
-     r.SITE_SETTINGS_WEB_PRINTING = r.SITE_SETTINGS.createChild('webPrinting');
+@@ -87,8 +87,8 @@ function addPrivacyChildRoutes(r: Partial<SettingsRoutes>) {
+         r.SITE_SETTINGS.createChild('webPrinting', 'settings:print');
    }
    // </if>
--  r.SITE_SETTINGS_AUTO_VERIFY = r.SITE_SETTINGS.createChild('autoVerify');
-+  // r.SITE_SETTINGS_AUTO_VERIFY = r.SITE_SETTINGS.createChild('autoVerify');
+-  r.SITE_SETTINGS_AUTO_VERIFY =
+-      r.SITE_SETTINGS.createChild('autoVerify', 'privacy20:person-check');
++  // r.SITE_SETTINGS_AUTO_VERIFY =
++  //     r.SITE_SETTINGS.createChild('autoVerify', 'privacy20:person-check');
    r.SITE_SETTINGS_BACKGROUND_SYNC =
-       r.SITE_SETTINGS.createChild('backgroundSync');
-   r.SITE_SETTINGS_CAMERA = r.SITE_SETTINGS.createChild('camera');
+       r.SITE_SETTINGS.createChild('backgroundSync', 'cr:sync');
+   r.SITE_SETTINGS_CAMERA = r.SITE_SETTINGS.createChild('camera', 'cr:videocam');
 diff --git a/chrome/browser/resources/settings/site_settings/site_settings_page.ts b/chrome/browser/resources/settings/site_settings/site_settings_page.ts
-index e8753cbaa2..a43ca98946 100644
+index d70426a354..6f5c2262ad 100644
 --- a/chrome/browser/resources/settings/site_settings/site_settings_page.ts
 +++ b/chrome/browser/resources/settings/site_settings/site_settings_page.ts
 @@ -67,6 +67,7 @@ function getCategoryItemMap(): Map<ContentSettingsTypes, CategoryListItem> {
@@ -85,10 +87,10 @@ index 7eda43f102..a7725d6ae6 100644
 +SET_CROMITE_FEATURE_DISABLED(kConversionMeasurement);
  }  // namespace attribution_reporting::features
 diff --git a/components/content_settings/core/browser/content_settings_registry.cc b/components/content_settings/core/browser/content_settings_registry.cc
-index d9b1f20d16..3862f5feee 100644
+index ed3bfd1464..4d0459d471 100644
 --- a/components/content_settings/core/browser/content_settings_registry.cc
 +++ b/components/content_settings/core/browser/content_settings_registry.cc
-@@ -619,7 +619,7 @@ void ContentSettingsRegistry::Init() {
+@@ -633,7 +633,7 @@ void ContentSettingsRegistry::Init() {
             ContentSettingsInfo::INHERIT_IN_INCOGNITO,
             PermissionSettingsInfo::EXCEPTIONS_ON_SECURE_ORIGINS_ONLY);
  
@@ -108,10 +110,10 @@ index df26d9e881..89237d70dc 100644
 +SET_CROMITE_FEATURE_DISABLED(kOriginTrialsSampleAPIThirdPartyAlternativeUsage);
  }  // namespace embedder_support
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index cdb7b23859..df606798c1 100644
+index d3b89b6503..38d8d532bc 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
-@@ -15805,6 +15805,16 @@ void RenderFrameHostImpl::BindTrustTokenQueryAnswerer(
+@@ -15840,6 +15840,16 @@ void RenderFrameHostImpl::BindTrustTokenQueryAnswerer(
      return;
    }
  
@@ -143,10 +145,10 @@ index 0000000000..7b8ad3dafe
 @@ -0,0 +1 @@
 +SET_CROMITE_FEATURE_DISABLED(kAllowURNsInIframes);
 diff --git a/services/network/network_context.cc b/services/network/network_context.cc
-index b1a49b096d..fac16fec17 100644
+index d0dfac5ba9..a3d2572e72 100644
 --- a/services/network/network_context.cc
 +++ b/services/network/network_context.cc
-@@ -1539,6 +1539,10 @@ void NetworkContext::ClearTrustTokenData(mojom::ClearDataFilterPtr filter,
+@@ -1572,6 +1572,10 @@ void NetworkContext::ClearTrustTokenData(mojom::ClearDataFilterPtr filter,
  
  void NetworkContext::ClearTrustTokenSessionOnlyData(
      ClearTrustTokenSessionOnlyDataCallback callback) {
@@ -157,7 +159,7 @@ index b1a49b096d..fac16fec17 100644
    // Only called when Private State Tokens is enabled, i.e.,
    // `trust_token_store_` is non-null.
    DCHECK(trust_token_store_);
-@@ -3416,26 +3420,6 @@ URLRequestContextOwner NetworkContext::MakeURLRequestContext(
+@@ -3510,26 +3514,6 @@ URLRequestContextOwner NetworkContext::MakeURLRequestContext(
      builder.set_network_quality_estimator(
          network_service_->network_quality_estimator());
    }
@@ -185,10 +187,10 @@ index b1a49b096d..fac16fec17 100644
    std::unique_ptr<net::StaticHttpUserAgentSettings> user_agent_settings =
        std::make_unique<net::StaticHttpUserAgentSettings>(
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 1b2b5fbc82..4d6060e73b 100644
+index 1347d21b2f..a5fc7a8ecc 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -5372,8 +5372,8 @@
+@@ -5677,8 +5677,8 @@
        base_feature: "none",
      },
      {
@@ -199,7 +201,7 @@ index 1b2b5fbc82..4d6060e73b 100644
        base_feature: "none",
        public: true,
      },
-@@ -7058,7 +7058,7 @@
+@@ -7507,7 +7507,7 @@
        status: "experimental",
      },
      {
@@ -209,7 +211,7 @@ index 1b2b5fbc82..4d6060e73b 100644
        public: true,
      },
 diff --git a/ui/events/android/motion_event_android.cc b/ui/events/android/motion_event_android.cc
-index 3237884a48..c062f0f80c 100644
+index f459f7091a..f12adddf22 100644
 --- a/ui/events/android/motion_event_android.cc
 +++ b/ui/events/android/motion_event_android.cc
 @@ -30,8 +30,12 @@ namespace ui {

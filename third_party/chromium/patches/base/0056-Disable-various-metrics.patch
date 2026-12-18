@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Wed, 25 Apr 2018 10:23:51 +0200
-Subject: [PATCH 056/310] Disable various metrics
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:08 +0700
+Subject: [PATCH] Disable various metrics
 
 Disable metrics on all I/O threads
 Set initial metrics opt-out
@@ -24,10 +24,10 @@ FILE:Disable-various-metrics.patch
  10 files changed, 8 insertions(+), 29 deletions(-)
 
 diff --git a/chrome/browser/browser_process_impl.cc b/chrome/browser/browser_process_impl.cc
-index bf709945a8..5ae45d8c82 100644
+index 1023bdf750..46cf5a3a15 100644
 --- a/chrome/browser/browser_process_impl.cc
 +++ b/chrome/browser/browser_process_impl.cc
-@@ -1388,7 +1388,7 @@ void BrowserProcessImpl::RegisterPrefs(PrefRegistrySimple* registry) {
+@@ -1391,7 +1391,7 @@ void BrowserProcessImpl::RegisterPrefs(PrefRegistrySimple* registry) {
  #endif  // BUILDFLAG(IS_CHROMEOS)
  
    registry->RegisterBooleanPref(metrics::prefs::kMetricsReportingEnabled,
@@ -37,10 +37,10 @@ index bf709945a8..5ae45d8c82 100644
    registry->RegisterBooleanPref(prefs::kDevToolsRemoteDebuggingEnabled, false);
  
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index 4b09238012..7f000cfab9 100644
+index 2ce1ed2597..b91165f449 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -1601,7 +1601,6 @@ ChromeContentBrowserClient::ChromeContentBrowserClient() {
+@@ -1726,7 +1726,6 @@ ChromeContentBrowserClient::ChromeContentBrowserClient() {
    extra_parts_.push_back(
        std::make_unique<android::ChromeContentBrowserClientGuestViewPart>());
  #endif
@@ -49,18 +49,18 @@ index 4b09238012..7f000cfab9 100644
    extra_parts_.push_back(
        std::make_unique<ChromeContentBrowserClientIsolatedWebAppsPart>());
 diff --git a/chrome/browser/chrome_content_browser_client_navigation_throttles.cc b/chrome/browser/chrome_content_browser_client_navigation_throttles.cc
-index 250b75c8ba..3ea5b73b38 100644
+index f2a42e2fb9..9991fb3434 100644
 --- a/chrome/browser/chrome_content_browser_client_navigation_throttles.cc
 +++ b/chrome/browser/chrome_content_browser_client_navigation_throttles.cc
-@@ -22,7 +22,6 @@
- #include "chrome/browser/glic/navigation_capture/glic_navigation_throttle.h"
+@@ -23,7 +23,6 @@
+ #include "chrome/browser/glic/navigation_capture/glic_share_link_navigation_throttle.h"
  #include "chrome/browser/history/history_service_factory.h"
  #include "chrome/browser/interstitials/enterprise_util.h"
 -#include "chrome/browser/lookalikes/lookalike_url_navigation_throttle.h"
  #include "chrome/browser/omnibox/geolocation_navigation_throttle.h"
  #include "chrome/browser/plugins/pdf_iframe_navigation_throttle.h"
  #include "chrome/browser/policy/chrome_policy_blocklist_service_factory.h"
-@@ -299,16 +298,6 @@ void CreateAndAddChromeThrottlesForNavigation(
+@@ -298,16 +297,6 @@ void CreateAndAddChromeThrottlesForNavigation(
    }
  
    if (handle.IsInMainFrame()) {
@@ -77,7 +77,7 @@ index 250b75c8ba..3ea5b73b38 100644
      // Appends the X-Geo header to the navigation request if needed.
      if (auto throttle =
              GeolocationNavigationThrottle::MaybeCreateThrottleFor(registry)) {
-@@ -419,8 +408,6 @@ void CreateAndAddChromeThrottlesForNavigation(
+@@ -418,8 +407,6 @@ void CreateAndAddChromeThrottlesForNavigation(
      throttle_manager->MaybeCreateAndAddNavigationThrottles(registry);
    }
  
@@ -87,10 +87,10 @@ index 250b75c8ba..3ea5b73b38 100644
  
  #if BUILDFLAG(ENABLE_PDF)
 diff --git a/chrome/browser/metrics/chrome_metrics_services_manager_client.cc b/chrome/browser/metrics/chrome_metrics_services_manager_client.cc
-index 024ec5c47e..8cb555baac 100644
+index 4cc78f5b29..d16775be77 100644
 --- a/chrome/browser/metrics/chrome_metrics_services_manager_client.cc
 +++ b/chrome/browser/metrics/chrome_metrics_services_manager_client.cc
-@@ -86,6 +86,10 @@ BASE_FEATURE(kPostFREFixMetricsReportingFeature,
+@@ -84,6 +84,10 @@ BASE_FEATURE(kPostFREFixMetricsReportingFeature,
  // Name of the variations param that defines the sampling rate.
  const char kRateParamName[] = "sampling_rate_per_mille";
  

@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Spatiand build <claude@prasetya.id>
-Date: Sat, 31 Oct 2026 15:16:35 +0700
-Subject: [PATCH 295/310] Spatiand: Settings without Default browser, Adblock
- where it is seen, and the spell-check dictionary let through
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:52:07 +0700
+Subject: [PATCH] Spatiand: Settings without Default browser, Adblock where it
+ is seen, and the spell-check dictionary let through
 
 ---
  chrome/browser/resources/settings/route.ts    |  8 --------
@@ -12,10 +12,10 @@ Subject: [PATCH 295/310] Spatiand: Settings without Default browser, Adblock
  4 files changed, 6 insertions(+), 35 deletions(-)
 
 diff --git a/chrome/browser/resources/settings/route.ts b/chrome/browser/resources/settings/route.ts
-index a4401521df..0873a9695b 100644
+index dd4beee8db..26dbc4675c 100644
 --- a/chrome/browser/resources/settings/route.ts
 +++ b/chrome/browser/resources/settings/route.ts
-@@ -284,14 +284,6 @@ function createRoutes(): SettingsRoutes {
+@@ -358,14 +358,6 @@ function createRoutes(): SettingsRoutes {
      addPrivacyChildRoutes(r);
    }
  
@@ -23,18 +23,18 @@ index a4401521df..0873a9695b 100644
 -  if (!isSettingsRefresh2026Enabled && visibility.defaultBrowser !== false) {
 -    r.DEFAULT_BROWSER = r.BASIC.createSection(
 -        '/defaultBrowser', 'defaultBrowser',
--        loadTimeData.getString('defaultBrowser'));
+-        loadTimeData.getString('defaultBrowser'), 'settings:web-asset');
 -  }
 -  // </if>
 -
    if (!isSettingsRefresh2026Enabled && visibility.onStartup !== false) {
      r.ON_STARTUP = r.BASIC.createSection(
-         '/onStartup', 'onStartup', loadTimeData.getString('onStartup'));
+         '/onStartup', 'onStartup', loadTimeData.getString('onStartup'),
 diff --git a/chrome/browser/resources/settings/settings_main/settings_main.html.ts b/chrome/browser/resources/settings/settings_main/settings_main.html.ts
-index 6c03a2f253..d6d28e7819 100644
+index a5e5c9bf02..bb4da92b71 100644
 --- a/chrome/browser/resources/settings/settings_main/settings_main.html.ts
 +++ b/chrome/browser/resources/settings/settings_main/settings_main.html.ts
-@@ -96,18 +96,6 @@ ${this.showResetProfileBanner_ ? html`
+@@ -97,18 +97,6 @@ ${this.showResetProfileBanner_ ? html`
      ` : ''}
    </div>
  
@@ -54,10 +54,10 @@ index 6c03a2f253..d6d28e7819 100644
            this.showPage_(this.pageVisibility_?.onStartup) ?
        html`
 diff --git a/chrome/browser/resources/settings/settings_menu/settings_menu.html.ts b/chrome/browser/resources/settings/settings_menu/settings_menu.html.ts
-index 3c2a408eaf..bc70c61095 100644
+index 16f31c9832..c933049123 100644
 --- a/chrome/browser/resources/settings/settings_menu/settings_menu.html.ts
 +++ b/chrome/browser/resources/settings/settings_menu/settings_menu.html.ts
-@@ -49,6 +49,11 @@ export function getHtml(this: SettingsMenuElement) {
+@@ -48,6 +48,11 @@ export function getHtml(this: SettingsMenuElement) {
        <span class="menu-label">$i18n{privacyPageTitle}</span>
        <cr-ripple></cr-ripple>
      </a>
@@ -67,25 +67,25 @@ index 3c2a408eaf..bc70c61095 100644
 +      <cr-ripple></cr-ripple>
 +    </a>
      <a role="menuitem" id="performance" href="/performance"
-         class="cr-nav-menu-item" ?hidden="${
+         class="cr-nav-menu-item menu-item" ?hidden="${
              this.shouldHideMenuItem_(this.pageVisibility_?.performance)}">
-@@ -75,15 +80,6 @@ export function getHtml(this: SettingsMenuElement) {
+@@ -76,15 +81,6 @@ export function getHtml(this: SettingsMenuElement) {
          <span class="menu-label">$i18n{searchPageTitle}</span>
          <cr-ripple></cr-ripple>
        </a>
 -<if expr="not is_chromeos">
--      <a role="menuitem" id="defaultBrowser" class="cr-nav-menu-item"
+-      <a role="menuitem" id="defaultBrowser" class="cr-nav-menu-item menu-item"
 -          href="/defaultBrowser" ?hidden="${
 -              this.shouldHideMenuItem_(this.pageVisibility_?.defaultBrowser)}">
--        <cr-icon icon="settings:web-asset"></cr-icon>
+-        <cr-icon icon="${this.getRouteIcon_(routes.DEFAULT_BROWSER)}"></cr-icon>
 -        <span class="menu-label">$i18n{defaultBrowser}</span>
 -        <cr-ripple></cr-ripple>
 -      </a>
 -</if>
        <a role="menuitem" id="onStartup" href="/onStartup"
-           class="cr-nav-menu-item" ?hidden="${
+           class="cr-nav-menu-item menu-item" ?hidden="${
                this.shouldHideMenuItem_(this.pageVisibility_?.onStartup)}">
-@@ -115,12 +111,6 @@ export function getHtml(this: SettingsMenuElement) {
+@@ -117,12 +113,6 @@ export function getHtml(this: SettingsMenuElement) {
        <span class="menu-label">$i18n{a11yPageTitle}</span>
        <cr-ripple></cr-ripple>
      </a>
@@ -96,8 +96,8 @@ index 3c2a408eaf..bc70c61095 100644
 -      <cr-ripple></cr-ripple>
 -    </a>
      ${this.settingsRefresh2026Enabled_ ? html`
-       <a role="menuitem" id="search" href="/search" class="cr-nav-menu-item">
-         <cr-icon icon="settings:search"></cr-icon>
+       <a role="menuitem" id="search" href="/search"
+           class="cr-nav-menu-item menu-item">
 diff --git a/services/firewall/tools/rules.xml b/services/firewall/tools/rules.xml
 index 033df73051..4880ebb088 100644
 --- a/services/firewall/tools/rules.xml

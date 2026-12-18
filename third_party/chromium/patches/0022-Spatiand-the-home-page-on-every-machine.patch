@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Spatiand build <claude@prasetya.id>
-Date: Tue, 10 Nov 2026 09:33:19 +0700
-Subject: [PATCH 302/310] Spatiand: the home page on every machine
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:52:09 +0700
+Subject: [PATCH] Spatiand: the home page on every machine
 
 The Rust SpatiMesh's `home` setting (settings/home.json in the shared folder, "about:blank" for none
 of its own) is Chrome's home page now, both ways: none is Chrome's new tab page.

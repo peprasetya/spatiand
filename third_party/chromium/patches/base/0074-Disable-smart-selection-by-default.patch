@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Fri, 24 Jan 2020 19:17:22 +0100
-Subject: [PATCH 074/310] Disable smart selection by default
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:17 +0700
+Subject: [PATCH] Disable smart selection by default
 
 Allow web search in incognito mode; Smart Selection still
 disabled in incognito as per upstream.
@@ -20,10 +20,10 @@ FILE:Disable-smart-selection-by-default.patch
  create mode 100644 cromite_flags/chrome/browser/flags/android/chrome_feature_list_h/disable-smart-selection-by-default.inc
 
 diff --git a/chrome/browser/flags/android/chrome_feature_list.cc b/chrome/browser/flags/android/chrome_feature_list.cc
-index 7c743b8cc2..629ca0b1e7 100644
+index a3023060a8..8bad3dbe18 100644
 --- a/chrome/browser/flags/android/chrome_feature_list.cc
 +++ b/chrome/browser/flags/android/chrome_feature_list.cc
-@@ -381,6 +381,7 @@ const base::Feature* const kFeaturesExposedToJava[] = {
+@@ -377,6 +377,7 @@ const base::Feature* const kFeaturesExposedToJava[] = {
      &kCctTabResumption,
      &kChangeUnfocusedPriority,
      &kChromeNativeUrlOverriding,

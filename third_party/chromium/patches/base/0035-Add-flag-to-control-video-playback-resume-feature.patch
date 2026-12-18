@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Thu, 25 Oct 2018 23:13:34 +0200
-Subject: [PATCH 035/310] Add flag to control video playback resume feature
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:00 +0700
+Subject: [PATCH] Add flag to control video playback resume feature
 
 Disable it by default on Android as it is everywhere else
 

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Thu, 19 Dec 2019 22:52:53 +0100
-Subject: [PATCH 072/310] Disable feeds support by default
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:16 +0700
+Subject: [PATCH] Disable feeds support by default
 
 License: GPL-3.0-only - https://spdx.org/licenses/GPL-3.0-only.html
 FILE:Disable-feeds-support-by-default.patch
@@ -24,13 +24,13 @@ index b91658fc38..c80632a001 100644
  
  }  // namespace prefs
 diff --git a/components/feed/feed_feature_list.cc b/components/feed/feed_feature_list.cc
-index 556a5f64cc..ba819f579c 100644
+index f06b593627..709c26520a 100644
 --- a/components/feed/feed_feature_list.cc
 +++ b/components/feed/feed_feature_list.cc
-@@ -68,4 +68,7 @@ BASE_FEATURE(kFeedNullItemAnimatorOnScrollRestore,
+@@ -71,4 +71,7 @@ BASE_FEATURE(kFeedNullItemAnimatorOnScrollRestore,
  
  BASE_FEATURE_PARAM(base::TimeDelta, kFeedCloseRefreshDelay, &kInterestFeedV2,
-                     "feed_close_refresh_delay", base::Minutes(30));
+                     "feed_close_refresh_delay", base::Minutes(15));
 +
 +SET_CROMITE_FEATURE_DISABLED(kInterestFeedV2);
 +

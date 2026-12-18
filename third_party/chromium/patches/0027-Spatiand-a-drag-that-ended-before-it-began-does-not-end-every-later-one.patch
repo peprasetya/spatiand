@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Spatiand-build <claude@prasetya.id>
-Date: Thu, 12 Nov 2026 22:30:00 +0700
-Subject: [PATCH 307/310] Spatiand: a drag that ended before it began does not
- end every later one
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:52:11 +0700
+Subject: [PATCH] Spatiand: a drag that ended before it began does not end
+ every later one
 
 WebContentsViewAura::StartDragging notes a drag as begun
 (drag_security_info_.OnDragInitiated) and then gives it up if the button is
@@ -21,10 +21,10 @@ its other side).
  1 file changed, 10 insertions(+)
 
 diff --git a/content/browser/web_contents/web_contents_view_aura.cc b/content/browser/web_contents/web_contents_view_aura.cc
-index 382de7c2d7..b4a59abcc6 100644
+index 4b76b9571f..1cda02b717 100644
 --- a/content/browser/web_contents/web_contents_view_aura.cc
 +++ b/content/browser/web_contents/web_contents_view_aura.cc
-@@ -898,6 +898,12 @@ void WebContentsViewAura::EndDrag(
+@@ -927,6 +927,12 @@ void WebContentsViewAura::EndDrag(
  void WebContentsViewAura::EndDragAfterNativeLoop(
      base::WeakPtr<RenderWidgetHostImpl> source_rwh_weak_ptr,
      DragOperation op) {
@@ -35,11 +35,11 @@ index 382de7c2d7..b4a59abcc6 100644
 +    OnDragExited();
 +  }
    if (!drag_in_progress_) {
-     EndDrag(std::move(source_rwh_weak_ptr), op);
+     EndDrag(std::move(source_rwh_weak_ptr), op, /*drag_started=*/true);
      return;
-@@ -1267,6 +1273,10 @@ void WebContentsViewAura::StartDragging(
-       static_cast<RenderWidgetHostImpl*>(source_rfh.GetRenderWidgetHost());
-   // Disallow reentrant drag which could be an attempt to exploit drag state.
+@@ -1314,6 +1320,10 @@ void WebContentsViewAura::StartDragging(
+   // Disallow reentrant drag initiation which could be an attempt to exploit
+   // drag state.
    if (drag_security_info_.did_initiate()) {
 +    // Spatiand: the renderer waits to hear that the drag it asked for is over
 +    // and takes no press until it does: told so here too, where it was left

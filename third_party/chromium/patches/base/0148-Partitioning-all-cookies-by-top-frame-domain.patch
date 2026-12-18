@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Mon, 9 Jan 2023 12:02:05 +0000
-Subject: [PATCH 148/310] Partitioning all cookies by top frame domain
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:56 +0700
+Subject: [PATCH] Partitioning all cookies by top frame domain
 
 Enables cookie partitioning by top frame etld, respecting the
 user's possible wish to disable all third-party cookies.
@@ -11,33 +11,31 @@ samesite=none first-party cookies are sent in third-party contexts.
 License: GPL-2.0-or-later - https://spdx.org/licenses/GPL-2.0-or-later.html
 FILE:Partitioning-all-cookies-by-top-frame-domain.patch
 ---
- .../net/profile_network_context_service.cc     | 12 ++++++------
- .../storage_access_grant_permission_context.cc |  7 +++++++
- .../core/common/cookie_settings_base.cc        | 18 +-----------------
- ...tioning-all-cookies-by-top-frame-domain.inc |  1 +
- ...tioning-all-cookies-by-top-frame-domain.inc |  1 +
- ...tioning-all-cookies-by-top-frame-domain.inc |  1 +
- ...tioning-all-cookies-by-top-frame-domain.inc | 12 ++++++++++++
- ...tioning-all-cookies-by-top-frame-domain.inc |  1 +
- .../browser/api/cookies/cookies_helpers.cc     |  4 ++++
- net/cookies/canonical_cookie.cc                |  5 -----
- net/cookies/cookie_deletion_info.cc            |  3 ++-
- net/cookies/cookie_monster.cc                  |  1 +
- net/cookies/cookie_util.cc                     |  1 +
- net/cookies/cookie_util.h                      |  2 +-
- net/cookies/parsed_cookie.h                    |  6 +++++-
- .../sqlite/sqlite_persistent_cookie_store.cc   |  8 ++++++++
- net/url_request/url_request.cc                 |  3 +--
- net/url_request/url_request_http_job.cc        |  2 ++
- services/network/cookie_settings.cc            |  6 ++----
- services/network/cors/cors_url_loader.cc       |  1 +
- services/network/url_loader.cc                 |  1 +
- .../modules/cookie_store/cookie_init.idl       |  2 +-
- .../modules/cookie_store/cookie_store.cc       |  3 +++
- .../cookie_store_delete_options.idl            |  2 +-
- ui/webui/webui_allowlist.cc                    |  1 +
- url/url_features.cc                            |  1 +
- 26 files changed, 66 insertions(+), 39 deletions(-)
+ .../net/profile_network_context_service.cc       | 12 ++++++------
+ .../storage_access_grant_permission_context.cc   |  7 +++++++
+ .../core/common/cookie_settings_base.cc          | 16 ----------------
+ ...titioning-all-cookies-by-top-frame-domain.inc |  1 +
+ ...titioning-all-cookies-by-top-frame-domain.inc |  1 +
+ ...titioning-all-cookies-by-top-frame-domain.inc |  1 +
+ ...titioning-all-cookies-by-top-frame-domain.inc | 12 ++++++++++++
+ ...titioning-all-cookies-by-top-frame-domain.inc |  1 +
+ .../browser/api/cookies/cookies_helpers.cc       |  4 ++++
+ net/cookies/canonical_cookie.cc                  |  5 -----
+ net/cookies/cookie_deletion_info.cc              |  3 ++-
+ net/cookies/cookie_monster.cc                    |  1 +
+ net/cookies/cookie_util.cc                       |  1 +
+ net/cookies/parsed_cookie.h                      |  1 +
+ .../sqlite/sqlite_persistent_cookie_store.cc     |  8 ++++++++
+ net/url_request/url_request.cc                   |  3 +--
+ net/url_request/url_request_http_job.cc          |  2 ++
+ services/network/cookie_settings.cc              |  3 +--
+ services/network/cors/cors_url_loader.cc         |  1 +
+ .../modules/cookie_store/cookie_init.idl         |  2 +-
+ .../modules/cookie_store/cookie_store.cc         |  3 +++
+ .../cookie_store/cookie_store_delete_options.idl |  2 +-
+ ui/webui/webui_allowlist.cc                      |  1 +
+ url/url_features.cc                              |  1 +
+ 24 files changed, 58 insertions(+), 34 deletions(-)
  create mode 100644 cromite_flags/components/content_settings/core/common/features_cc/Partitioning-all-cookies-by-top-frame-domain.inc
  create mode 100644 cromite_flags/components/permissions/features_cc/Partitioning-all-cookies-by-top-frame-domain.inc
  create mode 100644 cromite_flags/content/public/common/content_features_cc/Partitioning-all-cookies-by-top-frame-domain.inc
@@ -45,10 +43,10 @@ FILE:Partitioning-all-cookies-by-top-frame-domain.patch
  create mode 100644 cromite_flags/services/network/public/cpp/features_cc/Partitioning-all-cookies-by-top-frame-domain.inc
 
 diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/browser/net/profile_network_context_service.cc
-index f287a7f614..735018729e 100644
+index 6437df7b41..8e8a3584db 100644
 --- a/chrome/browser/net/profile_network_context_service.cc
 +++ b/chrome/browser/net/profile_network_context_service.cc
-@@ -1114,8 +1114,8 @@ ProfileNetworkContextService::CreateCookieManagerParams(
+@@ -1115,8 +1115,8 @@ ProfileNetworkContextService::CreateCookieManagerParams(
    // UI to interact with SameSite cookies on accounts.google.com, which is used
    // for displaying a list of available accounts on the NTP
    // (chrome://new-tab-page), etc.
@@ -59,7 +57,7 @@ index f287a7f614..735018729e 100644
  #if !BUILDFLAG(IS_ANDROID)
    // TODO(crbug.com/483614998): Granting Lens side panel is a temporary
    // exception to use SameSite cookies while it migrates to a <webview>
-@@ -1131,10 +1131,10 @@ ProfileNetworkContextService::CreateCookieManagerParams(
+@@ -1132,10 +1132,10 @@ ProfileNetworkContextService::CreateCookieManagerParams(
    // TODO(chlily): To be consistent with the content_settings version of
    // CookieSettings, we should probably also add kExtensionScheme to the list of
    // matching_scheme_cookies_allowed_schemes.
@@ -75,10 +73,10 @@ index f287a7f614..735018729e 100644
  
    HostContentSettingsMap* host_content_settings_map =
 diff --git a/chrome/browser/storage_access_api/storage_access_grant_permission_context.cc b/chrome/browser/storage_access_api/storage_access_grant_permission_context.cc
-index cef7b2361d..42842e4422 100644
+index ac645a7c8e..1a2f687416 100644
 --- a/chrome/browser/storage_access_api/storage_access_grant_permission_context.cc
 +++ b/chrome/browser/storage_access_api/storage_access_grant_permission_context.cc
-@@ -193,6 +193,7 @@ FederatedIdentityPermissionContext* IsAutograntViaFedCmAllowed(
+@@ -196,6 +196,7 @@ FederatedIdentityPermissionContext* IsAutograntViaFedCmAllowed(
      const url::Origin& embedding_origin,
      const net::SchemefulSite& embedding_site,
      const net::SchemefulSite& requesting_site) {
@@ -86,7 +84,7 @@ index cef7b2361d..42842e4422 100644
    CHECK(browser_context);
    if (!rfh->IsFeatureEnabled(
            network::mojom::PermissionsPolicyFeature::kIdentityCredentialsGet)) {
-@@ -428,6 +429,12 @@ void StorageAccessGrantPermissionContext::DecidePermission(
+@@ -438,6 +439,12 @@ void StorageAccessGrantPermissionContext::DecidePermission(
      return;
    }
  
@@ -100,10 +98,10 @@ index cef7b2361d..42842e4422 100644
    // |requesting_origin|.
    if (implicit_grant_limit > 0) {
 diff --git a/components/content_settings/core/common/cookie_settings_base.cc b/components/content_settings/core/common/cookie_settings_base.cc
-index 6318bd40c9..df309791a8 100644
+index 563aa02a54..82c1c877bf 100644
 --- a/components/content_settings/core/common/cookie_settings_base.cc
 +++ b/components/content_settings/core/common/cookie_settings_base.cc
-@@ -393,27 +393,11 @@ CookieSettingsBase::DecideAccess(const GURL& url,
+@@ -392,27 +392,11 @@ CookieSettingsBase::DecideAccess(const GURL& url,
          ThirdPartyCookieAllowMechanism::kAllowByGlobalSetting};
    }
  
@@ -131,15 +129,6 @@ index 6318bd40c9..df309791a8 100644
    if (is_explicit_setting) {
      return AllowAllCookies{
          ThirdPartyCookieAllowMechanism::kAllowByExplicitSetting};
-@@ -448,7 +432,7 @@ CookieSettingsBase::GetCookieSettingInternal(
-     }
-     return CookieSettingWithMetadata{/*cookie_setting=*/CONTENT_SETTING_ALLOW,
-                                      /*allow_partitioned_cookies=*/true,
--                                     /*is_explicit_setting=*/false,
-+                                     /*is_explicit_setting=*/true,
-                                      /*third_party_cookie_allow_mechanism=*/
-                                      ThirdPartyCookieAllowMechanism::kNone,
-                                      /*is_third_party_request=*/false};
 diff --git a/cromite_flags/components/content_settings/core/common/features_cc/Partitioning-all-cookies-by-top-frame-domain.inc b/cromite_flags/components/content_settings/core/common/features_cc/Partitioning-all-cookies-by-top-frame-domain.inc
 new file mode 100644
 index 0000000000..4bd8276f34
@@ -202,10 +191,10 @@ index d99b280459..838120e98a 100644
      return cookie_partition_key_collection.ContainsAllKeys() ||
             cookie_partition_key_collection.IsEmpty();
 diff --git a/net/cookies/canonical_cookie.cc b/net/cookies/canonical_cookie.cc
-index 30612de659..a3c6995b58 100644
+index a01aff1c8d..145eca9fde 100644
 --- a/net/cookies/canonical_cookie.cc
 +++ b/net/cookies/canonical_cookie.cc
-@@ -1156,11 +1156,6 @@ CanonicalCookie::IsCanonicalForFromStorage(
+@@ -1115,11 +1115,6 @@ CanonicalCookie::IsCanonicalForFromStorage(
      return Fail(CanonicalizationFailure::kEmptyNameWithAmbiguousValue);
    }
  
@@ -255,21 +244,8 @@ index 403eb7c840..79169552b4 100644
    if (!partition_key || CookiePartitionKey::HasNonce(partition_key)) {
      return true;
    }
-diff --git a/net/cookies/cookie_util.h b/net/cookies/cookie_util.h
-index 28c7bd7839..25996b6895 100644
---- a/net/cookies/cookie_util.h
-+++ b/net/cookies/cookie_util.h
-@@ -89,7 +89,7 @@ enum class StorageAccessStatusOutcome {
- enum class ActivateStorageAccessLoadOutcome {
-   // Applies when the `Activate-Storage-Access` header behavior is not enabled
-   // under the existing feature flags or content settings.
--  // kFailureHeaderDisabled = 0, // Deprecated (feature is always enabled).
-+  kFailureHeaderDisabled = 0, // Deprecated (feature is always enabled).
-   // Applies when a response includes the `Activate-Storage-Access: load`
-   // header, but its corresponding request either has an omitted storage access
-   // status, or has a storage access status of `none`.
 diff --git a/net/cookies/parsed_cookie.h b/net/cookies/parsed_cookie.h
-index 9f17634ea6..aa67922ac4 100644
+index b5f016e6a0..06017d8175 100644
 --- a/net/cookies/parsed_cookie.h
 +++ b/net/cookies/parsed_cookie.h
 @@ -14,6 +14,7 @@
@@ -280,23 +256,11 @@ index 9f17634ea6..aa67922ac4 100644
  #include "net/base/net_export.h"
  #include "net/cookies/cookie_constants.h"
  
-@@ -85,7 +86,10 @@ class NET_EXPORT ParsedCookie {
-   // attribute value.
-   std::pair<CookieSameSite, CookieSameSiteString> SameSite() const;
-   CookiePriority Priority() const;
--  bool IsPartitioned() const { return partitioned_index_ != 0; }
-+  bool IsPartitioned() const {
-+     if ((true)) return true;
-+     return partitioned_index_ != 0;
-+  }
-   bool HasInternalHtab() const { return internal_htab_; }
-   std::optional<NamelessCookieLineParseType>
-   NamelessCookieLineParseTypeForMetrics() const {
 diff --git a/net/extras/sqlite/sqlite_persistent_cookie_store.cc b/net/extras/sqlite/sqlite_persistent_cookie_store.cc
-index 2d8514c065..ca52093f8c 100644
+index 0c66415343..0b30044a32 100644
 --- a/net/extras/sqlite/sqlite_persistent_cookie_store.cc
 +++ b/net/extras/sqlite/sqlite_persistent_cookie_store.cc
-@@ -856,6 +856,14 @@ bool SQLitePersistentCookieStore::Backend::DoInitializeDatabase() {
+@@ -860,6 +860,14 @@ bool SQLitePersistentCookieStore::Backend::DoInitializeDatabase() {
    if (!restore_old_session_cookies_)
      DeleteSessionCookiesOnStartup();
  
@@ -312,10 +276,10 @@ index 2d8514c065..ca52093f8c 100644
  }
  
 diff --git a/net/url_request/url_request.cc b/net/url_request/url_request.cc
-index 8b978a241a..1d371331e1 100644
+index de93bb179a..b03b81010a 100644
 --- a/net/url_request/url_request.cc
 +++ b/net/url_request/url_request.cc
-@@ -1443,8 +1443,7 @@ StorageAccessStatusCache URLRequest::CalculateStorageAccessStatus() const {
+@@ -1446,8 +1446,7 @@ StorageAccessStatusCache URLRequest::CalculateStorageAccessStatus() const {
    // `deferred_redirect_info_` that has to be used when calculating new storage
    // access status.
    std::optional<net::cookie_util::StorageAccessStatus> storage_access_status =
@@ -326,10 +290,10 @@ index 8b978a241a..1d371331e1 100644
        "API.StorageAccessHeader.StorageAccessStatusOutcome",
        storage_access_status
 diff --git a/net/url_request/url_request_http_job.cc b/net/url_request/url_request_http_job.cc
-index c526b5d9ba..f1cc6b1195 100644
+index 442c227b0c..8251966775 100644
 --- a/net/url_request/url_request_http_job.cc
 +++ b/net/url_request/url_request_http_job.cc
-@@ -1627,6 +1627,8 @@ bool URLRequestHttpJob::NeedsAuth() {
+@@ -1768,6 +1768,8 @@ bool URLRequestHttpJob::NeedsAuth() {
  }
  
  bool URLRequestHttpJob::NeedsRetryWithStorageAccess() {
@@ -339,10 +303,10 @@ index c526b5d9ba..f1cc6b1195 100644
    // `Activate-Storage-Access` response header, the request may include cookies,
    // and the prior request had the appropriate status without any of the
 diff --git a/services/network/cookie_settings.cc b/services/network/cookie_settings.cc
-index 96a402b8ab..6a99a19fbe 100644
+index a073dc2afb..e4e666d557 100644
 --- a/services/network/cookie_settings.cc
 +++ b/services/network/cookie_settings.cc
-@@ -42,8 +42,7 @@ namespace network {
+@@ -41,8 +41,7 @@ namespace network {
  namespace {
  
  bool ShouldApply3pcdRelatedReasons(const net::CanonicalCookie& cookie) {
@@ -352,21 +316,11 @@ index 96a402b8ab..6a99a19fbe 100644
  }
  
  bool IsValidType(ContentSettingsType type) {
-@@ -89,8 +88,7 @@ bool IsOriginOpaqueHttpOrHttps(
- // static
- bool CookieSettings::IsCookieAllowed(const net::CanonicalCookie& cookie,
-                                      const CookieSettingWithMetadata& setting) {
--  return IsAllowed(setting.cookie_setting()) ||
--         (cookie.IsPartitioned() && setting.allow_partitioned_cookies());
-+  return IsAllowed(setting.cookie_setting());
- }
- 
- // static
 diff --git a/services/network/cors/cors_url_loader.cc b/services/network/cors/cors_url_loader.cc
-index 2e3b7bbc1c..045b3da8ed 100644
+index 08a0c92777..502f28c8e2 100644
 --- a/services/network/cors/cors_url_loader.cc
 +++ b/services/network/cors/cors_url_loader.cc
-@@ -1187,6 +1187,7 @@ bool CorsURLLoader::ShouldIncludeOriginHeader() const {
+@@ -1201,6 +1201,7 @@ bool CorsURLLoader::ShouldIncludeOriginHeader() const {
    }
  
    if (request_.credentials_mode == mojom::CredentialsMode::kInclude &&
@@ -374,18 +328,6 @@ index 2e3b7bbc1c..045b3da8ed 100644
        GetStorageAccessStatus() ==
            net::cookie_util::StorageAccessStatus::kInactive) {
      // Lower layers will add the Sec-Fetch-Storage-Access header, and the
-diff --git a/services/network/url_loader.cc b/services/network/url_loader.cc
-index a03063d075..c3ba64b287 100644
---- a/services/network/url_loader.cc
-+++ b/services/network/url_loader.cc
-@@ -2627,6 +2627,7 @@ bool URLLoader::ShouldSetLoadWithStorageAccess() const {
- 
-   auto determine_storage_access_load_outcome =
-       [&]() -> net::cookie_util::ActivateStorageAccessLoadOutcome {
-+    if ((true)) return net::cookie_util::ActivateStorageAccessLoadOutcome::kFailureHeaderDisabled;
-     if (!url_request_->storage_access_status().IsSet()) {
-       url_request_->set_storage_access_status(
-           url_request_->CalculateStorageAccessStatus());
 diff --git a/third_party/blink/renderer/modules/cookie_store/cookie_init.idl b/third_party/blink/renderer/modules/cookie_store/cookie_init.idl
 index 59725a39a5..f1f5ac0225 100644
 --- a/third_party/blink/renderer/modules/cookie_store/cookie_init.idl
@@ -399,7 +341,7 @@ index 59725a39a5..f1f5ac0225 100644
    [RuntimeEnabled=CookieStoreAPIMaxAge] long long? maxAge;
  };
 diff --git a/third_party/blink/renderer/modules/cookie_store/cookie_store.cc b/third_party/blink/renderer/modules/cookie_store/cookie_store.cc
-index 4ebdbfa717..db08585150 100644
+index 8cabebcc96..bb459113b0 100644
 --- a/third_party/blink/renderer/modules/cookie_store/cookie_store.cc
 +++ b/third_party/blink/renderer/modules/cookie_store/cookie_store.cc
 @@ -405,6 +405,7 @@ ScriptPromise<IDLUndefined> CookieStore::set(ScriptState* script_state,

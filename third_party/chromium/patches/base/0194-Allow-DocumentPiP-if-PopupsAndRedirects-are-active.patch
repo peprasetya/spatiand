@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: uazo <uazo@users.noreply.github.com>
-Date: Mon, 7 Aug 2023 11:02:18 +0000
-Subject: [PATCH 194/310] Allow DocumentPiP if PopupsAndRedirects are active
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:51:21 +0700
+Subject: [PATCH] Allow DocumentPiP if PopupsAndRedirects are active
 
 Allow documentPiP api use only with content setting popup allowed
 and disables the possibility of verifying the activation of PIP

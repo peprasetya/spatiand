@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: csagan5 <32685696+csagan5@users.noreply.github.com>
-Date: Sun, 25 Mar 2018 21:49:37 +0200
-Subject: [PATCH 146/310] AudioBuffer, AnalyserNode: fp mitigations
+From: Spatiand build <spatiand@localhost>
+Date: Tue, 1 Dec 2026 22:50:54 +0700
+Subject: [PATCH] AudioBuffer, AnalyserNode: fp mitigations
 
 Truncate base latency precision to two digits
 
@@ -92,10 +92,10 @@ index 0dd11f830e..d12aa9f97b 100644
    bool CreatedSuccessfully(unsigned desired_number_of_channels) const;
  
 diff --git a/third_party/blink/renderer/modules/webaudio/audio_context.cc b/third_party/blink/renderer/modules/webaudio/audio_context.cc
-index 2640cbbe2d..1b9a185d0e 100644
+index 946ce4bd40..d3b91160ba 100644
 --- a/third_party/blink/renderer/modules/webaudio/audio_context.cc
 +++ b/third_party/blink/renderer/modules/webaudio/audio_context.cc
-@@ -1415,7 +1415,9 @@ double AudioContext::baseLatency() const {
+@@ -1435,7 +1435,9 @@ double AudioContext::baseLatency() const {
    DCHECK_CALLED_ON_VALID_SEQUENCE(main_thread_sequence_checker_);
    DCHECK(destinationNode());
  
@@ -107,7 +107,7 @@ index 2640cbbe2d..1b9a185d0e 100644
  
  double AudioContext::outputLatency() const {
 diff --git a/third_party/blink/renderer/modules/webaudio/base_audio_context.cc b/third_party/blink/renderer/modules/webaudio/base_audio_context.cc
-index a54f7344c5..c25af403a1 100644
+index 87cbce831b..1094396452 100644
 --- a/third_party/blink/renderer/modules/webaudio/base_audio_context.cc
 +++ b/third_party/blink/renderer/modules/webaudio/base_audio_context.cc
 @@ -26,8 +26,10 @@
@@ -121,7 +121,7 @@ index a54f7344c5..c25af403a1 100644
  #include "third_party/blink/public/mojom/devtools/console_message.mojom-blink.h"
  #include "third_party/blink/public/mojom/frame/lifecycle.mojom-shared.h"
  #include "third_party/blink/public/platform/platform.h"
-@@ -789,6 +791,17 @@ LocalDOMWindow* BaseAudioContext::GetWindow() const {
+@@ -794,6 +796,17 @@ LocalDOMWindow* BaseAudioContext::GetWindow() const {
    return To<LocalDOMWindow>(GetExecutionContext());
  }
  
@@ -153,10 +153,10 @@ index b77a86c4c9..ebfbb233c3 100644
      return pending_promise_resolvers_.size();
    }
 diff --git a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
-index 3200c4522c..fd85af3f6c 100644
+index a798c39c52..57d8f762cb 100644
 --- a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
 +++ b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
-@@ -650,6 +650,7 @@ void OfflineAudioContext::FireCompletionEvent(AudioBuffer* rendered_buffer) {
+@@ -677,6 +677,7 @@ void OfflineAudioContext::FireCompletionEvent(AudioBuffer* rendered_buffer) {
      if (!rendered_buffer) {
        return;
      }

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Spatiand build <spatiand@localhost>
 Date: Sat, 5 Dec 2026 01:51:29 +0700
-Subject: [PATCH] Spatiand: the PDF viewer and the application around it
+Subject: [PATCH] 159: Spatiand: the PDF viewer and the application around it
  speak of changes not saved
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
@@ -82,7 +82,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../pdf_viewer_private_api.h                  |  37 ++
  .../pdf_viewer_private/spatiand_tell_host.cc  |  54 +++
  chrome/browser/resources/pdf/BUILD.gn         |   4 +
- chrome/browser/resources/pdf/pdf_viewer.ts    |  67 ++-
+ chrome/browser/resources/pdf/pdf_viewer.ts    |  79 +++-
  .../browser/resources/pdf/spatiand_place.ts   | 151 +++++++
  chrome/browser/spatiand/main_parts.cc         |   2 +
  chrome/browser/spatiand/place.cc              | 406 ++++++++++++++++++
@@ -100,7 +100,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  ui/platform_window/BUILD.gn                   |   4 +
  ui/platform_window/spatiand_place.cc          |  44 ++
  ui/platform_window/spatiand_place.h           |  42 ++
- 23 files changed, 995 insertions(+), 9 deletions(-)
+ 23 files changed, 1006 insertions(+), 10 deletions(-)
  create mode 100644 chrome/browser/extensions/api/pdf_viewer_private/spatiand_tell_host.cc
  create mode 100644 chrome/browser/resources/pdf/spatiand_place.ts
  create mode 100644 chrome/browser/spatiand/place.cc
@@ -109,10 +109,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 ui/platform_window/spatiand_place.h
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 2c3c78eb3c..c3a0025182 100644
+index 1d622bc826..2336b105f1 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1942,6 +1942,8 @@ source_set("core") {
+@@ -1963,6 +1963,8 @@ source_set("core") {
        "spatiand/main_parts.h",
        "spatiand/ocr.cc",
        "spatiand/ocr.h",
@@ -122,7 +122,7 @@ index 2c3c78eb3c..c3a0025182 100644
        "spatiand/profile_lock_dialog.h",
        "spatiand/profile_service.cc",
 diff --git a/chrome/browser/extensions/api/pdf_viewer_private/BUILD.gn b/chrome/browser/extensions/api/pdf_viewer_private/BUILD.gn
-index db050aabea..f36cd7bc3a 100644
+index 37c60efe63..5e7ccb1e4a 100644
 --- a/chrome/browser/extensions/api/pdf_viewer_private/BUILD.gn
 +++ b/chrome/browser/extensions/api/pdf_viewer_private/BUILD.gn
 @@ -17,6 +17,9 @@ source_set("pdf_viewer_private") {
@@ -255,7 +255,7 @@ index 0000000000..d4271a1e49
 +
 +}  // namespace extensions
 diff --git a/chrome/browser/resources/pdf/BUILD.gn b/chrome/browser/resources/pdf/BUILD.gn
-index 236076ffb9..658281ecb6 100644
+index b5714afb68..704f2e3698 100644
 --- a/chrome/browser/resources/pdf/BUILD.gn
 +++ b/chrome/browser/resources/pdf/BUILD.gn
 @@ -95,6 +95,10 @@ build_webui("build") {
@@ -270,10 +270,10 @@ index 236076ffb9..658281ecb6 100644
      "elements/spatiand_page_bar.html.ts",
      "elements/spatiand_page_bar.ts",
 diff --git a/chrome/browser/resources/pdf/pdf_viewer.ts b/chrome/browser/resources/pdf/pdf_viewer.ts
-index a7fbf46085..2661b84dcd 100644
+index 0f52a1986b..03f94602a2 100644
 --- a/chrome/browser/resources/pdf/pdf_viewer.ts
 +++ b/chrome/browser/resources/pdf/pdf_viewer.ts
-@@ -88,6 +88,7 @@ import {getSaveToDriveManageStorageUrl, getSaveToDriveOpenInDriveUrl} from './pd
+@@ -89,6 +89,7 @@ import {getSaveToDriveManageStorageUrl, getSaveToDriveOpenInDriveUrl} from './pd
  // </if> enable_pdf_save_to_drive
  import {hasCtrlModifier, hasCtrlModifierOnly, shouldIgnoreKeyEvents, verifyPdfHeader} from './pdf_viewer_utils.js';
  import {SpatiandPdfEditor} from './spatiand_pdf_editor.js';
@@ -281,7 +281,7 @@ index a7fbf46085..2661b84dcd 100644
  import {SpatiandSaveState, SpatiandSaveTargetKind} from './spatiand_save.js';
  // <if expr="enable_pdf_ink2">
  import {getTextStyleForShortcut} from './pdf_viewer_utils.js';
-@@ -599,6 +600,14 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+@@ -632,6 +633,14 @@ export class PdfViewerElement extends PdfViewerBaseElement {
        currentPage: () => this.viewport.getMostVisiblePage(),
        pageSizePoints: page => this.spatiandPageSizePoints_(page),
      });
@@ -294,21 +294,36 @@ index a7fbf46085..2661b84dcd 100644
 +      discard: () => this.spatiandDiscard_(),
 +    });
  
-     if (this.pdfOopifEnabled && !this.embedded_) {
+     if (!this.embedded_) {
        // Give the full page PDF viewer focus so it can handle keyboard events
-@@ -2255,6 +2264,11 @@ export class PdfViewerElement extends PdfViewerBaseElement {
-    * dialog.
-    */
-   private setShowBeforeUnloadDialog_(showDialog: boolean) {
+@@ -2325,10 +2334,25 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+   private onBeforeUnload_(event: BeforeUnloadEvent) {
+     // When a user tries to leave PDF with unsaved changes or when Save to Drive
+     // is in progress, show the 'Leave site' dialog.
+-    if (this.showBeforeUnloadDialog_) {
++    if (this.showBeforeUnloadDialog_ &&
++        !SpatiandPlace.getInstance().discardedNow()) {
+       BeforeUnloadProxyImpl.getInstance().preventDefault(event);
+     }
+   }
++
++  /**
++   * Sets whether to show the beforeunload dialog when navigating away from pdf.
++   * @param showDialog A boolean indicating whether to show the beforeunload
++   * dialog.
++   */
++  private setShowBeforeUnloadDialog_(showDialog: boolean) {
 +    // Spatiand: changes the application around the viewer let go of (its
 +    // "Don't save") ask nothing as the window closes; the next change does.
 +    if (showDialog && SpatiandPlace.getInstance().discardedNow()) {
 +      showDialog = false;
 +    }
-     if (this.showBeforeUnloadDialog_ === showDialog) {
-       return;
-     }
-@@ -2379,22 +2393,39 @@ export class PdfViewerElement extends PdfViewerBaseElement {
++    this.showBeforeUnloadDialog_ = showDialog;
++  }
+   // </if>
+ 
+   // Spatiand: the viewer's own Save and Save as... (spatiand_save.ts).
+@@ -2444,22 +2468,39 @@ export class PdfViewerElement extends PdfViewerBaseElement {
     * opened from or last saved as, without asking; Save as... (`saveAs`, a
     * document with no file of its own, or Ctrl+S with nothing changed) asks
     * where first. A write that fails says why and asks where instead.
@@ -351,7 +366,7 @@ index a7fbf46085..2661b84dcd 100644
        }
      } else if (kind === SpatiandSaveTargetKind.HANDLE) {
        handle = state.saveHandle;
-@@ -2439,7 +2470,7 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+@@ -2504,7 +2545,7 @@ export class PdfViewerElement extends PdfViewerBaseElement {
        // </if>
        state.toast({text: `Saved to \u201c${name}\u201d`});
        this.fire('save-completed-for-testing');
@@ -360,7 +375,7 @@ index a7fbf46085..2661b84dcd 100644
      }
  
      // <if expr="enable_pdf_ink2">
-@@ -2473,10 +2504,36 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+@@ -2538,10 +2579,36 @@ export class PdfViewerElement extends PdfViewerBaseElement {
        sticky: true,
      });
      this.fire('save-completed-for-testing');
@@ -1043,7 +1058,7 @@ index 0000000000..bdced6dd40
 +
 +#endif  // CHROME_BROWSER_SPATIAND_PLACE_H_
 diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
-index f36f7bd328..a3572ba66a 100644
+index 5b0f5bb4ff..ec22ca66fa 100644
 --- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
 +++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
 @@ -125,6 +125,10 @@
@@ -1057,7 +1072,7 @@ index f36f7bd328..a3572ba66a 100644
  DEFINE_USER_DATA(BrowserWebContentsDelegate);
  
  namespace {
-@@ -1186,6 +1190,14 @@ BrowserWebContentsDelegate::GetJavaScriptDialogManager(
+@@ -1187,6 +1191,14 @@ BrowserWebContentsDelegate::GetJavaScriptDialogManager(
            actor::JavaScriptDialogInterceptor::MaybeGetForWebContents(source)) {
      return interceptor;
    }
@@ -1132,18 +1147,18 @@ index e359e9cc62..dc0aca6f82 100644
    if (tabs_needing_before_unload_fired_.empty()) {
      return false;
 diff --git a/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.cc b/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.cc
-index 88959c993a..6a8fb43214 100644
+index 508bc195cc..4add627cbe 100644
 --- a/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.cc
 +++ b/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.cc
-@@ -9,6 +9,7 @@
- 
+@@ -10,6 +10,7 @@
  #include "base/no_destructor.h"
  #include "build/build_config.h"
+ #include "chrome/browser/themes/theme_service_aura_linux.h"
 +#include "chrome/browser/spatiand/place.h"  // nogncheck
  #include "chrome/browser/ui/browser_init_state.h"
  #include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
  #include "chrome/browser/ui/exclusive_access/fullscreen_controller.h"
-@@ -270,6 +271,17 @@ bool BrowserDesktopWindowTreeHostLinux::IsOverrideRedirect(
+@@ -298,6 +299,17 @@ bool BrowserDesktopWindowTreeHostLinux::IsOverrideRedirect(
           x11_extension.IsWmTiling() && x11_extension.CanResetOverrideRedirect();
  }
  
@@ -1160,12 +1175,12 @@ index 88959c993a..6a8fb43214 100644
 +
  gfx::Insets BrowserDesktopWindowTreeHostLinux::CalculateInsetsInDIP(
      ui::PlatformWindowState window_state) const {
-   // If we are not showing frame, the insets should be zero.
+   // If we are not showing frame, the insets should be zero. Without
 diff --git a/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.h b/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.h
-index d17a9cf241..e3c4472760 100644
+index f218e26e57..d7ec064753 100644
 --- a/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.h
 +++ b/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.h
-@@ -86,6 +86,7 @@ class BrowserDesktopWindowTreeHostLinux
+@@ -96,6 +96,7 @@ class BrowserDesktopWindowTreeHostLinux
    // ui::PlatformWindowDelegate
    gfx::Insets CalculateInsetsInDIP(
        ui::PlatformWindowState window_state) const override;
@@ -1213,7 +1228,7 @@ index 2871901504..91aba47f44 100644
    };
  };
 diff --git a/extensions/browser/extension_event_histogram_value.h b/extensions/browser/extension_event_histogram_value.h
-index 87e4e28b6f..0959e42914 100644
+index e3d1919a85..87d9d862ca 100644
 --- a/extensions/browser/extension_event_histogram_value.h
 +++ b/extensions/browser/extension_event_histogram_value.h
 @@ -48,7 +48,8 @@ enum HistogramValue {
@@ -1227,10 +1242,10 @@ index 87e4e28b6f..0959e42914 100644
    AUDIO_ON_DEVICES_CHANGED = 25,
    AUDIO_ON_LEVEL_CHANGED = 26,
 diff --git a/tools/metrics/histograms/metadata/extensions/enums.xml b/tools/metrics/histograms/metadata/extensions/enums.xml
-index c2d34f8dcb..0db632fa7a 100644
+index 15417ba4d9..a3ba3ba6b9 100644
 --- a/tools/metrics/histograms/metadata/extensions/enums.xml
 +++ b/tools/metrics/histograms/metadata/extensions/enums.xml
-@@ -220,7 +220,7 @@ Called by update_extension_histograms.py.-->
+@@ -221,7 +221,7 @@ Called by update_extension_histograms.py.-->
    <int value="20" label="APP_WINDOW_ON_MINIMIZED"/>
    <int value="21" label="APP_WINDOW_ON_RESTORED"/>
    <int value="22" label="EYEO_EVENT"/>
@@ -1240,10 +1255,10 @@ index c2d34f8dcb..0db632fa7a 100644
    <int value="25" label="AUDIO_ON_DEVICES_CHANGED"/>
    <int value="26" label="AUDIO_ON_LEVEL_CHANGED"/>
 diff --git a/tools/typescript/definitions/pdf_viewer_private.d.ts b/tools/typescript/definitions/pdf_viewer_private.d.ts
-index 8359f13cb1..cbc083b92b 100644
+index 5acad6e190..aade2a1b09 100644
 --- a/tools/typescript/definitions/pdf_viewer_private.d.ts
 +++ b/tools/typescript/definitions/pdf_viewer_private.d.ts
-@@ -116,6 +116,9 @@ declare global {
+@@ -110,6 +110,9 @@ declare global {
        export function glicSummarize(): void;
        // Spatiand: the viewer's Save (spatiand_save.ts).
        export function saveToSource(data: ArrayBuffer): Promise<string>;
@@ -1253,7 +1268,7 @@ index 8359f13cb1..cbc083b92b 100644
        export const onSave: ChromeEvent<(url: string) => void>;
        // <if expr="enable_pdf_save_to_drive">
        export const onSaveToDriveProgress:
-@@ -123,6 +126,8 @@ declare global {
+@@ -117,6 +120,8 @@ declare global {
        // </if>
        export const onShouldUpdateViewport:
            ChromeEvent<(streamUrl: string, url: string) => void>;
