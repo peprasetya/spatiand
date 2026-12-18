@@ -1315,6 +1315,47 @@ pub struct Field {
     /// Where the pointer went with the button held before the press itself was drawn: the
     /// drag's end so far, put after the press at the same draw.
     after: Option<f32>,
+    /// How far a text too long for the field is slid to the left, in logical pixels: kept from
+    /// draw to draw, and changed only to keep the caret in sight.
+    slide: f32,
+    /// The caret as last drawn: one that has moved since is brought into sight with room about it.
+    seen: Option<usize>,
+}
+
+/// The most characters of a field's line set as one picture: at any size a field's text is, far
+/// narrower than a texture may be.
+const PIECE: usize = 48;
+
+/// Where a line is cut into pieces to be set, each of at most [`PIECE`] characters: the
+/// characters each piece starts at, and the line's length last. Cut after a space where there
+/// is one in a piece's second half, so that a word is set whole (its letters shaped and kerned
+/// together), and never before a mark that joins what is before it.
+pub fn pieces(line: &[char]) -> Vec<usize> {
+    let joins = |c: char| matches!(c, '\u{200d}' | '\u{fe00}'..='\u{fe0f}' | '\u{300}'..='\u{36f}' | '\u{1f3fb}'..='\u{1f3ff}' | '\u{e0020}'..='\u{e007f}');
+    let mut starts = vec![0];
+    let mut from = 0;
+    while line.len() - from > PIECE {
+        let most = from + PIECE;
+        let mut cut = (from + PIECE / 2..most).rev().find(|&i| line[i].is_whitespace()).map_or(most, |i| i + 1);
+        while cut > from + 1 && (joins(line[cut]) || line[cut - 1] == '\u{200d}') {
+            cut -= 1;
+        }
+        starts.push(cut);
+        from = cut;
+    }
+    starts.push(line.len());
+    starts
+}
+
+/// How far a field's text is slid left: `slide` as it was, changed as little as shows the caret
+/// (`caret` along a text `full` long) in a field with `room` for text, with `around` of the text
+/// in sight on either side of it where there is that much, and never past either end.
+pub fn slid(slide: f32, caret: f32, full: f32, room: f32, around: f32) -> f32 {
+    // The caret after the last letter stands in the field's margin: 6 for it.
+    let most = (full - room + 6.0).max(0.0);
+    let around = around.min((room - 6.0) * 0.5).max(0.0);
+    let slide = slide.min(caret - around).max(caret - room + 6.0 + around);
+    slide.clamp(0.0, most)
 }
 
 /// What a press or a drag in a field was, to be put at a character when the field is drawn.
@@ -1514,53 +1555,78 @@ impl Field {
         if self.text.is_empty() {
             p.label(gl, &self.hint, text, em, theme::ink_hint(), align);
         }
-        // What is before the caret decides where the caret is; a field too full to show it
-        // all slides left so that the caret is never out of sight.
-        let shown: String = if self.secret { "\u{2022}".repeat(self.text.chars().count()) } else { self.text.clone() };
-        let before: String = shown.chars().take(self.caret).collect();
+        // A long line is set in pieces (see [`pieces`]): one picture of it all can be no wider
+        // than a texture, and past that neither it nor the caret went any further.
+        let shown: Vec<char> = if self.secret { vec!['\u{2022}'; self.text.chars().count()] } else { self.text.chars().collect() };
+        let count = shown.len();
         // A trailing space has no ink and so no width as far as the text setter is concerned:
         // measured with something after it, and that something taken off again.
         // Between two bars, and the two bars alone taken off: what is left is how far the text
         // itself runs. (With one bar after it, the bar's own side bearing -- a quarter of an em
         // in the room's face -- went with it, and the caret stood that far right of its place.)
         let stop = p.measure(gl, "||", em, wide).0;
-        let mut caret = if before.is_empty() { 0.0 } else { p.measure(gl, &format!("|{before}|"), em, wide).0 - stop };
-        let mut slide = (caret - text.w + 6.0).max(0.0);
+        let run = |p: &mut Painter, part: &[char]| -> f32 {
+            if part.is_empty() { 0.0 } else { p.measure(gl, &format!("|{}|", part.iter().collect::<String>()), em, wide).0 - stop }
+        };
+        // Where each piece starts, in characters and along the line; the last entry is the end.
+        let starts = pieces(&shown);
+        let mut at = Vec::with_capacity(starts.len());
+        let mut along = 0.0;
+        for pair in starts.windows(2) {
+            at.push(along);
+            along += run(p, &shown[pair[0]..pair[1]]);
+        }
+        at.push(along);
+        let full = along;
+        // How far the first `chars` characters run.
+        let width = |p: &mut Painter, chars: usize| -> f32 {
+            let chars = chars.min(count);
+            let piece = starts.partition_point(|&s| s <= chars).saturating_sub(1);
+            at[piece] + run(p, &shown[starts[piece]..chars])
+        };
         // Text shorter than the field, set in it as `align` says: how far in it starts. (A field
         // too full slides instead, and starts at its left.) The caret after the last letter is
         // in the field's margin.
-        let lead = if align > 0.0 && !shown.is_empty() {
-            let full = p.measure(gl, &format!("|{shown}|"), em, wide).0 - stop;
-            if full + 6.0 < text.w { (text.w - full) * align } else { 0.0 }
-        } else {
-            0.0
-        };
+        let lead = if align > 0.0 && count > 0 && full + 6.0 < text.w { (text.w - full) * align } else { 0.0 };
         let text = Rect { x: text.x + lead, w: text.w - lead, ..text };
         // The pointer's doing, put at the character it was at, as the text lay when it was
-        // pressed (slid by where the caret was).
+        // pressed: the field stays slid as it was until the caret would leave it.
+        let pointed = self.aim.is_some();
         if let Some(aim) = self.aim.take() {
-            let count = shown.chars().count();
-            let mut width = |chars: usize| -> f32 {
-                let part: String = shown.chars().take(chars).collect();
-                if part.is_empty() { 0.0 } else { p.measure(gl, &format!("|{part}|"), em, wide).0 - stop }
-            };
-            self.put(aim, text.x - slide, count, &mut width);
-            caret = width(self.caret);
-            slide = (caret - text.w + 6.0).max(0.0);
+            let mut measured = |chars: usize| width(p, chars);
+            self.put(aim, text.x - self.slide, count, &mut measured);
         }
+        let caret = width(p, self.caret);
+        // A field too full to show it all slides, and only as far as keeps the caret in sight:
+        // moved by the keys, with some of the text on either side of it to read (a caret
+        // always at the right edge showed nothing of what came after it); put by the pointer,
+        // or not moved at all, the text stays where it is under the pointer.
+        let moved = self.seen != Some(self.caret);
+        self.seen = Some(self.caret);
+        let around = if moved && !pointed { (text.w * 0.3).min(em * 6.0) } else { 0.0 };
+        self.slide = slid(self.slide, caret, full, text.w, around);
+        let slide = self.slide;
         p.clip(gl, text);
         if let Some((from, to)) = self.selection() {
-            let width = |p: &mut Painter, chars: usize| {
-                let part: String = shown.chars().take(chars).collect();
-                if part.is_empty() { 0.0 } else { p.measure(gl, &format!("|{part}|"), em, wide).0 - stop }
-            };
             let (a, b) = (width(p, from), width(p, to));
             let wash = Rect::new(text.x + a - slide, rect.y + rect.h * 0.18, (b - a).max(2.0), rect.h * 0.64);
             p.fill(gl, wash, 2.0, if self.focused { let mut c = theme::selected(); c[3] = 0.42; c } else { theme::selected_away() });
         }
-        if !self.text.is_empty() {
-            let (_, h) = p.measure(gl, &shown, em, wide);
-            p.text(gl, &shown, text.x - slide, text.y + (text.h - h) * 0.5, em, wide, theme::ink());
+        // Only the pieces in sight are set at all.
+        for (i, pair) in starts.windows(2).enumerate() {
+            if at[i + 1] < slide || at[i] > slide + text.w {
+                continue;
+            }
+            // A picture of text starts at its ink: spaces a piece begins with are stepped over.
+            let piece = &shown[pair[0]..pair[1]];
+            let blank = piece.iter().take_while(|c| c.is_whitespace()).count();
+            if blank == piece.len() {
+                continue;
+            }
+            let inked: String = piece[blank..].iter().collect();
+            let (_, h) = p.measure(gl, &inked, em, wide);
+            let x = text.x - slide + at[i] + run(p, &piece[..blank]);
+            p.text(gl, &inked, x, text.y + (text.h - h) * 0.5, em, wide, theme::ink());
         }
         p.unclip(gl);
         if self.focused {
@@ -2230,6 +2296,51 @@ mod field_tests {
         f.focused = true;
         f.area = Rect::new(0.0, 0.0, 600.0, 40.0);
         f
+    }
+
+    #[test]
+    fn a_long_line_is_cut_into_pieces_at_spaces_and_never_before_a_joining_mark() {
+        let line: Vec<char> = "word ".repeat(40).chars().collect();
+        let starts = pieces(&line);
+        assert_eq!((starts[0], *starts.last().unwrap()), (0, line.len()));
+        for pair in starts.windows(2) {
+            assert!(pair[1] > pair[0] && pair[1] - pair[0] <= PIECE);
+            // Each but the last ends after a space.
+            assert!(pair[1] == line.len() || line[pair[1] - 1] == ' ');
+        }
+        // No space to cut at: cut at the most a piece holds.
+        assert_eq!(pieces(&vec!['a'; 100]), vec![0, 48, 96, 100]);
+        // A short line is one piece, and an empty one none wide.
+        assert_eq!(pieces(&['a', 'b']), vec![0, 2]);
+        assert_eq!(pieces(&[]), vec![0, 0]);
+        // An accent that would begin a piece stays with its letter.
+        let mut marked = vec!['a'; 100];
+        marked[48] = '\u{301}';
+        assert_eq!(pieces(&marked)[1], 47);
+    }
+
+    #[test]
+    fn a_full_field_slides_only_to_keep_the_caret_in_sight() {
+        // A text 1000 long in a field with room for 206: 800 is the furthest it slides.
+        // Typed at the end: the caret at the right edge.
+        assert_eq!(slid(0.0, 1000.0, 1000.0, 206.0, 60.0), 800.0);
+        // A step left from there moves nothing: the caret walks into the text...
+        assert_eq!(slid(800.0, 990.0, 1000.0, 206.0, 60.0), 800.0);
+        // ...until it is near the left edge, and then the text comes with it, 60 of it before.
+        assert_eq!(slid(800.0, 850.0, 1000.0, 206.0, 60.0), 790.0);
+        // Home: the start. And back right: 60 of the text after the caret.
+        assert_eq!(slid(790.0, 0.0, 1000.0, 206.0, 60.0), 0.0);
+        assert_eq!(slid(0.0, 150.0, 1000.0, 206.0, 60.0), 10.0);
+        // Put by the pointer: wherever in sight, nothing moves.
+        assert_eq!(slid(400.0, 405.0, 1000.0, 206.0, 0.0), 400.0);
+        assert_eq!(slid(400.0, 595.0, 1000.0, 206.0, 0.0), 400.0);
+        // Text deleted: no empty room left at the right.
+        assert_eq!(slid(800.0, 500.0, 500.0, 206.0, 0.0), 300.0);
+        // A text that fits is not slid.
+        assert_eq!(slid(50.0, 100.0, 100.0, 206.0, 60.0), 0.0);
+        // A field too narrow for the room about the caret still shows the caret.
+        let narrow = slid(0.0, 500.0, 1000.0, 40.0, 60.0);
+        assert!(narrow <= 500.0 && narrow >= 500.0 - 40.0, "{narrow}");
     }
 
     /// The pointer's doing put at its character, as a draw does.
