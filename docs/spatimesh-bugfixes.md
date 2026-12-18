@@ -97,3 +97,27 @@ Scratch machines over one scratch shared folder on deepmagpie (evidence `/home/p
 - 0078: with SpatiKey stopped (`kill -STOP`), a page with a login form loaded in 1.1 s.
 - 0070: a chooser older than `--null` (exit code 2) is asked again without it (found by review, fixed in the 160 carry); not run.
 - Not run (need two live machines, a clock change, sleep, the room assistant or the profile menu): 0062, 0064, 0065, 0067, 0068, 0069 (the room needs XDG_RUNTIME_DIR), 0071, 0072, 0073, 0074, 0076, 0077, 0079.
+
+## 2026-12-18/19: sealed logins and a machine with no key (patch 0080, fixed)
+
+The Deck's first start of a SpatiMesh with sealed logins, SpatiKey still shut: the profile opened at
+once without the folder's logins, Google gave the browser cookies of its own, and once the key came
+those were written over the folder's Google logins as the Deck's news (23:38). Three faults, all in
+0080's `cookie_sync.cc`, all fixed and built on all three (2026-12-19):
+
+- A profile whose logins in the folder are sealed is not opened on a machine with no key until
+  SpatiKey has been asked; its windows wait. The wearer's no leaves it unopened. With no SpatiKey to
+  ask at all it opens, and every site it could not read is remembered (`cookies-awaited.json`, the
+  machine's own): at the first merge with a key the folder's logins are taken for those, whatever
+  is here.
+- A take was "done" when the cookies of before had been deleted, not when the folder's had been
+  given: the profile was held and merged on an emptied store. With fewer than the many cookies the
+  "lost store" guard wants, the logins were removed from the folder.
+- The machine that held a profile last, at its next start, writes what it has over a file changed
+  in the folder meanwhile (nothing "changed" on either side, so its own wins). Left as it is, since
+  only the holder writes; a file put back by hand needs the site named in that machine's
+  `cookies-awaited.json` (done for the Deck's two Google sites).
+
+Test: `tools/spatimesh-logins-e2e.py`, cases wait, no, away, marked (two made-up machines, a made-up
+vault): all pass on the Linux build. Not run on the Mac's or the Beam Pro's build, and not with the
+real SpatiKey's unlock window.

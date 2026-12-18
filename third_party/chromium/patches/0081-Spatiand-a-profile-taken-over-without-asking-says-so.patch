@@ -26,7 +26,7 @@ Finding 4 of the 2026-12-17 review; the owner chose this (option c).
  7 files changed, 174 insertions(+)
 
 diff --git a/chrome/browser/spatiand/profile_hold.cc b/chrome/browser/spatiand/profile_hold.cc
-index c163d5bb6f..dca823971f 100644
+index 9c3ee3ed5d..3a92d1b0ee 100644
 --- a/chrome/browser/spatiand/profile_hold.cc
 +++ b/chrome/browser/spatiand/profile_hold.cc
 @@ -89,6 +89,12 @@ constexpr int kMostEntries = 25;
@@ -159,7 +159,7 @@ index c163d5bb6f..dca823971f 100644
    base::DictValue saved = from ? from->saved.Clone() : base::DictValue();
    LOG(WARNING) << "SpatiMesh: profile " << entry.id << " being taken from "
                 << (from ? from->name + " (" + from->machine + ", " + from->state + ")"
-@@ -761,6 +849,15 @@ void ProfileHold::Taken(const std::string& id, From kind) {
+@@ -774,6 +862,15 @@ void ProfileHold::Taken(const std::string& id, From kind, bool taken) {
              if (entry->dialog) {
                entry->dialog->Done();
              }
@@ -176,7 +176,7 @@ index c163d5bb6f..dca823971f 100644
            weak_factory_.GetWeakPtr(), id, open_session));
  }
 diff --git a/chrome/browser/spatiand/profile_hold.h b/chrome/browser/spatiand/profile_hold.h
-index ea972e94c8..99ae261b3e 100644
+index c43e5fd11e..557408a29d 100644
 --- a/chrome/browser/spatiand/profile_hold.h
 +++ b/chrome/browser/spatiand/profile_hold.h
 @@ -103,6 +103,11 @@ class ProfileHold : public BrowserCollectionObserver, public ProfileManagerObser
