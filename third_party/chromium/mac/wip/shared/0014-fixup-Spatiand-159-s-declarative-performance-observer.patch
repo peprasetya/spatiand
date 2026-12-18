@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Fri, 18 Dec 2026 07:48:42 +0700
+Subject: [PATCH] fixup! Spatiand: 159's declarative performance observer
+ builds with enable_reporting=false
+
+160 builds the observer's entries (navigation, visibility, session end) outside the Reporting API too, and sends early-failure reports with NetworkContext::QueueReport: the entry builders are kept for every build, only the report type and the sending under ENABLE_REPORTING.
+---
+ .../declarative_performance_observer.cc                       | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/content/browser/declarative_performance_observer/declarative_performance_observer.cc b/content/browser/declarative_performance_observer/declarative_performance_observer.cc
+index 10ab7f33a8..5f690512b5 100644
+--- a/content/browser/declarative_performance_observer/declarative_performance_observer.cc
++++ b/content/browser/declarative_performance_observer/declarative_performance_observer.cc
+@@ -32,6 +32,7 @@ namespace {
+ #if BUILDFLAG(ENABLE_REPORTING)
+ constexpr char kDeclarativePerformanceObserverReportType[] =
+     "performance-observer";
++#endif
+ 
+ base::DictValue BuildNavigationEntry(const GURL& sanitized_url,
+                                      NavigationHandle* navigation_handle) {
+@@ -92,7 +93,6 @@ base::DictValue BuildSessionEndEntry(base::TimeTicks navigation_start) {
+   entry.Set("duration", 0.0);
+   return entry;
+ }
+-#endif
+ }  // namespace
+ 
+ DeclarativePerformanceObserver::DeclarativePerformanceObserver(
+@@ -554,6 +554,7 @@ void DeclarativePerformanceObserver::FlushAbortedPostHeaderNavigation(
+   }
+   entries.Append(BuildSessionEndEntry(handle->NavigationStart()));
+ 
++#if BUILDFLAG(ENABLE_REPORTING)  // Spatiand: built with enable_reporting=false.
+   // `SetDocumentReportingEndpoints` requires
+   // `IsolationInfo::RequestType::kOther` rather than
+   // `NavigationHandle::GetIsolationInfo()` (`kMainFrame`).
+@@ -573,6 +574,7 @@ void DeclarativePerformanceObserver::FlushAbortedPostHeaderNavigation(
+       isolation_info.network_anonymization_key(),
+       base::DictValue().Set("entries", std::move(entries)));
+   network_context->SendReportsAndRemoveSource(reporting_source);
++#endif  // BUILDFLAG(ENABLE_REPORTING)
+ }
+ 
+ DeclarativePerformanceObserverStore*
+-- 
+2.54.0 (Apple Git-157)
+
+

@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Fri, 18 Dec 2026 08:35:30 +0700
+Subject: [PATCH] fixup! ungoogled-chromium: no special hosts/domains
+
+160's chrome://policy updater provider (Mac and Windows) asks GetGoogleUpdatePolicySchemas(), which is not built (//chrome/browser/google is out): no schemas.
+---
+ .../status_provider/updater_status_and_value_provider.cc  | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/chrome/browser/policy/status_provider/updater_status_and_value_provider.cc b/chrome/browser/policy/status_provider/updater_status_and_value_provider.cc
+index 2f0ac8b89d..ca9e12324e 100644
+--- a/chrome/browser/policy/status_provider/updater_status_and_value_provider.cc
++++ b/chrome/browser/policy/status_provider/updater_status_and_value_provider.cc
+@@ -140,7 +140,9 @@ policy::PolicyGroupMojoMap UpdaterStatusAndValueProvider::GetValuesMojo()
+   auto group = policy::mojom::PolicyGroup::New();
+   group->name = kUpdaterPoliciesName;
+   group->policies = client->ConvertUpdaterPoliciesMojo(
+-      *updater_policies_, GetGoogleUpdatePolicySchemas());
++      *updater_policies_,
++      // ungoogled: no Google Update policy schemas (//chrome/browser/google).
++      policy::PolicyConversions::PolicyToSchemaMap());
+   policy_values.emplace(kUpdaterPoliciesId, std::move(group));
+   return policy_values;
+ }
+@@ -154,7 +156,9 @@ policy::PolicyGroupNamesMojoMap UpdaterStatusAndValueProvider::GetNamesMojo()
+   }
+ 
+   std::vector<std::string> policy_names;
+-  for (const auto& [policy_name, schema] : GetGoogleUpdatePolicySchemas()) {
++  // ungoogled: no Google Update policy schemas (//chrome/browser/google).
++  for (const auto& [policy_name, schema] :
++       policy::PolicyConversions::PolicyToSchemaMap()) {
+     policy_names.push_back(policy_name);
+   }
+   names.emplace(kUpdaterPoliciesId,
+-- 
+2.54.0 (Apple Git-157)
+
+

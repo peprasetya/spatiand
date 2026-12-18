@@ -17,22 +17,27 @@
 #
 # Applied again in the Mac tree after the shared patches and mac/0001-0002: `git am wip/shared/*`,
 # then `git apply wip/linux-ui.patch` (and `patch -p1` in third_party/wayland/src).
+#
+# Since the carry to 160 (2026-12-18) the port is kept as commits in the Mac tree, so that a newer
+# shared stack is taken by rebasing them: refs/mac/written-back (the shared stack, patches/ as last
+# written back) <- the shared fixes found on the Mac (commit-patch.sh) <- mac/0001, mac/0002
+# (refs/mac/base) <- the port's commits (branch carry160-mac) <- anything uncommitted.
 set -eu
 cd "$(dirname "$0")"
-MAC=Developer/spatimesh-mac-159/chromium/src
-DECK=/media/shared/Linux/App/spatimesh-159/chromium/src
+MAC=Developer/spatimesh-mac-chromium/chromium/src
+DECK=/media/shared/Linux/App/spatimesh-chromium/chromium/src
 mkdir -p wip
 
-# Everything the tree has beyond its commits (the shared patches, mac/0001-0002, wip/shared): the port's changes
-# and its new files, which are in the index since the carry to 159 (applyeach.py --index). The
+# Everything the tree has beyond the shared patches, wip/shared and mac/0001-0002 (refs/mac/base): the
+# port's commits and anything not yet committed, with its new files (in the index: applyeach.py --index). The
 # dependencies that are repositories of their own are left out (their commits are the shared
 # patches'), and so are the untracked FFmpeg and xkbcommon libraries, which builds stage.
-ssh littleotter "cd $MAC && git diff HEAD --binary --ignore-submodules=all" > wip/linux-ui.patch.new
+ssh littleotter "cd $MAC && git diff refs/mac/base --binary --ignore-submodules=all" > wip/linux-ui.patch.new
 mv wip/linux-ui.patch.new wip/linux-ui.patch
 
 # The shared fixes beneath the port that patches/ has not got yet, one file each.
 rm -rf wip/shared; mkdir -p wip/shared
-ssh littleotter "cd $MAC && git rev-parse -q --verify refs/mac/written-back >/dev/null && git format-patch -q --stdout --zero-commit -N refs/mac/written-back..HEAD" > wip/shared/all.mbox || true
+ssh littleotter "cd $MAC && git rev-parse -q --verify refs/mac/written-back >/dev/null && git format-patch -q --stdout --zero-commit -N refs/mac/written-back..refs/mac/base~2" > wip/shared/all.mbox || true
 if [ -s wip/shared/all.mbox ]; then
     (cd wip/shared && git mailsplit -o. all.mbox >/dev/null && for f in [0-9]*; do
         n=$(sed -n 's/^Subject: \(\[PATCH\] \)\{0,1\}//p' "$f" | head -1 | tr -cs 'A-Za-z0-9\n' '-' | sed 's/-$//' | cut -c1-60)

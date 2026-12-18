@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Fri, 18 Dec 2026 08:47:36 +0700
+Subject: [PATCH] fixup! Disable all predictors code
+
+The disabled model broker client's destructor does not destroy its members (their code is not built).
+---
+ .../core/model_execution/model_broker_client_disabled.cc    | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/components/optimization_guide/core/model_execution/model_broker_client_disabled.cc b/components/optimization_guide/core/model_execution/model_broker_client_disabled.cc
+index 201a22e93f..ef70aaa210 100644
+--- a/components/optimization_guide/core/model_execution/model_broker_client_disabled.cc
++++ b/components/optimization_guide/core/model_execution/model_broker_client_disabled.cc
+@@ -12,7 +12,11 @@
+ 
+ namespace optimization_guide {
+ 
+-ModelBrokerClient::~ModelBrokerClient() = default;
++// Never made, so never destroyed; NOTREACHED() also keeps its members'
++// destructors (built with the rest of model execution) out of the link.
++ModelBrokerClient::~ModelBrokerClient() {
++  NOTREACHED();
++}
+ 
+ ModelSubscriber& ModelBrokerClient::GetSubscriber(const std::string& use_case) {
+   NOTREACHED();
+-- 
+2.54.0 (Apple Git-157)
+

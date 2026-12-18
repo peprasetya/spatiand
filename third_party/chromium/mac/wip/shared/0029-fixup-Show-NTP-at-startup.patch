@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Fri, 18 Dec 2026 08:23:58 +0700
+Subject: [PATCH] fixup! Show NTP at startup
+
+160's ShouldLoad() answers a LoadDecision: the restored tabs are still never loaded in the background (kSkipForMaxTabs).
+---
+ .../policies/background_tab_loading_policy.cc                   | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/chrome/browser/performance_manager/policies/background_tab_loading_policy.cc b/chrome/browser/performance_manager/policies/background_tab_loading_policy.cc
+index cfb4909317..20e8fca01a 100644
+--- a/chrome/browser/performance_manager/policies/background_tab_loading_policy.cc
++++ b/chrome/browser/performance_manager/policies/background_tab_loading_policy.cc
+@@ -493,7 +493,7 @@ base::DictValue BackgroundTabLoadingPolicy::DescribeSystemNodeData(
+ 
+ BackgroundTabLoadingPolicy::LoadDecision BackgroundTabLoadingPolicy::ShouldLoad(
+     const PageNodeToLoadData& page_node_data) const {
+-  if ((true)) return false;
++  if ((true)) return LoadDecision::kSkipForMaxTabs;  // never loaded in the background
+   if (tab_loads_started_ < min_tabs_to_load_) {
+     return LoadDecision::kLoad;
+   }
+-- 
+2.54.0 (Apple Git-157)
+
+

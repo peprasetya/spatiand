@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Fri, 18 Dec 2026 07:49:41 +0700
+Subject: [PATCH] fixup! Spatiand: every container and codec of a film that
+ Spatiand's FFmpeg plays, and MP3 again
+
+160 maps AV2 to AV_CODEC_ID_AV2, which only Chromium's own FFmpeg has; with Spatiand's (USE_SYSTEM_FFMPEG) those three places are left out.
+---
+ media/ffmpeg/ffmpeg_common.cc | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/media/ffmpeg/ffmpeg_common.cc b/media/ffmpeg/ffmpeg_common.cc
+index b66a0d5ab3..b6a33fd61c 100644
+--- a/media/ffmpeg/ffmpeg_common.cc
++++ b/media/ffmpeg/ffmpeg_common.cc
+@@ -271,8 +271,10 @@ static VideoCodec CodecIDToVideoCodec(AVCodecID codec_id) {
+       return VideoCodec::kVP9;
+     case AV_CODEC_ID_AV1:
+       return VideoCodec::kAV1;
++#if !BUILDFLAG(USE_SYSTEM_FFMPEG)  // Spatiand's FFmpeg has no AV2 (Chromium's own has).
+     case AV_CODEC_ID_AV2:
+       return VideoCodec::kAV2;
++#endif
+     default:
+       DVLOG(1) << "Unknown video CodecID: " << codec_id;
+   }
+@@ -301,8 +303,10 @@ AVCodecID VideoCodecToCodecID(VideoCodec video_codec) {
+       return AV_CODEC_ID_VP9;
+     case VideoCodec::kAV1:
+       return AV_CODEC_ID_AV1;
++#if !BUILDFLAG(USE_SYSTEM_FFMPEG)  // Spatiand's FFmpeg has no AV2 (Chromium's own has).
+     case VideoCodec::kAV2:
+       return AV_CODEC_ID_AV2;
++#endif
+     default:
+       DVLOG(1) << "Unknown VideoCodec: " << video_codec;
+   }
+@@ -829,8 +833,11 @@ bool AVStreamToVideoDecoderConfig(const AVStream* stream,
+     // to make it behave correctly from the get-go.
+     // TODO(hubbe): Skip this inference for all codecs.
+     if (codec_context->codec_id != AV_CODEC_ID_VP9 &&
+-        codec_context->codec_id != AV_CODEC_ID_AV1 &&
+-        codec_context->codec_id != AV_CODEC_ID_AV2) {
++        codec_context->codec_id != AV_CODEC_ID_AV1
++#if !BUILDFLAG(USE_SYSTEM_FFMPEG)  // Spatiand's FFmpeg has no AV2 (Chromium's own has).
++        && codec_context->codec_id != AV_CODEC_ID_AV2
++#endif
++    ) {
+       // Otherwise, assume that SD video is usually Rec.601, and HD is usually
+       // Rec.709.
+       color_space = (natural_size.height() < 720) ? VideoColorSpace::REC601()
+-- 
+2.54.0 (Apple Git-157)
+
+

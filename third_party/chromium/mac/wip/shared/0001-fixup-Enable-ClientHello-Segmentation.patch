@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Fri, 18 Dec 2026 06:19:21 +0700
+Subject: [PATCH] fixup! Enable ClientHello Segmentation
+
+160 added void OnTimedOutInternal() overrides (job-level histograms) to TcpConnectJob and
+SSLConnectJob; the Cromite patch makes it bool (false: restart without fragmentation). One bool
+override each: SSLConnectJob records its histogram only when it really times out.
+---
+ net/socket/ssl_connect_job.cc | 5 +----
+ net/socket/ssl_connect_job.h  | 1 -
+ net/socket/tcp_connect_job.cc | 3 ++-
+ net/socket/tcp_connect_job.h  | 2 +-
+ 4 files changed, 4 insertions(+), 7 deletions(-)
+
+diff --git a/net/socket/ssl_connect_job.cc b/net/socket/ssl_connect_job.cc
+index 36a129a2ab..9832a3899b 100644
+--- a/net/socket/ssl_connect_job.cc
++++ b/net/socket/ssl_connect_job.cc
+@@ -606,6 +606,7 @@ bool SSLConnectJob::OnTimedOutInternal() {
+     next_state_ = GetInitialState(params_->GetConnectionType());
+     return false;
+   }
++  MaybeRecordHistograms(ERR_TIMED_OUT);
+   return true;
+ }
+ 
+@@ -625,10 +626,6 @@ void SSLConnectJob::ChangePriorityInternal(RequestPriority priority) {
+   }
+ }
+ 
+-void SSLConnectJob::OnTimedOutInternal() {
+-  MaybeRecordHistograms(ERR_TIMED_OUT);
+-}
+-
+ void SSLConnectJob::ResetStateForRestart() {
+   ResetTimer(base::TimeDelta());
+   tcp_connect_job_ = nullptr;
+diff --git a/net/socket/ssl_connect_job.h b/net/socket/ssl_connect_job.h
+index 49f568d854..e68e309763 100644
+--- a/net/socket/ssl_connect_job.h
++++ b/net/socket/ssl_connect_job.h
+@@ -203,7 +203,6 @@ class NET_EXPORT_PRIVATE SSLConnectJob : public ConnectJob,
+   // Otherwise, it returns a net error code.
+   int ConnectInternal() override;
+   void ChangePriorityInternal(RequestPriority priority) override;
+-  void OnTimedOutInternal() override;
+ 
+   void ResetStateForRestart();
+ 
+diff --git a/net/socket/tcp_connect_job.cc b/net/socket/tcp_connect_job.cc
+index 99227f4c22..d80e9fbc33 100644
+--- a/net/socket/tcp_connect_job.cc
++++ b/net/socket/tcp_connect_job.cc
+@@ -264,8 +264,9 @@ void TcpConnectJob::ChangePriorityInternal(RequestPriority priority) {
+   }
+ }
+ 
+-void TcpConnectJob::OnTimedOutInternal() {
++bool TcpConnectJob::OnTimedOutInternal() {
+   RecordCompletionHistograms(ERR_TIMED_OUT, /*winning_connector=*/nullptr);
++  return true;
+ }
+ 
+ int TcpConnectJob::DoServiceEndpointsUpdated(
+diff --git a/net/socket/tcp_connect_job.h b/net/socket/tcp_connect_job.h
+index 20a1d1d652..4e812175be 100644
+--- a/net/socket/tcp_connect_job.h
++++ b/net/socket/tcp_connect_job.h
+@@ -251,7 +251,7 @@ class NET_EXPORT_PRIVATE TcpConnectJob
+   // Remaining ConnectJob methods:
+   int ConnectInternal() override;
+   void ChangePriorityInternal(RequestPriority priority) override;
+-  void OnTimedOutInternal() override;
++  bool OnTimedOutInternal() override;
+ 
+   // One of the three principal methods running the the TcpConnectJob's state
+   // machine. Returns either final error code of the TcpConnectJob if complete,
+-- 
+2.54.0 (Apple Git-157)
+
+

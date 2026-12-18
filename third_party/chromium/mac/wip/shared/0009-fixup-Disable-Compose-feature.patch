@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Fri, 18 Dec 2026 07:47:28 +0700
+Subject: [PATCH] fixup! Disable Compose feature
+
+160 removed kEnableCompose; Compose stays off through kComposeEligible.
+---
+ components/compose/core/browser/compose_features.cc | 1 -
+ 1 file changed, 1 deletion(-)
+
+diff --git a/components/compose/core/browser/compose_features.cc b/components/compose/core/browser/compose_features.cc
+index e98919bdcc..161fcab809 100644
+--- a/components/compose/core/browser/compose_features.cc
++++ b/components/compose/core/browser/compose_features.cc
+@@ -53,7 +53,6 @@ BASE_FEATURE(kHappinessTrackingSurveysForComposeNudgeClose,
+ BASE_FEATURE(kComposeHideComposeNudgesAsynchronously,
+              base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+-SET_CROMITE_FEATURE_DISABLED(kEnableCompose);
+ SET_CROMITE_FEATURE_DISABLED(kComposeEligible);
+ 
+ }  // namespace compose::features
+-- 
+2.54.0 (Apple Git-157)
+
+

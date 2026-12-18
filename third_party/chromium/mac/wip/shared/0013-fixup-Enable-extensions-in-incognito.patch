@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Fri, 18 Dec 2026 07:48:20 +0700
+Subject: [PATCH] fixup! Enable extensions in incognito
+
+160 folded TabStripCollection::RemoveTabImpl() into RemoveTab().
+---
+ components/tabs/impl/tab_strip_collection.cc | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/components/tabs/impl/tab_strip_collection.cc b/components/tabs/impl/tab_strip_collection.cc
+index 448da0429f..0f9b3260cd 100644
+--- a/components/tabs/impl/tab_strip_collection.cc
++++ b/components/tabs/impl/tab_strip_collection.cc
+@@ -347,7 +347,7 @@ ScopedTab TabStripCollection::RemoveTab(TabInterface* tab,
+ 
+ ScopedTab TabStripCollection::MaybeRemoveTab(TabInterface* tab) {
+   CHECK(tab);
+-  return RemoveTabImpl(tab);
++  return RemoveTab(tab);
+ }
+ 
+ std::unique_ptr<TabCollection> TabStripCollection::MaybeRemoveCollection(
+-- 
+2.54.0 (Apple Git-157)
+
+

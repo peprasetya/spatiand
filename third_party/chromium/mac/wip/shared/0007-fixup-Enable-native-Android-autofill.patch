@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Fri, 18 Dec 2026 07:36:27 +0700
+Subject: [PATCH] fixup! Enable native Android autofill
+
+160's actor surfaces ask AutofillClientProvider::uses_platform_autofill(), which this patch removes (Chrome's own Autofill always): its password manager client is always made, as TabFeatures does.
+---
+ chrome/browser/actor/actor_surface_impl.cc | 5 ++---
+ 1 file changed, 2 insertions(+), 3 deletions(-)
+
+diff --git a/chrome/browser/actor/actor_surface_impl.cc b/chrome/browser/actor/actor_surface_impl.cc
+index 7c08eb09ff..bdeb0a8d96 100644
+--- a/chrome/browser/actor/actor_surface_impl.cc
++++ b/chrome/browser/actor/actor_surface_impl.cc
+@@ -30,9 +30,8 @@ void AttachHelpers(content::WebContents* contents) {
+   autofill::AutofillClientProvider& autofill_client_provider =
+       autofill::AutofillClientProviderFactory::GetForProfile(profile);
+   autofill_client_provider.CreateClientForWebContents(contents);
+-  if (!autofill_client_provider.uses_platform_autofill()) {
+-    ChromePasswordManagerClient::CreateForWebContents(contents);
+-  }
++  // Cromite: no platform (Android) autofill, so always Chrome's password manager.
++  ChromePasswordManagerClient::CreateForWebContents(contents);
+ }
+ 
+ }  // namespace
+-- 
+2.54.0 (Apple Git-157)
+
+

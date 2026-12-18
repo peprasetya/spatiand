@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Fri, 18 Dec 2026 07:47:39 +0700
+Subject: [PATCH] fixup! Disable all predictors code
+
+160's -Wunreachable-code: the early return in PrivateAiModelExecutionFetcher::ExecuteModel under if ((true)).
+---
+ .../private_ai_model_execution_fetcher.cc              | 10 ++++++----
+ 1 file changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/components/optimization_guide/core/model_execution/private_ai_model_execution_fetcher.cc b/components/optimization_guide/core/model_execution/private_ai_model_execution_fetcher.cc
+index bf02e43d68..4be4433b98 100644
+--- a/components/optimization_guide/core/model_execution/private_ai_model_execution_fetcher.cc
++++ b/components/optimization_guide/core/model_execution/private_ai_model_execution_fetcher.cc
+@@ -84,10 +84,12 @@ void PrivateAiModelExecutionFetcher::ExecuteModel(
+     const google::protobuf::MessageLite& request_metadata,
+     std::optional<base::TimeDelta> timeout,
+     ModelExecuteResponseCallback callback) {
+-  std::move(callback).Run(base::unexpected(
+-      OptimizationGuideModelExecutionError::FromModelExecutionError(
+-          ModelExecutionError::kGenericFailure)));
+-  return;
++  if ((true)) {  // the rest is kept, unreachable, as upstream has it
++    std::move(callback).Run(base::unexpected(
++        OptimizationGuideModelExecutionError::FromModelExecutionError(
++            ModelExecutionError::kGenericFailure)));
++    return;
++  }
+   auto private_ai_feature_name = ToPrivateAiFeatureName(feature);
+ 
+   private_ai::proto::PaicMessage paic_message;
+-- 
+2.54.0 (Apple Git-157)
+
+

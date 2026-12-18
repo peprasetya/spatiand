@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Fri, 18 Dec 2026 08:02:49 +0700
+Subject: [PATCH] fixup! ungoogled-chromium: no special hosts/domains
+
+160's WebUI lint (lit-member-visibility) refuses protected members the template no longer uses: the rule off for the file.
+---
+ .../browser/resources/settings/autofill_page/autofill_page.ts | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/chrome/browser/resources/settings/autofill_page/autofill_page.ts b/chrome/browser/resources/settings/autofill_page/autofill_page.ts
+index 622ef2e900..ce8fe207d9 100644
+--- a/chrome/browser/resources/settings/autofill_page/autofill_page.ts
++++ b/chrome/browser/resources/settings/autofill_page/autofill_page.ts
+@@ -2,6 +2,10 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++// ungoogled: the Google services rows are not in the template; 160's lint
++// would have each member they used private.
++/* eslint-disable @webui-eslint/lit-member-visibility */
++
+ /**
+  * @fileoverview
+  * 'settings-autofill-page' is the entry point for users to see
+-- 
+2.54.0 (Apple Git-157)
+
+

@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Fri, 18 Dec 2026 07:47:12 +0700
+Subject: [PATCH] fixup! Bromite subresource adblocker
+
+160's UpdateScheduler::Schedule() takes the task alone (a RepeatingClosure; no OnFinishedCallback).
+---
+ components/component_updater/adblock_updater_service.cc | 5 ++---
+ components/component_updater/adblock_updater_service.h  | 2 +-
+ 2 files changed, 3 insertions(+), 4 deletions(-)
+
+diff --git a/components/component_updater/adblock_updater_service.cc b/components/component_updater/adblock_updater_service.cc
+index ec994996ea..73603e194c 100644
+--- a/components/component_updater/adblock_updater_service.cc
++++ b/components/component_updater/adblock_updater_service.cc
+@@ -94,11 +94,10 @@ void AdBlockUpdaterService::Start() {
+       base::Seconds(initial_check_delay),
+       base::Seconds(next_check_delay),
+       base::BindRepeating(&AdBlockUpdaterService::OnDemandScheduledUpdate,
+-                 base::Unretained(this)), base::DoNothing());
++                 base::Unretained(this)));
+ }
+ 
+-void AdBlockUpdaterService::OnDemandScheduledUpdate(component_updater::UpdateScheduler::OnFinishedCallback on_finished) {
+-  //TODO: call on_finished
++void AdBlockUpdaterService::OnDemandScheduledUpdate() {
+   OnDemandUpdateAsNeeded(false, Callback());
+ }
+ 
+diff --git a/components/component_updater/adblock_updater_service.h b/components/component_updater/adblock_updater_service.h
+index e6de576e35..ecf39c27b8 100644
+--- a/components/component_updater/adblock_updater_service.h
++++ b/components/component_updater/adblock_updater_service.h
+@@ -78,7 +78,7 @@ class AdBlockUpdaterService {
+ 
+  private:
+   void NotifyObservers(Event event);
+-  void OnDemandScheduledUpdate(component_updater::UpdateScheduler::OnFinishedCallback on_finished);
++  void OnDemandScheduledUpdate();
+   bool OnDemandUpdateAsNeeded(bool is_foreground, Callback on_finished);
+   void OnUpdateComplete(Callback callback, scoped_refptr<DownloadFiltersTask> task, Error error);
+ 
+-- 
+2.54.0 (Apple Git-157)
+
+

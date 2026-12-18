@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Fri, 18 Dec 2026 08:02:40 +0700
+Subject: [PATCH] fixup! Disable Real Box
+
+160's WebUI lint (lit-member-visibility): more members of the removed realbox and composebox; the rule off for the file.
+---
+ chrome/browser/resources/new_tab_page/app.ts | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/chrome/browser/resources/new_tab_page/app.ts b/chrome/browser/resources/new_tab_page/app.ts
+index 7c415be473..18ce74f3a4 100644
+--- a/chrome/browser/resources/new_tab_page/app.ts
++++ b/chrome/browser/resources/new_tab_page/app.ts
+@@ -2,6 +2,10 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++// Cromite: the realbox, composebox and Lens entry points are not in the template
++// (Disable Real Box); 160's lint would have each member private.
++/* eslint-disable @webui-eslint/lit-member-visibility */
++
+ import './logo.js';
+ import './ntp_searchbox.js';
+ import './left_hand_side.js';
+-- 
+2.54.0 (Apple Git-157)
+
+
