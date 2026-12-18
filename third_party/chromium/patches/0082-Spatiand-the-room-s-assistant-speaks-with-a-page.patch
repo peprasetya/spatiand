@@ -3,11 +3,9 @@ From: Spatiand build <spatiand@localhost>
 Date: Fri, 18 Dec 2026 10:01:31 +0700
 Subject: [PATCH] Spatiand: the room's assistant speaks with a page
 
-NOT YET BUILT (2026-12-18): written against 160.0.8195.60 as carried, its
-four C++ files compiled alone against that tree's headers (-fsyntax-only),
-never linked or run. To be built with the next SpatiMesh build and tested
-in a real browser on each system (docs/ai-integrations.md in Spatiand,
-"The assistant and a page").
+Built in 160.0.8195.60 on all three systems (2026-12-18) and tested in a
+real browser on Linux: 33 checks, Spatiand's tools/spatipal-e2e.py, cases
+mesh* (docs/ai-integrations.md in Spatiand, "The assistant and a page").
 
 The room hands a window a way to speak for the page it shows, with the
 room's assistant (spatiand_xr_surface_v1.page, version 15, which this
