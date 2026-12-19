@@ -32,6 +32,8 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
               fourteen times, typed into after three pages up, and asked whole; the microphone's
               and the speaker's buttons each kept in the settings, on and off (the pictures are
               to be looked at: one line when empty, eight at most, then turning inside itself)
+    point     the same field by the pointer: a word chosen by a double press and typed over, a
+              line by a drag, the caret put at a line's start by a press
     stop      Stop pressed while the answer that held a close is still coming; then "ok": nothing
     trouble   hemera goes in the middle of the answer after a window was pinned: trouble said, the
               pin kept in the chat, and not done again
@@ -872,6 +874,17 @@ def main():
         states = [(k.get("hear_all", False), k.get("spoken", False)) for k in prompt_kept]
         check(f"prompt: the microphone's button is kept on, then the speaker's, then both off again ({states})",
               [s for i, s in enumerate(states) if i == 0 or states[i - 1] != s] == [(False, False), (True, False), (True, True), (False, True), (False, False)])
+
+    # ---- 9c: the same field by the pointer: a word chosen by a double press, a line by a drag,
+    # the caret put by a press.
+    if want("point"):
+        run("point", start + ["window:Pixel", "click:0.3,0.95", "type:alpha beta gamma", "key:shift+28", "type:delta", f"dump:{p('point', 'typed')}",
+                              "pace:0.1", "click:0.129,0.878", "click:0.129,0.878", "pace:0.5", "wait:1", f"dump:{p('point', 'word')}", "type:B",
+                              "drag:0.035,0.928,0.3,0.928", "wait:1", f"dump:{p('point', 'line')}", "type:D",
+                              "click:0.045,0.878", "type:>", f"dump:{p('point', 'caret')}", ENTER, "wait:4"],
+            clients=(), script=[lambda m: [("text", "Read.")]])
+        asked = [s.get("text", "") for s in results["point"]["said"] if s.get("role") == "user"] + [""]
+        check(f"point: a double press chose a word, a drag a line, a press put the caret ({asked[0]!r})", asked[0] == ">alpha B gamma\nD")
 
     # ---- 10: hemera goes in the middle of an answer after a pin.
     if want("trouble"):
