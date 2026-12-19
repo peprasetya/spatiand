@@ -48,6 +48,8 @@ pub enum Up {
     Room { id: u64, answer: String },
     /// The buddy is at this device now: something was said or done here.
     Here { glasses: bool },
+    /// SpatiPal on this device has closed: nothing more is for it.
+    Bye,
 }
 
 /// From the host to a device.

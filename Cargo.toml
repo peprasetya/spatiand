@@ -31,6 +31,7 @@ members = [
     "crates/spatishelf",
     "crates/spatipal",
     "crates/spatipal-core",
+    "crates/spatipal-host",
     "crates/spatiand-sync",
     "crates/spatiand-voice",
     "crates/spatiand-figure",

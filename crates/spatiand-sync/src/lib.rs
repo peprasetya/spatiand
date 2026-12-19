@@ -267,6 +267,42 @@ impl Sync {
         ConfigSync::Manifest { files }
     }
 
+    /// The files under the folder `under` ("assistant") changed at or after `since_ms`, each by
+    /// its path, its time and as it is sent: to send **ahead of** the next manifest, when the
+    /// other end is about to be asked for something that needs them -- a move SpatiPal's mind
+    /// made on a host a moment ago, which the device is next asked to show. The other end takes
+    /// each as it takes any file, if it is newer than its own.
+    pub fn files_since(&mut self, since_ms: u64, under: &str) -> Vec<(String, u64, ConfigSync)> {
+        let Some(top) = safe(under) else { return Vec::new() };
+        let mut found = Vec::new();
+        let mut stack = vec![top];
+        while let Some(rel) = stack.pop() {
+            let Ok(read) = std::fs::read_dir(self.shared.join(&rel)) else { continue };
+            for entry in read.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let Ok(meta) = entry.metadata() else { continue };
+                if ignored(&name) {
+                    continue;
+                }
+                let rel_path = rel.join(&name);
+                if meta.is_dir() {
+                    stack.push(rel_path);
+                    continue;
+                }
+                let modified = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0);
+                if !meta.is_file() || meta.len() > LARGEST || modified < since_ms {
+                    continue;
+                }
+                let path = rel_path.to_string_lossy().replace('\\', "/");
+                if let Some(message) = self.file_message(&path) {
+                    found.push((path, modified, message));
+                }
+            }
+        }
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        found
+    }
+
     fn file_message(&mut self, path: &str) -> Option<ConfigSync> {
         let rel = safe(path)?;
         if let Some(at) = self.state.deleted.get(path) {

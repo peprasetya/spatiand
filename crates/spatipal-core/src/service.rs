@@ -318,6 +318,8 @@ impl Service {
                 state.cut();
             }
             Up::LetGo => self.brain.let_go(),
+            // Whoever carries the link detaches it.
+            Up::Bye => {}
             Up::Room { id, answer } => {
                 if let Some((_, to)) = state.asked.remove(&id) {
                     let _ = to.send(answer);

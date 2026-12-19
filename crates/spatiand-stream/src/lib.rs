@@ -42,6 +42,7 @@ pub mod control;
 pub mod keys;
 pub mod link;
 pub mod pairing;
+pub mod side;
 pub mod transport;
 pub mod video;
 

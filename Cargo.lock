@@ -5462,6 +5462,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "spatipal-host"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "serde_json",
+ "spatiand-ai",
+ "spatiand-stream",
+ "spatiand-sync",
+ "spatipal-core",
+]
+
+[[package]]
 name = "spatiquill"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,20 @@
+[package]
+name = "spatipal-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "SpatiPal's mind on a host: its session on the side links, the settings kept in step between hosts, and which host holds the session"
+
+# What a host runs for SpatiPal, the same on a Linux machine (spatiand-host) and on the Mac
+# (spatiand-mac-core): docs/ai-integrations.md, "The mind on a host".
+[dependencies]
+spatipal-core = { path = "../spatipal-core" }
+spatiand-stream = { path = "../spatiand-stream" }
+spatiand-sync = { path = "../spatiand-sync" }
+serde_json.workspace = true
+log.workspace = true
+
+[dev-dependencies]
+spatiand-ai = { path = "../spatiand-ai" }

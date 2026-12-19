@@ -50,7 +50,7 @@ use sha2::{Digest, Sha256};
 /// It is never checked against anything — a fingerprint is the identity here — but a
 /// certificate has to have a name, and one that says what this is beats one that claims to be
 /// a domain somebody else owns.
-const CERT_NAME: &str = "spatiand";
+pub(crate) const CERT_NAME: &str = "spatiand";
 
 /// A certificate's SHA-256 digest: what one machine remembers about another.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
