@@ -60,7 +60,10 @@ struct State {
     /// The chat last talked in: what a device attaching is shown.
     chat: Option<Chat>,
     /// What the room was asked and has not answered: by which device, and where the answer goes.
-    asked: HashMap<u64, (u64, Sender<String>)>,
+    /// What the room was asked through a device and has not answered: the device, where the
+    /// answer goes, and -- for a question to the buddy -- the question, which waits for them
+    /// if that device goes.
+    asked: HashMap<u64, (u64, Sender<String>, Option<store::Waiting>)>,
     last_asked: u64,
     said: Vec<(Instant, String)>,
 }
@@ -181,6 +184,17 @@ pub struct Service {
     look: Sender<()>,
 }
 
+/// Put a question to wait for the buddy: what the tool that asked it is answered.
+fn wait_with(question: store::Waiting) -> serde_json::Value {
+    match store::wait_for_buddy(question) {
+        Ok(id) => {
+            log::info!("pal: a question waits for the buddy ({id})");
+            json!({ "queued": id })
+        }
+        Err(why) => json!({ "error": format!("the buddy is not in the room, and the question could not be kept for them: {why}") }),
+    }
+}
+
 impl Service {
     /// The session, begun: `name` is this host's, as devices are told it. It holds the session
     /// until told otherwise.
@@ -217,10 +231,17 @@ impl Service {
         let mut state = self.state.lock().unwrap();
         let Some(gone) = state.links.remove(&link) else { return };
         log::info!("pal: {} has gone", if gone.name.is_empty() { "a device" } else { &gone.name });
-        let unanswered: Vec<u64> = state.asked.iter().filter(|(_, (l, _))| *l == link).map(|(id, _)| *id).collect();
+        let unanswered: Vec<u64> = state.asked.iter().filter(|(_, (l, _, _))| *l == link).map(|(id, _)| *id).collect();
         for id in unanswered {
-            if let Some((_, answer)) = state.asked.remove(&id) {
-                let _ = answer.send(json!({"error": "the device has gone"}).to_string());
+            match state.asked.remove(&id) {
+                // A question to the buddy, who has gone: it waits for them.
+                Some((_, answer, Some(question))) => {
+                    let _ = answer.send(wait_with(question).to_string());
+                }
+                Some((_, answer, None)) => {
+                    let _ = answer.send(json!({"error": "the device has gone"}).to_string());
+                }
+                None => {}
             }
         }
         if state.active == Some(link) {
@@ -272,6 +293,14 @@ impl Service {
                 } else if let Some(chat) = state.chat.clone() {
                     state.tell(link, Down::Chat(Box::new(chat)));
                 }
+                // What waited for the buddy while they were out of the room.
+                if state.holder {
+                    let items = store::waiting();
+                    if !items.is_empty() {
+                        log::info!("pal: {} thing(s) waited for the buddy", items.len());
+                        state.tell(link, Down::Waiting { items });
+                    }
+                }
                 drop(state);
                 let _ = self.look.send(());
             }
@@ -285,7 +314,7 @@ impl Service {
                 }
             }
             Up::Ask(ask) => {
-                let Ask { tag, mut chat, look, settings, ai, appearance, looks, ended_ms, may_agree } = *ask;
+                let Ask { tag, mut chat, look, settings, ai, appearance, looks, ended_ms, may_agree, answers } = *ask;
                 log::info!("pal: asked from {}", state.links.get(&link).map(|l| l.name.as_str()).unwrap_or_default());
                 state.active = Some(link);
                 // Asked over an answer, from here or another device: that one ends as it is.
@@ -299,6 +328,17 @@ impl Service {
                 chat.take_newer(Chat::load(&chat.id));
                 if chat.said.last() == Some(&question) {
                     chat.said.pop();
+                }
+                // The answer to a question that waited: the question is in the chat before it,
+                // as the pal's, and waits no more.
+                if let Some(id) = answers {
+                    let asked = store::change_waiting(|all| all.iter().position(|w| w.id == id).map(|i| all.remove(i))).ok().flatten();
+                    if let Some(asked) = asked {
+                        if chat.said.last().map(|s| s.text.as_str()) != Some(asked.text.as_str()) {
+                            chat.said.push(Said { role: "assistant".into(), text: asked.text, at: asked.at, ..Default::default() });
+                        }
+                    }
+                    state.tell_all(&Down::Waiting { items: store::waiting() }, None);
                 }
                 let history = chat.said.clone();
                 let text = question.text.clone();
@@ -320,13 +360,24 @@ impl Service {
             }
             Up::Stop => {
                 self.brain.stop();
+                // A question to the buddy the turn waits on is let go with it.
+                let asking: Vec<u64> = state.asked.iter().filter(|(_, (_, _, question))| question.is_some()).map(|(id, _)| *id).collect();
+                for id in asking {
+                    if let Some((_, answer, _)) = state.asked.remove(&id) {
+                        let _ = answer.send(json!({"skipped": true}).to_string());
+                    }
+                }
                 state.cut();
             }
             Up::LetGo => self.brain.let_go(),
             // Whoever carries the link detaches it.
             Up::Bye => {}
+            Up::Seen { id } => {
+                let _ = store::change_waiting(|all| all.retain(|w| w.id != id));
+                state.tell_all(&Down::Waiting { items: store::waiting() }, None);
+            }
             Up::Room { id, answer } => {
-                if let Some((_, to)) = state.asked.remove(&id) {
+                if let Some((_, to, _)) = state.asked.remove(&id) {
                     let _ = to.send(answer);
                 }
             }
@@ -337,12 +388,29 @@ impl Service {
     fn ask_the_room(&self, asks: Receiver<(String, Sender<String>)>) {
         for (ask, answer) in asks {
             let mut state = self.state.lock().unwrap();
+            // A question to the buddy (`ask_buddy`): asked on the turn's device while it is
+            // there, and waiting for them when it is not.
+            let question = ask.contains("\"ask_buddy\"").then(|| serde_json::from_str::<serde_json::Value>(&ask).ok()).flatten().filter(|a| a["do"] == "ask_buddy").map(|a| {
+                store::Waiting {
+                    kind: "question".into(),
+                    chat: state.answering.as_ref().map(|a| a.chat.id.clone()).unwrap_or_default(),
+                    text: a["with"]["question"].as_str().unwrap_or_default().to_string(),
+                    choices: a["with"]["choices"].as_array().map(|c| c.iter().filter_map(|c| c.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+                    free: a["with"]["free"].as_bool().unwrap_or(true),
+                    ..Default::default()
+                }
+            });
             match state.turn_link() {
                 Some(link) => {
                     state.last_asked += 1;
                     let id = state.last_asked;
-                    state.asked.insert(id, (link, answer));
+                    state.asked.insert(id, (link, answer, question));
                     state.tell(link, Down::Room { id, ask });
+                }
+                None if question.is_some() => {
+                    let _ = answer.send(wait_with(question.unwrap_or_default()).to_string());
+                    // A device that is there, though the turn is not its own, is shown it.
+                    state.tell_all(&Down::Waiting { items: store::waiting() }, None);
                 }
                 None => {
                     let _ = answer.send(json!({"error": "no device is in the room now: nothing of the room can be seen or done until one is"}).to_string());

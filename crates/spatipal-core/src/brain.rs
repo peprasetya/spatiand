@@ -1185,6 +1185,58 @@ mod tests {
         }
     }
 
+    /// **Against hemera**: where the answer is the buddy's to give, the small model asks them
+    /// (`ask_buddy`) with the choices, and is not led to it by a plain question or request.
+    /// Asked to offer a pick it calls it; asked to "ask me which" before doing something, the
+    /// 4B put the question in words three times in three (2026-12-19), which still works in
+    /// a conversation, without the buttons: that one is printed, not held to.
+    /// `HEMERA=<address> cargo test -p spatipal-core -- --ignored asks_the_buddy`
+    #[test]
+    #[ignore]
+    fn where_only_the_buddy_can_say_it_asks_the_buddy() {
+        let about = serde_json::from_value::<crate::pack::About>(serde_json::json!({"name": "Mira"})).unwrap();
+        let pack = crate::pack::Pack::made_up(about, "You are Mira, a helpful assistant.", Default::default());
+        let s = pack.over(&Settings::default());
+        let ai = ai_for_tests();
+        let hemera = Hemera::new(&ai.hemera);
+        let tools = tools::all(true, pack.tool().as_ref());
+        let answer_to = |asked: &str| {
+            let ask = Ask {
+                model: ai.models.everyday.clone(),
+                messages: vec![json!({"role": "system", "content": system(&s, false, None)}), json!({"role": "user", "content": format!("[It is 22:10.]\n{}\n{asked}", pack.note())})],
+                tools: tools.clone(),
+                max_tokens: 300,
+                temperature: 0.2,
+                thinking: false,
+                effort: String::new(),
+            };
+            converse(&hemera, &ask, |_| true).expect("hemera answers")
+        };
+        for (asked, choices) in [
+            ("I can't decide what to listen to. Ask me to pick between jazz and rock, then I'll tell you.", ["jazz", "rock"]),
+            ("Before you set anything up, ask me which I want: a reminder at seven or at eight.", ["seven", "eight"]),
+        ] {
+            let answer = answer_to(asked);
+            if choices[0] == "seven" && !answer.calls.iter().any(|c| c.name == "ask_buddy") {
+                eprintln!("{asked:?} -> asked in words: {:?}", answer.text);
+                continue;
+            }
+            let call = answer.calls.iter().find(|c| c.name == "ask_buddy").unwrap_or_else(|| panic!("{asked:?}: no ask_buddy call: {:?} {:?}", answer.text, answer.calls));
+            let args: Value = serde_json::from_str(&call.arguments).unwrap();
+            eprintln!("{asked:?} -> ask_buddy({args})");
+            assert!(args["question"].as_str().is_some_and(|q| !q.trim().is_empty()), "{asked:?}: {args}");
+            let given: Vec<String> = args["choices"].as_array().map(|c| c.iter().filter_map(|c| c.as_str().map(str::to_lowercase)).collect()).unwrap_or_default();
+            for choice in choices {
+                let figure = match choice { "seven" => "7", "eight" => "8", other => other };
+                assert!(given.iter().any(|g| g.contains(choice) || g.contains(figure)), "{asked:?}: {choice} is not among {given:?}");
+            }
+        }
+        for asked in ["What is the capital of France?", "Remind me in ten minutes to stretch.", "Thanks, that is all."] {
+            let answer = answer_to(asked);
+            assert!(!answer.calls.iter().any(|c| c.name == "ask_buddy"), "{asked:?}: {:?}", answer.calls);
+        }
+    }
+
     /// **Against hemera**: having done something with a tool, asked for the next, the small
     /// model does that with its tools too -- not only says it did, nor writes what it did as a
     /// note after its words, as it did when its past was given with notes (2026-11-20: "There, my

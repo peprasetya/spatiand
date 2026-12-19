@@ -26,6 +26,20 @@ pub struct Room {
 }
 
 impl Room {
+    /// Asked of the buddy rather than of the room: answered when they answer, however long
+    /// that is. Whoever carries the question ends it when it can no longer be answered there.
+    pub fn ask_the_buddy(&self, what: Value) -> Value {
+        let (tx, rx) = channel();
+        if self.ask.send((what.to_string(), tx)).is_err() {
+            return json!({"error": "the window has gone"});
+        }
+        (self.wake)();
+        match rx.recv() {
+            Ok(answer) => serde_json::from_str(&answer).unwrap_or_else(|_| json!({"error": "the answer was not readable"})),
+            Err(_) => json!({"error": "the question was let go"}),
+        }
+    }
+
     pub fn ask(&self, what: Value) -> Value {
         let (tx, rx) = channel();
         if self.ask.send((what.to_string(), tx)).is_err() {
@@ -134,6 +148,21 @@ pub fn all(small: bool, appearance: Option<&Value>) -> Vec<Value> {
             "Remind the buddy of something later: at a time (\"20:00\", \"2026-10-29 08:30\") or in a number of minutes.",
             json!({"text": {"type": "string"}, "at": {"type": "string"}, "in_minutes": {"type": "number"}}),
             &["text"],
+        ),
+        // Its keys in the schema's order, alphabetical: hemera holds a call's keys to it.
+        tool(
+            "ask_buddy",
+            "Put a question to the buddy and wait for their answer. Use it, never plain words, whenever you want them to pick one of a few things \
+             (tea or coffee, today or tomorrow): give the things as choices and they get a button for each, and may still answer in their own words unless free is false. \
+             Use it too when you cannot go on without a decision or a fact only they have. The question is shown and said aloud; do not also write it in your answer. \
+             If they are not in the room it waits for them, and you are told so: then finish without the answer, which comes to you as their next message. \
+             Not for a yes to an action (those are asked for you), and not for ordinary talk.",
+            json!({
+                "choices": {"type": "array", "items": {"type": "string"}, "description": "Two to four short answers to choose from; leave out for an open question"},
+                "free": {"type": "boolean", "description": "false if only one of the choices will do"},
+                "question": {"type": "string", "description": "The question, one sentence"},
+            }),
+            &["question"],
         ),
         tool("list_reminders", "The reminders still to come.", json!({}), &[]),
         tool("cancel_reminder", "Cancel a reminder by its number.", json!({"id": {"type": "integer"}}), &["id"]),
@@ -515,6 +544,31 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
         "room_control" => {
             let action = get("action").as_str().unwrap_or_default().to_string();
             answer_of(room.ask(json!({"do": "control", "action": action})), format!("used the room's {action}"))
+        }
+        "ask_buddy" => {
+            let question = get("question").as_str().unwrap_or_default().trim().to_string();
+            if question.is_empty() {
+                return unreadable("ask_buddy needs a question");
+            }
+            let choices: Vec<String> = get("choices").as_array().map(|c| c.iter().filter_map(|c| Some(c.as_str()?.trim().to_string())).filter(|c| !c.is_empty()).take(4).collect()).unwrap_or_default();
+            // With no choices the answer can only be in words.
+            let free = get("free").as_bool().unwrap_or(true) || choices.is_empty();
+            let answer = room.ask_the_buddy(json!({"do": "ask_buddy", "with": {"question": question, "choices": choices, "free": free}}));
+            let short: String = question.chars().take(60).collect();
+            if let Some(answer) = answer.get("answer").and_then(Value::as_str) {
+                return done(format!("The buddy answered: {answer}"), Some(format!("asked \"{short}\": {answer}")));
+            }
+            if answer.get("queued").is_some() {
+                return done(
+                    "The buddy is not in the room. The question waits for them and is shown when they come; their answer will come to you as their next message. \
+                     Finish now without it: say in a sentence what waits on their answer.",
+                    Some(format!("left a question for later: \"{short}\"")),
+                );
+            }
+            match answer.get("error").and_then(Value::as_str) {
+                Some(e) => done(format!("The question was not answered: {e}"), None),
+                None => done("The buddy let the question go without answering. Do not ask it again unless they bring it up.", Some(format!("asked \"{short}\": not answered"))),
+            }
         }
         "set_reminder" => {
             let text = get("text").as_str().unwrap_or_default().trim().to_string();

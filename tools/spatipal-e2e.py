@@ -63,6 +63,10 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
     meshnarrow   narrow in SpatiMesh: a typed password and a card's number never given, no script
               while they are there; chrome:// and an extension's page refused; the way ended by
               the buddy's going there
+    ask       ask_buddy: a question with choices answered by a word, a number or its
+              button, or let go; only the choices taken when the pal says so; asked with the device gone it
+              waits on the host and the device that comes is shown it, its answer going on in
+              the chat it was asked in
     nohost    no host on: asked, SpatiPal says so; no model asked, nothing kept, no listening
     host      the mind on a host: real spatiand-host processes (ports 47710 and 47720, their
               own homes), devices with their own certificates and folders. Asked on one device,
@@ -1042,6 +1046,64 @@ def main():
         check(f"remind: 'ok thanks' answered as a request ({turns('remind')})", "ok thanks" in turns("remind"))
 
     # ---- the mind on a host: spatiand-host keeps the session, and devices attach to it.
+    # ---- ask_buddy: the pal asks, the buddy answers by a word or a choice; asked while they are
+    # away, the question waits on the host and is shown to the device they come to.
+    if want("ask"):
+        ask_tool = lambda m: [call("ask_buddy", question="A film or some music tonight?", choices=["A film", "Music"])]
+        def said_tool(r):
+            """What the tools answered, each once, in the order they did."""
+            seen = []
+            for q in r["requests"]:
+                for m in q["messages"]:
+                    if m.get("role") == "tool" and m.get("content", "") not in seen:
+                        seen.append(m.get("content", ""))
+            return seen
+        run("ask", start + talk("plan my evening", 5) + ["window:Pixel", f"dump:{p('ask', 'asked')}"] + talk("music", 5) + ["window:Pixel", f"dump:{p('ask', 'answered')}"]
+            + talk("and tomorrow?", 5) + talk("7", 3) + ["window:Pixel", f"dump:{p('ask', 'refused')}"] + talk("2", 5)
+            # By its buttons: a choice pressed, and Not now.
+            + talk("and on Sunday?", 5) + ["window:Pixel", "click:0.716,0.852", "wait:5"] + talk("and on Monday?", 5) + ["window:Pixel", "click:0.914,0.852", "wait:5"],
+            script=[ask_tool, next_round(lambda m: [("text", "Music it is.")]),
+                    lambda m: [call("ask_buddy", question="Which of the two?", choices=["Walk", "Read"], free=False)], next_round(lambda m: [("text", "Reading, then.")]),
+                    ask_tool, next_round(lambda m: [("text", "A film on Sunday.")]), ask_tool, next_round(lambda m: [("text", "Never mind then.")])])
+        r = results["ask"]
+        check(f"ask: the question was shown with its choices ({[l[-60:] for l in pal_lines('ask', 'asking the buddy')]})", len(pal_lines("ask", "asking the buddy")) == 4 and "(2 choices)" in pal_lines("ask", "asking the buddy")[0])
+        check(f"ask: a word typed that is a choice answered it, as the choice ({said_tool(r)[:1]})", said_tool(r)[:1] == ["The buddy answered: Music"])
+        check(f"ask: the turn went on with the answer ({answers('ask')[:1]})", answers("ask")[:1] == ["Music it is."])
+        check(f"ask: the answer was not asked of the model as a new request ({turns('ask')})", turns("ask") == ["plan my evening", "and tomorrow?", "and on Sunday?", "and on Monday?"])
+        check(f"ask: with only the choices taken, another word is refused and a number chooses ({said_tool(r)[-1:]}, {len(pal_lines('ask', 'Choose one of the answers shown'))})",
+              said_tool(r)[1:2] == ["The buddy answered: Read"] and len(pal_lines("ask", "Choose one of the answers shown")) == 1)
+        check(f"ask: a choice's button answers it ({said_tool(r)[2:3]})", said_tool(r)[2:3] == ["The buddy answered: A film"])
+        check(f"ask: Not now lets it go, and the pal is told not to ask again ({said_tool(r)[3:4]})", said_tool(r)[3:4] and said_tool(r)[3].startswith("The buddy let the question go"))
+
+        make_host("cedar", 47730)
+        try:
+            device("ask-gone", ["cedar"])
+            device("ask-back", ["cedar"])
+            start_host("cedar")
+            time.sleep(2)
+            # Asked, and the device goes with the question unanswered: it waits on the host.
+            run("ask-gone", start + ["wait:5"] + talk("plan my evening", 4), script=[ask_tool, next_round(lambda m: [("text", "I will wait for your answer.")])],
+                environment={"SPATIAND_SIDE": "1"}, settings={"continue_hours": 4})
+            gone_at = time.time()
+            while time.time() - gone_at < 25 and "a question waits for the buddy" not in host_log("cedar"):
+                time.sleep(0.5)
+            check(f"ask: the host knew the device had gone {time.time() - gone_at:.1f} s after its room stopped", time.time() - gone_at < 5)
+            waits = json.load(open(os.path.join(hosts["cedar"]["shared"], "assistant", "waiting.json"))) if os.path.exists(os.path.join(hosts["cedar"]["shared"], "assistant", "waiting.json")) else []
+            check(f"ask: the device gone, the question waits on the host ({[(w.get('kind'), w.get('text'), w.get('choices')) for w in waits]})",
+                  [(w.get("kind"), w.get("text"), w.get("choices")) for w in waits] == [("question", "A film or some music tonight?", ["A film", "Music"])])
+            # Another device comes: shown the question, and its answer goes on in that chat.
+            run("ask-back", start + ["wait:6", "window:Pixel", f"dump:{p('ask-back', 'waited')}"] + talk("a film", 6) + ["window:Pixel", f"dump:{p('ask-back', 'answered')}"],
+                script=[lambda m: [("text", "A film then.")]], environment={"SPATIAND_SIDE": "1"}, settings={"continue_hours": 4})
+            back = results["ask-back"]
+            check(f"ask: the device that comes is shown what waited ({[l[-70:] for l in pal_lines('ask-back', 'asking the buddy')]})", any("While you were away" in l for l in pal_lines("ask-back", "asking the buddy")))
+            given = [user_text(m) if m.get("role") == "user" else (m.get("content") or "") for q in back["requests"] if q.get("stream") for m in q["messages"] if m.get("role") in ("user", "assistant")]
+            check(f"ask: the model was given the question and the answer, in the chat it was asked in ({given[-3:]})",
+                  any("plan my evening" in g for g in given) and any("A film or some music tonight?" in g for g in given) and "A film" in given[-1])
+            left = json.load(open(os.path.join(hosts["cedar"]["shared"], "assistant", "waiting.json")))
+            check(f"ask: answered, it waits no more ({left})", left == [])
+        finally:
+            stop_host("cedar")
+
     # ---- no host: SpatiPal has no mind of its own. Asked, it says so; nothing is asked of a
     # model, nothing kept, and it does not listen.
     if want("nohost"):

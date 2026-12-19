@@ -390,6 +390,69 @@ fn read_reminders(path: &Path) -> Result<Vec<Reminder>, String> {
     }
 }
 
+/// **Something that waits for the buddy** (`waiting.json`): a question the pal asked while they
+/// were out of the room (`ask_buddy`), or a report of what was done meanwhile. Kept on the host
+/// and shown, each once, to the device they next come to.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct Waiting {
+    pub id: u64,
+    /// When it was put, in seconds since 1970.
+    pub at: u64,
+    /// "question" or "report".
+    pub kind: String,
+    /// The chat it belongs to: an answer goes on in it.
+    pub chat: String,
+    /// The question, or the report.
+    pub text: String,
+    /// A question's answers to choose from; none for one answered in words only.
+    pub choices: Vec<String>,
+    /// Whether an answer in the buddy's own words is taken as well as a choice.
+    pub free: bool,
+    /// The scheduled task that waits for it, if one does.
+    pub task: Option<u64>,
+}
+
+/// What waits for the buddy, oldest first; none when it cannot be read.
+pub fn waiting() -> Vec<Waiting> {
+    read_list(&folder().join("waiting.json")).unwrap_or_default()
+}
+
+/// Change what waits for the buddy: read, changed, and saved if it changed -- one at a time.
+pub fn change_waiting<R>(change: impl FnOnce(&mut Vec<Waiting>) -> R) -> Result<R, String> {
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _held = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let path = folder().join("waiting.json");
+    let mut all: Vec<Waiting> = read_list(&path)?;
+    let before = all.clone();
+    let result = change(&mut all);
+    if all != before {
+        write(&path, &serde_json::to_string_pretty(&all).map_err(|e| e.to_string())?)?;
+    }
+    Ok(result)
+}
+
+/// Put something to wait for the buddy; its number.
+pub fn wait_for_buddy(mut item: Waiting) -> Result<u64, String> {
+    change_waiting(|all| {
+        item.id = all.iter().map(|w| w.id).max().unwrap_or(0) + 1;
+        item.at = now();
+        let id = item.id;
+        all.push(item);
+        id
+    })
+}
+
+/// A list kept as JSON: none when there is no file yet, an error when there is one that cannot
+/// be read, so that it is not saved over.
+fn read_list<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Vec<T>, String> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("{} is not readable ({e}): left as it is", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
 /// The reminders that are due at `now`, marked said and saved -- under the reminders' lock, the
 /// brain may be setting one -- each as it is to be said, and when the next one is due. Whoever
 /// says them calls this: the app on a device, or the host that holds the session.

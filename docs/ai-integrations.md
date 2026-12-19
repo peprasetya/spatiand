@@ -1100,6 +1100,37 @@ mid-answer and the host finishing and keeping it; two hosts learning of each oth
 device, one holding the session, a written reminder said once; the holder stopped and the other
 holding it within a second and answering.
 
+### The pal asks the buddy (2026-12-19)
+
+The owner's build order, stage 4: `ask_buddy` -- a question, a few choices, an answer in their own
+words said or typed; asked when they are away it waits on the host and comes up when they enter the
+room.
+
+- **The tool** (`spatipal-core`, `tools.rs`): `ask_buddy {question, choices, free}`. Up to four
+  choices; `free: false` takes only a choice. The turn waits for the answer, however long, and goes
+  on with it ("The buddy answered: ..."); let go, the model is told not to ask again.
+- **In the window**: the question over the field, said aloud, a button for each choice and "Not
+  now". What is typed or said while it is shown is its answer, not a new request: a choice by its
+  words or its number, else their own words where those are taken ("Choose one of the answers
+  shown." where they are not). Stop lets it go with the answer.
+- **Away**: with no device in the room when it is asked, or the device going while it is shown,
+  the question is kept on the host (`assistant/waiting.json`, `store::Waiting`, in the shared
+  folder, so every host has it) and the model is told to finish without it. The device that next
+  attaches is given what waits (`link::Down::Waiting`) and shows it, oldest first: "While you were
+  away I wanted to ask: ...". Its answer is asked as a turn of its own in the chat the question came
+  from (`link::Ask::answers`), with the question in that chat before it, as the pal's. "Not now"
+  takes it off the list (`link::Up::Seen`). A report waits and is shown the same way, with "OK":
+  the scheduled tasks of stage 5 put them there.
+- **A room that stops ends its side links**, so the host knows at once that the buddy has gone
+  (it waited for 15 s of silence before).
+- **The small model** (neohorse-1:4b, 2026-12-19): asked to offer a pick it calls `ask_buddy` with
+  the choices; told "ask me which, then do it", it put the question in words three times in three,
+  which works in a conversation, without the buttons. Plain questions and requests never led to it.
+
+Tested: `tools/spatipal-e2e.py` case `ask` (a word, a number, a button, Not now, only-the-choices,
+the device gone and another shown the question, its answer going on in the chat) and
+`brain::tests::where_only_the_buddy_can_say_it_asks_the_buddy` against hemera.
+
 ## Dictation with no room
 
 The same phrases and clean-up, with a switch instead of the mic key: while it is on the microphone

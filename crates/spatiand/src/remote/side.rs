@@ -51,6 +51,16 @@ fn glasses() -> bool {
     super::GLASSES_ON.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// A room that stops says so: its hosts know at once that the buddy has gone from it (a
+/// question asked there then waits for them), not after the link's silence.
+impl Drop for SideLinks {
+    fn drop(&mut self) {
+        self.sides.close();
+        // The goodbyes are sent from the links' own thread: a moment for them to go.
+        std::thread::sleep(std::time::Duration::from_millis(120));
+    }
+}
+
 pub struct SideLinks {
     sides: Sides,
     events: Receiver<Event>,

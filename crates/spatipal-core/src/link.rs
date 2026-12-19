@@ -32,6 +32,10 @@ pub struct Ask {
     /// How long ago the buddy stopped speaking, when it was said aloud.
     pub ended_ms: Option<u64>,
     pub may_agree: bool,
+    /// The question's last words are the buddy's answer to this one of what waited for them
+    /// (`store::Waiting`): it is taken off the list, and the model is given the question too.
+    #[serde(default)]
+    pub answers: Option<u64>,
 }
 
 /// From a device to the host.
@@ -44,6 +48,9 @@ pub enum Up {
     Stop,
     /// Forget what waits for a yes.
     LetGo,
+    /// What waited for the buddy and was shown ([`Down::Waiting`]) has been seen: a report
+    /// read, or a question let go without an answer. It waits no more.
+    Seen { id: u64 },
     /// The room's answer to [`Down::Room`] `id`.
     Room { id: u64, answer: String },
     /// The buddy is at this device now: something was said or done here.
@@ -75,4 +82,8 @@ pub enum Down {
     Generating { on: bool },
     /// A reminder, to say and to show.
     Notice { line: String },
+    /// What waits for the buddy, all of it, oldest first: said when a device comes and when it
+    /// changes. A question is answered by asking with [`Ask::answers`]; anything else by
+    /// [`Up::Seen`].
+    Waiting { items: Vec<crate::store::Waiting> },
 }

@@ -88,6 +88,12 @@ struct Pal {
     /// the next thing asked, which settles it there one way or another.
     held: Option<(Vec<String>, Instant)>,
     voice: Voice,
+    /// The question the pal is asking, shown over the field.
+    question: Option<Question>,
+    /// What waits for the buddy on the host, as it last said: shown one at a time.
+    waiting: Vec<store::Waiting>,
+    /// The next turn asked is the answer to this one of them.
+    answers: Option<u64>,
     /// The room's answers to what was said to a host (`to_host`).
     host_sent: (Sender<String>, Receiver<String>),
     /// The hosts linked, of which one may keep the mind instead (`crate::host`).
@@ -158,12 +164,49 @@ macro_rules! view {
             status: status($pal.state, ($pal.settings.listening || $pal.settings.hear_all) && !$pal.deaf, $pal.settings.hear_all),
             trouble: $pal.trouble.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(8)).map(|(t, _)| t.as_str()),
             held: $pal.held.as_ref().filter(|(_, at)| at.elapsed() < HELD_SHOWN).map(|(t, _)| t.as_slice()),
+            question: $pal.question.as_ref().map(|q| ui::Asked { text: &q.text, choices: &q.choices, free: q.free, report: q.report() }),
             voices: &$pal.voices,
             characters: &$pal.characters,
             pack: &$pal.pack,
             pals: &$pal.pals,
         }
     };
+}
+
+/// A question the pal asks the buddy (`ask_buddy`), or something that waited for them on the
+/// host while they were out of the room.
+struct Question {
+    text: String,
+    choices: Vec<String>,
+    free: bool,
+    from: Asker,
+}
+
+enum Asker {
+    /// The turn being answered: it goes on with the answer.
+    Turn(Sender<String>),
+    /// What waited on the host (`store::Waiting`): its number, its chat, its kind.
+    Waited { id: u64, chat: String, kind: String },
+}
+
+impl Question {
+    fn report(&self) -> bool {
+        matches!(&self.from, Asker::Waited { kind, .. } if kind != "question")
+    }
+
+    /// The answer `said` is, if it is one: a choice by its words or its number, else the
+    /// buddy's own words where those are taken.
+    fn answer(&self, said: &str) -> Option<String> {
+        let said = said.trim();
+        let plain = |t: &str| t.trim().trim_end_matches(['.', '!', '?']).to_lowercase();
+        if let Some(choice) = self.choices.iter().find(|c| plain(c) == plain(said)) {
+            return Some(choice.clone());
+        }
+        if let Some(choice) = plain(said).parse::<usize>().ok().and_then(|n| self.choices.get(n.checked_sub(1)?)) {
+            return Some(choice.clone());
+        }
+        (self.free && !said.is_empty()).then(|| said.to_string())
+    }
 }
 
 /// What it is doing, beside its name: the figure's state in words.
@@ -387,6 +430,81 @@ impl Pal {
         self.keep_answer(&chat, said);
     }
 
+    /// A question is shown over the field and said aloud.
+    fn show_question(&mut self, question: Question) {
+        // One already there gives way: let go, as if the buddy had.
+        self.let_question_go();
+        log::info!("asking the buddy: {:?} ({} choices)", question.text.chars().take(60).collect::<String>(), question.choices.len());
+        self.voice.say(&question.text);
+        self.question = Some(question);
+        self.open_window();
+        self.dirty = true;
+    }
+
+    /// What waited for the buddy on the host, the oldest first, when nothing else is asked or
+    /// being answered.
+    fn next_waiting(&mut self) {
+        if self.question.is_some() || self.answering.is_some() || self.answers.is_some() {
+            return;
+        }
+        let Some(next) = self.waiting.first().cloned() else { return };
+        let text = if next.kind == "question" { format!("While you were away I wanted to ask: {}", next.text) } else { next.text.clone() };
+        self.show_question(Question { text, choices: next.choices, free: next.free, from: Asker::Waited { id: next.id, chat: next.chat, kind: next.kind } });
+    }
+
+    /// The buddy's answer to the question shown: a choice, or their own words.
+    fn answer_question(&mut self, said: &str) {
+        let Some(question) = self.question.as_ref() else { return };
+        let Some(answer) = question.answer(said) else {
+            self.say_trouble("Choose one of the answers shown.");
+            return;
+        };
+        let Some(question) = self.question.take() else { return };
+        self.voice.hush();
+        self.dirty = true;
+        match question.from {
+            Asker::Turn(reply) => {
+                log::info!("the buddy answered: {answer:?}");
+                let _ = reply.send(json!({ "answer": answer }).to_string());
+            }
+            Asker::Waited { id, chat, kind } => {
+                self.waiting.retain(|w| w.id != id);
+                if kind != "question" {
+                    if let Some(host) = self.hosts.holder(&self.ai.pal_host) {
+                        self.to_host(&host, &Up::Seen { id });
+                    }
+                    self.next_waiting();
+                    return;
+                }
+                // The answer goes on in the question's chat, as a turn of its own.
+                if self.chats.iter().any(|c| c.id == chat) {
+                    self.current = Some(chat);
+                }
+                self.answers = Some(id);
+                self.ask(answer, None);
+                self.answers = None;
+            }
+        }
+    }
+
+    /// The question shown is let go without an answer; a report is read.
+    fn let_question_go(&mut self) {
+        let Some(question) = self.question.take() else { return };
+        self.dirty = true;
+        match question.from {
+            Asker::Turn(reply) => {
+                let _ = reply.send(json!({ "skipped": true }).to_string());
+            }
+            Asker::Waited { id, .. } => {
+                self.waiting.retain(|w| w.id != id);
+                if let Some(host) = self.hosts.holder(&self.ai.pal_host) {
+                    self.to_host(&host, &Up::Seen { id });
+                }
+                self.next_waiting();
+            }
+        }
+    }
+
     /// Say something to a host, through the room's link to it.
     fn to_host(&mut self, host: &str, what: &Up) {
         self.app.room_ask(&json!({"do": "host", "to": host, "say": what}).to_string(), self.host_sent.0.clone());
@@ -517,6 +635,15 @@ impl Pal {
                 Down::Hush => self.voice.hush(),
                 Down::Thinking { on } => self.voice.set_thinking(on),
                 Down::Generating { on } => self.voice.set_generating(on),
+                Down::Waiting { items } => {
+                    self.waiting = items;
+                    // One shown that waits no more (answered on another device) is taken down.
+                    if matches!(self.question.as_ref().map(|q| &q.from), Some(Asker::Waited { id, .. }) if !self.waiting.iter().any(|w| w.id == *id)) {
+                        self.question = None;
+                        self.dirty = true;
+                    }
+                    self.next_waiting();
+                }
                 Down::Notice { line } => {
                     if !self.hosts.new_reminder(&line) {
                         return;
@@ -564,6 +691,11 @@ impl Pal {
 
     fn ask(&mut self, text: String, spoken: Option<(Instant, bool)>) {
         let ended = spoken.map(|(ended, _)| ended);
+        // A question is being asked: what is typed or said is its answer.
+        if self.question.is_some() && self.answers.is_none() {
+            self.answer_question(&text);
+            return;
+        }
         // No host, no mind: said, and nothing is asked or kept.
         let Some(host) = self.hosts.holder(&self.ai.pal_host) else {
             self.say_trouble(NO_HOST);
@@ -618,6 +750,7 @@ impl Pal {
                 looks,
                 ended_ms: ended.map(|at| at.elapsed().as_millis() as u64),
                 may_agree,
+                answers: self.answers.take(),
             };
             self.to_host(&host, &Up::Ask(Box::new(ask)));
             self.hosts.turn = Some((tag, host));
@@ -740,6 +873,12 @@ impl Pal {
     fn want(&mut self, want: Want) {
         match want {
             Want::Ask(text) => self.ask(text, None),
+            Want::Choose(i) => {
+                if let Some(choice) = self.question.as_ref().and_then(|q| q.choices.get(i).cloned()) {
+                    self.answer_question(&choice);
+                }
+            }
+            Want::LetGo => self.let_question_go(),
             Want::NewChat => self.current = Some(begin_chat(&mut self.chats, &self.settings.pal)),
             Want::OpenChat(i) => {
                 if let Some(c) = self.chats.get(i) {
@@ -786,6 +925,7 @@ impl Pal {
             Want::Spoken => self.keep_saved(Settings { spoken: !self.settings.spoken, ..self.saved.clone() }, false),
             Want::Look => self.look = !self.look,
             Want::Stop => {
+                self.let_question_go();
                 self.cut_answer();
                 self.let_go();
                 self.held = None;
@@ -1405,6 +1545,18 @@ impl Pal {
                     let _ = reply.send(answer.to_string());
                     continue;
                 }
+                // A question to the buddy: shown and said, and answered when they answer.
+                if asked.get("do").and_then(Value::as_str) == Some("ask_buddy") {
+                    let with = asked.get("with").cloned().unwrap_or_default();
+                    let question = Question {
+                        text: with["question"].as_str().unwrap_or_default().to_string(),
+                        choices: with["choices"].as_array().map(|c| c.iter().filter_map(|c| c.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+                        free: with["free"].as_bool().unwrap_or(true),
+                        from: Asker::Turn(reply),
+                    };
+                    self.show_question(question);
+                    continue;
+                }
                 if asked.get("do").and_then(Value::as_str) == Some("make_move") {
                     let answer = self.make_move(asked.get("with").unwrap_or(&Value::Null));
                     let _ = reply.send(answer.to_string());
@@ -1413,6 +1565,7 @@ impl Pal {
                 self.app.room_ask(&json, reply);
             }
             self.look_at_host_sent();
+            self.next_waiting();
             for (host, id, answer) in self.hosts.answers.try_iter().collect::<Vec<_>>() {
                 self.to_host(&host, &Up::Room { id, answer });
             }
@@ -1714,6 +1867,9 @@ fn main() {
             hosts,
             room_asks,
             host_sent: channel(),
+            question: None,
+            waiting: Vec::new(),
+            answers: None,
             asks: asks_tx,
             ears: None,
             heard_tx,

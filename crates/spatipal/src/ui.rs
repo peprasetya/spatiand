@@ -42,6 +42,9 @@ pub struct View<'a> {
     /// What waits for the buddy's yes, if anything does: shown over the field, with Yes and No,
     /// one line for each action held.
     pub held: Option<&'a [String]>,
+    /// A question the pal asks the buddy (`ask_buddy`), or something that waited for them: shown
+    /// over the field with its choices as buttons.
+    pub question: Option<Asked<'a>>,
     /// Voices fetched from hemera's library, for the choice of one.
     pub voices: &'a [String],
     pub characters: &'a [String],
@@ -60,8 +63,23 @@ impl View<'_> {
     }
 }
 
+/// A question to the buddy, as the window shows it.
+#[derive(Clone, Copy)]
+pub struct Asked<'a> {
+    pub text: &'a str,
+    pub choices: &'a [String],
+    /// An answer in their own words is taken too: typed into the field, or said.
+    pub free: bool,
+    /// A report, not a question: read, and done with.
+    pub report: bool,
+}
+
 /// What the buddy asked for.
 pub enum Want {
+    /// One of a question's choices, by its place.
+    Choose(usize),
+    /// The question let go without an answer; a report read.
+    LetGo,
     Ask(String),
     NewChat,
     OpenChat(usize),
@@ -136,6 +154,10 @@ pub struct Window {
     yes: Button,
     no: Button,
     held_shown: bool,
+    choices: [Button; 4],
+    let_go: Button,
+    /// How many of a question's choices are drawn, when one is shown.
+    question_shown: Option<usize>,
     /// How far the conversation is scrolled up from its foot, in pixels.
     scroll: f32,
     /// How tall the conversation was when last drawn, and the place it was drawn in.
@@ -186,6 +208,9 @@ impl Window {
             yes: Button::default(),
             no: Button::default(),
             held_shown: false,
+            choices: Default::default(),
+            let_go: Button::default(),
+            question_shown: None,
             scroll: 0.0,
             tall: 0.0,
             heights: Default::default(),
@@ -303,6 +328,49 @@ impl Window {
             }
             self.yes.draw(p, gl, yes, "Yes");
             self.no.draw(p, gl, no, "No");
+        }
+
+        // **A question the pal asks**, over the field: its words, its choices as buttons, and a
+        // way to let it go. What waits for a yes comes first; the question after it.
+        self.question_shown = None;
+        if let (Some(asked), false) = (view.question, self.held_shown) {
+            let last = if asked.report { "OK" } else { "Not now" };
+            let shown = asked.choices.len().min(self.choices.len());
+            let wide: f32 = asked.choices.iter().take(shown).map(|c| Button::width(p, gl, c) + gap).sum::<f32>() + Button::width(p, gl, last);
+            // In one row when they fit, each on a row of its own when they do not.
+            if wide <= all.w {
+                let mut line = all.take_bottom(Button::HEIGHT);
+                let at = line.take_right(Button::width(p, gl, last));
+                self.let_go.draw(p, gl, at, last);
+                for (i, choice) in asked.choices.iter().take(shown).enumerate().rev() {
+                    line.take_right(gap);
+                    let at = line.take_right(Button::width(p, gl, choice));
+                    self.choices[i].draw(p, gl, at, choice);
+                }
+            } else {
+                let mut line = all.take_bottom(Button::HEIGHT);
+                let at = line.take_right(Button::width(p, gl, last));
+                self.let_go.draw(p, gl, at, last);
+                for (i, choice) in asked.choices.iter().take(shown).enumerate().rev() {
+                    all.take_bottom(8.0);
+                    let row = all.take_bottom(Button::HEIGHT);
+                    self.choices[i].draw(p, gl, row, choice);
+                }
+            }
+            all.take_bottom(10.0);
+            let hint = if asked.report || !asked.free { "" } else if shown == 0 { "Type or say your answer." } else { "Or type or say your answer." };
+            if !hint.is_empty() {
+                let row = all.take_bottom(theme::FOOTER_EM * 1.6);
+                p.label(gl, hint, Rect { x: row.x + 16.0, w: (row.w - 32.0).max(0.0), ..row }, theme::FOOTER_EM, theme::ink_hint(), 0.0);
+            }
+            let within = (all.w - 32.0).max(0.0);
+            let tall = p.measure(gl, asked.text, TEXT_EM, within).1.min(all.h * 0.4);
+            let block = all.take_bottom(tall + 24.0);
+            let [r, g, b, _] = look::TEAL;
+            p.fill(gl, block, 12.0, [r, g, b, 0.16]);
+            p.text(gl, asked.text, block.x + 16.0, block.y + 12.0, TEXT_EM, within, theme::ink());
+            all.take_bottom(12.0);
+            self.question_shown = Some(shown);
         }
 
         // The chats, down the left.
@@ -544,6 +612,16 @@ impl Window {
             }
             if self.no.input(&input) {
                 return Some(Want::Ask("No".into()));
+            }
+        }
+        if let Some(shown) = self.question_shown.filter(|_| view.question.is_some()) {
+            for i in 0..shown {
+                if self.choices[i].input(&input) {
+                    return Some(Want::Choose(i));
+                }
+            }
+            if self.let_go.input(&input) {
+                return Some(Want::LetGo);
             }
         }
         if view.answering.is_some() || view.speaking {
@@ -971,7 +1049,7 @@ mod tests {
     }
 
     fn view<'a>(settings: &'a Settings, pack: &'a crate::pack::Pack, pals: &'a [String], voices: &'a [String]) -> View<'a> {
-        View { chats: &[], current: None, answering: None, speaking: false, settings, listening: false, look: false, status: "", trouble: None, held: None, voices, characters: &[], pack, pals }
+        View { chats: &[], current: None, answering: None, speaking: false, settings, listening: false, look: false, status: "", trouble: None, held: None, question: None, voices, characters: &[], pack, pals }
     }
 
     #[test]
@@ -991,6 +1069,7 @@ mod tests {
             status: "",
             trouble: None,
             held: None,
+            question: None,
             voices: &[],
             characters: &[],
             pack: &pixel,
