@@ -609,7 +609,8 @@ fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn
             break;
         }
         // The small model hands it over: the same conversation, to the larger, thinking.
-        if !large && answer.calls.iter().any(|c| c.name == "hand_over") {
+        // (`use_service` is the same: the services' own tools are the larger model's, `crate::mcp`.)
+        if !large && answer.calls.iter().any(|c| c.name == "hand_over" || c.name == "use_service") {
             large = true;
             model = models.larger.clone();
             said.model = model.clone();
@@ -646,7 +647,7 @@ fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn
             if stopped() {
                 break 'rounds;
             }
-            if call.name == "hand_over" {
+            if call.name == "hand_over" || call.name == "use_service" {
                 messages.push(json!({"role": "tool", "tool_call_id": call.id, "content": "You are the larger model already: answer."}));
                 continue;
             }
@@ -1264,6 +1265,66 @@ mod tests {
             }
         }
         assert!(wrongly.is_empty(), "learnt from ordinary talk:\n{}", wrongly.join("\n"));
+    }
+
+    /// **Against hemera**: with services of the buddy's open, the everyday turn goes to them
+    /// by `use_service` for what is theirs and not for what is not; handed over, the model --
+    /// thinking -- calls the service's own tool with what was asked.
+    /// `HEMERA=<address> cargo test -p spatipal-core -- --ignored uses_the_buddys_services`
+    #[test]
+    #[ignore]
+    fn asked_for_what_a_service_has_it_uses_the_buddys_services() {
+        let about = serde_json::from_value::<crate::pack::About>(serde_json::json!({"name": "Mira"})).unwrap();
+        let pack = crate::pack::Pack::made_up(about, "You are Mira, a helpful assistant.", Default::default());
+        let s = pack.over(&Settings::default());
+        let ai = ai_for_tests();
+        let hemera = Hemera::new(&ai.hemera);
+        let way = crate::mcp::way_to(&["mail", "notes"], &["mail (search mail, read message, send message)".to_string(), "notes (list notes, add note)".to_string()]);
+        let theirs = [
+            spatiand_voice::chat::tool("svc_mail_search_mail", "The buddy's mail service: Search the mailbox.", json!({"query": {"type": "string"}}), &["query"]),
+            spatiand_voice::chat::tool("svc_mail_read_message", "The buddy's mail service: Read one message.", json!({"id": {"type": "string"}}), &["id"]),
+            spatiand_voice::chat::tool("svc_mail_send_message", "The buddy's mail service: Send a message.", json!({"to": {"type": "string"}, "subject": {"type": "string"}, "body": {"type": "string"}}), &["to", "body"]),
+            spatiand_voice::chat::tool("svc_notes_list_notes", "The buddy's notes service: The notes kept.", json!({}), &[]),
+            spatiand_voice::chat::tool("svc_notes_add_note", "The buddy's notes service: Keep a note.", json!({"text": {"type": "string"}}), &["text"]),
+        ];
+        let room = "[In the room: SpatiQuill (window 3, \"letter.txt\"), looked at; SpatiPal (window 1).]";
+        let answer_to = |asked: &str, large: bool| {
+            let mut tools = tools::all(!large, pack.tool().as_ref());
+            if large { tools.extend(theirs.iter().cloned()) } else { tools.push(way.clone()) }
+            let ask = Ask {
+                model: if large { ai.models.larger.clone() } else { ai.models.everyday.clone() },
+                messages: vec![json!({"role": "system", "content": system(&s, large, None)}), json!({"role": "user", "content": format!("[It is Saturday 2026-12-19 22:10 (UTC+07:00).]\n{room}\n{}\n{asked}", pack.note())})],
+                tools,
+                max_tokens: if large { 1500 } else { 300 },
+                temperature: 0.2,
+                thinking: large,
+                effort: if large { ai.models.larger_effort.clone() } else { String::new() },
+            };
+            converse(&hemera, &ask, |_| true).expect("hemera answers")
+        };
+        let said = |answer: &spatiand_voice::chat::Answer| format!("{:?} {:?}", answer.calls.iter().map(|c| format!("{}({})", c.name, c.arguments)).collect::<Vec<_>>(), answer.text.chars().take(120).collect::<String>());
+        let times = |asked: &str, large: bool, right: &dyn Fn(&spatiand_voice::chat::Answer) -> bool| {
+            let done = (0..3)
+                .filter(|_| {
+                    let answer = answer_to(asked, large);
+                    eprintln!("{asked:?}{} -> {}", if large { " (handed over)" } else { "" }, said(&answer));
+                    right(&answer)
+                })
+                .count();
+            assert!(done >= 2, "{asked:?}: right {done} of 3 times");
+        };
+        let goes_to = |a: &spatiand_voice::chat::Answer, service: &str| a.calls.iter().any(|c| c.name == "use_service" && c.arguments.contains(service));
+        let calls = |a: &spatiand_voice::chat::Answer, name: &str, with: &str| a.calls.iter().any(|c| c.name == name && c.arguments.to_lowercase().contains(with));
+        // What is a service's goes to it.
+        times("Add buy milk to my notes.", false, &|a| goes_to(a, "notes"));
+        times("Do I have any new mail from Lena?", false, &|a| goes_to(a, "mail"));
+        // What is not, does not: the room, a file, plain talk.
+        for asked in ["Type hello into the letter.", "What is the capital of France?", "Remind me in ten minutes to stretch."] {
+            times(asked, false, &|a| !a.calls.iter().any(|c| c.name == "use_service"));
+        }
+        // Handed over, the service's own tool is called with what was asked.
+        times("Add buy milk to my notes.", true, &|a| calls(a, "svc_notes_add_note", "milk"));
+        times("Do I have any new mail from Lena?", true, &|a| calls(a, "svc_mail_search_mail", "lena"));
     }
 
     /// **Against hemera**: where the answer is the buddy's to give, the small model asks them

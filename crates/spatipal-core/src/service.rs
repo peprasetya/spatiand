@@ -241,7 +241,24 @@ impl Service {
         std::thread::Builder::new().name("pal-told".into()).spawn(move || s.pass_on(told)).expect("a thread");
         let s = service.clone();
         std::thread::Builder::new().name("pal-reminders".into()).spawn(move || s.remind(looks)).expect("a thread");
+        service.open_services();
         service
+    }
+
+    /// The buddy's services (`crate::mcp`) brought to what their setup says, on a thread of its
+    /// own -- a program may have to start -- and the devices told what there is then. Called
+    /// when the host starts, when the setup is changed here, and when a turn or an open
+    /// settings page finds the setup changed (by another host: the folder syncs).
+    fn open_services(&self) {
+        // (Not in the tests: the services open are the process's, and theirs run side by side.)
+        if cfg!(test) {
+            return;
+        }
+        let s = self.clone();
+        crate::mcp::refresh_soon(move || {
+            let state = s.state.lock().unwrap();
+            state.tell_all(&Down::Services { shown: crate::mcp::shown() }, None);
+        });
     }
 
     /// A device has linked: what is for it is given to `send`. Its number, for [`Service::heard`]
@@ -349,6 +366,11 @@ impl Service {
             Up::Ask(ask) => {
                 let Ask { tag, mut chat, look, settings, ai, appearance, looks, ended_ms, may_agree, answers } = *ask;
                 log::info!("pal: asked from {}", state.links.get(&link).map(|l| l.name.as_str()).unwrap_or_default());
+                // The services' setup changed on another host since: this turn has what is
+                // open, the next what is opened now.
+                if !cfg!(test) && crate::mcp::stale() {
+                    self.open_services();
+                }
                 state.last = Some((settings.clone(), ai.clone(), appearance.clone(), looks.clone()));
                 state.active = Some(link);
                 // Asked over an answer, from here or another device: that one ends as it is.
@@ -413,6 +435,28 @@ impl Service {
             Up::Seen { id } => {
                 let _ = store::change_waiting(|all| all.retain(|w| w.id != id));
                 state.tell_all(&Down::Waiting { items: store::waiting() }, None);
+            }
+            Up::Services => {
+                state.tell(link, Down::Services { shown: crate::mcp::shown() });
+                if crate::mcp::stale() {
+                    drop(state);
+                    self.open_services();
+                }
+            }
+            // The setup is written by the host that holds the session, and a sign-in is this
+            // host's own.
+            Up::Service(change) => {
+                let line = match crate::mcp::change(&change) {
+                    Ok(done) => {
+                        log::info!("services: changed from a device");
+                        done
+                    }
+                    Err(why) => why,
+                };
+                state.tell(link, Down::Notice { line });
+                state.tell_all(&Down::Services { shown: crate::mcp::shown() }, None);
+                drop(state);
+                self.open_services();
             }
             // The mind writes the memory, and its log: a window's undo is done here.
             Up::Undo { pal, id } => {

@@ -56,6 +56,8 @@ pub struct View<'a> {
     /// a press on one undoes it, or makes it again.
     pub remembers: &'a str,
     pub memory: &'a [MemoryLine],
+    /// The buddy's services (`spatipal_core::mcp`), as the host has them.
+    pub services: &'a [spatipal_core::mcp::Shown],
 }
 
 /// A change to the pal's memory, as the settings list it.
@@ -108,7 +110,20 @@ pub enum Want {
     Note(String),
     /// Undo a change to the pal's memory, by its number in the log -- or make it again.
     UndoMemory(u64),
+    /// A change to the buddy's services: the host makes it.
+    Service(spatipal_core::mcp::Change),
 }
+
+/// What is typed for a service: a new one, or the sign-in for one.
+#[derive(Clone, Debug, PartialEq)]
+enum ServiceEdit {
+    Add,
+    SignIn(String),
+}
+
+/// The rows a service takes on the settings page: itself, whether it asks, its sign-in, and
+/// taking it away.
+const SERVICE_ROWS: usize = 4;
 
 #[derive(PartialEq, Clone, Copy)]
 pub enum Page {
@@ -179,6 +194,9 @@ pub struct Window {
     // The settings page.
     lines: List,
     editing: Option<Line>,
+    /// A service's line being typed, and the one whose removal was asked once.
+    service_edit: Option<ServiceEdit>,
+    removing: Option<String>,
     edit: Field,
     pointer: (f32, f32),
     /// The bin on the chat under the pointer: pressing it asks whether to delete the chat.
@@ -230,6 +248,8 @@ impl Window {
             talk: Rect::default(),
             lines: List::default(),
             editing: None,
+            service_edit: None,
+            removing: None,
             edit: Field::default(),
             pointer: (0.0, 0.0),
             forget: Button::default(),
@@ -496,7 +516,17 @@ impl Window {
         look::top(p, gl, &mut all, &mut self.back, "Back", Icon::Back, "Settings", "");
         let foot = all.take_bottom(Button::HEIGHT);
         all.take_bottom(16.0);
-        if let Some(line) = self.editing {
+        self.edit.secret = matches!(self.service_edit, Some(ServiceEdit::SignIn(_)));
+        if let Some(what) = &self.service_edit {
+            self.edit.hint = match what {
+                ServiceEdit::Add => "Its name, then its address or the command that starts it".to_string(),
+                ServiceEdit::SignIn(name) => format!("{name}: a token, or NAME=value for a command"),
+            };
+            self.edit.focused = true;
+            self.edit.draw(p, gl, foot);
+            let keys = all.take_bottom(theme::FOOTER_EM * 1.8);
+            look::keys(p, gl, keys, "[Enter] Keep  [Esc] Drop", 0.0, 1.0);
+        } else if let Some(line) = self.editing {
             self.edit.hint = label(line).to_string();
             self.edit.focused = true;
             self.edit.draw(p, gl, foot);
@@ -522,7 +552,68 @@ impl Window {
         for change in view.memory {
             rows.push(Row::with(change.words.clone(), if change.undone { "Undone \u{00b7} press to make it again" } else { "Press to undo" }.to_string()));
         }
+        // The buddy's services: mail, storage, office programs, each an MCP server the host
+        // speaks to. Set here; a sign-in is kept on the host and nowhere else.
+        rows.push(Row::heading("Services"));
+        rows.push(Row::with("Add a service", if view.services.is_empty() { "Mail, storage, office: an MCP server" } else { "" }.to_string()));
+        for s in view.services {
+            let state = if !s.on {
+                "Off".to_string()
+            } else if !s.trouble.is_empty() {
+                format!("Not answering: {}", s.trouble)
+            } else {
+                match s.tools {
+                    0 => "Starting".to_string(),
+                    1 => "On \u{00b7} 1 tool".to_string(),
+                    n => format!("On \u{00b7} {n} tools"),
+                }
+            };
+            rows.push(Row::with(format!("{} ({})", s.name, s.what), state));
+            rows.push(Row::with("Ask before it changes anything", if s.asks { "Yes" } else { "No" }.to_string()));
+            rows.push(Row::with("Sign-in, kept on the host", if s.signed_in { "Signed in \u{00b7} press to change" } else { "None \u{00b7} press to give one" }.to_string()));
+            rows.push(Row::with("Remove", if self.removing.as_deref() == Some(s.name.as_str()) { "Press again to remove it" } else { "" }.to_string()));
+        }
         self.lines.draw(p, gl, all, &rows);
+    }
+
+    /// A row of the services' part chosen, counted from its "Add a service".
+    fn choose_service(&mut self, row: usize, view: &View) -> Option<Want> {
+        use spatipal_core::mcp::Change;
+        let asked_to_remove = self.removing.take();
+        if row == 0 {
+            self.service_edit = Some(ServiceEdit::Add);
+            self.edit.set(String::new());
+            return None;
+        }
+        let s = view.services.get((row - 1) / SERVICE_ROWS)?;
+        match (row - 1) % SERVICE_ROWS {
+            0 => Some(Want::Service(Change::Turn { name: s.name.clone(), on: !s.on })),
+            1 => Some(Want::Service(Change::Asks { name: s.name.clone(), asks: !s.asks })),
+            2 => {
+                self.service_edit = Some(ServiceEdit::SignIn(s.name.clone()));
+                self.edit.set(String::new());
+                None
+            }
+            // Taken away at the second press: its sign-in goes with it.
+            _ if asked_to_remove.as_deref() == Some(s.name.as_str()) => Some(Want::Service(Change::Remove { name: s.name.clone() })),
+            _ => {
+                self.removing = Some(s.name.clone());
+                None
+            }
+        }
+    }
+
+    /// What was typed for a service, as the change it asks for. Nothing typed for a new one is
+    /// nothing; nothing typed for a sign-in forgets it.
+    fn service_typed(&mut self) -> Option<Want> {
+        use spatipal_core::mcp::Change;
+        let text = self.edit.text.trim().to_string();
+        self.edit.set(String::new());
+        match self.service_edit.take()? {
+            ServiceEdit::Add if text.is_empty() => None,
+            ServiceEdit::Add => Some(Want::Service(Change::Add { line: text })),
+            ServiceEdit::SignIn(name) => Some(Want::Service(Change::SignIn { name, secret: text })),
+        }
     }
 
     /// How many rows the settings' own lines take, headings counted: the memory's follow.
@@ -698,6 +789,14 @@ impl Window {
         // field, or Back -- as well as on Enter; only Escape drops it. (It was kept on Enter
         // alone, and a hemera address typed and left was silently lost, 2026-11-15.)
         let leaving = matches!(input, Input::Press { pressed: true, .. }) && !self.edit.contains(self.pointer.0, self.pointer.1);
+        if self.service_edit.is_some() && leaving {
+            // Typed and left is kept, as a setting is -- but a sign-in left empty is left alone.
+            let empty = self.edit.text.trim().is_empty();
+            let typed = if empty { self.service_edit.take().and(None) } else { self.service_typed() };
+            self.back.input(&input);
+            self.lines.input(&input);
+            return typed;
+        }
         if let (Some(line), true) = (self.editing, leaving) {
             let text = self.edit.text.trim().to_string();
             self.editing = None;
@@ -711,9 +810,21 @@ impl Window {
         }
         if self.back.input(&input) {
             self.editing = None;
+            self.service_edit = None;
             return Some(Want::Chat);
         }
-        if let Some(line) = self.editing {
+        if self.service_edit.is_some() {
+            match self.edit.input(&input) {
+                Some(Typed::Entered) => return self.service_typed(),
+                Some(Typed::Changed) => return None,
+                None => {}
+            }
+            if let Input::Key { key: spatiand_app::Key::Escape, .. } = input {
+                self.service_edit = None;
+                self.edit.set(String::new());
+                return None;
+            }
+        } else if let Some(line) = self.editing {
             match self.edit.input(&input) {
                 Some(Typed::Entered) => {
                     let text = self.edit.text.trim().to_string();
@@ -735,6 +846,10 @@ impl Window {
         let row = self.lines.input(&input)?;
         // Past the settings' own lines: the memory's heading, what it keeps, then its changes.
         if let Some(change) = row.checked_sub(Self::own_rows() + 2) {
+            // Past the memory's changes: the services' heading, then their rows.
+            if let Some(service) = change.checked_sub(view.memory.len() + 1) {
+                return self.choose_service(service, view);
+            }
             return view.memory.get(change).map(|c| Want::UndoMemory(c.id));
         }
         let line = Self::line_at(row)?;
@@ -1077,7 +1192,7 @@ mod tests {
     }
 
     fn view<'a>(settings: &'a Settings, pack: &'a crate::pack::Pack, pals: &'a [String], voices: &'a [String]) -> View<'a> {
-        View { chats: &[], current: None, answering: None, speaking: false, settings, listening: false, look: false, status: "", trouble: None, held: None, question: None, voices, characters: &[], pack, pals, remembers: "", memory: &[] }
+        View { chats: &[], current: None, answering: None, speaking: false, settings, listening: false, look: false, status: "", trouble: None, held: None, question: None, voices, characters: &[], pack, pals, remembers: "", memory: &[], services: &[] }
     }
 
     #[test]
@@ -1113,6 +1228,7 @@ mod tests {
             pals: &[],
             remembers: "",
             memory: &[],
+            services: &[],
         };
         let delete = || Input::Key { key: Key::Delete, text: None, modifiers: Modifiers { control: true, ..Default::default() }, letter: None };
         let mut w = Window::new();
@@ -1291,4 +1407,44 @@ mod tests {
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         let _ = std::fs::remove_dir_all(&root);
     }
+    #[test]
+    fn a_service_is_added_turned_signed_in_to_and_removed_at_the_second_press() {
+        use spatipal_core::mcp::{Change, Shown};
+        let settings = Settings::default();
+        let pack = crate::pack::Pack::pixel(&settings);
+        let mut v = view(&settings, &pack, &[], &[]);
+        let services = [Shown { name: "mail".into(), what: "mail.example".into(), on: true, asks: true, tools: 3, trouble: String::new(), signed_in: false }];
+        v.services = &services;
+        let mut w = Window::new();
+        let change = |want: Option<Want>| match want {
+            Some(Want::Service(change)) => Some(change),
+            _ => None,
+        };
+        // A new one is typed: its name, then where it is.
+        assert!(w.choose_service(0, &v).is_none());
+        assert_eq!(w.service_edit, Some(ServiceEdit::Add));
+        w.edit.set("notes python3 notes.py");
+        assert_eq!(change(w.service_typed()), Some(Change::Add { line: "notes python3 notes.py".into() }));
+        assert!(w.service_edit.is_none());
+        // Nothing typed adds nothing.
+        w.choose_service(0, &v);
+        assert!(w.service_typed().is_none());
+        // Its own rows: on and off, asking, its sign-in.
+        assert_eq!(change(w.choose_service(1, &v)), Some(Change::Turn { name: "mail".into(), on: false }));
+        assert_eq!(change(w.choose_service(2, &v)), Some(Change::Asks { name: "mail".into(), asks: false }));
+        assert!(w.choose_service(3, &v).is_none());
+        assert_eq!(w.service_edit, Some(ServiceEdit::SignIn("mail".into())));
+        w.edit.set("made-up-token");
+        assert_eq!(change(w.service_typed()), Some(Change::SignIn { name: "mail".into(), secret: "made-up-token".into() }));
+        assert!(w.edit.text.is_empty());
+        // Removed at the second press, and not if something else was pressed between.
+        assert!(w.choose_service(4, &v).is_none());
+        assert_eq!(w.removing.as_deref(), Some("mail"));
+        assert!(change(w.choose_service(2, &v)).is_some());
+        assert!(w.choose_service(4, &v).is_none());
+        assert_eq!(change(w.choose_service(4, &v)), Some(Change::Remove { name: "mail".into() }));
+        // Past the last service there is nothing.
+        assert!(w.choose_service(5, &v).is_none());
+    }
+
 }

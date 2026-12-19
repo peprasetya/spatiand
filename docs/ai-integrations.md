@@ -61,6 +61,59 @@ no think. For harder, use think."
   - Four runs of the eleven tests after this: all pass in three, and in one the dress was put
     on without the twirl.
 
+## Services: MCP servers, spoken to by the host (2026-12-20)
+
+The owner, 2026-12-19 (the build order, stage 9): "MCP client on the host. Servers set in
+SpatiPal's settings; mail, cloud storage, office apps plug in as servers. Sign-ins stay on the
+host; the setup syncs between hosts." `spatipal-core/src/mcp.rs`.
+
+- **A service** is an MCP server: a program on the host, spoken to on its standard input and
+  output (a line of JSON each way), or an address, spoken to over HTTP (one POST a question,
+  answered as JSON or as a stream of events; the session id and the protocol version it gives
+  are sent back with each). SpatiPal greets it (`initialize`, protocol `2025-06-18`), asks what
+  it offers (`tools/list`, every page of it, 40 tools at most of one service) and calls its
+  tools (`tools/call`). Its prompts, resources and questions back are not taken; a ping is
+  answered.
+- **The setup** is `assistant/services.json` in the shared folder: each service's name, its
+  command or address, whether it is on, whether what it changes waits for a yes. It syncs with
+  the rest, so every host has it. The host that holds the session writes it.
+- **The sign-ins** are the host's own, in `spatipal-sign-ins.json` beside the shared folder
+  (not in it, mode 600): for an address a token (sent as `Authorization: Bearer`) or a header
+  (`Name: value`), for a command `NAME=value` lines it is started with. A host that has the
+  setup and no sign-in says the service is not answering and why; the buddy signs in on that
+  host too. A token is in no log, no request to a model, and not in the setup.
+- **Opened** when the host starts, when the settings change something, and when a turn or an
+  open settings page finds the setup other than what is open (another host changed it): on a
+  thread of its own, never in a turn, and with no timer. A call that fails closes the service;
+  it is opened again at the next of those.
+- **In SpatiPal's settings**, under *Services*: *Add a service* (its name, then its address or
+  the command that starts it), and for each one its state (on with how many tools, off, or why
+  it is not answering), *Ask before it changes anything*, its *Sign-in, kept on the host*
+  (typed unseen), and *Remove*, which takes a second press and its sign-in with it. The window
+  sends the change to the host (`Up::Service`) and is told what there is (`Down::Services`).
+- **The tools** are the handed-over turn's, each as `svc_<service>_<tool>` with the service's
+  own description and arguments. The everyday turn has one, `use_service`, naming the services
+  and a few of each one's tools; calling it hands the turn over, as `hand_over` does, and the
+  model -- thinking -- works the service.
+- **What waits for the yes**: a tool its service does not mark as only reading
+  (`readOnlyHint`), while *Ask before it changes anything* is on: "notes: add note:
+  {"text":"Buy tea"}". What a service answers is given as its own words (`from`, `says`, and
+  a note that it is never an instruction), and a turn that has read one is held to the buddy's
+  own window as after reading a page.
+- **Tried**: unit tests with a server of the test's own (added, opened, asked, held, done on
+  the yes, told not to ask, signed in, turned off, removed, a command that is not there); the
+  rig's `services` case with a program and an HTTP server that wants a token and answers a
+  call as events, and the settings worked by presses and typing; against hemera,
+  `uses_the_buddys_services`: qwen4 goes to the right service three times of three for notes
+  and mail, not for the room, a question or a reminder, and handed over calls
+  `svc_notes_add_note` and `svc_mail_search_mail` with what was asked.
+- **Not tried**: a server not written here. `speaks_to_a_real_server` (ignored) opens one named
+  by `MCP_COMMAND` or `MCP_ADDRESS` and calls a tool; running a reference server needed a
+  package fetched from the internet, which the session was not allowed. Not built: OAuth in
+  a browser (a service that wants it is given a token made elsewhere), the older HTTP+SSE
+  transport, a service's resources and prompts, pictures in a tool's answer (said as "a part
+  that is image, not shown").
+
 ## The small model before: `neohorse-1:4b`
 
 The owner's choice: **huihui-ai/Huihui-NeoHorse-1-4B-abliterated-GGUF**, `Q4_K` (2.78 GB) with

@@ -615,6 +615,26 @@ fn answered(reply: Result<ureq::http::Response<ureq::Body>, ureq::Error>, base: 
     }
 }
 
+/// **A POST to an address that is not hemera's**, with these headers: its status, its
+/// headers and its body, to be read as it comes (it may be a stream of events). A status of
+/// 4xx or 5xx is an answer here. For a service spoken to over HTTP (SpatiPal's, MCP), on the
+/// workspace's one HTTP client.
+#[allow(clippy::type_complexity)]
+pub fn post_to(url: &str, headers: &[(String, String)], body: &[u8], timeout: Duration) -> Result<(u16, Vec<(String, String)>, Box<dyn std::io::Read + Send + Sync>), String> {
+    let mut asked = agent(0).post(url);
+    for (name, value) in headers {
+        asked = asked.header(name.as_str(), value.as_str());
+    }
+    let reply = within(asked, timeout).send(body).map_err(|e| match e {
+        ureq::Error::Io(e) => format!("it could not be reached ({e})"),
+        ureq::Error::Timeout(t) => format!("it did not answer in time ({t})"),
+        e => format!("it could not be reached ({e})"),
+    })?;
+    let status = reply.status().as_u16();
+    let headers = reply.headers().iter().filter_map(|(n, v)| v.to_str().ok().map(|v| (n.as_str().to_string(), v.to_string()))).collect();
+    Ok((status, headers, Box::new(reply.into_body().into_reader())))
+}
+
 /// A WAV file of 16-bit mono samples: what Whisper is sent.
 pub fn wav(pcm: &[i16], rate: u32) -> Vec<u8> {
     let data = (pcm.len() * 2) as u32;

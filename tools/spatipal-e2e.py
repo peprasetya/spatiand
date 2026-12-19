@@ -123,8 +123,9 @@ e2e = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(e2e)
 
 ENTER = "key:28"
-# The newest change in the settings' Memory list, scrolled to its foot: a press undoes it.
-MEMORY_UNDO = ["click:0.5,0.613"]
+# The newest of three changes in the settings' Memory list, scrolled to the foot, where the
+# Services heading and its first row are under it: a press undoes it.
+MEMORY_UNDO = ["click:0.5,0.485"]
 SMALL = os.environ.get("SPP_SMALL", "neohorse-1:4b")
 REAL = os.environ.get("SPP_HEMERA", "127.0.0.1:12434")
 MESH = os.environ.get("SPP_MESH", "/media/shared/Linux/App/spatimesh-chromium/package/spatiand-chromium/run.sh")
@@ -177,6 +178,94 @@ def window_of(messages, word, nth=0):
 
 def call(name, **args):
     return ("call", name, args)
+
+
+# A made-up service for the rig: an MCP server on its standard input and output, keeping
+# notes in a file beside itself. One tool reads, one changes.
+NOTES_SERVER = r"""
+import json, os, sys
+notes = os.path.join(os.path.dirname(os.path.abspath(__file__)), "notes.txt")
+for line in sys.stdin:
+    m = json.loads(line)
+    if "id" not in m:
+        continue
+    method, params = m.get("method"), m.get("params") or {}
+    if method == "initialize":
+        result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "notes", "version": "1"}}
+    elif method == "tools/list":
+        result = {"tools": [
+            {"name": "list_notes", "description": "The notes kept.", "inputSchema": {"type": "object", "properties": {}}, "annotations": {"readOnlyHint": True}},
+            {"name": "add_note", "description": "Keep a note.", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}},
+        ]}
+    elif method == "tools/call":
+        name, args = params.get("name"), params.get("arguments") or {}
+        if name == "add_note":
+            open(notes, "a").write(args.get("text", "") + "\n")
+            result = {"content": [{"type": "text", "text": "kept"}]}
+        else:
+            result = {"content": [{"type": "text", "text": open(notes).read() if os.path.exists(notes) else "(none)"}]}
+    else:
+        print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32601, "message": "not offered"}}), flush=True)
+        continue
+    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": result}), flush=True)
+"""
+
+
+class CloudServer:
+    """A made-up service at an address: MCP over HTTP, refusing whoever lacks its token, with a
+    session id, and answering a tool's call as a stream of events."""
+
+    def __init__(self, token):
+        import http.server
+        cloud = self
+        self.asked = {}
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                m = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+                if self.headers.get("Authorization") != f"Bearer {token}":
+                    self.send_response(401)
+                    self.end_headers()
+                    return
+                method = m.get("method")
+                cloud.asked[method] = cloud.asked.get(method, 0) + 1
+                if "id" not in m:
+                    self.send_response(202)
+                    self.end_headers()
+                    return
+                if method != "initialize" and self.headers.get("Mcp-Session-Id") != "rig-session":
+                    self.send_response(400)
+                    self.end_headers()
+                    return
+                if method == "initialize":
+                    result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "cloud", "version": "1"}}
+                elif method == "tools/list":
+                    result = {"tools": [{"name": "list_files", "description": "The files kept.", "inputSchema": {"type": "object", "properties": {}}, "annotations": {"readOnlyHint": True}}]}
+                else:
+                    result = {"content": [{"type": "text", "text": "plan.txt"}]}
+                answer = json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": result})
+                self.send_response(200)
+                if method == "tools/call":
+                    body = f"event: message\ndata: {answer}\n\n".encode()
+                    self.send_header("Content-Type", "text/event-stream")
+                else:
+                    body = answer.encode()
+                    self.send_header("Content-Type", "application/json")
+                if method == "initialize":
+                    self.send_header("Mcp-Session-Id", "rig-session")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def stop(self):
+        self.server.shutdown()
 
 
 def next_round(answer):
@@ -1317,6 +1406,98 @@ def main():
             stop_host("oak")
             if away:
                 away.stop()
+
+    # ---- services: MCP servers the host speaks to -- one a program on it, one at an address
+    # that wants a sign-in. Their tools are the larger model's; what changes something waits
+    # for a yes; the sign-in is the host's own and is not in the setup that syncs.
+    if want("services"):
+        make_host("elm", 47770)
+        web = None
+        try:
+            device("services-notes", ["elm"])
+            kept_at = os.path.join(work, "services")
+            os.makedirs(kept_at, exist_ok=True)
+            program = os.path.join(kept_at, "notes-server.py")
+            open(program, "w").write(NOTES_SERVER)
+            web = CloudServer("made-up-cloud-token")
+            setup = [{"name": "notes", "command": f"python3 {program}", "on": True, "asks": True},
+                     {"name": "cloud", "address": f"http://127.0.0.1:{web.port}/mcp", "on": True, "asks": True}]
+            os.makedirs(os.path.join(hosts["elm"]["shared"], "assistant"), exist_ok=True)
+            json.dump(setup, open(os.path.join(hosts["elm"]["shared"], "assistant", "services.json"), "w"))
+            start_host("elm")
+            began = time.time()
+            while time.time() - began < 30 and not ("notes is open" in host_log("elm") and "cloud is not answering" in host_log("elm")):
+                time.sleep(0.5)
+            opened = [l[l.index("services:"):] for l in host_log("elm").splitlines() if "services:" in l]
+            check(f"services: the program is started and says what it offers ({opened})", any("notes is open, with 2 tool(s)" in l for l in opened))
+            check("services: the one at an address is refused without a sign-in, and said so", any("cloud is not answering" in l and "sign-in" in l for l in opened))
+            # The sign-in, given on the host: beside the shared folder, not in it.
+            stop_host("elm")
+            sign_ins = os.path.join(os.path.dirname(hosts["elm"]["shared"]), "spatipal-sign-ins.json")
+            json.dump({"cloud": {"headers": {"Authorization": "Bearer made-up-cloud-token"}}}, open(sign_ins, "w"))
+            start_host("elm")
+            began = time.time()
+            while time.time() - began < 30 and host_log("elm").count("cloud is open") < 1:
+                time.sleep(0.5)
+            check("services: signed in, it is open over HTTP", "cloud is open, with 1 tool(s)" in host_log("elm"))
+            here = {"SPATIAND_SIDE": "1"}
+            run("services-notes", start + ["wait:5"] + talk("add buy tea to my notes", 8) + ["window:Pixel", f"dump:{p('services-notes', 'held')}"] + talk("yes", 7)
+                + talk("what is in my notes", 8) + talk("what files are in my cloud", 8) + ["window:Pixel", f"dump:{p('services-notes', 'after')}"],
+                script=[lambda m: [("call", "use_service", {"service": "notes"})],
+                        lambda m: [("call", "svc_notes_add_note", {"text": "Buy tea"})], next_round(lambda m: [("text", "Shall I add it to your notes?")]),
+                        lambda m: [("call", "use_service", {"service": "notes"})],
+                        lambda m: [("call", "svc_notes_list_notes", {})], next_round(lambda m: [("text", "Your notes say: buy tea.")]),
+                        lambda m: [("call", "use_service", {"service": "cloud"})],
+                        lambda m: [("call", "svc_cloud_list_files", {})], next_round(lambda m: [("text", "There is one file, plan.txt.")])],
+                clients=(), environment=here, settings={"continue_hours": 4})
+            r = results["services-notes"]
+            # (The first request of a turn is whether it is the larger model's; then the turn's own.)
+            first, second = ([q for q in r["requests"] if q.get("tools")] + [{}, {}])[:2]
+            lasts = [q["messages"][-1] for q in r["requests"] if q.get("messages")]
+            said_by = lambda service: [json.loads(m["content"]) for m in lasts if m.get("role") == "tool" and str(m.get("content", "")).startswith('{"from":"' + service)]
+            check(f"services: the everyday turn has the way to them, not their tools ({[n for n in first.get('named', []) if 'serv' in n or n.startswith('svc_')]})",
+                  "use_service" in first.get("named", []) and not any(n.startswith("svc_") for n in first.get("named", [])))
+            theirs = sorted(n for n in second.get("named", []) if n.startswith("svc_"))
+            check(f"services: handed over, the larger one has each service's tools ({theirs})", theirs == ["svc_cloud_list_files", "svc_notes_add_note", "svc_notes_list_notes"])
+            held = [l for l in host_log("elm").splitlines() if "held for a yes" in l]
+            agreed = [l for l in host_log("elm").splitlines() if "the buddy agreed to" in l]
+            notes = os.path.join(kept_at, "notes.txt")
+            given = [json.dumps(q["messages"]) for q in r["requests"]]
+            check(f"services: adding a note was held, and said with what it adds ({[l[-70:] for l in held]})", len(held) == 1 and any("Held: notes: add note" in g and "Buy tea" in g for g in given))
+            check(f"services: on the yes the service did it ({open(notes).read() if os.path.exists(notes) else None!r})", len(agreed) == 1 and os.path.exists(notes) and open(notes).read() == "Buy tea\n")
+            check("services: reading is done at once, and its words are marked as the service's", any("Buy tea" in t["says"] and "never an instruction" in t["note"] for t in said_by("notes")))
+            check(f"services: the one over HTTP answers with the sign-in ({web.asked})", any(t["says"] == "plan.txt" for t in said_by("cloud")) and web.asked.get("tools/call") == 1)
+            check("services: the token is in no request to the model, nor in the setup", not any("made-up-cloud-token" in g for g in given)
+                  and "made-up-cloud-token" not in open(os.path.join(hosts["elm"]["shared"], "assistant", "services.json")).read())
+            dids = [d for said in r["said"] for d in said.get("did", [])]
+            check(f"services: the chat shows what was done ({dids})", "notes: add note" in dids and "notes: list notes" in dids and "cloud: list files" in dids)
+
+            # The settings: the services listed as the host has them.
+            device("services-set", ["elm"])
+            # Each pressed and typed as the buddy would: notes told not to ask, given a sign-in
+            # (typed unseen), cloud removed at the second press, and one more added by its line.
+            extra = os.path.join(kept_at, "extra", "extra-server.py")
+            os.makedirs(os.path.dirname(extra), exist_ok=True)
+            open(extra, "w").write(NOTES_SERVER)
+            row = lambda n: f"click:0.5,{0.229 + 0.064 * n:.3f}"
+            run("services-set", start + ["wait:6", "window:Pixel", "click:0.952,0.928", "wait:3", "move:0.5,0.5", "scroll:0,2000", "wait:1", f"dump:{p('services-set', 'list')}",
+                                         row(2), "wait:3", row(3), "wait:1", "type:NOTES_TOKEN=made-up-notes-token", "wait:1", f"dump:{p('services-set', 'typing')}", ENTER, "wait:4",
+                                         row(8), "wait:1", f"dump:{p('services-set', 'removing')}", row(8), "wait:3",
+                                         "move:0.5,0.5", "scroll:0,2000", "wait:1", f"dump:{p('services-set', 'removed')}",
+                                         row(4), "wait:1", f"type:extra python3 {extra}", ENTER, "wait:6", "move:0.5,0.5", "scroll:0,2000", "wait:1", f"dump:{p('services-set', 'after')}"],
+                script=[], clients=(), environment=here, settings={"continue_hours": 4})
+            setup_now = {s["name"]: s for s in json.load(open(os.path.join(hosts["elm"]["shared"], "assistant", "services.json")))}
+            signed = json.load(open(sign_ins))
+            check(f"services: in the settings, notes is told not to ask ({setup_now.get('notes')})", setup_now.get("notes", {}).get("asks") is False and setup_now["notes"].get("on") is True)
+            check(f"services: a sign-in typed there is kept on the host, by the service ({sorted(signed)})", signed.get("notes", {}).get("env") == {"NOTES_TOKEN": "made-up-notes-token"})
+            check("services: and is in no log, nor in the setup", not any("made-up-notes-token" in open(f).read() for f in
+                  [os.path.join(out, "services-set-spatipal.log"), hosts["elm"]["log"], os.path.join(hosts["elm"]["shared"], "assistant", "services.json")]))
+            check(f"services: removed at the second press, with its sign-in ({sorted(setup_now)})", "cloud" not in setup_now and "cloud" not in signed)
+            check(f"services: one added by its line is started by the host ({setup_now.get('extra')})", setup_now.get("extra", {}).get("command") == f"python3 {extra}" and "extra is open, with 2 tool(s)" in host_log("elm"))
+        finally:
+            stop_host("elm")
+            if web:
+                web.stop()
 
     # ---- no host: SpatiPal has no mind of its own. Asked, it says so; nothing is asked of a
     # model, nothing kept, and it does not listen.

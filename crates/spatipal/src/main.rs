@@ -73,6 +73,8 @@ struct Pal {
     /// What the pal keeps in its memory, and its last changes, as the settings show them.
     remembers: String,
     memory: Vec<ui::MemoryLine>,
+    /// The buddy's services as the host last said them.
+    services: Vec<spatipal_core::mcp::Shown>,
     /// The folders of the pal's files and of the reminders, watched: a change wakes the window.
     folders: watch::Folders,
     /// A move being made from words (`crate::moves`).
@@ -175,6 +177,7 @@ macro_rules! view {
             pals: &$pal.pals,
             remembers: &$pal.remembers,
             memory: &$pal.memory,
+            services: &$pal.services,
         }
     };
 }
@@ -641,6 +644,10 @@ impl Pal {
                 Down::Hush => self.voice.hush(),
                 Down::Thinking { on } => self.voice.set_thinking(on),
                 Down::Generating { on } => self.voice.set_generating(on),
+                Down::Services { shown } => {
+                    self.services = shown;
+                    self.dirty = true;
+                }
                 Down::Waiting { items } => {
                     self.waiting = items;
                     // One shown that waits no more (answered on another device) is taken down.
@@ -944,6 +951,10 @@ impl Pal {
                 // As they are now: another machine may have changed them.
                 self.read_settings();
                 self.fetch_lists();
+                // The services are the host's to say: which answer, and which it is signed in to.
+                if let Some(host) = self.hosts.holder(&self.ai.pal_host) {
+                    self.to_host(&host, &Up::Services);
+                }
             }
             Want::Chat => {
                 self.ui.page = Page::Chat;
@@ -956,6 +967,11 @@ impl Pal {
             // The host writes the memory: it is asked to undo, and says what it did.
             Want::UndoMemory(id) => match self.hosts.holder(&self.ai.pal_host) {
                 Some(host) => self.to_host(&host, &Up::Undo { pal: self.settings.pal.clone(), id }),
+                None => self.say_trouble(NO_HOST),
+            },
+            // The host keeps the services' setup and its own sign-ins.
+            Want::Service(change) => match self.hosts.holder(&self.ai.pal_host) {
+                Some(host) => self.to_host(&host, &Up::Service(change)),
                 None => self.say_trouble(NO_HOST),
             },
             Want::Note(note) => {
@@ -1915,6 +1931,7 @@ fn main() {
             pals: pack::folders(),
             remembers: String::new(),
             memory: Vec::new(),
+            services: Vec::new(),
             folders: {
                 let waker = waker.clone();
                 watch::Folders::new(move || waker.wake())

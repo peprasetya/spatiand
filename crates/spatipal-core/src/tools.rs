@@ -200,6 +200,8 @@ pub fn all(small: bool, appearance: Option<&Value>) -> Vec<Value> {
     tools.extend(crate::page::tools(small));
     tools.extend(crate::memory::tools());
     tools.extend(crate::files::tools());
+    // The buddy's services (`crate::mcp`): theirs for the larger model, the way to them for the small.
+    tools.extend(crate::mcp::tools(small));
     // A pal's own: `appearance`, and with it `make_move` for a figure with a body (`crate::moves`).
     let own = |t: &Value| if small { for_the_small(t) } else { t.clone() };
     match appearance {
@@ -254,6 +256,8 @@ pub enum HeldKind {
     /// It writes a file outside the home folder, or a hidden one in it (`crate::files`). A plain
     /// yes.
     File,
+    /// It has a service of the buddy's change something (`crate::mcp`). A plain yes.
+    Service,
 }
 
 pub(crate) fn done(content: impl Into<String>, did: Option<String>) -> Done {
@@ -298,7 +302,7 @@ impl Guard {
     pub fn reads(name: &str) -> bool {
         // The list of windows carries every window's title, which a page sets as it likes.
         // A file's words are the file's, as a window's are the window's.
-        matches!(name, "read_window" | "look_at_window" | "list_windows") || crate::page::reads(name) || crate::files::reads(name)
+        matches!(name, "read_window" | "look_at_window" | "list_windows") || crate::page::reads(name) || crate::files::reads(name) || name.starts_with("svc_")
     }
 }
 
@@ -710,6 +714,8 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
             }
         }
         "learn_word" => learn_word(&store::shared(), &args),
+        // A service of the buddy's, spoken to by the host.
+        name if crate::mcp::is(name) => crate::mcp::run(call, agreed).unwrap_or_else(|| done(format!("There is no tool {name:?}."), None)),
         // A page of SpatiMesh's, from the inside.
         name if crate::page::is_page_tool(name) => {
             // A tab opened in a new place is no window's; the rest are about the window resolved.

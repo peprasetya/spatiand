@@ -56,6 +56,12 @@ pub enum Up {
     /// Undo the change `id` of the pal `pal`'s memory (`crate::memory`), or make it again if it
     /// was undone: the buddy pressed it in the settings. Answered with a [`Down::Notice`].
     Undo { pal: String, id: u64 },
+    /// The buddy's services (`crate::mcp`) as the host has them, please: the settings are
+    /// open. Answered with a [`Down::Services`].
+    Services,
+    /// A change to the services' setup, or to this host's sign-in for one, made in the
+    /// settings. Answered with a [`Down::Notice`], and a [`Down::Services`] once it has taken.
+    Service(crate::mcp::Change),
     /// The buddy is at this device now: something was said or done here.
     Here { glasses: bool },
     /// SpatiPal on this device has closed: nothing more is for it.
@@ -89,4 +95,7 @@ pub enum Down {
     /// changes. A question is answered by asking with [`Ask::answers`]; anything else by
     /// [`Up::Seen`].
     Waiting { items: Vec<crate::store::Waiting> },
+    /// The buddy's services as this host has them: which answer, with how many tools, and
+    /// which it is signed in to.
+    Services { shown: Vec<crate::mcp::Shown> },
 }
