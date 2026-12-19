@@ -200,8 +200,8 @@ pub fn all(small: bool, appearance: Option<&Value>) -> Vec<Value> {
     tools.extend(crate::page::tools(small));
     tools.extend(crate::memory::tools());
     tools.extend(crate::files::tools());
-    // The buddy's services (`crate::mcp`): theirs for the larger model, the way to them for the small.
-    tools.extend(crate::mcp::tools(small));
+    // The buddy's services (`crate::mcp`).
+    tools.extend(crate::mcp::tools());
     // A pal's own: `appearance`, and with it `make_move` for a figure with a body (`crate::moves`).
     let own = |t: &Value| if small { for_the_small(t) } else { t.clone() };
     match appearance {

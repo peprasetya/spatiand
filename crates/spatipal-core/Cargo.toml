@@ -19,6 +19,9 @@ serde = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
 log.workspace = true
 libc = "0.2"
+# A service's sign-in with the browser (`sign_in`): the proof it asks for is a SHA-256.
+sha2 = "0.11"
+base64 = "0.23"
 # The shared folder (reminders) and the pal's files watched for a change: inotify on Linux and
 # Android, FSEvents on the Mac, behind one interface.
 notify = "9"

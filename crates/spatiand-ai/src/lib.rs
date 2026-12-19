@@ -170,10 +170,10 @@ impl Default for Models {
         Models {
             // One model for both, at two efforts. The owner, 2026-12-19: "focus on qwen4, as it
             // will become my daily driver even for small task ... qwen4:magnitude for fast use
-            // no think. For harder, use think." (The clean-up's he did not name: as it was.)
+            // no think. For harder, use think." And of the clean-up, 2026-12-20: "with qwen4 no think too".
             everyday: "qwen4:magnitude".into(),
             larger: "qwen4:magnitude".into(),
-            cleanup: "neohorse-1:4b".into(),
+            cleanup: "qwen4:magnitude".into(),
             // ("": the everyday one does not think; the larger thinks as its model does.)
             everyday_effort: String::new(),
             larger_effort: String::new(),

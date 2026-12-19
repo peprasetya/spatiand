@@ -15,6 +15,7 @@
 
 mod ears;
 mod host;
+mod sign_in;
 mod ui;
 mod voice;
 
@@ -75,6 +76,13 @@ struct Pal {
     memory: Vec<ui::MemoryLine>,
     /// The buddy's services as the host last said them.
     services: Vec<spatipal_core::mcp::Shown>,
+    /// SpatiMesh's profiles, read when the settings open: whose browser signs in to a service.
+    profiles: Vec<spatiand_app::browser::Profile>,
+    /// A sign-in to a service with the browser, asked of the host: the profile to open its
+    /// address in, when the host says it.
+    signing_in: Option<(String, Option<String>)>,
+    /// What the browser came back with (`sign_in::listen`): a code and its state.
+    came_back: (std::sync::mpsc::Sender<(String, String)>, std::sync::mpsc::Receiver<(String, String)>),
     /// The folders of the pal's files and of the reminders, watched: a change wakes the window.
     folders: watch::Folders,
     /// A move being made from words (`crate::moves`).
@@ -186,6 +194,7 @@ macro_rules! view {
             remembers: &$pal.remembers,
             memory: &$pal.memory,
             services: &$pal.services,
+            profiles: &$pal.profiles,
         }
     };
 }
@@ -656,6 +665,18 @@ impl Pal {
                     self.services = shown;
                     self.dirty = true;
                 }
+                // The host has the address: opened in SpatiMesh, in the profile chosen.
+                Down::SignInAt { name, url } => {
+                    let Some((_, profile)) = self.signing_in.take().filter(|(asked, _)| asked == &name) else { return };
+                    match self.app.open_link(&url, profile.as_deref()) {
+                        Ok(()) => {
+                            log::info!("signing in to {name} in SpatiMesh");
+                            self.trouble = Some((format!("Sign in to {name} in SpatiMesh; it is kept on the host when you have."), Instant::now()));
+                        }
+                        Err(why) => self.say_trouble(&format!("SpatiMesh could not be opened to sign in: {why}")),
+                    }
+                    self.dirty = true;
+                }
                 Down::Waiting { items } => {
                     self.waiting = items;
                     // One shown that waits no more (answered on another device) is taken down.
@@ -964,6 +985,7 @@ impl Pal {
                 // As they are now: another machine may have changed them.
                 self.read_settings();
                 self.fetch_lists();
+                self.profiles = spatiand_app::browser::profiles();
                 // The services are the host's to say: which answer, and which it is signed in to.
                 if let Some(host) = self.hosts.holder(&self.ai.pal_host) {
                     self.to_host(&host, &Up::Services);
@@ -985,6 +1007,17 @@ impl Pal {
             // The host keeps the services' setup and its own sign-ins.
             Want::Service(change) => match self.hosts.holder(&self.ai.pal_host) {
                 Some(host) => self.to_host(&host, &Up::Service(change)),
+                None => self.say_trouble(NO_HOST),
+            },
+            // The host finds the address to open; the browser comes back to this device.
+            Want::SignIn { name, profile } => match self.hosts.holder(&self.ai.pal_host) {
+                Some(host) => match sign_in::listen(self.came_back.0.clone(), self.waker.clone()) {
+                    Ok(redirect) => {
+                        self.signing_in = Some((name.clone(), profile));
+                        self.to_host(&host, &Up::SignIn { name, redirect });
+                    }
+                    Err(why) => self.say_trouble(&why),
+                },
                 None => self.say_trouble(NO_HOST),
             },
             Want::Note(note) => {
@@ -1667,6 +1700,13 @@ impl Pal {
             for heard in self.heard.try_iter().collect::<Vec<_>>() {
                 self.heard(heard);
             }
+            // The browser came back from a service's sign-in: its code goes to the host.
+            while let Ok((code, state)) = self.came_back.1.try_recv() {
+                match self.hosts.holder(&self.ai.pal_host) {
+                    Some(host) => self.to_host(&host, &Up::SignedIn { code, state }),
+                    None => self.say_trouble(NO_HOST),
+                }
+            }
             if let Ok(voices) = self.lists.try_recv() {
                 self.voices = voices;
                 self.dirty = true;
@@ -1953,6 +1993,9 @@ fn main() {
             remembers: String::new(),
             memory: Vec::new(),
             services: Vec::new(),
+            profiles: Vec::new(),
+            signing_in: None,
+            came_back: std::sync::mpsc::channel(),
             folders: {
                 let waker = waker.clone();
                 watch::Folders::new(move || waker.wake())

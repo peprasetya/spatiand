@@ -89,12 +89,38 @@ host; the setup syncs between hosts." `spatipal-core/src/mcp.rs`.
 - **In SpatiPal's settings**, under *Services*: *Add a service* (its name, then its address or
   the command that starts it), and for each one its state (on with how many tools, off, or why
   it is not answering), *Ask before it changes anything*, its *Sign-in, kept on the host*
-  (typed unseen), and *Remove*, which takes a second press and its sign-in with it. The window
+  (typed unseen), *Whose SpatiMesh profile* and *Sign in with SpatiMesh* (below), and
+  *Remove*, which takes a second press and its sign-in with it. The window
   sends the change to the host (`Up::Service`) and is told what there is (`Down::Services`).
-- **The tools** are the handed-over turn's, each as `svc_<service>_<tool>` with the service's
-  own description and arguments. The everyday turn has one, `use_service`, naming the services
-  and a few of each one's tools; calling it hands the turn over, as `hand_over` does, and the
-  model -- thinking -- works the service.
+- **Signing in with the browser** (2026-12-20; the owner: "Make also the sign in with browser,
+  use spatimesh, let user select profile, like spatireel login to vibrefy"), for a service at
+  an address: OAuth 2.1 as MCP asks it of a client. `spatipal-core/src/sign_in.rs`, and the
+  window's `sign_in.rs`.
+  - *Whose SpatiMesh profile* goes round SpatiMesh's profiles at each press. It is asked at
+    every sign-in and never kept, as SpatiReel's is; a locked one is listed like any other,
+    and SpatiMesh asks its PIN itself. With one profile, or none, there is nothing to choose.
+  - *Sign in with SpatiMesh*: the window listens on its own loopback
+    (`http://127.0.0.1:47834/signed-in`; from the first sign-in until SpatiPal ends, a thread
+    waiting on `accept`) and asks the host (`Up::SignIn`). The host asks the service how it is
+    signed in to -- its 401 names its resource metadata, that its authorization server, whose
+    metadata says where to register, to ask and to get a token --, registers SpatiPal there
+    (dynamic registration, a public client), and makes the address to open, with a proof key
+    (PKCE, S256), a `state` only it knows, the service's address as `resource` and the scopes
+    the service names (`Down::SignInAt`). The window opens it in SpatiMesh in the profile
+    chosen (`open_link`).
+  - The service sends the browser back to the loopback address with a code; the window
+    sends the browser on to a page without it and the code up the link (`Up::SignedIn`); the
+    host changes it for a token, kept in its own sign-ins file (`oauth`), and opens the
+    service with it. The code has been in the browser's address, as in any such sign-in: it
+    is good once and for nothing without the proof key, which never leaves the host.
+  - A token that runs out is renewed with its refresh token when the services are next
+    brought up to date (a turn, the settings opened): no timer.
+  - A service with no registration endpoint (it wants an application made by hand on its
+    own site) is not signed in to this way: its token is typed, as before.
+- **The tools** are the model's in every turn, each as `svc_<service>_<tool>` with the
+  service's own description and arguments. (Until 2026-12-20 the everyday turn had one,
+  `use_service`, that handed the turn over; the owner that day, both turns being one model:
+  "Fast turn get service tools directly too".)
 - **What waits for the yes**: a tool its service does not mark as only reading
   (`readOnlyHint`), while *Ask before it changes anything* is on: "notes: add note:
   {"text":"Buy tea"}". What a service answers is given as its own words (`from`, `says`, and
@@ -104,13 +130,22 @@ host; the setup syncs between hosts." `spatipal-core/src/mcp.rs`.
   the yes, told not to ask, signed in, turned off, removed, a command that is not there); the
   rig's `services` case with a program and an HTTP server that wants a token and answers a
   call as events, and the settings worked by presses and typing; against hemera,
-  `uses_the_buddys_services`: qwen4 goes to the right service three times of three for notes
-  and mail, not for the room, a question or a reminder, and handed over calls
-  `svc_notes_add_note` and `svc_mail_search_mail` with what was asked.
+  `uses_the_buddys_services`: qwen4, not thinking, calls `svc_notes_add_note` and
+  `svc_mail_search_mail` with what was asked three times of three, none of them for the room,
+  a question or a reminder, and the same thinking. The browser sign-in in the rig's
+  `services` case, against a made-up service with the whole of it (metadata, registration,
+  an authorize page that sends the browser straight back, tokens) and a real SpatiMesh on
+  this machine with two made-up profiles: nothing asked with no profile chosen; then
+  registered, asked with proof key, state, resource and scope, opened in the profile chosen,
+  the code changed for a token, the service opened with it, and the token -- made to run out
+  in 75 s -- renewed when the settings were opened again; no token in any log or the setup.
 - **Not tried**: a server not written here. `speaks_to_a_real_server` (ignored) opens one named
   by `MCP_COMMAND` or `MCP_ADDRESS` and calls a tool; running a reference server needed a
-  package fetched from the internet, which the session was not allowed. Not built: OAuth in
-  a browser (a service that wants it is given a token made elsewhere), the older HTTP+SSE
+  package fetched from the internet, which the session was not allowed. The browser sign-in
+  against a real service (a person signing in on its page, its consent screen, a locked
+  profile), and on the Mac and the Beam Pro (built; the loopback listener and SpatiMesh's
+  start are each platform's). Not built: a client made by hand for a service without
+  registration, the older HTTP+SSE
   transport, a service's resources and prompts, pictures in a tool's answer (said as "a part
   that is image, not shown").
 

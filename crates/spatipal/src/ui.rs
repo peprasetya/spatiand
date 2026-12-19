@@ -58,6 +58,9 @@ pub struct View<'a> {
     pub memory: &'a [MemoryLine],
     /// The buddy's services (`spatipal_core::mcp`), as the host has them.
     pub services: &'a [spatipal_core::mcp::Shown],
+    /// SpatiMesh's profiles, as they were when the settings were opened: whose browser signs
+    /// in to a service.
+    pub profiles: &'a [spatiand_app::browser::Profile],
 }
 
 /// A change to the pal's memory, as the settings list it.
@@ -112,6 +115,8 @@ pub enum Want {
     UndoMemory(u64),
     /// A change to the buddy's services: the host makes it.
     Service(spatipal_core::mcp::Change),
+    /// Sign in to a service with SpatiMesh, in this profile (none: the one SpatiMesh opens).
+    SignIn { name: String, profile: Option<String> },
 }
 
 /// What is typed for a service: a new one, or the sign-in for one.
@@ -123,7 +128,9 @@ enum ServiceEdit {
 
 /// The rows a service takes on the settings page: itself, whether it asks, its sign-in, and
 /// taking it away.
-const SERVICE_ROWS: usize = 4;
+const SERVICE_ROWS: usize = 6;
+const NO_BROWSER: &str = "For a service at an address";
+const CHOOSE_PROFILE: &str = "Choose a profile";
 
 #[derive(PartialEq, Clone, Copy)]
 pub enum Page {
@@ -197,6 +204,10 @@ pub struct Window {
     /// A service's line being typed, and the one whose removal was asked once.
     service_edit: Option<ServiceEdit>,
     removing: Option<String>,
+    /// Whose SpatiMesh signs in to a service: the service, and the profile's place among them.
+    /// Asked at every sign-in and never kept (the owner, 2026-11-23, of SpatiReel's: "keep
+    /// offer profile selection. I can have more than 2 user with different content").
+    signing: Option<(String, usize)>,
     edit: Field,
     pointer: (f32, f32),
     /// The bin on the chat under the pointer: pressing it asks whether to delete the chat.
@@ -250,6 +261,7 @@ impl Window {
             editing: None,
             service_edit: None,
             removing: None,
+            signing: None,
             edit: Field::default(),
             pointer: (0.0, 0.0),
             forget: Button::default(),
@@ -571,6 +583,20 @@ impl Window {
             rows.push(Row::with(format!("{} ({})", s.name, s.what), state));
             rows.push(Row::with("Ask before it changes anything", if s.asks { "Yes" } else { "No" }.to_string()));
             rows.push(Row::with("Sign-in, kept on the host", if s.signed_in { "Signed in \u{00b7} press to change" } else { "None \u{00b7} press to give one" }.to_string()));
+            // With the browser: SpatiMesh, in the profile chosen here each time.
+            let program = s.what == "a program on the host";
+            let chosen = self.signing.as_ref().filter(|(name, _)| name == &s.name).and_then(|(_, at)| view.profiles.get(*at));
+            rows.push(Row::with(
+                "Whose SpatiMesh profile",
+                match (program, view.profiles.len(), chosen) {
+                    (true, ..) => NO_BROWSER.to_string(),
+                    (_, 0, _) => "SpatiMesh's own".to_string(),
+                    (_, 1, _) => view.profiles[0].name.clone(),
+                    (_, _, Some(profile)) => profile.name.clone(),
+                    _ => CHOOSE_PROFILE.to_string(),
+                },
+            ));
+            rows.push(Row::with("Sign in with SpatiMesh", if program { NO_BROWSER } else if s.signed_in { "Press to sign in again" } else { "Press to sign in" }.to_string()));
             rows.push(Row::with("Remove", if self.removing.as_deref() == Some(s.name.as_str()) { "Press again to remove it" } else { "" }.to_string()));
         }
         self.lines.draw(p, gl, all, &rows);
@@ -593,6 +619,30 @@ impl Window {
                 self.service_edit = Some(ServiceEdit::SignIn(s.name.clone()));
                 self.edit.set(String::new());
                 None
+            }
+            // Whose profile: the next one, round again.
+            3 => {
+                if s.what == "a program on the host" {
+                    return Some(Want::Note(format!("{} is a program on the host: it is signed in to with what is typed above.", s.name)));
+                }
+                if view.profiles.len() > 1 {
+                    let at = self.signing.as_ref().filter(|(name, _)| name == &s.name).map(|(_, at)| (at + 1) % view.profiles.len()).unwrap_or(0);
+                    self.signing = Some((s.name.clone(), at));
+                }
+                None
+            }
+            4 => {
+                if s.what == "a program on the host" {
+                    return Some(Want::Note(format!("{} is a program on the host: it is signed in to with what is typed above.", s.name)));
+                }
+                let chosen = self.signing.take().filter(|(name, _)| name == &s.name).and_then(|(_, at)| view.profiles.get(at));
+                let profile = match (view.profiles.len(), chosen) {
+                    (0, _) => None,
+                    (1, _) => Some(view.profiles[0].id.clone()),
+                    (_, Some(profile)) => Some(profile.id.clone()),
+                    _ => return Some(Want::Note("Choose whose SpatiMesh profile signs in, in the line above.".into())),
+                };
+                Some(Want::SignIn { name: s.name.clone(), profile })
             }
             // Taken away at the second press: its sign-in goes with it.
             _ if asked_to_remove.as_deref() == Some(s.name.as_str()) => Some(Want::Service(Change::Remove { name: s.name.clone() })),
@@ -1192,7 +1242,7 @@ mod tests {
     }
 
     fn view<'a>(settings: &'a Settings, pack: &'a crate::pack::Pack, pals: &'a [String], voices: &'a [String]) -> View<'a> {
-        View { chats: &[], current: None, answering: None, speaking: false, settings, listening: false, look: false, status: "", trouble: None, held: None, question: None, voices, characters: &[], pack, pals, remembers: "", memory: &[], services: &[] }
+        View { chats: &[], current: None, answering: None, speaking: false, settings, listening: false, look: false, status: "", trouble: None, held: None, question: None, voices, characters: &[], pack, pals, remembers: "", memory: &[], services: &[], profiles: &[] }
     }
 
     #[test]
@@ -1229,6 +1279,7 @@ mod tests {
             remembers: "",
             memory: &[],
             services: &[],
+            profiles: &[],
         };
         let delete = || Input::Key { key: Key::Delete, text: None, modifiers: Modifiers { control: true, ..Default::default() }, letter: None };
         let mut w = Window::new();
@@ -1437,14 +1488,35 @@ mod tests {
         w.edit.set("made-up-token");
         assert_eq!(change(w.service_typed()), Some(Change::SignIn { name: "mail".into(), secret: "made-up-token".into() }));
         assert!(w.edit.text.is_empty());
-        // Removed at the second press, and not if something else was pressed between.
+        // With the browser: no profile to choose, SpatiMesh opens its own.
+        let signs_in = |want: Option<Want>| match want {
+            Some(Want::SignIn { name, profile }) => Some((name, profile)),
+            _ => None,
+        };
+        assert_eq!(signs_in(w.choose_service(5, &v)), Some(("mail".to_string(), None)));
+        // Several: one is chosen first, each time, and it is not kept after.
+        let profile = |id: &str, name: &str| spatiand_app::browser::Profile { id: id.into(), name: name.into(), colour: [0; 3], locked: false };
+        let profiles = [profile("default", "Home"), profile("p2", "Work")];
+        v.profiles = &profiles;
+        assert!(matches!(w.choose_service(5, &v), Some(Want::Note(_))));
         assert!(w.choose_service(4, &v).is_none());
+        assert!(w.choose_service(4, &v).is_none());
+        assert_eq!(w.signing, Some(("mail".into(), 1)));
+        assert_eq!(signs_in(w.choose_service(5, &v)), Some(("mail".to_string(), Some("p2".to_string()))));
+        assert!(matches!(w.choose_service(5, &v), Some(Want::Note(_))));
+        // A program on the host has no browser sign-in.
+        let program = [Shown { name: "notes".into(), what: "a program on the host".into(), on: true, asks: true, tools: 1, trouble: String::new(), signed_in: false }];
+        v.services = &program;
+        assert!(matches!(w.choose_service(5, &v), Some(Want::Note(_))));
+        v.services = &services;
+        // Removed at the second press, and not if something else was pressed between.
+        assert!(w.choose_service(6, &v).is_none());
         assert_eq!(w.removing.as_deref(), Some("mail"));
         assert!(change(w.choose_service(2, &v)).is_some());
-        assert!(w.choose_service(4, &v).is_none());
-        assert_eq!(change(w.choose_service(4, &v)), Some(Change::Remove { name: "mail".into() }));
+        assert!(w.choose_service(6, &v).is_none());
+        assert_eq!(change(w.choose_service(6, &v)), Some(Change::Remove { name: "mail".into() }));
         // Past the last service there is nothing.
-        assert!(w.choose_service(5, &v).is_none());
+        assert!(w.choose_service(7, &v).is_none());
     }
 
 }

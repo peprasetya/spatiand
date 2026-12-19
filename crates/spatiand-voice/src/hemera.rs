@@ -635,6 +635,20 @@ pub fn post_to(url: &str, headers: &[(String, String)], body: &[u8], timeout: Du
     Ok((status, headers, Box::new(reply.into_body().into_reader())))
 }
 
+/// **A GET of an address that is not hemera's**, as [`post_to`]: its status and its body as
+/// text (up to 1 MiB). For what a service says of how it is signed in to.
+pub fn get_from(url: &str, headers: &[(String, String)], timeout: Duration) -> Result<(u16, String), String> {
+    let mut asked = agent(0).get(url);
+    for (name, value) in headers {
+        asked = asked.header(name.as_str(), value.as_str());
+    }
+    let reply = within(asked, timeout).call().map_err(|e| format!("it could not be reached ({e})"))?;
+    let status = reply.status().as_u16();
+    let mut text = String::new();
+    let _ = std::io::Read::read_to_string(&mut std::io::Read::take(reply.into_body().into_reader(), 1 << 20), &mut text);
+    Ok((status, text))
+}
+
 /// A WAV file of 16-bit mono samples: what Whisper is sent.
 pub fn wav(pcm: &[i16], rate: u32) -> Vec<u8> {
     let data = (pcm.len() * 2) as u32;

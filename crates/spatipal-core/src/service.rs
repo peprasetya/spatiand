@@ -458,6 +458,39 @@ impl Service {
                 drop(state);
                 self.open_services();
             }
+            // Asked of the service on a thread of its own: it may take seconds to say how.
+            Up::SignIn { name, redirect } => {
+                let s = self.clone();
+                let _ = std::thread::Builder::new().name("spatipal-sign-in".into()).spawn(move || {
+                    let found = crate::mcp::sign_in_at(&name, &redirect);
+                    let state = s.state.lock().unwrap();
+                    match found {
+                        Ok(url) => {
+                            log::info!("services: a sign-in to {name} with the browser is begun");
+                            state.tell(link, Down::SignInAt { name, url });
+                        }
+                        Err(line) => state.tell(link, Down::Notice { line }),
+                    }
+                });
+            }
+            Up::SignedIn { code, state: begun } => {
+                let s = self.clone();
+                let _ = std::thread::Builder::new().name("spatipal-sign-in".into()).spawn(move || {
+                    let line = match crate::mcp::signed_in(&code, &begun) {
+                        Ok(done) => {
+                            log::info!("services: signed in with the browser");
+                            done
+                        }
+                        Err(why) => why,
+                    };
+                    {
+                        let state = s.state.lock().unwrap();
+                        state.tell(link, Down::Notice { line });
+                        state.tell_all(&Down::Services { shown: crate::mcp::shown() }, None);
+                    }
+                    s.open_services();
+                });
+            }
             // The mind writes the memory, and its log: a window's undo is done here.
             Up::Undo { pal, id } => {
                 let line = match crate::memory::Memory::of(&pal).undo(id) {

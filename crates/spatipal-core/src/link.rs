@@ -62,6 +62,13 @@ pub enum Up {
     /// A change to the services' setup, or to this host's sign-in for one, made in the
     /// settings. Answered with a [`Down::Notice`], and a [`Down::Services`] once it has taken.
     Service(crate::mcp::Change),
+    /// Sign in to the service `name` with the browser (`crate::sign_in`): the buddy chose it
+    /// in the settings. The service is to send the browser back to `redirect`, on this device.
+    /// Answered with a [`Down::SignInAt`], or a [`Down::Notice`] of why not.
+    SignIn { name: String, redirect: String },
+    /// The browser came back to this device with these, for a sign-in begun by [`Up::SignIn`].
+    /// Answered with a [`Down::Notice`], and a [`Down::Services`] once it has taken.
+    SignedIn { code: String, state: String },
     /// The buddy is at this device now: something was said or done here.
     Here { glasses: bool },
     /// SpatiPal on this device has closed: nothing more is for it.
@@ -98,4 +105,6 @@ pub enum Down {
     /// The buddy's services as this host has them: which answer, with how many tools, and
     /// which it is signed in to.
     Services { shown: Vec<crate::mcp::Shown> },
+    /// The address to open in SpatiMesh to sign in to the service `name` ([`Up::SignIn`]).
+    SignInAt { name: String, url: String },
 }

@@ -14,9 +14,8 @@
 //! the host's own folder, beside its identity, which is not shared: a host that has the setup
 //! and no sign-in says so, and the buddy signs in on that host too.
 //!
-//! **The tools** a service offers are the larger model's, each under `svc_<service>_<tool>`.
-//! The small model is given one, `use_service`, which hands the turn to the larger: every tool
-//! it is given costs it elsewhere (`crate::files::tools`), and a service may bring dozens.
+//! **The tools** a service offers are the model's in every turn, each under
+//! `svc_<service>_<tool>`.
 //!
 //! **What waits for the yes**: a tool its service does not mark as only reading
 //! (`readOnlyHint`), unless the buddy turned asking off for that service. What a service says
@@ -152,6 +151,66 @@ struct SignIn {
     env: HashMap<String, String>,
     #[serde(default)]
     headers: HashMap<String, String>,
+    /// Signed in with the browser (`crate::sign_in`): its token, sent as `Authorization`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    oauth: Option<crate::sign_in::OAuth>,
+}
+
+impl SignIn {
+    /// What an address is sent.
+    fn sent(&self) -> Vec<(String, String)> {
+        let mut headers: Vec<(String, String)> = self.headers.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        if let Some(oauth) = &self.oauth {
+            headers.retain(|(name, _)| !name.eq_ignore_ascii_case("authorization"));
+            headers.push(("Authorization".into(), format!("Bearer {}", oauth.access)));
+        }
+        headers
+    }
+}
+
+/// **Sign in with the browser, begun**: the address for the device to open, for the service
+/// `name`; the service sends the browser back to `redirect` there. Slow: it asks the service.
+pub fn sign_in_at(name: &str, redirect: &str) -> Result<String, String> {
+    let all = services();
+    let service = all.iter().find(|s| s.name == named(name)).ok_or_else(|| format!("There is no service called {name}."))?;
+    if service.address.is_empty() {
+        return Err(format!("{} is a program on the host: it signs in its own way, or with what is typed here.", service.name));
+    }
+    if !redirect.starts_with("http://127.0.0.1:") {
+        return Err("The browser comes back to the device itself, nowhere else.".into());
+    }
+    crate::sign_in::begin(&service.name, &service.address, redirect).map_err(|why| format!("{}: {why}.", service.name))
+}
+
+/// **Sign in with the browser, ended**: the code the browser came back with is changed for a
+/// token, kept on this host. The line to tell the buddy.
+pub fn signed_in(code: &str, state: &str) -> Result<String, String> {
+    let (name, oauth) = crate::sign_in::end(code, state).map_err(|why| format!("The sign-in did not take: {why}."))?;
+    let mut kept = sign_ins();
+    kept.insert(name.clone(), SignIn { oauth: Some(oauth), ..Default::default() });
+    write_whole(&sign_ins_file(), &serde_json::to_string(&kept).unwrap_or_default(), true)?;
+    Ok(format!("Signed in to {name} on this host."))
+}
+
+/// Tokens that have run out renewed, before the services are opened with them.
+fn renew_due() {
+    let mut kept = sign_ins();
+    let mut changed = false;
+    for (name, sign_in) in kept.iter_mut() {
+        let Some(old) = sign_in.oauth.as_ref().filter(|o| o.due()) else { continue };
+        match crate::sign_in::renewed(old) {
+            Ok(new) => {
+                log::info!("services: the sign-in for {name} is renewed");
+                sign_in.oauth = Some(new);
+                changed = true;
+            }
+            // Left as it is: the service says it wants a sign-in, and the buddy signs in again.
+            Err(why) => log::warn!("services: the sign-in for {name} could not be renewed: {why}"),
+        }
+    }
+    if changed {
+        let _ = write_whole(&sign_ins_file(), &serde_json::to_string(&kept).unwrap_or_default(), true);
+    }
 }
 
 fn sign_ins() -> HashMap<String, SignIn> {
@@ -428,7 +487,7 @@ fn open(service: &Service, sign_in: &SignIn) -> Result<Open, String> {
             .map_err(|e| e.to_string())?;
         Way::Command { child, stdin, from }
     } else {
-        Way::Address { url: service.address.clone(), headers: sign_in.headers.iter().map(|(k, v)| (k.clone(), v.clone())).collect(), session: None, version: None }
+        Way::Address { url: service.address.clone(), headers: sign_in.sent(), session: None, version: None }
     };
     let mut open = Open { of: (service.clone(), sign_in.clone()), way, next: 0, tools: Vec::new() };
     let greeted = open.ask("initialize", json!({"protocolVersion": PROTOCOL, "capabilities": {}, "clientInfo": {"name": "SpatiPal", "version": env!("CARGO_PKG_VERSION")}}), START)?;
@@ -481,6 +540,7 @@ fn opened() -> HashMap<String, Arc<Mutex<Open>>> {
 /// those changed (or signed in anew) opened again, those not open opened. Slow where a program
 /// has to start: called on a thread ([`refresh_soon`]), never in a turn.
 pub fn refresh() {
+    renew_due();
     let wanted: Vec<Service> = services().into_iter().filter(|s| s.on).collect();
     let signed = sign_ins();
     let mut open = opened();
@@ -526,7 +586,9 @@ pub fn stale() -> bool {
     let signed = sign_ins();
     let open = opened();
     let troubled = TROUBLE.lock().unwrap().clone().unwrap_or_default();
-    open.len() + troubled.len() != wanted.len()
+    // (A token that has run out is renewed when they are next brought up to date.)
+    signed.iter().any(|(name, s)| open.contains_key(name) && s.oauth.as_ref().is_some_and(|o| o.due()))
+        || open.len() + troubled.len() != wanted.len()
         || wanted.iter().any(|s| match open.get(&s.name) {
             Some(conn) => conn.lock().unwrap().of != (s.clone(), signed.get(&s.name).cloned().unwrap_or_default()),
             None => !troubled.contains_key(&s.name),
@@ -554,37 +616,25 @@ pub fn shown() -> Vec<Shown> {
 
 /// Whether `name` is a tool of a service's, or the small model's way to them.
 pub fn is(name: &str) -> bool {
-    name.starts_with("svc_") || name == "use_service"
+    name.starts_with("svc_")
 }
 
-/// The tools: for the larger model every open service's; for the small one `use_service`, which
-/// hands the turn over, if any is open.
-pub fn tools(small: bool) -> Vec<Value> {
+/// The tools: every open service's, for the fast turn and the thinking one alike. (Until
+/// 2026-12-20 the fast turn had one tool, `use_service`, that handed the turn over; the owner
+/// that day, both turns being one model now: "Fast turn get service tools directly too".)
+pub fn tools() -> Vec<Value> {
     // (The tests run side by side in one process, and the services open are the process's:
     // one test's service is not another test's tool. This module's test asks `offered`.)
     if cfg!(test) {
         return Vec::new();
     }
-    offered(small)
+    offered()
 }
 
-fn offered(small: bool) -> Vec<Value> {
+fn offered() -> Vec<Value> {
     let open = opened();
-    if open.is_empty() {
-        return Vec::new();
-    }
     let mut names: Vec<&String> = open.keys().collect();
     names.sort();
-    if small {
-        let about: Vec<String> = names
-            .iter()
-            .map(|name| {
-                let conn = open[*name].lock().unwrap();
-                format!("{name} ({})", one_line(&conn.tools.iter().take(4).map(|t| t.name.replace('_', " ")).collect::<Vec<_>>().join(", "), 60))
-            })
-            .collect();
-        return vec![way_to(&names.iter().map(|n| n.as_str()).collect::<Vec<_>>(), &about)];
-    }
     let mut tools = Vec::new();
     for name in names {
         let conn = open[name].lock().unwrap();
@@ -594,16 +644,6 @@ fn offered(small: bool) -> Vec<Value> {
         }
     }
     tools
-}
-
-/// The small model's way to the services `names`, each said in `about` with a few of its tools.
-pub(crate) fn way_to(names: &[&str], about: &[String]) -> Value {
-    tool(
-        "use_service",
-        &format!("For anything in the buddy's services: {}. It hands this to the larger model, which works them.", about.join("; ")),
-        json!({"service": {"type": "string", "enum": names}}),
-        &["service"],
-    )
 }
 
 /// What a tool's answer says, as text: its text parts, and what else it had by its kind.
@@ -626,9 +666,6 @@ fn said(result: &Value) -> String {
 
 /// Do a service's tool for a model. None if `call` is not one. `agreed`: the buddy's yes.
 pub fn run(call: &ToolCall, agreed: bool) -> Option<Done> {
-    if call.name == "use_service" {
-        return Some(done("You have the services' own tools now: use them.", None));
-    }
     if !call.name.starts_with("svc_") {
         return None;
     }
@@ -747,16 +784,14 @@ for line in sys.stdin:
         assert_eq!(change(&Change::Add { line: format!("Notes {}", script(&dir)) }).unwrap(), "Added the service notes.");
         assert!(change(&Change::Add { line: "notes https://example.test/mcp".into() }).is_err());
         assert_eq!(services().len(), 1);
-        assert!(stale() && offered(false).is_empty());
+        assert!(stale() && offered().is_empty());
         refresh();
         assert!(!stale());
         let first = shown();
         assert_eq!((first[0].name.as_str(), first[0].what.as_str(), first[0].tools, first[0].signed_in, first[0].trouble.as_str()), ("notes", "a program on the host", 3, false, ""));
-        // The larger model has its tools by name; the small one the way to them.
-        let names = |small| offered(small).iter().map(|t| t["function"]["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-        assert_eq!(names(false), ["svc_notes_list_notes", "svc_notes_add_note", "svc_notes_who"]);
-        assert_eq!(names(true), ["use_service"]);
-        assert!(offered(true)[0]["function"]["description"].as_str().unwrap().contains("notes (list notes, add note, who)"));
+        // The model has its tools by name.
+        let names: Vec<String> = offered().iter().map(|t| t["function"]["name"].as_str().unwrap().to_string()).collect();
+        assert_eq!(names, ["svc_notes_list_notes", "svc_notes_add_note", "svc_notes_who"]);
         // Reading is done at once, and marked as the service's words.
         let read = run(&call("svc_notes_list_notes", json!({})), false).unwrap();
         let told: Value = serde_json::from_str(&read.content).unwrap();
@@ -785,14 +820,14 @@ for line in sys.stdin:
         // Turned off, its tools are gone; a call of one says so. Removed, its sign-in goes too.
         change(&Change::Turn { name: "notes".into(), on: false }).unwrap();
         refresh();
-        assert!(offered(false).is_empty() && offered(true).is_empty());
+        assert!(offered().is_empty());
         assert!(run(&call("svc_notes_list_notes", json!({})), false).unwrap().content.contains("not on"));
         assert_eq!(change(&Change::Remove { name: "notes".into() }).unwrap(), "Removed the service notes.");
         assert!(services().is_empty() && sign_ins().is_empty());
         // One whose command is not there is said so, and is no tool.
         change(&Change::Add { line: "ghost /nonexistent/mcp-server-of-nobody".into() }).unwrap();
         refresh();
-        assert!(!shown()[0].trouble.is_empty() && offered(false).is_empty() && !stale());
+        assert!(!shown()[0].trouble.is_empty() && offered().is_empty() && !stale());
         change(&Change::Remove { name: "ghost".into() }).unwrap();
         refresh();
         let _ = std::fs::remove_file(sign_ins_file());

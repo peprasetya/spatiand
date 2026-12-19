@@ -11,6 +11,7 @@ pub mod brain;
 pub mod files;
 pub mod link;
 pub mod mcp;
+pub mod sign_in;
 pub mod memory;
 pub mod moves;
 pub mod pack;

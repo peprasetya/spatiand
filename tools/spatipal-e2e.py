@@ -219,17 +219,86 @@ class CloudServer:
         import http.server
         cloud = self
         self.asked = {}
+        # Its sign-in with a browser (OAuth 2.1 as MCP asks it): what was registered, asked
+        # and given, for the test to look at.
+        self.registered = []
+        self.authorized = []
+        self.codes = {}
+        self.issued = []
+        self.refreshed = 0
+        self.wrong = []
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def log_message(self, *a):
                 pass
 
-            def do_POST(self):
-                m = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
-                if self.headers.get("Authorization") != f"Bearer {token}":
-                    self.send_response(401)
+            def answer(self, code, body, headers=()):
+                data = json.dumps(body).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                for k, v in headers:
+                    self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                import urllib.parse
+                base = f"http://127.0.0.1:{cloud.port}"
+                url = urllib.parse.urlparse(self.path)
+                if url.path.startswith("/.well-known/oauth-protected-resource"):
+                    return self.answer(200, {"resource": f"{base}/mcp", "authorization_servers": [base], "scopes_supported": ["files.read"]})
+                if url.path == "/.well-known/oauth-authorization-server":
+                    return self.answer(200, {"issuer": base, "authorization_endpoint": f"{base}/authorize", "token_endpoint": f"{base}/token",
+                                             "registration_endpoint": f"{base}/register", "code_challenge_methods_supported": ["S256"]})
+                if url.path == "/authorize":
+                    q = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
+                    cloud.authorized.append(q)
+                    ok = (q.get("client_id") == "rig-client" and q.get("redirect_uri") in sum((r.get("redirect_uris", []) for r in cloud.registered), [])
+                          and q.get("response_type") == "code" and q.get("code_challenge_method") == "S256" and q.get("code_challenge") and q.get("state"))
+                    if not ok:
+                        cloud.wrong.append(("authorize", q))
+                        return self.answer(400, {"error": "invalid_request"})
+                    code = f"rig-code-{len(cloud.codes) + 1}"
+                    cloud.codes[code] = q
+                    # (As a person who signed in and agreed would be: sent back at once.)
+                    self.send_response(302)
+                    self.send_header("Location", q["redirect_uri"] + "?" + urllib.parse.urlencode({"code": code, "state": q["state"]}))
+                    self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
+                self.answer(404, {"error": "not here"})
+
+            def do_POST(self):
+                import base64, hashlib, urllib.parse
+                raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                if self.path == "/register":
+                    cloud.registered.append(json.loads(raw))
+                    return self.answer(201, {"client_id": "rig-client"})
+                if self.path == "/token":
+                    f = {k: v[0] for k, v in urllib.parse.parse_qs(raw.decode()).items()}
+                    if f.get("grant_type") == "authorization_code":
+                        asked = cloud.codes.pop(f.get("code"), None)
+                        proof = base64.urlsafe_b64encode(hashlib.sha256(f.get("code_verifier", "").encode()).digest()).rstrip(b"=").decode()
+                        if not asked or proof != asked["code_challenge"] or f.get("redirect_uri") != asked["redirect_uri"] or f.get("client_id") != "rig-client" or f.get("resource") != asked.get("resource"):
+                            cloud.wrong.append(("token", {k: v for k, v in f.items() if k != "code_verifier"}))
+                            return self.answer(400, {"error": "invalid_grant"})
+                    elif f.get("grant_type") == "refresh_token" and f.get("refresh_token") == "made-up-oauth-refresh":
+                        cloud.refreshed += 1
+                    else:
+                        cloud.wrong.append(("token", f.get("grant_type")))
+                        return self.answer(400, {"error": "invalid_grant"})
+                    cloud.issued.append(f"made-up-oauth-access-{len(cloud.issued) + 1}")
+                    # (The first runs out soon, for the test to see it renewed.)
+                    return self.answer(200, {"access_token": cloud.issued[-1], "token_type": "Bearer", "refresh_token": "made-up-oauth-refresh" if len(cloud.issued) == 1 else "",
+                                             "expires_in": 75 if len(cloud.issued) == 1 else 3600})
+                m = json.loads(raw)
+                if self.headers.get("Authorization") not in [f"Bearer {t}" for t in [token] + cloud.issued[-1:]]:
+                    self.send_response(401)
+                    self.send_header("WWW-Authenticate", f'Bearer resource_metadata="http://127.0.0.1:{cloud.port}/.well-known/oauth-protected-resource/mcp", scope="files.read"')
+                    self.end_headers()
+                    return
+                cloud.by = getattr(cloud, "by", []) + [self.headers.get("Authorization", "")[7:]] if m.get("method") == "initialize" else getattr(cloud, "by", [])
                 method = m.get("method")
                 cloud.asked[method] = cloud.asked.get(method, 0) + 1
                 if "id" not in m:
@@ -704,6 +773,14 @@ def main():
                 mesh_environment = {"SPATIAND_CHROMIUM": again, "LD_LIBRARY_PATH": FFMPEG}
                 lines.append(f'env -u SPATIAND_ASSIST_KEY LD_LIBRARY_PATH="{FFMPEG}" "{MESH}" {SANDBOX} --enable-logging=stderr {more} --user-data-dir="{home}/mesh" "{address}" 2>>"{out}/{name}-spatimesh.log" &')
                 lines.append("sleep 8")
+            elif client == "meshready":
+                # SpatiMesh not started, but the room's own start of it for a link is this one.
+                again = os.path.join(bindir, "chromium")
+                os.makedirs(again, exist_ok=True)
+                open(os.path.join(again, "run.sh"), "w").write(
+                    f'#!/bin/sh\nexec "{MESH}" {SANDBOX} --enable-logging=stderr --user-data-dir="{home}/mesh" "$@" 2>>"{out}/{name}-spatimesh.log"\n')
+                os.chmod(os.path.join(again, "run.sh"), 0o755)
+                mesh_environment = {"SPATIAND_CHROMIUM": again, "LD_LIBRARY_PATH": FFMPEG}
             elif client.startswith("mesh:"):
                 # "mesh:<page>", or "mesh:<port>:<page>" with DevTools on that port.
                 page = client[5:]
@@ -1448,22 +1525,17 @@ def main():
             here = {"SPATIAND_SIDE": "1"}
             run("services-notes", start + ["wait:5"] + talk("add buy tea to my notes", 8) + ["window:Pixel", f"dump:{p('services-notes', 'held')}"] + talk("yes", 7)
                 + talk("what is in my notes", 8) + talk("what files are in my cloud", 8) + ["window:Pixel", f"dump:{p('services-notes', 'after')}"],
-                script=[lambda m: [("call", "use_service", {"service": "notes"})],
-                        lambda m: [("call", "svc_notes_add_note", {"text": "Buy tea"})], next_round(lambda m: [("text", "Shall I add it to your notes?")]),
-                        lambda m: [("call", "use_service", {"service": "notes"})],
+                script=[lambda m: [("call", "svc_notes_add_note", {"text": "Buy tea"})], next_round(lambda m: [("text", "Shall I add it to your notes?")]),
                         lambda m: [("call", "svc_notes_list_notes", {})], next_round(lambda m: [("text", "Your notes say: buy tea.")]),
-                        lambda m: [("call", "use_service", {"service": "cloud"})],
                         lambda m: [("call", "svc_cloud_list_files", {})], next_round(lambda m: [("text", "There is one file, plan.txt.")])],
                 clients=(), environment=here, settings={"continue_hours": 4})
             r = results["services-notes"]
             # (The first request of a turn is whether it is the larger model's; then the turn's own.)
-            first, second = ([q for q in r["requests"] if q.get("tools")] + [{}, {}])[:2]
+            first = ([q for q in r["requests"] if q.get("tools")] + [{}])[0]
             lasts = [q["messages"][-1] for q in r["requests"] if q.get("messages")]
             said_by = lambda service: [json.loads(m["content"]) for m in lasts if m.get("role") == "tool" and str(m.get("content", "")).startswith('{"from":"' + service)]
-            check(f"services: the everyday turn has the way to them, not their tools ({[n for n in first.get('named', []) if 'serv' in n or n.startswith('svc_')]})",
-                  "use_service" in first.get("named", []) and not any(n.startswith("svc_") for n in first.get("named", [])))
-            theirs = sorted(n for n in second.get("named", []) if n.startswith("svc_"))
-            check(f"services: handed over, the larger one has each service's tools ({theirs})", theirs == ["svc_cloud_list_files", "svc_notes_add_note", "svc_notes_list_notes"])
+            theirs = sorted(n for n in first.get("named", []) if n.startswith("svc_"))
+            check(f"services: the everyday turn has each service's tools itself ({theirs})", theirs == ["svc_cloud_list_files", "svc_notes_add_note", "svc_notes_list_notes"] and "use_service" not in first.get("named", []))
             held = [l for l in host_log("elm").splitlines() if "held for a yes" in l]
             agreed = [l for l in host_log("elm").splitlines() if "the buddy agreed to" in l]
             notes = os.path.join(kept_at, "notes.txt")
@@ -1485,12 +1557,45 @@ def main():
             os.makedirs(os.path.dirname(extra), exist_ok=True)
             open(extra, "w").write(NOTES_SERVER)
             row = lambda n: f"click:0.5,{0.229 + 0.064 * n:.3f}"
-            run("services-set", start + ["wait:6", "window:Pixel", "click:0.952,0.928", "wait:3", "move:0.5,0.5", "scroll:0,2000", "wait:1", f"dump:{p('services-set', 'list')}",
-                                         row(2), "wait:3", row(3), "wait:1", "type:NOTES_TOKEN=made-up-notes-token", "wait:1", f"dump:{p('services-set', 'typing')}", ENTER, "wait:4",
-                                         row(8), "wait:1", f"dump:{p('services-set', 'removing')}", row(8), "wait:3",
-                                         "move:0.5,0.5", "scroll:0,2000", "wait:1", f"dump:{p('services-set', 'removed')}",
-                                         row(4), "wait:1", f"type:extra python3 {extra}", ENTER, "wait:6", "move:0.5,0.5", "scroll:0,2000", "wait:1", f"dump:{p('services-set', 'after')}"],
-                script=[], clients=(), environment=here, settings={"continue_hours": 4})
+            # (The list ends at row 8 once scrolled down; a service has six rows: itself, asking,
+            # its typed sign-in, whose SpatiMesh profile, sign in with SpatiMesh, remove.)
+            bottom = ["window:Pixel", "move:0.5,0.5", "scroll:0,2000", "wait:1"]
+
+            def profiles(shared):
+                # Two made-up profiles of SpatiMesh's: whose browser signs in is asked.
+                for folder, called in (("default", "Home"), ("p2", "Work")):
+                    os.makedirs(os.path.join(shared, "spatimesh", "profiles", folder), exist_ok=True)
+                    json.dump({"name": called, "colour": [40, 90, 200], "created": 1 if folder == "p2" else 0}, open(os.path.join(shared, "spatimesh", "profiles", folder, "profile.json"), "w"))
+
+            run("services-set", start + ["wait:6", "window:Pixel", "click:0.952,0.928", "wait:3"] + bottom + [f"dump:{p('services-set', 'list')}",
+                                         # cloud, with the browser: pressed with no profile chosen, then with one.
+                                         row(7), "wait:1", f"dump:{p('services-set', 'unchosen')}", row(6), "wait:1", f"dump:{p('services-set', 'profile')}", row(7), "wait:40",
+                                         "window:Pixel", f"dump:{p('services-set', 'signed')}",
+                                         # Out of the settings and in again, its first token run out: renewed.
+                                         "click:0.08,0.072", "wait:2", "click:0.952,0.928", "wait:8"] + bottom + [
+                                         row(8), "wait:1", f"dump:{p('services-set', 'removing')}", row(8), "wait:3"] + bottom + [f"dump:{p('services-set', 'removed')}",
+                                         row(4), "wait:3", row(5), "wait:1", "type:NOTES_TOKEN=made-up-notes-token", "wait:1", f"dump:{p('services-set', 'typing')}", ENTER, "wait:4",
+                                         row(7), "wait:1", f"dump:{p('services-set', 'program')}",
+                                         row(2), "wait:1", f"type:extra python3 {extra}", ENTER, "wait:6"] + bottom + [f"dump:{p('services-set', 'after')}"],
+                script=[], clients=("meshready",), environment=here, settings={"continue_hours": 4}, pal=profiles, pal_env={"SPATIPAL_SIGN_IN_PORT": "47839"})
+            pal_said = open(os.path.join(out, "services-set-spatipal.log"), errors="replace").read()
+            asked = (web.authorized + [{}])[0]
+            check(f"services: with no profile chosen nothing is asked of the service; with one, SpatiPal registers and asks ({len(web.registered)} registered, {len(web.authorized)} asked)",
+                  len(web.registered) == 1 and web.registered[0].get("redirect_uris") == ["http://127.0.0.1:47839/signed-in"] and web.registered[0].get("token_endpoint_auth_method") == "none" and len(web.authorized) == 1)
+            check(f"services: asked with a proof key, a state, what it is for and what it may do ({ {k: asked.get(k) for k in ('resource', 'scope', 'code_challenge_method')} })",
+                  asked.get("resource") == f"http://127.0.0.1:{web.port}/mcp" and asked.get("scope") == "files.read" and len(asked.get("code_challenge", "")) == 43 and len(asked.get("state", "")) >= 20)
+            mesh_said = open(os.path.join(out, "services-set-spatimesh.log"), errors="replace").read() if os.path.exists(os.path.join(out, "services-set-spatimesh.log")) else ""
+            room_said = results["services-set"]["room"]
+            check("services: the address was opened in SpatiMesh, in the profile chosen", "a client asked for a link to be opened in SpatiMesh, in a profile it named" in room_said and "signing in to cloud in SpatiMesh" in pal_said)
+            check(f"services: the browser came back, and the host changed the code for a token ({web.issued}, wrong: {web.wrong})", len(web.issued) >= 1 and not web.wrong and "signed in with the browser" in host_log("elm"))
+            check(f"services: the token that ran out was renewed when the settings were opened again ({web.refreshed})", web.refreshed == 1 and "the sign-in for cloud is renewed" in host_log("elm"))
+            check(f"services: the service was opened with each token in turn ({getattr(web, 'by', [])})", getattr(web, "by", [])[-2:] == ["made-up-oauth-access-1", "made-up-oauth-access-2"])
+            everywhere = [pal_said, host_log("elm"), room_said, open(os.path.join(hosts["elm"]["shared"], "assistant", "services.json")).read()]
+            check("services: no token or refresh token is in a log or in the setup", not any(secret in text for text in everywhere for secret in ("made-up-oauth-access", "made-up-oauth-refresh")))
+            # (The code is in the browser's address as it comes back, as in any such sign-in,
+            # and the room's log names a window by its title: it is good once, and for nothing
+            # without the proof key the host keeps.)
+            check("services: the code is in neither SpatiPal's log nor the host's", not any("rig-code-" in text for text in (pal_said, host_log("elm"))))
             setup_now = {s["name"]: s for s in json.load(open(os.path.join(hosts["elm"]["shared"], "assistant", "services.json")))}
             signed = json.load(open(sign_ins))
             check(f"services: in the settings, notes is told not to ask ({setup_now.get('notes')})", setup_now.get("notes", {}).get("asks") is False and setup_now["notes"].get("on") is True)
