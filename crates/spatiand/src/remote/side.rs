@@ -44,7 +44,11 @@ pub fn say(to: &str, what: Value) {
 /// The hosts linked now, for the assistant.
 pub fn linked() -> Value {
     let hosts: Vec<Value> = LINKED.lock().unwrap().iter().map(|(fp, name)| json!({"fingerprint": fp, "name": name})).collect();
-    json!({"hosts": hosts, "glasses": super::GLASSES_ON.load(std::sync::atomic::Ordering::Relaxed)})
+    json!({"hosts": hosts, "glasses": glasses()})
+}
+
+fn glasses() -> bool {
+    super::GLASSES_ON.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 pub struct SideLinks {
@@ -121,7 +125,7 @@ impl SideLinks {
                     self.links.insert(link, (who, name.clone()));
                     self.list();
                     self.sides.say(link, Side::Sync(self.settings.hello()));
-                    crate::assist::tell(json!({"host": {"linked": who.to_string(), "name": name}}));
+                    crate::assist::tell(json!({"host": {"linked": who.to_string(), "name": name, "glasses": glasses()}}));
                 }
                 // Only hosts are dialled.
                 Event::Linked { .. } => {}
@@ -146,8 +150,14 @@ impl SideLinks {
                 Event::Said { .. } => {}
             }
         }
-        // The assistant gone: the host is not left thinking it is here.
+        // The assistant gone: the host is not left thinking it is here. And come: it is told
+        // the hosts there are, which were linked before it was in the room.
         let assistant = crate::assist::present();
+        if assistant && !self.assistant {
+            for (who, name) in self.links.values() {
+                crate::assist::tell(json!({"host": {"linked": who.to_string(), "name": name, "glasses": glasses()}}));
+            }
+        }
         if self.assistant && !assistant {
             for link in self.links.keys() {
                 self.sides.say(*link, Side::Pal("\"Bye\"".into()));

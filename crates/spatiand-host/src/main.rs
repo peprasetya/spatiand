@@ -370,6 +370,13 @@ struct Stream {
     sent_at: Option<Duration>,
 }
 
+/// Set when the process is asked to stop.
+static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+extern "C" fn on_stop(_: libc::c_int) {
+    STOP.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 fn run_host(
     mut library: Library,
     options: Options,
@@ -604,7 +611,19 @@ fn run_host(
     let mut sent_bytes: u64 = 0;
     let mut sent_frames: u64 = 0;
 
+    // Asked to stop (systemd's, or Ctrl-C): the loop ends as it does by itself, so that what
+    // follows it is done -- the other hosts told, of which one then holds SpatiPal's session at
+    // once rather than when this one has been silent for a while.
+    // SAFETY: a handler that only sets a flag.
+    unsafe {
+        libc::signal(libc::SIGTERM, on_stop as extern "C" fn(libc::c_int) as libc::sighandler_t);
+        libc::signal(libc::SIGINT, on_stop as extern "C" fn(libc::c_int) as libc::sighandler_t);
+    }
     while host.running {
+        if STOP.load(std::sync::atomic::Ordering::Relaxed) {
+            log::info!("asked to stop");
+            break;
+        }
         event_loop.dispatch(Some(Duration::from_millis(4)), &mut host)?;
         display.dispatch_clients(&mut host)?;
         let now = started.elapsed();

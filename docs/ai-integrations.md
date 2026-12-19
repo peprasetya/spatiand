@@ -26,6 +26,7 @@ and act.
 | Handing over | **The small model decides, quickly and by itself, to hand a request to the larger one** (changed 2026-10-28 from "offered"). While the larger one thinks, the avatar shows it is thinking; a setting has **the thinking read aloud** as it comes. |
 | Working windows | The assistant does what the buddy does with a window: **reads it** (its description, or a picture for the model to look at), **scrolls, clicks and right-clicks at a point, drags, types, presses keys**. Through the room's own pointer and keyboard, so the same for Spatiand's apps, a Mac's windows and a host's. |
 | Chats and reminders | **Shared across devices**: kept in the folder Spatiand already syncs between linked machines (`~/.config/spatiand/apps`). A setting decides whether a conversation continues the last chat or starts a new one. |
+| The mind on a host (2026-12-19) | **A host keeps SpatiPal's session**, and a device with glasses is its window, ears, voice and hands. See "The mind on a host" below. |
 | Order | Dictation first, then the assistant: voice and chat, then its actions, then the avatar. |
 
 ## The small model: `neohorse-1:4b`
@@ -1034,6 +1035,53 @@ long session (the 90 s idle close on a real page); the everyday 4B model.
   on an address with the same title). The proper alternative is SpatiMesh saying which surface a link
   it was handed came to.
 - *The made-up page is not SpatiMesh*: it shows the room and SpatiPal right, not the browser's limits.
+
+### The mind on a host (2026-12-19)
+
+The owner's build order, stage 3: "the host owns the conversation, memory, schedules and the model
+calls through hemera; devices with glasses are its eyes, ears and hands ... a device attaches and
+picks up; several hosts stay in step; each scheduled task is claimed by one host at a time."
+
+**The parts.**
+
+| Crate | What it is |
+|---|---|
+| `spatipal-core` | SpatiPal's mind with no window: the conversation (`brain`), the chats, settings and reminders (`store`), the tools, a pal's files. It asks the room through `tools::Room` and speaks through `speak::Speaks`. Moved out of `crates/spatipal`, which is the window, ears, voice and hands and still has a mind of its own for when no host is reachable. |
+| `spatipal-core::service` | **The session a host keeps**: the brain run where no room is, the chat kept there, devices attached. `link::Up` is what a device says (what was asked with the chat whole, the room's answers, stop), `link::Down` what the host says (the answer as it is written, what to say aloud, what to ask the room, a chat as it now is, a reminder). |
+| `spatiand_stream::side` | **The side link**: a connection between the owner's machines beside any session, on the port after the session's (47601) with a protocol name of its own. It takes no windows over, so every device keeps one to every host -- the hosts nobody has asked for too -- and the hosts keep them to each other. It carries the shared settings (`Side::Sync`) and SpatiPal's messages (`Side::Pal`, JSON, not read on the way). A host built before it listens on no such port. |
+| `spatipal-host` | What a host runs: the session on the side links, the settings handled on each, the other hosts dialled (the lower fingerprint dials), and which host holds the session. Started by `spatiand-host`; the Mac's host is to start the same. |
+| `crates/spatiand/src/remote/side.rs` | The room's end: a side link to every host on its list, the settings in step on it, and the assistant's words carried both ways -- it asks `{"do":"host","to":…,"say":…}` and is told `{"host":{"from":…,"said":…}}`, and `{"host":{"linked":…}}` / `{"unlinked":…}`. |
+| `crates/spatipal/src/host.rs` | The window's end: which hosts are linked and which holds the session; a turn is asked of that one, and of its own mind when there is none. |
+
+**One session.** A turn is asked with the chat whole, so the host needs nothing of the device's
+first. The host keeps the answer in the chat and sends the chat to every device attached; a device
+does not keep a host's answer itself, so it is there once. An answer goes on when its device has
+gone: it is finished and kept, and the device that comes -- the same again or another -- is given
+the chat and what there is of the answer so far, and is shown that conversation. What the brain asks
+the room (what is seen, a click, a move of the figure) goes to the device the turn is for; with none
+it is answered "no device is in the room" and the model goes on without.
+
+**Several hosts.** They learn of each other from the owner's list (the roster), link, and keep the
+shared folder in step directly -- before this, two hosts were in step only through a device linked
+to both. **Of the hosts linked, the lowest fingerprint holds the session**: devices ask that one and
+only it says reminders, to the device the buddy was last at; with no device attached they wait for
+one, as they waited on a device for the room. A host that stops (systemd's stop, Ctrl-C) ends its
+links, and the next holds the session at once; one that dies is missed after the link's 15 s of
+silence. Two hosts that cannot reach each other both hold it: a device linked to both asks the lower,
+and a reminder both say is said once on the device (`host::Hosts::new_reminder`).
+
+**What stays on the device**: the microphone and hearing (hemera is asked for the words from there,
+with its echo cancelling), the voice (the host sends the sentences, the device has them spoken), the
+figure, the window, and the making of a move from words. Models are warmed from the device as before.
+
+**Tested** (2026-12-19): `spatipal-core` service tests and `spatipal-host`'s two-host test against a
+stand-in model server; `spatiand_stream::side` over the loopback; and `tools/spatipal-e2e.py` case
+`host` with real `spatiand-host` processes, rooms and SpatiPal, each device and host with its own
+folders: asked on one device and answered and kept by the host; a second device with nothing of the
+first's shown the conversation and going on in it, the model given all of it; a device gone
+mid-answer and the host finishing and keeping it; two hosts learning of each other through the
+device, one holding the session, a written reminder said once; the holder stopped and the other
+holding it within a second and answering.
 
 ## Dictation with no room
 

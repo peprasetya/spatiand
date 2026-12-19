@@ -948,11 +948,7 @@ impl Remotes {
     ) {
         self.settle_pairing(display, prefs);
         self.follow_roster(display, prefs);
-        if let Some(side) = self.side.as_mut() {
-            let me = &self.me;
-            side.set_hosts(prefs.remotes.iter().filter(|r| !r.fingerprint.eq_ignore_ascii_case(me)).filter_map(|r| Some((r.fingerprint.parse().ok()?, r.host.clone()))).collect());
-            side.tend();
-        }
+        self.tend_side(prefs);
 
         let (rows, tabs) = self.describe(prefs);
         if self.shown.as_ref() != Some(&(rows.clone(), tabs.clone())) {
@@ -964,6 +960,16 @@ impl Remotes {
                 shell.set_pairing(view.clone());
                 self.shown_pairing = Some(view);
             }
+        }
+    }
+
+    /// The side links, once a frame: one to every host on the list, whether or not a session is
+    /// with it ([`side`]).
+    pub fn tend_side(&mut self, prefs: &crate::prefs::Prefs) {
+        if let Some(side) = self.side.as_mut() {
+            let me = &self.me;
+            side.set_hosts(prefs.remotes.iter().filter(|r| !r.fingerprint.eq_ignore_ascii_case(me)).filter_map(|r| Some((r.fingerprint.parse().ok()?, r.host.clone()))).collect());
+            side.tend();
         }
     }
 

@@ -286,6 +286,7 @@ impl Service {
             }
             Up::Ask(ask) => {
                 let Ask { tag, mut chat, look, settings, ai, appearance, looks, ended_ms, may_agree } = *ask;
+                log::info!("pal: asked from {}", state.links.get(&link).map(|l| l.name.as_str()).unwrap_or_default());
                 state.active = Some(link);
                 // Asked over an answer, from here or another device: that one ends as it is.
                 if state.answering.is_some() {
@@ -294,7 +295,11 @@ impl Service {
                 }
                 let Some(question) = chat.said.pop() else { return };
                 // Gone on with from another device meanwhile: the question is added to that.
+                // The file may be the device's own, come ahead of its asking, question and all.
                 chat.take_newer(Chat::load(&chat.id));
+                if chat.said.last() == Some(&question) {
+                    chat.said.pop();
+                }
                 let history = chat.said.clone();
                 let text = question.text.clone();
                 chat.said.push(question);
@@ -570,6 +575,21 @@ mod tests {
             _ => None,
         });
         assert_eq!(shown, (chat.id.clone(), 2));
+    }
+
+    #[test]
+    fn a_chat_that_came_ahead_of_its_question_has_the_question_once() {
+        let rig = Rig::start("host");
+        let service = rig.service.clone();
+        let server = stand_in(|_| vec![(0, "Yes.".into())]);
+        let deck = Device::attach(&service, "deck");
+        let chat = Chat::new();
+        // The device's file, question and all, is here before it asks (the settings' link).
+        let Up::Ask(asked) = ask(1, &chat, "is it?", &server) else { unreachable!() };
+        asked.chat.save().unwrap();
+        service.heard(deck.link, Up::Ask(asked));
+        assert_eq!(deck.done(), "Yes.");
+        assert_eq!(Chat::load(&chat.id).unwrap().said.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["is it?", "Yes."]);
     }
 
     #[test]

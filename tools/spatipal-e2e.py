@@ -63,6 +63,11 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
     meshnarrow   narrow in SpatiMesh: a typed password and a card's number never given, no script
               while they are there; chrome:// and an extension's page refused; the way ended by
               the buddy's going there
+    host      the mind on a host: real spatiand-host processes (ports 47710 and 47720, their
+              own homes), devices with their own certificates and folders. Asked on one device,
+              answered and kept by the host; a second device shown the conversation and going
+              on in it; a device gone mid-answer; two hosts, one holding the session, a
+              reminder said once; the holder stopped and the other answering
     meshreal  (only with SPP_MODEL=real SPP_SMALL=<a model hemera has loaded>) a real model asked
               in words, 40 s a turn (SPP_REAL_WAIT): which page tools it chooses, printed
 
@@ -942,6 +947,158 @@ def main():
             check(f"remind: the written one said ({water})", False)
         check(f"remind: 'ok thanks' agreed to nothing ({pal_lines('remind', 'agreed')})", not pal_lines("remind", "agreed") and bool(described("remind")))
         check(f"remind: 'ok thanks' answered as a request ({turns('remind')})", "ok thanks" in turns("remind"))
+
+    # ---- the mind on a host: spatiand-host keeps the session, and devices attach to it.
+    if want("host"):
+        host_bin = os.path.join(target, "spatiand-host")
+        hosts = {}
+
+        def host_env(name):
+            home = os.path.join(work, "host-" + name, "home")
+            os.makedirs(home, exist_ok=True)
+            runtime = tempfile.mkdtemp(prefix="sph-", dir="/tmp")
+            os.chmod(runtime, 0o700)
+            env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY", "SPATIAND_ASSIST_KEY")}
+            env.update({"HOME": home, "XDG_CONFIG_HOME": os.path.join(home, ".config"), "XDG_RUNTIME_DIR": runtime,
+                        "XDG_CACHE_HOME": os.path.join(home, ".cache"), "XDG_DATA_HOME": os.path.join(home, ".local", "share"),
+                        "SPATIAND_APPS_CONFIG": os.path.join(home, "cfg"), "RUST_LOG": "info"})
+            return env
+
+        def fingerprint(env):
+            return subprocess.run([host_bin, "--fingerprint"], env=env, capture_output=True, text=True).stdout.strip().split()[-1]
+
+        def make_host(name, port):
+            env = host_env(name)
+            hosts[name] = {"env": env, "port": port, "fp": fingerprint(env), "log": os.path.join(out, f"host-{name}.log"), "shared": os.path.join(env["SPATIAND_APPS_CONFIG"], "apps")}
+            open(hosts[name]["log"], "w").close()
+            return hosts[name]
+
+        def holds(name):
+            """Whether a host holds the session, by the last it said of it: it does from its start."""
+            said = [l for l in host_log(name).splitlines() if "holds the session" in l]
+            return not said or "this host holds the session" in said[-1]
+
+        def start_host(name):
+            h = hosts[name]
+            h["process"] = subprocess.Popen([host_bin, "--port", str(h["port"])], env=h["env"], stdout=open(h["log"], "a"), stderr=subprocess.STDOUT)
+
+        def stop_host(name):
+            h = hosts[name]
+            if h.get("process"):
+                h["process"].terminate()
+                try:
+                    h["process"].wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    h["process"].kill()
+                h["process"] = None
+
+        def device(name, to):
+            """A device's home, made before its room runs: its own certificate, trusted by the
+            hosts in `to`, and those hosts on its list as ones nobody has asked for."""
+            home = os.path.join(work, name, "home")
+            own = os.path.join(home, ".config", "spatiand")
+            os.makedirs(own, exist_ok=True)
+            maker = host_env("maker-" + name)
+            fp = fingerprint(maker)
+            made = os.path.join(maker["XDG_CONFIG_HOME"], "spatiand-host")
+            for file in ("identity.cert", "identity.key"):
+                shutil.copy(os.path.join(made, file), os.path.join(own, file))
+            with open(os.path.join(own, "prefs.toml"), "w") as f:
+                for h in to:
+                    subprocess.run([host_bin, "--trust", fp], env=hosts[h]["env"], capture_output=True)
+                    f.write(f'[[remote]]\nhost = "127.0.0.1:{hosts[h]["port"]}"\nfingerprint = "{hosts[h]["fp"]}"\non_demand = true\n\n')
+            return fp
+
+        def host_chats(name):
+            folder = os.path.join(hosts[name]["shared"], "assistant", "chats")
+            found = []
+            for file in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+                try:
+                    found.append([m.get("text", "") for m in json.load(open(os.path.join(folder, file))).get("said", [])])
+                except (OSError, ValueError):
+                    pass
+            return found
+
+        def host_log(name):
+            return open(hosts[name]["log"], errors="replace").read()
+
+        side = {"SPATIAND_SIDE": "1"}
+        kept = {"continue_hours": 4}
+        make_host("alder", 47710)
+        try:
+            # One host, and the Deck: asked there, answered and kept by the host.
+            device("host-deck", ["alder"])
+            device("host-mac", ["alder"])
+            device("host-gone", ["alder"])
+            start_host("alder")
+            time.sleep(2)
+            run("host-deck", start + ["wait:5"] + talk("what is the capital of France?", 6) + ["window:Pixel", f"dump:{p('host-deck', 'answered')}"],
+                script=[lambda m: [("text", "Paris, since long ago.")]], environment=side, settings=kept)
+            deck = results["host-deck"]
+            check(f"host: the Deck was told the host holds the session ({pal_lines('host-deck', 'the session')})", any("holds the session" in l for l in pal_lines("host-deck", "the session")))
+            check("host: the host was asked, by the Deck", "pal: asked from" in host_log("alder"))
+            check(f"host: the host kept the chat ({host_chats('alder')})", ["what is the capital of France?", "Paris, since long ago."] in host_chats("alder"))
+            check(f"host: the Deck has it once ({[m.get('text') for m in deck['said']]})", [m.get("text") for m in deck["said"]] == ["what is the capital of France?", "Paris, since long ago."])
+            # The Mac, another device with nothing of the Deck's: the same conversation, gone on with.
+            run("host-mac", start + ["wait:6", "window:Pixel", f"dump:{p('host-mac', 'picked-up')}"] + talk("and of Italy?", 6) + ["window:Pixel", f"dump:{p('host-mac', 'answered')}"],
+                script=[lambda m: [("text", "Rome.")]], environment=side, settings=kept)
+            mac = results["host-mac"]
+            asked = [user_text(m) if m.get("role") == "user" else m.get("content") for r in mac["requests"] if r.get("stream") for m in r["messages"] if m.get("role") in ("user", "assistant")]
+            check(f"host: moved to the Mac, the model was given the Deck's conversation with the new question ({asked})",
+                  any("capital of France" in (t or "") for t in asked) and any("Paris" in (t or "") for t in asked) and any("Italy" in (t or "") for t in asked))
+            check(f"host: the Mac was shown the conversation as it came ({pal_lines('host-mac', 'as the host has it')[:1]})", any("2 said" in l for l in pal_lines("host-mac", "as the host has it")))
+            check(f"host: the Mac has the one conversation ({[m.get('text') for m in mac['said']]})",
+                  [m.get("text") for m in mac["said"]] == ["what is the capital of France?", "Paris, since long ago.", "and of Italy?", "Rome."])
+            # A device that goes off mid-answer: the host finishes the answer and keeps it.
+            run("host-gone", start + ["wait:5"] + talk("tell me slowly", 2),
+                script=[lambda m: [("text", "Slowly "), ("sleep", 7), ("text", "finished.")]], environment=side, settings={"continue_hours": 0})
+            began = time.time()
+            # (In the conversation that was going on: a device that comes is shown it, and goes on in it.)
+            slowly = lambda: any(chat[-2:] == ["tell me slowly", "Slowly finished."] for chat in host_chats("alder"))
+            while time.time() - began < 20 and not slowly():
+                time.sleep(0.5)
+            check(f"host: with its device off the host finished the answer and kept it ({[c[-2:] for c in host_chats('alder')]})", slowly())
+
+            # Two hosts. They learn of each other from the owner's list, which the device's links
+            # carry between them; one holds the session; a reminder is said once; the holder
+            # stopped, the other carries on.
+            make_host("birch", 47720)
+            device("host-two", ["alder", "birch"])
+            start_host("birch")
+            time.sleep(2)
+
+            def two(c):
+                time.sleep(34)
+                path = os.path.join(c["shared"], "assistant", "reminders.json")
+                c["due"] = int(time.time()) + 10
+                open(path + ".tmp", "w").write(json.dumps([{"id": 7, "text": "stretch", "due": c["due"], "done": False}]))
+                os.rename(path + ".tmp", path)
+                time.sleep(26)
+                c["holders"] = [n for n in ("alder", "birch") if holds(n)]
+                c["stopped_at"] = float(int(time.time()))
+                for n in c["holders"][:1]:
+                    stop_host(n)
+            run("host-two", start + ["wait:60", "window:Pixel", f"dump:{p('host-two', 'reminded')}", "wait:24"] + talk("are you still there?", 6) + ["window:Pixel", f"dump:{p('host-two', 'after')}"],
+                script=[lambda m: [("text", "Still here.")]], environment=side, settings={"continue_hours": 0}, during=two)
+            r = results["host-two"]
+            holders = r["context"].get("holders", [])
+            check(f"host: of two hosts one holds the session ({holders})", len(holders) == 1)
+            said = [l for l in r["pal"].splitlines() if "Reminder: stretch" in l]
+            by = [n for n in ("alder", "birch") if "Reminder: stretch" in host_log(n)]
+            check(f"host: a reminder was said once, by the host that holds it ({len(said)} time(s), by {by})", len(said) == 1 and by == holders)
+            other = [n for n in ("alder", "birch") if n not in holders]
+            took = [l for l in host_log(other[0]).splitlines() if "this host holds the session" in l] if other else []
+            if took and r["context"].get("stopped_at"):
+                import datetime
+                late = datetime.datetime.fromisoformat(took[-1][1:21].replace("Z", "+00:00")).timestamp() - r["context"]["stopped_at"]
+                check(f"host: the other held the session {late:.1f} s after the holder was stopped", late < 3)
+            check(f"host: the holder stopped, the other holds the session and answered ({[m.get('text') for m in r['said']]})",
+                  bool(other) and "this host holds the session" in host_log(other[0]) and [m.get("text") for m in r["said"]][-2:] == ["are you still there?", "Still here."]
+                  and host_log(other[0]).count("pal: asked from") >= 1)
+        finally:
+            for name in list(hosts):
+                stop_host(name)
+                shutil.rmtree(hosts[name]["env"]["XDG_RUNTIME_DIR"], ignore_errors=True)
 
     # ---- 12: speech stalled at hemera; a settings change while a voice is made.
     if want("hush"):

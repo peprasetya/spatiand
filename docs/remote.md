@@ -1200,3 +1200,18 @@ this account's alone, and `--pair` finds the running host there).
 Not tried: from a headset; a real NVIDIA machine; ARM (there is no package for it); the service on
 a system without systemd beyond being told how to start it. Not in it: a software encoder (Spatiand's
 FFmpeg is LGPL and has none for H.264 or HEVC), and NVIDIA's own encoder.
+
+## The side link — 2026-12-19
+
+A session is one device at one host, and the newest takes the windows. What is between every
+device and every host at all times goes on a connection of its own, `spatiand_stream::side`: the
+port after the session's (47601 for 47600), the same certificates and trust, a protocol name of its
+own (`spatiand-side/1`), one stream both ways opened by whoever dialled. It carries the shared
+settings (`Side::Sync`, the session's `ConfigSync` messages) and SpatiPal's (`Side::Pal`). A host
+listens for it and dials the other hosts on the owner's list; a room dials every host on its list,
+those it has no session with as well. So two hosts keep their settings in step with no device linked
+to both. A host built before this listens on no such port, and nothing is taken from the device it
+serves. See `docs/ai-integrations.md`, "The mind on a host".
+
+`spatiand-host` now ends its loop on SIGTERM and SIGINT rather than being killed by them, so that
+its side links are ended and the other hosts know at once.

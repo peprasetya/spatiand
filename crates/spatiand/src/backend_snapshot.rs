@@ -627,6 +627,13 @@ pub fn run(
     // for a window, and photographs it.
     let mut windows = Vec::new();
     let mut _remotes = crate::remote::Remotes::default();
+    // `SPATIAND_SIDE`: the hosts in the preferences linked beside any session, as a real room
+    // links them (`remote::side`), and tended while the steps run -- for the assistant's mind on
+    // a host. No session is made with a host that is only connected to when asked.
+    let side_prefs = std::env::var("SPATIAND_SIDE").is_ok().then(crate::prefs::Prefs::load);
+    if let Some(prefs) = &side_prefs {
+        _remotes = crate::remote::Remotes::start(&mut runtime.display_handle, prefs);
+    }
     if std::env::var("SPATIAND_REMOTE").is_ok() {
         let prefs = crate::prefs::Prefs::load();
         let seconds: f32 = std::env::var("SPATIAND_REMOTE_WAIT")
@@ -1081,6 +1088,9 @@ pub fn run(
                                 // rooms' shells do it (`backend_winit`), so a rig can see it done:
                                 // a close asked for is then answered when the window goes. The
                                 // rest needs a shell this room has not.
+                                if let Some(prefs) = &side_prefs {
+                                    _remotes.tend_side(prefs);
+                                }
                                 for event in crate::assist::serve(&mut runtime.state, None, &windows, &mut renderer, 0, Some(&sight)) {
                                     let window_of = |state: &Spatiand, id: usize| state.space.elements().find(|w| state.layout.id_of(w) == Some(id)).cloned();
                                     match event {
