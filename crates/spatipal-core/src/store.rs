@@ -11,8 +11,22 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+/// A folder to be the shared one instead, for this process: a test's own, which must not be
+/// the buddy's.
+static ELSEWHERE: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Keep everything in `folder` from now on, in this process. For tests.
+#[doc(hidden)]
+pub fn keep_in(folder: PathBuf) {
+    *ELSEWHERE.lock().unwrap() = Some(folder);
+}
+
 /// The shared folder, as `spatiand_app::config` keeps it.
 pub fn shared() -> PathBuf {
+    if let Some(named) = ELSEWHERE.lock().unwrap().clone() {
+        let _ = std::fs::create_dir_all(&named);
+        return named;
+    }
     let root = match std::env::var_os("SPATIAND_APPS_CONFIG") {
         Some(named) => PathBuf::from(named),
         None => std::env::var_os("XDG_CONFIG_HOME")
@@ -374,6 +388,25 @@ fn read_reminders(path: &Path) -> Result<Vec<Reminder>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(format!("{}: {e}", path.display())),
     }
+}
+
+/// The reminders that are due at `now`, marked said and saved -- under the reminders' lock, the
+/// brain may be setting one -- each as it is to be said, and when the next one is due. Whoever
+/// says them calls this: the app on a device, or the host that holds the session.
+pub fn take_due(now: u64) -> Result<(Vec<String>, Option<u64>), String> {
+    let mut next = None;
+    let due = change_reminders(|all| {
+        let mut due = Vec::new();
+        for r in all.iter_mut().filter(|r| !r.done && r.due <= now) {
+            r.done = true;
+            // Long overdue -- the room was off -- is still said, as late.
+            let late = now - r.due > 600;
+            due.push(if late { format!("A reminder I could not give earlier: {}", r.text) } else { format!("Reminder: {}", r.text) });
+        }
+        next = all.iter().filter(|r| !r.done).map(|r| r.due).min();
+        due
+    })?;
+    Ok((due, next))
 }
 
 /// Change the reminders: read, changed by `change`, and saved if it changed anything -- one at a

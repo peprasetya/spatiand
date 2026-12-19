@@ -70,6 +70,7 @@ pub struct Turn {
 }
 
 /// What the mind has to say to the window.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq)]
 pub enum Told {
     Text(String),
     Thinking(String),

@@ -7,9 +7,11 @@
 //! [`speak::Voice`], so that a host can run it for a device that is somewhere else.
 
 pub mod brain;
+pub mod link;
 pub mod moves;
 pub mod pack;
 pub mod page;
+pub mod service;
 pub mod speak;
 pub mod store;
 pub mod time;

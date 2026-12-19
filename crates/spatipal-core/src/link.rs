@@ -1,0 +1,76 @@
+//! What a device and a host say to each other about SpatiPal, when the mind is on the host.
+//!
+//! The host that holds the session ([`crate::service`]) has the conversation, the models and the
+//! reminders; a device is its window, ears, voice and hands. So a device sends what was asked
+//! ([`Up::Ask`]) and the room's answers ([`Up::Room`]); the host sends the answer as it is written
+//! ([`Down::Told`]), what to say aloud, and what to ask the room.
+//!
+//! Each is one JSON object, carried however the two are linked (`spatiand_stream::side`). An end
+//! passes over what it cannot read: a message added later is nothing to an older build.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use spatiand_ai::AiSettings;
+
+use crate::brain::Told;
+use crate::store::{Chat, Settings};
+
+/// A turn asked of the host: what [`crate::brain::Turn`] is on a device, and the chat whole --
+/// the host may not have it yet.
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Ask {
+    /// The device's own number for the turn: what the host tells of it comes marked with it.
+    pub tag: u64,
+    /// The chat, with the question as its last.
+    pub chat: Chat,
+    pub look: bool,
+    pub settings: Settings,
+    pub ai: AiSettings,
+    pub appearance: Option<Value>,
+    pub looks: String,
+    /// How long ago the buddy stopped speaking, when it was said aloud.
+    pub ended_ms: Option<u64>,
+    pub may_agree: bool,
+}
+
+/// From a device to the host.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Up {
+    /// The first thing said: who this is, and whether glasses are on it.
+    Hello { name: String, glasses: bool },
+    Ask(Box<Ask>),
+    /// Stop the answer being given.
+    Stop,
+    /// Forget what waits for a yes.
+    LetGo,
+    /// The room's answer to [`Down::Room`] `id`.
+    Room { id: u64, answer: String },
+    /// The buddy is at this device now: something was said or done here.
+    Here { glasses: bool },
+}
+
+/// From the host to a device.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Down {
+    /// The answer to [`Up::Hello`]: the host's name, and whether it holds the session -- of
+    /// several hosts one does, and a device asks that one.
+    Welcome { name: String, holder: bool },
+    /// Whether it holds the session, when that changes.
+    Holder { holder: bool },
+    /// Of the turn the device marked `tag`.
+    Told { tag: u64, told: Told },
+    /// An answer is being given that this device did not ask for, or asked before it went away:
+    /// what there is of it so far. What follows of it comes as [`Down::Told`] with this `tag`.
+    Answering { tag: u64, chat: String, text: String, thinking: String, did: Vec<String>, model: String, handed_over: bool },
+    /// A chat as the host has it now: asked in from another device, or answered.
+    Chat(Box<Chat>),
+    /// Ask the room this (`spatiand_assist_v1`), and answer with [`Up::Room`].
+    Room { id: u64, ask: String },
+    Say { text: String },
+    Hush,
+    Thinking { on: bool },
+    Generating { on: bool },
+    /// A reminder, to say and to show.
+    Notice { line: String },
+}

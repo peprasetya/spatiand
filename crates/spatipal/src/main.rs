@@ -1104,22 +1104,12 @@ impl Pal {
         if !std::mem::take(&mut self.reminders_stale) && self.next_reminder.is_none_or(|due| due > now) {
             return;
         }
-        // Marked said and saved first, under the reminders' lock: the brain may be setting one.
-        let mut next = None;
-        let due = store::change_reminders(|all| {
-            let mut due = Vec::new();
-            for r in all.iter_mut().filter(|r| !r.done && r.due <= now) {
-                r.done = true;
-                // Long overdue -- the room was off -- is still said, as late.
-                let late = now - r.due > 600;
-                due.push(if late { format!("A reminder I could not give earlier: {}", r.text) } else { format!("Reminder: {}", r.text) });
+        // Marked said and saved first, under the reminders' lock (`store::take_due`).
+        let due = match store::take_due(now) {
+            Ok((due, next)) => {
+                self.next_reminder = next;
+                due
             }
-            next = all.iter().filter(|r| !r.done).map(|r| r.due).min();
-            due
-        });
-        self.next_reminder = next;
-        let due = match due {
-            Ok(due) => due,
             Err(why) => {
                 log::warn!("reminders: {why}");
                 return;
