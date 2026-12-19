@@ -47,6 +47,8 @@ pub struct View<'a> {
     pub question: Option<Asked<'a>>,
     /// Voices fetched from hemera's library, for the choice of one.
     pub voices: &'a [String],
+    /// hemera's models that make things, each with what it makes, for the choice of one.
+    pub makers: &'a [(spatipal_core::make::Kind, String)],
     pub characters: &'a [String],
     /// The pal it is -- Pixel, or the one chosen (`settings.pal`) if it could be read -- and the
     /// pals installed, by folder.
@@ -153,6 +155,23 @@ enum Line {
     Listening,
     Thinking,
     Continue,
+    /// hemera's model that makes a picture, a video, a 3D object (`spatipal_core::make`).
+    PictureModel,
+    VideoModel,
+    ObjectModel,
+}
+
+impl Line {
+    /// What a model line's model makes.
+    fn makes(self) -> Option<spatipal_core::make::Kind> {
+        use spatipal_core::make::Kind;
+        match self {
+            Line::PictureModel => Some(Kind::Picture),
+            Line::VideoModel => Some(Kind::Video),
+            Line::ObjectModel => Some(Kind::Object),
+            _ => None,
+        }
+    }
 }
 
 /// The pal first, and its own lines -- each pal has its own name, personality, figure and voice
@@ -162,6 +181,7 @@ const LINES: &[(&str, &[Line])] = &[
     ("Who it is", &[Line::Pal, Line::Name, Line::Persona, Line::Figure, Line::Voice, Line::Described]),
     ("Assistant", &[Line::On, Line::Shown, Line::Spoken, Line::Listening, Line::Thinking]),
     ("Chats", &[Line::Continue]),
+    ("Making things", &[Line::PictureModel, Line::VideoModel, Line::ObjectModel]),
 ];
 
 /// Where what was moved out of these settings is now (the owner, 2026-11-19: "move shared
@@ -963,6 +983,20 @@ impl Window {
                 s.continue_hours = choices[at];
                 Some(Want::Keep(s))
             }
+            Line::PictureModel | Line::VideoModel | Line::ObjectModel => {
+                // The first hemera has, each of its own of that kind, then off.
+                let kind = line.makes()?;
+                let mut choices = vec![String::new()];
+                choices.extend(view.makers.iter().filter(|(k, _)| *k == kind).map(|(_, id)| id.clone()));
+                choices.push("none".into());
+                let now = match line {
+                    Line::PictureModel => &mut s.picture_model,
+                    Line::VideoModel => &mut s.video_model,
+                    _ => &mut s.object_model,
+                };
+                *now = next(&choices, now);
+                Some(Want::Keep(s))
+            }
             Line::Figure => {
                 s.character = next(view.characters, &s.character);
                 Some(Want::Keep(s))
@@ -1027,6 +1061,9 @@ fn label(line: Line) -> &'static str {
         Line::Listening => "Listen for its name",
         Line::Thinking => "While the larger model thinks",
         Line::Continue => "Go on in the last chat",
+        Line::PictureModel => "Pictures made with",
+        Line::VideoModel => "Videos made with",
+        Line::ObjectModel => "3D objects made with",
     }
 }
 
@@ -1072,6 +1109,21 @@ fn value(line: Line, view: &View) -> String {
             h if h >= 100_000 => "Always".into(),
             h => format!("If within {h} h"),
         },
+        Line::PictureModel | Line::VideoModel | Line::ObjectModel => {
+            let chosen = match line {
+                Line::PictureModel => &s.picture_model,
+                Line::VideoModel => &s.video_model,
+                _ => &s.object_model,
+            };
+            match chosen.as_str() {
+                "" => match view.makers.iter().find(|(k, _)| Some(*k) == line.makes()) {
+                    Some((_, first)) => format!("hemera's first: {first}"),
+                    None => "hemera's first".into(),
+                },
+                "none" => "Off".into(),
+                named => named.to_string(),
+            }
+        }
     }
 }
 
@@ -1242,7 +1294,7 @@ mod tests {
     }
 
     fn view<'a>(settings: &'a Settings, pack: &'a crate::pack::Pack, pals: &'a [String], voices: &'a [String]) -> View<'a> {
-        View { chats: &[], current: None, answering: None, speaking: false, settings, listening: false, look: false, status: "", trouble: None, held: None, question: None, voices, characters: &[], pack, pals, remembers: "", memory: &[], services: &[], profiles: &[] }
+        View { chats: &[], current: None, answering: None, speaking: false, settings, listening: false, look: false, status: "", trouble: None, held: None, question: None, voices, makers: &[], characters: &[], pack, pals, remembers: "", memory: &[], services: &[], profiles: &[] }
     }
 
     #[test]
@@ -1250,7 +1302,7 @@ mod tests {
         // The rows before them: every heading and line of the settings' own, then the memory's
         // heading and what it keeps. A press on the row after is the newest change's.
         assert_eq!(Window::own_rows(), LINES.len() + LINES.iter().map(|(_, lines)| lines.len()).sum::<usize>());
-        assert_eq!(Window::line_at(Window::own_rows() - 1), Some(Line::Continue));
+        assert_eq!(Window::line_at(Window::own_rows() - 1), Some(Line::ObjectModel));
         assert_eq!(Window::line_at(Window::own_rows()), None);
     }
 
@@ -1273,6 +1325,7 @@ mod tests {
             held: None,
             question: None,
             voices: &[],
+            makers: &[],
             characters: &[],
             pack: &pixel,
             pals: &[],
@@ -1351,10 +1404,13 @@ mod tests {
                 "Listen for its name",
                 "While the larger model thinks",
                 "Go on in the last chat",
+                "Pictures made with",
+                "Videos made with",
+                "3D objects made with",
             ]
         );
         let headings: Vec<&str> = LINES.iter().map(|(h, _)| *h).collect();
-        assert_eq!(headings, ["Who it is", "Assistant", "Chats"]);
+        assert_eq!(headings, ["Who it is", "Assistant", "Chats", "Making things"]);
         assert!(LINES[0].1.iter().all(|l| *l == Line::Pal || is_the_pals(*l)));
         assert!(ELSEWHERE.contains("Spatiand's settings, under AI"));
         assert!(ELSEWHERE.ends_with('.'));

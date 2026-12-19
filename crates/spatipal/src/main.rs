@@ -152,6 +152,15 @@ struct Pal {
     /// hemera's voices, as they come.
     lists: Receiver<Vec<String>>,
     lists_tx: Sender<Vec<String>>,
+    /// hemera's models that make things (`spatipal_core::make`), fetched with the voices.
+    makers: Vec<(spatipal_core::make::Kind, String)>,
+    makers_rx: Receiver<Vec<(spatipal_core::make::Kind, String)>>,
+    makers_tx: Sender<Vec<(spatipal_core::make::Kind, String)>>,
+    /// A picture, a video or an object being made: what is said of it beside the name, and
+    /// what its thread says as it goes.
+    crafting: Option<String>,
+    made_rx: Receiver<Crafting>,
+    made_tx: Sender<Crafting>,
     /// Told to go: it does once it has finished speaking.
     leaving: bool,
     /// It went, but is switched on, so stays for its reminders: silent and unseen until opened.
@@ -180,8 +189,8 @@ macro_rules! view {
             settings: &$pal.settings,
             listening: $pal.settings.hear_all && $pal.ears.is_some(),
             look: $pal.look,
-            status: match &$pal.mic_in_use {
-                Some(line) if ($pal.settings.listening || $pal.settings.hear_all) && !$pal.deaf && matches!($pal.state, "idle" | "listening" | "checking" | "attentive" | "hearing" | "transcribing") => line.as_str(),
+            status: match $pal.crafting.as_ref().filter(|_| matches!($pal.state, "idle" | "listening" | "checking" | "attentive")).or($pal.mic_in_use.as_ref()) {
+                Some(line) if $pal.crafting.as_ref() == Some(line) || (($pal.settings.listening || $pal.settings.hear_all) && !$pal.deaf && matches!($pal.state, "idle" | "listening" | "checking" | "attentive" | "hearing" | "transcribing")) => line.as_str(),
                 _ => status($pal.state, ($pal.settings.listening || $pal.settings.hear_all) && !$pal.deaf, $pal.settings.hear_all),
             },
             trouble: $pal.trouble.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(8)).map(|(t, _)| t.as_str()),
@@ -193,6 +202,7 @@ macro_rules! view {
             pals: &$pal.pals,
             remembers: &$pal.remembers,
             memory: &$pal.memory,
+            makers: &$pal.makers,
             services: &$pal.services,
             profiles: &$pal.profiles,
         }
@@ -559,6 +569,78 @@ impl Pal {
     }
 
     /// A reminder, said and shown.
+    /// Begin to make what the mind asked for; what it is told at once.
+    fn make(&mut self, with: &Value) -> Value {
+        use spatipal_core::make;
+        if self.crafting.is_some() {
+            return json!({"error": "one thing is being made already: it is shown when it is ready, and the next can be asked for then"});
+        }
+        let hemera = Hemera::new(&self.ai.hemera);
+        if !hemera.is_set() {
+            return json!({"error": "no hemera is set to make it with"});
+        }
+        let s = &self.settings;
+        let asked = match make::asked(with, [s.picture_model.as_str(), s.video_model.as_str(), s.object_model.as_str()]) {
+            Ok(asked) => asked,
+            Err(why) => return json!({"error": why}),
+        };
+        let begun = asked.begun();
+        let said = asked.kind.said();
+        log::info!("making a {said}");
+        self.crafting = Some(format!("making a {said}"));
+        self.dirty = true;
+        let (tx, waker) = (self.made_tx.clone(), self.waker.clone());
+        std::thread::spawn(move || {
+            let (to, wake) = (tx.clone(), waker.clone());
+            let progress = move |hundredths: u64| {
+                let _ = to.send(Crafting::Far(format!("making a {said} \u{2014} {hundredths}%")));
+                wake.wake();
+            };
+            let _ = tx.send(Crafting::Done(said, make::make(&hemera, &asked, &progress)));
+            waker.wake();
+        });
+        json!({"content": begun})
+    }
+
+    /// What a thing being made says: how far it is, or that it is there -- told, and shown in
+    /// the viewer that shows its kind.
+    fn crafted(&mut self, told: Crafting) {
+        use spatipal_core::make::Kind;
+        self.dirty = true;
+        match told {
+            Crafting::Far(line) => {
+                if self.crafting.is_some() {
+                    self.crafting = Some(line);
+                }
+            }
+            Crafting::Done(said, Ok(made)) => {
+                self.crafting = None;
+                let place = made.place();
+                log::info!("made a {said}");
+                // (A 3D object has no viewer of Spatiand's yet: it is said where it is.)
+                let viewer = match made.kind {
+                    Kind::Picture => Some("spatiloupe"),
+                    Kind::Video => Some("spatireel"),
+                    Kind::Object => None,
+                };
+                if let (Some(viewer), Some(path)) = (viewer, made.path.to_str()) {
+                    if let Err(why) = self.app.open_own(viewer, &[path]) {
+                        log::warn!("the {said} could not be shown: {why}");
+                    }
+                }
+                self.remind(&format!("Your {said} is ready: {place}"));
+                // Making it may have put the models that answer out of hemera: made ready again.
+                self.warm(true);
+            }
+            Crafting::Done(said, Err(why)) => {
+                self.crafting = None;
+                log::warn!("a {said} could not be made: {why}");
+                self.remind(&format!("The {said} could not be made: {why}"));
+                self.warm(true);
+            }
+        }
+    }
+
     fn remind(&mut self, line: &str) {
         log::info!("{}", store::quoted(line));
         self.voice.say(line);
@@ -1522,9 +1604,11 @@ impl Pal {
             return;
         }
         let tx = self.lists_tx.clone();
+        let makers = self.makers_tx.clone();
         let waker = self.waker.clone();
         std::thread::spawn(move || {
             let _ = tx.send(ureq_voices(&hemera));
+            let _ = makers.send(spatipal_core::make::models(&hemera));
             waker.wake();
         });
     }
@@ -1662,6 +1746,13 @@ impl Pal {
                     let _ = reply.send(answer.to_string());
                     continue;
                 }
+                // A picture, a video or an object to make (`spatipal_core::make`): begun here,
+                // on a thread of its own, and answered at once.
+                if asked.get("do").and_then(Value::as_str) == Some("make") {
+                    let answer = self.make(asked.get("with").unwrap_or(&Value::Null));
+                    let _ = reply.send(answer.to_string());
+                    continue;
+                }
                 // A file of this machine's, read or written for the mind on the host
                 // (`spatipal_core::files`): done here, off this thread, with no word to the room.
                 if asked.get("do").and_then(Value::as_str) == Some("file") {
@@ -1706,6 +1797,13 @@ impl Pal {
                     Some(host) => self.to_host(&host, &Up::SignedIn { code, state }),
                     None => self.say_trouble(NO_HOST),
                 }
+            }
+            if let Ok(makers) = self.makers_rx.try_recv() {
+                self.makers = makers;
+                self.dirty = true;
+            }
+            for told in self.made_rx.try_iter().collect::<Vec<_>>() {
+                self.crafted(told);
             }
             if let Ok(voices) = self.lists.try_recv() {
                 self.voices = voices;
@@ -1928,6 +2026,14 @@ mod tests {
 }
 
 /// hemera's voice library, by name.
+/// What the thread that makes a picture, a video or an object says.
+enum Crafting {
+    /// How far it is, as a line.
+    Far(String),
+    /// It is there, or why not; with what it was, as it is said.
+    Done(&'static str, Result<spatipal_core::make::Made, String>),
+}
+
 fn ureq_voices(hemera: &Hemera) -> Vec<String> {
     let Ok(reply) = ureq_get(&format!("{}/v1/audio/voices", hemera.base())) else { return Vec::new() };
     reply.get("data").and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.get("id").and_then(Value::as_str).map(str::to_string)).collect()
@@ -1977,6 +2083,7 @@ fn main() {
         let hosts = host::Hosts::new(move || w.wake());
         let (heard_tx, heard) = channel();
         let (lists_tx, lists) = channel();
+        let (makers, made) = (channel(), channel());
         let name = Arc::new(Mutex::new(settings.name.clone()));
         let mut pal = Pal {
             app,
@@ -2036,6 +2143,12 @@ fn main() {
             characters: store::characters(),
             lists,
             lists_tx,
+            makers: Vec::new(),
+            makers_rx: makers.1,
+            makers_tx: makers.0,
+            crafting: None,
+            made_rx: made.1,
+            made_tx: made.0,
             leaving: false,
             away: false,
             state: "",

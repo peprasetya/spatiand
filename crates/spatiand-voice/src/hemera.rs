@@ -649,6 +649,16 @@ pub fn get_from(url: &str, headers: &[(String, String)], timeout: Duration) -> R
     Ok((status, text))
 }
 
+/// **A GET of an address** whose answer is bytes -- a picture, a video, a mesh hemera made --
+/// up to `most` of them: its status and the bytes.
+pub fn get_bytes_from(url: &str, timeout: Duration, most: u64) -> Result<(u16, Vec<u8>), String> {
+    let reply = within(agent(0).get(url), timeout).call().map_err(|e| format!("it could not be reached ({e})"))?;
+    let status = reply.status().as_u16();
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut std::io::Read::take(reply.into_body().into_reader(), most), &mut bytes).map_err(|e| format!("it broke off ({e})"))?;
+    Ok((status, bytes))
+}
+
 /// A WAV file of 16-bit mono samples: what Whisper is sent.
 pub fn wav(pcm: &[i16], rate: u32) -> Vec<u8> {
     let data = (pcm.len() * 2) as u32;

@@ -127,6 +127,11 @@ pub struct Settings {
     pub spoken: bool,
     /// Its figure in the room; hidden, it still hears and answers.
     pub shown: bool,
+    /// hemera's models that make a picture, a video and a 3D object (`crate::make`): a
+    /// model's name, empty for the first of its kind hemera lists, `none` for off.
+    pub picture_model: String,
+    pub video_model: String,
+    pub object_model: String,
     /// What is in the file and not above, written back as it was: an older build's models (see
     /// above), and whatever a newer build puts there. Saving drops nothing.
     #[serde(flatten)]
@@ -150,6 +155,9 @@ impl Default for Settings {
             hear_all: false,
             spoken: true,
             shown: true,
+            picture_model: String::new(),
+            video_model: String::new(),
+            object_model: String::new(),
             kept: serde_json::Map::new(),
         }
     }

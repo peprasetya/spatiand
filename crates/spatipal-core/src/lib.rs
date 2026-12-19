@@ -10,6 +10,7 @@
 pub mod brain;
 pub mod files;
 pub mod link;
+pub mod make;
 pub mod mcp;
 pub mod sign_in;
 pub mod memory;

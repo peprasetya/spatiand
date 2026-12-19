@@ -1207,7 +1207,18 @@ mod tests {
             assert_eq!(args[group], value, "{asked:?}");
             if let Some(mv) = mv {
                 // (One field for all it does with its body, since 2026-12-17: `Pack::tool`.)
-                assert_eq!(args["body"], mv, "{asked:?}");
+                // In the one call, or -- as qwen4 does with more tools beside it (seen
+                // 2026-12-20, when the making tools came) -- dressed first and moving next.
+                if args["body"] != mv {
+                    let mut messages = ask.messages.clone();
+                    messages.push(json!({"role": "assistant", "content": answer.text, "tool_calls": [{"id": call.id, "type": "function", "function": {"name": "appearance", "arguments": call.arguments}}]}));
+                    messages.push(json!({"role": "tool", "tool_call_id": call.id, "content": "{\"did\":\"changed to the dress\"}"}));
+                    let next = converse(&hemera, &Ask { messages, ..ask.clone() }, |_| true).expect("hemera answers");
+                    let then = next.calls.iter().find(|c| c.name == "appearance").unwrap_or_else(|| panic!("{asked:?}: dressed, and then no move: {:?} {:?}", next.text, next.calls));
+                    let then: Value = serde_json::from_str(&then.arguments).unwrap();
+                    eprintln!("{asked:?} -> then appearance({then})");
+                    assert_eq!(then["body"], mv, "{asked:?}, in its next call");
+                }
             }
         }
     }
@@ -1264,6 +1275,51 @@ mod tests {
             }
         }
         assert!(wrongly.is_empty(), "learnt from ordinary talk:\n{}", wrongly.join("\n"));
+    }
+
+    /// **Against hemera**: asked to make a picture, a video or a 3D object, the everyday turn
+    /// -- not thinking -- begins it with the tool for it and what was asked; and makes nothing
+    /// for what only talks of one, or asks for a move, a note or a file.
+    /// `HEMERA=<address> cargo test -p spatipal-core -- --ignored asked_to_make_something`
+    #[test]
+    #[ignore]
+    fn asked_to_make_something_it_begins_it() {
+        let about = serde_json::from_value::<crate::pack::About>(serde_json::json!({"name": "Mira"})).unwrap();
+        let pack = crate::pack::Pack::made_up(about, "You are Mira, a helpful assistant.", Default::default());
+        let s = pack.over(&Settings::default());
+        let ai = ai_for_tests();
+        let hemera = Hemera::new(&ai.hemera);
+        let room = "[In the room: SpatiQuill (window 3, \"letter.txt\"), looked at; SpatiPal (window 1).]";
+        let answer_to = |asked: &str| {
+            let ask = Ask {
+                model: ai.models.everyday.clone(),
+                messages: vec![json!({"role": "system", "content": system(&s, false, None)}), json!({"role": "user", "content": format!("[It is Saturday 2026-12-19 22:10 (UTC+07:00).]\n{room}\n{}\n{asked}", pack.note())})],
+                tools: tools::all(true, pack.tool().as_ref()),
+                max_tokens: 300,
+                temperature: 0.2,
+                thinking: false,
+                effort: String::new(),
+            };
+            converse(&hemera, &ask, |_| true).expect("hemera answers")
+        };
+        let times = |asked: &str, right: &dyn Fn(&spatiand_voice::chat::Answer) -> bool| {
+            let done = (0..3)
+                .filter(|_| {
+                    let answer = answer_to(asked);
+                    eprintln!("{asked:?} -> {:?} {:?}", answer.calls.iter().map(|c| format!("{}({})", c.name, c.arguments)).collect::<Vec<_>>(), answer.text.chars().take(100).collect::<String>());
+                    right(&answer)
+                })
+                .count();
+            assert!(done >= 2, "{asked:?}: right {done} of 3 times");
+        };
+        let calls = |a: &spatiand_voice::chat::Answer, name: &str, with: &str| a.calls.iter().any(|c| c.name == name && c.arguments.to_lowercase().contains(with));
+        times("Make me a picture of a red paper lantern on a wooden table.", &|a| calls(a, "make_picture", "lantern"));
+        times("Generate a short video of waves rolling onto a beach at sunset.", &|a| calls(a, "make_video", "wave"));
+        times("Can you make a 3D model of a small teapot?", &|a| calls(a, "make_object", "teapot"));
+        times("Turn the picture at Pictures/chair.png into a 3D object.", &|a| calls(a, "make_object", "chair.png"));
+        for asked in ["What makes a good picture?", "Type hello into the letter.", "Write a note to buy tea into notes/todo.md.", "What is a 3D model, in a sentence?"] {
+            times(asked, &|a| !a.calls.iter().any(|c| crate::make::is(&c.name)));
+        }
     }
 
     /// **Against hemera**: with services of the buddy's open, the everyday turn -- not

@@ -200,6 +200,8 @@ pub fn all(small: bool, appearance: Option<&Value>) -> Vec<Value> {
     tools.extend(crate::page::tools(small));
     tools.extend(crate::memory::tools());
     tools.extend(crate::files::tools());
+    // A picture, a video, a 3D object made (`crate::make`).
+    tools.extend(crate::make::tools());
     // The buddy's services (`crate::mcp`).
     tools.extend(crate::mcp::tools());
     // A pal's own: `appearance`, and with it `make_move` for a figure with a body (`crate::moves`).
@@ -714,6 +716,7 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
             }
         }
         "learn_word" => learn_word(&store::shared(), &args),
+        name if crate::make::is(name) => crate::make::run(call, room),
         // A service of the buddy's, spoken to by the host.
         name if crate::mcp::is(name) => crate::mcp::run(call, agreed).unwrap_or_else(|| done(format!("There is no tool {name:?}."), None)),
         // A page of SpatiMesh's, from the inside.

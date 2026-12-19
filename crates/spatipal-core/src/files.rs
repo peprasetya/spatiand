@@ -92,6 +92,10 @@ pub fn home() -> PathBuf {
 
 /// `path` as a place on this machine: `~` and a path from nowhere are the home folder's, and
 /// `..` is taken out, so that a path is where it says and nowhere above.
+pub(crate) fn place_in(path: &str, home: &Path) -> PathBuf {
+    place(path, home)
+}
+
 fn place(path: &str, home: &Path) -> PathBuf {
     let path = path.trim();
     let from = match path.strip_prefix("~/").or_else(|| (path == "~").then_some("")) {
