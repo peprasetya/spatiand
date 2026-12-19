@@ -33,6 +33,7 @@ use spatiand_voice::{Hemera, VoiceSettings};
 
 use brain::Told;
 use spatipal_core::link::{self, Down, Up};
+use spatipal_core::memory::Memory;
 use ears::{Conversation, Ear, Ears, Heard};
 use store::{Chat, Said, Settings};
 use ui::{Answering, Page, View, Want, Window};
@@ -69,6 +70,9 @@ struct Pal {
     /// The pal it is -- Pixel, built in, or the one chosen -- and the pals installed.
     pack: pack::Pack,
     pals: Vec<String>,
+    /// What the pal keeps in its memory, and its last changes, as the settings show them.
+    remembers: String,
+    memory: Vec<ui::MemoryLine>,
     /// The folders of the pal's files and of the reminders, watched: a change wakes the window.
     folders: watch::Folders,
     /// A move being made from words (`crate::moves`).
@@ -169,6 +173,8 @@ macro_rules! view {
             characters: &$pal.characters,
             pack: &$pal.pack,
             pals: &$pal.pals,
+            remembers: &$pal.remembers,
+            memory: &$pal.memory,
         }
     };
 }
@@ -934,6 +940,7 @@ impl Pal {
             Want::Settings => {
                 self.ui.page = Page::Settings;
                 self.look_at_pack();
+                self.read_memory();
                 // As they are now: another machine may have changed them.
                 self.read_settings();
                 self.fetch_lists();
@@ -946,6 +953,11 @@ impl Pal {
                 }
             }
             Want::Keep(settings) => self.keep(settings),
+            // The host writes the memory: it is asked to undo, and says what it did.
+            Want::UndoMemory(id) => match self.hosts.holder(&self.ai.pal_host) {
+                Some(host) => self.to_host(&host, &Up::Undo { pal: self.settings.pal.clone(), id }),
+                None => self.say_trouble(NO_HOST),
+            },
             Want::Note(note) => {
                 self.trouble = Some((note, Instant::now()));
             }
@@ -1149,7 +1161,41 @@ impl Pal {
     fn watch_folders(&mut self) {
         let mut folders = self.pack.watched_folders();
         folders.push(store::folder());
+        // The pal's memory, which its host writes: there to be watched, though nothing is kept.
+        let memory = Memory::of(&self.settings.pal);
+        let _ = std::fs::create_dir_all(memory.folder());
+        folders.push(memory.folder().to_path_buf());
         self.folders.watch_only(folders);
+        self.read_memory();
+    }
+
+    /// What the pal keeps and what it changed, read again for the settings' page: the last
+    /// changes, the newest first.
+    fn read_memory(&mut self) {
+        let memory = Memory::of(&self.settings.pal);
+        let kept = match memory.list().len() {
+            0 => "No notes yet".to_string(),
+            1 => "1 note".to_string(),
+            n => format!("{n} notes"),
+        };
+        self.remembers = match memory.buddy() {
+            Some(name) => format!("{kept} \u{00b7} calls you {name}"),
+            None => kept,
+        };
+        self.memory = memory
+            .log()
+            .into_iter()
+            .rev()
+            .take(12)
+            .map(|c| {
+                let mut when = spatipal_core::time::spoken(c.at);
+                if let Some(first) = when.get_mut(..1) {
+                    first.make_ascii_uppercase();
+                }
+                ui::MemoryLine { id: c.id, words: format!("{when}: {}", c.shown()), undone: c.undone }
+            })
+            .collect();
+        self.dirty = true;
     }
 
     /// The pal's files, edited (here, or on another machine): read again, and what changed told.
@@ -1537,6 +1583,7 @@ impl Pal {
             }
             if self.folders.changed() {
                 self.look_at_pack();
+                self.read_memory();
             }
             for (json, reply) in self.room_asks.try_iter().collect::<Vec<_>>() {
                 let asked: Value = serde_json::from_str(&json).unwrap_or_default();
@@ -1855,6 +1902,8 @@ fn main() {
             settings,
             saved,
             pals: pack::folders(),
+            remembers: String::new(),
+            memory: Vec::new(),
             folders: {
                 let waker = waker.clone();
                 watch::Folders::new(move || waker.wake())

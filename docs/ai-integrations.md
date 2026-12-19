@@ -1189,6 +1189,58 @@ tools, then waits; what it found is reported.
   the session (unlinked) were not run against each other. Where what is asked for later begins with a look at the room ("in twenty
   minutes, look at what windows are open and..."), the small model was seen to look now.
 
+### A pal's memory, kept by itself (2026-12-19)
+
+The owner's build order, stage 6: "A folder of plain notes on the host, in the pal's directory,
+with an index the model reads at the start of each session ... the model edits on its own, with
+no question. Every change goes into a change log, so I can see what was rewritten and undo it."
+And of their name, earlier the same day: "let the pal ask naturally, and put it in its memory. So
+not in setting. And each pal may have different memory of me".
+
+- **Where** (`spatipal-core`, `memory.rs`): `assistant/pals/<pal>/memory/` in the shared folder --
+  Pixel's is `pals/pixel/memory/`. `<note>.md` is a note, plain text, 4000 characters at most;
+  `index.md` has the buddy's name as this pal knows it (`buddy: ...`) and a line for each note
+  (`- tea: how they take their tea`); `log.jsonl` is every change with the note as it was before
+  and after. All of it can be read and edited by hand: the index is read leniently, and a note
+  put there by hand is a note.
+- **The tools**: `memory_list`, `memory_read {name}`, `memory_write {about, name, text}` (a note
+  new or written over whole; empty text forgets it), `memory_edit {name, new, old}` (a part
+  changed; with no `old`, `new` is added at the end) and `buddy_name {name}`. The name has a tool
+  of its own because the small model tells meanings apart by a tool's name better than by a
+  field. They are done by the mind where it is -- the host -- and never go to the room.
+- **Read at the start**: with every turn's words, beside the room as it is, the model is given
+  `[Your memory: ...]` -- each note by name, what it is about and, while the notes are little
+  (1200 characters together), what it says; past that a note is listed as "not shown here" and
+  read with `memory_read`. A new conversation therefore knows what an earlier one kept. With no
+  notes nothing is added.
+- **The buddy's name** is `Memory::buddy()` of the pal the turn is with, and from the turn after
+  it is kept the model is told "The one you assist is ..., your buddy" as stage 1 built it. Each
+  pal has its own; until a pal is told, they are "the buddy".
+- **By itself**: the system's words say "Told something about the buddy worth knowing another
+  day ..., call memory_write, and buddy_name for what to call them: saying that you will
+  remember keeps nothing." Without that line the small model answered "Noted, I'll remember
+  that" and kept nothing, three times of three; with it, it keeps.
+- **The log and undo**: SpatiPal's settings end with **Memory** -- what it keeps ("3 notes ·
+  calls you Sam") and its last twelve changes, the newest first, each with when, what
+  (wrote, changed, forgot, the name) and how the note begins. A press on one undoes it; pressed
+  again, it is made again. Only while the note is still as that change left it: a later change to
+  the same note is undone first. The window asks its host to (`Up::Undo`), so that one program
+  writes the log; the host answers with a notice, and the folder reaches the window by the
+  settings' link, which it watches.
+- **Private**: what a note says is logged nowhere -- a change is logged, and said, by the note's
+  name. A test build reads no memory but one in a folder a test named (`store::keep_in`): never
+  the buddy's.
+- **Tested**: the rig's case `memory` -- a fact and a name told, kept on the host; a new session
+  on another device given the name and the note; the settings' list; the newest change undone
+  with a press. Unit tests for notes, undo and redo, a pal's own name, many notes, the tools, and
+  a device's undo through the host. Against hemera (`keeps_it_in_its_memory`): the small model
+  keeps a fact and a person's date, keeps the name, answers from a note, changes a note that is
+  no longer so, and writes nothing for a question or a request.
+- **Not built, not tried**: nothing forgets by itself, and nothing sums up old notes; a note is
+  not searched, only listed and read; the settings show a change's beginning, not the whole
+  before and after (the log file has both); two hosts writing one pal's log at once were not
+  tried; the larger model was not tried with these tools.
+
 ## Dictation with no room
 
 The same phrases and clean-up, with a switch instead of the mic key: while it is on the microphone

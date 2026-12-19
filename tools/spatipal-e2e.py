@@ -70,6 +70,9 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
     tasks     scheduled tasks: set in words with what to do and how often; done by the host
               with the buddy there (its report said) and with nobody there (its report kept and
               shown to the device that comes); one that needs the room put off until then
+    memory    the pal's own notes: a fact and the buddy's name kept by the host in the pal's
+              folder, known in a new session on another device, listed in the settings, and
+              the newest change undone with a press
     nohost    no host on: asked, SpatiPal says so; no model asked, nothing kept, no listening
     host      the mind on a host: real spatiand-host processes (ports 47710 and 47720, their
               own homes), devices with their own certificates and folders. Asked on one device,
@@ -112,6 +115,8 @@ e2e = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(e2e)
 
 ENTER = "key:28"
+# The newest change in the settings' Memory list, scrolled to its foot: a press undoes it.
+MEMORY_UNDO = ["click:0.5,0.677"]
 SMALL = os.environ.get("SPP_SMALL", "neohorse-1:4b")
 REAL = os.environ.get("SPP_HEMERA", "127.0.0.1:12434")
 MESH = os.environ.get("SPP_MESH", "/media/shared/Linux/App/spatimesh-chromium/package/spatiand-chromium/run.sh")
@@ -1178,6 +1183,52 @@ def main():
             stop_host("elm")
             if away:
                 away.stop()
+
+    # ---- memory: told a fact and a name, the pal keeps them by itself in its own folder on the
+    # host; a new session knows them; the settings list the changes, and a press undoes one.
+    if want("memory"):
+        make_host("fir", 47750)
+        try:
+            device("memory-tell", ["fir"])
+            device("memory-new", ["fir"])
+            start_host("fir")
+            time.sleep(2)
+            here = {"SPATIAND_SIDE": "1"}
+            folder = os.path.join(hosts["fir"]["shared"], "assistant", "pals", "pixel", "memory")
+            text = lambda name: open(os.path.join(folder, name)).read() if os.path.exists(os.path.join(folder, name)) else None
+            run("memory-tell", start + ["wait:5"] + talk("I take my coffee black with no sugar", 8) + talk("and call me Sam", 8) + ["window:Pixel", f"dump:{p('memory-tell', 'told')}"],
+                script=[lambda m: [("call", "memory_write", {"about": "how the buddy takes coffee", "name": "coffee", "text": "Black, no sugar."})], next_round(lambda m: [("text", "Noted.")]),
+                        lambda m: [("call", "buddy_name", {"name": "Sam"})], next_round(lambda m: [("text", "Sam it is.")])],
+                environment=here, settings={"continue_hours": 4})
+            check(f"memory: told a fact, the pal kept a note of it in its folder on the host ({text('coffee.md')!r})", text("coffee.md") == "Black, no sugar.\n")
+            index = text("index.md") or ""
+            check(f"memory: the index has the note and the buddy's name ({index.splitlines()[1:]})", "- coffee: how the buddy takes coffee" in index and "buddy: Sam" in index)
+            changes = [json.loads(l) for l in (text("log.jsonl") or "").splitlines()]
+            check(f"memory: both changes are in the log ({[(c['id'], c['what'], c['note']) for c in changes]})", [(c["what"], c["note"]) for c in changes] == [("wrote", "coffee"), ("name", "")])
+            check("memory: what a note says is not in the host's log", "Black, no sugar" not in host_log("fir") and "memory: wrote a note" in host_log("fir"))
+            told = results["memory-tell"]
+            dids = [d for said in told["said"] for d in said.get("did", [])]
+            check(f"memory: the chat shows what it did, by the note's name ({dids})", dids == ["wrote a note: coffee", "learnt your name"])
+
+            # A new session, on another device: it knows the name and the note, and the settings
+            # list the changes. The newest (the name) is undone with a press.
+            run("memory-new", start + ["wait:6"] + talk("how do I take my coffee", 8)
+                + ["window:Pixel", "click:0.952,0.928", "wait:2", "move:0.5,0.5", "scroll:0,900", "wait:1", f"dump:{p('memory-new', 'log')}"]
+                + MEMORY_UNDO + ["wait:4", f"dump:{p('memory-new', 'undone')}"],
+                script=[lambda m: [("text", "Black, no sugar.")]], environment=here, settings={"continue_hours": 4})
+            new = results["memory-new"]
+            asked = [q for q in new["requests"] if q.get("stream")]
+            system = asked[-1]["messages"][0]["content"] if asked else ""
+            words = user_text(asked[-1]["messages"][-1]) if asked else ""
+            check(f"memory: in a new session the model is told the buddy's name ({'Sam' in system})", "The one you assist is Sam" in system)
+            check(f"memory: and given its notes with the buddy's words ({words[words.find('[Your memory'):][:90]!r})", "[Your memory" in words and "- coffee (how the buddy takes coffee): Black, no sugar." in words)
+            check(f"memory: a press on the newest change undid it on the host ({(text('index.md') or '').splitlines()[1:]})", "buddy:" not in (text("index.md") or "") and "memory: change 2 undone" in host_log("fir"))
+            check(f"memory: the window was told ({[l[-40:] for l in pal_lines('memory-new', 'Undone')][:1]})", bool(pal_lines("memory-new", "Undone: calls you Sam")))
+            changes = [json.loads(l) for l in (text("log.jsonl") or "").splitlines()]
+            check(f"memory: the log keeps the change, marked undone ({[(c['id'], c['undone']) for c in changes]})", [(c["id"], c["undone"]) for c in changes] == [(1, False), (2, True)])
+            check("memory: the note beside it is as it was", text("coffee.md") == "Black, no sugar.\n")
+        finally:
+            stop_host("fir")
 
     # ---- no host: SpatiPal has no mind of its own. Asked, it says so; nothing is asked of a
     # model, nothing kept, and it does not listen.

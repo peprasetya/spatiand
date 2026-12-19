@@ -21,6 +21,13 @@ pub fn keep_in(folder: PathBuf) {
     *ELSEWHERE.lock().unwrap() = Some(folder);
 }
 
+/// Whether a test has named its own folder ([`keep_in`]): what is the buddy's own -- a pal's
+/// memory -- is read in a test only then.
+#[cfg(test)]
+pub(crate) fn kept_elsewhere() -> bool {
+    ELSEWHERE.lock().unwrap().is_some()
+}
+
 /// The shared folder, as `spatiand_app::config` keeps it.
 pub fn shared() -> PathBuf {
     if let Some(named) = ELSEWHERE.lock().unwrap().clone() {

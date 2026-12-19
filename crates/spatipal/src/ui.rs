@@ -52,6 +52,17 @@ pub struct View<'a> {
     /// pals installed, by folder.
     pub pack: &'a crate::pack::Pack,
     pub pals: &'a [String],
+    /// What the pal keeps in its memory, in a few words, and its last changes, the newest first:
+    /// a press on one undoes it, or makes it again.
+    pub remembers: &'a str,
+    pub memory: &'a [MemoryLine],
+}
+
+/// A change to the pal's memory, as the settings list it.
+pub struct MemoryLine {
+    pub id: u64,
+    pub words: String,
+    pub undone: bool,
 }
 
 impl View<'_> {
@@ -95,6 +106,8 @@ pub enum Want {
     Keep(Settings),
     /// A word to the buddy: a line that cannot be changed here, and why.
     Note(String),
+    /// Undo a change to the pal's memory, by its number in the log -- or make it again.
+    UndoMemory(u64),
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -503,7 +516,18 @@ impl Window {
                 rows.push(Row::with(label(*line), value(*line, view)));
             }
         }
+        // What the pal remembers, and what it changed there: each change a line to undo.
+        rows.push(Row::heading("Memory"));
+        rows.push(Row::with("What it keeps", view.remembers.to_string()));
+        for change in view.memory {
+            rows.push(Row::with(change.words.clone(), if change.undone { "Undone \u{00b7} press to make it again" } else { "Press to undo" }.to_string()));
+        }
         self.lines.draw(p, gl, all, &rows);
+    }
+
+    /// How many rows the settings' own lines take, headings counted: the memory's follow.
+    fn own_rows() -> usize {
+        LINES.iter().map(|(_, lines)| 1 + lines.len()).sum()
     }
 
     /// The line of the settings page at row `index`, headings counted.
@@ -709,6 +733,10 @@ impl Window {
             return Some(Want::Chat);
         }
         let row = self.lines.input(&input)?;
+        // Past the settings' own lines: the memory's heading, what it keeps, then its changes.
+        if let Some(change) = row.checked_sub(Self::own_rows() + 2) {
+            return view.memory.get(change).map(|c| Want::UndoMemory(c.id));
+        }
         let line = Self::line_at(row)?;
         self.choose_line(line, view)
     }
@@ -1049,7 +1077,16 @@ mod tests {
     }
 
     fn view<'a>(settings: &'a Settings, pack: &'a crate::pack::Pack, pals: &'a [String], voices: &'a [String]) -> View<'a> {
-        View { chats: &[], current: None, answering: None, speaking: false, settings, listening: false, look: false, status: "", trouble: None, held: None, question: None, voices, characters: &[], pack, pals }
+        View { chats: &[], current: None, answering: None, speaking: false, settings, listening: false, look: false, status: "", trouble: None, held: None, question: None, voices, characters: &[], pack, pals, remembers: "", memory: &[] }
+    }
+
+    #[test]
+    fn the_memorys_changes_follow_the_settings_own_lines_by_their_rows() {
+        // The rows before them: every heading and line of the settings' own, then the memory's
+        // heading and what it keeps. A press on the row after is the newest change's.
+        assert_eq!(Window::own_rows(), LINES.len() + LINES.iter().map(|(_, lines)| lines.len()).sum::<usize>());
+        assert_eq!(Window::line_at(Window::own_rows() - 1), Some(Line::Continue));
+        assert_eq!(Window::line_at(Window::own_rows()), None);
     }
 
     #[test]
@@ -1074,6 +1111,8 @@ mod tests {
             characters: &[],
             pack: &pixel,
             pals: &[],
+            remembers: "",
+            memory: &[],
         };
         let delete = || Input::Key { key: Key::Delete, text: None, modifiers: Modifiers { control: true, ..Default::default() }, letter: None };
         let mut w = Window::new();

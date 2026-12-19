@@ -414,6 +414,17 @@ impl Service {
                 let _ = store::change_waiting(|all| all.retain(|w| w.id != id));
                 state.tell_all(&Down::Waiting { items: store::waiting() }, None);
             }
+            // The mind writes the memory, and its log: a window's undo is done here.
+            Up::Undo { pal, id } => {
+                let line = match crate::memory::Memory::of(&pal).undo(id) {
+                    Ok(done) => {
+                        log::info!("memory: change {id} undone or made again, from a device");
+                        done
+                    }
+                    Err(why) => why,
+                };
+                state.tell(link, Down::Notice { line });
+            }
             Up::Room { id, answer } => {
                 if let Some((_, to, _)) = state.asked.remove(&id) {
                     let _ = to.send(answer);
@@ -964,5 +975,30 @@ mod tests {
         });
         assert_eq!(items, 1);
         let _ = store::change_waiting(|all| all.clear());
+    }
+    #[test]
+    fn a_device_undoes_a_change_to_the_pals_memory_through_the_host() {
+        let rig = Rig::start("host");
+        let pal = format!("made-up-{}", std::process::id());
+        let memory = crate::memory::Memory::of(&pal);
+        let _ = std::fs::remove_dir_all(memory.folder());
+        let kept = memory.write("desk", "where they work", "By the window.").unwrap();
+        let deck = Device::attach(&rig.service, "deck");
+        let notice = |deck: &Device| {
+            deck.until(|d| match d {
+                Down::Notice { line } => Some(line.clone()),
+                _ => None,
+            })
+        };
+        rig.service.heard(deck.link, Up::Undo { pal: pal.clone(), id: kept.id });
+        assert_eq!(notice(&deck), "Undone: wrote \u{201c}desk\u{201d}");
+        assert!(memory.list().is_empty());
+        // Pressed again it is made again; one that is not in the log is said so.
+        rig.service.heard(deck.link, Up::Undo { pal: pal.clone(), id: kept.id });
+        assert_eq!(notice(&deck), "Done again: wrote \u{201c}desk\u{201d}");
+        assert_eq!(memory.read("desk").as_deref(), Some("By the window.\n"));
+        rig.service.heard(deck.link, Up::Undo { pal: pal.clone(), id: 99 });
+        assert!(notice(&deck).contains("no longer in the log"));
+        let _ = std::fs::remove_dir_all(memory.folder());
     }
 }

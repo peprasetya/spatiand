@@ -53,6 +53,9 @@ pub enum Up {
     Seen { id: u64 },
     /// The room's answer to [`Down::Room`] `id`.
     Room { id: u64, answer: String },
+    /// Undo the change `id` of the pal `pal`'s memory (`crate::memory`), or make it again if it
+    /// was undone: the buddy pressed it in the settings. Answered with a [`Down::Notice`].
+    Undo { pal: String, id: u64 },
     /// The buddy is at this device now: something was said or done here.
     Here { glasses: bool },
     /// SpatiPal on this device has closed: nothing more is for it.

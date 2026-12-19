@@ -198,6 +198,7 @@ pub fn all(small: bool, appearance: Option<&Value>) -> Vec<Value> {
     ];
     // A page of SpatiMesh's, from the inside (`crate::page`).
     tools.extend(crate::page::tools(small));
+    tools.extend(crate::memory::tools());
     // A pal's own: `appearance`, and with it `make_move` for a figure with a body (`crate::moves`).
     let own = |t: &Value| if small { for_the_small(t) } else { t.clone() };
     match appearance {
