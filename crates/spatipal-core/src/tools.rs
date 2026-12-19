@@ -187,7 +187,7 @@ pub fn all(small: bool, appearance: Option<&Value>) -> Vec<Value> {
         // Its keys in the schema's order, alphabetical: hemera holds a call's keys to it.
         tool(
             "learn_word",
-            "Remember how a name of the buddy's is spelled, so that dictation and you hear it right from now on. Use it when they say a word was written or heard wrong (\"it's Spatiand, not Passion\", \"that should be SpatiQuill\"), or spell a name out for you (\"S-P-A-T-I-A-N-D\": join the letters).",
+            "Remember how a name of the buddy's is spelled, so that dictation and you hear it right from now on. Use it when they say a word was written or heard wrong (\"it's Kaliber, not caliber\", \"that should be SpatiQuill\"), or spell a name out for you (\"S-P-A-T-I-A-N-D\": join the letters).",
             json!({
                 "forget": {"type": "boolean", "description": "true to forget a name learnt by mistake"},
                 "heard": {"type": "string", "description": "The wrong word that was written instead, if they said it"},
@@ -301,6 +301,10 @@ impl Guard {
         matches!(name, "read_window" | "look_at_window" | "list_windows") || crate::page::reads(name) || crate::files::reads(name)
     }
 }
+
+/// The place on a page's window that a click was last told to be an element's
+/// (`run_as`, "click"): asked for again, it is clicked.
+static PAGE_CLICK_TOLD: std::sync::Mutex<Option<(Option<u64>, i64, i64)>> = std::sync::Mutex::new(None);
 
 /// Do a tool call; what must wait for the buddy's yes is held.
 pub fn run(call: &ToolCall, room: &Room) -> Done {
@@ -431,6 +435,16 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
             answer_of(answer, format!("{did} a window"))
         }
         "read_window" => {
+            // A web page is read from the inside (`crate::page`): what it says, and its
+            // links, buttons and fields with the refs they are pressed and filled by. The small
+            // model asks for a page as it asks for any window; where the page does not answer
+            // (a page of the browser's own, a profile locked), the window is read as any is.
+            if window_name(room, window()).to_lowercase().starts_with("spatimesh") {
+                let page = crate::page::run(&ToolCall { id: call.id.clone(), name: "read_page".into(), arguments: "{}".into() }, room, window(), &json!({}), agreed, guard);
+                if !page.content.starts_with("That did not work") {
+                    return page;
+                }
+            }
             let mut answer = room.ask(with_window(json!({"do": "describe"})));
             if answer.get("error").is_none() {
                 answer["note"] = json!("The window's own text: more than is on screen, perhaps. What the buddy sees is what look_at_window shows.");
@@ -474,7 +488,13 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
                     // Places are fractions of the window, so a picture of a part says which.
                     let part = looked.get("part").cloned().unwrap_or(json!([0.0, 1.0, 0.0, 1.0]));
                     Done {
-                        content: format!("The picture follows: {about}. Places to click are fractions of the whole window from its top left; this picture is its part {part} (u0, u1, v0, v1)."),
+                        content: if window_name(room, looked.get("window").and_then(Value::as_u64)).to_lowercase().starts_with("spatimesh") {
+                            // A page is pressed and filled by its elements (`crate::page`): said
+                            // here, with the picture, where it costs no turn that has none.
+                            format!("The picture follows: {about}. This is a web page: press a thing on it with click_element and fill a field with fill_field, by the words on it; read_page gives its text.")
+                        } else {
+                            format!("The picture follows: {about}. Places to click are fractions of the whole window from its top left; this picture is its part {part} (u0, u1, v0, v1).")
+                        },
                         picture: Some(format!("data:image/png;base64,{png}")),
                         did: Some("looked at what the buddy sees".into()),
                         held: None,
@@ -486,6 +506,27 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
         "click" => {
             let (Some(x), Some(y)) = (place("x"), place("y")) else { return unreadable("click needs x and y, each a fraction of the window from 0 to 1") };
             let button = get("button").as_str().unwrap_or("left").to_string();
+            // A web page is pressed by its elements (`crate::page`), not by a place on the
+            // screen: the small model, asked to press a button of a page, clicked the middle of
+            // the window three times of three (2026-12-19). Told so once; the same place asked
+            // for again is clicked -- the browser's own bar, a drawing, a game have no element.
+            // (Told here and not in the system's words or this tool's: a sentence there, and a
+            // few words here, each had it set a task, make a move and do the next thing with
+            // its tools less often -- 18 of 36 and 23 of 27, against 60 of 63 without.)
+            if button == "left" && !agreed && window_name(room, window()).to_lowercase().starts_with("spatimesh") {
+                let place = (window(), (x * 1000.0).round() as i64, (y * 1000.0).round() as i64);
+                let mut told = PAGE_CLICK_TOLD.lock().unwrap();
+                if *told != Some(place) {
+                    *told = Some(place);
+                    return done(
+                        "Not clicked: that window is a web page, and a thing on a page is pressed with click_element -- element is the words on it (\"Sign in\"), or its ref number from read_page or find_elements. \
+                         Only for what is no part of the page (the browser's own bar, a drawing, a game): call click again with the same x and y."
+                            .to_string(),
+                        None,
+                    );
+                }
+                *told = None;
+            }
             let what = with_window(json!({"do": "click", "x": x, "y": y, "button": button, "count": get("count").as_u64().unwrap_or(1)}));
             answer_of(room.ask(what), if button == "right" { "right-clicked".into() } else { "clicked".into() })
         }
@@ -681,6 +722,76 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
 
 /// `learn_word` into the glossary in `folder`, the shared folder: taught, or forgotten. Asks no
 /// yes of the buddy -- a wrong lesson is undone on the AI settings' learnt words.
+/// How many letters are to change to make `a` of `b`, case aside.
+fn letters_apart(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.to_lowercase().chars().collect(), b.to_lowercase().chars().collect());
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.iter().enumerate() {
+        let mut last = row[0];
+        row[0] = i + 1;
+        for (j, y) in b.iter().enumerate() {
+            let now = row[j + 1];
+            row[j + 1] = if x == y { last } else { 1 + last.min(now).min(row[j]) };
+            last = now;
+        }
+    }
+    row[b.len()]
+}
+
+/// **A name to learn, as the buddy wrote it.** A model without thinking writes a name it was
+/// just given a letter off -- "Spatiad" for Spatiand, "SpatiaQuill" for S-P-A-T-I-Q-U-I-L-L,
+/// "Spatipal" for SpatiPal (qwen4:magnitude, 2026-12-19) -- and the name is kept as written. So
+/// `word` is held against what the buddy said (`said`): spelled out letter by letter there, it
+/// is those letters; a letter or two off a word of theirs, or the same but for capitals they
+/// wrote inside it, it is their word. Anything else is the model's, as it is: a name said aloud
+/// reaches it misheard, and the model knows it better than what was heard.
+pub(crate) fn word_as_said(word: &str, said: &str) -> String {
+    // (One letter in five at most: "Lena" is no slip for "lens".)
+    let near = |theirs: &str| {
+        let apart = letters_apart(word, theirs);
+        apart <= 2 && apart * 5 <= theirs.chars().count()
+    };
+    let words = || said.split(|c: char| !(c.is_alphanumeric() || c == '\'' || c == '-')).map(|w| w.trim_matches(|c| c == '\'' || c == '-'));
+    // Written by them as the model has it: theirs already.
+    if words().any(|w| w == word) {
+        return word.to_string();
+    }
+    // Spelled out: single letters with hyphens, dots or spaces between, four or more.
+    let mut spelled: Vec<String> = Vec::new();
+    let mut run = String::new();
+    for piece in said.split(|c: char| c == '-' || c == '.' || c == ',' || c.is_whitespace()).chain(std::iter::once("  ")) {
+        if piece.chars().count() == 1 && piece.chars().all(char::is_alphanumeric) {
+            run.push_str(piece);
+        } else if !piece.is_empty() {
+            if run.chars().count() >= 4 {
+                spelled.push(std::mem::take(&mut run));
+            }
+            run.clear();
+        }
+    }
+    if let Some(letters) = spelled.iter().find(|l| near(l)) {
+        // Their letters, in the model's capitals where the two agree letter for letter: spelled
+        // aloud, every letter is a capital and says nothing of how the name is written.
+        let (theirs, mine): (Vec<char>, Vec<char>) = (letters.chars().collect(), word.chars().collect());
+        if theirs.len() == mine.len() && letters_apart(letters, word) == 0 {
+            return word.to_string();
+        }
+        // A letter dropped or added: the model's capitals up to where they part, and after.
+        let front = theirs.iter().zip(&mine).take_while(|(a, b)| a.to_lowercase().eq(b.to_lowercase())).count();
+        let back = theirs[front..].iter().rev().zip(mine[front..].iter().rev()).take_while(|(a, b)| a.to_lowercase().eq(b.to_lowercase())).count();
+        let mut out: String = mine[..front].iter().collect();
+        out.extend(theirs[front..theirs.len() - back].iter().map(|c| c.to_lowercase().next().unwrap_or(*c)));
+        out.extend(mine[mine.len() - back..].iter());
+        return out;
+    }
+    let inner_capital = |w: &str| w.chars().skip(1).any(char::is_uppercase);
+    let theirs = words()
+        .filter(|w| w.chars().count() >= 4 && *w != word && near(w))
+        .filter(|w| letters_apart(word, w) > 0 || inner_capital(w))
+        .min_by_key(|w| letters_apart(word, w));
+    theirs.map(str::to_string).unwrap_or_else(|| word.to_string())
+}
+
 fn learn_word(folder: &std::path::Path, args: &Value) -> Done {
     let text = |k: &str| args.get(k).and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty());
     let Some(word) = text("word") else { return unreadable("word is the name as it is to be written") };
@@ -988,7 +1099,7 @@ mod tests {
         let a = asked.clone();
         let page = room(move |what| match what["do"].as_str() {
             Some("target") => json!({"window": 3}),
-            Some("windows") => json!({"windows": [{"window": 3, "app": "spatimesh", "focused": true}, {"window": 5, "app": "spatimesh"}]}),
+            Some("windows") => json!({"windows": [{"window": 3, "app": "spatiquill", "focused": true}, {"window": 5, "app": "spatiquill"}, {"window": 8, "app": "id.prasetya.spatimesh-chromium", "title": "Shop"}]}),
             _ => {
                 a.lock().unwrap().push(what.clone());
                 json!({"done": "ok"})
@@ -1022,6 +1133,17 @@ mod tests {
         assert_eq!(asked.lock().unwrap()[0], json!({"do": "click", "x": 0.3, "y": 0.4, "button": "left", "count": 1, "window": 5}));
         assert!(run(&call("scroll", json!({"direction": "Up", "window": null})), &page).did.is_some());
         assert_eq!(asked.lock().unwrap()[1]["window"], 3);
+        // A web page is pressed by its elements: a place on it is not clicked, and the model
+        // told how; the same place asked for again is (the browser's bar, a drawing), and a
+        // right click, which opens the page's menu, always.
+        let before = asked.lock().unwrap().len();
+        let told = run(&call("click", json!({"x": 0.5, "y": 0.5, "window": 8})), &page);
+        assert!(told.did.is_none() && told.content.starts_with("Not clicked: that window is a web page") && told.content.contains("click_element"), "{}", told.content);
+        assert!(run(&call("click", json!({"x": 0.2, "y": 0.5, "window": 8})), &page).did.is_none(), "another place: told again");
+        assert_eq!(asked.lock().unwrap().len(), before);
+        assert!(run(&call("click", json!({"x": 0.2, "y": 0.5, "window": 8})), &page).did.is_some(), "the same place again: clicked");
+        assert!(run(&call("click", json!({"x": 0.2, "y": 0.5, "window": 8, "button": "right"})), &page).did.is_some());
+        assert_eq!(asked.lock().unwrap().len(), before + 2);
     }
 
     #[test]
@@ -1161,6 +1283,25 @@ mod tests {
         let refused = learnt(json!({"word": "one two three four five"}));
         assert!(refused.content.starts_with("That did not work") && refused.did.is_none(), "{}", refused.content);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_name_to_learn_is_taken_as_the_buddy_wrote_it() {
+        // A letter off what they wrote, or their capitals: theirs.
+        assert_eq!(word_as_said("Spatiad", "It's Spatiand, not Passion."), "Spatiand");
+        assert_eq!(word_as_said("Spatipal", "You wrote Spacipel again. It should be SpatiPal."), "SpatiPal");
+        assert_eq!(word_as_said("Spatiand", "It's Spatiand, not Passion."), "Spatiand");
+        // Spelled out: their letters, the model's capitals.
+        assert_eq!(word_as_said("SpatiaQuill", "The name is spelled S-P-A-T-I-Q-U-I-L-L."), "SpatiQuill");
+        assert_eq!(word_as_said("SpatiQuill", "The name is spelled S-P-A-T-I-Q-U-I-L-L."), "SpatiQuill");
+        assert_eq!(word_as_said("Spatiquil", "it is s p a t i q u i l l, okay"), "Spatiquill");
+        // Said aloud and misheard, the model's is the better: nothing near it, nothing changed;
+        // and their word in plain letters does not undo capitals the model knows.
+        assert_eq!(word_as_said("Spatiand", "it's spatial and, not passion"), "Spatiand");
+        assert_eq!(word_as_said("SpatiPal", "you wrote it wrong, it is spatipal"), "SpatiPal");
+        // A short word is not bent to another: "Lena" is not "Lens".
+        assert_eq!(word_as_said("Lena", "the lens is called Lena"), "Lena");
+        assert_eq!(word_as_said("Kaliber", "Add Kaliber to your words. I use a calibre gauge."), "Kaliber");
     }
 
     #[test]

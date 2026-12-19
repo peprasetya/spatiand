@@ -186,6 +186,27 @@ fn answer(page: &Mutex<Page>, wide: bool, message: &Value, stream: &mut UnixStre
             event(stream, "Network.loadingFailed", json!({"requestId": "8", "type": "Image", "errorText": "net::ERR_NAME_NOT_RESOLVED", "canceled": false}));
             ok(json!({}))
         }
+        // An element's box: each node has its own place, ten wide, at ten times its number.
+        "DOM.scrollIntoViewIfNeeded" => ok(json!({})),
+        "DOM.getBoxModel" => match node_of(&params).filter(|n| *n > 0 && *n < 30) {
+            Some(node) => {
+                let (x, y) = ((node * 10) as f64, (node * 10) as f64);
+                ok(json!({"model": {"content": [x - 5.0, y - 5.0, x + 5.0, y - 5.0, x + 5.0, y + 5.0, x - 5.0, y + 5.0], "width": 10, "height": 10}}))
+            }
+            None => refused("Could not compute box model."),
+        },
+        // A press of the pointer, where it falls: on the button it sends the form, on the link
+        // the page goes to its address.
+        "Input.dispatchMouseEvent" => {
+            if params.get("type").and_then(Value::as_str) == Some("mousePressed") {
+                match (params.get("x").and_then(Value::as_f64).unwrap_or(0.0) / 10.0).round() as u64 {
+                    15 => page.submitted += 1,
+                    20 => page.url = "https://example.test/terms".into(),
+                    _ => {}
+                }
+            }
+            ok(json!({}))
+        }
         "Runtime.evaluate" => {
             let expression = params.get("expression").and_then(Value::as_str).unwrap_or_default();
             if expression.contains("throw") {
@@ -207,6 +228,15 @@ fn answer(page: &Mutex<Page>, wide: bool, message: &Value, stream: &mut UnixStre
                     }
                     None => ok(json!({"result": {"type": "string", "value": "not a field"}})),
                 };
+            }
+            // What pressing an element would do, and where its middle is: the button sends the form.
+            if declaration.contains("spatipalWhat") {
+                let what = match node {
+                    Some(15) => json!({"submit": true, "name": "Create account"}),
+                    Some(20) => json!({"submit": false, "name": "Terms of service"}),
+                    _ => json!({"submit": false, "name": ""}),
+                };
+                return ok(json!({"result": {"type": "string", "value": what.to_string()}}));
             }
             if declaration.contains("spatipalSubmit") {
                 page.submitted += 1;

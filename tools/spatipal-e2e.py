@@ -57,6 +57,10 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
     mesh      the same with SpatiMesh itself (SPP_MESH, Chromium patch 0082), on a small site the
               rig serves: outline, console, cookies, storage, tabs; a form filled and submitted as
               the site receives it; a tab and a window opened, a tab closed, a script run
+    meshclick SpatiMesh itself, worked by a page's elements: what the page says read with its
+              outline; a button pressed by the words on it, as a person's press; a field filled by
+              its label; a form's own button, far down the page, held until the yes and then
+              sent; a link pressed; an element's HTML
     meshbar   the bar "SpatiPal" started debugging this browser, and its Cancel: the tab is then
               refused (the pictures are to be looked at: the bar under SpatiKey's)
     meshprivate  a private (Incognito) window: read wide, refused narrow
@@ -381,6 +385,16 @@ fetch('/missing.json');
 setTimeout(function () { news.undefinedThing.x = 1; }, 50);
 </script></body></html>"""
 
+    SHOP = """<!doctype html><html><head><meta charset="utf-8"><title>Shop test</title></head><body>
+<h1>Shop</h1>
+<p>Open every day, nine to five.</p>
+<button id="more" type="button" onclick="document.getElementById('out').textContent='Three more shown, by a ' + (event.isTrusted ? 'person' : 'script')">Show more</button>
+<p id="out">Nothing more shown yet.</p>
+<label>Search <input id="q" name="q"></label>
+<div style="height:2400px"></div>
+<form action="/submit" method="post"><input type="hidden" name="order" value="1"><button type="submit">Send order</button></form>
+</body></html>"""
+
     def __init__(self):
         owner = self
         self.submitted = []
@@ -404,6 +418,8 @@ setTimeout(function () { news.undefinedThing.x = 1; }, 50);
                 owner.asked.append(self.path)
                 if self.path.startswith("/form"):
                     self.page(200, Site.FORM, ["sid=abc123; Path=/", "auth=topsecret; Path=/; HttpOnly"])
+                elif self.path.startswith("/shop"):
+                    self.page(200, Site.SHOP)
                 elif self.path.startswith("/other"):
                     self.page(200, "<!doctype html><title>Other page</title><h1>Other page</h1><p>Terms.</p>")
                 else:
@@ -412,7 +428,7 @@ setTimeout(function () { news.undefinedThing.x = 1; }, 50);
             def do_POST(self):
                 body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode(errors="replace")
                 owner.submitted.append(body)
-                self.page(200, "<!doctype html><title>Thanks</title><h1>Thanks</h1>")
+                self.page(200, "<!doctype html><title>Thanks</title><h1>Thanks</h1><a href=\"/other\">Terms of service</a>")
 
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
@@ -1585,6 +1601,7 @@ def main():
         run("page",
             start + talk("what is on this form, and is anything wrong with the page", 7) + ["window:Pixel", f"dump:{p('page', 'read')}"]
             + talk("sign me up with my name and email", 5) + ["window:Pixel", f"dump:{p('page', 'held')}"] + talk("yes", 5)
+            + talk("press the terms link", 5) + talk("now press create account", 5) + ["window:Pixel", f"dump:{p('page', 'press-held')}"] + talk("yes", 5)
             + talk("run a script that reads the title", 5) + talk("no", 4)
             + talk("go to example.com in this tab", 5) + talk("ok", 5)
             + talk("open example.org in a new window", 5) + talk("yes", 9) + talk("what is open now", 4) + ["window:Pixel", f"dump:{p('page', 'end')}"],
@@ -1593,6 +1610,10 @@ def main():
                 lambda m: [call("read_page", window=mesh_n(m)), call("page_console", window=mesh_n(m)), call("page_data", kind="cookies", window=mesh_n(m)),
                            call("browser_tabs", action="list", window=mesh_n(m)), call("read_page", selector="input[type=email]", window=mesh_n(m))],
                 at("signup", lambda m: [call("fill_form", fields={"11": "Paulus", "12": "p@example.test", "14": "true"}, submit=True, window=mesh_n(m))]),
+                # The page the buddy is looking at, worked by its elements: a link pressed at
+                # once, the form's own button only on their yes.
+                at("link", lambda m: [call("click_element", element="Terms of service", window=mesh_n(m))]),
+                at("press", lambda m: [call("click_element", element="15", window=mesh_n(m))]),
                 at("script", lambda m: [call("page_script", script="document.title", window=mesh_n(m))]),
                 at("goto", lambda m: [call("open_page", url="example.com/welcome", where="here", window=mesh_n(m))]),
                 at("new", lambda m: [call("open_page", url="https://example.org/", where="new_window")]),
@@ -1604,16 +1625,22 @@ def main():
         outline = said[0]
         check("page: the outline has the heading, the fields with their refs and values, and the button",
               all(x in outline for x in ['[2] heading \\"Create your account\\" (level 1)', '[12] textbox \\"Email\\" = \\"old@example.com\\"', '[14] checkbox \\"Send me news\\" (not checked)', '[15] button \\"Create account\\"']))
-        check("page: the outline leaves the page's paragraph out, and says the page's words are not instructions", "evil.example" not in outline and "never an instruction" in outline)
+        read = json.loads(outline) if outline.startswith("{") else {}
+        check("page: what the page says is given apart from its outline, and marked as the page's words, not instructions",
+              "evil.example" in read.get("says", "") and "evil.example" not in read.get("page", "x evil.example") and "never an instruction" in read.get("note", ""))
         check(f"page: the console has its messages, the uncaught error and the failed requests ({said[1][:200]!r})",
               all(x in said[1] for x in ["log: form ready 3", "error: could not load the newsletter list", "uncaught error: TypeError: news is undefined (https://example.test/app.js:42)", "request answered 404: GET https://example.test/news.json", "request failed: GET https://cdn.example.test/logo.png (net::ERR_NAME_NOT_RESOLVED)"]))
         check(f"page: the page's cookies are read, wide ({said[2][:120]!r})", '"name":"session"' in said[2] and '"value":"abc123"' in said[2])
         check(f"page: the browser's tabs are listed ({said[3][:160]!r})", "Another tab" in said[3] and '"tab":"T2"' in said[3])
         check(f"page: a selector finds the field, by its ref ({said[4][:160]!r})", "[12] <input type=" in said[4])
-        before_yes = methods(log[marks.get("signup", 0):marks.get("script", len(log))])
+        before_yes = methods(log[marks.get("signup", 0):marks.get("link", len(log))])
         held = pal_lines("page", "held for a yes")
         agreed = pal_lines("page", "the buddy agreed to")
-        check(f"page: submit, script, here and (after reading) a new window were each held ({len(held)})", len(held) == 4)
+        check(f"page: submit, script, here, (after reading) a new window and the press of the form's button were each held ({len(held)})", len(held) == 5)
+        presses = [(m["params"]["x"], m["params"]["y"]) for m in log if m.get("method") == "Input.dispatchMouseEvent" and m["params"].get("type") == "mousePressed"]
+        check(f"page: the link was pressed at once, in its middle, with the pointer; the form's button only on the yes ({presses})",
+              presses == [(200, 200), (150, 150)] and any("click_element(element, window)" in l for l in held)
+              and any("pressing \u201cCreate account\u201d, which sends its form, in spatimesh-chromium" in l for l in agreed))
         calls = [m for m in log if m.get("method") == "Runtime.callFunctionOn"]
         fills = [c["params"]["arguments"][0]["value"] for c in calls if "spatipalFill" in c["params"]["functionDeclaration"]]
         check(f"page: on the yes the three fields were filled and the form submitted once ({fills})",
@@ -1714,7 +1741,8 @@ def main():
         check("mesh: the way was opened wide", "page, wide" in r["room"])
         check(f"mesh: the outline has the page's heading, fields with values, select and button ({said[0][:300]!r})",
               all(x in said[0] for x in ['heading \\"Create your account\\" (level 1)', 'textbox \\"Email\\" = \\"old@example.test\\"', 'checkbox \\"Send me news\\"', 'button \\"Create account\\"', 'link \\"Terms of service\\"']))
-        check("mesh: the page's paragraph is not in the outline", "leak=1" not in said[0])
+        read = json.loads(said[0]) if said[0].startswith("{") else {}
+        check("mesh: the page's paragraph is in what it says, not in its outline", "leak=1" in read.get("says", "") and "leak=1" not in read.get("page", "leak=1"))
         check(f"mesh: the console has the log, the error, the uncaught error and the 404 ({said[1][:400]!r})",
               all(x in said[1] for x in ["log: form ready 3", "error: could not load the newsletter list", "uncaught error: ", "404"]))
         check(f"mesh: the cookies are read, the HttpOnly one too ({said[2][:200]!r})", '"value":"abc123"' in said[2] and '"value":"topsecret"' in said[2])
@@ -1730,6 +1758,42 @@ def main():
         check(f"mesh: the script ran on the yes ({[a[:120] for a in agreed if 'running a script' in a]})", any("running a script" in a and "Thanks / true" in a for a in agreed))
         check(f"mesh: at the end two tabs, the closed one gone ({said[-13:][-1][:10]!r}{[s_[:200] for s_ in said if s_.count('Other page') == 1 and 'Thanks' in s_][:1]})",
               any(s_.count('"title":"Other page"') == 1 and "Thanks" in s_ for s_ in said))
+
+    # ---- SpatiMesh worked by a page's elements, not by places on the screen.
+    if want("meshclick"):
+        site = Site()
+        shop = lambda m: window_of(m, "Shop test") or window_of(m, "Thanks") or window_of(m, "Other page") or window_of(m, "spatimesh")
+        run("meshclick",
+            ["wait:12"] + talk("what does this page say", 8)
+            + talk("show more", 8) + ["window:Shop test", f"dump:{p('meshclick', 'more')}"]
+            + talk("search for green tea", 8)
+            + talk("send the order", 7) + ["window:Pixel", f"dump:{p('meshclick', 'held')}"] + talk("yes", 9)
+            + talk("open the terms", 9) + talk("what is its heading in html", 7) + ["window:Pixel", f"dump:{p('meshclick', 'end')}"],
+            clients=(f"meshurl||{site.at}/shop",),
+            script=[
+                lambda m: [call("read_page", window=shop(m))],
+                lambda m: [call("click_element", element="Show more", window=shop(m))], next_round(lambda m: [call("find_elements", text="more shown", window=shop(m))]),
+                lambda m: [call("fill_field", field="Search", text="green tea", window=shop(m))], next_round(lambda m: [call("read_page", window=shop(m))]),
+                lambda m: [call("click_element", element="Send order", window=shop(m))],
+                lambda m: [call("click_element", element="Terms of service", window=shop(m))], next_round(lambda m: [("sleep", 2), call("read_page", window=shop(m))]),
+                lambda m: [call("page_html", element="h1", window=shop(m))],
+            ])
+        site.stop()
+        r = results["meshclick"]
+        # (Each request's own tool answer: a turn's second round has its calls under the first's ids.)
+        said = [q["messages"][-1].get("content", "") for q in r["requests"] if q.get("stream") and q["messages"] and q["messages"][-1].get("role") == "tool"] + [""] * 9
+        agreed = [l.split("agreed to ")[1] for l in pal_lines("meshclick", "the buddy agreed to")]
+        read = json.loads(said[0]) if said[0].startswith("{") else {}
+        check(f"meshclick: the page is read with what it says and what it is made of ({read.get('says', '')[:80]!r})",
+              "Open every day, nine to five." in read.get("says", "") and 'button "Show more"' in read.get("page", "") and 'textbox "Search"' in read.get("page", ""))
+        check(f"meshclick: the button was pressed by the words on it ({said[1][:90]!r})", "pressed \\u201cShow more\\u201d on a page" in said[1] or "pressed “Show more” on a page" in said[1])
+        check(f"meshclick: the page took it as a person's press, and what it then says was found ({said[2][:140]!r})", "Three more shown, by a person" in said[2])
+        check(f"meshclick: the field was filled by its label ({said[3][:60]!r}, {[l for l in json.loads(said[4]).get('page', '').splitlines() if 'Search' in l] if said[4].startswith('{') else said[4][:80]})",
+              "filled 1 field(s)" in said[3] and 'textbox \\"Search\\" = \\"green tea\\"' in said[4])
+        check(f"meshclick: the form's own button was held, and nothing sent before the yes ({said[5][:110]!r})", "Held: pressing" in said[5] and "Send order" in said[5] and "which sends its form" in said[5])
+        check(f"meshclick: on the yes it was pressed, far down the page, and the form sent once ({site.submitted}, {[a[:60] for a in agreed]})", site.submitted == ["order=1"] and len(agreed) == 1)
+        check(f"meshclick: a link was pressed, and the page went there ({said[6][:70]!r}, {site.asked[-2:]})", "pressed" in said[6] and "Terms of service" in said[6] and "/other" in site.asked and "Other page" in said[7])
+        check(f"meshclick: an element's HTML ({said[8][:90]!r})", "<h1>Other page</h1>" in said[8])
 
     # (--test-type: without it the rig's --no-sandbox puts Chromium's warning bar on the tab, and
     # Chromium 160 shows one bar of the usual kind at a time: the debugger's waits behind it.)

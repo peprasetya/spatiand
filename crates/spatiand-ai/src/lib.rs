@@ -168,9 +168,13 @@ impl Default for AiSettings {
 impl Default for Models {
     fn default() -> Self {
         Models {
-            everyday: "neohorse-1:4b".into(),
-            larger: "Qwen3.8:27b-q3".into(),
+            // One model for both, at two efforts. The owner, 2026-12-19: "focus on qwen4, as it
+            // will become my daily driver even for small task ... qwen4:magnitude for fast use
+            // no think. For harder, use think." (The clean-up's he did not name: as it was.)
+            everyday: "qwen4:magnitude".into(),
+            larger: "qwen4:magnitude".into(),
             cleanup: "neohorse-1:4b".into(),
+            // ("": the everyday one does not think; the larger thinks as its model does.)
             everyday_effort: String::new(),
             larger_effort: String::new(),
             cleanup_effort: String::new(),

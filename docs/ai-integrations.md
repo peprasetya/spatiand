@@ -22,14 +22,46 @@ and act.
 | Avatar | **VRM** (VRoid and the like: humanoid, expressions, spring bones) and **plain glTF/GLB** (robots, anything). Moods, animations, outfits, a voice of its own. Light: a small skinned mesh, nothing like a game character. In the corner **opposite the pinned windows** -- since 2026-11-20 beside SpatiPal's window while that is on show and the place beside it in sight, and wherever the buddy drags it ([spatipal-pals.md](spatipal-pals.md)); it can be hidden and stay active. |
 | Hearing | Three states: **listening** (continuous), **not listening**, **muted** (answers in text only). In continuous listening, speech counts when it **starts with the character's name**, or comes **within a few seconds of its answer** (a follow-up). |
 | The window's buttons and field (2026-12-19) | **The speaker** stops only its spoken answers: it still listens. Muted, an answer is over the moment it is written, so talk in the room fell into the follow-up's 8 s, was answered at once and opened 8 s more, with no name said; now, muted, **one** follow-up is taken without the name and the next needs the name (or something typed) again (`ears::Conversation::followed_up`). **The microphone** is a switch kept in the settings (`hear_all` in `assistant.json`), lit while on: off, its name is needed (and follow-ups as above); on, everything said is heard as said to it, and the status says "listening to everything said". It replaces the press that heard the one next thing said. **The field** (`spatiand_app::ui::Area`, a widget for any app) takes paragraphs and a text of any length: one slim line while empty, a line more for each line up to eight, then turning inside itself with a slim mark of where it is; Enter sends, Shift-Enter is a new line, what is pasted keeps its line breaks; Up, Down, Page Up and Page Down go by lines, Home and End to a line's ends (with Control, the text's), a double press chooses a word and a triple one a paragraph. Tested: `ears.rs` (muted follow-ups, the microphone on and off), `ui/area.rs`, and `tools/spatipal-e2e.py` in the test room: case `prompt` (14 pastes of two paragraphs asked whole, typing after three pages up, both buttons kept) and case `point` (a word chosen by a double press, a line by a drag, the caret put by a press). Not tried: a muted follow-up or the microphone switch with a real voice in a room. |
-| Models | Each role is a **setting**, picked from hemera's list: the assistant's model, dictation clean-up's, and a **larger one for heavy work**. Default small model: **`neohorse-1:4b`** (below). Since 2026-11-19 they are the room's, on the **AI card** of its settings, with hemera's address and dictation's languages and words: more than one app uses them (below, "The AI settings"). Since 2026-12-15 each of the three that write text has a **thinking effort** beside it, from what hemera says its model takes (below, "Thinking effort per role"). |
+| Models | Each role is a **setting**, picked from hemera's list: the assistant's model, dictation clean-up's, and a **larger one for heavy work**. Since 2026-12-19 one model for both, **`qwen4:magnitude`** ("One model", below). The small model before: **`neohorse-1:4b`** (below). Since 2026-11-19 they are the room's, on the **AI card** of its settings, with hemera's address and dictation's languages and words: more than one app uses them (below, "The AI settings"). Since 2026-12-15 each of the three that write text has a **thinking effort** beside it, from what hemera says its model takes (below, "Thinking effort per role"). |
 | Handing over | **The small model decides, quickly and by itself, to hand a request to the larger one** (changed 2026-10-28 from "offered"). While the larger one thinks, the avatar shows it is thinking; a setting has **the thinking read aloud** as it comes. |
 | Working windows | The assistant does what the buddy does with a window: **reads it** (its description, or a picture for the model to look at), **scrolls, clicks and right-clicks at a point, drags, types, presses keys**. Through the room's own pointer and keyboard, so the same for Spatiand's apps, a Mac's windows and a host's. |
 | Chats and reminders | **Shared across devices**: kept in the folder Spatiand already syncs between linked machines (`~/.config/spatiand/apps`). A setting decides whether a conversation continues the last chat or starts a new one. |
 | The mind on a host (2026-12-19) | **A host keeps SpatiPal's session**, and a device with glasses is its window, ears, voice and hands. See "The mind on a host" below. |
 | Order | Dictation first, then the assistant: voice and chat, then its actions, then the avatar. |
 
-## The small model: `neohorse-1:4b`
+## One model: `qwen4:magnitude` (2026-12-19)
+
+The owner, 2026-12-19: "focus on qwen4, as it will become my daily driver even for small task,
+differ no think. I think stop trying neohorse or ornith. Focus with qwen4:magnitude for fast use
+no think. For harder, use think."
+
+- **The defaults** (`spatiand_ai::Models`) are `qwen4:magnitude` for the everyday role and the
+  larger one: the everyday turn does not think, a turn handed over thinks at the model's own
+  effort (`larger_effort` chooses another). One model at two efforts was already taken
+  (2026-12-15). The clean-up model he did not name, and it is as it was.
+- **SpatiPal's tests against hemera** (`cargo test -p spatipal-core -- --ignored`) ask
+  `qwen4:magnitude` without thinking (`SPATIPAL_MODEL` names another). Nothing is tuned for
+  `neohorse-1:4b` or `ornith-1.5:9b` any more; what follows about them is how it was.
+- **What qwen4 without thinking does differently, and what was changed for it**:
+  - It writes a name it was just given a letter off about half the time ("Spatiad",
+    "SpatiPad", "SpatiaQuill" for S-P-A-T-I-Q-U-I-L-L). A name to learn is held against what
+    the buddy said (`tools::word_as_said`): their letters where they spelled it, their word
+    where the model's is a letter or two off it or lacks the capitals they wrote inside it.
+    Said aloud and misheard, nothing of theirs is near it and the model's stands.
+  - The example in `learn_word` and the system's words, "it's Spatiand, not Passion", made
+    the word *passion* a cue: "My passion is music, not painting" learnt a word three times of
+    three. The example is now "it's Kaliber, not caliber", and four lines of ordinary talk are
+    tried three times each.
+  - Asked to press something on a page it looks at the window first, as at any window. The
+    look's answer on a SpatiMesh window says a page is pressed and filled by its elements, and
+    its next round is `find_elements`, `read_page` or `click_element`.
+  - A note is read before it is changed (`memory_read`, then `memory_edit`); clothes and a
+    twirl go in one `appearance` call; "Explain how a VPN works" it answers itself, well.
+    The tests follow these.
+  - Four runs of the eleven tests after this: all pass in three, and in one the dress was put
+    on without the twirl.
+
+## The small model before: `neohorse-1:4b`
 
 The owner's choice: **huihui-ai/Huihui-NeoHorse-1-4B-abliterated-GGUF**, `Q4_K` (2.78 GB) with
 `mmproj-model-f16.gguf` (0.67 GB), a fine-tune of Qwen3.5-4B whose MTP head and vision tower
@@ -1298,6 +1330,66 @@ nothing", and only the tools that change its memory. What it keeps then is shown
 as any note is. The system's line now begins with being told, and adds "or asked to remember
 something": with that, "Remember that ..." is kept at once 28 times in 30, and the rest by the
 second request. English only, as the rest of SpatiPal's words are.
+
+### A page worked by its elements (2026-12-19)
+
+The owner's build order, stage 8: "read_page (text + structure), find_elements, click_element,
+fill_field, page_html over the room's app protocol; these replace screen clicks on web pages."
+It is built on the way that was there ("The assistant and a page": the room's `page`, Chromium
+patch 0082), with **no change to SpatiMesh or the protocol**: what a press needs --
+`DOM.scrollIntoViewIfNeeded`, `DOM.getBoxModel`, `Input.dispatchMouseEvent` -- was already
+answered, with the narrow access too.
+
+- **`read_page`** now gives what the page says beside what it is made of: `says`, its texts in
+  the page's order (2,500 characters), and `page`, the outline with a ref for each heading, link,
+  button and field. Both from the accessibility tree, in one question to the page. Until now the
+  page's paragraphs were left out; they are the page's words and marked so, and a turn that has
+  read them is held to the buddy's own window as before (`Guard`).
+- **`find_elements {text, selector}`**: the lines of the outline that hold the words, of any
+  role, or what a CSS selector finds -- each with its ref. A link is found once, not again as the
+  text inside it.
+- **`click_element {element}`**: a link, button, tab or checkbox pressed. `element` is a ref, the
+  words on it (a control with exactly those words, then anything with them, then a control whose
+  words hold them), or a selector. It is brought into view and pressed in its middle with the
+  pointer's own events, which the page takes as a person's (`event.isTrusted`): a script's
+  `click()` is not one, and is used only where no pointer event could be sent. **Held for the yes**
+  where it is a form's own button ("pressing "Send order", which sends its form, in ..."), where
+  what it does could not be asked (no script is answered while a field holds a secret, narrow),
+  and, as typing is, in a window other than the one the buddy named once the turn has read a
+  window's words.
+- **`fill_field {field, text}`**: one field, by its ref or its label; `fill_form` with one. Never
+  a password.
+- **`page_html {element}`**: the page's HTML or one element's, 6,000 characters.
+- **Which model has which**: the small one `read_page`, `find_elements`, `click_element`,
+  `fill_field`, `open_page`, `browser_tabs` -- six, as before. `page_html`, `page_console`,
+  `fill_form`, `page_data` and the two that are written (`page_script`, `page_command`) are the
+  larger model's, which the small one hands over to. (The console, the cookies and several fields
+  at once were the small model's until now: moved, so that it is given no more tools than it had.)
+- **`read_window` on a page's window** gives what `read_page` gives: the small model asks for
+  a page as it asks for any window, and so it has the refs. Where the page does not answer (a
+  page of the browser's own, a locked profile), the window is read as any is.
+- **In place of screen clicks**, by a rule in the code and not by words: a left click at a
+  place on a SpatiMesh window is not done, and answered with how to press by element. The same
+  place asked for again is clicked -- the browser's own bar, a drawing or a game have no element.
+  The small model, asked to press a button of a page, clicks the middle of the window first,
+  three times of three; told this, its next round is `click_element` with the words on it.
+  Saying it up front was tried and taken out: a sentence in the system's words ("by its elements
+  and not by places on the screen") and five words on `click` each made the model worse at
+  unrelated things -- a task set, a move made, the next thing done with its tools: 18 of 36 with
+  the sentence, 23 of 27 with the words on `click`, 60 of 63 with neither (interleaved runs; the
+  tests carry the clock's minute, and a batch run within one minute agrees with itself).
+- **Tested**: with SpatiMesh itself, the rig's case `meshclick` on a page the rig serves -- read
+  with its text; a button pressed by its words, the page reporting a person's press; a field
+  filled by its label; the form's button, 2,400 pixels down the page, held, then pressed on the
+  yes and the form received once; a link followed; an element's HTML. With the stand-in page
+  (`page`): a link pressed at once in its middle, the form's button only on the yes. Unit tests
+  for each tool and the click rule. Against hemera (`works_by_its_elements`): read, press, fill
+  and follow a link by element, with and without the page read first, and a window that is no
+  page still typed into.
+- **Not built, not tried**: a frame inside a page (its elements have other coordinates); an
+  element covered by another is pressed where it is, as a person would press the cover; double
+  and right clicks by element; a file chooser or a new window opened by a press; the Mac and the
+  phone, where only the unit tests ran.
 
 ## Dictation with no room
 
