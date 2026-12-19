@@ -63,6 +63,7 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
     meshnarrow   narrow in SpatiMesh: a typed password and a card's number never given, no script
               while they are there; chrome:// and an extension's page refused; the way ended by
               the buddy's going there
+    nohost    no host on: asked, SpatiPal says so; no model asked, nothing kept, no listening
     host      the mind on a host: real spatiand-host processes (ports 47710 and 47720, their
               own homes), devices with their own certificates and folders. Asked on one device,
               answered and kept by the host; a second device shown the conversation and going
@@ -436,8 +437,90 @@ def main():
         """Written into SpatiPal's field and sent, as the buddy would."""
         return ["window:Pixel", "click:0.3,0.95", f"type:{text}", ENTER, f"wait:{wait}"]
 
+    host_bin = os.path.join(target, "spatiand-host")
+    hosts = {}
+
+    def host_env(name):
+        home = os.path.join(work, "host-" + name, "home")
+        os.makedirs(home, exist_ok=True)
+        runtime = tempfile.mkdtemp(prefix="sph-", dir="/tmp")
+        os.chmod(runtime, 0o700)
+        env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY", "SPATIAND_ASSIST_KEY")}
+        env.update({"HOME": home, "XDG_CONFIG_HOME": os.path.join(home, ".config"), "XDG_RUNTIME_DIR": runtime,
+                    "XDG_CACHE_HOME": os.path.join(home, ".cache"), "XDG_DATA_HOME": os.path.join(home, ".local", "share"),
+                    "SPATIAND_APPS_CONFIG": os.path.join(home, "cfg"), "RUST_LOG": "info"})
+        return env
+
+    def fingerprint(env):
+        return subprocess.run([host_bin, "--fingerprint"], env=env, capture_output=True, text=True).stdout.strip().split()[-1]
+
+    def make_host(name, port, config=None):
+        """A host with its own home and certificate; its shared folder its own, or `config`'s."""
+        env = host_env(name)
+        if config:
+            env["SPATIAND_APPS_CONFIG"] = config
+        hosts[name] = {"env": env, "port": port, "fp": fingerprint(env), "log": os.path.join(out, f"host-{name}.log"), "shared": os.path.join(env["SPATIAND_APPS_CONFIG"], "apps")}
+        open(hosts[name]["log"], "w").close()
+        return hosts[name]
+
+    def holds(name):
+        """Whether a host holds the session, by the last it said of it: it does from its start."""
+        said = [l for l in host_log(name).splitlines() if "holds the session" in l]
+        return not said or "this host holds the session" in said[-1]
+
+    def start_host(name):
+        h = hosts[name]
+        h["process"] = subprocess.Popen([host_bin, "--port", str(h["port"])], env=h["env"], stdout=open(h["log"], "a"), stderr=subprocess.STDOUT)
+
+    def stop_host(name):
+        h = hosts[name]
+        if h.get("process"):
+            h["process"].terminate()
+            try:
+                h["process"].wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                h["process"].kill()
+            h["process"] = None
+            shutil.rmtree(h["env"]["XDG_RUNTIME_DIR"], ignore_errors=True)
+
+    def device(name, to):
+        """A device's home, made before its room runs: its own certificate, trusted by the
+        hosts in `to`, and those hosts on its list as ones nobody has asked for."""
+        home = os.path.join(work, name, "home")
+        own = os.path.join(home, ".config", "spatiand")
+        os.makedirs(own, exist_ok=True)
+        maker = host_env("maker-" + name)
+        fp = fingerprint(maker)
+        made = os.path.join(maker["XDG_CONFIG_HOME"], "spatiand-host")
+        for file in ("identity.cert", "identity.key"):
+            shutil.copy(os.path.join(made, file), os.path.join(own, file))
+        with open(os.path.join(own, "prefs.toml"), "w") as f:
+            for h in to:
+                subprocess.run([host_bin, "--trust", fp], env=hosts[h]["env"], capture_output=True)
+                f.write(f'[[remote]]\nhost = "127.0.0.1:{hosts[h]["port"]}"\nfingerprint = "{hosts[h]["fp"]}"\non_demand = true\n\n')
+        return fp
+
+    def host_chats(name):
+        folder = os.path.join(hosts[name]["shared"], "assistant", "chats")
+        found = []
+        for file in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+            try:
+                found.append([m.get("text", "") for m in json.load(open(os.path.join(folder, file))).get("said", [])])
+            except (OSError, ValueError):
+                pass
+        return found
+
+    def host_log(name):
+        return open(hosts[name]["log"], errors="replace").read()
+
+    ports = iter(range(48100, 48900, 2))
+
     def run(name, steps, script=(), clients=("quill",), settings=None, pal=None, during=None, environment=None, runtime=None, background=False, binary=None, pal_env=None, ai=None):
-        """One run of the room with SpatiPal as its assistant, and `clients` beside it."""
+        """One run of the room with SpatiPal as its assistant, and `clients` beside it.
+
+        SpatiPal's mind is a host's and nowhere else, so every run has a host of its own (a
+        real spatiand-host, on a port of its own, keeping this run's folder) unless the case
+        has made its hosts itself and says so with SPATIAND_SIDE in `environment`."""
         home = os.path.join(work, name, "home")
         os.makedirs(home, exist_ok=True)
         config = os.path.join(home, "cfg")
@@ -454,6 +537,13 @@ def main():
         json.dump(chosen, open(os.path.join(shared, "assistant.json"), "w"))
         if pal:
             pal(shared)
+        own_host = None
+        if not (environment or {}).get("SPATIAND_SIDE"):
+            own_host = "of-" + name
+            make_host(own_host, next(ports), config=config)
+            device(name, [own_host])
+            start_host(own_host)
+            environment = dict(environment or {}, SPATIAND_SIDE="1")
         own_runtime = runtime is None
         runtime = runtime or tempfile.mkdtemp(prefix="spp-", dir="/tmp")
         os.chmod(runtime, 0o700)
@@ -540,6 +630,8 @@ def main():
             except subprocess.TimeoutExpired:
                 room.kill()
                 room.wait()
+        if own_host:
+            stop_host(own_host)
         hemera.stop()
         # What the room started and is still there: the room's going ends its clients, which go
         # by themselves; anything left is ended here, by its home.
@@ -552,7 +644,8 @@ def main():
                 pass
         results[name] = {
             "room": open(log, errors="replace").read(),
-            "pal": open(pal_log, errors="replace").read(),
+            # The window's lines, and its mind's: what the host that kept this run's session said.
+            "pal": open(pal_log, errors="replace").read() + (host_log(own_host) if own_host else ""),
             "requests": requests_of(os.path.join(out, f"requests-{name}.jsonl")),
             "home": home,
             "shared": shared,
@@ -949,79 +1042,17 @@ def main():
         check(f"remind: 'ok thanks' answered as a request ({turns('remind')})", "ok thanks" in turns("remind"))
 
     # ---- the mind on a host: spatiand-host keeps the session, and devices attach to it.
+    # ---- no host: SpatiPal has no mind of its own. Asked, it says so; nothing is asked of a
+    # model, nothing kept, and it does not listen.
+    if want("nohost"):
+        run("nohost", start + talk("what is the capital of France?", 5) + ["window:Pixel", f"dump:{p('nohost', 'said')}"],
+            script=[lambda m: [("text", "Paris.")]], environment={"SPATIAND_SIDE": "1"}, settings={"listening": True})
+        r = results["nohost"]
+        check(f"nohost: with no host it says so ({[l[-70:] for l in pal_lines('nohost', 'None of your hosts is on')][:1]})", len(pal_lines("nohost", "None of your hosts is on")) == 1)
+        check(f"nohost: no model was asked ({len(r['requests'])} requests), nothing was kept ({r['said']})", not r["requests"] and not r["said"])
+        check("nohost: it does not listen", not pal_lines("nohost", "listening for"))
+
     if want("host"):
-        host_bin = os.path.join(target, "spatiand-host")
-        hosts = {}
-
-        def host_env(name):
-            home = os.path.join(work, "host-" + name, "home")
-            os.makedirs(home, exist_ok=True)
-            runtime = tempfile.mkdtemp(prefix="sph-", dir="/tmp")
-            os.chmod(runtime, 0o700)
-            env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY", "SPATIAND_ASSIST_KEY")}
-            env.update({"HOME": home, "XDG_CONFIG_HOME": os.path.join(home, ".config"), "XDG_RUNTIME_DIR": runtime,
-                        "XDG_CACHE_HOME": os.path.join(home, ".cache"), "XDG_DATA_HOME": os.path.join(home, ".local", "share"),
-                        "SPATIAND_APPS_CONFIG": os.path.join(home, "cfg"), "RUST_LOG": "info"})
-            return env
-
-        def fingerprint(env):
-            return subprocess.run([host_bin, "--fingerprint"], env=env, capture_output=True, text=True).stdout.strip().split()[-1]
-
-        def make_host(name, port):
-            env = host_env(name)
-            hosts[name] = {"env": env, "port": port, "fp": fingerprint(env), "log": os.path.join(out, f"host-{name}.log"), "shared": os.path.join(env["SPATIAND_APPS_CONFIG"], "apps")}
-            open(hosts[name]["log"], "w").close()
-            return hosts[name]
-
-        def holds(name):
-            """Whether a host holds the session, by the last it said of it: it does from its start."""
-            said = [l for l in host_log(name).splitlines() if "holds the session" in l]
-            return not said or "this host holds the session" in said[-1]
-
-        def start_host(name):
-            h = hosts[name]
-            h["process"] = subprocess.Popen([host_bin, "--port", str(h["port"])], env=h["env"], stdout=open(h["log"], "a"), stderr=subprocess.STDOUT)
-
-        def stop_host(name):
-            h = hosts[name]
-            if h.get("process"):
-                h["process"].terminate()
-                try:
-                    h["process"].wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    h["process"].kill()
-                h["process"] = None
-
-        def device(name, to):
-            """A device's home, made before its room runs: its own certificate, trusted by the
-            hosts in `to`, and those hosts on its list as ones nobody has asked for."""
-            home = os.path.join(work, name, "home")
-            own = os.path.join(home, ".config", "spatiand")
-            os.makedirs(own, exist_ok=True)
-            maker = host_env("maker-" + name)
-            fp = fingerprint(maker)
-            made = os.path.join(maker["XDG_CONFIG_HOME"], "spatiand-host")
-            for file in ("identity.cert", "identity.key"):
-                shutil.copy(os.path.join(made, file), os.path.join(own, file))
-            with open(os.path.join(own, "prefs.toml"), "w") as f:
-                for h in to:
-                    subprocess.run([host_bin, "--trust", fp], env=hosts[h]["env"], capture_output=True)
-                    f.write(f'[[remote]]\nhost = "127.0.0.1:{hosts[h]["port"]}"\nfingerprint = "{hosts[h]["fp"]}"\non_demand = true\n\n')
-            return fp
-
-        def host_chats(name):
-            folder = os.path.join(hosts[name]["shared"], "assistant", "chats")
-            found = []
-            for file in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
-                try:
-                    found.append([m.get("text", "") for m in json.load(open(os.path.join(folder, file))).get("said", [])])
-                except (OSError, ValueError):
-                    pass
-            return found
-
-        def host_log(name):
-            return open(hosts[name]["log"], errors="replace").read()
-
         side = {"SPATIAND_SIDE": "1"}
         kept = {"continue_hours": 4}
         make_host("alder", 47710)
@@ -1058,6 +1089,18 @@ def main():
             while time.time() - began < 20 and not slowly():
                 time.sleep(0.5)
             check(f"host: with its device off the host finished the answer and kept it ({[c[-2:] for c in host_chats('alder')]})", slowly())
+
+            # Its hands: the host's mind works a window of the device's room, and what it holds
+            # for a yes is agreed to from the device.
+            device("host-hands", ["alder"])
+            time.sleep(2)
+            before = host_log("alder")
+            run("host-hands", start + ["wait:5"] + talk("type touch ran1 and run it", 6) + ["window:Pixel", f"dump:{p('host-hands', 'held')}"] + talk("press enter", 5) + ["window:SpatiQuill", "describe"],
+                script=[lambda m: [call("type_text", window=quill_n(m), text="touch ran1\n")]], environment=side, settings={"continue_hours": 0})
+            since = host_log("alder")[len(before):]
+            check(f"host: the host's mind held the typing for a yes, and the device's yes agreed to it ({since.count('held for a yes')}, {since.count('the buddy agreed to')})",
+                  since.count("held for a yes") == 1 and since.count("the buddy agreed to") == 1 and not pal_lines("host-hands", "held for a yes"))
+            check("host: what the host's mind typed ran in the device's room", os.path.exists(os.path.join(results["host-hands"]["home"], "ran1")))
 
             # Two hosts. They learn of each other from the owner's list, which the device's links
             # carry between them; one holds the session; a reminder is said once; the holder
@@ -1440,7 +1483,8 @@ def main():
         site.stop()
         said = tool_answers("meshbar") + ["", ""]
         check("meshbar: read while the bar is up", "Create your account" in said[0])
-        check(f"meshbar: after Cancel the tab is not worked again ({said[1][:160]!r})", said[1].startswith("That did not work: the buddy stopped"))
+        check(f"meshbar: after Cancel the tab is not worked again ({said[1][:160]!r})", # SpatiMesh's words: a build from before the 160 one still says "the wearer".
+              said[1].startswith(("That did not work: the buddy stopped", "That did not work: the wearer stopped")))
 
     def go_to(title, address):
         """The buddy's own going somewhere, in the address bar of the window so titled."""

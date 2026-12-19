@@ -632,7 +632,7 @@ mod tests {
         let card = model(&shell).unwrap();
         assert_eq!(card.title, format!("{BACK_MARK}AI"));
         let headings: Vec<&str> = card.rows.iter().filter(|r| r.heading).map(|r| r.label.as_str()).collect();
-        assert_eq!(headings, ["MODELS", "DICTATION", "TEXT IN PICTURES"]);
+        assert_eq!(headings, ["MODELS", "SPATIPAL", "DICTATION", "TEXT IN PICTURES"]);
         assert_eq!(card.rows[0].trailing.as_deref(), Some("http://deepmagpie:12434"));
         assert!(card.rows.iter().any(|r| r.label == "Everyday model" && r.trailing.as_deref() == Some("neohorse-1:4b")));
         assert!(!card.rows[card.cursor].heading);

@@ -38,6 +38,10 @@ pub struct AiView {
     pub read_by_itself: bool,
     pub first_language: String,
     pub second_language: String,
+    /// The host chosen to keep SpatiPal's mind, by its fingerprint: "" any that is on.
+    pub pal_host: String,
+    /// The hosts on the buddy's list, to choose from: fingerprint and name.
+    pub hosts: Vec<(String, String)>,
 }
 
 /// A name dictation has learnt by itself, as the card shows it: the shell knows nothing of the
@@ -197,6 +201,8 @@ pub enum AiAction {
     /// A learnt name forgotten, on every machine: not gathered again, only taught again.
     ForgetLearnt(String),
     ReadByItself(bool),
+    /// The host that keeps SpatiPal's mind, by its fingerprint: "" any that is on.
+    PalHost(String),
     /// The first and the second language of text in pictures: choosing for one the language the
     /// other had swaps them, so that the two are never the same.
     TextLanguages(String, String),
@@ -290,6 +296,7 @@ enum Item {
     Learnt,
     ReadByItself,
     Language(Language),
+    PalHost,
 }
 
 /// The list, in its order: the server first, as everything is on it; then what is chosen there.
@@ -303,6 +310,8 @@ const LIST: &[Item] = &[
     Item::Model(Model::Cleanup),
     Item::Effort(Model::Cleanup),
     Item::Model(Model::Reading),
+    Item::Heading("SpatiPal"),
+    Item::PalHost,
     Item::Heading("Dictation"),
     Item::Languages,
     Item::Words,
@@ -560,6 +569,17 @@ impl Ai {
         }
     }
 
+    /// The host chosen, as the list says it.
+    fn pal_host_name(&self) -> String {
+        if self.view.pal_host.is_empty() {
+            return if self.view.hosts.is_empty() { "None on your list" } else { "Any that is on" }.to_string();
+        }
+        match self.view.hosts.iter().find(|(fp, _)| fp.eq_ignore_ascii_case(&self.view.pal_host)) {
+            Some((_, name)) => name.clone(),
+            None => "One no longer on your list".to_string(),
+        }
+    }
+
     fn words_value(&self) -> String {
         match self.view.words.len() {
             0 => "None".into(),
@@ -595,6 +615,7 @@ impl Ai {
                     Item::Hemera => AiRow::with("hemera's address", if self.has_hemera() { self.view.hemera.as_str() } else { NOT_SET }),
                     Item::Model(m) => AiRow::with(m.label(), Self::model_name(self.model(m))),
                     Item::Effort(m) => AiRow::with(m.effort_label().unwrap_or_default(), effort_name(self.effort(m))),
+                    Item::PalHost => AiRow::with("Its host", self.pal_host_name()),
                     Item::Languages => AiRow::with("Languages spoken", Self::spoken(&self.view.languages)),
                     Item::Words => AiRow::with("Your own words", self.words_value()),
                     Item::Learnt => AiRow::with("Learnt words", self.learnt_value()),
@@ -699,6 +720,14 @@ impl Ai {
                     m.label().to_lowercase(),
                     m.effort_default(self.model_default(*m))
                 ),
+                Some(Item::PalHost) if self.view.hosts.is_empty() => "The computer that keeps SpatiPal's mind: its conversation, its memory and \
+                                                                      its reminders. None is on your list of computers: SpatiPal answers \
+                                                                      nothing until one that runs Spatiand's host is added there."
+                    .to_string(),
+                Some(Item::PalHost) => "The computer that keeps SpatiPal's mind: its conversation, its memory and its reminders. This device \
+                                        is its window, ears and voice. With several hosts, choose the one; while that one is off, or with \
+                                        Any that is on, the hosts settle it between them. Choose to change."
+                    .to_string(),
                 Some(Item::Languages) => "The languages you speak, for dictation and SpatiPal's ears. With one, Whisper is told it; with \
                                           several, it hears which, and a sentence that mixes them stays mixed. Choose to change."
                     .to_string(),
@@ -897,6 +926,20 @@ impl Ai {
                     None
                 }
                 Item::ReadByItself => Some(AiAction::ReadByItself(!self.view.read_by_itself)),
+                // Stepped through: any that is on, then each host of the list.
+                Item::PalHost => {
+                    if self.view.hosts.is_empty() && self.view.pal_host.is_empty() {
+                        return None;
+                    }
+                    let at = self.view.hosts.iter().position(|(fp, _)| fp.eq_ignore_ascii_case(&self.view.pal_host));
+                    let next = match at {
+                        Some(i) => self.view.hosts.get(i + 1).map(|(fp, _)| fp.clone()).unwrap_or_default(),
+                        None if self.view.pal_host.is_empty() => self.view.hosts[0].0.clone(),
+                        // One no longer on the list: back to any.
+                        None => String::new(),
+                    };
+                    Some(AiAction::PalHost(next))
+                }
                 Item::Language(l) => {
                     let now = self.language(l).to_string();
                     let at = LANGUAGES.iter().position(|(c, _)| *c == now).unwrap_or(0);
@@ -1051,6 +1094,8 @@ mod tests {
             read_by_itself: true,
             first_language: "en".into(),
             second_language: "id".into(),
+            pal_host: String::new(),
+            hosts: vec![("aa11".into(), "deepmagpie".into()), ("bb22".into(), "littleotter".into())],
         });
         ai.set_offered(Offered {
             models: vec!["neohorse-1:4b".into(), "Qwen3.8:27b-q3".into(), "ornith-1.5:9b".into()],
@@ -1083,6 +1128,7 @@ mod tests {
                 ("Larger model", Some("Qwen3.8:27b-q3")),
                 ("Terminal clean-up model", Some("neohorse-1:4b")),
                 ("Text reading model", Some("hemera's choice")),
+                ("Its host", Some("Any that is on")),
                 ("Languages spoken", Some("English and Indonesian, mixed")),
                 ("Your own words", Some("2 words")),
                 ("Learnt words", Some("2 words")),
@@ -1092,7 +1138,7 @@ mod tests {
             ]
         );
         let headings: Vec<&str> = rows.iter().filter(|r| r.heading).map(|r| r.label.as_str()).collect();
-        assert_eq!(headings, ["Models", "Dictation", "Text in pictures"]);
+        assert_eq!(headings, ["Models", "SpatiPal", "Dictation", "Text in pictures"]);
         // Walked from top to bottom, the cursor steps over every heading and stops at the ends.
         assert_eq!(ai.cursor(), 0);
         assert!(!ai.step(Direction::Up));
@@ -1101,7 +1147,7 @@ mod tests {
             seen.push(ai.cursor());
         }
         assert!(seen.iter().all(|i| !rows[*i].heading));
-        assert_eq!(seen.len(), 11);
+        assert_eq!(seen.len(), 12);
         // Pointed at, a heading is not taken.
         let heading = rows.iter().position(|r| r.heading).unwrap();
         assert!(!ai.select(heading));
@@ -1159,6 +1205,35 @@ mod tests {
         ai.set_offered(Offered { models: vec!["gemma4:e4b".into(), "neohorse-1:4b".into()], ..Default::default() });
         assert_eq!(ai.cursor(), 1);
         assert_eq!(ai.rows()[1], AiRow::with("neohorse-1:4b", "In use"));
+    }
+
+    #[test]
+    fn spatipal_s_host_is_stepped_through_any_and_each_on_the_list() {
+        let mut ai = card();
+        to_row(&mut ai, "Its host");
+        assert_eq!(ai.rows()[ai.cursor()].value.as_deref(), Some("Any that is on"));
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            let Some(AiAction::PalHost(fp)) = ai.activate() else { panic!("a host is chosen") };
+            let mut view = ai.view().clone();
+            view.pal_host = fp.clone();
+            ai.set_view(view);
+            seen.push((fp, ai.rows()[ai.cursor()].value.clone().unwrap()));
+        }
+        assert_eq!(seen, [("aa11".to_string(), "deepmagpie".to_string()), ("bb22".into(), "littleotter".into()), (String::new(), "Any that is on".into())]);
+        // One that has left the list is said so, and the next step is back to any.
+        let mut view = ai.view().clone();
+        view.pal_host = "cc33".into();
+        ai.set_view(view);
+        assert_eq!(ai.rows()[ai.cursor()].value.as_deref(), Some("One no longer on your list"));
+        assert_eq!(ai.activate(), Some(AiAction::PalHost(String::new())));
+        // No host at all: said, and nothing to choose.
+        let mut view = ai.view().clone();
+        view.pal_host.clear();
+        view.hosts.clear();
+        ai.set_view(view);
+        assert_eq!(ai.rows()[ai.cursor()].value.as_deref(), Some("None on your list"));
+        assert_eq!(ai.activate(), None);
     }
 
     #[test]
@@ -1459,7 +1534,7 @@ mod tests {
         while ai.step(Direction::Down) {
             n += 1;
         }
-        assert_eq!(n, 13);
+        assert_eq!(n, 14);
     }
 
     #[test]

@@ -908,7 +908,7 @@
     </event>
   </interface>
 
-  <interface name="spatiand_assist_v1" version="1">
+  <interface name="spatiand_assist_v1" version="2">
     <description summary="the room's assistant: what is in the room, and doing things in it">
       The assistant is one of Spatiand's own programs, and through this it sees
       the room as the buddy does and acts in it as the buddy would: which
@@ -1040,6 +1040,30 @@
         buddy asks for the assistant by a control (the mic key held, say).
       </description>
       <arg name="json" type="string" summary="what happened, as JSON"/>
+    </event>
+
+    <!-- Version 2 -->
+
+    <request name="ask_long" since="2">
+      <description summary="a question too long for one message">
+        As `ask`, with the question read from `question` to its end instead of
+        carried in the message, which holds some 4000 bytes: a conversation
+        said whole to a host, a picture of what is seen. Questions are taken
+        in the order they were asked, long and short alike: one asked after
+        a long one waits until that one has been read.
+      </description>
+      <arg name="question" type="fd" summary="where the question is read, as JSON"/>
+      <arg name="answer" type="fd" summary="where the answer is written"/>
+    </request>
+
+    <event name="happened_long" since="2">
+      <description summary="something to know, too long for one message">
+        As `happened`, read from `fd` to its end: what a host said that is
+        longer than a message holds (a conversation as it now is). The room
+        writes it and closes it. Sent in its place among the short ones, and
+        to be read before the next is taken.
+      </description>
+      <arg name="fd" type="fd" summary="where what happened is read, as JSON"/>
     </event>
   </interface>
 

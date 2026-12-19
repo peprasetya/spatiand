@@ -18,7 +18,7 @@ mod host;
 mod ui;
 mod voice;
 
-use spatipal_core::{brain, moves, pack, store, tools, warm, watch};
+use spatipal_core::{brain, moves, pack, store, warm, watch};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -31,11 +31,10 @@ use spatiand_app::{App, Event, WindowId};
 use spatiand_voice::speech::Voice as Spoken;
 use spatiand_voice::{Hemera, VoiceSettings};
 
-use brain::{Brain, Told, Turn};
+use brain::Told;
 use spatipal_core::link::{self, Down, Up};
 use ears::{Conversation, Ear, Ears, Heard};
 use store::{Chat, Said, Settings};
-use tools::Room;
 use ui::{Answering, Page, View, Want, Window};
 use voice::Voice;
 
@@ -50,7 +49,9 @@ const HELD_SHOWN: Duration = Duration::from_secs(180);
 /// The trouble line when the brain's thread has gone.
 /// Said when the host that was answering can no longer be reached.
 const HOST_GONE: &str = "The host that was answering is out of reach. What it had said is kept.";
-const BRAIN_GONE: &str = "Its answering stopped with a fault: quit SpatiPal and start it again.";
+/// The owner, 2026-12-19: "No host available, spatipal disabled. I will not make local ai,
+/// especially on beam-pro." The mind is a host's and nowhere else.
+const NO_HOST: &str = "None of your hosts is on. SpatiPal's mind is kept by a host: start Spatiand's host on one of your computers.";
 
 struct Pal {
     app: App,
@@ -87,10 +88,10 @@ struct Pal {
     /// the next thing asked, which settles it there one way or another.
     held: Option<(Vec<String>, Instant)>,
     voice: Voice,
-    brain: Brain,
+    /// The room's answers to what was said to a host (`to_host`).
+    host_sent: (Sender<String>, Receiver<String>),
     /// The hosts linked, of which one may keep the mind instead (`crate::host`).
     hosts: host::Hosts,
-    told: Receiver<(u64, Told)>,
     room_asks: Receiver<(String, Sender<String>)>,
     /// Where the room is asked from another thread, or for a host.
     asks: Sender<(String, Sender<String>)>,
@@ -118,10 +119,6 @@ struct Pal {
     waker: spatiand_app::Waker,
     /// Where later starts in this room ask it for its window (`spatiand_app::instance`).
     listener: Option<instance::Listener>,
-    /// When the next reminder is due, in seconds since 1970, as the reminders were last read.
-    next_reminder: Option<u64>,
-    /// The reminders are to be read again: their folder changed, a turn ended, it started.
-    reminders_stale: bool,
     /// When the window's thread was last to wake by itself, with nothing happening: it is drawn
     /// again once that has come (a line that was shown for a while goes).
     due_at: Option<Instant>,
@@ -205,7 +202,6 @@ impl Pal {
         }
         // The pal's files and the reminders as they are now.
         self.look_at_pack();
-        self.reminders_stale = true;
         let window = self.app.open(&self.settings.name, WINDOW);
         self.window = Some(window);
         self.ready = false;
@@ -270,7 +266,9 @@ impl Pal {
         }
         // What the buddy chose stays what they chose: a room that will not give its microphone
         // is this session's trouble (`deaf`), not a setting to be saved as "not listening".
-        match ((self.settings.listening || self.settings.hear_all) && !self.deaf && self.ai.has_hemera(), self.ears.is_some()) {
+        // With no host there is no mind to hear for: nothing is listened to, and nothing sent.
+        let minded = self.hosts.holder(&self.ai.pal_host).is_some();
+        match ((self.settings.listening || self.settings.hear_all) && !self.deaf && self.ai.has_hemera() && minded, self.ears.is_some()) {
             (true, false) => {
                 let Some(microphone) = self.app.room_listen() else {
                     self.say_trouble("The room would not give its microphone.");
@@ -343,8 +341,8 @@ impl Pal {
     /// Have hemera ready with what the next answer needs (`crate::warm`); not again for a few
     /// minutes unless `now`.
     fn warm(&mut self, now: bool) {
-        // No hemera: nothing to have ready, and nothing asked.
-        if !self.ai.has_hemera() {
+        // No hemera: nothing to have ready, and nothing asked. No host: no mind to ask it.
+        if !self.ai.has_hemera() || self.hosts.holder(&self.ai.pal_host).is_none() {
             self.warm_due = None;
             return;
         }
@@ -378,7 +376,6 @@ impl Pal {
     /// what of it was shown is kept in its chat as it is. What the brain still says of it is not
     /// this window's any more (`told` goes by the turn's number).
     fn cut_answer(&mut self) {
-        self.brain.stop();
         // A host's answer is stopped there, and kept there: the chat comes back with it.
         if let Some((_, host)) = self.hosts.turn.take() {
             self.to_host(&host, &Up::Stop);
@@ -392,13 +389,27 @@ impl Pal {
 
     /// Say something to a host, through the room's link to it.
     fn to_host(&mut self, host: &str, what: &Up) {
-        let _ = self.app.room_ask(&json!({"do": "host", "to": host, "say": what}).to_string(), channel().0);
+        self.app.room_ask(&json!({"do": "host", "to": host, "say": what}).to_string(), self.host_sent.0.clone());
+    }
+
+    /// What the room answered to what was said to a host: nothing to do unless it could not be
+    /// said, which is then shown rather than waited on for ever.
+    fn look_at_host_sent(&mut self) {
+        for answer in self.host_sent.1.try_iter().collect::<Vec<_>>() {
+            let Some(why) = serde_json::from_str::<Value>(&answer).ok().and_then(|a| a.get("error").and_then(Value::as_str).map(str::to_string)) else { continue };
+            log::warn!("the host was not told: {why}");
+            if self.hosts.turn.take().is_some() {
+                self.answering = None;
+                self.voice.set_generating(false);
+                self.voice.set_thinking(false);
+                self.say_trouble(&format!("The host could not be asked: {why}"));
+            }
+        }
     }
 
     /// What waits for a yes is forgotten, wherever the mind is.
     fn let_go(&mut self) {
-        self.brain.let_go();
-        if let Some(host) = self.hosts.holder() {
+        if let Some(host) = self.hosts.holder(&self.ai.pal_host) {
             self.to_host(&host, &Up::LetGo);
         }
     }
@@ -462,8 +473,7 @@ impl Pal {
                 let name = self.hosts.linked.iter().find(|h| h.fingerprint == fingerprint).map(|h| h.name.clone()).unwrap_or_default();
                 log::info!("the host {name} is no longer linked");
                 self.hosts.linked.retain(|h| h.fingerprint != fingerprint);
-                // The reminders are this window's again, if that host said them.
-                self.reminders_stale = true;
+                self.tend_ears();
                 // It was answering: what there is of the answer is kept here. If the host goes
                 // on and finishes it, its chat is the newer one when it is linked again.
                 if self.hosts.turn.as_ref().is_some_and(|(_, host)| *host == fingerprint) {
@@ -482,11 +492,11 @@ impl Pal {
                 Down::Welcome { holder, name } => {
                     log::info!("the host {name} {} the session", if holder { "holds" } else { "does not hold" });
                     self.hosts.holds(&from, holder);
-                    self.reminders_stale = true;
+                    self.tend_ears();
                 }
                 Down::Holder { holder } => {
                     self.hosts.holds(&from, holder);
-                    self.reminders_stale = true;
+                    self.tend_ears();
                 }
                 Down::Told { tag, told } => self.told(tag, told),
                 Down::Answering { tag, chat, text, thinking, did, model, handed_over } => {
@@ -554,6 +564,11 @@ impl Pal {
 
     fn ask(&mut self, text: String, spoken: Option<(Instant, bool)>) {
         let ended = spoken.map(|(ended, _)| ended);
+        // No host, no mind: said, and nothing is asked or kept.
+        let Some(host) = self.hosts.holder(&self.ai.pal_host) else {
+            self.say_trouble(NO_HOST);
+            return;
+        };
         if spoken.is_none() {
             // Typed: as good as its name. Muted, the one follow-up without it is there again.
             self.conversation.named();
@@ -569,7 +584,6 @@ impl Pal {
         if self.chats[i].take_newer(Chat::load(&chat_id)) {
             log::info!("chat {chat_id} changed elsewhere: taken as its file has it");
         }
-        let history = self.chats[i].said.clone();
         let chat = &mut self.chats[i];
         chat.said.push(Said { role: "user".into(), text: text.clone(), at: store::now(), ..Default::default() });
         if chat.title.is_empty() {
@@ -587,9 +601,9 @@ impl Pal {
         let may_agree = self.held.as_ref().is_some_and(|(_, at)| at.elapsed() < HELD_SHOWN);
         // Whatever waited for a yes is settled by this turn: done, let go, or dropped for it.
         self.held = None;
-        // The host that holds the session is asked, with the chat whole; this window is then
-        // its ears, voice and hands. With none, the mind is here.
-        if let Some(host) = self.hosts.holder() {
+        // The host that holds the session is asked, with the chat whole; this window is its
+        // ears, voice and hands.
+        {
             let tag = self.hosts.next_tag();
             if let Some(ended) = ended {
                 self.voice.mark(ended);
@@ -609,14 +623,7 @@ impl Pal {
             self.hosts.turn = Some((tag, host));
             self.answering = Some(Answering { turn: tag, chat: chat_id, ..Default::default() });
             self.dirty = true;
-            return;
         }
-        let turn = Turn { number: 0, text, history, look: std::mem::take(&mut self.look), settings: self.settings.clone(), ai: self.pal_ai(), appearance: self.appearance(), looks, ended, may_agree };
-        self.answering = self.brain.ask(turn).map(|turn| Answering { turn, chat: chat_id, ..Default::default() });
-        if self.answering.is_none() {
-            self.say_trouble(BRAIN_GONE);
-        }
-        self.dirty = true;
     }
 
     /// What the brain said of turn `turn`: only the answer being given is shown.
@@ -657,8 +664,6 @@ impl Pal {
             }
             Told::Held(what) => self.held = Some((what, Instant::now())),
             Told::Done(said) => {
-                // A turn may have set or cancelled one (the folder's change says so too).
-                self.reminders_stale = true;
                 let chat = std::mem::take(&mut a.chat);
                 self.answering = None;
                 self.conversation.touch();
@@ -748,7 +753,6 @@ impl Pal {
                 // voice -- and kept nowhere (it went on being said, and doing what it meant to
                 // in the room, for a chat that was no more).
                 if self.answering.as_ref().is_some_and(|a| a.chat == id) {
-                    self.brain.stop();
                     if let Some((_, host)) = self.hosts.turn.take() {
                         self.to_host(&host, &Up::Stop);
                     }
@@ -1277,43 +1281,6 @@ impl Pal {
         });
     }
 
-    /// Reminders that are due: said, and shown on the room's card. **Read when there is reason
-    /// to**: the next one's time has come, or they may have changed -- their folder changed (one
-    /// set or cancelled, here or on another machine), a turn ended, it started. Read every ten
-    /// seconds before, for the life of the process.
-    fn look_at_reminders(&mut self) {
-        // The host that holds the session says them, to the device the buddy is at.
-        if self.hosts.holder().is_some() {
-            self.next_reminder = None;
-            return;
-        }
-        let now = store::now();
-        if !std::mem::take(&mut self.reminders_stale) && self.next_reminder.is_none_or(|due| due > now) {
-            return;
-        }
-        // Marked said and saved first, under the reminders' lock (`store::take_due`).
-        let due = match store::take_due(now) {
-            Ok((due, next)) => {
-                self.next_reminder = next;
-                due
-            }
-            Err(why) => {
-                log::warn!("reminders: {why}");
-                return;
-            }
-        };
-        if !due.is_empty() {
-            // A reminder said opens the conversation, and "ok thanks" after it is not a yes to
-            // whatever was waiting for one.
-            self.let_go();
-            self.held = None;
-            self.dirty = true;
-        }
-        for line in due {
-            self.remind(&line);
-        }
-    }
-
     fn draw(&mut self) -> Result<(), String> {
         let Some(window) = self.window else { return Ok(()) };
         if !self.ready {
@@ -1429,7 +1396,6 @@ impl Pal {
                 self.dirty = true;
             }
             if self.folders.changed() {
-                self.reminders_stale = true;
                 self.look_at_pack();
             }
             for (json, reply) in self.room_asks.try_iter().collect::<Vec<_>>() {
@@ -1446,20 +1412,7 @@ impl Pal {
                 }
                 self.app.room_ask(&json, reply);
             }
-            loop {
-                match self.told.try_recv() {
-                    Ok((turn, told)) => self.told(turn, told),
-                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                    // The brain's thread has ended (only a fault ends it): no answer is coming,
-                    // and the window does not wait for one.
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                        if self.answering.take().is_some() {
-                            self.say_trouble(BRAIN_GONE);
-                        }
-                        break;
-                    }
-                }
-            }
+            self.look_at_host_sent();
             for (host, id, answer) in self.hosts.answers.try_iter().collect::<Vec<_>>() {
                 self.to_host(&host, &Up::Room { id, answer });
             }
@@ -1486,7 +1439,6 @@ impl Pal {
             if self.warm_due.is_some_and(|at| Instant::now() >= at) {
                 self.warm(true);
             }
-            self.look_at_reminders();
             self.look_at_moves();
             self.tend_pose();
             self.tend_mood();
@@ -1519,7 +1471,6 @@ impl Pal {
     fn next_due(&self) -> Option<Instant> {
         let now = Instant::now();
         let after = |at: Instant, d: Duration| at + d;
-        let reminder = self.next_reminder.map(|due| now + Duration::from_secs(due.saturating_sub(store::now())));
         let heard_out = self.finished_at.map(|at| self.voice.quiet_at().map_or(at, |q| q.max(at)));
         let quiet = self.voice.quiet_at();
         let open = self.ears.as_ref().and_then(|_| self.conversation.open_until(&self.voice));
@@ -1533,7 +1484,6 @@ impl Pal {
             quiet,
             quiet.map(|at| after(at, Duration::from_millis(350))),
             open,
-            reminder,
             pose,
             self.ui.next_change(),
         ]
@@ -1732,11 +1682,7 @@ fn main() {
         voice.set_waker(move || w.wake());
         let (asks_tx, room_asks) = channel();
         let w = waker.clone();
-        let room = Room { ask: asks_tx.clone(), wake: Arc::new(move || w.wake()) };
-        let w = waker.clone();
         let hosts = host::Hosts::new(move || w.wake());
-        let (told_tx, told) = channel();
-        let brain = Brain::start(room, spatipal_core::speak::Voice::new(voice.clone()), told_tx);
         let (heard_tx, heard) = channel();
         let (lists_tx, lists) = channel();
         let name = Arc::new(Mutex::new(settings.name.clone()));
@@ -1765,10 +1711,9 @@ fn main() {
             trouble: None,
             held: None,
             voice,
-            brain,
             hosts,
-            told,
             room_asks,
+            host_sent: channel(),
             asks: asks_tx,
             ears: None,
             heard_tx,
@@ -1783,8 +1728,6 @@ fn main() {
             name,
             waker,
             listener,
-            next_reminder: None,
-            reminders_stale: true,
             due_at: None,
             voices: Vec::new(),
             characters: store::characters(),

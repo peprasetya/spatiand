@@ -90,9 +90,11 @@ impl Hosts {
     }
 
     /// The host to ask: the one that says it holds the session -- of two that both say so
-    /// (they cannot reach each other), the lower fingerprint, as they would settle it.
-    pub fn holder(&self) -> Option<String> {
-        self.linked.iter().filter(|h| h.holder == Some(true)).map(|h| h.fingerprint.clone()).min()
+    /// (they cannot reach each other), the one `chosen` in the AI settings, else the lower
+    /// fingerprint, as they would settle it.
+    pub fn holder(&self, chosen: &str) -> Option<String> {
+        let holding: Vec<String> = self.linked.iter().filter(|h| h.holder == Some(true)).map(|h| h.fingerprint.clone()).collect();
+        spatipal_host_holder(chosen, &holding)
     }
 
     pub fn next_tag(&mut self) -> u64 {
@@ -160,17 +162,20 @@ mod tests {
     #[test]
     fn the_host_asked_is_the_one_that_holds_the_session() {
         let mut hosts = Hosts::new(|| {});
-        assert_eq!(hosts.holder(), None);
+        assert_eq!(hosts.holder(""), None);
         hosts.link("cc".into(), "cedar".into());
         hosts.link("bb".into(), "birch".into());
         // Linked, but neither has said.
-        assert_eq!(hosts.holder(), None);
+        assert_eq!(hosts.holder(""), None);
         hosts.holds("cc", true);
         hosts.holds("bb", false);
-        assert_eq!(hosts.holder().as_deref(), Some("cc"));
+        assert_eq!(hosts.holder("").as_deref(), Some("cc"));
         // Both say so: the lower, as they would settle it between them.
         hosts.holds("bb", true);
-        assert_eq!(hosts.holder().as_deref(), Some("bb"));
+        assert_eq!(hosts.holder("").as_deref(), Some("bb"));
+        // Unless the buddy chose the other in the AI settings; one chosen that is not on is none.
+        assert_eq!(hosts.holder("CC").as_deref(), Some("cc"));
+        assert_eq!(hosts.holder("dd").as_deref(), Some("bb"));
         // Said by both, a reminder is said here once.
         assert!(hosts.new_reminder("Reminder: stretch"));
         assert!(!hosts.new_reminder("Reminder: stretch"));
@@ -178,4 +183,10 @@ mod tests {
         let (first, second) = (hosts.next_tag(), hosts.next_tag());
         assert!(first > 1 << 39 && second == first + 1);
     }
+}
+
+/// As the hosts settle it (`spatipal_host::holder`, which this window does not link for one
+/// line): the one chosen if it is among them, else the lowest.
+fn spatipal_host_holder(chosen: &str, on: &[String]) -> Option<String> {
+    on.iter().find(|fp| !chosen.is_empty() && fp.eq_ignore_ascii_case(chosen)).or_else(|| on.iter().min()).cloned()
 }

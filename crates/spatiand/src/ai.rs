@@ -167,6 +167,7 @@ pub fn apply(settings: &mut AiSettings, action: &AiAction, offered: &Offered) {
         }
         AiAction::ForgetWord(word) => settings.dictation.words.retain(|w| w != word),
         AiAction::ReadByItself(on) => settings.text_in_pictures.read_by_itself = *on,
+        AiAction::PalHost(fingerprint) => settings.pal_host = fingerprint.clone(),
         AiAction::TextLanguages(first, second) => {
             settings.text_in_pictures.first_language = first.clone();
             settings.text_in_pictures.second_language = second.clone();
@@ -189,7 +190,7 @@ pub fn forget_learnt(folder: &Path, action: &AiAction) -> Option<Result<(), Stri
 /// The settings and the words learnt in `folder`, as the card shows them.
 fn view_in(settings: &AiSettings, folder: &Path) -> AiView {
     let (learnt, gathered) = learnt_of(&Glossary::load(folder));
-    AiView { learnt, gathered, ..view_of(settings) }
+    AiView { learnt, gathered, hosts: hosts_known(), ..view_of(settings) }
 }
 
 /// The words dictation learnt by itself, the latest first, and how many more were only gathered.
@@ -229,7 +230,26 @@ pub fn view_of(s: &AiSettings) -> AiView {
         read_by_itself: s.text_in_pictures.read_by_itself,
         first_language: s.text_in_pictures.first_language.clone(),
         second_language: s.text_in_pictures.second_language.clone(),
+        pal_host: s.pal_host.clone(),
+        hosts: Vec::new(),
     }
+}
+
+/// The hosts SpatiPal's mind may be kept on: those of this device's list, by the name each is
+/// reached at, and this program's own where it is a host as well (a Mac).
+fn hosts_known() -> Vec<(String, String)> {
+    let mut hosts: Vec<(String, String)> = Vec::new();
+    if let Some((me, _)) = spatiand_stream::side::listening_here() {
+        hosts.push((me.to_string(), "This computer".to_string()));
+    }
+    for remote in crate::prefs::Prefs::load().remotes {
+        if remote.fingerprint.is_empty() || hosts.iter().any(|(fp, _)| fp.eq_ignore_ascii_case(&remote.fingerprint)) {
+            continue;
+        }
+        let name = remote.host.rsplit_once(':').map_or(remote.host.as_str(), |(name, _)| name).to_string();
+        hosts.push((remote.fingerprint, name));
+    }
+    hosts
 }
 
 /// What hemera at `address` offers: its models that write text, as SpatiPal offered them, with

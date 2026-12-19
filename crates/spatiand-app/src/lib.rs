@@ -563,13 +563,10 @@ impl App {
     /// JSON, is sent on `reply` when it comes, from a thread of its own; an error is
     /// `{"error": "..."}`. The question goes when the application next waits or draws.
     pub fn room_ask(&mut self, json: &str, reply: std::sync::mpsc::Sender<String>) {
-        // Too long for a request: said, rather than sent and the room lost by it.
-        if json.len() > wire::STRING_MOST {
-            let _ = reply.send("{\"error\":\"that is too long to ask the room\"}".into());
-            return;
-        }
+        // Longer than a message holds, it goes by a pipe (`spatiand_assist_v1.ask_long`).
         let Some(read) = self.wire.assist_ask(json) else {
-            let _ = reply.send("{\"error\":\"this is not the room's assistant\"}".into());
+            let why = if self.wire.assisting() { "that is too long to ask this room, which is an older one" } else { "this is not the room's assistant" };
+            let _ = reply.send(serde_json::json!({ "error": why }).to_string());
             return;
         };
         let _ = self.queue.flush();

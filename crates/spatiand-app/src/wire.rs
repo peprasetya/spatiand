@@ -354,7 +354,7 @@ impl Wire {
         // the key at once: every question before that is refused.
         let assist: Option<spatiand_assist_v1::SpatiandAssistV1> = match take_assist_key() {
             Some(key) => {
-                let bound: Option<spatiand_assist_v1::SpatiandAssistV1> = globals.bind(&handle, 1..=1, ()).ok();
+                let bound: Option<spatiand_assist_v1::SpatiandAssistV1> = globals.bind(&handle, 1..=2, ()).ok();
                 if let Some(a) = &bound {
                     a.hello(key);
                 }
@@ -1205,8 +1205,18 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Wire {
 
 impl Dispatch<spatiand_assist_v1::SpatiandAssistV1, ()> for Wire {
     fn event(state: &mut Self, _: &spatiand_assist_v1::SpatiandAssistV1, event: spatiand_assist_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
-        if let spatiand_assist_v1::Event::Happened { json } = event {
-            state.events.push(Event::Room { json });
+        match event {
+            spatiand_assist_v1::Event::Happened { json } => state.events.push(Event::Room { json }),
+            // Read here and now, to its end, so that it keeps its place among the short ones:
+            // the room writes it from a thread of its own and closes it.
+            spatiand_assist_v1::Event::HappenedLong { fd } => {
+                let mut json = String::new();
+                match std::io::Read::read_to_string(&mut std::fs::File::from(fd), &mut json) {
+                    Ok(_) => state.events.push(Event::Room { json }),
+                    Err(e) => log::warn!("what the room said at length could not be read: {e}"),
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -1219,9 +1229,24 @@ impl Wire {
 
     /// Ask the room: the answer is read from the returned end.
     pub(crate) fn assist_ask(&mut self, json: &str) -> Option<std::os::fd::OwnedFd> {
-        let assist = self.assist.as_ref().filter(|_| fits("a question to the room", json))?;
+        let assist = self.assist.as_ref()?;
         let (read, write) = pipe()?;
-        assist.ask(json.to_string(), std::os::fd::AsFd::as_fd(&write));
+        if json.len() <= STRING_MOST {
+            assist.ask(json.to_string(), std::os::fd::AsFd::as_fd(&write));
+            return Some(read);
+        }
+        // Too long for a message: written into a pipe for the room, on a thread of its own
+        // (`ask_long`). A room from before that cannot be asked it.
+        if assist.version() < 2 {
+            fits("a question to the room", json);
+            return None;
+        }
+        let (question, ours) = pipe()?;
+        assist.ask_long(std::os::fd::AsFd::as_fd(&question), std::os::fd::AsFd::as_fd(&write));
+        let json = json.to_string();
+        std::thread::spawn(move || {
+            let _ = std::io::Write::write_all(&mut std::fs::File::from(ours), json.as_bytes());
+        });
         Some(read)
     }
 

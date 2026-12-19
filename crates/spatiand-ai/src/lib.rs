@@ -34,6 +34,13 @@ pub struct AiSettings {
     pub models: Models,
     pub dictation: Dictation,
     pub text_in_pictures: TextInPictures,
+    /// **The host that keeps SpatiPal's mind**, by its fingerprint: the owner may have several
+    /// (2026-12-19: "Assume user can have more multiple host, so select in ai setting"). Empty:
+    /// none chosen, and of the hosts that are on the one with the lowest fingerprint keeps it.
+    /// The one chosen keeps it while it is on; while it is off the others settle it as with none
+    /// chosen, so that reminders are still said.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub pal_host: String,
     /// What a newer build put in the file and this one does not know, written back as it was.
     #[serde(flatten)]
     pub kept: Map<String, Value>,
@@ -152,6 +159,7 @@ impl Default for AiSettings {
             models: Models::default(),
             dictation: Dictation::default(),
             text_in_pictures: TextInPictures::default(),
+            pal_host: String::new(),
             kept: Map::new(),
         }
     }

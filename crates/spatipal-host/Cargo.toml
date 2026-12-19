@@ -19,5 +19,4 @@ serde_json.workspace = true
 notify = "9"
 log.workspace = true
 
-[dev-dependencies]
 spatiand-ai = { path = "../spatiand-ai" }

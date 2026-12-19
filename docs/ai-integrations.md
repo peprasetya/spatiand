@@ -1051,7 +1051,7 @@ picks up; several hosts stay in step; each scheduled task is claimed by one host
 | `spatiand_stream::side` | **The side link**: a connection between the owner's machines beside any session, on the port after the session's (47601) with a protocol name of its own. It takes no windows over, so every device keeps one to every host -- the hosts nobody has asked for too -- and the hosts keep them to each other. It carries the shared settings (`Side::Sync`) and SpatiPal's messages (`Side::Pal`, JSON, not read on the way). A host built before it listens on no such port. |
 | `spatipal-host` | What a host runs: the session on the side links, the settings handled on each, the other hosts dialled (the lower fingerprint dials), and which host holds the session. It watches the shared folder and says a change on every link when one happens; nothing is looked at in between. Started by `spatiand-host`, and by the Mac's host (`spatiand-mac-core`, in `sp_host_start`): the same code on both. A Mac is a host and a room in one program, under one certificate, so its room links to its own host by `spatiand_stream::side::listening_here`, which no list of hosts names. |
 | `crates/spatiand/src/remote/side.rs` | The room's end: a side link to every host on its list, the settings in step on it, and the assistant's words carried both ways -- it asks `{"do":"host","to":…,"say":…}` and is told `{"host":{"from":…,"said":…}}`, and `{"host":{"linked":…}}` / `{"unlinked":…}`. |
-| `crates/spatipal/src/host.rs` | The window's end: which hosts are linked and which holds the session; a turn is asked of that one, and of its own mind when there is none. |
+| `crates/spatipal/src/host.rs` | The window's end: which hosts are linked and which holds the session; a turn is asked of that one. **With none the window has no mind**: asked, it says that none of the hosts is on, asks no model, keeps nothing, and does not listen (the owner, 2026-12-19: "No host available, spatipal disabled. I will not make local ai, especially on beam-pro"). |
 
 **One session.** A turn is asked with the chat whole, so the host needs nothing of the device's
 first. The host keeps the answer in the chat and sends the chat to every device attached; a device
@@ -1065,14 +1065,31 @@ it is answered "no device is in the room" and the model goes on without.
 shared folder in step directly -- before this, two hosts were in step only through a device linked
 to both. **Of the hosts linked, the lowest fingerprint holds the session**: devices ask that one and
 only it says reminders, to the device the buddy was last at; with no device attached they wait for
-one, as they waited on a device for the room. A host that stops (systemd's stop, Ctrl-C) ends its
+one, as they waited on a device for the room. **The owner may choose the host** ("Assume user can have
+more multiple host, so select in ai setting"): the AI settings' card has "Its host" under SpatiPal,
+stepped through Any that is on and each host of the list (`AiSettings::pal_host`, in `ai.json`, so
+every machine has it). The one chosen holds the session while it is on; while it is off the rest
+settle it by fingerprint, so that reminders are still said. A host that stops (systemd's stop, Ctrl-C) ends its
 links, and the next holds the session at once; one that dies is missed after the link's 15 s of
 silence. Two hosts that cannot reach each other both hold it: a device linked to both asks the lower,
 and a reminder both say is said once on the device (`host::Hosts::new_reminder`).
 
-**What stays on the device**: the microphone and hearing (hemera is asked for the words from there,
-with its echo cancelling), the voice (the host sends the sentences, the device has them spoken), the
-figure, the window, and the making of a move from words. Models are warmed from the device as before.
+**What stays on the device**: the microphone and hearing, the voice (the host sends the sentences,
+the device has them spoken), the figure, the window, and the making of a move from words. **Still
+asked of hemera from the device, not through the host**: the words of what was heard (Whisper), the
+voice's sound, the model that turns words into a move, and the warming of models -- none of them an
+engine on the device, all of them off while no host holds the session. Carrying the sound through
+the host instead is not built.
+
+**Long messages** (`spatiand_assist_v1` version 2). A question to the room is one Wayland message,
+some 4000 bytes, and so was what the room tells its assistant. A conversation said whole to a host
+is longer after about ten turns, a picture always: found by the rig's `chords` case, where the
+eleventh question never reached the host and the window waited. `ask_long` carries the question in
+a pipe and `happened_long` what is told, each kept in its place among the short ones; what could
+not be said to a host is now shown in the window rather than waited on.
+
+**The test rig** (`tools/spatipal-e2e.py`): every case's run has a real `spatiand-host` of its own,
+keeping that run's folder, since nothing answers without one; case `nohost` is a room with none.
 
 **Tested** (2026-12-19): `spatipal-core` service tests and `spatipal-host`'s two-host test against a
 stand-in model server; `spatiand_stream::side` over the loopback; and `tools/spatipal-e2e.py` case

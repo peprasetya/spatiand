@@ -87,6 +87,56 @@ impl Asked {
 
 static ASKED: Mutex<Vec<Asked>> = Mutex::new(Vec::new());
 
+/// Questions behind a long one still being read (`ask_long`), in the order they were asked: a
+/// place per question, filled when it is whole. Empty unless a long one is being read.
+static IN_LINE: Mutex<std::collections::VecDeque<(u64, Option<Asked>)>> = Mutex::new(std::collections::VecDeque::new());
+static PLACES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A question asked: taken at once, or in its place behind a long one being read.
+fn asked(asked: Asked) {
+    let mut line = IN_LINE.lock().unwrap();
+    if line.is_empty() {
+        ASKED.lock().unwrap().push(asked);
+    } else {
+        line.push_back((PLACES.fetch_add(1, Ordering::Relaxed), Some(asked)));
+    }
+}
+
+/// A long question: its place kept while it is read on a thread of its own (the assistant
+/// writes it as the room reads), then it and what was asked after it are taken in their order.
+/// More than this is no question: refused.
+const LONG_MOST: u64 = 64 << 20;
+
+fn asked_long(question: OwnedFd, answer: OwnedFd) {
+    let place = PLACES.fetch_add(1, Ordering::Relaxed);
+    IN_LINE.lock().unwrap().push_back((place, None));
+    std::thread::spawn(move || {
+        let mut text = String::new();
+        let read = std::io::Read::read_to_string(&mut std::io::Read::take(std::fs::File::from(question), LONG_MOST + 1), &mut text);
+        let asked = Asked { what: serde_json::from_str(&text).unwrap_or(Value::Null), answer };
+        let mut line = IN_LINE.lock().unwrap();
+        let ok = read.is_ok() && (text.len() as u64) <= LONG_MOST && asked.what.is_object();
+        let mut refused = None;
+        match line.iter().position(|(at, _)| *at == place) {
+            Some(i) if ok => line[i].1 = Some(asked),
+            Some(i) => {
+                line.remove(i);
+                refused = Some(asked);
+            }
+            None => refused = Some(asked),
+        }
+        // Those at the front that are whole, in their order.
+        let mut ready = ASKED.lock().unwrap();
+        while line.front().is_some_and(|(_, asked)| asked.is_some()) {
+            ready.extend(line.pop_front().and_then(|(_, asked)| asked));
+        }
+        drop((ready, line));
+        if let Some(asked) = refused {
+            asked.refuse("a long question is a JSON object, read to its end");
+        }
+    });
+}
+
 /// Closes asked for and not yet answered: the question, the window, and when it was asked. A
 /// close is a request to the window (`xdg_toplevel.close`), which may ask something first or
 /// refuse -- SpatiQuill asks "Close this window?" while a program runs in it -- so it is answered
@@ -141,13 +191,38 @@ const NOT_SEEN: &str = "that window is SpatiKey's or asks for a profile's PIN or
 const NOT_WORKED: &str = "that window is SpatiKey's or asks for a profile's PIN or password: the assistant does not type, press keys or click in it";
 const VIEW_NOT_SEEN: &str = "a password, a PIN or a code is on show in the view (SpatiKey, a locked profile, the Touch ID card or a pairing code): no picture of the view is taken while it is";
 
-/// Tell the assistant something (`happened`): the focus moved, it was asked for.
+/// What one message to the assistant holds of text (a Wayland message is 4096 bytes).
+const MESSAGE_MOST: usize = 4000;
+
+/// Tell the assistant something (`happened`): the focus moved, it was asked for. What is too
+/// long for a message is written into a pipe for it (`happened_long`), on a thread of its own;
+/// an assistant from before that is not told it.
 pub fn tell(what: Value) {
     let text = what.to_string();
     let mut listeners = LISTENERS.lock().unwrap();
     listeners.retain(|r| r.is_alive());
     for r in listeners.iter() {
-        r.happened(text.clone());
+        if text.len() <= MESSAGE_MOST {
+            r.happened(text.clone());
+            continue;
+        }
+        if r.version() < 2 {
+            log::warn!("assist: {} bytes are more than a message holds, and the assistant is too old to be told them another way", text.len());
+            continue;
+        }
+        let mut ends = [0i32; 2];
+        // SAFETY: two descriptors are written into the array given, and owned from here.
+        if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {
+            log::warn!("assist: no pipe for {} bytes to tell", text.len());
+            continue;
+        }
+        let (read, write) = unsafe { (<OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(ends[0]), <OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(ends[1])) };
+        unsafe { libc::fcntl(ends[1], libc::F_SETFD, libc::FD_CLOEXEC) };
+        r.happened_long(std::os::fd::AsFd::as_fd(&read));
+        let text = text.clone();
+        std::thread::spawn(move || {
+            let _ = std::io::Write::write_all(&mut std::fs::File::from(write), text.as_bytes());
+        });
     }
 }
 
@@ -242,7 +317,14 @@ impl Dispatch<SpatiandAssistV1, Trust> for Spatiand {
                 } else if !asked.what.is_object() {
                     asked.refuse("a question is a JSON object");
                 } else {
-                    ASKED.lock().unwrap().push(asked);
+                    self::asked(asked);
+                }
+            }
+            spatiand_assist_v1::Request::AskLong { question, answer } => {
+                if trust.0.load(Ordering::Relaxed) {
+                    asked_long(question, answer);
+                } else {
+                    Asked { what: Value::Null, answer }.refuse("only the room's own assistant may ask");
                 }
             }
             spatiand_assist_v1::Request::Listen { fd } => {

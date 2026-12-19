@@ -10,10 +10,12 @@
 //! - **every machine**, device or host, keeps the shared settings in step over it
 //!   ([`Side::Sync`]) -- so two hosts are in step with no device linked to both, which a
 //!   session's link alone never gave them.
-//! - **the hosts** link to each other, the one with the lower fingerprint dialling, and of those
-//!   that are linked the lowest **holds the session**: devices ask that one, and only it says
-//!   reminders. One that goes off is no longer linked, and the next holds it. Two hosts that
-//!   cannot reach each other both hold it, and a device that reaches both asks the lower.
+//! - **the hosts** link to each other, the one with the lower fingerprint dialling, and one of
+//!   them **holds the session**: devices ask that one, and only it says reminders. It is the
+//!   host chosen in the AI settings (`AiSettings::pal_host`) while that one is on; with none
+//!   chosen, or the chosen one off, the lowest fingerprint of those linked. One that goes off is
+//!   no longer linked, and the next holds it. Two hosts that cannot reach each other both hold
+//!   it, and a device that reaches both asks the chosen one, or the lower.
 
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
@@ -77,6 +79,14 @@ pub struct Minder {
     sync: Arc<Mutex<Sync>>,
     state: Arc<Mutex<State>>,
     service: Service,
+    /// The shared folder: the AI settings in it say which host is chosen.
+    shared: Arc<std::path::PathBuf>,
+}
+
+/// Which of the hosts that are on holds the session: the one chosen if it is among them, else
+/// the lowest fingerprint. `on` is this host and those linked.
+pub fn holder(chosen: &str, on: &[String]) -> Option<String> {
+    on.iter().find(|fp| !chosen.is_empty() && fp.eq_ignore_ascii_case(chosen)).or_else(|| on.iter().min()).cloned()
 }
 
 fn now_ms() -> u64 {
@@ -93,7 +103,8 @@ impl Minder {
         // Itself too: a machine that is a host and a room in one links its room to its host.
         let gate = Arc::new(Gate::new(vec![identity.fingerprint()]));
         let (sides, events) = Sides::start(identity, name, Some((listen, gate.clone())), || {})?;
-        let minder = Minder { me: identity.fingerprint(), sides: Arc::new(sides), gate, sync, state: Default::default(), service: Service::start(name) };
+        let minder = Minder { me: identity.fingerprint(), sides: Arc::new(sides), gate, sync, state: Default::default(), service: Service::start(name), shared: Arc::new(shared.to_path_buf()) };
+        minder.settle();
         let m = minder.clone();
         std::thread::Builder::new().name("minder".into()).spawn(move || m.run(events)).map_err(|e| e.to_string())?;
         let (changed, changes) = std::sync::mpsc::channel::<()>();
@@ -114,6 +125,8 @@ impl Minder {
                             let first = Instant::now();
                             while first.elapsed() < SETTLED_MOST && changes.recv_timeout(SETTLED).is_ok() {}
                             m.say_settings();
+                            // The host chosen may be another now.
+                            m.settle();
                         }
                     })
                     .map_err(|e| e.to_string())?;
@@ -189,11 +202,13 @@ impl Minder {
         }
     }
 
-    /// Of the hosts linked and this one, the lowest fingerprint holds the session.
+    /// Whether this host holds the session, of those linked and itself ([`holder`]).
     fn settle(&self) {
         let me = self.me.to_string();
-        let lowest = self.state.lock().unwrap().hosts.values().map(|f| f.to_string()).all(|other| me < other);
-        self.service.set_holder(lowest);
+        let mut on: Vec<String> = self.state.lock().unwrap().hosts.values().map(|f| f.to_string()).collect();
+        on.push(me.clone());
+        let chosen = spatiand_ai::AiSettings::load(&self.shared).pal_host;
+        self.service.set_holder(holder(&chosen, &on).as_deref() == Some(me.as_str()));
     }
 
     fn run(&self, events: Receiver<Event>) {
@@ -302,6 +317,19 @@ impl Minder {
 /// The side port of a host whose session is at `port`.
 pub fn side_port(port: u16) -> u16 {
     side::port(port)
+}
+
+#[cfg(test)]
+mod chosen {
+    #[test]
+    fn the_host_chosen_holds_the_session_while_it_is_on_and_the_lowest_otherwise() {
+        let on = ["bb".to_string(), "aa".to_string(), "cc".to_string()];
+        assert_eq!(super::holder("", &on).as_deref(), Some("aa"));
+        assert_eq!(super::holder("CC", &on).as_deref(), Some("cc"));
+        // The one chosen is off: settled as with none chosen.
+        assert_eq!(super::holder("dd", &on).as_deref(), Some("aa"));
+        assert_eq!(super::holder("dd", &[]), None);
+    }
 }
 
 #[cfg(test)]
