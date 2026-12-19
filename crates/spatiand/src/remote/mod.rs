@@ -34,6 +34,7 @@ pub mod menu;
 mod microphone;
 mod pairing;
 mod session;
+pub mod side;
 pub mod sound;
 
 use std::sync::{Arc, Mutex};
@@ -625,6 +626,8 @@ pub struct Remotes {
     pairing: Option<PairingInProgress>,
     /// The owner's devices, as they change. See `spatiand_sync::roster`.
     roster: Option<std::sync::mpsc::Receiver<Vec<spatiand_sync::roster::Entry>>>,
+    /// The links to every host beside a session: settings, and the assistant's mind.
+    side: Option<side::SideLinks>,
     /// What the shell was last given, so it is only given something when it changed.
     shown: Option<(Vec<HostRow>, Vec<HostTab>)>,
     shown_pairing: Option<PairingView>,
@@ -672,6 +675,7 @@ impl Remotes {
         if let Some(me) = identity {
             let fp = me.fingerprint().to_string();
             let name = crate::system::machine_name();
+            remotes.side = side::SideLinks::start(&me, &name);
             // Read again only when the file has changed: reading it says so in the log.
             let prefs_file = dir.join("prefs.toml");
             let mut read: Option<(Option<std::time::SystemTime>, Vec<(String, String)>)> = None;
@@ -944,6 +948,11 @@ impl Remotes {
     ) {
         self.settle_pairing(display, prefs);
         self.follow_roster(display, prefs);
+        if let Some(side) = self.side.as_mut() {
+            let me = &self.me;
+            side.set_hosts(prefs.remotes.iter().filter(|r| !r.fingerprint.eq_ignore_ascii_case(me)).filter_map(|r| Some((r.fingerprint.parse().ok()?, r.host.clone()))).collect());
+            side.tend();
+        }
 
         let (rows, tabs) = self.describe(prefs);
         if self.shown.as_ref() != Some(&(rows.clone(), tabs.clone())) {

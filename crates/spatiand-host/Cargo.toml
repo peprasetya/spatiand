@@ -11,6 +11,8 @@ license.workspace = true
 [dependencies]
 spatiand-stream = { path = "../spatiand-stream" }
 spatiand-sync = { path = "../spatiand-sync" }
+# SpatiPal's mind, which a host keeps: its session, on the side links.
+spatipal-host = { path = "../spatipal-host" }
 # The pose ring's layout and its writer, shared with the session. See `pose`.
 spatiand-proto = { path = "../spatiand-proto" }
 spatiand-host-catalog = { path = "../spatiand-host-catalog" }

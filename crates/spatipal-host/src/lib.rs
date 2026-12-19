@@ -56,6 +56,9 @@ struct State {
     hosts: HashMap<u64, Fingerprint>,
     devices: HashMap<u64, Device>,
     dialled: HashSet<Fingerprint>,
+    /// Who is let in: paired at this host, and on the roster.
+    paired: Vec<Fingerprint>,
+    members: Vec<Fingerprint>,
 }
 
 /// What a host runs for SpatiPal.
@@ -105,11 +108,24 @@ impl Minder {
         self.service.holder()
     }
 
+    /// These are let in as well as the roster's: the machines paired at this host, before the
+    /// roster has been read or when it has none.
+    pub fn trust(&self, paired: &[Fingerprint]) {
+        let mut state = self.state.lock().unwrap();
+        state.paired = paired.to_vec();
+        let mut all = state.paired.clone();
+        all.extend(state.members.iter().copied());
+        self.gate.set_paired(all);
+    }
+
     /// The owner's machines, as the roster has them now: these are let in, and the hosts among
     /// them that this one is to dial are dialled.
     pub fn set_members(&self, members: &[Member]) {
-        self.gate.set_paired(members.iter().map(|m| m.fingerprint).collect());
         let mut state = self.state.lock().unwrap();
+        state.members = members.iter().map(|m| m.fingerprint).collect();
+        let mut all = state.paired.clone();
+        all.extend(state.members.iter().copied());
+        self.gate.set_paired(all);
         let to_dial: HashSet<Fingerprint> = members.iter().filter(|m| !m.address.is_empty() && self.me.to_string() < m.fingerprint.to_string()).map(|m| m.fingerprint).collect();
         for gone in state.dialled.difference(&to_dial) {
             self.sides.forget(*gone);

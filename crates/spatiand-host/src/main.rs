@@ -456,6 +456,30 @@ fn run_host(
     } else {
         None
     };
+    // SpatiPal's mind, and the side links of the owner's machines (`spatipal_host`): beside the
+    // session, at the port after its. A host that cannot have them is still a host.
+    let minder = if options.serve {
+        let name = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default().trim().to_string();
+        let port = spatipal_host::side_port(options.port);
+        let settings = host.settings.get_or_insert_with(|| std::sync::Arc::new(std::sync::Mutex::new(spatiand_sync::Sync::open_default()))).clone();
+        let started = format!("[::]:{port}")
+            .parse::<std::net::SocketAddr>()
+            .map_err(|e| e.to_string())
+            .and_then(|bind| spatipal_host::Minder::start(&identity, &name, bind, settings.clone()))
+            .or_else(|_| spatipal_host::Minder::start(&identity, &name, format!("0.0.0.0:{port}").parse().expect("an address"), settings));
+        match started {
+            Ok(minder) => {
+                minder.trust(&paired.fingerprints());
+                Some(minder)
+            }
+            Err(why) => {
+                log::warn!("SpatiPal's session is not kept on this host: {why}");
+                None
+            }
+        }
+    } else {
+        None
+    };
     let net = if options.serve {
         let trust = Trust::Gate(gate.clone());
         let bind = format!("[::]:{}", options.port).parse().or_else(
@@ -770,9 +794,14 @@ fn run_host(
             paired_checked = Instant::now();
             // What changed in the settings here -- by another session, before this one came --
             // said to a session that keeps them.
-            if host.settings_peer {
-                if let (Some(settings), Some(out)) = (host.settings.as_mut(), host.out.as_ref()) {
-                    if let Some(changed) = settings.changed() {
+            // And to every machine on a side link, session or none.
+            if host.settings_peer || minder.is_some() {
+                let changed = host.settings.as_ref().and_then(|settings| settings.lock().unwrap().changed());
+                if let Some(changed) = changed {
+                    if let Some(minder) = &minder {
+                        minder.settings_changed(&changed);
+                    }
+                    if let (true, Some(out)) = (host.settings_peer, host.out.as_ref()) {
                         let _ = out.send(crate::net::ToSession::Control(HostMessage::ConfigSync(changed)));
                     }
                 }
@@ -803,12 +832,24 @@ fn run_host(
                         log::error!("could not write {}: {e}", paired_path.display());
                     }
                 }
+                // The side links are for the same machines; the hosts among them have an address.
+                if let Some(minder) = &minder {
+                    let members: Vec<spatipal_host::Member> = entries
+                        .iter()
+                        .filter(|e| !e.removed() && !i_am_gone && e.fp != me)
+                        .filter_map(|e| Some(spatipal_host::Member { fingerprint: e.fp.parse().ok()?, address: e.address.clone() }))
+                        .collect();
+                    minder.set_members(&members);
+                }
             }
             let now = modified(&paired_path);
             if now != paired_seen {
                 paired_seen = now;
                 paired = pair::Paired::load(&paired_path);
                 gate.set_paired(paired.fingerprints());
+                if let Some(minder) = &minder {
+                    minder.trust(&paired.fingerprints());
+                }
                 if let Some(net) = &net {
                     net.set_paired(paired.fingerprints());
                 }
@@ -1348,6 +1389,10 @@ fn run_host(
             host.running = false;
         }
     }
+    // The other hosts are told now, and one of them holds SpatiPal's session from here.
+    if let Some(minder) = &minder {
+        minder.stop();
+    }
     Ok(())
 }
 
@@ -1780,8 +1825,8 @@ fn said(
         Says::Clipboard(what) => clipboard_said(host, what),
         Says::ConfigSync(what) => {
             host.settings_peer = true;
-            let settings = host.settings.get_or_insert_with(spatiand_sync::Sync::open_default);
-            let replies = settings.handle(what);
+            let settings = host.settings.get_or_insert_with(|| std::sync::Arc::new(std::sync::Mutex::new(spatiand_sync::Sync::open_default()))).clone();
+            let replies = settings.lock().unwrap().handle(what);
             if let Some(out) = host.out.as_ref() {
                 for reply in replies {
                     let _ = out.send(crate::net::ToSession::Control(HostMessage::ConfigSync(reply)));

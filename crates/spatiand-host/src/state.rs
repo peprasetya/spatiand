@@ -179,9 +179,9 @@ pub struct Host {
     /// Where to post to the session, once there is a network. The clipboard needs it from
     /// inside a protocol handler, where nothing else is reachable.
     pub out: Option<tokio::sync::mpsc::UnboundedSender<crate::net::ToSession>>,
-    /// Spatiand's applications' settings, kept the same as the session's: made when a session
-    /// first says it keeps them (`ClientMessage::ConfigSync`), and only then talked about.
-    pub settings: Option<spatiand_sync::Sync>,
+    /// Spatiand's applications' settings, kept the same as the session's and as every machine's
+    /// on a side link (`spatipal_host`), which shares them: made when either first needs them.
+    pub settings: Option<std::sync::Arc<std::sync::Mutex<spatiand_sync::Sync>>>,
     /// Whether the session attached now keeps them.
     pub settings_peer: bool,
     /// The event loop, which serving an X11 selection needs in order to wait on a pipe.

@@ -642,6 +642,13 @@ pub fn serve(
                     OPENING.lock().unwrap().push((asked, before, std::time::Instant::now()));
                 }
             }
+            // The host that keeps its mind (`crate::remote::side`): something for it, and which
+            // hosts are linked.
+            "host" => {
+                crate::remote::side::say(asked.str("to"), asked.get("say").cloned().unwrap_or(Value::Null));
+                asked.answer(json!({ "done": "host" }));
+            }
+            "hosts" => asked.answer(crate::remote::side::linked()),
             "notice" => {
                 *NOTICE.lock().unwrap() = Some((asked.str("text").to_string(), std::time::Instant::now()));
                 asked.answer(json!({ "done": "notice" }));
