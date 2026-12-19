@@ -3,10 +3,12 @@
 //! The app on a device (`crates/spatipal`) is its window, ears, voice and hands; this is the
 //! rest -- the conversation ([`brain`]), the chats, settings and reminders in the shared folder
 //! ([`store`]), the tools it works the room with ([`tools`], [`page`]), a pal's files ([`pack`]),
-//! its moves ([`moves`]) and what it remembers ([`memory`]). It asks the room through [`tools::Room`] and speaks through
+//! its moves ([`moves`]), what it remembers ([`memory`]) and the files it reads and writes
+//! directly ([`files`]). It asks the room through [`tools::Room`] and speaks through
 //! [`speak::Voice`], so that a host can run it for a device that is somewhere else.
 
 pub mod brain;
+pub mod files;
 pub mod link;
 pub mod memory;
 pub mod moves;

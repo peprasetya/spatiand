@@ -1592,6 +1592,17 @@ impl Pal {
                     let _ = reply.send(answer.to_string());
                     continue;
                 }
+                // A file of this machine's, read or written for the mind on the host
+                // (`spatipal_core::files`): done here, off this thread, with no word to the room.
+                if asked.get("do").and_then(Value::as_str) == Some("file") {
+                    let with = asked.get("with").cloned().unwrap_or_default();
+                    let wake = self.app.waker();
+                    std::thread::spawn(move || {
+                        let _ = reply.send(spatipal_core::files::here(&with).to_string());
+                        wake.wake();
+                    });
+                    continue;
+                }
                 // A question to the buddy: shown and said, and answered when they answer.
                 if asked.get("do").and_then(Value::as_str) == Some("ask_buddy") {
                     let with = asked.get("with").cloned().unwrap_or_default();

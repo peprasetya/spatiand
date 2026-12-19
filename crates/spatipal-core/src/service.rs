@@ -450,6 +450,14 @@ impl Service {
                     ..Default::default()
                 }
             });
+            // A file (`crate::files`), with no device to do it on: the host's own, done here.
+            if state.turn_link().is_none() && ask.contains("\"file\"") {
+                if let Some(asked) = serde_json::from_str::<serde_json::Value>(&ask).ok().filter(|a| a["do"] == "file") {
+                    drop(state);
+                    let _ = answer.send(crate::files::here(&asked["with"]).to_string());
+                    continue;
+                }
+            }
             match state.turn_link() {
                 Some(link) => {
                     state.last_asked += 1;

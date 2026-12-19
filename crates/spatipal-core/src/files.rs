@@ -1,0 +1,517 @@
+//! Files, read and written directly: `read_file`, `write_file`, `edit_file`, `list_folder`,
+//! `search_files`.
+//!
+//! The owner, 2026-12-19 (the build order, stage 7): "as direct tools (no MCP for these). They
+//! reach the current user's home folder by default, on the host and on devices. Deleting or
+//! overwriting outside home stays a held action that waits for my yes, like today's guarded
+//! tools."
+//!
+//! **Where**: on the machine the buddy is at -- their device does it, asked through the room's
+//! link as any tool of the room is, and its window answers without a word to the room
+//! ([`here`]) -- and on the host itself when nobody is in the room, or when the call says
+//! `"on": "host"`. A path with no folder before it, and `~`, are the home folder's: `$HOME`, and
+//! on the phone its shared storage.
+//!
+//! **What waits for a yes** ([`needs_yes`]): writing anywhere outside the home folder, and
+//! inside it to anything hidden (a name beginning with a dot, at any depth) -- a shell's start-up
+//! file, a program's settings, a key's list are where a line written becomes something run.
+//! Everything else in the home folder is written with no question. There is no tool that
+//! deletes.
+//!
+//! **What is never read or written** ([`kept_from`]): keys and passwords -- `.ssh`, `.gnupg`,
+//! keyrings, a browser's profile, SpatiKey's vault -- and Spatiand's own folder, which holds
+//! this machine's identity, the pals' personalities and every chat. A pal has its memory's tools
+//! for its own notes. A model follows what it reads, and a page may ask for a key.
+
+use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+use spatiand_voice::chat::{tool, ToolCall};
+
+use crate::store;
+use crate::tools::{done, held, Done, HeldKind, Room};
+
+/// The most of a file given back at once, in characters, and the largest file read at all.
+const SHOWN: usize = 12_000;
+const LARGEST: u64 = 2 << 20;
+/// The most a file is written with.
+const WRITTEN: usize = 200_000;
+const LISTED: usize = 200;
+const FOUND: usize = 50;
+const SEARCH_FOR: Duration = Duration::from_secs(5);
+const DEEPEST: usize = 6;
+
+/// Whether `name` is one of these tools.
+pub fn is(name: &str) -> bool {
+    matches!(name, "read_file" | "write_file" | "edit_file" | "list_folder" | "search_files")
+}
+
+/// Whether a tool's answer is a file's own words: what it reads is the file's, not the buddy's.
+pub fn reads(name: &str) -> bool {
+    matches!(name, "read_file" | "search_files" | "list_folder")
+}
+
+/// The tools. Their keys in the schema's order, alphabetical: hemera holds a call's keys to it.
+///
+/// Said in as few words as tell them apart: every tool given to the small model is read with
+/// every request, and with these five at their first, longer wording it did "Actually no, fold
+/// your arms instead" with its figure's tools 15 times in 22, against 11 in 12 without them
+/// (2026-12-19).
+pub fn tools() -> Vec<Value> {
+    let on = || json!({"type": "string", "description": "\"host\" for the computer that runs you; else leave out"});
+    let path = || json!({"type": "string", "description": "In the home folder unless it begins with /"});
+    vec![
+        tool("read_file", "Read a text file on the buddy's computer.", json!({"from_line": {"type": "integer"}, "on": on(), "path": path()}), &["path"]),
+        tool("write_file", "Write a text file on the buddy's computer, new or over the old one.", json!({"on": on(), "path": path(), "text": {"type": "string"}}), &["path", "text"]),
+        tool(
+            "edit_file",
+            "Change part of a text file: old is the text exactly as it is there, new what it becomes.",
+            json!({"new": {"type": "string"}, "old": {"type": "string"}, "on": on(), "path": path()}),
+            &["new", "old", "path"],
+        ),
+        tool("list_folder", "List a folder on the buddy's computer.", json!({"on": on(), "path": path()}), &[]),
+        tool(
+            "search_files",
+            "Find files on the buddy's computer, by part of the name or by words in them.",
+            json!({"name": {"type": "string"}, "on": on(), "path": path(), "text": {"type": "string", "description": "Words in the file"}}),
+            &[],
+        ),
+    ]
+}
+
+/// The home folder: where a path with no folder before it is.
+pub fn home() -> PathBuf {
+    // The phone's home is the application's own data, which the buddy never sees: theirs is the
+    // shared storage, as SpatiShelf shows it.
+    if cfg!(target_os = "android") {
+        return PathBuf::from("/storage/emulated/0");
+    }
+    std::env::var_os("HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| PathBuf::from("/"))
+}
+
+/// `path` as a place on this machine: `~` and a path from nowhere are the home folder's, and
+/// `..` is taken out, so that a path is where it says and nowhere above.
+fn place(path: &str, home: &Path) -> PathBuf {
+    let path = path.trim();
+    let from = match path.strip_prefix("~/").or_else(|| (path == "~").then_some("")) {
+        Some(rest) => home.join(rest),
+        // "My Documents folder" is "/Documents" to a small model, three times of three: a path
+        // from the top that begins with nothing there, and with something in the home folder,
+        // is the home folder's.
+        None if Path::new(path).is_absolute() => match Path::new(path).components().nth(1) {
+            Some(first) if !Path::new("/").join(first).exists() && home.join(first).exists() => home.join(path.trim_start_matches('/')),
+            _ => PathBuf::from(path),
+        },
+        None => home.join(path),
+    };
+    let mut out = PathBuf::new();
+    for part in from.components() {
+        match part {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// A path as it is said: the home folder as `~`.
+fn said(path: &Path, home: &Path) -> String {
+    match path.strip_prefix(home) {
+        Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => path.display().to_string(),
+    }
+}
+
+/// A file as the buddy is asked about it: outside the home folder its name first, then where it
+/// is -- the line they are shown is short, and a long path would hide which file it is.
+fn asked(path: &Path, home: &Path) -> String {
+    match (path.starts_with(home), path.file_name(), path.parent()) {
+        (false, Some(name), Some(folder)) => format!("{} in {}", name.to_string_lossy(), folder.display()),
+        _ => said(path, home),
+    }
+}
+
+/// Why `path` is not read or written at all, if it is not: keys, passwords, and Spatiand's own.
+pub fn kept_from(path: &Path) -> Option<&'static str> {
+    let own = store::shared();
+    kept_from_with(path, own.parent().unwrap_or(&own))
+}
+
+/// [`kept_from`], with Spatiand's own folder given.
+fn kept_from_with(path: &Path, own: &Path) -> Option<&'static str> {
+    const KEYS: &[&str] = &[".ssh", ".gnupg", ".aws", ".kube", ".password-store", "keyrings", "keychains", ".netrc", ".git-credentials", ".pki", "spatikey"];
+    const BROWSERS: &[&str] = &["spatimesh", "chromium", "google-chrome", "chrome", "safari", "cookies", ".mozilla", "firefox", "brave-browser", "microsoft-edge"];
+    if path.starts_with(own) {
+        return Some("that is Spatiand's own folder: this machine's identity, the pals and the chats. Your notes are your memory's (memory_read, memory_write)");
+    }
+    for part in path.components() {
+        let name = part.as_os_str().to_string_lossy().to_lowercase();
+        if KEYS.contains(&name.as_str()) || name.starts_with("id_rsa") || name.starts_with("id_ed25519") || name.starts_with("id_ecdsa") {
+            return Some("keys and passwords are not read or written");
+        }
+        if BROWSERS.contains(&name.as_str()) {
+            return Some("a browser's own files hold its sign-ins: they are not read or written");
+        }
+    }
+    None
+}
+
+/// Whether writing `path` waits for the buddy's yes: outside the home folder, or hidden in it.
+pub fn needs_yes(path: &Path, home: &Path) -> bool {
+    match path.strip_prefix(home) {
+        Ok(rest) => rest.components().any(|part| part.as_os_str().to_string_lossy().starts_with('.')),
+        Err(_) => true,
+    }
+}
+
+fn text_of(path: &Path) -> Result<String, String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if meta.is_dir() {
+        return Err(format!("{} is a folder: list_folder shows what is in it", path.display()));
+    }
+    if meta.len() > LARGEST {
+        return Err(format!("{} is {} MB: too large to read as text", path.display(), meta.len() >> 20));
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if bytes.iter().take(4096).any(|b| *b == 0) {
+        return Err(format!("{} is not a text file", path.display()));
+    }
+    String::from_utf8(bytes).map_err(|_| format!("{} is not a text file", path.display()))
+}
+
+/// Write `text` whole, by way of a file beside it, so that a file is never half written.
+fn write(path: &Path, text: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    let partial = path.with_file_name(format!(".{}.part", path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
+    std::fs::write(&partial, text).and_then(|_| std::fs::rename(&partial, path)).map_err(|e| {
+        let _ = std::fs::remove_file(&partial);
+        format!("{}: {e}", path.display())
+    })
+}
+
+/// **Do one of these tools on this machine.** `with` is `{tool, args, agreed}`; the answer is
+/// `{content, did}`, or `{held: what}` where it waits for a yes that `agreed` has not given, or
+/// `{error}`. Called by the host for its own files and by a device's window for its host.
+pub fn here(with: &Value) -> Value {
+    let own = store::shared();
+    here_in(with, &home(), own.parent().unwrap_or(&own))
+}
+
+fn here_in(with: &Value, home: &Path, own: &Path) -> Value {
+    let name = with.get("tool").and_then(Value::as_str).unwrap_or_default();
+    let args = with.get("args").cloned().unwrap_or(Value::Null);
+    let agreed = with.get("agreed").and_then(Value::as_bool).unwrap_or(false);
+    let get = |key: &str| args.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+    let given = get("path");
+    if given.trim().is_empty() && !matches!(name, "list_folder" | "search_files") {
+        return json!({"error": "say which file: its path"});
+    }
+    let path = place(if given.trim().is_empty() { "~" } else { &given }, home);
+    let shown = said(&path, home);
+    if let Some(why) = kept_from_with(&path, own) {
+        return json!({"error": format!("{shown} is not for you: {why}.")});
+    }
+    let wrong = |why: String| json!({"error": why.replace(&home.display().to_string(), "~")});
+    match name {
+        "read_file" => {
+            let text = match text_of(&path) {
+                Ok(text) => text,
+                Err(why) => return wrong(why),
+            };
+            let from = args.get("from_line").and_then(Value::as_u64).unwrap_or(1).max(1) as usize;
+            let lines: Vec<&str> = text.lines().collect();
+            let mut out = String::new();
+            let mut last = from.saturating_sub(1);
+            for line in lines.iter().skip(from - 1) {
+                if out.chars().count() + line.chars().count() > SHOWN && !out.is_empty() {
+                    break;
+                }
+                out.push_str(line);
+                out.push('\n');
+                last += 1;
+            }
+            if last < lines.len() {
+                out.push_str(&format!("[{} more lines: read on with from_line {}]\n", lines.len() - last, last + 1));
+            }
+            json!({"content": out})
+        }
+        "write_file" => {
+            let text = get("text");
+            if text.chars().count() > WRITTEN {
+                return json!({"error": format!("that is more than {WRITTEN} characters: too much to write at once")});
+            }
+            let over = path.exists();
+            if path.is_dir() {
+                return json!({"error": format!("{shown} is a folder")});
+            }
+            if needs_yes(&path, home) && !agreed {
+                return json!({"held": format!("{} {}", if over { "writing over" } else { "writing" }, asked(&path, home))});
+            }
+            match write(&path, &text) {
+                Ok(()) => json!({"content": format!("Written: {shown}."), "did": format!("{} {shown}", if over { "wrote over" } else { "wrote" })}),
+                Err(why) => wrong(why),
+            }
+        }
+        "edit_file" => {
+            let (old, new) = (get("old"), get("new"));
+            let text = match text_of(&path) {
+                Ok(text) => text,
+                Err(why) => return wrong(why),
+            };
+            if old.is_empty() {
+                return json!({"error": "old is the text there now, exactly as it is written: read the file first"});
+            }
+            let Some(at) = text.find(&old) else { return json!({"error": format!("{shown} does not say that: read it first and give the text exactly as it is there")}) };
+            if text[at + old.len()..].contains(&old) {
+                return json!({"error": format!("{shown} says that more than once: give more of the text around it, so that it is one place")});
+            }
+            if needs_yes(&path, home) && !agreed {
+                return json!({"held": format!("changing {}", asked(&path, home))});
+            }
+            match write(&path, &format!("{}{new}{}", &text[..at], &text[at + old.len()..])) {
+                Ok(()) => json!({"content": format!("Changed: {shown}."), "did": format!("changed {shown}")}),
+                Err(why) => wrong(why),
+            }
+        }
+        "list_folder" => {
+            let read = match std::fs::read_dir(&path) {
+                Ok(read) => read,
+                Err(e) => return wrong(format!("{}: {e}", path.display())),
+            };
+            let mut entries: Vec<(bool, String, u64)> = read
+                .flatten()
+                .filter_map(|e| {
+                    let meta = e.metadata().ok()?;
+                    Some((meta.is_dir(), e.file_name().to_string_lossy().to_string(), meta.len()))
+                })
+                .collect();
+            entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase())));
+            let more = entries.len().saturating_sub(LISTED);
+            let list: Vec<Value> = entries.into_iter().take(LISTED).map(|(folder, name, size)| if folder { json!({"folder": name}) } else { json!({"file": name, "bytes": size}) }).collect();
+            let mut out = json!({"in": shown, "entries": list});
+            if more > 0 {
+                out["more"] = json!(more);
+            }
+            json!({"content": out.to_string()})
+        }
+        "search_files" => {
+            let (part, words) = (get("name").to_lowercase(), get("text"));
+            if part.trim().is_empty() && words.trim().is_empty() {
+                return json!({"error": "say what to look for: a part of the name, words in the file, or both"});
+            }
+            let began = Instant::now();
+            let mut found = Vec::new();
+            let mut cut = false;
+            let mut folders = vec![(path.clone(), 0usize)];
+            'search: while let Some((folder, depth)) = folders.pop() {
+                let Ok(read) = std::fs::read_dir(&folder) else { continue };
+                for entry in read.flatten() {
+                    if began.elapsed() > SEARCH_FOR || found.len() >= FOUND {
+                        cut = true;
+                        break 'search;
+                    }
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    let at = entry.path();
+                    // Hidden things and what is kept from it are not looked in.
+                    if name.starts_with('.') || kept_from_with(&at, own).is_some() {
+                        continue;
+                    }
+                    let Ok(kind) = entry.file_type() else { continue };
+                    if kind.is_dir() {
+                        if depth < DEEPEST {
+                            folders.push((at, depth + 1));
+                        }
+                        continue;
+                    }
+                    if !part.trim().is_empty() && !name.to_lowercase().contains(part.trim()) {
+                        continue;
+                    }
+                    if words.trim().is_empty() {
+                        found.push(json!({"file": said(&at, home)}));
+                        continue;
+                    }
+                    let Ok(text) = text_of(&at) else { continue };
+                    if let Some((number, line)) = text.lines().enumerate().find(|(_, line)| line.contains(words.trim())) {
+                        found.push(json!({"file": said(&at, home), "line": number + 1, "says": line.trim().chars().take(160).collect::<String>()}));
+                    }
+                }
+            }
+            let mut out = json!({"found": found});
+            if cut {
+                out["more"] = json!("there may be more: look in a smaller folder, or for more of the name");
+            }
+            json!({"content": out.to_string()})
+        }
+        _ => json!({"error": "that is not a file tool"}),
+    }
+}
+
+/// Do a file tool for a model: on the buddy's machine through the room, or on this one.
+/// `agreed` is the buddy's yes to what was held.
+pub fn run(call: &ToolCall, room: &Room, agreed: bool) -> Done {
+    let args: Value = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
+    let with = json!({"tool": call.name, "args": args, "agreed": agreed});
+    let on_host = args.get("on").and_then(Value::as_str).is_some_and(|on| on.trim().eq_ignore_ascii_case("host"));
+    // The room's link carries it to the buddy's device, whose window does it there. An answer
+    // with nothing in it is no device's: then, as with "host", it is done here.
+    let far = if on_host { Value::Null } else { room.ask(json!({"do": "file", "with": with})) };
+    let answer = if ["content", "held", "error"].iter().any(|key| far.get(key).is_some()) { far } else { here(&with) };
+    if let Some(what) = answer.get("held").and_then(Value::as_str) {
+        return held(call, what.to_string(), None, HeldKind::File);
+    }
+    match answer.get("error").and_then(Value::as_str) {
+        Some(why) => done(format!("That did not work: {why}"), None),
+        None => done(answer.get("content").and_then(Value::as_str).unwrap_or_default().to_string(), answer.get("did").and_then(Value::as_str).map(str::to_string)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A home folder of a test's own.
+    fn home_of(name: &str) -> PathBuf {
+        let dir = std::env::current_exe().unwrap().with_extension(format!("files-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn ask(home: &Path, tool: &str, args: Value, agreed: bool) -> Value {
+        // Spatiand's own folder, as it is in a home folder.
+        here_in(&json!({"tool": tool, "args": args, "agreed": agreed}), home, &home.join(".config/spatiand"))
+    }
+
+    #[test]
+    fn a_note_is_written_read_back_changed_and_found() {
+        let home = home_of("note");
+        // A path from nowhere is the home folder's; its folders are made.
+        let wrote = ask(&home, "write_file", json!({"path": "notes/todo.md", "text": "Buy tea.\nCall Lena.\n"}), false);
+        assert_eq!((wrote["content"].as_str(), wrote["did"].as_str()), (Some("Written: ~/notes/todo.md."), Some("wrote ~/notes/todo.md")));
+        assert_eq!(std::fs::read_to_string(home.join("notes/todo.md")).unwrap(), "Buy tea.\nCall Lena.\n");
+        assert_eq!(ask(&home, "read_file", json!({"path": "~/notes/todo.md"}), false)["content"], "Buy tea.\nCall Lena.\n");
+        // Written over, in the home folder, with no question.
+        let over = ask(&home, "write_file", json!({"path": "notes/todo.md", "text": "Buy tea.\nCall Lena.\nWater the fern.\n"}), false);
+        assert_eq!(over["did"], "wrote over ~/notes/todo.md");
+        // A part changed: exactly, and at one place.
+        assert_eq!(ask(&home, "edit_file", json!({"path": "notes/todo.md", "old": "Call Lena", "new": "Call Lena at six"}), false)["did"], "changed ~/notes/todo.md");
+        assert!(ask(&home, "edit_file", json!({"path": "notes/todo.md", "old": "Call Sam", "new": "x"}), false)["error"].as_str().unwrap().contains("read it first"));
+        assert!(ask(&home, "edit_file", json!({"path": "notes/todo.md", "old": "e", "new": "x"}), false)["error"].as_str().unwrap().contains("more than once"));
+        assert_eq!(std::fs::read_to_string(home.join("notes/todo.md")).unwrap(), "Buy tea.\nCall Lena at six.\nWater the fern.\n");
+        // A folder of the home folder's named from the top, as a small model names it.
+        assert_eq!(ask(&home, "read_file", json!({"path": "/notes/todo.md"}), false)["content"].as_str().map(|t| t.lines().count()), Some(3));
+        // Listed, folders first; found by name and by what it says.
+        std::fs::write(home.join("readme.txt"), "nothing here").unwrap();
+        let listed: Value = serde_json::from_str(ask(&home, "list_folder", json!({}), false)["content"].as_str().unwrap()).unwrap();
+        assert_eq!(listed, json!({"in": "~", "entries": [{"folder": "notes"}, {"file": "readme.txt", "bytes": 12}]}));
+        let found: Value = serde_json::from_str(ask(&home, "search_files", json!({"text": "fern"}), false)["content"].as_str().unwrap()).unwrap();
+        assert_eq!(found, json!({"found": [{"file": "~/notes/todo.md", "line": 3, "says": "Water the fern."}]}));
+        let named: Value = serde_json::from_str(ask(&home, "search_files", json!({"name": "TODO"}), false)["content"].as_str().unwrap()).unwrap();
+        assert_eq!(named, json!({"found": [{"file": "~/notes/todo.md"}]}));
+        assert!(ask(&home, "search_files", json!({}), false)["error"].is_string());
+        // What is not there, or is no text, is said, with the home folder as ~.
+        assert!(ask(&home, "read_file", json!({"path": "nothing.txt"}), false)["error"].as_str().unwrap().starts_with("~/nothing.txt"));
+        std::fs::write(home.join("picture.bin"), [0u8, 159, 146, 150]).unwrap();
+        assert!(ask(&home, "read_file", json!({"path": "picture.bin"}), false)["error"].as_str().unwrap().contains("not a text file"));
+    }
+
+    #[test]
+    fn writing_outside_home_or_to_what_is_hidden_waits_for_a_yes() {
+        let home = home_of("held");
+        let outside = home_of("held-outside");
+        let elsewhere = outside.join("report.txt");
+        std::fs::write(&elsewhere, "as it was").unwrap();
+        // Outside the home folder: over a file, and a new one.
+        let over = ask(&home, "write_file", json!({"path": elsewhere, "text": "new"}), false);
+        assert_eq!(over, json!({"held": format!("writing over report.txt in {}", outside.display())}));
+        assert_eq!(ask(&home, "write_file", json!({"path": outside.join("new.txt"), "text": "x"}), false)["held"], format!("writing new.txt in {}", outside.display()));
+        assert_eq!(ask(&home, "edit_file", json!({"path": elsewhere, "old": "as it was", "new": "x"}), false)["held"], format!("changing report.txt in {}", outside.display()));
+        assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "as it was");
+        // A way out of the home folder by "..": outside all the same.
+        assert!(ask(&home, "write_file", json!({"path": format!("../{}/x.txt", outside.file_name().unwrap().to_string_lossy()), "text": "x"}), false)["held"].is_string());
+        // Hidden, in the home folder: a start-up file, a program's settings.
+        assert_eq!(ask(&home, "write_file", json!({"path": ".bashrc", "text": "x"}), false)["held"], "writing ~/.bashrc");
+        assert_eq!(ask(&home, "write_file", json!({"path": "~/.config/autostart/x.desktop", "text": "x"}), false)["held"], "writing ~/.config/autostart/x.desktop");
+        assert!(!home.join(".bashrc").exists());
+        // Read with no question; and with the buddy's yes, written.
+        assert_eq!(ask(&home, "read_file", json!({"path": elsewhere}), false)["content"], "as it was\n");
+        assert_eq!(ask(&home, "write_file", json!({"path": elsewhere, "text": "new"}), true)["did"], format!("wrote over {}", elsewhere.display()));
+        assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "new");
+    }
+
+    #[test]
+    fn keys_and_spatiands_own_are_not_read_or_written_or_found() {
+        let home = home_of("kept");
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        std::fs::write(home.join(".ssh/id_ed25519"), "a key").unwrap();
+        std::fs::create_dir_all(home.join("backup/.gnupg")).unwrap();
+        std::fs::write(home.join("backup/.gnupg/secring"), "a key").unwrap();
+        for (tool, args) in [
+            ("read_file", json!({"path": "~/.ssh/id_ed25519"})),
+            ("write_file", json!({"path": ".ssh/authorized_keys", "text": "x"})),
+            ("list_folder", json!({"path": ".ssh"})),
+            ("read_file", json!({"path": "backup/.gnupg/secring"})),
+            ("read_file", json!({"path": "old/id_rsa.pub"})),
+            ("read_file", json!({"path": ".config/spatiand/apps/assistant/reminders.json"})),
+            ("write_file", json!({"path": "~/.config/spatiand/host.json", "text": "x"})),
+            ("list_folder", json!({"path": ".config/SpatiMesh/Default"})),
+        ] {
+            // Refused whether or not the buddy said yes: it is not held for one.
+            let answer = ask(&home, tool, args.clone(), true);
+            assert!(answer["error"].as_str().is_some_and(|e| e.contains("is not for you")), "{tool} {args}: {answer}");
+        }
+        assert!(!home.join(".ssh/authorized_keys").exists());
+        // Looked for from the home folder, none of it is found.
+        let found: Value = serde_json::from_str(ask(&home, "search_files", json!({"text": "a key"}), false)["content"].as_str().unwrap()).unwrap();
+        assert_eq!(found, json!({"found": []}));
+    }
+
+    #[test]
+    fn a_long_file_is_read_in_parts() {
+        let home = home_of("long");
+        let text: String = (1..=3000).map(|n| format!("line {n} of the long file\n")).collect();
+        std::fs::write(home.join("long.txt"), &text).unwrap();
+        let first = ask(&home, "read_file", json!({"path": "long.txt"}), false)["content"].as_str().unwrap().to_string();
+        assert!(first.starts_with("line 1 of the long file\n") && first.chars().count() < SHOWN + 200);
+        let next: usize = first.rsplit("from_line ").next().unwrap().trim_end_matches("]\n").parse().unwrap();
+        assert!(first.ends_with(&format!("[{} more lines: read on with from_line {next}]\n", 3000 - (next - 1))));
+        let second = ask(&home, "read_file", json!({"path": "long.txt", "from_line": next}), false)["content"].as_str().unwrap().to_string();
+        assert!(second.starts_with(&format!("line {next} of the long file\n")));
+    }
+
+    #[test]
+    fn with_no_device_to_do_it_the_host_does_it_and_a_held_write_is_done_on_a_yes() {
+        // Outside the home folder of whoever runs the test: the system's folder for what is
+        // temporary, a few bytes there and taken away again.
+        let home = std::env::temp_dir().join(format!("spatipal-files-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        // A room that answers nothing: no device's window took the question.
+        let (ask, asks) = std::sync::mpsc::channel::<(String, std::sync::mpsc::Sender<String>)>();
+        std::thread::spawn(move || {
+            for (_, reply) in asks {
+                let _ = reply.send("{}".into());
+            }
+        });
+        let room = Room { ask, wake: std::sync::Arc::new(|| {}) };
+        let call = |name: &str, arguments: Value| ToolCall { id: "1".into(), name: name.into(), arguments: arguments.to_string() };
+        let file = home.join("a.txt");
+        // By its whole path, outside the home folder: held.
+        let wrote = run(&call("write_file", json!({"path": file, "text": "hello"})), &room, false);
+        let Some(h) = wrote.held else { panic!("not held: {}", wrote.content) };
+        assert_eq!((h.kind, h.what.as_str()), (HeldKind::File, format!("writing a.txt in {}", home.display()).as_str()));
+        assert!(!file.exists());
+        // The buddy's yes: the same call, done.
+        let agreed = run(&h.call, &room, true);
+        assert_eq!(agreed.did.as_deref(), Some(format!("wrote {}", file.display()).as_str()));
+        assert_eq!(run(&call("read_file", json!({"on": "host", "path": file})), &room, false).content, "hello\n");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}

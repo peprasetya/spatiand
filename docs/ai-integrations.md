@@ -1241,6 +1241,64 @@ not in setting. And each pal may have different memory of me".
   before and after (the log file has both); two hosts writing one pal's log at once were not
   tried; the larger model was not tried with these tools.
 
+### Files, read and written directly (2026-12-19)
+
+The owner's build order, stage 7: "read_file, write_file, edit_file, list_folder, search_files as
+direct tools (no MCP for these). They reach the current user's home folder by default, on the
+host and on devices. Deleting or overwriting outside home stays a held action that waits for my
+yes, like today's guarded tools."
+
+- **The tools** (`spatipal-core`, `files.rs`): `read_file {path, from_line}` (text, 12,000
+  characters at a time, the rest by `from_line`; 2 MB at most), `write_file {path, text}` (new, or
+  over the old one whole; the folders before it are made; written by way of a file beside it, so
+  none is left half written), `edit_file {path, old, new}` (`old` exactly as it is there, and at
+  one place), `list_folder {path}` (folders first, 200 entries), `search_files {name, text, path}`
+  (by part of the name, by words in the file, or both; hidden things not looked in; 50 found, six
+  folders deep, five seconds). A path with no folder before it, and `~`, are the home folder's:
+  `$HOME`, and on the phone its shared storage, as SpatiShelf shows it. The small model writes "my
+  Documents folder" as `/Documents`: a path from the top that begins with nothing there and with
+  something in the home folder is the home folder's.
+- **Where**: on the machine the buddy is at. The mind is on the host, so the call goes to the
+  turn's device through the room's link (`Down::Room`, `{"do": "file"}`), and SpatiPal's window
+  there does it on a thread of its own, with no word to the room and no application open. With
+  nobody in the room -- a task -- or with `"on": "host"`, the host does it in its own home folder.
+- **What waits for the yes**: writing or changing anything outside the home folder, and inside it
+  anything hidden (a name beginning with a dot, at any depth): a shell's start-up file, a
+  program's settings, autostart -- where a line written becomes something run. It is held as the
+  other guarded actions are ("Waiting for your yes: writing over report.txt in /srv/share", the
+  file's name first, since the line is short), done on a plain yes, and with nobody there a task
+  is told it waits. Everything else in the home folder is written with no question. **There is no
+  tool that deletes.**
+- **What is never read or written**, yes or no: keys and passwords (`.ssh`, `.gnupg`, `.aws`,
+  keyrings, keychains, `id_*` keys, SpatiKey), a browser's own files (its sign-ins), and
+  Spatiand's own folder -- this machine's identity, the pals, every chat. The model is told "not
+  for you"; a search does not look there. A pal's notes are its memory's tools'.
+- **What a file says is the file's**, as a window's words are the window's: after one is read,
+  typing and Enter go without the yes only into the window the buddy named (`Guard::reads`).
+- **Said in few words**: with the five tools at a longer wording the small model did an
+  unrelated request with its tools less often; at this one, 19 times in 20.
+- **Tested**: the rig's case `files` -- a note written in the device's home folder with no
+  application open and read back; writing over a file outside it held, and written on the yes; a
+  copy kept on the host when asked there; a key refused and never given to the model; a task with
+  nobody in the room writing in the host's home. Unit tests for each tool, the yes, what is kept
+  from it, a long file in parts, and the host doing it when no device answers. Against hemera
+  (`reads_and_writes_files`): the small model writes, reads, lists and searches when asked, still
+  reads a window for "what does this say", still keeps a thing to remember in its memory, and
+  touches no file for other requests.
+
+### Held to its word: "I'll remember that" (2026-12-19)
+
+Measured with a window looked at, as in real use, the small model said "Got it, I'll remember
+that" and kept nothing far more often than the first tests (which had no window) showed: for
+something told in passing, 28 times in 30. No wording of the system's lines served both that and
+"Remember that ...". So its words are held to (`brain.rs`, `says_it_will_remember`, `keep_it`):
+an answer that says it will remember, in a turn that did nothing with its tools, is followed by
+one more request -- the conversation, what it said, "You said you would remember that, and kept
+nothing", and only the tools that change its memory. What it keeps then is shown under its answer
+as any note is. The system's line now begins with being told, and adds "or asked to remember
+something": with that, "Remember that ..." is kept at once 28 times in 30, and the rest by the
+second request. English only, as the rest of SpatiPal's words are.
+
 ## Dictation with no room
 
 The same phrases and clean-up, with a switch instead of the mic key: while it is on the microphone

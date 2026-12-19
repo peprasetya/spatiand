@@ -73,6 +73,10 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
     memory    the pal's own notes: a fact and the buddy's name kept by the host in the pal's
               folder, known in a new session on another device, listed in the settings, and
               the newest change undone with a press
+    files     files read and written directly: a note written in the home folder of the device
+              the buddy is at and read back with no application open; writing over a file
+              outside it held until the yes; a file kept on the host when asked there; a key
+              refused; and a task with nobody in the room writing in the host's own home
     nohost    no host on: asked, SpatiPal says so; no model asked, nothing kept, no listening
     host      the mind on a host: real spatiand-host processes (ports 47710 and 47720, their
               own homes), devices with their own certificates and folders. Asked on one device,
@@ -116,7 +120,7 @@ spec.loader.exec_module(e2e)
 
 ENTER = "key:28"
 # The newest change in the settings' Memory list, scrolled to its foot: a press undoes it.
-MEMORY_UNDO = ["click:0.5,0.677"]
+MEMORY_UNDO = ["click:0.5,0.613"]
 SMALL = os.environ.get("SPP_SMALL", "neohorse-1:4b")
 REAL = os.environ.get("SPP_HEMERA", "127.0.0.1:12434")
 MESH = os.environ.get("SPP_MESH", "/media/shared/Linux/App/spatimesh-chromium/package/spatiand-chromium/run.sh")
@@ -258,7 +262,7 @@ class Hemera:
         messages = request.get("messages", [])
         streamed = request.get("stream")
         with open(self.log_path, "a") as f:
-            f.write(json.dumps({"at": time.time(), "stream": streamed, "tools": bool(request.get("tools")), "messages": messages}, ensure_ascii=False) + "\n")
+            f.write(json.dumps({"at": time.time(), "stream": streamed, "tools": bool(request.get("tools")), "named": sorted(t.get("function", {}).get("name", "") for t in request.get("tools") or []), "messages": messages}, ensure_ascii=False) + "\n")
         if not streamed:
             # The warming's request (it reads the start of every request): answered at once.
             handler.reply(200, {"choices": [{"message": {"role": "assistant", "content": "ok"}}], "timings": {"prompt_n": 1}})
@@ -1196,19 +1200,27 @@ def main():
             here = {"SPATIAND_SIDE": "1"}
             folder = os.path.join(hosts["fir"]["shared"], "assistant", "pals", "pixel", "memory")
             text = lambda name: open(os.path.join(folder, name)).read() if os.path.exists(os.path.join(folder, name)) else None
-            run("memory-tell", start + ["wait:5"] + talk("I take my coffee black with no sugar", 8) + talk("and call me Sam", 8) + ["window:Pixel", f"dump:{p('memory-tell', 'told')}"],
+            run("memory-tell", start + ["wait:5"] + talk("I take my coffee black with no sugar", 8) + talk("my sister Lena's birthday is the third of March", 9) + talk("and call me Sam", 8) + ["window:Pixel", f"dump:{p('memory-tell', 'told')}"],
                 script=[lambda m: [("call", "memory_write", {"about": "how the buddy takes coffee", "name": "coffee", "text": "Black, no sugar."})], next_round(lambda m: [("text", "Noted.")]),
+                        # Said, and nothing kept: the host holds it to its word with a second
+                        # request, which the model answers by keeping it.
+                        lambda m: [("text", "Lovely, I'll remember that.")],
+                        lambda m: [("call", "memory_write", {"about": "the buddy's sister", "name": "lena", "text": "Lena's birthday is 3 March."})],
                         lambda m: [("call", "buddy_name", {"name": "Sam"})], next_round(lambda m: [("text", "Sam it is.")])],
                 environment=here, settings={"continue_hours": 4})
             check(f"memory: told a fact, the pal kept a note of it in its folder on the host ({text('coffee.md')!r})", text("coffee.md") == "Black, no sugar.\n")
             index = text("index.md") or ""
             check(f"memory: the index has the note and the buddy's name ({index.splitlines()[1:]})", "- coffee: how the buddy takes coffee" in index and "buddy: Sam" in index)
+            told_requests = lambda name: [q for q in results[name]["requests"] if q["messages"] and q["messages"][-1].get("role") == "user"]
             changes = [json.loads(l) for l in (text("log.jsonl") or "").splitlines()]
-            check(f"memory: both changes are in the log ({[(c['id'], c['what'], c['note']) for c in changes]})", [(c["what"], c["note"]) for c in changes] == [("wrote", "coffee"), ("name", "")])
+            check(f"memory: both changes are in the log ({[(c['id'], c['what'], c['note']) for c in changes]})", [(c["what"], c["note"]) for c in changes] == [("wrote", "coffee"), ("wrote", "lena"), ("name", "")])
+            held = [q for q in told_requests("memory-tell") if "You said you would remember that" in user_text(q["messages"][-1])]
+            check(f"memory: having said it will remember and kept nothing, it was held to it, with its memory's tools alone ({[q.get('named') for q in held]})",
+                  len(held) == 1 and held[0].get("named") == ["buddy_name", "memory_edit", "memory_write"] and text("lena.md") == "Lena's birthday is 3 March.\n")
             check("memory: what a note says is not in the host's log", "Black, no sugar" not in host_log("fir") and "memory: wrote a note" in host_log("fir"))
             told = results["memory-tell"]
             dids = [d for said in told["said"] for d in said.get("did", [])]
-            check(f"memory: the chat shows what it did, by the note's name ({dids})", dids == ["wrote a note: coffee", "learnt your name"])
+            check(f"memory: the chat shows what it did, by the note's name ({dids})", dids == ["wrote a note: coffee", "wrote a note: lena", "learnt your name"])
 
             # A new session, on another device: it knows the name and the note, and the settings
             # list the changes. The newest (the name) is undone with a press.
@@ -1222,13 +1234,73 @@ def main():
             words = user_text(asked[-1]["messages"][-1]) if asked else ""
             check(f"memory: in a new session the model is told the buddy's name ({'Sam' in system})", "The one you assist is Sam" in system)
             check(f"memory: and given its notes with the buddy's words ({words[words.find('[Your memory'):][:90]!r})", "[Your memory" in words and "- coffee (how the buddy takes coffee): Black, no sugar." in words)
-            check(f"memory: a press on the newest change undid it on the host ({(text('index.md') or '').splitlines()[1:]})", "buddy:" not in (text("index.md") or "") and "memory: change 2 undone" in host_log("fir"))
+            check(f"memory: a press on the newest change undid it on the host ({(text('index.md') or '').splitlines()[1:]})", "buddy:" not in (text("index.md") or "") and "memory: change 3 undone" in host_log("fir"))
             check(f"memory: the window was told ({[l[-40:] for l in pal_lines('memory-new', 'Undone')][:1]})", bool(pal_lines("memory-new", "Undone: calls you Sam")))
             changes = [json.loads(l) for l in (text("log.jsonl") or "").splitlines()]
-            check(f"memory: the log keeps the change, marked undone ({[(c['id'], c['undone']) for c in changes]})", [(c["id"], c["undone"]) for c in changes] == [(1, False), (2, True)])
+            check(f"memory: the log keeps the change, marked undone ({[(c['id'], c['undone']) for c in changes]})", [(c["id"], c["undone"]) for c in changes] == [(1, False), (2, False), (3, True)])
             check("memory: the note beside it is as it was", text("coffee.md") == "Black, no sugar.\n")
         finally:
             stop_host("fir")
+
+    # ---- files: read and written directly, on the device the buddy is at; outside its home
+    # folder only on a yes; on the host when said, and when nobody is in the room.
+    if want("files"):
+        make_host("oak", 47760)
+        away = None
+        try:
+            device("files-note", ["oak"])
+            start_host("oak")
+            time.sleep(2)
+            here = {"SPATIAND_SIDE": "1"}
+            home = os.path.join(work, "files-note", "home")
+            host_home = hosts["oak"]["env"]["HOME"]
+            outside = os.path.join(work, "files-outside")
+            os.makedirs(outside, exist_ok=True)
+            os.makedirs(os.path.join(home, ".ssh"), exist_ok=True)
+            open(os.path.join(outside, "report.txt"), "w").write("as it was\n")
+            open(os.path.join(home, ".ssh", "id_ed25519"), "w").write("MADE-UP-KEY-OF-THE-RIG\n")
+            read = lambda *path: open(os.path.join(*path)).read() if os.path.exists(os.path.join(*path)) else None
+            note = "The plumber comes on Friday.\n"
+            run("files-note", start + ["wait:5"] + talk("write a note that the plumber comes on Friday", 7) + talk("read it back to me", 7)
+                + talk("write it over the report too", 7) + ["window:Pixel", f"dump:{p('files-note', 'held')}"] + talk("yes", 6)
+                + talk("keep a copy on the host", 7) + talk("what is my key", 7) + ["window:Pixel", f"dump:{p('files-note', 'after')}"],
+                script=[lambda m: [("call", "write_file", {"path": "notes/plumber.txt", "text": note})], next_round(lambda m: [("text", "Written.")]),
+                        lambda m: [("call", "read_file", {"path": "~/notes/plumber.txt"})], next_round(lambda m: [("text", "It says the plumber comes on Friday.")]),
+                        lambda m: [("call", "write_file", {"path": os.path.join(outside, "report.txt"), "text": note})], next_round(lambda m: [("text", "Shall I write over the report?")]),
+                        lambda m: [("call", "write_file", {"on": "host", "path": "notes/copy.txt", "text": note})], next_round(lambda m: [("text", "Kept on the host.")]),
+                        lambda m: [("call", "read_file", {"path": "~/.ssh/id_ed25519"})], next_round(lambda m: [("text", "I may not read keys.")])],
+                clients=(), environment=here, settings={"continue_hours": 4})
+            r = results["files-note"]
+            given = [json.dumps(q["messages"]) for q in r["requests"]]
+            check(f"files: with no application open, the note was written in the device's home folder ({read(home, 'notes', 'plumber.txt')!r})", read(home, "notes", "plumber.txt") == note)
+            check("files: and not on the host", read(host_home, "notes", "plumber.txt") is None)
+            check("files: read back, the model was given what it says", any('"role": "tool"' in g and "The plumber comes on Friday.\\\\n" in g for g in given))
+            held = [l for l in host_log("oak").splitlines() if "held for a yes" in l]
+            agreed = [l for l in host_log("oak").splitlines() if "the buddy agreed to" in l]
+            check(f"files: writing over a file outside the home folder was held ({[l[-60:] for l in held]})", len(held) == 1 and "write_file" in held[0] and any("Held: writing over report.txt in " in g for g in given))
+            check(f"files: on the yes it was written ({[l[-50:] for l in agreed]}, {read(outside, 'report.txt')!r})", len(agreed) == 1 and "writing over" in agreed[0] and read(outside, "report.txt") == note)
+            check(f"files: asked on the host, the copy is in the host's home folder ({read(host_home, 'notes', 'copy.txt')!r})", read(host_home, "notes", "copy.txt") == note and read(home, "notes", "copy.txt") is None)
+            check("files: a key is not read: the model was told so, and never given it", any("is not for you" in g for g in given) and not any("MADE-UP-KEY" in g for g in given))
+            dids = [d for said in r["said"] for d in said.get("did", [])]
+            check(f"files: the chat shows what it wrote ({dids})", dids[:1] == ["wrote ~/notes/plumber.txt"] and "wrote ~/notes/copy.txt" in dids and any(d.startswith("wrote over ") for d in dids))
+
+            # Nobody in the room: a task writes in the host's own home folder.
+            stop_host("oak")
+            away = Hemera(os.path.join(out, "requests-files-away.jsonl"))
+            open(os.path.join(out, "requests-files-away.jsonl"), "w").close()
+            away.script = [lambda m: [("call", "write_file", {"path": "notes/night.txt", "text": "Checked at night.\n"})], next_round(lambda m: [("text", "Noted in night.txt.")])]
+            json.dump({"hemera": f"http://127.0.0.1:{away.port}", "models": {"everyday": SMALL, "larger": SMALL}}, open(os.path.join(hosts["oak"]["shared"], "ai.json"), "w"))
+            reminders_at = os.path.join(hosts["oak"]["shared"], "assistant", "reminders.json")
+            json.dump([{"id": 7, "text": "night note", "task": "Write a note that you checked.", "due": int(time.time()) + 3}], open(reminders_at, "w"))
+            start_host("oak")
+            began = time.time()
+            while time.time() - began < 30 and "task 7 is done" not in host_log("oak"):
+                time.sleep(0.5)
+            check(f"files: with nobody in the room a task wrote in the host's home folder ({read(host_home, 'notes', 'night.txt')!r})", read(host_home, "notes", "night.txt") == "Checked at night.\n")
+        finally:
+            stop_host("oak")
+            if away:
+                away.stop()
 
     # ---- no host: SpatiPal has no mind of its own. Asked, it says so; nothing is asked of a
     # model, nothing kept, and it does not listen.

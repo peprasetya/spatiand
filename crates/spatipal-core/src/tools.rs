@@ -199,6 +199,7 @@ pub fn all(small: bool, appearance: Option<&Value>) -> Vec<Value> {
     // A page of SpatiMesh's, from the inside (`crate::page`).
     tools.extend(crate::page::tools(small));
     tools.extend(crate::memory::tools());
+    tools.extend(crate::files::tools());
     // A pal's own: `appearance`, and with it `make_move` for a figure with a body (`crate::moves`).
     let own = |t: &Value| if small { for_the_small(t) } else { t.clone() };
     match appearance {
@@ -250,6 +251,9 @@ pub enum HeldKind {
     /// It acts in a web page or on the browser (`crate::page`): a script, a form submitted, a
     /// page sent elsewhere, something changed in the browser. No word names it: a plain yes.
     Page,
+    /// It writes a file outside the home folder, or a hidden one in it (`crate::files`). A plain
+    /// yes.
+    File,
 }
 
 pub(crate) fn done(content: impl Into<String>, did: Option<String>) -> Done {
@@ -293,7 +297,8 @@ impl Guard {
     /// Whether a call brings back a window's own words or picture: what it reads is the window's.
     pub fn reads(name: &str) -> bool {
         // The list of windows carries every window's title, which a page sets as it likes.
-        matches!(name, "read_window" | "look_at_window" | "list_windows") || crate::page::reads(name)
+        // A file's words are the file's, as a window's are the window's.
+        matches!(name, "read_window" | "look_at_window" | "list_windows") || crate::page::reads(name) || crate::files::reads(name)
     }
 }
 
@@ -330,6 +335,10 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
         Ok(args) if args.is_object() => args,
         _ => return unreadable("the call's arguments were not readable"),
     };
+    // A file, read or written directly: no window is acted on.
+    if crate::files::is(&call.name) {
+        return crate::files::run(call, room, agreed);
+    }
     let get = |k: &str| args.get(k).cloned().unwrap_or(Value::Null);
     // A place on the window, if it was given as one: a fraction from 0 to 1.
     let place = |k: &str| number(args.get(k)?).filter(|n| (0.0..=1.0).contains(n));

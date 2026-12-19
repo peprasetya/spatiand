@@ -414,6 +414,11 @@ pub fn tools() -> Vec<Value> {
     ]
 }
 
+/// Whether `name` is a tool that changes the memory.
+pub fn writes(name: &str) -> bool {
+    matches!(name, "memory_write" | "memory_edit" | "buddy_name")
+}
+
 /// Whether `name` is a tool that reads the memory: its answer is the notes' own text.
 pub fn reads(name: &str) -> bool {
     matches!(name, "memory_list" | "memory_read")
