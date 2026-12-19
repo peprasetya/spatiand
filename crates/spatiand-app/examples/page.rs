@@ -238,6 +238,12 @@ fn answer(page: &Mutex<Page>, wide: bool, message: &Value, stream: &mut UnixStre
                 };
                 return ok(json!({"result": {"type": "string", "value": what.to_string()}}));
             }
+            // Where an element is in the window: the page's view is 900 by 500, the foot of this
+            // window of 900 by 600, and each node is at ten times its number.
+            if declaration.contains("spatipalInWindow") {
+                let at = node.unwrap_or(0) as f64 * 10.0;
+                return ok(json!({"result": {"type": "string", "value": json!({"x": at, "y": at, "iw": 900, "ih": 500}).to_string()}}));
+            }
             if declaration.contains("spatipalSubmit") {
                 page.submitted += 1;
                 return ok(json!({"result": {"type": "string", "value": "ok"}}));

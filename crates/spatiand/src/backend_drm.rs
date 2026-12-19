@@ -2383,6 +2383,8 @@ pub fn run(
                     quad.icon = scene.window_icon(&mut renderer, &app_id);
                 }
             }
+            // What the assistant points out, its words made a picture.
+            scene.sync_mark(&mut renderer, &mut text, ppd);
 
             // A keyboard and a mouse, if there are any.
             //

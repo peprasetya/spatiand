@@ -1353,6 +1353,8 @@ pub fn run(
                     quad.icon = scene.window_icon(&mut renderer, &app_id);
                 }
             }
+            // What the assistant points out, its words made a picture.
+            scene.sync_mark(&mut renderer, &mut text, ppd);
 
             // (And when a host offers a window or stops offering one, as on the Deck.)
             let offered_changed = crate::remote::offered_changed();

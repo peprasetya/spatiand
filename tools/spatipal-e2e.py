@@ -1977,6 +1977,37 @@ def main():
     mesh_n = lambda m, nth=0: window_of(m, "spatimesh", nth)
 
     # ---- 16: a page worked from the inside, wide: reading at once, acting on a yes.
+    if want("tutor"):
+        # Shown how, not done for them: the pal points at a thing of a page and at a place of a
+        # window, the buddy presses it, and the pal is told and shows the next.
+        clear_page_logs("tutor")
+        run("tutor",
+            # (The page's window beside SpatiPal's, and looked at: one over the other, a press
+            # meant for the page lands on the chat.)
+            start + ["window:Sign up", "place:-50", "wait:1"] + talk("show me how to read the terms", 6)
+            + ["head:-50,0", f"view:{p('tutor', 'first')}", "window:Sign up", "raydown:0.9,0.9", "rayup:0.9,0.9", "wait:2",
+               "raydown:0.222,0.5", "rayup:0.222,0.5", "wait:8", f"view:{p('tutor', 'second')}", "window:Pixel", f"dump:{p('tutor', 'chat')}"]
+            + talk("thanks, that is all", 5) + [f"view:{p('tutor', 'after')}"],
+            clients=("page",),
+            script=[
+                lambda m: [call("show_where", element="Terms of service", say="Press this link", window=mesh_n(m))],
+                lambda m: [call("show_where", x=0.6, y=0.6, say="Then read from here", window=mesh_n(m))],
+            ])
+        r = results["tutor"]
+        said = tool_answers("tutor") + [""] * 3
+        check(f"tutor: the page's link was pointed out, not pressed ({said[0][:60]!r})", '"shown":true' in said[0]
+              and not any(m.get("method") == "Input.dispatchMouseEvent" for m in page_log("tutor")))
+        pointed = re.findall(r"pointing out \(([\d.]+), ([\d.]+)\) of window (\d+), with (\d+) characters", r["room"])
+        check(f"tutor: the ring is where the link is in the window, the browser's bars counted, with its words ({pointed[:1]})",
+              bool(pointed) and pointed[0][:2] == ("0.222", "0.500") and pointed[0][3] == "15")
+        check(f"tutor: a press elsewhere on the window left it; the press on it took it down, once ({r['room'].count('the buddy pressed what was pointed out')})",
+              r["room"].count("the buddy pressed what was pointed out") == 1)
+        users = [[m.get("content") for m in q["messages"] if m.get("role") == "user"][-1] for q in r["requests"] if q.get("messages")]
+        check(f"tutor: the pal was told the buddy pressed it, and showed the next step ({[str(u)[-18:] for u in users]}, {pointed[1:2]})",
+              any("(I pressed it.)" in str(u) for u in users) and len(pointed) == 2 and pointed[1][:2] == ("0.600", "0.600"))
+        check(f"tutor: with the next thing asked what was pointed out is taken down ({r['room'].count('what was pointed out is taken down')})",
+              r["room"].count("what was pointed out is taken down") == 1)
+
     if want("page"):
         clear_page_logs("page")
         # SpatiMesh as the room starts it for a link: the made-up page again, with the address.
@@ -2189,6 +2220,28 @@ def main():
         check(f"meshclick: on the yes it was pressed, far down the page, and the form sent once ({site.submitted}, {[a[:60] for a in agreed]})", site.submitted == ["order=1"] and len(agreed) == 1)
         check(f"meshclick: a link was pressed, and the page went there ({said[6][:70]!r}, {site.asked[-2:]})", "pressed" in said[6] and "Terms of service" in said[6] and "/other" in site.asked and "Other page" in said[7])
         check(f"meshclick: an element's HTML ({said[8][:90]!r})", "<h1>Other page</h1>" in said[8])
+
+    if want("meshtutor"):
+        # SpatiMesh itself: the ring is where the page's button is in the window, its bars
+        # counted -- a press of the room's pointer where the ring is presses the button.
+        site = Site()
+        shop = lambda m: window_of(m, "Shop test") or window_of(m, "spatimesh")
+        ring = os.environ.get("SPP_RING", "0.039,0.466")  # where the ring comes on this page, as the room logged it
+        run("meshtutor",
+            ["wait:12", "window:Shop test", "place:-50", "wait:1"] + talk("show me how to see more of the shop", 8)
+            + ["head:-50,0", f"view:{p('meshtutor', 'ring')}", "window:Shop test", f"raydown:{ring}", f"rayup:{ring}", "wait:9", f"view:{p('meshtutor', 'pressed')}"],
+            clients=(f"meshurl||{site.at}/shop",),
+            script=[
+                lambda m: [call("show_where", element="Show more", say="Press Show more", window=shop(m))],
+                lambda m: [call("find_elements", text="more shown", window=shop(m))],
+            ])
+        site.stop()
+        r = results["meshtutor"]
+        pointed = re.findall(r"pointing out \(([\d.]+), ([\d.]+)\) of window", r["room"])
+        said = [q["messages"][-1].get("content", "") for q in r["requests"] if q.get("stream") and q["messages"] and q["messages"][-1].get("role") == "tool"] + [""] * 3
+        check(f"meshtutor: the button of a real page was pointed out ({pointed}; pressed at {ring})", len(pointed) == 1 and '"shown":true' in said[0])
+        check(f"meshtutor: a press where the ring is pressed the button, and the pal was told ({r['room'].count('the buddy pressed what was pointed out')}, {said[1][:90]!r})",
+              r["room"].count("the buddy pressed what was pointed out") == 1 and "Three more shown, by a person" in said[1])
 
     # (--test-type: without it the rig's --no-sandbox puts Chromium's warning bar on the tab, and
     # Chromium 160 shows one bar of the usual kind at a time: the debugger's waits behind it.)

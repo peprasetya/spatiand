@@ -1231,6 +1231,8 @@ pub fn run(
                 quad.icon = scene.window_icon(&mut renderer, &app_id);
             }
         }
+        // What the assistant points out, its words made a picture.
+        scene.sync_mark(&mut renderer, &mut text, ppd_now);
     }
     for w in &windows {
         log::info!(
@@ -3221,6 +3223,8 @@ fn name_windows(
             quad.icon = scene.window_icon(renderer, &app_id);
         }
     }
+    // What the assistant points out, its words made a picture.
+    scene.sync_mark(renderer, text, ppd);
 }
 
 /// What a picture of the room is drawn with, besides the room itself.

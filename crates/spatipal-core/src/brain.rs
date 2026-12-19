@@ -1657,6 +1657,15 @@ mod tests {
         // The page read, it presses and fills by what it read: the ref, or the words.
         times(on_page, "Press the Show more button.", true, &|a| with(a, "click_element", &["\"9\"", ":9", "show more"]));
         times(on_page, "Type green tea into the search box.", true, &|a| with(a, "fill_field", &["green tea"]) && with(a, "fill_field", &["14", "search"]));
+        // **Shown, not done**: asked how, or to be shown or taught, it points the thing out
+        // for the buddy to press (`show_where`) -- at once, or after reading the page -- and
+        // presses nothing itself; and what it is asked to do, it still does.
+        let pressed = |a: &spatiand_voice::chat::Answer| a.calls.iter().any(|c| matches!(c.name.as_str(), "click_element" | "fill_field" | "fill_form")) || by_screen(a);
+        times(on_page, "Show me where to press to see more of the shop. I want to do it myself.", false, &|a| calls(a, &["show_where", "read_page", "read_window", "find_elements", "look_at_window"]) && !pressed(a));
+        times(on_page, "Teach me how to open the terms of service here, step by step.", false, &|a| calls(a, &["show_where", "read_page", "read_window", "find_elements", "look_at_window"]) && !pressed(a));
+        times(on_page, "Show me where to press to see more of the shop. I want to do it myself.", true, &|a| with(a, "show_where", &["\"9\"", ":9", "show more"]) && !pressed(a));
+        times(on_page, "How do I see more of the shop? Guide me.", true, &|a| with(a, "show_where", &["\"9\"", ":9", "show more"]) && !pressed(a));
+        times(on_page, "Press the Show more button.", true, &|a| !a.calls.iter().any(|c| c.name == "show_where"));
         // A window that is no page is worked as before.
         // (Asked what such a window says with nothing of it given, it makes the words up, with
         // these lines and with the ones before them, twelve times of twelve: a turn in the room
@@ -2040,6 +2049,12 @@ mod tests {
                         // you now", 44 s before it was).
                         let mut messages = ask.messages.clone();
                         messages.push(answer.message());
+                        // (Every call of the answer is answered, as a turn answers them: with
+                        // one left out the conversation is not one, and hemera's answer breaks
+                        // off -- qwen4 stops what it was doing, `appearance`, beside the move.)
+                        for other in answer.calls.iter().filter(|o| o.id != c.id) {
+                            messages.push(json!({"role": "tool", "tool_call_id": other.id, "content": "{\"did\":\"done\"}"}));
+                        }
                         messages.push(json!({"role": "tool", "tool_call_id": c.id, "content": crate::moves::begun(&name, kind)}));
                         let then = converse(&hemera, &Ask { messages, ..ask.clone() }, |_| true).expect("hemera answers");
                         eprintln!("    then: {:?}", then.text);

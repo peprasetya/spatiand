@@ -112,6 +112,12 @@ pub fn all(small: bool, appearance: Option<&Value>) -> Vec<Value> {
             &["x", "y"],
         ),
         tool(
+            "show_where",
+            "Show the buddy where to press, for them to do it themselves: a ring is drawn there with your few words by it. This is how you teach and guide -- asked how to do something, or to be shown, taught or walked through it, show each step this way and do not do it for them. One step at a time; you are told when they have pressed it, and then show the next. On a web page give element (the words on it, or its ref number from read_page or find_elements); elsewhere x and y, found with look_at_window.",
+            json!({"say": {"type": "string", "description": "A few words to put by the ring: \"Press here\", \"Open this menu\"."}, "element": {"type": "string", "description": "On a web page: the words on the thing, or its ref number."}, "x": fraction("Across"), "y": fraction("Down"), "window": window}),
+            &["say"],
+        ),
+        tool(
             "scroll",
             "Scroll a window up, down, left or right, by pages (1 is most of a window).",
             json!({"window": window, "direction": {"type": "string", "enum": ["up", "down", "left", "right"]}, "pages": {"type": "number"}, "x": fraction("Across"), "y": fraction("Down")}),
@@ -535,6 +541,31 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
             }
             let what = with_window(json!({"do": "click", "x": x, "y": y, "button": button, "count": get("count").as_u64().unwrap_or(1)}));
             answer_of(room.ask(what), if button == "right" { "right-clicked".into() } else { "clicked".into() })
+        }
+        // Something pointed out for the buddy to press (the room's `mark`): shown, never done.
+        "show_where" => {
+            let say: String = get("say").as_str().unwrap_or_default().trim().chars().take(60).collect();
+            let element = match get("element") {
+                Value::String(e) if !e.trim().is_empty() => Some(e.trim().to_string()),
+                Value::Number(n) => Some(n.to_string()),
+                _ => None,
+            };
+            let at = match (&element, place("x"), place("y")) {
+                (Some(element), _, _) => match crate::page::where_is(room, window(), element, window_size(room, window())) {
+                    Ok(at) => at,
+                    Err(why) => return done(format!("That did not work: {why}"), None),
+                },
+                (None, Some(x), Some(y)) => (x, y),
+                _ => return unreadable("show_where needs where: element, for a thing on a web page, or x and y, each a fraction of the window from 0 to 1"),
+            };
+            let answer = room.ask(with_window(json!({"do": "mark", "x": at.0, "y": at.1, "label": say})));
+            match answer.get("error").and_then(Value::as_str) {
+                Some(e) => done(format!("That did not work: {e}"), None),
+                None => done(
+                    json!({"shown": true, "note": "The ring is there. Say in a few words what to press, and stop: you are told when the buddy has pressed it."}).to_string(),
+                    Some(if say.is_empty() { "showed where to press".to_string() } else { format!("showed where: \u{201c}{say}\u{201d}") }),
+                ),
+            }
         }
         "scroll" => {
             // A page is most of the window's height; the room scrolls in pixels.
@@ -1359,7 +1390,7 @@ mod tests {
 }
 
 /// A window's size in pixels, for scrolling by pages.
-fn window_size(room: &Room, window: Option<u64>) -> (f64, f64) {
+pub(crate) fn window_size(room: &Room, window: Option<u64>) -> (f64, f64) {
     let list = room.ask(json!({"do": "windows"}));
     let windows = list.get("windows").and_then(Value::as_array).cloned().unwrap_or_default();
     let it = match window {

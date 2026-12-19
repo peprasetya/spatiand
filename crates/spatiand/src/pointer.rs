@@ -338,6 +338,12 @@ impl Frame {
         1.0 + self.bar + self.border * 2.0
     }
 
+    /// Where a place of the content -- fractions from its top left -- is in the quad: the
+    /// reverse of [`Self::content_at`].
+    pub fn quad_at(&self, x: f64, y: f64) -> (f64, f64) {
+        ((x * self.content_width + self.border) / self.width(), (y + self.border + self.bar) / self.height())
+    }
+
     /// Where a quad hit falls, in content coordinates — 0..1 inside, outside that beyond.
     fn content_at(&self, u: f64, v: f64) -> (f64, f64) {
         (
@@ -903,6 +909,13 @@ impl Aim {
 /// unless `on_keyboard`, the press being on the room's own keyboard -- to the room application,
 /// which has no quad to hit. Every room loop's press, after its motion and before its button.
 pub fn focus_pressed(state: &mut Spatiand, aim: &Aim, windows: &[WindowQuad], on_keyboard: bool) {
+    // Where the assistant pointed (`crate::assist::Mark`): pressed, it has shown what it was to.
+    if let Some((quad, hit)) = aim.hit.as_ref().and_then(|(index, hit)| Some((windows.get(*index)?, hit))) {
+        if let (Some(id), Some(place)) = (quad.id, surface_position(hit, quad.pixels, &quad.placement)) {
+            let (w, h) = (quad.pixels.0.max(1) as f64, quad.pixels.1.max(1) as f64);
+            crate::assist::mark_pressed(id, (place.x / w, place.y / h), w / h);
+        }
+    }
     match aim.window() {
         Some(index) => {
             if let Some(quad) = windows.get(index) {
@@ -2563,6 +2576,23 @@ mod tests {
         // Counted from where the client's surface starts, as a ray on it is.
         let shifted = surface_position_past_edges(&middle, PIXELS, &p, (20, 10)).unwrap();
         assert!((shifted.x - held.x - 20.0).abs() < 1e-6 && (shifted.y - held.y - 10.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_place_of_the_content_is_found_in_the_quad_and_back() {
+        // What the assistant points out is given in the window's own surface and drawn on the
+        // quad: the two must be each other's reverse, bar and frame counted, or the ring is
+        // not where a press on it lands.
+        for pixels in [PIXELS, (400, 900), (1920, 300)] {
+            let frame = Frame::of(pixels, &placement(0.0));
+            for (x, y) in [(0.0, 0.0), (0.2, 0.375), (0.5, 0.5), (1.0, 1.0)] {
+                let (u, v) = frame.quad_at(x, y);
+                let (bx, by) = frame.content_at(u, v);
+                assert!((bx - x).abs() < 1e-9 && (by - y).abs() < 1e-9, "{pixels:?} ({x}, {y}) -> ({u}, {v}) -> ({bx}, {by})");
+            }
+            let (u, v) = frame.quad_at(0.5, 0.0);
+            assert!(v > 0.0 && (0.0..1.0).contains(&u), "the content's top is under the bar: {v}");
+        }
     }
 
     #[test]

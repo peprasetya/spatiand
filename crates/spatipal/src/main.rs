@@ -159,6 +159,11 @@ struct Pal {
     /// A picture, a video or an object being made: what is said of it beside the name, and
     /// what its thread says as it goes.
     crafting: Option<String>,
+    /// The pal has pointed something out for the buddy to press (`show_where`), and the room
+    /// has it up.
+    pointed: bool,
+    /// The buddy pressed it: the pal is told, as soon as it is not still answering.
+    pressed_due: bool,
     made_rx: Receiver<Crafting>,
     made_tx: Sender<Crafting>,
     /// Told to go: it does once it has finished speaking.
@@ -815,6 +820,10 @@ impl Pal {
 
     fn ask(&mut self, text: String, spoken: Option<(Instant, bool)>) {
         let ended = spoken.map(|(ended, _)| ended);
+        // What the pal pointed out before is over with whatever is asked now.
+        if std::mem::take(&mut self.pointed) {
+            let _ = self.app.room_ask(&json!({"do": "mark", "clear": true}).to_string(), channel().0);
+        }
         // A question is being asked: what is typed or said is its answer.
         if self.question.as_ref().is_some_and(|q| !q.report()) && self.answers.is_none() {
             self.answer_question(&text);
@@ -1650,6 +1659,12 @@ impl Pal {
                     self.waker.wake();
                     return true;
                 }
+                // The buddy pressed where the pal pointed: its next step is theirs to be shown.
+                if said.pointer("/mark/pressed").and_then(Value::as_bool) == Some(true) && std::mem::take(&mut self.pointed) {
+                    log::info!("the buddy pressed where the pal showed");
+                    self.pressed_due = true;
+                    self.waker.wake();
+                }
                 // Another application has the microphone, or has let it go.
                 if let Some(mic) = said.get("microphone") {
                     let by = mic.get("in_use").and_then(Value::as_bool).unwrap_or(false).then(|| mic.get("by").and_then(Value::as_str).unwrap_or("another application").to_string());
@@ -1781,7 +1796,17 @@ impl Pal {
                     let _ = reply.send(answer.to_string());
                     continue;
                 }
+                // What the pal points out is the room's to draw; whether one is up is kept
+                // here, for the press that answers it.
+                if asked.get("do").and_then(Value::as_str) == Some("mark") {
+                    self.pointed = asked.get("x").is_some();
+                    self.pressed_due = false;
+                }
                 self.app.room_ask(&json, reply);
+            }
+            if self.pressed_due && self.answering.is_none() {
+                self.pressed_due = false;
+                self.ask(PRESSED.to_string(), None);
             }
             self.look_at_host_sent();
             self.next_waiting();
@@ -2053,6 +2078,10 @@ fn spoken_voice(s: &Settings) -> Spoken {
     }
 }
 
+/// What the pal is told when the buddy pressed where it pointed (`show_where`): in the chat as
+/// theirs, since it is what they did.
+const PRESSED: &str = "(I pressed it.)";
+
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let background = std::env::var("SPATIPAL_BACKGROUND").as_deref() == Ok("1") || std::env::args().any(|a| a == "--background");
@@ -2147,6 +2176,8 @@ fn main() {
             makers_rx: makers.1,
             makers_tx: makers.0,
             crafting: None,
+            pointed: false,
+            pressed_due: false,
             made_rx: made.1,
             made_tx: made.0,
             leaving: false,

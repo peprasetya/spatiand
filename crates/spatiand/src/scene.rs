@@ -471,6 +471,10 @@ pub struct Scene {
     camera_glyph: u32,
     record_glyph: u32,
     screen_glyph: u32,
+    /// The ring of what the assistant points out (`crate::assist::Mark`).
+    mark_ring: u32,
+    /// What it points out now, with its words as a picture: [`Self::sync_mark`], once a frame.
+    mark: Option<(crate::assist::Mark, Option<TitleTexture>)>,
     /// The words of a window's own menu, made the first time one is wanted.
     window_labels: Vec<(&'static str, Texture)>,
     /// The window's own menu on show, or the one last shown while it leaves: the window, its
@@ -810,6 +814,12 @@ impl Scene {
         let bubbles = BubblePipeline::new(renderer, &quads)?;
         let rounded = RoundedPipeline::new(renderer, &quads)?;
 
+        let mark_ring = renderer
+            .with_context(|gl| unsafe {
+                let r = mark_ring_image(128);
+                upload_raw(gl, 128, 128, &r, false)
+            })
+            .map_err(|e| format!("no GL context for the mark: {e}"))?;
         let (
             sky,
             white,
@@ -914,6 +924,8 @@ impl Scene {
             camera_glyph,
             record_glyph,
             screen_glyph,
+            mark_ring,
+            mark: None,
             window_labels: Vec::new(),
             window_menu: None,
             speaker_glyph,
@@ -3317,6 +3329,60 @@ impl Scene {
                 }
             }
         }
+        self.draw_mark(gl, eye, windows);
+    }
+
+    /// What the assistant points out, for this frame: its words made a picture when they
+    /// change. Once a frame, where the windows' titles are made.
+    pub fn sync_mark(&mut self, renderer: &mut smithay::backend::renderer::gles::GlesRenderer, text: &mut TextRenderer, px_per_degree: f32) {
+        let Some(mark) = crate::assist::mark() else {
+            self.mark = None;
+            return;
+        };
+        let words = match &self.mark {
+            Some((had, words)) if had.label == mark.label => *words,
+            _ => self.title_texture(renderer, text, &mark.label, px_per_degree),
+        };
+        self.mark = Some((mark, words));
+    }
+
+    /// The ring round what the assistant points out and its words beneath (above, low in the
+    /// window), over the windows: facing the buddy, the same size in the view however far the
+    /// window is, the ring breathing so that it is found.
+    ///
+    /// # Safety
+    /// Context must be current.
+    unsafe fn draw_mark(&self, gl: &ffi::Gles2, eye: &Eye, windows: &[WindowQuad]) {
+        let Some((mark, words)) = &self.mark else { return };
+        let Some(window) = windows.iter().find(|w| w.id == Some(mark.window) && w.fade > 0.004) else { return };
+        let frame = crate::pointer::Frame::of(window.pixels, &window.placement);
+        let (u, v) = frame.quad_at(mark.at.0, mark.at.1);
+        let point = crate::pointer::frame_point(window.pixels, &window.placement, u, v).as_vec3();
+        let distance = point.length().max(0.05);
+        // Towards the buddy by a little: over the window, its menus and its bar.
+        let forward = point / distance;
+        let point = point - forward * 0.012;
+        let left = Vec3::Z.cross(forward).normalize_or(Vec3::Y);
+        let up = forward.cross(left);
+        let facing = Quat::from_mat3(&Mat3::from_cols(forward, left, up));
+        let degree = 2.0 * distance * 0.5f32.to_radians().tan();
+        let beat = (mark.since.elapsed().as_secs_f32() * 3.2).sin() * 0.5 + 0.5;
+        let ring = degree * MARK_RING_DEG * (1.0 + 0.16 * beat);
+        let tint = [0.30, 1.0, 0.80, (0.85 + 0.15 * beat) * window.fade];
+        // A dark ring under the bright one, a little wider: on a white page the bright one
+        // alone is hardly there.
+        self.quads.draw(gl, self.mark_ring, &(eye.view_projection() * self.panel_model(point, facing, ring * 1.07, ring * 1.07)), [0.02, 0.10, 0.16, 0.85 * window.fade], (0.0, 1.0));
+        self.quads.draw(gl, self.mark_ring, &(eye.view_projection() * self.panel_model(point, facing, ring * 0.94, ring * 0.94)), [0.02, 0.10, 0.16, 0.85 * window.fade], (0.0, 1.0));
+        self.quads.draw(gl, self.mark_ring, &(eye.view_projection() * self.panel_model(point, facing, ring, ring)), tint, (0.0, 1.0));
+        let Some(words) = words else { return };
+        let height = degree * 0.95;
+        let width = height * words.aspect.max(0.01);
+        let (plate_w, plate_h) = (width + height * 1.4, height * 1.7);
+        // Beneath the ring; above it where that would be off the window's foot.
+        let side = if mark.at.1 > 0.82 { 1.0 } else { -1.0 };
+        let centre = point + up * side * (degree * MARK_RING_DEG * 0.62 + plate_h * 0.5);
+        self.draw_capsule(gl, eye, centre, facing, plate_w, plate_h, false, window.fade);
+        self.quads.draw(gl, words.id, &(eye.view_projection() * self.panel_model(centre - forward * 0.002, facing, width, height)), [1.0, 1.0, 1.0, window.fade], (0.0, 1.0));
     }
 
     /// **One window, and nothing else, flat**: its surface with its menus and subsurfaces over
@@ -4757,6 +4823,26 @@ fn reticle_image_left(size: u32) -> Vec<u8> {
 /// A ring rather than a filled disc, so that a small target underneath stays visible through
 /// the middle of the cursor. Generated rather than shipped as an asset for the same reason the
 /// environment is — nothing to install, nothing to license.
+/// The ring of what the assistant points out: a thin bright ring with a soft glow inside and
+/// out, and nothing in its middle -- what it is round is to be seen.
+fn mark_ring_image(size: u32) -> Vec<u8> {
+    let mut out = vec![0u8; (size * size * 4) as usize];
+    let centre = (size as f32 - 1.0) * 0.5;
+    for y in 0..size {
+        for x in 0..size {
+            let (dx, dy) = ((x as f32 - centre) / centre, (y as f32 - centre) / centre);
+            let r = (dx * dx + dy * dy).sqrt();
+            let ring = (1.6 - ((r - 0.80).abs() / 0.06)).clamp(0.0, 1.0);
+            let glow = (1.0 - ((r - 0.80).abs() / 0.20).min(1.0)) * 0.35;
+            let a = ring.max(glow).clamp(0.0, 1.0);
+            let i = ((y * size + x) * 4) as usize;
+            out[i..i + 3].copy_from_slice(&[255, 255, 255]);
+            out[i + 3] = (a * 255.0) as u8;
+        }
+    }
+    out
+}
+
 fn reticle_image(size: u32) -> Vec<u8> {
     let mut out = vec![0u8; (size * size * 4) as usize];
     let centre = (size as f32 - 1.0) * 0.5;
@@ -4780,6 +4866,9 @@ fn reticle_image(size: u32) -> Vec<u8> {
     }
     out
 }
+
+/// How wide the ring of a mark is in the view, in degrees.
+const MARK_RING_DEG: f32 = 3.4;
 
 /// Where the eyes sit for a given head pose.
 ///

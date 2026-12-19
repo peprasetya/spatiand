@@ -660,6 +660,48 @@ return JSON.stringify({submit:s,name:(b.innerText||b.value||b.getAttribute('aria
 /// middle of the element it is in.
 const MIDDLE: &str = "function spatipalMiddle(){var e=this;if(e.nodeType!==1)e=e.parentElement;var r=e.getBoundingClientRect();if(!r.width&&!r.height)return'';return JSON.stringify({x:r.left+r.width/2,y:r.top+r.height/2})}";
 
+/// Where an element's middle is in the page's view, and how large that view is, in the page's
+/// own lengths; through the frames it is in, as far as the page may look.
+const IN_WINDOW: &str = "function spatipalInWindow(){var e=this;if(e.nodeType!==1)e=e.parentElement;var r=e.getBoundingClientRect();if(!r.width&&!r.height)return'';\
+var w=window,x=r.left+r.width/2,y=r.top+r.height/2;try{while(w!==w.parent&&w.frameElement){var f=w.frameElement.getBoundingClientRect();x+=f.left;y+=f.top;w=w.parent}}catch(_){}\
+return JSON.stringify({x:x,y:y,iw:w.innerWidth,ih:w.innerHeight})}";
+
+/// **Where an element of a page is in its window**, as fractions from the window's top left:
+/// for pointing it out to the buddy (`show_where`). Brought into view first. `window_size` is
+/// the window's as the room has it -- not as the page says (`outerWidth`): SpatiMesh counts
+/// the shadow it draws round its window, 1312 by 842 for a window 1280 by 800, and a ring
+/// placed by that sat eight pixels under a button (2026-12-20).
+pub(crate) fn where_is(room: &Room, window: Option<u64>, element: &str, window_size: (f64, f64)) -> Result<(f64, f64), String> {
+    let object = element_of(room, window, element)?;
+    let _ = ask(room, window, "DOM.scrollIntoViewIfNeeded", json!({"objectId": object}));
+    let said = call_on(room, window, &object, IN_WINDOW, json!([]))?;
+    let m: Value = serde_json::from_str(&said).map_err(|_| "it is not shown on the page: it may be hidden, or in a part that is closed".to_string())?;
+    let n = |k: &str| m[k].as_f64().filter(|n| n.is_finite());
+    let (Some(x), Some(y), Some(iw), Some(ih)) = (n("x"), n("y"), n("iw"), n("ih")) else { return Err("the page did not say where it is".into()) };
+    log::info!("page: an element at ({x:.0}, {y:.0}) of a view {iw:.0} by {ih:.0}, in a window {:.0} by {:.0}", window_size.0, window_size.1);
+    in_window((x, y), (iw, ih), window_size)
+}
+
+/// The browser's bars are above the page and nothing is beside or beneath it, so the page's
+/// view is the window's foot; a page shown larger or smaller has its lengths scaled by the
+/// widths' ratio.
+/// A place in a page's view (`inner` wide and tall, in the page's lengths) as fractions of the
+/// window (`outer`, in the window's).
+fn in_window(at: (f64, f64), inner: (f64, f64), outer: (f64, f64)) -> Result<(f64, f64), String> {
+    if inner.0 <= 0.0 || inner.1 <= 0.0 {
+        return Err("the page has no view".into());
+    }
+    // A window that does not say its size (0) is taken as all page.
+    let outer = (if outer.0 > 0.0 { outer.0 } else { inner.0 }, if outer.1 > 0.0 { outer.1 } else { inner.1 });
+    let scale = outer.0 / inner.0;
+    let above = (outer.1 - inner.1 * scale).max(0.0);
+    let (x, y) = (at.0 * scale / outer.0, (at.1 * scale + above) / outer.1);
+    if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
+        return Err("it is not in view on the page".into());
+    }
+    Ok((x, y))
+}
+
 /// An element pressed as the page's own script would press it: only where a pointer's press
 /// could not be sent.
 const PRESS: &str = "function spatipalPress(){var e=this;if(e.nodeType!==1)e=e.parentElement;e.click();return'ok'}";
@@ -1318,4 +1360,17 @@ mod tests {
     }
 
     use crate::tools::Held;
+
+    #[test]
+    fn an_element_of_a_page_is_placed_in_its_window() {
+        // A window 1000 by 800 whose page is its lower 700: the bars above are 100.
+        let at = in_window((500.0, 350.0), (1000.0, 700.0), (1000.0, 800.0)).unwrap();
+        assert!((at.0 - 0.5).abs() < 1e-9 && (at.1 - 0.5625).abs() < 1e-9, "{at:?}");
+        // Shown at twice the size: the page's lengths are half the window's.
+        let at = in_window((250.0, 175.0), (500.0, 350.0), (1000.0, 800.0)).unwrap();
+        assert!((at.0 - 0.5).abs() < 1e-9 && (at.1 - 0.5625).abs() < 1e-9, "{at:?}");
+        // A window that does not say its size is all page; out of view is said.
+        assert_eq!(in_window((100.0, 100.0), (400.0, 200.0), (0.0, 0.0)).unwrap(), (0.25, 0.5));
+        assert!(in_window((100.0, 900.0), (1000.0, 700.0), (1000.0, 800.0)).is_err());
+    }
 }

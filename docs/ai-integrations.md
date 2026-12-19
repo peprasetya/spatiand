@@ -149,6 +149,50 @@ host; the setup syncs between hosts." `spatipal-core/src/mcp.rs`.
   transport, a service's resources and prompts, pictures in a tool's answer (said as "a part
   that is image, not shown").
 
+## Shown how, not done for them: the pal as a tutor (2026-12-20)
+
+The owner, 2026-12-19: "I wish spatipal also can act like openai skydive" -- a guide that
+shows where to press and lets the buddy do it.
+
+- **A mark in the room** (`spatiand_assist_v1.ask`, `{"do": "mark"}`; its note in the
+  protocol): a breathing ring round a place of a window with a few words by it, drawn by the
+  room over the window -- in `Scene::draw_windows`, which the Deck's, the Beam Pro's and the
+  Mac's room all draw with, so it is the same on each. The same size in the view however far
+  the window; facing the buddy; a dark ring under the bright one, for white pages. One at a
+  time. It goes when the buddy presses it (`pointer::focus_pressed`, which every room loop's
+  press goes through: the press itself reaches the window as any other, and the assistant is
+  told, `happened` `{"mark": {"pressed": true}}`), when another is asked for, when it is
+  taken down, or after five minutes -- looked at when it is drawn, no timer.
+- **The tool, `show_where`** (`say`, and `element` on a web page or `x`, `y` elsewhere):
+  every turn has it, the everyday one too. A page's element is found as `click_element`
+  finds it, brought into view, and placed in the window by the page's own view against the
+  window's size **as the room has it**: the browser's bars are above the page. (Not by the
+  page's `outerHeight`: SpatiMesh counts its window's shadow there, 1312 by 842 for 1280 by
+  800, and the ring sat eight pixels under a button.)
+- **Following along**: SpatiPal's window knows a mark is up (the request passes through
+  it), and when the room says it was pressed it asks the pal's next turn itself, as the
+  buddy's "(I pressed it.)" -- once the answer being given has ended. The pal looks or reads
+  again and shows the next step. Whatever else is asked takes the mark down.
+- **Showing is the default when asked how**; doing is unchanged. Nothing was added to the
+  system's words (a sentence there has cost other tools before): the tool's own description
+  says when. Doing still goes by `click`, `click_element` and the rest, held for a yes where
+  they were.
+- **Tried**: the room's unit tests (a place of the content to the quad and back; a press on
+  it, beside it, on another window; its five minutes); the rig's `tutor` (a stand-in page:
+  the ring where the link is with the bars counted, a press elsewhere leaves it, the press
+  on it takes it down once, the pal is told and shows the next, taken down with the next
+  thing asked; the pictures looked at) and `meshtutor` (SpatiMesh itself: the room's pointer
+  pressed where the ring is, and the page's button took it as a person's press); against
+  hemera in `in_a_web_page_it_works_by_its_elements` (qwen4, not thinking: asked to be shown,
+  taught or guided it reads the page and then calls `show_where` with the element, three
+  times of three, and presses nothing; told to press, it presses).
+- **Not tried**: on the glasses, the Mac or the Beam Pro (built there; the drawing and the
+  press are the shared code). **Limits**: in the Mac's desktop mode the room draws nothing
+  and has no windows on show, so a mark is refused there as a click is; a mark is drawn over
+  whatever window is in front of its own; a thing inside a frame of another site is placed
+  only as far as the page may look; a place outside a page (`x`, `y`) is as good as the
+  model's reading of the picture; the ring does not follow the page when it is scrolled.
+
 ## Making a picture, a video or a 3D object (2026-12-20)
 
 The owner, 2026-12-19: "Add tools to generate image and video. Setting in spatipal", and "Also

@@ -794,6 +794,37 @@ pub fn serve(
                 *NOTICE.lock().unwrap() = Some((asked.str("text").to_string(), std::time::Instant::now()));
                 asked.answer(json!({ "done": "notice" }));
             }
+            // Something of a window pointed out to the buddy, for them to press themselves.
+            "mark" => {
+                if asked.get("clear").and_then(Value::as_bool) == Some(true) || asked.get("x").is_none() {
+                    if MARK.lock().unwrap().take().is_some() {
+                        log::info!("assist: what was pointed out is taken down");
+                    }
+                    asked.answer(json!({ "done": "mark", "shown": false }));
+                    continue;
+                }
+                let Some(id) = window_of(state, &asked) else {
+                    asked.refuse("no such window");
+                    continue;
+                };
+                let Some(quad) = windows.iter().find(|q| state.layout.id_of(&q.window) == Some(id)) else {
+                    asked.refuse("that window is not on show: show it first");
+                    continue;
+                };
+                if is_own(&quad.window) {
+                    asked.refuse(OWN_WINDOW);
+                    continue;
+                }
+                if secret(state, &quad.window) {
+                    asked.refuse(NOT_WORKED);
+                    continue;
+                }
+                let at = (asked.number("x").unwrap_or(0.5).clamp(0.0, 1.0), asked.number("y").unwrap_or(0.5).clamp(0.0, 1.0));
+                let label: String = asked.str("label").chars().filter(|c| !c.is_control()).take(MARK_LABEL_MOST).collect();
+                log::info!("assist: pointing out ({:.3}, {:.3}) of window {id}, with {} characters by it", at.0, at.1, label.trim().chars().count());
+                *MARK.lock().unwrap() = Some(Mark { window: id, at, label: label.trim().to_string(), since: std::time::Instant::now() });
+                asked.answer(json!({ "done": "mark", "shown": true, "window": id }));
+            }
             "focused" => {
                 let id = state.layout.focused_id();
                 asked.answer(json!({ "window": id }));
@@ -891,6 +922,52 @@ pub static FIGURE: Mutex<Option<Value>> = Mutex::new(None);
 
 /// What the assistant asked the room to show on its notice card, and since when.
 static NOTICE: Mutex<Option<(String, std::time::Instant)>> = Mutex::new(None);
+
+/// **Something pointed out to the buddy** (`{"do": "mark"}`): a ring on a place of a window,
+/// with a few words by it, for them to press themselves -- the assistant showing how, not
+/// doing it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mark {
+    /// The layout's id of the window it is on.
+    pub window: usize,
+    /// Where, in the window's own surface: fractions from its top left.
+    pub at: (f64, f64),
+    pub label: String,
+    pub since: std::time::Instant,
+}
+
+static MARK: Mutex<Option<Mark>> = Mutex::new(None);
+/// How long a mark nobody pressed stays: looked at when it is drawn, not timed.
+const MARK_FOR: std::time::Duration = std::time::Duration::from_secs(300);
+const MARK_LABEL_MOST: usize = 60;
+/// How near a press counts as on it, in window heights: the ring's own reach and a little.
+pub const MARK_REACH: f64 = 0.075;
+
+/// What is pointed out now, if anything: until pressed, taken back, another is asked for, or
+/// five minutes.
+pub fn mark() -> Option<Mark> {
+    let mut mark = MARK.lock().unwrap();
+    if mark.as_ref().is_some_and(|m| m.since.elapsed() > MARK_FOR) {
+        *mark = None;
+    }
+    mark.clone()
+}
+
+/// The buddy pressed `window` at `at` (fractions of its surface, which is `aspect` times as
+/// wide as tall): where the mark is, the mark has done its work -- taken down, and the
+/// assistant told, so that it may show the next thing. The press itself goes to the window as
+/// any other.
+pub fn mark_pressed(window: usize, at: (f64, f64), aspect: f64) -> bool {
+    let mut mark = MARK.lock().unwrap();
+    let on = mark.as_ref().is_some_and(|m| m.window == window && (((at.0 - m.at.0) * aspect).powi(2) + (at.1 - m.at.1).powi(2)).sqrt() <= MARK_REACH);
+    if on {
+        *mark = None;
+        drop(mark);
+        log::info!("assist: the buddy pressed what was pointed out in window {window}");
+        tell(json!({ "mark": { "pressed": true, "window": window } }));
+    }
+    on
+}
 
 /// The assistant's card, if it has one up: for a minute, or until pressed.
 pub fn notice() -> String {
@@ -1648,6 +1725,27 @@ fn encode(image: image::RgbaImage, largest: u32) -> Result<(Vec<u8>, u32, u32), 
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_press_on_what_is_pointed_out_takes_it_down_and_one_beside_it_does_not() {
+        use super::{mark, mark_pressed, Mark, MARK, MARK_FOR};
+        let up = |at| *MARK.lock().unwrap() = Some(Mark { window: 3, at, label: "Press here".into(), since: std::time::Instant::now() });
+        up((0.2, 0.4));
+        // Another window, and a place well away on its own: it stays.
+        assert!(!mark_pressed(4, (0.2, 0.4), 1.6));
+        assert!(!mark_pressed(3, (0.6, 0.4), 1.6));
+        assert!(!mark_pressed(3, (0.2, 0.6), 1.6));
+        assert_eq!(mark().map(|m| m.at), Some((0.2, 0.4)));
+        // Within the ring's reach, which is the same length across as down however wide the
+        // window: 0.03 of the width of a window 1.6 times as wide as tall is 0.048 heights.
+        assert!(mark_pressed(3, (0.23, 0.43), 1.6));
+        assert_eq!(mark(), None);
+        assert!(!mark_pressed(3, (0.2, 0.4), 1.6), "taken down, it is pressed no more");
+        // Not pressed in five minutes: gone when next looked for.
+        *MARK.lock().unwrap() = Some(Mark { window: 3, at: (0.5, 0.5), label: String::new(), since: std::time::Instant::now() - MARK_FOR - std::time::Duration::from_secs(1) });
+        assert_eq!(mark(), None);
+    }
+
     use super::{close_answer, hello, keys_of, on_show, opened_in, secret_by, typing, Hello, Sight, Typed, CLOSE_WAIT};
 
     #[test]
