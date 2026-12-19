@@ -692,7 +692,7 @@ impl Pal {
     fn ask(&mut self, text: String, spoken: Option<(Instant, bool)>) {
         let ended = spoken.map(|(ended, _)| ended);
         // A question is being asked: what is typed or said is its answer.
-        if self.question.is_some() && self.answers.is_none() {
+        if self.question.as_ref().is_some_and(|q| !q.report()) && self.answers.is_none() {
             self.answer_question(&text);
             return;
         }
@@ -1654,7 +1654,8 @@ fn chat_to_go_on(chats: &[Chat], open: Option<usize>, spoken: Option<bool>, cont
     match (open, spoken) {
         (Some(i), None | Some(true)) => Some(i),
         (Some(i), Some(false)) => Some(i).filter(|i| recent(&chats[*i])),
-        (None, _) => chats.iter().enumerate().max_by_key(|(_, c)| c.updated).filter(|(_, c)| recent(c)).map(|(i, _)| i),
+        // A task's chat is its record, not a conversation to fall into.
+        (None, _) => chats.iter().enumerate().filter(|(_, c)| !c.is_task()).max_by_key(|(_, c)| c.updated).filter(|(_, c)| recent(c)).map(|(i, _)| i),
     }
 }
 
@@ -1785,6 +1786,9 @@ mod tests {
         // None open: the latest by when it changed, not the first in the list.
         assert_eq!(chat_to_go_on(&chats, None, Some(false), 4, now), Some(1));
         assert_eq!(chat_to_go_on(&chats, None, Some(false), 1, now), None);
+        // A task's chat, though the latest, is not fallen into.
+        let chats = [chat(2), Chat { id: Chat::of_task(3), ..chat(0) }];
+        assert_eq!(chat_to_go_on(&chats, None, Some(false), 4, now), Some(0));
     }
 }
 

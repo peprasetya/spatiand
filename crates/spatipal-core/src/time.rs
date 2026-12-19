@@ -22,6 +22,11 @@ fn moment(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> Option<u64
     (t >= 0).then_some(t as u64)
 }
 
+/// The day of the week at `epoch` by the buddy's clock: 0 Sunday to 6 Saturday.
+pub fn weekday(epoch: u64) -> u32 {
+    local(epoch).tm_wday.clamp(0, 6) as u32
+}
+
 const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 /// Now, as the buddy's clock and calendar say it: for the model, which knows no time of its own.

@@ -282,6 +282,17 @@ pub struct Chat {
 }
 
 impl Chat {
+    /// The chat a scheduled task is done in: what it was told and what it reported, each time.
+    pub fn of_task(task: u64) -> String {
+        format!("task-{task}")
+    }
+
+    /// Whether this is a task's chat: listed, as the record of what the task did, and never
+    /// the one a new turn of the buddy's goes on in by itself.
+    pub fn is_task(&self) -> bool {
+        self.id.starts_with("task-")
+    }
+
     pub fn new() -> Chat {
         // Seconds, the process, and the nanoseconds and a count besides: two chats begun within
         // a second ("+" pressed twice) must not share a file.
@@ -371,8 +382,136 @@ pub struct Reminder {
     pub text: String,
     /// When, in seconds since 1970.
     pub due: u64,
-    /// Said already (on some machine).
+    /// Said already (on some machine); a task done, one that does not repeat.
     pub done: bool,
+    /// How it comes again, in words ([`repeat_seconds`]): "daily", "weekdays", "weekly",
+    /// "hourly", "every 2 hours". Empty: once.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub repeat: String,
+    /// **A scheduled task**: what the pal is to do then, in words, as it was told. Empty: a
+    /// reminder, which is only said.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub task: String,
+    /// A task's state: "" as usual, "needs room" when what it has to do needs a device in the
+    /// room and none was (it is done when one comes), "asked" when it waits for the buddy's
+    /// answer to a question it left them.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub state: String,
+    /// When a task last ran, and what it reported then.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub last_run: u64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub last_report: String,
+    /// The host doing it now, and since when: a task is one host's at a time.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub claimed_by: String,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub claimed_at: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+/// A repeat rule in words, as seconds between two times -- `None` for "weekdays", which is a
+/// day skipping the weekend, and for what is not a rule.
+pub fn repeat_seconds(rule: &str) -> Option<u64> {
+    let rule = rule.trim().to_lowercase();
+    let unit = |word: &str| match word.trim_end_matches('s') {
+        "minute" | "min" => Some(60),
+        "hour" => Some(3600),
+        "day" => Some(86_400),
+        "week" => Some(604_800),
+        _ => None,
+    };
+    match rule.as_str() {
+        "hourly" | "every hour" => return Some(3600),
+        "daily" | "every day" => return Some(86_400),
+        "weekly" | "every week" => return Some(604_800),
+        _ => {}
+    }
+    let mut words = rule.strip_prefix("every ")?.split_whitespace();
+    let n: u64 = words.next()?.parse().ok().filter(|n| *n > 0)?;
+    Some(n * unit(words.next()?)?)
+}
+
+/// Whether `rule` is one a reminder can repeat by.
+pub fn repeats(rule: &str) -> bool {
+    let rule = rule.trim().to_lowercase();
+    rule == "weekdays" || rule == "every weekday" || repeat_seconds(&rule).is_some_and(|s| s >= 60)
+}
+
+/// The next time after `now` of something due at `due` that repeats by `rule`; `None` if it
+/// does not repeat.
+pub fn next_time(due: u64, rule: &str, now: u64) -> Option<u64> {
+    let rule = rule.trim().to_lowercase();
+    if rule == "weekdays" || rule == "every weekday" {
+        let mut next = due;
+        loop {
+            next += 86_400;
+            if next > now && !matches!(crate::time::weekday(next), 0 | 6) {
+                return Some(next);
+            }
+        }
+    }
+    let step = repeat_seconds(&rule).filter(|s| *s >= 60)?;
+    let missed = now.saturating_sub(due) / step;
+    Some(due + (missed + 1) * step)
+}
+
+/// **A task that is due, taken by this host** (`me`): marked as its own, so that of several
+/// hosts one does it. One that needs a device in the room is taken only when one is
+/// (`present`); one taken -- by another host, or by this one and not done -- is left for a quarter of an hour.
+pub fn claim_task(now: u64, me: &str, present: bool) -> Result<Option<Reminder>, String> {
+    claim_task_at(&folder().join("reminders.json"), now, me, present)
+}
+
+fn claim_task_at(path: &Path, now: u64, me: &str, present: bool) -> Result<Option<Reminder>, String> {
+    change_reminders_at(path, |all| {
+        let task = all.iter_mut().find(|r| {
+            !r.done && !r.task.is_empty() && r.due <= now && (r.state != "needs room" || present) && (r.claimed_by.is_empty() || now.saturating_sub(r.claimed_at) > 900)
+        })?;
+        task.claimed_by = me.to_string();
+        task.claimed_at = now;
+        Some(task.clone())
+    })
+}
+
+/// A task's run is over: `report` is what the pal said of it. Unless it `needs_room` (then it
+/// stays due, for when a device comes), this time of it is done: it is due at its next, or
+/// done for good.
+pub fn task_ran(id: u64, now: u64, report: &str, needs_room: bool, asked: bool) -> Result<(), String> {
+    task_ran_at(&folder().join("reminders.json"), id, now, report, needs_room, asked)
+}
+
+fn task_ran_at(path: &Path, id: u64, now: u64, report: &str, needs_room: bool, asked: bool) -> Result<(), String> {
+    change_reminders_at(path, |all| {
+        let Some(task) = all.iter_mut().find(|r| r.id == id) else { return };
+        task.claimed_by.clear();
+        task.claimed_at = 0;
+        if needs_room {
+            task.state = "needs room".into();
+            return;
+        }
+        task.state = if asked { "asked".into() } else { String::new() };
+        task.last_run = now;
+        task.last_report = report.chars().take(600).collect();
+        match next_time(task.due, &task.repeat, now) {
+            Some(next) => task.due = next,
+            None => task.done = true,
+        }
+    })
+}
+
+/// A task's run was cut short (the buddy asked something meanwhile): it is nobody's, and due
+/// as it was.
+pub fn task_let_go(id: u64) {
+    let _ = change_reminders(|all| {
+        if let Some(task) = all.iter_mut().find(|r| r.id == id) {
+            task.claimed_by.clear();
+            task.claimed_at = 0;
+        }
+    });
 }
 
 /// The reminders, to read; none when they cannot be.
@@ -460,13 +599,20 @@ pub fn take_due(now: u64) -> Result<(Vec<String>, Option<u64>), String> {
     let mut next = None;
     let due = change_reminders(|all| {
         let mut due = Vec::new();
-        for r in all.iter_mut().filter(|r| !r.done && r.due <= now) {
-            r.done = true;
+        // Reminders: a task is done, not said (`claim_task`).
+        for r in all.iter_mut().filter(|r| !r.done && r.due <= now && r.task.is_empty()) {
             // Long overdue -- the room was off -- is still said, as late.
             let late = now - r.due > 600;
             due.push(if late { format!("A reminder I could not give earlier: {}", r.text) } else { format!("Reminder: {}", r.text) });
+            // One that repeats is due at its next time; missed times are not said one by one.
+            match next_time(r.due, &r.repeat, now) {
+                Some(next) => r.due = next,
+                None => r.done = true,
+            }
         }
-        next = all.iter().filter(|r| !r.done).map(|r| r.due).min();
+        // A task that is due and not yet done is not waited for by the clock: whoever does it
+        // looks when there is reason to.
+        next = all.iter().filter(|r| !r.done && (r.task.is_empty() || r.due > now)).map(|r| r.due).min();
         due
     })?;
     Ok((due, next))
@@ -597,11 +743,60 @@ mod tests {
     }
 
     #[test]
+    fn a_rule_in_words_says_when_something_comes_again() {
+        assert_eq!(repeat_seconds("daily"), Some(86_400));
+        assert_eq!(repeat_seconds("Every 2 hours"), Some(7200));
+        assert_eq!(repeat_seconds("every 30 minutes"), Some(1800));
+        assert_eq!(repeat_seconds("every 0 days"), None);
+        assert_eq!(repeat_seconds("sometimes"), None);
+        assert!(repeats("weekdays") && repeats("weekly") && !repeats("every 10 seconds") && !repeats(""));
+        // The next time after now, however many were missed; nothing for what does not repeat.
+        assert_eq!(next_time(1000, "hourly", 1000), Some(4600));
+        assert_eq!(next_time(1000, "hourly", 1000 + 3 * 3600 + 5), Some(1000 + 4 * 3600));
+        assert_eq!(next_time(1000, "", 5000), None);
+        // Weekdays: never a Saturday or a Sunday, and the same time of day.
+        let mut at = 1_797_600_000;
+        for _ in 0..10 {
+            at = next_time(at, "weekdays", at).unwrap();
+            assert!(!matches!(crate::time::weekday(at), 0 | 6));
+            assert_eq!(at % 86_400, 1_797_600_000 % 86_400);
+        }
+    }
+
+    #[test]
+    fn a_task_is_one_hosts_at_a_time_and_comes_again_by_its_rule() {
+        let dir = std::env::temp_dir().join(format!("spatipal-tasks-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("reminders.json");
+        let now = 1_800_000_000;
+        let add = |all: &mut Vec<Reminder>| {
+            all.push(Reminder { id: 1, text: "post".into(), task: "Look for letters.".into(), due: now - 5, repeat: "daily".into(), ..Default::default() });
+            all.push(Reminder { id: 2, text: "tea".into(), due: now - 5, ..Default::default() });
+        };
+        change_reminders_at(&path, add).unwrap();
+        // The first host takes it; the second finds nothing to take, a reminder not being one.
+        assert_eq!(claim_task_at(&path, now, "alder", false).unwrap().map(|t| t.id), Some(1));
+        assert_eq!(claim_task_at(&path, now + 60, "birch", false).unwrap().map(|t| t.id), None);
+        // Not done a quarter of an hour on (the host went): it is anybody's again.
+        assert_eq!(claim_task_at(&path, now + 901, "birch", false).unwrap().map(|t| t.id), Some(1));
+        // It needed the room: still due, and taken only with somebody in it.
+        task_ran_at(&path, 1, now + 902, "", true, false).unwrap();
+        assert_eq!(claim_task_at(&path, now + 903, "birch", false).unwrap(), None);
+        assert_eq!(claim_task_at(&path, now + 903, "birch", true).unwrap().map(|t| t.id), Some(1));
+        // Done: due a day after it was, with what it reported; nobody's.
+        task_ran_at(&path, 1, now + 904, "Two letters.", false, false).unwrap();
+        let task = read_reminders(&path).unwrap().into_iter().find(|r| r.id == 1).unwrap();
+        assert_eq!((task.due, task.done, task.last_report.as_str(), task.state.as_str(), task.claimed_by.as_str()), (now - 5 + 86_400, false, "Two letters.", "", ""));
+        assert_eq!(claim_task_at(&path, now + 905, "alder", true).unwrap(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn reminders_that_cannot_be_read_are_not_saved_over() {
         let dir = std::env::temp_dir().join(format!("spatipal-reminders-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("reminders.json");
-        let added = |all: &mut Vec<Reminder>| all.push(Reminder { id: 1, text: "call".into(), due: u64::MAX, done: false });
+        let added = |all: &mut Vec<Reminder>| all.push(Reminder { id: 1, text: "call".into(), due: u64::MAX, ..Default::default() });
         // No file yet: there are none, and one is added.
         change_reminders_at(&path, added).unwrap();
         assert_eq!(read_reminders(&path).unwrap().len(), 1);

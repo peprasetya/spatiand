@@ -46,6 +46,11 @@ struct Answering {
     did: Vec<String>,
     model: String,
     handed_over: bool,
+    /// A scheduled task being done, not a turn the buddy asked: its number and what it is
+    /// called.
+    task: Option<(u64, String)>,
+    /// What the task has to do needs a device in the room, and none is there.
+    needs_room: bool,
 }
 
 #[derive(Default)]
@@ -66,6 +71,9 @@ struct State {
     asked: HashMap<u64, (u64, Sender<String>, Option<store::Waiting>)>,
     last_asked: u64,
     said: Vec<(Instant, String)>,
+    /// How the buddy last asked: the pal's settings, models and look, which a scheduled task
+    /// is done with.
+    last: Option<(store::Settings, spatiand_ai::AiSettings, Option<serde_json::Value>, String)>,
 }
 
 impl State {
@@ -110,6 +118,19 @@ impl State {
 
     /// Keep an answer, whole or what there was of it, in its chat, and show every device the
     /// chat: none of them keeps a host's answer itself.
+    /// A task's answer, kept in the task's own chat: not the conversation, and shown to no
+    /// device as it (the file reaches them with the folder).
+    fn keep_task(mut chat: Chat, said: Said) {
+        if !(said.text.trim().is_empty() && said.did.is_empty()) {
+            chat.take_newer(Chat::load(&chat.id));
+            chat.said.push(said);
+            chat.updated = store::now();
+            if let Err(e) = chat.save() {
+                log::warn!("the task's chat could not be kept: {e}");
+            }
+        }
+    }
+
     fn keep(&mut self, mut chat: Chat, said: Said) {
         // Stopped before a word: nothing was answered, and nothing is kept.
         if !(said.text.trim().is_empty() && said.did.is_empty()) {
@@ -127,8 +148,16 @@ impl State {
     /// The answer being given ends here, kept as far as it came.
     fn cut(&mut self) {
         if let Some(a) = self.answering.take() {
+            let task = a.task.clone();
             let said = Said { role: "assistant".into(), text: a.text, thinking: a.thinking, did: a.did, calls: Vec::new(), model: if a.handed_over { a.model } else { String::new() }, at: store::now() };
-            self.keep(a.chat, said);
+            match task {
+                // A task cut short is nobody's again, and due as it was.
+                Some((id, _)) => {
+                    State::keep_task(a.chat, said);
+                    store::task_let_go(id);
+                }
+                None => self.keep(a.chat, said),
+            }
         }
     }
 }
@@ -249,7 +278,11 @@ impl Service {
         }
         if state.answering.as_ref().is_some_and(|a| a.link == link) {
             if let Some(other) = state.present() {
-                state.hand_answer_to(other);
+                // A task goes on through the other device, quietly as before.
+                match state.answering.as_mut().filter(|a| a.task.is_some()) {
+                    Some(task) => task.link = other,
+                    None => state.hand_answer_to(other),
+                }
             }
         }
     }
@@ -316,6 +349,7 @@ impl Service {
             Up::Ask(ask) => {
                 let Ask { tag, mut chat, look, settings, ai, appearance, looks, ended_ms, may_agree, answers } = *ask;
                 log::info!("pal: asked from {}", state.links.get(&link).map(|l| l.name.as_str()).unwrap_or_default());
+                state.last = Some((settings.clone(), ai.clone(), appearance.clone(), looks.clone()));
                 state.active = Some(link);
                 // Asked over an answer, from here or another device: that one ends as it is.
                 if state.answering.is_some() {
@@ -334,6 +368,10 @@ impl Service {
                 if let Some(id) = answers {
                     let asked = store::change_waiting(|all| all.iter().position(|w| w.id == id).map(|i| all.remove(i))).ok().flatten();
                     if let Some(asked) = asked {
+                        // A task that waited for this answer waits no more.
+                        if let Some(task) = asked.task {
+                            let _ = store::change_reminders(|all| all.iter_mut().filter(|r| r.id == task && r.state == "asked").for_each(|r| r.state.clear()));
+                        }
                         if chat.said.last().map(|s| s.text.as_str()) != Some(asked.text.as_str()) {
                             chat.said.push(Said { role: "assistant".into(), text: asked.text, at: asked.at, ..Default::default() });
                         }
@@ -348,12 +386,12 @@ impl Service {
                     log::warn!("the chat could not be kept: {e}");
                 }
                 let ended = ended_ms.and_then(|ms| Instant::now().checked_sub(Duration::from_millis(ms)));
-                let turn = Turn { number: 0, text, history, look, settings, ai, appearance, looks, ended, may_agree };
+                let turn = Turn { number: 0, text, history, look, settings, ai, appearance, looks, ended, may_agree, unattended: false };
                 match self.brain.ask(turn) {
                     Some(turn) => {
                         state.tell_all(&Down::Chat(Box::new(chat.clone())), Some(link));
                         state.chat = Some(chat.clone());
-                        state.answering = Some(Answering { turn, link, tag, chat, text: String::new(), thinking: String::new(), did: Vec::new(), model: String::new(), handed_over: false });
+                        state.answering = Some(Answering { turn, link, tag, chat, text: String::new(), thinking: String::new(), did: Vec::new(), model: String::new(), handed_over: false, task: None, needs_room: false });
                     }
                     None => state.tell(link, Down::Told { tag, told: Told::Trouble("The host's mind has stopped.".into()) }),
                 }
@@ -392,6 +430,7 @@ impl Service {
             // there, and waiting for them when it is not.
             let question = ask.contains("\"ask_buddy\"").then(|| serde_json::from_str::<serde_json::Value>(&ask).ok()).flatten().filter(|a| a["do"] == "ask_buddy").map(|a| {
                 store::Waiting {
+                    task: state.answering.as_ref().and_then(|a| a.task.as_ref()).map(|(id, _)| *id),
                     kind: "question".into(),
                     chat: state.answering.as_ref().map(|a| a.chat.id.clone()).unwrap_or_default(),
                     text: a["with"]["question"].as_str().unwrap_or_default().to_string(),
@@ -411,6 +450,13 @@ impl Service {
                     let _ = answer.send(wait_with(question.unwrap_or_default()).to_string());
                     // A device that is there, though the turn is not its own, is shown it.
                     state.tell_all(&Down::Waiting { items: store::waiting() }, None);
+                }
+                // A task that needs the room, with nobody in it: it is put off until somebody is.
+                None if state.answering.as_ref().is_some_and(|a| a.task.is_some()) => {
+                    if let Some(a) = state.answering.as_mut() {
+                        a.needs_room = true;
+                    }
+                    let _ = answer.send(json!({"error": "nobody is in the room, and this needs the room. Stop here and do no more: this task is done again, from its start, when the buddy is next in the room"}).to_string());
                 }
                 None => {
                     let _ = answer.send(json!({"error": "no device is in the room now: nothing of the room can be seen or done until one is"}).to_string());
@@ -435,7 +481,15 @@ impl Service {
                 }
                 Told::Doing(_) | Told::Dismissed | Told::Held(_) => {}
                 // What it had done is kept, as a cut answer's is.
-                Told::Trouble(_) => {
+                Told::Trouble(why) => {
+                    // A task that could not be done is tried again in a while, by any host: its
+                    // claim stands until then.
+                    if let Some(a) = state.answering.take_if(|a| a.task.is_some()) {
+                        log::warn!("pal: task {} could not be done: {why}", a.task.as_ref().map(|(id, _)| *id).unwrap_or(0));
+                        drop(state);
+                        let _ = self.look.send(());
+                        continue;
+                    }
                     let link = state.turn_link();
                     state.cut();
                     if let Some(link) = link {
@@ -446,7 +500,30 @@ impl Service {
                 Told::Done(said) => {
                     let link = state.turn_link();
                     if let Some(a) = state.answering.take() {
-                        state.keep(a.chat, said.clone());
+                        match a.task {
+                            Some((id, title)) => {
+                                State::keep_task(a.chat.clone(), said.clone());
+                                let asked = store::waiting().iter().any(|w| w.task == Some(id) && w.kind == "question");
+                                if let Err(why) = store::task_ran(id, store::now(), &said.text, a.needs_room, asked) {
+                                    log::warn!("pal: task {id}: {why}");
+                                }
+                                log::info!("pal: task {id} {}", if a.needs_room { "waits for the buddy to be in the room" } else if asked { "left the buddy a question" } else { "is done" });
+                                // What it found: said now to the buddy if they are here, else
+                                // kept for when they come -- of a task that repeats, the last.
+                                let report = said.text.trim();
+                                if !a.needs_room && !asked && !report.is_empty() {
+                                    let line = format!("{title}: {report}");
+                                    match state.present() {
+                                        Some(to) => state.tell(to, Down::Notice { line }),
+                                        None => {
+                                            let _ = store::change_waiting(|all| all.retain(|w| !(w.kind == "report" && w.task == Some(id))));
+                                            let _ = store::wait_for_buddy(store::Waiting { kind: "report".into(), chat: a.chat.id.clone(), text: line, task: Some(id), ..Default::default() });
+                                        }
+                                    }
+                                }
+                            }
+                            None => state.keep(a.chat, said.clone()),
+                        }
                     }
                     if let Some(link) = link {
                         state.tell(link, Down::Told { tag, told });
@@ -457,9 +534,73 @@ impl Service {
                     continue;
                 }
             }
+            // A task's words are its report, said when it is done.
+            if a.task.is_some() {
+                continue;
+            }
             if let Some(link) = state.turn_link() {
                 state.tell(link, Down::Told { tag, told });
             }
+        }
+    }
+
+    /// Do a scheduled task: a turn of the mind's own, in the task's own chat, with the pal's
+    /// settings as the buddy last asked with them. With a device in the room it is done there
+    /// as any turn is; with none, nothing of the room is looked at, and what needs the room
+    /// puts the task off until somebody is in it.
+    fn do_task(&self, task: store::Reminder) {
+        let mut state = self.state.lock().unwrap();
+        let (settings, ai, appearance, looks) =
+            state.last.clone().unwrap_or_else(|| (store::Settings::read().0, spatiand_ai::AiSettings::load(&store::shared()), None, String::new()));
+        // With no model to ask it is not done, and not marked done: it stays taken, and is
+        // looked at again when that is old.
+        if ai.hemera.trim().is_empty() {
+            log::warn!("pal: task {} is due, and hemera's address is not set: put off", task.id);
+            return;
+        }
+        let present = state.present();
+        let id = Chat::of_task(task.id);
+        let mut chat = Chat::load(&id).unwrap_or_else(|| Chat { id, title: format!("Task: {}", task.text), pal: settings.pal.clone(), ..Default::default() });
+        // What it did the times before, the last few: a task that repeats knows its last run.
+        let history: Vec<Said> = chat.said.iter().rev().take(8).rev().cloned().collect();
+        let often = if task.repeat.is_empty() { String::new() } else { format!(", which you do {}", task.repeat) };
+        let where_ = if present.is_some() { "The buddy is in the room now." } else { "The buddy is not in the room now: nothing of the room can be seen or worked, so do not try." };
+        let text = format!(
+            "[A scheduled task{often}: it is time for it. The buddy set it up earlier; they did not just ask. {where_} Do it now with your tools, then say in a sentence or two what you did or found: that is the report they are given. If you cannot go on without their decision, ask_buddy.]\n{}",
+            task.task
+        );
+        // Its chat is the record of what it did, kept short: what it was to do, as it was set,
+        // and what it reported. The note above is for this turn only.
+        chat.said.push(Said { role: "user".into(), text: task.task.clone(), at: store::now(), ..Default::default() });
+        if chat.said.len() > 40 {
+            let old = chat.said.len() - 40;
+            chat.said.drain(..old);
+        }
+        chat.updated = store::now();
+        if let Err(e) = chat.save() {
+            log::warn!("the task's chat could not be kept: {e}");
+        }
+        log::info!("pal: task {} is due: doing it{}", task.id, if present.is_some() { "" } else { " with nobody in the room" });
+        let turn = Turn { number: 0, text, history, look: false, settings, ai, appearance, looks, ended: None, may_agree: false, unattended: present.is_none() };
+        match self.brain.ask(turn) {
+            Some(turn) => {
+                state.answering = Some(Answering {
+                    turn,
+                    link: present.unwrap_or(0),
+                    tag: (1 << 50) + store::now(),
+                    chat,
+                    text: String::new(),
+                    thinking: String::new(),
+                    did: Vec::new(),
+                    model: String::new(),
+                    handed_over: false,
+                    task: Some((task.id, task.text.clone())),
+                    needs_room: false,
+                });
+                // Done quietly: the device in the room does what it asks of the room, and is
+                // shown nothing of it until its report -- the buddy's conversation stays theirs.
+            }
+            None => store::task_let_go(task.id),
         }
     }
 
@@ -472,6 +613,9 @@ impl Service {
         let mut folders = crate::watch::Folders::new(move || {
             let _ = look.send(());
         });
+        // The folder is there to be watched: on a host that has kept nothing yet it was not,
+        // and what another machine then put in it went unseen.
+        let _ = std::fs::create_dir_all(store::folder());
         folders.watch_only(vec![store::folder()]);
         let mut next: Option<u64> = None;
         loop {
@@ -487,17 +631,36 @@ impl Service {
                 return;
             }
             while looks.try_recv().is_ok() {}
-            {
+            let now = store::now();
+            let present = {
                 let state = self.state.lock().unwrap();
-                if !state.holder || state.present().is_none() {
+                if !state.holder {
                     next = None;
                     continue;
                 }
+                state.present().is_some()
+            };
+            // **A task that is due is done here**, with or without a device: one at a time,
+            // and not over an answer being given.
+            let free = self.state.lock().unwrap().answering.is_none();
+            let name = self.state.lock().unwrap().name.clone();
+            match free.then(|| store::claim_task(now, &name, present)).transpose() {
+                Ok(Some(Some(task))) => self.do_task(task),
+                Ok(_) => {}
+                Err(why) => log::warn!("tasks: {why}"),
             }
-            let now = store::now();
+            // A task put off (one that could not be done, or another host's) is looked at again
+            // when its claim is old.
+            let later = store::reminders().iter().filter(|r| !r.done && !r.task.is_empty() && r.due <= now && !r.claimed_by.is_empty()).map(|r| r.claimed_at + 901).min();
+            if !present {
+                // With nobody to say a reminder to, only the tasks are waited for by the clock.
+                let coming = store::reminders().iter().filter(|r| !r.done && !r.task.is_empty() && r.due > now).map(|r| r.due).min();
+                next = [coming, later].into_iter().flatten().min();
+                continue;
+            }
             let due = match store::take_due(now) {
                 Ok((due, then)) => {
-                    next = then;
+                    next = [then, later].into_iter().flatten().min();
                     due
                 }
                 Err(why) => {
@@ -728,7 +891,7 @@ mod tests {
             Down::Welcome { holder, .. } => Some(!*holder),
             _ => None,
         }));
-        store::change_reminders(|all| all.push(store::Reminder { id: 1, text: "stretch".into(), due: store::now() + 1, done: false })).unwrap();
+        store::change_reminders(|all| all.push(store::Reminder { id: 1, text: "stretch".into(), due: store::now() + 1, ..Default::default() })).unwrap();
         // With no device at the holder nothing is said, by either.
         std::thread::sleep(Duration::from_millis(2500));
         assert!(store::reminders().iter().all(|r| !r.done));
@@ -741,14 +904,65 @@ mod tests {
         assert!(store::reminders().iter().all(|r| r.done));
         std::thread::sleep(Duration::from_millis(300));
         assert!(!at_other.got.try_iter().any(|d| matches!(d, Down::Notice { .. })));
-        // The holder gone, the other holds it and says the next one.
+        // The holder gone, the other holds it and says the next one. (Gone in fact: two that
+        // hold it each say what is due to their own device, whichever looks first.)
+        holder.set_holder(false);
         other.set_holder(true);
         assert!(at_other.until(|d| matches!(d, Down::Holder { holder: true }).then_some(true)));
-        store::change_reminders(|all| all.push(store::Reminder { id: 2, text: "drink".into(), due: store::now(), done: false })).unwrap();
+        store::change_reminders(|all| all.push(store::Reminder { id: 2, text: "drink".into(), due: store::now(), ..Default::default() })).unwrap();
         let line = at_other.until(|d| match d {
             Down::Notice { line } => Some(line.clone()),
             _ => None,
         });
         assert_eq!(line, "Reminder: drink");
+        // It lives on after the test: it is not to take a later test's reminders and tasks.
+        other.set_holder(false);
+    }
+    #[test]
+    fn a_task_is_done_quietly_by_the_host_and_its_report_said_or_kept() {
+        let rig = Rig::start("host");
+        let service = rig.service.clone();
+        let _ = store::change_waiting(|all| all.clear());
+        let server = stand_in(|body| if body.contains("A scheduled task") { vec![(0, "Two new letters.".into())] } else { vec![(0, "Hello.".into())] });
+        let deck = Device::attach(&service, "deck");
+        let chat = Chat::new();
+        service.heard(deck.link, ask(1, &chat, "hello", &server));
+        assert_eq!(deck.done(), "Hello.");
+        let task = |id: u64, repeat: &str| store::Reminder { id, text: "post".into(), task: "Look for new letters.".into(), due: store::now(), repeat: repeat.into(), ..Default::default() };
+        store::change_reminders(|all| all.push(task(3, "daily"))).unwrap();
+        // The device there is told its report, and nothing else of it: the buddy's conversation
+        // is not changed for the task's, and its words do not come as an answer's.
+        let line = deck.until(|d| match d {
+            Down::Notice { line } => Some(line.clone()),
+            Down::Chat(c) if c.is_task() => panic!("the task's chat was shown as the conversation"),
+            Down::Answering { .. } | Down::Told { .. } => panic!("the task was shown as an answer"),
+            _ => None,
+        });
+        assert_eq!(line, "post: Two new letters.");
+        // Its chat is the record: what it was to do, as it was set, and what it reported.
+        let kept = Chat::load(&Chat::of_task(3)).expect("the task's chat");
+        assert_eq!(kept.said.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["Look for new letters.", "Two new letters."]);
+        let again = store::reminders().into_iter().find(|r| r.id == 3).unwrap();
+        assert!(!again.done && again.due > store::now() + 80_000 && again.last_report == "Two new letters." && again.claimed_by.is_empty(), "{again:?}");
+        assert!(store::waiting().is_empty());
+        // With nobody there it is done all the same, and its report kept for them; one that
+        // does not repeat is then done for good.
+        service.detach(deck.link);
+        store::change_reminders(|all| all.push(task(4, ""))).unwrap();
+        let began = Instant::now();
+        while store::waiting().is_empty() && began.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let waits: Vec<_> = store::waiting().into_iter().map(|w| (w.kind, w.text, w.task)).collect();
+        assert_eq!(waits, [("report".to_string(), "post: Two new letters.".to_string(), Some(4))], "{:?}", store::reminders());
+        assert!(store::reminders().into_iter().find(|r| r.id == 4).unwrap().done);
+        // The device that comes is given it.
+        let back = Device::attach(&service, "deck");
+        let items = back.until(|d| match d {
+            Down::Waiting { items } => Some(items.len()),
+            _ => None,
+        });
+        assert_eq!(items, 1);
+        let _ = store::change_waiting(|all| all.clear());
     }
 }

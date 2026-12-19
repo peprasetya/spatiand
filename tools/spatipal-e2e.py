@@ -67,6 +67,9 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
               button, or let go; only the choices taken when the pal says so; asked with the device gone it
               waits on the host and the device that comes is shown it, its answer going on in
               the chat it was asked in
+    tasks     scheduled tasks: set in words with what to do and how often; done by the host
+              with the buddy there (its report said) and with nobody there (its report kept and
+              shown to the device that comes); one that needs the room put off until then
     nohost    no host on: asked, SpatiPal says so; no model asked, nothing kept, no listening
     host      the mind on a host: real spatiand-host processes (ports 47710 and 47720, their
               own homes), devices with their own certificates and folders. Asked on one device,
@@ -474,6 +477,8 @@ def main():
 
     def start_host(name):
         h = hosts[name]
+        # Its runtime folder again, if it was stopped before (`stop_host` takes it away).
+        os.makedirs(h["env"]["XDG_RUNTIME_DIR"], mode=0o700, exist_ok=True)
         h["process"] = subprocess.Popen([host_bin, "--port", str(h["port"])], env=h["env"], stdout=open(h["log"], "a"), stderr=subprocess.STDOUT)
 
     def stop_host(name):
@@ -1103,6 +1108,76 @@ def main():
             check(f"ask: answered, it waits no more ({left})", left == [])
         finally:
             stop_host("cedar")
+
+    # ---- scheduled tasks: set in words, done by the host -- with the buddy there, with nobody
+    # there (its report kept for them), and put off when it needs the room until somebody is.
+    if want("tasks"):
+        make_host("elm", 47740)
+        away = None
+        try:
+            device("tasks-set", ["elm"])
+            device("tasks-back", ["elm"])
+            start_host("elm")
+            time.sleep(2)
+            here = {"SPATIAND_SIDE": "1"}
+            reminders_at = os.path.join(hosts["elm"]["shared"], "assistant", "reminders.json")
+            waiting_at = os.path.join(hosts["elm"]["shared"], "assistant", "waiting.json")
+            read = lambda path: json.load(open(path)) if os.path.exists(path) else []
+            run("tasks-set", start + ["wait:5"] + talk("check the time every hour", 16) + ["window:Pixel", f"dump:{p('tasks-set', 'reported')}"],
+                script=[lambda m: [call("do_later", what="Say what the time is.", in_minutes=0.05, repeat="hourly")],
+                        lambda m: [("text", "It is noon.")]], environment=here, settings={"continue_hours": 4})
+            r = results["tasks-set"]
+            task = ([t for t in read(reminders_at) if t.get("id") == 1] + [{}])[0]
+            check(f"tasks: set in words, with what to do and how often ({task.get('text')!r}, {task.get('task')!r}, {task.get('repeat')!r})",
+                  (task.get("text"), task.get("task"), task.get("repeat")) == ("Say what the time is", "Say what the time is.", "hourly"))
+            check("tasks: due with the buddy in the room, the host did it", "task 1 is due: doing it" in host_log("elm") and "task 1 is done" in host_log("elm"))
+            asked = [user_text(q["messages"][-1]) for q in r["requests"] if q.get("stream") and q["messages"][-1].get("role") == "user"]
+            check(f"tasks: the model was told it is a scheduled task, and what to do ({[a[:40] for a in asked]})", any("A scheduled task" in a and "Say what the time is." in a and "is in the room now" in a for a in asked))
+            check(f"tasks: its report was said to the buddy there ({[l[-50:] for l in pal_lines('tasks-set', 'Say what the time is: It is noon.')][:1]})", bool(pal_lines("tasks-set", "Say what the time is: It is noon.")))
+            check(f"tasks: it is due again in an hour, with what it last reported ({task.get('done')}, {task.get('last_report')!r}, in {task.get('due', 0) - time.time():.0f} s)",
+                  not task.get("done") and task.get("last_report") == "It is noon." and 3300 < task.get("due", 0) - time.time() < 3700)
+
+            # With nobody in the room: the host does it by itself and keeps the report; what
+            # needs the room is put off.
+            stop_host("elm")
+            away = Hemera(os.path.join(out, "requests-tasks-away.jsonl"))
+            open(os.path.join(out, "requests-tasks-away.jsonl"), "w").close()
+            away.script = [lambda m: [("text", "Cloudy, 24 degrees.")],
+                           lambda m: [("call", "open_app", {"name": "SpatiQuill"})], next_round(lambda m: [("text", "I will do it when you are back.")])]
+            json.dump({"hemera": f"http://127.0.0.1:{away.port}", "models": {"everyday": SMALL, "larger": SMALL}}, open(os.path.join(hosts["elm"]["shared"], "ai.json"), "w"))
+            tasks = read(reminders_at)
+            tasks.append({"id": 7, "text": "night check", "task": "Report the weather.", "due": int(time.time()) + 3, "repeat": "daily"})
+            json.dump(tasks, open(reminders_at, "w"))
+            start_host("elm")
+            began = time.time()
+            while time.time() - began < 30 and "task 7 is done" not in host_log("elm"):
+                time.sleep(0.5)
+            report = [(w.get("kind"), w.get("text"), w.get("task")) for w in read(waiting_at)]
+            check(f"tasks: with nobody in the room the host did it and kept its report ({report})", report == [("report", "night check: Cloudy, 24 degrees.", 7)])
+            told = [user_text(q["messages"][-1]) for q in requests_of(os.path.join(out, "requests-tasks-away.jsonl")) if q.get("stream") and q["messages"][-1].get("role") == "user"]
+            check(f"tasks: the model was told nobody is in the room ({[t[:60] for t in told]})", any("not in the room now" in t and "Report the weather." in t for t in told))
+            tasks = read(reminders_at)
+            tasks.append({"id": 8, "text": "open the terminal", "task": "Look at which applications there are.", "due": int(time.time()) + 2})
+            json.dump(tasks, open(reminders_at, "w"))
+            began = time.time()
+            while time.time() - began < 30 and "task 8 waits for the buddy to be in the room" not in host_log("elm"):
+                time.sleep(0.5)
+            put_off = ([t for t in read(reminders_at) if t.get("id") == 8] + [{}])[0]
+            check(f"tasks: one that needs the room is put off, not done and not reported ({put_off.get('state')!r}, done {put_off.get('done')}, {len(read(waiting_at))} waiting)",
+                  put_off.get("state") == "needs room" and not put_off.get("done") and len(read(waiting_at)) == 1)
+            # The buddy comes: shown the report, and the task that waited for the room is done
+            # -- asked of the model the device's settings name, which the host now has.
+            run("tasks-back", start + ["wait:14", "window:Pixel", f"dump:{p('tasks-back', 'report')}", "click:0.914,0.852", "wait:3"],
+                script=[lambda m: [call("list_apps")], next_round(lambda m: [("text", "Looked at your applications.")])], environment=here, settings={"continue_hours": 4})
+            check(f"tasks: the device that comes is shown the report ({[l[-60:] for l in pal_lines('tasks-back', 'asking the buddy')][:1]})", any("night check: Cloudy" in l for l in pal_lines("tasks-back", "asking the buddy")))
+            check(f"tasks: read, it waits no more ({read(waiting_at)})", read(waiting_at) == [])
+            waited = ([t for t in read(reminders_at) if t.get("id") == 8] + [{}])[0]
+            check(f"tasks: with the buddy in the room the task that waited is done, through their device (done {waited.get('done')}, {waited.get('last_report')!r})",
+                  waited.get("done") is True and waited.get("last_report") == "Looked at your applications.")
+        finally:
+            stop_host("elm")
+            if away:
+                away.stop()
 
     # ---- no host: SpatiPal has no mind of its own. Asked, it says so; nothing is asked of a
     # model, nothing kept, and it does not listen.

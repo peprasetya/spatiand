@@ -67,6 +67,9 @@ pub struct Turn {
     /// an answer to it. A turn cut short may leave an action held that the buddy never saw
     /// asked about, and their next "ok" was not a yes to it.
     pub may_agree: bool,
+    /// A scheduled task done with no device in the room: nothing of the room is looked at for
+    /// it, and the model is told so.
+    pub unattended: bool,
 }
 
 /// What the mind has to say to the window.
@@ -378,11 +381,14 @@ fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn
     // asked first, it put a round trip and a second before every answer.
     let buddy = known_name();
     let decision = if turn.look { None } else { decide(hemera, turn) };
-    let windows = room.ask(json!({"do": "windows"}));
+    // With nobody in the room there is none to look at: not asked, and said so.
+    let away = Room { ask: channel().0, wake: Arc::new(|| {}) };
+    let around = if turn.unattended { &away } else { room };
+    let windows = around.ask(json!({"do": "windows"}));
     // What the buddy sees: the window looked at and the others in view -- with its picture, or
     // the whole view's, when what they ask is about it.
     let about = if turn.look { About::Window } else { about_the_view(&turn.text) };
-    let seen = room.ask(json!({"do": "seen", "picture": about != About::Nothing, "view": about == About::Room, "largest": 1024}));
+    let seen = around.ask(json!({"do": "seen", "picture": about != About::Nothing, "view": about == About::Room, "largest": 1024}));
     let mut messages = vec![json!({"role": "system", "content": system(s, false, buddy.as_deref())})];
     let mut past = conversation(remembered(&turn.history));
     // A question left unanswered (an error, a stop): it goes with this one, not as a second
@@ -413,7 +419,7 @@ fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn
         }
     }
     if let (Some(window), true) = (looked, past_the_view(&turn.text)) {
-        let own = room.ask(json!({"do": "describe", "window": window}));
+        let own = around.ask(json!({"do": "describe", "window": window}));
         if let Some(text) = own.get("text").and_then(Value::as_str).filter(|t| !t.trim().is_empty()) {
             let text: String = text.chars().take(3000).collect();
             words = format!(
@@ -1237,6 +1243,75 @@ mod tests {
         }
     }
 
+    /// **Against hemera**: asked to do something later, or again and again, the small model
+    /// sets a task -- `do_later` with what it is to do then, and how often -- and asked only to
+    /// be reminded it sets a reminder. Told that a task is due, it begins
+    /// it with its tools and sets no new one.
+    /// `HEMERA=<address> cargo test -p spatipal-core -- --ignored sets_a_task`
+    #[test]
+    #[ignore]
+    fn asked_to_do_something_later_it_sets_a_task() {
+        let about = serde_json::from_value::<crate::pack::About>(serde_json::json!({"name": "Mira"})).unwrap();
+        let pack = crate::pack::Pack::made_up(about, "You are Mira, a helpful assistant.", Default::default());
+        let s = pack.over(&Settings::default());
+        let ai = ai_for_tests();
+        let hemera = Hemera::new(&ai.hemera);
+        let tools = tools::all(true, pack.tool().as_ref());
+        let answer_to = |asked: &str| {
+            let ask = Ask {
+                model: ai.models.everyday.clone(),
+                messages: vec![json!({"role": "system", "content": system(&s, false, None)}), json!({"role": "user", "content": format!("[It is Saturday 2026-12-19 22:10 (UTC+07:00).]\n{}\n{asked}", pack.note())})],
+                tools: tools.clone(),
+                max_tokens: 300,
+                temperature: 0.2,
+                thinking: false,
+                effort: String::new(),
+            };
+            converse(&hemera, &ask, |_| true).expect("hemera answers")
+        };
+        let set = |asked: &str, tool: &str| {
+            let answer = answer_to(asked);
+            let call = answer.calls.iter().find(|c| c.name == tool).unwrap_or_else(|| panic!("{asked:?}: no {tool} call: {:?} {:?}", answer.text, answer.calls));
+            let args: Value = serde_json::from_str(&call.arguments).unwrap();
+            eprintln!("{asked:?} -> {tool}({args})");
+            args
+        };
+        let text = |args: &Value, key: &str| args[key].as_str().unwrap_or_default().trim().to_lowercase();
+        // Something to do, again and again.
+        let asked = "Every day at 8 in the morning, open the news page and tell me the headlines.";
+        let args = set(asked, "do_later");
+        assert!(!text(&args, "what").is_empty(), "{asked:?}: nothing to do: {args}");
+        assert!(crate::store::repeats(&text(&args, "repeat")), "{asked:?}: no rule to repeat by: {args}");
+        assert!(text(&args, "at").contains("8") || text(&args, "at").contains("08"), "{asked:?}: {args}");
+        // Something to do, once: each asked three times, and set as a task at least twice.
+        for asked in ["In twenty minutes, open SpatiReel for me.", "At nine tonight, check the news page and tell me what is new.", "Half an hour from now, read my open document and tell me how long it is."] {
+            let tasks = (0..3)
+                .filter(|_| {
+                    let answer = answer_to(asked);
+                    let args: Value = answer.calls.iter().find(|c| c.name == "do_later").and_then(|c| serde_json::from_str(&c.arguments).ok()).unwrap_or_default();
+                    eprintln!("{asked:?} -> {:?}", answer.calls.iter().map(|c| format!("{}({})", c.name, c.arguments)).collect::<Vec<_>>());
+                    !text(&args, "what").is_empty() && text(&args, "repeat").is_empty()
+                })
+                .count();
+            assert!(tasks >= 2, "{asked:?}: set as a task {tasks} of 3 times");
+        }
+        // Where what is to be done later begins with a look at the room, the small model was
+        // seen to look now (2026-12-19, three times of three): printed, not held to.
+        let asked = "In twenty minutes, look at what windows are open and close the ones I am not using.";
+        let answer = answer_to(asked);
+        eprintln!("{asked:?} -> {:?}", answer.calls.iter().map(|c| format!("{}({})", c.name, c.arguments)).collect::<Vec<_>>());
+        // Only to be reminded: nothing to do.
+        let asked = "Remind me in ten minutes to stretch.";
+        let args = set(asked, "set_reminder");
+        assert!(!text(&args, "text").is_empty(), "{asked:?}: {args}");
+        // A task that is due is done, not set again.
+        let due = "[A scheduled task, which you do daily: it is time for it. The buddy set it up earlier; they did not just ask. The buddy is in the room now. Do it now with your tools, then say in a sentence or two what you did or found: that is the report they are given. If you cannot go on without their decision, ask_buddy.]\nOpen the news page example.com/news and tell me the headlines.";
+        let answer = answer_to(due);
+        eprintln!("a task that is due -> {:?} {:?}", answer.calls.iter().map(|c| format!("{}({})", c.name, c.arguments)).collect::<Vec<_>>(), answer.text);
+        assert!(!answer.calls.iter().any(|c| c.name == "set_reminder" || c.name == "do_later"), "a task that is due was set again: {:?}", answer.calls);
+        assert!(!answer.calls.is_empty(), "a task that is due was not begun: {:?}", answer.text);
+    }
+
     /// **Against hemera**: having done something with a tool, asked for the next, the small
     /// model does that with its tools too -- not only says it did, nor writes what it did as a
     /// note after its words, as it did when its past was given with notes (2026-11-20: "There, my
@@ -1606,6 +1681,7 @@ mod tests {
             looks: String::new(),
             ended: None,
             may_agree: false,
+            unattended: false,
         };
         for asked_for in ["What time is it?", "Describe this"] {
             let number = brain.ask(turn(asked_for)).unwrap();
@@ -1907,8 +1983,8 @@ fn decide(hemera: &Hemera, turn: &Turn) -> Option<Receiver<bool>> {
 /// The tools that act, each complete in itself: in the room, or with a pal's figure. Not those
 /// that read (what is read may be for the larger model to think about), nor opening an
 /// application or typing, which may begin a piece of writing that is the larger model's.
-const ACTING_TOOLS: [&str; 13] =
-    ["appearance", "make_move", "window", "click", "scroll", "drag", "press_keys", "recentre", "room_control", "set_reminder", "cancel_reminder", "learn_word", "dismiss"];
+const ACTING_TOOLS: [&str; 14] =
+    ["appearance", "make_move", "window", "click", "scroll", "drag", "press_keys", "recentre", "room_control", "set_reminder", "do_later", "cancel_reminder", "learn_word", "dismiss"];
 
 /// A decision for the larger model let go of, because the small one is answering by acting.
 fn kept_by_body(with_body: bool) -> bool {
@@ -2098,7 +2174,7 @@ pub(crate) mod turns {
         ai.hemera = server.into();
         ai.models.everyday = "a-small-model".into();
         ai.models.larger = String::new();
-        Turn { number: 0, text: text.into(), history: Vec::new(), look: false, settings: Settings::default(), ai, appearance: None, looks: String::new(), ended: None, may_agree: false }
+        Turn { number: 0, text: text.into(), history: Vec::new(), look: false, settings: Settings::default(), ai, unattended: false, appearance: None, looks: String::new(), ended: None, may_agree: false }
     }
 
     /// What the brain tells of the turns, until one is done: its number and its answer.

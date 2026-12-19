@@ -145,9 +145,27 @@ pub fn all(small: bool, appearance: Option<&Value>) -> Vec<Value> {
         ),
         tool(
             "set_reminder",
-            "Remind the buddy of something later: at a time (\"20:00\", \"2026-10-29 08:30\") or in a number of minutes.",
-            json!({"text": {"type": "string"}, "at": {"type": "string"}, "in_minutes": {"type": "number"}}),
+            "Remind the buddy of something later: at a time (\"20:00\", \"2026-10-29 08:30\") or in a number of minutes, once or again and again. They are told the text then, to do it themselves. \
+             To have something done for them later, do_later.",
+            json!({
+                "at": {"type": "string"},
+                "in_minutes": {"type": "number"},
+                "repeat": {"type": "string", "description": "Leave out for once. Else: hourly, daily, weekdays, weekly, or every N minutes/hours/days/weeks"},
+                "text": {"type": "string"},
+            }),
             &["text"],
+        ),
+        tool(
+            "do_later",
+            "Do something yourself later, once or on a schedule: at a time (\"20:00\", \"2026-10-29 08:30\") or in a number of minutes. You are woken then to do it with your tools, wherever the buddy is, and what you report is given to them. \
+             Use it whenever the buddy asks you to do a thing at a time, after a while, or every so often (\"at nine\", \"in an hour\", \"every morning\"): set it here and do none of it now.",
+            json!({
+                "at": {"type": "string"},
+                "in_minutes": {"type": "number"},
+                "repeat": {"type": "string", "description": "Leave out for once. Else: hourly, daily, weekdays, weekly, or every N minutes/hours/days/weeks"},
+                "what": {"type": "string", "description": "What you are to do then, written as an instruction to yourself with everything needed to do it"},
+            }),
+            &["what"],
         ),
         // Its keys in the schema's order, alphabetical: hemera holds a call's keys to it.
         tool(
@@ -164,8 +182,8 @@ pub fn all(small: bool, appearance: Option<&Value>) -> Vec<Value> {
             }),
             &["question"],
         ),
-        tool("list_reminders", "The reminders still to come.", json!({}), &[]),
-        tool("cancel_reminder", "Cancel a reminder by its number.", json!({"id": {"type": "integer"}}), &["id"]),
+        tool("list_reminders", "The reminders and scheduled tasks still to come: when, how often, and what each task last reported.", json!({}), &[]),
+        tool("cancel_reminder", "Cancel a reminder or a scheduled task by its number.", json!({"id": {"type": "integer"}}), &["id"]),
         // Its keys in the schema's order, alphabetical: hemera holds a call's keys to it.
         tool(
             "learn_word",
@@ -570,18 +588,31 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
                 None => done("The buddy let the question go without answering. Do not ask it again unless they bring it up.", Some(format!("asked \"{short}\": not answered"))),
             }
         }
-        "set_reminder" => {
+        "set_reminder" | "do_later" => {
+            // A task is the pal's to do: what it is told then, and a few words of it to call it
+            // by. A reminder is only said.
+            let task = if call.name == "do_later" { get("what").as_str().unwrap_or_default().trim().to_string() } else { String::new() };
             let text = get("text").as_str().unwrap_or_default().trim().to_string();
+            let text = if text.is_empty() { called(&task) } else { text };
+            let repeat = get("repeat").as_str().unwrap_or_default().trim().to_lowercase();
+            if !repeat.is_empty() && !store::repeats(&repeat) {
+                return done("Say how often as one of: hourly, daily, weekdays, weekly, or every N minutes, hours, days or weeks.", None);
+            }
             let due = due(get("in_minutes").as_f64(), get("at").as_str(), store::now());
             match due {
                 Some(due) if !text.is_empty() => {
                     let added = store::change_reminders(|all| {
                         let id = all.iter().map(|r| r.id).max().unwrap_or(0) + 1;
-                        all.push(Reminder { id, text: text.clone(), due, done: false });
+                        all.push(Reminder { id, text: text.clone(), due, repeat: repeat.clone(), task: task.clone(), ..Default::default() });
                         id
                     });
+                    let what = if task.is_empty() { "Reminder" } else { "Task" };
+                    let often = if repeat.is_empty() { String::new() } else { format!(", then {repeat}") };
                     match added {
-                        Ok(id) => done(format!("Reminder {id} set for {}.", crate::time::spoken(due)), Some(format!("set a reminder for {}", crate::time::spoken(due)))),
+                        Ok(id) => done(
+                            format!("{what} {id} set for {}{often}.", crate::time::spoken(due)),
+                            Some(format!("set a {} for {}{often}", what.to_lowercase(), crate::time::spoken(due))),
+                        ),
                         Err(e) => done(format!("The reminder could not be kept: {e}"), None),
                     }
                 }
@@ -592,7 +623,25 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
             let upcoming: Vec<Value> = store::reminders()
                 .into_iter()
                 .filter(|r| !r.done)
-                .map(|r| json!({"id": r.id, "text": r.text, "when": crate::time::spoken(r.due)}))
+                .map(|r| {
+                    let mut one = json!({"id": r.id, "text": r.text, "when": crate::time::spoken(r.due)});
+                    if !r.repeat.is_empty() {
+                        one["repeat"] = json!(r.repeat);
+                    }
+                    if !r.task.is_empty() {
+                        one["do"] = json!(r.task);
+                        if r.state == "needs room" {
+                            one["waiting"] = json!("for the buddy to be in the room");
+                        } else if r.state == "asked" {
+                            one["waiting"] = json!("for the buddy's answer to its question");
+                        }
+                        if r.last_run > 0 {
+                            one["last_run"] = json!(crate::time::spoken(r.last_run));
+                            one["last_report"] = json!(r.last_report);
+                        }
+                    }
+                    one
+                })
                 .collect();
             done(json!({"reminders": upcoming}).to_string(), None)
         }
@@ -688,6 +737,23 @@ const FURTHEST: u64 = 10 * 366 * 24 * 3600;
 /// When a reminder is due: in a number of minutes, or at a time. Minutes of 0 or less beside a
 /// time are the model filling in both: the time is meant. None for no time, or one further
 /// ahead than [`FURTHEST`].
+/// What a task is called by, where it is listed and reported: its first words.
+fn called(task: &str) -> String {
+    let first = task.split(['.', '\n', ';', ':']).next().unwrap_or(task).trim();
+    let mut name = String::new();
+    for word in first.split_whitespace() {
+        if name.chars().count() + word.chars().count() > 40 {
+            name.push('…');
+            break;
+        }
+        if !name.is_empty() {
+            name.push(' ');
+        }
+        name.push_str(word);
+    }
+    name
+}
+
 fn due(in_minutes: Option<f64>, at: Option<&str>, now: u64) -> Option<u64> {
     let due = match (in_minutes, at) {
         (Some(m), _) if m > 0.0 => (m * 60.0 <= FURTHEST as f64).then(|| now + (m * 60.0) as u64),

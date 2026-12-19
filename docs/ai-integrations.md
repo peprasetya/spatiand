@@ -1131,6 +1131,64 @@ Tested: `tools/spatipal-e2e.py` case `ask` (a word, a number, a button, Not now,
 the device gone and another shown the question, its answer going on in the chat) and
 `brain::tests::where_only_the_buddy_can_say_it_asks_the_buddy` against hemera.
 
+### Scheduled tasks, done by the host (2026-12-19)
+
+The owner's build order, stage 5: reminders grow into tasks -- a time or a rule to repeat by, and
+something for the pal to do then. A task runs on the host until it needs the buddy or a device's
+tools, then waits; what it found is reported.
+
+- **Two tools set them, one list holds them.** `set_reminder {text, at | in_minutes, repeat}`
+  reminds the buddy, as before, now also again and again. `do_later {what, at | in_minutes,
+  repeat}` is the pal's own to do. `list_reminders` shows both -- when, how often, what a task
+  last reported, what it waits for -- and `cancel_reminder` cancels either by its number. They are
+  two tools, not one with a field for what to do, because of the small model: with one tool it
+  left the field out and set "open SpatiReel for me" as a reminder to the buddy (one run in three
+  whole), and with a required choice of who does it, it chose the buddy every time. Told apart by
+  the tool's name, it sets a task five runs of five.
+- **The rule to repeat by** is words (`store::repeats`): `hourly`, `daily`, `weekdays`, `weekly`,
+  `every N minutes | hours | days | weeks`. The next time is the first after now on the rule's
+  own grid from when it was first due (`store::next_time`): times missed while nothing ran are
+  not made up one by one. `weekdays` is a day later, skipping Saturday and Sunday by the buddy's
+  clock.
+- **The file** is the reminders' own, `assistant/reminders.json` in the shared folder; a task is
+  a reminder with `task` (what it is told), and as it goes `state`, `last_run`, `last_report`,
+  `claimed_by` and `claimed_at`. Reminders written before carry over: they have none of these,
+  and read as reminders that are said once.
+- **Who does it**: the host that holds the session (`Service::remind`, `do_task`), with or without
+  a device. It takes the task first (`store::claim_task`: its name and the time, in the file), so
+  that of several hosts one does it; a task taken and not finished -- the host went, the model
+  could not be asked -- is anybody's again after a quarter of an hour. One task at a time, and
+  not over an answer being given. A reminder still waits for a device, as it is only said.
+- **How it is done**: a turn of the mind's own with the pal's settings as the buddy last asked
+  with them (the shared folder's, on a host nobody has asked since it started). The model is told
+  it is a scheduled task, whether the buddy is in the room, to do it and say in a sentence or two
+  what it did or found. With a device in the room its tools work through that device, quietly:
+  the window is shown nothing of it until the report, and the buddy's conversation stays theirs.
+  With none, nothing of the room is looked at (`Turn::unattended`); a tool that needs the room is
+  refused, the task marked `needs room`, and it is done again from its start when a device is
+  next there. `ask_buddy` with nobody there leaves the question to wait (stage 4), the task
+  marked `asked` until it is answered or let go; the answer goes on in the task's chat.
+- **The report**: said to the device the buddy is at (a notice, as a reminder is), or with nobody
+  there kept in `waiting.json` as a report, shown with OK to the device that comes. A task that
+  repeats keeps one: the last run's replaces the one before.
+- **Its chat** is `task-<id>` among the chats, titled "Task: ...": what it was told and what it
+  reported each time, the last forty kept, and given to the model as what it did before. It is
+  listed, and never the chat a new turn falls into by itself (`Chat::is_task`).
+- **Found on the way**: a host that had kept nothing yet did not watch its folder (it was not
+  there to watch), so what another machine set went unseen until something else woke it; and a
+  host with no address for hemera is not to mark a task done with that as its report.
+- **Tested**: the rig's case `tasks` -- set in words, done by the host with the buddy there and
+  the report said, due again in an hour; with nobody there done and the report kept; one that
+  needs the room put off; the device that comes shown the report and the task that waited done
+  through it. Unit tests for the rule, the claim, and a task done quietly. Against hemera
+  (`sets_a_task`): the small model sets `do_later` for work later, once or daily, `set_reminder`
+  for "remind me", and told a task is due begins it and sets none.
+- **Not built, not tried**: nothing in the window lists or edits tasks (the pal does, asked); a
+  task that comes to something held for a yes (closing a window) was not tried: nobody is shown
+  the question, so it ends with the pal's words about it as its report; two hosts that both hold
+  the session (unlinked) were not run against each other. Where what is asked for later begins with a look at the room ("in twenty
+  minutes, look at what windows are open and..."), the small model was seen to look now.
+
 ## Dictation with no room
 
 The same phrases and clean-up, with a switch instead of the mic key: while it is on the microphone
