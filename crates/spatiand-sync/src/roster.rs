@@ -300,7 +300,9 @@ impl Roster {
             .filter(|e| verifies(&seed, e))
             .unwrap_or_else(|| Entry { fp: fp.clone(), ..Entry::default() });
         entry.removed_ms = 0;
-        entry.added_ms = now_ms();
+        // After its removal, even one of this same millisecond: a removal counts against a pairing
+        // that is not later than it.
+        entry.added_ms = now_ms().max(self.removed_at(&seed, &fp, 0).map_or(0, |at| at + 1));
         if !name.is_empty() {
             entry.name = name.to_string();
         }

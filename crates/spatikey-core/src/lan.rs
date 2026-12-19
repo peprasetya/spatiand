@@ -102,7 +102,8 @@ pub fn lan_in(lans: &[Lan], peer: IpAddr) -> Option<&Lan> {
     if is_tunnel(peer) {
         return None;
     }
-    lans.iter().filter(|lan| in_subnet(peer, lan.addr, lan.prefix)).max_by_key(|lan| lan.prefix)
+    // Of two interfaces on one subnet (a machine wired to it twice), the one whose own address it is.
+    lans.iter().filter(|lan| in_subnet(peer, lan.addr, lan.prefix)).max_by_key(|lan| (lan.prefix, canonical(lan.addr) == peer))
 }
 
 /// The LAN a broadcast counts on: one sent to 255.255.255.255 or to that LAN's own broadcast
