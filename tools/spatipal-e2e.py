@@ -28,6 +28,10 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
     wide      typed while SpatiPal has the keyboard: 300 Chinese characters and an emoji into
               SpatiQuill, all of them arriving; an emoji into a page's field, arriving whole and
               not as U+F602 (the room waits for the field the page names when given the keys)
+    prompt    the field for asking: two paragraphs typed with Shift-Enter between, cut and pasted
+              fourteen times, typed into after three pages up, and asked whole; the microphone's
+              and the speaker's buttons each kept in the settings, on and off (the pictures are
+              to be looked at: one line when empty, eight at most, then turning inside itself)
     stop      Stop pressed while the answer that held a close is still coming; then "ok": nothing
     trouble   hemera goes in the middle of the answer after a window was pinned: trouble said, the
               pin kept in the chat, and not done again
@@ -587,6 +591,23 @@ def main():
                 out_.append(user_text(r["messages"][-1]).split("]\n")[-1])
         return out_
 
+    prompt_kept = []
+
+    def watch_settings(context, seconds):
+        """SpatiPal's settings as their file has them, each time they change, for that long."""
+        seen = []
+        path = os.path.join(context["shared"], "assistant.json")
+        until = time.time() + seconds
+        while time.time() < until and context["room"].poll() is None:
+            try:
+                now = json.load(open(path))
+            except (OSError, ValueError):
+                now = None
+            if now is not None and (not seen or seen[-1] != now):
+                seen.append(now)
+            time.sleep(0.1)
+        return seen
+
     def button_changed(before, after):
         """Whether SpatiPal's Send/Stop button (at 0.70, 0.928 of its window) looks different in the
         two pictures: Stop in the first, Send in the second."""
@@ -824,6 +845,33 @@ def main():
         check(f"stop: no yes agreed to ({pal_lines('stop', 'agreed')})", not pal_lines("stop", "agreed"))
         check(f"stop: 'ok' answered as a request ({turns('stop')})", "ok" in turns("stop"))
         check("stop: SpatiQuill still there", bool(described("stop")))
+
+    # ---- 9b: the field for asking takes paragraphs and a long text; the microphone's and the
+    # speaker's buttons are kept (stage 2 of the SpatiPal upgrade, 2026-12-19).
+    if want("prompt"):
+        first, second = "The first paragraph, with a few words in it.", "Second paragraph."
+        block = f"{first}\n\n{second}"
+        pastes = 14
+        A, C, X, V, UP, PAGE_UP, HOME, END = 30, 46, 45, 47, 103, 104, 102, 107
+        mic, speaker = os.environ.get("SPP_MIC", "0.769,0.95"), os.environ.get("SPP_SPEAKER", "0.817,0.95")
+        run("prompt", start + ["window:Pixel", "click:0.3,0.95", f"dump:{p('prompt', 'empty')}",
+                               f"type:{first}", "key:shift+28", "key:shift+28", f"type:{second}", f"dump:{p('prompt', 'two')}",
+                               f"key:ctrl+{A}", f"key:ctrl+{X}", "wait:1"] + [f"key:ctrl+{V}"] * pastes + ["wait:1", f"dump:{p('prompt', 'long')}"]
+            + [f"key:{PAGE_UP}"] * 3 + ["type:<here>", f"dump:{p('prompt', 'paged')}", f"key:ctrl+{END}", ENTER, "wait:4", f"dump:{p('prompt', 'sent')}",
+               f"click:{mic}", "wait:2", f"dump:{p('prompt', 'mic')}", f"click:{speaker}", "wait:2", f"dump:{p('prompt', 'speaker')}",
+               f"click:{mic}", f"click:{speaker}", "wait:2", f"dump:{p('prompt', 'back')}"],
+            clients=(), script=[lambda m: [("text", "Read.")]],
+            during=lambda c: prompt_kept.extend(watch_settings(c, 60)))
+        r = results["prompt"]
+        asked = [s.get("text", "") for s in r["said"] if s.get("role") == "user"] + [""]
+        whole = block * pastes
+        check(f"prompt: every paragraph of {pastes} pastes was asked, {len(whole)} characters ({len(asked[0])} asked, {asked[0].count(chr(10))} line breaks)",
+              asked[0].replace("<here>", "") == whole and asked[0].count("\n\n") == pastes)
+        check(f"prompt: what was typed after three pages up went in above the end ({asked[0].find('<here>')} of {len(asked[0])})", 0 <= asked[0].find("<here>") < len(whole) - 200)
+        check(f"prompt: the model was given it whole ({[len(t) for t in turns('prompt')]})", any(whole.replace(' ', '') in t.replace("<here>", "").replace(' ', '') for t in [user_text(q["messages"][-1]) for q in r["requests"] if q["messages"]]))
+        states = [(k.get("hear_all", False), k.get("spoken", False)) for k in prompt_kept]
+        check(f"prompt: the microphone's button is kept on, then the speaker's, then both off again ({states})",
+              [s for i, s in enumerate(states) if i == 0 or states[i - 1] != s] == [(False, False), (True, False), (True, True), (False, True), (False, False)])
 
     # ---- 10: hemera goes in the middle of an answer after a pin.
     if want("trouble"):

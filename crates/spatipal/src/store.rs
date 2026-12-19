@@ -89,6 +89,9 @@ pub struct Settings {
     pub continue_hours: u32,
     /// Listening all the time for its name, or only when asked.
     pub listening: bool,
+    /// Everything said is heard as said to it, name or not: the microphone's button, lit while
+    /// on. Off, it is its name that is listened for (if `listening`), and a follow-up after it.
+    pub hear_all: bool,
     /// Answers spoken aloud, or only written.
     pub spoken: bool,
     /// Its figure in the room; hidden, it still hears and answers.
@@ -113,6 +116,7 @@ impl Default for Settings {
             thinking: "tone".into(),
             continue_hours: 4,
             listening: true,
+            hear_all: false,
             spoken: true,
             shown: true,
             kept: serde_json::Map::new(),

@@ -12,12 +12,14 @@
 //! scrolled), are drawn into a rectangle each frame, and are handed what the buddy did as
 //! [`Input`].
 
+mod area;
 mod hide;
 mod icons;
 pub mod look;
 mod paint;
 mod widgets;
 
+pub use area::Area;
 pub use hide::{AutoHide, CONTROLS_SHOWN};
 pub use icons::{coverage as icon_coverage, draw as draw_icon, Icon};
 pub use paint::{Painter, Texture};

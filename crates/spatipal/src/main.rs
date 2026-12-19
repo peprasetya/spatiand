@@ -156,9 +156,9 @@ macro_rules! view {
             answering: $pal.answering.as_ref(),
             speaking: $pal.voice.busy(),
             settings: &$pal.settings,
-            listening: $pal.ears.is_some(),
+            listening: $pal.settings.hear_all && $pal.ears.is_some(),
             look: $pal.look,
-            status: status($pal.state, $pal.settings.listening && !$pal.deaf),
+            status: status($pal.state, ($pal.settings.listening || $pal.settings.hear_all) && !$pal.deaf, $pal.settings.hear_all),
             trouble: $pal.trouble.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(8)).map(|(t, _)| t.as_str()),
             held: $pal.held.as_ref().filter(|(_, at)| at.elapsed() < HELD_SHOWN).map(|(t, _)| t.as_slice()),
             voices: &$pal.voices,
@@ -170,7 +170,7 @@ macro_rules! view {
 }
 
 /// What it is doing, beside its name: the figure's state in words.
-fn status(state: &str, listening: bool) -> &'static str {
+fn status(state: &str, listening: bool, all: bool) -> &'static str {
     match state {
         "talking" => "speaking",
         "working" => "working in the room",
@@ -178,6 +178,7 @@ fn status(state: &str, listening: bool) -> &'static str {
         "thinking" => "thinking",
         "transcribing" => "writing down what you said",
         "hearing" => "listening to you",
+        "attentive" if all => "listening to everything said",
         "attentive" => "listening \u{2014} no need to say its name",
         "listening" | "checking" => "listening for its name",
         "idle" if !listening => "not listening",
@@ -269,7 +270,7 @@ impl Pal {
         }
         // What the buddy chose stays what they chose: a room that will not give its microphone
         // is this session's trouble (`deaf`), not a setting to be saved as "not listening".
-        match (self.settings.listening && !self.deaf && self.ai.has_hemera(), self.ears.is_some()) {
+        match ((self.settings.listening || self.settings.hear_all) && !self.deaf && self.ai.has_hemera(), self.ears.is_some()) {
             (true, false) => {
                 let Some(microphone) = self.app.room_listen() else {
                     self.say_trouble("The room would not give its microphone.");
@@ -417,6 +418,10 @@ impl Pal {
 
     fn ask(&mut self, text: String, spoken: Option<(Instant, bool)>) {
         let ended = spoken.map(|(ended, _)| ended);
+        if spoken.is_none() {
+            // Typed: as good as its name. Muted, the one follow-up without it is there again.
+            self.conversation.named();
+        }
         if self.answering.is_some() {
             self.cut_answer();
             self.voice.hush();
@@ -586,17 +591,16 @@ impl Pal {
                 }
             }
             Want::Listening => {
-                // The button listens to the next thing said, name or not, as well as for the
-                // name: listening is switched on (and kept, as the settings' own line would), and
-                // a microphone the room refused before is asked for again.
-                self.deaf = false;
-                if !self.saved.listening {
-                    self.keep_saved(Settings { listening: true, ..self.saved.clone() }, false);
+                // The microphone's button: on, everything said is heard, name or not, until it is
+                // pressed again; off, its name is needed (if it listens for it at all). Kept, as
+                // the speaker's is. Switched on, a microphone the room refused before is asked
+                // for again. (Until 2026-12-19 it listened to the one next thing said.)
+                let on = !self.saved.hear_all;
+                if on {
+                    self.deaf = false;
                 }
-                self.tend_ears();
-                if let Some(e) = &self.ears {
-                    e.once.store(true, std::sync::atomic::Ordering::Relaxed);
-                } else if !self.ai.has_hemera() {
+                self.keep_saved(Settings { hear_all: on, ..self.saved.clone() }, false);
+                if on && self.ears.is_none() && !self.ai.has_hemera() {
                     self.say_trouble(spatiand_voice::hemera::NOT_SET);
                 }
             }
@@ -683,12 +687,22 @@ impl Pal {
         // Speak answers alone (its button): nothing to read again or make ready.
         if !again && saved == (Settings { spoken: saved.spoken, ..self.saved.clone() }) {
             self.voice.set_spoken(saved.spoken);
+            self.conversation.set_muted(!saved.spoken);
             self.settings.spoken = saved.spoken;
             // Switched on: hemera is asked to have its speech ready.
             if saved.spoken {
                 self.warm_soon();
             }
             self.saved = saved;
+            return;
+        }
+        // Hearing everything alone (the microphone's button): the ears follow, nothing is read again.
+        if !again && saved == (Settings { hear_all: saved.hear_all, ..self.saved.clone() }) {
+            self.conversation.hear_all(saved.hear_all);
+            self.settings.hear_all = saved.hear_all;
+            self.saved = saved;
+            self.tend_ears();
+            self.dirty = true;
             return;
         }
         let pal_changed = saved.pal != self.saved.pal;
@@ -708,8 +722,10 @@ impl Pal {
     fn use_settings(&mut self, settings: Settings, pal_changed: bool) {
         *self.name.lock().unwrap() = settings.name.clone();
         self.voice.set_spoken(settings.spoken);
+        self.conversation.set_muted(!settings.spoken);
+        self.conversation.hear_all(settings.hear_all);
         self.voice.set_voice(spoken_voice(&settings), Hemera::new(&self.ai.hemera));
-        let listening_changed = settings.listening != self.settings.listening;
+        let listening_changed = (settings.listening, settings.hear_all) != (self.settings.listening, self.settings.hear_all);
         let name_changed = settings.name != self.settings.name;
         // What hemera is asked to have ready: only then is it asked again.
         let wanted = |s: &Settings| (s.speech_model.clone(), s.spoken);
@@ -1607,6 +1623,8 @@ fn main() {
         pal.load_pack();
         pal.held_since_kept();
         *pal.name.lock().unwrap() = pal.settings.name.clone();
+        pal.conversation.set_muted(!pal.settings.spoken);
+        pal.conversation.hear_all(pal.settings.hear_all);
         pal.voice.set_voice(spoken_voice(&pal.settings), Hemera::new(&pal.ai.hemera));
         pal.chats = store::chats_with(&pal.settings.pal);
         if !background {

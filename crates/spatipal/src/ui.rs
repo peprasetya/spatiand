@@ -6,7 +6,7 @@
 //!
 //! Drawn with the room's own widgets (`spatiand_app::ui`), so it looks like the rest of Spatiand.
 
-use spatiand_app::ui::{look, theme, Button, Confirm, Field, Icon, Input, List, Painter, Rect, Row, Typed};
+use spatiand_app::ui::{look, theme, Area, Button, Confirm, Field, Icon, Input, List, Painter, Rect, Row, Typed};
 use spatiand_app::Gl;
 
 use crate::store::{Chat, Said, Settings};
@@ -115,10 +115,15 @@ const LINES: &[(&str, &[Line])] = &[
 /// setting from spatipal to this card ... but keep setting specific spatipal in spatipal").
 pub const ELSEWHERE: &str = "hemera, the models and dictation are in Spatiand's settings, under AI.";
 
+/// The most lines the field for asking shows before it turns inside itself.
+const PROMPT_LINES: usize = 8;
+
 pub struct Window {
     pub page: Page,
     chats: List,
-    pub field: Field,
+    /// What is being asked: several paragraphs if need be (Shift-Enter, or pasted), one slim line
+    /// while empty, grown to [`PROMPT_LINES`] and turning inside itself past that.
+    pub field: Area,
     send: Button,
     listen: Button,
     mute: Button,
@@ -164,7 +169,8 @@ impl Window {
             page: Page::Chat,
             chats: List::default(),
             field: {
-                let mut f = Field::default();
+                let mut f = Area::default();
+                f.most_lines = PROMPT_LINES;
                 f.hint = "Ask, or say its name\u{2026}".into();
                 f.focused = true;
                 f
@@ -215,10 +221,16 @@ impl Window {
 
     fn draw_chat(&mut self, p: &mut Painter, gl: &Gl, mut all: Rect, view: &View) {
         // The foot: the field and its buttons.
-        let mut foot = all.take_bottom(Button::HEIGHT);
-        all.take_bottom(16.0);
+        // The field grows upwards with what is typed; the buttons stay on its last line.
         let gap = 10.0;
         let round = Button::HEIGHT;
+        let busy = view.answering.is_some() || view.speaking;
+        let send_w = Button::width(p, gl, if busy { "Stop" } else { "Send" });
+        let field_w = (all.w - (round + gap) * 5.0 - send_w - gap).max(round);
+        let field_h = self.field.height(p, gl, field_w).max(Button::HEIGHT);
+        let mut field = all.take_bottom(field_h);
+        let mut foot = Rect { y: field.bottom() - Button::HEIGHT, h: Button::HEIGHT, ..field };
+        all.take_bottom(16.0);
         let cog = foot.take_right(round);
         foot.take_right(gap);
         let new_chat = foot.take_right(round);
@@ -229,11 +241,10 @@ impl Window {
         foot.take_right(gap);
         let listen = foot.take_right(round);
         foot.take_right(gap);
-        let busy = view.answering.is_some() || view.speaking;
-        let send_w = Button::width(p, gl, if busy { "Stop" } else { "Send" });
         let send = foot.take_right(send_w);
         foot.take_right(gap);
-        self.field.draw(p, gl, foot);
+        field.w = foot.w;
+        self.field.draw(p, gl, field);
         if busy {
             self.stop.draw(p, gl, send, "Stop");
         } else {

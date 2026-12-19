@@ -3,9 +3,16 @@
 //!
 //! **Meant for it** (the owner's choice): it starts with its name ("Hei Pixel, ..."), or it is
 //! part of a conversation -- begun within [`FOLLOW_UP`] of the last thing it said, heard or
-//! answered, so a follow-up needs no name -- or the buddy asked it to listen to the next thing
-//! said. Everything else said in the room is heard and let go: it is written by hemera, which
-//! keeps nothing, and goes no further.
+//! answered, so a follow-up needs no name -- or the microphone button is on, and then everything
+//! said is ([`Conversation::hear_all`]). Everything else said in the room is heard and let go: it
+//! is written by hemera, which keeps nothing, and goes no further.
+//!
+//! **Muted, one follow-up and no more**: with its answers only written an answer is over at
+//! once, so talk in the room that was not for it fell into the follow-up's eight seconds, was
+//! answered at once, and opened eight more -- on and on, with no name said. Muted, the first
+//! thing heard without its name after it was called is taken, and the next needs the name again
+//! ([`Conversation::followed_up`]; the owner, 2026-12-19: "When muted, follow-ups still need the
+//! name, or the window ends after one").
 //!
 //! **When a phrase began is what counts**, not when Whisper's text came back: a follow-up begun
 //! three seconds after the answer and spoken for four would otherwise arrive after the window
@@ -78,8 +85,6 @@ pub enum Ear {
 /// The ears, while listening. Dropped, they stop.
 pub struct Ears {
     stop: Arc<AtomicBool>,
-    /// The next phrase counts, name or not: the listen button was pressed.
-    pub once: Arc<AtomicBool>,
 }
 
 impl Drop for Ears {
@@ -95,11 +100,44 @@ pub struct Conversation {
     epoch: Instant,
     /// In ms since `epoch`; 0 for never.
     at: AtomicU64,
+    /// Its answers are only written: the speaker's button is off.
+    muted: AtomicBool,
+    /// Something was taken without its name since its name was last said (or something typed).
+    followed: AtomicBool,
+    /// Everything said is for it, name or not: the microphone's button is on.
+    all: AtomicBool,
 }
 
 impl Conversation {
     pub fn new() -> Conversation {
-        Conversation { epoch: Instant::now(), at: AtomicU64::new(0) }
+        Conversation { epoch: Instant::now(), at: AtomicU64::new(0), muted: AtomicBool::new(false), followed: AtomicBool::new(false), all: AtomicBool::new(false) }
+    }
+
+    /// Whether its answers are only written. Then one follow-up is taken without the name, and
+    /// the next needs it (see the module's notes).
+    pub fn set_muted(&self, muted: bool) {
+        self.muted.store(muted, Ordering::Relaxed);
+    }
+
+    /// Whether everything said is heard as said to it, name or not: the microphone's button.
+    pub fn hear_all(&self, all: bool) {
+        self.all.store(all, Ordering::Relaxed);
+    }
+
+    pub fn hears_all(&self) -> bool {
+        self.all.load(Ordering::Relaxed)
+    }
+
+    /// It was called by its name, or asked something typed: a conversation begun afresh.
+    pub fn named(&self) {
+        self.followed.store(false, Ordering::Relaxed);
+        self.touch();
+    }
+
+    /// Something said without its name was taken as part of the conversation.
+    pub fn followed_up(&self) {
+        self.followed.store(true, Ordering::Relaxed);
+        self.touch();
     }
 
     /// Something happened in the conversation just now.
@@ -109,6 +147,10 @@ impl Conversation {
 
     /// Until when a phrase may begin and still be part of it.
     pub fn open_until(&self, voice: &Voice) -> Option<Instant> {
+        // Muted, and its one follow-up taken: the name again.
+        if self.muted.load(Ordering::Relaxed) && self.followed.load(Ordering::Relaxed) {
+            return None;
+        }
         let at = self.at.load(Ordering::Relaxed);
         let touched = (at > 0).then(|| self.epoch + Duration::from_millis(at));
         let latest = match (touched, voice.quiet_at()) {
@@ -120,7 +162,7 @@ impl Conversation {
 
     /// Whether a phrase begun now would be part of it: the figure shows it is listening for more.
     pub fn open(&self, voice: &Voice) -> bool {
-        voice.busy() || self.open_until(voice).is_some_and(|until| Instant::now() < until)
+        self.hears_all() || voice.busy() || self.open_until(voice).is_some_and(|until| Instant::now() < until)
     }
 }
 
@@ -154,7 +196,6 @@ pub fn start(
     wake: impl Fn() + Send + 'static,
 ) -> Ears {
     let stop = Arc::new(AtomicBool::new(false));
-    let once = Arc::new(AtomicBool::new(false));
     let (said_tx, said_rx) = channel::<Said>();
     let written = said_tx.clone();
     let stopped = stop.clone();
@@ -170,7 +211,6 @@ pub fn start(
         .expect("a thread for the ears");
     let judge_stopped = stop.clone();
 
-    let listen_once = once.clone();
     std::thread::Builder::new()
         .name("ears-judge".into())
         .spawn(move || {
@@ -183,7 +223,6 @@ pub fn start(
                 name,
                 voice,
                 conversation,
-                once: listen_once,
                 stopped: judge_stopped,
                 heard,
                 wake: Box::new(wake),
@@ -198,7 +237,7 @@ pub fn start(
             ears.run(said_rx);
         })
         .expect("a thread for the ears");
-    Ears { stop, once }
+    Ears { stop }
 }
 
 /// The microphone, cut into what was said -- with its own voice taken out of it first
@@ -375,7 +414,6 @@ struct Judge {
     name: Arc<Mutex<String>>,
     voice: Voice,
     conversation: Arc<Conversation>,
-    once: Arc<AtomicBool>,
     /// The ears were stopped: nothing more is told.
     stopped: Arc<AtomicBool>,
     heard: Sender<Heard>,
@@ -535,9 +573,9 @@ impl Judge {
             },
             Err(why) => {
                 log::warn!("ears: {why}");
-                // Said to it -- the listen button pressed, or in the conversation -- and lost:
+                // Said to it -- the microphone's button on, or in the conversation -- and lost:
                 // the buddy is told, not left waiting for an answer.
-                let to_it = self.once.load(Ordering::Relaxed) || self.conversation.open_until(&self.voice).is_some_and(|until| began <= until);
+                let to_it = self.conversation.hears_all() || self.conversation.open_until(&self.voice).is_some_and(|until| began <= until);
                 if to_it && self.troubled.is_none_or(|at| at.elapsed() >= Duration::from_secs(60)) {
                     self.troubled = Some(Instant::now());
                     if !self.tell(Heard::Trouble(format!("What you said could not be written down: {why}"))) {
@@ -549,12 +587,17 @@ impl Judge {
         };
         let called = self.name.lock().unwrap().clone();
         let in_conversation = self.conversation.open_until(&self.voice).is_some_and(|until| began <= until);
-        let meant = meant(&text, &called, self.once.swap(false, Ordering::Relaxed) || in_conversation);
-        let Some(meant) = meant else {
+        let Some((meant, by_name)) = taken(&text, &called, in_conversation, self.conversation.hears_all()) else {
             log::debug!("ears: not for us: {} characters", text.chars().count());
             return self.tell(Heard::Ear(now)) && self.tell(Heard::LetGo);
         };
-        self.conversation.touch();
+        match (by_name, in_conversation) {
+            (true, _) => self.conversation.named(),
+            // Without its name, in the conversation: muted, the one follow-up there is.
+            (false, true) => self.conversation.followed_up(),
+            // Heard only because everything is: neither a call nor a follow-up.
+            (false, false) => self.conversation.touch(),
+        }
         let what = match &meant {
             Heard::Asked { text, .. } => crate::store::quoted(text),
             Heard::Called => "its name".to_string(),
@@ -627,6 +670,15 @@ fn meant(text: &str, name: &str, in_conversation: bool) -> Option<Heard> {
         None if in_conversation => Some(Heard::Asked { text: text.to_string(), ended: Instant::now(), follow_up: true }),
         None => None,
     }
+}
+
+/// What is taken of `text` by a figure called `name`, and whether it was by its name: what begins
+/// with the name always; anything at all in a conversation (`in_conversation`: begun within the
+/// follow-up's time, and muted only once), or while everything said is heard (`all`: the
+/// microphone's button).
+fn taken(text: &str, name: &str, in_conversation: bool, all: bool) -> Option<(Heard, bool)> {
+    let by_name = addressed(text, name).is_some();
+    meant(text, name, in_conversation || all).map(|heard| (heard, by_name))
 }
 
 /// Whether what was said is only "be quiet" -- "stop", "shh", "quiet please", "diam", "sudah,
@@ -937,6 +989,8 @@ mod tests {
     #[test]
     fn a_follow_up_counts_from_when_it_began() {
         let voice = Voice::silent();
+        // A voice just made counts as only just quiet for a third of a second.
+        std::thread::sleep(Duration::from_millis(360));
         let c = Conversation::new();
         assert!(c.open_until(&voice).is_none());
         c.touch();
@@ -945,5 +999,64 @@ mod tests {
         assert!(Instant::now() + FOLLOW_UP - Duration::from_millis(100) <= until);
         assert!(Instant::now() + FOLLOW_UP + Duration::from_millis(100) > until);
         assert!(c.open(&voice));
+    }
+
+    #[test]
+    fn muted_one_follow_up_is_taken_without_the_name_and_the_next_needs_it() {
+        let voice = Voice::silent();
+        // A voice just made counts as only just quiet for a third of a second.
+        std::thread::sleep(Duration::from_millis(360));
+        let c = Conversation::new();
+        c.set_muted(true);
+        assert!(c.open_until(&voice).is_none(), "nothing said yet");
+        // Called by its name: what is said next needs none.
+        c.named();
+        assert!(c.open_until(&voice).is_some_and(|until| Instant::now() < until) && c.open(&voice));
+        // That was the one: talk in the room after its written answer is not taken, though the
+        // answer finishing touches the conversation again.
+        c.followed_up();
+        c.touch();
+        assert!(c.open_until(&voice).is_none() && !c.open(&voice));
+        assert_eq!(taken("so what did the vet say", "Pixel", c.open_until(&voice).is_some(), c.hears_all()), None);
+        // Its name, or something typed, and there is one more.
+        let (heard, by_name) = taken("Pixel, and tomorrow?", "Pixel", false, false).unwrap();
+        assert!(by_name && matches!(heard, Heard::Asked { ref text, .. } if text == "and tomorrow?"));
+        c.named();
+        assert!(c.open(&voice));
+        // Speaking its answers, follow-ups go on as they did: each opens the time for the next.
+        c.set_muted(false);
+        c.followed_up();
+        c.followed_up();
+        assert!(c.open(&voice));
+        // Muted while one had been taken already: the name is needed from then.
+        c.set_muted(true);
+        assert!(!c.open(&voice));
+    }
+
+    #[test]
+    fn with_the_microphone_on_everything_said_is_heard_and_off_only_its_name() {
+        let voice = Voice::silent();
+        // A voice just made counts as only just quiet for a third of a second.
+        std::thread::sleep(Duration::from_millis(360));
+        let c = Conversation::new();
+        // Off, out of a conversation: only what begins with its name.
+        assert_eq!(taken("turn the music down", "Pixel", false, c.hears_all()), None);
+        assert!(!c.open(&voice));
+        // On: anything, and it is not said to have been by its name.
+        c.hear_all(true);
+        let (heard, by_name) = taken("turn the music down", "Pixel", false, c.hears_all()).unwrap();
+        assert!(!by_name && matches!(heard, Heard::Asked { ref text, .. } if text == "turn the music down"));
+        assert!(c.open(&voice), "the figure shows that no name is needed");
+        // Muted too, and after a follow-up: still everything, the button being on.
+        c.set_muted(true);
+        c.named();
+        c.followed_up();
+        assert!(c.open_until(&voice).is_none());
+        assert!(taken("and louder again", "Pixel", false, c.hears_all()).is_some());
+        // Its name alone is still a call, and with its name the rest is what is asked.
+        assert_eq!(taken("Pixel?", "Pixel", false, true), Some((Heard::Called, true)));
+        // Off again: the name.
+        c.hear_all(false);
+        assert_eq!(taken("and louder again", "Pixel", c.open_until(&voice).is_some(), c.hears_all()), None);
     }
 }
