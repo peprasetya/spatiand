@@ -750,7 +750,7 @@ mod tests {
         // A server whose library has no such voice and whose speech comes out empty: counted.
         let asked = Arc::new(AtomicU64::new(0));
         let count = asked.clone();
-        let server = crate::brain::turns::stand_in(move |_| {
+        let server = spatipal_core::brain::testing::stand_in(move |_| {
             count.fetch_add(1, Ordering::SeqCst);
             Vec::new()
         });
@@ -772,7 +772,7 @@ mod tests {
     #[test]
     fn a_change_of_settings_does_not_wait_for_a_voice_being_made() {
         // A library that takes its time to answer: the voice being made waits on it.
-        let server = crate::brain::turns::stand_in(|_| vec![(3000, String::new())]);
+        let server = spatipal_core::brain::testing::stand_in(|_| vec![(3000, String::new())]);
         let voice = Voice::unheard(false);
         *voice.shared.voice.lock().unwrap() = Spoken { model: "a-speech-model".into(), name: None, described: Some("A calm voice.".into()) };
         let making = {
@@ -793,7 +793,7 @@ mod tests {
     fn a_hush_does_not_wait_for_the_voice_being_made() {
         // A library that takes its time to answer: the voice being made waits on it, and the
         // sentence that wants it waits for that.
-        let server = crate::brain::turns::stand_in(|_| vec![(3000, String::new())]);
+        let server = spatipal_core::brain::testing::stand_in(|_| vec![(3000, String::new())]);
         let voice = Voice::unheard(true);
         *voice.shared.voice.lock().unwrap() = Spoken { model: "a-speech-model".into(), name: None, described: Some("A calm voice.".into()) };
         let waiting = {
@@ -847,5 +847,27 @@ mod tests {
     #[test]
     fn what_is_only_for_reading_is_not_said() {
         assert_eq!(spoken_form("**Siap** \u{2014} `ls` sudah"), "Siap , ls sudah");
+    }
+}
+
+/// The app's own voice is what its mind speaks with (`spatipal_core::speak`).
+impl spatipal_core::speak::Speaks for Voice {
+    fn say(&self, text: &str) {
+        Voice::say(self, text)
+    }
+    fn hush(&self) {
+        Voice::hush(self)
+    }
+    fn mark(&self, ended: Instant) {
+        Voice::mark(self, ended)
+    }
+    fn set_thinking(&self, on: bool) {
+        Voice::set_thinking(self, on)
+    }
+    fn set_generating(&self, on: bool) {
+        Voice::set_generating(self, on)
+    }
+    fn lately_said(&self) -> String {
+        Voice::lately_said(self)
     }
 }

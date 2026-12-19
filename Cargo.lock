@@ -5445,6 +5445,20 @@ dependencies = [
  "spatiand-app",
  "spatiand-media",
  "spatiand-voice",
+ "spatipal-core",
+]
+
+[[package]]
+name = "spatipal-core"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "log",
+ "notify",
+ "serde",
+ "serde_json",
+ "spatiand-ai",
+ "spatiand-voice",
 ]
 
 [[package]]

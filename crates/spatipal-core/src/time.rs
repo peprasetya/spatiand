@@ -57,13 +57,6 @@ pub fn spoken(epoch: u64) -> String {
     }
 }
 
-/// A moment in a list, as every app says it: "Today 22:33", "28 Oct", "28 Oct 2025"
-/// (`look::when`).
-pub fn short(epoch: u64) -> String {
-    use spatiand_app::ui::look;
-    look::when(Some(look::local(epoch as i64)), look::local(crate::store::now() as i64))
-}
-
 /// A time the model wrote, as a moment: `20:00` (today, or tomorrow when that has passed),
 /// `2026-10-29 08:30`, `2026-10-29T08:30(:00)`, `8:30pm`, `08:30 PM`. `None` for anything it
 /// cannot read all of -- a part that is not a number is not taken as 0 -- for a day or month

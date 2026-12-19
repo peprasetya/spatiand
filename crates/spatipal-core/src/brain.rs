@@ -35,14 +35,14 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use spatiand_voice::chat::{converse_until, Ask, Piece};
-use spatiand_app::ai::AiSettings;
+use spatiand_ai::AiSettings;
 use spatiand_voice::speech::sentence_end;
 use spatiand_voice::hemera::Cancel;
 use spatiand_voice::Hemera;
 
 use crate::store::{Said, Settings};
 use crate::tools::{self, Held, HeldKind, Room};
-use crate::voice::Voice;
+use crate::speak::Voice;
 
 /// One turn: what the buddy said, the chat so far, and whether to show the model the window
 /// they are looking at.
@@ -791,7 +791,7 @@ fn read_in_picture(room: &Room, window: u64) -> Option<String> {
 
 /// The part of a window's description that is the text read in its picture, as it is given.
 fn picture_text(window: u64, described: &str) -> Option<String> {
-    let heading = spatiand_app::live_text::HEADING;
+    let heading = crate::LIVE_TEXT_HEADING;
     let at = described.find(heading)?;
     let read: String = described[at + heading.len()..].trim().chars().take(3000).collect();
     (!read.trim().is_empty()).then(|| {
@@ -1531,7 +1531,7 @@ mod tests {
     /// What the tests against hemera ask with: the default models, at `HEMERA` or the address in
     /// the AI settings saved on this machine -- the defaults name no hemera.
     fn ai_for_tests() -> AiSettings {
-        let hemera = std::env::var("HEMERA").unwrap_or_else(|_| spatiand_app::ai::settings().hemera);
+        let hemera = std::env::var("HEMERA").unwrap_or_else(|_| AiSettings::load(&crate::store::shared()).hemera);
         assert!(!hemera.trim().is_empty(), "no hemera: HEMERA=<address>, or one set in the AI settings");
         AiSettings { hemera, ..AiSettings::default() }
     }
@@ -1573,14 +1573,14 @@ mod tests {
     #[test]
     fn the_text_read_in_a_picture_is_given_as_on_screen_and_exact() {
         // SpatiLoupe's description of an ID card: what is known of the file, then what was read.
-        let described = format!("Name: ktp.jpg\nPixels: 4000 × 3000\n\n{}\nNIK\n: 3171234567890001\nNama\n: [?RINA?] KARTIKA SARI", spatiand_app::live_text::HEADING);
+        let described = format!("Name: ktp.jpg\nPixels: 4000 × 3000\n\n{}\nNIK\n: 3171234567890001\nNama\n: [?RINA?] KARTIKA SARI", crate::LIVE_TEXT_HEADING);
         let given = picture_text(7, &described).unwrap();
         assert!(given.contains("window 7") && given.contains("on screen now") && given.contains("not by reading the picture"));
         assert!(given.contains("NIK\n: 3171234567890001\nNama\n: [?RINA?] KARTIKA SARI"));
         assert!(!given.contains("Pixels"), "only what was read");
         // Nothing read: nothing given.
         assert_eq!(picture_text(7, "Name: ktp.jpg\nPixels: 4000 × 3000"), None);
-        assert_eq!(picture_text(7, spatiand_app::live_text::HEADING), None);
+        assert_eq!(picture_text(7, crate::LIVE_TEXT_HEADING), None);
         // Asked of the two that read pictures, on every platform (an instance's own number after).
         assert!(reads_pictures("id.prasetya.spatiand.spatiloupe") && reads_pictures("id.prasetya.spatiand.spatireel@4321"));
         assert!(!reads_pictures("id.prasetya.spatiand.spatimesh") && !reads_pictures(""));
@@ -1971,21 +1971,22 @@ fn code_said(before: &str) -> &'static str {
     }
 }
 
-/// A stand-in for the model's server, and turns asked of the brain against it.
-#[cfg(test)]
-pub(crate) mod turns {
+/// A stand-in for the model's server, for tests: this crate's, the app's (its voice) and a
+/// host's. Not for anything else.
+#[doc(hidden)]
+pub mod testing {
     use super::*;
     use std::io::{Read, Write};
 
     /// A server on this machine that answers every request as a chat's answer is written: the
     /// pieces `script` gives for the request's body, each after its pause in milliseconds. Its
     /// address.
-    pub(crate) fn stand_in(script: impl Fn(&str) -> Vec<(u64, String)> + Send + Sync + 'static) -> String {
+    pub fn stand_in(script: impl Fn(&str) -> Vec<(u64, String)> + Send + Sync + 'static) -> String {
         stand_in_events(move |body| script(body).into_iter().map(|(pause, piece)| (pause, json!({"choices": [{"delta": {"content": piece}}]}))).collect())
     }
 
     /// As [`stand_in`], with the events written as `script` gives them: tool calls among them.
-    pub(crate) fn stand_in_events(script: impl Fn(&str) -> Vec<(u64, Value)> + Send + Sync + 'static) -> String {
+    pub fn stand_in_events(script: impl Fn(&str) -> Vec<(u64, Value)> + Send + Sync + 'static) -> String {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
         let script = Arc::new(script);
@@ -2023,6 +2024,15 @@ pub(crate) mod turns {
         });
         address
     }
+}
+
+/// A stand-in for the model's server, and turns asked of the brain against it.
+#[cfg(test)]
+pub(crate) mod turns {
+    use super::*;
+    use std::io::{Read, Write};
+
+    pub(crate) use super::testing::{stand_in, stand_in_events};
 
     /// A room that answers nothing: the window has gone.
     fn no_room() -> Room {
@@ -2089,7 +2099,7 @@ pub(crate) mod turns {
         // Half a sentence, and then the rest a while later.
         let server = stand_in(|_| vec![(0, "The capital of".to_string()), (400, " France is Paris. And more.".to_string())]);
         let (tell, told) = channel();
-        let voice = Voice::unheard(true);
+        let voice = Voice::noted();
         let brain = Brain::start(no_room(), voice.clone(), tell);
         let asked = brain.ask(turn("what is the capital of France?", &server)).unwrap();
         until_begun(&told, asked);
@@ -2101,7 +2111,7 @@ pub(crate) mod turns {
         assert_eq!(voice.lately_said(), "");
         // Not stopped, it says all of it.
         let (tell, told) = channel();
-        let voice = Voice::unheard(true);
+        let voice = Voice::noted();
         let brain = Brain::start(no_room(), voice.clone(), tell);
         brain.ask(turn("what is the capital of France?", &server)).unwrap();
         assert_eq!(until_done(&told).1, "The capital of France is Paris. And more.");

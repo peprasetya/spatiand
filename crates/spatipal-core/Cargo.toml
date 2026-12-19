@@ -1,0 +1,24 @@
+[package]
+name = "spatipal-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "SpatiPal's mind without a window: the conversation, the chats and reminders, the tools and the model calls, for the app on a device and for a host"
+
+# What of SpatiPal runs anywhere (docs/ai-integrations.md, "The brain on a host"): no Wayland, no
+# sound, no figure. The room is asked through `tools::Room`, a pair of channels, and the voice
+# through `speak::Speaks`; the app on a device gives it its own of each, a host the link to a
+# device. The models are hemera's (spatiand-voice).
+[dependencies]
+spatiand-ai = { path = "../spatiand-ai" }
+spatiand-voice = { path = "../spatiand-voice" }
+serde = { workspace = true }
+# `raw_value`: a pal.json written back keeps every other field as it was written (`pack::with_fields`).
+serde_json = { workspace = true, features = ["raw_value"] }
+log.workspace = true
+libc = "0.2"
+# The shared folder (reminders) and the pal's files watched for a change: inotify on Linux and
+# Android, FSEvents on the Mac, behind one interface.
+notify = "9"

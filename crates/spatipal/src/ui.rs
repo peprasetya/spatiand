@@ -311,7 +311,7 @@ impl Window {
         let rows: Vec<Row> = view
             .chats
             .iter()
-            .map(|c| Row::with(if c.title.is_empty() { "New chat".to_string() } else { c.title.clone() }, crate::time::short(c.updated)))
+            .map(|c| Row::with(if c.title.is_empty() { "New chat".to_string() } else { c.title.clone() }, short_time(c.updated)))
             .collect();
         let hovered = self.chats.hovered();
         let mut rows = rows;
@@ -945,6 +945,12 @@ impl Block {
 /// (`**`, `__`, a backtick) taken out, and a trailing line's end.
 fn shown(text: &str) -> String {
     text.replace("**", "").replace("__", "").replace('`', "").trim().to_string()
+}
+
+/// A moment in a list, as every app says it: "Today 22:33", "28 Oct", "28 Oct 2025"
+/// (`look::when`).
+fn short_time(epoch: u64) -> String {
+    look::when(Some(look::local(epoch as i64)), look::local(crate::store::now() as i64))
 }
 
 #[cfg(test)]

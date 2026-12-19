@@ -13,7 +13,17 @@ use serde::{Deserialize, Serialize};
 
 /// The shared folder, as `spatiand_app::config` keeps it.
 pub fn shared() -> PathBuf {
-    spatiand_app::config::shared()
+    let root = match std::env::var_os("SPATIAND_APPS_CONFIG") {
+        Some(named) => PathBuf::from(named),
+        None => std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| "/".into())).join(".config"))
+            .join("spatiand"),
+    };
+    let dir = root.join("apps");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
 }
 
 /// SpatiPal's own folder in the shared one: its chats, and its reminders.
@@ -418,7 +428,7 @@ mod tests {
         assert_eq!(written["model"], "gemma4:e4b");
         assert_eq!(written["large_model"], "Ornith-1.5:35b");
         assert_eq!(written["spoken"], true);
-        let ai = spatiand_app::ai::AiSettings::from_older(None, Some(&written));
+        let ai = spatiand_ai::AiSettings::from_older(None, Some(&written));
         assert_eq!((ai.models.everyday.as_str(), ai.models.larger.as_str()), ("gemma4:e4b", "Ornith-1.5:35b"));
     }
 

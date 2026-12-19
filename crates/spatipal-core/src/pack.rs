@@ -30,7 +30,7 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use spatiand_app::ai::AiSettings;
+use spatiand_ai::AiSettings;
 use spatiand_voice::figure::Offers;
 
 use crate::store::Settings;

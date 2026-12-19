@@ -13,19 +13,11 @@
 //!
 //! One process at a time: started again, it asks the one running to show its window, and goes.
 
-mod brain;
 mod ears;
-mod moves;
-mod pack;
-mod page;
-mod store;
-mod time;
-mod tools;
 mod ui;
 mod voice;
-mod warm;
-mod watch;
 
+use spatipal_core::{brain, moves, pack, store, tools, warm, watch};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -1423,6 +1415,11 @@ fn to_top(chats: &mut Vec<Chat>, id: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_heading_over_a_pictures_text_is_the_one_applications_write() {
+        assert_eq!(spatipal_core::LIVE_TEXT_HEADING, spatiand_app::live_text::HEADING);
+    }
+
     use super::*;
 
     #[test]
@@ -1555,7 +1552,7 @@ fn main() {
         let w = waker.clone();
         let room = Room { ask: asks_tx, wake: Arc::new(move || w.wake()) };
         let (told_tx, told) = channel();
-        let brain = Brain::start(room, voice.clone(), told_tx);
+        let brain = Brain::start(room, spatipal_core::speak::Voice::new(voice.clone()), told_tx);
         let (heard_tx, heard) = channel();
         let (lists_tx, lists) = channel();
         let name = Arc::new(Mutex::new(settings.name.clone()));
