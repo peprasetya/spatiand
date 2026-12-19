@@ -93,7 +93,12 @@ impl SideLinks {
     }
 
     /// The hosts there are now: each is dialled, and one no longer among them let go.
-    pub fn set_hosts(&mut self, hosts: Vec<(Fingerprint, String)>) {
+    pub fn set_hosts(&mut self, mut hosts: Vec<(Fingerprint, String)>) {
+        // This program's own host, where it is one as well as a room (a Mac): on no list.
+        if let Some((me, port)) = spatiand_stream::side::listening_here() {
+            hosts.retain(|(fp, _)| *fp != me);
+            hosts.push((me, format!("127.0.0.1:{}", port.wrapping_sub(1))));
+        }
         if hosts == self.hosts {
             return;
         }

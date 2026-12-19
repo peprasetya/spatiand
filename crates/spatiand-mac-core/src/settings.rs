@@ -2,12 +2,18 @@
 //! end's (`spatiand-sync`), reached from the Mac app's Swift host by two calls with JSON.
 
 use std::ffi::{c_char, CStr, CString};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use spatiand_stream::ConfigSync;
 use spatiand_sync::Sync;
 
-static SETTINGS: Mutex<Option<Sync>> = Mutex::new(None);
+static SETTINGS: Mutex<Option<Arc<Mutex<Sync>>>> = Mutex::new(None);
+
+/// The settings, opened the first time they are wanted: one for the session's link (the calls
+/// below) and for the side links of the host (`spatipal_host`).
+pub(crate) fn shared() -> Arc<Mutex<Sync>> {
+    SETTINGS.lock().unwrap().get_or_insert_with(|| Arc::new(Mutex::new(Sync::open_default()))).clone()
+}
 
 fn reply(messages: Vec<ConfigSync>) -> *mut c_char {
     let text = serde_json::to_string(&messages).unwrap_or_else(|_| "[]".into());
@@ -106,8 +112,7 @@ pub unsafe extern "C" fn sp_settings_said(json: *const c_char) -> *mut c_char {
         log::warn!("settings: a message from the session could not be read");
         return reply(Vec::new());
     };
-    let mut settings = SETTINGS.lock().unwrap();
-    let replies = settings.get_or_insert_with(Sync::open_default).handle(message);
+    let replies = shared().lock().unwrap().handle(message);
     reply(replies)
 }
 
@@ -115,8 +120,7 @@ pub unsafe extern "C" fn sp_settings_said(json: *const c_char) -> *mut c_char {
 /// of one `ConfigSync`, to be freed with `sp_settings_free`.
 #[no_mangle]
 pub extern "C" fn sp_settings_hello() -> *mut c_char {
-    let mut settings = SETTINGS.lock().unwrap();
-    let hello = settings.get_or_insert_with(Sync::open_default).hello();
+    let hello = shared().lock().unwrap().hello();
     reply(vec![hello])
 }
 
@@ -124,8 +128,8 @@ pub extern "C" fn sp_settings_hello() -> *mut c_char {
 /// array of none or one `ConfigSync`, to be freed with `sp_settings_free`.
 #[no_mangle]
 pub extern "C" fn sp_settings_changed() -> *mut c_char {
-    let mut settings = SETTINGS.lock().unwrap();
-    let changed = settings.as_mut().and_then(|s| s.changed());
+    let opened = SETTINGS.lock().unwrap().clone();
+    let changed = opened.and_then(|s| s.lock().unwrap().changed());
     reply(changed.into_iter().collect())
 }
 

@@ -66,6 +66,22 @@ pub struct HostCore {
     /// The next frame number of each window, kept across a restarted encoder: a session drops
     /// any frame numbered at or below the last it showed.
     frames: Mutex<HashMap<u16, u32>>,
+    /// SpatiPal's session and the side links, as a Linux host keeps them (`spatipal_host`).
+    minder: Option<spatipal_host::Minder>,
+}
+
+extern "C" {
+    /// The C library's, which this crate otherwise has no need of.
+    fn gethostname(name: *mut c_char, len: usize) -> std::ffi::c_int;
+}
+
+/// This Mac's name, as the other machines are told it.
+fn machine_name() -> String {
+    let mut buffer = [0u8; 256];
+    // SAFETY: a buffer of the length said, which the call fills with a C string.
+    let ok = unsafe { gethostname(buffer.as_mut_ptr() as *mut c_char, buffer.len() - 1) } == 0;
+    let name = if ok { std::ffi::CStr::from_bytes_until_nul(&buffer).ok().map(|c| c.to_string_lossy().into_owned()).unwrap_or_default() } else { String::new() };
+    name.trim_end_matches(".local").to_string()
 }
 
 // MARK: JSON, with the bytes as base64
@@ -156,10 +172,34 @@ impl HostCore {
             spatiand_stream::transport::server(bind, &identity, Trust::Gate(gate.clone()))
                 .or_else(|_| spatiand_stream::transport::server(format!("0.0.0.0:{port}").parse().unwrap(), &identity, Trust::Gate(gate.clone())))?
         };
+        // SpatiPal's session, and the side links of the owner's machines, at the port after: a
+        // Mac that cannot have them is still a host.
+        let minder = {
+            let side = spatipal_host::side_port(port);
+            let shared = spatiand_sync::default_folders().0;
+            let settings = crate::settings::shared();
+            let name = machine_name();
+            let started = format!("[::]:{side}")
+                .parse::<SocketAddr>()
+                .map_err(|e| e.to_string())
+                .and_then(|bind| spatipal_host::Minder::start(&identity, &name, bind, settings.clone(), &shared))
+                .or_else(|_| spatipal_host::Minder::start(&identity, &name, format!("0.0.0.0:{side}").parse().unwrap(), settings, &shared));
+            match started {
+                Ok(minder) => {
+                    minder.trust(&paired.lock().unwrap());
+                    Some(minder)
+                }
+                Err(why) => {
+                    log::warn!("SpatiPal's session is not kept on this Mac: {why}");
+                    None
+                }
+            }
+        };
         // The owner's devices: one paired with any of their machines may connect here; one
         // removed on any may not, and is hung up on (`serve`, `gone`).
         {
             let (paired, paired_path, gate) = (paired.clone(), paired_path.clone(), gate.clone());
+            let minder = minder.clone();
             let me = identity.fingerprint().to_string();
             let known_path = paired_path.clone();
             let list = spatiand_sync::roster::Roster::watch(move || {
@@ -178,6 +218,15 @@ impl HostCore {
                         } else if e.fp != me && !now.contains(&fp) {
                             now.push(fp);
                         }
+                    }
+                    if let Some(minder) = &minder {
+                        let members: Vec<spatipal_host::Member> = entries
+                            .iter()
+                            .filter(|e| !e.removed() && !i_am_gone && e.fp != me)
+                            .filter_map(|e| Some(spatipal_host::Member { fingerprint: e.fp.parse().ok()?, address: e.address.clone() }))
+                            .collect();
+                        minder.set_members(&members);
+                        minder.trust(&now);
                     }
                     if now.len() != before || *paired.lock().unwrap() != now {
                         *paired.lock().unwrap() = now.clone();
@@ -199,7 +248,7 @@ impl HostCore {
             gate.clone(),
             window.clone(),
         ));
-        Ok(HostCore { runtime, out, gate, identity, paired, paired_path, window, frames: Mutex::new(HashMap::new()) })
+        Ok(HostCore { runtime, out, gate, identity, paired, paired_path, window, frames: Mutex::new(HashMap::new()), minder })
     }
 
     fn say(&self, message: HostMessage) {
@@ -749,6 +798,10 @@ pub extern "C" fn sp_host_stop(core: *mut HostCore) {
     if !core.is_null() {
         // SAFETY: from `sp_host_start`, freed once.
         let core = unsafe { Box::from_raw(core) };
+        // The other hosts are told now, and one of them holds SpatiPal's session from here.
+        if let Some(minder) = &core.minder {
+            minder.stop();
+        }
         core.runtime.shutdown_background();
     }
 }

@@ -19,10 +19,10 @@ use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use spatiand_stream::side::{self, Event, Side, Sides};
-use spatiand_stream::{ConfigSync, Fingerprint, Gate, Identity};
+use spatiand_stream::{ConfigFile, ConfigSync, Fingerprint, Gate, Identity};
 use spatiand_sync::Sync;
 use spatipal_core::link::{Down, Up};
 use spatipal_core::service::Service;
@@ -59,7 +59,14 @@ struct State {
     /// Who is let in: paired at this host, and on the roster.
     paired: Vec<Fingerprint>,
     members: Vec<Fingerprint>,
+    /// The settings as last said on the links: said again when they are no longer these.
+    said: Option<Vec<ConfigFile>>,
 }
+
+/// A change in the shared folder is said this long after the last of a burst of them, and at
+/// most this long after the first.
+const SETTLED: Duration = Duration::from_millis(300);
+const SETTLED_MOST: Duration = Duration::from_secs(2);
 
 /// What a host runs for SpatiPal.
 #[derive(Clone)]
@@ -78,15 +85,41 @@ fn now_ms() -> u64 {
 
 impl Minder {
     /// Begin: the session, and the side links listened for at `listen` (the host's own address,
-    /// at the side port). `sync` is the host's shared settings, which its session's link uses
-    /// too; whoever asks it what [`Sync::changed`] passes that on with
-    /// [`Minder::settings_changed`].
-    pub fn start(identity: &Identity, name: &str, listen: SocketAddr, sync: Arc<Mutex<Sync>>) -> Result<Minder, String> {
-        let gate = Arc::new(Gate::new(Vec::new()));
+    /// at the side port). `sync` is the host's shared settings, in the folder `shared`, which
+    /// its session's link uses too. The folder is watched: what changes in it -- by this host,
+    /// by its session, by another machine's link -- is said on every link, with nothing looked
+    /// at in between.
+    pub fn start(identity: &Identity, name: &str, listen: SocketAddr, sync: Arc<Mutex<Sync>>, shared: &std::path::Path) -> Result<Minder, String> {
+        // Itself too: a machine that is a host and a room in one links its room to its host.
+        let gate = Arc::new(Gate::new(vec![identity.fingerprint()]));
         let (sides, events) = Sides::start(identity, name, Some((listen, gate.clone())), || {})?;
         let minder = Minder { me: identity.fingerprint(), sides: Arc::new(sides), gate, sync, state: Default::default(), service: Service::start(name) };
         let m = minder.clone();
         std::thread::Builder::new().name("minder".into()).spawn(move || m.run(events)).map_err(|e| e.to_string())?;
+        let (changed, changes) = std::sync::mpsc::channel::<()>();
+        let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            if event.is_ok_and(|e| !matches!(e.kind, notify::EventKind::Access(_))) {
+                let _ = changed.send(());
+            }
+        });
+        let _ = std::fs::create_dir_all(shared);
+        match watcher.and_then(|mut w| notify::Watcher::watch(&mut w, shared, notify::RecursiveMode::Recursive).map(|_| w)) {
+            Ok(watcher) => {
+                let m = minder.clone();
+                std::thread::Builder::new()
+                    .name("minder-settings".into())
+                    .spawn(move || {
+                        let _watcher = watcher;
+                        while changes.recv().is_ok() {
+                            let first = Instant::now();
+                            while first.elapsed() < SETTLED_MOST && changes.recv_timeout(SETTLED).is_ok() {}
+                            m.say_settings();
+                        }
+                    })
+                    .map_err(|e| e.to_string())?;
+            }
+            Err(e) => log::warn!("side: {} cannot be watched ({e}): what changes here is said when another machine says its own", shared.display()),
+        }
         log::info!("pal: this host keeps SpatiPal's session; side links at {}", minder.listening().map(|a| a.to_string()).unwrap_or_default());
         Ok(minder)
     }
@@ -115,6 +148,7 @@ impl Minder {
         state.paired = paired.to_vec();
         let mut all = state.paired.clone();
         all.extend(state.members.iter().copied());
+        all.push(self.me);
         self.gate.set_paired(all);
     }
 
@@ -125,6 +159,7 @@ impl Minder {
         state.members = members.iter().map(|m| m.fingerprint).collect();
         let mut all = state.paired.clone();
         all.extend(state.members.iter().copied());
+        all.push(self.me);
         self.gate.set_paired(all);
         let to_dial: HashSet<Fingerprint> = members.iter().filter(|m| !m.address.is_empty() && self.me.to_string() < m.fingerprint.to_string()).map(|m| m.fingerprint).collect();
         for gone in state.dialled.difference(&to_dial) {
@@ -137,11 +172,20 @@ impl Minder {
         state.dialled = to_dial;
     }
 
-    /// The settings changed here ([`Sync::changed`]): said on every link.
-    pub fn settings_changed(&self, changed: &ConfigSync) {
-        let links: Vec<u64> = self.state.lock().unwrap().links.iter().copied().collect();
+    /// The settings as they are now, said on every link if they are not as last said there.
+    /// (Its own account of what was said: [`Sync::changed`]'s is the session's link's.)
+    fn say_settings(&self) {
+        let files = self.sync.lock().unwrap().manifest();
+        let links: Vec<u64> = {
+            let mut state = self.state.lock().unwrap();
+            if state.said.as_ref() == Some(&files) {
+                return;
+            }
+            state.said = Some(files.clone());
+            state.links.iter().copied().collect()
+        };
         for link in links {
-            self.sides.say(link, Side::Sync(changed.clone()));
+            self.sides.say(link, Side::Sync(ConfigSync::Manifest { files: files.clone() }));
         }
     }
 
@@ -281,7 +325,6 @@ mod tests {
     struct Host {
         identity: Identity,
         minder: Minder,
-        sync: Arc<Mutex<Sync>>,
         shared: PathBuf,
     }
 
@@ -292,8 +335,8 @@ mod tests {
             let shared = folder.join("apps");
             std::fs::create_dir_all(&shared).unwrap();
             let sync = Arc::new(Mutex::new(Sync::open(shared.clone(), folder.join("local"))));
-            let minder = Minder::start(&identity, name, "127.0.0.1:0".parse().unwrap(), sync.clone()).unwrap();
-            Host { identity, minder, sync, shared }
+            let minder = Minder::start(&identity, name, "127.0.0.1:0".parse().unwrap(), sync, &shared).unwrap();
+            Host { identity, minder, shared }
         }
 
         /// As the roster would have it: where its session would be, the port before.
@@ -362,11 +405,10 @@ mod tests {
         let (holder, other) = if a.minder.holds() { (&a, &b) } else { (&b, &a) };
         assert!(holder.identity.fingerprint().to_string() < other.identity.fingerprint().to_string());
 
-        // What is kept on one is on the other, with no device between them.
+        // What is kept on one is on the other, with no device between them and nobody asking:
+        // the folder's change is seen and said.
         std::fs::create_dir_all(other.shared.join("assistant")).unwrap();
         std::fs::write(other.shared.join("assistant/note.json"), "{\"kept\":1}").unwrap();
-        let changed = other.sync.lock().unwrap().changed().unwrap();
-        other.minder.settings_changed(&changed);
         until("the file to reach the other host", || std::fs::read_to_string(holder.shared.join("assistant/note.json")).is_ok_and(|t| t == "{\"kept\":1}"));
 
         // A device links to both; each says whether it holds the session.

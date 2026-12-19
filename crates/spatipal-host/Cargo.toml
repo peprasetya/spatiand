@@ -14,6 +14,9 @@ spatipal-core = { path = "../spatipal-core" }
 spatiand-stream = { path = "../spatiand-stream" }
 spatiand-sync = { path = "../spatiand-sync" }
 serde_json.workspace = true
+# The shared folder watched for a change, which is then said on every link: inotify on Linux,
+# FSEvents on the Mac.
+notify = "9"
 log.workspace = true
 
 [dev-dependencies]

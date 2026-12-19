@@ -13,6 +13,8 @@ crate-type = ["staticlib", "rlib"]
 [dependencies]
 spatiand-stream = { path = "../spatiand-stream" }
 spatiand-sync = { path = "../spatiand-sync" }
+# SpatiPal's mind, which this Mac keeps as a host: the same as a Linux host's.
+spatipal-host = { path = "../spatipal-host" }
 spatiand-render = { path = "../spatiand-render" }
 spatiand-track = { path = "../spatiand-track" }
 spatiand-hmd = { path = "../spatiand-hmd" }

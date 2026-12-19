@@ -41,6 +41,16 @@ pub fn port(session_port: u16) -> u16 {
     session_port.wrapping_add(1)
 }
 
+/// The side links listened for in this process, if any: whose they are, and at which port. A
+/// machine that is a host and a room in one program (a Mac) links its room to its own host by
+/// it, which no list of hosts names.
+static HERE: Mutex<Option<(Fingerprint, u16)>> = Mutex::new(None);
+
+/// See [`HERE`].
+pub fn listening_here() -> Option<(Fingerprint, u16)> {
+    *HERE.lock().unwrap()
+}
+
 /// First tried again this long after a link could not be made or ended, and then at up to
 /// [`RETRY_MOST`]: as a session comes back to its host.
 const RETRY: Duration = Duration::from_secs(2);
@@ -153,6 +163,9 @@ impl Sides {
             })
             .map_err(|e| format!("no thread for the side links: {e}"))?;
         let listening = readied.recv().map_err(|_| "the side links did not start".to_string())??;
+        if let Some(at) = listening {
+            *HERE.lock().unwrap() = Some((identity.fingerprint(), at.port()));
+        }
         Ok((Sides { asks, listening }, happened))
     }
 

@@ -468,12 +468,13 @@ fn run_host(
     let minder = if options.serve {
         let name = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default().trim().to_string();
         let port = spatipal_host::side_port(options.port);
+        let shared = spatiand_sync::default_folders().0;
         let settings = host.settings.get_or_insert_with(|| std::sync::Arc::new(std::sync::Mutex::new(spatiand_sync::Sync::open_default()))).clone();
         let started = format!("[::]:{port}")
             .parse::<std::net::SocketAddr>()
             .map_err(|e| e.to_string())
-            .and_then(|bind| spatipal_host::Minder::start(&identity, &name, bind, settings.clone()))
-            .or_else(|_| spatipal_host::Minder::start(&identity, &name, format!("0.0.0.0:{port}").parse().expect("an address"), settings));
+            .and_then(|bind| spatipal_host::Minder::start(&identity, &name, bind, settings.clone(), &shared))
+            .or_else(|_| spatipal_host::Minder::start(&identity, &name, format!("0.0.0.0:{port}").parse().expect("an address"), settings, &shared));
         match started {
             Ok(minder) => {
                 minder.trust(&paired.fingerprints());
@@ -813,16 +814,10 @@ fn run_host(
             paired_checked = Instant::now();
             // What changed in the settings here -- by another session, before this one came --
             // said to a session that keeps them.
-            // And to every machine on a side link, session or none.
-            if host.settings_peer || minder.is_some() {
+            if host.settings_peer {
                 let changed = host.settings.as_ref().and_then(|settings| settings.lock().unwrap().changed());
-                if let Some(changed) = changed {
-                    if let Some(minder) = &minder {
-                        minder.settings_changed(&changed);
-                    }
-                    if let (true, Some(out)) = (host.settings_peer, host.out.as_ref()) {
-                        let _ = out.send(crate::net::ToSession::Control(HostMessage::ConfigSync(changed)));
-                    }
+                if let (Some(changed), Some(out)) = (changed, host.out.as_ref()) {
+                    let _ = out.send(crate::net::ToSession::Control(HostMessage::ConfigSync(changed)));
                 }
             }
             if let Some(entries) = roster.try_iter().last() {
