@@ -1,7 +1,7 @@
 //! Picture in picture: a window that stays on the glass.
 //!
 //! An ordinary window lives in the room and you look at it by turning your head. A pinned one
-//! lives in the *view*: wherever the wearer looks it sits in the same corner, at the same size,
+//! lives in the *view*: wherever the buddy looks it sits in the same corner, at the same size,
 //! and the room slides past behind it.
 //!
 //! Nothing here draws or aims. It answers one question -- given where the head is pointing,
@@ -89,7 +89,7 @@ impl Size {
         }
     }
 
-    /// How wide the picture looks, degrees of the wearer's view.
+    /// How wide the picture looks, degrees of the buddy's view.
     ///
     /// Small is about a quarter of the field and large a little over a third: a film still
     /// reads at the first and is comfortable to follow at the second, and both leave most of

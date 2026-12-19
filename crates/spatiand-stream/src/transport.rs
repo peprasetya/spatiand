@@ -4,7 +4,7 @@
 //!
 //! Three kinds of traffic go between a host and a session, and they want opposite things.
 //! Control and keys must arrive, in order. Pictures must arrive *now* or not at all — a
-//! retransmitted frame is a frame the wearer has already waited too long for. Head poses are
+//! retransmitted frame is a frame the buddy has already waited too long for. Head poses are
 //! the same, only more so.
 //!
 //! TCP can only offer the first: one lost packet holds up everything behind it, so a dropped
@@ -13,7 +13,7 @@
 //!
 //! QUIC is UDP with all three: **reliable ordered streams** for control, **unreliable
 //! datagrams** for pictures and poses, no head-of-line blocking between them, and encryption
-//! that cannot be switched off. It also survives the wearer's machine changing address, which
+//! that cannot be switched off. It also survives the buddy's machine changing address, which
 //! a headset carried between a wireless network and a tunnel does routinely.
 //!
 //! The cost is about thirty bytes a packet and some encryption, against a video stream measured
@@ -190,7 +190,7 @@ impl Identity {
 /// walked out of range and the host should stop encoding for nobody promptly. That reasoning
 /// is still right and the number was still wrong: a session that stalls for five seconds is
 /// not a session that has gone, and tearing the link down is much the more expensive mistake.
-/// Every window vanishes, and the wearer gets them back seconds later in the wrong place.
+/// Every window vanishes, and the buddy gets them back seconds later in the wrong place.
 ///
 /// It happened eighteen times in one day. Each one looked like this from the host — nothing
 /// sent for five seconds, then the timeout, then the session straight back:
@@ -208,7 +208,7 @@ impl Identity {
 pub const IDLE_TIMEOUT_MS: u32 = 15_000;
 /// The application close code a host gives a session when another device has taken its
 /// windows over. A session told this does not reconnect by itself -- two devices each taking
-/// the windows back would pass them to and fro for ever -- but only when its wearer asks.
+/// the windows back would pass them to and fro for ever -- but only when its buddy asks.
 pub const CLOSE_TAKEN_OVER: u32 = 2;
 /// How often a quiet connection proves it is still there.
 const KEEPALIVE_MS: u64 = 1_000;

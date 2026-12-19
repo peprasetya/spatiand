@@ -11,7 +11,7 @@ use objc2_foundation::{NSString, NSURL};
 use super::App;
 
 /// What "always open with" is remembered by: the ending, as a Mac tells kinds apart to the
-/// wearer.
+/// buddy.
 pub fn type_of(path: &Path, folder: bool) -> String {
     if folder {
         return "folder".into();

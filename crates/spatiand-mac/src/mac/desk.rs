@@ -38,7 +38,7 @@ static ON: AtomicBool = AtomicBool::new(false);
 /// The windows there are as 2D mode next comes on are put aside, not shown.
 static PARK: AtomicBool = AtomicBool::new(false);
 /// The windows put aside, as the app may list them: id, title, and whether it was the one the
-/// wearer was using.
+/// buddy was using.
 static PARKED: Mutex<Vec<(u32, String, bool)>> = Mutex::new(Vec::new());
 
 /// Whether the session's windows are the Mac's to show.
@@ -97,7 +97,7 @@ struct Desk {
     keyboard: Option<u32>,
     /// Put aside as the glasses went: not the Mac's until pulled.
     parked: HashSet<u32>,
-    /// The one of them the wearer was using.
+    /// The one of them the buddy was using.
     active: Option<u32>,
     last_listed: Option<Instant>,
     /// A trackpad's swipe kept to the way it began, as in the room (`spatiand_input::Rails`).
@@ -523,7 +523,7 @@ pub extern "C" fn sp_desk_pull(id: u32) {
     queue(Input::Pull(id));
 }
 
-/// The windows put aside, one a line: its id, a tab, `*` for the one the wearer was using or
+/// The windows put aside, one a line: its id, a tab, `*` for the one the buddy was using or
 /// `-`, a tab, its title. As much as fits in `capacity`, with a terminating zero.
 ///
 /// # Safety

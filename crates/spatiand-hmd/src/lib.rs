@@ -94,7 +94,7 @@ pub enum HmdEvent {
         button: HmdButton,
         pressed: bool,
     },
-    /// The wearer changed the mode with a physical button, or the device changed it itself.
+    /// The buddy changed the mode with a physical button, or the device changed it itself.
     DisplayModeChanged(DisplayMode),
     /// The panel's brightness, 0..1, as the device reports it now, sent whenever that has
     /// changed from what was last known.
@@ -134,7 +134,7 @@ pub struct HmdInfo {
     ///
     /// `Some` means the sensor convention is known hardware fact and the tracker should use
     /// it in preference to anything stored on disk. `None` means it has to be measured from
-    /// the wearer's own movements. See [`device::Mounting`].
+    /// the buddy's own movements. See [`device::Mounting`].
     pub sensor_axes: Option<device::Mounting>,
 }
 
@@ -176,7 +176,7 @@ pub trait Hmd: Send {
 
     /// Panel brightness as 0..1, or [`HmdError::Unsupported`] if the device will not say.
     ///
-    /// Glasses that have their own brightness buttons still want this: the wearer cannot see
+    /// Glasses that have their own brightness buttons still want this: the buddy cannot see
     /// the temple buttons while wearing them, and a slider on the Deck's panel is something
     /// they can look down at. Callers should treat an error as "no such control" and leave the
     /// row out, not as a failure worth reporting.

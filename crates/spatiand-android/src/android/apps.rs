@@ -11,7 +11,7 @@
 //!   AImageReader ──its window──▶ Shell.openApp ──Binder──▶ the helper: a display drawing into
 //!        │                                                 it, and the app started there
 //!        └── newest picture ──▶ the placeholder's token ──▶ the compositor (remote_video.rs)
-//!   what the wearer does to the window ──▶ Shell.appMotion / appKey ──▶ injected on that display
+//!   what the buddy does to the window ──▶ Shell.appMotion / appKey ──▶ injected on that display
 //! ```
 //!
 //! **Each app's window is made through the same in-process Wayland client a host's windows are**
@@ -256,7 +256,7 @@ pub fn protected(display: i32, on: bool) {
     send(Command::Protected { display, on });
 }
 
-// --- what the wearer is told ---
+// --- what the buddy is told ---
 
 static NOTICE: Mutex<Option<(String, Instant)>> = Mutex::new(None);
 
@@ -303,7 +303,7 @@ struct Entry {
     size: (u32, u32),
     /// Its surface's number on the client's connection: how a window in the room is known.
     surface: Option<u32>,
-    /// It is to come out in front of the wearer: opened from the launcher again.
+    /// It is to come out in front of the buddy: opened from the launcher again.
     show: bool,
     // What the pointer is doing to it, for the MotionEvents it makes.
     buttons: i32,
@@ -731,7 +731,7 @@ fn hear(display: i32, package: &str) {
     }
 }
 
-// --- what the wearer does, as Android's events ---
+// --- what the buddy does, as Android's events ---
 
 fn pass_on(entry: &mut Entry, input: Input) {
     let display = entry.display;

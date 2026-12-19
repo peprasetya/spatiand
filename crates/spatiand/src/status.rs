@@ -14,7 +14,7 @@ use std::path::Path;
 /// Local wall-clock time as `HH:MM`.
 ///
 /// Uses `localtime_r` rather than a date-time crate: this needs the hours and minutes in the
-/// wearer's own timezone and nothing else, and that is one libc call the project already links.
+/// buddy's own timezone and nothing else, and that is one libc call the project already links.
 pub fn clock() -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -288,7 +288,7 @@ mod tests {
 
     #[test]
     fn a_full_battery_on_mains_counts_as_charging() {
-        // The question the wearer is asking is "is this going to run out", and a Deck sitting
+        // The question the buddy is asking is "is this going to run out", and a Deck sitting
         // at 100% on the dock reports Full rather than Charging.
         let b = Battery {
             percent: 100,

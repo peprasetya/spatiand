@@ -1,7 +1,7 @@
 //
 //  SPVirtualPad.h — a game controller of this Mac's that nobody is holding.
 //
-//  A Deck or a Beam Pro using this Mac's windows sends the state of the wearer's controller
+//  A Deck or a Beam Pro using this Mac's windows sends the state of the buddy's controller
 //  (`ClientMessage::Pad`). A Linux host writes it into a uinput device, which is how a game
 //  there is played from the headset (docs/remote.md, "A controller for an application on
 //  another machine"). macOS's nearest thing is IOHIDUserDevice: a HID device made by a program,

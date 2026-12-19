@@ -145,7 +145,7 @@ Now (`crates/spatiand/src/shot.rs`, one file for the three room loops and the sn
   recorder taking its sound before the output rather than from its monitor).
 - The Mac's `sp_screenshot` is what the app's test modes call (`--selftest-*`, to take pictures
   of menus, lists and the pointer): it stays a picture of the room **as it stands**, from the
-  next frame drawn, with no shutter. Nothing a wearer does reaches it.
+  next frame drawn, with no shutter. Nothing a buddy does reaches it.
 
 Checked: `shot::tests` (7); `tools/room-fix-e2e.py`'s `settings_shot` in the snapshot room on
 deepmagpie -- the row chosen with the pad while the room's pointer is aimed, and the command
@@ -265,7 +265,7 @@ is the default. Calibration exists in-world (never a terminal) with B to cancel;
 cycle the four valid pitch/roll interpretations, since a wrong one is a valid rotation and
 nothing in the measurement can catch it. **The room is held still while the head only sways**
 (2026-11-17; the owner: "a small movement and the screen shakes with the shake of my body"), on
-every platform -- the Deck, the Beam Pro and the Mac -- at the wearer's **Steadiness**: a row in
+every platform -- the Deck, the Beam Pro and the Mac -- at the buddy's **Steadiness**: a row in
 the settings that steps off, light, medium (the default), strong (`steadiness` in `prefs.toml`;
 `SPATIAND_STEADY=0|light|medium|strong` overrides it, to compare). `spatiand_track::Steady`,
 applied to the orientation each frame draws with, writes to clients' pose channel, places
@@ -322,7 +322,7 @@ the last frame the pointer was at rest, and if it has moved less than 0.6, 1 or 
 since, the application is told the pointer is back there and the button goes down there; the
 hold then allows for that jolt. Not for a pointer that came to rest where it is pressed, one
 moving all that while, a mouse, or a layout's own mouse. With the room's view: a press that nods
-the head up to 1.5 degrees clicks within a hundredth of a degree of where the wearer pointed at
+the head up to 1.5 degrees clicks within a hundredth of a degree of where the buddy pointed at
 medium and strong, and the pointer does not move while the button is down (`press_hold.rs`'s
 tests; off, it missed by the whole nod and dragged). Held, a slow wobbling scroll went
 stop and start, so each of its steps goes out over the frames after it, 0.35 of what is owed a
@@ -412,7 +412,7 @@ session it is free. `SPATIAND_NOTIFICATIONS=seconds` in the snapshot waits for o
 **A window on the device's own screen (2026-12-01, all three; seen only in the Deck's rig).** The
 window's own menu's *Show on screen* (offered where there is such a screen; until 2026-12-17 also a
 row of the room's settings, *Show this window on the screen*, taken out then -- the owner: "the menu
-showing this window in screen should be not in the setting menu anymore") puts the window on the screen the wearer is not
+showing this window in screen should be not in the setting menu anymore") puts the window on the screen the buddy is not
 looking through, as large as fits and in its own shape, on black, live; chosen again
 (*Stop showing on the screen*), or the window closed, the screen is its own again. For a QR code
 in the glasses that a phone must scan, and for somebody without the glasses. One drawing for all

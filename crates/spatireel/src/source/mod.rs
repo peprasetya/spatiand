@@ -73,7 +73,7 @@ pub struct Item {
     /// Its picture's width over its height, where the source says: what decides whether a
     /// folder is shown as posters or as frames.
     pub aspect: Option<f32>,
-    /// How far through it the wearer is, 0 to 1.
+    /// How far through it the buddy is, 0 to 1.
     pub progress: Option<f32>,
     /// Where to take it up again, in seconds.
     pub resume: f64,
@@ -133,7 +133,7 @@ pub struct Play {
     pub path: Option<std::path::PathBuf>,
 }
 
-/// What is happening to a film, for a source that keeps the wearer's place.
+/// What is happening to a film, for a source that keeps the buddy's place.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Watching {
     Started,
@@ -146,7 +146,7 @@ pub enum Watching {
 }
 
 pub trait Source: Send + Sync {
-    /// What the wearer calls it.
+    /// What the buddy calls it.
     fn label(&self) -> String;
     /// What is in `folder`, or at the top.
     fn list(&self, folder: Option<&Item>) -> Result<Vec<Item>, String>;

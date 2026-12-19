@@ -291,7 +291,7 @@ it arrives at (640, 400) — surface coordinates, not buffer ones.
 
 | Layer | Meaning | State |
 |---|---|---|
-| `window` | An ordinary panel the wearer moves and keeps. The default. | Works |
+| `window` | An ordinary panel the buddy moves and keeps. The default. | Works |
 | `head_locked` | Follows the view, keeping its angular size and position. | Works |
 | `equirect_180` / `equirect_360` | The surface **is the room**. | Works |
 | `projection` | You have rendered the two eye views to fill the view. Exclusive with the equirect layers: it is the room too. Needs a side-by-side or top-bottom `set_eye_layout`. | Works |
@@ -307,13 +307,13 @@ pointer, a drag and the pixels all agree. It is also what makes a client doing
 its own head tracking possible: without it the compositor would track as well
 and apply it twice.
 
-An immersive layer **arrives centred on the wearer** — the compositor notes
+An immersive layer **arrives centred on the buddy** — the compositor notes
 which way they are facing at the moment it is claimed, exactly as it does when
 placing a new window, and the image stays there afterwards however they turn.
 Send no `set_yaw_offset` unless your image's interesting part is genuinely not
 at its centre, and never send a compensation computed from the pose channel:
 the two rotations would add. (Until 2026-09-06 the sky was anchored to world
-zero while every window was anchored to the wearer, so pressing play while
+zero while every window was anchored to the buddy, so pressing play while
 facing away from world zero put a VR180 film squarely behind you.)
 
 The equirect layers are **exclusive** — there is one room. A second client
@@ -326,7 +326,7 @@ plus `top_bottom` and nothing else.
 
 Nothing is remembered: the compositor looks for the environment surface every
 frame. A client that crashes, stops posting, or gives the layer up cannot leave
-the wearer inside a frozen image — the wearer's own environment simply comes
+the buddy inside a frozen image — the buddy's own environment simply comes
 back on the next frame.
 
 The *claim* is released the same way, however your process ends. Until
@@ -358,27 +358,27 @@ guess.)
 ### Getting out of the way
 
 `set_idle_fade(1)` hands the compositor your surface's visibility. After a few
-seconds in which the wearer has not moved a thumb on a pad, moved the mouse,
+seconds in which the buddy has not moved a thumb on a pad, moved the mouse,
 pressed anything or typed, the surface — and its frame, title bar and buttons —
 fades out; any of those brings it straight back, faster than it left.
 
 **Head movement is not attention**, and does not bring anything back. This was
 the other way round at first and it was wrong: watching an immersive video *is*
 moving your head, so a bar woken by head movement is a bar that never leaves.
-The pointer ray is cast from the head, so it sweeps the room when the wearer
+The pointer ray is cast from the head, so it sweeps the room when the buddy
 turns with no hand involved — what the compositor watches is the pad and mouse
 coordinates themselves, which move only when a hand moves them.
 
 This is here because you cannot do it yourself, even in principle. Pointer
 motion is delivered only to the surface under the ray, so a transport bar that
-has faded out never learns the wearer is reaching for it: it is not under the
+has faded out never learns the buddy is reaching for it: it is not under the
 ray until they arrive, and by then it should already be visible. The compositor
 sees every pointer sample and every head movement whatever they are aimed at, so
 the timer belongs on this side and the request is one bit saying "you hold it".
 
 While faded the surface is **still the input target**, at every alpha including
 zero — but the same motion that would reach for it has already brought it back,
-so in practice the wearer sees it before they press it. Nothing about your
+so in practice the buddy sees it before they press it. Nothing about your
 buffers, frame callbacks or size changes; you never need to know whether you are
 currently faded, and there is no event telling you.
 
@@ -390,7 +390,7 @@ you are; zero, or never calling it, takes the compositor's default of two
 seconds. Values under about a second are clamped, because the ramps alone are
 two thirds of a second and what you would actually get is a flicker.
 
-Only the threshold is yours. The animation, and what counts as the wearer doing
+Only the threshold is yours. The animation, and what counts as the buddy doing
 something, stay on this side: both are properties of the room and of the input
 hardware, and a client can see neither.
 
@@ -412,7 +412,7 @@ a person expects is the bar where the bottom of the window was.
 
 This is an anchor rather than a way to move yourself, for the same reason the
 fade is one bit: a client that can set its own position will set its own
-position, and then the wearer moves a window and the application puts it back.
+position, and then the buddy moves a window and the application puts it back.
 State the intent and leave the geometry here.
 
 It applies to your content. The glass around it is the compositor's and may
@@ -462,7 +462,7 @@ drawing your own geometry.
 **Works**, and it is the part most likely to already do what you want.
 
 Each window gets its own PipeWire sink, twelve channels wide. Your channels are
-placed as speakers in the room around the wearer, and the whole ring is rotated
+placed as speakers in the room around the buddy, and the whole ring is rotated
 to face the window: put the window on your right and the front channels come
 from the right while the surrounds swing round to the left. The result is
 rendered to two ears through a measured head-related transfer function.
@@ -540,7 +540,7 @@ what does not exist is anything to feed it.
 
 ### Mute and status
 
-The wearer can mute a window from its title bar. Your stream is not paused, told
+The buddy can mute a window from its title bar. Your stream is not paused, told
 about it, or otherwise disturbed — the mute is applied where the window's audio
 is rendered. Do not try to reflect it in your own interface; you cannot see it,
 and a player showing "muted" while the machine's volume is up would be wrong.
@@ -564,7 +564,7 @@ solved.
     is the room, with two surfaces, reads as one window and not two. (Until
     2026-09-06 it read as two, which is the same fault from the other side.)
   * **There is no cursor confined to your window.** The pointer is a ray cast
-    from the wearer's eye through a trackpad position; it can be pointing at
+    from the buddy's eye through a trackpad position; it can be pointing at
     another window, at the keyboard, or at nothing. Pointer grabs are not
     honoured. Design menus that dismiss on a click elsewhere rather than ones
     that trap the pointer until dismissed.
@@ -593,7 +593,7 @@ solved.
     minified.
   * **The session may be running with no head tracking at all** (glasses
     unplugged, calibration never run). Nothing about your application should
-    depend on the wearer being able to turn their head to find something.
+    depend on the buddy being able to turn their head to find something.
 
 ## 8. Should the compositor play the film instead?
 
@@ -619,7 +619,7 @@ It is still the wrong split, for three reasons that do not go away:
     finished with a frame in 13.9 ms. MPRIS already does this over D-Bus and is
     not blocked on a frame deadline.
   * **A crash stops being survivable.** Today a client that dies takes its sky
-    with it and the wearer's own environment comes back next frame. A decoder
+    with it and the buddy's own environment comes back next frame. A decoder
     inside the compositor that wedges takes the session.
 
 What was actually missing was smaller than the proposal and is now in: your

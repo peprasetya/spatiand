@@ -232,7 +232,7 @@ pub fn glasses_word(now: bool, told: Option<bool>) -> Option<&'static str> {
     (now != told.unwrap_or(true)).then_some(if now { "set_glasses 1" } else { "set_glasses 0" })
 }
 
-/// Tell every view-taking application whether the wearer has glasses on, where it has not been.
+/// Tell every view-taking application whether the buddy has glasses on, where it has not been.
 pub fn tell_glasses(host: &mut Host) {
     let now = host.glasses;
     for (app, (fd, _)) in host.app_controls.iter() {

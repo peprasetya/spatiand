@@ -7,7 +7,7 @@
 //!   (`spatiand_input::phone`);
 //! * turning the phone moves the right pad, as a thumb does: relative, and held at the pad's
 //!   edge. Turn past the edge and nothing more happens; turn back and the pointer comes back at
-//!   once. So the wearer holds the phone however is comfortable, and re-grips by turning past
+//!   once. So the buddy holds the phone however is comfortable, and re-grips by turning past
 //!   an edge, as a mouse is lifted and put down again. Pointing the phone *at* things in the
 //!   room was tried first: comfortable only while the arm happened to be where it was at the
 //!   last recentre;

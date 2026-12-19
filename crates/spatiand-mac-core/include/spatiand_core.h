@@ -76,7 +76,7 @@ void sp_host_video(sp_host *host, uint16_t window, int32_t keyframe, uint64_t ca
                    const uint8_t *data, size_t length);
 // A little of one application's sound: signed 16-bit little-endian, interleaved, 48 kHz.
 void sp_host_audio(sp_host *host, const char *app, uint16_t channels, const uint8_t *data, size_t length);
-// The wearer's microphone, which a session sends while this host has said
+// The buddy's microphone, which a session sends while this host has said
 // {"Microphone": {"wanted": true}}: `coding` 0 with samples (signed 16-bit little-endian,
 // interleaved) or 1 with one whole Opus packet, at `rate` Hz and `channels` wide; `data` NULL
 // when the session stops sending. On a thread of the core's own: copy and return. One hearer

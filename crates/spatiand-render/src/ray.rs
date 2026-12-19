@@ -106,13 +106,13 @@ pub struct Quad {
     pub orientation: DQuat,
     pub width: f64,
     pub height: f64,
-    /// Set when the quad is a piece of a window that curves round the wearer. See [`Bend`].
+    /// Set when the quad is a piece of a window that curves round the buddy. See [`Bend`].
     pub bend: Option<Bend>,
 }
 
-/// A window curved horizontally round the wearer, as a piece of a cylinder.
+/// A window curved horizontally round the buddy, as a piece of a cylinder.
 ///
-/// The cylinder's axis is vertical in the quad's own frame and runs through the wearer, which
+/// The cylinder's axis is vertical in the quad's own frame and runs through the buddy, which
 /// is `radius` metres in front of the window's middle. So a window is bent as far as it is near:
 /// at two metres a window a metre wide is barely off flat, at half a metre it wraps well round
 /// the head, and in every case it stays the same distance from the eye all the way across --
@@ -123,7 +123,7 @@ pub struct Quad {
 /// serves every piece.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Bend {
-    /// The cylinder's radius: the window's distance from the wearer.
+    /// The cylinder's radius: the window's distance from the buddy.
     pub radius: f64,
     /// Where this quad's middle is across the window, metres, positive to the left. Zero for
     /// the window itself.
@@ -188,7 +188,7 @@ pub fn intersect_plane(ray: &Ray, quad: &Quad) -> Option<Hit> {
     })
 }
 
-/// The same, for a quad that is bent round the wearer.
+/// The same, for a quad that is bent round the buddy.
 ///
 /// In the quad's own frame the window's cross-section is a circle about the axis `radius`
 /// behind its middle, and the ray is a line: a quadratic. The surface coordinate across is then
@@ -198,7 +198,7 @@ pub fn intersect_plane(ray: &Ray, quad: &Quad) -> Option<Hit> {
 ///
 /// Like the flat version this runs past 0..1 for a hit beyond the edge, because a resize drag
 /// depends on it. It stops at a quarter turn either side of the middle: past that the ray is
-/// on the far wall of a cylinder the wearer is inside, which is not the window.
+/// on the far wall of a cylinder the buddy is inside, which is not the window.
 fn intersect_cylinder(ray: &Ray, quad: &Quad, bend: Bend) -> Option<Hit> {
     let inverse = quad.orientation.inverse();
     let origin = inverse * (ray.origin - quad.centre);
@@ -218,7 +218,7 @@ fn intersect_cylinder(ray: &Ray, quad: &Quad, bend: Bend) -> Option<Hit> {
     }
     let root = discriminant.sqrt();
     // Nearest first: from inside only the far one is ahead, and from outside the near one is
-    // the side facing the wearer.
+    // the side facing the buddy.
     [(-b - root) / a, (-b + root) / a]
         .into_iter()
         .filter(|t| *t > 0.0)
@@ -457,7 +457,7 @@ mod tests {
         );
     }
 
-    /// A window bent round the wearer, two metres off, a metre and a half wide.
+    /// A window bent round the buddy, two metres off, a metre and a half wide.
     fn bent_ahead() -> Quad {
         Quad {
             bend: Some(Bend {
@@ -498,7 +498,7 @@ mod tests {
     }
 
     #[test]
-    fn every_point_of_a_bent_window_is_the_same_distance_from_the_wearer() {
+    fn every_point_of_a_bent_window_is_the_same_distance_from_the_buddy() {
         let quad = Quad {
             width: 3.0,
             ..bent_ahead()
@@ -524,7 +524,7 @@ mod tests {
         };
         assert!(intersect_quad(&ray(0.39), &quad).is_some());
         assert!(intersect_quad(&ray(0.41), &quad).is_none());
-        // And behind the wearer is the far side of the cylinder, which is nothing.
+        // And behind the buddy is the far side of the cylinder, which is nothing.
         assert!(intersect_quad(&ray(std::f64::consts::PI), &quad).is_none());
     }
 

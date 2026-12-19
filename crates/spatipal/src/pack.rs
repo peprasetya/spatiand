@@ -1,7 +1,7 @@
 //! A pal: who SpatiPal is -- a name to answer to, a personality, a figure that changes clothes
 //! and moves, a voice, models of its own (`docs/spatipal-pals.md`). **Pixel is the built-in one**,
 //! first among them: its name, personality, figure and voice are SpatiPal's own settings
-//! (`assistant.json`), as they always were. Every other is a folder of the wearer's own making
+//! (`assistant.json`), as they always were. Every other is a folder of the buddy's own making
 //! beside them, never in Spatiand's source:
 //!
 //! ```text
@@ -98,7 +98,7 @@ const STOCK: &[(&str, &str, Words)] = &[
         "leaning in, interested",
         &[("chest", "a little front"), ("head", "a little up, tilt left"), ("left_upper_arm", "down"), ("right_upper_arm", "down"), ("left_forearm", "down, a little front"), ("right_forearm", "down, a little front")],
     ),
-    ("point", "pointing at the wearer", &[("right_upper_arm", "front"), ("right_forearm", "straight"), ("right_hand", "front"), ("left_upper_arm", "down, a little out"), ("left_forearm", "down, a little front")]),
+    ("point", "pointing at the buddy", &[("right_upper_arm", "front"), ("right_forearm", "straight"), ("right_hand", "front"), ("left_upper_arm", "down, a little out"), ("left_forearm", "down, a little front")]),
     ("look_over_{side}_shoulder", "looking back over your {side} shoulder", &[("head", "left"), ("chest", "turn left"), ("left_upper_arm", "down"), ("right_upper_arm", "down")]),
     // The heart is on her left: a right hand crosses to it, a left one rises in front of its own side.
     (
@@ -237,7 +237,7 @@ pub struct Pack {
     pub offers: Offers,
     pub look: Look,
     /// Its files can be changed from its settings: an installed pal's folder, `pal.json` and
-    /// persona are the wearer's to write here (Pixel's are SpatiPal's settings, always).
+    /// persona are the buddy's to write here (Pixel's are SpatiPal's settings, always).
     pub writable: bool,
     /// Moves asked for: the room plays one each time this goes up.
     moves: u64,
@@ -276,7 +276,7 @@ impl Pack {
     }
 
     /// Its own folder, made if it is not there yet (Pixel's, the first time it keeps something):
-    /// the wearer's alone (0700).
+    /// the buddy's alone (0700).
     pub fn own_dir(&self) -> Result<PathBuf, String> {
         if !self.dir.is_dir() {
             let mut make = std::fs::DirBuilder::new();
@@ -426,7 +426,7 @@ impl Pack {
     /// the window showed, `shown`), written into its folder: its name and voice into `pal.json`,
     /// every other field there kept as it was and where it was; its personality into its
     /// persona's file (`persona.md` made for one that had none), its maker's notes in it kept.
-    /// Written the wearer's alone (0600), through a file beside it; the folder is left as it is.
+    /// Written the buddy's alone (0600), through a file beside it; the folder is left as it is.
     /// Whether anything was written. A pal whose files cannot be written is not changed.
     pub fn edit(&mut self, edited: &Settings, shown: &Settings) -> Result<bool, String> {
         if self.is_pixel() {
@@ -546,9 +546,9 @@ impl Pack {
             }
             return Ok(());
         }
-        // A BVH the wearer gave it is theirs: it stays (`Shelf::forget` never takes one).
+        // A BVH the buddy gave it is theirs: it stays (`Shelf::forget` never takes one).
         if self.shelf().is_given(&name) || self.pose_shelf().is_given(&name) {
-            return Err(format!("{name} was given to you by the wearer as a file, not made by you: it stays, unless they take it away"));
+            return Err(format!("{name} was given to you by the buddy as a file, not made by you: it stays, unless they take it away"));
         }
         let made: Vec<String> = self.shelf().made().into_iter().chain(self.pose_shelf().made()).collect();
         Err(if made.is_empty() { format!("you have made no move {name}") } else { format!("you have made no move {name}: yours are {}", made.join(", ")) })
@@ -564,7 +564,7 @@ impl Pack {
 
     fn moves_and_poses(&self) -> (Named, Named) {
         let (mut moves, mut poses) = (Vec::new(), Vec::new());
-        // Its words in pal.json, for a BVH the wearer gave it; else what it is.
+        // Its words in pal.json, for a BVH the buddy gave it; else what it is.
         let given_words = |map: &BTreeMap<String, String>, name: &str, what: &str| map.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.clone()).unwrap_or_else(|| what.to_string());
         let (shelf, pose_shelf) = (self.shelf(), self.pose_shelf());
         for kept in shelf.names() {
@@ -711,7 +711,7 @@ impl Pack {
             return None;
         }
         let description = format!(
-            "Change how you look in the room, or do something with your body: {}. Give only what changes. Do it when the wearer asks, or when you feel like it; then say it, briefly, in your own way.",
+            "Change how you look in the room, or do something with your body: {}. Give only what changes. Do it when the buddy asks, or when you feel like it; then say it, briefly, in your own way.",
             said.join(", ")
         );
         Some(spatiand_voice::chat::tool("appearance", &description, Value::Object(properties), &[]))
@@ -940,7 +940,7 @@ impl Pack {
     }
 
     /// The pose and the face it holds let go: it stands as its figure does by itself, looking at
-    /// the wearer. Kept, and what the room is to be told; nothing when it held none. What it wears
+    /// the buddy. Kept, and what the room is to be told; nothing when it held none. What it wears
     /// and its colours stay.
     pub fn rest(&mut self) -> Option<Value> {
         if !self.holds() {
@@ -969,7 +969,7 @@ impl Pack {
     }
 
     /// Who it is to the room (the avatar's `character`): `pixel`, or `pal:<folder>`. The room
-    /// remembers where the wearer put each one's figure by it.
+    /// remembers where the buddy put each one's figure by it.
     pub fn key(&self) -> String {
         if self.is_pixel() { PIXEL.to_string() } else { format!("pal:{}", self.folder) }
     }
@@ -998,7 +998,7 @@ impl Pack {
         })
     }
 
-    /// How it looks now, in words, for its model with the wearer's words: what each group shows,
+    /// How it looks now, in words, for its model with the buddy's words: what each group shows,
     /// the pose and the face held. Empty for a figure that offers nothing.
     pub fn note(&self) -> String {
         let mut parts = Vec::new();
@@ -1402,7 +1402,7 @@ mod tests {
     }
 
     #[test]
-    fn bvh_files_the_wearer_gave_it_are_offered_played_and_kept() {
+    fn bvh_files_the_buddy_gave_it_are_offered_played_and_kept() {
         let mut about = about();
         about.moves.insert("happy_dance".into(), "a little happy dance".into());
         let mut p = pack(about, offers());
@@ -1426,7 +1426,7 @@ mod tests {
         assert!(room["motions"].get("idle").is_some());
         let (room, _) = p.apply(&json!({"pose": "kneel"})).unwrap();
         assert_eq!(room["pose"], "kneel");
-        // The wearer's: never let go of by its model.
+        // The buddy's: never let go of by its model.
         assert!(p.forget("cartwheel").unwrap_err().contains("given to you"));
         assert!(p.moves_dir().join("cartwheel.bvh").is_file());
         let _ = std::fs::remove_dir_all(&p.dir);
@@ -1479,7 +1479,7 @@ mod tests {
     }
 
     #[test]
-    fn its_settings_go_over_the_wearers_and_back() {
+    fn its_settings_go_over_the_buddys_and_back() {
         let mut a = about();
         a.model = "own-model".into();
         let p = pack(a, Offers::default());
@@ -1492,7 +1492,7 @@ mod tests {
         let ai = p.ai_over(&room);
         assert_eq!(ai.models.everyday, "own-model");
         assert_eq!(ai.models.larger, room.models.larger);
-        // A setting changed in the window is kept; what the pal set goes back to the wearer's.
+        // A setting changed in the window is kept; what the pal set goes back to the buddy's.
         let mut edited = shown.clone();
         edited.spoken = !saved.spoken;
         let kept = p.under(&edited, &saved);
@@ -1507,7 +1507,7 @@ mod tests {
         assert_eq!(without_comments(text), "You are Mira.\n\nYou tease.");
     }
 
-    /// A folder of pals of a test's own, as the wearer's would be.
+    /// A folder of pals of a test's own, as the buddy's would be.
     fn pals_root(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!("spatipal-pals-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -1616,7 +1616,7 @@ mod tests {
         let again = Pack::load_at(&root, "mira").unwrap();
         assert_eq!(again.over(&saved).persona, "You are Mirabel.\n\nYou tease, kindly.");
         assert!(again.about.private);
-        // The wearer's own alone: the folder and its files as they were.
+        // The buddy's own alone: the folder and its files as they were.
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

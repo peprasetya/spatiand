@@ -4,7 +4,7 @@
 //  to show on “Air”?": everything (mirror), one window, or an additional display. Until that is
 //  answered the display does not exist for anyone else: it is in no CoreGraphics list. The question
 //  is put on the Mac's own screen, and with the glasses on a Mac mini that is Spatiand's virtual
-//  screen, which nobody sees. So the wearer had blank glasses and a room saying "plug them in
+//  screen, which nobody sees. So the buddy had blank glasses and a room saying "plug them in
 //  again", which only brought the question back; and it is asked twice, since the glasses come
 //  back as another display when the room switches them to two eyes (littleotter, 2026-11-11).
 //
@@ -116,7 +116,7 @@ enum DisplayPrompt {
             guard AXUIElementPerformAction(extend, kAXPressAction as CFString) == .success else { return false }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                 let done = AXUIElementPerformAction(confirm, kAXPressAction as CFString) == .success
-                print("glasses: macOS asked what to show on “\(name)”; answered for the wearer: an additional display\(done ? "" : " (the confirming button did not take)")")
+                print("glasses: macOS asked what to show on “\(name)”; answered for the buddy: an additional display\(done ? "" : " (the confirming button did not take)")")
             }
             return true
         }

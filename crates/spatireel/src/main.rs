@@ -99,9 +99,9 @@ struct Reel {
     looked_for_servers: Option<Instant>,
     ready: bool,
     dirty: bool,
-    /// The size the window is when no film is in it: the wearer's, once they have resized it.
+    /// The size the window is when no film is in it: the buddy's, once they have resized it.
     home_size: (u32, u32),
-    /// How large the wearer last made a film's window: the next film's too, while SpatiReel runs.
+    /// How large the buddy last made a film's window: the next film's too, while SpatiReel runs.
     film_scale: f32,
     /// Pictures of a screen that has been replaced, to be let go of at the next drawing.
     stale: Vec<spatiand_app::ui::Texture>,
@@ -310,7 +310,7 @@ impl Reel {
         Ok(())
     }
 
-    /// The film playing is over -- played to its end, or the wearer pressed Next Episode -- and
+    /// The film playing is over -- played to its end, or the buddy pressed Next Episode -- and
     /// there is an episode after it: its source is told it is finished, and the next is opened
     /// while it stays on show, saying what comes next, so that no library comes between the two.
     /// False if there is no next episode.
@@ -476,7 +476,7 @@ impl Reel {
                     };
                     screens::show_code(ticket, &offer.code);
                     // And a link for the same session, where the server gives one: the pairing
-                    // approved in SpatiMesh, here, by whoever's profile the wearer chooses. A
+                    // approved in SpatiMesh, here, by whoever's profile the buddy chooses. A
                     // server that gives none (an older one) leaves the code as the only way.
                     let link = vibrefy_api::pairing::LinkKey::generate().ok().and_then(|key| match client.request_pairing_link(&key) {
                         Ok(link) => Some(link),
@@ -660,7 +660,7 @@ impl Reel {
             // Resized -- a corner dragged in the room, or a Mac window in 2D mode -- the lists
             // are laid out again at the new size; a film in the window is made larger or smaller.
             Event::Resized { window, width, height } if *window == self.window => {
-                // The library's size is the wearer's only when it is the library that was
+                // The library's size is the buddy's only when it is the library that was
                 // resized: a film's window resized is the film's, and the library came back
                 // at that shape.
                 match self.playing.as_mut() {
@@ -693,7 +693,7 @@ impl Reel {
                 self.app.describe(*window, &description);
                 return true;
             }
-            Event::Mode(mode) => log::info!("the wearer now sees {mode:?}"),
+            Event::Mode(mode) => log::info!("the buddy now sees {mode:?}"),
             // Dark or light: drawn again in the theme's new colours.
             Event::Look { .. } => self.dirty = true,
             Event::Focus { window, focused } if *window == self.window => {
@@ -776,7 +776,7 @@ impl Reel {
                 let known = watched.next.is_some();
                 let title = playing.name.clone();
                 // Stopped short by what could not be read: left where it was, not finished, and
-                // the wearer told why.
+                // the buddy told why.
                 match playing.player().failed() {
                     Some(why) => {
                         log::warn!("{title}: {why}");

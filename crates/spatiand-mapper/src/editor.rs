@@ -34,7 +34,7 @@ pub enum Event {
     None,
     /// The layout changed; hand it to the engine.
     Changed,
-    /// The wearer asked to go back to this application's default layout.
+    /// The buddy asked to go back to this application's default layout.
     Reset,
     /// Backed out of the top page.
     Close,

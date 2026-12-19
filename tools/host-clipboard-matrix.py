@@ -77,7 +77,7 @@ class Host:
 
     def give_keyboard(self, proc, wait=4.0):
         """wl-copy and wl-paste open a small window and wait for the keyboard, as any Wayland
-        program must before it may copy or paste; give it a tap of Shift, as a wearer's key."""
+        program must before it may copy or paste; give it a tap of Shift, as a buddy's key."""
         until = time.time() + wait
         while time.time() < until and proc.poll() is None:
             for w in self.windows() - self.seen:

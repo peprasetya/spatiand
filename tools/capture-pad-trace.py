@@ -15,7 +15,7 @@ Both pads are recorded whatever you touch, so one run covers either hand.
 
 `--passive` records for that long without claiming the controller and without the prompts: for
 while Spatiand's room has it, which already reads the pads in the mode recorded here, so the
-wearer can just use the room (a thumb held on a button, a slow scroll) while this listens.
+buddy can just use the room (a thumb held on a button, a slow scroll) while this listens.
 """
 import fcntl, glob, os, select, struct, sys, time
 

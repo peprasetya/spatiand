@@ -22,10 +22,10 @@ import java.util.ArrayDeque;
  *
  * <p>It never takes the phone over. The helper selects it (as the shell, in the secure settings
  * the Settings app writes) only when such text is typed into an app that has the room's keyboard,
- * keeping the wearer's own input method to give back -- which it does as soon as the room's
+ * keeping the buddy's own input method to give back -- which it does as soon as the room's
  * keyboard leaves that app, its window closes, the app's process or the helper ends (a new helper
  * gives back what a dead one left), or a text field of another app is given to this method (the
- * wearer typing on the phone's own screen). Without a helper it switches back itself.
+ * buddy typing on the phone's own screen). Without a helper it switches back itself.
  *
  * <p>Text reaches it in this process: the room (JNI, Shell.appText) hands it over here, and it is
  * committed only through the connection to a field that the helper confirms is on the display it
@@ -120,7 +120,7 @@ public final class RoomInput extends InputMethodService {
         handBack("the room's keyboard has left the app");
     }
 
-    /** The window of a display is closing; the helper gives the wearer's method back itself. */
+    /** The window of a display is closing; the helper gives the buddy's method back itself. */
     static void closed(int display) {
         synchronized (LOCK) {
             if (claimed != display) return;
@@ -209,7 +209,7 @@ public final class RoomInput extends InputMethodService {
     }
 
     /**
-     * The wearer's own input method given back: by the helper, which also takes this one off the
+     * The buddy's own input method given back: by the helper, which also takes this one off the
      * enabled ones; without one, by this method itself while it is the current one.
      */
     private static void handBack(String why) {
@@ -267,7 +267,7 @@ public final class RoomInput extends InputMethodService {
     /**
      * A text field is given to this method. The one the room types into once the helper confirms
      * it is on the claimed display, and what waits is committed into it; one elsewhere -- the
-     * phone's own screen -- means the wearer's own input method is wanted there, unless text
+     * phone's own screen -- means the buddy's own input method is wanted there, unless text
      * is waiting for the switch to the room's display, which tells this method of that field
      * next.
      */

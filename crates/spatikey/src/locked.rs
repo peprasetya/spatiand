@@ -551,7 +551,7 @@ impl Pair {
         }
     }
 
-    /// The six digits both now show: the wearer is asked whether the Mac's are these.
+    /// The six digits both now show: the buddy is asked whether the Mac's are these.
     pub fn digits(&mut self, code: String) {
         self.code = code;
         self.stage = Stage::Compare;

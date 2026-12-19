@@ -58,14 +58,14 @@ pub enum HudAction {
     ///
     /// There is deliberately no companion control for stepping through pitch/roll
     /// interpretations. One existed, and it was a symptom: the sensor convention was being
-    /// treated as something to be guessed at per wearer when it is a fact about where the IMU
+    /// treated as something to be guessed at per buddy when it is a fact about where the IMU
     /// is soldered. It now comes from the device table, so there is nothing to step through —
     /// see `AxisMap::from_mounting`. This entry is for hardware whose mounting nobody has
     /// measured yet, which is the only case left that needs it.
     Calibrate,
-    /// Save what the wearer is looking at, so a problem can be shown rather than described.
+    /// Save what the buddy is looking at, so a problem can be shown rather than described.
     Screenshot,
-    /// Show the window in front of the wearer on the device's own screen, or stop showing it:
+    /// Show the window in front of the buddy on the device's own screen, or stop showing it:
     /// see [`Hud::offer_screen`].
     ShowOnScreen,
     /// Start recording a video of the session, or stop the one going. The row says which.
@@ -106,7 +106,7 @@ pub enum HudAction {
     /// Go to the next steadiness: how still the room and the pointer are held while the head
     /// moves a little -- off, light, medium, strong. See [`Hud::set_steadiness`].
     Steadiness,
-    /// Open the controller layout of whatever is in front of the wearer.
+    /// Open the controller layout of whatever is in front of the buddy.
     ControllerLayout,
     /// Open the environment picker.
     ///
@@ -274,7 +274,7 @@ fn pip_size_row(large: bool) -> HudItem {
 pub struct Hud {
     items: Vec<HudItem>,
     cursor: usize,
-    /// The device has a screen the wearer is not looking through, so a window's own menu
+    /// The device has a screen the buddy is not looking through, so a window's own menu
     /// offers to show the window there. Not a row of these settings since the window menu took
     /// it (2026-12-11); the owner, 2026-12-17: "the menu showing this window in screen should be
     /// not in the setting menu anymore".
@@ -426,7 +426,7 @@ impl Hud {
         }
     }
 
-    /// The device has a screen the wearer is not looking through -- the Deck's panel, the Beam
+    /// The device has a screen the buddy is not looking through -- the Deck's panel, the Beam
     /// Pro's, a monitor on a Mac beside the glasses -- so a window's own menu offers to show the
     /// window there. No row here: that is the window menu's ("Show on screen").
     pub fn offer_screen(&mut self) {
@@ -613,7 +613,7 @@ mod tests {
 
     #[test]
     fn a_system_without_kde_is_not_offered_kde_panels() {
-        // Offering a row that silently does nothing is worse than not offering it: the wearer
+        // Offering a row that silently does nothing is worse than not offering it: the buddy
         // concludes the whole HUD is broken.
         let bare = Hud::new(DesktopPanels::NONE);
         assert!(!bare

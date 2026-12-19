@@ -1,4 +1,4 @@
-//! Delivering what the wearer did to the window they did it to.
+//! Delivering what the buddy did to the window they did it to.
 //!
 //! The host is a compositor, so this is not injection: there is no virtual keyboard typing at
 //! whatever happens to be focused, and no guessing which window a click belongs to. Each event
@@ -65,7 +65,7 @@ pub fn release_everything(host: &mut Host, time_ms: u32) {
 ///
 /// Acted on when it is said, not when the first key arrives: an application that has not yet
 /// become the active window ignores a shortcut, so a first key that was Ctrl+Shift+V pasted
-/// nothing. Off all of them is a real state too -- the wearer is typing somewhere else -- and
+/// nothing. Off all of them is a real state too -- the buddy is typing somewhere else -- and
 /// a window here that still believed itself active would draw a caret nobody is typing into.
 pub fn focus(host: &mut Host, window: Option<WindowId>) {
     host.session_focus = window;
@@ -466,7 +466,7 @@ pub fn apply(host: &mut Host, window: WindowId, input: Input, time_ms: u32) {
 
 /// Give a window the keyboard, if it does not have it already.
 ///
-/// The window the session names is the window the wearer is using. An X11 window is focused as
+/// The window the session names is the window the buddy is using. An X11 window is focused as
 /// itself, raised and activated; see `state::KeyboardFocus`.
 fn focus_keyboard(
     host: &mut Host,

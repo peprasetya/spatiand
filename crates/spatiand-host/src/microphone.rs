@@ -1,4 +1,4 @@
-//! The wearer's microphone, as a recording device on this computer.
+//! The buddy's microphone, as a recording device on this computer.
 //!
 //! A remote application that wants to be spoken into — a viewer with voice chat, a call, a
 //! game with a squad in it — needs a microphone, and the only one that is any use is the one
@@ -16,13 +16,13 @@
 //! ```text
 //! 15:48:28  LLWebRTCVoiceClient::addCaptureDevice : 'Ryzen HD Audio Controller Stereo Microphone'
 //! 15:48:28  LLWebRTCVoiceClient::addCaptureDevice : 'Ryzen HD Audio Controller Digital Microphone'
-//! 15:48:29  microphone: an application here is listening; asking the session for the wearer's
+//! 15:48:29  microphone: an application here is listening; asking the session for the buddy's
 //! 15:48:29  microphone: microphone at 48000 Hz x 1
 //! ```
 //!
 //! One second too late, every time, and necessarily so: the old arrangement only built the
 //! device once something was already recording, and nothing records from a device it cannot
-//! see. So the source is opened at startup and **fed silence** whenever the wearer's voice is
+//! see. So the source is opened at startup and **fed silence** whenever the buddy's voice is
 //! not arriving, which costs a few kilobytes a second and nothing else.
 //!
 //! **Silence in the graph is not an open microphone in somebody's room.** The two questions
@@ -52,7 +52,7 @@ pub const NODE: &str = "spatiand-host.microphone";
 /// One channel, which is what the session sends: a voice is one thing.
 const CHANNELS: u16 = 1;
 
-/// How long to wait for the wearer before writing silence instead.
+/// How long to wait for the buddy before writing silence instead.
 ///
 /// Long enough that a lull between two lumps of speech is never mistaken for silence — the
 /// link delivers in bursts, and a gap cut into a sentence is heard. While nothing is arriving
@@ -101,7 +101,7 @@ pub fn start() {
     let _ = shared();
 }
 
-/// The wearer's microphone, as this machine sees it.
+/// The buddy's microphone, as this machine sees it.
 pub struct Microphone {
     live: Option<Live>,
     /// Said once, not once for every piece that cannot be written.
@@ -125,10 +125,10 @@ impl Microphone {
         }
     }
 
-    /// Play a piece of what the wearer said into the graph.
+    /// Play a piece of what the buddy said into the graph.
     pub fn feed(&mut self, pcm: &[u8], rate: u32, channels: u16) {
         if self.live.as_ref().is_some_and(|live| live.shape != (rate, channels)) {
-            log::info!("microphone: the wearer's is {rate} Hz x {channels}; opening it again");
+            log::info!("microphone: the buddy's is {rate} Hz x {channels}; opening it again");
             self.live = None;
         }
         if self.live.is_none() {
@@ -217,7 +217,7 @@ fn open(rate: u32, channels: u16) -> Option<Live> {
     }
     log::info!(
         "microphone: applications here will see one recording device, {NODE}, \
-         quiet until the wearer speaks"
+         quiet until the buddy speaks"
     );
     Some(Live {
         shape: (rate, channels),
@@ -225,7 +225,7 @@ fn open(rate: u32, channels: u16) -> Option<Live> {
     })
 }
 
-/// Keep the source fed: what the wearer said when there is any, silence when there is not,
+/// Keep the source fed: what the buddy said when there is any, silence when there is not,
 /// and nothing at all when what is already in front of it would be heard as delay.
 ///
 /// `ahead` is how much has been written that the far end has not played yet, in bytes. It
@@ -301,7 +301,7 @@ mod tests {
     }
 
     #[test]
-    fn what_the_wearer_says_is_written_whole_and_in_order() {
+    fn what_the_buddy_says_is_written_whole_and_in_order() {
         let (pcm, waiting) = sync_channel::<Vec<u8>>(QUEUE);
         let written = std::sync::Arc::new(Mutex::new(Vec::new()));
         let sink = Recorder(written.clone());
@@ -318,7 +318,7 @@ mod tests {
     #[test]
     fn going_quiet_does_not_take_the_device_away() {
         // The failure this whole module is about: an application enumerating devices after the
-        // wearer stopped speaking must still find one.
+        // buddy stopped speaking must still find one.
         let mut microphone = Microphone {
             live: Some(Live {
                 shape: (RATE, CHANNELS),

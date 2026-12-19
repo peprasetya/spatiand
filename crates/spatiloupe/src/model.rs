@@ -22,7 +22,7 @@ use spatiand_app::glow::{self, HasContext};
 use spatiand_app::Gl;
 
 /// How wide a window is in the room and how far away, near enough, in metres: what makes the
-/// two eyes' cameras the wearer's own eyes, and the object its own size and shape.
+/// two eyes' cameras the buddy's own eyes, and the object its own size and shape.
 const WINDOW_METRES: f32 = 1.3;
 const VIEWER_METRES: f32 = 1.6;
 const EYES_APART: f32 = 0.063;
@@ -863,7 +863,7 @@ impl Renderer {
         // The object made a radius of one, its middle at the origin.
         let fit = Mat4::from_scale(Vec3::splat(1.0 / self.radius)) * Mat4::from_translation(-self.centre);
         let aspect = size.0 as f32 / size.1.max(1) as f32;
-        // As wide across as a window is seen from where the wearer stands: what makes two
+        // As wide across as a window is seen from where the buddy stands: what makes two
         // cameras the two eyes.
         let across = 2.0 * (WINDOW_METRES * 0.5 / VIEWER_METRES).atan();
         let half_across = (across * 0.5).tan();
@@ -871,7 +871,7 @@ impl Renderer {
         let half_narrow = if aspect >= 1.0 { half_across / aspect } else { half_across };
         let distance = 1.0 / (half_narrow * 0.7) / orbit.zoom.max(0.05);
         // The window is `distance` away; the eyes are as far apart, measured against it, as
-        // the wearer's are against the window.
+        // the buddy's are against the window.
         let apart = EYES_APART * (2.0 * distance * half_across) / WINDOW_METRES;
         let offset = match eye {
             Eye::Left => -apart * 0.5,

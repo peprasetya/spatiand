@@ -393,7 +393,7 @@ impl Audio {
         // windows that are otherwise alike. A browser with three windows is one sink and three
         // windows of one size, and the focused one used to win: play a video in one, click on
         // another to read something, and the video's sound walked across the room to it.
-        // Focus decides where a sound *starts* -- the window the wearer pressed play in -- and
+        // Focus decides where a sound *starts* -- the window the buddy pressed play in -- and
         // from then on it stays there, through the gap between two songs, until it has been
         // quiet for a while.
         let now = std::time::Instant::now();
@@ -424,7 +424,7 @@ impl Audio {
                 .or_insert(source);
         }
         for (slot, source) in best {
-            // Which window a sink's sound comes from is a decision, and one the wearer feels
+            // Which window a sink's sound comes from is a decision, and one the buddy feels
             // rather than sees: a browser's caption bubble taking its page's sound sounds
             // like the sound moving for no reason. Said once, when it changes, so the log
             // answers "why is it coming from there" without being asked again every frame.
@@ -648,7 +648,7 @@ pub struct Source {
     /// How big the window's own picture is. See [`Source::rank`].
     pub pixels: (u32, u32),
     pub kind: Kind,
-    /// Whether this is the window the wearer is working in. Breaks a tie between windows of
+    /// Whether this is the window the buddy is working in. Breaks a tie between windows of
     /// the same size — see [`Source::rank`].
     pub focused: bool,
     /// Whether this is a game store's own window -- Steam's -- rather than anything an app of
@@ -675,7 +675,7 @@ pub fn says_it_plays(title: Option<&str>) -> bool {
 /// being what makes its sound.
 ///
 /// A Steam game is two programs on one sink -- Steam, and the game it started -- and Steam's
-/// window is as big as any other and, whenever the wearer clicks on it, focused. By the rules
+/// window is as big as any other and, whenever the buddy clicks on it, focused. By the rules
 /// below that is enough for the *store's* window to take the game's sound: focus Steam to look
 /// something up and Stumble Guys moves to wherever Steam is standing. So the store never wins
 /// over another window of the same sink, however big or focused. On its own -- nothing else
@@ -737,7 +737,7 @@ impl Source {
     ///   bar, a browser's page much larger than its popup, so in every case that prompted
     ///   this the biggest window *is* the one with the picture in it.
     ///
-    ///   In *pixels*, not in how big it looks from here, and the difference is the wearer:
+    ///   In *pixels*, not in how big it looks from here, and the difference is the buddy:
     ///   pulling a window smaller or pushing it further away is a thing they do to see it
     ///   better, and it must not hand the sound to a caption bubble standing next to it. A
     ///   window's pixel size is the application's own statement about what that window is
@@ -768,7 +768,7 @@ impl Source {
             // sound, whatever its size and whether or not it has focus. See [`is_launcher`].
             Kind::Window(_) if self.launcher => (-1, side),
             Kind::Environment { .. } => (1, 0.0),
-            // Above even an environment: the wearer put this in the corner of their view to
+            // Above even an environment: the buddy put this in the corner of their view to
             // hear it, and what they pinned is what they are attending to.
             Kind::Glass { .. } => (2, side),
             Kind::Window(_) => (0, side),
@@ -789,7 +789,7 @@ impl Source {
         match self.kind {
             // An immersive film is pointed, not stretched. It has no edges to size a stage
             // to, and the obvious reading -- the picture is a hundred and eighty degrees
-            // wide, so the stage is too -- would put the front pair at the wearer's ears and
+            // wide, so the stage is too -- would put the front pair at the buddy's ears and
             // hollow out the middle of every mix. An immersive track already describes a
             // room; there is nothing to infer from the picture that the mix has not said.
             Kind::Environment { yaw } => Stage {
@@ -816,7 +816,7 @@ impl Source {
 ///
 /// A quarter. Below that they are two windows of a kind -- a game and the Steam window behind
 /// it, two documents side by side -- and which one an app's sound belongs to is better answered
-/// by which one the wearer is in than by a few per cent of width.
+/// by which one the buddy is in than by a few per cent of width.
 const SAME_SIZE: f64 = 1.25;
 
 /// Which band of apparent size a window falls in, for comparing two of them.
@@ -1059,7 +1059,7 @@ mod tests {
         let marked = Source { marked: true, ..win(5, -1.0, 1.1) };
         assert!(marked.rank() > held.rank());
         assert!(marked.rank() > focused_win(6, 0.0, 3.0).rank());
-        // Over another of its application's windows pinned to the view, too: the wearer
+        // Over another of its application's windows pinned to the view, too: the buddy
         // pinned what they are reading, and the film is in the other.
         let pinned = Source { kind: Kind::glass(DQuat::IDENTITY), ..win(7, 0.0, 1.1) };
         assert!(marked.rank() > pinned.rank());
@@ -1426,7 +1426,7 @@ mod tests {
     /// negates it, because a window at yaw θ reads as azimuth −θ in the equirect projection,
     /// and this one does not -- so the only thing keeping them together is that both are
     /// handed the same number in the same frame. This asserts the audio half: a film anchored
-    /// at yaw θ sounds like a window placed at yaw θ, which is what the wearer is comparing
+    /// at yaw θ sounds like a window placed at yaw θ, which is what the buddy is comparing
     /// it against when they say the sound is not where the picture is.
     #[test]
     fn the_film_sounds_from_where_the_film_is() {

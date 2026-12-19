@@ -2,7 +2,7 @@
 //!
 //! A window is a surface with subsurfaces under it: a player's video with its controls, a
 //! browser's own compositing, a menu drawn beside its parent. Encoding the top-level surface's
-//! buffer alone would send the wearer a window with pieces missing. So the host does what a
+//! buffer alone would send the buddy a window with pieces missing. So the host does what a
 //! compositor does, once per frame, into a buffer it allocated itself.
 //!
 //! Allocating it ourselves is the other half of the point. A client hands over whatever its

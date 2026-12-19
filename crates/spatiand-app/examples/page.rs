@@ -3,7 +3,7 @@
 //! protocol over it with a small sign-up form of its own making. For rigs of the room's
 //! assistant and a page with no Chromium in them (`tools/spatipal-e2e.py`, the `page` cases): it
 //! shows that the room carries questions and answers, what SpatiPal's tools ask and in which
-//! order, and what waits for the wearer's yes. It is not SpatiMesh: what SpatiMesh itself answers
+//! order, and what waits for the buddy's yes. It is not SpatiMesh: what SpatiMesh itself answers
 //! and refuses is tested in SpatiMesh.
 //!
 //! ```text
@@ -246,7 +246,7 @@ fn speak(mut stream: UnixStream, wide: bool, page: Arc<Mutex<Page>>, retitle: Bo
         return;
     }
     if !wide && std::env::var_os("PAGE_PRIVATE").is_some() {
-        send(&mut stream, json!({"method": "Spatiand.refused", "params": {"reason": "that is a private window: the assistant is not given its page while a model that is not the wearer's own is in use"}}));
+        send(&mut stream, json!({"method": "Spatiand.refused", "params": {"reason": "that is a private window: the assistant is not given its page while a model that is not the buddy's own is in use"}}));
         return;
     }
     let silent = std::env::var_os("PAGE_SILENT").is_some();

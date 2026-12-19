@@ -1,7 +1,7 @@
 //! A pointer held where its button went down.
 //!
 //! Every pointer in the room is cast through the head: a thumb on a pad, a phone's laser, a
-//! mouse are each a place in the view, and the view turns with the wearer. So a pointer nobody
+//! mouse are each a place in the view, and the view turns with the buddy. So a pointer nobody
 //! is moving is never still, and least of all while a button is being pressed -- the press
 //! itself moves the thumb, the finger, the hand, and the head goes on breathing. To an
 //! application that is a button going down, a few pixels of movement, and the button coming up,
@@ -40,7 +40,7 @@
 //! Done on the ray's direction, in angle, because that is what the tremor is in: the same turn
 //! of the head is a few pixels of a near window and a fraction of one far away.
 //!
-//! For what a wearer aims only ([`crate::pointer::PointerState::motion`]). What the room sends
+//! For what a buddy aims only ([`crate::pointer::PointerState::motion`]). What the room sends
 //! on an application's behalf -- the assistant's clicks, a test's -- is exact already.
 
 use std::collections::VecDeque;
@@ -142,7 +142,7 @@ struct Shown {
 /// The rule; see the module.
 #[derive(Debug, Clone)]
 pub struct PressHold {
-    /// [`HOLD_DEGREES`] and [`MOUSE_HOLD_DEGREES`], or what the wearer set, in radians.
+    /// [`HOLD_DEGREES`] and [`MOUSE_HOLD_DEGREES`], or what the buddy set, in radians.
     hold: f64,
     mouse: f64,
     state: State,
@@ -156,7 +156,7 @@ pub struct PressHold {
     /// Oldest first, one a frame.
     past: VecDeque<Shown>,
     /// How far back a press looks, in milliseconds, and how far the pointer may have gone since,
-    /// in radians: the wearer's [`Steadiness`].
+    /// in radians: the buddy's [`Steadiness`].
     settle: (u32, f64),
 }
 
@@ -186,7 +186,7 @@ impl PressHold {
         held
     }
 
-    /// How far back a press looks for where the pointer rested: the wearer's level, as the room's
+    /// How far back a press looks for where the pointer rested: the buddy's level, as the room's
     /// view is held by it.
     pub fn set_steadiness(&mut self, level: Steadiness) {
         let (ms, degrees) = level.press_settle();
@@ -768,7 +768,7 @@ mod tests {
     }
 
     #[test]
-    fn a_press_that_jolts_the_head_clicks_where_the_wearer_pointed() {
+    fn a_press_that_jolts_the_head_clicks_where_the_buddy_pointed() {
         // The whole of it, with the room's view: a body swaying a little, a thumb resting on a
         // pad three degrees right of and one above the middle of the view, and a press that nods
         // the head down by 0.5 to 1.5 degrees over the 80 ms before the button is felt to go

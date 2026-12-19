@@ -1,7 +1,7 @@
 //! An application that draws its own two eye views from the room's poses: how the pose
 //! channel is used, and how it is checked.
 //!
-//! Twenty-four posts stand in a ring two metres round the wearer, on a floor of lines: they are the
+//! Twenty-four posts stand in a ring two metres round the buddy, on a floor of lines: they are the
 //! room's, drawn from each eye's pose, and stay where they are as the head turns. A cross
 //! floats a metre in front of the eyes: it is the head's, and stays in the middle of the
 //! picture. Each picture is handed over with the pose it was drawn from

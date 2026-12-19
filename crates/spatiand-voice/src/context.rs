@@ -23,7 +23,7 @@ pub struct Description {
     pub directory: String,
     /// A terminal's last commands, the last one last.
     pub commands: Vec<String>,
-    /// The titles of the other windows in the room: what else the wearer has in front of them.
+    /// The titles of the other windows in the room: what else the buddy has in front of them.
     /// The room's own knowledge, not part of what a window says of itself.
     #[serde(skip)]
     pub around: Vec<String>,
@@ -57,7 +57,7 @@ pub const PROMPT_TOKENS: usize = 200;
 /// The share of them the names get: a few dozen, the best fit of the glossary
 /// (`glossary::Glossary::choose`).
 pub const NAMES_TOKENS: usize = 70;
-/// And the wearer's last phrases, which keep the end.
+/// And the buddy's last phrases, which keep the end.
 const RECENT_TOKENS: usize = 80;
 
 /// About how many of Whisper's tokens `text` is. A word that is a word is one or two; a coined
@@ -98,20 +98,20 @@ pub fn names_sentence(names: &[String]) -> String {
 }
 
 /// Whisper's prompt for a phrase said into `focus`: what it is about, then the names that may
-/// be said, then the wearer's own last phrases -- **last**, because Whisper leans hardest on
-/// the end, and the wearer's own way of mixing Indonesian and English is the steer that matters
+/// be said, then the buddy's own last phrases -- **last**, because Whisper leans hardest on
+/// the end, and the buddy's own way of mixing Indonesian and English is the steer that matters
 /// on every phrase. Before there are any, `primer`: a sentence in the way they speak.
 ///
 /// `names` come ranked, the best fit first (`glossary::Glossary::choose`: the focus's own
 /// vocabulary, the glossary's terms that fit it, the hand-kept list), and only as many as fit
 /// their share go in ([`NAMES_TOKENS`]): the prompt is short, and a name that does not fit
-/// what is in front of the wearer would only push out one that does.
+/// what is in front of the buddy would only push out one that does.
 ///
 /// **Written as sentences.** Whisper copies the prompt's style as well as its words: given a
 /// bare list of capitalised names it wrote back "terus coba Scroll pakai Left Path", with no
 /// full stop anywhere.
 pub fn whisper_prompt(focus: &Description, names: &[String], recent: &[String], primer: &str) -> String {
-    // From the end, which is kept whatever else is: the wearer's phrases, the newest of them.
+    // From the end, which is kept whatever else is: the buddy's phrases, the newest of them.
     let mut last = String::new();
     if !recent.is_empty() {
         let mut kept: Vec<String> = Vec::new();
@@ -208,7 +208,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_wearers_own_phrases_come_last() {
+    fn the_buddys_own_phrases_come_last() {
         let focus = Description {
             kind: "terminal".into(),
             title: "~/Documents/Linux/Spatiand".into(),
@@ -237,7 +237,7 @@ mod budget_tests {
     use super::*;
 
     #[test]
-    fn only_the_names_that_fit_best_go_in_and_the_wearers_phrases_keep_the_end() {
+    fn only_the_names_that_fit_best_go_in_and_the_buddys_phrases_keep_the_end() {
         // A glossary's worth of names, the best fit first.
         let names: Vec<String> = (0..300).map(|i| format!("Zorbi{}quill", ["a", "e", "i", "o", "u"][i % 5].repeat(1 + i / 5 % 3) + &i.to_string())).collect();
         let focus = Description { title: "~/zorbi".into(), text: "kata ".repeat(400), ..Default::default() };

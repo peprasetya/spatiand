@@ -1,6 +1,6 @@
 //! The screens that are not a film: home, a source's folders, adding a server.
 //!
-//! A screen draws itself and answers what the wearer did with an [`Act`] -- what it would
+//! A screen draws itself and answers what the buddy did with an [`Act`] -- what it would
 //! like to happen -- and never does it. Listing a folder, signing in, playing a film all take
 //! a network or a decoder, and are `main`'s to start and a thread's to do.
 
@@ -79,7 +79,7 @@ impl Screen {
         }
     }
 
-    /// Something went wrong that the wearer should be told, wherever they are.
+    /// Something went wrong that the buddy should be told, wherever they are.
     /// A line at the foot of the screen; nothing, to take it away.
     pub fn trouble(&mut self, said: String) {
         let said = (!said.is_empty()).then_some(said);
@@ -427,7 +427,7 @@ pub struct Browse {
     tiles: Vec<Tile>,
     asked: Vec<bool>,
     /// Where each of these was in the list as it came, which is what its picture is asked
-    /// for and comes back by: the order below is the wearer's to change.
+    /// for and comes back by: the order below is the buddy's to change.
     origin: Vec<usize>,
     /// Since when each tile has been on show, by `origin`.
     since: std::collections::HashMap<usize, Instant>,
@@ -796,7 +796,7 @@ impl Browse {
 
 // --- adding a server ---
 
-/// A Vibrefy server as the wearer would call it: its host, as the source's label has it.
+/// A Vibrefy server as the buddy would call it: its host, as the source's label has it.
 pub(crate) fn vibrefy_name(address: &str) -> String {
     let address = address.trim_end_matches('/');
     let host = address.split_once("://").map_or(address, |(_, rest)| rest);
@@ -935,7 +935,7 @@ impl Add {
         self.trouble = Some(why);
     }
 
-    /// Whether the wearer is asked whose: with one profile, or none written down yet, the
+    /// Whether the buddy is asked whose: with one profile, or none written down yet, the
     /// link opens in what SpatiMesh opens.
     fn asks_whose(&self) -> bool {
         self.profiles.len() > 1
@@ -1377,7 +1377,7 @@ mod tests {
         // The same tile's picture again changes nothing: its shape is known.
         b.pictured(2, picture(320, 480));
         assert_eq!(b.grid.shape, Shape::Wide);
-        // In whatever order the wearer has put them: by where each was in the list as it came.
+        // In whatever order the buddy has put them: by where each was in the list as it came.
         b.arrange(Sort::Random);
         assert!(b.items.iter().filter(|i| !i.folder).all(|i| i.aspect.is_some()));
 

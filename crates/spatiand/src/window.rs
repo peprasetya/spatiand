@@ -2,7 +2,7 @@
 //!
 //! Smithay's `Space` handles mapping, stacking and hit-testing in 2D, and there is no reason
 //! to reimplement any of that. What it cannot know is that our "screen" is a sphere around
-//! the wearer's head. This module holds that extra per-window state and nothing else.
+//! the buddy's head. This module holds that extra per-window state and nothing else.
 //!
 //! Windows are placed on a **cylinder** rather than a true sphere: at a fixed radius, with
 //! yaw spread around the viewer and a small pitch, all facing inward. A cylinder keeps
@@ -95,15 +95,15 @@ impl Placement {
 
     /// The radius of the cylinder the window is bent round, or `None` for a window that is flat.
     ///
-    /// A window in the room is bent round the wearer, who is the cylinder's axis. One pinned to
-    /// the glass is flat: it is small, and flat to the view, and the wearer is not on any axis
+    /// A window in the room is bent round the buddy, who is the cylinder's axis. One pinned to
+    /// the glass is flat: it is small, and flat to the view, and the buddy is not on any axis
     /// that passes through it.
     pub fn bend_radius(&self) -> Option<f64> {
         (!self.pip).then_some(self.radius)
     }
 }
 
-/// How far round the wearer one strip of a bent window may turn, radians.
+/// How far round the buddy one strip of a bent window may turn, radians.
 ///
 /// A window is bent by drawing it as flat strips, each tangent to the cylinder, and with no
 /// lighting to show a crease the only thing the strip width has to answer to is the silhouette.
@@ -124,12 +124,12 @@ const STRIP_OVERLAP_M: f64 = 0.00005;
 ///
 /// `y` is how far across, along the surface, metres and positive to the left like the world's
 /// +Y; `z` is how far up, which a vertical cylinder does not change. The answer is relative to
-/// the middle of the window in the window's own frame -- +X away from the wearer -- along with
+/// the middle of the window in the window's own frame -- +X away from the buddy -- along with
 /// the angle the surface has turned there, which is the rotation about the vertical that makes a
 /// flat piece lie along it.
 ///
-/// The wearer is the cylinder's axis, `radius` in front of the window's middle, so everything is
-/// the same distance from the eye: `x` comes *towards* the wearer by the cylinder's sagitta.
+/// The buddy is the cylinder's axis, `radius` in front of the window's middle, so everything is
+/// the same distance from the eye: `x` comes *towards* the buddy by the cylinder's sagitta.
 pub fn on_cylinder(radius: f64, y: f64, z: f64) -> (DVec3, f64) {
     let angle = y / radius.max(1e-6);
     (
@@ -241,7 +241,7 @@ pub fn clamp_pitch(pitch: f64) -> f64 {
 /// heading's direction at every pitch: all forward when upright, all up when vertical, and the
 /// right mixture in between. With some roll it is the nearest heading. Roll itself is left out
 /// on purpose: something that tilted with a tilted head would stay crooked in the room once the
-/// head straightened, and the wearer confirmed that would be disorienting.
+/// head straightened, and the buddy confirmed that would be disorienting.
 ///
 /// Used for menus opening and for a window being brought to you, so the two always agree.
 pub fn facing(head: DQuat) -> (f64, f64) {
@@ -269,8 +269,8 @@ pub fn facing(head: DQuat) -> (f64, f64) {
 
 /// `placement`, moved to the middle of where `head` is looking.
 ///
-/// For bringing a window to the wearer. Only the direction changes -- size and distance are the
-/// wearer's choices and stay as they were. Centred vertically as well as horizontally: the
+/// For bringing a window to the buddy. Only the direction changes -- size and distance are the
+/// buddy's choices and stay as they were. Centred vertically as well as horizontally: the
 /// horizon is in front of you sitting up and out of sight lying down, and a window asked for is
 /// wanted where you are looking.
 pub fn brought_here(placement: Placement, head: DQuat) -> Placement {
@@ -292,7 +292,7 @@ pub fn brought_here(placement: Placement, head: DQuat) -> Placement {
 /// applications could be any sizes in the room, and a window's size said nothing of its own.
 pub const METRES_PER_POINT: f64 = 1.1 / 1280.0;
 
-/// Whether two windows overlap as seen from the wearer, whatever their distances.
+/// Whether two windows overlap as seen from the buddy, whatever their distances.
 fn overlap(a: &Placement, b: &Placement) -> bool {
     let half = |p: &Placement| (p.width * 0.5 / p.radius.max(0.1)).atan();
     let dyaw = (a.yaw - b.yaw + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
@@ -303,7 +303,7 @@ fn overlap(a: &Placement, b: &Placement) -> bool {
 /// Per-window spatial state, alongside Smithay's `Space`.
 #[derive(Debug, Default)]
 pub struct WindowLayout {
-    /// How far above the horizon the wearer is looking, radians: where a new window opens, so
+    /// How far above the horizon the buddy is looking, radians: where a new window opens, so
     /// that it opens in the middle of the view and not on a horizon they are looking away from.
     pub view_pitch: f64,
     placements: HashMap<usize, Placement>,
@@ -341,7 +341,7 @@ pub struct WindowLayout {
 impl WindowLayout {
     /// Give a newly mapped window a slot.
     ///
-    /// **Directly in front of the wearer**, at whatever yaw they are currently facing. The
+    /// **Directly in front of the buddy**, at whatever yaw they are currently facing. The
     /// first attempt fanned windows out from world-zero, alternating left and right, so that
     /// two windows never overlapped -- which meant a newly launched app could appear anywhere
     /// in a 100 degree spread, behind you if you had turned round, and had to be hunted for.
@@ -366,7 +366,7 @@ impl WindowLayout {
     /// standard distance**, and what would be in front of it there moves back behind it.
     fn room_for_new(&mut self, view_yaw: f64) -> Placement {
         // It was fanned out -- straight ahead, then left, then right -- which looked random from
-        // where the wearer sat. Then it went as near as the nearest window it covered, so with
+        // where the buddy sat. Then it went as near as the nearest window it covered, so with
         // every window pushed far away a new one opened far away too. Now it opens where they
         // are looking, at the distance a window opens at, and only the windows it would be
         // hidden by are moved: those overlapping it no further away than it is go a step
@@ -428,7 +428,7 @@ impl WindowLayout {
     ///
     /// **As near as the nearest of them, which goes back a step** -- and not a step nearer
     /// than it, as it was: each window opened came that much closer than the last, until
-    /// they were in the wearer's face.
+    /// they were in the buddy's face.
     fn make_room(&mut self, placement: &Placement, except: Option<usize>) -> Option<f64> {
         let mut covered = self.overlapping(placement, except);
         if covered.is_empty() {
@@ -447,7 +447,7 @@ impl WindowLayout {
         Some(radius)
     }
 
-    /// The windows on show that overlap one put at `placement`, as seen from the wearer, with
+    /// The windows on show that overlap one put at `placement`, as seen from the buddy, with
     /// their distances.
     fn overlapping(&self, placement: &Placement, except: Option<usize>) -> Vec<(usize, f64)> {
         self.placements
@@ -569,7 +569,7 @@ impl WindowLayout {
     /// whether it has just started to.
     ///
     /// Only the *change* is news. A window that says so every frame is pinned once, so that
-    /// letting it go -- which is the wearer's call -- sticks.
+    /// letting it go -- which is the buddy's call -- sticks.
     pub fn note_says_pip(&mut self, window: &Window, says: bool) -> bool {
         let Some(id) = self.id_of(window) else {
             return false;
@@ -602,7 +602,7 @@ impl WindowLayout {
         self.placements.get(&self.focused?).copied()
     }
 
-    /// Turn the whole room about the wearer, keeping every relative bearing.
+    /// Turn the whole room about the buddy, keeping every relative bearing.
     ///
     /// Used by recentring. Everything moves together, so what was to the left of what stays to
     /// the left of it; only which way the whole arrangement faces changes.
@@ -743,7 +743,7 @@ pub fn apply_resize_anchors(state: &mut crate::state::Spatiand) {
         if let Some(was) = was {
             let grew = now - was;
             if grew.abs() > 1e-6 && anchor != crate::xr::ResizeAnchor::Centre {
-                // Small-angle: the quad faces the wearer at a fixed radius, so a rise of d
+                // Small-angle: the quad faces the buddy at a fixed radius, so a rise of d
                 // metres is d/radius radians of pitch. At the sizes involved -- a few degrees
                 // -- the error against the exact answer is far below what anyone can see.
                 placement.pitch =
@@ -777,7 +777,7 @@ pub fn apply_resize_anchors(state: &mut crate::state::Spatiand) {
 // [`crate::state::Spatiand::aim_new_windows`], which does both.
 
 /// How long after a finger was last wanted (SpatiKey's card) new windows still open where the
-/// wearer was looking when it was asked for: the window the asking opens (a locked profile
+/// buddy was looking when it was asked for: the window the asking opens (a locked profile
 /// unlocked with Touch ID on the Mac) comes a few seconds after the finger.
 pub const HELD_AFTER_FINGER: std::time::Duration = std::time::Duration::from_secs(10);
 /// No window is announced in the room's first seconds, while those it had come back.
@@ -1046,12 +1046,12 @@ mod tests {
     }
 
     #[test]
-    fn a_bent_window_is_the_same_distance_from_the_wearer_all_the_way_across() {
-        // The wearer is on the cylinder's axis, `radius` in front of the window's middle.
+    fn a_bent_window_is_the_same_distance_from_the_buddy_all_the_way_across() {
+        // The buddy is on the cylinder's axis, `radius` in front of the window's middle.
         for y in [-1.2, -0.4, 0.0, 0.7, 1.2] {
             let (at, _) = on_cylinder(2.0, y, 0.3);
-            let from_wearer = (at + glam::DVec3::new(2.0, 0.0, 0.0)).truncate().length();
-            assert!((from_wearer - 2.0).abs() < 1e-12, "y = {y}: {from_wearer}");
+            let from_buddy = (at + glam::DVec3::new(2.0, 0.0, 0.0)).truncate().length();
+            assert!((from_buddy - 2.0).abs() < 1e-12, "y = {y}: {from_buddy}");
             assert_eq!(at.z, 0.3, "bending is sideways only");
         }
     }
@@ -1119,7 +1119,7 @@ mod tests {
     }
 
     /// Recentring, as the backend performs it: whatever should end up in front is chosen, the
-    /// tracker is re-pegged so the wearer's gaze reads zero, and the room turns by the same
+    /// tracker is re-pegged so the buddy's gaze reads zero, and the room turns by the same
     /// amount the other way.
     fn recentre(layout: &mut WindowLayout, anchor: (f64, f64)) {
         layout.rotate_all(-anchor.0, -anchor.1);
@@ -1232,7 +1232,7 @@ mod tests {
 
     #[test]
     fn recentring_brings_the_anchor_to_dead_ahead() {
-        // The whole bug: the wearer had turned round, their window was in front of them, and
+        // The whole bug: the buddy had turned round, their window was in front of them, and
         // recentring put it behind them because the window kept an absolute yaw while their
         // forward was reset to zero.
         let mut layout = WindowLayout::default();
@@ -1343,7 +1343,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_window_lands_where_the_wearer_is_looking() {
+    fn a_new_window_lands_where_the_buddy_is_looking() {
         // Not at world zero: an app launched after turning round would otherwise open behind
         // you, which reads as the launcher having done nothing.
         let mut layout = WindowLayout::default();
@@ -1502,7 +1502,7 @@ mod facing_tests {
 
     #[test]
     fn sitting_up_it_is_the_same_yaw_as_before_and_no_pitch() {
-        // The part the wearer said was already right must not move.
+        // The part the buddy said was already right must not move.
         for yaw in [0.0, 37.0, -120.0, 179.0] {
             let (y, p) = degrees(facing(head(yaw, 0.0)));
             assert!(close(y, yaw), "yaw {yaw} came back as {y}");
@@ -1523,7 +1523,7 @@ mod facing_tests {
     ///
     /// Lying flat looking at the ceiling, forward is vertical and has no compass heading at
     /// all -- yet what is placed there still has to come up the right way round, with its top
-    /// towards the top of the wearer's head.
+    /// towards the top of the buddy's head.
     #[test]
     fn lying_flat_on_your_back_keeps_the_heading() {
         for yaw in [0.0, 90.0, -135.0] {

@@ -96,7 +96,7 @@ const QUEUE_FRAMES: usize = 12_000;
 /// to imagine a room it cannot hear is how an afternoon's music gets lost.
 ///
 /// **A film carries a mix somebody else made.** Its 5.1 was authored for a room, and taking it
-/// at full width is the whole point of placing channels: the surrounds go behind the wearer
+/// at full width is the whole point of placing channels: the surrounds go behind the buddy
 /// because that is where the mix says they are.
 ///
 /// So the width follows the application, decided once when it is launched.

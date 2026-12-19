@@ -21,7 +21,7 @@
 //! all of it is tested without a Deck.
 //!
 //! STEAM and `⋯` are not in [`Button`] on purpose. They open Spatiand's menus in every layout,
-//! the way they open Steam's in Game Mode, so no layout can lock the wearer inside a game.
+//! the way they open Steam's in Game Mode, so no layout can lock the buddy inside a game.
 
 pub mod editor;
 pub mod engine;

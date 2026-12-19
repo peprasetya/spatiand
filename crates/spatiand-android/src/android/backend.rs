@@ -187,7 +187,7 @@ pub fn run(
     let mut steady_left = spatiand_input::SteadyPad::default();
     let mut steady_right = spatiand_input::SteadyPad::default();
     let mut prefs = crate::prefs::Prefs::load();
-    // How far the pointer is held where its button went down, where the wearer has set it.
+    // How far the pointer is held where its button went down, where the buddy has set it.
     {
         let (hold, mouse) = prefs.pointer_hold();
         pointers.set_hold(hold, mouse);
@@ -285,13 +285,13 @@ pub fn run(
     let mut bluetooth = super::bluetooth_devices();
     // The settings' AI card, the Deck's (`crate::ai`): the same file, hemera asked the same way.
     let mut ai_card = crate::ai::Card::default();
-    // Where windows pinned to the view go and how big: the wearer's, from last time.
+    // Where windows pinned to the view go and how big: the buddy's, from last time.
     crate::pip::adopt(&mut runtime.state, &prefs, &mut shell);
     shell.set_look(prefs.look_index());
     // How still the room and the pointer are held while the head moves a little, as on the
-    // Deck: the wearer's level, for the view and for a press alike, and the row shows the level
-    // in effect (`SPATIAND_STEADY` overrides the wearer's, to compare).
-    // The view held still while the head only sways, at the wearer's steadiness
+    // Deck: the buddy's level, for the view and for a press alike, and the row shows the level
+    // in effect (`SPATIAND_STEADY` overrides the buddy's, to compare).
+    // The view held still while the head only sways, at the buddy's steadiness
     // (`spatiand_track::SteadyView`).
     let mut steady_view = spatiand_track::SteadyView::new(prefs.steadiness);
     shell.set_steadiness(steady_view.level().index());
@@ -533,7 +533,7 @@ pub fn run(
                 None
             };
             let two_handed: Option<spatiand_input::GestureDelta> = None;
-            // A picture asked for from outside the room (the Mac's `kill -USR1`): the wearer's
+            // A picture asked for from outside the room (the Mac's `kill -USR1`): the buddy's
             // kind, of the room with its menus put away.
             if super::screenshot_requested().swap(false, std::sync::atomic::Ordering::SeqCst) {
                 shell_events.extend(shots.ask(&mut shell));
@@ -557,7 +557,7 @@ pub fn run(
             match crate::remote::menu::said() {
                 Some(crate::remote::menu::Said::Level { title, rows }) => {
                     shell.open_app_menu(&title, &rows);
-                    // Over the window it is the menu of, not wherever the wearer happens to look.
+                    // Over the window it is the menu of, not wherever the buddy happens to look.
                     let (yaw, pitch) = app_menu_at.unwrap_or_else(|| crate::window::facing(tracker.recentred_orientation()));
                     scene.anchor_menu_at(Mode::AppMenu, yaw, pitch);
                 }
@@ -1164,7 +1164,7 @@ pub fn run(
             // Two frames ahead: this one through Android's compositor on its next tick, then
             // scanout -- the Beam Pro's latency, measured as smoothest.
             let orientation = tracker.predicted_orientation(super::PREDICT_AHEAD_S, spatiand_track::DEFAULT_PREDICTION_MAX_DEGREES);
-            // Held still while the head only sways, and let go of as it turns, at the wearer's
+            // Held still while the head only sways, and let go of as it turns, at the buddy's
             // steadiness, as on the Deck: see `spatiand_track::SteadyView`. Before the head-locked
             // windows are placed, so they stay where they are in the view drawn.
             let orientation = steady_view.filter(orientation);
@@ -1370,7 +1370,7 @@ pub fn run(
             if spatial_audio.is_on() {
                 // The head the picture is drawn from: recentred. A recentre turns the view by
                 // the head's yaw as well as bringing the windows round, so the raw head is off
-                // from the room by however far it was turned when the wearer recentred, and
+                // from the room by however far it was turned when the buddy recentred, and
                 // every window's sound was heard that far round from its picture.
                 let head = tracker.recentred_orientation();
                 // A test with no head to turn: SPATIAND_TEST_TURN turns the one the sound is
@@ -2817,7 +2817,7 @@ fn save_screenshot(pixels: Vec<u8>, width: u32, height: u32, rig: bool) {
     let _ = std::thread::Builder::new().name("screenshot".into()).spawn(move || {
         let row = (width * 4) as usize;
         let flipped: Vec<u8> = pixels.chunks(row).rev().flatten().copied().collect();
-        // A rig's picture apart from the wearer's: see `shot::rig_folder`.
+        // A rig's picture apart from the buddy's: see `shot::rig_folder`.
         let dir = if rig { crate::shot::rig_folder() } else { crate::shot::folder() };
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join(format!("spatiand-{stamp}.png"));

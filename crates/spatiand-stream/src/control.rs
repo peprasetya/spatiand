@@ -16,8 +16,8 @@
 //!
 //! [`ClientMessage::Visibility`] is the unusual one, and it is the whole reason a headset can
 //! afford several remote windows at once. The session knows how big each window looks and
-//! whether the wearer is facing it; the host knows nothing of the kind. Sent that, the host
-//! can spend its budget on the window being looked at and let the one behind the wearer cost
+//! whether the buddy is facing it; the host knows nothing of the kind. Sent that, the host
+//! can spend its budget on the window being looked at and let the one behind the buddy cost
 //! nothing at all.
 
 use serde::{Deserialize, Serialize};
@@ -58,9 +58,9 @@ pub enum ClientMessage {
     },
     /// Start an application, or adopt the windows it already has.
     Launch { app: String },
-    /// The wearer closed the window. The application is asked to close, not killed.
+    /// The buddy closed the window. The application is asked to close, not killed.
     Close { window: WindowId },
-    /// The wearer resized the window, in the pixels it should now render.
+    /// The buddy resized the window, in the pixels it should now render.
     Configure {
         window: WindowId,
         width: u32,
@@ -68,7 +68,7 @@ pub enum ClientMessage {
     },
     /// Keyboard focus moved. Exactly one window has it, or none.
     Focus { window: Option<WindowId> },
-    /// How big each window looks from where the wearer is, and whether it is in view at all.
+    /// How big each window looks from where the buddy is, and whether it is in view at all.
     ///
     /// Sent when it changes by enough to matter, not every frame.
     Visibility { windows: Vec<Seen> },
@@ -76,11 +76,11 @@ pub enum ClientMessage {
     Bandwidth(Bandwidth),
     /// Something was lost or a window is about to be looked at. Answered with a keyframe.
     WantKeyframe { window: WindowId },
-    /// Something the wearer did to a window. See [`Input`].
+    /// Something the buddy did to a window. See [`Input`].
     Input { window: WindowId, input: Input },
     /// The whole state of the gamepad, for whatever is being played there. See [`Pad`].
     Pad(Pad),
-    /// The wearer's head, as an absolute view rather than a nudge.
+    /// The buddy's head, as an absolute view rather than a nudge.
     ///
     /// Sent unreliably in the real thing; it is here because it is part of the same
     /// conversation and has to be defined once. See [`Viewport`].
@@ -105,7 +105,7 @@ pub enum ClientMessage {
         input: Input,
         time_ms: u32,
     },
-    /// Whether the wearer has glasses on, and so whether an application that can be either a
+    /// Whether the buddy has glasses on, and so whether an application that can be either a
     /// world or a window should be the world.
     ///
     /// A session with a head -- the Deck, the Beam Pro, a Mac with glasses plugged in -- is
@@ -134,13 +134,13 @@ pub enum ClientMessage {
     ///
     /// These two last in this enum, and must stay so: see `crate::VERSION`.
     PairConfirm { confirm: Vec<u8> },
-    /// The wearer is using a window's application menus, which the host has offered
+    /// The buddy is using a window's application menus, which the host has offered
     /// ([`MenuSaid::Offered`]). See [`MenuAsk`].
     ///
     /// After the pairing pair, so a host that predates it reads every other message as before
     /// and this one as something it does not know; it is only said to a host that offered.
     Menu(MenuAsk),
-    /// The wearer pressed the card a notification of this host's is shown on
+    /// The buddy pressed the card a notification of this host's is shown on
     /// ([`HostMessage::Notice`]): the host does what pressing it there does -- on a Mac the
     /// banner is pressed, which opens the application it came from, whose windows are then
     /// shown to the session; on Linux the notification's default action is taken.
@@ -187,7 +187,7 @@ pub enum HostMessage {
     /// Whether anything here is listening for a microphone.
     ///
     /// True when an application the host started has opened a capture stream, and false when
-    /// the last of them closes it. The session sends the wearer's microphone only while it is
+    /// the last of them closes it. The session sends the buddy's microphone only while it is
     /// true: a microphone in someone's room should not be open because a program on another
     /// machine happens to be running. See the host's `route` and `microphone`.
     Microphone { wanted: bool },
@@ -214,14 +214,14 @@ pub enum HostMessage {
     /// Last in this enum, and must stay so: a session built before it reports it as unknown
     /// rather than mistaking it for something else. See `crate::VERSION`.
     CursorDrawn { window: WindowId, drawn: bool },
-    /// A notification on the host -- a message arrived, a download finished -- for the wearer,
+    /// A notification on the host -- a message arrived, a download finished -- for the buddy,
     /// who cannot see that computer's screen: who it is from on the first line and what it says
     /// after. Empty takes the last one away. Shown in the corner of the view, not in the room.
     ///
     /// After `CursorDrawn`, and for the same reason must stay behind everything before it.
     Notice { text: String },
     /// A window that is open on the host and not being shown: listed in the session, put away,
-    /// until the wearer asks for it ([`ClientMessage::Show`]). For a host whose windows are its
+    /// until the buddy asks for it ([`ClientMessage::Show`]). For a host whose windows are its
     /// own desktop's -- a Mac -- where what is open was opened by whoever sits at it, not by
     /// this session. `Closed` takes it off the list; `Opened` with the same number means it is
     /// now being shown.
@@ -301,7 +301,7 @@ pub enum HostMessage {
 /// had to open it again to find out (the owner, 2026-11-17: "when touch id validate, no
 /// konfirmation, app list not expanded, have to recall the app menu"). So the room is told when
 /// it begins and when it ends: it says what is waited for and on which machine for as long as
-/// it is, says that it is over when it is, and shows what the host then offers where the wearer
+/// it is, says that it is over when it is, and shows what the host then offers where the buddy
 /// was already looking.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Held {
@@ -313,7 +313,7 @@ pub enum Held {
     Locked { unlock: String },
 }
 
-/// What the wearer does with a window's application menus.
+/// What the buddy does with a window's application menus.
 ///
 /// **A Mac application's menus are not in its window**: they are on the Mac's menu bar, at the
 /// top of the Mac's screen, which no window shows -- not in the Mac's own room, and not on a Deck
@@ -477,7 +477,7 @@ impl EventClock {
 /// A snapshot because that is what a pad *is*: a game reads a state, not a history, and a
 /// state that arrives late is still the truth while a missed change is a stick left pushed
 /// over for ever. It is sent whenever it differs from the last one sent, and once more, at
-/// rest, when the wearer stops playing — so nothing is ever left held down.
+/// rest, when the buddy stops playing — so nothing is ever left held down.
 ///
 /// The shape is `spatiand_pad::Report`'s, which is the device the host creates: an Xbox pad's
 /// buttons and axes, plus four spare axes a head can be put on. This crate deliberately does
@@ -509,7 +509,7 @@ impl Pad {
     }
 }
 
-/// One window, as the wearer sees it.
+/// One window, as the buddy sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Seen {
     pub window: WindowId,
@@ -522,7 +522,7 @@ pub struct Seen {
     pub focused: bool,
 }
 
-/// The ceiling the wearer sets. Everything below it is decided by the host, frame by frame.
+/// The ceiling the buddy sets. Everything below it is decided by the host, frame by frame.
 ///
 /// There is no target bitrate here, and that is the point: a window whose pixels have not
 /// changed should cost nothing, and a still one should cost almost nothing, without anybody
@@ -553,7 +553,7 @@ impl Default for Bandwidth {
     }
 }
 
-/// Where the wearer is looking, as an absolute view.
+/// Where the buddy is looking, as an absolute view.
 ///
 /// Sent as a whole view rather than as movement, because movement cannot be resynchronised: a
 /// lost or late nudge leaves the two ends disagreeing about where the head is, for ever. An

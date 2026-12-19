@@ -13,8 +13,8 @@
 //  What a Linux host does with what a session says, this does too (2026-12-06; docs/mac.md, "A
 //  Mac host beside a Linux host", has the whole comparison): its limit is shared between the
 //  windows by the same sum, windows are sent at the device's display's rate up to a limit of
-//  the owner's, the wearer's microphone is a sound device here while an application listens
-//  (`HostMicrophone`), the wearer's controller is one of this Mac's where macOS lets one be
+//  the owner's, the buddy's microphone is a sound device here while an application listens
+//  (`HostMicrophone`), the buddy's controller is one of this Mac's where macOS lets one be
 //  made (`HostPad`), an application can be force-quit, and what the session held is let go of
 //  when it leaves.
 
@@ -262,11 +262,11 @@ final class MacHost {
         if attached, settingsPeer, !Model.shared.connected { sayAll(settingsReplies(sp_settings_changed())) }
     }
 
-    /// The wearer's microphone, asked for or let go of as an application here starts or stops
+    /// The buddy's microphone, asked for or let go of as an application here starts or stops
     /// recording from it.
     private func microphoneLook() {
         guard attached else { return }
-        // **The wearer's microphone is asked for only while an application here records from
+        // **The buddy's microphone is asked for only while an application here records from
         // it**, and let go of when the last one stops (`HostMessage::Microphone`), as a Linux
         // host's graph watcher decides; never while this Mac is locked.
         if let wanted = HostMicrophone.shared.word(locked: macLocked) { link?.say(["Microphone": ["wanted": wanted]]) }
@@ -402,7 +402,7 @@ final class MacHost {
         clipboard.connected = true
         link.say(["Welcome": ["version": Self.protocolVersion, "host": Host.current().localizedName ?? ProcessInfo.processInfo.hostName,
                               "reattached": !launched.isEmpty]])
-        // The wearer's microphone is this Mac's while the device is here; the session is asked
+        // The buddy's microphone is this Mac's while the device is here; the session is asked
         // to send it once an application records from it (`tick`).
         HostMicrophone.shared.attached()
         sendCatalog(force: true)
@@ -973,7 +973,7 @@ final class MacHost {
             }
             rateChanged()
         case "Pad":
-            // The wearer's controller, whole: written into this Mac's own (`HostPad`).
+            // The buddy's controller, whole: written into this Mac's own (`HostPad`).
             HostPad.shared.apply(fields)
         case "ForceQuit":
             // The application outright, when asking it to close has not worked: on a Linux host

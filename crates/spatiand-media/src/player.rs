@@ -742,7 +742,7 @@ impl Player {
     }
 
     /// Open `name`, called `url` where it is looked at for what it is. Where it is shown -- in
-    /// the log, in an error the wearer is told -- it is without what lets its fetcher in
+    /// the log, in an error the buddy is told -- it is without what lets its fetcher in
     /// ([`crate::shown`]).
     fn open_named(name: CString, url: &str, options: &[(String, String)], heard: Heard) -> Result<Player, String> {
         crate::trusted_certificates();
@@ -1026,7 +1026,7 @@ impl Player {
             // where the last sound given out ends, and goes on when more comes. The sound's clock
             // runs on regardless (at the end of a track shorter than its pictures, that is what
             // keeps the pictures coming), and ran on through a stall: the place kept for the
-            // wearer was the stall's length past what they had heard.
+            // buddy was the stall's length past what they had heard.
             Some(heard) if self.starved() => heard.min(sound.and_then(|sound| sound.heard_through(serial)).unwrap_or(heard)),
             Some(heard) => heard,
             None if sound.is_some() && !shared.audio_out.load(Ordering::Relaxed) && !self.unheard(serial, target) => target,
@@ -1147,7 +1147,7 @@ impl Player {
         }
     }
 
-    /// The subtitles to show at `now` -- where the film is, less however much later the wearer
+    /// The subtitles to show at `now` -- where the film is, less however much later the buddy
     /// wants them -- from the file's own track, in the order they began: every one begun and not
     /// ended -- a Blu-ray's subtitle in two pictures is two cues of the same start, and only one
     /// of them was shown. Looked up where the film was alone, "Subtitles later" and "earlier"
@@ -1192,7 +1192,7 @@ impl Player {
 
     /// Why the film stopped before its end, if it did: what could not be read. [`Player::ended`]
     /// is true of it too, once what was read has been played -- but it has not been watched to
-    /// the end, and whoever keeps the wearer's place should not be told it has.
+    /// the end, and whoever keeps the buddy's place should not be told it has.
     pub fn failed(&self) -> Option<String> {
         let failed = self.shared.failed.lock().unwrap().clone()?;
         // The server's own words, where it was a server that stopped giving the film.
@@ -2850,7 +2850,7 @@ mod tests {
 
     /// While the network gives nothing, the film is where the last of its sound heard ends: it
     /// goes on when more comes. The sound's clock ran on through a stall, and the place kept for
-    /// the wearer -- every ten seconds, and when the film is closed -- was the stall's length
+    /// the buddy -- every ten seconds, and when the film is closed -- was the stall's length
     /// past what they had heard.
     #[test]
     fn a_film_starved_of_its_sound_stands_where_the_sound_ran_out() {
@@ -2911,7 +2911,7 @@ mod tests {
     }
 
     /// A film's own subtitles are those at the time asked for, not where the film is: the
-    /// wearer's "Subtitles later" and "earlier" move them as they move a file's beside the film.
+    /// buddy's "Subtitles later" and "earlier" move them as they move a file's beside the film.
     #[test]
     fn a_films_own_subtitles_are_had_at_the_time_asked_for() {
         let Some(film) = subtitled("words-late") else { return };
@@ -2943,7 +2943,7 @@ mod tests {
         let channels = |player: &Player| player.shared.sound.as_ref().map(|s| s.channels());
         assert_eq!(player.info().audio.iter().map(|t| t.channels).collect::<Vec<_>>(), [2, 6]);
         assert_eq!(channels(&player), Some(2));
-        // A second in, as the wearer chooses it from the menu.
+        // A second in, as the buddy chooses it from the menu.
         let sound = player.shared.sound.clone().unwrap();
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(1) {

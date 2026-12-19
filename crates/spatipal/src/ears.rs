@@ -3,7 +3,7 @@
 //!
 //! **Meant for it** (the owner's choice): it starts with its name ("Hei Pixel, ..."), or it is
 //! part of a conversation -- begun within [`FOLLOW_UP`] of the last thing it said, heard or
-//! answered, so a follow-up needs no name -- or the wearer asked it to listen to the next thing
+//! answered, so a follow-up needs no name -- or the buddy asked it to listen to the next thing
 //! said. Everything else said in the room is heard and let go: it is written by hemera, which
 //! keeps nothing, and goes no further.
 //!
@@ -15,9 +15,9 @@
 //! phrase so far goes to Whisper as a draft ([`Cut::Draft`]); when the pause turns out to be the
 //! end, the draft's text is the phrase's, half a second sooner than writing it after.
 //!
-//! **Not its own voice, but the wearer over it**: what it plays is taken back out of the
+//! **Not its own voice, but the buddy over it**: what it plays is taken back out of the
 //! microphone (`spatiand_voice::echo`: a canceller against the very samples it played, and a
-//! gate that knows what is left of them), so the wearer is heard while it speaks. Speaking over
+//! gate that knows what is left of them), so the buddy is heard while it speaks. Speaking over
 //! it stops it at once -- its voice, what it was about to say, the model writing the rest -- and
 //! what they say is heard from where they began ([`Heard::Interrupted`]; the owner, 2026-11-15:
 //! "let user interrupt with voice if the spatipal is speaking"). Anything else heard while it
@@ -50,13 +50,13 @@ const PAUSE_MS: u32 = 800;
 pub enum Heard {
     /// What they are doing now, for the figure and the window.
     Ear(Ear),
-    /// Something asked: the words after the name, or all of a follow-up; when the wearer
+    /// Something asked: the words after the name, or all of a follow-up; when the buddy
     /// stopped speaking, to know how long the answer took; and whether it was begun in the
     /// conversation (a follow-up goes on in its chat, however long ago that chat began).
     Asked { text: String, ended: Instant, follow_up: bool },
-    /// Only the name: the wearer wants its attention.
+    /// Only the name: the buddy wants its attention.
     Called,
-    /// The wearer began speaking over it: it has stopped speaking, and stops answering.
+    /// The buddy began speaking over it: it has stopped speaking, and stops answering.
     Interrupted,
     /// A phrase was heard and let go: not meant for it, not words, or not written.
     LetGo,
@@ -128,7 +128,7 @@ impl Conversation {
 /// helpers as they finish. Each piece of writing is a job, by number.
 enum Said {
     Began,
-    /// The wearer is speaking over its voice.
+    /// The buddy is speaking over its voice.
     Interrupted,
     /// What was heard came to nothing, or was its own voice.
     Gone,
@@ -202,7 +202,7 @@ pub fn start(
 }
 
 /// The microphone, cut into what was said -- with its own voice taken out of it first
-/// (`spatiand_voice::echo`), and the wearer heard over it: speaking while it speaks stops it --
+/// (`spatiand_voice::echo`), and the buddy heard over it: speaking while it speaks stops it --
 /// while its voice is heard, and only by a voice: busy and silent (a sentence being made, the
 /// larger model thinking), or with keys clicking under its voice, nothing stops it. `room`: a
 /// test's made-up room ([`test_room`]).
@@ -212,10 +212,10 @@ fn cut(mut microphone: std::fs::File, voice: Voice, stopped: Arc<AtomicBool>, sa
     let played = voice.played();
     let mut echo = Echo::new();
     let mut room = room.map(|r| (r, MicClock::new()));
-    // What was heard while it spoke, cleaned of its voice: the start of what the wearer said
+    // What was heard while it spoke, cleaned of its voice: the start of what the buddy said
     // over it, which the barge-in is sure of only a quarter of a second in.
     let mut lately: VecDeque<i16> = VecDeque::new();
-    // The wearer spoke over it: what follows is theirs, whatever the voice is still finishing.
+    // The buddy spoke over it: what follows is theirs, whatever the voice is still finishing.
     let mut over_it = false;
     // When the canceller's state was last put in the log.
     let mut told = Instant::now();
@@ -250,7 +250,7 @@ fn cut(mut microphone: std::fs::File, voice: Voice, stopped: Arc<AtomicBool>, sa
             if heard.barge_in && !over_it {
                 over_it = true;
                 voice.interrupt();
-                log::info!("ears: the wearer began speaking over it: it stops ({}, its voice back after {:?} ms)", echo.last, echo.delay_ms());
+                log::info!("ears: the buddy began speaking over it: it stops ({}, its voice back after {:?} ms)", echo.last, echo.delay_ms());
                 if cutter.said.send(Said::Interrupted).is_err() {
                     return;
                 }
@@ -262,7 +262,7 @@ fn cut(mut microphone: std::fs::File, voice: Voice, stopped: Arc<AtomicBool>, sa
             }
             if speaking && !over_it {
                 // Its own voice in the room, or about to be: what is heard then is let go unless
-                // it is the wearer over it. Still fed, so the room's noise goes on being learnt.
+                // it is the buddy over it. Still fed, so the room's noise goes on being learnt.
                 lately.extend(&clean);
                 while lately.len() > RATE as usize * 6 / 10 {
                     lately.pop_front();
@@ -370,7 +370,7 @@ fn test_room() -> Option<SimulatedRoom> {
 struct Judge {
     hemera: Hemera,
     settings: VoiceSettings,
-    /// The wearer's own terms, for Whisper's helpers.
+    /// The buddy's own terms, for Whisper's helpers.
     terms: Arc<Mutex<spatiand_voice::glossary::Terms>>,
     name: Arc<Mutex<String>>,
     voice: Voice,
@@ -484,7 +484,7 @@ impl Judge {
         let answer = self.written_tx.clone();
         let spawned = std::thread::Builder::new().name("ears-write".into()).spawn(move || {
             let started = Instant::now();
-            // The wearer's own terms, as dictation hears them (`spatiand_voice::glossary`): the
+            // The buddy's own terms, as dictation hears them (`spatiand_voice::glossary`): the
             // ones said lately and the hand-kept list in the prompt, and what comes back put
             // right against them. The ears know of no window: nothing fits by what has focus.
             let focus = spatiand_voice::Description::default();
@@ -536,7 +536,7 @@ impl Judge {
             Err(why) => {
                 log::warn!("ears: {why}");
                 // Said to it -- the listen button pressed, or in the conversation -- and lost:
-                // the wearer is told, not left waiting for an answer.
+                // the buddy is told, not left waiting for an answer.
                 let to_it = self.once.load(Ordering::Relaxed) || self.conversation.open_until(&self.voice).is_some_and(|until| began <= until);
                 if to_it && self.troubled.is_none_or(|at| at.elapsed() >= Duration::from_secs(60)) {
                     self.troubled = Some(Instant::now());
@@ -576,14 +576,14 @@ impl Judge {
     }
 }
 
-/// What Whisper is given to lean on: its name as the wearer says it -- calling it, at the start of
+/// What Whisper is given to lean on: its name as the buddy says it -- calling it, at the start of
 /// a sentence -- before a sentence in the way they speak.
 ///
 /// **Not the name last**: Whisper given noise reads back the end of its prompt, and "Pixel, can you
 /// check the log?" there was heard, over and over, in a silent room (2026-10-30). And not the name
 /// alone: given "Pixel." it left the name out of "Pixel, write a short Python function...".
 ///
-/// Between them the wearer's own names, the ones that fit best (`names`, ranked): in a sentence
+/// Between them the buddy's own names, the ones that fit best (`names`, ranked): in a sentence
 /// of their own, since Whisper copies a prompt's style as well as its words.
 fn prompt(name: &str, settings: &VoiceSettings, names: &[String]) -> String {
     let indonesian = settings.languages.iter().any(|l| l == "id");
@@ -649,15 +649,15 @@ pub fn is_hush(text: &str) -> bool {
     words.iter().any(|w| HUSH.contains(&w.as_str())) && words.iter().all(|w| HUSH.contains(&w.as_str()) || WITH.contains(&w.as_str()))
 }
 
-/// What the wearer said over it, without what was its own voice: Whisper, given what the
+/// What the buddy said over it, without what was its own voice: Whisper, given what the
 /// microphone heard after it stopped, may write the end of its own last words first ("...a woman
 /// named Mera. Wait, what is the capital of France?"), or nothing but them when the gate took its
-/// voice for the wearer's. Mostly its own words -- three in four of the longer words (four
+/// voice for the buddy's. Mostly its own words -- three in four of the longer words (four
 /// letters or more, at least three of them) are words it said in the last half minute -- and it
 /// was its own voice: `None`. Else its own words at the start are taken off: as many as are, in
 /// that order, words it said one after another (the end of its sentence, heard before the
-/// wearer's) -- not every word it happened to say somewhere ("Is that the only one?" is the
-/// wearer's, though it said "is", "that" and "one"). A safeguard behind the canceller and the
+/// buddy's) -- not every word it happened to say somewhere ("Is that the only one?" is the
+/// buddy's, though it said "is", "that" and "one"). A safeguard behind the canceller and the
 /// gate; Whisper does not write its words as they were said ("that's" for "that"), so it goes by
 /// words, not by the sentence.
 pub fn not_its_own(text: &str, lately_said: &str) -> Option<String> {
@@ -765,13 +765,13 @@ mod tests {
     }
 
     #[test]
-    fn its_own_words_heard_over_it_are_not_the_wearer_s() {
+    fn its_own_words_heard_over_it_are_not_the_buddy_s() {
         let said = "Once there was a lighthouse. A keeper of the light in those days was a woman named Mera. She lived alone.";
         assert_eq!(not_its_own("A keeper of the light in those days was a woman named Mera. Wait, what is the capital of France?", said).as_deref(), Some("Wait, what is the capital of France?"));
         assert_eq!(not_its_own("woman named Mera.", said), None);
         assert_eq!(not_its_own("What is the capital of France?", said).as_deref(), Some("What is the capital of France?"));
         assert_eq!(not_its_own("Stop.", said).as_deref(), Some("Stop."));
-        // As Whisper wrote its own voice, heard as the wearer's (2026-11-15).
+        // As Whisper wrote its own voice, heard as the buddy's (2026-11-15).
         let said = "Once, on a rock that the maps argued about, there stood a light. Iwan was not a large man, and his hair had gone the colour of the sea.";
         assert_eq!(not_its_own("Once on a rock that's- Iwan was not a large man, and his hair had gone the color of-", said), None);
         assert_eq!(not_its_own("and what does Iwan do at night?", said).as_deref(), Some("and what does Iwan do at night?"));
@@ -779,7 +779,7 @@ mod tests {
 
     #[test]
     fn only_its_own_words_in_their_order_are_taken_off() {
-        // Words it said, but not one after another: the wearer's question, whole.
+        // Words it said, but not one after another: the buddy's question, whole.
         let said = "That is the only lighthouse on the coast, and one of the oldest. What a place it is.";
         assert_eq!(not_its_own("Is that the only one?", said).as_deref(), Some("Is that the only one?"));
         assert_eq!(not_its_own("What is the capital of France?", "Is it the right time? What a day.").as_deref(), Some("What is the capital of France?"));
@@ -825,7 +825,7 @@ mod tests {
         );
         let english = VoiceSettings { languages: vec!["en".into()], ..Default::default() };
         assert!(prompt("Pixel", &english, &[]).starts_with("Pixel, open the browser. "));
-        // The wearer's names between its name and the way they speak, the best fit last.
+        // The buddy's names between its name and the way they speak, the best fit last.
         let names = vec!["Spatiand".to_string(), "hemera".to_string()];
         assert!(prompt("Pixel", &english, &names).contains("what do you think? hemera, Spatiand. Okay, let me"));
     }
@@ -848,10 +848,10 @@ mod tests {
     /// later, 20 dB down): for 1.5 s it has a line waiting and nothing heard -- the larger model
     /// handed it over, the sentence being made -- then its sentence plays, handed to the room as
     /// the voice hands it, 50 ms at a time a fifth of a second ahead; keys clicking all the while,
-    /// as the owner typed his questions on the Mac (2026-11-19), and perhaps the wearer speaking
-    /// over it from `wearer_at`. When each interruption was told, in seconds, and how many times
+    /// as the owner typed his questions on the Mac (2026-11-19), and perhaps the buddy speaking
+    /// over it from `buddy_at`. When each interruption was told, in seconds, and how many times
     /// the voice was stopped.
-    fn the_ears_hear(seconds: f64, typing: f32, wearer_at: Option<f64>) -> (Vec<f64>, u64) {
+    fn the_ears_hear(seconds: f64, typing: f32, buddy_at: Option<f64>) -> (Vec<f64>, u64) {
         use spatiand_voice::speech::SPEECH_RATE;
         use std::io::Write;
         let voice = Voice::silent();
@@ -865,7 +865,7 @@ mod tests {
         };
         let keys = SimulatedRoom::typing(seconds as f32 + 1.0, typing, 3);
         let own = SimulatedRoom::voice(seconds as f32, 210.0, 1, SPEECH_RATE);
-        let wearer = SimulatedRoom::voice(2.5, 120.0, 5, RATE);
+        let buddy = SimulatedRoom::voice(2.5, 120.0, 5, RATE);
         let slice = SPEECH_RATE as usize / 20;
         let piece = RATE as usize / 50;
         let started = Instant::now();
@@ -892,8 +892,8 @@ mod tests {
             for i in k * piece..(k + 1) * piece {
                 seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                 let mut s = keys[i] + ((seed >> 8) as f32 / (1 << 24) as f32 - 0.5) * 0.002;
-                if let Some(from) = wearer_at.map(|w| (w * RATE as f64) as usize) {
-                    s += i.checked_sub(from).and_then(|j| wearer.get(j)).map_or(0.0, |w| w * 0.9);
+                if let Some(from) = buddy_at.map(|w| (w * RATE as f64) as usize) {
+                    s += i.checked_sub(from).and_then(|j| buddy.get(j)).map_or(0.0, |w| w * 0.9);
                 }
                 bytes.extend_from_slice(&((s * 32768.0).clamp(-32768.0, 32767.0) as i16).to_le_bytes());
             }
@@ -927,11 +927,11 @@ mod tests {
     }
 
     #[test]
-    fn the_wearer_speaking_over_its_voice_stops_it() {
+    fn the_buddy_speaking_over_its_voice_stops_it() {
         let (told, cuts) = the_ears_hear(7.5, 0.01, Some(6.0));
-        eprintln!("told at {told:?} s, the wearer began at 6.0 s");
+        eprintln!("told at {told:?} s, the buddy began at 6.0 s");
         assert_eq!(cuts, 1, "told at {told:?} s");
-        assert!(told.len() == 1 && told[0] > 6.0 && told[0] < 6.9, "the wearer began at 6.0 s; told at {told:?} s");
+        assert!(told.len() == 1 && told[0] > 6.0 && told[0] < 6.9, "the buddy began at 6.0 s; told at {told:?} s");
     }
 
     #[test]

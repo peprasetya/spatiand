@@ -1,4 +1,4 @@
-//! A picture's text translated between the wearer's two languages (the owner, 2026-11-19: "the
+//! A picture's text translated between the buddy's two languages (the owner, 2026-11-19: "the
 //! selection in primary, translate to secondary. other, translate to primary... anything translate
 //! to english... if english translate to indonesia").
 //!

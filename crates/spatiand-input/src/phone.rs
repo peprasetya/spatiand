@@ -1,6 +1,6 @@
 //! A phone's touch screen as the Deck's left pad and clicks.
 //!
-//! On the Beam Pro the phone is the controller: the big touch area under the wearer's thumb is
+//! On the Beam Pro the phone is the controller: the big touch area under the buddy's thumb is
 //! the left trackpad, and the phone's orientation aims the pointer as the right one would (see
 //! `spatiand_render::ray::pad_for_direction`). What a Deck says with pad clicks and triggers, a
 //! touch screen says with gestures, and this turns one into the other so that everything above

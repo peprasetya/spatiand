@@ -108,7 +108,7 @@
         And one the room answers itself, on every system:
 
         - `{"do": "open_link", "url": u, "profile": id}`: open that address --
-          of the web, or `file:` for a file of the wearer's, a page kept as a
+          of the web, or `file:` for a file of the buddy's, a page kept as a
           file -- in SpatiMesh, started if it is not running, else handed to
           the one that is. `profile`, where given, is one of SpatiMesh's
           profiles as its folder in the shared data is named
@@ -119,7 +119,7 @@
           `{"ok": true}` once it is on its way.
         - `{"do": "open_embedded", "token": t, "url": u, "profile": id}` (since
           13): open that address -- of the web, or `file:` for a file of the
-          wearer's -- in SpatiMesh as the inside of a place in the asker's own
+          buddy's -- in SpatiMesh as the inside of a place in the asker's own
           window, the place whose `token` this is (spatiand_xr_embed_v1): no
           tabs, no address bar, no frame. `profile` as for `open_link`.
           `{"ok": true}` once it is on its way; the place says `attached`
@@ -135,7 +135,7 @@
           answers `{"error": ...}`, and the asker may start it itself.
         - `{"do": "notify", "app": name, "summary": s, "body": b}` (since
           13): a notice on the room's card, from `name`, as the system's own
-          notifications are shown -- for what an application wants the wearer
+          notifications are shown -- for what an application wants the buddy
           to hear of while it has no window to say it in (a file saved to a
           remote by the chooser's sender, say). `{"ok": true}`.
 
@@ -154,7 +154,7 @@
     </enum>
 
     <event name="display_mode" since="6">
-      <description summary="whether the wearer is being shown one picture or two">
+      <description summary="whether the buddy is being shown one picture or two">
         Sent once when the global is bound, and again whenever it changes --
         the glasses unplugged from a Mac, which then shows its windows on its
         own screen; a headset that has only just gone into its two-eye mode.
@@ -171,14 +171,14 @@
     </event>
 
     <event name="hands" since="7">
-      <description summary="the wearer's hands did something">
+      <description summary="the buddy's hands did something">
         A pad touched or moved, a mouse moved, a button, a scroll, a key:
         whatever wakes the room's own idle clock (set_idle_fade), and
         **never the head**. Sent at most a few times a second, whatever the
         surface under the pointer.
 
         A pointer's motion over a surface is not this: the pointer is cast
-        from the head, so it sweeps across surfaces whenever the wearer looks
+        from the head, so it sweeps across surfaces whenever the buddy looks
         about. A client fading controls of its own -- drawn into its own
         picture, where set_idle_fade cannot reach -- wakes them on this and on
         a press, and not on motion.
@@ -252,7 +252,7 @@
     <enum name="layer">
       <entry name="window" value="0">
         <description summary="an ordinary panel in the room">
-          The default. Moved and resized by the wearer, stays where it is put.
+          The default. Moved and resized by the buddy, stays where it is put.
           The OpenXR quad layer is this.
         </description>
       </entry>
@@ -275,10 +275,10 @@
       <entry name="equirect_180" value="3">
         <description summary="the client is the sky, front hemisphere">
           Equirectangular, covering 180 degrees of longitude in front of the
-          wearer. Behind them there is no image and the compositor says so
+          buddy. Behind them there is no image and the compositor says so
           rather than smearing the edge.
 
-          "In front of the wearer" is where they were facing when the layer was
+          "In front of the buddy" is where they were facing when the layer was
           claimed, and the image then stays put. This matters far more here than
           for equirect_360, where turning the wrong way merely shows a different
           part of the picture rather than the absence of one.
@@ -293,10 +293,10 @@
       <description summary="turn an immersive image about the vertical axis">
         Microradians, positive to the left. Only meaningful for the equirect
         layers, where it brings the interesting part of a panorama round to face
-        the wearer's forward. Ignored otherwise.
+        the buddy's forward. Ignored otherwise.
 
         This is a statement about the IMAGE, not about where the image goes. An
-        immersive layer already arrives centred on the wearer -- the compositor
+        immersive layer already arrives centred on the buddy -- the compositor
         notes which way they are facing when the layer is claimed, exactly as it
         does when placing a new window, and the image stays there afterwards
         however they turn. So a client wanting its content in front of the
@@ -322,9 +322,9 @@
 
     <event name="layer_lost">
       <description summary="an exclusive layer has been taken away">
-        Sent when the wearer or another client takes back something only one
+        Sent when the buddy or another client takes back something only one
         surface can have -- the sky. The surface is a window again from the
-        next frame. A client that crashes cannot leave the wearer inside a
+        next frame. A client that crashes cannot leave the buddy inside a
         frozen image, because the same thing happens when its surface dies.
       </description>
       <arg name="layer" type="uint" enum="layer"/>
@@ -333,20 +333,20 @@
     <request name="set_idle_fade" since="2">
       <description summary="let the compositor fade this surface out when unattended">
         For a surface that should get out of the way -- a transport bar over a
-        film, a toolbar over a model -- and come back when the wearer wants it.
+        film, a toolbar over a model -- and come back when the buddy wants it.
 
         The compositor owns the timer, the threshold and the animation, and
         that is the point of putting it here rather than leaving it to the
         client. A client cannot do this correctly even in principle: pointer
         motion is delivered only to the surface under the ray, so a surface
-        that has faded out cannot see the wearer reaching for it, and has no
+        that has faded out cannot see the buddy reaching for it, and has no
         way to know it should come back. The compositor sees every pointer
         sample and every head movement, whatever they are pointed at.
 
         While faded the surface is STILL THE INPUT TARGET, at every alpha
         including zero. Pressing where an invisible transport bar is will hit
         it -- but the same motion has already brought it back, so in practice
-        the wearer sees it before they press it.
+        the buddy sees it before they press it.
 
         The surface keeps rendering; nothing about its buffers, frame callbacks
         or size changes, and a client need not know whether it is currently
@@ -359,7 +359,7 @@
 
     <request name="set_idle_after" since="3">
       <description summary="how long unattended is long enough">
-        Milliseconds of the wearer doing nothing before this surface starts to
+        Milliseconds of the buddy doing nothing before this surface starts to
         fade. Zero means the compositor's own idea, which is also what a surface
         that never calls this gets.
 
@@ -370,7 +370,7 @@
         being something the compositor decides for everybody.
 
         Only the threshold is yours. The animation, and what counts as the
-        wearer doing something, stay the compositor's — those are properties of
+        buddy doing something, stay the compositor's — those are properties of
         the room and of the input hardware, and a client cannot see either.
 
         The compositor may clamp this. Below about a second the ramps are longer
@@ -398,7 +398,7 @@
 
         Deliberately an anchor rather than a way to move yourself. A client that
         can set its own position will set its own position, and then placement
-        stops being one thing the compositor decides -- the wearer moves a
+        stops being one thing the compositor decides -- the buddy moves a
         window and the application puts it back. An anchor states the intent and
         leaves the geometry here.
 
@@ -424,7 +424,7 @@
         window is the depth. For a surface that is the room -- a projection
         layer, where one pixel is a table two metres off and the next is a
         mountain -- a reticle drawn at the room's depth is at the wrong depth
-        almost everywhere, and seen double against whatever the wearer is
+        almost everywhere, and seen double against whatever the buddy is
         actually aiming at. The client drew the room and knows the depth of
         every pixel of it, so the client draws the cursor.
 
@@ -549,7 +549,7 @@
 
     <request name="set_media_keys" since="12">
       <description summary="this surface is playing something">
-        A surface that is playing something the wearer would pause, or go
+        A surface that is playing something the buddy would pause, or go
         forward or back in -- a film, music -- says so while it is, and is sent
         a keyboard's media keys with `media_key`, wherever the keyboard is
         typing: they are not the focused window's keys, and are never sent as
@@ -566,7 +566,7 @@
     </request>
 
     <event name="pinch" since="6">
-      <description summary="the wearer pinched over this surface">
+      <description summary="the buddy pinched over this surface">
         How much the fingers spread since the last `pinch`: a factor, in
         millionths, above a million for spreading (zoom in) and below for
         drawing together. Sent only to a surface that asked with
@@ -591,7 +591,7 @@
 
         This is the client's own account of itself, and may hold more than is
         on show: a whole page, a terminal's scroll-back. It is not what the
-        wearer sees. The assistant's account of what the wearer sees is the
+        buddy sees. The assistant's account of what the buddy sees is the
         room's own picture of the window as it is shown (spatiand_assist_v1,
         "seen": cropped to the part in view, at whatever zoom it is drawn);
         this text goes with it only when a request reaches past what is on
@@ -629,7 +629,7 @@
         This surface's toplevel is the inside of the place whose token this is
         (spatiand_xr_embed_v1.token), not a window of the room's: it has no
         place, title bar or buttons of its own, is not among the windows the
-        wearer switches between, and is sized by the place
+        buddy switches between, and is sized by the place
         (xdg_toplevel.configure with its rectangle's size, which the client
         should take as it comes and draw no frame or shadow round). It is shown
         in the other window, pointed at and typed into there, and goes where
@@ -709,7 +709,7 @@
         the tab on show in it, and for nothing else: no other tab, window or
         profile, and nothing of the browser itself. It is how the room's
         assistant reads a page's structure and its console, fills in a form,
-        runs a script or goes to another address when the wearer asks it to
+        runs a script or goes to another address when the buddy asks it to
         (spatiand_assist_v1, "page"); the picture of the window, the pointer and
         the keyboard on it are the room's own and do not come this way.
 
@@ -727,7 +727,7 @@
 
         THE WINDOW KEEPS THE LIMITS, not the asker, and `access` says which:
 
-        WIDE (1) is for an assistant whose every model is the wearer's own --
+        WIDE (1) is for an assistant whose every model is the buddy's own --
         served by their own server, nothing of what it reads leaving their
         machines (the owner, 2026-12-18: such an assistant may have the
         cookies, the storage, the browser's own control and private windows;
@@ -746,7 +746,7 @@
         address.
 
         NARROW (0) is for an assistant any of whose models is someone else's
-        (a provider's, in a cloud): the room gives it unless the wearer has
+        (a provider's, in a cloud): the room gives it unless the buddy has
         said otherwise for that provider. The window then answers a short list
         of methods and refuses every other with an error:
 
@@ -780,14 +780,14 @@
         "Spatiand.refused", "params": {"reason": "..."}}`, the reason in words
         fit to show, and closes -- where it has no page of the web or a file
         to speak for (the browser's own pages, an extension's, a profile's
-        lock), narrow for a private window, and where the wearer has told it
+        lock), narrow for a private window, and where the buddy has told it
         to stop. It ends one it had begun the same way (`Spatiand.detached`)
         when its page becomes one of those, when another tab is shown in the
         window, or when the tab closes. A client with no page closes the
         descriptor at once.
 
         While it speaks for its page the window shows that it does, in a way
-        the wearer can end (a browser's "is being debugged" bar, with its
+        the buddy can end (a browser's "is being debugged" bar, with its
         Cancel); the room closes its end when its assistant has not asked for
         a while, and the sign goes.
 
@@ -800,7 +800,7 @@
 
     <enum name="page_access" since="15">
       <entry name="narrow" value="0" summary="a short list of methods, secrets withheld, no private windows"/>
-      <entry name="wide" value="1" summary="the whole protocol: for an assistant whose models are the wearer's own"/>
+      <entry name="wide" value="1" summary="the whole protocol: for an assistant whose models are the buddy's own"/>
     </enum>
   </interface>
 
@@ -900,7 +900,7 @@
         The program asked to come into this place (`ask_system`'s
         `open_embedded`) cannot be any place's inside -- a SpatiMesh bound to
         spatiand_xr_v1 before 13 -- and has opened the page in a window of its
-        own instead, which stays the wearer's. Sent as that window arrives. The
+        own instead, which stays the buddy's. Sent as that window arrives. The
         place is empty and keeps its token; `reason` says what happened in
         words fit to show.
       </description>
@@ -911,7 +911,7 @@
   <interface name="spatiand_assist_v1" version="1">
     <description summary="the room's assistant: what is in the room, and doing things in it">
       The assistant is one of Spatiand's own programs, and through this it sees
-      the room as the wearer does and acts in it as the wearer would: which
+      the room as the buddy does and acts in it as the buddy would: which
       applications and windows there are, what a window shows (its own account
       of itself, or a picture of it), and the pointer and keyboard on a window,
       the room's settings, and its own figure in the room.
@@ -947,7 +947,7 @@
       <description summary="a question or an action">
         One JSON object; the answer is written into `answer` and it is closed.
 
-        `{"do": "seen"}` is what the wearer sees, made by the room the same
+        `{"do": "seen"}` is what the buddy sees, made by the room the same
         way for every window, on every platform: the window they are looking
         at (the one in the middle of the view; else the focused one in view;
         else the one filling most of it; never the assistant's own), its
@@ -959,7 +959,7 @@
         (`view_png`); `"picture": false` leaves the pictures out. A room with
         no head to look from (a flat room) answers with every window whole.
         `{"do": "target"}`, the window a request with none named acts on, is
-        likewise the one looked at when the room knows where the wearer looks.
+        likewise the one looked at when the room knows where the buddy looks.
 
         `{"do": "avatar", ...}` is the assistant's figure, laid over what was
         said of it before (a key left out stays as it was): `path` its file (a
@@ -988,7 +988,7 @@
         Where the figure stands is the room's: beside the assistant's own
         window while that is on show in the view and the place beside it is in
         sight, else in a corner of the view, drawn smaller there rather than
-        further in. The wearer may press and drag it elsewhere -- remembered
+        further in. The buddy may press and drag it elsewhere -- remembered
         for each `character` -- and a double press puts it back.
 
         `{"do": "page", "window": w, "method": "Domain.name", "params":
@@ -998,7 +998,7 @@
         {...}}` as the page answered it, or `{"error": "..."}`. The room
         opens the way to the window's page with the first such question and
         keeps it while they come, wide while every model in the AI settings is
-        the wearer's own and narrow otherwise (`"session": id` goes with a
+        the buddy's own and narrow otherwise (`"session": id` goes with a
         question for another target attached wide); narrow, it refuses the
         methods the page would refuse without asking it; and always the
         windows the assistant never works (SpatiKey's, a profile's lock, its
@@ -1037,7 +1037,7 @@
     <event name="happened">
       <description summary="something the assistant may want to know">
         JSON: `{"focus": window}` when the focus moves, `{"wake": true}` when the
-        wearer asks for the assistant by a control (the mic key held, say).
+        buddy asks for the assistant by a control (the mic key held, say).
       </description>
       <arg name="json" type="string" summary="what happened, as JSON"/>
     </event>

@@ -3,12 +3,12 @@
 //! put in general for model selection, as it may impact other app too").
 //!
 //! The shell keeps no settings. The compositor hands the card what they are ([`AiView`]) and what
-//! hemera offers ([`Offered`]); the card says what the wearer changed ([`AiAction`]), and is handed
+//! hemera offers ([`Offered`]); the card says what the buddy changed ([`AiAction`]), and is handed
 //! the settings again once they are kept -- in the file every paired machine shares
 //! (`crates/spatiand/src/ai.rs`).
 //!
 //! A list with a page under some of its rows: a model or a language is chosen from a list of its
-//! own, the wearer's words are a list to forget from and add to, the words dictation learnt by
+//! own, the buddy's words are a list to forget from and add to, the words dictation learnt by
 //! itself a list to forget from (a wrong lesson undone), and hemera's address and a new word are
 //! typed, as a computer's address is on the remote computers page.
 
@@ -66,7 +66,7 @@ pub struct Offered {
     /// What each of its text models that think may be set to, besides Default; a model of
     /// `models` not here does not think.
     pub efforts: Vec<Efforts>,
-    /// Why it could not be asked, for the wearer: a whole sentence.
+    /// Why it could not be asked, for the buddy: a whole sentence.
     pub trouble: Option<String>,
 }
 
@@ -179,7 +179,7 @@ impl Language {
     }
 }
 
-/// What the wearer changed: for the compositor to keep.
+/// What the buddy changed: for the compositor to keep.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AiAction {
     Hemera(String),
@@ -267,7 +267,7 @@ pub enum Page {
     Effort(Model),
     /// Choosing a language of text in pictures.
     Language(Language),
-    /// The wearer's own words: each one, to forget, and adding another.
+    /// The buddy's own words: each one, to forget, and adding another.
     Words,
     /// The names dictation learnt by itself, and their mishearings: each one, to forget.
     Learnt,

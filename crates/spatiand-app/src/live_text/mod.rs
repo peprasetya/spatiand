@@ -8,7 +8,7 @@
 //! orientation, quarter turns, crop, zoom and pan), hands this its input, and draws it over the
 //! picture ([`LiveText::draw`]) and over its own controls ([`LiveText::draw_over`]).
 //!
-//! What the wearer does:
+//! What the buddy does:
 //!
 //! - **press and drag on the text** chooses from grapheme to grapheme in reading order, across
 //!   lines and blocks; a **double press** chooses a word, a **triple** a line. A drag that starts
@@ -18,7 +18,7 @@
 //! - **the right button, or a press held still** (800 ms: a pad or a hand has no right button)
 //!   opens the menu: Copy, Select all, Translate -- and Read the text, where the picture is read
 //!   only when asked ([`LiveText::can_read`]).
-//! - **Translate** puts what is chosen, or all of it, into the wearer's other language by the AI
+//! - **Translate** puts what is chosen, or all of it, into the buddy's other language by the AI
 //!   settings' rule ([`spatiand_voice::hemera::translate`]), shown in a pane with Copy and Done;
 //!   Escape closes it.
 //!
@@ -111,7 +111,7 @@ struct Pane {
     shown: f32,
 }
 
-/// The text of one picture, as the wearer works it. See the module's notes.
+/// The text of one picture, as the buddy works it. See the module's notes.
 pub struct LiveText {
     read: Option<ReadText>,
     map: Mapping,
@@ -354,7 +354,7 @@ impl LiveText {
         self.selection = (from != to).then_some((from, to));
     }
 
-    /// What the wearer did: see the module's notes for what each does.
+    /// What the buddy did: see the module's notes for what each does.
     pub fn input(&mut self, input: &Input) -> Said {
         if let Input::Pointer { x, y } = input {
             self.pointer = (*x, *y);

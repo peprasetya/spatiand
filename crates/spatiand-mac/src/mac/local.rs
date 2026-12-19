@@ -1,7 +1,7 @@
 //! This Mac's own applications: listed in the launcher, and their windows in the room.
 //!
 //! A Mac application is not a Wayland client and never will be. Its windows are captured by the
-//! app (`ScreenCaptureKit`) and arrive here as `IOSurface`s; what the wearer does to them goes
+//! app (`ScreenCaptureKit`) and arrive here as `IOSurface`s; what the buddy does to them goes
 //! back to the app, which does it to the real window. In between, **each Mac window is an
 //! ordinary window of the compositor** -- made through the same in-process Wayland client a
 //! host's windows are (`crate::remote::client`), with the same placeholder for a picture. So a
@@ -103,7 +103,7 @@ struct Entry {
     show: bool,
     /// The app has asked for it to be put away (the screen it is on is in the room itself).
     put_away: bool,
-    /// The app has asked for it back where it was, not brought in front of the wearer.
+    /// The app has asked for it back where it was, not brought in front of the buddy.
     restore: bool,
 }
 
@@ -170,7 +170,7 @@ pub fn open(id: u32, bundle: &str, title: &str, size: (u32, u32), hidden: bool) 
     send(Command::Open { id, bundle: bundle.to_string(), title: title.to_string(), size });
 }
 
-/// Put a window on show away into the list, as the wearer can: the app does when the screen the
+/// Put a window on show away into the list, as the buddy can: the app does when the screen the
 /// window is on is in the room itself, where it already is.
 pub fn put_away(id: u32) {
     if let Some(entries) = WINDOWS.get().and_then(|w| w.entries.lock().ok()) {
@@ -182,7 +182,7 @@ pub fn put_away(id: u32) {
     }
 }
 
-/// Bring a window the app had put away back on show where it was, not in front of the wearer.
+/// Bring a window the app had put away back on show where it was, not in front of the buddy.
 pub fn restore(id: u32) {
     if let Some(entries) = WINDOWS.get().and_then(|w| w.entries.lock().ok()) {
         let mut entries = entries;
@@ -193,7 +193,7 @@ pub fn restore(id: u32) {
     }
 }
 
-/// Bring a window that is listed out onto show, in front of the wearer.
+/// Bring a window that is listed out onto show, in front of the buddy.
 pub fn show(id: u32) {
     if let Some(entry) = WINDOWS.get().and_then(|w| w.entries.lock().ok()?.get_mut(&id).map(|e| e.show = true)) {
         let _ = entry;
@@ -396,7 +396,7 @@ fn tell(resized: Vec<(u32, i32, i32)>, closing: Vec<u32>, input: Vec<Told>) {
 pub struct Wanted {
     /// Put it away: it has just arrived, and only to be listed.
     pub hide: bool,
-    /// Bring it out, in front of the wearer.
+    /// Bring it out, in front of the buddy.
     pub show: bool,
     /// Put it away (`put_away`).
     pub put_away: bool,

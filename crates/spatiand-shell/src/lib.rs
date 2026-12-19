@@ -43,7 +43,7 @@ pub use launcher::{AppEntry, BubblePlacement, HostTab, Launch, Launcher, Level, 
 pub use switcher::{Switcher, WindowEntry};
 pub use window_menu::{WindowAction, WindowMenu, WindowRow, WindowState};
 
-/// What the wearer meant, independent of which button they pressed.
+/// What the buddy meant, independent of which button they pressed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Intent {
     Navigate(Direction),
@@ -72,7 +72,7 @@ pub enum Intent {
     Hide,
 }
 
-/// Which surface owns the wearer's attention.
+/// Which surface owns the buddy's attention.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     /// Windows and the environment. The pointer is live.
@@ -104,7 +104,7 @@ pub enum Mode {
     /// Sound devices: where sound comes out and which microphone listens. From the HUD.
     Audio,
     /// An application's own menu, as a list: opened from a window's title bar, for a window
-    /// whose menus are somewhere the wearer cannot see.
+    /// whose menus are somewhere the buddy cannot see.
     AppMenu,
     /// A window's own menu -- pin, hide, a picture, a recording, the device's screen -- opened
     /// from the `⋯` on its bar and drawn under it. See [`window_menu`].
@@ -154,7 +154,7 @@ pub enum ShellEvent {
     /// Start one of Spatiand's own applications, which Spatiand carries and runs here.
     LaunchOwn(AppEntry),
     LaunchRemote { host: String, app: String },
-    /// Pair with the computer at this address, proving the code the wearer typed.
+    /// Pair with the computer at this address, proving the code the buddy typed.
     PairHost { address: String, code: String },
     /// Stop the pairing in progress.
     CancelPairing,
@@ -165,7 +165,7 @@ pub enum ShellEvent {
     /// A row of a window's own menu chosen, or the mark on its bar pressed: do this to that
     /// window (the compositor's id for it).
     Window { id: usize, action: WindowAction },
-    /// An AI setting the wearer changed, for the compositor to keep; it hands the card the
+    /// An AI setting the buddy changed, for the compositor to keep; it hands the card the
     /// settings again once it has ([`Shell::set_ai`]).
     Ai(AiAction),
 }
@@ -399,7 +399,7 @@ impl Shell {
     }
 
     /// Whether the on-screen keyboard should type into the shell rather than into a window: a
-    /// computer's address or code, hemera's address, a word of the wearer's own.
+    /// computer's address or code, hemera's address, a word of the buddy's own.
     pub fn wants_text(&self) -> bool {
         (self.mode == Mode::Hosts && self.hosts.wants_text()) || (self.mode == Mode::Ai && self.ai.typing())
     }
@@ -801,7 +801,7 @@ impl Shell {
                     // **A computer asked for, not an application of it, stays where it is**: its
                     // bubble ("Use this computer") connects to it, and what it offers takes the
                     // bubble's place in the same tab when it has said. The launcher used to
-                    // close on it as on an application, and the wearer had to open it again and
+                    // close on it as on an application, and the buddy had to open it again and
                     // find the computer again to see whether anything had come of it (the owner,
                     // 2026-11-17: "app list not expanded, have to recall the app menu").
                     let stays = matches!(&launch, Launch::Remote { app, .. } if app.is_empty());

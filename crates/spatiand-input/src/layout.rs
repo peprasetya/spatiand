@@ -12,7 +12,7 @@
 
 /// A named control on the Deck's body.
 ///
-/// Named for what the wearer calls it, not for what the kernel calls it: the shell should read
+/// Named for what the buddy calls it, not for what the kernel calls it: the shell should read
 /// `Control::Steam`, not `BTN_MODE`. Anything that needs the evdev name can look it up here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Control {

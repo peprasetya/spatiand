@@ -97,7 +97,7 @@ pub fn animated(path: &Path, shared: &Path) -> Option<Result<Loaded, String>> {
 /// opened after is played on it. The owner, 2026-12-17: "when the model selected, keep the model
 /// as long as the spatiloupe open... no need to save in file for the preferences... just remember
 /// while open". A model's own animation still opens on its own mesh, and the choice is the
-/// wearer's to make there; choosing Neutral is remembered as well.
+/// buddy's to make there; choosing Neutral is remembered as well.
 static CHOSEN: std::sync::Mutex<Option<Wear>> = std::sync::Mutex::new(None);
 
 /// Remember `wear` as the figure for the motions opened next, unless it is a model's own.

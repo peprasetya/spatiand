@@ -82,7 +82,7 @@ fn map(fd: &OwnedFd, size: usize) -> Result<Mapping, String> {
     })
 }
 
-/// Where the wearer's pointer is on the picture, as the compositor last said.
+/// Where the buddy's pointer is on the picture, as the compositor last said.
 ///
 /// The compositor sends pointer motion to the surface under the ray in the surface's own pixels,
 /// and for a room that is the left eye's half of the picture -- the half an application's own
@@ -197,7 +197,7 @@ impl Link {
             .bind(&qh, 1..=XR_VERSION, ())
             .map_err(|_| "this compositor does not speak spatiand_xr_v1".to_string())?;
 
-        // A seat, if there is one: it is how the wearer's pointer reaches the application.
+        // A seat, if there is one: it is how the buddy's pointer reaches the application.
         let seat: Option<wl_seat::WlSeat> = globals.bind(&qh, 1..=5, ()).ok();
 
         let surface = compositor.create_surface(&qh, ());
@@ -266,7 +266,7 @@ impl Link {
         self.shared.poses.lock().unwrap().is_some()
     }
 
-    /// The wearer closed the window, or the compositor went away.
+    /// The buddy closed the window, or the compositor went away.
     pub fn is_closed(&self) -> bool {
         self.shared.closed.load(Ordering::Acquire)
     }
@@ -293,7 +293,7 @@ impl Link {
         }
     }
 
-    /// Where the wearer's pointer is on the picture.
+    /// Where the buddy's pointer is on the picture.
     pub fn pointer(&self) -> PointerSample {
         *self.shared.pointer.lock().unwrap()
     }
@@ -458,14 +458,14 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
         let mut p = state.shared.pointer.lock().unwrap();
         match event {
             wl_pointer::Event::Enter { surface_x, surface_y, .. } => {
-                log::info!("the wearer's pointer is on the picture at ({surface_x:.0}, {surface_y:.0})");
+                log::info!("the buddy's pointer is on the picture at ({surface_x:.0}, {surface_y:.0})");
                 p.inside = true;
                 p.x = surface_x;
                 p.y = surface_y;
                 p.active_ns = now;
             }
             wl_pointer::Event::Leave { .. } => {
-                log::info!("the wearer's pointer left the picture");
+                log::info!("the buddy's pointer left the picture");
                 p.inside = false;
                 p.buttons = [false; 2];
             }

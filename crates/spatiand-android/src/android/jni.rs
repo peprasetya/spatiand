@@ -542,7 +542,7 @@ pub extern "system" fn Java_id_prasetya_spatiand_Native_appsType(env: *mut JNIEn
     }
 }
 
-/// `Native.appsSay(text)`: the app's word about the phone's apps, for the wearer: "Android
+/// `Native.appsSay(text)`: the app's word about the phone's apps, for the buddy: "Android
 /// apps", a line break, then what is the matter.
 #[no_mangle]
 pub extern "system" fn Java_id_prasetya_spatiand_Native_appsSay(env: *mut JNIEnv, _class: jclass, text: jstring) {

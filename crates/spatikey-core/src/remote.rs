@@ -65,7 +65,7 @@ const REVEAL_WAIT: Duration = Duration::from_secs(20);
 /// a little longer than the owner's alert is up (`platform`'s three minutes), so that the owner's
 /// answer always comes within it.
 pub const AGREE_WAIT: Duration = Duration::from_secs(190);
-/// After its wearer's yes, how long a device waits for the Mac's: its owner may still be reading.
+/// After its buddy's yes, how long a device waits for the Mac's: its owner may still be reading.
 const AGREED_WAIT: Duration = Duration::from_secs(200);
 /// Broadcasts on Wi-Fi go out unacknowledged at the slowest rate and are lost now and then, so
 /// each is said more than once, this far apart.
@@ -983,7 +983,7 @@ pub struct Asker {
     link: Mutex<Option<Arc<Link>>>,
     /// One finding-and-connecting at a time, so that two requests at once share one connection.
     connecting: tokio::sync::Mutex<()>,
-    /// Pairings whose digits are shown, waiting for this device's wearer, by the Mac's fingerprint.
+    /// Pairings whose digits are shown, waiting for this device's buddy, by the Mac's fingerprint.
     pending: Mutex<HashMap<Fingerprint, Waiting>>,
     runtime: OnceLock<Result<tokio::runtime::Runtime, String>>,
     /// The hosts this device has paired with: those that are Macs need no second pairing.
@@ -1176,7 +1176,7 @@ impl Asker {
         Ok(PairAnswer { code, paired: false })
     }
 
-    /// The wearer's word on the digits [`Asker::pair`] showed, said to the Mac. `ok`: once the
+    /// The buddy's word on the digits [`Asker::pair`] showed, said to the Mac. `ok`: once the
     /// Mac answers that its owner said yes too, the Mac is kept in `approvers.json`; any other
     /// answer is the refusal. Not `ok`: the Mac is told, which lets nothing in whatever its owner
     /// answers, and nothing is kept.
@@ -1455,7 +1455,7 @@ impl Drop for Asker {
     }
 }
 
-/// A pairing whose digits are shown, waiting for this device's wearer: the connection it runs on
+/// A pairing whose digits are shown, waiting for this device's buddy: the connection it runs on
 /// (its own, not the one requests are kept on), the Mac's name, the digits.
 struct Waiting {
     link: Link,

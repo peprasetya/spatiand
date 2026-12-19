@@ -1,4 +1,4 @@
-//! What the wearer's hand does in the window beyond a click: pressing and dragging things onto
+//! What the buddy's hand does in the window beyond a click: pressing and dragging things onto
 //! a folder, a place along the side, a tab or a step of the path (moved, or copied where they
 //! go to another disk or remote, or with Alt or Control held); in the list, onto a folder's
 //! line or into what an opened folder holds, a closed folder springing open under a drag held

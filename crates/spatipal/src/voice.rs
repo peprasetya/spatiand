@@ -6,7 +6,7 @@
 //! this one is heard; the other plays at the pace sound is heard, because the room drops what is
 //! handed it more than a third of a second ahead -- and hemera makes speech two and a half times
 //! faster than it is spoken. The second also keeps the time the last sound will have been heard
-//! by, for the ears: what is heard while it speaks is its own voice, not the wearer's.
+//! by, for the ears: what is heard while it speaks is its own voice, not the buddy's.
 //!
 //! **One voice.** A voice described in words is made into a recorded voice once and every
 //! sentence is said in that (`spatiand_voice::speech::made_voice`): given the description with
@@ -14,7 +14,7 @@
 //! voice from sentence to sentence (the owner, 2026-11-15). Each sentence's voice is in the log.
 //!
 //! **What it says is kept** ([`Played`]), sample by sample with when it is heard, so that the
-//! ears can take it back out of the microphone and hear the wearer over it (`crate::ears`) --
+//! ears can take it back out of the microphone and hear the buddy over it (`crate::ears`) --
 //! what the room really played: not the soft tone while the larger model thinks, nor what a cut
 //! dropped. [`Voice::interrupt`] stops it mid-word: what is waiting, what is being made, and what
 //! the room has not yet played.
@@ -68,7 +68,7 @@ const MAKE_AGAIN: Duration = Duration::from_secs(60);
 const WAIT_FOR_MODEL: Duration = Duration::from_millis(600);
 /// At least this much is made before it is played, seconds.
 const LEAST_AHEAD: f32 = 0.25;
-/// And at most this much, whatever it looks like: the wearer is waiting.
+/// And at most this much, whatever it looks like: the buddy is waiting.
 const MOST_AHEAD: f32 = 4.0;
 /// How long a slice is handed to the room at a time, in samples: it drops what is more than a
 /// third of a second ahead, and speech comes in pieces of up to two thirds.
@@ -94,7 +94,7 @@ struct Shared {
     waiting: AtomicU64,
     voice: Mutex<Spoken>,
     hemera: Mutex<Hemera>,
-    /// When the wearer stopped speaking, until the first sound of the answer: for the log.
+    /// When the buddy stopped speaking, until the first sound of the answer: for the log.
     mark: Mutex<Option<Instant>>,
     /// A model is writing, on the GPU the voice needs.
     generating: AtomicBool,
@@ -234,7 +234,7 @@ impl Voice {
         let _ = self.sounds.send(Sound::Cut(cut));
     }
 
-    /// **Stop now**, mid-word: the wearer has begun speaking over it. The sentence being made is
+    /// **Stop now**, mid-word: the buddy has begun speaking over it. The sentence being made is
     /// stopped, nothing waiting is said, and what the room has not played yet is dropped -- a
     /// few hundredths of a second already on their way are still heard.
     pub fn interrupt(&self) {
@@ -302,7 +302,7 @@ impl Voice {
         (at > 0).then(|| self.shared.epoch + Duration::from_millis(at))
     }
 
-    /// The wearer stopped speaking at `ended`: the first sound after this is logged with how long
+    /// The buddy stopped speaking at `ended`: the first sound after this is logged with how long
     /// it took to come.
     pub fn mark(&self, ended: Instant) {
         *self.shared.mark.lock().unwrap() = Some(ended);
@@ -668,7 +668,7 @@ fn play(heard: Receiver<Sound>, shared: Arc<Shared>) {
                 stream.push(&slice, 1, SPEECH_RATE);
                 shared.played.lock().unwrap().push(heard_by, &slice, SPEECH_RATE);
                 if let Some(ended) = shared.mark.lock().unwrap().take() {
-                    log::info!("voice: first sound {:.2} s after the wearer stopped speaking", ended.elapsed().as_secs_f32());
+                    log::info!("voice: first sound {:.2} s after the buddy stopped speaking", ended.elapsed().as_secs_f32());
                 }
                 heard_by += Duration::from_secs_f64(slice.len() as f64 / SPEECH_RATE as f64);
                 next_tone = heard_by + Duration::from_millis(900);
@@ -692,7 +692,7 @@ fn play(heard: Receiver<Sound>, shared: Arc<Shared>) {
             let tone = thinking_tone();
             stream.push(&tone, 1, SPEECH_RATE);
             // Not kept with what it says: the tone is not its voice, and nothing is spoken over
-            // it. Kept, the wearer could "speak over" a model thinking -- a key's click, under the
+            // it. Kept, the buddy could "speak over" a model thinking -- a key's click, under the
             // tone's echo (a pure tone, which repeats as a voice does), was taken for them -- the
             // delay was matched against two soft notes, and what was learnt of its voice from
             // them expected a roar from its next sentence.
@@ -840,7 +840,7 @@ mod tests {
         // A model writing beside it, at 0.7: the 5 s sentence wants about 2 s made first.
         assert!(!enough(0.5, 4.5, Some(0.7)));
         assert!(enough(2.0, 3.0, Some(0.7)));
-        // But the wearer is not kept waiting for ever.
+        // But the buddy is not kept waiting for ever.
         assert!(enough(4.0, 20.0, Some(0.1)));
     }
 

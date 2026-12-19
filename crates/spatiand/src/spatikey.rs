@@ -42,7 +42,7 @@ struct TypeAsked {
 }
 
 static ASKED: Mutex<Vec<TypeAsked>> = Mutex::new(Vec::new());
-/// The window the wearer was in last that is not SpatiKey's own.
+/// The window the buddy was in last that is not SpatiKey's own.
 static TARGET: Mutex<Option<Target>> = Mutex::new(None);
 static NOTICE: Mutex<Option<Card>> = Mutex::new(None);
 
@@ -111,7 +111,7 @@ fn finger_no_longer_wanted(notice: &Option<Card>, going: bool) {
 
 /// Whether a finger is wanted on the Mac now -- SpatiKey's card up, from the moment it was asked
 /// for, the moment before it shows included -- or was until [`crate::window::HELD_AFTER_FINGER`]
-/// ago. New windows open meanwhile where the wearer looked when it was asked for
+/// ago. New windows open meanwhile where the buddy looked when it was asked for
 /// ([`crate::state::Spatiand::aim_new_windows`]).
 pub fn finger_wanted_recently() -> bool {
     let card = {
@@ -308,7 +308,7 @@ pub fn serve(state: &mut Spatiand, time_ms: u32) {
     let asked = std::mem::take(&mut *ASKED.lock().unwrap());
     for a in asked {
         // Asked too long ago (no frames meanwhile: the display asleep, the session elsewhere):
-        // the wearer has been told it failed, or is about to be, and is no longer looking at
+        // the buddy has been told it failed, or is about to be, and is no longer looking at
         // that window to see a password arrive in it.
         if !in_time(a.at.elapsed()) {
             let _ = a.answer.send(Err("the room did not get to it".into()));

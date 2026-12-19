@@ -269,7 +269,7 @@ eleven positions over 166 ms and Page Down 196 ... 819 in nine over 135 ms; with
 reading above was wrong for this Mac: `NSScrollAnimationEnabled` is absent from every domain
 `defaults` lists, yet NSUserDefaults answers yes (AppKit's own registered default, which `defaults`
 does not show; inferred from the result, not read). The switch stays: it makes the glide the Mac's
-whatever a wearer sets in macOS, as it is on the Deck and the phone. Not tried: the glasses' room
+whatever a buddy sets in macOS, as it is on the Deck and the phone. Not tried: the glasses' room
 with his trackpad or a mouse.
 
 ### 3. Text chosen has another colour on each

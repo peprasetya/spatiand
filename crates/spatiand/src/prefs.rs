@@ -1,4 +1,4 @@
-//! What the wearer has chosen, kept between sessions.
+//! What the buddy has chosen, kept between sessions.
 //!
 //! Stored beside the axis map, in `$XDG_CONFIG_HOME/spatiand/prefs.toml` — the session's one
 //! config directory, which happens to be defined in [`spatiand_track::config`] because the
@@ -12,7 +12,7 @@
 //! at worst a keyboard that clicks when you did not want it to, and you can see the control
 //! that turns it off.
 //!
-//! Written whenever something changes, which is a few bytes on a control the wearer had to
+//! Written whenever something changes, which is a few bytes on a control the buddy had to
 //! deliberately press. There is no flush-on-exit path on purpose: a session that ends by the
 //! headset being unplugged should not be the one that loses the setting.
 
@@ -62,7 +62,7 @@ pub struct Prefs {
 
     /// Which corner of the view a window pinned to it sits in. See [`crate::pip`].
     ///
-    /// Remembered because it is where the wearer's eye has learned to look. Whether a window is
+    /// Remembered because it is where the buddy's eye has learned to look. Whether a window is
     /// pinned is *not*: a pin is temporary, and the next window starts in the room.
     #[serde(default)]
     pub pip_corner: spatiand_render::pip::Corner,
@@ -101,7 +101,7 @@ pub struct Prefs {
     #[serde(default, rename = "remote")]
     pub remotes: Vec<RemoteHost>,
 
-    /// Where the wearer put the assistant's figure, for each pal (by the `character` its
+    /// Where the buddy put the assistant's figure, for each pal (by the `character` its
     /// assistant names it by: `pixel`, `pal:<folder>`): beside the assistant's window, and in a
     /// corner of the view. One not here stands where the room puts it by itself. Kept on this
     /// machine, with the rest of its room. See `crate::avatar::place`.
@@ -122,7 +122,7 @@ pub struct RemoteHost {
     #[serde(default)]
     pub launch: Vec<String>,
     /// Came from the list of the owner's devices rather than being paired here: not connected to
-    /// until the wearer asks, as connecting takes the windows from the device now using them.
+    /// until the buddy asks, as connecting takes the windows from the device now using them.
     #[serde(default)]
     pub on_demand: bool,
 }
@@ -203,7 +203,7 @@ pub fn path() -> PathBuf {
 }
 
 impl Prefs {
-    /// Where the wearer has put a pal's figure, as the figure says it (`Scene::avatar_press`,
+    /// Where the buddy has put a pal's figure, as the figure says it (`Scene::avatar_press`,
     /// `Scene::avatar_let_go`): kept, and saved. Put back where it stands by itself both ways, it
     /// is forgotten.
     pub fn put_figure(&mut self, put: (String, crate::avatar::place::Put)) {
@@ -250,7 +250,7 @@ impl Prefs {
     }
 
     /// Write them back. Best-effort: a preference that could not be saved is worth a line in
-    /// the log, not an error the wearer has to deal with mid-session.
+    /// the log, not an error the buddy has to deal with mid-session.
     pub fn save(&self) {
         if let Err(e) = self.write() {
             log::warn!("could not save preferences to {}: {e}", path().display());
@@ -342,7 +342,7 @@ mod tests {
     fn a_file_from_another_build_still_opens() {
         // Both directions at once: a setting this build has never heard of, and one of ours
         // that is not in the file. Refusing either would mean the first upgrade silently
-        // resets everything the wearer had chosen.
+        // resets everything the buddy had chosen.
         let _lock = crate::prefs::tests::LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -355,7 +355,7 @@ mod tests {
 
     #[test]
     fn an_unreadable_file_is_kept_rather_than_replaced() {
-        // Overwriting what we could not parse is how one bad character costs the wearer every
+        // Overwriting what we could not parse is how one bad character costs the buddy every
         // setting in the file.
         let _lock = crate::prefs::tests::LOCK
             .lock()
@@ -376,7 +376,7 @@ mod tests {
     #[test]
     fn an_unreadable_file_is_set_aside_by_the_first_save_not_lost_to_it() {
         // The session that could not read the file holds the defaults; the first control the
-        // wearer touches saves them. The pairings in the old file must outlive that.
+        // buddy touches saves them. The pairings in the old file must outlive that.
         let _lock = crate::prefs::tests::LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());

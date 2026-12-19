@@ -1,7 +1,7 @@
-//  HostPad.swift — the wearer's controller, for what is played on this Mac from another device.
+//  HostPad.swift — the buddy's controller, for what is played on this Mac from another device.
 //
 //  The session sends the whole state of its pad whenever it changes (`ClientMessage::Pad`), and
-//  at rest when the wearer stops playing. A Linux host writes that into a gamepad of its own
+//  at rest when the buddy stops playing. A Linux host writes that into a gamepad of its own
 //  making (crates/spatiand-host/src/pad.rs); this is the Mac's: the same report into the device
 //  `SPVirtualPad` makes, in the same shape -- eight axes in the Linux pad's order, the D-pad as
 //  four buttons after the eleven -- under the same name, "Spatiand Gamepad".
@@ -68,7 +68,7 @@ final class HostPad {
         if Self.wanted, hosting { start() } else { stop() }
     }
 
-    /// What the session says the wearer is holding: `Pad`, as serde writes it.
+    /// What the session says the buddy is holding: `Pad`, as serde writes it.
     func apply(_ fields: [String: Any]) {
         func pair(_ key: String) -> (Double, Double) {
             let values = (fields[key] as? [Any])?.compactMap { ($0 as? NSNumber)?.doubleValue } ?? []
@@ -93,7 +93,7 @@ final class HostPad {
         if let last, last.0 == bits, last.1 == axes { return }
         last = (bits, axes)
         let atRest = bits == 0 && axes == Self.resting
-        // The first time the wearer does something with it: the line that tells "nothing
+        // The first time the buddy does something with it: the line that tells "nothing
         // arrived" from "the application does nothing with the controller it was given".
         if !played, !atRest {
             played = true

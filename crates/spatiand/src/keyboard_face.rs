@@ -36,7 +36,7 @@ const CAP: [f32; 4] = [0.20, 0.23, 0.30, 1.0];
 /// Modifiers and the named keys, held back so the letters are what the eye lands on.
 const CAP_MODIFIER: [f32; 4] = [0.13, 0.15, 0.21, 1.0];
 /// A latched modifier. The one saturated thing on the face, because it is the one piece of
-/// state the wearer cannot otherwise see — a shift that is on and looks off types the wrong
+/// state the buddy cannot otherwise see — a shift that is on and looks off types the wrong
 /// character and looks like a broken keymap.
 const CAP_LATCHED: [f32; 4] = [0.42, 0.68, 1.0, 1.0];
 
@@ -848,7 +848,7 @@ mod tests {
     #[test]
     fn a_latched_modifier_looks_different_from_a_loose_one() {
         // The only way to see that shift is on. If these two images match, the latch is
-        // invisible and the wearer types the wrong case with no way to tell why.
+        // invisible and the buddy types the wrong case with no way to tell why.
         let mut text = TextRenderer::new();
         let loose = face(&mut text, &Keyboard::default(), 900);
         let mut latched_kb = Keyboard::default();

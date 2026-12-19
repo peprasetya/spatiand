@@ -415,7 +415,7 @@ pub fn file_url(path: &Path) -> String {
     url
 }
 
-/// The wearer's cache folder, on the disk, as the room's chooser keeps what it fetches from a remote
+/// The buddy's cache folder, on the disk, as the room's chooser keeps what it fetches from a remote
 /// (`crates/spatiand-choose/src/own.rs`): `~/.cache` (or `XDG_CACHE_HOME`), a Mac's
 /// `~/Library/Caches`, and on Android the app's runtime folder, which is on the disk there (the app's
 /// `files/run`, as crates/spatiand-android's jni sets it). Not the runtime folder elsewhere: on the
@@ -638,7 +638,7 @@ pub struct Fetched {
 }
 
 /// A remote's file copied onto this machine, for SpatiMesh, which is given only this machine's
-/// files: into SpatiLoupe's folder in the wearer's cache ([`copies`]) by the storage service's
+/// files: into SpatiLoupe's folder in the buddy's cache ([`copies`]) by the storage service's
 /// rclone, as the room's chooser fetches (`operations/copyfile`), told how far it has come
 /// (`going(done, total)`) and stopped when that says no. The remote is asked what the file is
 /// now, its size and time -- `size` and `modified`, what the folder's listing said, may be from a
@@ -921,7 +921,7 @@ mod tests {
     }
 
     #[test]
-    fn copies_are_kept_in_the_wearer_s_cache_on_the_disk() {
+    fn copies_are_kept_in_the_buddy_s_cache_on_the_disk() {
         let copies = copies();
         assert!(copies.ends_with("spatiloupe/remote"), "{}", copies.display());
         if cfg!(target_os = "macos") {

@@ -1,6 +1,6 @@
-//! What the wearer put right by hand, read off the window afterwards.
+//! What the buddy put right by hand, read off the window afterwards.
 //!
-//! Dictation types a phrase; the wearer sees "Passion" where they said "Spatiand" and fixes it.
+//! Dictation types a phrase; the buddy sees "Passion" where they said "Spatiand" and fixes it.
 //! The next time dictation looks at that window -- when it starts there again, or the focus
 //! comes back to it -- what was typed is compared with what the window shows now
 //! (`spatiand_xr_surface_v1.describe`'s text). A phrase that is still there but for one to three

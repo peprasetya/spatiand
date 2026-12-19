@@ -1,7 +1,7 @@
 //! Everything that waits on a network or a disk, kept off the thread that draws.
 //!
 //! A job is a closure and its answer is a [`Done`], handed back on a channel the main loop
-//! looks at between pictures. Two threads: one for what the wearer is waiting on -- a
+//! looks at between pictures. Two threads: one for what the buddy is waiting on -- a
 //! folder's list, a sign-in -- and one for pictures, so that forty posters arriving do not
 //! stand between a press and its folder. Telling a server where a film has got to has a
 //! third, so that a server slow to answer delays neither. A film being opened has a thread of

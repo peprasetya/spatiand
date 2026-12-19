@@ -523,7 +523,7 @@ pub(crate) const CONTACT_4: &[(f32, f32, bool, u16)] = &[
     (0.50392, -0.04376, false, 0),
 ];
 
-// Recorded 2026-10-30 from the wearer scrolling a Mac's conversation in the room: the pad read at
+// Recorded 2026-10-30 from the buddy scrolling a Mac's conversation in the room: the pad read at
 // 250 Hz and decimated to 72 Hz as above; whole, and with no pressure read.
 
 /// A swipe up and back whose first frames go sideways: the old choice made all of it sideways.

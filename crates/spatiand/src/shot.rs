@@ -28,7 +28,7 @@ use spatiand_shell::{Mode, Shell, ShellEvent};
 /// What a loop is to do with the frame it is about to draw.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Take {
-    /// Drawn without the pointer, and the shutter heard: the wearer's picture. Not so for a
+    /// Drawn without the pointer, and the shutter heard: the buddy's picture. Not so for a
     /// rig's, which is of everything.
     pub bare: bool,
 }
@@ -141,7 +141,7 @@ pub fn folder() -> std::path::PathBuf {
 
 /// Where a rig's picture goes (the Mac's `sp_screenshot`, which only the app's test modes call):
 /// on the Mac `~/screenshots`, where those modes and their notes have always looked, so that a
-/// test's pictures are not put among the wearer's; elsewhere, and where `SPATIAND_SCREENSHOTS`
+/// test's pictures are not put among the buddy's; elsewhere, and where `SPATIAND_SCREENSHOTS`
 /// is set, [`folder`].
 pub fn rig_folder() -> std::path::PathBuf {
     #[cfg(target_os = "macos")]
@@ -308,7 +308,7 @@ mod tests {
         Shell::new(Vec::new(), DesktopPanels::ALL, true)
     }
 
-    /// The settings opened and the row for a picture chosen, as a wearer does.
+    /// The settings opened and the row for a picture chosen, as a buddy does.
     fn choose_screenshot(shell: &mut Shell) -> Option<ShellEvent> {
         shell.handle(Intent::ToggleHud);
         assert_eq!(shell.mode(), Mode::Hud);

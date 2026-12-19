@@ -9,7 +9,7 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- Remote applications: the hosts are reached over QUIC. -->
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- The wearer's voice, for a host that asks for it (crates/spatiand/src/remote/microphone.rs). -->
+    <!-- The buddy's voice, for a host that asks for it (crates/spatiand/src/remote/microphone.rs). -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- A gamepad's motors, for a game's rumble. -->
     <uses-permission android:name="android.permission.VIBRATE" />
@@ -19,7 +19,7 @@
          "all files access", granted once by android/setup.sh. No root. -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <!-- Bluetooth LE for pages that use Web Bluetooth in SpatiMesh (BluetoothBridge.java): asked
-         of the wearer the first time a page does; not for finding where the phone is. -->
+         of the buddy the first time a page does; not for finding where the phone is. -->
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN"
         android:usesPermissionFlags="neverForLocation" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
@@ -30,7 +30,7 @@
     <!-- The notification the Wireless debugging pairing code is typed into (AdbStarter). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Turning Wireless debugging on when Spatiand's helper is needed after a restart: granted by
-         the helper itself, only when the wearer asks it to (AdbStarter's "Do that by itself"). -->
+         the helper itself, only when the buddy asks it to (AdbStarter's "Do that by itself"). -->
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
     <uses-feature android:glEsVersion="0x00030000" />
     <!-- The phone's apps the room's launcher lists (Shell.listApps): what the home screen shows. -->
@@ -110,7 +110,7 @@
             android:name=".ShellProvider"
             android:authorities="id.prasetya.spatiand.shell"
             android:exported="true" />
-        <!-- The phone's notifications on the room's card (Notices): only once the wearer has
+        <!-- The phone's notifications on the room's card (Notices): only once the buddy has
              allowed it on Android's own page, which MainActivity opens; bound only while the
              room is running. -->
         <service
@@ -124,7 +124,7 @@
         </service>
         <!-- Spatiand's own input method (RoomInput): what commits text no key makes (an emoji,
              CJK) into the phone's apps shown in the room. No keyboard of its own; selected by
-             Spatiand's helper only while it is needed, the wearer's own given back after.
+             Spatiand's helper only while it is needed, the buddy's own given back after.
              Bound by the system alone (BIND_INPUT_METHOD). -->
         <service
             android:name=".RoomInput"

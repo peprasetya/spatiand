@@ -1,4 +1,4 @@
-//! Markup mode: the tools to draw with over a picture, and what they do as the wearer presses,
+//! Markup mode: the tools to draw with over a picture, and what they do as the buddy presses,
 //! drags and types. Chromium's PDF viewer's -- its pen, its highlighter, its eraser and its words,
 //! with their typeface, size, styles and alignment, in its own colours and sizes (`markup`) -- and
 //! SpatiLoupe's own Select, Box, Circle, Arrow and Crop, in the room's own look; undo and redo. A

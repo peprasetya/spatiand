@@ -1,4 +1,4 @@
-//! The wearer's microphone, sent up to a host that is listening.
+//! The buddy's microphone, sent up to a host that is listening.
 //!
 //! A remote application with voice in it — a viewer, a call, a game with a squad — needs a
 //! microphone, and the useful one is here, on the headset. So this captures whatever the Deck
@@ -9,10 +9,10 @@
 //! **Only while the host is listening.** The host asks for it when one of its applications
 //! opens a capture stream and withdraws the request when the last one closes — so a
 //! microphone in this room is not open because a program on another machine happens to be
-//! running. If the wearer would rather it never was, `remote_microphone = false` in the
+//! running. If the buddy would rather it never was, `remote_microphone = false` in the
 //! preferences settles it and nothing here ever starts.
 //!
-//! Capture is `pw-record` on the default source, which is whatever the wearer has chosen in
+//! Capture is `pw-record` on the default source, which is whatever the buddy has chosen in
 //! the desktop's own sound settings — the Deck's built-in microphone, the glasses, or a
 //! headset. There is nothing to configure here that is not already configured there.
 
@@ -28,7 +28,7 @@ const CHANNELS: u16 = 1;
 /// Ten milliseconds, to match the sound coming the other way.
 const CHUNK_BYTES: usize = (RATE as usize / 100) * CHANNELS as usize * 2;
 
-/// The wearer's microphone, if it is being sent.
+/// The buddy's microphone, if it is being sent.
 #[derive(Default)]
 pub struct Microphone {
     sending: Option<Arc<AtomicBool>>,

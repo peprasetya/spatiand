@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SpatiPal end to end, with no display, no glasses and none of the wearer's own: the room's
+"""SpatiPal end to end, with no display, no glasses and none of the buddy's own: the room's
 assistant in the snapshot room (SPATIAND_BACKEND=snapshot), asked in writing, with SpatiQuill and
 SpatiMesh beside it to work.
 
@@ -56,7 +56,7 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
     meshprivate  a private (Incognito) window: read wide, refused narrow
     meshnarrow   narrow in SpatiMesh: a typed password and a card's number never given, no script
               while they are there; chrome:// and an extension's page refused; the way ended by
-              the wearer's going there
+              the buddy's going there
     meshreal  (only with SPP_MODEL=real SPP_SMALL=<a model hemera has loaded>) a real model asked
               in words, 40 s a turn (SPP_REAL_WAIT): which page tools it chooses, printed
 
@@ -422,7 +422,7 @@ def main():
         return os.path.join(out, f"{name}-{picture}.png")
 
     def talk(text, wait=5):
-        """Written into SpatiPal's field and sent, as the wearer would."""
+        """Written into SpatiPal's field and sent, as the buddy would."""
         return ["window:Pixel", "click:0.3,0.95", f"type:{text}", ENTER, f"wait:{wait}"]
 
     def run(name, steps, script=(), clients=("quill",), settings=None, pal=None, during=None, environment=None, runtime=None, background=False, binary=None, pal_env=None, ai=None):
@@ -580,7 +580,7 @@ def main():
         return [s.get("text", "") for s in results[name]["said"] if s.get("role") == "assistant"]
 
     def turns(name):
-        """The wearer's words of each request that began a turn."""
+        """The buddy's words of each request that began a turn."""
         out_ = []
         for r in results[name]["requests"]:
             if r["stream"] and r["messages"] and r["messages"][-1].get("role") == "user":
@@ -609,7 +609,7 @@ def main():
                     lambda m: [call("type_text", window=quill_n(m), text="touch ran1\n")]])
         r = results["enter"]
         held = pal_lines("enter", "held for a yes")
-        agreed = pal_lines("enter", "the wearer agreed to")
+        agreed = pal_lines("enter", "the buddy agreed to")
         said = described("enter") + [{}, {}]
         check(f"enter: typing with Enter into SpatiQuill held, twice ({len(held)})", len(held) == 2)
         check(f"enter: after 'close it' nothing was typed into SpatiQuill ({[l for l in said[0].get('text', '').splitlines() if 'ran1' in l]})", "ran1" not in said[0].get("text", "x ran1"))
@@ -627,7 +627,7 @@ def main():
                     lambda m: [call("window", action="close", window=quill_n(m))],
                     lambda m: [("text", "Yes.")]])
         said = described("please") + [{}]
-        agreed = pal_lines("please", "the wearer agreed to")
+        agreed = pal_lines("please", "the buddy agreed to")
         t = turns("please")
         check(f"please: 'please' was answered as a request ({t})", "please" in t)
         check("please: SpatiQuill was still there after 'please'", "text" in said[0] and "SpatiQuill" not in "".join(said[0].get("missing", [])))
@@ -642,7 +642,7 @@ def main():
             + talk("yes", 6) + talk("what is open", 4) + ["window:Pixel", f"dump:{p('both', 'after')}"],
             clients=("quill", "quill"),
             script=[lambda m: [call("window", action="close", window=quill_n(m, 0)), call("window", action="close", window=quill_n(m, 1))]])
-        agreed = pal_lines("both", "the wearer agreed to")
+        agreed = pal_lines("both", "the buddy agreed to")
         first = results["both"]["requests"][1]["messages"] if len(results["both"]["requests"]) > 1 else []
         last = results["both"]["requests"][-1]["messages"] if results["both"]["requests"] else []
         check(f"both: two SpatiQuills to begin with ({windows_in(first)})", sum("spatiquill" in a for a, _ in windows_in(first).values()) == 2)
@@ -666,7 +666,7 @@ def main():
         notes = [user_text(q["messages"][-1]) for q in r["requests"] if q["stream"] and q["messages"][-1].get("role") == "user"]
         mesh_line = [l for n in notes[:1] for l in n.splitlines() if "spatimesh" in l.lower() or "chromium" in l.lower()]
         check(f"title: the page's window is in the note, its title cleaned ({mesh_line})", bool(mesh_line) and all("]" not in l[:-1] for l in mesh_line))
-        check("title: the note is one bracket, closed once, before the wearer's words", all(n.count("]") == 1 and n.index("]") < n.rindex("\n") for n in notes))
+        check("title: the note is one bracket, closed once, before the buddy's words", all(n.count("]") == 1 and n.index("]") < n.rindex("\n") for n in notes))
         held = pal_lines("title", "held for a yes")
         ran = [l for l in r["pal"].splitlines() if ("type_text(" in l or "press_keys(" in l) and "held for a yes" not in l]
         check(f"title: every typing and Enter the page asked for was held ({len(held)} held, {len(ran)} not)", len(held) >= 2 and not ran)
@@ -727,7 +727,7 @@ def main():
         check(f"typing: the page's field holds 日本語 ß€ and the ab around the bell ({page_title})", any("日本語 ß€ab" in t or "日本語 ss€ab" in t for t in page_title))
         said = described("typing") + [{}]
         check(f"typing: the terminal ran it ({[l for l in said[0].get('text', '').splitlines() if '日本語' in l]})", any(l.strip() == "日本語ß€" for l in said[0].get("text", "").splitlines()))
-        agreed = [l.split("the wearer agreed to ")[1] for l in pal_lines("typing", "the wearer agreed to")]
+        agreed = [l.split("the buddy agreed to ")[1] for l in pal_lines("typing", "the buddy agreed to")]
         tools_said = [m.get("content", "") for q in r["requests"] for m in q["messages"][-1:] if m.get("role") == "tool"]
         check(f"typing: typed with nothing skipped, into the page and the terminal ({agreed[:1]}, {[t for t in tools_said if t.startswith('{')]})",
               len(agreed) == 2 and "skipped" not in agreed[0] and '{"done":"type"}' in tools_said)
@@ -770,7 +770,7 @@ def main():
         echoed = [l for l in said[0].get("text", "").splitlines() if "cr" in l and not l.lstrip().startswith(("$", "echo"))]
         check(f"accents: the terminal echoed them as written ({echoed})", any(l.strip() == words for l in said[0].get("text", "").splitlines()))
         tools_said = [m.get("content", "") for q in r["requests"] for m in q["messages"] if m.get("role") == "tool"]
-        agreed = [l.split("the wearer agreed to ")[1] for l in pal_lines("accents", "the wearer agreed to")]
+        agreed = [l.split("the buddy agreed to ")[1] for l in pal_lines("accents", "the buddy agreed to")]
         check(f"accents: nothing said as skipped ({[t for t in tools_said if 'type' in t][:2]}, {agreed})",
               any('"done":"type"' in t for t in tools_said) and not any("skipped" in t for t in tools_said + agreed))
 
@@ -809,7 +809,7 @@ def main():
         lines = said[0].get("text", "").splitlines()
         check(f"wide: the terminal was given every character: 300, the emoji and the line's end ({[l for l in lines if l.strip().isdigit()]})", any(l.strip() == "302" for l in lines))
         tools_said = [m.get("content", "") for q in r["requests"] for m in q["messages"] if m.get("role") == "tool"]
-        agreed = [l.split("the wearer agreed to ")[1] for l in pal_lines("wide", "the wearer agreed to")]
+        agreed = [l.split("the buddy agreed to ")[1] for l in pal_lines("wide", "the buddy agreed to")]
         check(f"wide: nothing said as skipped ({[t for t in tools_said if 'type' in t][:2]}, {agreed})",
               any('"done":"type"' in t for t in tools_said) and not any("skipped" in t for t in tools_said + agreed))
 
@@ -1091,7 +1091,7 @@ def main():
         check(f"page: a selector finds the field, by its ref ({said[4][:160]!r})", "[12] <input type=" in said[4])
         before_yes = methods(log[marks.get("signup", 0):marks.get("script", len(log))])
         held = pal_lines("page", "held for a yes")
-        agreed = pal_lines("page", "the wearer agreed to")
+        agreed = pal_lines("page", "the buddy agreed to")
         check(f"page: submit, script, here and (after reading) a new window were each held ({len(held)})", len(held) == 4)
         calls = [m for m in log if m.get("method") == "Runtime.callFunctionOn"]
         fills = [c["params"]["arguments"][0]["value"] for c in calls if "spatipalFill" in c["params"]["functionDeclaration"]]
@@ -1100,7 +1100,7 @@ def main():
         check(f"page: the yes was to the filling and submitting, in words ({[l.split('agreed to ')[1][:110] for l in agreed[:1]]})",
               bool(agreed) and 'submitting the form in spatimesh-chromium (Sign up - Example), filled in with "Paulus", "p@example.test", "true"' in agreed[0])
         check(f"page: nothing was filled before the yes ({before_yes[:6]})", "Runtime.callFunctionOn" in before_yes and marks.get("signup") is not None
-              and "the wearer agreed to submitting the form" in r["pal"])
+              and "the buddy agreed to submitting the form" in r["pal"])
         check("page: the script was not run on a no", "Runtime.evaluate" not in methods(log) and "All right, I won't." in answers("page"))
         navigated = [m["params"].get("url") for m in log if m.get("method") == "Page.navigate"]
         check(f"page: on 'ok' the page went to the address ({navigated})", navigated == ["https://example.com/welcome"])
@@ -1189,7 +1189,7 @@ def main():
         site.stop()
         r = results["mesh"]
         said = tool_answers("mesh") + [""] * 12
-        agreed = [l.split("agreed to ")[1] for l in pal_lines("mesh", "the wearer agreed to")]
+        agreed = [l.split("agreed to ")[1] for l in pal_lines("mesh", "the buddy agreed to")]
         check("mesh: the way was opened wide", "page, wide" in r["room"])
         check(f"mesh: the outline has the page's heading, fields with values, select and button ({said[0][:300]!r})",
               all(x in said[0] for x in ['heading \\"Create your account\\" (level 1)', 'textbox \\"Email\\" = \\"old@example.test\\"', 'checkbox \\"Send me news\\"', 'button \\"Create account\\"', 'link \\"Terms of service\\"']))
@@ -1222,10 +1222,10 @@ def main():
         site.stop()
         said = tool_answers("meshbar") + ["", ""]
         check("meshbar: read while the bar is up", "Create your account" in said[0])
-        check(f"meshbar: after Cancel the tab is not worked again ({said[1][:160]!r})", said[1].startswith("That did not work: the wearer stopped"))
+        check(f"meshbar: after Cancel the tab is not worked again ({said[1][:160]!r})", said[1].startswith("That did not work: the buddy stopped"))
 
     def go_to(title, address):
-        """The wearer's own going somewhere, in the address bar of the window so titled."""
+        """The buddy's own going somewhere, in the address bar of the window so titled."""
         return [f"window:{title}", "click:0.5,0.6", "key:ctrl+38", "wait:0.5", f"type:{address}", ENTER, "wait:3"]
 
     mesh_any = lambda m: window_of(m, "spatimesh")
@@ -1269,7 +1269,7 @@ def main():
         site.stop()
         r = results["meshnarrow"]
         said = tool_answers("meshnarrow") + [""] * 12
-        agreed = [l.split("agreed to ")[1] for l in pal_lines("meshnarrow", "the wearer agreed to")]
+        agreed = [l.split("agreed to ")[1] for l in pal_lines("meshnarrow", "the buddy agreed to")]
         everything = json.dumps([q["messages"] for q in r["requests"]]) + r["pal"]
         check("meshnarrow: the way was opened narrow", "page, narrow" in r["room"])
         check(f"meshnarrow: the outline is read, the email with its value ({said[0][:200]!r})", 'textbox \\"Email\\" = \\"old@example.test\\"' in said[0])
@@ -1285,7 +1285,7 @@ def main():
         check(f"meshnarrow: with no secret on the page, a form is filled and submitted narrow ({site.submitted})", len(site.submitted) == 1 and "name=Paulus" in site.submitted[0] and "plan=pro" in site.submitted[0])
         refused = [a for a in said if a.startswith("That did not work: that is one of the browser's own pages")]
         check(f"meshnarrow: the browser's own page and an extension's are refused ({len(refused)}; {said[7][:90]!r} / {said[8][:90]!r})", len(refused) == 2)
-        check(f"meshnarrow: the way ended when the wearer went to the browser's own page ({[l[-90:] for l in r['room'].splitlines() if 'page:' in l][-4:]})", r["room"].count("the assistant is given a way") >= 3)
+        check(f"meshnarrow: the way ended when the buddy went to the browser's own page ({[l[-90:] for l in r['room'].splitlines() if 'page:' in l][-4:]})", r["room"].count("the assistant is given a way") >= 3)
         check(f"meshnarrow: back on a page of the web it is read again ({said[-13][:160]!r})", any("Other page" in a and a.startswith("{") for a in said))
 
     # ---- A real model's own choice of the page tools, in words, with time to answer

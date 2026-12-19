@@ -1,10 +1,10 @@
 //! The room's side of its assistant (`spatiand_assist_v1`; `docs/ai-integrations.md`).
 //!
 //! The assistant is one of Spatiand's own programs, and asks here what is in the room and does
-//! what it was asked to there: lists the windows and the applications, sees what the wearer sees
+//! what it was asked to there: lists the windows and the applications, sees what the buddy sees
 //! (`seen`: the window looked at as it is shown, cropped to the part in view, and the view), reads
 //! a window (its own account of itself, or a picture of it), points, clicks, scrolls and types on a window as the
-//! wearer would, and hands the shell what only the shell does -- opening an application,
+//! buddy would, and hands the shell what only the shell does -- opening an application,
 //! focusing, hiding, pinning or closing a window, recentring.
 //!
 //! **Refused to all but the assistant.** Every client can bind the global, and every question is
@@ -137,7 +137,7 @@ const NOT_SEEN: &str = "that window is SpatiKey's or asks for a profile's PIN or
 
 /// What it is told when it would work such a window -- type, press keys, click, scroll or drag in
 /// it. Not seen, it was still worked: clicked blind, or typed into by a model a page's words had
-/// steered (a security review, 2026-12-04). The wearer works it themselves.
+/// steered (a security review, 2026-12-04). The buddy works it themselves.
 const NOT_WORKED: &str = "that window is SpatiKey's or asks for a profile's PIN or password: the assistant does not type, press keys or click in it";
 const VIEW_NOT_SEEN: &str = "a password, a PIN or a code is on show in the view (SpatiKey, a locked profile, the Touch ID card or a pairing code): no picture of the view is taken while it is";
 
@@ -345,7 +345,7 @@ fn tend_ears() {
 // --- answering ---
 
 /// Answer what the assistant asked since the last frame. What needs the shell comes back as its
-/// events, for the backend to handle as it handles the wearer's.
+/// events, for the backend to handle as it handles the buddy's.
 pub fn serve(
     state: &mut Spatiand,
     shell: Option<&spatiand_shell::Shell>,
@@ -434,7 +434,7 @@ pub fn serve(
                 events.push(ShellEvent::Hud(spatiand_shell::HudAction::Recentre));
                 asked.answer(json!({ "done": "recentre" }));
             }
-            // The room's own controls, as the wearer's menu has them.
+            // The room's own controls, as the buddy's menu has them.
             "control" => {
                 use spatiand_shell::HudAction as H;
                 let action = match asked.str("action") {
@@ -651,7 +651,7 @@ pub fn serve(
                 asked.answer(json!({ "window": id }));
             }
             // The window an action with no window named would be done to.
-            // What the wearer is looking at, when the room knows where they look: what they mean
+            // What the buddy is looking at, when the room knows where they look: what they mean
             // by "this" is in front of them, focused or not. Else the one they work in.
             "target" => {
                 let looked = asked.number("window").is_none().then(|| sight).flatten().and_then(|sight| {
@@ -700,7 +700,7 @@ pub fn serve(
 /// shares, `"on": true`): started with the session, in the background -- its avatar, its ears
 /// and its reminders need no window -- and started again if it goes. Looked at every few seconds.
 ///
-/// Started as the wearer would start it, through the shell, so that each backend gives it what it
+/// Started as the buddy would start it, through the shell, so that each backend gives it what it
 /// gives the assistant: its key, and on the Deck the sink its voice is placed by.
 fn keep_running(_state: &Spatiand, shell: &spatiand_shell::Shell) -> Option<ShellEvent> {
     static LOOKED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
@@ -728,7 +728,7 @@ fn keep_running(_state: &Spatiand, shell: &spatiand_shell::Shell) -> Option<Shel
     Some(ShellEvent::LaunchOwn(background))
 }
 
-/// Whether the wearer has switched the assistant on.
+/// Whether the buddy has switched the assistant on.
 pub fn switched_on() -> bool {
     let path = spatiand_sync::default_folders().0.join("assistant.json");
     std::fs::read(path)
@@ -983,7 +983,7 @@ fn window_list(state: &Spatiand, windows: &[crate::scene::WindowQuad]) -> Vec<Va
 /// at, it may be.
 const OWN_WINDOW: &str = "that is your own chat window: you do not type, press keys or click in it";
 
-/// The window a question is about: its `window`, else the one the wearer is working in -- the
+/// The window a question is about: its `window`, else the one the buddy is working in -- the
 /// focused one, unless that is the assistant's own (they have just been typing to it) or hidden,
 /// and then the one on top of the others.
 fn window_of(state: &Spatiand, asked: &Asked) -> Option<usize> {
@@ -1028,7 +1028,7 @@ fn describe(state: &Spatiand, id: usize, asked: Asked) {
     }
 }
 
-/// A window's picture as the wearer sees it, at most `largest` pixels across, as PNG: the part
+/// A window's picture as the buddy sees it, at most `largest` pixels across, as PNG: the part
 /// `part` of it (`[u0, u1, v0, v1]`, fractions from its top left).
 fn picture(
     renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
@@ -1191,9 +1191,9 @@ fn keys_of(text: &str) -> Option<(u32, bool, bool, bool, bool)> {
     Some((code?, shift, ctrl, alt, logo))
 }
 
-// --- what the wearer sees ---
+// --- what the buddy sees ---
 
-/// Where the wearer is looking from: the head as the frame is drawn, and the eyes' field. The
+/// Where the buddy is looking from: the head as the frame is drawn, and the eyes' field. The
 /// backend hands it to [`serve`] so that "what do you see" is answered with what is in front of
 /// them, not with everything a window holds.
 #[derive(Clone, Copy, Debug)]
@@ -1202,7 +1202,7 @@ pub struct Sight {
     pub stereo: spatiand_render::StereoConfig,
 }
 
-/// One window as the wearer sees it now.
+/// One window as the buddy sees it now.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OnShow {
     /// Its index among the windows drawn.
@@ -1273,9 +1273,9 @@ pub fn on_show(quads: &[spatiand_render::Quad], sight: &Sight) -> Vec<OnShow> {
     out
 }
 
-/// The windows that count for what the wearer sees: those on show, **without the assistant's own**
+/// The windows that count for what the buddy sees: those on show, **without the assistant's own**
 /// -- its chat window is looked through, not at: asked "what do I see?" while it is in front of a
-/// page (it opens where the wearer looks), the page is what is meant. Its own window only when
+/// page (it opens where the buddy looks), the page is what is meant. Its own window only when
 /// there is no other. Never one it may not see ([`secret_by`]).
 fn seeable(state: &Spatiand, windows: &[crate::scene::WindowQuad]) -> Vec<usize> {
     let shown: Vec<usize> =
@@ -1288,7 +1288,7 @@ fn seeable(state: &Spatiand, windows: &[crate::scene::WindowQuad]) -> Vec<usize>
     }
 }
 
-/// The window the wearer is looking at, among those on show: the one in the middle of the view;
+/// The window the buddy is looking at, among those on show: the one in the middle of the view;
 /// else the focused one, if it is in view; else the one filling the most of it. Never the
 /// assistant's own chat window unless it is the only one.
 fn looked_at(state: &Spatiand, windows: &[crate::scene::WindowQuad], shown: &[OnShow]) -> Option<usize> {
@@ -1306,7 +1306,7 @@ fn looked_at(state: &Spatiand, windows: &[crate::scene::WindowQuad], shown: &[On
     pick(&theirs).or_else(|| pick(&shown.iter().collect::<Vec<_>>()))
 }
 
-/// `{"do": "seen"}`: **what the wearer sees** -- the window they are looking at as it is shown
+/// `{"do": "seen"}`: **what the buddy sees** -- the window they are looking at as it is shown
 /// (its picture cropped to the part in view, at whatever zoom it is drawn at), which part that is,
 /// how much of the view it fills, and the other windows in view. With `"window"`, that window's
 /// part in view instead (all of it, said as not on show, if it is out of view). With

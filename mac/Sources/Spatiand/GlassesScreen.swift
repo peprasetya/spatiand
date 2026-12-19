@@ -116,7 +116,7 @@ final class GlassesScreen {
     /// **CoreGraphics can lose the glasses' identity** and name their display "unkn"/"virt"
     /// (0x756e6b6e/0x76697274), one 1920x1080 mode, while the framebuffer under it has read
     /// their EDID right ("Air", 13895/12594). macOS then asks "mirror or extend" on them, and the
-    /// room, looking for 0x3647/0x3132, waited for a display that was there and told the wearer
+    /// room, looking for 0x3647/0x3132, waited for a display that was there and told the buddy
     /// to plug them in again, three times, to no end (littleotter, 2026-11-10, after the glasses
     /// were taken off for a while). Such a display is the glasses' when a framebuffer has
     /// their EDID: the stand-in macOS makes for a Mac with no screen at all exists only when
@@ -272,7 +272,7 @@ final class GlassesScreen {
                 partSaid = true
             }
             // macOS may be holding the display back behind its question of what to show on it,
-            // put where nobody can see it (DisplayPrompt.swift): answered for the wearer.
+            // put where nobody can see it (DisplayPrompt.swift): answered for the buddy.
             DisplayPrompt.answerForHeadset()
             if screensAsleep {
                 missingSince = nil

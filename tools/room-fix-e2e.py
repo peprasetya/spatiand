@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The room's fixes of 2026-12-09 in the snapshot room (SPATIAND_BACKEND=snapshot), with no
-display, no glasses and none of the wearer's own:
+display, no glasses and none of the buddy's own:
 
     bad_text_input  a client with the keyboard sends `zwp_text_input_v3.set_text_change_cause(2)`
                     and a content type the protocol does not define (hint 0x400, purpose 99): the

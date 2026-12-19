@@ -223,7 +223,7 @@ enum Action {
 }
 
 /// An entry: what it is on the left, and on the right what can be typed of it into the window
-/// the wearer was in before SpatiKey.
+/// the buddy was in before SpatiKey.
 pub struct EntryPage {
     pub id: String,
     /// The whole entry, once the service has given it.
@@ -465,7 +465,7 @@ impl EntryPage {
     }
 }
 
-/// The buttons that type an entry into the window the wearer was in before SpatiKey: both, the
+/// The buttons that type an entry into the window the buddy was in before SpatiKey: both, the
 /// password, the code.
 fn draw_typing(p: &mut Painter, gl: &Gl, right: &mut Rect, view: &View, actions: &[Action], buttons: [&mut Button; 3]) {
     let [type_both, type_password, type_code] = buttons;
@@ -1064,7 +1064,7 @@ fn site_of(typed: &str) -> Option<String> {
     Some(lower.strip_prefix("www.").map(str::to_string).unwrap_or(lower))
 }
 
-/// The 2FA field as the wearer pastes it: an `otpauth://` link, or the bare secret.
+/// The 2FA field as the buddy pastes it: an `otpauth://` link, or the bare secret.
 fn read_totp(text: &str) -> Result<Totp, String> {
     if text.get(..10).is_some_and(|s| s.eq_ignore_ascii_case("otpauth://")) {
         spatikey_core::totp::parse_uri(text)

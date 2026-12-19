@@ -335,7 +335,7 @@ pub const ROWS: &[&[Key]] = &[
 /// border runs the whole way round rather than being a small target.
 pub const BORDER_FRACTION: f64 = 0.055;
 
-/// The smallest and largest the wearer may drag the keyboard, as a multiple of its natural
+/// The smallest and largest the buddy may drag the keyboard, as a multiple of its natural
 /// size. Not unbounded: dragged to nothing it takes its own resize border with it, and there
 /// is then no way to get it back.
 pub const MIN_SCALE: f32 = 0.6;
@@ -525,7 +525,7 @@ pub struct Keyboard {
     pub shift: bool,
     pub ctrl: bool,
     pub alt: bool,
-    /// How much the wearer has grown or shrunk it, as a multiple of its natural size.
+    /// How much the buddy has grown or shrunk it, as a multiple of its natural size.
     pub scale: f32,
     /// Whether pressing a key should make a sound.
     ///

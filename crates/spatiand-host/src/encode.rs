@@ -28,7 +28,7 @@
 //!
 //! **Why composite first rather than encode the client's own buffer.** A window is not one
 //! buffer. It is a surface with subsurfaces — a video with its controls over it, a browser with
-//! its own compositing — and what the wearer should see is all of them. Drawing them into a
+//! its own compositing — and what the buddy should see is all of them. Drawing them into a
 //! buffer of our choosing also settles the format and modifier question: a client may hand over
 //! anything its driver likes, and the encoder wants one specific thing.
 //!

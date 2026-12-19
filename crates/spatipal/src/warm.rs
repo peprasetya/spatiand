@@ -1,7 +1,7 @@
 //! Keeping SpatiPal's models ready on hemera.
 //!
 //! hemera starts a model when it is first asked for and keeps it after, but nothing asked for
-//! them before the wearer did: on 2026-10-29 the first "Pixel, how are you?" waited while Whisper,
+//! them before the buddy did: on 2026-10-29 the first "Pixel, how are you?" waited while Whisper,
 //! the small model and the voice were each started in turn -- 10.5 s in the small model alone.
 //! So when SpatiPal starts listening, it asks hemera to start what it will need, and has the small
 //! model read what every request begins with (its tools and system message), which it then keeps:
@@ -10,7 +10,7 @@
 //!
 //! The larger model is never started here: it is big, and seldom needed. When something else has
 //! started it, it is given the start of its requests to read too -- some eight seconds' work for
-//! it, done before the wearer waits on it.
+//! it, done before the buddy waits on it.
 
 use std::time::{Duration, Instant};
 

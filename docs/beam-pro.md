@@ -60,7 +60,7 @@ Nebula was disabled for these checks with `pm disable-user --user 0 com.xreal.ev
 | (a) An ordinary app's `Presentation` on the glasses | **Pass.** After the placeholder was dismissed, `screencap` of the physical display shows the spike's pattern. It renders at 60 fps, although the display advertises 90 Hz at 1920×1080. |
 | (b) 2D → side-by-side 3D from an app | **Pass.** `W_DISP_MODE 0x3` on interface 4 made the display re-add as 3840×1080 @ 60, with a new display id. The placeholder returns, so it must be dismissed again and the Presentation re-shown on the new display. |
 | (c) IMU through `UsbManager` | **Pass.** It needs one USB permission prompt. Interface 3 was force-claimed and gave 890–999 Hz, \|a\| = 1.008 g, \|m\| = 0.36 G, and it kept streaming through the mode switch. |
-| (c′) Axes | **Confirmed**, by rate peaks per axis in a wearer's roll/nod/turn test: yaw = sensor Z, pitch = sensor X, roll = sensor Y, with peaks of 100–220 deg/s on the axis moved. That is `AxisMap::XREAL_AIR`, the same map the Deck uses. Still-head bias at the time was (+0.57, −0.84, −0.75) deg/s. Roll is never pure; it shows up partly on X as well. |
+| (c′) Axes | **Confirmed**, by rate peaks per axis in a buddy's roll/nod/turn test: yaw = sensor Z, pitch = sensor X, roll = sensor Y, with peaks of 100–220 deg/s on the axis moved. That is `AxisMap::XREAL_AIR`, the same map the Deck uses. Still-head bias at the time was (+0.57, −0.84, −0.75) deg/s. Roll is never pure; it shows up partly on X as well. |
 | (d) Another app on a shell-created virtual display | **Pass, without SECURE.** The shell process (`app_process`) created a TRUSTED display. `am start --display` put vibrefy on it as the top resumed activity, and `input -d` swipes made it redraw. The `ImageReader` counted 17 fps while it drew and 0 while it was idle. |
 | (e) GPU cost of several windows plus a decode | Not yet measured. |
 
@@ -203,7 +203,7 @@ its own, framed and moved like any other. What it takes:
   them as for a host.
 - **Started by Spatiand itself** (`AdbStarter.java`, `crates/spatiand-adb`), as Shizuku starts
   itself, so no other app is needed:
-  - once, the wearer pairs Spatiand with Wireless debugging: Developer options → Wireless
+  - once, the buddy pairs Spatiand with Wireless debugging: Developer options → Wireless
     debugging → "Pair device with pairing code", and the six digits typed into Spatiand's
     notification (Settings closes the code the moment it is left). Spatiand appears under
     "Paired devices" as `Spatiand`;
@@ -226,7 +226,7 @@ its own, framed and moved like any other. What it takes:
   - *When it is selected:* only when the room types such text into one of the phone's apps that
     has the room's keyboard. The app asks the helper (`IME_ON`), which, as the shell, makes that
     app's display the focused one (`IActivityTaskManager.focusTopTask`: Android gives an input
-    method only the focused window of the focused display), keeps the wearer's own method, its
+    method only the focused window of the focused display), keeps the buddy's own method, its
     subtype and whether Spatiand's was enabled in `/data/local/tmp/spatiand-ime-before`, and
     writes `enabled_input_methods` and `default_input_method` through the settings provider, as
     the Settings app selects one. No command is run for it.
@@ -239,14 +239,14 @@ its own, framed and moved like any other. What it takes:
     took the text within two seconds -- looked at when the next thing is typed, the keyboard moves
     or the window closes, never on a clock -- it goes to the helper's keys, which count and leave
     out what no key makes.
-  - *When the wearer's own is given back:* as soon as the room's keyboard leaves that app (to
+  - *When the buddy's own is given back:* as soon as the room's keyboard leaves that app (to
     another window or none), its window closes, the app's process ends or is new, the helper is
-    told to go, or a field of another app is given to the method with nothing waiting (the wearer
+    told to go, or a field of another app is given to the method with nothing waiting (the buddy
     typing on the phone's own screen). A helper that died with it selected leaves the record, and
-    the next helper gives the wearer's back at its start; with no helper at all, the method
+    the next helper gives the buddy's back at its start; with no helper at all, the method
     switches back by itself (`switchToPreviousInputMethod`) the first time a field is given to it
     that the room did not ask for. Spatiand's is taken off the enabled methods again unless the
-    wearer had enabled it himself.
+    buddy had enabled it himself.
   - *What it never does:* stay selected while the room is not typing into an app, show a
     keyboard on the phone's screen or the glasses, read a field's text, or log what is typed.
   - *To try it with no glasses:* `content call --uri content://id.prasetya.spatiand.shell
@@ -298,7 +298,7 @@ platform layer:
 | Clipboard joined to the room's | `remote/local_board.rs`: the Mac's `ClipboardSync` rules (text eager to 256 KiB, PNG fetched up to 8 MiB, no echo) | `android/clipboard.rs` as a `LocalClipboard` peer named `android`; `PhoneClipboard.java` reads Android's clipboard when told it may have changed (its description's timestamp tells whether it has): by Android's clip-changed listener while Spatiand has the focus, on gaining the focus, and by the helper's own listener otherwise (`TOLD_CLIP`, since 2026-12-09; it looked every 0.4 s before); without the focus it reads through the helper (`CLIP_STAMP`, `CLIP_TEXT`: the shell may read in the background; text only, as a picture's address is granted to whoever reads it); a picture put there is a file of the app's cache handed out by `OpenFiles` |
 | "Leave Spatiand" | the HUD row, as before | the glasses let go of (back to 2D), then `MainActivity.leave`: the task removed and the process ended, taking the phone's apps' displays (the helper lets go of them) and Spatiand's own apps with it; the next start is a new session |
 | The phone's name | `system::machine_name`, with `DEVICE_NAME` where the host name is "localhost" | `Native.deviceName`: Settings' device name, else `Build.MODEL` |
-| Notifications on the card | `notices.rs`, the one card of all three (the Deck's D-Bus server `notifications.rs` and the Mac's banners use it too): once per notification, app then title and text (markup out, lines cut), 8 s here, pressed opens it; under SpatiKey's, dictation's, the assistant's and the install card | `Notices.java`, a notification listener the wearer allows once (a button and a question on the phone's screen); not Spatiand's own, ongoing, group summaries, silent (below `IMPORTANCE_DEFAULT`) or held back by Do Not Disturb; bound only while the room runs. Pressed: the notification's own intent sent by the helper onto a display of the room's (`SEND_INTENT`), in its app's window |
+| Notifications on the card | `notices.rs`, the one card of all three (the Deck's D-Bus server `notifications.rs` and the Mac's banners use it too): once per notification, app then title and text (markup out, lines cut), 8 s here, pressed opens it; under SpatiKey's, dictation's, the assistant's and the install card | `Notices.java`, a notification listener the buddy allows once (a button and a question on the phone's screen); not Spatiand's own, ongoing, group summaries, silent (below `IMPORTANCE_DEFAULT`) or held back by Do Not Disturb; bound only while the room runs. Pressed: the notification's own intent sent by the helper onto a display of the room's (`SEND_INTENT`), in its app's window |
 | Bluetooth page | `bluetooth.rs`'s one page behind an `Adapter`: BlueZ on the Deck, IOBluetooth on the Mac (`mac/bluetooth.rs`), the phone's here; actions judged and worded alike (`worked`, `words`) | `Radios.java` lists paired devices and which are connected (BLUETOOTH_CONNECT, asked on the phone); connect, disconnect, forget and on/off by the helper (`BLUETOOTH`: `BluetoothDevice.connect/disconnect/removeBond`, `cmd bluetooth_manager`), which Android keeps for the system; "Add a device" is Android's Bluetooth page as a window in the room, as the Deck opens its desktop's wizard |
 | Wi-Fi row | the HUD row, as on the Deck | Android's Wi-Fi page as a window in the room, as the Deck's is its desktop's panel |
 | Sound devices in the glasses | the HUD's list, as the Mac's | the phone's pickers' list and choice, kept in step both ways (`Native.audioDevices`, `Shell.chooseAudio`), refilled when a device comes or goes |
@@ -407,9 +407,9 @@ rig, typed with ShellProvider's `type`): an update over a running helper -- vers
 6 alike -- had the old one go and the updated app start and attach a new one without a tap (once
 the app's first start of it "was started but has not answered", the 11-09 trap; the next start
 worked). Spatiand's input method was selected on the first emoji, CJK character or € typed into
-an app's window (the wearer's Gboard, its subtype and the enabled list kept, the record readable by
+an app's window (the buddy's Gboard, its subtype and the enabled list kept, the record readable by
 the shell alone), with nothing shown on the phone's screen (`mInputShown=false`, the method's
-window invisible), and the wearer's own was back, the settings exactly as before, when the room's
+window invisible), and the buddy's own was back, the settings exactly as before, when the room's
 keyboard moved to another app's window, when the window closed (its app stopped), when the app's
 process was killed, and when the helper was killed and a new one started. No typed text in logcat
 or the helper's log. **Not seen:** the text arriving in a field -- a locked phone covers every
@@ -472,7 +472,7 @@ Two more found while installing over a running helper:
   observer, says `replace` and goes, or is told to go through the lock.
 - A start just after an update had adbd fail the TLS handshake once ("Handshake failed ... invalid
   library"), the key still paired (the next start a minute later worked), and the app took it as
-  the pairing forgotten and cleared it: the wearer would have had to pair again. A refused key is
+  the pairing forgotten and cleared it: the buddy would have had to pair again. A refused key is
   now tried once more a second later before the pairing is called forgotten (it failed once
   again at the next update's start, and the second try went through).
 - The app's first call after an attach (its clipboard's stamp) was refused ("refused a call from

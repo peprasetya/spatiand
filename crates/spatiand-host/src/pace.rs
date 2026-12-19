@@ -6,11 +6,11 @@
 //!
 //! So the callback is the throttle, and it is the most useful one this design has:
 //!
-//! * **In phase with the wearer's display.** The session says what its refresh is, and an
+//! * **In phase with the buddy's display.** The session says what its refresh is, and an
 //!   application is woken just in time for a frame that will actually be shown. A host that
 //!   paces to its own clock produces frames a few milliseconds too early or too late for
 //!   every single one, for ever.
-//! * **Cheap when nobody is looking.** A window behind the wearer is woken slowly, and one
+//! * **Cheap when nobody is looking.** A window behind the buddy is woken slowly, and one
 //!   nobody is attached to at all can be woken slower still. The application keeps running —
 //!   a world with other people in it, a download, a game between rounds — it simply stops
 //!   spending a GPU on pictures that will never be sent anywhere.
@@ -31,7 +31,7 @@ const MIN_DISPLAY_MHZ: u32 = 24_000;
 ///
 /// Not zero, and the reason is worth stating: an application that is never woken can be an
 /// application that never finishes starting, never notices it has been resized and never
-/// repaints when the wearer turns to look at it. One frame every two seconds costs nothing
+/// repaints when the buddy turns to look at it. One frame every two seconds costs nothing
 /// and keeps everything alive.
 const FLOOR_FPS: f32 = 0.5;
 
@@ -46,7 +46,7 @@ pub enum Attention {
     Focused,
     /// In view, but not the one being used.
     Visible,
-    /// Behind the wearer, or too small to read.
+    /// Behind the buddy, or too small to read.
     Away,
     /// Nobody is connected at all.
     Detached,
@@ -56,7 +56,7 @@ pub enum Attention {
 pub struct Rates {
     /// The session's own display, in millihertz — 72000 for the glasses.
     pub refresh_mhz: u32,
-    /// The ceiling the wearer set.
+    /// The ceiling the buddy set.
     pub max_fps: u8,
     /// What a window out of sight gets.
     pub away_fps: u8,
@@ -123,7 +123,7 @@ impl Pacer {
         }
     }
 
-    /// Moved when the session says what its display does, or the wearer moves the ceiling.
+    /// Moved when the session says what its display does, or the buddy moves the ceiling.
     #[allow(dead_code)]
     pub fn set_rates(&mut self, rates: Rates) {
         self.rates = rates;
@@ -199,7 +199,7 @@ mod tests {
     }
 
     #[test]
-    fn a_window_behind_the_wearer_is_woken_rarely() {
+    fn a_window_behind_the_buddy_is_woken_rarely() {
         let rates = glasses();
         assert!(rates.fps(Attention::Away) <= 1.0);
         assert!(
@@ -213,7 +213,7 @@ mod tests {
         let rates = Rates::default().for_display(72_000);
         assert_eq!(rates.refresh_mhz, 72_000);
         assert_eq!(rates.fps(Attention::Focused), 72.0);
-        // Only the display's rate: the wearer's ceiling and the rest stay as they were.
+        // Only the display's rate: the buddy's ceiling and the rest stay as they were.
         let slow = Rates { max_fps: 30, ..Default::default() }.for_display(90_000);
         assert_eq!((slow.refresh_mhz, slow.max_fps), (90_000, 30));
         for nonsense in [0, 1, 23_999, 240_001, u32::MAX] {

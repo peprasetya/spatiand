@@ -643,7 +643,7 @@ fn a_device_allowed_under_no_name_is_still_another_device() {
 }
 
 #[test]
-fn a_device_pairs_once_the_owner_and_the_wearer_both_say_yes() {
+fn a_device_pairs_once_the_owner_and_the_buddy_both_say_yes() {
     let fake = Fake::new("Test Mac");
     let mac = Identity::new().unwrap();
     let device = Identity::new().unwrap();
@@ -668,11 +668,11 @@ fn a_device_pairs_once_the_owner_and_the_wearer_both_say_yes() {
         vec![("Test Deck".to_string(), device_fp.clone(), shown.code.clone())],
         "the owner was asked with the digits the device shows"
     );
-    // The owner's Allow, the wearer not having answered: nothing is let in yet.
+    // The owner's Allow, the buddy not having answered: nothing is let in yet.
     owner.send(true).unwrap();
     fake.answered(1);
     assert!(fake.allowed().is_empty(), "the owner's Allow alone lets nothing in: the device has not said yes");
-    assert!(asker.approvers().is_empty(), "nothing kept on the device until its wearer says yes");
+    assert!(asker.approvers().is_empty(), "nothing kept on the device until its buddy says yes");
 
     asker.confirm(&mac_fp, true).expect("both said yes");
     assert!(fake.allowed().iter().any(|d| d.fp == device_fp && d.name == "Test Deck"), "the Mac wrote the device down");
@@ -699,7 +699,7 @@ fn a_device_pairs_once_the_owner_and_the_wearer_both_say_yes() {
     let _ = std::fs::remove_dir_all(local);
 }
 
-/// The wearer may say yes before the owner: the Mac waits for its owner, and lets the device in
+/// The buddy may say yes before the owner: the Mac waits for its owner, and lets the device in
 /// once both have said yes.
 #[test]
 fn the_devices_yes_waits_for_the_owners() {
@@ -707,7 +707,7 @@ fn the_devices_yes_waits_for_the_owners() {
     let mac = Identity::new().unwrap();
     let device = Identity::new().unwrap();
     let listening = remote::serve_with(fake.clone(), mac.clone(), loopback(), any_ports()).expect("listens");
-    let local = folder("wearer-first");
+    let local = folder("buddy-first");
     let asker = Asker::with_network(device.clone(), local.clone(), "Test Deck".into(), loopback(), listening.ports().discovery);
     let mac_fp = mac.fingerprint().to_string();
     let owner = fake.owner_waits();
@@ -738,16 +738,16 @@ fn a_no_on_either_side_or_the_device_gone_lets_nothing_in() {
     let asker = Asker::with_network(device.clone(), local.clone(), "Test Deck".into(), loopback(), listening.ports().discovery);
     let mac_fp = mac.fingerprint().to_string();
 
-    // The wearer sees other digits: the owner's Allow after that lets nothing in.
+    // The buddy sees other digits: the owner's Allow after that lets nothing in.
     let owner = fake.owner_waits();
     asker.pair(&mac_fp).expect("the digits");
     asker.confirm(&mac_fp, false).expect("said no");
     owner.send(true).unwrap();
     fake.answered(1);
-    assert!(fake.allowed().is_empty(), "the wearer's no stands, whatever the owner says");
+    assert!(fake.allowed().is_empty(), "the buddy's no stands, whatever the owner says");
     assert!(asker.approvers().is_empty());
 
-    // The owner says yes first, and then the wearer, on a connection still open, that the digits
+    // The owner says yes first, and then the buddy, on a connection still open, that the digits
     // are not the same: that no stands.
     let owner = fake.owner_waits();
     let raw = Raw::pairing(&device, mac.fingerprint(), listening.ports());
@@ -757,10 +757,10 @@ fn a_no_on_either_side_or_the_device_gone_lets_nothing_in() {
     let reply = raw.ask(3, Request::PairAgree { ok: false });
     assert_eq!(reply.ok, Some(json!({ "code": code, "paired": false })), "{reply:?}");
     std::thread::sleep(Duration::from_millis(300));
-    assert!(fake.allowed().is_empty(), "the owner's Allow and the wearer's no let nothing in");
+    assert!(fake.allowed().is_empty(), "the owner's Allow and the buddy's no let nothing in");
     raw.close();
 
-    // The owner says no: the wearer's yes is refused, and nothing is kept on either end.
+    // The owner says no: the buddy's yes is refused, and nothing is kept on either end.
     let owner = fake.owner_waits();
     asker.pair(&mac_fp).expect("the digits");
     owner.send(false).unwrap();

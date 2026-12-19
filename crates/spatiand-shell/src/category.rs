@@ -13,7 +13,7 @@
 /// A named group of applications, in the order it should be offered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Group {
-    /// What the wearer sees.
+    /// What the buddy sees.
     pub label: &'static str,
     /// The freedesktop category that puts an entry here.
     pub key: &'static str,

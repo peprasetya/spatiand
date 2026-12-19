@@ -28,7 +28,7 @@ use spatiand_shell::{BluetoothAction, BluetoothView, DeviceRow, Shell};
 const TOOL: &str = "bluetoothctl";
 const REFRESH: Duration = Duration::from_secs(2);
 /// How long a connect may try. A sleeping device is found within a few seconds of waking;
-/// longer than this and the wearer is better told to wake it.
+/// longer than this and the buddy is better told to wake it.
 pub const CONNECT_TIMEOUT_S: u32 = 15;
 
 /// Is there anything here to ask?
@@ -44,7 +44,7 @@ pub fn available() -> bool {
 /// compositor's: any of these may take seconds.
 pub trait Adapter: Send + 'static {
     /// Whether it is on (`None`: no adapter, or it cannot be asked), and the paired devices, in
-    /// any order. A word for the wearer when something stands in the way of asking.
+    /// any order. A word for the buddy when something stands in the way of asking.
     fn read_state(&mut self) -> (Option<bool>, Vec<DeviceRow>, Option<String>);
     /// Connect, disconnect, forget or switch, and say how it went, judged by what the system
     /// says afterwards. `label` is the device's name. Not asked for [`BluetoothAction::Add`].
@@ -56,10 +56,10 @@ pub enum Added {
     /// A pairing wizard to launch as a window: the desktop's.
     Wizard(String),
     /// The system's own pairing page is open in the room already (the Mac's System Settings
-    /// pane, Android's Bluetooth page); what to tell the wearer, if anything.
+    /// pane, Android's Bluetooth page); what to tell the buddy, if anything.
     #[allow(dead_code)] // the Mac's and the Beam Pro's
     Opened(String),
-    /// None to open: why, for the wearer.
+    /// None to open: why, for the buddy.
     Not(String),
 }
 
@@ -96,7 +96,7 @@ enum Ask {
 enum Heard {
     State { powered: Option<bool>, devices: Vec<DeviceRow>, note: Option<String> },
     Began(String),
-    /// A command finished: the address it was about (if any) and what to tell the wearer.
+    /// A command finished: the address it was about (if any) and what to tell the buddy.
     Done(Option<String>, String),
 }
 
@@ -286,7 +286,7 @@ fn sort(devices: &mut [DeviceRow]) {
     });
 }
 
-/// What to tell the wearer when an action worked, and when it did not: the same words on every
+/// What to tell the buddy when an action worked, and when it did not: the same words on every
 /// platform.
 pub fn words(action: &BluetoothAction, label: &str) -> (String, String) {
     match action {
@@ -446,7 +446,7 @@ mod tests {
 
     /// A platform's Bluetooth that answers at once, as the Beam Pro's does through its app.
     /// `.0`: whether something was done. The word of what stands in the way of asking is said
-    /// only before that, as a platform's is no longer said once the wearer has let it ask: the
+    /// only before that, as a platform's is no longer said once the buddy has let it ask: the
     /// state read after an action would otherwise put "asked" over what the action came to, in
     /// the same tick where the machine is slow (GitHub's runner, 2026-12-02).
     #[derive(Default)]

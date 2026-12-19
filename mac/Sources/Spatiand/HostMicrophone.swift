@@ -1,9 +1,9 @@
-//  HostMicrophone.swift — the wearer's microphone, for an application on this Mac that listens.
+//  HostMicrophone.swift — the buddy's microphone, for an application on this Mac that listens.
 //
 //  A Deck or a Beam Pro using this Mac's windows has the only microphone that is any use: the
-//  one on the wearer. A Linux host makes it a source in its sound graph, there from the start
-//  and quiet until the wearer speaks, and asks the session for it only while an application is
-//  recording (docs/remote.md, "The wearer's microphone"). This is the Mac's half of the same:
+//  one on the buddy. A Linux host makes it a source in its sound graph, there from the start
+//  and quiet until the buddy speaks, and asks the session for it only while an application is
+//  recording (docs/remote.md, "The buddy's microphone"). This is the Mac's half of the same:
 //
 //  * **The device** is "Headset Microphone (Spatiand)", a sound input of this Mac's made by a
 //    small driver the app carries (mac/microphone/SpatiandMicrophone.c). macOS has no way to
@@ -42,7 +42,7 @@ final class HostMicrophone {
         return FileManager.default.fileExists(atPath: path) ? path : nil
     }
 
-    /// Whether the owner wants the wearer's microphone passed to this Mac (the settings; on
+    /// Whether the owner wants the buddy's microphone passed to this Mac (the settings; on
     /// unless turned off -- and nothing until the driver is installed).
     static var wanted: Bool { Defaults.store.object(forKey: "hostMicrophone") as? Bool ?? true }
 
@@ -127,22 +127,22 @@ final class HostMicrophone {
         set { Defaults.store.set(newValue, forKey: "hostMicrophonePrevious") }
     }
 
-    /// A device has begun using this Mac: the wearer's microphone is this Mac's from now.
+    /// A device has begun using this Mac: the buddy's microphone is this Mac's from now.
     func attached() {
         said = false
         take()
     }
 
-    /// Make the wearer's microphone this Mac's, remembering the one it had.
+    /// Make the buddy's microphone this Mac's, remembering the one it had.
     private func take() {
         guard Self.wanted, let mine = device() else { return }
         if let now = Self.defaultInput(), now != mine {
             Self.previousInput = Self.uid(of: now)
             if Self.setDefaultInput(mine) {
-                print("host: microphone: this Mac's microphone is the wearer's while the device is here")
+                print("host: microphone: this Mac's microphone is the buddy's while the device is here")
             } else {
                 Self.previousInput = nil
-                print("host: microphone: macOS would not make the wearer's microphone this Mac's; an application has to choose it")
+                print("host: microphone: macOS would not make the buddy's microphone this Mac's; an application has to choose it")
             }
         }
     }
@@ -166,7 +166,7 @@ final class HostMicrophone {
         }
     }
 
-    /// Give the Mac its own microphone back, if it is still on the wearer's: the one it had, or,
+    /// Give the Mac its own microphone back, if it is still on the buddy's: the one it had, or,
     /// that one gone, any other. Also done when Spatiand starts (`start`).
     private func restoreInput() {
         guard let mine = device(), Self.defaultInput() == mine else { Self.previousInput = nil; return }
@@ -202,13 +202,13 @@ final class HostMicrophone {
     }
 
     /// Looked at every second while a device is attached (`MacHost.tick`): what to say to the
-    /// session now, if it has changed -- true to ask for the wearer's microphone, false to let
+    /// session now, if it has changed -- true to ask for the buddy's microphone, false to let
     /// it go -- or nil.
     func word(locked: Bool = false) -> Bool? {
         let wanted = Self.wanted && !locked && listened()
         guard wanted != said else { return nil }
         said = wanted
-        print("host: microphone: \(wanted ? "an application here is listening; asking the session for the wearer's microphone" : "nothing here is listening any more")")
+        print("host: microphone: \(wanted ? "an application here is listening; asking the session for the buddy's microphone" : "nothing here is listening any more")")
         if !wanted { stopPlaying() }
         return wanted
     }
@@ -250,14 +250,14 @@ final class HostMicrophone {
         }
     }
 
-    /// Spatiand has started: a Mac left on the wearer's microphone by a Spatiand that ended
+    /// Spatiand has started: a Mac left on the buddy's microphone by a Spatiand that ended
     /// badly gets its own back.
     func start() {
         listen()
         restoreInput()
     }
 
-    /// One piece of the wearer's voice (on `queue`).
+    /// One piece of the buddy's voice (on `queue`).
     private func heard(coding: Int32, rate: Double, channels: Int, _ bytes: Data) {
         guard Self.wanted, said else { return }
         guard rate == Self.rate, channels >= 1 else {
@@ -268,7 +268,7 @@ final class HostMicrophone {
         if coding == 1 {
             if decoder == nil || decoder?.channels != channels { decoder = OpusVoice(rate: rate, channels: channels) }
             guard let decoder else {
-                if !complained { complained = true; print("host: microphone: this Mac has no Opus decoder; the wearer cannot be heard here") }
+                if !complained { complained = true; print("host: microphone: this Mac has no Opus decoder; the buddy cannot be heard here") }
                 return
             }
             guard let decoded = decoder.decode(bytes) else { return }
@@ -288,7 +288,7 @@ final class HostMicrophone {
         guard !mono.isEmpty else { return }
         if !heardSome {
             heardSome = true
-            print("host: microphone: the wearer's voice is arriving (\(coding == 1 ? "Opus" : "samples")); played into \u{201C}Headset Microphone (Spatiand)\u{201D}")
+            print("host: microphone: the buddy's voice is arriving (\(coding == 1 ? "Opus" : "samples")); played into \u{201C}Headset Microphone (Spatiand)\u{201D}")
         }
         lock.lock()
         if waiting.count + mono.count <= Self.ceiling {
@@ -424,7 +424,7 @@ final class HostMicrophone {
 
     // MARK: a test with no session
 
-    /// `Spatiand --selftest-host-mic`: a tone is played into the device as the wearer's voice
+    /// `Spatiand --selftest-host-mic`: a tone is played into the device as the buddy's voice
     /// would be, and what an application would record from it is measured. Says what it found
     /// and returns whether the tone came out.
     static func selfTest() -> Bool {
@@ -479,7 +479,7 @@ final class HostMicrophone {
     }
 }
 
-/// The wearer's voice as the session's encoder made it -- Opus, twenty milliseconds a packet --
+/// The buddy's voice as the session's encoder made it -- Opus, twenty milliseconds a packet --
 /// turned back into samples by the Mac's own decoder (AudioToolbox, through AVAudioConverter).
 /// The Linux host does the same with its FFmpeg (crates/spatiand-host/src/voice.rs): the two
 /// ends agree on a codec, not on a library.

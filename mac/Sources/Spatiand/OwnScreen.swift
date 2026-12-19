@@ -28,7 +28,7 @@ final class OwnScreen {
 
     /// The monitor a window would be shown on: the first screen that is neither the glasses nor
     /// the virtual one. The Mac's own built-in screen counts, a MacBook's being a screen the
-    /// wearer is not looking through.
+    /// buddy is not looking through.
     static func monitor() -> NSScreen? {
         NSScreen.screens.first { screen in
             let id = Self.id(of: screen)

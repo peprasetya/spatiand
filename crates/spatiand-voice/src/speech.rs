@@ -106,7 +106,7 @@ pub fn made_voice_name(model: &str, described: &str) -> String {
 }
 
 /// What the made voice says in its recording: about ten seconds, natural and in both of the
-/// wearer's languages, so that the voice it lends is the same in either.
+/// buddy's languages, so that the voice it lends is the same in either.
 pub const MADE_VOICE_LINES: &str = "Hi, I'm here whenever you need me. Tell me what you'd like to do, and I'll help you with it, step by step. Kalau mau, kita bisa ngobrol pakai bahasa Indonesia juga. Just say my name, and I'll listen.";
 
 /// The library voice the description `described` was made into, made now if hemera does not have

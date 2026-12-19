@@ -1,4 +1,4 @@
-//! Recording what the glasses show and what the wearer hears, to a file.
+//! Recording what the glasses show and what the buddy hears, to a file.
 //!
 //! Two pieces, both on the recorder's own thread:
 //!

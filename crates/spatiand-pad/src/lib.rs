@@ -1,7 +1,7 @@
 //! The one gamepad a game sees.
 //!
 //! A uinput device with the identity of a wired Xbox 360 pad, which every input stack — SDL,
-//! Wine's XInput, a Unity game's own — already knows how to read. Whatever the wearer is
+//! Wine's XInput, a Unity game's own — already knows how to read. Whatever the buddy is
 //! actually holding, the layout drives this, and the physical devices are hidden from the game
 //! (see `docs/input-mapper.md`), so a game can never see two pads and pick the wrong one.
 //!
@@ -226,7 +226,7 @@ pub struct Report {
     ///
     /// What they are for is a head: a gamepad has six axes, two sticks and two triggers, and a
     /// head has three of its own before anything is held in a hand. An application that wants
-    /// to be driven by where the wearer is looking — the reason this is being reserved is
+    /// to be driven by where the buddy is looking — the reason this is being reserved is
     /// Second Life through Firestorm — can be given yaw, pitch and roll as axes it already
     /// knows how to bind, with one spare.
     pub extra: [f32; 4],

@@ -208,7 +208,7 @@ fn icon_file(name: &str, svg: &str) -> Option<String> {
 /// only if it is a folder (not a link to one), this user's, and closed to everyone else. Straight
 /// in /tmp under a name anyone can guess, another user could have made the icons' folder first,
 /// with links in it where the icons are written, and had the room write over files of the
-/// wearer's. (The same as `spatiand_app::instance::private_dir`, which the room does not link.)
+/// buddy's. (The same as `spatiand_app::instance::private_dir`, which the room does not link.)
 fn private_dir(base: &Path) -> Option<PathBuf> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
     let uid = unsafe { libc::getuid() };
@@ -355,14 +355,14 @@ pub fn open_own(state: &mut crate::state::Spatiand, program: &str, args: &[Strin
 /// A link for SpatiMesh, as a client asks for one to be opened (`spatiand_xr_v1.ask_system`,
 /// `open_link`): SpatiMesh's own start with the address after it, and the profile named where
 /// one is. A SpatiMesh that is running takes the address from the one started and opens it;
-/// one that is not, starts. An address of the web, or `file:` for a file of the wearer's -- a
+/// one that is not, starts. An address of the web, or `file:` for a file of the buddy's -- a
 /// page kept as a file, which a file manager opens this way (as `open_embedded` takes one for a
 /// viewer) -- and nothing in it or in the profile's name that could be read as anything else on
 /// a command line.
 ///
 /// A profile is named as its folder in the shared data is (`apps/spatimesh/profiles/<id>`):
 /// `default` is Chromium's `Default`, any other its `Spatiand-<id>` (patch 0009). **A locked
-/// profile asks for its lock**: the profile was chosen by the wearer, which the start says
+/// profile asks for its lock**: the profile was chosen by the buddy, which the start says
 /// (`--ask-profile-lock`, patch 0033), so SpatiMesh opens it behind its PIN window as it does
 /// a new window of it from its profile menu; a link is never a way round a lock. (A start
 /// that only names a locked profile, without that, opens the unlocked one used last: patch
@@ -403,7 +403,7 @@ fn profile_switches(profile: Option<&str>) -> Result<String, String> {
 /// A page for SpatiMesh to show inside a place in a client's window (`ask_system`'s
 /// `open_embedded`; `crate::embed`): SpatiMesh's own start, as an application's window -- no tabs,
 /// no address bar -- that says the place's token as it opens (`--spatiand-embed`, SpatiMesh's
-/// own patch). An address of the web, or `file:` for a file of the wearer's, which is what a viewer
+/// own patch). An address of the web, or `file:` for a file of the buddy's, which is what a viewer
 /// shows this way; written as an address is, with nothing a command line could split.
 pub fn embedded_entry(token: &str, url: &str, profile: Option<&str>) -> Result<AppEntry, String> {
     if token.len() != 32 || !token.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -462,7 +462,7 @@ pub fn open_link(state: &mut crate::state::Spatiand, url: &str, profile: Option<
 }
 
 /// A link for SpatiMesh as the room's assistant asks for one (`spatiand_assist_v1`, `open_link`):
-/// an address of the web only -- a file of the wearer's is theirs to open, never a page's words'
+/// an address of the web only -- a file of the buddy's is theirs to open, never a page's words'
 /// through the assistant -- in a new tab of the window SpatiMesh used last, or, `new_window`, in
 /// a window of its own (Chromium's own `--new-window`). What to answer it.
 pub fn open_link_for_assistant(state: &mut crate::state::Spatiand, url: &str, new_window: bool) -> String {

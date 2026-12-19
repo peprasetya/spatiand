@@ -2,11 +2,11 @@
 //!
 //! Nothing here tracks a hand, and a game written for two motion controllers still needs
 //! *something* to hold. So the pad that is already present -- Steam's virtual gamepad on the Deck,
-//! `Spatiand Gamepad` on a host, which is what the wearer's real controls arrive as -- is presented
+//! `Spatiand Gamepad` on a host, which is what the buddy's real controls arrive as -- is presented
 //! as a pair of controllers:
 //!
 //!   * each **hand rests in front of the head**, where a hand holding a controller would, and
-//!     points where the head points -- so a laser from it lands where the wearer is looking, which
+//!     points where the head points -- so a laser from it lands where the buddy is looking, which
 //!     is enough to use a menu with a trigger to click;
 //!   * the **sticks, triggers, bumpers and face buttons** are the controllers' own, by the layout
 //!     of a Touch controller, which is what most games bind first.
@@ -64,9 +64,9 @@ pub struct PadState {
     pub triggers: [f32; 2],
     pub dpad: [f32; 2],
     pub down: HashSet<u16>,
-    /// The wearer's pointer buttons, left and right: what Spatiand's own pointer clicks with. The
+    /// The buddy's pointer buttons, left and right: what Spatiand's own pointer clicks with. The
     /// left one pulls the right hand's trigger and the right one the left hand's, so a menu a
-    /// game draws can be used with the pointer that is already in the wearer's hand.
+    /// game draws can be used with the pointer that is already in the buddy's hand.
     pub mouse: [bool; 2],
     /// Where the gyro aims the right hand, relative to the head: `[right, up]`, -1..1 for -90..90
     /// degrees. The pad's first two spare axes; zero when nothing is aiming it.
@@ -208,7 +208,7 @@ pub fn pose_kind(name: &str) -> Option<&'static str> {
 }
 
 /// Where a hand is: a little to its side, down and forward of the head, turned the way the head is.
-/// A laser from it, then, goes where the wearer is looking.
+/// A laser from it, then, goes where the buddy is looking.
 pub fn hand_pose(hand: Hand, head: &Pose) -> Pose {
     let side = match hand {
         Hand::Left => -0.22,
@@ -222,7 +222,7 @@ pub fn hand_pose(hand: Hand, head: &Pose) -> Pose {
 }
 
 /// A ray from an eye through a point of the picture's left half, in the world the poses are in:
-/// where the wearer's pointer is pointing. `at` is in picture pixels, as the compositor sends it;
+/// where the buddy's pointer is pointing. `at` is in picture pixels, as the compositor sends it;
 /// the picture is `picture` pixels, both eyes side by side.
 ///
 /// The inverse of how the compositor turns the pointer's ray into a point on the picture (the
@@ -237,7 +237,7 @@ pub fn pointer_ray(eye: &Eye, picture: (u32, u32), at: (f64, f64)) -> (glam::Vec
 
 /// How far along a ray the nearest of these rectangles is: each a pose (it faces +Z) and a width
 /// and height. A laser from a hand ends where the pointer is, which is on whatever the game has
-/// put in front of the wearer -- its menu, a quad layer -- and the runtime knows where those are.
+/// put in front of the buddy -- its menu, a quad layer -- and the runtime knows where those are.
 pub fn nearest_quad(origin: glam::Vec3, direction: glam::Vec3, quads: &[(Pose, [f32; 2])]) -> Option<f32> {
     quads
         .iter()
@@ -261,7 +261,7 @@ pub fn nearest_quad(origin: glam::Vec3, direction: glam::Vec3, quads: &[(Pose, [
 ///
 /// A glasses' field is a fraction of a headset's, and a game lays its panels out for the headset: the
 /// tutorial of X8 is eight metres square at five, which is four times as tall as the glasses see.
-/// Such a panel is shown smaller and in front of the wearer so that all of it is in view and its
+/// Such a panel is shown smaller and in front of the buddy so that all of it is in view and its
 /// buttons can be reached; `actual` is where the game thinks it is, which is where its hands must
 /// point for a button on it to be hit.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -344,7 +344,7 @@ pub fn aim_hand_by(hand: Hand, head: &Pose, aim: [f32; 2]) -> Option<Pose> {
     // Right is a turn the other way about +Y in OpenXR's frame, up a turn about +X.
     let turn = glam::Quat::from_rotation_y(-yaw) * glam::Quat::from_rotation_x(pitch);
     // An arm swung, not a wrist turned: the hand is where the arm puts it, so a hand pointed well
-    // down is down at the wearer's waist, which is where a game looks for a holster or a pocket.
+    // down is down at the buddy's waist, which is where a game looks for a holster or a pocket.
     // At rest ahead it is exactly where it was.
     let swung = turn * glam::Vec3::NEG_Z - glam::Vec3::NEG_Z;
     Some(Pose {

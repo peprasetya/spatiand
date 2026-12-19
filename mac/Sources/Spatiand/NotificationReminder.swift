@@ -4,7 +4,7 @@
 //  virtual screen always counts as: each banner is muted ("muted by display state (displayShared)"
 //  in Notification Center's log) and goes unseen to Notification Center's list, so there is no
 //  banner for Notices to read, and no Mac notification can be shown in the room or sent to
-//  another one. Until the wearer turns on System Settings › Notifications › "Allow notifications
+//  another one. Until the buddy turns on System Settings › Notifications › "Allow notifications
 //  when mirroring or sharing the display".
 //
 //  The owner, 2026-11-18: "I hope there is reminder in the spatiand.. although let user reject it,
@@ -22,7 +22,7 @@
 //  in the latest look reminds, so one from before the switch was turned on does not.
 //  The Settings window keeps its plain line about the switch either way.
 //
-//  With the glasses on (Room.inGlasses) the alert would be on a screen the wearer does not see:
+//  With the glasses on (Room.inGlasses) the alert would be on a screen the buddy does not see:
 //  the reminder is the room's notice card instead (sp_reminder), the card OR the alert, never
 //  both. A card has one press: it opens the pane, on the Mac's screen shown in the room, and
 //  "Don't Remind Me" is the Settings window's "Remind me about this" (the same
@@ -53,7 +53,7 @@ enum NotificationReminder {
     }
 
     /// Where a look begins: only the time since the previous look (with a small margin), never
-    /// before the app's start. So a banner muted before the wearer turned the switch on, or
+    /// before the app's start. So a banner muted before the buddy turned the switch on, or
     /// before the app was started, does not bring the reminder, and a look never scans more
     /// than one interval of the log.
     static func lookStart(previous: Date?, started: Date) -> Date {
@@ -135,7 +135,7 @@ enum NotificationReminder {
         stop()
         print("notifications: banners are muted while the display is shared; reminding once")
         if Room.shared.inGlasses {
-            // The wearer is in the room and would not see an alert on the Mac's screen: the
+            // The buddy is in the room and would not see an alert on the Mac's screen: the
             // room's card instead, pressed to open the pane. "Don't remind me" is the Settings
             // window's "Remind me about this".
             sp_reminder("Spatiand\nNotifications are hidden: press to open Notifications settings and turn on \u{201C}Allow notifications when mirroring or sharing the display\u{201D}")

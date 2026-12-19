@@ -1,4 +1,4 @@
-//! The chooser's own folders, in the wearer's cache folder on the disk ([`base`]): `fetched/`, what was chosen in a remote, copied to this machine for the
+//! The chooser's own folders, in the buddy's cache folder on the disk ([`base`]): `fetched/`, what was chosen in a remote, copied to this machine for the
 //! program that asked, which is given paths of this machine only; and `outbox/`, files saved for
 //! a remote, which the program writes there and the chooser's sender moves on (`send.rs`).
 //!
@@ -22,11 +22,11 @@ pub const SENDER_FILE: &str = ".spatiand-sender";
 /// What was fetched is kept a day: a page reads a file it was given when it uploads it, which
 /// may be a while after it was chosen.
 pub const FETCHED_FOR: Duration = Duration::from_secs(24 * 3600);
-/// What could not be sent is kept a week, for the wearer to find.
+/// What could not be sent is kept a week, for the buddy to find.
 pub const UNSENT_FOR: Duration = Duration::from_secs(7 * 24 * 3600);
 
 /// Where the chooser keeps what it fetched and what waits to be sent: **on the disk**, in the
-/// wearer's cache folder -- not the runtime folder, which on the Deck is in memory and a tenth of it
+/// buddy's cache folder -- not the runtime folder, which on the Deck is in memory and a tenth of it
 /// (a film fetched from a remote did not fit), and is emptied when the machine starts again, with
 /// whatever could not be sent in it. On Android the app's runtime folder is on the disk already:
 /// its `files/run` (crates/spatiand-android's jni sets it so). SpatiMesh's Chromium finds these
@@ -45,7 +45,7 @@ pub fn base() -> PathBuf {
 
 /// A new folder of its own in `parent` (`fetched/` or `outbox/` of [`base`]), made, with the
 /// place it stands for written in it. Named by the time and this process, and a count where two
-/// are made in one moment; private to the wearer.
+/// are made in one moment; private to the buddy.
 pub fn folder(parent: &Path, stands_for: &Place) -> io::Result<PathBuf> {
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(parent)?;
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);

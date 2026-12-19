@@ -8,10 +8,10 @@ What happened on 2026-12-18: the Deck's first start of a SpatiMesh with sealed l
 still shut. The profile opened at once on the Deck's logins of days before; Google turned them
 away; and once the key came, that logout was written over the folder's logins as the Deck's news.
 
-    wait     B has logins of before and no key; SpatiKey waits for the wearer. No window of the
+    wait     B has logins of before and no key; SpatiKey waits for the buddy. No window of the
              profile is shown and nothing here or in the folder changes; the key given, the window
              shows with the folder's logins
-    no       the same, and the wearer says no: no window, nothing changed, SpatiMesh ends
+    no       the same, and the buddy says no: no window, nothing changed, SpatiMesh ends
     away     the same with no SpatiKey to ask: the window shows on what B had; a login lost here
              meanwhile (as a site turning a stale one away) is not written to the folder; the key
              there at a later start, the folder's logins are taken as they are, and A still has its own
@@ -89,7 +89,7 @@ class Vault:
                 if self.mode == "key":
                     reply = {"id": request.get("id"), "ok": {"key": KEY}}
                 else:
-                    reply = {"id": request.get("id"), "err": {"code": "denied", "message": "the wearer said no"}}
+                    reply = {"id": request.get("id"), "err": {"code": "denied", "message": "the buddy said no"}}
             data = json.dumps(reply).encode()
             conn.sendall(struct.pack(">I", len(data)) + data)
         except Exception:
@@ -259,7 +259,7 @@ def one(case, out):
             except Exception as error:
                 print(f"      ({label}: {error})")
             during(browser, windows, lambda: open(mesh_log, errors="replace").read())
-            # Closed as a wearer closes it, so that the profile is left closed, not held: a
+            # Closed as a buddy closes it, so that the profile is left closed, not held: a
             # browser killed is one the next machine has to ask after.
             if browser:
                 try:
@@ -330,7 +330,7 @@ def one(case, out):
                 until(lambda: vault.asked > 0, 30)
                 check(f"{case}: SpatiKey was asked before anything opened", vault.asked > 0)
                 time.sleep(15)
-                check(f"{case}: no window while SpatiKey waits for the wearer ({windows()})", windows() == 0)
+                check(f"{case}: no window while SpatiKey waits for the buddy ({windows()})", windows() == 0)
                 # (What B had of a profile another machine held since is let go as it starts.)
                 check(f"{case}: nothing of the folder's given to B yet ({browser.logins()})", "s1=new" not in browser.logins())
                 check(f"{case}: the folder as it was", files() == folder)
@@ -345,7 +345,7 @@ def one(case, out):
 
             def refused(browser, windows, log):
                 until(lambda: "the profile is not opened" in log(), 40)
-                check(f"{case}: the wearer's no: the profile is not opened", "the profile is not opened" in log())
+                check(f"{case}: the buddy's no: the profile is not opened", "the profile is not opened" in log())
                 time.sleep(5)
                 check(f"{case}: no window ({windows()})", windows() == 0)
                 check(f"{case}: the folder as it was", files() == folder)

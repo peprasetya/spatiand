@@ -5,7 +5,7 @@
 
 Everything goes through the real compositors: keys and clicks are sent to a session's control
 socket (see crates/spatiand/src/control.rs), so a window on the host receives them over the
-link exactly as it would from the wearer, and every paste is a real application pasting. What
+link exactly as it would from the buddy, and every paste is a real application pasting. What
 arrived is read back independently of the clipboard -- from a file the application saved, from
 a terminal that writes each line it is given to a file, or from a page's title -- so a paste
 that failed cannot pass by copying the same thing back.

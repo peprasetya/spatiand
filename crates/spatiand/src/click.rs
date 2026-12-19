@@ -5,7 +5,7 @@
 //! covering the thing it just pressed. In both cases the only confirmation is visual, and in
 //! both cases you are looking at what you are typing *into* rather than at the keyboard. A
 //! click is the one confirmation that reaches you where you are actually looking, which is why
-//! it is on by default — and why it is a wearer's choice rather than a constant, since a sound
+//! it is on by default — and why it is a buddy's choice rather than a constant, since a sound
 //! on every keystroke is also the fastest way to make a quiet room unpleasant.
 //!
 //! ## Why a long-lived `pw-cat` and not one process per press
@@ -75,7 +75,7 @@ const LENGTH: Duration = Duration::from_micros(9_000);
 
 /// Peak amplitude, as a fraction of full scale.
 ///
-/// Quiet on purpose. This plays on every keystroke and mixes with whatever the wearer is
+/// Quiet on purpose. This plays on every keystroke and mixes with whatever the buddy is
 /// actually listening to; a click loud enough to be impressive on its own is one that has to
 /// be turned off within a minute.
 const PEAK: f32 = 0.22;
@@ -457,7 +457,7 @@ mod tests {
 
     #[test]
     fn it_is_quiet_enough_to_live_under_something_else() {
-        // This plays on every keystroke, over whatever the wearer is listening to.
+        // This plays on every keystroke, over whatever the buddy is listening to.
         let peak = waveform().iter().map(|s| s.unsigned_abs()).max().unwrap();
         let fraction = peak as f32 / i16::MAX as f32;
         assert!(

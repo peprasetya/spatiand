@@ -2559,7 +2559,7 @@ impl Shelf {
             }
             Key::Space => {
                 // Space marks the thing at the cursor: choosing several without a modifier,
-                // which a glasses wearer with a pad has not always got.
+                // which a glasses buddy with a pad has not always got.
                 let tab = self.tab();
                 if let Some(&index) = tab.shown.get(tab.cursor).filter(|&&i| !tab.is_note(i)) {
                     if !tab.selected.remove(&index) {

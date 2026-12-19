@@ -1,7 +1,7 @@
 //! The phone's notifications on the room's card, as the Mac's banners are there.
 //!
 //! The app hears of each notification through its notification listener (`Notices.java`, once
-//! the wearer has let Spatiand read notifications), keeps out the ones that would not interrupt
+//! the buddy has let Spatiand read notifications), keeps out the ones that would not interrupt
 //! on the phone either -- ongoing, silent, held back by Do Not Disturb, Spatiand's own -- and
 //! hands the rest here (`Native.notice`, `Native.noticeGone`). What the card shows and for how
 //! long is the core's ([`crate::notices`]), as on the Mac.

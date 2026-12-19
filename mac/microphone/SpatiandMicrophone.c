@@ -1,7 +1,7 @@
-//  SpatiandMicrophone.c — the wearer's microphone, as a sound input device of this Mac's.
+//  SpatiandMicrophone.c — the buddy's microphone, as a sound input device of this Mac's.
 //
-//  A Deck or a Beam Pro using this Mac's windows sends the wearer's voice when an application
-//  here listens (docs/remote.md, "The wearer's microphone"). A Linux host makes that a source in
+//  A Deck or a Beam Pro using this Mac's windows sends the buddy's voice when an application
+//  here listens (docs/remote.md, "The buddy's microphone"). A Linux host makes that a source in
 //  its sound graph with a program PipeWire already has; macOS has no such thing, and the one
 //  way it gives to add a sound device without hardware is this: an AudioServerPlugIn, a driver
 //  in user space that coreaudiod loads from /Library/Audio/Plug-Ins/HAL. So this is that
@@ -14,7 +14,7 @@
 //  driver -- no socket, no shared memory, which a driver in coreaudiod's sandbox would have to
 //  be allowed -- because playing sound to a device is something any program may do.
 //
-//  **It is there from the moment it is installed, and quiet until the wearer speaks**: the rule
+//  **It is there from the moment it is installed, and quiet until the buddy speaks**: the rule
 //  the Linux host's source follows, for the reason found there -- a program reads the list of
 //  microphones once. Nothing played into it, it gives silence.
 //
@@ -24,7 +24,7 @@
 //
 //  One sample rate (48 kHz, what the session sends) and one channel (a voice is one thing), as
 //  32-bit floats; an application that wants another shape is given it by Core Audio's own
-//  conversion, as with any microphone. No volume and no mute: those are the wearer's device's.
+//  conversion, as with any microphone. No volume and no mute: those are the buddy's device's.
 //
 //  Written 2026-12-06 from the AudioServerPlugIn interface (CoreAudio/AudioServerPlugIn.h).
 
@@ -223,7 +223,7 @@ static OSStatus StreamProperty(AudioObjectID stream, const AudioObjectPropertyAd
         case kAudioObjectPropertyClass: ANSWER(AudioClassID, kAudioStreamClassID);
         case kAudioObjectPropertyOwner: ANSWER(AudioObjectID, kObject_Device);
         case kAudioObjectPropertyOwnedObjects: return AnswerObjects(none, 0, capacity, outSize, out);
-        case kAudioObjectPropertyName: ANSWER_STRING(isInput ? CFSTR("The wearer's voice") : CFSTR("From Spatiand"));
+        case kAudioObjectPropertyName: ANSWER_STRING(isInput ? CFSTR("The buddy's voice") : CFSTR("From Spatiand"));
         case kAudioStreamPropertyIsActive: ANSWER(UInt32, 1);
         case kAudioStreamPropertyDirection: ANSWER(UInt32, isInput ? 1 : 0);
         case kAudioStreamPropertyTerminalType:
@@ -473,7 +473,7 @@ static OSStatus Mic_BeginIOOperation(AudioServerPlugInDriverRef driver, AudioObj
 
 // **What is played in at a moment of the device's clock is what is recorded out at that
 // moment.** Both are places in one ring, found by the sample time alone. What has been
-// recorded is wiped as it is read: with nobody playing in -- the wearer not speaking, Spatiand
+// recorded is wiped as it is read: with nobody playing in -- the buddy not speaking, Spatiand
 // not running -- the ring would otherwise give the last second of speech again each time the
 // clock came round to it.
 static OSStatus Mic_DoIOOperation(AudioServerPlugInDriverRef driver, AudioObjectID device, AudioObjectID stream, UInt32 client,

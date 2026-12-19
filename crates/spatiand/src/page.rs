@@ -13,10 +13,10 @@
 //! could open, and the room's end of the socket is handed to no one.
 //!
 //! **Two accesses, and the room says which as it opens the way** ([`wide`]; the owner,
-//! 2026-12-18): *wide* while every model in the AI settings is the wearer's own (hemera, their
+//! 2026-12-18): *wide* while every model in the AI settings is the buddy's own (hemera, their
 //! own server) -- the whole protocol, cookies and storage, the browser's other tabs and windows,
 //! private windows, every field's value -- and *narrow* when any model is a provider's, unless
-//! the wearer turned the wide one on for it: a short list of methods, nothing of a private
+//! the buddy turned the wide one on for it: a short list of methods, nothing of a private
 //! window, secret fields withheld. **The limits are the window's to keep** (SpatiMesh's patch
 //! "the room's assistant speaks with a page"); narrow, the room keeps the same list of methods
 //! ([`allowed`]), so that what a page would refuse is not carried to it at all. In both, a page
@@ -124,10 +124,10 @@ pub fn web_address(url: &str) -> bool {
 /// no method at all.
 pub fn refusal(wide: bool, method: &str, params: &Value, session: Option<&str>) -> Option<String> {
     if !wide && session.is_some() {
-        return Some("there is only the window's own page to ask while a model that is not the wearer's own is in use".into());
+        return Some("there is only the window's own page to ask while a model that is not the buddy's own is in use".into());
     }
     if !wide && !allowed(method) {
-        return Some(format!("{method} is not among what the assistant may ask of a page while a model that is not the wearer's own is in use"));
+        return Some(format!("{method} is not among what the assistant may ask of a page while a model that is not the buddy's own is in use"));
     }
     let named = method.split_once('.').is_some_and(|(domain, name)| !domain.is_empty() && !name.is_empty() && method.chars().all(|c| c.is_ascii_alphanumeric() || c == '.'));
     if !named {
@@ -298,7 +298,7 @@ fn open(window: usize, surface: &smithay::reexports::wayland_server::protocol::w
     let reader = socket.try_clone().ok()?;
     let theirs = held.clone();
     std::thread::Builder::new().name("page".into()).spawn(move || read(reader, theirs)).ok()?;
-    log::info!("page: the assistant is given a way to window {window}'s page, {}", if wide { "wide (every model is the wearer's own)" } else { "narrow (a model that is not the wearer's own is in use)" });
+    log::info!("page: the assistant is given a way to window {window}'s page, {}", if wide { "wide (every model is the buddy's own)" } else { "narrow (a model that is not the buddy's own is in use)" });
     Some(Way { window, wide, socket, held, next: 1, used: Instant::now() })
 }
 
@@ -312,7 +312,7 @@ pub fn ask(window: usize, surface: &smithay::reexports::wayland_server::protocol
     let params = asked.what.get("params").cloned().filter(Value::is_object).unwrap_or_else(|| json!({}));
     let session = asked.what.get("session").and_then(Value::as_str).map(str::to_string);
     let mut ways = WAYS.lock().unwrap();
-    // One that has ended is let go of, and asked for again: the wearer may have opened another
+    // One that has ended is let go of, and asked for again: the buddy may have opened another
     // page in the window since, one it will speak for.
     ways.retain(|w| w.window != window || w.held.lock().unwrap().gone.is_none());
     // The access is the one the settings give as the way is opened; one kept is used as it was

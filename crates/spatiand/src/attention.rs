@@ -1,10 +1,10 @@
-//! Whether the wearer is paying attention, and what fades when they are not.
+//! Whether the buddy is paying attention, and what fades when they are not.
 //!
 //! This exists because of one thing a client asked for and could not build: a transport bar
 //! over a film that gets out of the way, and comes back when you reach for it.
 //!
 //! The client cannot do it. Pointer motion is delivered only to the surface under the ray, so
-//! a surface that has faded out never learns that the wearer is reaching towards it — it is
+//! a surface that has faded out never learns that the buddy is reaching towards it — it is
 //! not under the ray until the moment they arrive, and by then it should already be visible.
 //! The compositor is the only party that sees every pointer sample and every head movement
 //! whatever they are aimed at, so the idle timer belongs here and `set_idle_fade` is one bit
@@ -12,7 +12,7 @@
 //!
 //! ## One clock, many thresholds, and no per-surface state
 //!
-//! There is one wearer, so there is one idea of *how long they have been idle*. There is not
+//! There is one buddy, so there is one idea of *how long they have been idle*. There is not
 //! one idea of how long is too long: a toolbar over a model wants to stay while you think and
 //! a transport bar over a film wants to be gone the moment you stop touching it, and no single
 //! constant serves both. So the clock is shared and the threshold is the surface's, through
@@ -37,13 +37,13 @@
 //! again, give block for me to enjoy the vr video".
 //!
 //! The subtle half is the pointer. The ray is cast from the head through a pad position, so it
-//! sweeps across the room whenever the wearer turns, with no thumb involved. Watching the ray
+//! sweeps across the room whenever the buddy turns, with no thumb involved. Watching the ray
 //! would have re-introduced head tracking through the back door. So what is watched is the pad
 //! and mouse coordinates themselves — see [`Hands`] — which move only when a hand moves them.
 
 use std::time::Duration;
 
-/// How long the wearer must be still and idle before a surface that said nothing fades.
+/// How long the buddy must be still and idle before a surface that said nothing fades.
 ///
 /// Two seconds. It was four, and the first person to watch a film through this said so: "the
 /// window fade off too long". Four seconds of a lit bar in the middle of a film, every time
@@ -64,7 +64,7 @@ pub const MAX_IDLE_AFTER: Duration = Duration::from_secs(60);
 /// Seconds to fade out. Slow: something vanishing quickly reads as a glitch.
 const FADE_OUT_SECS: f32 = 0.55;
 
-/// Seconds to fade back in. Fast, because it is an answer to something the wearer just did,
+/// Seconds to fade back in. Fast, because it is an answer to something the buddy just did,
 /// and a control that takes half a second to admit it heard you feels broken.
 const FADE_IN_SECS: f32 = 0.12;
 
@@ -74,7 +74,7 @@ const FADE_IN_SECS: f32 = 0.12;
 /// wanders by a few thousandths on a capacitive surface; a deliberate move is many times this.
 const REACH: f32 = 0.01;
 
-/// Where the wearer's hands are, this frame.
+/// Where the buddy's hands are, this frame.
 ///
 /// Deliberately in the input device's own coordinates rather than in the world. The pointer
 /// *ray* is cast from the head, so it moves whenever the head does even with a thumb held
@@ -112,7 +112,7 @@ impl Hands {
 #[derive(Debug, Default)]
 pub struct Attention {
     stirs: u64,
-    /// How long since the wearer last did anything.
+    /// How long since the buddy last did anything.
     idle_for: Duration,
     /// How long they had been idle at the moment before that — which is what says how faded
     /// everything was when they came back, and so where each fade resumes from.
@@ -123,7 +123,7 @@ pub struct Attention {
 }
 
 impl Attention {
-    /// The wearer did something. Restarts the clock.
+    /// The buddy did something. Restarts the clock.
     pub fn stir(&mut self) {
         // Coming back is the first movement after a rest, not each one: a thumb crossing a
         // pad stirs on every frame, and a click stirs twice in one. Taken afresh each time,
@@ -138,7 +138,7 @@ impl Attention {
         self.stirs = self.stirs.wrapping_add(1);
     }
 
-    /// How many times the wearer's hands have stirred: what `spatiand_xr_v1.hands` passes on.
+    /// How many times the buddy's hands have stirred: what `spatiand_xr_v1.hands` passes on.
     pub fn stirs(&self) -> u64 {
         self.stirs
     }
@@ -167,7 +167,7 @@ impl Attention {
     /// * **Past the threshold**, the surface is on its way out, and how far it has got is how
     ///   long it has been past it.
     /// * **Before the threshold**, it is on its way back in — from wherever it had faded to
-    ///   when the wearer last did something, which is what `before_wake` remembers. That value
+    ///   when the buddy last did something, which is what `before_wake` remembers. That value
     ///   is shared, but the alpha it implies is not: each threshold reads a different fade out
     ///   of the same number.
     ///

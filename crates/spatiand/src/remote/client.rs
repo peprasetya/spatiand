@@ -196,7 +196,7 @@ pub struct Client {
     /// Sizes the compositor has asked for since the last look.
     pub resized: Vec<(u32, i32, i32)>,
     pub closing: Vec<u32>,
-    /// What the wearer has done, waiting to be sent to the host, in the order it happened.
+    /// What the buddy has done, waiting to be sent to the host, in the order it happened.
     pub input: Vec<Told>,
     /// The session's time for the last event heard, for the ones this end makes up itself --
     /// a release after focus left, a pointer that left -- which have no time of their own.
@@ -220,7 +220,7 @@ pub struct Client {
     importable: std::collections::HashSet<(u32, u64)>,
 }
 
-/// Something to tell the host about what the wearer's hands did.
+/// Something to tell the host about what the buddy's hands did.
 ///
 /// One queue for both kinds, because their order is the meaning: the key releases for a window
 /// that has lost the keyboard must reach the host before the news of where the keyboard went,
@@ -255,7 +255,7 @@ impl Client {
         let dmabuf: zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1 = globals
             .bind(&handle, 3..=3, ())
             .map_err(|e| format!("no linux-dmabuf, so pictures cannot be shown without a copy: {e}"))?;
-        // The seat is how the wearer reaches a remote application at all: what arrives here as
+        // The seat is how the buddy reaches a remote application at all: what arrives here as
         // ordinary pointer and keyboard events is forwarded to the host, which delivers it to
         // that window. Without it a remote window is a picture that cannot be touched.
         let _seat: wl_seat::WlSeat = globals
@@ -946,7 +946,7 @@ impl Dispatch<spatiand_xr_v1::SpatiandXrV1, ()> for Client {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        // Nothing the global says is for this client: whether the wearer sees one picture or
+        // Nothing the global says is for this client: whether the buddy sees one picture or
         // two, and that their hands stirred, are for applications that draw.
     }
 }
@@ -960,7 +960,7 @@ impl Dispatch<spatiand_xr_surface_v1::SpatiandXrSurfaceV1, u32> for Client {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        // Said out loud, because the wearer's only other evidence is a world that stayed a
+        // Said out loud, because the buddy's only other evidence is a world that stayed a
         // window, which looks exactly like the application never having asked.
         match event {
             spatiand_xr_surface_v1::Event::LayerRefused { layer, reason } => {
@@ -1006,7 +1006,7 @@ impl Dispatch<xdg_surface::XdgSurface, u32> for Client {
                 let first = !std::mem::replace(&mut window.first_configured, true);
                 if let Some((width, height)) = window.configured.take() {
                     // Only now is it settled, so this is where the host is told -- unless it
-                    // is the compositor's opening suggestion, which the wearer never asked for.
+                    // is the compositor's opening suggestion, which the buddy never asked for.
                     if !first {
                         state.resized.push((*id, width, height));
                     }

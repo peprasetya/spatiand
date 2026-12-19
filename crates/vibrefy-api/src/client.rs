@@ -625,7 +625,7 @@ const SESSION_COMMANDS: [&str; 4] = ["stream", "subtitle", "subtitles", "mediali
 /// **An address as an error shows it**: without a user name and password, a query or a
 /// fragment, and with the session's number in its path -- which lets anyone who has it in, with
 /// no cookie -- as "…". The errors are shown on the screen and written to the apps' log, a file
-/// anyone with the wearer's files may read; `get_json_array`'s showed the whole session address.
+/// anyone with the buddy's files may read; `get_json_array`'s showed the whole session address.
 /// As `spatiand_media`'s `address::shown` shows a film's.
 fn shown(url: &str) -> String {
     let Some((scheme, rest)) = url.split_once("://") else {

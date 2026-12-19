@@ -1,4 +1,4 @@
-//! Where the wearer's head and eyes are: the room's pose channel.
+//! Where the buddy's head and eyes are: the room's pose channel.
 //!
 //! An application that draws its own two eye views -- [`crate::Layer::Projection`], with an eye
 //! layout other than mono -- has to know where the head is at the last moment before it draws,
@@ -81,7 +81,7 @@ pub enum Poses {
     NotAsked,
     /// Asked for, and the room has not answered yet.
     Waiting,
-    /// The room has none to give, and why (for a log, not for the wearer): no glasses are
+    /// The room has none to give, and why (for a log, not for the buddy): no glasses are
     /// being tracked, or this is not Spatiand's room at all. Not an error, and not final: they
     /// come ([`crate::Event::Poses`]) if glasses appear. An application carries on as a flat
     /// window meanwhile.

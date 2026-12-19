@@ -1,7 +1,7 @@
 //! Raw IMU samples to a file, for replaying head tracking offline.
 //!
-//! Yaw drift cannot be diagnosed from inside the glasses: the wearer sees the world slide and
-//! nothing says whether the gyro offset, the magnetometer or the wearer's own slow turn did it.
+//! Yaw drift cannot be diagnosed from inside the glasses: the buddy sees the world slide and
+//! nothing says whether the gyro offset, the magnetometer or the buddy's own slow turn did it.
 //! A recording of what the sensor actually said can be run through the tracker again, as often
 //! as needed, with different tuning — which is how HoloFrame found its drift.
 //!

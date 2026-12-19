@@ -155,7 +155,7 @@ pub struct Kept {
 }
 
 /// A folder of kept motions -- a pal's `moves/` -- each as `<name>.json`, which the room reads
-/// by its path (the avatar's `motions`); and BVH files and Second Life `.anim`s the wearer put there
+/// by its path (the avatar's `motions`); and BVH files and Second Life `.anim`s the buddy put there
 /// (`crate::bvh`, `crate::motions`), each
 /// by a name made of its file's (`Happy Dance.bvh`: `happy_dance`), which are theirs: never
 /// written or let go of here. A motion made and kept by the same name is the one played.
@@ -201,7 +201,7 @@ impl Shelf {
         all
     }
 
-    /// The BVH and `.anim` files given (put here by the wearer), each by its name and its file.
+    /// The BVH and `.anim` files given (put here by the buddy), each by its name and its file.
     pub fn given(&self) -> Vec<(String, std::path::PathBuf)> {
         let mut all: Vec<(String, std::path::PathBuf)> = std::fs::read_dir(&self.dir)
             .into_iter()
@@ -299,7 +299,7 @@ mod tests {
         assert!(shelf.keep("!!", &ask, &small()).is_err());
         shelf.forget("twirl").unwrap();
         assert!(shelf.names().is_empty());
-        // BVH files the wearer put there: by names made of theirs, played by their own file.
+        // BVH files the buddy put there: by names made of theirs, played by their own file.
         std::fs::write(dir.join("Happy Dance.BVH"), "HIERARCHY").unwrap();
         std::fs::write(dir.join("wave.bvh"), "HIERARCHY").unwrap();
         std::fs::write(dir.join("Bow.anim"), [1u8, 0, 0, 0]).unwrap();
@@ -308,7 +308,7 @@ mod tests {
         assert_eq!(shelf.names(), ["happy_dance", "wave"]);
         assert_eq!((shelf.made(), shelf.is_given("happy_dance")), (Vec::<String>::new(), true));
         assert_eq!(shelf.room()["happy_dance"], json!(dir.join("Happy Dance.BVH")));
-        // Never let go of here: they are the wearer's.
+        // Never let go of here: they are the buddy's.
         assert!(shelf.forget("wave").is_err());
         assert!(dir.join("wave.bvh").is_file());
         // One made by the same name is the one played.

@@ -56,7 +56,7 @@ enum Done {
     Saved { ticket: u64, result: Result<PathBuf, String> },
     /// A remote's PDF coming onto this machine, for SpatiMesh to show: how far.
     Fetching { ticket: u64, done: u64, total: u64 },
-    /// It has come -- where its copy is -- or why not; `None`, stopped, the wearer having moved on.
+    /// It has come -- where its copy is -- or why not; `None`, stopped, the buddy having moved on.
     Fetched { ticket: u64, result: Result<Option<place::Fetched>, String> },
     /// A remote's copy, saved by SpatiMesh's viewer, sent back to the remote (`sendback`): what
     /// came of it -- over the remote's file, beside it, or not yet, having changed again.
@@ -224,7 +224,7 @@ struct Loupe {
     staged: Option<(bool, (u32, u32))>,
     /// Whether the window has been told its ground is clear.
     clear: bool,
-    /// The window's size as the wearer last made it: free, not held to a picture's shape.
+    /// The window's size as the buddy last made it: free, not held to a picture's shape.
     size: (u32, u32),
     /// What a file opened at the start is, to open once its folder is listed.
     opening: Option<PathBuf>,
@@ -350,7 +350,7 @@ impl Loupe {
         let mut view = View::new(entry.clone(), index, ticket, files);
         // The owner, 2026-11-19: "sometimes the list not go away, even I wait long enough".
         // Each file's view began not knowing that the room says the hands, and took the head's
-        // sweep of the pointer for them until the wearer next touched something.
+        // sweep of the pointer for them until the buddy next touched something.
         view.hands_said(self.app.says_hands());
         if let Some(said) = self.saying.take() {
             view.say(said);
@@ -484,7 +484,7 @@ impl Loupe {
         }
     }
 
-    /// A copy sent back to its remote, or why not: said where the wearer is looking.
+    /// A copy sent back to its remote, or why not: said where the buddy is looking.
     fn sent(&mut self, due: sendback::Due, result: Result<sendback::Sent, String>) {
         let name = place::name(&due.remote);
         let there = place::parent(&due.remote).map_or_else(|| due.remote.display().to_string(), |p| p.display().to_string());
@@ -823,7 +823,7 @@ impl Loupe {
                         // Stopped, it is no longer looked at: nothing to say.
                         if let Some(result) = result.transpose() {
                             // A copy kept from before with changes its remote has not got is
-                            // shown with them, and the wearer told that it is.
+                            // shown with them, and the buddy told that it is.
                             // Said as it is: being sent now (the send's result then says this
                             // too: see `sent`), or to be tried again later -- an earlier send
                             // failed, at this start or before -- and when.
@@ -963,7 +963,7 @@ impl Loupe {
                 self.app.describe(*window, &description);
                 return true;
             }
-            Event::Mode(mode) => log::info!("the wearer now sees {mode:?}"),
+            Event::Mode(mode) => log::info!("the buddy now sees {mode:?}"),
             // Dark or light: drawn again in the theme's new colours.
             Event::Look { .. } => self.dirty = true,
             Event::Hands => {

@@ -52,7 +52,7 @@ pub struct SkySource {
     pub projection: SkyProjection,
     pub stereo: SkyStereo,
     /// Rotation applied about the vertical axis, radians, so the interesting part of a
-    /// panorama can be brought round to face the wearer's forward direction.
+    /// panorama can be brought round to face the buddy's forward direction.
     pub yaw_offset_millideg: i32,
 }
 

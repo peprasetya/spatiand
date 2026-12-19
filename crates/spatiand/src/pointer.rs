@@ -82,7 +82,7 @@ pub const BORDER_FRACTION: f64 = 0.10;
 /// at the end of the bar, where overshooting lands on the bar rather than on the surface.
 const FURNITURE_FRACTION: f64 = 0.66;
 
-/// The smallest the title bar may be, in radians as the wearer sees it.
+/// The smallest the title bar may be, in radians as the buddy sees it.
 ///
 /// The bar and everything on it are sized as a share of the *content's* height, which is
 /// right for an ordinary window and falls apart for a short one. A client that turns itself
@@ -469,7 +469,7 @@ impl Frame {
         self.furniture(true)
     }
 
-    /// What the wearer is pointing at.
+    /// What the buddy is pointing at.
     ///
     /// `sounding` says whether this window has a mute button at all. A window that makes no
     /// sound has no speaker drawn on it, and passing that through here is what stops the bar
@@ -615,7 +615,7 @@ pub fn resize(
     }
 }
 
-/// What the wearer is doing with a window.
+/// What the buddy is doing with a window.
 #[derive(Debug, Clone, PartialEq)]
 #[allow(clippy::large_enum_variant)]
 pub enum Drag {
@@ -688,7 +688,7 @@ impl Drag {
 /// everywhere at once -- but it is still an application with menus and a world to click in. So
 /// a ray that meets no window lands on it: the ray's direction is taken back into the camera
 /// the picture was drawn with and through that eye's field of view, the same arithmetic the
-/// room is drawn with, so the pixel the wearer points at is the pixel that is clicked.
+/// room is drawn with, so the pixel the buddy points at is the pixel that is clicked.
 #[derive(Debug, Clone)]
 pub struct Room {
     pub surface: WlSurface,
@@ -823,7 +823,7 @@ pub struct PointerState {
     /// The pointer on an open menu (the settings, the launcher), which goes nowhere near
     /// [`Self::motion`]: only for where a press on it looks back to ([`Self::menu_ray`]).
     menu_hold: press_hold::PressHold,
-    /// The wearer's steadiness; see [`Self::set_steadiness`].
+    /// The buddy's steadiness; see [`Self::set_steadiness`].
     steadiness: spatiand_track::Steadiness,
     /// What applications were told of where the pointer is, a frame at a time over the last few
     /// hundred milliseconds: for a press that goes down where the pointer rested before pressing
@@ -1079,7 +1079,7 @@ pub fn quad_of(pixels: (u32, u32), placement: &crate::window::Placement) -> Quad
         // before it was included here.
         width: content_height * frame.width(),
         height: content_height * frame.height(),
-        // Curved round the wearer by the window's own distance: see `Bend`. Drawn the same way
+        // Curved round the buddy by the window's own distance: see `Bend`. Drawn the same way
         // in `Scene::draw_windows`, which is what keeps the pointer on what it is aimed at. Not
         // for a window pinned to the glass, which is flat.
         bend: placement.bend_radius().map(|radius| spatiand_render::Bend {
@@ -1122,7 +1122,7 @@ pub fn surface_position(
 }
 
 /// Where a ray is in a window's own surface, carried past its edges: the window's quad taken as
-/// its whole plane (its cylinder, for a window bent round the wearer), so that the place runs
+/// its whole plane (its cylinder, for a window bent round the buddy), so that the place runs
 /// below zero and beyond the surface's size once the ray has left it. `None` only where the ray
 /// never meets that plane -- running along it, or pointing away. For a press held while the ray
 /// goes on elsewhere: see [`PointerState::motion`].
@@ -1197,7 +1197,7 @@ impl PointerState {
         })
     }
 
-    /// How far a pointer is held where its button went down, in degrees: the wearer's own
+    /// How far a pointer is held where its button went down, in degrees: the buddy's own
     /// setting (`prefs.toml`) in place of [`press_hold::HOLD_DEGREES`] and
     /// [`press_hold::MOUSE_HOLD_DEGREES`].
     pub fn set_hold(&mut self, degrees: f64, mouse_degrees: f64) {
@@ -1206,7 +1206,7 @@ impl PointerState {
         self.hold = hold;
     }
 
-    /// The wearer's steadiness, which says how far back a press looks for where the pointer
+    /// The buddy's steadiness, which says how far back a press looks for where the pointer
     /// rested before pressing moved it (`press_hold`). The room's view is held by the same.
     pub fn set_steadiness(&mut self, level: spatiand_track::Steadiness) {
         self.steadiness = level;
@@ -1465,7 +1465,7 @@ impl PointerState {
         // cursor, which used to start in the middle of the window and never follow the laser.
         // So pointing at a link and pulling L2 moved the pointer to the centre of the page and
         // clicked there. Following the laser whenever it is on a window makes the click land
-        // where the wearer is pointing; a game that drives the cursor by relative motion
+        // where the buddy is pointing; a game that drives the cursor by relative motion
         // carries on from the same place.
         if on_popup.is_none() {
             if let Some(point) = local {
@@ -1533,7 +1533,7 @@ impl PointerState {
     /// Take the pointer off whatever it was on, without moving it anywhere new.
     ///
     /// For a laser passing over a game played with the gamepad. Such a game treats pointer
-    /// motion as the wearer switching to a mouse: it swaps its prompts, shows a cursor, and
+    /// motion as the buddy switching to a mouse: it swaps its prompts, shows a cursor, and
     /// stalls doing so -- measured in Stumble Guys as frames missing for 160 to 290 ms, most
     /// of all when its cursor came or went. Leaving is said once and then nothing more is
     /// sent, so a window the laser came from is not left believing it is still hovered.
@@ -1594,7 +1594,7 @@ impl PointerState {
             }
         }
         // Said out loud because this is the one thing in the session that can close a menu the
-        // wearer has just opened, and "the menu never appeared" and "the menu appeared and was
+        // buddy has just opened, and "the menu never appeared" and "the menu appeared and was
         // shut in the same frame" look identical from outside.
         if dismissed > 0 {
             log::info!("dismissed {dismissed} menu(s)");
@@ -1854,7 +1854,7 @@ impl PointerState {
         self.drag.is_some()
     }
 
-    /// Move a controller layout's mouse, inside the window in front of the wearer.
+    /// Move a controller layout's mouse, inside the window in front of the buddy.
     ///
     /// Two things at once, because games read one and everything else reads the other. The
     /// movement goes out as relative motion, which is what a game turning its camera listens
@@ -1980,7 +1980,7 @@ mod tests {
     #[test]
     fn pointing_straight_ahead_lands_in_the_middle_of_the_left_eye() {
         // Not the middle of the whole buffer: that is the seam between the eyes, and a click
-        // there would land half an eye to the right of where the wearer is looking.
+        // there would land half an eye to the right of where the buddy is looking.
         let (x, y) = room_point(glam::DQuat::IDENTITY, FOV, LEFT_HALF, SBS, DVec3::X).expect("on");
         assert!((x - 960.0).abs() < 1e-6, "x = {x}");
         assert!((y - 540.0).abs() < 1e-6, "y = {y}");

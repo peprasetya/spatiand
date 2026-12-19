@@ -186,7 +186,7 @@ only a socket that is this user's alone, served by this user's process.
 | `target` | the window that had the focus before SpatiKey's own | no |
 | `recovery_new`, `recover` | a new recovery code; set Touch ID up again from the code | session / the code |
 | `devices`, `forget_device` | devices that may ask this Mac, the holders and the requests; removing one (a holder removed: new keys for the vault, answered `{rekeyed, recovery_code?, left_out?}`) | session (removing a holder: a new touch) |
-| `find`, `pair_with`, `pair_confirm` | (a device that asks a holder) the holders answering on this network; pairing with one, answered with the six digits; the wearer's word on them, answered once the holder has let it in | no: the holder's owner says yes there |
+| `find`, `pair_with`, `pair_confirm` | (a device that asks a holder) the holders answering on this network; pairing with one, answered with the six digits; the buddy's word on them, answered once the holder has let it in | no: the holder's owner says yes there |
 | `pair_commit`, `pair_reveal`, `pair_agree` | (between devices) a pairing's three steps, "Pairing" below; `pair`, the way before 2026-12-04, is refused | the owner's Allow, and the device's yes |
 | `holder_request` | (a device with biometrics that does not hold the vault) make its key, ask to be added; the six digits | no |
 | `holder_approve`, `holder_refuse` | (a holder) add a device that asked, if it shows the digits given; or turn it down | session and a new touch / session |
@@ -432,7 +432,7 @@ finger of its own while a touch lasts for the Mac's), `tests/remote.rs` (a devic
 nothing still named as one), the window's settings page (`open.rs`), each failing with its part
 taken out; and SpatiKey's real window on a stand-in Deck asking a stand-in Mac over QUIC on
 loopback, in the snapshot room: opened with a fresh touch on the Mac, the list, an entry typed into
-the window the wearer was in, and the settings page as above.
+the window the buddy was in, and the settings page as above.
 
 The Beam Pro's Tailscale accepts subnet routes by default, so at home its packets to the Mac may
 go into the tunnel and arrive from the router's address, and be refused. Its socket is bound to the
@@ -467,7 +467,7 @@ through, after its handshake -- when each end has both fingerprints, as that con
    before: "“Steam Deck” wants to use SpatiKey on this Mac. Make sure it shows 123 456. Each use
    still needs your finger here." -- and gives them to the device, which works them out itself and
    shows them. Nothing is written down yet.
-3. `pair_agree {ok}`: the wearer's word on the digits, from the device's "Are they these?". The
+3. `pair_agree {ok}`: the buddy's word on the digits, from the device's "Are they these?". The
    Mac writes the device down only when its owner's Allow and the device's yes have both come,
    over that connection, while it is still open. A No on either side, the connection closing, or
    three minutes (the owner's alert is up three) lets nothing in. The device keeps the Mac in
@@ -592,7 +592,7 @@ Asked for on 2026-11-16: "I do not see the dialog that needs the Touch ID. It sh
 screen, out of my awareness... such a dialog should be shown in the glasses... even if I use
 Deck/Beam Pro... But I do not want it to conflict with other features."
 
-**Whenever SpatiKey waits for a finger on the Mac, the room the wearer is in shows a card saying
+**Whenever SpatiKey waits for a finger on the Mac, the room the buddy is in shows a card saying
 so**: "SpatiKey / Touch ID on your Mac to save a password for github.com". The same on every
 platform, from one piece of code:
 
@@ -748,7 +748,7 @@ finger on a sensor**.
   each frame, and not left shown when the window loses the keys. The service refuses a stale save
   too (de15784).
 * **A new recovery code is not lost** (4076e91, de15784): the service keeps a code made on this
-  device (setting up, a new code, a removal) until the wearer says it is saved (`RecoverySaved`;
+  device (setting up, a new code, a removal) until the buddy says it is saved (`RecoverySaved`;
   `unseen-code.json` in the device's own folder, 0600, never the synced one), handed back only to
   this device's own programs; the window's screen over it is not taken down by the session ending,
   the service going or the window closing; quitting with it up asks; a removal that replaces the
@@ -767,7 +767,7 @@ finger on a sensor**.
   the Mac it is let go when the Mac is locked, sleeps, its screens sleep or its session goes to
   another user (9f782e1; Android does not linger). Tested in `tests/service.rs`; the Mac side was
   built on littleotter, not run with a lock.
-* **A window asked for while a finger is wanted** opens where the wearer looked when it was asked
+* **A window asked for while a finger is wanted** opens where the buddy looked when it was asked
   for, and for 10 s after; a window that opens out of view is said on a card (8630bac; the Deck,
   the Beam Pro and the Mac alike; tested headless, not worn).
 * **The assistant never sees SpatiKey's windows**, nor SpatiMesh's window asking for a profile's

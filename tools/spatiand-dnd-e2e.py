@@ -3,7 +3,7 @@
 
 The room's compositor (SPATIAND_BACKEND=snapshot) runs two SpatiShelf windows and SpatiMesh (the
 Deck's Chromium, third_party/chromium), and SPATIAND_STEPS drags between them, the button held from
-one window to the next as a wearer's would be:
+one window to the next as a buddy's would be:
 
     shelf-to-shelf   a file from one SpatiShelf onto a folder in another: moved there (the same
                      disk), the folder under the drop lit while it is over it

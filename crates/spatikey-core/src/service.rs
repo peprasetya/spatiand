@@ -1107,7 +1107,7 @@ impl Service {
         answer(SetupAnswer { recovery_code })
     }
 
-    /// The wearer saw the code kept until seen, and saved it: it goes. The code is what says so
+    /// The buddy saw the code kept until seen, and saved it: it goes. The code is what says so
     /// (it opens the vault, and so the file it is kept in), as only one who saw it has it.
     fn recovery_saved(&self, code: Zeroizing<String>) -> Result<Value, Refusal> {
         let vault = self.vault()?;
@@ -1330,7 +1330,7 @@ impl Service {
         let reason = format!("{what}{}", asking(who));
         let _prompt = lock(&self.prompt);
         // A card in the room, whoever asks: macOS's panel is on the Mac's own screen, which a
-        // wearer of the glasses does not see, whether the asking is this Mac's or another device's.
+        // buddy in the glasses does not see, whether the asking is this Mac's or another device's.
         let ask = |touch: &TouchId| self.with_card(&ByGuard(guard), &reason, || guard.unlock(&reason, touch, linger), |key| key.as_ref().err());
         // The key this device has itself, checked against what it kept of it.
         let own = || -> Result<VaultKey, Refusal> {
@@ -1656,7 +1656,7 @@ fn sweep_in_background(service: Weak<Service>) {
     });
 }
 
-/// The window the wearer was in before SpatiKey's own (the room says which), or the one asked for.
+/// The window the buddy was in before SpatiKey's own (the room says which), or the one asked for.
 fn target() -> Result<Value, Refusal> {
     let Some(room) = hooks::room() else {
         return Err(refuse(Code::NotHere, "there is no room here"));
@@ -1667,7 +1667,7 @@ fn target() -> Result<Value, Refusal> {
     answer(TargetAnswer { window: target.window, app: target.app, title: target.title })
 }
 
-/// The room, the window to type into (the one asked for, else the one the wearer was in), and
+/// The room, the window to type into (the one asked for, else the one the buddy was in), and
 /// what to call that window in a prompt.
 fn typing_target(window: Option<u64>) -> Result<(Arc<dyn Room>, u64, String), Refusal> {
     let Some(room) = hooks::room() else {
@@ -1687,7 +1687,7 @@ fn typing_target(window: Option<u64>) -> Result<(Arc<dyn Room>, u64, String), Re
 
 impl Service {
     /// A request to the Mac, with a card in this room for as long as a finger may be wanted there:
-    /// macOS asks on the Mac's own screen, which the wearer may not be looking at.
+    /// macOS asks on the Mac's own screen, which the buddy may not be looking at.
     fn call_showing_wait(&self, asker: &Asker, env: Envelope) -> Reply {
         match finger_wanted(&env.request) {
             // Which holder is asked is known once one answers on the network: the card names it

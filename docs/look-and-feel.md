@@ -317,7 +317,7 @@ letters. Every app does this today; none reads a raw layout letter for a shortcu
 SpatiReel's player and SpatiLoupe's picture and object views (a PDF's bar stays, over SpatiMesh's
 viewer of it):
 
-- `ui::AutoHide`: they stay **3 seconds** (`ui::CONTROLS_SHOWN`) after the wearer last did
+- `ui::AutoHide`: they stay **3 seconds** (`ui::CONTROLS_SHOWN`) after the buddy last did
   something (`wake`), then go; SpatiLoupe fades them over half a second (`off_since`).
 - **What wakes them**: a press, a key, a scroll, and the room saying the hands stirred
   (`Event::Hands`). Pointer motion alone does not, once the room has ever said `Hands`: the

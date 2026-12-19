@@ -2,7 +2,7 @@
 //!
 //! The glasses do not publish their axis convention over USB, but it is a fixed property of
 //! how the IMU is mounted inside them — so for hardware anyone has measured it comes from the
-//! device table via [`AxisMap::from_mounting`], not from the wearer. Calibration is the
+//! device table via [`AxisMap::from_mounting`], not from the buddy. Calibration is the
 //! fallback for headsets nobody has held, not the normal path.
 //!
 //! Ported from HoloFrame's `AxisMap.swift`, including the reasoning, because getting this
@@ -98,7 +98,7 @@ impl AxisMap {
     /// This is the preferred way to get an `AxisMap`, and it makes calibration unnecessary on
     /// any headset whose mounting has been measured. The mounting is a property of the
     /// product — where the chip is soldered and which way round the board is — so it is the
-    /// same on every unit and identical for every wearer. Treating it as something to be
+    /// same on every unit and identical for every buddy. Treating it as something to be
     /// discovered per user is what produced the long-running complaint that pitch and roll
     /// were swapped again after every restart: three motions performed by a human, two of
     /// which (nodding and tilting) are adjacent, cannot settle a question the datasheet
@@ -213,7 +213,7 @@ mod tests_mounting {
         // The load-bearing test in this file. `XREAL_AIR` was established by holding the
         // glasses in known poses and reading the accelerometer; the mounting in
         // `devices.toml` records the same measurement in physical terms. If these two ever
-        // disagree, one of them has been edited without the other and the wearer is about to
+        // disagree, one of them has been edited without the other and the buddy is about to
         // be told that nodding rolls the world.
         let derived = AxisMap::from_mounting([D::Left, D::Back, D::Up]).expect("a valid frame");
         assert_eq!(derived, AxisMap::XREAL_AIR);
@@ -280,7 +280,7 @@ mod tests_mounting {
 
     #[test]
     fn the_generic_identity_is_not_what_this_hardware_needs() {
-        // The map that was found stored on the wearer's Deck, and the reason this whole
+        // The map that was found stored on the buddy's Deck, and the reason this whole
         // mechanism exists: it is a perfectly valid rotation, so nothing downstream could
         // notice it was wrong for these glasses.
         let derived = AxisMap::from_mounting([D::Left, D::Back, D::Up]).expect("a valid frame");
@@ -308,7 +308,7 @@ mod tests_measured {
     fn the_measured_map_is_not_the_generic_identity() {
         // The two differ by exactly a pitch/roll exchange, which is why the generic identity
         // produced "looking down rolls the world" -- and why a stored copy of it, which is
-        // what was found on the wearer's Deck, survived every restart without anything
+        // what was found on the buddy's Deck, survived every restart without anything
         // downstream being able to object.
         assert_ne!(AxisMap::XREAL_AIR, AxisMap::IDENTITY);
         assert_eq!(

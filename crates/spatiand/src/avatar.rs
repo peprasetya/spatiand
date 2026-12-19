@@ -7,22 +7,22 @@
 //! pinned windows, a metre and a third away, drawn smaller rather than further in when it does
 //! not fit -- and following the head lazily rather than rigidly, so it drifts after a turn of the
 //! head the way something that floats would, instead of being painted on the glass. Wherever the
-//! wearer drags it, for each pal; a double press on it puts it back.
+//! buddy drags it, for each pal; a double press on it puts it back.
 //!
 //! **What**: by default a small robot drawn from a few shapes -- a head with a visor and two
 //! eyes, a body, two arms, an antenna -- made here rather than loaded, so the default needs no
-//! file and no licence. The wearer's own figures (VRM, glTF) come through the same path.
+//! file and no licence. The buddy's own figures (VRM, glTF) come through the same path.
 //!
 //! **What it is doing, at a glance** (the owner asked for it, 2026-10-29): each step of an answer
 //! has its own gesture, so that a slow one is seen to be working rather than stuck. Listening for
 //! its name it stands easy, its antenna glowing with the room's sound; in a conversation it leans
-//! in, the lights at its ears lit -- no name is needed then. Hearing the wearer it cups a hand to
+//! in, the lights at its ears lit -- no name is needed then. Hearing the buddy it cups a hand to
 //! its ear, the sound drawn in as dots; while what was said is written down, its eyes narrow to a
 //! line running along it and three amber dots blink over its head; the small model thinking, a
 //! hand goes to its chin and a blue spark circles its head; the larger one, arms folded, three
 //! dots circle slowly; working a window, it types; talking, its mouth moves and a hand gestures.
 //! It smiles when an answer is heard out, waves when called, and dozes when not listening. A
-//! wearer's own figure shows the same with its expressions and a light over its head. Poses
+//! buddy's own figure shows the same with its expressions and a light over its head. Poses
 //! ease from one to the next.
 //!
 //! **How**, given that the room has no depth buffer (`scene.rs`): the figure is drawn for each eye
@@ -52,7 +52,7 @@ const FINER: f32 = 1.5;
 const PICTURE_FINEST: i32 = 1536;
 /// How long a figure's animation takes to blend into the next one, seconds.
 const FADE_S: f32 = 0.3;
-/// A wearer's figure's height, metres at size 1 (as tall as the robot's body and head), and
+/// A buddy's figure's height, metres at size 1 (as tall as the robot's body and head), and
 /// how far below where it floats its feet are.
 const FIGURE_TALL_M: f32 = 0.155;
 const FIGURE_FEET_M: f32 = 0.044;
@@ -70,7 +70,7 @@ const REACH_M: f32 = 0.175 * SIZE;
 const MIDDLE_M: f64 = 0.08 * SIZE as f64;
 /// Its height, metres, for keeping all of it in view.
 const TALL_M: f64 = 0.33 * SIZE as f64;
-/// How far the robot's lights reach over a wearer's figure's head (`signs_over`), metres at
+/// How far the robot's lights reach over a buddy's figure's head (`signs_over`), metres at
 /// size 1: counted in its height where it is placed, so that they are not cut off by the view.
 const SIGNS_M: f32 = 0.03;
 
@@ -167,7 +167,7 @@ void main() {
         n = -n;
     }
     // The key light from in front of whoever looks, a little above and to one side, as a
-    // portrait is lit: the figure turns to face the wearer, so it is lit the same wherever it
+    // portrait is lit: the figure turns to face the buddy, so it is lit the same wherever it
     // stands (the room's light, from one side of the room, left its face in shade).
     vec3 up = vec3(0.0, 0.0, 1.0);
     vec3 side = normalize(cross(up, v) + vec3(1e-4, 0.0, 0.0));
@@ -245,7 +245,7 @@ pub enum Mood {
     Checking,
     /// In a conversation: what comes next needs no name.
     Attentive,
-    /// The wearer is speaking to it.
+    /// The buddy is speaking to it.
     Hearing,
     /// What they said is being written down.
     Transcribing,
@@ -284,13 +284,13 @@ const EASE_S: f32 = 0.16;
 /// breathing, typing, a gesture -- is added as it is drawn.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Pose {
-    /// The body tipped towards the wearer (+), radians.
+    /// The body tipped towards the buddy (+), radians.
     lean: f32,
     /// The head bowed (+) or raised, and tilted to its right (+), radians.
     nod: f32,
     tilt: f32,
     /// Where each hand is (its left, its right), from its shoulder, in the robot's metres: x
-    /// towards the wearer, y to its left, z up. An arm reaches about 0.075.
+    /// towards the buddy, y to its left, z up. An arm reaches about 0.075.
     hands: [Vec3; 2],
     /// The eyes: how open (1 as usual), how far up and to its left they look.
     open: f32,
@@ -361,7 +361,7 @@ struct Live {
     /// as the assistant asks (0.5 to 3), in a corner of the view, smaller where that does not
     /// fit; beside the window, the window's share.
     size: f32,
-    /// Turned from facing the wearer, radians: a test's `turn` (degrees), to see a pose from the
+    /// Turned from facing the buddy, radians: a test's `turn` (degrees), to see a pose from the
     /// side.
     turn: f32,
     /// The box it stands in as last drawn, for a press to find it: none while it is not shown.
@@ -376,12 +376,12 @@ struct Live {
     side: Option<(place::Window, place::Side)>,
     /// The window as last seen, and since when it has been so.
     window_since: Option<(place::Window, Instant)>,
-    /// Who it is (the avatar's `character`), and where the wearer has put it, as last given.
+    /// Who it is (the avatar's `character`), and where the buddy has put it, as last given.
     key: String,
     put: place::Put,
     /// The head this frame: a figure let go in the view goes to the corner nearest as it sees it.
     head: DQuat,
-    /// The wearer's hand on it.
+    /// The buddy's hand on it.
     grip: place::Grip,
 }
 
@@ -391,7 +391,7 @@ pub struct Around<'a> {
     pub windows: &'a [crate::scene::WindowQuad],
     /// The corner pinned windows keep to: the figure keeps to the other side.
     pub pinned: spatiand_render::pip::Corner,
-    /// Where the wearer put each pal's figure, by its `character` (`prefs.toml`).
+    /// Where the buddy put each pal's figure, by its `character` (`prefs.toml`).
     pub put: &'a std::collections::BTreeMap<String, place::Put>,
 }
 
@@ -426,7 +426,7 @@ pub struct Avatar {
     model_program: u32,
     model_loc: [i32; 9],
     white: u32,
-    /// The wearer's own figure, when one is chosen: read, being read, or not readable.
+    /// The buddy's own figure, when one is chosen: read, being read, or not readable.
     chosen: RefCell<Chosen>,
     lay_program: u32,
     lay_loc: [i32; 3],
@@ -603,7 +603,7 @@ impl Avatar {
             _ => (MIDDLE_M, REACH_M, TALL_M, TALL_M * place::WIDE),
         };
 
-        // Who it is, and where the wearer put it: each pal's own (`prefs.toml`).
+        // Who it is, and where the buddy put it: each pal's own (`prefs.toml`).
         live.key = figure.get("character").and_then(|c| c.as_str()).unwrap_or_default().to_string();
         live.put = around.put.get(&live.key).copied().unwrap_or_default();
         live.head = head;
@@ -650,7 +650,7 @@ impl Avatar {
             }
         };
         // Where it floats, its feet a little below and its box's middle above; going there lazily,
-        // and growing or shrinking as lazily, unless the wearer's hand has it.
+        // and growing or shrinking as lazily, unless the buddy's hand has it.
         let feet_up = |k: f32| tall_1 * k as f64 * 0.5 - FIGURE_FEET_M as f64 * k as f64;
         let target = middle - DVec3::Z * feet_up(k);
         let held = live.grip.holding().is_some();
@@ -667,7 +667,7 @@ impl Avatar {
         live.stand = Some(place::Stand { middle: at + DVec3::Z * feet_up(k), wide: wide_1 * k as f64, tall: tall_1 * k as f64 });
 
         let t = now.duration_since(self.started).as_secs_f32();
-        // A figure of the wearer's, placed as the robot would be, with only the robot's signs of
+        // A figure of the buddy's, placed as the robot would be, with only the robot's signs of
         // what it is doing over its head -- or none, for a figure that shows it by itself.
         let top = match &*self.chosen.borrow() {
             Chosen::Ready { gpu, .. } => Some(gpu.top),
@@ -840,7 +840,7 @@ impl Avatar {
 
     /// Pressed along `ray`, on it ([`Self::hit`]): taken hold of, to be put somewhere else -- or,
     /// pressed again soon after a press that went nowhere, put back where it stands by itself.
-    /// Then what is to be kept of where the wearer put it: `(character, put)`.
+    /// Then what is to be kept of where the buddy put it: `(character, put)`.
     pub fn press(&self, ray: &spatiand_render::Ray) -> Option<(String, place::Put)> {
         let mut live = self.live.borrow_mut();
         let stand = live.stand?;
@@ -859,7 +859,7 @@ impl Avatar {
         self.live.borrow_mut().grip.drag(ray);
     }
 
-    /// Let go of: where the wearer has put it now, `(character, put)`, if they moved it.
+    /// Let go of: where the buddy has put it now, `(character, put)`, if they moved it.
     pub fn let_go(&self) -> Option<(String, place::Put)> {
         let mut live = self.live.borrow_mut();
         let (window, head, put) = (live.window, live.head, live.put);
@@ -913,7 +913,7 @@ impl Avatar {
         gl.BlendFunc(ffi::SRC_ALPHA, ffi::ONE_MINUS_SRC_ALPHA);
     }
 
-    /// Read the wearer's chosen figure when it changes, and once read, put it on the GPU. `None`
+    /// Read the buddy's chosen figure when it changes, and once read, put it on the GPU. `None`
     /// is the robot.
     unsafe fn choose(&self, gl: &ffi::Gles2, path: Option<String>) {
         let mut chosen = self.chosen.borrow_mut();
@@ -1007,7 +1007,7 @@ impl Avatar {
         gl.BindVertexArray(0);
     }
 
-    /// The robot, part by part, at `at`, facing the wearer, at time `t`.
+    /// The robot, part by part, at `at`, facing the buddy, at time `t`.
     fn figure_parts(&self, at: DVec3, t: f32, live: &Live) -> Vec<Part> {
         let since = live.mood_since.elapsed().as_secs_f32();
         let mood = live.mood;
@@ -1074,7 +1074,7 @@ impl Avatar {
         parts
     }
 
-    /// Over a wearer's own figure, the robot's signs of what it is doing, as if its head were
+    /// Over a buddy's own figure, the robot's signs of what it is doing, as if its head were
     /// just under them: what the figure's face cannot say on its own. `top` is how far above where
     /// it floats the figure's head is, metres: the antenna's light a little over it (it was drawn
     /// at the robot's chin height before 2026-11-19, which is a figure's neck).
@@ -1087,7 +1087,7 @@ impl Avatar {
     }
 }
 
-/// Where the robot's body and head are: facing the wearer, bobbing, leaning and turning its head
+/// Where the robot's body and head are: facing the buddy, bobbing, leaning and turning its head
 /// as its pose has it.
 fn frames(at: DVec3, t: f32, live: &Live) -> (Mat4, Mat4) {
     let since = live.mood_since.elapsed().as_secs_f32();
@@ -1112,7 +1112,7 @@ fn frames(at: DVec3, t: f32, live: &Live) -> (Mat4, Mat4) {
 
 /// What the figure is doing, as lights about its head (`head` is where the robot's head is):
 /// the antenna's tip, the lights at its ears, and what each step of an answer shows. The ears
-/// are the robot's only: on a wearer's figure they would float off its face.
+/// are the robot's only: on a buddy's figure they would float off its face.
 fn signs(head: Mat4, t: f32, live: &Live, ears: bool) -> Vec<Part> {
     let teal = Vec3::new(0.09, 0.90, 0.75);
     let blue = Vec3::new(0.22, 0.65, 0.97);
@@ -1149,7 +1149,7 @@ fn signs(head: Mat4, t: f32, live: &Live, ears: bool) -> Vec<Part> {
         }
     }
     match live.mood {
-        // The wearer's voice, drawn in as dots towards the cupped ear.
+        // The buddy's voice, drawn in as dots towards the cupped ear.
         Mood::Hearing => {
             for k in 0..3 {
                 let phase = (t * 1.8 - k as f32 / 3.0).rem_euclid(1.0);
@@ -1379,7 +1379,7 @@ mod tests {
     }
 }
 
-/// The wearer's own figure, as far as it has got.
+/// The buddy's own figure, as far as it has got.
 enum Chosen {
     None,
     Reading { path: String, rx: std::sync::mpsc::Receiver<Result<crate::figure::Figure, String>> },

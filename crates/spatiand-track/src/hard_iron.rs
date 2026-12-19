@@ -27,7 +27,7 @@
 //! sums are kept in a form that lets every signed axis permutation be tried at solve time, and
 //! the one that explains the data is kept — clearly better than the rest, or not at all.
 //!
-//! ## What it needs from the wearer
+//! ## What it needs from the buddy
 //!
 //! Nothing deliberate, but some variety. Turning only left and right leaves the offset along
 //! the vertical unmeasured, so the fit waits until the head has also looked up and down, which

@@ -76,7 +76,7 @@ pub enum Layout {
     Surround71,
     /// 5.1 with four height channels. What a Dolby Atmos or DTS:X track most often becomes on
     /// a machine whose renderer is asked for heights but not for side speakers -- and what a
-    /// media player is most likely to send here, since the alternative asks the wearer's
+    /// media player is most likely to send here, since the alternative asks the buddy's
     /// headphones to be a twelve-speaker room.
     Surround514,
     /// 7.1 with four height channels — what a decoded Atmos track becomes once something has
@@ -217,7 +217,7 @@ const BED_FOCUS: i32 = 6;
 ///
 /// **The same direction the ears are given.** A window's channels are aimed once, by
 /// [`place`], and that aim goes both to the ears -- the binaural track -- and here; so the
-/// surround track is the room as it was placed round the wearer, not a mix of its own. A
+/// surround track is the room as it was placed round the buddy, not a mix of its own. A
 /// stereo video on a window to the left comes out of the left speakers, front and back; the
 /// same window raised comes out of the tops.
 ///

@@ -605,7 +605,7 @@ async fn heard(mut stream: quinn::RecvStream, callbacks: Callbacks) {
         listen_control(stream, first[4..].to_vec(), callbacks).await;
         return;
     }
-    // The wearer's microphone: an endless stream, known by its magic, handed to the app a packet
+    // The buddy's microphone: an endless stream, known by its magic, handed to the app a packet
     // at a time (`sp_host_on_voice`). Anything else is one message.
     if first.len() >= 8 && spatiand_stream::audio::AudioHeader::length(&first[..8].try_into().unwrap()).is_some() {
         voice(stream, &first).await;
@@ -619,13 +619,13 @@ async fn heard(mut stream: quinn::RecvStream, callbacks: Callbacks) {
     }
 }
 
-// MARK: the wearer's microphone
+// MARK: the buddy's microphone
 
-/// One piece of the wearer's voice: `coding` 0 for samples (signed 16-bit little-endian,
+/// One piece of the buddy's voice: `coding` 0 for samples (signed 16-bit little-endian,
 /// interleaved) and 1 for one whole Opus packet; a null `data` says the session stopped sending.
 type VoiceFn = extern "C" fn(*mut c_void, i32, u32, u16, *const u8, usize);
 
-/// Who hears the wearer's voice, if the app has said (`sp_host_on_voice`). One for the process:
+/// Who hears the buddy's voice, if the app has said (`sp_host_on_voice`). One for the process:
 /// there is one host in it, and what it is given is a device of this Mac's, not of a session's.
 static VOICE: Mutex<Option<(usize, VoiceFn)>> = Mutex::new(None);
 
@@ -637,7 +637,7 @@ fn voice_heard(coding: i32, rate: u32, channels: u16, bytes: Option<&[u8]>) {
     }
 }
 
-/// The wearer's microphone, come up on a stream of its own (`spatiand_stream::audio`): the same
+/// The buddy's microphone, come up on a stream of its own (`spatiand_stream::audio`): the same
 /// reading as the Linux host's (`spatiand-host`'s `net::listen`), with the app in the place of
 /// that host's sound graph. Opus is not decoded here: the Mac's own decoder is the app's to use
 /// (AudioToolbox), as the Linux host's is its FFmpeg's, and both are given the packets the
@@ -791,7 +791,7 @@ pub extern "C" fn sp_host_audio(core: *mut HostCore, app: *const c_char, channel
     core.audio(app, channels, unsafe { std::slice::from_raw_parts(data, length) }.to_vec());
 }
 
-/// Who is given the wearer's microphone, when a session sends it (it does while this host has
+/// Who is given the buddy's microphone, when a session sends it (it does while this host has
 /// said `Microphone { wanted: true }`): `coding` 0 with samples, signed 16-bit little-endian and
 /// interleaved, or 1 with one whole Opus packet, at `rate` Hz and `channels` wide; a null `data`
 /// when the session stops sending. Called on a thread of the core's own: copy and return. A null

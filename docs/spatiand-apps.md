@@ -581,7 +581,7 @@ changing thousands of times a second.
 |---|---|
 | Spatiand would not start again after the glasses were unplugged | Its single-instance lock was inherited by every program it started, and the storage service -- which outlives everything by design -- kept it. The lock is close-on-exec now, and the storage service is started holding nothing inherited. |
 | Every Mac window came into the room at once | A hidden Mac window missing from one two-second scan was dropped, and found again as "new" (new windows come out at once). Now two scans running are needed, only a window number above any seen is new, and no more than two come out of their own accord a scan. *The input that stopped reaching Mac windows afterwards was not reproduced.* |
-| SpatiReel's controls came back when the head moved | The pointer is cast from the head, so it crosses a window whenever the wearer looks about, and the application cannot tell. `spatiand_xr_v1` v7 adds `hands`: the room tells applications when a hand stirred (pad, mouse, button, key -- never the head). SpatiReel and SpatiLoupe wake their controls on that and on presses. |
+| SpatiReel's controls came back when the head moved | The pointer is cast from the head, so it crosses a window whenever the buddy looks about, and the application cannot tell. `spatiand_xr_v1` v7 adds `hands`: the room tells applications when a hand stirred (pad, mouse, button, key -- never the head). SpatiReel and SpatiLoupe wake their controls on that and on presses. |
 | SpatiReel's sound bypassed the room | On the Mac and the Beam Pro an application of Spatiand's own now hands its sound to the session (`$XDG_RUNTIME_DIR/spatiand-sound`, `crates/spatiand/src/own.rs`), which places it at the window through the HRTF -- every channel of a 5.1 or 7.1 film -- with the window's own mute and volume. On the Deck it already went to the window's PipeWire sink. |
 | Buttons were words | The room's icons (`spatiand_app::ui::Icon`), drawn for Spatiand, on every application's buttons, sidebars, tab bars and tiles. |
 | SpatiShelf's Shift- and Control-click | Read from the keyboard's state at the click (`App::modifiers`), not from the last key event. |
@@ -989,7 +989,7 @@ with it: `crates/spatiand/src/assist.rs`.
 docs/ai-integrations.md, "Built so far"):
 
 - A window's title went raw into the room's note every turn: a page titled `x]` and a line's end
-  closed the note and its next line read as the wearer's words. Titles (and application names) are
+  closed the note and its next line read as the buddy's words. Titles (and application names) are
   cleaned (`tools::clean_title`: no control characters, line ends or square brackets; cut to 80
   characters), the note carrying the title of any window but SpatiPal's own and the one looked at
   counts as a read for the guard, and so does `list_windows`.
@@ -1190,7 +1190,7 @@ run time (pidfd on its kernel; Android 14's seccomp allows `pidfd_open`).
 
 The owner: "When paused, the control panel does not go hidden... sometimes there is something I want
 to see as I pause it, but it's covered." The controls over a film now follow one clock, playing or
-paused (`crates/spatireel/src/play.rs`, `Clock`): on show for 3 s after the wearer's hands last did
+paused (`crates/spatireel/src/play.rs`, `Clock`): on show for 3 s after the buddy's hands last did
 something -- the room's `hands`, a press, a key, a scroll (and pointer motion only in a room too old to
 send `hands`) -- then gone, leaving the paused frame whole with no pause mark. A **tap on the
 picture** (pressed and let go within 12 px, anywhere but the controls' own shade) puts them away at
@@ -1506,7 +1506,7 @@ box, circle, arrow." Pictures and PDFs both; "Save" asks before replacing the or
 copy" writes a new file beside it, with no hidden backups. The same code on the Deck, the Beam Pro
 and the Mac: nothing in it is a platform's own.
 
-**What the wearer does.** The Markup button in the view's bar (a pen's nib, the SDK's
+**What the buddy does.** The Markup button in the view's bar (a pen's nib, the SDK's
 `Icon::Markup`), or Command/Control-Shift-A as in Preview, brings out the tools under the bar;
 the picture or the pages are fitted under them, and the controls stay. The button again, or
 Escape with nothing else to let go of, puts them away; what was drawn stays, to be saved.
@@ -1531,7 +1531,7 @@ selection), so nothing here gives the plain view's press-drag another.
 
 With markup not saved the bar shows **Save** and **Save a copy** (Command/Control-S, with Shift a
 copy), and leaving the file asks `Confirm::careful` "Discard your changes to <name>?" (Cancel
-lit; the SDK's question has two answers, so Cancel lets the wearer save first): Back, Escape, the
+lit; the SDK's question has two answers, so Cancel lets the buddy save first): Back, Escape, the
 arrows, the strip, Home and End, a sideways swipe or scroll over the fitted picture, closing the
 window and quitting. While the tools are out a drag draws and the arrows stay on the file.
 `describe` says "Markup is on, with the box tool, in red." before what it says of the file, or
@@ -1814,7 +1814,7 @@ applications, the same on the Deck, the Beam Pro and the Mac; hemera reads (`POS
 `docs/ocr-api.md`), the room's AI settings say how (`spatiand_app::ai`: hemera's address, the reading
 and everyday models, the first and second language, "read text in pictures by itself").
 
-**What the wearer does, in either application.** The text in a picture is chosen as text: a press
+**What the buddy does, in either application.** The text in a picture is chosen as text: a press
 and drag on it chooses from grapheme to grapheme in reading order, across lines and blocks -- left to
 right, right to left for Arabic, down a column for vertical Japanese, along a line photographed
 askew; two presses choose a word, three a line, Shift runs on. A drag that starts off the text is the
@@ -1840,7 +1840,7 @@ found on its line by the quadrilateral's own coordinates (inverse bilinear), nev
 `Line::across` makes one from glyph places (a PDF's characters, a subtitle as drawn); `mapped` moves
 a reading of a copy onto the picture itself. `Mapping` is where the picture's pixels are on the
 window -- its EXIF orientation (hemera reads stored pixels), quarter turns, a crop, zoom and pan --
-one affine map, undone exactly. `LiveText` is the wearer's part above: `input` (saying `Pass`,
+one affine map, undone exactly. `LiveText` is the buddy's part above: `input` (saying `Pass`,
 `Taken`, `Tapped` -- a press let go of where it went down, the application's own tap -- `Copied`,
 `Read`), `context` (the right button), `tick` and `next_wake` (the press held, the translation
 coming), `draw` over the picture and `draw_over` over the controls (the menu, the pane, the pill for
@@ -1854,7 +1854,7 @@ Painter gained `fill_quad` (the one shader, a convex quadrilateral with rounded 
 frame) and `places` (each glyph of a line, from spatiand-render's `TextRenderer::places`, shaped and
 not painted); the icons Translate and Select all. Beside dictation's client, spatiand-voice's
 `hemera::ocr` is the call itself -- the picture whole in a part `image`, the options as JSON (the
-wearer's two languages then `auto`, characters, orientation 0 where it is known, the reading model or
+buddy's two languages then `auto`, characters, orientation 0 where it is known, the reading model or
 hemera's choice), refusals in hemera's words with their status, a 503 waited out once for its
 Retry-After, each reading on a connection of its own, shut to call it off (hemera stops when its
 connection closes) -- and `hemera::translate` the translation. Nothing of a picture or its text is
@@ -1865,7 +1865,7 @@ of a second -- not while it slides through the strip; slid away from or left, it
 off. Sent: the file itself where hemera reads its kind (JPEG, PNG, WebP, TIFF), stood upright here by
 its EXIF orientation; over 50 million pixels, made smaller as a JPEG; HEIC, AVIF, JPEG XL, JPEG 2000,
 a drawing or a still GIF as its pixels, a JPEG of a photograph's (quality 92) and a PNG of the rest,
-the wearer's turns made on them undone; a stereo pair in one frame, its left eye; a moving picture and
+the buddy's turns made on them undone; a stereo pair in one frame, its left eye; a moving picture and
 an object, not at all. Kept for the session by the file's path, size and time, in memory only: coming
 back to a picture shows its text at once, and the same name written again since is read again. The
 text follows the picture through quarter turns, markup's crop, zoom and pan; a pair's, read in one
@@ -1897,7 +1897,7 @@ in the piece's pill, over the controls when they are up. Its description says it
 the frame's text.
 
 **SpatiPal** answers from that text: when the window looked at is SpatiLoupe's or SpatiReel's, its
-description is asked for with every request, and the text read in its picture goes with the wearer's
+description is asked for with every request, and the text read in its picture goes with the buddy's
 words, marked as on screen now and exact (docs/ai-integrations.md). Its answers have a Copy button
 beside them under the pointer.
 
@@ -2031,7 +2031,7 @@ Chromium's, in the room's look (patch 0036), with its tools -- inside SpatiLoupe
 the room's web view ("a window inside another's", above). SpatiLoupe's own PDF code and PDFium are gone:
 the only PDFium in the project is the one inside SpatiMesh's Chromium.
 
-**What the wearer sees.** SpatiLoupe's bar stays along the top: Folder, the name, "PDF" and its size, its
+**What the buddy sees.** SpatiLoupe's bar stays along the top: Folder, the name, "PDF" and its size, its
 place among the folder's files ("1 / 3") and the info button -- no Markup button and no Save, the viewer
 having its own. Under the bar, from 12 below its foot to the window's edges, SpatiMesh's viewer: its
 toolbar (pages, zoom, fit, a quarter turn, annotate -- pen, highlighter, eraser, words -- undo, redo,
@@ -2079,10 +2079,10 @@ bound at 12 by the SDK's test-only `SPATIAND_XR_MOST`).
 
 **A remote's PDF** (`place::fetched`). SpatiMesh is given files of this machine only, so a remote's PDF is
 copied here first by the storage service's rclone (`operations/copyfile`, as the room's chooser fetches),
-into the wearer's cache folder on the disk -- `~/.cache/spatiloupe/remote/<key>/<name>`, the Mac's
+into the buddy's cache folder on the disk -- `~/.cache/spatiloupe/remote/<key>/<name>`, the Mac's
 `~/Library/Caches/...`, Android's runtime folder, which is the app's `files/run` on the disk there (the
 chooser's own rule, `spatiand-choose`'s `own::base`) -- "Copying it here from <remote>… 40%" said
-meanwhile, and stopped if the wearer moves on. It is made in a folder of its own and moved into place
+meanwhile, and stopped if the buddy moves on. It is made in a folder of its own and moved into place
 whole; keyed by the remote's path and its size and time, so that the same file opened again is
 not fetched again -- since 2026-12-09 its size and time as the remote says them when it is opened
 (`place::stamp_of`, rclone's `operations/stat`), not as the folder's listing said them a while before;
@@ -2199,7 +2199,7 @@ its own text (patch 0038).
   viewer asks for the password, and keeps to them, itself.
 - SpatiLoupe's find, contents, page field and zoom keys on a PDF: the viewer's own.
 - Live Text on PDF pages: a page's text -- its own, and a scanned page's, read by hemera -- is chosen,
-  copied and found in SpatiMesh's viewer (patch 0037), and translated between the wearer's two
+  copied and found in SpatiMesh's viewer (patch 0037), and translated between the buddy's two
   languages, or read when asked, from its menu (patch 0038). Not there: SpatiLoupe's dots under a
   word hemera was unsure of.
 - On a desktop without the room (KWin on the Deck), or a room before `spatiand_xr_v1` 13, a PDF is not
@@ -2254,7 +2254,7 @@ for this machine's files by their own names) -- the same code on the Deck, Linux
   (now seen: a Latin-1 `Dun\xe9.mp4` and `Chanson \xe9t\xe9.mp3` show their covers).
 - **SpatiReel**, this machine's folders: the same -- its cover, else a frame (`source::local`). No picture
   beside the film (a `poster.jpg`, `folder.jpg`) is looked for, as none ever was; were one ever honoured, it
-  would come before the cover the file carries, as Jellyfin and Kodi put the wearer's own art first. A
+  would come before the cover the file carries, as Jellyfin and Kodi put the buddy's own art first. A
   folder's shape follows what comes (`Browse::pictured`): this machine cannot say before a picture comes
   whether it is a poster or a frame, so a folder starts as wide as films are and takes the shape most of its
   pictures have once they come -- posters where its films carry covers. A picture of another shape is cut to

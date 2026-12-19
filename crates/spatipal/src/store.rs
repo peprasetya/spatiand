@@ -28,7 +28,7 @@ pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-/// Written whole, through a temporary, and **the wearer's alone** (0600): chats and settings are
+/// Written whole, through a temporary, and **the buddy's alone** (0600): chats and settings are
 /// what they said. A file left readable to others by an older SpatiPal is replaced by one that is
 /// not, as the temporary takes its place.
 pub(crate) fn write(path: &Path, text: &str) -> Result<(), String> {
@@ -40,7 +40,7 @@ pub(crate) fn write(path: &Path, text: &str) -> Result<(), String> {
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let mut file = options.open(&partial)?;
-        // A temporary left from before keeps the mode it was made with: made the wearer's too.
+        // A temporary left from before keeps the mode it was made with: made the buddy's too.
         #[cfg(unix)]
         file.set_permissions(<std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o600))?;
         file.write_all(text.as_bytes())?;
@@ -52,7 +52,7 @@ pub(crate) fn write(path: &Path, text: &str) -> Result<(), String> {
 
 // --- settings ---
 
-/// What the wearer chose of SpatiPal's own: who it is, its voice and ears, its chats.
+/// What the buddy chose of SpatiPal's own: who it is, its voice and ears, its chats.
 /// `assistant.json`; the room reads `on` to start the assistant with the session (`crate::assist`
 /// in the compositor).
 ///
@@ -132,7 +132,7 @@ impl Settings {
         Settings::read_at(&Settings::path())
     }
 
-    /// **Keep what the wearer changed, and only that**: the settings were `before` and are
+    /// **Keep what the buddy changed, and only that**: the settings were `before` and are
     /// `after`; the fields that differ are put into the file as it is now, and the rest of the
     /// file is left as it is -- what another machine changed since this one read it. The
     /// settings as the file then has them.
@@ -504,7 +504,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn what_is_kept_is_the_wearer_s_alone() {
+    fn what_is_kept_is_the_buddy_s_alone() {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("spatipal-store-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -522,7 +522,7 @@ mod tests {
     }
 }
 
-/// The characters there are: the built-in robot, and the wearer's own figures (`.vrm`, `.glb`)
+/// The characters there are: the built-in robot, and the buddy's own figures (`.vrm`, `.glb`)
 /// put in `assistant/characters/`.
 pub fn characters() -> Vec<String> {
     let mut all = vec!["robot".to_string()];

@@ -297,7 +297,7 @@ impl Controls {
         virtual_pad::hide_other_controllers()
     }
 
-    /// The application in front of the wearer changed.
+    /// The application in front of the buddy changed.
     pub fn focus(&mut self, app: AppKey, name: &str) {
         if app == self.app {
             self.app_name = name.into();
@@ -551,7 +551,7 @@ impl Controls {
     pub fn open_editor(&mut self) {
         let layout = self.engine.layout().clone();
         // Every other application's saved layout, so a new one can start from controls the
-        // wearer already built rather than from a template. Read now rather than at startup:
+        // buddy already built rather than from a template. Read now rather than at startup:
         // a layout saved for another application a minute ago has to be on the list.
         let others = self.store.saved_except(&self.app);
         self.editor = Some(

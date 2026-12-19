@@ -110,7 +110,7 @@ impl App {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AppKind {
-    /// A window among the others. The wearer moves it, resizes it and puts things beside it.
+    /// A window among the others. The buddy moves it, resizes it and puts things beside it.
     #[default]
     Window,
     /// It takes the view. The host draws what the head is looking at, and the session keeps

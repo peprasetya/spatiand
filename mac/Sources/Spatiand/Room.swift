@@ -1,6 +1,6 @@
 //  Room.swift — the room in the glasses: the Deck's compositor, started and fed by the app.
 //
-//  Everything the wearer sees in the glasses -- the windows and their frames, the launcher, the
+//  Everything the buddy sees in the glasses -- the windows and their frames, the launcher, the
 //  settings, the pointer, the keyboard -- is drawn and decided by the compositor the Deck and the
 //  Beam Pro run (crates/spatiand-mac). This is the app's side of it and deliberately thin:
 //
@@ -136,7 +136,7 @@ final class Room {
             // desktop was what was on them -- no two-finger scroll in its windows, a pinch
             // zooming a room window nobody could see. Given back while the picture is gone (a
             // change of mode, a display that went), and taken again when it comes unless the
-            // wearer had given them back to the Mac (Control-Option-G).
+            // buddy had given them back to the Mac (Control-Option-G).
             var takeWhenShown = Settings.captureInput
             screen.onShown = { shown in
                 if shown {

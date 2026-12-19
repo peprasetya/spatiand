@@ -44,23 +44,23 @@
 //! `SPATIAND_FIGURE='{"state":"hearing","level":0.7}'` shows the assistant's figure as it asked
 //! for that, with no assistant: how each of its gestures is looked at, since each lasts only as
 //! long as a step of an answer does. It takes everything the assistant's `avatar` asks (the
-//! protocol's notes): a figure of the wearer's by its `path`, its `options`, a `pose` or a
+//! protocol's notes): a figure of the buddy's by its `path`, its `options`, a `pose` or a
 //! `move`, its `size` -- and `time`, which holds every animation at that many seconds into it,
 //! so that one picture shows one moment of one, and `turn` (degrees), which turns the figure from
-//! facing the wearer, to see a pose from the side.
+//! facing the buddy, to see a pose from the side.
 //!
 //! `SPATIAND_VIEW=sidecar SPATIAND_VIEW_PAGE=startup` draws the panel as it looks while a
 //! session is still coming up, with `SPATIAND_VIEW_STAGE=link|stereo|world` for which stage.
 //! That screen only exists during startup on real hardware, so this is the only way to look at
 //! it without restarting a session and being quick with a camera.
 //!
-//! `SPATIAND_SNAPSHOT_YAW=150` looks 150 degrees round, and tells the compositor the wearer
+//! `SPATIAND_SNAPSHOT_YAW=150` looks 150 degrees round, and tells the compositor the buddy
 //! is facing that way — so windows open there and an immersive layer is centred there, which
 //! is what makes "the film arrived behind me" reproducible without a headset.
 //!
 //! `SPATIAND_IDLE_SECONDS=n` winds the idle-fade clock forward by n seconds of nobody touching
 //! anything, which is how a surface that asked for `set_idle_fade` is seen fading without a
-//! wearer.
+//! buddy.
 //!
 //! `SPATIAND_CLICK=u,v` clicks the client's window at that fraction across it once it has
 //! painted, and `SPATIAND_CLICK_BUTTON=right` uses the other button. This is how a menu gets
@@ -81,7 +81,7 @@
 //! SPATIAND_BACKEND=snapshot SPATIAND_CLIENT=foot SPATIAND_SNAPSHOT=/tmp/win.png spatiand
 //! ```
 //!
-//! `SPATIAND_SNAPSHOT_MODE=flat` tells clients the wearer sees one picture rather than two
+//! `SPATIAND_SNAPSHOT_MODE=flat` tells clients the buddy sees one picture rather than two
 //! (`spatiand_xr_v1.display_mode`), for looking at what a Spatiand application does in 2D.
 //!
 //! `SPATIAND_SNAPSHOT_BATTERY=<percent>[,charging]` draws the status pill with that battery
@@ -176,7 +176,7 @@ enum View {
     /// The settings' *Sound devices* list, with this machine's real outputs and microphones as
     /// PipeWire has them now (on Linux; the Mac's are the app's to say).
     Audio,
-    /// The *Look and feel* card, its rows as the wearer chose them. `SPATIAND_VIEW_PAGE=<row
+    /// The *Look and feel* card, its rows as the buddy chose them. `SPATIAND_VIEW_PAGE=<row
     /// label>` puts the cursor on that row.
     LookAndFeel,
     /// The *AI* card, with the settings as `ai.json` has them and hemera asked what it offers
@@ -260,7 +260,7 @@ pub fn run(
     // exactly the case where panel sizing has gone wrong before.
     let portrait = std::env::var("SPATIAND_SNAPSHOT_PORTRAIT").is_ok();
     log::info!("snapshot: {view:?} at {width}x{height}, yaw {yaw_deg}, pitch {pitch_deg}, portrait {portrait} -> {}", out.display());
-    // Where the wearer is looking, as far as everything that places things is concerned. The
+    // Where the buddy is looking, as far as everything that places things is concerned. The
     // session refreshes this from the tracker every frame; here it is the one number the
     // harness was given, set before any client can connect.
     //
@@ -393,7 +393,7 @@ pub fn run(
     match view {
         View::Hud => {
             shell.handle(Intent::ToggleHud);
-            // The rows the wearer chose, as a session shows them.
+            // The rows the buddy chose, as a session shows them.
             let prefs = crate::prefs::Prefs::load();
             shell.set_look(prefs.look_index());
             shell.set_steadiness(spatiand_track::SteadyView::new(prefs.steadiness).level().index());
@@ -426,7 +426,7 @@ pub fn run(
             }
         }
         // As the session opens it: the settings as kept, and hemera asked -- given a few seconds
-        // to answer, as a wearer would wait for the list.
+        // to answer, as a buddy would wait for the list.
         View::Ai => {
             shell.handle(Intent::ToggleHud);
             open_hud_row(&mut shell, spatiand_shell::HudAction::OpenAi);
@@ -459,7 +459,7 @@ pub fn run(
             }
         }
         // Both are reached by walking the real HUD rather than by setting a mode directly, so
-        // a snapshot cannot show a state the wearer could not get to: into the look and feel
+        // a snapshot cannot show a state the buddy could not get to: into the look and feel
         // card, and from it to the picker.
         View::Environment | View::Files => {
             shell.handle(Intent::ToggleHud);
@@ -509,7 +509,7 @@ pub fn run(
                 shell.handle(Intent::Navigate(spatiand_shell::NavDirection::Down));
             }
         }
-        // Through the settings' row, as the wearer opens it, filled as the Deck's session fills
+        // Through the settings' row, as the buddy opens it, filled as the Deck's session fills
         // it: the mixer's reading of PipeWire, outputs then microphones.
         View::Audio => {
             shell.handle(Intent::ToggleHud);
@@ -562,7 +562,7 @@ pub fn run(
                 });
             }
         }
-        // Through the HUD row, as a wearer reaches it, so the snapshot cannot show a state
+        // Through the HUD row, as a buddy reaches it, so the snapshot cannot show a state
         // they could not get to.
         View::Controller => {
             shell.handle(Intent::ToggleHud);
@@ -607,7 +607,7 @@ pub fn run(
         let head = DQuat::from_axis_angle(DVec3::Z, yaw_deg.to_radians())
             * DQuat::from_axis_angle(DVec3::Y, pitch_deg.to_radians());
         scene.anchor_menu(shell.mode(), head);
-        // And show it arrived, as a wearer sees it a moment later -- see `finish_arrival`.
+        // And show it arrived, as a buddy sees it a moment later -- see `finish_arrival`.
         scene.finish_arrival();
     }
 
@@ -787,7 +787,7 @@ pub fn run(
         .set_display_stereo(std::env::var("SPATIAND_SNAPSHOT_MODE").as_deref() != Ok("flat"));
     // Dictation's card as the steps leave it, for the frame's card.
     let mut dictation_card = String::new();
-    // Where the wearer put the assistant's figure, as a session keeps it: read, changed by a
+    // Where the buddy put the assistant's figure, as a session keeps it: read, changed by a
     // `figure` step, and drawn by.
     let mut figure_prefs = crate::prefs::Prefs::load();
     // The room's own side of a session as the steps drive it: see `Session`.
@@ -1072,7 +1072,7 @@ pub fn run(
                                         Err(std::sync::mpsc::TryRecvError::Empty) => {}
                                     }
                                 }
-                                // Where the snapshot looks from: what the assistant is told the wearer sees.
+                                // Where the snapshot looks from: what the assistant is told the buddy sees.
                                 let sight = crate::assist::Sight {
                                     orientation: DQuat::from_axis_angle(DVec3::Z, yaw_deg.to_radians()) * DQuat::from_axis_angle(DVec3::Y, pitch_deg.to_radians()),
                                     stereo: StereoConfig { per_eye: (width, height), ..Default::default() },
@@ -1174,7 +1174,7 @@ pub fn run(
             Err(e) => log::warn!("could not launch {command:?}: {e}"),
         }
     }
-    // Idle fading, without a wearer to sit still for it.
+    // Idle fading, without a buddy to sit still for it.
     //
     // `SPATIAND_IDLE_SECONDS=n` winds the attention clock forward by n seconds of nobody
     // touching anything, which is the one input a harness with no headset cannot produce by waiting.
@@ -1385,7 +1385,7 @@ pub fn run(
         }
         View::Waiting => {
             // The same words the DRM backend shows, from the same place, so that looking at
-            // this is actually looking at what the wearer gets.
+            // this is actually looking at what the buddy gets.
             let wanted = std::env::var("SPATIAND_VIEW_MISSING");
             let missing = match wanted.as_deref() {
                 Ok("picture") => crate::waiting::Missing::Picture,
@@ -1969,7 +1969,7 @@ fn swipe_on_the_window(state: &mut Spatiand, windows: &[crate::scene::WindowQuad
 /// application chosen in the launcher is logged (`menu: the launcher starts ...`), not started.
 ///
 /// `hudrow:<label>` walks the settings' cursor to the row that says that, with the D-pad's down
-/// and up as a wearer does (`control:a` then chooses it); it logs where the cursor is.
+/// and up as a buddy does (`control:a` then chooses it); it logs where the cursor is.
 ///
 /// `head:yaw[,pitch]` turns the head to look `yaw` degrees round to the left and `pitch` down, as
 /// `SPATIAND_SNAPSHOT_YAW` and `_PITCH` do for the whole run: a menu opened after it opens there.
@@ -2034,7 +2034,7 @@ enum Scripted {
     /// its bar, the pointer come into it) could not be made.
     Button(bool),
     Drag(f64, f64, f64, f64),
-    /// `shaky:u,v,degrees,clicks`: clicks as a wearer makes them, through the room's own
+    /// `shaky:u,v,degrees,clicks`: clicks as a buddy makes them, through the room's own
     /// pointer (a ray, [`crate::pointer::PointerState`]) rather than straight to the client:
     /// the aim trembling up to `degrees` about the place all the while, the button down for
     /// eight frames and up for eight. What shows a click staying a click; see
@@ -2126,8 +2126,8 @@ enum Scripted {
     /// See [`ray_step`].
     Ray(f64, f64, Option<bool>),
     /// `place:yaw` or `place:yaw,radius`: the chosen window put `yaw` degrees round from straight
-    /// ahead, at `radius` metres or the distance a window opens at -- as a wearer moves one
-    /// aside. Windows open in front of the wearer and push what they cover back, so here, with
+    /// ahead, at `radius` metres or the distance a window opens at -- as a buddy moves one
+    /// aside. Windows open in front of the buddy and push what they cover back, so here, with
     /// no head to turn, the second window covers the first until one is put aside.
     Place(f64, Option<f64>),
 }
@@ -3453,7 +3453,7 @@ fn ray_step(state: &mut Spatiand, windows: &[crate::scene::WindowQuad], at: (f64
     );
 }
 
-/// Clicks at `at` of the chosen window as a wearer's are: by a ray through the room's own
+/// Clicks at `at` of the chosen window as a buddy's are: by a ray through the room's own
 /// pointer, trembling up to `degrees` about the place, held or not as the room holds it.
 fn shaky_clicks(state: &mut Spatiand, windows: &[crate::scene::WindowQuad], at: (f64, f64), degrees: f64, clicks: u32) {
     use glam::DVec3;
@@ -3674,7 +3674,7 @@ fn notification_pressed() {
 
 /// A `figure` step ([`Scripted::Figure`], [`Scripted::FigureBack`]): the assistant's figure
 /// placed for the frame as a session places it, then pressed, dragged and let go through the
-/// room's own calls -- what each backend does with its pointer -- and where the wearer put it
+/// room's own calls -- what each backend does with its pointer -- and where the buddy put it
 /// kept in `prefs` as a session keeps it.
 fn figure_step(
     renderer: &mut GlesRenderer,

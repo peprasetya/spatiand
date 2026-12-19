@@ -50,7 +50,7 @@ fn main() -> Result<(), String> {
         for event in app.wait(None)? {
             match &event {
                 Event::CloseRequested { .. } => return Ok(()),
-                Event::Mode(mode) => log::info!("the wearer now sees {}", if *mode == Mode::Stereo { "two pictures" } else { "one" }),
+                Event::Mode(mode) => log::info!("the buddy now sees {}", if *mode == Mode::Stereo { "two pictures" } else { "one" }),
                 Event::Resized { width, height, .. } => app.resize(window, (*width, *height)),
                 _ => {}
             }

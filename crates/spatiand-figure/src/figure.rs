@@ -1,4 +1,4 @@
-//! A figure the wearer chose for the assistant, read from a file: glTF binary (`.glb`) and VRM,
+//! A figure the buddy chose for the assistant, read from a file: glTF binary (`.glb`) and VRM,
 //! which is glTF with a humanoid and its expressions described (`docs/ai-integrations.md`,
 //! `docs/spatipal-pals.md`).
 //!
@@ -25,7 +25,7 @@
 //!
 //! The room's frame is +X forward, +Y left, +Z up; glTF's is +Y up and a figure facing +Z (VRM
 //! 1.0; VRM 0.x faces -Z), +X to its left. So glTF's (x, y, z) is the room's (z, x, y), for a
-//! figure facing the wearer once the room turns it to face them.
+//! figure facing the buddy once the room turns it to face them.
 
 use std::collections::HashMap;
 use std::path::Path;

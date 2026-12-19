@@ -7,7 +7,7 @@
 //!   inherited from the session that started us.
 //! * The child must be fully detached. A launcher that waits on its children stalls the render
 //!   loop; one that leaves them as zombies accumulates them for the life of the session.
-//! * A command that fails to start must say so, rather than leaving the wearer pressing A at
+//! * A command that fails to start must say so, rather than leaving the buddy pressing A at
 //!   an icon that does nothing.
 
 use std::io::Write;
@@ -16,7 +16,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// How soon after its start a program's failing end is one the wearer never saw begin.
+/// How soon after its start a program's failing end is one the buddy never saw begin.
 const AT_ONCE: Duration = Duration::from_secs(5);
 /// How long the room says that a program stopped as it started.
 const SAID_FOR: Duration = Duration::from_secs(12);
@@ -32,7 +32,7 @@ fn stopped_as_it_started(succeeded: bool, ran_for: Duration) -> bool {
 /// What the room's card says of a program that stopped as it started, or nothing.
 ///
 /// From the launcher such a program looks exactly like one that was never pressed: nothing
-/// comes, and the reason is a line in a log the wearer has no way to read with the glasses on.
+/// comes, and the reason is a line in a log the buddy has no way to read with the glasses on.
 /// Found by starting a release as a stranger would (2026-12-01): on Ubuntu, SpatiMesh's sandbox
 /// is refused and it ends within a second, and the room showed nothing at all.
 pub fn ended_at_once() -> String {
@@ -82,7 +82,7 @@ fn app_log_path() -> Option<PathBuf> {
 ///
 /// Returns `None` rather than failing the launch. Losing the diagnostics is a worse session;
 /// refusing to start the application because we could not open a log file would be a broken
-/// one, and the wearer did not ask for a log.
+/// one, and the buddy did not ask for a log.
 ///
 /// Public so that an application starting another (SpatiShelf's "Open with") sends its output
 /// to the same place, and a crash of what it started leaves a trace there too.
@@ -196,7 +196,7 @@ pub fn wayland_arguments(program: &str, existing: &[String]) -> Vec<String> {
 /// systemd, with the *session's* environment -- which, unless someone says otherwise, is the
 /// environment of whatever ran before us. It then has no `WAYLAND_DISPLAY`, or one naming a
 /// compositor that is no longer running, and cannot put a window anywhere. What that looks
-/// like from the wearer's side is a file chooser that never appears: no error, no window, and
+/// like from the buddy's side is a file chooser that never appears: no error, no window, and
 /// an application that seems to have ignored the button.
 ///
 /// Every compositor does this at startup; it is not a Spatiand quirk. Failing is not fatal --
@@ -319,7 +319,7 @@ pub fn launch(
     launch_named(None, exec, wayland_display, extra)
 }
 
-/// [`launch`], with the name the wearer knows the application by: what the room says stopped,
+/// [`launch`], with the name the buddy knows the application by: what the room says stopped,
 /// where it stops as it starts ([`ended_at_once`]). Without one, the program's file name.
 pub fn launch_named(
     name: Option<&str>,
@@ -663,7 +663,7 @@ mod tests {
 
     #[test]
     fn a_missing_program_is_reported_not_swallowed() {
-        // The wearer's symptom is "pressing A does nothing", and without an error there is
+        // The buddy's symptom is "pressing A does nothing", and without an error there is
         // nothing in the log to connect that to a bad Exec line.
         let result = launch("/nonexistent/program/xyzzy", "wayland-1", &[]);
         assert!(result.is_err(), "should have failed to start");

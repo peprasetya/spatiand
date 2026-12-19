@@ -1,7 +1,7 @@
 //! SpatiKey: Spatiand's passwords, passkeys and two-factor codes (docs/spatikey.md).
 //!
 //! This is its window. The vault is never read here: SpatiKey's service holds it, and this asks
-//! the service for what the wearer wants to see or have typed, one entry at a time, over the
+//! the service for what the buddy wants to see or have typed, one entry at a time, over the
 //! service's local socket and inside a *session* -- which one touch begins, and which ends when
 //! this window closes or sits unused. On a Mac the touch is its own Touch ID; on the Deck and the
 //! Beam Pro it is asked of a paired Mac on the same network.
@@ -83,7 +83,7 @@ struct SpatiKey {
     target: Option<TargetAnswer>,
     devices: Option<DevicesAnswer>,
     screen: Screen,
-    /// The list as the wearer left it for an entry or settings -- searched, on a tab, a row
+    /// The list as the buddy left it for an entry or settings -- searched, on a tab, a row
     /// chosen -- to come back to as it was.
     kept_list: Option<ListPage>,
     /// What is being waited on: the request, since when, and the words for it.
@@ -92,7 +92,7 @@ struct SpatiKey {
     /// What was just done, and until when it is said.
     said: Option<(String, Instant)>,
     fingers_changed: bool,
-    /// When the wearer last did something to this window. An open SpatiKey that sits unused
+    /// When the buddy last did something to this window. An open SpatiKey that sits unused
     /// shuts itself, rather than leave its list on show until the service's own clock runs out
     /// -- which a code being kept fresh on an entry's page would never let it do.
     used: Instant,
@@ -281,7 +281,7 @@ impl SpatiKey {
     }
 
     /// The window to type into, asked again each time a page that types opens: it is whichever
-    /// the wearer was in before SpatiKey, which changes.
+    /// the buddy was in before SpatiKey, which changes.
     fn ask_target(&mut self) {
         self.target = None;
         self.ask(Asked::Target, Request::Target);
@@ -650,7 +650,7 @@ impl SpatiKey {
             Asked::PairWith(mac) => {
                 let Some(answer) = read::<PairAnswer>(value) else { return };
                 match &mut self.screen {
-                    // Both ends have the digits now: the wearer is asked about them, while the
+                    // Both ends have the digits now: the buddy is asked about them, while the
                     // Mac's owner is asked the same there.
                     Screen::Pair(pair) if pair.chosen.as_ref().is_some_and(|m| m.fp == mac.fp) && ui::six_digits(&answer.code) => {
                         pair.digits(answer.code);

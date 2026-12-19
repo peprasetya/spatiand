@@ -47,7 +47,7 @@ pub struct Config {
     /// Whether this session will send its microphone when a host asks for one. See
     /// [`super::microphone`].
     pub microphone: bool,
-    /// Not connected to until the wearer asks. See `RemoteHost::on_demand`.
+    /// Not connected to until the buddy asks. See `RemoteHost::on_demand`.
     pub on_demand: bool,
 }
 
@@ -92,7 +92,7 @@ const REMEMBERED: usize = 512;
 const RESIZE_EVERY: Duration = Duration::from_millis(150);
 
 /// How many frames may wait to be decoded before it is cheaper to start again from a
-/// keyframe. Half a second at the glasses' rate: beyond that the wearer is watching the past.
+/// keyframe. Half a second at the glasses' rate: beyond that the buddy is watching the past.
 const BACKLOG: usize = 36;
 
 /// How long a connected host may say nothing at all before an application of its that is the
@@ -141,7 +141,7 @@ enum Ended {
     Refused(String),
     /// The compositor side is gone, so there is nothing to show windows on.
     NoCompositor(String),
-    /// Another device took this host's windows over. Not tried again until the wearer starts
+    /// Another device took this host's windows over. Not tried again until the buddy starts
     /// one of its applications here, which takes them back.
     TakenOver,
 }
@@ -158,7 +158,7 @@ fn taken_over(connection: &quinn::Connection) -> bool {
 /// Keep a host's windows in the room for as long as the session runs.
 ///
 /// **Reconnects for ever**, with a growing pause. A host that is asleep, rebooting or out of
-/// range is the normal case for something that runs on another machine, and the wearer should
+/// range is the normal case for something that runs on another machine, and the buddy should
 /// not have to do anything for its windows to come back when it does: its applications never
 /// stopped, so neither should this.
 pub fn run(
@@ -297,7 +297,7 @@ pub fn run(
                     );
                     set(Link::Offline("another device has these windows".into()));
                     last_said.clear();
-                    // Until the wearer asks. Coming back by itself would take the windows
+                    // Until the buddy asks. Coming back by itself would take the windows
                     // from the device now being used, which would take them back in turn.
                     loop {
                         if stop.load(Ordering::Relaxed) {
@@ -334,7 +334,7 @@ pub fn run(
             // Wait, still answering the compositor — an unanswered client is one it may decide
             // has hung — and still hearing the launcher. **An application asked for while the
             // host is not connected is tried for at once**, and started when the host answers:
-            // the wearer pressing its bubble again is the wearer saying it is there now, and
+            // the buddy pressing its bubble again is the buddy saying it is there now, and
             // waiting out the rest of a twenty-second pause first looked like a press that did
             // nothing. If it still does not answer, its tab in the launcher says so.
             let until = Instant::now() + pause;
@@ -400,7 +400,7 @@ async fn serve(
     // rebuilt encoders and keyframes. One every `RESIZE_EVERY`, and the last one always.
     let mut resize_sent: HashMap<u32, Instant> = HashMap::new();
     let mut resize_pending: HashMap<u32, (u32, u32)> = HashMap::new();
-    // Sent only while the host says something there is listening, and never if the wearer
+    // Sent only while the host says something there is listening, and never if the buddy
     // has said no.
     let mut microphone = super::microphone::Microphone::default();
     // One ordered stream for everything this end says; see `talk`.
@@ -608,7 +608,7 @@ async fn serve(
                                 }
                                 HostMessage::Notice { text } => super::host_notice_said(&config.host, text),
                                 // The host is locked, or no longer: its tab in the launcher
-                                // says so for as long as it is, and the card while the wearer
+                                // says so for as long as it is, and the card while the buddy
                                 // is waiting for something of it.
                                 HostMessage::Held(held) => {
                                     let unlock = match held {
@@ -919,7 +919,7 @@ async fn serve(
                 // While the compositor is still holding two of this window's buffers, another
                 // picture would only queue behind them — so wait, and **keep the picture**.
                 // For a window that has just gone still no other is coming, and dropping this
-                // one would leave the wearer looking at the one before, for ever.
+                // one would leave the buddy looking at the one before, for ever.
                 if client.in_flight(*id) >= 2 {
                     continue;
                 }
@@ -1060,7 +1060,7 @@ async fn serve(
             for id in std::mem::take(&mut client.closing) {
                 say(&out, ClientMessage::Close { window: WindowId(id) });
             }
-            // Everything the wearer did, in the order they did it. Reliable and ordered,
+            // Everything the buddy did, in the order they did it. Reliable and ordered,
             // because a key that arrives twice or out of turn is worse than one that is late.
             for told in std::mem::take(&mut client.input) {
                 say(&out, match told {

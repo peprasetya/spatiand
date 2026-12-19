@@ -74,7 +74,7 @@ pub fn home() -> PathBuf {
 }
 
 /// A folder's folders, then its films, each by name. Whatever cannot be read is not listed:
-/// a folder the wearer may not open is not a reason to show none of the others.
+/// a folder the buddy may not open is not a reason to show none of the others.
 pub fn list(folder: &Path) -> Vec<Entry> {
     let mut entries: Vec<Entry> = std::fs::read_dir(folder)
         .into_iter()

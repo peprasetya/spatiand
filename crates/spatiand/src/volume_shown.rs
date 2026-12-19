@@ -2,7 +2,7 @@
 //!
 //! Each system has its own way to turn the sound up and down -- the Deck's rocker and the
 //! sidecar's slider, a Mac's keys, a phone's buttons -- and each showed the result somewhere the
-//! wearer is not looking: the Deck nowhere at all, the Mac on its own screen, the phone on its
+//! buddy is not looking: the Deck nowhere at all, the Mac on its own screen, the phone on its
 //! own. The owner, 2026-11-29: "on audio volume change, I want something shown for the volume
 //! ... on all 3 platforms, while each have they own to control volume".
 //!
@@ -33,7 +33,7 @@ pub const SHOWN_FOR: Duration = Duration::from_millis(1500);
 /// The end of that time over which it fades, so that it goes rather than vanishes.
 const FADE: Duration = Duration::from_millis(250);
 
-/// What the wearer is shown.
+/// What the buddy is shown.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Shown {
     /// The volume, 0 to 100.
@@ -124,7 +124,7 @@ mod tests {
 
     #[test]
     fn the_first_reading_shows_nothing() {
-        // It is the volume as the session found it, not something the wearer just did.
+        // It is the volume as the session found it, not something the buddy just did.
         let mut it = Indicator::new();
         let t = Instant::now();
         assert!(!it.tell(0.45, false, t));
@@ -209,7 +209,7 @@ mod tests {
     #[test]
     fn a_volume_that_went_away_comes_back_as_a_first_reading() {
         // The sound server restarted, or the only output was unplugged: what it has when it
-        // is back is not a change the wearer made.
+        // is back is not a change the buddy made.
         let mut it = Indicator::new();
         let t = Instant::now();
         it.tell(0.5, false, t);

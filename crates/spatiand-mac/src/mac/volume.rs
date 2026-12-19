@@ -2,7 +2,7 @@
 //! ([`crate::volume_shown`]).
 //!
 //! The Mac's keys turn the volume of its default output, and macOS's own picture of it comes
-//! up on the Mac's screen -- which, in the room, the wearer is not looking at. So this listens,
+//! up on the Mac's screen -- which, in the room, the buddy is not looking at. So this listens,
 //! through CoreAudio, to that device's volume and mute, and to which device is the default
 //! (the listeners follow it), and tells the room each time one of them says something changed.
 //! The room decides what is a change worth showing.
@@ -132,7 +132,7 @@ unsafe extern "C" fn default_changed(_object: ObjectId, _count: u32, _addresses:
 
 /// Listen to whichever device is the default output now, in place of the one listened to, and
 /// tell the room its volume: a level that differs from the old device's is a change in what
-/// the wearer will hear, and is shown as one.
+/// the buddy will hear, and is shown as one.
 fn follow() {
     // SAFETY: CoreAudio's property calls with addresses and buffers that live through each
     // call; the listeners are plain functions that live as long as the program.

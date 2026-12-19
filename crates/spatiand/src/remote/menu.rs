@@ -63,7 +63,7 @@ struct Menus {
     /// The number of the level on show, as its host said it (an older host says none).
     level: Option<u32>,
     /// **A row was chosen and what it leads to is not here yet**: a second press meanwhile was
-    /// applied to the level that came next, a row the wearer never saw. Passed over until the
+    /// applied to the level that came next, a row the buddy never saw. Passed over until the
     /// next word, or for a moment if none comes.
     asked: Option<std::time::Instant>,
 }
@@ -112,7 +112,7 @@ pub(crate) fn offered(host: &str, app_id: &str, surface: u32, window: u32) {
 }
 
 /// That window has closed: and **a menu open from it is closed with it**, rather than left
-/// in front of the wearer for an application that may have gone.
+/// in front of the buddy for an application that may have gone.
 pub(crate) fn window_gone(host: &str, window: u32) {
     let mut m = menus();
     m.offered.retain(|_, (h, w)| !(h == host && *w == window));
@@ -151,7 +151,7 @@ pub(crate) fn host_said(host: &str, said: MenuSaid) {
     };
     let mut m = menus();
     // Only the host whose menu is open speaks for it: a late word from one closed since is not
-    // put in front of the wearer.
+    // put in front of the buddy.
     if m.open_on.as_ref().is_some_and(|o| o.is_host(host)) {
         m.heard(said, level);
     }

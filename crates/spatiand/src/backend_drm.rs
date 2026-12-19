@@ -179,7 +179,7 @@ pub fn run(
     // A headset opened by the frame loop, for the rebuild it then asks for: one that is on the
     // USB bus but not open -- it said it was disconnected and came back before the presence
     // check looked, or could not be opened when the displays were last built -- changes nothing
-    // that check can see, and was never opened again until the wearer unplugged it for longer.
+    // that check can see, and was never opened again until the buddy unplugged it for longer.
     // Opened there rather than by rebuilding to find out, so glasses that are listed but will
     // not open cost a failed open now and then and not a rebuild of both screens each time.
     let mut reopened: Option<Box<dyn spatiand_hmd::Hmd>> = None;
@@ -209,7 +209,7 @@ pub fn run(
     // Whether the last frame was a waiting one, so that the start of each wait can be told.
     let mut was_waiting = false;
 
-    // Persistent across output changes: these belong to the renderer or the wearer, not
+    // Persistent across output changes: these belong to the renderer or the buddy, not
     // to whichever screen is currently being driven.
     let test_pattern = std::env::var("SPATIAND_TEST_PATTERN").is_ok();
     if test_pattern {
@@ -266,7 +266,7 @@ pub fn run(
     // The room's two thumbs, held still while they only wander. See `spatiand_input::steady`.
     let mut steady_left = spatiand_input::SteadyPad::default();
     let mut steady_right = spatiand_input::SteadyPad::default();
-    // How far the pointer is held where its button went down, where the wearer has set it.
+    // How far the pointer is held where its button went down, where the buddy has set it.
     {
         let (hold, mouse) = crate::prefs::Prefs::load().pointer_hold();
         pointers.set_hold(hold, mouse);
@@ -281,7 +281,7 @@ pub fn run(
     // Remote hosts, if any are configured. Held for the life of the session: dropping one
     // closes its windows. Paired and forgotten from the HUD, as the session runs.
     let mut remotes = crate::remote::Remotes::start(&mut runtime.display_handle, &prefs);
-    // Asked to do what a wearer would -- focus, keys, read the clipboard -- by a test on the
+    // Asked to do what a buddy would -- focus, keys, read the clipboard -- by a test on the
     // other end of a socket. See `crate::control`.
     let control = crate::control::Control::start();
     // Bluetooth devices for the HUD's page, asked on a thread of its own.
@@ -292,7 +292,7 @@ pub fn run(
     // on the address page — carried over to the next frame.
     let mut typed_event: Option<ShellEvent> = None;
     // Whether the keyboard is showing because the shell asked for text, rather than because
-    // the wearer opened it; only then does it close again by itself.
+    // the buddy opened it; only then does it close again by itself.
     let mut keyboard_for_shell = false;
     let mut keyboard = spatiand_shell::Keyboard {
         click: prefs.keyboard_click,
@@ -302,7 +302,7 @@ pub fn run(
     // The keyboard's mic key: what is said is typed (`crate::dictate`).
     let mut dictation = crate::dictate::Dictation::default();
     // The sound a key makes. Nothing is started here: the first press opens the stream, so a
-    // session that never types -- or one where the wearer has turned the click off -- never
+    // session that never types -- or one where the buddy has turned the click off -- never
     // touches the sound device at all.
     let clicks = crate::click::Clicks::new();
     // When the displays were last rebuilt because the sidecar could not present. Outside the
@@ -464,20 +464,20 @@ pub fn run(
     shell.set_local_name(&crate::system::machine_name());
     crate::own::adopt(&mut shell);
     // Where sound comes out and which microphone listens, chosen in the glasses as on the Mac:
-    // the sidecar's picker is on a screen the wearer is not looking at, and there may be none.
+    // the sidecar's picker is on a screen the buddy is not looking at, and there may be none.
     // PipeWire's lists, through the mixer's thread (`crate::volume_keys::Mixer`).
     if crate::system::can_choose_audio() {
         shell.offer_audio();
     }
     // What the settings' list last showed, so it is set again only when it changes.
     let mut audio_rows: Vec<(String, bool, bool)> = Vec::new();
-    // Where windows pinned to the view go and how big: the wearer's, from last time.
+    // Where windows pinned to the view go and how big: the buddy's, from last time.
     crate::pip::adopt(&mut runtime.state, &prefs, &mut shell);
     shell.set_look(prefs.look_index());
-    // How still the room and the pointer are held while the head moves a little: the wearer's
+    // How still the room and the pointer are held while the head moves a little: the buddy's
     // level, for the view and for a press (`press_hold`) alike, and the row shows the level in
-    // effect (`SPATIAND_STEADY` overrides the wearer's, to compare).
-    // The view held still while the head only sways, at the wearer's steadiness, as on the Mac
+    // effect (`SPATIAND_STEADY` overrides the buddy's, to compare).
+    // The view held still while the head only sways, at the buddy's steadiness, as on the Mac
     // and the Beam Pro: see `spatiand_track::SteadyView`.
     let mut steady_view = spatiand_track::SteadyView::new(prefs.steadiness);
     shell.set_steadiness(steady_view.level().index());
@@ -487,7 +487,7 @@ pub fn run(
     let mut browser = crate::environment::Browser::new();
     // Loaded here and now for the first frame, which has nothing to show until it is. Every
     // later change goes through the loader, because by then there is a world tracking the
-    // wearer's head that a decode would stop.
+    // buddy's head that a decode would stop.
     let sky_image = environments.current();
     let mut sky_loader = crate::environment::SkyLoader::start();
     // Owns the three pipelines and every texture that outlives one frame.
@@ -845,7 +845,7 @@ pub fn run(
         }
         // The long one: the glasses are told to become a side-by-side display and the wider
         // mode turns up on the connector when it turns up. Two seconds of nothing, measured,
-        // and the only stage where saying which box is busy is also the diagnosis -- a wearer
+        // and the only stage where saying which box is busy is also the diagnosis -- a buddy
         // stuck here has glasses answering over USB that will not switch, which is a cable.
         say!(crate::startup::Stage::Stereo);
 
@@ -953,7 +953,7 @@ pub fn run(
         // re-light their panel, and what they come back at is not what they were at. The
         // slider then said "dim" while the glasses were plainly bright, and the first thing a
         // drag did was dim them to match the handle. This is the reading that agrees with what
-        // is in front of the wearer's eyes.
+        // is in front of the buddy's eyes.
         //
         // It may still be early -- when the panel re-lights is the glasses' business, and the
         // stereo mode appearing on the connector does not say it has happened. That is covered
@@ -1092,7 +1092,7 @@ pub fn run(
             match crate::remote::menu::said() {
                 Some(crate::remote::menu::Said::Level { title, rows }) => {
                     shell.open_app_menu(&title, &rows);
-                    // Over the window it is the menu of, not wherever the wearer happens to look.
+                    // Over the window it is the menu of, not wherever the buddy happens to look.
                     let (yaw, pitch) =
                         app_menu_at.unwrap_or_else(|| crate::window::facing(tracker.recentred_orientation()));
                     scene.anchor_menu_at(Mode::AppMenu, yaw, pitch);
@@ -1116,7 +1116,7 @@ pub fn run(
                             .is_some_and(|ui| ui.page() == crate::sidecar::Page::Keyboard)),
             );
 
-            // Whether there is anywhere the wearer can actually look at the world, and if not,
+            // Whether there is anywhere the buddy can actually look at the world, and if not,
             // which half is missing. Everything below reads this rather than asking about the
             // headset directly: the case that was wrong for months is the one where the headset
             // is *present* and there is still nothing to show.
@@ -1152,12 +1152,12 @@ pub fn run(
                 // A button that was already down when this screen appeared does not count.
                 // Spatiand is started *with* a button, and that press is still being held a
                 // moment later when the waiting screen comes up -- so without this the session
-                // can end itself before the wearer has looked up, which is indistinguishable
+                // can end itself before the buddy has looked up, which is indistinguishable
                 // from never having started. Arming on the first frame with nothing held is
                 // what separates "still holding what launched me" from "reaching for the exit".
                 //
                 // Every wait starts like that, not only the first: a link that drops in the middle
-                // of a game -- X8 is a heavy start for the USB-C port -- finds the wearer holding
+                // of a game -- X8 is a heavy start for the USB-C port -- finds the buddy holding
                 // the very controls they were playing with, and two seconds of that ended the
                 // session and the game with it.
                 if missing.is_some() && !was_waiting {
@@ -1293,12 +1293,12 @@ pub fn run(
             // --- the controller layout ---
             //
             // Every controller there is -- the Deck, a Bluetooth pad, the glasses -- through the
-            // layout of whatever is in front of the wearer, into one virtual gamepad plus keys
+            // layout of whatever is in front of the buddy, into one virtual gamepad plus keys
             // and a mouse. The layout is chosen again only when focus moves, since choosing it
             // reads the window's process environment for a Steam game's id.
             {
                 // With nothing focused, the application that is the room: it fills the whole
-                // field, so it is what the wearer is in front of, and a pad that went nowhere
+                // field, so it is what the buddy is in front of, and a pad that went nowhere
                 // the moment focus was lost -- to a recentre, to another window closing --
                 // left an avatar that would not walk while the pointer still worked.
                 let focused = runtime
@@ -1439,7 +1439,7 @@ pub fn run(
             }
             // The trackpads are always the pointer, in every application and every layout. They
             // were briefly a layout's to take, and a game's layout took them: opening OpenTTD
-            // left the wearer with no way to point at anything, including the menus that would
+            // left the buddy with no way to point at anything, including the menus that would
             // have undone it. A trigger the layout uses as a trigger is a different matter, and
             // reads as unpulled here so the pointer does not also click with it.
             if let Some(mut input) = deck_input {
@@ -1524,7 +1524,7 @@ pub fn run(
                         if mode == Mode::World {
                             scene.forget_anchor();
                         } else {
-                            // Pin the menu to where the wearer is looking as it opens -- up
+                            // Pin the menu to where the buddy is looking as it opens -- up
                             // and down as well as round -- from the orientation the view
                             // itself is drawn with, recentring included.
                             scene.anchor_menu(mode, tracker.recentred_orientation());
@@ -1607,7 +1607,7 @@ pub fn run(
                         sky_loader.load(&environments);
                     }
                     // Switching to a window brings it to you rather than turning you to it.
-                    // A 3DoF room has no way to move the wearer, and the alternative -- "your
+                    // A 3DoF room has no way to move the buddy, and the alternative -- "your
                     // window is over there somewhere" -- is the problem the switcher exists to
                     // solve.
                     ShellEvent::FocusWindow(id) => {
@@ -1628,7 +1628,7 @@ pub fn run(
                             if let Some(placement) =
                                 runtime.state.layout.get(&window).filter(|_| in_room)
                             {
-                                // To the middle of where the wearer is looking, up and down as
+                                // To the middle of where the buddy is looking, up and down as
                                 // well as round -- on the horizon it was out of sight to anyone
                                 // lying back. Size and distance are left alone; see
                                 // `brought_here`. The same direction a menu opens in.
@@ -1721,9 +1721,9 @@ pub fn run(
                     }
                     ShellEvent::Hud(action) => match action {
                         HudAction::Recentre => {
-                            // Recentring brings the room to the wearer. It used to move only
+                            // Recentring brings the room to the buddy. It used to move only
                             // the tracker's idea of zero, which is a different thing entirely:
-                            // afterwards the wearer's forward read 0 while every window kept
+                            // afterwards the buddy's forward read 0 while every window kept
                             // the absolute yaw it was placed at, so everything jumped by
                             // however far they had turned since the session began. Turn round
                             // once and press it and the whole room -- including a VR180 film
@@ -1790,7 +1790,7 @@ pub fn run(
                             shell.set_windows(crate::remote::with_offered(runtime.state.open_windows()))
                         }
                         // The shell has already switched to the editor; what is owed is the editor,
-                        // opened on whatever is in front of the wearer.
+                        // opened on whatever is in front of the buddy.
                         HudAction::ControllerLayout => controls.open_editor(),
                         HudAction::ToggleKeyboard => {
                             keyboard.open = !keyboard.open;
@@ -1916,7 +1916,7 @@ pub fn run(
                 let present = spatiand_hmd::is_present();
                 if present != built_with_glasses {
                     // Wait out a device that is coming and going. Rebuilding on every edge of a
-                    // flapping cable means never finishing one, and the wearer sees a machine
+                    // flapping cable means never finishing one, and the buddy sees a machine
                     // that flickers rather than one that is waiting for hardware to settle.
                     if last_rebuild.elapsed() < REBUILD_COOLDOWN {
                         log::debug!(
@@ -1927,7 +1927,7 @@ pub fn run(
                         if present {
                             log::info!("glasses connected — moving the world onto them");
                         } else {
-                            // Everything the wearer had open stays open. Only the output is
+                            // Everything the buddy had open stays open. Only the output is
                             // rebuilt, onto the Deck's own panel, showing the waiting screen.
                             log::info!("glasses disconnected — holding the session on the panel");
                         }
@@ -1956,7 +1956,7 @@ pub fn run(
                 }
 
                 // The USB side is not the only thing that can change. When the glasses arrive
-                // without their picture, what the wearer goes and fixes is the cable — and
+                // without their picture, what the buddy goes and fixes is the cable — and
                 // reseating one usually drops USB too, which the check above would catch. It
                 // does not have to, though: a DisplayPort lane can come up on its own, and then
                 // presence has not changed and nothing here would rebuild. The screen telling
@@ -2066,7 +2066,7 @@ pub fn run(
             }
 
             // Where new windows will open. Refreshed every frame so an app launched after a
-            // head turn appears in front of the wearer rather than at world zero -- held while a
+            // head turn appears in front of the buddy rather than at world zero -- held while a
             // finger is wanted on the Mac -- and a window that opened out of view said on a card.
             runtime.state.aim_new_windows(
                 tracker.euler_degrees().yaw.to_radians(),
@@ -2079,7 +2079,7 @@ pub fn run(
                 spatiand_track::DEFAULT_PREDICTION_MAX_DEGREES,
             );
             // Held still while the head only sways -- a pulse, a breath, a body that is never
-            // quite still -- and let go of as it turns, at the wearer's steadiness. Before the
+            // quite still -- and let go of as it turns, at the buddy's steadiness. Before the
             // pose is written for clients too, so they and the compositor draw with the same
             // head; and before the head-locked windows are placed, so they stay where they are in
             // the view the room is drawn with.
@@ -2107,7 +2107,7 @@ pub fn run(
                         use smithay::wayland::seat::WaylandFocus;
                         // `head_locked` specifically, not "anything that is not a window".
                         // The sky is also not a window, and steering its placement to face
-                        // the wearer means moving something that is not drawn as a panel at
+                        // the buddy means moving something that is not drawn as a panel at
                         // all -- harmless today only because nothing reads that placement.
                         w.wl_surface()
                             .map(|s| {
@@ -2119,7 +2119,7 @@ pub fn run(
                     .collect();
                 for window in locked {
                     if let Some(mut placement) = runtime.state.layout.get(&window) {
-                        // Distance and size stay the wearer's business; only the direction
+                        // Distance and size stay the buddy's business; only the direction
                         // is taken over.
                         placement.yaw = view_yaw;
                         placement.pitch = 0.0;
@@ -2190,7 +2190,7 @@ pub fn run(
             };
             // No sky, no windows: the waiting screen is not a place. This is what stops the
             // half-connected case rendering a head-tracked world onto the Deck's own panel,
-            // which looked like the compositor having lost track of where the wearer was.
+            // which looked like the compositor having lost track of where the buddy was.
             let waiting = missing.is_some();
 
             let ppd = TextRenderer::px_per_degree(stereo.per_eye.0, stereo.h_fov_deg);
@@ -2251,7 +2251,7 @@ pub fn run(
             // room is listening); then an application dropped into the room, offered for
             // installing; then a notification of this Deck's own applications
             // (`crate::notifications`), as the Mac and the Beam Pro show theirs; then one from a
-            // host's own screen, which the wearer cannot see.
+            // host's own screen, which the buddy cannot see.
             // SpatiKey's before them all while a finger is wanted on the Mac: someone is to touch
             // its sensor now. The card it covers is back as it was when it goes.
             let notice = crate::spatikey::notice();
@@ -2353,11 +2353,11 @@ pub fn run(
             crate::dmabuf::settle(&mut runtime.state, &mut renderer);
             // And find out whether an application is the environment this frame. Asked every
             // frame rather than remembered: a client that crashes or stops posting simply
-            // stops being found, and the wearer's own environment comes back by itself.
+            // stops being found, and the buddy's own environment comes back by itself.
             let sky_from_client = crate::scene::sky_surface(&mut renderer, &runtime.state);
             scene.set_sky_override(sky_from_client);
             // Or whether one has become the room by drawing the eye views itself. Asked the same
-            // way, every frame, so giving the room up gives the wearer theirs back by itself.
+            // way, every frame, so giving the room up gives the buddy theirs back by itself.
             let projection = crate::scene::projection_surface(
                 &mut renderer,
                 &runtime.state,
@@ -2513,7 +2513,7 @@ pub fn run(
             if spatial_audio.is_on() {
                 // The head the picture is drawn from: recentred. A recentre turns the view by
                 // the head's yaw as well as bringing the windows round, so the raw head is off
-                // from the room by however far it was turned when the wearer recentred, and
+                // from the room by however far it was turned when the buddy recentred, and
                 // every window's sound was heard that far round from its picture.
                 let head = tracker.recentred_orientation();
                 // Every window that could be what an app's sound is coming from -- including
@@ -2782,7 +2782,7 @@ pub fn run(
                 }
             }
             // Whether a hand moved, in the pad's own coordinates rather than the ray's. The
-            // ray is cast through the head, so it sweeps the room when the wearer turns with
+            // ray is cast through the head, so it sweeps the room when the buddy turns with
             // no thumb involved -- watching it would be head tracking wearing a hat.
             {
                 let touched = |pad: &spatiand_input::Pad| pad.touched.then_some((pad.x, pad.y));
@@ -3061,7 +3061,7 @@ pub fn run(
                                 };
                             // **Hover is reported, always.** A thumb resting over an
                             // application played with the gamepad used to withdraw the
-                            // pointer entirely -- a game hears hover as the wearer picking up
+                            // pointer entirely -- a game hears hover as the buddy picking up
                             // a mouse and stalls switching over, so it was only given the
                             // pointer once something was clicked. That guess cost more than
                             // it saved: a viewer with a real interface in it needs hover to
@@ -3167,11 +3167,11 @@ pub fn run(
                                 .elements()
                                 .any(|w| runtime.state.layout.is_focused(w))
                     }) {
-                        // The room, which is in front of the wearer with nothing else focused
+                        // The room, which is in front of the buddy with nothing else focused
                         // and has no quad to be found among the windows: a layout's clicks and
                         // wheel went nowhere, so a trigger set to click did nothing in it.
                         // Delivered where the pointer already is, since the room's pointer is
-                        // the wearer's own; the layout's mouse *movement* is not -- it would
+                        // the buddy's own; the layout's mouse *movement* is not -- it would
                         // throw that pointer to a cursor of the layout's own.
                         for (code, pressed) in &delivery.mouse_buttons {
                             pointers.button(&mut runtime.state, *code, *pressed, time_ms);
@@ -3534,7 +3534,7 @@ pub fn run(
                             {
                                 crate::notifications::pressed();
                             }
-                            // A notification of a host's, which the wearer cannot see the
+                            // A notification of a host's, which the buddy cannot see the
                             // screen of: pressed, the host does what pressing it there does (a
                             // Mac opens what it came from, and shows it here) and the card goes.
                             Some(a)
@@ -4222,7 +4222,7 @@ pub fn run(
                                     // Move the tick's mark straight away rather than waiting
                                     // for the worker to confirm it. A list that does not
                                     // respond until later reads as a tap that missed, and the
-                                    // wearer taps again.
+                                    // buddy taps again.
                                     for device in match direction {
                                         crate::system::Direction::Output => &mut audio.outputs,
                                         crate::system::Direction::Input => &mut audio.inputs,
@@ -4315,7 +4315,7 @@ pub fn run(
                         }
                     }
                 }
-                // Bring the panel into line with what the wearer asked for.
+                // Bring the panel into line with what the buddy asked for.
                 //
                 // Going dark waits for the frame in flight to land, because clearing the
                 // surface drops its pending flip and the vblank for it would then be
@@ -4332,7 +4332,7 @@ pub fn run(
                         }
                         Err(e) => {
                             // Nothing to wait for and nothing to retry at frame rate: the
-                            // wearer gets a lit screen, which is the safe way to be wrong.
+                            // buddy gets a lit screen, which is the safe way to be wrong.
                             log::warn!("could not blank the sidecar: {e}");
                             screen_sleep.cancel();
                         }
@@ -4551,7 +4551,7 @@ pub fn run(
             //
             // Anything still in the list has been superseded rather than shown -- which
             // happens when a flip is skipped -- and is discarded rather than reported, because
-            // "presented" is a claim about pixels the wearer saw.
+            // "presented" is a claim about pixels the buddy saw.
             for stale in in_flight.drain(..) {
                 stale.discarded();
             }
@@ -4620,7 +4620,7 @@ pub fn run(
 /// still puts something on a screen rather than failing.
 /// Whether any connector that is not the machine's own built-in panel is live.
 ///
-/// Asked once a second while the picture is missing, because the thing the wearer goes off to
+/// Asked once a second while the picture is missing, because the thing the buddy goes off to
 /// fix is the cable, and a DisplayPort lane can come up without the USB side ever dropping.
 /// Watching only USB would leave "check your cable" on screen after they had.
 fn external_connector_present(drm: &DrmDevice) -> bool {
@@ -4713,7 +4713,7 @@ fn pick_output(
 
     // Always prefer an external connector, whether or not the headset's HID side opened.
     // Tying this to `want_stereo` was wrong: failing to open the glasses over USB says
-    // nothing about which panel the wearer is looking at, and the result was Spatiand
+    // nothing about which panel the buddy is looking at, and the result was Spatiand
     // rendering a stereo pair onto the Deck's portrait screen while the glasses stayed dark.
     connected.sort_by_key(|c| {
         u8::from(matches!(
@@ -5199,7 +5199,7 @@ mod tests {
     #[test]
     fn the_pointer_lands_on_the_nearer_of_two_surfaces() {
         // The keyboard hangs in front of whatever is behind it, so when a ray reaches both, the
-        // keyboard is what the wearer is pointing at.
+        // keyboard is what the buddy is pointing at.
         assert_eq!(nearer(Some(hit(2.5)), Some(hit(1.3))), Some(hit(1.3)));
         assert_eq!(nearer(Some(hit(1.0)), Some(hit(1.3))), Some(hit(1.0)));
     }
@@ -5315,13 +5315,13 @@ mod tests {
 /// The modifiers are pressed around the key rather than merely changing the label. Latching
 /// shift used to do nothing but redraw the face, so the keyboard showed `A` and typed `a` — a
 /// failure that looks like a broken keymap from the client's side and like a working keyboard
-/// from the wearer's.
+/// from the buddy's.
 ///
 /// Press and release together: the on-screen keyboard has no notion of holding a key, and a
 /// press with no matching release leaves the client repeating that character for ever -- which
 /// is a spectacular way to discover the bug. The modifiers are released in the reverse order
 /// they were pressed, so the client never sees a stray one left down.
-/// Flip the keyboard's click, store the choice, and let the wearer hear what they chose.
+/// Flip the keyboard's click, store the choice, and let the buddy hear what they chose.
 ///
 /// One function because both keyboards reach it and the three steps have to stay together: the
 /// state that the drawing reads, the file that outlives the session, and the sound device,
@@ -5466,13 +5466,13 @@ fn send_key_state(state: &mut Spatiand, evdev_code: u32, pressed: bool, time_ms:
 ///
 /// A headset that publishes its IMU mounting wins outright, because the mounting is a fact
 /// about where a chip is soldered — the same on every unit of that product, and not something
-/// a wearer can have a different answer to. A stored map used to beat it, and that is the
+/// a buddy can have a different answer to. A stored map used to beat it, and that is the
 /// defect this function exists to close: a calibration is three head movements, two of which
 /// (nodding and tilting) are adjacent enough that performing one when asked for the other
 /// records them swapped. The result is still a proper rotation, so nothing downstream can
 /// tell it is wrong; the only symptom is that looking down rolls the world. It then survived
 /// every restart, because the stored file beat the correct built-in answer — which is exactly
-/// the loop the wearer was stuck in, reaching for "Try pitch and roll" after every launch.
+/// the loop the buddy was stuck in, reaching for "Try pitch and roll" after every launch.
 ///
 /// Calibration remains the right answer for hardware whose mounting nobody has measured, and
 /// that is the only case that now reaches it.
@@ -5496,7 +5496,7 @@ pub fn settle_axes(
                 }
                 log::info!("axes from {} hardware: {}", info.name, map.summary());
                 tracker.set_axes(map);
-                // Nothing left to measure, so an in-progress flow is asking the wearer for
+                // Nothing left to measure, so an in-progress flow is asking the buddy for
                 // an answer we already have.
                 *calibration = None;
                 return;

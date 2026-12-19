@@ -1,7 +1,7 @@
 //! D-pad navigation over a grid of items.
 //!
 //! Small enough to look trivial, and worth its own module anyway: every off-by-one here is
-//! something the wearer feels rather than sees. The cursor jumping two cells, or wrapping when
+//! something the buddy feels rather than sees. The cursor jumping two cells, or wrapping when
 //! it should stop, or landing on a different row than the one you were tracking with your eyes
 //! — none of that is visible in a screenshot, and all of it is testable here.
 //!
@@ -173,7 +173,7 @@ mod tests {
 
     #[test]
     fn the_edges_clamp_rather_than_wrap() {
-        // Wrapping throws the cursor across the wearer's whole field of view, and unlike on a
+        // Wrapping throws the cursor across the buddy's whole field of view, and unlike on a
         // monitor you cannot see where it went without turning your head.
         let mut g = Grid::new(3, 9);
         g.set_cursor(2); // end of the first row

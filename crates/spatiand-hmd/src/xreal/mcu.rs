@@ -4,7 +4,7 @@
 //! and the wait has to allow for a device that takes its time: [`TIMING`] gives it 1.5 s.
 //! Whoever sends a command waits that long in the worst case, and the one caller that sends
 //! them often is the sidecar's glasses-brightness slider, from the render thread, once per
-//! touch sample. A slow ack there froze the world to the wearer's head for every sample of the
+//! touch sample. A slow ack there froze the world to the buddy's head for every sample of the
 //! drag.
 //!
 //! So this thread owns the MCU outright. It reads everything the MCU sends: acks, which it
@@ -60,7 +60,7 @@ pub(super) struct Timing {
 
 pub(super) const TIMING: Timing = Timing {
     ack: Duration::from_millis(1500),
-    // Often enough that a press of a temple button shows on the slider before the wearer
+    // Often enough that a press of a temple button shows on the slider before the buddy
     // looks down for it; each read is 9 ms of this thread's time.
     read_every: Duration::from_secs(2),
     settle: Duration::from_millis(300),

@@ -2,7 +2,7 @@
 //! (`crate::bluetooth`), asked of the phone through the app (`Radios.java`).
 //!
 //! What Android lets an ordinary app do, the app does: say whether Bluetooth is on and which
-//! devices are paired and connected (once the wearer has let Spatiand use Bluetooth: the
+//! devices are paired and connected (once the buddy has let Spatiand use Bluetooth: the
 //! question comes up on the phone's screen the first time the page opens). What it keeps for the
 //! system -- connecting and disconnecting a device, forgetting one, switching Bluetooth on and
 //! off -- Spatiand's shell helper does, as the shell may. Adding a device is Android's own
@@ -146,7 +146,7 @@ pub fn add_device() -> crate::bluetooth::Added {
 
 /// What `Shell.bluetoothDo` answers when the shell helper is not there.
 const HELPER_MISSING: i32 = -2;
-/// ... and when the wearer has not let Spatiand use Bluetooth.
+/// ... and when the buddy has not let Spatiand use Bluetooth.
 const NOT_ALLOWED: i32 = -3;
 
 fn java_do(op: &str, address: &str) -> i32 {

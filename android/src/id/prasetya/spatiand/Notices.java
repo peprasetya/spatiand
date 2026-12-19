@@ -21,7 +21,7 @@ import java.util.Map;
  * The phone's notifications for the room's card, as the Mac shows its banners there
  * (crates/spatiand-android/src/android/notices.rs, mac/.../Notices.swift).
  *
- * <p>Android tells a notification listener of every notification, once the wearer has let the
+ * <p>Android tells a notification listener of every notification, once the buddy has let the
  * app read them (Settings, "Notification read, reply & control": MainActivity asks). Those that
  * would interrupt on the phone are handed to the room; the rest are left alone:
  *
@@ -49,12 +49,12 @@ public final class Notices extends NotificationListenerService {
         return new ComponentName(c, Notices.class);
     }
 
-    /** Whether the wearer has let Spatiand read notifications. */
+    /** Whether the buddy has let Spatiand read notifications. */
     static boolean allowed(Context c) {
         return c.getSystemService(NotificationManager.class).isNotificationListenerAccessGranted(component(c));
     }
 
-    /** The room is running: the listener is to be bound again, if the wearer allows it at all. */
+    /** The room is running: the listener is to be bound again, if the buddy allows it at all. */
     static void rebind(Context c) {
         if (!allowed(c)) return;
         try {

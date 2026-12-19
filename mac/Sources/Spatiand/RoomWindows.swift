@@ -3,7 +3,7 @@
 //  A window brought into the room is captured (`MacCapture`) and each picture handed to the
 //  compositor as it is, a GPU surface with nothing copied (`sp_window_picture`). There it is an
 //  ordinary window: the compositor frames it, moves it, pushes it away and points at it, and what
-//  the wearer does *inside* it comes back here as "the pointer is at this pixel of window 7",
+//  the buddy does *inside* it comes back here as "the pointer is at this pixel of window 7",
 //  "this key went down" -- which is then done to the real window.
 //
 //  **Done as a person at the Mac would do it.** The real pointer is put over that spot of the real
@@ -12,7 +12,7 @@
 //  buttons in Electron applications, anything that asks the system where the mouse is -- is a
 //  long tail not worth chasing. A real click at a real place is what every application handles.
 //  The Mac's own screen is out of sight while this happens, so its pointer moving there is not
-//  something the wearer sees.
+//  something the buddy sees.
 
 import AppKit
 import ApplicationServices
@@ -49,7 +49,7 @@ final class RoomWindows {
     /// the room, make it as native mac, don't override mac behaviour. if the screen hidden, then
     /// spatiand override the mac behaviour"). A window on a screen that is on show is not brought
     /// forward, made the active one or moved by the room on its own account -- the room giving
-    /// it the keys, a scan finding it in front -- only when the wearer presses, types or scrolls
+    /// it the keys, a scan finding it in front -- only when the buddy presses, types or scrolls
     /// in that window's own picture in the room. See `focus`, `rescan`, `follow`.
     ///
     /// The screens on show, by their entry, and the display each was asked for as
@@ -285,7 +285,7 @@ final class RoomWindows {
             guard let info else { return }
             let scale = NSScreen.main?.backingScaleFactor ?? 2
             let size = CGSize(width: width / scale, height: height / scale)
-            // On a screen that is in the room it is the wearer's to put and size as on any Mac.
+            // On a screen that is in the room it is the buddy's to put and size as on any Mac.
             // Anywhere else it is given as near as the pointer can then use all of:
             // `MacWindows.keepWithinReach`.
             if queue.sync(execute: { onScreenInRoom(info) }) { MacWindows.resize(info, toPoints: size) }
@@ -340,7 +340,7 @@ final class RoomWindows {
         return id
     }
 
-    /// Bring one window out, in front of the wearer.
+    /// Bring one window out, in front of the buddy.
     func bring(_ info: MacWindowInfo) {
         queue.async { [self] in
             let id = announce(info, hidden: true)
@@ -379,7 +379,7 @@ final class RoomWindows {
                 var broughtThisScan = 0
                 for found in all where !entries.values.contains(where: { $0.info.windowID == found.windowID }) && !passedOver.contains(found.windowID) {
                     // (Moved only if the room's pointer could not reach it: not one that is
-                    // partly on a screen in the room, where the wearer put it there.)
+                    // partly on a screen in the room, where the buddy put it there.)
                     let info = reachableOnScreenInRoom(found, glasses: glasses) ? found : MacWindows.bringOntoMain(found, glasses: glasses)
                     if info.display != nil {
                         _ = announce(info, hidden: true)
@@ -433,7 +433,7 @@ final class RoomWindows {
                         continue
                     }
                     // **What was open when the room began waits in the list; what is opened
-                    // while it is going comes out at once**, in front of the wearer -- a new
+                    // while it is going comes out at once**, in front of the buddy -- a new
                     // browser window asked for with Command-N is wanted where it can be seen.
                     let id = announce(info, hidden: true)
                     let opened = openedNow
@@ -476,7 +476,7 @@ final class RoomWindows {
                 // the list: `open .` in a terminal for a folder Finder already has a window
                 // of, or an application asked for again, opens nothing new -- the Mac raises
                 // the window it has, which was put away in the room, and nothing was seen.
-                // Not while the wearer is working on a whole screen of the Mac's: there,
+                // Not while the buddy is working on a whole screen of the Mac's: there,
                 // windows come to the front under their own hand, and are seen on the screen.
                 // **Nor one that is on a screen in the room**, whatever has the room's keys:
                 // it is seen there, in front, already. (Only the keys being the screen's was
@@ -547,7 +547,7 @@ abs(a.minX - b.minX) < 3 && abs(a.minY - b.minY) < 60 && abs(a.width - b.width) 
             guard let id = at.keys.first, let info = entries[id]?.info, let p = point(id) else { return }
             if info.display == nil, let top = topWindow(at: p, for: info.pid), top.pid != info.pid || (top.id != info.windowID && entries.values.contains(where: { $0.info.windowID == top.id })),
                let ax = MacWindows.axWindow(info) {
-                // (Also where its screen is in the room: the wearer is scrolling this window's
+                // (Also where its screen is in the room: the buddy is scrolling this window's
                 // own picture, and what is scrolled is what lies under the real pointer.)
                 if onScreenInRoom(info) { print("windows: \(info.app) is scrolled in its own picture while something lies over it on its screen, which is in the room; brought to the top there") }
                 AXUIElementPerformAction(ax, kAXRaiseAction as CFString)
@@ -721,7 +721,7 @@ abs(a.minX - b.minX) < 3 && abs(a.minY - b.minY) < 60 && abs(a.width - b.width) 
     /// capture, which looks at the window anyway; no timer of its own. Not while a button is down
     /// in one (looked at again when it is let go: a retry each second, one more for every time
     /// the window settled meanwhile, never ended while a release went missing), nor on a screen
-    /// that is in the room, where it is the wearer's to put.
+    /// that is in the room, where it is the buddy's to put.
     private func keepWithinReach(_ id: UInt32) {
         guard let entry = entries[id], entry.capture != nil, entry.info.display == nil else { return }
         if !down.isEmpty {
@@ -1034,7 +1034,7 @@ abs(a.minX - b.minX) < 3 && abs(a.minY - b.minY) < 60 && abs(a.width - b.width) 
     /// (the one notifications come down on covers the whole screen) are over everything, always.
     private func topWindow(at p: CGPoint, for pid: pid_t) -> (pid: pid_t, id: CGWindowID)? { MacInput.top(at: p, for: pid) }
 
-    /// The room's keys are this window's now. `acting`: the wearer is doing something in the
+    /// The room's keys are this window's now. `acting`: the buddy is doing something in the
     /// window itself (a press in it, its menu), not only the room saying whose the keys are.
     private func focus(_ id: UInt32, acting: Bool = false) {
         // A window that loses the keys is told no more of them, its releases neither.
@@ -1049,7 +1049,7 @@ abs(a.minX - b.minX) < 3 && abs(a.minY - b.minY) < 60 && abs(a.width - b.width) 
         // **Not brought forward for being given the keys, while its screen is in the room.**
         // The room gives a window the keys when its bar is taken hold of to move it, when its
         // edge is pulled, when it comes out, when the window that had them is put away: none of
-        // which is the wearer using it. Each made its application the Mac's active one and put
+        // which is the buddy using it. Each made its application the Mac's active one and put
         // it over whatever was being used in the screen (the owner, 2026-11-11: "claude ...
         // become focus app, and close the window I used"). It is brought forward when it is
         // pressed, or at the first key typed into it.
@@ -1099,7 +1099,7 @@ abs(a.minX - b.minX) < 3 && abs(a.minY - b.minY) < 60 && abs(a.width - b.width) 
         // still, or hides, as it likes -- and the room's pointer is the one that follows.
         // **But a drag goes where the head takes the pointer.** With the hand still, a pointer
         // that moves moved with the head; the real cursor is taken there, dragging, so that
-        // what is held follows the pointer the wearer sees.
+        // what is held follows the pointer the buddy sees.
         if down.contains(id) {
             // **In a screen, not until the pointer has left where it was pressed** by more than
             // a head held still, or a finger pressing the trackpad down, moves it. Every press
@@ -1226,7 +1226,7 @@ abs(a.minX - b.minX) < 3 && abs(a.minY - b.minY) < 60 && abs(a.width - b.width) 
             }())
             post(event)
         } else {
-            // Not the wearer's: the window is told its button is up when the pointer is taken
+            // Not the buddy's: the window is told its button is up when the pointer is taken
             // from it for the room's drag.
             if button == .left, roomDrag != nil { return }
             // Let go of in whichever window the drag has gone on to: the drag's release.
@@ -1294,7 +1294,7 @@ abs(a.minX - b.minX) < 3 && abs(a.minY - b.minY) < 60 && abs(a.width - b.width) 
         }
         // To the window the room says has the keys, whatever the Mac has in front by now.
         // (And one given the keys without being brought forward, its screen being in the room,
-        // is brought now: the wearer is typing into it.)
+        // is brought now: the buddy is typing into it.)
         if down, focused != 0, entries[focused]?.info.display == nil, let pid = entries[focused]?.info.pid,
            raiseDue == focused || NSWorkspace.shared.frontmostApplication?.processIdentifier != pid {
             if raiseDue == focused, let info = entries[focused]?.info { print("windows: \(info.app) (\(focused)) is typed in; brought forward on its screen, which is in the room") }

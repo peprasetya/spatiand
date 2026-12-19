@@ -36,7 +36,7 @@ mode_stereo_fallback = 0x03 # 3840x1080 @60
 # +1 g on Z, which names the up axis; tipping the nose down leaves X unchanged, which names
 # the left axis; forward is then whatever is left over, and it is -Y.
 #
-# This is the fact the wearer kept having to rediscover by hand. It is a property of where
+# This is the fact the buddy kept having to rediscover by hand. It is a property of where
 # the chip is soldered, so it is the same on every Air gen 1 and there is nothing here for a
 # per-user calibration to find.
 sensor_axes = ["left", "back", "up"]
@@ -49,7 +49,7 @@ edid = [0x3647, 0x3132]
 
 # The rows below deliberately omit `sensor_axes`. The Air family very probably shares the Air
 # gen 1's mounting, but "very probably" is exactly the reasoning that produced a world where
-# nodding rolled the horizon. An absent mounting sends the wearer through calibration, which
+# nodding rolled the horizon. An absent mounting sends the buddy through calibration, which
 # is the honest outcome for hardware nobody here has held. Fill a row in when one has been
 # measured, not when it seems likely.
 

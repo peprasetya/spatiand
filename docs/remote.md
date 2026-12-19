@@ -117,11 +117,11 @@ where it belongs:
 |---|---|
 | The one being used | the session's own refresh (72 Hz on the glasses) |
 | In view, not in use | half of it |
-| Behind the wearer | about once a second |
+| Behind the buddy | about once a second |
 | Nobody attached at all | about once a second, never zero |
 
 Never zero, because an application that is never woken never finishes starting, never notices
-it was resized, and shows a stale picture the moment the wearer turns back to it.
+it was resized, and shows a stale picture the moment the buddy turns back to it.
 
 **The rate has to be counted from when a frame was *due*, not from when the loop got to it.**
 The first version allowed a wake three quarters of an interval early, so a coarse loop would
@@ -335,7 +335,7 @@ The client lives **inside the compositor** as an in-process Wayland client over 
 (`crates/spatiand/src/remote/`), so a remote window is a real `wl_surface` and gets the title
 bar, moving, resizing, focus and per-application layouts for nothing.
 
-### What the wearer found that the logs did not
+### What the buddy found that the logs did not
 
 The first session in the glasses reported: the window appears, it can be moved, the picture is
 frozen, and both CPU and GPU are pegged. The log said frames were arriving. Both were true,
@@ -347,7 +347,7 @@ every frame after that (1759 in two seconds), and spun. Reclaiming on every pass
 fixed it. Three related faults came out of the same session:
 
 - **A frame dropped for being late was thrown away.** Safe only if another follows; for a window
-  that has just gone still, none does, and the wearer keeps whatever was on screen for ever.
+  that has just gone still, none does, and the buddy keeps whatever was on screen for ever.
 - **A session attaching to a still window was sent nothing at all,** because nothing had
   changed. Attaching now forces one fresh frame of every window.
 - **A reattaching session was never told what its windows were streaming,** so it showed a
@@ -496,7 +496,7 @@ workshop". They follow the application as it renames the window.
 
 Protocol version is now **2**: catalogue entries carry the chosen icon beside the rendered one.
 
-## First wearer test of the settings app — 2026-09-19
+## First buddy test of the settings app — 2026-09-19
 
 What was found wearing it, and what each turned out to be:
 
@@ -668,7 +668,7 @@ stays exactly where it was.
 
 The same pass answers "is anything here recording?", which is what asks for the microphone.
 
-## The wearer's microphone — 2026-09-20
+## The buddy's microphone — 2026-09-20
 
 A viewer with voice in it needs a microphone, and the only useful one is on the headset. It
 goes up on a stream of its own with the same header sound coming down carries, mono at 48 kHz,
@@ -677,7 +677,7 @@ and becomes a **source in the host's graph**: `pw-cat --playback` declaring itse
 `PULSE_SOURCE`, and one that picks its own input device is moved to it the same way its sound
 is.
 
-**The device exists from the moment the host starts, and is quiet until the wearer speaks.**
+**The device exists from the moment the host starts, and is quiet until the buddy speaks.**
 It did not at first, and that was the whole bug: the source was built when the session began
 sending, and nothing sends until something records, and nothing records from a device it
 cannot see. Firestorm's own log has the miss in it, a second wide:
@@ -685,7 +685,7 @@ cannot see. Firestorm's own log has the miss in it, a second wide:
 ```text
 15:48:28  LLWebRTCVoiceClient::addCaptureDevice : 'Ryzen HD Audio Controller Stereo Microphone'
 15:48:28  LLWebRTCVoiceClient::addCaptureDevice : 'Ryzen HD Audio Controller Digital Microphone'
-15:48:29  microphone: an application here is listening; asking the session for the wearer's
+15:48:29  microphone: an application here is listening; asking the session for the buddy's
 15:48:29  microphone: microphone at 48000 Hz x 1
 ```
 
@@ -781,13 +781,13 @@ beside a Linux host".
 Two YouTube videos in two Chrome windows are one sink and so one place in the room: Chrome
 mixes them itself and the host sees a single stream. Which window that sink is aimed from is
 decided by `audio::Source::rank`, and since 2026-09-20 by the window's **own pixels** rather
-than by how big it looks — pulling a window smaller or pushing it away is something the wearer
+than by how big it looks — pulling a window smaller or pushing it away is something the buddy
 does to see it better, and it must not hand the sound to a caption bubble standing next to it.
 The log says which window each sink is aimed from whenever the answer changes.
 
 ## A controller for an application on another machine — 2026-09-20
 
-Firestorm saw no joystick, because there was none: the wearer's controller is on the Deck and
+Firestorm saw no joystick, because there was none: the buddy's controller is on the Deck and
 nothing on the host could see it. The host now creates a gamepad of its own — a uinput device
 wearing Steam's virtual gamepad identity, the same device `spatiand-pad` makes for local games
 — and the session sends it the very report its local pad is given. So a remote application is
@@ -1054,7 +1054,7 @@ viewport the headset sent (`Slot.reserved`, plus one); the runtime hands it back
 had and nothing filled; and the session looks up the head it sent under that number and passes it to
 its compositor, which shows the picture turned by the difference. **[verified]** on the Deck: every
 picture shown from the test host was matched to a head (`104 shown ... (104 for a head it knew)`).
-Rotation only. Whether it *feels* right at network latency has not been judged by a wearer.
+Rotation only. Whether it *feels* right at network latency has not been judged by a buddy.
 
 **A second device takes the windows.** Connecting the Mac's self-test to the sandbox host while the
 Deck was attached took the windows from the Deck ("another device took the windows; starting one of
@@ -1073,7 +1073,7 @@ machines, and what changed:
 |---|---|---|
 | Two applications in the Mac's tab (Claude, Finder) | A Mac host's catalogue was `NSWorkspace.runningApplications` | Everything installed, the list the Mac's own launcher has (79 on littleotter), by bundle identifier; what runs from elsewhere after it |
 | The launcher had to be opened again | "Use this computer" is a bubble like an application's, and the launcher closed on it as it does on a launch; the catalogue arrived two seconds later with nobody looking | A computer asked for keeps its tab open: "connecting..." above a bubble that says the same, then its applications in the bubble's place. One that does not answer says so there, and its bubble asks again at once |
-| No word that a locked Mac was waited for, or had been unlocked | The host said "is locked" as a notification: nine seconds in the corner, then nothing, and nothing at all when it was unlocked; a window asked for meanwhile was dropped | `HostMessage::Held(Locked { unlock })` / `Held(No)`: the tab says "locked: unlock it with Touch ID or its password" for as long as it is; the card says so while the wearer waits for something asked of it (two minutes, then once "still locked"); "is unlocked" when it is, and what was asked for opens by itself |
+| No word that a locked Mac was waited for, or had been unlocked | The host said "is locked" as a notification: nine seconds in the corner, then nothing, and nothing at all when it was unlocked; a window asked for meanwhile was dropped | `HostMessage::Held(Locked { unlock })` / `Held(No)`: the tab says "locked: unlock it with Touch ID or its password" for as long as it is; the card says so while the buddy waits for something asked of it (two minutes, then once "still locked"); "is unlocked" when it is, and what was asked for opens by itself |
 | A notification heard, not seen | Two things. The Mac's room stopped the one banner reader when the glasses left it (for the Deck). And macOS mutes banners while a display is shared -- see docs/mac.md | The host reads for itself. The macOS switch is the owner's to turn on |
 
 **The lock that night was not the Mac's.** littleotter's screen lock is off (`sysadminctl
@@ -1083,7 +1083,7 @@ Deck -- an hour before the Mac was used from the Deck (22:37), with no finger as
 the Touch ID in the report is SpatiKey's gate on the profile, not a gate on the remote; what is
 built here is the flow round the one lock the remote path has (macOS's own, which shows nothing
 of a locked Mac to anything). One thing seen in the Deck's log of that unlock is left for whoever
-has SpatiMesh: the profile's window opened 127 degrees to the wearer's right, where the head
+has SpatiMesh: the profile's window opened 127 degrees to the buddy's right, where the head
 was turned to reach the Mac's sensor, so nothing appeared in front when the finger was taken.
 
 **Notifications cross from every kind of host.** `HostMessage::Notice` was said only by a Mac.

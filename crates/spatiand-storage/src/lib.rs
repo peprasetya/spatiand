@@ -597,7 +597,7 @@ fn json_of(response: ureq::http::Response<ureq::Body>) -> Result<Value, ureq::Er
     response.into_body().into_with_config().limit(JSON_LIMIT).read_json()
 }
 
-/// What a refusal by the service's WebDAV means, in words a person can act on: the wearer saw
+/// What a refusal by the service's WebDAV means, in words a person can act on: the buddy saw
 /// "the storage service answered 405" where the remote would not take the file. The number is
 /// kept in the log, for whoever looks into it.
 fn refused(status: u16, doing: &str, remote: &str) -> String {

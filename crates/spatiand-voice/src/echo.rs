@@ -1,9 +1,9 @@
-//! Hearing the wearer over its own voice: the assistant's voice taken back out of the microphone,
-//! and a gate that tells the wearer speaking from what is left of it.
+//! Hearing the buddy over its own voice: the assistant's voice taken back out of the microphone,
+//! and a gate that tells the buddy speaking from what is left of it.
 //!
 //! The glasses' speakers sit a few centimetres from their microphone, so while the assistant
-//! speaks the microphone hears it about as loud as the wearer -- and it must not take itself for
-//! the wearer and stop (the owner, 2026-11-15: "let user interrupt with voice if the spatipal is
+//! speaks the microphone hears it about as loud as the buddy -- and it must not take itself for
+//! the buddy and stop (the owner, 2026-11-15: "let user interrupt with voice if the spatipal is
 //! speaking"). **The same on every platform**, because it is done against what the assistant
 //! itself plays, which it knows exactly, sample by sample: not against what the machine plays,
 //! which only the platform's own canceller sees, and then only for sound played through it.
@@ -20,8 +20,8 @@
 //! 4. [`Canceller`]: an adaptive filter, frequency domain and in partitions (the same family as
 //!    Speex's and WebRTC's), that learns the path from what was played to what the microphone
 //!    hears -- the room's spatial filters, the speakers, the frame of the glasses -- and takes it
-//!    away. It learns only while the wearer is quiet.
-//! 5. [`Gate`]: what is left is the wearer's when it is a voice (a speaking pitch, held from one
+//!    away. It learns only while the buddy is quiet.
+//! 5. [`Gate`]: what is left is the buddy's when it is a voice (a speaking pitch, held from one
 //!    block to the next: not a key's click, not a ring), well above the room's own floor, and
 //!    well above what is left of the assistant's voice -- which it learns as it goes: how loud
 //!    what is left is for how loud the voice played was, the loud end of it.
@@ -336,7 +336,7 @@ impl DelayFinder {
         let agreed = self.candidate.is_some_and(|c| c.abs_diff(lag) <= 1);
         self.candidate = Some(lag);
         // Twice running, the first time too: a delay believed too soon puts its echo where it is
-        // not, and its own voice then sounds like the wearer.
+        // not, and its own voice then sounds like the buddy.
         if agreed && self.delay.is_none_or(|d| d.abs_diff(lag) > 1) {
             self.delay = Some(lag);
             return true;
@@ -545,22 +545,22 @@ fn bands_of(fft: &Fft, before: &[f32], now: &[f32]) -> Bands {
     out
 }
 
-/// Whether what is left after the canceller is the wearer's voice -- judged **band by band**,
-/// so that the wearer is heard where its own voice is not (between its harmonics, below its
+/// Whether what is left after the canceller is the buddy's voice -- judged **band by band**,
+/// so that the buddy is heard where its own voice is not (between its harmonics, below its
 /// pitch, in its pauses), and with no trust in the canceller: what is left of its voice in each
 /// band is learnt from what was left for what was played, the loud end of it, whatever the
 /// canceller managed. A clock that drifts, a path that changes as the head turns, small
 /// speakers that distort -- the canceller takes less away, the gate learns that, and asks more
-/// of the wearer. And a voice: repeating at a speaking pitch, and holding it from one block to
+/// of the buddy. And a voice: repeating at a speaking pitch, and holding it from one block to
 /// the next -- a key's click repeats as a voice does, and rings at a pitch of its own for a few
 /// hundredths of a second, a spring's or a cup's faster than any voice.
 pub struct Gate {
     /// The quietest in each band in half-second steps, the last eight seconds: the room's floor --
-    /// long enough that a stretch of the wearer and its voice together is not taken for it.
+    /// long enough that a stretch of the buddy and its voice together is not taken for it.
     floors: VecDeque<Bands>,
     quietest: Bands,
     blocks: usize,
-    /// What was left in each band for what was played there, while the wearer was not speaking:
+    /// What was left in each band for what was played there, while the buddy was not speaking:
     /// the last five seconds or so.
     ratios: Vec<VecDeque<f32>>,
     /// The same for the microphone as it came, before the canceller.
@@ -593,7 +593,7 @@ const RAW_MARGIN: f32 = 2.0;
 /// What a band needs to have learnt before what is left of its voice there is known: a second and
 /// a quarter of its voice. Of forty blocks -- just after the canceller started again -- the loud
 /// end was the fourth loudest, too few to stand for it: its next loud syllable was heard as the
-/// wearer (its voice squashed by small speakers, louder than it played). And not the loudest
+/// buddy (its voice squashed by small speakers, louder than it played). And not the loudest
 /// either: a key's click while it spoke, in a band its voice hardly reaches, expected a roar there.
 const RATIOS_NEEDED: usize = 80;
 /// Below this, a band of what was played is nothing: what it plays is exact, so its silence is.
@@ -640,7 +640,7 @@ impl Gate {
     /// where its echo would be (`played`; `None` while where is not known and anything played
     /// may be heard), whether anything was (`playing`), whether what is left of its voice is to
     /// be learnt from this block (`learn`: where its echo is believed to be), and the block's
-    /// samples with the one before (for its pitch). Whether it is the wearer's voice.
+    /// samples with the one before (for its pitch). Whether it is the buddy's voice.
     #[allow(clippy::too_many_arguments)]
     pub fn block(&mut self, left: &Bands, mic: &Bands, played: Option<&Bands>, playing: bool, learn: bool, unsure: bool, before: &[f32], now: &[f32]) -> Verdict {
         for b in 0..BANDS {
@@ -664,7 +664,7 @@ impl Gate {
         // A voice, not a click: voiced, and holding the pitch the block before had. Voiced alone
         // a key's click is, as often as not -- the ringing of the key and the desk under it
         // repeats as a voice does, and its loudness fading does not lower how alike it is to
-        // itself -- and typing a question was heard as the wearer speaking, in every turn (the
+        // itself -- and typing a question was heard as the buddy speaking, in every turn (the
         // owner's Mac, 2026-11-19: "voiced 0.40" to "0.77"). A click rings at its own pitch for a
         // few hundredths of a second, the next at another; a voice holds one, a syllable long.
         let pitch = voicing(before, now, self.period);
@@ -702,11 +702,11 @@ impl Gate {
             let taken = 10.0 * (raw.total / fine.total.max(1e-12)).log10();
             self.taken += (taken.clamp(-10.0, 40.0) - self.taken) * 0.03;
         }
-        // **While it plays, both must hear the wearer**: what is left after the canceller, and the
+        // **While it plays, both must hear the buddy**: what is left after the canceller, and the
         // microphone as it came. What is left alone is not enough, even when the canceller has
         // been doing well -- on one clock it took most of its voice away, and its slips, where a
-        // sentence began, were then heard as the wearer four times in a minute and a half (real
-        // speech, 2026-11-15). So the canceller makes the wearer's words clearer for Whisper, and
+        // sentence began, were then heard as the buddy four times in a minute and a half (real
+        // speech, 2026-11-15). So the canceller makes the buddy's words clearer for Whisper, and
         // the decision to stop rests on the microphone well above its own voice.
         let voice = fine.total > 6.0 * fine.floors && fine.bands_more >= 3 && fine.more > 0.3 * fine.total && steady && (over || !playing);
         if let (Some(p), false) = (played, over || voice) {
@@ -725,7 +725,7 @@ impl Gate {
     }
 }
 
-/// What a gate made of a block: the wearer's voice is in it; the microphone is well above what
+/// What a gate made of a block: the buddy's voice is in it; the microphone is well above what
 /// its own voice would make it, so the canceller must not learn from it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Verdict {
@@ -824,7 +824,7 @@ fn voicing(before: &[f32], now: &[f32], held: Option<usize>) -> Pitch {
     });
     // A peak (not the slope down from no lag at all, which a low voice has) at a period too short
     // for a voice, strong -- a ring is very like itself, its fading undone by the measure; two
-    // voices at once, its and the wearer's, are not, and a formant of theirs peaks there weakly --
+    // voices at once, its and the buddy's, are not, and a formant of theirs peaks there weakly --
     // and as strong as the best at a speaking pitch.
     let rings = (FASTEST..shortest).any(|l| alike[l] >= alike[l - 1] && alike[l] >= alike[l + 1] && alike[l] > RINGS.max(best - 0.1));
     Pitch { voiced: best, period, held, rings }
@@ -832,7 +832,7 @@ fn voicing(before: &[f32], now: &[f32], held: Option<usize>) -> Pitch {
 
 // --- deciding to stop ---
 
-/// The wearer has begun speaking over it: enough blocks of voice, close enough together, while
+/// The buddy has begun speaking over it: enough blocks of voice, close enough together, while
 /// its voice is heard -- [`NEEDED`] of the last [`WINDOW`], [`RUN`] of them running (80 ms of a
 /// pitch held: a syllable; a key's click rings for less).
 #[derive(Default)]
@@ -885,9 +885,9 @@ fn longest_run(v: &VecDeque<bool>) -> usize {
 pub struct Heard {
     /// The microphone with its voice taken out.
     pub left: Vec<f32>,
-    /// The wearer's voice is in it.
+    /// The buddy's voice is in it.
     pub voice: bool,
-    /// The wearer has begun speaking over it: stop.
+    /// The buddy has begun speaking over it: stop.
     pub barge_in: bool,
 }
 
@@ -902,7 +902,7 @@ pub struct Echo {
     pending_index: u64,
     before: Vec<f32>,
     before_mic: Vec<f32>,
-    /// The last block was the wearer over its voice: the canceller does not learn from the next.
+    /// The last block was the buddy over its voice: the canceller does not learn from the next.
     over: bool,
     /// How many blocks it has played in, all told.
     played_blocks: usize,
@@ -988,7 +988,7 @@ impl Echo {
                 let mut x = vec![0.0; BLOCK];
                 played.read(lag(d.saturating_sub(LEAD)), &mut x);
                 let mut echo = vec![0.0; BLOCK];
-                // Learning needs something played, and the wearer quiet: the gate's last word.
+                // Learning needs something played, and the buddy quiet: the gate's last word.
                 let learn = window.is_some() && !self.over;
                 self.canceller.block(&x, mic, learn, &mut left, &mut echo);
             }
@@ -998,7 +998,7 @@ impl Echo {
         let mic_bands = bands_of(&self.fft, &self.before_mic, mic);
         // Where the delay is not known, the loudest of the whole last second stands for what may
         // be heard: cautious while its echo is still being found -- and the only way to hear the
-        // wearer at all where its voice never reaches the microphone (earphones, a quiet room),
+        // buddy at all where its voice never reaches the microphone (earphones, a quiet room),
         // so that there is no echo to find.
         // But not before it has played for longer than any delay looked for: what is learnt of
         // its voice before its echo can have come back is nothing, and the echo then a roar.
@@ -1010,7 +1010,7 @@ impl Echo {
         // second stands for what may be heard, as before the delay was known: a delay can be
         // wrong -- matched by chance, as on the owner's Mac (160 ms, then 944 ms, five seconds
         // apart) -- and its voice then comes back where nothing was expected of it, a voice like
-        // the wearer's. Only where the window holds it is what is left of its voice learnt.
+        // the buddy's. Only where the window holds it is what is left of its voice learnt.
         let (heard, unsure) = match (window, second) {
             (Some(w), _) => (Some(w), self.delay.delay.is_none()),
             (None, s) => (s, true),
@@ -1023,7 +1023,7 @@ impl Echo {
         self.before.copy_from_slice(&left);
         self.before_mic.copy_from_slice(mic);
         // **Only while its voice is heard** -- something it played in the last second, as the
-        // microphone hears it -- can the wearer be speaking over it. Busy and silent (a sentence
+        // microphone hears it -- can the buddy be speaking over it. Busy and silent (a sentence
         // being made, the model writing, the larger one thinking: its soft tone is not its voice,
         // and is not kept with it) there is nothing to speak over, and what the room heard then
         // -- typing the question -- stopped every answer before it was heard (the owner's Mac,
@@ -1123,7 +1123,7 @@ impl SimulatedRoom {
     }
 
     /// Something like speech, at `rate`: a voice with a pitch, syllables and pauses, `seed` for
-    /// which. For tests, its own and the wearer's.
+    /// which. For tests, its own and the buddy's.
     pub fn voice(seconds: f32, pitch: f32, seed: u32, rate: u32) -> Vec<f32> {
         let n = (seconds * rate as f32) as usize;
         let mut rand = random(seed);
@@ -1221,9 +1221,9 @@ mod tests {
         SimulatedRoom::voice(seconds, pitch, seed, rate)
     }
 
-    /// Its voice played through a made-up room, the wearer's (or not) on top, through the whole
+    /// Its voice played through a made-up room, the buddy's (or not) on top, through the whole
     /// of it: the blocks at which it would have stopped.
-    fn run(own: &[f32], wearer: Option<(&[f32], f32)>, gain: f32, delay: f64, distortion: f32, drift: f64) -> (Vec<usize>, Echo) {
+    fn run(own: &[f32], buddy: Option<(&[f32], f32)>, gain: f32, delay: f64, distortion: f32, drift: f64) -> (Vec<usize>, Echo) {
         let epoch = Instant::now();
         let mut played = Played::new(epoch);
         let mut room = SimulatedRoom::new(gain, delay, drift);
@@ -1249,7 +1249,7 @@ mod tests {
             for (k, m) in mic.iter_mut().enumerate() {
                 seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                 *m += ((seed >> 8) as f32 / (1 << 24) as f32 - 0.5) * 0.002;
-                if let Some((w, starts)) = wearer {
+                if let Some((w, starts)) = buddy {
                     let i = mic_at + k;
                     let s = (starts * RATE as f32) as usize;
                     if i >= s && i - s < w.len() {
@@ -1274,7 +1274,7 @@ mod tests {
 
     #[test]
     fn its_own_voice_coming_back_does_not_stop_it() {
-        // Twelve seconds of its voice, back at the microphone at a wearer's loudness, and louder;
+        // Twelve seconds of its voice, back at the microphone at a buddy's loudness, and louder;
         // delays from a quick device to Bluetooth's; speakers clean and squashed; three voices.
         for seed in [1, 2, 3] {
             let own = talk(12.0, 190.0 + 20.0 * seed as f32, seed, 24_000);
@@ -1288,33 +1288,33 @@ mod tests {
     }
 
     #[test]
-    fn the_wearer_speaking_over_it_stops_it_at_once() {
+    fn the_buddy_speaking_over_it_stops_it_at_once() {
         let own = talk(12.0, 210.0, 1, 24_000);
         // A lower voice than its own, and one as high; as loud as its voice at the microphone,
         // and half as loud.
         // On one clock (the glasses' own microphone and speakers), and on two clocks well apart.
         // As loud as its voice at the microphone, at any delay and on two clocks; softer (0.6), on
         // one clock with a quick device. (Softer still, or softer with a long delay, it is not
-        // heard over its voice: the wearer must speak up, or wait for a pause.)
+        // heard over its voice: the buddy must speak up, or wait for a pause.)
         for (pitch, loud, drift, delays) in [(120.0, 0.9, 150.0, &[0.12, 0.31][..]), (220.0, 0.9, 150.0, &[0.12, 0.31]), (120.0, 1.0, 0.0, &[0.12, 0.31, 0.55]), (120.0, 0.6, 0.0, &[0.12])] {
-            let wearer: Vec<f32> = talk(2.5, pitch, 5, RATE).iter().map(|s| s * loud).collect();
+            let buddy: Vec<f32> = talk(2.5, pitch, 5, RATE).iter().map(|s| s * loud).collect();
             for &delay in delays {
                 let gain = 1.0;
-                let (stops, echo) = run(&own, Some((&wearer, 6.0)), gain, delay, 0.5, drift);
+                let (stops, echo) = run(&own, Some((&buddy, 6.0)), gain, delay, 0.5, drift);
                 let first = *stops.first().unwrap_or_else(|| panic!("pitch {pitch}, loud {loud}, delay {delay}, drift {drift}: never stopped ({})", echo.last));
                 let at = first as f32 * BLOCK as f32 / RATE as f32;
-                eprintln!("pitch {pitch}, loud {loud}, delay {delay}, drift {drift}: stopped {:.0} ms after the wearer began", (at - 6.0) * 1000.0);
-                assert!(at > 6.0 && at < 6.6, "pitch {pitch}, loud {loud}: stopped at {at:.2} s, the wearer began at 6.0 s");
+                eprintln!("pitch {pitch}, loud {loud}, delay {delay}, drift {drift}: stopped {:.0} ms after the buddy began", (at - 6.0) * 1000.0);
+                assert!(at > 6.0 && at < 6.6, "pitch {pitch}, loud {loud}: stopped at {at:.2} s, the buddy began at 6.0 s");
             }
         }
     }
 
     #[test]
-    fn with_none_of_its_voice_in_the_microphone_the_wearer_still_stops_it() {
+    fn with_none_of_its_voice_in_the_microphone_the_buddy_still_stops_it() {
         // Earphones, or its voice somewhere the microphone does not hear: no echo to find.
         let own = talk(12.0, 210.0, 1, 24_000);
-        let wearer: Vec<f32> = talk(2.5, 120.0, 5, RATE).iter().map(|s| s * 0.3).collect();
-        let (stops, echo) = run(&own, Some((&wearer, 6.0)), 0.0, 0.12, 0.0, 0.0);
+        let buddy: Vec<f32> = talk(2.5, 120.0, 5, RATE).iter().map(|s| s * 0.3).collect();
+        let (stops, echo) = run(&own, Some((&buddy, 6.0)), 0.0, 0.12, 0.0, 0.0);
         let first = *stops.first().unwrap_or_else(|| panic!("never stopped ({})", echo.last));
         let at = first as f32 * BLOCK as f32 / RATE as f32;
         assert!(at > 6.0 && at < 6.5, "stopped at {at:.2} s");
@@ -1356,7 +1356,7 @@ mod tests {
     }
 
     /// Real speech: `ECHO_SPEECH=<folder of 24 kHz WAVs>` (its sentences, as the voice recorded
-    /// them) and `ECHO_WEARER=<16 kHz WAV>,<seconds in>`. Run by hand.
+    /// them) and `ECHO_BUDDY=<16 kHz WAV>,<seconds in>`. Run by hand.
     #[test]
     #[ignore]
     fn on_real_speech() {
@@ -1369,19 +1369,19 @@ mod tests {
             own.extend(pcm.iter().map(|s| *s as f32 / 32768.0));
             own.extend(std::iter::repeat(0.0).take(24_000 / 4));
         }
-        let wearer = std::env::var("ECHO_WEARER").ok().map(|w| {
+        let buddy = std::env::var("ECHO_BUDDY").ok().map(|w| {
             let (path, at) = w.split_once(',').unwrap();
             let (pcm, _) = crate::hemera::read_wav(&std::fs::read(path).unwrap()).unwrap();
             (pcm.iter().map(|s| *s as f32 / 32768.0).collect::<Vec<f32>>(), at.parse::<f32>().unwrap())
         });
         let gain: f32 = std::env::var("ECHO_GAIN").ok().and_then(|g| g.parse().ok()).unwrap_or(1.0);
         let env = |k: &str, d: f64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
-        let (stops, echo) = run(&own, wearer.as_ref().map(|(w, at)| (&w[..], *at)), gain, env("ECHO_DELAY", 0.18), env("ECHO_DISTORTION", 0.5) as f32, env("ECHO_DRIFT", 40.0));
+        let (stops, echo) = run(&own, buddy.as_ref().map(|(w, at)| (&w[..], *at)), gain, env("ECHO_DELAY", 0.18), env("ECHO_DISTORTION", 0.5) as f32, env("ECHO_DRIFT", 40.0));
         eprintln!("{:.1} s of its voice; stopped at {:?} s ({})", own.len() as f32 / 24_000.0, stops.iter().map(|b| *b as f32 * BLOCK as f32 / RATE as f32).collect::<Vec<_>>(), echo.last);
     }
 
     #[test]
-    fn a_wearer_speaking_while_it_is_quiet_is_not_a_barge_in() {
+    fn a_buddy_speaking_while_it_is_quiet_is_not_a_barge_in() {
         let mut b = BargeIn::default();
         assert!((0..40).all(|_| !b.block(false, true)));
         // Scattered voice blocks are not enough; a run of them is.
@@ -1412,12 +1412,12 @@ mod tests {
         said: f32,
     }
 
-    /// Turns of [`Part`]s, `gap` seconds of nothing between them (the wearer reading, typing the
+    /// Turns of [`Part`]s, `gap` seconds of nothing between them (the buddy reading, typing the
     /// next), through a room that brings its voice back at `gain` after `delay`, on a clock 40
     /// parts in a million off, with `noise` in the microphone besides (typing), and perhaps the
-    /// wearer from a moment on. A barge-in stops it as `Voice::interrupt` does -- what the room had
+    /// buddy from a moment on. A barge-in stops it as `Voice::interrupt` does -- what the room had
     /// not played is not heard, nor kept as played -- and drops the rest of that turn.
-    fn converse(turns: &[Vec<Part>], gap: f32, gain: f32, delay: f64, noise: &[f32], wearer: Option<(&[f32], f32)>) -> Conversed {
+    fn converse(turns: &[Vec<Part>], gap: f32, gain: f32, delay: f64, noise: &[f32], buddy: Option<(&[f32], f32)>) -> Conversed {
         let epoch = Instant::now();
         // What its voice keeps of what it handed over, and what the room really played.
         let mut played = Played::new(epoch);
@@ -1496,7 +1496,7 @@ mod tests {
                 *m += ((seed >> 8) as f32 / (1 << 24) as f32 - 0.5) * 0.002;
                 let i = mic_at + k;
                 *m += noise.get(i).copied().unwrap_or(0.0);
-                if let Some((w, starts)) = wearer {
+                if let Some((w, starts)) = buddy {
                     let s = (starts * RATE as f32) as usize;
                     if i >= s && i - s < w.len() {
                         *m += w[i - s];
@@ -1598,17 +1598,17 @@ mod tests {
     }
 
     #[test]
-    fn the_wearer_speaking_over_its_voice_and_the_keys_stops_it() {
+    fn the_buddy_speaking_over_its_voice_and_the_keys_stops_it() {
         // Its second sentence of the first turn under way at 6 s, the keys clicking, and the
-        // wearer speaking: stopped at once, and not before.
+        // buddy speaking: stopped at once, and not before.
         let (quick, _) = turns_of(1, 1, 0);
         let keys = SimulatedRoom::typing(30.0, 0.01, 3);
         for (pitch, loud) in [(120.0, 0.9), (220.0, 0.9)] {
-            let wearer: Vec<f32> = talk(2.5, pitch, 5, RATE).iter().map(|s| s * loud).collect();
+            let buddy: Vec<f32> = talk(2.5, pitch, 5, RATE).iter().map(|s| s * loud).collect();
             for gain in [0.1, 1.0] {
-                let c = converse(&quick[..1], 2.0, gain, 0.12, &keys, Some((&wearer, 6.0)));
+                let c = converse(&quick[..1], 2.0, gain, 0.12, &keys, Some((&buddy, 6.0)));
                 let first = *c.stops.first().unwrap_or_else(|| panic!("pitch {pitch}, its voice back at {gain}: never stopped"));
-                assert!(first > 6.0 && first < 6.6, "pitch {pitch}, its voice back at {gain}: stopped at {first:.2} s, the wearer began at 6.0 s");
+                assert!(first > 6.0 && first < 6.6, "pitch {pitch}, its voice back at {gain}: stopped at {first:.2} s, the buddy began at 6.0 s");
             }
         }
     }
@@ -1616,7 +1616,7 @@ mod tests {
     #[test]
     fn it_learns_its_echo_turn_after_turn_and_never_stops_itself() {
         // The spiral as the Mac's log showed it: its voice back 120 ms later and 20 dB down, the
-        // wearer silent, keys clicking, turn after turn -- every turn was cut before it was heard,
+        // buddy silent, keys clicking, turn after turn -- every turn was cut before it was heard,
         // so too little of its voice was ever played to find where it came back, and the next
         // was cut again. Now none is cut, the delay is found within the first turn, and found once:
         // not matched again by chance as its voice leaves the history, in the silences between.

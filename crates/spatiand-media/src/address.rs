@@ -4,7 +4,7 @@
 //! token as its user name and password (`http://spatiand:<token>@127.0.0.1:<port>/dav/...`), a
 //! server's key in its query (`?api_key=`, `?token=`), a Vibrefy session's number as a folder of
 //! its path (`/stream/<session>/Films/a.mkv`). A log line or an error on the screen is read by
-//! more than the player: the apps' log is a file anyone with the wearer's files may read.
+//! more than the player: the apps' log is a file anyone with the buddy's files may read.
 
 /// The commands whose next folder is a session's number: what `vibrefy_api::client` builds its
 /// session-in-the-path addresses of (`session_url`), which a media engine fetches without a
@@ -133,7 +133,7 @@ mod tests {
     /// A film on a server, as one is played with what lets the player in written into its address
     /// (the storage service's token as its user and password, a key in its query, a session's
     /// number in its path): nothing the player logs while it opens and plays it says any of the
-    /// three, nor the error a film that will not open is told to the wearer with -- the server,
+    /// three, nor the error a film that will not open is told to the buddy with -- the server,
     /// and the film by its path, are what they say.
     #[cfg(feature = "engine")]
     #[test]

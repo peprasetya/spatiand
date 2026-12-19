@@ -1,4 +1,4 @@
-//! Markup: what the wearer draws over a picture -- lines drawn by hand with a pen or a
+//! Markup: what the buddy draws over a picture -- lines drawn by hand with a pen or a
 //! highlighter, boxes, ovals, arrows and words -- and what is cropped away, kept as shapes while
 //! the file is open, every change one that can be undone. Nothing here draws or writes: `ink`
 //! paints these, and `save` writes a picture with them.
@@ -773,7 +773,7 @@ impl Marks {
 /// How many changes can be taken back.
 const HISTORY: usize = 200;
 
-/// The marks on one file as the wearer works on them: what there is now, what there was when the
+/// The marks on one file as the buddy works on them: what there is now, what there was when the
 /// file was opened (or last saved), and every step between, back and forth.
 #[derive(Debug, Clone)]
 pub struct Markup {

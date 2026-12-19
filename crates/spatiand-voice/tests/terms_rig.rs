@@ -1,8 +1,8 @@
-//! The wearer's own terms, measured: sentences with them said by hemera's speech models in
+//! The buddy's own terms, measured: sentences with them said by hemera's speech models in
 //! several voices, written by Whisper and put right the way it was before the glossary
 //! (`as_it_was/`) and the way it is now, and sentences without them for what either wrongly
 //! makes a name of. What the glossary would hold is made in a scratch folder: this repository
-//! read as a terminal at work in it would have it read, and nothing of the wearer's own.
+//! read as a terminal at work in it would have it read, and nothing of the buddy's own.
 //!
 //! Needs a hemera with a speech model, so it is ignored by default:
 //!
@@ -196,7 +196,7 @@ fn repository() -> String {
 
 #[test]
 #[ignore]
-fn the_wearers_terms_before_the_glossary_and_with_it() {
+fn the_buddys_terms_before_the_glossary_and_with_it() {
     let _ = env_logger::builder().is_test(true).filter_module("spatiand_voice", log::LevelFilter::Info).try_init();
     let hemera = Hemera::new(&hemera_address());
     let voices: Vec<(String, String)> = std::env::var("RIG_VOICES")
@@ -226,7 +226,7 @@ fn the_wearers_terms_before_the_glossary_and_with_it() {
     println!("the repository gave {} terms; {} fit a window at work in it", Glossary::load(&folder).terms().count(), chosen.names.len());
     let all_terms: Vec<String> = chosen.all.clone();
 
-    // And after the wearer has put each mishearing right once: a second folder, taught below.
+    // And after the buddy has put each mishearing right once: a second folder, taught below.
     let taught_folder = scratch_glossary("taught");
     let taught_settings = VoiceSettings { shared: Some(taught_folder.clone()), ..base.clone() };
     let mut taught_terms = Terms::open(&taught_settings);
@@ -254,7 +254,7 @@ fn the_wearers_terms_before_the_glossary_and_with_it() {
     assert!(!spoken.is_empty(), "nothing could be said");
     println!("{} sentences said", spoken.len());
 
-    // First pass: before and now; what now still gets wrong is what the wearer would put right.
+    // First pass: before and now; what now still gets wrong is what the buddy would put right.
     for (voice, said, wanted, pcm) in &spoken {
         for (place, focus) in [&terminal, &nowhere].into_iter().enumerate() {
             // Before: the focus's vocabulary and the hand-kept list in the prompt, one fuzzy match.
@@ -271,7 +271,7 @@ fn the_wearers_terms_before_the_glossary_and_with_it() {
             match wanted {
                 Some(wanted) => {
                     now[place].with_terms(voice, said, wanted, &typed);
-                    // The wearer puts right what is wrong, in the window, once.
+                    // The buddy puts right what is wrong, in the window, once.
                     let shown = put_right_by_hand(&typed, said, wanted);
                     if shown != typed {
                         let learnt = spatiand_voice::glossary::learn_from_edit(&taught_folder, &base.words, &[typed.clone()], &format!("Earlier text.\n{shown}\nLater text."));
@@ -333,7 +333,7 @@ fn hear(hemera: &Hemera, settings: &VoiceSettings, terms: &mut Terms, focus: &De
     (raw, typed)
 }
 
-/// `typed` as the wearer would leave it: each word that stands where a term was said made
+/// `typed` as the buddy would leave it: each word that stands where a term was said made
 /// that term, the rest untouched. Found by the words of `said` on either side of the term.
 fn put_right_by_hand(typed: &str, said: &str, wanted: &[&str]) -> String {
     let mut shown = typed.to_string();

@@ -70,7 +70,7 @@ pub use trigger::Trigger;
 ///
 /// Reading them twice is not merely wasteful, it is wrong. The controller also presents itself
 /// as an ordinary mouse, so a thumb resting on the right pad arrived a second time as pointer
-/// motion and dragged the mouse cursor around — a cursor the wearer had not touched.
+/// motion and dragged the mouse cursor around — a cursor the buddy had not touched.
 ///
 /// Lives here rather than in the compositor because the identifiers are this crate's business:
 /// it is the one that knows what a Steam Deck's input devices are.

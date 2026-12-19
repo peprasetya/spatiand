@@ -1,4 +1,4 @@
-//! The wearer's voice, turned back into samples.
+//! The buddy's voice, turned back into samples.
 //!
 //! The other half of `spatiand_video::voice`, which is on the Deck and does the encoding. It
 //! is written again here rather than shared because the two ends build against different

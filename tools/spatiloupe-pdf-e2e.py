@@ -1141,7 +1141,7 @@ def viewer_ask_case(run, work, home, conf, runtime, out, want):
         return then
 
     # The question answered by the room's own pointer: a ray aimed at one of SpatiLoupe's buttons,
-    # pressed and let go, as a wearer's hand does. Where they are in SpatiLoupe's window (1440 by
+    # pressed and let go, as a buddy's hand does. Where they are in SpatiLoupe's window (1440 by
     # 900), as the question's picture (pdfask-save-question.png) has them: Save at (1010, 378),
     # Cancel at (820, 378), Don't save at (436, 378).
     def press(u, v):

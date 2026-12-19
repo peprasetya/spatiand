@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Dictation learns from a word put right by hand, end to end in the snapshot room
-(SPATIAND_BACKEND=snapshot), with no display, no glasses, no microphone and none of the wearer's
+(SPATIAND_BACKEND=snapshot), with no display, no glasses, no microphone and none of the buddy's
 own.
 
 The window is the SDK's notepad (`crates/spatiand-app/examples/notepad.rs`), a Spatiand client
 titled "Zorbiand notes": it takes what is typed, answers `describe` with its text, and stands in
-for the wearer's hand -- a file `old=>new` (NOTEPAD_EDIT) is applied to its text before it next
+for the buddy's hand -- a file `old=>new` (NOTEPAD_EDIT) is applied to its text before it next
 answers `describe`. The microphone is a WAV file (SPATIAND_LISTEN_WAV, by the room's `dictate:`
 step); what it says does not matter, because hemera is a stand-in of the rig's own on a port of
 its own, answering each `/v1/audio/transcriptions` with the next scripted phrase and its words'

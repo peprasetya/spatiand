@@ -1,4 +1,4 @@
-//! Where the wearer's head is, for the applications here that take the view.
+//! Where the buddy's head is, for the applications here that take the view.
 //!
 //! The session sends a [`Viewport`] every frame it draws, as a datagram. This writes each one
 //! into the same shared-memory ring `spatiand_xr_v1`'s pose channel uses, so an application

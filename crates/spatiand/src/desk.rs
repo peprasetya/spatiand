@@ -14,7 +14,7 @@
 //! through the head's orientation. A mouse reports how far it has moved since last time and
 //! nothing about where it is, so the position has to be kept here — but once it is, it is the
 //! same -1 to 1 and makes the same ray by the same function. The cursor therefore sits in
-//! front of the wearer and turns with them, which is what a pointer that lives on a screen
+//! front of the buddy and turns with them, which is what a pointer that lives on a screen
 //! does, and matches the two the pads already draw.
 //!
 //! It fades when it has not moved. A cursor parked in the middle of the view is in the way of

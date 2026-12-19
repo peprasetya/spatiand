@@ -42,7 +42,7 @@ mod pair;
 mod pose;
 mod route;
 mod state;
-// **This machine's notifications, for the wearer looking at it from somewhere else.** The room's
+// **This machine's notifications, for the buddy looking at it from somewhere else.** The room's
 // own server for them, the same file: it answers `org.freedesktop.Notifications` where nobody
 // does and watches the bus where a desktop has the name, and what is on its card is said to the
 // session (`HostMessage::Notice`), which shows it on its own -- as a Mac host says its banners.
@@ -522,7 +522,7 @@ fn run_host(
     // Neither on a machine that shows no applications: a gamepad and a microphone nothing uses.
     let mut pads = if renderer.is_some() { pad::Pads::start() } else { pad::Pads::none() };
     // And the recording device, for the same reason: a program reads the list of microphones
-    // once too, and one that appears when the wearer first speaks appears too late to be
+    // once too, and one that appears when the buddy first speaks appears too late to be
     // chosen. It is quiet until there is something to put in it.
     if renderer.is_some() {
         microphone::start();
@@ -877,7 +877,7 @@ fn run_host(
                     log::info!(
                         "microphone: {}",
                         if wanted {
-                            "an application here is listening; asking the session for the wearer's microphone"
+                            "an application here is listening; asking the session for the buddy's microphone"
                         } else {
                             "nothing here is listening any more"
                         }
@@ -1118,7 +1118,7 @@ fn run_host(
             }
         }
 
-        // --- whether the wearer has glasses on, for applications that can be either ---
+        // --- whether the buddy has glasses on, for applications that can be either ---
         appcontrol::tell_glasses(&mut host);
 
         // --- the size the session wants, for applications drawing two eyes ---
@@ -1489,7 +1489,7 @@ fn start_app(host: &mut state::Host, catalog: &Catalog, app: &str) -> Result<(),
     let mut sound = host.sounds.as_mut().map(|s| s.prepare(entry)).unwrap_or_default();
     // And where to listen, which is the headset's own microphone once a session sends it. The
     // name is in the environment whether or not anything is arriving yet: an application reads
-    // it once, at startup, and the wearer may start speaking later. See `microphone`.
+    // it once, at startup, and the buddy may start speaking later. See `microphone`.
     if !sound.is_empty() {
         sound.extend(microphone::environment());
     }
@@ -1535,7 +1535,7 @@ fn waiting_out_a_failure(failed: Option<&(Duration, (u32, u32))>, size: (u32, u3
 ///
 /// It stops being so the moment its first window opens or its process ends, so this is only
 /// for one that does neither: alive, and showing nothing. Long enough for a game behind a
-/// launcher and a compatibility layer; not for ever, because asking again is all a wearer can
+/// launcher and a compatibility layer; not for ever, because asking again is all a buddy can
 /// do about an application that hung before it drew anything.
 const STARTING_FOR: Duration = Duration::from_secs(60);
 
@@ -1830,8 +1830,8 @@ fn said(
         Says::Input { window, input } => {
             input::apply(host, window, input, arrival_ms());
         }
-        // The same, at the time the wearer did it: the intervals between events are the
-        // wearer's, not the link's. See `spatiand_stream::EventClock`.
+        // The same, at the time the buddy did it: the intervals between events are the
+        // buddy's, not the link's. See `spatiand_stream::EventClock`.
         Says::InputAt {
             window,
             input,
@@ -1855,7 +1855,7 @@ fn said(
             width,
             height,
         } => {
-            // The wearer dragged the window's frame. Resizing the *application* is what makes
+            // The buddy dragged the window's frame. Resizing the *application* is what makes
             // this feel like a window rather than a video of one: the picture stops being
             // stretched, and the application lays itself out for the shape it now has.
             let Some(tracked) = host.windows.iter().find(|t| t.id == window) else {

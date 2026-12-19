@@ -1,6 +1,6 @@
 //! Asking the service, on a thread of its own.
 //!
-//! A request may wait on a finger for as long as the wearer takes -- or on a Mac across the room
+//! A request may wait on a finger for as long as the buddy takes -- or on a Mac across the room
 //! -- and meanwhile the window has to go on being drawn and answering the room. So requests go to
 //! one thread that holds the connection, and their answers come back on a channel the window's
 //! loop looks at, with a nudge down a pipe it watches so that it looks at once.

@@ -58,7 +58,7 @@ pub const RESTING: f32 = 0.008;
 ///
 /// Long enough that the pauses inside a slow swipe, where the thumb's own wobble takes it back
 /// inside the band for a frame or several, do not count; short enough that a thumb that has
-/// arrived on its target is held there before the wearer has noticed it moving.
+/// arrived on its target is held there before the buddy has noticed it moving.
 pub const REST_AFTER: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone, Copy)]

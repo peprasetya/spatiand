@@ -1,7 +1,7 @@
 //! SpatiMesh, for the applications beside it: its profiles, as its shared files name them, and
 //! a link opened in one (`App::open_link`).
 //!
-//! An application that wants the wearer signed in somewhere through a browser -- SpatiReel to a
+//! An application that wants the buddy signed in somewhere through a browser -- SpatiReel to a
 //! Vibrefy server -- does not know whose browser that is: SpatiMesh has a profile for each of
 //! the people who use it, each with its own logins. So it asks, every time, and hands the link
 //! to the profile chosen. Only what a profile is called, its colour and whether it has a lock

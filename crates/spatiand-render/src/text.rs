@@ -13,7 +13,7 @@
 use cosmic_text::{Align, Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Style, SwashCache, Weight};
 
 /// A face to set text in other than the room's own sans serif: the machine's serif or monospace,
-/// bold, italic -- words a wearer writes onto a picture, shown in the face they will have while
+/// bold, italic -- words a buddy writes onto a picture, shown in the face they will have while
 /// they are typed (SpatiLoupe's markup). The default is the room's own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct TextFace {

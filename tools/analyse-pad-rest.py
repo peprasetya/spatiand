@@ -2,7 +2,7 @@
 """
 How much a thumb wanders while it means to be still, and what `spatiand-input::steady` leaves of it.
 
-Reads a CSV from `tools/capture-pad-trace.py` (best `--passive`, recorded while the wearer uses the
+Reads a CSV from `tools/capture-pad-trace.py` (best `--passive`, recorded while the buddy uses the
 room: a thumb held on a button, a slow scroll), takes the reports the compositor would have taken
 at the glasses' 72 Hz, and for each pad:
 

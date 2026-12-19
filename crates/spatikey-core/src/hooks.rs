@@ -9,7 +9,7 @@ use std::sync::{Arc, OnceLock, RwLock};
 use zeroize::Zeroizing;
 
 pub trait Room: Send + Sync {
-    /// The window the wearer was in before SpatiKey's own, or the focused one if SpatiKey has
+    /// The window the buddy was in before SpatiKey's own, or the focused one if SpatiKey has
     /// none open. None when there is no such window.
     fn target(&self) -> Option<Target>;
     /// Type into `window`. Refuses before sending any key if it cannot type all of it, or if the

@@ -22,7 +22,7 @@ use spatiand_voice::Hemera;
 pub fn tool() -> Value {
     spatiand_voice::chat::tool(
         "make_move",
-        "Make a new move or pose of your own from words, and do it, whenever the wearer asks you to do something with your body that is not \
+        "Make a new move or pose of your own from words, and do it, whenever the buddy asks you to do something with your body that is not \
          one of appearance's moves or poses -- anything a person's body can do: a dance, a cartwheel, a backflip, a bow, standing on one \
          leg, a stretch -- or you want one. Never say you cannot do a move: make it. It takes a few seconds (up to a minute the first time). \
          Once made it is yours to do again by its name, with appearance.",

@@ -3,7 +3,7 @@
 //! The compositor's own frame rate says nothing about a game's. A game that stutters while the
 //! room around it is presented at a steady 60 fps looks perfectly healthy in "presented 120
 //! frames" -- which is exactly what the log said while Stumble Guys stuttered every time a
-//! thumb touched a pad. What the wearer sees is the gaps between the *game's* frames, so that
+//! thumb touched a pad. What the buddy sees is the gaps between the *game's* frames, so that
 //! is what is counted here, next to the two things we send it that it might be reacting to:
 //! pointer motion, and the cursor it asks us to show or hide in reply.
 

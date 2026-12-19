@@ -59,7 +59,7 @@ Windows curve round you, the nearer the more; a hidden one keeps running and is
 brought back from the window list. A 360° environment behind them. A launcher, a HUD, and a virtual keyboard.
 
 **The room holds still.** The view is held while the head only sways, and a press goes down where
-the pointer rested before the press moved it, at a Steadiness the wearer sets in the settings (off,
+the pointer rested before the press moved it, at a Steadiness the buddy sets in the settings (off,
 light, medium by default, strong), the same on the Deck, the Beam Pro and the Mac. The apps follow
 one set of rules for their look and words, [docs/look-and-feel.md](docs/look-and-feel.md). Most of
 these changes, those of 2026-11-17 and 11-18, were checked by tests and in headless rooms only;
@@ -144,7 +144,7 @@ pointers, the microphone and the controller go the other way — the controller
 as a gamepad of the host's own, played through the application's own layout.
 Applications keep running when the glasses go and are handed back when they
 return. A headset is paired once, by a code the host shows and the headset's
-wearer types -- proved, never sent -- and is known by its certificate afterwards. Every host offers its own settings first, as an
+buddy types -- proved, never sent -- and is known by its certificate afterwards. Every host offers its own settings first, as an
 ordinary window that works with the pointer or with the D-pad, A and B.
 
 An application there can also be the room: a Second Life viewer draws the world

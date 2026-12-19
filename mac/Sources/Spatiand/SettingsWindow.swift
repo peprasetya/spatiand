@@ -12,7 +12,7 @@ final class SettingsLocal: ObservableObject {
     @Published var loginProblem = ""
     /// Which page is open; a test may say which to begin on.
     @Published var page = Int(ProcessInfo.processInfo.environment["SPATIAND_SETTINGS_PAGE"] ?? "") ?? 0
-    /// How things stand with the driver of the wearer's microphone (`HostMicrophone`), what
+    /// How things stand with the driver of the buddy's microphone (`HostMicrophone`), what
     /// went wrong the last time it was put on or taken off, and whether that is under way.
     @Published var microphone = HostMicrophone.shared.presence
     @Published var microphoneProblem = ""
@@ -200,7 +200,7 @@ struct SettingsView: View {
             }
             Section("Played and spoken into from the device") {
                 hostMicrophoneRows
-                Toggle("Applications on this Mac see the wearer\u{2019}s game controller", isOn: $hostGamepad)
+                Toggle("Applications on this Mac see the buddy\u{2019}s game controller", isOn: $hostGamepad)
                     .onChange(of: hostGamepad) { _ in HostPad.shared.follow(hosting: MacHost.shared.running) }
                 if hostGamepad { note(HostPad.shared.state, colour: HostPad.shared.refused ? .orange : .secondary) }
             }
@@ -210,14 +210,14 @@ struct SettingsView: View {
         .onAppear { local.microphone = HostMicrophone.shared.presence }
     }
 
-    /// The wearer's microphone as a sound device of this Mac's: the setting, how things stand
+    /// The buddy's microphone as a sound device of this Mac's: the setting, how things stand
     /// with its driver, and the button that puts it on or takes it off.
     @ViewBuilder private var hostMicrophoneRows: some View {
-        Toggle("Applications on this Mac hear the wearer\u{2019}s microphone", isOn: $hostMicrophone)
+        Toggle("Applications on this Mac hear the buddy\u{2019}s microphone", isOn: $hostMicrophone)
             .onChange(of: hostMicrophone) { _ in MacHost.shared.microphoneSettingChanged() }
         switch local.microphone {
         case .ready:
-            note("\u{201C}Headset Microphone (Spatiand)\u{201D} is one of this Mac\u{2019}s microphones, and the one it uses while a device is using this Mac; it has its usual one back when the device leaves. The wearer\u{2019}s microphone is opened only while an application here is recording.")
+            note("\u{201C}Headset Microphone (Spatiand)\u{201D} is one of this Mac\u{2019}s microphones, and the one it uses while a device is using this Mac; it has its usual one back when the device leaves. The buddy\u{2019}s microphone is opened only while an application here is recording.")
             Button("Take the microphone device off this Mac\u{2026}") { local.changeMicrophone(install: false) }.disabled(local.microphoneBusy)
         case .outOfDate:
             note("This Spatiand has a newer \u{201C}Headset Microphone (Spatiand)\u{201D} than the one on this Mac.", colour: .orange)
@@ -226,10 +226,10 @@ struct SettingsView: View {
             note("\u{201C}Headset Microphone (Spatiand)\u{201D} is on this Mac, and macOS has not taken it up yet: restart this Mac.", colour: .orange)
             Button("Take the microphone device off this Mac\u{2026}") { local.changeMicrophone(install: false) }.disabled(local.microphoneBusy)
         case .notInstalled:
-            note("Needs a sound device of Spatiand\u{2019}s own on this Mac, \u{201C}Headset Microphone (Spatiand)\u{201D}, which macOS lets a program add only with this Mac\u{2019}s password: it is copied to /Library/Audio/Plug-Ins/HAL, and every sound on the Mac stops for a second while macOS takes it up. Until then an application here hears nothing of the wearer.")
+            note("Needs a sound device of Spatiand\u{2019}s own on this Mac, \u{201C}Headset Microphone (Spatiand)\u{201D}, which macOS lets a program add only with this Mac\u{2019}s password: it is copied to /Library/Audio/Plug-Ins/HAL, and every sound on the Mac stops for a second while macOS takes it up. Until then an application here hears nothing of the buddy.")
             Button("Add the microphone device\u{2026}") { local.changeMicrophone(install: true) }.disabled(local.microphoneBusy)
         case .notCarried:
-            note("This Spatiand was built without the microphone device, so an application here hears nothing of the wearer.", colour: .orange)
+            note("This Spatiand was built without the microphone device, so an application here hears nothing of the buddy.", colour: .orange)
         }
         if !local.microphoneProblem.isEmpty { note(local.microphoneProblem, colour: .red) }
     }

@@ -1,4 +1,4 @@
-//! The wearer's voice, made small enough to send.
+//! The buddy's voice, made small enough to send.
 //!
 //! Mono at 48 kHz is 768 kbit/s of samples, which is most of a megabit spent on one person
 //! talking — on the uplink, which is the direction with the least to spare. Opus carries the

@@ -9,7 +9,7 @@
 //! Everything is laid out in *logical pixels*, which a [`Painter`] scales to the picture: at a
 //! scale of one, a row's label is the 36 pixels the room's own menus use, a little under a
 //! degree in the glasses. Widgets keep their own small state (a cursor, how far they are
-//! scrolled), are drawn into a rectangle each frame, and are handed what the wearer did as
+//! scrolled), are drawn into a rectangle each frame, and are handed what the buddy did as
 //! [`Input`].
 
 mod hide;
@@ -158,7 +158,7 @@ pub mod theme {
     pub const SCROLL_WIDTH: f32 = 5.0;
 }
 
-/// What the wearer did, as a widget wants to hear it: positions in logical pixels.
+/// What the buddy did, as a widget wants to hear it: positions in logical pixels.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Input {
     Pointer { x: f32, y: f32 },

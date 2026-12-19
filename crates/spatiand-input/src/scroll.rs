@@ -122,7 +122,7 @@ const LAG: usize = 4;
 /// Three quarters, checked against the recording, where the two cases fall either side of it
 /// with room to spare: the deliberate swipe stops at 0.69 and the flick leaves at 0.84. The
 /// exact figure matters less than which way it errs, and it errs outwards on purpose — set
-/// too far out, a flick fails to carry and the wearer swipes again; set too far in, the page
+/// too far out, a flick fails to carry and the buddy swipes again; set too far in, the page
 /// is thrown when nobody threw it, which is the whole complaint.
 const EDGE: f32 = 0.75;
 
@@ -212,7 +212,7 @@ impl PadScroll {
     /// some other purpose mid-gesture.
     ///
     /// Not the same as the thumb lifting: there is nothing to tell a client, because the pad is
-    /// still down and the wearer is still holding it. What matters is that the distance it
+    /// still down and the buddy is still holding it. What matters is that the distance it
     /// travels while it is busy elsewhere is not saved up and delivered as one enormous scroll
     /// the moment it comes back.
     pub fn forget(&mut self) {
@@ -795,7 +795,7 @@ mod tests {
 
     #[test]
     fn a_thumb_lifted_in_the_middle_leaves_the_page_where_it_is() {
-        // The complaint. A swipe that ends where the wearer meant it to end has arrived, and
+        // The complaint. A swipe that ends where the buddy meant it to end has arrived, and
         // a page that keeps travelling afterwards has overshot whatever they were reading.
         let mut s = PadScroll::default();
         let swipe: Vec<Pad> = (0..12).map(|i| at(0.0, -0.2 + i as f32 * STEP)).collect();
@@ -909,7 +909,7 @@ mod tests {
 /// Replaying the recording in `scroll_trace`.
 ///
 /// These are the tests that matter. Everything above them is reasoning about how a touchpad
-/// behaves; these are the touchpad behaving. The bounds are stated as what the wearer would
+/// behaves; these are the touchpad behaving. The bounds are stated as what the buddy would
 /// feel — "no jolt", "a flick still flicks" — rather than as whatever the current constants
 /// happen to produce, so that retuning has to keep the promise rather than move the goalposts.
 #[cfg(test)]
@@ -974,7 +974,7 @@ mod trace {
 
     #[test]
     fn a_thumb_meaning_to_scroll_up_and_down_scrolls_up_and_down() {
-        // Recorded from the wearer scrolling a conversation that would not move. It could not:
+        // Recorded from the buddy scrolling a conversation that would not move. It could not:
         // the first and the last of these locked to sideways, for the whole of each swipe.
         for (name, contact) in [
             ("beginning sideways", SWIPE_BEGINNING_SIDEWAYS),

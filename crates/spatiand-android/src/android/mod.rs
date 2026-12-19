@@ -158,7 +158,7 @@ pub fn recentre_requested() -> &'static AtomicBool {
 }
 
 /// The app asking for the window that has the keyboard to be closed, as its bar's cross does:
-/// a keyboard's way to it, for a wearer with no controller to hand.
+/// a keyboard's way to it, for a buddy with no controller to hand.
 pub fn close_requested() -> &'static AtomicBool {
     static REQUESTED: AtomicBool = AtomicBool::new(false);
     &REQUESTED
@@ -205,7 +205,7 @@ pub const PREDICT_AHEAD_S: f64 = 2.0 / 60.0;
 /// What to do about there being no glasses, under the message that says so.
 pub const PLUG_HINT: &str = "Plug the glasses into the Beam Pro.";
 /// Bluetooth is the room's own page, with Android's Bluetooth behind it ([`bluetooth`]); Wi-Fi is
-/// Android's own Wi-Fi page as a window in front of the wearer, as the Deck's is its desktop's
+/// Android's own Wi-Fi page as a window in front of the buddy, as the Deck's is its desktop's
 /// ([`system_settings`]).
 pub const PANELS: spatiand_shell::DesktopPanels = spatiand_shell::DesktopPanels::ALL;
 

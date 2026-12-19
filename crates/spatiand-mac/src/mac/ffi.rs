@@ -111,7 +111,7 @@ pub enum Asked {
     FilesDrop = 44,
     /// The drag begun in window `id` of this Mac's, which carries files, is over an
     /// application of the room's and offered to it as a drag of the room's (`dragged_over`):
-    /// the Mac's own waits, and the button's release the window is told of is not the wearer's.
+    /// the Mac's own waits, and the button's release the window is told of is not the buddy's.
     MacDragInRoom = 45,
     /// That drag has ended in the room -- let go of there, taken or not: the Mac's own is to be
     /// called off, let go of over nothing.
@@ -575,7 +575,7 @@ pub extern "C" fn sp_control(control: i32, pressed: bool) {
     controller::input().lock().unwrap().controls.push((control, pressed));
 }
 
-/// Make where the wearer is looking the new forward, as the settings' Recentre does.
+/// Make where the buddy is looking the new forward, as the settings' Recentre does.
 #[no_mangle]
 pub extern "C" fn sp_recentre() {
     super::recentre_requested().store(true, Ordering::SeqCst);
@@ -908,7 +908,7 @@ pub unsafe extern "C" fn sp_window_open(
     local::open(id, &text(bundle), &text(title), (width, height), hidden);
 }
 
-/// Bring a listed window out, in front of the wearer.
+/// Bring a listed window out, in front of the buddy.
 #[no_mangle]
 pub extern "C" fn sp_window_show(id: u32) {
     local::show(id);

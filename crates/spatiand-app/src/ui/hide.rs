@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-/// How long controls stay after the wearer last did something.
+/// How long controls stay after the buddy last did something.
 pub const CONTROLS_SHOWN: Duration = Duration::from_secs(3);
 /// How long after a tap has put the controls away the hands that made it are not taken to want
 /// them back: the room says `hands` for the tap's press and release a frame or a few later.
@@ -11,7 +11,7 @@ const PUT_AWAY_DEAF: Duration = Duration::from_millis(600);
 /// How long the controls must have been on show for a tap on the picture to put them away.
 const TAP_SETTLED: Duration = Duration::from_millis(300);
 
-/// When controls over a film or a picture are on show: for [`CONTROLS_SHOWN`] after the wearer
+/// When controls over a film or a picture are on show: for [`CONTROLS_SHOWN`] after the buddy
 /// last did something, and then not -- paused as much as playing, since a film is often paused
 /// to look at something in the frame -- or until a tap on the picture puts them away at once
 /// (SpatiReel's; SpatiLoupe has no such tap). A press, a key, a scroll [`wake`](Self::wake)

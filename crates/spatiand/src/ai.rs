@@ -4,7 +4,7 @@
 //! glasses, and hemera may be a Wi-Fi and a Tailscale away.
 //!
 //! The same on the Deck, the Mac and the Beam Pro: each backend calls [`Card::open`] when the
-//! settings' AI row is chosen, [`Card::act`] with what the wearer changed, and [`Card::tick`]
+//! settings' AI row is chosen, [`Card::act`] with what the buddy changed, and [`Card::tick`]
 //! each frame. Dictation reads the same file each time it starts (`crate::dictate`), and every
 //! application through the SDK, which tells it when the file changes (`spatiand_app::ai`).
 //!
@@ -76,7 +76,7 @@ impl Card {
         }
     }
 
-    /// The wearer changed something: kept, and the card shown the settings as they now are. Read
+    /// The buddy changed something: kept, and the card shown the settings as they now are. Read
     /// afresh first -- another machine's change may have come since the card opened -- and never
     /// saved over a file that cannot be read.
     pub fn act(&mut self, action: AiAction, shell: &mut Shell) {
@@ -135,7 +135,7 @@ fn effort_of(settings: &mut AiSettings, model: Model) -> Option<&mut String> {
     }
 }
 
-/// What the wearer changed, made to the settings. A model changed to one that does not take its
+/// What the buddy changed, made to the settings. A model changed to one that does not take its
 /// role's effort (as hemera `offered` it) has that effort back at Default.
 pub fn apply(settings: &mut AiSettings, action: &AiAction, offered: &Offered) {
     match action {

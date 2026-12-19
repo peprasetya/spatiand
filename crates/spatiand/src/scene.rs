@@ -74,7 +74,7 @@ const KEYBOARD_GAP: f32 = 0.026;
 const KEYBOARD_DISTANCE: f32 = 1.3;
 /// Width the keyboard's face is rasterised at.
 ///
-/// Fixed rather than derived from the wearer's pixel density, because the keyboard is
+/// Fixed rather than derived from the buddy's pixel density, because the keyboard is
 /// resizable: deriving it would rebuild sixty labels on every frame of a resize drag. At a
 /// keyboard about 26 degrees across on a 48 px/degree panel this is comfortably oversampled.
 const KEYBOARD_FACE_PX: u32 = 1792;
@@ -200,7 +200,7 @@ pub struct WindowQuad {
     /// client that never asked, which is a mono window. See `spatiand_xr_v1`.
     pub xr: crate::xr::XrState,
     /// How visible this window is, 0..1. Always 1 unless the client asked the compositor to
-    /// fade it when the wearer is not attending to it — see [`crate::attention`].
+    /// fade it when the buddy is not attending to it — see [`crate::attention`].
     ///
     /// Applied to the chrome and its furniture as well as to the surface, because the point of
     /// the request is that the window gets out of the way, and a frame with a title bar around
@@ -414,7 +414,7 @@ const TRAILING_EM: f32 = 23.0;
 /// to this, and rows past it scroll.
 const CARD_FOV_FRACTION: f64 = 0.62;
 const CARD_HEIGHT_FRACTION: f64 = 0.68;
-/// How far in front of the wearer a menu hangs, metres.
+/// How far in front of the buddy a menu hangs, metres.
 const MENU_DISTANCE: f32 = 1.6;
 
 /// Which of the three pointers this is.
@@ -617,7 +617,7 @@ const DISMISS_SECONDS: f32 = 0.16;
 
 /// Where the open menu is pinned in the room, which menu that was for, and since when.
 ///
-/// **A menu opens where the wearer is looking, every time, and then stays there** while the
+/// **A menu opens where the buddy is looking, every time, and then stays there** while the
 /// head looks round it (see [`Scene`]'s `anchor`). The direction is taken once, when a menu is
 /// pinned that was not pinned already -- so that going from a card to its own list and back
 /// leaves the card where it is -- and it is let go of when the menu closes.
@@ -655,7 +655,7 @@ pub struct MenuAnchor {
 
 /// With the on-screen keyboard up, how far above where the launcher is pinned its lowest row of
 /// bubbles is, in degrees: that row and the keyboard under it are then about the middle of what
-/// the wearer was looking at as the launcher opened.
+/// the buddy was looking at as the launcher opened.
 const LAUNCHER_ROW_OVER_KEYS_DEG: f32 = 5.0;
 /// And its card, when nothing is called what was typed: clear of the keyboard's top edge.
 const LAUNCHER_CARD_OVER_KEYS_DEG: f32 = 4.5;
@@ -670,7 +670,7 @@ impl MenuAnchor {
     /// its rows are about the middle. The keyboard is put under the launcher then
     /// (`Scene::keyboard_under_launcher`) and has to stay where it is while it is typed on,
     /// though every letter typed changes how many rows there are: so it is the rows that move,
-    /// and what is left of them as the list narrows comes down to the keys, where the wearer is
+    /// and what is left of them as the list narrows comes down to the keys, where the buddy is
     /// looking. Told once a frame (`Scene::sync_apps`).
     pub fn keys(&mut self, shell: &Shell, keys: bool) {
         use spatiand_shell::launcher::{COLUMNS, ROW_SPACING_DEG};
@@ -1030,7 +1030,7 @@ impl Scene {
         self.sky_source = image.source;
     }
 
-    /// Pin an opening menu to the direction the wearer is currently facing.
+    /// Pin an opening menu to the direction the buddy is currently facing.
     ///
     /// `head` is the orientation the view is drawn from. See [`crate::window::facing`] for how
     /// a direction is read out of it, which is not the obvious way -- and which is shared with
@@ -1047,7 +1047,7 @@ impl Scene {
 
     /// Treat the open menu as having finished arriving.
     ///
-    /// For the snapshot backend, whose one frame should show a menu the way a wearer sees it a
+    /// For the snapshot backend, whose one frame should show a menu the way a buddy sees it a
     /// moment after opening. It never did. Its arrival clock ran from whenever the scene
     /// happened to be built, which lands inside the 0.28 s the menu takes to arrive, so every
     /// snapshot caught the card still growing and the bubbles still small -- by an amount that
@@ -1078,7 +1078,7 @@ impl Scene {
         };
         if let Some((_, since)) = self.anchor.closing {
             let t = since.elapsed().as_secs_f32() / DISMISS_SECONDS;
-            // Leaving is not staggered. On the way out the wearer has already decided, and a
+            // Leaving is not staggered. On the way out the buddy has already decided, and a
             // ripple just delays getting back to the world.
             return 1.0 - ease(t);
         }
@@ -1111,7 +1111,7 @@ impl Scene {
         self.sky_now().1.eye_rect(asked)
     }
 
-    /// The texture and description to wrap around the wearer this frame.
+    /// The texture and description to wrap around the buddy this frame.
     ///
     /// An application that has taken the `equirect` layer replaces the environment for as
     /// long as it holds it — see `spatiand_xr_v1`. Read through one accessor rather than
@@ -1127,7 +1127,7 @@ impl Scene {
     /// Hand the environment over to a client's surface for this frame, or take it back.
     ///
     /// Set every frame by the backend rather than remembered, so a client that stops posting
-    /// frames, crashes, or has the layer taken away cannot leave the wearer inside a frozen
+    /// frames, crashes, or has the layer taken away cannot leave the buddy inside a frozen
     /// image: the next frame simply does not set it.
     pub fn set_sky_override(&mut self, over: Option<SkyOverride>) {
         self.sky_override = over;
@@ -1136,7 +1136,7 @@ impl Scene {
     /// Hand the room to an application's own eye views for this frame, or take it back.
     ///
     /// Set every frame, for the same reason the sky override is: an application that crashes,
-    /// stops drawing or gives the room up must not leave the wearer inside its last picture.
+    /// stops drawing or gives the room up must not leave the buddy inside its last picture.
     pub fn set_projection(&mut self, projection: Option<ProjectionOverride>) {
         self.projection = projection;
     }
@@ -1515,7 +1515,7 @@ impl Scene {
     /// Draw the assistant's figure for each eye into its own picture: before the eyes are drawn
     /// (see `crate::avatar`). It stands beside the assistant's own window among `windows` while
     /// that is on show, else in a corner of the view; `pinned` is the corner pinned windows keep
-    /// to, and the figure keeps to the other side; `put` is where the wearer put each pal's
+    /// to, and the figure keeps to the other side; `put` is where the buddy put each pal's
     /// (`Prefs::figure_places`).
     ///
     /// # Safety
@@ -1545,7 +1545,7 @@ impl Scene {
     }
 
     /// The figure pressed along `ray`: held, or (a double press) put back. What is to be kept of
-    /// where the wearer put it, for `Prefs::put_figure`.
+    /// where the buddy put it, for `Prefs::put_figure`.
     pub fn avatar_press(&self, ray: &spatiand_render::Ray) -> Option<(String, crate::avatar::place::Put)> {
         self.avatar.as_ref().and_then(|a| a.press(ray))
     }
@@ -1557,7 +1557,7 @@ impl Scene {
         }
     }
 
-    /// The figure let go of: where the wearer has put it, for `Prefs::put_figure`, if they moved it.
+    /// The figure let go of: where the buddy has put it, for `Prefs::put_figure`, if they moved it.
     pub fn avatar_let_go(&self) -> Option<(String, crate::avatar::place::Put)> {
         self.avatar.as_ref().and_then(|a| a.let_go())
     }
@@ -1605,7 +1605,7 @@ impl Scene {
 
     /// Rebuild the keyboard face if anything drawn on it changed.
     ///
-    /// Rasterised at a fixed width rather than at the wearer's pixel density: the keyboard can
+    /// Rasterised at a fixed width rather than at the buddy's pixel density: the keyboard can
     /// be resized, and rebuilding the texture on every frame of a resize drag would rasterise
     /// sixty labels per frame for a difference nobody can see at a degree per key.
     pub fn sync_keyboard(
@@ -2158,7 +2158,7 @@ impl Scene {
     /// its line. Drawn only while [`Self::sync_volume`] was last given something to show.
     ///
     /// In the middle and not in the status bar's corner, because it answers something the
-    /// wearer has just done and should be seen without being looked for; on the status bar's
+    /// buddy has just done and should be seen without being looked for; on the status bar's
     /// line, because that strip is the one the room keeps for what is head-locked -- a centred
     /// window ends under it, and the notice card hangs from the status bar's end of it, well
     /// to the right. Nothing points at it: it is not in the scene the pointer is cast into.
@@ -2399,7 +2399,7 @@ impl Scene {
     ///
     /// Above rather than beside, which is where Steam puts its controller: a headset's field is
     /// far wider than it is tall in degrees *of card*, and a picture set beside a card this wide
-    /// is off the side of the view. Stacked, the wearer reads the list and glances up.
+    /// is off the side of the view. Stacked, the buddy reads the list and glances up.
     ///
     /// # Safety
     /// Context must be current.
@@ -2556,7 +2556,7 @@ impl Scene {
         };
 
         // Device pixels per logical panel pixel. Everything is laid out in logical pixels and
-        // rasterised at the resolution the wearer's eye actually gets, so the type is sharp
+        // rasterised at the resolution the buddy's eye actually gets, so the type is sharp
         // rather than a small bitmap scaled up to fill the card.
         let card_deg = (fov.0 * self.card_fraction()) as f32;
         let scale = (card_deg * px_per_degree / panel::WIDTH).max(0.05);
@@ -2669,7 +2669,7 @@ impl Scene {
 
     /// Draw the application windows.
     ///
-    /// Windows are quads on a cylinder around the wearer, drawn back to front so the nearest
+    /// Windows are quads on a cylinder around the buddy, drawn back to front so the nearest
     /// is on top. Each carries a thin frame: without one a window with a dark background has
     /// no visible edge against a dark environment, and a window you cannot see the extent of
     /// is very hard to aim a pointer at.
@@ -2682,7 +2682,7 @@ impl Scene {
         // is exact and costs nothing -- see the note at the top about there being no depth
         // buffer.
         //
-        // Windows pinned to the glass go last, whatever their distance: they are the wearer's
+        // Windows pinned to the glass go last, whatever their distance: they are the buddy's
         // view, not the room's, and a window dragged in front of one in the room must not
         // paint over it.
         order.sort_by(|a, b| {
@@ -2717,8 +2717,8 @@ impl Scene {
             let o = window.placement.orientation();
             let orientation = Quat::from_xyzw(o.x as f32, o.y as f32, o.z as f32, o.w as f32);
 
-            // **The window is bent round the wearer**, as a piece of a vertical cylinder with the
-            // wearer on its axis, so it is as curved as it is near: a window a metre away wraps
+            // **The window is bent round the buddy**, as a piece of a vertical cylinder with the
+            // buddy on its axis, so it is as curved as it is near: a window a metre away wraps
             // well round the head and one across the room is nearly flat, and every part of it
             // is the same distance from the eye.
             //
@@ -4060,7 +4060,7 @@ impl Scene {
         fade: f32,
     ) {
         // A beam comes from a hand. A mouse is on a table and has none, and drawing one from
-        // the middle of the wearer's chest to their cursor looks like a fault rather than a
+        // the middle of the buddy's chest to their cursor looks like a fault rather than a
         // pointer -- so the mouse gets the reticle and nothing else.
         if let Some(anchor) = Self::pointer_anchor(orientation, aimed_by) {
             let distance = hit.map(|h| h.distance as f32).unwrap_or(2.5);
@@ -4158,7 +4158,7 @@ impl Scene {
     /// The menu's frame: turned to the anchor's yaw, then tipped up to its pitch.
     ///
     /// The same yaw-then-pitch order a window's placement uses, so a menu tipped up faces the
-    /// eye exactly as a window placed up there would. No roll: the wearer said the sideways
+    /// eye exactly as a window placed up there would. No roll: the buddy said the sideways
     /// part was right, and a card that tilted with a tilted head would stay crooked in the
     /// world once the head straightened.
     fn anchor_quat(&self) -> Quat {
@@ -4200,7 +4200,7 @@ pub struct MenuPointed {
 /// The menu is drawn over the keyboard, whichever is nearer (`draw_menu` comes after
 /// `draw_keyboard` in every loop, so that a menu opened over it reads as in front). The keyboard
 /// used to be asked first wherever it was (888962ca), so with the launcher opened while the
-/// wearer looked down at the keyboard -- or over one floating under the eye line, with no
+/// buddy looked down at the keyboard -- or over one floating under the eye line, with no
 /// window to hang from -- a bubble drawn over the keys could not be chosen: a press on it typed
 /// the key behind it. Seen in the snapshot room, 2026-12-04: the launcher opened looking 20
 /// degrees down at the keyboard under SpatiQuill, the pointer on the "deepMagpie" bubble typed
@@ -4226,7 +4226,7 @@ pub enum MenuTarget {
 
 /// Largest quad of a given aspect ratio that fits inside a field of view at `distance`.
 ///
-/// Shared by everything that has to sit in front of the wearer. The margin is not politeness:
+/// Shared by everything that has to sit in front of the buddy. The margin is not politeness:
 /// the glasses' usable area is meaningfully smaller than their nominal field, and content that
 /// reaches the nominal edge is already unreadable.
 fn fit_to_fov(aspect: f32, h_fov_deg: f64, v_fov_deg: f64, distance: f32) -> (f32, f32) {
@@ -5403,7 +5403,7 @@ pub fn projection_surface(
             continue;
         }
         let context = renderer.context_id();
-        // Nothing drawn yet is not a reason to give up the room: the wearer's own environment
+        // Nothing drawn yet is not a reason to give up the room: the buddy's own environment
         // stays until the application actually has a picture.
         let Some((texture, crop)) = with_renderer_surface_state(&surface, |st| {
             let texture = st
@@ -5488,7 +5488,7 @@ pub struct SkyOverride {
 /// The surface that has taken the environment, if one has and has drawn something.
 ///
 /// Looked for every frame rather than remembered. A client that crashes, stops posting, or
-/// has the layer taken away simply stops being found here, and the wearer's own environment
+/// has the layer taken away simply stops being found here, and the buddy's own environment
 /// comes back on the next frame — which is the difference between handing the room over and
 /// losing it.
 pub fn sky_surface(
@@ -5508,7 +5508,7 @@ pub fn sky_surface(
             crate::xr::Layer::Equirect360 => SkyProjection::Equirect360,
             _ => continue,
         };
-        // Put away with the hide button: the wearer's own environment is back.
+        // Put away with the hide button: the buddy's own environment is back.
         if state.layout.is_hidden(window) {
             continue;
         }
@@ -5516,7 +5516,7 @@ pub fn sky_surface(
             continue;
         }
         let context = renderer.context_id();
-        // Nothing committed yet is not a reason to abandon the environment: the wearer's own
+        // Nothing committed yet is not a reason to abandon the environment: the buddy's own
         // one stays until the client actually draws.
         let Some(texture) = with_renderer_surface_state(&surface, |st| {
             st.texture::<smithay::backend::renderer::gles::GlesTexture>(context)
@@ -5679,7 +5679,7 @@ mod tests {
     }
 
     #[test]
-    fn the_launcher_opens_where_the_wearer_looks_after_an_application_was_started_from_it() {
+    fn the_launcher_opens_where_the_buddy_looks_after_an_application_was_started_from_it() {
         use spatiand_shell::Intent;
         let app = spatiand_shell::AppEntry {
             name: "Files".into(),
@@ -5704,7 +5704,7 @@ mod tests {
     }
 
     #[test]
-    fn the_settings_open_where_the_wearer_looks_after_a_row_of_them_was_chosen() {
+    fn the_settings_open_where_the_buddy_looks_after_a_row_of_them_was_chosen() {
         use spatiand_shell::Intent;
         let mut shell = Shell::new(vec![], spatiand_shell::DesktopPanels::ALL, true);
         let mut anchor = MenuAnchor::new();

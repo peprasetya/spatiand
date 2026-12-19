@@ -37,7 +37,7 @@
 // 3.2:1 one, and each eye should still get its own half -- red and blue -- of the buffer.
 // Built with viewporter-protocol.c alongside the others.
 //
-// SPATIAND_IDLE_FADE=1 asks the compositor to fade this surface out when the wearer stops
+// SPATIAND_IDLE_FADE=1 asks the compositor to fade this surface out when the buddy stops
 // paying attention to it, which is what a transport bar over a film wants. Paired with the
 // harness's SPATIAND_IDLE_SECONDS it is the whole of that feature, end to end: the client says
 // one word and the compositor does the rest.

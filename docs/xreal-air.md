@@ -346,7 +346,7 @@ twenty minutes before the picture went black. The driver passes it on as `HmdEve
 `W_SLEEP_TIME` (`0x1E`) may be how long the panel waits; its payload is not known and it has not
 been written.
 
-`P_DISPLAY_TOGGLED` and `P_BUTTON_PRESSED` are how a host learns the wearer pressed a
+`P_DISPLAY_TOGGLED` and `P_BUTTON_PRESSED` are how a host learns the buddy pressed a
 button — including the brightness-up long press that toggles 2D/3D. A tool that wants to
 stay in step with the physical buttons should listen for these rather than poll.
 

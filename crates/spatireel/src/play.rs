@@ -1,6 +1,6 @@
 //! A film being watched: where its picture goes, and the controls over it.
 //!
-//! Where the picture goes is decided from two things -- what the film is, and what the wearer
+//! Where the picture goes is decided from two things -- what the film is, and what the buddy
 //! is looking through -- and decided again whenever either changes, which they do: a layout
 //! corrected by hand, the glasses unplugged from a Mac.
 //!
@@ -38,7 +38,7 @@ pub enum Staging {
     Window { eyes: EyeLayout },
     /// In the window, one eye of it.
     OneEye,
-    /// All round the wearer, in a surface of its own; the window is the controls.
+    /// All round the buddy, in a surface of its own; the window is the controls.
     Sky { half: bool, eyes: EyeLayout },
     /// In the window, as a view out from the middle of the sphere.
     Look { half: bool },
@@ -107,13 +107,13 @@ fn is_tap(from: (f32, f32), to: (f32, f32)) -> bool {
     (to.0 - from.0).hypot(to.1 - from.1) <= TAP_SLACK
 }
 
-/// The least and the most of [`WINDOW`] a film's window is made by its wearer: its controls,
+/// The least and the most of [`WINDOW`] a film's window is made by its buddy: its controls,
 /// which are made smaller and larger with it, can still be pressed at the least, and the most
 /// is two of the glasses' panels wide.
 const SCALES: (f32, f32) = (0.4, 2.0);
 
 /// The size a window showing a picture of this shape is: as large as fits in [`WINDOW`],
-/// `scale` times as large as the wearer has made it.
+/// `scale` times as large as the buddy has made it.
 fn fitted(aspect: f32, scale: f32) -> (u32, u32) {
     let within = (WINDOW.0 * scale, WINDOW.1 * scale);
     let (w, h) = if aspect >= within.0 / within.1 { (within.0, within.0 / aspect) } else { (within.1 * aspect, within.1) };
@@ -121,7 +121,7 @@ fn fitted(aspect: f32, scale: f32) -> (u32, u32) {
     (((w / 2.0).round() * 2.0) as u32, ((h / 2.0).round() * 2.0) as u32)
 }
 
-/// The scale of a film's window, `whole` at a scale of 1, that its wearer asks to be `asked`
+/// The scale of a film's window, `whole` at a scale of 1, that its buddy asks to be `asked`
 /// after asking for `before`: by the side they changed -- by the larger, if both, as a corner
 /// dragged does -- the film keeping its own shape whatever was dragged. Reckoned from what was
 /// asked alone, never from the size the window has got to: a drag asks many times before the
@@ -206,7 +206,7 @@ fn face(position: f64, duration: f64, guessed: bool) -> (String, i32) {
     (times(position, duration, guessed), (through * 1000.0).floor() as i32)
 }
 
-/// What the wearer did that the caller has to act on.
+/// What the buddy did that the caller has to act on.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Outcome {
     Nothing,
@@ -251,7 +251,7 @@ pub struct Playing {
     /// The film's own surface while it is the sky.
     sky: Option<WindowId>,
     sky_refused: bool,
-    /// How large the wearer has made the film's window, of [`WINDOW`]: 1 until they resize it.
+    /// How large the buddy has made the film's window, of [`WINDOW`]: 1 until they resize it.
     pub scale: f32,
     /// The scale the window was last arranged at (1 for the controls alone): what is drawn
     /// over the film -- its controls, its subtitles -- is laid out for the window at a scale
@@ -260,7 +260,7 @@ pub struct Playing {
     /// A keyboard's forward or back key is held: the seconds each step goes, when the next
     /// is due, and when the key went down -- one that never comes up is not followed for ever.
     skipping: Option<(f64, Instant, Instant)>,
-    /// The size the wearer last asked the window to be, to tell which side they are dragging.
+    /// The size the buddy last asked the window to be, to tell which side they are dragging.
     asked: Option<(u32, u32)>,
     /// What the window was last told to be, so it is told again only when that changes.
     arranged: Option<(Staging, (u32, u32), (u32, u32), bool)>,
@@ -280,10 +280,10 @@ pub struct Playing {
     drawn_face: Option<(String, i32)>,
     /// The shade the controls are drawn on, over the foot of the film.
     panel: Rect,
-    /// Whether the room has ever said the wearer's hands stirred (`Event::Hands`).
+    /// Whether the room has ever said the buddy's hands stirred (`Event::Hands`).
     hands_heard: bool,
     /// Whether the room has the keyboard on this window, and whether the pointer is over it:
-    /// the controls come for the wearer's hands only when one of the two is so.
+    /// the controls come for the buddy's hands only when one of the two is so.
     focused: bool,
     inside: bool,
     toggle: Button,
@@ -388,7 +388,7 @@ impl Playing {
 
     /// Play `player`, opened from `url`. `name` is the file's name, for what it says of the
     /// film's layout; `said` is a layout the film's source vouches for, which outranks the name;
-    /// `title` is what the wearer calls it.
+    /// `title` is what the buddy calls it.
     pub fn new(gl: &Gl, mut player: Player, play: &Play, name: &str, title: &str, said: Option<VideoLayout>) -> Result<Playing, String> {
         // `SPATIREEL_SPEED=1.5` starts at that pace, for a test that cannot reach the menu.
         if let Some(speed) = std::env::var("SPATIREEL_SPEED").ok().and_then(|s| s.parse().ok()) {
@@ -506,7 +506,7 @@ impl Playing {
 
     fn controls_shown(&self) -> bool {
         // Always, when the controls are all the window is (the room fades that window itself);
-        // and while a menu is open, or the wearer has just done something -- paused or not:
+        // and while a menu is open, or the buddy has just done something -- paused or not:
         // paused, the frame is what is being looked at.
         // `SPATIREEL_CONTROLS=stay` is for a picture of them: a snapshot is taken long after
         // they would have gone.
@@ -516,7 +516,7 @@ impl Playing {
             || std::env::var("SPATIREEL_CONTROLS").as_deref() == Ok("stay")
     }
 
-    /// The room says the wearer's hands did something (`Event::Hands`): the controls come back.
+    /// The room says the buddy's hands did something (`Event::Hands`): the controls come back.
     /// From then on, pointer motion alone no longer brings them, since it sweeps with the head.
     /// The room says the hands (`App::says_hands`): pointer motion never wakes the controls,
     /// from the film's first frame.
@@ -630,7 +630,7 @@ impl Playing {
         }
     }
 
-    /// The wearer resized the film's window -- a corner dragged in the room, or its Mac window
+    /// The buddy resized the film's window -- a corner dragged in the room, or its Mac window
     /// in 2D mode -- to `asked`: the film is that much larger or smaller, in its own shape.
     /// Not the controls of a film that is all round, which are the size they are. Whether
     /// anything changed, to be drawn again.
@@ -774,7 +774,7 @@ impl Playing {
         self.screen.set_upright(upright);
 
         // The film's own surface, when it is the sky: the frame, whole, and the subtitle in
-        // front of the wearer. The window is the controls, which fade when left alone: the
+        // front of the buddy. The window is the controls, which fade when left alone: the
         // words are not drawn there (they were drawn nowhere).
         if let (Some(sky), Staging::Sky { half, eyes }) = (self.sky, staging) {
             if new || !self.screen.has_picture() || words_changed {
@@ -880,7 +880,7 @@ impl Playing {
     /// The subtitles to show now, wherever subtitles are coming from: every one on show, in the
     /// order they began.
     fn cues(&self) -> Vec<Arc<Cue>> {
-        // However much later than the film the wearer wants them, wherever they come from.
+        // However much later than the film the buddy wants them, wherever they come from.
         let at = self.player.position() - self.words_late;
         match self.said {
             Said::Nothing => Vec::new(),

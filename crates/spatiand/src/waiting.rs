@@ -2,9 +2,9 @@
 //!
 //! A pair of glasses is two devices sharing one cable — a USB device carrying the IMU and the
 //! control channel, and a DisplayPort sink carrying the picture — and they fail independently.
-//! So "can the wearer see anything" has more than one negative answer, and the answers need
+//! So "can the buddy see anything" has more than one negative answer, and the answers need
 //! different words: one is fixed by plugging the glasses in, and the other is fixed by a
-//! *different cable* while the glasses look, by every sign the wearer can check, already
+//! *different cable* while the glasses look, by every sign the buddy can check, already
 //! plugged in.
 //!
 //! The messages live here rather than in the backend that shows them because the snapshot
@@ -66,7 +66,7 @@ pub fn message(
     let low = lost_power(battery);
     match missing {
         // The half-connected case, and the one that needs the most explaining: by every sign
-        // the wearer can check, the glasses *are* plugged in. The head tracking even works.
+        // the buddy can check, the glasses *are* plugged in. The head tracking even works.
         // Saying "connect your glasses" here would be telling them to do what they have done.
         Missing::Picture => format!(
             "Glasses connected, but dark\n\n\
@@ -155,7 +155,7 @@ fn known_glasses() -> String {
 mod tests {
     use super::*;
 
-    /// Every screen the wearer can actually be shown, hints included. The hints are part of
+    /// Every screen the buddy can actually be shown, hints included. The hints are part of
     /// this because they are text on the same panel, and a line that overruns is a line that
     /// overruns whichever function wrote it.
     /// A battery at which lost glasses are taken to have lost their power, with the most
@@ -220,7 +220,7 @@ mod tests {
     fn leaving_is_never_offered_as_a_single_press() {
         // The regression this guards. A press is the one input certain to be arriving as this
         // screen appears, because a button is what starts Spatiand -- so offering one here is
-        // offering to quit before the wearer has looked up, and it was reported as a crash.
+        // offering to quit before the buddy has looked up, and it was reported as a crash.
         for had in [true, false] {
             let hint = exit_hint(true, had);
             assert!(
@@ -241,11 +241,11 @@ mod tests {
     #[test]
     fn the_half_connected_case_does_not_tell_you_to_do_what_you_have_done() {
         // The specific way this message can go wrong. The glasses are plugged in; being told to
-        // plug them in is what makes a wearer conclude the software cannot see them at all.
+        // plug them in is what makes a buddy conclude the software cannot see them at all.
         let text = message(Missing::Picture, true, "", None);
         assert!(
             !text.contains("Plug in") && !text.contains("Known glasses"),
-            "the half-connected message tells the wearer to connect glasses that are connected"
+            "the half-connected message tells the buddy to connect glasses that are connected"
         );
         // And it has to name both things that actually fix it. The second one is here
         // because it was *observed*, not guessed: a session with the glasses answering over
@@ -296,7 +296,7 @@ mod tests {
     #[test]
     fn glasses_lost_on_a_low_battery_are_told_it_was_probably_the_power() {
         // The owner's Deck, 2026-11-29: 6%, going down, and the glasses' USB dropped as a game
-        // started. "Plug them in again" alone sends the wearer to the cable.
+        // started. "Plug them in again" alone sends the buddy to the cable.
         let six = Some(crate::status::Battery { percent: 6, charging: false });
         for text in [message(Missing::Headset, true, "", six), phone_message(true, six)] {
             let mut paragraphs = text.split("\n\n");

@@ -107,7 +107,7 @@ const DASHBOARD_SYMBOL: f32 = PAGE_BUTTON_HEIGHT * 0.80;
 /// How long the exit button has to be held before the session ends.
 ///
 /// A tap will not do it. Leaving closes every window in the session, and this control sits on
-/// a bare touchscreen that spends the whole session face-up on a table with the wearer unable
+/// a bare touchscreen that spends the whole session face-up on a table with the buddy unable
 /// to see it -- the one surface in the machine most likely to be brushed by accident. Holding
 /// is the cheapest thing that cannot happen by accident, and the button fills while held so
 /// the requirement explains itself rather than needing a caption.
@@ -182,7 +182,7 @@ impl Rect {
 
 /// What the panel is showing.
 ///
-/// Two pages rather than one crowded screen. The Deck's panel is a *touchscreen* the wearer can
+/// Two pages rather than one crowded screen. The Deck's panel is a *touchscreen* the buddy can
 /// reach without aiming anything, which makes it far and away the best keyboard in the session —
 /// a finger on glass beats a head-anchored ray at a key a degree across. But a keyboard needs
 /// the whole panel to have keys worth hitting, so it replaces the readouts rather than squeezing
@@ -305,7 +305,7 @@ impl Audio {
     }
 
     /// Mark `id` the one in use in its direction, at once, before the mixer confirms it: a list
-    /// that does not answer reads as a press that missed, and the wearer presses again.
+    /// that does not answer reads as a press that missed, and the buddy presses again.
     pub fn mark_default(&mut self, direction: Direction, id: u32) {
         let list = match direction {
             Direction::Output => &mut self.outputs,
@@ -756,7 +756,7 @@ impl Sidecar {
 
     /// Where every row sits. See [`Rows`].
     ///
-    /// Three columns of three cards under a full-width header. The wearer's objection to an
+    /// Three columns of three cards under a full-width header. The buddy's objection to an
     /// earlier arrangement was that everything ran the whole way across, and that is not only a
     /// matter of taste: a slider 1200 px wide gives roughly twelve pixels per percent, so a
     /// thumb cannot place it to better than a percent or two and the extra width buys nothing
@@ -1019,7 +1019,7 @@ impl Sidecar {
             // the control safe to explore.
             //
             // The glasses need the same protection for the same reason turned around -- the
-            // panel the wearer is actually looking through is the one that goes dark, and the
+            // panel the buddy is actually looking through is the one that goes dark, and the
             // control to undo it is on a screen behind their eyes -- but they do not get it
             // from here, and for a while they appeared to. This floor is a *fraction*, and the
             // glasses have eight steps, so five percent rounds to step zero: the floor picked
@@ -2114,7 +2114,7 @@ mod tests {
     #[test]
     fn tapping_exit_does_not_end_the_session() {
         // The whole reason this is a hold. The panel lies face-up on a table for the length of
-        // a session while the wearer cannot see it, so a tap is something that happens to it,
+        // a session while the buddy cannot see it, so a tap is something that happens to it,
         // not something someone meant.
         let mut s = sidecar((800, 1280));
         let (cx, cy) = centre(s.exit_button());
@@ -2520,14 +2520,14 @@ mod tests {
 
     #[test]
     fn the_layout_stacks_downward_on_the_panel() {
-        // Stated in the terms the wearer reported it in: the status line is the first row and
+        // Stated in the terms the buddy reported it in: the status line is the first row and
         // the sliders are the last, and on the panel the first row was coming out *underneath*
         // the last one, with each graph growing down from its ceiling instead of up from its
         // floor.
         //
         // The direction below is an observation, not a derivation. The panel is mounted
         // portrait, so the layout's vertical runs along the panel's X, and a photograph of the
-        // running screen is what says which end of that axis the wearer sees as the top: the
+        // running screen is what says which end of that axis the buddy sees as the top: the
         // high end. That fact cannot be recovered from the framebuffer alone -- the scanout
         // sits between this matrix and anybody's eyes, and it is not in the matrix.
         //
@@ -2546,7 +2546,7 @@ mod tests {
 
     #[test]
     fn a_graph_column_grows_up_from_its_floor() {
-        // The symptom the wearer photographed: memory at 8% drew tall bars and the GPU at 99%
+        // The symptom the buddy photographed: memory at 8% drew tall bars and the GPU at 99%
         // drew a hairline, because every column hung from the ceiling of its row.
         let panel = (800u32, 1280u32);
         let s = sidecar(panel);
@@ -2563,7 +2563,7 @@ mod tests {
 
     #[test]
     fn nothing_but_the_header_runs_the_full_width() {
-        // The wearer's objection to the old panel, as an assertion. Every graph and every
+        // The buddy's objection to the old panel, as an assertion. Every graph and every
         // slider used to span the whole content width, which is what made it read as a
         // readout: six full-width bands stacked down the screen with nowhere for the eye to
         // rest.
@@ -2659,7 +2659,7 @@ mod tests {
 
     #[test]
     fn the_sliders_are_on_the_right_and_the_pickers_at_the_foot_of_the_middle() {
-        // The arrangement the wearer asked for, as positions rather than as a picture.
+        // The arrangement the buddy asked for, as positions rather than as a picture.
         let s = sidecar((800, 1280));
         let rows = s.rows(all());
         let middle = rows.traffic[0].x;
@@ -2697,7 +2697,7 @@ mod tests {
     #[test]
     fn the_input_picker_offers_inputs() {
         // Both lists open in the same place, so the only thing telling them apart is which
-        // picker opened it. Getting that wrong would change the microphone when the wearer
+        // picker opened it. Getting that wrong would change the microphone when the buddy
         // asked for a speaker.
         let mut s = sidecar((800, 1280));
         let audio = some_audio();

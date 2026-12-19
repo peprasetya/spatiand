@@ -2,7 +2,7 @@
 //!
 //! The pads have actuators under them, and nothing drives them automatically — on the desktop
 //! that job belongs to Steam. Inside Spatiand nothing was sending anything, so the pads felt
-//! dead: position still arrived, clicks still registered, and the wearer's hands were told
+//! dead: position still arrived, clicks still registered, and the buddy's hands were told
 //! nothing at all. That is worse than it sounds. A pad you cannot feel gives no confirmation
 //! that a click landed, and the only remaining feedback is whatever the application does next.
 //!

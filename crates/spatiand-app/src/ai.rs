@@ -2,7 +2,7 @@
 //! the larger one, the terminal clean-up one, the one that reads text in pictures), dictation's
 //! languages and words, and how text in pictures is translated.
 //!
-//! The wearer changes them in the room's settings, on its AI card, and they are the same on every
+//! The buddy changes them in the room's settings, on its AI card, and they are the same on every
 //! paired machine: one file in the shared folder ([`crate::config::shared`]), kept by
 //! `spatiand_ai`. [`settings`] reads them; [`crate::Event::AiSettings`] comes from
 //! [`crate::App::wait`] when they have changed -- on the card, or on another machine and

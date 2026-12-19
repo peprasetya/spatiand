@@ -642,7 +642,7 @@ mod tests {
     #[test]
     fn desktop_entries_as_the_spec_has_them() {
         let vlc = entry("[Desktop Entry]\nType=Application\nName=VLC media player\nName[de]=VLC-Medienwiedergabe\nExec=/usr/bin/flatpak run --branch=stable --arch=x86_64 --command=vlc --file-forwarding org.videolan.VLC @@u %U @@\nIcon=org.videolan.VLC\nMimeType=video/mp4;audio/mpeg;\n[Desktop Action Play]\nName=Play\nExec=vlc --play\n", "org.videolan.VLC.desktop").unwrap();
-        assert_eq!(vlc.name, "VLC-Medienwiedergabe", "in the wearer's language");
+        assert_eq!(vlc.name, "VLC-Medienwiedergabe", "in the buddy's language");
         assert_eq!(vlc.types, ["video/mp4", "audio/mpeg"]);
         assert!(vlc.exec.ends_with("@@u %U @@"), "the action's Exec is not the app's");
         assert!(entry("[Desktop Entry]\nType=Application\nName=X\nExec=x\nHidden=true\n", "x").is_none());

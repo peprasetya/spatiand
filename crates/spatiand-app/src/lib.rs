@@ -1,7 +1,7 @@
 //! What a Spatiand application is written against.
 //!
 //! An application is a process of its own that asks for windows in the room, is told what the
-//! wearer does to them, and draws them with OpenGL ES -- the same program on the Deck, the Mac
+//! buddy does to them, and draws them with OpenGL ES -- the same program on the Deck, the Mac
 //! and the Beam Pro. Underneath is the cut-down Wayland the compositor speaks on all three
 //! ([`wire`], private) and one way per platform of handing a picture over without copying it
 //! ([`gl`]); neither is in this interface.
@@ -24,7 +24,7 @@
 //! # Ok::<(), String>(())
 //! ```
 //!
-//! **One picture or two.** [`App::mode`] says whether the wearer is being drawn a picture for
+//! **One picture or two.** [`App::mode`] says whether the buddy is being drawn a picture for
 //! each eye, and [`Event::Mode`] says when that changes -- the glasses unplugged from a Mac.
 //! A flat window need not care. Content with depth says how its two eyes are packed
 //! ([`App::set_eyes`]) or claims a layer ([`App::set_layer`]), and in [`Mode::Flat`] draws one
@@ -82,7 +82,7 @@ impl WindowId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct EmbedId(pub(crate) u32);
 
-/// Whether the wearer is being drawn one picture or a picture for each eye.
+/// Whether the buddy is being drawn one picture or a picture for each eye.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     /// One picture: a Mac's own screen, or glasses showing the same to both eyes.
@@ -107,7 +107,7 @@ pub enum EyeLayout {
 /// What a window is in the room.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Layer {
-    /// An ordinary panel, moved and resized by the wearer.
+    /// An ordinary panel, moved and resized by the buddy.
     #[default]
     Window,
     /// A panel that follows the view.
@@ -203,10 +203,10 @@ pub struct Modifiers {
     pub command: bool,
 }
 
-/// Something the compositor or the wearer did.
+/// Something the compositor or the buddy did.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
-    /// The wearer went between one picture and two.
+    /// The buddy went between one picture and two.
     Mode(Mode),
     /// The platform went between dark and light ([`ui::theme::dark`] already says which):
     /// whatever is drawn in the theme's colours is to be drawn again.
@@ -215,18 +215,18 @@ pub enum Event {
     /// here: [`ai::settings`] has them as they are now. Told by the file's own events, as the
     /// look is: nothing is looked at on a timer.
     AiSettings,
-    /// The wearer's hands did something -- a pad, a mouse, a button, a key -- and not the head:
+    /// The buddy's hands did something -- a pad, a mouse, a button, a key -- and not the head:
     /// what controls an application fades itself are to wake on. Pointer motion over a window
     /// is not this, since the pointer sweeps with the head.
     Hands,
     /// A window may now be drawn. `suggested` is the size the compositor would give a window
     /// it knows nothing about, for an application with no idea of its own.
     Ready { window: WindowId, suggested: Option<(u32, u32)> },
-    /// The wearer resized a window: draw it at this size, or at the nearest the content allows.
+    /// The buddy resized a window: draw it at this size, or at the nearest the content allows.
     Resized { window: WindowId, width: u32, height: u32 },
-    /// The wearer closed a window. It stays until the application closes it.
+    /// The buddy closed a window. It stays until the application closes it.
     CloseRequested { window: WindowId },
-    /// The wearer asked the application to quit, in this window: Command-Q, Control-Q
+    /// The buddy asked the application to quit, in this window: Command-Q, Control-Q
     /// (Control-Shift-Q where the application keeps Control-Q, [`App::keep_control_q`]). It
     /// comes instead of the key. All of the application's windows close and it ends -- after
     /// asking, in this window, where something would be lost (a program running, a copy not
@@ -424,9 +424,9 @@ impl App {
         self.wire.in_the_room()
     }
 
-    /// Whether the room says when the wearer's hands stir ([`Event::Hands`], `spatiand_xr_v1`
+    /// Whether the room says when the buddy's hands stir ([`Event::Hands`], `spatiand_xr_v1`
     /// version 7 on). Where it does, pointer motion is not the hands' -- the pointer is cast
-    /// from the head and sweeps whenever the wearer looks about -- and controls that hide
+    /// from the head and sweeps whenever the buddy looks about -- and controls that hide
     /// themselves are woken by the hands, a press, a key or a scroll, never by motion: from the
     /// start, not only once the room has first said the hands.
     pub fn says_hands(&self) -> bool {
@@ -484,7 +484,7 @@ impl App {
         self.wire.set_layer(window, layer);
     }
 
-    /// Ask the room where the wearer's head and eyes are: for an application that draws its
+    /// Ask the room where the buddy's head and eyes are: for an application that draws its
     /// own eye views ([`Layer::Projection`]), and for nothing else -- a film with its two eyes
     /// already in it has no use for the head. The answer is [`Event::Poses`]; asked again, it
     /// is the same asking. See [`pose`].
@@ -537,7 +537,7 @@ impl App {
         self.wire.set_yaw(window, radians);
     }
 
-    /// Let the room fade this window out after the wearer has done nothing for `after`, and
+    /// Let the room fade this window out after the buddy has done nothing for `after`, and
     /// bring it back when they stir: a transport bar over a film. `None` turns it off.
     pub fn set_idle_fade(&mut self, window: WindowId, after: Option<Duration>) {
         self.wire.set_idle_fade(window, after);
@@ -624,7 +624,7 @@ impl App {
         }
     }
 
-    /// A notice on the room's card, from `app` (the application's name as the wearer knows it):
+    /// A notice on the room's card, from `app` (the application's name as the buddy knows it):
     /// what it wants heard while it has no window to say it in. Nothing where the room cannot
     /// (`spatiand_xr_v1` before 13); the answer is not waited for long.
     pub fn notify(&mut self, app: &str, summary: &str, body: &str) -> Result<(), String> {
@@ -1032,7 +1032,7 @@ mod look {
     }
 
     /// `SPATIAND_LOOK=light` or `dark` holds it so, whatever the platform says; then the
-    /// wearer's choice in Spatiand's settings (`look` in its prefs.toml); then the platform.
+    /// buddy's choice in Spatiand's settings (`look` in its prefs.toml); then the platform.
     pub fn platform_dark() -> bool {
         let chosen = std::env::var("SPATIAND_LOOK").ok().or_else(chosen_look);
         match chosen.as_deref() {

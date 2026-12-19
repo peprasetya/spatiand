@@ -2,7 +2,7 @@
 //!
 //! HoloFrame's note is the requirement: *"nobody should have to open a terminal to make the
 //! thing work."* The measurement itself lives in `spatiand_track::calibration`; this is the
-//! part that decides what the wearer sees and when, driven by the render loop.
+//! part that decides what the buddy sees and when, driven by the render loop.
 //!
 //! Prompts are **head-locked** — they follow your head rather than staying put in the world.
 //! That is the opposite of what every other surface in Spatiand does, and it is deliberate:
@@ -25,7 +25,7 @@ const SHAKE_THRESHOLD: f64 = 60.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
-    /// Waiting for the wearer to shake their head.
+    /// Waiting for the buddy to shake their head.
     WaitingForShake,
     Countdown,
     Collecting,
@@ -35,11 +35,11 @@ pub enum Stage {
     TooSmall,
     Done,
     Failed,
-    /// Abandoned by the wearer.
+    /// Abandoned by the buddy.
     Cancelled,
 }
 
-/// What the renderer should put in front of the wearer this frame.
+/// What the renderer should put in front of the buddy this frame.
 pub struct Prompt {
     pub heading: String,
     pub body: String,
@@ -164,7 +164,7 @@ impl Calibration {
         // every attempt to reason it out from the conventions has been wrong, including
         // several of mine. The three numbers below are the ground truth: which sensor axis
         // dominated during each prompted motion, and by how much. With them, and with the
-        // variant the wearer ends up choosing, the correct mapping is arithmetic rather than
+        // variant the buddy ends up choosing, the correct mapping is arithmetic rather than
         // argument -- and the argument has cost more than the measurement ever would.
         for (phase, (axis, degrees)) in Phase::ALL.iter().zip(self.measured.iter()) {
             log::info!(
@@ -293,7 +293,7 @@ mod tests {
 
     #[test]
     fn prompts_exist_for_every_stage() {
-        // A stage with an empty prompt shows the wearer a blank world and looks like a hang.
+        // A stage with an empty prompt shows the buddy a blank world and looks like a hang.
         for stage in [
             Stage::WaitingForShake,
             Stage::Countdown,
@@ -316,7 +316,7 @@ mod tests {
     fn samples_are_only_collected_during_the_move_window() {
         let mut c = Calibration::new();
         c.feed(&sample(0, DVec3::new(0.0, 0.0, 120.0))); // shake -> countdown
-                                                         // Movement during the countdown must not count, or an eager wearer poisons the
+                                                         // Movement during the countdown must not count, or an eager buddy poisons the
                                                          // measurement before it has started.
         for i in 1..100u64 {
             c.feed(&sample(i * 1_000_000, DVec3::new(0.0, 0.0, 50.0)));

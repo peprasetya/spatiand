@@ -3,7 +3,7 @@
 //! Context in the prompt fixes a word Whisper knows ("left pad" over "left path"), but not one it
 //! has never seen: "Spatiand" comes back as "sepatian" whatever the prompt says, because nothing
 //! it learnt from is spelled that way. So the words that matter here -- the focused window's
-//! names, and the wearer's own list -- are matched against what came back, and a near miss is
+//! names, and the buddy's own list -- are matched against what came back, and a near miss is
 //! replaced.
 //!
 //! **Near in sound and in spelling, both.** The spelling alone would turn "spatial" into
@@ -19,7 +19,7 @@
 pub struct Lesson {
     pub heard: String,
     pub word: String,
-    /// Whether the word fits what is in front of the wearer now: only then may a mishearing
+    /// Whether the word fits what is in front of the buddy now: only then may a mishearing
     /// that is itself a word ("passion") be taken for it.
     pub fits: bool,
 }
@@ -27,7 +27,7 @@ pub struct Lesson {
 /// What a phrase is put right against.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Lists {
-    /// The names that fit the focus, and the wearer's own list: matched as nearly as ever.
+    /// The names that fit the focus, and the buddy's own list: matched as nearly as ever.
     pub near: Vec<String>,
     /// The rest of the glossary: a name from elsewhere is taken only for what is all but it, so
     /// that a glossary of a thousand names puts no more words wrong than one of ten.
@@ -72,7 +72,7 @@ struct Known<'a> {
 /// 1. **A learnt mishearing.** One that is no word and sounds like its name ("spacipel") is
 ///    replaced wherever it is written. One that is a word, or words ("passion", "spatial and"),
 ///    or is far from the name it was taught for, only where the name fits what is in front of
-///    the wearer *and* Whisper itself was unsure of it ([`UNSURE`]): said as itself, clearly,
+///    the buddy *and* Whisper itself was unsure of it ([`UNSURE`]): said as itself, clearly,
 ///    it stays.
 /// 2. **A near miss**, in sound and in spelling both, of a name -- never of a word that is a
 ///    word ("spatial", "Linus"): nearly as before for the names that fit, all but exact for
@@ -106,7 +106,7 @@ pub fn put_right(text: &str, sure: &[(String, f32)], lists: &Lists) -> Fixed {
             for lesson in lists.lessons.iter().filter(|l| l.heard == heard) {
                 let joined = parts.concat();
                 let form = plain(&lesson.word);
-                // A name of the wearer's own is never a mishearing of another.
+                // A name of the buddy's own is never a mishearing of another.
                 if joined == form || known.iter().any(|k| k.form == joined) {
                     continue;
                 }

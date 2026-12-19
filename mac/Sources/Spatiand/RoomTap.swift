@@ -1,6 +1,6 @@
 //  RoomTap.swift — this Mac's mouse, trackpad and keyboard, taken for the room.
 //
-//  While the wearer is in the room the Mac's own screen is out of sight, so its pointer and keys
+//  While the buddy is in the room the Mac's own screen is out of sight, so its pointer and keys
 //  are the room's: one event tap takes every mouse, wheel and key event before any application
 //  sees it and hands it to the compositor (`sp_pointer`, `sp_key`), which decides what it was
 //  for -- a menu, a window's title bar, a host's application, or a window of this Mac's own, in
@@ -774,7 +774,7 @@ final class RoomTap {
         // Control-Option-G: between the room and the Mac's own screen, either way.
         if control, option, plain, code == 0x05 { toggle(); return true }
         guard holding else { return false }
-        // Control-Option-R: where the wearer is looking becomes the middle.
+        // Control-Option-R: where the buddy is looking becomes the middle.
         if control, option, plain, code == 0x0F { sp_recentre(); return true }
         // Control-Option-W: close the window that has the keyboard, as the cross on its bar does.
         if control, option, plain, code == 0x0D { sp_close_window(); return true }

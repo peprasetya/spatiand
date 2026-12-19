@@ -261,7 +261,7 @@ impl Host {
 
         // Clients need an output to be told about; frame callbacks reference one. Its refresh
         // is a placeholder until a session says what its display does, because pacing
-        // applications to the wearer's own vblank is the point of having it at all.
+        // applications to the buddy's own vblank is the point of having it at all.
         let output = Output::new(
             "spatiand-host".into(),
             PhysicalProperties {

@@ -65,7 +65,7 @@ final class Shell {
 
     /**
      * Let Spatiand turn Wireless debugging on itself, when its helper is needed after a restart:
-     * the helper, as the shell user, grants it WRITE_SECURE_SETTINGS. Only on the wearer's word
+     * the helper, as the shell user, grants it WRITE_SECURE_SETTINGS. Only on the buddy's word
      * (the notification's "Do that by itself").
      */
     static void grantSecureSettings() {
@@ -241,7 +241,7 @@ final class Shell {
 
     /**
      * What a component "package/!notice" stands for (apps.rs, open_notice): the notification the
-     * wearer pressed on the room's card, whose intent is sent onto the display in its place.
+     * buddy pressed on the room's card, whose intent is sent onto the display in its place.
      */
     static final String NOTICE = "/!notice";
     /** The pressed notification's intent (Notices.press), for the display it opens on. */
@@ -511,7 +511,7 @@ final class Shell {
 
     /**
      * The window is closed: the display goes, and the app's activities on it with it. The helper
-     * gives the wearer's input method back if Spatiand's was selected for it.
+     * gives the buddy's input method back if Spatiand's was selected for it.
      */
     static void closeApp(int display) {
         RoomInput.closed(display);
@@ -591,7 +591,7 @@ final class Shell {
         return said == null ? -1 : said;
     }
 
-    /** The wearer's own input method given back; false when there is no helper to do it. */
+    /** The buddy's own input method given back; false when there is no helper to do it. */
     static boolean imeOff() {
         if (!ready() || helperVersion < 6) return false;
         call(ShellHelper.IME_OFF, data -> {}, reply -> 0, 0);

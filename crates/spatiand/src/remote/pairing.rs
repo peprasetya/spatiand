@@ -27,7 +27,7 @@ pub struct Pairing {
 }
 
 impl Pairing {
-    /// Pair with `address`, proving `code`, the digits the wearer typed from the host's screen.
+    /// Pair with `address`, proving `code`, the digits the buddy typed from the host's screen.
     pub fn start(address: String, code: String, identity_dir: std::path::PathBuf) -> Pairing {
         let state: Arc<Mutex<State>> = Arc::default();
         let (cancel, cancelled) = tokio::sync::oneshot::channel::<()>();

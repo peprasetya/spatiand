@@ -36,7 +36,7 @@ import java.util.concurrent.TimeUnit;
  * Spatiand starting its shell helper ({@link ShellHelper}) by itself, through the phone's own
  * Wireless debugging -- what Shizuku does for itself, done here so no other app is needed.
  *
- * <p>Once: the wearer opens Wireless debugging, taps "Pair device with pairing code" and types
+ * <p>Once: the buddy opens Wireless debugging, taps "Pair device with pairing code" and types
  * the six digits into Spatiand's notification (Settings closes its dialog the moment it is left,
  * so the code cannot be typed into Spatiand's own screen). Spatiand pairs its own key with them.
  *
@@ -200,7 +200,7 @@ final class AdbStarter {
     // --- pairing, once ---
 
     /**
-     * The wearer asked to pair (MainActivity's button): Spatiand's notification to type the code
+     * The buddy asked to pair (MainActivity's button): Spatiand's notification to type the code
      * into, then Developer options, at Wireless debugging. Notifications are asked for first.
      */
     static void beginPairing(Activity a) {
@@ -350,7 +350,7 @@ final class AdbStarter {
     }
 
     /**
-     * The wearer said "Do that by itself": the helper grants WRITE_SECURE_SETTINGS, and only once
+     * The buddy said "Do that by itself": the helper grants WRITE_SECURE_SETTINGS, and only once
      * the app holds it is that remembered and said. The helper may have gone since the
      * notification was posted (the app's process restarted, Wireless debugging dropped): it is
      * started first. Until 2026-12-09 the wish was saved before the grant and the grant's failure
@@ -582,7 +582,7 @@ final class AdbStarter {
         String out = run(c, port, command);
         if (out.startsWith("error: ") && out.contains("has the phone paired with Spatiand?")) {
             // Once more before the pairing is called forgotten: a handshake that failed once and
-            // worked a second later, the key still paired, made the wearer pair again (2026-12-11,
+            // worked a second later, the key still paired, made the buddy pair again (2026-12-11,
             // the start just after an update: adbd's "Handshake failed ... invalid library").
             Log.i(TAG, "adbd refused the key once (" + out + "); trying again");
             android.os.SystemClock.sleep(1000);
@@ -592,7 +592,7 @@ final class AdbStarter {
             // adbd refused the key (crates/spatiand-adb: the TLS handshake failed): Android forgets
             // a pairing that has not connected for seven days, unless Developer options' "Disable
             // adb authorization timeout" is on. Asked for at once, in the room and as the
-            // notification the code is typed into, rather than left for the wearer to find.
+            // notification the code is typed into, rather than left for the buddy to find.
             if (out.contains("has the phone paired with Spatiand?")) {
                 prefs(c).edit().putBoolean("paired", false).apply();
                 String why = "Android has forgotten Spatiand's pairing with Wireless debugging (it does after "

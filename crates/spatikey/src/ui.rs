@@ -26,7 +26,7 @@ pub struct View<'a> {
     pub trouble: Option<&'a str>,
     /// What was just done, said for a moment: "Typed into Steam."
     pub said: Option<&'a str>,
-    /// The window SpatiKey types into: the one the wearer was in before it.
+    /// The window SpatiKey types into: the one the buddy was in before it.
     pub target: Option<&'a TargetAnswer>,
     pub devices: Option<&'a DevicesAnswer>,
     /// The last refusal was Touch ID's fingers having changed: the recovery code is the way on.
@@ -92,7 +92,7 @@ fn capital(words: &str) -> String {
 }
 
 /// Where the recovery code is to be kept, in the words of the platform they are read on
-/// (`std::env::consts::OS`): Apple Passwords on a Mac, the wearer's own password manager on a
+/// (`std::env::consts::OS`): Apple Passwords on a Mac, the buddy's own password manager on a
 /// phone or a Linux machine, which have no Apple Passwords.
 pub fn keeper_on(os: &str) -> &'static str {
     match os {
@@ -132,7 +132,7 @@ pub fn holders_named(status: &StatusAnswer) -> String {
     }
 }
 
-/// What the wearer asked for, for the window to do.
+/// What the buddy asked for, for the window to do.
 pub enum Want {
     Nothing,
     /// Ask how things stand, and show the screen that follows from it.
@@ -341,7 +341,7 @@ pub fn six_digits(code: &str) -> bool {
     code.chars().filter(char::is_ascii_digit).count() == 6 && code.chars().all(|c| c.is_ascii_digit() || c == ' ')
 }
 
-/// What a pairing that did not happen means, for the wearer: the service's own words, which are
+/// What a pairing that did not happen means, for the buddy: the service's own words, which are
 /// written for whoever pairs and name the device and what to do ("Update Spatiand on darkPhoenix
 /// to pair this device"), as a sentence -- but for the network, whose usual words say more
 /// (the same Wi-Fi, Tailscale).
@@ -369,7 +369,7 @@ pub fn grouped(code: &str) -> String {
     format!("{a} {b}")
 }
 
-/// What a refusal means, in words for the wearer: what happened, and what to do about it. `mac`
+/// What a refusal means, in words for the buddy: what happened, and what to do about it. `mac`
 /// is the device that approves; `here`, the kind of this device's own sensor when it is this one
 /// (a Mac's Touch ID, a phone's fingerprint), named by it and called "this device".
 pub fn meaning(refusal: &Refusal, mac: &str, here: Option<&str>, there: &str) -> String {
@@ -431,7 +431,7 @@ pub fn span(secs: u64) -> String {
     }
 }
 
-/// When, given in milliseconds, as the wearer's clock has it and every app says it:
+/// When, given in milliseconds, as the buddy's clock has it and every app says it:
 /// "Today 14:47", "29 Oct", "29 Oct 2025" (`look::when`).
 pub fn date(ms: u64) -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);

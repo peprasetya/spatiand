@@ -1,7 +1,7 @@
 //! Looking at one thing: a picture, a PDF, an object.
 //!
 //! What is looked at fills the window; the controls float over it on glass and fade when the
-//! wearer has been still for a while, coming back at a touch. Everything is drawn by
+//! buddy has been still for a while, coming back at a touch. Everything is drawn by
 //! [`View::paint`] for one eye at a time, so that in the room a stereo photograph or an object
 //! gets two pictures and the controls are the same in both. A PDF is SpatiMesh's to show, with
 //! Chromium's own viewer and tools, in a place in the window under the bar ([`Paper`]); the bar
@@ -174,7 +174,7 @@ pub struct Shown {
     /// Which frame the GPU's copy holds: put there once each time the frame changes, not each
     /// time the window is drawn.
     uploaded: usize,
-    /// The packing the wearer chose over the one guessed.
+    /// The packing the buddy chose over the one guessed.
     eyes: Option<Eyes>,
     swapped: bool,
     /// How far the two eyes' views are slid towards each other, as a fraction of a view's
@@ -585,7 +585,7 @@ pub const VIEWER_SAVE: &str = r#"{"do":"save"}"#;
 /// The changes let go of: its window, closed, asks nothing. Answered `{"pdf":"discarded"}`.
 pub const VIEWER_DISCARD: &str = r#"{"do":"discard"}"#;
 
-/// How long SpatiMesh's viewer is given to save: then the wearer is told, and the PDF stays.
+/// How long SpatiMesh's viewer is given to save: then the buddy is told, and the PDF stays.
 const VIEWER_SAVES_WITHIN: Duration = Duration::from_secs(20);
 
 /// How long its answer to Don't save is waited for before going on without it.
@@ -1024,7 +1024,7 @@ impl View {
     }
 
     /// SpatiMesh's viewer could not save the PDF: why, said over the window, and it stays -- the
-    /// viewer's own note offers Save as..., where the wearer chooses another file.
+    /// viewer's own note offers Save as..., where the buddy chooses another file.
     fn not_saved(&mut self, why: &str) {
         let name = &self.entry.name;
         log::warn!("{name}: not saved by SpatiMesh's viewer: {why}");
@@ -1448,7 +1448,7 @@ impl View {
         self.frame_on() || slid || gone || unsaid || text || viewer
     }
 
-    /// SpatiMesh's viewer asked, and not answering in time: asked to save, the wearer is told
+    /// SpatiMesh's viewer asked, and not answering in time: asked to save, the buddy is told
     /// and the PDF stays; asked to let its changes go, the view goes on without its answer.
     fn viewer_waited_out(&mut self) -> bool {
         let Some((asked, then, since)) = self.viewer_asked else { return false };
@@ -2024,7 +2024,7 @@ impl View {
             Some((said, _)) => format!("{said}\n\n{text}"),
             None => text,
         };
-        // Before all, a question being asked, or SpatiMesh's viewer saving: what the wearer sees.
+        // Before all, a question being asked, or SpatiMesh's viewer saving: what the buddy sees.
         let text = match (&self.asking, self.viewer_asked) {
             (Some((confirm, _)), _) => format!("{}\n\n{text}", confirm.text),
             (None, Some((Asked::Save, _, _))) => format!("Saving {}\u{2026}\n\n{text}", self.entry.name),
@@ -2136,7 +2136,7 @@ impl View {
         Want::Nothing
     }
 
-    /// The room says the wearer's hands stirred: the controls come back, and from now on
+    /// The room says the buddy's hands stirred: the controls come back, and from now on
     /// pointer motion alone (which sweeps with the head) does not bring them.
     pub fn hands(&mut self) {
         self.hands_heard = true;

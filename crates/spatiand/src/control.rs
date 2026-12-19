@@ -1,10 +1,10 @@
-//! Asking a running session to do what a wearer would.
+//! Asking a running session to do what a buddy would.
 //!
 //! Copy in one window and paste in another, across two machines, and check what arrived:
 //! that is a test nobody can run by hand forty times, and one that has to be run through the
 //! real compositor to mean anything. So a session listens on a Unix socket for the few things
 //! such a test needs — which windows are open, focus this one, press these keys, what is on
-//! the clipboard — and does each exactly as a wearer's own input would.
+//! the clipboard — and does each exactly as a buddy's own input would.
 //!
 //! The socket is `$XDG_RUNTIME_DIR/spatiand/control`, private to the user who runs the
 //! session and gone at logout; reaching it already proves you are that user, the same proof
@@ -331,7 +331,7 @@ fn monotonic_ms() -> u32 {
 }
 
 /// Left clicks at a point in a window's own pixels, through the seat's pointer. For a window
-/// on a host that is the same motion and buttons the wearer's pointer would send over the link.
+/// on a host that is the same motion and buttons the buddy's pointer would send over the link.
 fn click(
     state: &mut Spatiand,
     window: &smithay::desktop::Window,

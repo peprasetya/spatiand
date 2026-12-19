@@ -2,8 +2,8 @@
 //! (`spatiand_app::live_text`, the same piece as SpatiReel's).
 //!
 //! **A picture** is read by itself when it has settled on the window (the AI settings' "read text
-//! in pictures by itself", on unless the wearer turned it off) -- not while it slides through the
-//! strip -- and the reading is called off if the wearer moves on. What is sent is the file itself
+//! in pictures by itself", on unless the buddy turned it off) -- not while it slides through the
+//! strip -- and the reading is called off if the buddy moves on. What is sent is the file itself
 //! where hemera reads its kind (a photograph as its own file: JPEG, PNG, WebP, TIFF), its places
 //! coming back in its stored pixels and stood upright by its EXIF orientation here; anything else
 //! (HEIC, AVIF, JPEG XL, JPEG 2000, a drawing, a GIF's still) as its pixels -- a JPEG of a
@@ -33,7 +33,7 @@ use crate::stereo::Eyes;
 const SETTLE: Duration = Duration::from_millis(350);
 
 /// Where a picture's read text is kept: the picture as SpatiLoupe read it, upright, before the
-/// wearer turned it -- or one eye of a pair, as it was when read.
+/// buddy turned it -- or one eye of a pair, as it was when read.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Space {
     Upright,
@@ -221,7 +221,7 @@ impl View {
         changed
     }
 
-    /// The live text that has the wearer's input now: the picture's, while markup's tools are not
+    /// The live text that has the buddy's input now: the picture's, while markup's tools are not
     /// out.
     fn text_target(&mut self) -> Option<&mut LiveText> {
         if self.marking() {
@@ -367,7 +367,7 @@ impl View {
 }
 
 /// Where a picture's read text lands on the window, the picture drawn at `at`: from the space it
-/// is kept in, through the wearer's quarter turns and markup's crop.
+/// is kept in, through the buddy's quarter turns and markup's crop.
 fn picture_mapping(shown: &Shown, space: Space, at: Rect) -> Mapping {
     match space {
         Space::Eye => Mapping::onto(eye_size(shown), at),
@@ -433,7 +433,7 @@ fn start_picture(lens: &mut Lens, shown: &Shown, entry: &crate::folder::Entry) -
             Ok(sent)
         })
     } else {
-        // Its pixels as they are on the GPU: turned as far as the wearer's turns have been made
+        // Its pixels as they are on the GPU: turned as far as the buddy's turns have been made
         // on them, which are undone to stand them as they were read.
         lens.space = Space::Upright;
         let (w, h) = (shown.picture.width, shown.picture.height);

@@ -6,7 +6,7 @@
 //! ## Why a file rather than events
 //!
 //! An application drawing its own two eye views has to know where the head is at the instant
-//! it draws, or the world swims when the wearer moves. An event carrying a pose is already
+//! it draws, or the world swims when the buddy moves. An event carrying a pose is already
 //! old when it arrives -- it costs a round trip, it is sent when the compositor gets to it
 //! rather than when the client needs it, and it cannot be re-read a millisecond later without
 //! another one. Here it is a memory read, so a client can take the pose as late as it likes,

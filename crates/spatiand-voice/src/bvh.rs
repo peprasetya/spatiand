@@ -810,7 +810,7 @@ MOTION
     }
 
     #[test]
-    fn it_starts_facing_the_wearer_where_it_stands_and_thinned_to_thirty_a_second() {
+    fn it_starts_facing_the_buddy_where_it_stands_and_thinned_to_thirty_a_second() {
         // Turned 90 degrees about the vertical, 40 units off, at 120 frames a second.
         let frames: Vec<String> = (0..12).map(|k| {
             let mut f = frame([40.0 + k as f32, 9.5, -7.0], 0, [0.0; 3]);

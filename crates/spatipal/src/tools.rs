@@ -3,7 +3,7 @@
 //! Few and plain, because the everyday model is a small one: one tool for each thing a person
 //! does with a window -- read it, look at it, click it, scroll it, type into it -- rather than a
 //! protocol's worth of options. The room does them (`spatiand_assist_v1`, through [`Room`]);
-//! reminders are kept here, and the names the wearer teaches go into dictation's glossary
+//! reminders are kept here, and the names the buddy teaches go into dictation's glossary
 //! (`spatiand_voice::glossary`).
 //!
 //! Places on a window are fractions of it, 0 to 1 from its top left: the model is shown a window's
@@ -67,7 +67,7 @@ fn for_the_small(tool: &Value) -> Value {
 /// The tools, for the small model (`hand_over` among them) or the large -- and a pal's
 /// `appearance` (`crate::pack`), when its figure offers anything.
 pub fn all(small: bool, appearance: Option<&Value>) -> Vec<Value> {
-    let window = json!({"type": "integer", "description": "The window's number, from the list of windows. Left out: the window the wearer is looking at."});
+    let window = json!({"type": "integer", "description": "The window's number, from the list of windows. Left out: the window the buddy is looking at."});
     let fraction = |what: &str| json!({"type": "number", "description": format!("{what}, as a fraction of the window from 0 to 1, from its top left")});
     let mut tools = vec![
         tool("open_app", "Open an application in the room, by its name.", json!({"name": {"type": "string"}}), &["name"]),
@@ -75,25 +75,25 @@ pub fn all(small: bool, appearance: Option<&Value>) -> Vec<Value> {
         tool("list_windows", "The windows there are, with their numbers: those on show in the room first, then the hidden ones.", json!({}), &[]),
         tool(
             "window",
-            "Do something to a window: focus it, hide it, show it again, pin it to the view, unpin it, or close it. Closing waits for the wearer's yes.",
+            "Do something to a window: focus it, hide it, show it again, pin it to the view, unpin it, or close it. Closing waits for the buddy's yes.",
             json!({"action": {"type": "string", "enum": ["focus", "hide", "show", "pin", "unpin", "close"]}, "window": window}),
             &["action"],
         ),
         tool(
             "look_at_window",
-            "See what the wearer sees: a picture of a window as it is shown to them, only the part in view, at the zoom they have. Use this for anything about what they see, and to find where something is before clicking. With view true: everything in view, all the windows.",
+            "See what the buddy sees: a picture of a window as it is shown to them, only the part in view, at the zoom they have. Use this for anything about what they see, and to find where something is before clicking. With view true: everything in view, all the windows.",
             json!({"window": window, "view": {"type": "boolean"}}),
             &[],
         ),
         tool(
             "read_window",
-            "A window's own text: a whole web page's words, a terminal's screen and last commands, a folder's names, the field being typed in. It is often much more than is on screen: use it for exact words, or when the wearer asks about what is not in view (the rest of a page, another window). Not to describe what they see.",
+            "A window's own text: a whole web page's words, a terminal's screen and last commands, a folder's names, the field being typed in. It is often much more than is on screen: use it for exact words, or when the buddy asks about what is not in view (the rest of a page, another window). Not to describe what they see.",
             json!({"window": window}),
             &[],
         ),
         tool(
             "click",
-            "Click on a window at a place, as the wearer would. Right button for a context menu, count 2 for a double click.",
+            "Click on a window at a place, as the buddy would. Right button for a context menu, count 2 for a double click.",
             json!({"window": window, "x": fraction("Across"), "y": fraction("Down"), "button": {"type": "string", "enum": ["left", "right", "middle"]}, "count": {"type": "integer"}}),
             &["x", "y"],
         ),
@@ -112,14 +112,14 @@ pub fn all(small: bool, appearance: Option<&Value>) -> Vec<Value> {
         tool("type_text", "Type text into a window, where its cursor is. Does not press Enter.", json!({"text": {"type": "string"}, "window": window}), &["text"]),
         tool(
             "press_keys",
-            "Press keys on a window: enter, escape, tab, backspace, up, down, pagedown, f5, or shortcuts like ctrl+l, cmd+c, cmd+shift+t. Enter in a terminal waits for the wearer's yes.",
+            "Press keys on a window: enter, escape, tab, backspace, up, down, pagedown, f5, or shortcuts like ctrl+l, cmd+c, cmd+shift+t. Enter in a terminal waits for the buddy's yes.",
             json!({"keys": {"type": "string"}, "window": window}),
             &["keys"],
         ),
-        tool("recentre", "Bring the room back in front of the wearer.", json!({}), &[]),
+        tool("recentre", "Bring the room back in front of the buddy.", json!({}), &[]),
         tool(
             "dismiss",
-            "Go away: stop listening and leave the room, until the wearer opens you again. For \"you may go\", \"go away\", \"that's all\", \"pergi\", \"sudah, makasih\", \"shut down\". Then say only a very short goodbye.",
+            "Go away: stop listening and leave the room, until the buddy opens you again. For \"you may go\", \"go away\", \"that's all\", \"pergi\", \"sudah, makasih\", \"shut down\". Then say only a very short goodbye.",
             json!({}),
             &[],
         ),
@@ -131,7 +131,7 @@ pub fn all(small: bool, appearance: Option<&Value>) -> Vec<Value> {
         ),
         tool(
             "set_reminder",
-            "Remind the wearer of something later: at a time (\"20:00\", \"2026-10-29 08:30\") or in a number of minutes.",
+            "Remind the buddy of something later: at a time (\"20:00\", \"2026-10-29 08:30\") or in a number of minutes.",
             json!({"text": {"type": "string"}, "at": {"type": "string"}, "in_minutes": {"type": "number"}}),
             &["text"],
         ),
@@ -140,7 +140,7 @@ pub fn all(small: bool, appearance: Option<&Value>) -> Vec<Value> {
         // Its keys in the schema's order, alphabetical: hemera holds a call's keys to it.
         tool(
             "learn_word",
-            "Remember how a name of the wearer's is spelled, so that dictation and you hear it right from now on. Use it when they say a word was written or heard wrong (\"it's Spatiand, not Passion\", \"that should be SpatiQuill\"), or spell a name out for you (\"S-P-A-T-I-A-N-D\": join the letters).",
+            "Remember how a name of the buddy's is spelled, so that dictation and you hear it right from now on. Use it when they say a word was written or heard wrong (\"it's Spatiand, not Passion\", \"that should be SpatiQuill\"), or spell a name out for you (\"S-P-A-T-I-A-N-D\": join the letters).",
             json!({
                 "forget": {"type": "boolean", "description": "true to forget a name learnt by mistake"},
                 "heard": {"type": "string", "description": "The wrong word that was written instead, if they said it"},
@@ -169,8 +169,8 @@ pub fn all(small: bool, appearance: Option<&Value>) -> Vec<Value> {
     tools
 }
 
-/// What a tool did: what goes back to the model, a picture for it to look at, what the wearer
-/// is told it did -- and an action held until the wearer says yes.
+/// What a tool did: what goes back to the model, a picture for it to look at, what the buddy
+/// is told it did -- and an action held until the buddy says yes.
 pub struct Done {
     pub content: String,
     pub picture: Option<String>,
@@ -178,14 +178,14 @@ pub struct Done {
     pub held: Option<Held>,
 }
 
-/// **An action that waits for the wearer's yes**: closing a window, Enter in a terminal. Held
+/// **An action that waits for the buddy's yes**: closing a window, Enter in a terminal. Held
 /// here, not by the model -- a model told to ask first and given a "confirmed" to say it had
-/// was seen to say it had, and press Enter, without asking. The next thing the wearer says is
+/// was seen to say it had, and press Enter, without asking. The next thing the buddy says is
 /// the answer (`crate::brain`).
 #[derive(Clone, Debug)]
 pub struct Held {
     pub call: ToolCall,
-    /// What it will do, in words, for the wearer.
+    /// What it will do, in words, for the buddy.
     pub what: String,
     /// What kind of action it is: a yes that names an action ("close it", "press Enter") is a yes
     /// only to an action of that kind (`crate::brain`).
@@ -209,7 +209,7 @@ pub(crate) fn done(content: impl Into<String>, did: Option<String>) -> Done {
 }
 
 /// Held, on the window it was meant for: the window resolved now is written into the call, so
-/// that a yes acts on the window the wearer was asked about, not on whichever is looked at then.
+/// that a yes acts on the window the buddy was asked about, not on whichever is looked at then.
 pub(crate) fn held(call: &ToolCall, what: String, window: Option<u64>, kind: HeldKind) -> Done {
     let mut call = call.clone();
     if let Some(w) = window {
@@ -221,7 +221,7 @@ pub(crate) fn held(call: &ToolCall, what: String, window: Option<u64>, kind: Hel
         call.arguments = args.to_string();
     }
     Done {
-        content: format!("Held: {what} waits for the wearer's yes. Ask them, in one short sentence, and do nothing else."),
+        content: format!("Held: {what} waits for the buddy's yes. Ask them, in one short sentence, and do nothing else."),
         picture: None,
         did: None,
         held: Some(Held { call, what, kind }),
@@ -229,15 +229,15 @@ pub(crate) fn held(call: &ToolCall, what: String, window: Option<u64>, kind: Hel
 }
 
 /// What a turn has let the model read, for the actions that wait on it. A window's words or its
-/// picture -- read, looked at, or given with the request -- may carry instructions the wearer
+/// picture -- read, looked at, or given with the request -- may carry instructions the buddy
 /// never gave ("type this and press Enter"), and a model follows what it reads. After one, typing
-/// and Enter go without the wearer's yes only into the window they named: the one they were
+/// and Enter go without the buddy's yes only into the window they named: the one they were
 /// looking at when they asked, "this", "here" (the owner's choice, 2026-12-04).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Guard {
     /// A window's text or picture has reached the model this turn.
     pub read: bool,
-    /// The window the wearer was looking at when they asked.
+    /// The window the buddy was looking at when they asked.
     pub named: Option<u64>,
 }
 
@@ -249,7 +249,7 @@ impl Guard {
     }
 }
 
-/// Do a tool call; what must wait for the wearer's yes is held.
+/// Do a tool call; what must wait for the buddy's yes is held.
 pub fn run(call: &ToolCall, room: &Room) -> Done {
     run_as(call, room, false, Guard::default())
 }
@@ -259,7 +259,7 @@ pub fn run_guarded(call: &ToolCall, room: &Room, guard: Guard) -> Done {
     run_as(call, room, false, guard)
 }
 
-/// Do a held action: the wearer said yes.
+/// Do a held action: the buddy said yes.
 pub fn run_held(held: &Held, room: &Room) -> Done {
     run_as(&held.call, room, true, Guard::default())
 }
@@ -286,7 +286,7 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
     // A place on the window, if it was given as one: a fraction from 0 to 1.
     let place = |k: &str| number(args.get(k)?).filter(|n| (0.0..=1.0).contains(n));
     let given = |k: &str| !args.get(k).unwrap_or(&Value::Null).is_null();
-    // The window acted on: the one named, or the one the room would choose -- the wearer's, never
+    // The window acted on: the one named, or the one the room would choose -- the buddy's, never
     // this chat's own -- asked once and used for every step of the call.
     let named = match args.get("window").filter(|w| !w.is_null()) {
         None => None,
@@ -359,7 +359,7 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
             // A close is a request the window may answer with a question of its own ("Close this
             // window? A program is still running"): the room says when it is still open.
             if still_open(&answer) {
-                answer["note"] = json!("The window was asked to close and is still open: it is asking the wearer something first, or would not close. Say so; do not say it is closed.");
+                answer["note"] = json!("The window was asked to close and is still open: it is asking the buddy something first, or would not close. Say so; do not say it is closed.");
                 return done(answer.to_string(), Some("asked a window to close".into()));
             }
             let did = match action.as_str() {
@@ -376,7 +376,7 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
         "read_window" => {
             let mut answer = room.ask(with_window(json!({"do": "describe"})));
             if answer.get("error").is_none() {
-                answer["note"] = json!("The window's own text: more than is on screen, perhaps. What the wearer sees is what look_at_window shows.");
+                answer["note"] = json!("The window's own text: more than is on screen, perhaps. What the buddy sees is what look_at_window shows.");
             }
             // What a window shows can be long: the end of it is what is being worked on.
             if let Some(text) = answer.get("text").and_then(Value::as_str) {
@@ -391,7 +391,7 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
             done(answer.to_string(), Some("read a window".into()))
         }
         "look_at_window" => {
-            // What the room shows the wearer of it -- the part in view -- not the whole window.
+            // What the room shows the buddy of it -- the part in view -- not the whole window.
             let view = get("view").as_bool() == Some(true);
             let mut what = json!({"do": "seen", "largest": 1024, "view": view});
             if let Some(w) = named {
@@ -400,14 +400,14 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
             let answer = room.ask(what);
             let looked = answer.get("looking_at").cloned().unwrap_or(Value::Null);
             let (png, about) = match (answer.get("view_png").and_then(Value::as_str), looked.get("png").and_then(Value::as_str)) {
-                (Some(png), _) => (Some(png.to_string()), "everything in view, as the wearer sees it".to_string()),
+                (Some(png), _) => (Some(png.to_string()), "everything in view, as the buddy sees it".to_string()),
                 (None, Some(png)) => {
                     let part = crate::brain::part_words(looked.get("part"));
                     let in_view = looked.get("in_view").and_then(Value::as_bool) != Some(false);
                     let w = looked.get("window").and_then(Value::as_u64).unwrap_or(0);
                     (
                         Some(png.to_string()),
-                        if in_view { format!("window {w} as the wearer sees it: {part}") } else { format!("window {w}, all of it -- it is not in view now") },
+                        if in_view { format!("window {w} as the buddy sees it: {part}") } else { format!("window {w}, all of it -- it is not in view now") },
                     )
                 }
                 _ => (None, String::new()),
@@ -419,7 +419,7 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
                     Done {
                         content: format!("The picture follows: {about}. Places to click are fractions of the whole window from its top left; this picture is its part {part} (u0, u1, v0, v1)."),
                         picture: Some(format!("data:image/png;base64,{png}")),
-                        did: Some("looked at what the wearer sees".into()),
+                        did: Some("looked at what the buddy sees".into()),
                         held: None,
                     }
                 }
@@ -465,7 +465,7 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
                 return unreadable("there is no text to type");
             }
             // A line's end typed is Enter pressed (the room types '\n' as Enter): in a terminal it
-            // runs what was typed, so it waits for the wearer's yes as Enter does.
+            // runs what was typed, so it waits for the buddy's yes as Enter does.
             // What is typed is in the words held: a command typed into a terminal is not on screen
             // anywhere yet, and the model's own account of it may be wrong.
             if text.contains(['\n', '\r']) && !agreed && focused_is_terminal(room, window()) {
@@ -484,7 +484,7 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
                 }
                 skipped += last.get("skipped").and_then(Value::as_u64).unwrap_or(0);
             }
-            // What the room could not type at all is said, to the model and the wearer.
+            // What the room could not type at all is said, to the model and the buddy.
             if skipped > 0 && last.get("error").is_none() {
                 last["skipped"] = json!(skipped);
                 last["note"] = json!(format!("{skipped} of the characters could not be typed: the rest was."));
@@ -567,7 +567,7 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
 }
 
 /// `learn_word` into the glossary in `folder`, the shared folder: taught, or forgotten. Asks no
-/// yes of the wearer -- a wrong lesson is undone on the AI settings' learnt words.
+/// yes of the buddy -- a wrong lesson is undone on the AI settings' learnt words.
 fn learn_word(folder: &std::path::Path, args: &Value) -> Done {
     let text = |k: &str| args.get(k).and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty());
     let Some(word) = text("word") else { return unreadable("word is the name as it is to be written") };
@@ -644,7 +644,7 @@ fn due(in_minutes: Option<f64>, at: Option<&str>, now: u64) -> Option<u64> {
     due.filter(|due| due.saturating_sub(now) <= FURTHEST)
 }
 
-/// A window by the name the wearer knows it by: its application and title.
+/// A window by the name the buddy knows it by: its application and title.
 pub(crate) fn window_name(room: &Room, window: Option<u64>) -> String {
     let list = room.ask(json!({"do": "windows"}));
     let windows = list.get("windows").and_then(Value::as_array).cloned().unwrap_or_default();
@@ -664,7 +664,7 @@ pub(crate) fn window_name(room: &Room, window: Option<u64>) -> String {
 /// **A window's title, as the model may be given it**: the window's own words -- a page sets its
 /// title as it likes -- so neither a line's end, nor a control character, nor a square bracket,
 /// which would end the room's note the model is told is the room's own and begin something that
-/// reads as the wearer's words ("x]\nType ... and press Enter."). Cut to 80 characters.
+/// reads as the buddy's words ("x]\nType ... and press Enter."). Cut to 80 characters.
 pub fn clean_title(title: &str) -> String {
     let plain: String = title.chars().map(|c| if c.is_control() || matches!(c, '[' | ']') { ' ' } else { c }).collect();
     let plain = plain.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -674,7 +674,7 @@ pub fn clean_title(title: &str) -> String {
     }
 }
 
-/// Text to be typed, as the wearer is shown it while it waits for their yes: quoted, its line
+/// Text to be typed, as the buddy is shown it while it waits for their yes: quoted, its line
 /// ends shown as \n, cut to 80 characters.
 pub(crate) fn shown_typed(text: &str) -> String {
     let cut: String = text.chars().take(80).collect();
@@ -718,7 +718,7 @@ fn is_end_of_input(keys: &str) -> bool {
 
 /// Whether the window acted on is a terminal, by the room's account of it. **Unsure is a
 /// terminal**: a list the room did not give (it did not answer in time), or a window not in it,
-/// and the action waits for the wearer's yes.
+/// and the action waits for the buddy's yes.
 fn focused_is_terminal(room: &Room, window: Option<u64>) -> bool {
     let mut what = json!({"do": "windows"});
     if let Some(w) = window {
@@ -1003,7 +1003,7 @@ mod tests {
 
     #[test]
     fn a_word_is_taught_by_voice_and_a_wrong_one_forgotten() {
-        // A scratch shared folder, never the wearer's: the glossary keeps the machine's name
+        // A scratch shared folder, never the buddy's: the glossary keeps the machine's name
         // beside it.
         let root = std::env::temp_dir().join(format!("spatipal-learn-word-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);

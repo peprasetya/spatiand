@@ -136,12 +136,12 @@ impl PoseSmoother {
     }
 }
 
-/// How firmly the room is held still against the head's small movements: the wearer's choice in
+/// How firmly the room is held still against the head's small movements: the buddy's choice in
 /// the settings (`steadiness` in `prefs.toml`), the same on the Deck, the Beam Pro and the Mac.
 ///
 /// A body sitting still is never still. It breathes, it sways, it shakes with a laugh, a cough,
 /// a thumb pressing a pad; the glasses report all of it, and a room that followed all of it shook
-/// with the wearer -- and the pointer with it, since every pointer is a place in the view
+/// with the buddy -- and the pointer with it, since every pointer is a place in the view
 /// (`pointer::press_hold`). XREAL's own room lets small movements go and follows larger ones a
 /// moment late. The owner, 2026-11-17: "a small movement and the screen shakes with the shake of
 /// my body... when selecting I have to make sure my head doesn't move at all."
@@ -387,7 +387,7 @@ fn toward(from: glam::DQuat, to: glam::DQuat, degrees: f64) -> glam::DQuat {
 }
 
 /// [`Steady`] as a frame loop uses it: once a frame, on the orientation about to be drawn with
-/// and written to clients' pose channel, timed by the clock between frames, at the wearer's
+/// and written to clients' pose channel, timed by the clock between frames, at the buddy's
 /// [`Steadiness`]. The same on every platform -- the Deck at 72 frames a second, the Mac and the
 /// Beam Pro at 60 -- since what it holds back is in degrees and seconds, not in frames; `dt`
 /// carries the difference. The glasses' sensors are read at about a thousand samples a second on
@@ -404,7 +404,7 @@ pub struct SteadyView {
 }
 
 impl SteadyView {
-    /// At the wearer's level, unless `SPATIAND_STEADY` says otherwise.
+    /// At the buddy's level, unless `SPATIAND_STEADY` says otherwise.
     pub fn new(level: Steadiness) -> Self {
         let forced = std::env::var("SPATIAND_STEADY").ok().and_then(|v| match v.trim() {
             "0" => Some(Steadiness::Off),
@@ -426,7 +426,7 @@ impl SteadyView {
         self.forced.unwrap_or(self.level)
     }
 
-    /// The wearer chose another level: held by it from the next frame, from where the view is.
+    /// The buddy chose another level: held by it from the next frame, from where the view is.
     pub fn set_level(&mut self, level: Steadiness) {
         self.level = level;
         if let Some(hold) = self.level().hold() {

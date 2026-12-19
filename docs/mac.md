@@ -286,9 +286,9 @@ Pro it is a host like the Linux one, with these differences, which are a Mac's:
   Mac's own *Video limit* for the computers it uses) is held to less. Until 2026-12-06 it was
   10 Mbit/s with nothing to set, for a Deck or a Beam Pro: only a Mac ever asked. Written
   2026-12-06, **not built or run on the Mac**.
-* **The wearer's microphone reaches the Mac as a sound device of the Mac's own**, "Headset
+* **The buddy's microphone reaches the Mac as a sound device of the Mac's own**, "Headset
   Microphone (Spatiand)", as a Linux host makes it a source in its sound graph (docs/remote.md,
-  "The wearer's microphone") -- see "A Mac host beside a Linux host" below for how, and for the
+  "The buddy's microphone") -- see "A Mac host beside a Linux host" below for how, and for the
   one step that takes this Mac's password. Built and installed 2026-12-06; the driver is carried
   and not installed, so the microphone itself has not run.
 * The Mac's notifications are sent to the device and shown under its clock, on the same card as
@@ -318,7 +318,7 @@ Pro it is a host like the Linux one, with these differences, which are a Mac's:
 
 ### A Mac host beside a Linux host -- 2026-12-06
 
-The owner, 2026-12-06, having found a bandwidth setting and the wearer's microphone on
+The owner, 2026-12-06, having found a bandwidth setting and the buddy's microphone on
 `spatiand-host` and neither on the Mac: "Do what... Spatiand-host have... and exists in the Mac.
 So, the two and maybe the other." So everything a Linux host does with what a session says, and
 everything its settings let one set, was gone through against `MacHost.swift`. Built and
@@ -364,7 +364,7 @@ the file and **read by nothing in the Linux host** (its pad is always the eight-
 window nobody is attached to is paced at one picture a second whatever its entry says), so there
 is nothing of them to match.
 
-**The wearer's microphone.** macOS has no way to add a sound device from inside a program, as
+**The buddy's microphone.** macOS has no way to add a sound device from inside a program, as
 `pw-cat` does for a Linux host: the one way it gives is a driver in user space, an
 AudioServerPlugIn, which coreaudiod loads from `/Library/Audio/Plug-Ins/HAL` and from nowhere a
 user can write without the Mac's password. (AudioDriverKit is for hardware and needs Apple's
@@ -396,7 +396,7 @@ aggregate device and the process tap.) So:
   choose their own: a Mac's applications are whatever is running, and what most of them follow is
   the default. One set to a microphone of its own choosing has to be pointed at this one.
 
-**The wearer's controller.** `SPVirtualPad` makes a HID gamepad with IOHIDUserDevice, in the Linux
+**The buddy's controller.** `SPVirtualPad` makes a HID gamepad with IOHIDUserDevice, in the Linux
 pad's shape and under its name ("Spatiand Gamepad": eight axes, the D-pad as four buttons), made
 when the Mac begins to be a host; `HostPad` writes the session's reports into it, and the room's
 own reading of controllers passes it over. **macOS refuses to make it** (littleotter, macOS

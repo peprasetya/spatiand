@@ -27,7 +27,7 @@
 //! The same pass answers a second question: **is anything here recording?** An application
 //! that opens a capture stream is asking for a microphone, and the only microphone worth
 //! giving it is the one on the headset. That is reported back, and the session is asked for
-//! the wearer's microphone only while it is true — see [`crate::microphone`].
+//! the buddy's microphone only while it is true — see [`crate::microphone`].
 //!
 //! It runs on a thread of its own and talks in messages, because `pw-dump` forks a process and
 //! the compositor may never wait for one.
@@ -380,7 +380,7 @@ mod tests {
         let graph = parse(DUMP).expect("readable");
         let mut tried = HashMap::new();
         // Both streams are somewhere other than where they belong, so both are moved -- and
-        // the capture one means the wearer's microphone is wanted.
+        // the capture one means the buddy's microphone is wanted.
         assert!(act(&graph, &wiring(), &mut tried));
         assert_eq!(tried.get(&80), Some(&(450, 1)));
         assert_eq!(tried.get(&81), Some(&(470, 1)));

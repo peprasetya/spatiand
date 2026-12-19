@@ -1,4 +1,4 @@
-//! The wearer's own clock: the time as they say it and read it, in their time zone.
+//! The buddy's own clock: the time as they say it and read it, in their time zone.
 //!
 //! The C library's, since the standard library has no idea of a time zone: `localtime_r` turns a
 //! moment into the wall clock, `mktime` the wall clock back into a moment.
@@ -24,7 +24,7 @@ fn moment(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> Option<u64
 
 const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
-/// Now, as the wearer's clock and calendar say it: for the model, which knows no time of its own.
+/// Now, as the buddy's clock and calendar say it: for the model, which knows no time of its own.
 pub fn now_line(epoch: u64) -> String {
     let tm = local(epoch);
     let offset = tm.tm_gmtoff / 60;

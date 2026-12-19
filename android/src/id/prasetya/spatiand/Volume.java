@@ -9,7 +9,7 @@ import android.media.AudioManager;
 /**
  * The phone's media volume, for the room to show when it changes (crates/spatiand/src/
  * volume_shown.rs): the phone's own buttons turn it, and Android's own panel for it comes up on
- * the phone's screen, which is in the wearer's hand and not where they are looking.
+ * the phone's screen, which is in the buddy's hand and not where they are looking.
  *
  * Android says the volume changed with VOLUME_CHANGED_ACTION and that a stream was muted or
  * unmuted with STREAM_MUTE_CHANGED_ACTION: neither is in the public SDK by name, both are what

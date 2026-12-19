@@ -111,7 +111,7 @@ final class Model {
     }
     private var pendingLaunch: RemoteApp?
 
-    /// Whether the wearer has glasses on: whether windows are in the room, and so whether a
+    /// Whether the buddy has glasses on: whether windows are in the room, and so whether a
     /// virtual-reality application should draw the world or an ordinary view. Told to the host
     /// when it changes and again each time a session begins, because a host forgets with the
     /// session.

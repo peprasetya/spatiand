@@ -54,7 +54,7 @@ and that nothing writes yet. They exist from the beginning because the shape of 
 is fixed when it is created and a game enumerates it once — an axis added later would be
 invisible to everything already running. What they are for is a head: three of them can carry
 yaw, pitch and roll to an application that can bind an axis but knows nothing about a headset,
-which is the shortest path to driving something like Second Life from where the wearer is
+which is the shortest path to driving something like Second Life from where the buddy is
 looking. **[verified]** that adding them changes nothing a game sees today: SDL still reports
 `Xbox 360 Controller 045e/028e` as a game controller, and `jstest` lists the twelve axes.
 
@@ -99,7 +99,7 @@ a controller reports them (section 8).
 application, and their clicks are its mouse buttons -- unless the application's layout binds a
 press of a trackpad that counts its fingers (section 8), and then only away from the room's own
 things. This was learned the short way: for one
-build a layout could take them, a Steam game's layout did, and opening OpenTTD left the wearer
+build a layout could take them, a Steam game's layout did, and opening OpenTTD left the buddy
 with no way to point at anything — including the menu that would have undone it. A game that
 wants a pointer gets the one the session already has, which is what almost every game with
 mouse support actually wants. Resting a thumb on a pad is still bindable, as the natural switch
@@ -110,7 +110,7 @@ regular press fires as a short tap on release. Firing it immediately — the oth
 every long press also a short one.
 
 **STEAM and `⋯` are not bindable.** They open Spatiand's menus in every layout, as they open
-Steam's in Game Mode, so no layout can shut the wearer inside a game.
+Steam's in Game Mode, so no layout can shut the buddy inside a game.
 
 ### Templates
 
@@ -135,7 +135,7 @@ glasses'), *Trackpad clicks* (only where a trackpad reports them).
 
 ## 4. The editor
 
-Settings → **Controller layout**, for whatever is in front of the wearer. Laid out as Steam's
+Settings → **Controller layout**, for whatever is in front of the buddy. Laid out as Steam's
 configurator is: the controller drawn with every binding labelled around it, and a list —
 buttons, then each analogue source with its mode and that mode's settings, then action sets and
 layers. D-pad to move, left and right to change a value, A to open, B to go back. Changes apply
@@ -240,7 +240,7 @@ Two cautions, both written into the table:
 ## Hover is reported, always — 2026-09-20
 
 A thumb resting over an application played with the gamepad used to withdraw the pointer
-entirely: a game hears hover as the wearer picking up a mouse and stalls switching over, so it
+entirely: a game hears hover as the buddy picking up a mouse and stalls switching over, so it
 was only given the pointer once something was clicked.
 
 That guess cost more than it saved. A viewer with a real interface in it — Firestorm — needs

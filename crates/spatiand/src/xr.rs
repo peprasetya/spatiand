@@ -82,16 +82,16 @@ pub struct XrState {
     pub swapped: bool,
     pub layer: Layer,
     pub yaw_offset_urad: i32,
-    /// Which way the wearer was facing when this surface became the room, in microradians.
+    /// Which way the buddy was facing when this surface became the room, in microradians.
     ///
-    /// Not something a client sets or sees. An immersive layer arrives centred on the wearer,
+    /// Not something a client sets or sees. An immersive layer arrives centred on the buddy,
     /// the way a new window does, and then stays where it was put — so this is captured once
     /// at the moment the layer is claimed and never touched again. See
     /// [`crate::xr::XrState::sky_yaw_urad`].
     pub anchor_yaw_urad: i32,
     /// The client has handed its visibility to the compositor — see [`crate::attention`].
     pub idle_fade: bool,
-    /// How long the wearer must be idle before this surface fades, in milliseconds. Zero for
+    /// How long the buddy must be idle before this surface fades, in milliseconds. Zero for
     /// the compositor's own idea, which is what a surface that never said gets.
     pub idle_after_ms: u32,
     /// Which edge stays put when the surface's shape changes.
@@ -148,14 +148,14 @@ impl XrState {
         within(crop, self.eye_rect(left_eye))
     }
 
-    /// Whether this surface stays where the wearer put it.
+    /// Whether this surface stays where the buddy put it.
     ///
     /// False only for `head_locked` today, which is the one layer that moves itself. The
     /// backend reads this every frame; the distinction has to be about *placement* rather
     /// than drawing, because a window that follows the head must follow it for the pointer
     /// and for a drag as well as for the pixels.
     // Only the tests ask this now: drawing asks `is_environment`, which is the question that
-    // matters there. Kept because "is this a panel the wearer placed" is still a real question.
+    // matters there. Kept because "is this a panel the buddy placed" is still a real question.
     #[allow(dead_code)]
     pub fn is_window(&self) -> bool {
         matches!(self.layer, Layer::Window)
@@ -184,7 +184,7 @@ impl XrState {
     /// The anchor plus whatever the client asked for on top. Two different things are being
     /// added here and keeping them apart is the point:
     ///
-    /// * the **anchor** is where the wearer was looking when the layer was claimed, and it
+    /// * the **anchor** is where the buddy was looking when the layer was claimed, and it
     ///   exists because an immersive layer should arrive in front of the person watching. A
     ///   window does; the sky did not, and a VR180 film has nothing behind you, so facing away
     ///   from world zero when you pressed play put the whole film at your back.
@@ -420,7 +420,7 @@ pub fn open_page(surface: &WlSurface, wide: bool) -> Option<std::os::unix::net::
 ///
 /// One line, because [`crate::attention`] keeps no per-surface state: the answer is a pure
 /// function of the shared clock and this surface's own threshold. A surface that never asked
-/// to fade is always fully visible, whatever the wearer is doing.
+/// to fade is always fully visible, whatever the buddy is doing.
 pub fn fade_of(surface: &WlSurface, attention: &crate::attention::Attention) -> f32 {
     let state = state_of(surface);
     if !state.idle_fade {
@@ -477,7 +477,7 @@ impl Spatiand {
         if std::mem::replace(&mut self.display_stereo, stereo) == stereo {
             return;
         }
-        log::info!("clients are told the wearer now sees {}", if stereo { "two pictures" } else { "one picture" });
+        log::info!("clients are told the buddy now sees {}", if stereo { "two pictures" } else { "one picture" });
         for global in &self.xr_globals {
             if global.version() >= 6 {
                 global.display_mode(display_mode(stereo));
@@ -490,7 +490,7 @@ impl Spatiand {
 static HANDS_TOLD: std::sync::Mutex<(u64, Option<std::time::Instant>)> = std::sync::Mutex::new((0, None));
 
 impl Spatiand {
-    /// Tell every client that can hear it that the wearer's hands stirred, if they have since
+    /// Tell every client that can hear it that the buddy's hands stirred, if they have since
     /// it was last said. Called with each frame's callbacks.
     pub fn tell_hands(&self) {
         let stirs = self.attention.stirs();
@@ -712,7 +712,7 @@ impl Dispatch<spatiand_xr_surface_v1::SpatiandXrSurfaceV1, Mutex<Pending>> for S
                                     Some("another application is already the environment".into());
                             }
                             (_, Some(mine)) => {
-                                // A *fresh* claim faces the wearer. Re-anchoring on every
+                                // A *fresh* claim faces the buddy. Re-anchoring on every
                                 // request would be wrong twice over: a client switching
                                 // between 180 and 360 would have its film jump, and one that
                                 // resends the layer each frame -- which nothing forbids --

@@ -30,7 +30,7 @@ use crate::scene::WindowQuad;
 use crate::state::Spatiand;
 use crate::window::{Placement, WindowLayout};
 
-/// Where pinned windows go and how big they are: the two things the wearer sets.
+/// Where pinned windows go and how big they are: the two things the buddy sets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Settings {
     pub corner: Corner,
@@ -105,7 +105,7 @@ const LOOK_EVERY: Duration = Duration::from_millis(250);
 /// Pin whichever windows have just started saying they are picture in picture.
 ///
 /// Only the *start* of saying it counts -- see [`WindowLayout::note_says_pip`] -- so a window the
-/// wearer has let go stays in the room however long its title goes on saying so.
+/// buddy has let go stays in the room however long its title goes on saying so.
 pub fn auto_pin(state: &mut Spatiand) {
     if state
         .pip_looked
@@ -164,7 +164,7 @@ fn says_picture_in_picture(state: &Spatiand, window: &Window) -> bool {
         && crate::xwayland::asks_to_stay_above(display, x11.window_id())
 }
 
-/// The wearer chose the next corner: remember it, use it, and show it in the settings list.
+/// The buddy chose the next corner: remember it, use it, and show it in the settings list.
 pub fn next_corner(
     state: &mut Spatiand,
     prefs: &mut crate::prefs::Prefs,
@@ -175,7 +175,7 @@ pub fn next_corner(
     prefs.save();
 }
 
-/// The wearer chose the other size.
+/// The buddy chose the other size.
 pub fn toggle_size(
     state: &mut Spatiand,
     prefs: &mut crate::prefs::Prefs,

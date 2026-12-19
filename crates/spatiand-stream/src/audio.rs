@@ -9,7 +9,7 @@
 //! of what a moving picture costs — and leaving it raw keeps a codec off that path and adds no
 //! delay of its own. Silence is not sent at all, so a quiet app costs nothing.
 //!
-//! The wearer's microphone goes the other way and is [`Coding::Opus`], because the uplink is
+//! The buddy's microphone goes the other way and is [`Coding::Opus`], because the uplink is
 //! the scarce direction and a voice is the one thing a codec is unambiguously good at. Mono at
 //! 48 kHz raw is 768 kbit/s; the same voice in Opus is around 24, and the encoder adds one
 //! frame of delay rather than the hundreds of milliseconds a queue adds when a link cannot

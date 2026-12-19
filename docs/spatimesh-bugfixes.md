@@ -106,7 +106,7 @@ those were written over the folder's Google logins as the Deck's news (23:38). T
 0080's `cookie_sync.cc`, all fixed and built on all three (2026-12-19):
 
 - A profile whose logins in the folder are sealed is not opened on a machine with no key until
-  SpatiKey has been asked; its windows wait. The wearer's no leaves it unopened. With no SpatiKey to
+  SpatiKey has been asked; its windows wait. The buddy's no leaves it unopened. With no SpatiKey to
   ask at all it opens, and every site it could not read is remembered (`cookies-awaited.json`, the
   machine's own): at the first merge with a key the folder's logins are taken for those, whatever
   is here.

@@ -5,7 +5,7 @@ the spatiand source code... what can goes public is the documentation to have cu
 figure that can "change appearance, clothes, hair, pose, animation", made on hemera and "simple
 (not very high detail polygon) for fast 3d".
 
-A **pal** is that: a folder the wearer makes, outside Spatiand's source, which SpatiPal becomes
+A **pal** is that: a folder the buddy makes, outside Spatiand's source, which SpatiPal becomes
 when it is chosen -- a name it answers to, who it is, a figure that changes clothes and moves, a
 voice, models of its own. Nothing of any pal is in this repository. This is how a pal is made, what
 SpatiPal and the room do with one, and how one was made on hemera.
@@ -19,7 +19,7 @@ choice beside it.
 
 | | |
 |---|---|
-| Where it is kept | `~/.config/spatiand/apps/assistant/pals/<folder>/`: the folder spatiand-sync shares between the wearer's linked machines, peer to peer, so a pal made on one is on all of them -- the Deck, the Mac, the Beam Pro. **A file over 64 MiB is not sent** (spatiand-sync's limit for a setting; 4 MB until 2026-12-16, a file over 512 KiB travelling in pieces): keep a figure under it, or copy it to each machine. |
+| Where it is kept | `~/.config/spatiand/apps/assistant/pals/<folder>/`: the folder spatiand-sync shares between the buddy's linked machines, peer to peer, so a pal made on one is on all of them -- the Deck, the Mac, the Beam Pro. **A file over 64 MiB is not sent** (spatiand-sync's limit for a setting; 4 MB until 2026-12-16, a file over 512 KiB travelling in pieces): keep a figure under it, or copy it to each machine. |
 | How it is chosen | SpatiPal's Settings, **Pal**: it steps through Pixel (built in) and then each pal there is. The pal chosen is kept in `assistant.json` (`pal`: its folder, empty for Pixel). |
 | What it is | Its own name (the wake word), personality, figure and voice -- none of them Pixel's -- and its models if it names them, over the AI card's. SpatiPal's own lines (start with the room, show its figure, speak answers, listen for its name, while the larger model thinks, go on in the last chat) are the same whichever pal it is. |
 | Its settings | SpatiPal's settings window shows and changes the pal chosen: its name, personality and voice are written into its folder (below, "Its settings, in SpatiPal's window"). |
@@ -41,7 +41,7 @@ moves/        the moves made for it from words, <name>.json each (make_move, bel
 poses/        the poses made for it from words, likewise, and BVHs to hold as poses
 ```
 
-The folder and its files should be the wearer's alone (`chmod 700` the folder, `600` the files);
+The folder and its files should be the buddy's alone (`chmod 700` the folder, `600` the files);
 SpatiPal writes `look.json`, the moves and poses, and what its settings window changes that way,
 and leaves the folder as it is.
 
@@ -71,12 +71,12 @@ file that cannot be read just then (half synchronised) leaves the pal as it was.
 ### persona.md
 
 Who it is, in its own second person ("You are ..."), as long as it needs. It comes after
-SpatiPal's own first line -- "You are <name>, the wearer's assistant in Spatiand, a 3D desktop
+SpatiPal's own first line -- "You are <name>, the buddy's assistant in Spatiand, a 3D desktop
 seen through glasses" -- and before SpatiPal's own rules, which every pal keeps: speak in short
-sentences, in the wearer's language, with no stage directions (`*smiles*`: its figure acts
+sentences, in the buddy's language, with no stage directions (`*smiles*`: its figure acts
 instead), never code aloud; ask before closing a window, deleting,
 sending or buying anything, or pressing Enter in a terminal (closing a window and Enter are held
-by SpatiPal itself until the wearer says yes, whatever a persona says). Say how it uses its
+by SpatiPal itself until the buddy says yes, whatever a persona says). Say how it uses its
 figure: when it changes clothes, which moves fit which moods.
 
 The everyday model is SpatiPal's small one unless the pal names its own; a long persona is read
@@ -94,7 +94,7 @@ offers options or animations gets `appearance` as a pal's does, and a body `make
 are the AI card's.
 
 What it keeps as it is used -- how it looks (`look.json`), the moves and poses made for it
-(`moves/`, `poses/`) -- is in a folder of its own, `assistant/pals/pixel/`, made the wearer's
+(`moves/`, `poses/`) -- is in a folder of its own, `assistant/pals/pixel/`, made the buddy's
 alone the first time something is kept there. That folder holds no `pal.json` (Pixel's definition
 is the settings'), and one put there is not read: `pixel` is never the folder of a pal installed.
 In code, each pal's folder is `Pack::dir`, its moves' `Pack::moves_dir()` and its poses'
@@ -114,7 +114,7 @@ The settings window shows the pal chosen, then SpatiPal's own lines:
 
 A pal's `pal.json` is written back field by field: every other field kept as it was written, and
 where -- `private`, `options`, the maker's own -- the one changed in its place, a new one at the
-end. Files are written whole through a file beside them, the wearer's alone (`600`), and the folder
+end. Files are written whole through a file beside them, the buddy's alone (`600`), and the folder
 is left as it is. A pal whose folder or files may not be written (a folder made `500`, a
 `pal.json` made `400`) says so when one of its lines is pressed and is shown, not changed. A
 personality of several lines is shown in the one-line field with a pilcrow (`¶`) for each line
@@ -123,7 +123,7 @@ break, and put back so.
 ## The figure
 
 A GLB, or a VRM (which is a GLB with a humanoid and its expressions). The room reads it itself
-(`crates/spatiand/src/figure.rs`), the same way on every platform, and draws it facing the wearer
+(`crates/spatiand/src/figure.rs`), the same way on every platform, and draws it facing the buddy
 where it stands (below). glTF's way up: +Y up, facing +Z, metres. A VRM 0.x, which faces -Z, is
 turned.
 
@@ -147,7 +147,7 @@ Deck, the Beam Pro and the Mac):
   It never comes further in than the corner -- as much as 22% of the view's width and 42% of its
   height: a figure too large for that is drawn smaller there rather than moved towards the middle.
   A top corner is kept under the room's status line.
-- **Where the wearer puts it**: pressed and dragged -- the head pointer or a pad, the room's press
+- **Where the buddy puts it**: pressed and dragged -- the head pointer or a pad, the room's press
   as a window's title bar is taken -- beside the window on any side, as far along it and as far
   from it as it is let go (out of the window by the nearest edge if let go over it), or, with no
   window beside it, to any corner of the view, the one nearest where it is let go. Remembered for
@@ -179,7 +179,7 @@ from one to the next over 0.3 s:
 | `listening` | listening for its name | `listening`, `idle` |
 | `checking` | a phrase being written, out of a conversation, to see if it starts with its name | `checking`, `listening`, `idle` |
 | `attentive` | in a conversation: no name needed | `attentive`, `listening`, `idle` |
-| `hearing` | the wearer speaking to it | `hearing`, `attentive`, `listening`, `idle` |
+| `hearing` | the buddy speaking to it | `hearing`, `attentive`, `listening`, `idle` |
 | `transcribing` | what they said being written down | `transcribing`, `thinking`, `idle` |
 | `thinking` | the small model answering | `thinking`, `idle` |
 | `pondering` | the larger model thinking | `pondering`, `thinking`, `idle` |
@@ -310,8 +310,8 @@ above; its parts named in its description rather than as the schema's properties
 call to its schema, and llama.cpp holds an object's properties to the order they are listed in,
 which put a forearm out of reach after its upper arm), `face` (or `none`), and
 `<material>_colour` (`#rrggbb` or a common colour's name). The
-tool's description says to use it when the wearer asks, or when the pal feels like it, and to say
-so in its own way. Each turn the wearer's words come with how it looks now ("[How you look now:
+tool's description says to use it when the buddy asks, or when the pal feels like it, and to say
+so in its own way. Each turn the buddy's words come with how it looks now ("[How you look now:
 outfit dress; holding the pose hand_on_hip.]"), so it knows what it is wearing. A choice that is
 not there is answered with the ones that are, for the model to choose again.
 
@@ -320,11 +320,11 @@ SpatiPal keeps the look in `look.json` and tells the room, through `spatiand_ass
 
 **A pose and a face are for the conversation; what it wears is kept.** A model takes a pose for a
 moment and seldom lets it go: one held "head up, chest a little back" from 19 November, kept in
-`look.json` from start to start, and four days later its wearer asked "why I feel the model looks
+`look.json` from start to start, and four days later its buddy asked "why I feel the model looks
 to top.. not to me..." (2026-11-23). So a pose (by name, of words, or of its own) and a face are
 let go by SpatiPal itself once nothing has been asked of the pal, and it has said and made nothing,
 for ten minutes (`pack::HELD_FOR`; `Pal::tend_pose`, `Pack::rest`): the figure stands as it does by
-itself again, facing the wearer. A SpatiPal just started counts from when `look.json` was last
+itself again, facing the buddy. A SpatiPal just started counts from when `look.json` was last
 written, so a pose from another day is let go at once. Outfit, hair and colours stay as they are.
 
 ## Moves and poses made from words: `make_move`
@@ -412,7 +412,7 @@ animations:
   `moves/idle.bvh` is its idle. The name is the file's, in small letters with `_` for spaces
   (`Happy Dance.bvh` is `happy_dance`); `moves` and `poses` in `pal.json` give it words for its
   model (`{"happy_dance": "a little happy dance"}`), else it is "a move you were given". A move
-  made from words by the same name is the one played. They are the wearer's: `make_move`'s forget
+  made from words by the same name is the one played. They are the buddy's: `make_move`'s forget
   never takes one away, nor does anything else in SpatiPal write there.
 - **Read by the room** (`spatiand_voice::bvh`), the same on every platform, and played as hemera's
   motions are (above). Its joints are found by their names -- CMU's and Mixamo's (`LeftUpLeg`,
@@ -421,7 +421,7 @@ animations:
   names say nothing; a part it lacks (a toe, a collarbone, a third spine joint) turns with the joint
   above it. By name first: CMU's collarbones are longer than its forearms, and the shape alone
   took a collarbone for an upper arm. Its frame is brought to the motion's own: +Y up (a +Z-up
-  file turned), its own left at +X by its joints' names, facing the wearer at its first frame,
+  file turned), its own left at +X by its joints' names, facing the buddy at its first frame,
   standing on its lowest foot joint and starting where it stands (the figure goes no further than
   half a leg from its place). Over 30 frames a second it is thinned to 30 (CMU's are 120); a first
   frame of the skeleton at rest -- an SL BVH's reference for its importer -- is left out.
@@ -659,7 +659,7 @@ On deepmagpie, in the snapshot room (no glasses):
   sampled step, linear and cubic, options, a plain GLB's targets as expressions, sparse accessors,
   the short way round), `cargo test -p spatiand-voice figure`, `cargo test -p spatipal` (the tool
   from what a figure offers, a call changing the look, a wrong choice answered with the right
-  ones, the pal's settings over the wearer's and back, a persona's comments left out, a stage
+  ones, the pal's settings over the buddy's and back, a persona's comments left out, a stage
   direction not said), and the one against hemera above.
 - Built for Linux and for Android (the room, `spatiand-android`, and SpatiPal); the room's 518
   tests and SpatiPal's 42 pass.
@@ -740,7 +740,7 @@ through the same calls the backends make, not through a backend's own input); a 
 
 - `cargo test -p spatiand-voice bvh`: CMU's names and layout, a turn in the file the same turn in
   the motion, a skeleton facing away and one written +Z up brought round, the first frame facing
-  the wearer where it stands, 120 frames a second thinned to 30, an SL BVH by its Poser names with
+  the buddy where it stands, 120 frames a second thinned to 30, an SL BVH by its Poser names with
   a reference frame first and no toes, names read for their side and part, what is not a BVH.
   `SPATIAND_BVH_DIR=<folder> cargo test -p spatiand-voice -- --ignored bvh_files` reads every BVH
   in a folder: seven of CMU's (a modern dance, directing traffic and waving, jumping jacks, a walk,
@@ -782,7 +782,7 @@ same on every platform:
   sheen; eyes with a bright point of light; hair with a sheen along its strands; cloth with a
   faint one.
 - The key light is in front of whoever looks, a little above and to one side, as a portrait is lit
-  -- the figure turns to face the wearer -- with light from the sky above and, less, the floor
+  -- the figure turns to face the buddy -- with light from the sky above and, less, the floor
   below, instead of one grey.
 - Its picture is drawn half again finer than the view shows it (at most 1536 pixels square, some
   56 MB with four samples a pixel): as many pixels as the screen gave it had been a little coarser

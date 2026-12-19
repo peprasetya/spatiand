@@ -1,4 +1,4 @@
-//! The wearer's own terms, kept without a list kept by hand.
+//! The buddy's own terms, kept without a list kept by hand.
 //!
 //! The owner, 2026-12-16: "make SpatiPal's dictation and voice recognition get my own terms
 //! right (Spatiand, SpatiPal, Spatimesh, SpatiQuill and the like), without me keeping a word
@@ -7,7 +7,7 @@
 //!
 //! **Where terms come from.** The repositories opened in the room (`scan.rs`), the coined words
 //! in the titles of the room's windows, the terms dictation recognised (their count, never the
-//! phrases), what the wearer put right by hand (`learn.rs`) or told SpatiPal ("it's Spatiand,
+//! phrases), what the buddy put right by hand (`learn.rs`) or told SpatiPal ("it's Spatiand,
 //! not Passion"), with the mishearing kept beside the term. The list typed by hand in the AI
 //! settings (`dictation.words`) stays and always counts.
 //!
@@ -48,7 +48,7 @@ pub const SAID: &str = "said";
 
 /// How many terms one machine keeps: beyond it, the gathered ones never said go.
 const MOST_TERMS: usize = 2000;
-/// Said this lately, a term is still what the wearer is talking about.
+/// Said this lately, a term is still what the buddy is talking about.
 const LATELY: u64 = 30 * 60 * 1000;
 
 /// One term, as one machine knows it or as all of them do.
@@ -63,7 +63,7 @@ pub struct Term {
     pub uses: u32,
     /// When it was last recognised.
     pub last_ms: u64,
-    /// When the wearer last taught it; 0 for one only gathered.
+    /// When the buddy last taught it; 0 for one only gathered.
     pub taught_ms: u64,
     /// How much the source it was gathered from speaks for it: a repository's likeliest name
     /// has the most (`scan::names`' order).
@@ -205,7 +205,7 @@ impl Glossary {
         self.terms.contains_key(&plain(word))
     }
 
-    /// What the settings show: the terms the wearer taught or put right and the ones dictation
+    /// What the settings show: the terms the buddy taught or put right and the ones dictation
     /// has recognised, the latest first -- not the hundreds only gathered and never said.
     pub fn learnt(&self) -> Vec<&Term> {
         let mut learnt: Vec<&Term> = self.terms.values().filter(|t| t.taught_ms > 0 || t.uses > 0 || !t.heard_as.is_empty()).collect();
@@ -220,7 +220,7 @@ impl Glossary {
 
     /// The terms for a phrase said into `focus`: ranked for the prompt, and sorted into the
     /// ones that fit and the rest for putting right what comes back. `own` is the hand-kept
-    /// list, `recent` the wearer's last phrases, `repo` the repository the focus is at work in.
+    /// list, `recent` the buddy's last phrases, `repo` the repository the focus is at work in.
     pub fn choose(&self, own: &[String], focus: &Description, recent: &[String], repo: Option<&str>) -> Chosen {
         let now = now_ms();
         let hay = |texts: &[&str]| -> String {
@@ -244,9 +244,9 @@ impl Glossary {
 
         struct Ranked {
             word: String,
-            /// How well it fits what is in front of the wearer.
+            /// How well it fits what is in front of the buddy.
             fits: u32,
-            /// The wearer's own by their word: on the hand-kept list, or taught.
+            /// The buddy's own by their word: on the hand-kept list, or taught.
             theirs: bool,
             /// On the hand-kept list: spelled as it is there.
             by_hand: bool,
@@ -305,7 +305,7 @@ impl Glossary {
                 }
             }
         };
-        // The hand-kept list first: its spelling is the wearer's own.
+        // The hand-kept list first: its spelling is the buddy's own.
         for word in own.iter().map(|w| w.trim()).filter(|w| !w.is_empty()) {
             rank(word, self.terms.get(&plain(word)), true, false);
         }
@@ -317,7 +317,7 @@ impl Glossary {
             rank(word, self.terms.get(&plain(word)), false, true);
         }
         let mut ranked: Vec<Ranked> = ranked.into_values().collect();
-        // The wearer's own by their word counts for as much as standing in the window does: a
+        // The buddy's own by their word counts for as much as standing in the window does: a
         // repository gives hundreds of names, and theirs are not to be pushed out by them.
         let points = |r: &Ranked| r.fits + if r.theirs { 3 } else { 0 };
         ranked.sort_by(|a, b| {
@@ -429,7 +429,7 @@ impl Store {
         let path = folder.join(&mine);
         let text = serde_json::to_string_pretty(&book).map_err(|e| e.to_string())?;
         // A dot first: the synchronisation never sends a name that begins with one. The
-        // wearer's alone, as their settings are: their words are in it.
+        // buddy's alone, as their settings are: their words are in it.
         let partial = folder.join(format!(".{mine}.{}.part", std::process::id()));
         let written = (|| {
             std::fs::create_dir_all(&folder)?;
@@ -448,7 +448,7 @@ impl Store {
         written.map_err(|e| format!("{}: {e}", path.display()))
     }
 
-    /// The wearer says `word` is a term, and -- if they said so -- that `heard` is what was
+    /// The buddy says `word` is a term, and -- if they said so -- that `heard` is what was
     /// written for it. `source`: [`TAUGHT`] or [`CORRECTED`]. Brings a forgotten term back.
     pub fn teach(&self, word: &str, heard: Option<&str>, source: &str) -> Result<(), String> {
         let word = teachable(word).ok_or_else(|| format!("{word:?} is not a name: one to three words"))?;
@@ -619,7 +619,7 @@ pub fn gather_titles(folder: &Path, windows: &[(String, String)]) {
     }
 }
 
-/// What the wearer put right by hand since `typed` (phrases dictation typed into a window) was
+/// What the buddy put right by hand since `typed` (phrases dictation typed into a window) was
 /// typed, read off what the window shows now (`learn.rs`), and kept: each new word a term, each
 /// old one its mishearing. What was learnt, as (heard, word).
 pub fn learn_from_edit(folder: &Path, own: &[String], typed: &[String], shown: &str) -> Vec<(String, String)> {
@@ -821,7 +821,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(3));
         store.teach("Zorbiand", None, TAUGHT).unwrap();
         assert!(Glossary::load(&root.join("apps")).has("zorbiand"));
-        // The wearer's alone.
+        // The buddy's alone.
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -924,7 +924,7 @@ mod tests {
         assert!(!lesson("passion").fits && lesson("plum ox").fits);
 
         // What the window itself says may be said is a name there, the glossary's or not; and
-        // the hand-kept list's spelling is the wearer's, whatever a repository writes.
+        // the hand-kept list's spelling is the buddy's, whatever a repository writes.
         let focus = Description { vocabulary: v(&["Cargo.toml", "zorbiand", "HEMERA"]), ..Default::default() };
         let mut book = Book::default();
         book.terms.extend([term("Zorbiand", &["repo:zorbi"], 9, now - 86_400_000), term("Hemera", &["repo:zorbi"], 0, 0)]);

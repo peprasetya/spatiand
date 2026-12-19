@@ -62,7 +62,7 @@ pub static ACTIONS: Table<Action> = Table::new();
 pub const SYSTEM_ID: u64 = 1;
 
 /// How far below the head the floor is taken to be, for the STAGE space. Spatiand does not know
-/// how tall the wearer is, and the neck model puts the head at the origin.
+/// how tall the buddy is, and the neck model puts the head at the origin.
 pub const FLOOR_BELOW_HEAD: f32 = 1.6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,7 +214,7 @@ pub struct InputState {
     pub pad: Option<crate::input::Pad>,
     pub tried: bool,
     pub state: crate::input::PadState,
-    /// The wearer has a pointer to give: a seat on the compositor with one.
+    /// The buddy has a pointer to give: a seat on the compositor with one.
     pub has_pointer: bool,
     /// The application has attached its action sets and been told what it has.
     pub attached: bool,
@@ -279,7 +279,7 @@ impl Drop for Output {
 }
 
 /// How long after the pointer last moved or clicked it still holds the hands, in nanoseconds. A
-/// wearer using a menu moves the pointer and clicks; one playing does not, and a hand that stayed
+/// buddy using a menu moves the pointer and clicks; one playing does not, and a hand that stayed
 /// aimed at the last place the pointer rested would send every step that way.
 const POINTER_HOLDS_NS: i64 = 4_000_000_000;
 
@@ -302,7 +302,7 @@ impl Session {
         }
     }
 
-    /// The ray the wearer's pointer is casting from the left eye, while it is in use.
+    /// The ray the buddy's pointer is casting from the left eye, while it is in use.
     fn pointer_ray(&self, sample: &Sample, now_ns: i64) -> Option<(glam::Vec3, glam::Vec3)> {
         let link = self.link.as_ref()?;
         let p = link.pointer();
@@ -312,9 +312,9 @@ impl Session {
         Some(crate::input::pointer_ray(&sample.eyes[0], link.picture_size()?, (p.x, p.y)))
     }
 
-    /// Where a hand is: resting in front of the head, and while the wearer is using their pointer,
+    /// Where a hand is: resting in front of the head, and while the buddy is using their pointer,
     /// turned to point where it does -- so the game's own laser from that hand lands on what the
-    /// wearer's pointer is on.
+    /// buddy's pointer is on.
     pub fn hand_world(&self, hand: crate::input::Hand, time_ns: i64) -> Pose {
         let sample = self.sample_at(time_ns);
         // The gyro, where a layout aims the right hand with it, comes before the pointer: it is

@@ -87,7 +87,7 @@ if [ -f Resources/hrtf/libmysofa.1.dylib ]; then
   cp Resources/hrtf/libmysofa.1.dylib "$app/Contents/Frameworks/"
   cp Resources/hrtf/default.sofa Resources/hrtf/NOTICE.txt "$app/Contents/Resources/"
 fi
-# The wearer's microphone as a sound device of this Mac's, for a Deck or a Beam Pro using this
+# The buddy's microphone as a sound device of this Mac's, for a Deck or a Beam Pro using this
 # Mac (microphone/SpatiandMicrophone.c): the driver, carried in the app. It does nothing there;
 # it is copied to /Library/Audio/Plug-Ins/HAL only when the owner says so in the settings
 # (HostMicrophone.swift), with this Mac's password.
@@ -95,7 +95,7 @@ if microphone/build.sh; then
   mkdir -p "$app/Contents/Resources"
   ditto --noextattr --norsrc microphone/out/SpatiandMicrophone.driver "$app/Contents/Resources/SpatiandMicrophone.driver"
 else
-  echo "warning: the microphone device did not build; applications on this Mac will hear nothing of a device's wearer"
+  echo "warning: the microphone device did not build; applications on this Mac will hear nothing of a device's buddy"
 fi
 # What the compositor draws with and types with: ANGLE (OpenGL ES on Metal) beside the program,
 # and the keyboard layouts libxkbcommon reads.

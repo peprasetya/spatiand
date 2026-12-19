@@ -212,7 +212,7 @@ impl Copies {
 
     /// When a copy's changes go to its remote next, as far as is known: now -- being sent, or
     /// due -- or at a moment to come (a retry after a send failed), or `None` with nothing
-    /// pending. What the wearer is told when a copy is shown with changes not sent.
+    /// pending. What the buddy is told when a copy is shown with changes not sent.
     pub fn pending(&self, copy: &Path, now: Instant) -> Option<Pending> {
         let c = self.list.iter().find(|c| c.copy == copy)?;
         match c.check {

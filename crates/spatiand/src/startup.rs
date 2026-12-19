@@ -29,7 +29,7 @@
 //!
 //! The sidecar is itself one of the stages, so nothing can be drawn before it exists. The
 //! stages before it are listed here anyway, because the progress needs a denominator and
-//! "step 2 of 3" would understate a wait the wearer is timing with their patience.
+//! "step 2 of 3" would understate a wait the buddy is timing with their patience.
 
 /// One stage of bringing a session up, in the order they happen.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -55,7 +55,7 @@ pub const STAGES: [Stage; 7] = [
 ];
 
 impl Stage {
-    /// What to tell the wearer this stage is doing.
+    /// What to tell the buddy this stage is doing.
     ///
     /// Present tense and plain. "Initialising display subsystem" tells someone waiting nothing
     /// they can act on; "Asking the glasses for 3D" at least says which box is busy, and if it
@@ -68,7 +68,7 @@ impl Stage {
             Stage::Sidecar => "Waking this panel\u{2026}",
             Stage::Link => "Bringing up the display\u{2026}",
             // Named for what it is waiting on, because this is the long one and the one that
-            // fails. A wearer stuck here has glasses that answered over USB and will not
+            // fails. A buddy stuck here has glasses that answered over USB and will not
             // switch modes, which is a real fault with a real fix -- a different cable.
             Stage::Stereo => "Asking the glasses for 3D\u{2026}",
             Stage::World => "Building the world\u{2026}",
@@ -118,7 +118,7 @@ mod tests {
 
     #[test]
     fn no_label_is_an_instruction() {
-        // These appear while the wearer can do nothing but wait. A message that reads as a
+        // These appear while the buddy can do nothing but wait. A message that reads as a
         // prompt -- "connect your glasses" -- belongs in `crate::waiting`, which is shown when
         // there is something to act on. Confusing the two means telling someone to fix
         // something that is not broken.

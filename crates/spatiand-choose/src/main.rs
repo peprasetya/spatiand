@@ -1,4 +1,4 @@
-//! Spatiand's file chooser: a window of the room in which the wearer chooses files, a folder, or a
+//! Spatiand's file chooser: a window of the room in which the buddy chooses files, a folder, or a
 //! name to save under, for a program that asked -- SpatiMesh's Chromium
 //! (third_party/chromium/android-libc/0019). The same chooser on every platform.
 //!
@@ -20,7 +20,7 @@
 //! is given paths of this machine all the same, which is all it understands:
 //!
 //! - **opened** from a remote, a file, the files marked or a folder with everything in it are
-//!   fetched first, with rclone, into `spatiand-choose/fetched/` in the wearer's cache folder on the
+//!   fetched first, with rclone, into `spatiand-choose/fetched/` in the buddy's cache folder on the
 //!   disk (`own::base`), the window saying how far it has come, with a
 //!   Cancel that stops it; then their paths there are written. A fetch is taken away a day later,
 //!   by the next chooser to start (`own.rs`);
@@ -242,7 +242,7 @@ struct Chooser {
     said: Option<String>,
     /// Something being waited on, said quietly where `said` would be.
     note: Option<String>,
-    /// A name to save under that is there already, once the wearer has been told.
+    /// A name to save under that is there already, once the buddy has been told.
     replacing: Option<Place>,
     ok: Button,
     cancel: Button,
@@ -624,7 +624,7 @@ impl Chooser {
                 let place = self.dir.join(&name);
                 let Place::Local(path) = &place else {
                     // A remote is asked whether the name is taken there, as this machine is
-                    // below: unless the wearer has been told, and said Replace.
+                    // below: unless the buddy has been told, and said Replace.
                     if self.replacing.as_ref() == Some(&place) {
                         return self.send_to(place);
                     }
@@ -814,7 +814,7 @@ impl Chooser {
         }
     }
 
-    /// Cancel, or Escape, while fetching: the fetch stopped, and the wearer back to choosing.
+    /// Cancel, or Escape, while fetching: the fetch stopped, and the buddy back to choosing.
     fn stop_fetch(&mut self) {
         if let (Some(fetching), Some(side)) = (self.fetching.as_mut(), self.side.as_ref()) {
             side.stop.store(true, Ordering::SeqCst);
@@ -1150,7 +1150,7 @@ fn run(ask: Ask, base: PathBuf) -> Result<Option<Vec<PathBuf>>, String> {
                     Key::Escape => return Ok(None),
                     Key::Up | Key::Down | Key::PageUp | Key::PageDown => {
                         chooser.list.input(&Input::Key { key, text, modifiers, letter });
-                        // Moved by the wearer: not moved again when a folder's lines come.
+                        // Moved by the buddy: not moved again when a folder's lines come.
                         chooser.to_folder = false;
                         None
                     }
@@ -1527,7 +1527,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fetch_stopped_leaves_nothing_behind_and_the_wearer_choosing() {
+    fn a_fetch_stopped_leaves_nothing_behind_and_the_buddy_choosing() {
         let (dir, _gone) = with_remote_files("stopped");
         let mut slow = fake(&dir);
         slow.slow = true;

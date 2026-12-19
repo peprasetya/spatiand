@@ -12,12 +12,12 @@
 //!   1000 is in a 40-degree view): low, on the side away from the pinned windows -- and never
 //!   further in than the corner. A figure too large for it is drawn smaller there, not moved
 //!   towards the middle.
-//! - **Where the wearer put it**: pressed and dragged ([`Grip`]), beside the window on any side
+//! - **Where the buddy put it**: pressed and dragged ([`Grip`]), beside the window on any side
 //!   and anywhere along it, or to any corner of the view; remembered for each pal ([`Put`], in
 //!   `prefs.toml`). A double press on it puts it back where it would stand by itself.
 //!
-//! The room's coordinates: +X ahead, +Y left, +Z up, metres, the wearer at the origin. A window's
-//! own frame is its quad's ([`Quad`]): +Y across it to the left, +Z up it, bent round the wearer.
+//! The room's coordinates: +X ahead, +Y left, +Z up, metres, the buddy at the origin. A window's
+//! own frame is its quad's ([`Quad`]): +Y across it to the left, +Z up it, bent round the buddy.
 //! The same code on the Deck, the Beam Pro and the Mac: the room is built from one source.
 
 use std::time::{Duration, Instant};
@@ -28,7 +28,7 @@ use spatiand_render::pip::Corner;
 use spatiand_render::{Quad, Ray};
 
 /// How wide the box the figure stands in is, against its height, when nothing says otherwise:
-/// the room's robot, a body with its arms a little out. A figure of the wearer's is as wide as it
+/// the room's robot, a body with its arms a little out. A figure of the buddy's is as wide as it
 /// is made (its arms as they rest), and never narrower than this. What the window is kept clear
 /// of, and what a press finds it by.
 pub const WIDE: f64 = 0.6;
@@ -81,7 +81,7 @@ const DOUBLE_SLOP: f64 = 2.0 * std::f64::consts::PI / 180.0;
 /// again: not while it is being dragged, which would have the figure jump from side to side.
 pub const STILL: Duration = Duration::from_millis(500);
 
-/// Which side of the window, as the wearer sees it.
+/// Which side of the window, as the buddy sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Side {
@@ -111,7 +111,7 @@ impl Beside {
     }
 }
 
-/// Where the wearer put a pal's figure, if they did: beside the assistant's window, and in the
+/// Where the buddy put a pal's figure, if they did: beside the assistant's window, and in the
 /// view when that window is not on show. Each is its own: one left out is where it stands by
 /// itself.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -158,7 +158,7 @@ impl Window {
     }
 }
 
-/// The box the figure stands in, in the room: upright, facing the wearer, `wide` by `tall`
+/// The box the figure stands in, in the room: upright, facing the buddy, `wide` by `tall`
 /// metres about its middle.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Stand {
@@ -168,7 +168,7 @@ pub struct Stand {
 }
 
 impl Stand {
-    /// Its four corners: bottom left, bottom right, top left, top right (as the wearer sees it).
+    /// Its four corners: bottom left, bottom right, top left, top right (as the buddy sees it).
     pub fn corners(&self) -> [DVec3; 4] {
         let facing = DVec3::new(self.middle.x, self.middle.y, 0.0).normalize_or(DVec3::X);
         let left = DVec3::Z.cross(facing) * (self.wide * 0.5);
@@ -271,7 +271,7 @@ pub fn side_away_from(pinned: Corner) -> Side {
 }
 
 /// The corner of the view nearest to where it was let go, as `head` sees it: `towards` is the
-/// way from the wearer to it.
+/// way from the buddy to it.
 pub fn corner_of(head: DQuat, towards: DVec3) -> Corner {
     let seen = head.inverse() * towards;
     match (seen.y > 0.0, seen.z > 0.0) {
@@ -298,7 +298,7 @@ pub fn on_show(quad: &Quad, project: &dyn Fn(DVec3) -> Option<DVec2>) -> f64 {
     (x1.min(1.0) - x0.max(-1.0)).min(y1.min(1.0) - y0.max(-1.0)).max(0.0)
 }
 
-/// Where it stands in `corner` of the view, `tall` by `wide` metres at `distance` from the wearer
+/// Where it stands in `corner` of the view, `tall` by `wide` metres at `distance` from the buddy
 /// as `head` looks, through the eye's `project`ion -- measured through the eye itself rather
 /// than trusted to the field of view's numbers, which left it a third of the way out from the
 /// middle on the Mac (2026-10-30). Its outer edges just inside the view's; and when it is too
@@ -408,7 +408,7 @@ fn overlap(a: &[f64; 4], b: &[f64; 4]) -> f64 {
     (a[1].min(b[1]) - a[0].max(b[0])).max(0.0) * (a[3].min(b[3]) - a[2].max(b[2])).max(0.0)
 }
 
-/// The wearer's hand on the figure: a press takes hold of it, a drag carries it, letting go puts
+/// The buddy's hand on the figure: a press takes hold of it, a drag carries it, letting go puts
 /// it where it was let go -- and a second press soon after one that went nowhere puts it back.
 #[derive(Debug, Default)]
 pub struct Grip {
@@ -443,7 +443,7 @@ impl Grip {
     }
 
     /// A press along `ray` on the figure, standing at `stand` -- beside the window (`beside`) or
-    /// in the view -- where the wearer put it being `put`: taken hold of. Or, soon after a press
+    /// in the view -- where the buddy put it being `put`: taken hold of. Or, soon after a press
     /// that went nowhere, put back where it stands by itself: then `Some` of where it was put,
     /// the place it is in now forgotten.
     pub fn press(&mut self, ray: &Ray, stand: Stand, beside: bool, put: Put, now: Instant) -> Option<Put> {
@@ -484,7 +484,7 @@ impl Grip {
         held.moved |= held.from.angle_between(ray.direction) > DRAG_AFTER;
     }
 
-    /// Let go of: where the wearer has put it now, if it was moved -- beside `window` when it was
+    /// Let go of: where the buddy has put it now, if it was moved -- beside `window` when it was
     /// taken from beside it and the window is still there, else in the corner of the view nearest,
     /// as `head` sees it -- over `put`, where they had put it before.
     pub fn let_go(&mut self, window: Option<&Window>, head: DQuat, put: Put) -> Option<Put> {
@@ -532,7 +532,7 @@ mod tests {
         (s.h_fov_deg, s.v_fov_deg())
     }
 
-    /// Whether a stand overlaps the window's quad, as seen from the wearer.
+    /// Whether a stand overlaps the window's quad, as seen from the buddy.
     fn over_the_window(stand: &Stand, window: &Window) -> bool {
         let (head, quad) = (DQuat::IDENTITY, &window.quad);
         match (angular(head, &stand.corners()), angular(head, &quad_corners(quad))) {

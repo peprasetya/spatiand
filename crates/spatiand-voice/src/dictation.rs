@@ -5,7 +5,7 @@
 //! listened to while the one before is being written, and a slow answer never makes the cutting
 //! fall behind the microphone.
 //!
-//! What comes back: the wearer's names put right (`words.rs`), and for a terminal the spoken
+//! What comes back: the buddy's names put right (`words.rs`), and for a terminal the spoken
 //! symbols (`spoken.rs`) and then the small model with the terminal's context, which makes the
 //! decisions rules cannot ("cd slash etc" or "etc slash httpd"). A terminal's text is marked for
 //! review: shown before it is typed, and never followed by Enter, because a misheard `rm` is
@@ -29,7 +29,7 @@ pub enum Event {
     Level { meter: f32, hearing: bool },
     /// A phrase was heard and hemera is writing it.
     Writing,
-    /// Text to type. `review`: show it first and let the wearer type it (a terminal's).
+    /// Text to type. `review`: show it first and let the buddy type it (a terminal's).
     Text { text: String, review: bool },
     /// Something went wrong with one phrase; dictation carries on.
     Trouble(String),
@@ -61,7 +61,7 @@ impl Feeder {
     }
 }
 
-/// How many of the wearer's own phrases steer the next.
+/// How many of the buddy's own phrases steer the next.
 const RECENT_KEPT: usize = 8;
 /// A terminal's phrase waits this long for the small model before the rules' guess is used.
 const CLEANUP_WAIT: Duration = Duration::from_secs(4);
@@ -69,7 +69,7 @@ const CLEANUP_WAIT: Duration = Duration::from_secs(4);
 const CLEANUP_THINKING_WAIT: Duration = Duration::from_secs(30);
 
 impl Dictation {
-    /// Start listening for phrases said into `focus`. `recent` is the wearer's last phrases from
+    /// Start listening for phrases said into `focus`. `recent` is the buddy's last phrases from
     /// before, which steer how a mixed sentence is written.
     pub fn start(settings: VoiceSettings, focus: Description, recent: Vec<String>) -> Dictation {
         let (input, samples) = mpsc::channel::<Input>();
@@ -164,7 +164,7 @@ impl Dictation {
         self.events.try_iter().collect()
     }
 
-    /// The wearer's last phrases, to keep for the next dictation.
+    /// The buddy's last phrases, to keep for the next dictation.
     pub fn recent(&self) -> Vec<String> {
         self.recent.lock().unwrap().clone()
     }
@@ -178,12 +178,12 @@ pub fn write(hemera: &Hemera, settings: &VoiceSettings, terms: &mut Terms, focus
     let chosen = terms.choose(settings, focus, recent);
     let prompt = whisper_prompt(focus, &chosen.names, recent, settings.primer());
     let mut heard = hemera.transcribe_words(&settings.transcription_model, phrase, RATE, settings.whisper_language(), &prompt)?;
-    // **Whisper reads its prompt back.** The prompt ends with the wearer's last phrases and
+    // **Whisper reads its prompt back.** The prompt ends with the buddy's last phrases and
     // what the window shows, which after a while of dictating is mostly what was dictated: of
     // a phrase it cannot make out -- a cough, a short word, a noise that moved like a voice --
     // it then writes one of those again, and that went into the last phrases in its turn, so
     // an old sentence came back again and again though it was said once. What was heard is
-    // already in the prompt, then it is asked again with none of the wearer's words in it:
+    // already in the prompt, then it is asked again with none of the buddy's words in it:
     // said twice, a sentence is heard twice; read back, it is not there the second time.
     if echoes(&heard.text, recent, &focus.text) {
         let mut bare = focus.clone();
@@ -305,7 +305,7 @@ fn words_of(text: &str) -> Vec<String> {
 /// several of them run together (letters spelled one by one, "read me" for `README`), with
 /// digits anywhere (number words become digits) -- or a name the terminal shows (`known`),
 /// which is how a name heard nearly is spelled as it is there. No word of it may be anything
-/// else, and at least half of them must be the wearer's own: a line that is the terminal's
+/// else, and at least half of them must be the buddy's own: a line that is the terminal's
 /// and not the phrase -- its folder, its last command -- is not typed.
 fn said_in(line: &str, said: &[String], known: &[String]) -> bool {
     let words = words_of(line);

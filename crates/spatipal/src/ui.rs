@@ -39,7 +39,7 @@ pub struct View<'a> {
     pub look: bool,
     pub status: &'a str,
     pub trouble: Option<&'a str>,
-    /// What waits for the wearer's yes, if anything does: shown over the field, with Yes and No,
+    /// What waits for the buddy's yes, if anything does: shown over the field, with Yes and No,
     /// one line for each action held.
     pub held: Option<&'a [String]>,
     /// Voices fetched from hemera's library, for the choice of one.
@@ -60,7 +60,7 @@ impl View<'_> {
     }
 }
 
-/// What the wearer asked for.
+/// What the buddy asked for.
 pub enum Want {
     Ask(String),
     NewChat,
@@ -75,7 +75,7 @@ pub enum Want {
     Chat,
     /// The settings, changed: to keep.
     Keep(Settings),
-    /// A word to the wearer: a line that cannot be changed here, and why.
+    /// A word to the buddy: a line that cannot be changed here, and why.
     Note(String),
 }
 
@@ -127,7 +127,7 @@ pub struct Window {
     new_chat: Button,
     back: Button,
     stop: Button,
-    /// Yes and No to what waits for the wearer's yes, and whether they are on show.
+    /// Yes and No to what waits for the buddy's yes, and whether they are on show.
     yes: Button,
     no: Button,
     held_shown: bool,
@@ -258,7 +258,7 @@ impl Window {
             p.label(gl, trouble, line, theme::FOOTER_EM, look::trouble(), 0.0);
         }
 
-        // **What waits for the wearer's yes, said by the window itself**, over the field, with
+        // **What waits for the buddy's yes, said by the window itself**, over the field, with
         // Yes and No: the model is asked to put the question, and a small one has answered that
         // it had done the thing -- which was held all the while, and a later "okay" then did it.
         // The same yes and no as said or typed (`Want::Ask`).
@@ -581,7 +581,7 @@ impl Window {
     }
 
     fn settings_input(&mut self, input: Input, view: &View) -> Option<Want> {
-        // A setting being typed is kept when the wearer goes elsewhere -- a press outside its
+        // A setting being typed is kept when the buddy goes elsewhere -- a press outside its
         // field, or Back -- as well as on Enter; only Escape drops it. (It was kept on Enter
         // alone, and a hemera address typed and left was silently lost, 2026-11-15.)
         let leaving = matches!(input, Input::Press { pressed: true, .. }) && !self.edit.contains(self.pointer.0, self.pointer.1);
@@ -704,7 +704,7 @@ impl Window {
 }
 
 /// The one after `now` in `choices`, round again at the end.
-/// What waits for the wearer's yes, as the window says it, a line each: "Waiting for your yes:
+/// What waits for the buddy's yes, as the window says it, a line each: "Waiting for your yes:
 /// typing into SpatiQuill", then "and: closing SpatiMesh". At most four lines; the rest counted.
 fn held_lines(held: &[String]) -> Vec<String> {
     const MOST: usize = 4;

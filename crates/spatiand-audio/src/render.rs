@@ -522,7 +522,7 @@ impl Binaural {
     /// speakers it points at, instead of into two ears.
     ///
     /// Called after [`Binaural::render`] on the same input, only while recording. It is the
-    /// room before the head is applied -- what a speaker system in the wearer's place would
+    /// room before the head is applied -- what a speaker system in the buddy's place would
     /// play -- so a film's own surrounds and a stereo song on a window behind you both come
     /// out of the speakers behind. `out` is interleaved [`crate::stage::BED`] and is written,
     /// not added to. The level follows mute exactly as the ears do; the LFE goes to the LFE.

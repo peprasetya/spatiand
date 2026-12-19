@@ -8,7 +8,7 @@
 //! EXIF orientation is not applied by hemera, so a photograph stored on its side is read on its
 //! side and its coordinates are its stored pixels'.
 //!
-//! **Called off by hanging up.** Each reading has a connection of its own ([`Cancel`]): the wearer
+//! **Called off by hanging up.** Each reading has a connection of its own ([`Cancel`]): the buddy
 //! moving to another picture, or a film playing on, shuts it, and hemera stops its work when its
 //! connection closes.
 //!
@@ -30,7 +30,7 @@ pub const MOST_PIXELS: u64 = 50_000_000;
 const WITHIN: Duration = Duration::from_secs(90);
 
 /// How long a 503's `Retry-After` is waited out, at most, before the one retry: hemera says when
-/// its engine will be ready; longer than this is not worth the wearer's waiting.
+/// its engine will be ready; longer than this is not worth the buddy's waiting.
 const RETRY_AT_MOST: Duration = Duration::from_secs(20);
 
 /// The most of an answer read: the text of a page and its every character's place is a few
@@ -110,7 +110,7 @@ pub struct Options {
 }
 
 impl Options {
-    /// The wearer's two languages (the AI settings' first and second), then `auto`: lines in a
+    /// The buddy's two languages (the AI settings' first and second), then `auto`: lines in a
     /// script neither of them is written in are still found. Empty or repeated ones are left out.
     pub fn languages(first: &str, second: &str) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
@@ -243,7 +243,7 @@ pub struct Word {
 /// Why a picture's text, or a translation, did not come.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Failure {
-    /// Called off: the wearer moved on.
+    /// Called off: the buddy moved on.
     Cancelled,
     /// hemera said no, and why, in words fit to show: 400 a picture or options it cannot read,
     /// 413 too large, 503 its engine starting, 504 too long reading, 500 or 502 its engine failed.

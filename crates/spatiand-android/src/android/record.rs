@@ -1,5 +1,5 @@
 //! Recording a video of the session on the Beam Pro and the Mac: what the glasses show, and what
-//! the wearer hears.
+//! the buddy hears.
 //!
 //! The Deck's recorder (`crates/spatiand/src/record.rs`) with these platforms' parts, and the
 //! same file: Matroska, with
@@ -12,7 +12,7 @@
 //! * **"What you heard"** -- stereo, after the HRTF: exactly what the session's one output was
 //!   given (`spatiand_audio::server::record_heard`).
 //! * **"Surround 7.1.4"** -- before the HRTF: every window's channels on the speakers they
-//!   point at from the wearer's head, unplaced sound on the front pair as it is
+//!   point at from the buddy's head, unplaced sound on the front pair as it is
 //!   (`spatiand_audio::server::record_surround`).
 //! * **"Microphone"** -- the microphone the room records from.
 //!
@@ -119,7 +119,7 @@ pub struct Recorder {
     window: bool,
     /// The recorder's thread has ended in an error: no more pictures are made for it.
     failed: Arc<AtomicBool>,
-    /// Why, for the wearer.
+    /// Why, for the buddy.
     why: Arc<Mutex<String>>,
     _microphone: Option<spatiand_audio::server::Capture>,
 }
@@ -135,7 +135,7 @@ impl Recorder {
     /// the room's, with one sound track -- the window's own, as it is heard from where the
     /// window is (`spatiand_audio::server::record_slot`), with nothing else of the room in it.
     /// A window with no slot of its own has that track silent. No microphone: it is the
-    /// window that is recorded, not the wearer.
+    /// window that is recorded, not the buddy.
     pub fn start_window(size: (i32, i32), display: &EGLDisplay, context: &EGLContext, slot: Option<spatiand_audio::server::Slot>) -> Result<Recorder, String> {
         Self::start_as(size, display, context, Some(slot))
     }
@@ -151,7 +151,7 @@ impl Recorder {
         let mic = ring(1);
         let into = mic.clone();
         // **On the Mac, not before its owner has allowed it**, as dictation and a host's
-        // microphone wait: opened earlier, macOS asks on a screen the wearer cannot see or click,
+        // microphone wait: opened earlier, macOS asks on a screen the buddy cannot see or click,
         // with the mouse the room's. Until then the track is silence.
         #[cfg(target_os = "macos")]
         let allowed = crate::mac::MICROPHONE_ALLOWED.load(Ordering::Relaxed);
@@ -234,7 +234,7 @@ impl Recorder {
                         log::info!("recording: saved {seconds:.0} s to {}", shown.display());
                         codec::finished(&shown);
                     }
-                    // The storage full, most likely: what was written is still the wearer's,
+                    // The storage full, most likely: what was written is still the buddy's,
                     // and must not stay where nothing shows it.
                     Err(e) => {
                         log::warn!("recording: {} is incomplete: {e}", shown.display());

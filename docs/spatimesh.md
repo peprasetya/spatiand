@@ -266,7 +266,7 @@ Its libc++ is linked in whole (`android-libc/0011`) and it finds its resources b
   Web Bluetooth on by default on all three platforms (stable in Blink on Linux, Cromite's setting asking; the Mac's when its SpatiMesh is
   Chromium). Tried on the Beam
   Pro with both on: `navigator.bluetooth.getAvailability()` is true, and the bridge asks Android for its Bluetooth
-  permission (BLUETOOTH_SCAN and BLUETOOTH_CONNECT, not for location), which the wearer answers on the phone once.
+  permission (BLUETOOTH_SCAN and BLUETOOTH_CONNECT, not for location), which the buddy answers on the phone once.
   With it answered, `requestDevice()` scans through Android (its log: a scan started for `id.prasetya.spatiand`)
   and the chooser lists what is near: twelve devices in 20 s, through DevTools' `DeviceAccess`. Connecting and
   reading a device are untried: none near is ours to connect to.
@@ -301,7 +301,7 @@ Its libc++ is linked in whole (`android-libc/0011`) and it finds its resources b
   begins there. Chromium understands only paths of this machine, so the chooser does the transfers, with rclone,
   and writes paths of this machine as ever:
   - **Opened** from a remote, a file, the files marked (several may be here and there) or a folder with all that is
-    in it are fetched into `spatiand-choose/fetched/<choice>/` in the wearer's cache folder on the disk (`~/.cache`,
+    in it are fetched into `spatiand-choose/fetched/<choice>/` in the buddy's cache folder on the disk (`~/.cache`,
     the Mac's `~/Library/Caches`, the app's runtime folder on Android, its `files/run` on the disk -- not the runtime
     folder elsewhere, in memory on the Deck),
     the window saying what, from where and how far, with a Cancel (or Escape) that stops
@@ -330,7 +330,7 @@ Its libc++ is linked in whole (`android-libc/0011`) and it finds its resources b
     write; its last write is sent before the sender ends, and a write that could not be sent keeps the folder, as
     above. A download is moved away as before: a film saved into a remote is not kept here. With the program that
     asked known, the API's empty file is waited on as long as it runs and never sent as it is -- sent after half a
-    minute, an empty file could replace the remote's that the wearer had said Replace to -- and the sender stops
+    minute, an empty file could replace the remote's that the buddy had said Replace to -- and the sender stops
     waiting as soon as that program has ended with nothing whole written, rather than half an hour later.
   - **Chromium's sensitive folders (patch 0044, 2026-12-05).** The File System Access API refuses a page anything in
     the cache folder (`~/.cache` and `$XDG_CACHE_HOME` on Linux, `~/Library` on the Mac), where the chooser's own
@@ -489,7 +489,7 @@ asked, are patch 0038's.
 alike:
 
 - **Translate**, in the menu of text chosen (`chrome/browser/spatiand/translate.cc`): translated by hemera's everyday
-  model (the AI settings' `models.everyday`) between the wearer's two languages (`text_in_pictures.first_language`,
+  model (the AI settings' `models.everyday`) between the buddy's two languages (`text_in_pictures.first_language`,
   `second_language`) as SpatiLoupe's Live Text did -- the same two questions as
   `crates/spatiand-voice/src/hemera/translate.rs`: which language the text is in, then the text, its lines numbered,
   into the one the rule gives (the first into the second, anything else into the first), each line put back where it
@@ -745,7 +745,7 @@ requests carrying a site's cookies. Cookies now behave as in Chrome, and third-p
 Settings.
 
 **Nothing lost here is lost everywhere.** A store that comes up without most of what was agreed (the browser
-killed before it wrote them, a key it cannot read them with) is told apart from a wearer logging out: that
+killed before it wrote them, a key it cannot read them with) is told apart from a buddy logging out: that
 happens during a session, one site at a time, or by clearing browsing data, which is recorded. The cookies
 come back from the folder instead of being removed from it. A profile with no folder at all changes nothing.
 

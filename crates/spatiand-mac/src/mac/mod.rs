@@ -138,7 +138,7 @@ pub fn recentre_requested() -> &'static AtomicBool {
 }
 
 /// The app asking for the window that has the keyboard to be closed, as its bar's cross does:
-/// a keyboard's way to it, for a wearer with no controller to hand.
+/// a keyboard's way to it, for a buddy with no controller to hand.
 pub fn close_requested() -> &'static AtomicBool {
     static REQUESTED: AtomicBool = AtomicBool::new(false);
     &REQUESTED
@@ -456,7 +456,7 @@ pub fn size_new_windows(state: &mut crate::Spatiand, _windows: &mut [crate::scen
             state.show_window(&window);
         }
         if wanted.show {
-            // In front of the wearer, as a window chosen from the list is: turned there first,
+            // In front of the buddy, as a window chosen from the list is: turned there first,
             // then shown, which brings it in front of what it finds there.
             if let Some(mut placement) = state.layout.get(&window).filter(|_| !state.layout.is_pinned(&window)) {
                 placement.yaw = state.spawn_yaw;
@@ -593,7 +593,7 @@ pub fn dragged_over(
         drop(dragged);
         log::info!("a drag of the Mac's, with files, is over an application of the room's: offered to it");
         // Said first: the window pressed is told the pointer has left it and its button is up,
-        // which is not the wearer letting go.
+        // which is not the buddy letting go.
         ffi::tell_window(ffi::Asked::MacDragInRoom, pressed, 0.0, 0.0, 0.0);
         let start = pointer.grab_start_data().unwrap_or(smithay::input::pointer::GrabStartData {
             focus: None,
@@ -805,7 +805,7 @@ pub fn notice() -> String {
 const REMINDER: &str = "reminder";
 
 /// The app's reminder about macOS's switch, on the card for 30 s: in the room, where the
-/// wearer is, instead of an alert on the Mac's screen.
+/// buddy is, instead of an alert on the Mac's screen.
 pub fn remind(text: String) {
     NOTICE.lock().unwrap().post(REMINDER, text, Duration::from_secs(30), Instant::now());
 }

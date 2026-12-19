@@ -1,4 +1,4 @@
-//! What speech needs of the wearer's choices: hemera, the languages and words dictation hears
+//! What speech needs of the buddy's choices: hemera, the languages and words dictation hears
 //! with, and its two models. Taken from the AI settings (`spatiand_ai`, `ai.json` in the folder
 //! every paired machine shares, changed on the room's AI card); this has no file of its own.
 //! It had one, `voice.json`, until 2026-11-19, which the AI settings were carried over from.
@@ -9,7 +9,7 @@ use spatiand_ai::AiSettings;
 pub struct VoiceSettings {
     /// hemera's address.
     pub hemera: String,
-    /// The languages the wearer speaks, as Whisper names them. **Not a choice made per phrase**:
+    /// The languages the buddy speaks, as Whisper names them. **Not a choice made per phrase**:
     /// with one, Whisper is told it; with several, Whisper hears which -- and a sentence that
     /// mixes them stays mixed.
     pub languages: Vec<String>,
@@ -18,7 +18,7 @@ pub struct VoiceSettings {
     pub cleanup_model: String,
     /// How hard it thinks (`spatiand_ai::Models::cleanup_effort`): "" not at all.
     pub cleanup_effort: String,
-    /// The wearer's own names and words, put right when Whisper hears them nearly.
+    /// The buddy's own names and words, put right when Whisper hears them nearly.
     pub words: Vec<String>,
     /// How long a pause ends a phrase, in milliseconds.
     pub pause_ms: u32,
@@ -65,7 +65,7 @@ impl VoiceSettings {
         !self.hemera.trim().is_empty()
     }
 
-    /// A sentence in the way the wearer speaks, for Whisper's prompt before they have said
+    /// A sentence in the way the buddy speaks, for Whisper's prompt before they have said
     /// anything: punctuated, and mixing their languages as they do.
     pub fn primer(&self) -> &'static str {
         let has = |l: &str| self.languages.iter().any(|x| x == l);

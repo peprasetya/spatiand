@@ -162,7 +162,7 @@ mod tests {
         }
         assert_eq!(watch.read(down(9)), Some(9));
         assert_eq!(watch.read(down(9)), None);
-        // The charger in and out again, the charge no higher: said again, because the wearer
+        // The charger in and out again, the charge no higher: said again, because the buddy
         // has just taken away what was keeping it up.
         assert_eq!(watch.read(up(9)), None);
         assert_eq!(watch.read(down(9)), Some(9));

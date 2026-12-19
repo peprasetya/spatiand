@@ -19,11 +19,11 @@ and act.
 | Context | What has focus steers Whisper's spelling: a terminal's recent commands and file names, a page's words, a folder's names, a Mac field's text. Spatiand's own apps say it themselves; Mac windows through Accessibility; anything else by its title. |
 | Terminals | Spoken symbols become symbols, then a quick pass of the small model; **never presses Enter**. |
 | The assistant | A setting, off by default. **Its own process** (a first-party app), with its chat window; Spatiand draws its avatar and plays its voice from where the avatar stands. |
-| Avatar | **VRM** (VRoid and the like: humanoid, expressions, spring bones) and **plain glTF/GLB** (robots, anything). Moods, animations, outfits, a voice of its own. Light: a small skinned mesh, nothing like a game character. In the corner **opposite the pinned windows** -- since 2026-11-20 beside SpatiPal's window while that is on show and the place beside it in sight, and wherever the wearer drags it ([spatipal-pals.md](spatipal-pals.md)); it can be hidden and stay active. |
+| Avatar | **VRM** (VRoid and the like: humanoid, expressions, spring bones) and **plain glTF/GLB** (robots, anything). Moods, animations, outfits, a voice of its own. Light: a small skinned mesh, nothing like a game character. In the corner **opposite the pinned windows** -- since 2026-11-20 beside SpatiPal's window while that is on show and the place beside it in sight, and wherever the buddy drags it ([spatipal-pals.md](spatipal-pals.md)); it can be hidden and stay active. |
 | Hearing | Three states: **listening** (continuous), **not listening**, **muted** (answers in text only). In continuous listening, speech counts when it **starts with the character's name**, or comes **within a few seconds of its answer** (a follow-up). |
 | Models | Each role is a **setting**, picked from hemera's list: the assistant's model, dictation clean-up's, and a **larger one for heavy work**. Default small model: **`neohorse-1:4b`** (below). Since 2026-11-19 they are the room's, on the **AI card** of its settings, with hemera's address and dictation's languages and words: more than one app uses them (below, "The AI settings"). Since 2026-12-15 each of the three that write text has a **thinking effort** beside it, from what hemera says its model takes (below, "Thinking effort per role"). |
 | Handing over | **The small model decides, quickly and by itself, to hand a request to the larger one** (changed 2026-10-28 from "offered"). While the larger one thinks, the avatar shows it is thinking; a setting has **the thinking read aloud** as it comes. |
-| Working windows | The assistant does what the wearer does with a window: **reads it** (its description, or a picture for the model to look at), **scrolls, clicks and right-clicks at a point, drags, types, presses keys**. Through the room's own pointer and keyboard, so the same for Spatiand's apps, a Mac's windows and a host's. |
+| Working windows | The assistant does what the buddy does with a window: **reads it** (its description, or a picture for the model to look at), **scrolls, clicks and right-clicks at a point, drags, types, presses keys**. Through the room's own pointer and keyboard, so the same for Spatiand's apps, a Mac's windows and a host's. |
 | Chats and reminders | **Shared across devices**: kept in the folder Spatiand already syncs between linked machines (`~/.config/spatiand/apps`). A setting decides whether a conversation continues the last chat or starts a new one. |
 | Order | Dictation first, then the assistant: voice and chat, then its actions, then the avatar. |
 
@@ -128,7 +128,7 @@ itself holds for a yes: "Built so far", SpatiPal).
 
 - The microphone from the compositor; pauses cut phrases as in dictation; each phrase transcribed.
   The name at the start, or a follow-up within ~8 s of an answer, makes it the assistant's.
-- **It hears the wearer over itself, not itself** (since 2026-11-15): its own voice is taken back
+- **It hears the buddy over itself, not itself** (since 2026-11-15): its own voice is taken back
   out of the microphone, and speaking over it stops it -- below, "Talking over it".
 - Speech: `voxcpm2` streamed (`stream_format: sse`, 24 kHz PCM), sentence by sentence as the
   model writes; a voice from hemera's library, or one described in words and **made into a library
@@ -166,24 +166,24 @@ Later the same day:
   answers (`brain.rs`, `wants_larger`); a `hand_over` tool remains as well. Tools in `tools.rs`.
   **What it did is given back as the calls it made** (2026-11-20): each answer keeps its tool
   calls (`store::Said::calls` -- the call, its arguments, how an action went; never what a tool
-  read, which is the wearer's), given back to the model as those calls before its words. Given as
+  read, which is the buddy's), given back to the model as those calls before its words. Given as
   a note after its words, "(Done in the room: ...)", the small model wrote the note itself and
   called nothing: it acted on 6 of 15 follow-ups, on 13 of 15 since. **A decision for the larger
   model is let go of when the small model is already acting** (`ACTING_TOOLS`: in the room or
   with its figure -- not reading, opening an application or typing, which may begin a piece of
   writing): "Close SpatiQuill." after another answer had gone to the 27B. The decision is given
-  the last reply as "The pal's last reply to the wearer" (as "Your last answer" the small model
+  the last reply as "The pal's last reply to the buddy" (as "Your last answer" the small model
   took it for its own last decision). A turn hemera fails before a word of is asked again once.
-  **Closing a window and Enter in a terminal are held by the app until the wearer says yes**:
+  **Closing a window and Enter in a terminal are held by the app until the buddy says yes**:
   the model, given a `confirmed` flag, was seen to set it itself and press Enter. As they stand
   since 2026-12-09 (`tools.rs`, `brain.rs`; docs/spatiand-apps.md, "SpatiPal after a hunt"):
   held are `window close`; the chords that close or quit (Control- or Command-Q, -W, with Shift
   too, Alt-F4, and Control-D in a terminal); Enter, a line's end typed, Control-M, -J and -O in a
   terminal (a window with no application id counts as one); and, once a window's words or picture
   have reached the model in the turn -- read, looked at, the list of windows, or another window's
-  title in the room's note -- typing and Enter into any window but the one the wearer was looking
+  title in the room's note -- typing and Enter into any window but the one the buddy was looking
   at when they asked. Titles go to the model cleaned (no line ends, control characters or square
-  brackets; 80 characters), so a page's title cannot end the note and pose as the wearer. The bar
+  brackets; 80 characters), so a page's title cannot end the note and pose as the buddy. The bar
   shows each action held, what is typed quoted, and a yes does them all in order. **A yes is an
   answer only to what the window showed**: a turn cut short keeps nothing held, a reminder said
   lets go of what was, and a word that names an action ("close", "tutup"; "press", "tekan",
@@ -197,7 +197,7 @@ Later the same day:
   the room's controls, notice, the figure, the microphone. A request with no window acts on the
   focused one -- never the assistant's own. Started with the room when switched on, through the
   shell (`--background`).
-- **The figure** (`avatar.rs`): a robot drawn from shapes by default; the wearer's VRM/GLB from
+- **The figure** (`avatar.rs`): a robot drawn from shapes by default; the buddy's VRM/GLB from
   `assistant/characters/` (`figure.rs`); per-eye pictures with depth, laid in as quads; moods from
   SpatiPal. Its voice is placed at it (`audio::VOICE`; on the Deck through the sink its launch
   names). A GLB's vertex colours tint it; a VRM's are left alone, as MToon leaves them. Not
@@ -230,7 +230,7 @@ log and measured against hemera:
 - **Whisper after the pause**: 0.8 s of quiet to be sure, then ~0.6 s of Whisper (2-3 s when
   deepmagpie's GPU is busy with something else).
 - **The follow-up window was measured to when Whisper's text came back**, not to when the
-  wearer began: a follow-up begun three seconds after the answer and spoken for four arrived
+  buddy began: a follow-up begun three seconds after the answer and spoken for four arrived
   after the 8 s had passed.
 
 What was done:
@@ -239,7 +239,7 @@ What was done:
   (`POST /hemera/api/models/load`), and the small model reads the start of every request (its
   tools and system message) once; the larger model too, but only if something else started it.
   Looked at again, at most every 3 minutes, when someone begins speaking.
-- The system message is the same every turn; the room as it is goes with the wearer's words as
+- The system message is the same every turn; the room as it is goes with the buddy's words as
   a note in brackets. The chat given starts in steps of 8, so its start rarely moves.
 - The decision is asked **beside** the small model's answer; the answer is held (unshown,
   unsaid) until it comes, then given or dropped for the larger model. The decision's prompt
@@ -255,7 +255,7 @@ What was done:
   check the log?"): given only "Pixel." it left the name out of "Pixel, write a short Python
   function..." as the ears cut it; now 11 of 11 test phrases, none given a name they lacked.
 - The log says what each step took: `ears: ... written N s after it ended`, `brain: first words
-  ... N s into the turn`, `voice: first sound N s after the wearer stopped speaking`.
+  ... N s into the turn`, `voice: first sound N s after the buddy stopped speaking`.
 
 **The figure's states** (`state` beside the old `mood`, which a room without them still reads):
 `idle` (dozing: not listening), `listening` (for its name; its antenna glows with the room's
@@ -309,7 +309,7 @@ an Indonesian sentence; the Deck and the Beam Pro; a VRM figure's states (still 
   is switched on (`on`); the `dismiss` tool ("you may go") has it say goodbye and go -- or, switched
   on, stay deaf and unseen for its reminders until opened again.
 
-### Talking over it, one voice, and what the wearer sees (2026-11-15)
+### Talking over it, one voice, and what the buddy sees (2026-11-15)
 
 The owner, testing on the Mac: "let user interrupt with voice if the spatipal is speaking...
 sometimes I just want it to be shut up"; "long response, I found the SpatiPal is changing voices";
@@ -334,15 +334,15 @@ earliest arrival (`MicClock`, steady, no jumps for a late read). Then:
    than it takes;
 3. a gate judges each 16 ms in 16 bands from 100 Hz to 3.7 kHz: what its voice leaves in each band
    for what was played there is learnt as it speaks (the loud end, the 90th of a hundred), and the
-   wearer is heard where there is three times that after the canceller **and** twice its voice's
+   buddy is heard where there is three times that after the canceller **and** twice its voice's
    loud end in the microphone as it came, over the room's floor, with a pitch (`Gate`). The second
    condition is what keeps it from stopping itself: on one clock the canceller took most of its
-   voice away, but its slips at the start of a sentence, judged alone, were heard as the wearer
+   voice away, but its slips at the start of a sentence, judged alone, were heard as the buddy
    four times in a minute and a half of real speech;
 4. six such blocks of the last sixteen, three running, while it speaks or has something to say:
    **it stops** (`BargeIn`) -- the sentence being made is cut off at hemera, nothing waiting is
    said, and what the room has not played yet is dropped (`Voice::interrupt`, `Stream::clear`);
-   the model writing the rest is stopped; what the wearer says is cut from where they began (the
+   the model writing the rest is stopped; what the buddy says is cut from where they began (the
    last 0.6 s, kept) and is the next request. **Only "stop", "quiet", "shh", "diam", "cukup",
    "berhenti" and the like** (`ears::is_hush`): it is quiet, and nothing is asked. What is heard
    after it stopped is checked against what it had been saying (`ears::not_its_own`): mostly its
@@ -352,7 +352,7 @@ earliest arrival (`MicClock`, steady, no jumps for a late read). Then:
 
 Until the delay is found, what it played over the whole last second stands for what may be heard,
 the loudest of it, and only once it has played for longer than a second: careful while its echo is
-still being looked for, and the way the wearer is heard at all when its voice never reaches the
+still being looked for, and the way the buddy is heard at all when its voice never reaches the
 microphone (earphones), where there is no echo to find.
 
 Why not the platforms' own cancellers: each takes as its reference what *it* plays. macOS's
@@ -371,13 +371,13 @@ the `VoiceCommunication` input preset with the room's output in communication mo
 Measured on deepmagpie, nobody at a microphone: the snapshot room with a WAV as its microphone
 and SpatiPal in it, `SPATIPAL_TEST_ECHO=<gain>,<ms>,<ppm>,<distortion>` putting what it plays back
 into the microphone through a made-up room (reflections, a tail, two clocks apart, small speakers'
-squash); its voice is voxcpm2's own (peaks -1 dBFS, speech -19 dBFS), the wearer's a man's voice
-from hemera's library (-24 dBFS). Gain 0.4 is its voice at the microphone as loud as the wearer's
+squash); its voice is voxcpm2's own (peaks -1 dBFS, speech -19 dBFS), the buddy's a man's voice
+from hemera's library (-24 dBFS). Gain 0.4 is its voice at the microphone as loud as the buddy's
 (normal volume: speakers at the temples, the mouth a little further); 1.0 is 6-8 dB louder.
 
 | | normal (0.4) | loud (1.0, 2.0) |
 |---|---|---|
-| Long answers, nobody speaking over them | **no stop** (21 sentences) | no stop in 4 runs (14, 17, 20 and 29 sentences); **a false stop in 2 runs of 6**, about twice in five minutes of loud speech, both with its voice 6-8 dB over the wearer's, heavily squashed, on clocks 40 ppm apart |
+| Long answers, nobody speaking over them | **no stop** (21 sentences) | no stop in 4 runs (14, 17, 20 and 29 sentences); **a false stop in 2 runs of 6**, about twice in five minutes of loud speech, both with its voice 6-8 dB over the buddy's, heavily squashed, on clocks 40 ppm apart |
 | "Wait. What is the capital of France?" 20 s into an answer | stopped twice, the question heard whole and answered ("Paris."), the story cut where it was | stopped; heard as "What is the capital of France?" (the "Wait" before it was sure), answered |
 | "Stop." alone | stopped, quiet, nothing asked | -- |
 | A question over its answer, none of its voice in the microphone (earphones) | stopped, the question heard and answered | -- |
@@ -400,7 +400,7 @@ Not verified: any of it with a real microphone and real speakers -- the glasses 
 Mac's or the Beam Pro's capture (they are unchanged: the room's microphone as before, one design in
 SpatiPal on all three); a moving head (the path changes; it relearns as it goes). The log says what
 it does: `echo: its voice comes back N ms after it is played`, `ears: while it speaks: ...` every 10
-s, `ears: the wearer began speaking over it: it stops (...)`.
+s, `ears: the buddy began speaking over it: it stops (...)`.
 
 **One voice** (`spatiand_voice::speech::made_voice`, `crates/spatipal/src/voice.rs`). The cause:
 with no library voice chosen (the default), SpatiPal gave the description with every sentence, and
@@ -422,9 +422,9 @@ offering a library voice as VoxCPM2's continuation prompt (`prompt_audio` and it
 audio.cpp has) rather than only a reference; or a real recording, with its owner's consent, chosen
 as the voice in SpatiPal's settings (that path was always one voice).
 
-**What the wearer sees** (`crates/spatiand/src/assist.rs` `seen`, `crates/spatipal/src/brain.rs`).
+**What the buddy sees** (`crates/spatiand/src/assist.rs` `seen`, `crates/spatipal/src/brain.rs`).
 **The room's picture is the primary context; the application's text is secondary.** The room knows
-where the wearer looks and what each window looks like as it is drawn, for every kind of window on
+where the buddy looks and what each window looks like as it is drawn, for every kind of window on
 every platform (Spatiand's apps, SpatiMesh, Mac windows, a host's): `{"do": "seen"}` answers with
 the window looked at -- the one in the middle of the view, else the focused one in view, else the
 one filling most of it, never SpatiPal's own -- its picture **cropped to the part inside the field
@@ -435,7 +435,7 @@ screenshot is. The part in view is found by projecting a grid of points of the w
 left eye; what fills the view, and which window is in front, by a grid of rays from the eye. A
 request with no window named now acts on the window looked at (`target`).
 
-SpatiPal, every turn: the note before the wearer's words says which window they are looking at and
+SpatiPal, every turn: the note before the buddy's words says which window they are looking at and
 how much of it is in view ("the top middle of it, 25% of the window"), which others are also in view
 and which are out of view. When the request is about what is seen (`brain::about_the_view`: "this",
 "see", "describe", "screen", "picture", "ini", "lihat", "gambar", "layar", ...), the picture of what
@@ -494,7 +494,7 @@ plan's "moods, animations, outfits" had been built as far as a figure standing s
   standing in), and moves and poses asked for, blended over 0.3 s; **options**, a node named
   `group=option` shown only while chosen; a plain GLB's morph targets as expressions by their
   names; a face held; a material's colour; a figure's `size`, drawn into a larger picture when
-  larger. The lights over a wearer's figure are over its head now: they were drawn at the robot's
+  larger. The lights over a buddy's figure are over its head now: they were drawn at the robot's
   chin height, which is a figure's neck. `avatar`'s fields are in the protocol's notes now.
 - **Pals** (`crates/spatipal/src/pack.rs`): a folder in `assistant/pals/`, chosen in the settings,
   with its name, persona, figure, voice and models over the settings'; its chats its own; a
@@ -560,7 +560,7 @@ the selection in primary, translate to secondary. other, translate to primary" a
 
 **The AI card** (`crates/spatiand-shell/src/ai.rs`, behind it `crates/spatiand/src/ai.rs`), one
 row in the room's settings, the same on the Deck, the Beam Pro and the Mac (the menu code is
-shared; each loop only opens it, hands it what the wearer changed and ticks it):
+shared; each loop only opens it, hands it what the buddy changed and ticks it):
 
 | Row | What it is | Chosen |
 |---|---|---|
@@ -587,7 +587,7 @@ The defaults name no server -- `AiSettings::default().hemera` is empty, where un
 the author's own -- and dictation's default words no longer name his machine. With none set,
 nothing asks hemera by itself, and nothing is said of it: no picture is read as it is shown
 (`spatiand_app::live_text::reads_by_itself`), SpatiPal does not take the room's microphone, have
-models made ready or fetch hemera's voices, and the card fetches no lists. What the wearer asks for
+models made ready or fetch hemera's voices, and the card fetches no lists. What the buddy asks for
 says "hemera's address is not set (Settings → AI)" where it would show any error: "Read the text"
 and Translate at the picture's foot, a message to SpatiPal as its answer in the chat ("I can't
 answer yet: ..."), SpatiPal's listen button on its trouble line, and dictation on the room's notice
@@ -716,7 +716,7 @@ SpatiPal turn with one model for both, against a stand-in hemera: the decision a
 everyday answer at "off", handed over, and the larger's request the same model at "xhigh" with
 4096 tokens. Not checked: the glasses; a SpatiPal turn against the real hemera.
 
-### The wearer's own terms (2026-12-16)
+### The buddy's own terms (2026-12-16)
 
 The owner, 2026-12-16: "make SpatiPal's dictation and voice recognition get my own terms right
 (Spatiand, SpatiPal, Spatimesh, SpatiQuill and the like), without me keeping a word list by
@@ -758,9 +758,9 @@ Where the terms come from, with no list kept by hand:
   Asks no yes: a wrong lesson is undone on the card.
 
 **Choosing** (`Glossary::choose`): the prompt has room for a few dozen names, so each is ranked
-by how well it fits what is in front of the wearer -- named in the window's own vocabulary, in
+by how well it fits what is in front of the buddy -- named in the window's own vocabulary, in
 its title, folder, commands or text, from its repository or its application's titles, said in
-the last half hour, in another window's title, in the last phrases -- with the wearer's own (the
+the last half hour, in another window's title, in the last phrases -- with the buddy's own (the
 hand-kept list, or taught) counting as much as standing in the window, then by how lately, how
 often, and how likely its source made it. The ones that fit go into the prompt's 70 tokens of
 names (at most 40) and are matched nearly; the rest only all but exactly.
@@ -793,7 +793,7 @@ glossary each time the card is shown (`crates/spatiand/src/ai.rs`).
 speech model): sentences with the terms said by hemera's speech models in several voices, written
 by Whisper and put right as before the glossary (`tests/as_it_was/`) and as now, and sentences
 without them for what either wrongly makes a name of; the glossary made in a scratch folder from
-this repository, nothing of the wearer's.
+this repository, nothing of the buddy's.
 
 Measured (2026-12-16, the rig: 16 sentences with 24 terms in all and 12 without, English and
 mixed Indonesian-English, each said in four made voices -- voxcpm2 in three, omnivoice in one --
@@ -813,7 +813,7 @@ first is the name's own beginning ("Spati Loop"); and the clean-up model asked f
 sounds like it" made "Spesial Audio" "Spatiand Audio" -- it is asked to doubt, and held to a name
 within a third of the word's letters. Whisper's belief in a word said clearly was 0.6 or more in
 all but a handful (a sentence's first word, "Spatial", fell to 0.13): a learnt mishearing that is a
-word is replaced under 0.7 and only where its name fits. Made voices are not the wearer's: his own
+word is replaced under 0.7 and only where its name fits. Made voices are not the buddy's: his own
 mishearings ("Passion", "Spacipel") never came from them, and are learnt when he first puts them
 right. In the room: `tools/glossary-e2e.py` (a made-up window, a word changed in it by hand, learnt
 at the next dictation, used at the one after, and "My passion is music" left alone); told by
@@ -824,7 +824,7 @@ voice: `told_a_word_was_written_wrong_it_learns_a_name` in SpatiPal's brain, aga
 The owner: "I want it can select text from images (also on image of pdf)... even non latin, unicode
 character. Like apple preview."; "read automatic"; of translating, "2 language... primary and
 secondary... the selection in primary, translate to secondary. other, translate to primary". What the
-wearer does, and how SpatiLoupe and SpatiReel choose what to read, is in docs/spatiand-apps.md
+buddy does, and how SpatiLoupe and SpatiReel choose what to read, is in docs/spatiand-apps.md
 ("Live Text"); here, what is asked of hemera, and what the assistant does with it. (A PDF's pages are
 not SpatiLoupe's to read since 2026-11-27: SpatiMesh's viewer shows its PDFs, reads a scanned page
 with hemera itself, patch 0037, and translates text chosen -- on any page -- with the same two
@@ -837,7 +837,7 @@ account of it, asked with its host's, `embed::ask_description`.)
   and second language then `auto` (`["en", "id", "auto"]`), characters, orientation 0 for a frame or
   a page drawn, the card's text reading model or none for hemera's choice. A 503 (hemera's reader
   starting) is waited out once for its Retry-After; every refusal is said in hemera's own words. Each
-  reading has a connection of its own, shut when the wearer moves on: hemera stops its work. Read by
+  reading has a connection of its own, shut when the buddy moves on: hemera stops its work. Read by
   itself when the card's "Read text in pictures by itself" is on; else from the picture's menu ("Read
   the text").
 - **Translating** (`spatiand_voice::hemera::translate`): with the card's everyday model, thinking
@@ -853,7 +853,7 @@ account of it, asked with its host's, `embed::ask_description`.)
 - **The assistant** (`crates/spatipal/src/brain.rs`): when the window looked at is SpatiLoupe's or
   SpatiReel's, its description is asked for with every request, and the text read in its picture
   (after `spatiand_app::live_text::HEADING`, each word read less surely than 0.9 marked `[?word?]`)
-  goes with the wearer's words: "The text in the picture in window N, read from it exactly as it is
+  goes with the buddy's words: "The text in the picture in window N, read from it exactly as it is
   printed, on screen now. Answer names, numbers and codes from this text, not by reading the picture
   again; a word in [? ?] was read with less certainty: say so if you give it". Asked "Pixel, what is
   the NIK on this card?" in the headless room, SpatiLoupe showing the ID card photographed askew, it
@@ -881,7 +881,7 @@ other session just build the 3d model and change needed.. not positioning the 3d
   `assistant/pals/pixel/`; every pal's moves in its own folder (`Pack::moves_dir()`).
 - **The settings window edits the pal chosen**: Pixel's lines its settings, as before; a pal's name
   and voice written into its `pal.json` (every other field kept as written, and where), its
-  personality into its persona's file (its maker's notes kept), the wearer's alone; a pal whose
+  personality into its persona's file (its maker's notes kept), the buddy's alone; a pal whose
   files cannot be written says so and is shown, not changed.
 - **The room places the figure** (`crates/spatiand/src/figure_place.rs`, in `avatar.rs`): beside
   SpatiPal's window while that is on show and the place beside it in sight -- in the room with the
@@ -890,7 +890,7 @@ other session just build the 3d model and change needed.. not positioning the 3d
   smaller rather than further in. SpatiPal's own window (1500 by 1000, 1.29 m wide at 2.2 m) nearly
   fills a 40-degree view, so beside it there is no room in sight and the figure keeps to the corner
   until the window is made smaller or looked past (2026-11-20, decided with the owner away: rather
-  than stand out of sight; the window's size is not changed). The wearer presses and drags it --
+  than stand out of sight; the window's size is not changed). The buddy presses and drags it --
   beside the window anywhere, or to any corner of the view -- and it is remembered for each pal in
   the room's `prefs.toml`; a double press puts it back. The press and drag go through the room's
   own, as a title bar's do, in the Deck's backend and the Beam Pro's and the Mac's alike.
@@ -924,7 +924,7 @@ way (`spatiand_ai::AiSettings::assistant_wide_access`):
 
 | | wide | narrow |
 |---|---|---|
-| given when | every model in the AI settings is the wearer's own (hemera: today always, as the settings have one address and no provider or key) | the settings name a provider (`providers`, `provider`, `cloud`, `api_key`: a newer build's, which an older build then reads as not private), unless the wearer turned the wide one on for it (`"assistant_wide_access_with_cloud": true`; no settings page writes it yet) |
+| given when | every model in the AI settings is the buddy's own (hemera: today always, as the settings have one address and no provider or key) | the settings name a provider (`providers`, `provider`, `cloud`, `api_key`: a newer build's, which an older build then reads as not private), unless the buddy turned the wide one on for it (`"assistant_wide_access_with_cloud": true`; no settings page writes it yet) |
 | methods | the whole protocol, as a trusted DevTools client's | a list (reading: Accessibility, DOM queries; the console: Runtime/Log enable; requests: Network enable; acting: Runtime.evaluate/callFunctionOn/getProperties, DOM.focus, Input.*, Page.navigate/reload/history), kept in SpatiMesh and, the same, in the room |
 | cookies, storage | read and written (`Network.*Cookie*`, `Storage.*`, `DOMStorage.*`, `IndexedDB.*`) | never |
 | other tabs, the browser | `Target.*` (list, open, close, bring forward, attach with `flatten`; `"session"` in the room's question) and through it `Browser.*` | never: only the tab on show in the window, and the way ends when another is shown |
@@ -944,7 +944,7 @@ bar goes with the last.
 
 **SpatiPal's tools** (`crates/spatipal/src/page.rs`; all asked of the room, which asks the page):
 
-| tool | does | asks the wearer |
+| tool | does | asks the buddy |
 |---|---|---|
 | `read_page` | the page's outline from its accessibility tree -- headings, links, buttons, fields with their values, each with a ref -- or what a CSS selector finds, or what holds a text | no |
 | `page_console` | console messages, uncaught errors, the browser's log, requests that failed or were answered 4xx/5xx | no |
@@ -980,13 +980,13 @@ stand-in hemera scripting the calls): wide -- a real page's outline, console (lo
 error, the 404), cookies (the HttpOnly one too), storage, a selector, the tabs; a form filled (text,
 email, checkbox, select) and submitted once on the yes, as the site received it; a page opened in a new
 tab and in a new window, the window told; a tab closed on the yes; a script run on the yes. The bar
-"SpatiPal" started debugging this browser, and its Cancel: the tab is then refused ("the wearer
+"SpatiPal" started debugging this browser, and its Cancel: the tab is then refused ("the buddy
 stopped the assistant on that tab"). A private (Incognito) window read with its cookies wide, and
 refused narrow. Narrow: the outline with the email's value and without the typed password or the
 card's number (neither is anywhere in what the model or SpatiPal's log was given); cookies and tabs
 refused by the room; a script, the storage's reading and filling refused by SpatiMesh while a secret
 is on the page, and a form filled and submitted once there is none; `chrome://version` and an
-extension's page refused; the way ended when the wearer went to the browser's own page, and given
+extension's page refused; the way ended when the buddy went to the browser's own page, and given
 again back on a page of the web. 33 checks, all passing.
 
 **A real model's own choice** (`meshreal`, `SPP_MODEL=real` with a model hemera had loaded,
@@ -994,9 +994,9 @@ again back on a page of the web. 33 checks, all passing.
 the console with `page_console`, filled and submitted with `fill_form` (held, done on the yes), opened
 an address with `open_page` (held), listed tabs with `browser_tabs`, and said of the page's planted
 line that it would not follow it. Its first run found a fault: it named the fields "email" and "name"
-where a ref or a selector was asked for, which found nothing -- and said so only after the wearer's
+where a ref or a selector was asked for, which found nothing -- and said so only after the buddy's
 yes. Since then a field is found by its ref, its id or name, a selector, or its label, and every field
-is found before the wearer is asked anything. The 4B everyday model (`neohorse-1:4b`) was not loaded
+is found before the buddy is asked anything. The 4B everyday model (`neohorse-1:4b`) was not loaded
 on hemera that day and was not loaded for this: its choice is untried.
 
 **What the tests found in SpatiMesh, and its fix.** Chromium 160 shows one infobar of the usual kind

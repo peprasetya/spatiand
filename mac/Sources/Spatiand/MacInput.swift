@@ -1,6 +1,6 @@
 //  MacInput.swift — clicks, wheel and keys, posted at a Mac window that is in the room.
 //
-//  The wearer's pointer is virtual, so a click on a Mac window has to be made for it: a mouse event
+//  The buddy's pointer is virtual, so a click on a Mac window has to be made for it: a mouse event
 //  at the right place in the window, posted at the application that owns it. Posting to the
 //  application's process, and naming the window the event is for, means it needs neither the
 //  window to be in front nor the real pointer to be anywhere near -- which matters, because the

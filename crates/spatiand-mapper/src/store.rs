@@ -152,7 +152,7 @@ impl Store {
     /// Every layout saved here, other than `except`'s, each with a name a person would know it
     /// by. For copying one application's layout to another: a new application usually wants the
     /// same controls as one already set up — a second viewer, a second browser — and making the
-    /// wearer rebuild them by hand is the worst way to get there. Unreadable files are left out
+    /// buddy rebuild them by hand is the worst way to get there. Unreadable files are left out
     /// rather than failing the list.
     pub fn saved_except(&self, except: &AppKey) -> Vec<(String, Layout)> {
         let mine = except.file_stem();

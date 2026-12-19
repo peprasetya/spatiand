@@ -1,6 +1,6 @@
 //! Desktop applications' notifications, shown on the room's card on the Deck.
 //!
-//! An application on Linux says something to the wearer by calling
+//! An application on Linux says something to the buddy by calling
 //! `org.freedesktop.Notifications.Notify` on the session bus. On the desktop Plasma answers that
 //! name; in the room nothing did, and a download finishing or a message arriving went nowhere. So
 //! the room answers it, and shows what it is told on the same card under the status bar the Mac
@@ -21,7 +21,7 @@
 //! a `(iiibiiay)` in a variant), is skipped by its signature rather than understood.
 //!
 //! **A host of the room's (`spatiand-host`) uses the same file** (by path), so that what an
-//! application says on the machine it runs on reaches the wearer looking at it from another
+//! application says on the machine it runs on reaches the buddy looking at it from another
 //! (`HostMessage::Notice`): it answers the name where nobody does -- a machine with no desktop
 //! running -- and where a desktop has it, it *watches* instead ([`start_watching`]): a second
 //! connection made a monitor of the bus (`org.freedesktop.DBus.Monitoring.BecomeMonitor`, what
@@ -51,7 +51,7 @@ const ASK_AGAIN: Duration = Duration::from_secs(10);
 /// A notification that leaves it to the server (`expire_timeout` -1).
 const DEFAULT_FOR: Duration = Duration::from_secs(10);
 /// One that asks never to go (0) goes when pressed or closed, or after this: a card left over a
-/// room the wearer has walked away from is not worth keeping for ever.
+/// room the buddy has walked away from is not worth keeping for ever.
 const NEVER_FOR: Duration = Duration::from_secs(600);
 /// What an application's own time is held between: shorter cannot be read, longer is in the way.
 const SHORTEST: Duration = Duration::from_secs(3);
@@ -103,7 +103,7 @@ pub fn start() {
 }
 
 /// [`start`], and where somebody else answers the name, hear what they are told as well: for a
-/// host, whose notifications are for a wearer somewhere else whether or not a desktop here
+/// host, whose notifications are for a buddy somewhere else whether or not a desktop here
 /// shows them. Nothing is taken from whoever has the name, and a notification heard this way
 /// cannot be answered (a press on its card takes no action of it): only the name's owner can.
 #[allow(dead_code)]
@@ -127,7 +127,7 @@ pub fn showing() -> bool {
 }
 
 /// The card was pressed: the notification's default action, if it has one, and it is closed as
-/// dismissed by the wearer.
+/// dismissed by the buddy.
 pub fn pressed() {
     let taken = {
         let mut state = STATE.lock().unwrap();
@@ -164,7 +164,7 @@ fn expire() {
 
 // --- the specification's two signals ---
 
-/// `NotificationClosed`: 1 it expired, 2 the wearer dismissed it, 3 `CloseNotification` closed it.
+/// `NotificationClosed`: 1 it expired, 2 the buddy dismissed it, 3 `CloseNotification` closed it.
 fn closed(id: u32, reason: u32) {
     // One only heard of while watching is not this server's to say anything of.
     if id == 0 {

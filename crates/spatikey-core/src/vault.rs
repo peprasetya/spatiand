@@ -435,7 +435,7 @@ impl Vault {
         remove_if_there(&self.local.join("asking.json"))
     }
 
-    /// Keep a recovery code made on this device until the wearer says it is saved: sealed under
+    /// Keep a recovery code made on this device until the buddy says it is saved: sealed under
     /// `key` (the key it opens), in this device's own folder (`unseen-code.json`, 0600), never
     /// the synced one. A window gone before the code was shown shows it at the next opening.
     pub fn keep_unseen_code(&self, key: &VaultKey, code: &str) -> Result<(), String> {

@@ -67,7 +67,7 @@ pub struct Environments {
     /// through the browser.
     ///
     /// Injected rather than looked up, so a test can point it at a temporary directory. A test
-    /// that wrote to the real one would quietly change the wearer's environment and add rows to
+    /// that wrote to the real one would quietly change the buddy's environment and add rows to
     /// their picker, which is exactly the sort of thing nobody suspects until it happens.
     data: Option<PathBuf>,
 }
@@ -181,7 +181,7 @@ impl Environments {
     /// Select one, and remember it for next time.
     ///
     /// A file index that no longer exists falls back to the generated one rather than to a black
-    /// void the wearer did not ask for.
+    /// void the buddy did not ask for.
     ///
     /// Everything that changes the environment comes through here — the picker and the browser
     /// both — so this is the one place that has to record anything. `refresh` deliberately does
@@ -473,7 +473,7 @@ fn restore(path: &Path, files: &[PathBuf]) -> Option<EnvironmentChoice> {
             Some(i) => Some(EnvironmentChoice::File(i)),
             None => {
                 // Deleted, renamed, or on a drive that is not plugged in. Worth saying out
-                // loud: the wearer asked for that image and is about to get a different one.
+                // loud: the buddy asked for that image and is about to get a different one.
                 log::info!("last environment {path} is no longer available");
                 None
             }
@@ -550,7 +550,7 @@ impl Wanted {
                 Ok(sky) => sky,
                 Err(e) => {
                     // Falling back rather than failing: an unreadable file should not leave
-                    // the wearer in a black void with no way to change it.
+                    // the buddy in a black void with no way to change it.
                     log::warn!("could not load {}: {e}", path.display());
                     Sky::studio(GENERATED_SIZE.0, GENERATED_SIZE.1)
                 }
@@ -564,7 +564,7 @@ impl Wanted {
 /// Decoding a panorama is the slow part of changing the world: 90-130 ms for each of the
 /// 4000x2000 JPEGs on the Deck, measured, and more for anything bigger. Done where the choice
 /// is made, that stopped the renderer for seven to nine frames at 72 Hz, with the world stuck
-/// to the wearer's head until it finished. Here the old room stays up and keeps tracking while
+/// to the buddy's head until it finished. Here the old room stays up and keeps tracking while
 /// the new one decodes, and changes over when it is ready. Only the upload to the GPU is left
 /// to the frame loop, which is the one part that has to happen where the GL context is.
 pub struct SkyLoader {
@@ -629,7 +629,7 @@ impl SkyLoader {
     /// The most recently asked-for environment, once, if it has finished loading.
     ///
     /// One asked for earlier and superseded is dropped rather than handed over, however it
-    /// arrives: it is not the room the wearer chose.
+    /// arrives: it is not the room the buddy chose.
     pub fn take(&mut self) -> Option<Sky> {
         let mut latest = self.ready.take();
         for (number, sky) in self.from.try_iter() {
@@ -795,7 +795,7 @@ mod tests {
     #[test]
     fn every_file_gets_a_row_indexed_the_way_the_picker_reports_it() {
         // The picker sends back an index into this list, so a mismatch here surrounds the
-        // wearer with the wrong image and nothing errors.
+        // buddy with the wrong image and nothing errors.
         let e = with_files(&["/a/one.jpg", "/a/two.jpg"], EnvironmentChoice::Studio);
         let entries = e.entries();
         assert_eq!(entries[2].label, "one");
@@ -818,7 +818,7 @@ mod tests {
     #[test]
     fn selecting_a_file_that_is_no_longer_there_falls_back_rather_than_going_dark() {
         // Stale indices are reachable: the picker is built from one listing and activated
-        // against another. Leaving the wearer in a void with no visible menu is the one
+        // against another. Leaving the buddy in a void with no visible menu is the one
         // outcome that cannot be recovered from inside the headset.
         let mut e = with_files(&["/a/one.jpg"], EnvironmentChoice::Studio);
         e.select(EnvironmentChoice::File(9));
@@ -890,7 +890,7 @@ mod tests {
 
     #[test]
     fn a_state_file_nobody_can_parse_is_survivable() {
-        // It is a plain text file in the wearer's own data directory, so it can be edited, and
+        // It is a plain text file in the buddy's own data directory, so it can be edited, and
         // half-written by a machine that lost power mid-save.
         let scratch = Scratch::new("junk");
         std::fs::write(scratch.state(), "\u{0}not a choice at all").unwrap();
@@ -918,7 +918,7 @@ mod tests {
 
     #[test]
     fn adding_an_image_through_the_browser_also_remembers_it() {
-        // Adding selects, so it must persist too — otherwise the one environment the wearer
+        // Adding selects, so it must persist too — otherwise the one environment the buddy
         // went furthest out of their way to get is the one that does not come back.
         let scratch = Scratch::new("added");
         let mut session = reopen(&scratch, &["/a/one.jpg"]);

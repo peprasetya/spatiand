@@ -6,7 +6,7 @@
 use serde::Deserialize;
 use std::sync::OnceLock;
 
-/// A direction in the wearer's head frame, used to say where a sensor axis points.
+/// A direction in the buddy's head frame, used to say where a sensor axis points.
 ///
 /// The head frame is the canonical one: forward is the nose, left is the left ear, up is the
 /// top of the head.
@@ -25,7 +25,7 @@ pub enum HeadDirection {
 ///
 /// This is the IMU's physical mounting inside the glasses — where the chip sits on the board
 /// and which way round the board is. It is a property of the product, identical across every
-/// unit of it, and it cannot change between wearers or between sessions.
+/// unit of it, and it cannot change between buddies or between sessions.
 ///
 /// Stating it this way rather than as a ready-made axis map is deliberate. A map is six
 /// numbers with a sign convention folded in, which nobody can check by looking; a mounting is
@@ -56,7 +56,7 @@ pub struct DeviceSpec {
     /// real hardware.
     ///
     /// `None` means nobody has held one of these level and looked at the accelerometer, so
-    /// the wearer has to calibrate. Present means the answer is known and calibration is not
+    /// the buddy has to calibrate. Present means the answer is known and calibration is not
     /// a per-user question at all — see [`Mounting`].
     #[serde(default)]
     pub sensor_axes: Option<Mounting>,

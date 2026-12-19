@@ -182,7 +182,7 @@ APPS = [
             ("The world is the room", "It asks Spatiand to be the layer behind every window. Turn your head and you look round the world."),
             ("True stereo", "One picture of 3840 by 1080, an eye to each half, with its own user interface on two layers of depth and a cursor of its own."),
             ("From another computer", "It runs on a Linux machine with a proper GPU under <code>spatiand-host</code>, and is streamed to the glasses on a Deck, a Beam Pro or a Mac."),
-            ("Your head is a camera", "Head yaw and pitch reach the viewer for its flycam, and the wearer's microphone feeds Second Life's voice."),
+            ("Your head is a camera", "Head yaw and pitch reach the viewer for its flycam, and your microphone feeds Second Life's voice."),
             ("Flat when there are no glasses", "Told that nobody is wearing glasses, it becomes an ordinary viewer in an ordinary window, without restarting."),
             ("Safe when the link drops", "If its host goes quiet, the world is taken away within three seconds rather than left frozen round you."),
             ("A bridge for builders", "A socket lets coding tools keep LSL scripts in step with the world and drive the viewer."),

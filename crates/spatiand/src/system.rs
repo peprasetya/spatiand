@@ -859,7 +859,7 @@ pub fn property_in(text: &str, key: &str) -> Option<String> {
 ///
 /// [`parse_devices`] skips the `Filters:` block because it is plumbing, and [`recordable`]
 /// makes the default a node inside it. Both are right, and together they left the panel with
-/// no device marked at all: the wearer picked a microphone, the dot appeared, the list was
+/// no device marked at all: the buddy picked a microphone, the dot appeared, the list was
 /// read again two seconds later and nothing in it was the default any more. This is the other
 /// half — it finds the hidden node so the device standing in front of it can be marked.
 pub fn default_loopback(text: &str) -> Option<u32> {
@@ -951,7 +951,7 @@ pub fn set_default_device(id: u32) {
 /// A section ends at the next line whose tree characters step back out, which is how a device
 /// list is told from the `Filters:` block that follows it. That block matters: on this machine
 /// the *default source* is a loopback filter rather than anything under `Sources:`, and
-/// treating filters as devices would offer the wearer a list of plumbing.
+/// treating filters as devices would offer the buddy a list of plumbing.
 ///
 /// Our own per-window sinks are dropped for the same reason. Each window that makes a sound
 /// has one — see [`crate::audio`] — and they are real sinks that a sound server will happily
@@ -1023,7 +1023,7 @@ fn parse_device_line(text: &str) -> Option<AudioDevice> {
 ///
 /// PipeWire reports what the kernel calls the hardware, which on this machine means
 /// "ACP/ACP3X/ACP6x Audio Coprocessor Speaker" — accurate, and useless on a panel four inches
-/// wide. The wearer asked for the glasses, the Deck and a headset to be recognisable, and
+/// wide. The buddy asked for the glasses, the Deck and a headset to be recognisable, and
 /// these are the substitutions that make them so.
 ///
 /// Substring rules rather than a lookup by id, because ids are not stable across a replug.
@@ -1073,7 +1073,7 @@ mod audio_tests {
 
     #[test]
     fn the_microphone_that_can_be_recorded_from_is_found_behind_the_one_that_is_shown() {
-        // The wearer picks "Glasses Microphone", which is node 50. Recording from 50 yields
+        // The buddy picks "Glasses Microphone", which is node 50. Recording from 50 yields
         // nothing on this machine; 60, its loopback copy, is where the sound is. The `*` in
         // front of 60 is there to be tripped over -- it marks the default, and it sits before
         // the id.
@@ -1095,7 +1095,7 @@ mod audio_tests {
 
     #[test]
     fn the_hidden_default_is_found_so_the_panel_can_show_one() {
-        // The wearer's complaint, as a test: no device in the list carries the `*`, because
+        // The buddy's complaint, as a test: no device in the list carries the `*`, because
         // the default is node 60 down in `Filters:`. Without finding it the panel shows a
         // dot that appears when a microphone is picked and vanishes on the next read.
         let sources = parse_devices(REAL, Direction::Input);
@@ -1189,7 +1189,7 @@ Video
     fn a_sections_devices_do_not_leak_into_the_next() {
         // The failure this guards: `Sources:` is followed by `Filters:`, and on this machine
         // the filter list contains an entry marked default. Running past the end of a section
-        // would offer the wearer a loopback node called
+        // would offer the buddy a loopback node called
         // "alsa_loopback_device.alsa_input.usb-Vendor_Air..." as though it were a microphone.
         for direction in Direction::ALL {
             for device in parse_devices(REAL, direction) {
@@ -1203,7 +1203,7 @@ Video
 
     #[test]
     fn the_deck_speakers_are_named_for_the_deck() {
-        // The wearer's requirement, quite literally: the glasses, the Deck and a headset have
+        // The buddy's requirement, quite literally: the glasses, the Deck and a headset have
         // to be recognisable at a glance.
         let sinks = parse_devices(REAL, Direction::Output);
         let names: Vec<&str> = sinks.iter().map(|d| d.name.as_str()).collect();

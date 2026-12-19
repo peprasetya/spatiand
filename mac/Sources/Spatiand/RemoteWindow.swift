@@ -334,7 +334,7 @@ final class RemoteWindow: NSObject, NSWindowDelegate, RemoteSurface {
     /// The glasses have the windows now: this one leaves the desktop without closing.
     func hideForRoom() {
         let was = onFocus
-        onFocus = nil    // leaving is not the wearer moving the keyboard
+        onFocus = nil    // leaving is not the buddy moving the keyboard
         window.orderOut(nil)
         onFocus = was
     }

@@ -209,9 +209,9 @@ pub enum Command {
     Glasses(bool),
     /// Show a window the host has offered.
     Show(u32),
-    /// The wearer is using a window's application menus. See [`menu`].
+    /// The buddy is using a window's application menus. See [`menu`].
     Menu(spatiand_stream::MenuAsk),
-    /// The wearer pressed the card this host's notification is on.
+    /// The buddy pressed the card this host's notification is on.
     NoticePress,
 }
 
@@ -248,7 +248,7 @@ pub(crate) fn offered_gone(host: &str, window: Option<u32>) {
 /// Whether what hosts offer has changed since this was last asked (or since the list was last
 /// made, [`with_offered`]). **The list of windows on show is made again when it has**: a host
 /// that went away while the list was open took its windows off it only at the next opening, so
-/// the wearer could choose one nobody was there to show; and one just unlocked, or just
+/// the buddy could choose one nobody was there to show; and one just unlocked, or just
 /// connected to, offered its windows to a list that went on showing none.
 pub fn offered_changed() -> bool {
     OFFERED_CHANGED.swap(false, std::sync::atomic::Ordering::Relaxed)
@@ -322,7 +322,7 @@ pub fn room_word(text: String) {
     word(text)
 }
 
-/// What the card says of the hosts, if anything: that one the wearer asked something of is
+/// What the card says of the hosts, if anything: that one the buddy asked something of is
 /// locked, for as long as it is waited for; else what one has just notified of, if it is recent
 /// enough to be worth a glance.
 pub fn host_notice() -> String {
@@ -351,7 +351,7 @@ struct HeldHost {
     name: String,
     /// How it is unlocked there, in its own words.
     unlock: String,
-    /// When the wearer last asked something of it that it cannot do until it is unlocked: one
+    /// When the buddy last asked something of it that it cannot do until it is unlocked: one
     /// of its applications, one of its windows, or to be connected to at all. From then the card
     /// says what is waited for; a host that is locked and not being asked anything says nothing.
     asked: Option<std::time::Instant>,
@@ -366,14 +366,14 @@ const WAIT_FOR: std::time::Duration = std::time::Duration::from_secs(120);
 const ASKED_WITHIN: std::time::Duration = std::time::Duration::from_secs(20);
 
 static HELD: std::sync::Mutex<Vec<HeldHost>> = std::sync::Mutex::new(Vec::new());
-/// The host the wearer last asked something of, and when.
+/// The host the buddy last asked something of, and when.
 static LAST_ASKED: std::sync::Mutex<Option<(String, std::time::Instant)>> = std::sync::Mutex::new(None);
 
 fn held() -> std::sync::MutexGuard<'static, Vec<HeldHost>> {
     HELD.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The wearer asked something of `host`: if it is locked, that is what is waited for from now.
+/// The buddy asked something of `host`: if it is locked, that is what is waited for from now.
 pub(crate) fn asked_of(host: &str) {
     let now = std::time::Instant::now();
     *LAST_ASKED.lock().unwrap_or_else(|e| e.into_inner()) = Some((host.to_string(), now));
@@ -451,7 +451,7 @@ fn waiting_words(now: std::time::Instant) -> Option<String> {
     }
 }
 
-/// Why a host that is only connected to when the wearer asks is not connected yet.
+/// Why a host that is only connected to when the buddy asks is not connected yet.
 pub(crate) const NOT_ASKED_FOR: &str = "connects when you use it";
 
 /// What a host's tab in the launcher says after its name, from its link and whether it is locked.
@@ -506,7 +506,7 @@ impl Remote {
                 .name(format!("remote-{host}"))
                 .spawn(move || {
                     // A panic here closes this host's windows and says why. It must never take
-                    // the session with it: the wearer is wearing the session.
+                    // the session with it: the buddy is wearing the session.
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         session::run(client, config, stop, view, inbox);
                     }));
@@ -736,7 +736,7 @@ impl Remotes {
         log::warn!("no host for {app_id}");
     }
 
-    /// Pair with the host at `address`, proving `code`: the digits it shows, as the wearer typed them.
+    /// Pair with the host at `address`, proving `code`: the digits it shows, as the buddy typed them.
     pub fn pair(&mut self, address: String, code: String) {
         log::info!("pairing with {address}");
         self.pairing = Some(PairingInProgress {
@@ -772,10 +772,10 @@ impl Remotes {
         log::info!("forgot {address}");
     }
 
-    /// Hand the gamepad to whichever host owns the window in front of the wearer.
+    /// Hand the gamepad to whichever host owns the window in front of the buddy.
     ///
     /// Called every frame with the focused application's id, or `None` for a local one.
-    /// Whatever the mapper made of the wearer's controller — thumbsticks, the head on the
+    /// Whatever the mapper made of the buddy's controller — thumbsticks, the head on the
     /// spare axes, a Bluetooth pad — is the same report a local game would be given, so a
     /// remote application is played exactly as a local one is, including its own layout.
     ///
@@ -808,11 +808,11 @@ impl Remotes {
     /// Tell every host where the head is. Called once a frame, while a head is being tracked.
     ///
     /// Every host, not only the focused one: an application that takes the view has to keep
-    /// following the head while the wearer is typing into something else, or the world would
+    /// following the head while the buddy is typing into something else, or the world would
     /// freeze the moment a window in front of it got focus. It is a hundred-odd bytes a frame,
     /// unreliable, and a host with nothing that asked for poses simply writes it into a ring
     /// nobody is reading.
-    /// The wearer chose something in the list of windows: if it is a window a host is offering,
+    /// The buddy chose something in the list of windows: if it is a window a host is offering,
     /// ask that host to show it, and say so.
     pub fn show_offered(&mut self, id: usize) -> bool {
         if id < OFFERED_FROM {
@@ -1006,7 +1006,7 @@ impl Remotes {
                 return;
             }
             // Both ends proved the code, with this connection's certificates bound in: this is
-            // the host whose screen the wearer read it from. Only now is it written down.
+            // the host whose screen the buddy read it from. Only now is it written down.
             Some(Ok(paired)) => paired,
         };
         let address = p.pairing.address.clone();
@@ -1090,7 +1090,7 @@ impl Remotes {
                 note: tab_note(&view.link, view.held.as_deref()),
                 apps: if view.apps.is_empty() && view.link == Link::Connecting {
                     // Being connected to: its applications take this bubble's place, where the
-                    // wearer is looking, when it has said what they are.
+                    // buddy is looking, when it has said what they are.
                     vec![RemoteEntry { id: String::new(), name: "Connecting\u{2026}".into(), icon: None }]
                 } else if view.apps.is_empty() && !matches!(view.link, Link::Online) {
                     // Its applications are not known until it is connected to, and connecting

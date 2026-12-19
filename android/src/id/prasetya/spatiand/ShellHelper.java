@@ -54,7 +54,7 @@ public final class ShellHelper extends Binder {
     /**
      * Told to the app on attaching; the app starts a new helper when its own is newer. 5: it
      * hands itself only to the APK it was started from, and types text (2026-12-09). 6: it
-     * selects Spatiand's own input method for text no key types, and gives the wearer's own back
+     * selects Spatiand's own input method for text no key types, and gives the buddy's own back
      * (2026-12-09). 7: told by Android when the app's process starts and when the tasks change,
      * instead of looking every second or two (2026-12-11).
      */
@@ -100,7 +100,7 @@ public final class ShellHelper extends Binder {
     /** Spatiand's own input method ({@code RoomInput}), as Android names an input method. */
     static final String IME = PACKAGE + "/.RoomInput";
     /**
-     * The input method the wearer had before Spatiand's was selected, kept until it is given back:
+     * The input method the buddy had before Spatiand's was selected, kept until it is given back:
      * a file of the shell's own, so that a helper started after one that died -- killed, or gone
      * with adbd -- finds it and gives it back at its start.
      */
@@ -171,7 +171,7 @@ public final class ShellHelper extends Binder {
         } catch (Exception e) {
             log("no system context yet: " + e);
         }
-        // A helper before this one died with Spatiand's input method selected: the wearer's own
+        // A helper before this one died with Spatiand's input method selected: the buddy's own
         // back, before anything else.
         helper.imeOff("left selected by a helper before this one");
         helper.watchApp();
@@ -585,7 +585,7 @@ public final class ShellHelper extends Binder {
                 }
                 case GRANT_SECURE_SETTINGS: {
                     // What lets the app turn Wireless debugging on after a restart; asked only
-                    // when the wearer said so (AdbStarter).
+                    // when the buddy said so (AdbStarter).
                     Process grant = new ProcessBuilder("pm", "grant", PACKAGE,
                             "android.permission.WRITE_SECURE_SETTINGS").redirectErrorStream(true).start();
                     String said = new String(grant.getInputStream().readAllBytes()).trim();
@@ -1348,7 +1348,7 @@ public final class ShellHelper extends Binder {
      * Select Spatiand's input method ({@code RoomInput}) for text the room types into the app on
      * one of its displays that no key of Android's makes (an emoji, CJK). Android gives an input
      * method only the focused window of the focused display, so that display is made the
-     * focused one first; and the wearer's own input method, its subtype and whether Spatiand's
+     * focused one first; and the buddy's own input method, its subtype and whether Spatiand's
      * was enabled are kept in {@link #IME_BEFORE}, for {@link #imeOff} to put back. As the
      * Settings app selects one: in the secure settings Android's input method service watches,
      * which the shell may write.
@@ -1378,7 +1378,7 @@ public final class ShellHelper extends Binder {
             before.setProperty("enabled", was ? "yes" : "no");
             File part = new File(IME_BEFORE.getPath() + ".part");
             try (java.io.FileOutputStream out = new java.io.FileOutputStream(part)) {
-                before.store(out, "the wearer's input method, given back when Spatiand's is not needed");
+                before.store(out, "the buddy's input method, given back when Spatiand's is not needed");
             }
             // The shell's alone, as everything it keeps in /data/local/tmp should be.
             part.setReadable(false, false);
@@ -1395,7 +1395,7 @@ public final class ShellHelper extends Binder {
     }
 
     /**
-     * Give the wearer's own input method back, if Spatiand's was selected for the room: its
+     * Give the buddy's own input method back, if Spatiand's was selected for the room: its
      * subtype first (Android takes the subtype from it as the method changes), then the method,
      * and Spatiand's taken off the enabled ones unless it was on them before. Left as it is if
      * something else was selected since. The record is kept when this fails, to be tried again
@@ -1419,10 +1419,10 @@ public final class ShellHelper extends Binder {
                 if (enabled != null && !enabled.equals(without)) putSecure(ENABLED_IMES, without);
             }
             IME_BEFORE.delete();
-            log("the wearer's own input method is back: " + why);
+            log("the buddy's own input method is back: " + why);
         } catch (Exception e) {
             Throwable cause = e instanceof java.lang.reflect.InvocationTargetException ? e.getCause() : e;
-            log("could not give the wearer's input method back (" + why + "): " + cause);
+            log("could not give the buddy's input method back (" + why + "): " + cause);
         }
     }
 

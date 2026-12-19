@@ -89,15 +89,15 @@ Nothing tracks a hand. Two things stand in for a pair of Touch controllers:
   host -- gives the sticks, triggers, bumpers and face buttons, by Touch's layout. An application is told
   it has the best of Touch, Index, Windows motion, Vive or the simple controller that it bound. Haptics
   are accepted and ignored.
-* **The wearer's pointer** gives the hands' *aim*. A game that wants a laser from a hand draws it itself,
+* **The buddy's pointer** gives the hands' *aim*. A game that wants a laser from a hand draws it itself,
   from the pose of the hand it is given -- and the compositor's own reticle would be a second pointer, at
   the wrong depth. So the runtime declares its picture `set_cursor_drawn` (nothing is drawn over it by
   Spatiand), takes the pointer's motion as ordinary `wl_pointer` events on its window, and turns both
   hands to point **at the place the pointer is on**: the ray from the left eye through that pixel of the
   picture, ended on the nearest quad layer it crosses (the game's menu) or four metres out. The laser
-  the game draws from each hand then ends exactly where the wearer's pointer is. The pointer's left button
+  the game draws from each hand then ends exactly where the buddy's pointer is. The pointer's left button
   pulls the right hand's trigger and its right button the left's, so a menu is used with the pointer the
-  wearer already has -- the same arrangement as SpatiWorld's, with the game doing the drawing.
+  buddy already has -- the same arrangement as SpatiWorld's, with the game doing the drawing.
   This works the same over a network: the headset sends its pointer to the host as it does for any
   window, and the host's seat hands it to the runtime.
 
@@ -168,7 +168,7 @@ logs, at debug level, where each quad layer is relative to the head (and the hea
 is how to tell a panel that is out of the field from one that is merely somewhere else.
 
 A panel that is larger than the glasses' field is therefore **fitted**: shown smaller, in front of the head
-and wholly in view, at the distance the game put it, and the wearer's pointer is mapped back to the same
+and wholly in view, at the distance the game put it, and the buddy's pointer is mapped back to the same
 place on the game's own panel (so the game's hand points at the button the pointer is on). A panel that
 already fits stays where the game put it. The runtime logs, per panel, how much of its size is shown. The
 game's own laser still ends where the game thinks the panel is; the hover and the click land on the right

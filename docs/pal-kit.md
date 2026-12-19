@@ -274,7 +274,7 @@ The kit is one way to a figure, not the only one. **Any rigged human `.glb` or `
 figure**: put it in the pal's folder, name it in `pal.json` (`"figure": "avatar.glb"`), and install the
 pal as above. When someone puts a human avatar there, it should just work:
 
-- It is shown beside SpatiPal's window or in a corner, facing the wearer (`size` in `pal.json` scales it).
+- It is shown beside SpatiPal's window or in a corner, facing the buddy (`size` in `pal.json` scales it).
 - **With no animations of its own** (an avatar as it was made has no idle), the room stands it at ease --
   arms down by its sides, a little forward -- instead of in the pose it was bound in, with arms held
   out. A pose asked for, a move, or an animation of its own takes over as usual.

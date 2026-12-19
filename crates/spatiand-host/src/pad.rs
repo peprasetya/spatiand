@@ -1,6 +1,6 @@
 //! The gamepad an application here is played with.
 //!
-//! The wearer's controller is on the other side of a network, and nothing on this machine can
+//! The buddy's controller is on the other side of a network, and nothing on this machine can
 //! see it. So the host creates a gamepad of its own — a uinput device with Steam's virtual
 //! gamepad identity, the same one the session creates for local games — and writes into it
 //! whatever the session says the pad is doing. An application enumerating devices finds an
@@ -86,14 +86,14 @@ impl Pads {
         }
     }
 
-    /// What the session says the wearer is holding.
+    /// What the session says the buddy is holding.
     pub fn apply(&mut self, state: &Pad) {
         let report = report_of(state);
         if self.last == Some(report) {
             return;
         }
         self.last = Some(report);
-        // The first time the wearer actually does something with it, say so. This is the line
+        // The first time the buddy actually does something with it, say so. This is the line
         // that settles "the application does not see my controller": if it is here and the
         // application does nothing, everything up to the device worked and the question is
         // what the application does with a joystick it has been given — for Firestorm, that
@@ -121,7 +121,7 @@ impl Pads {
         }
     }
 
-    /// Let go of everything. The session sends this when the wearer stops playing, and it is
+    /// Let go of everything. The session sends this when the buddy stops playing, and it is
     /// also what a lost link means: a stick left pushed over would keep walking.
     pub fn rest(&mut self) {
         self.apply(&Pad::default());

@@ -42,7 +42,7 @@ pub const WAKE_GRACE: Duration = Duration::from_millis(600);
 
 #[derive(Debug)]
 pub struct ScreenSleep {
-    /// What the wearer has asked for. The panel is brought into line with this by the caller,
+    /// What the buddy has asked for. The panel is brought into line with this by the caller,
     /// which may have to wait for a frame still in flight.
     want_off: bool,
     went_off: Option<Instant>,
@@ -104,7 +104,7 @@ impl ScreenSleep {
     /// Once a frame. True exactly once per hold that has reached [`HOLD_TO_QUIT`].
     ///
     /// On the clock rather than on the release: the button is held down when this fires, and
-    /// the session should end while it is, not when the wearer lets go.
+    /// the session should end while it is, not when the buddy lets go.
     pub fn held_to_quit(&mut self, now: Instant) -> bool {
         match self.power_down {
             Some(since) if !self.quit_sent && now.duration_since(since) >= HOLD_TO_QUIT => {

@@ -66,7 +66,7 @@ enum Settings {
         set { defaults.set(newValue, forKey: "pinnedLarge") }
     }
 
-    /// Whether the wearer said not to be reminded of macOS's "Allow notifications when mirroring or
+    /// Whether the buddy said not to be reminded of macOS's "Allow notifications when mirroring or
     /// sharing the display" switch (NotificationReminder): never asked again once said.
     static var mirroringReminderDeclined: Bool {
         get { defaults.bool(forKey: "mirroringReminderDeclined") }

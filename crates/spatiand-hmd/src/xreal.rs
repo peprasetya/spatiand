@@ -294,7 +294,7 @@ impl XrealGlasses {
         let data = packet.get(MCU_DATA_OFFSET..)?;
         match msgid {
             EVT_DISPLAY_TOGGLED => {
-                // The wearer long-pressed brightness-up. The payload is the new raw mode;
+                // The buddy long-pressed brightness-up. The payload is the new raw mode;
                 // anything we know to be a stereo mode counts as stereo.
                 let raw = *data.first()?;
                 Some(HmdEvent::DisplayModeChanged(
@@ -468,7 +468,7 @@ impl Hmd for XrealGlasses {
         let step = Self::unit_to_brightness(level).max(DIMMEST_STEP);
         self.mcu.brightness(step)?;
         // The step asked for, not one read back: that would be a second round trip, and the
-        // wearer is dragging. A refusal arrives later, through `poll`.
+        // buddy is dragging. A refusal arrives later, through `poll`.
         Ok(Self::brightness_to_unit(step))
     }
 
@@ -582,7 +582,7 @@ mod tests {
     fn brightness_reaches_both_ends_of_the_slider() {
         // The off-by-one that makes a slider feel broken: dividing by the level *count* rather
         // than the top level leaves the brightest step reading as 7/8, so dragging to the far
-        // right never fills the bar and the wearer keeps pushing at a control already at its
+        // right never fills the bar and the buddy keeps pushing at a control already at its
         // limit.
         assert_eq!(XrealGlasses::brightness_to_unit(0), 0.0);
         assert_eq!(XrealGlasses::brightness_to_unit(BRIGHTNESS_LEVELS - 1), 1.0);
@@ -592,14 +592,14 @@ mod tests {
 
     #[test]
     fn the_bottom_of_the_slider_is_dim_rather_than_off() {
-        // The failure this prevents, in full: the wearer drags the glasses' brightness to the
+        // The failure this prevents, in full: the buddy drags the glasses' brightness to the
         // bottom, the panel goes off, and the slider that would bring it back is drawn inside
         // the glasses. Nothing on the Deck says what happened -- Spatiand reads the brightness
         // back as 0% and carries on -- so it presents as the glasses having died.
         //
         // The shell's own floor does not catch it. That one is five percent, and five percent
         // of seven steps rounds to zero, so the floor selects exactly the step it exists to
-        // avoid. Every way the wearer can reach the bottom is checked here, because the number
+        // avoid. Every way the buddy can reach the bottom is checked here, because the number
         // that broke it looked like a floor and was one, for a different device.
         for level in [0.0, 0.01, 0.05, 0.07, -1.0, f32::MIN] {
             let step = XrealGlasses::unit_to_brightness(level).max(DIMMEST_STEP);

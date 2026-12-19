@@ -46,7 +46,7 @@ pub fn launch(
     }
     // **The head, for an application that takes the view.** A read-only descriptor onto the
     // pose ring, left open across exec and named in the environment. Only for `kind = "vr"`:
-    // a window among others has no use for the wearer's head, and there is no reason to tell
+    // a window among others has no use for the buddy's head, and there is no reason to tell
     // every program on the machine where somebody is looking.
     //
     // Its own number rather than a fixed one: moving it onto, say, 3 would mean `dup2` in the
@@ -153,7 +153,7 @@ pub fn environment(
     }
     // **A VR application keeps the pad when it loses the keyboard.** SDL 2 throws joystick
     // input away while its window has no keyboard focus, and Firestorm draws its window with
-    // SDL -- the same SDL its joystick library reads the pad through. So the wearer clicking a
+    // SDL -- the same SDL its joystick library reads the pad through. So the buddy clicking a
     // window in the session took this machine's X focus off the viewer, and the stick went dead
     // until something gave it back. An application that is the room has no window to click
     // back to. The session already decides who gets the pad, and sends nothing to an
@@ -287,7 +287,7 @@ mod tests {
     }
 
     #[test]
-    fn a_window_is_not_told_where_the_wearer_is_looking() {
+    fn a_window_is_not_told_where_the_buddy_is_looking() {
         assert!(exits_cleanly(
             spatiand_stream::AppKind::Window,
             r#"[ -z "$SPATIAND_POSE_FD" ]"#.into(),

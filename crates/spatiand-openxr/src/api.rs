@@ -188,7 +188,7 @@ pub unsafe extern "system" fn get_instance_properties(
 
 pub unsafe extern "system" fn poll_event(instance: XrInstance, buffer: *mut openxr_sys::EventDataBuffer) -> R {
     let instance = handle!(INSTANCES, instance);
-    // A window the wearer closed ends the session the way a runtime's own exit would.
+    // A window the buddy closed ends the session the way a runtime's own exit would.
     for session in SESSIONS.all() {
         if session.instance.handle != instance.handle {
             continue;

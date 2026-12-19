@@ -767,7 +767,7 @@ mod tests {
     }
 
     #[test]
-    fn a_computer_asked_for_fills_its_tab_where_the_wearer_is_looking() {
+    fn a_computer_asked_for_fills_its_tab_where_the_buddy_is_looking() {
         // Not connected to until asked: one bubble, which asks.
         let mut asking = tab("littleotter", &[]);
         asking.online = false;

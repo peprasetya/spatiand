@@ -1,6 +1,6 @@
 //! A Vibrefy server, through the client the Vibrefy port already had (`vibrefy-api`).
 //!
-//! Vibrefy says nothing about a film but its name and where the wearer left it, so a film's
+//! Vibrefy says nothing about a film but its name and where the buddy left it, so a film's
 //! layout is read from its name, as the port read it. Signing in is by pairing: this device
 //! shows eight digits, and a device already signed in approves them.
 //!
@@ -227,10 +227,10 @@ fn host_of(url: &str, schemes: &[&str]) -> Option<String> {
 }
 
 /// Whether the sign-in link a Vibrefy server gave (`request_pairing_link`) may be opened in
-/// SpatiMesh: an https address on the host of the server the wearer is pairing with
+/// SpatiMesh: an https address on the host of the server the buddy is pairing with
 /// (`server`, the client's address). It comes from the server and was opened unlooked at: any
-/// address it said -- another site, a page of the wearer's own machine, a `file:` -- was opened
-/// in a browser holding the wearer's sign-ins. Anything else is refused, said in the log, and the
+/// address it said -- another site, a page of the buddy's own machine, a `file:` -- was opened
+/// in a browser holding the buddy's sign-ins. Anything else is refused, said in the log, and the
 /// code shown beside it stays the way to pair.
 pub fn sign_in_link_allowed(link: &str, server: &str) -> Result<(), String> {
     let expected = host_of(server, &["http", "https"]).ok_or_else(|| format!("the server's address {server} names no host"))?;

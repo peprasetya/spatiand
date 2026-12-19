@@ -677,7 +677,7 @@ fn apply(changes: &[Change]) -> Option<f32> {
         crate::system::toggle_mute();
     }
     // For the room to show (`crate::volume_shown`): every change made here, a slider's
-    // included -- the sidecar is in the wearer's hands, and the glasses are where they look.
+    // included -- the sidecar is in the buddy's hands, and the glasses are where they look.
     // A flipped mute is read back, since which way it now is was the sound server's to say;
     // a level is told as it was set, with the mute as last known, at no further call.
     if toggle && !unmute {
@@ -952,7 +952,7 @@ mod tests {
 
     #[test]
     fn a_reading_that_something_was_asked_for_during_is_dropped() {
-        // The wearer taps another output while the poll is reading the volume of the old one.
+        // The buddy taps another output while the poll is reading the volume of the old one.
         let (mixer, from) = idle_mixer();
         mixer.choose_device(7);
         let slot = Mutex::new(None);

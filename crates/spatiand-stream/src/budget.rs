@@ -10,7 +10,7 @@
 //! of 25 Mbit/s long after the settings had closed -- 3840x1080 of both eyes at 60 frames a
 //! second in 12.5 Mbit/s, and its text could not be read.
 //!
-//! A window's share follows its size in pixels, and the one the wearer is using -- the session's
+//! A window's share follows its size in pixels, and the one the buddy is using -- the session's
 //! keyboard focus -- counts [`FOCUS_WEIGHT`] times over: a VR world being played takes most of
 //! the ceiling, and the chat window beside it keeps enough to be read.
 

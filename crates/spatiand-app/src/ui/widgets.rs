@@ -1,7 +1,7 @@
 //! The first widgets: a list, a grid of posters, tabs, a text field and a button.
 //!
 //! Each is a little state and two calls. `draw` is given a rectangle every frame and
-//! remembers where it put things; `input` is given what the wearer did and answers with what
+//! remembers where it put things; `input` is given what the buddy did and answers with what
 //! came of it -- a row chosen, a tab changed -- using those remembered places for the pointer.
 //! All of them work from the keys alone, because a controller's pad arrives as arrow keys and
 //! a Beam Pro has no pointer that hovers.
@@ -335,7 +335,7 @@ pub struct Tile {
     pub detail: Option<String>,
     /// Its picture, once there is one.
     pub picture: Option<Texture>,
-    /// How far through it the wearer is, 0 to 1, drawn as a bar along the picture's foot.
+    /// How far through it the buddy is, 0 to 1, drawn as a bar along the picture's foot.
     pub progress: Option<f32>,
     /// What stands where its picture would be, for a tile that will never have one: a
     /// mark, in place of the first letter of its name.
@@ -1450,7 +1450,7 @@ pub fn boundary_at(x: f32, count: usize, mut width: impl FnMut(usize) -> f32) ->
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Typed {
     Changed,
-    /// Enter: the wearer has finished.
+    /// Enter: the buddy has finished.
     Entered,
 }
 
@@ -1473,7 +1473,7 @@ impl Field {
     }
 
     /// The text from character `from` to the end chosen, the caret at the end: what a browser's
-    /// address bar does with the rest of an address it finished for the wearer, so that what
+    /// address bar does with the rest of an address it finished for the buddy, so that what
     /// they type next replaces it.
     pub fn select_from(&mut self, from: usize) {
         self.caret = self.text.chars().count();

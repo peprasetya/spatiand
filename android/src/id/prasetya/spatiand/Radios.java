@@ -24,7 +24,7 @@ import java.util.Set;
  * bluetooth.rs), and Android's settings pages as windows in the room.
  *
  * <p>What an ordinary app may do is done here: whether Bluetooth is on, the paired devices and
- * which are connected (once the wearer allows BLUETOOTH_CONNECT, asked on the phone's screen as
+ * which are connected (once the buddy allows BLUETOOTH_CONNECT, asked on the phone's screen as
  * BluetoothBridge asks it). What Android keeps for the system -- connecting a device, letting go
  * of it, forgetting it, switching Bluetooth -- the shell helper does (ShellHelper.bluetooth).
  */
@@ -46,7 +46,7 @@ final class Radios {
         return c.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED;
     }
 
-    /** Ask the wearer for Bluetooth on the phone's screen, at most once in half a minute. */
+    /** Ask the buddy for Bluetooth on the phone's screen, at most once in half a minute. */
     private static void ask() {
         long now = SystemClock.elapsedRealtime();
         if (askedAt != 0 && now - askedAt < 30_000) return;
@@ -192,7 +192,7 @@ final class Radios {
         }
     }
 
-    /** What Shell.bluetoothDo answers with no helper, and without the wearer's leave. */
+    /** What Shell.bluetoothDo answers with no helper, and without the buddy's leave. */
     static final int HELPER_MISSING = -2, NOT_ALLOWED = -3;
 
     /** Connect, disconnect, forget ("connect", "disconnect", "forget") or switch ("on", "off"). */

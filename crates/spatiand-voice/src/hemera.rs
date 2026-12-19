@@ -19,10 +19,10 @@ use serde_json::{json, Map, Value};
 
 /// The text in pictures: read (`POST /v1/ocr`), each line, word and character with where it is.
 pub mod ocr;
-/// A picture's text, translated between the wearer's two languages.
+/// A picture's text, translated between the buddy's two languages.
 pub mod translate;
 
-/// What every request says when hemera's address is not set, in words the wearer understands,
+/// What every request says when hemera's address is not set, in words the buddy understands,
 /// fit to go inside a sentence ("The text could not be read: ..."): no full stop.
 pub const NOT_SET: &str = "hemera's address is not set (Settings \u{2192} AI)";
 

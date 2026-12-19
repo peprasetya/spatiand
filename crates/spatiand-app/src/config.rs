@@ -8,7 +8,7 @@
 //! ```
 //!
 //! `XDG_CONFIG_HOME` moves both (on Android it is the app's own files). `SPATIAND_APPS_CONFIG`
-//! moves the whole of it, for a test that must not touch the wearer's own.
+//! moves the whole of it, for a test that must not touch the buddy's own.
 
 use std::path::{Path, PathBuf};
 

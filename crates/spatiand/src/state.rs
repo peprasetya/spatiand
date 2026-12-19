@@ -236,7 +236,7 @@ pub struct Spatiand {
     /// Places in windows for other applications' windows, and which of those has the keyboard
     /// (`spatiand_xr_embed_v1`; see [`crate::embed`]).
     pub embeds: crate::embed::Embeds,
-    /// Every client's `spatiand_xr_v1`, to be told when the wearer goes between one picture
+    /// Every client's `spatiand_xr_v1`, to be told when the buddy goes between one picture
     /// and two. See [`Spatiand::set_display_stereo`].
     pub xr_globals: Vec<spatiand_proto::server::spatiand_xr_v1::SpatiandXrV1>,
     /// Whether each eye is being drawn its own picture, as the backend last said.
@@ -249,12 +249,12 @@ pub struct Spatiand {
     /// Answered from the frame loop, because only the backend knows whether there is a head
     /// being tracked — the same reason dmabuf imports are answered there.
     pub pose_channels_to_open: bool,
-    /// Whether the wearer is busy, and the alpha that follows from it.
+    /// Whether the buddy is busy, and the alpha that follows from it.
     ///
     /// Advanced once a frame by the backend, which is the only place with a head pose and a
     /// frame time. Read by the scene when it builds a surface that asked for `set_idle_fade`.
     pub attention: crate::attention::Attention,
-    /// Yaw the wearer is currently facing, radians, refreshed once a frame by the backend.
+    /// Yaw the buddy is currently facing, radians, refreshed once a frame by the backend.
     ///
     /// Lives here because `new_toplevel` needs it and has no access to the tracker: a window
     /// has to be placed the moment it is mapped, which is deep inside a protocol callback.
@@ -637,7 +637,7 @@ impl Spatiand {
     /// Both protocols, for the same reason as [`Self::close_window`]. Asking only an xdg
     /// toplevel meant dragging an X11 window's corner grew its frame and left the application
     /// drawing at its old size inside it -- stretched, because the quad is sized by the
-    /// wearer and the pixels by the client. X11 is told its size directly, at the origin like
+    /// buddy and the pixels by the client. X11 is told its size directly, at the origin like
     /// every other X11 configure here, because there is no screen for a position to be on.
     pub fn request_size(
         &self,
@@ -782,7 +782,7 @@ impl Spatiand {
     }
 
     /// What the seat should be given for a window: the window inside one of its places when the
-    /// wearer last pressed there (`crate::embed`), else the window itself.
+    /// buddy last pressed there (`crate::embed`), else the window itself.
     pub(crate) fn keyboard_target_for(&self, window: &smithay::desktop::Window) -> Option<KeyboardFocus> {
         use smithay::wayland::seat::WaylandFocus;
         if let Some(inside) = window.wl_surface().and_then(|s| crate::embed::keyboard_inside(self, &s)) {
@@ -809,16 +809,16 @@ impl Spatiand {
     /// host that can still be heard.
     ///
     /// **A quiet host's room is not the room.** Its last picture stays on the surface, and
-    /// drawn round the wearer it is a world that stopped moving while the head did -- for the
+    /// drawn round the buddy it is a world that stopped moving while the head did -- for the
     /// fifteen seconds it took the link to be given up, every time the network dropped. Left
-    /// out, the wearer's own environment is back in a moment; heard again, it returns by
+    /// out, the buddy's own environment is back in a moment; heard again, it returns by
     /// itself, because this is asked every frame.
     pub fn is_room(&self, window: &smithay::desktop::Window, surface: &WlSurface) -> bool {
         if !crate::xr::state_of(surface).is_projection() {
             return false;
         }
         // Put away with the hide button: not drawn and not pointed at, as a window put away is
-        // not, while the application carries on. The wearer's own environment is back at once,
+        // not, while the application carries on. The buddy's own environment is back at once,
         // because this is asked every frame. (The owner, 2026-11-25: "the room app never able
         // to be hid".)
         if self.layout.is_hidden(window) {
@@ -1073,7 +1073,7 @@ impl Spatiand {
     }
 
     /// Bring a hidden window back where it was, in front of whatever is there now: a window
-    /// called is one the wearer wants to see.
+    /// called is one the buddy wants to see.
     pub fn show_window(&mut self, window: &smithay::desktop::Window) {
         self.layout.set_hidden(window, false);
         self.layout.bring_to_front(window);
@@ -1082,7 +1082,7 @@ impl Spatiand {
     /// Pin a window to the glass, or let it go back to where it was in the room.
     ///
     /// A room cannot be pinned: it has no picture to put in a corner, and it is the one window
-    /// the wearer cannot point at to undo it.
+    /// the buddy cannot point at to undo it.
     pub fn pin_window(&mut self, window: &smithay::desktop::Window, pinned: bool) {
         if pinned && Self::is_environment(window) {
             return;
@@ -1109,7 +1109,7 @@ impl Spatiand {
             .unwrap_or(false)
     }
 
-    /// How many windows the wearer would say are open.
+    /// How many windows the buddy would say are open.
     ///
     /// Not `space.elements().count()`, which counts the sky.
     pub fn window_count(&self) -> usize {
@@ -1311,7 +1311,7 @@ impl ShmHandler for Spatiand {
 ///
 /// A client drawing its own header is right on a desktop and wrong here. The frame in this
 /// world is a pane of glass with the title on it, drawn *around* the surface at a size and
-/// distance the wearer set, and a second bar drawn *inside* the surface duplicates the title
+/// distance the buddy set, and a second bar drawn *inside* the surface duplicates the title
 /// and puts a close button somewhere the 3D chrome does not know about. That is what KDE's
 /// applications do by default, because they see no decoration protocol and reasonably conclude
 /// they are on their own.
@@ -1341,7 +1341,7 @@ impl Spatiand {
     /// The pixel size a toplevel is already working at, or the size it was offered.
     ///
     /// Used to answer every "resize me" request, because in a room there is nothing bigger to
-    /// resize *to*: the wearer chose how large this window is, and an application asking to
+    /// resize *to*: the buddy chose how large this window is, and an application asking to
     /// be maximised is asking about a screen that does not exist.
     fn surface_size(toplevel: &ToplevelSurface) -> smithay::utils::Size<i32, Logical> {
         toplevel
@@ -1587,11 +1587,11 @@ impl XdgShellHandler for Spatiand {
     /// that every event goes to the menu until it is dismissed, and the only input here is a
     /// ray cast through a room — one that can quite reasonably be pointing at another window,
     /// at the keyboard, or at nothing. Enforcing an exclusive grab would mean a menu that ate
-    /// every click in the world until it closed, and the wearer's obvious escape (look
+    /// every click in the world until it closed, and the buddy's obvious escape (look
     /// somewhere else and click) is exactly the thing a grab forbids.
     ///
     /// Instead a click that lands outside the popup dismisses it, which is what a grab is for
-    /// from the wearer's side. See the pointer's `dismiss_popups`.
+    /// from the buddy's side. See the pointer's `dismiss_popups`.
     fn grab(&mut self, _surface: PopupSurface, _seat: WlSeat, _serial: Serial) {
         // Not taken, but worth saying: a toolkit that asks for one is a toolkit that believes
         // it has a valid input serial, which is half of what makes a menu open at all.
@@ -1801,7 +1801,7 @@ impl Spatiand {
     ///
     /// The focused X11 window, and failing that the first one there is. X11 gives a menu no
     /// reliable parent -- an override-redirect window is by definition one nobody is managing
-    /// -- so this is a guess, and it is the same guess the wearer is making: menus belong to
+    /// -- so this is a guess, and it is the same guess the buddy is making: menus belong to
     /// the application you are using.
     pub fn x11_menu_host(&self) -> Option<smithay::desktop::Window> {
         let x11: Vec<_> = self

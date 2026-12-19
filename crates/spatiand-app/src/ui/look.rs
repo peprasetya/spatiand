@@ -288,7 +288,7 @@ pub fn scrollbar(p: &mut Painter, gl: &Gl, track: Rect, shown: f32, total: f32, 
 }
 
 /// A tab whose program stopped: a pane in the middle of `area` saying so, `why`, and what the
-/// wearer can do now.
+/// buddy can do now.
 pub fn stopped(p: &mut Painter, gl: &Gl, area: Rect, why: &str, what_now: &str) {
     let pane = Rect::new(area.x + area.w * 0.5 - 360.0, area.y + area.h * 0.5 - 110.0, 720.0, 220.0);
     glass(p, gl, pane, 24.0, 1.0);

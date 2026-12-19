@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build SpatiandMicrophone.driver: the wearer's microphone as a sound input device of this Mac's
+# Build SpatiandMicrophone.driver: the buddy's microphone as a sound input device of this Mac's
 # (SpatiandMicrophone.c says what it is). The Command Line Tools are enough. The result is
 # ./out/SpatiandMicrophone.driver, which mac/make-app.sh carries in the app's Resources; it
 # does nothing until it is in /Library/Audio/Plug-Ins/HAL, which is the owner's to say

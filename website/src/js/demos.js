@@ -84,7 +84,7 @@ function sound(el) {
     if (ctx) { await ctx.resume(); gain.gain.linearRampToValueAtTime(on ? 1 : 0, ctx.currentTime + 0.3); } });
 }
 
-// ---- pacing: what a host sends, by where the wearer is looking
+// ---- pacing: what a host sends, by where the buddy is looking
 function pacing(el) {
   const wins = [{ a: 0, name: 'browser', act: 1 }, { a: 38, name: 'film', act: 1 }, { a: -38, name: 'terminal', act: 0 }, { a: 125, name: 'viewer', act: 1 }, { a: -150, name: 'notes', act: 0 }];
   wins.forEach(w => { w.acc = 0; w.pk = []; w.rate = 0; });

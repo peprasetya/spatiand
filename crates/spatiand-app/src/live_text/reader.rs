@@ -1,6 +1,6 @@
 //! Reading a picture's text, and translating it, on threads of their own: hemera asked with the
 //! AI settings as they are when it begins, and the asking called off -- hemera's work with it --
-//! when what asked is dropped (the wearer moved on, the film plays on).
+//! when what asked is dropped (the buddy moved on, the film plays on).
 
 use std::sync::mpsc::{channel, Receiver};
 use std::time::Instant;
@@ -108,7 +108,7 @@ pub struct Reading {
 
 impl Reading {
     /// Read the picture `make` makes -- on the reading's own thread, since making a PNG of a 4K
-    /// frame is not for the thread that draws -- with the wearer's languages and reading model.
+    /// frame is not for the thread that draws -- with the buddy's languages and reading model.
     pub fn start(make: impl FnOnce() -> Result<Picture, String> + Send + 'static) -> Reading {
         let cancel = Cancel::new();
         let (tell, told) = channel();

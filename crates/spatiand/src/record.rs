@@ -1,4 +1,4 @@
-//! Recording a video of the session: what the glasses show, and what the wearer hears.
+//! Recording a video of the session: what the glasses show, and what the buddy hears.
 //!
 //! The screenshot's moving sibling, and for the same reason: the world is only visible inside
 //! the glasses, and a phone held up to them shows neither the stereo nor where the sound is.
@@ -11,7 +11,7 @@
 //!   that plays straight to the output (a VR application's own mix, system sounds), as the
 //!   output device itself was given it. For YouTube, and first, so a player plays it.
 //! * **"Surround"** -- 7.1.4, before the HRTF: every window's channels on the speakers they
-//!   point at from the wearer's head (see `spatiand_audio::stage::bed_gains`), for a room with
+//!   point at from the buddy's head (see `spatiand_audio::stage::bed_gains`), for a room with
 //!   speakers in it. A VR application's own stereo goes to the front pair as it is.
 //! * **"Microphone"** -- the default input, as captured, apart so it can be replaced.
 //!

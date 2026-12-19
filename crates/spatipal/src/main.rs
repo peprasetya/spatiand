@@ -1,10 +1,10 @@
 //! SpatiPal: Spatiand's assistant (`docs/ai-integrations.md`).
 //!
 //! A voice, ears and hands in the room. It hears its name ("Hei Pixel, ..."), answers aloud from
-//! where its figure stands, and does what it is asked with the room's windows as the wearer
+//! where its figure stands, and does what it is asked with the room's windows as the buddy
 //! would -- reads them, looks at them, clicks, scrolls, types -- through the room's assistant
 //! protocol, which the room opens to this process alone. The everyday model is a small one; what
-//! needs thought it hands to a larger one, which thinks out loud if the wearer likes.
+//! needs thought it hands to a larger one, which thinks out loud if the buddy likes.
 //!
 //! ```text
 //! spatipal                    its window: the chats, and its settings
@@ -86,7 +86,7 @@ struct Pal {
     answering: Option<Answering>,
     look: bool,
     trouble: Option<(String, Instant)>,
-    /// What waits for the wearer's yes, in the brain's words, and since when: shown in the
+    /// What waits for the buddy's yes, in the brain's words, and since when: shown in the
     /// window with Yes and No for as long as the brain keeps it (three minutes), and gone with
     /// the next thing asked, which settles it there one way or another.
     held: Option<(Vec<String>, Instant)>,
@@ -111,7 +111,7 @@ struct Pal {
     listen_again: Option<Instant>,
     /// The room would not give its microphone: not listening, whatever the setting says, until
     /// it is asked for again (the microphone's button, the setting changed, opened again after
-    /// being dismissed). Kept apart from the setting, which is the wearer's and is what is saved.
+    /// being dismissed). Kept apart from the setting, which is the buddy's and is what is saved.
     deaf: bool,
     name: Arc<Mutex<String>>,
     /// Wakes the window's thread from any other: the SDK's ([`App::waker`]), which `wait` sleeps on.
@@ -141,7 +141,7 @@ struct Pal {
     /// When it was last asked something, or last said or did something: a pose or a face held
     /// longer than `pack::HELD_FOR` since is let go. `None`: longer ago than can be told.
     stirred: Option<Instant>,
-    /// When the wearer last spoke over it, and what it had been saying: what is heard next is
+    /// When the buddy last spoke over it, and what it had been saying: what is heard next is
     /// checked against that.
     interrupted: Option<(Instant, String)>,
 }
@@ -267,7 +267,7 @@ impl Pal {
         if self.away {
             return;
         }
-        // What the wearer chose stays what they chose: a room that will not give its microphone
+        // What the buddy chose stays what they chose: a room that will not give its microphone
         // is this session's trouble (`deaf`), not a setting to be saved as "not listening".
         match (self.settings.listening && !self.deaf && self.ai.has_hemera(), self.ears.is_some()) {
             (true, false) => {
@@ -312,7 +312,7 @@ impl Pal {
         self.dirty = true;
     }
 
-    /// The chat a new turn goes in. Typed, the one open (the wearer chose it). Spoken (`Some`,
+    /// The chat a new turn goes in. Typed, the one open (the buddy chose it). Spoken (`Some`,
     /// with whether it follows on in the conversation): a follow-up goes on in the chat open; a
     /// conversation begun anew goes on in it only if that was "Go on in the last chat"'s hours
     /// ago or less -- never, with Never -- and else in a new chat. With none open, the latest by
@@ -408,7 +408,7 @@ impl Pal {
         to_top(&mut self.chats, chat);
     }
 
-    /// Ask the brain. `spoken`: when the wearer stopped speaking, and whether it followed on in
+    /// Ask the brain. `spoken`: when the buddy stopped speaking, and whether it followed on in
     /// the conversation; `None` when typed.
     /// Have hemera ready again once the settings have been left alone a moment.
     fn warm_soon(&mut self) {
@@ -528,18 +528,18 @@ impl Pal {
                 self.brain.let_go();
                 self.held = None;
                 self.finished_at = None;
-                log::info!("interrupted: listening to the wearer");
+                log::info!("interrupted: listening to the buddy");
             }
             // Heard over its voice: what was its own voice is not asked.
             Heard::Asked { text, ended, .. } if self.interrupted.as_ref().is_some_and(|(at, _)| at.elapsed() < Duration::from_secs(15)) => {
                 let (_, said) = self.interrupted.take().unwrap();
                 match ears::not_its_own(&text, &said) {
                     Some(rest) if rest != text => {
-                        log::debug!("heard over it {} characters: its own words left out, {} are the wearer's", text.chars().count(), rest.chars().count());
+                        log::debug!("heard over it {} characters: its own words left out, {} are the buddy's", text.chars().count(), rest.chars().count());
                         self.heard(Heard::Asked { text: rest, ended, follow_up: true });
                     }
                     Some(_) => self.heard(Heard::Asked { text, ended, follow_up: true }),
-                    None => log::debug!("heard over it {} characters: its own voice, not the wearer's -- nothing asked", text.chars().count()),
+                    None => log::debug!("heard over it {} characters: its own voice, not the buddy's -- nothing asked", text.chars().count()),
                 }
             }
             // "Stop", "quiet", "diam": only that -- nothing is asked of the model.
@@ -565,7 +565,7 @@ impl Pal {
                     self.current = Some(c.id.clone());
                 }
             }
-            // By its id: the chat the wearer chose, wherever it is in the list now. Only it is
+            // By its id: the chat the buddy chose, wherever it is in the list now. Only it is
             // closed if it was the one open.
             Want::ForgetChat(id) => {
                 // The chat being answered in: its answer is stopped -- the brain before the
@@ -600,7 +600,7 @@ impl Pal {
                     self.say_trouble(spatiand_voice::hemera::NOT_SET);
                 }
             }
-            // The wearer's own settings are what is kept, never a pal's over them.
+            // The buddy's own settings are what is kept, never a pal's over them.
             Want::Spoken => self.keep_saved(Settings { spoken: !self.settings.spoken, ..self.saved.clone() }, false),
             Want::Look => self.look = !self.look,
             Want::Stop => {
@@ -649,7 +649,7 @@ impl Pal {
         self.keep_saved(self.pack.under(&settings, &self.saved), written);
     }
 
-    /// SpatiPal's own settings as the wearer has just made them, `after`: what they changed is
+    /// SpatiPal's own settings as the buddy has just made them, `after`: what they changed is
     /// put into the file as it is now ([`Settings::keep`]), and the settings are then what the
     /// file has -- their change, and whatever another machine changed meanwhile. A file that
     /// cannot be read is not written over: said, and the change holds for this session only.
@@ -716,7 +716,7 @@ impl Pal {
         let models_changed = wanted(&settings) != wanted(&self.settings);
         self.settings = settings;
         if listening_changed {
-            // Changed by the wearer: a microphone the room refused is asked for again.
+            // Changed by the buddy: a microphone the room refused is asked for again.
             self.deaf = false;
             self.tend_ears();
         }
@@ -732,7 +732,7 @@ impl Pal {
         }
         self.tell_figure();
         // Another voice, or another pal's models and system message: have them ready, once the
-        // wearer has stopped stepping through them.
+        // buddy has stopped stepping through them.
         if models_changed || pal_changed {
             self.warm_soon();
         }
@@ -875,7 +875,7 @@ impl Pal {
                     Some(why) => json!({"error": why}),
                     None => json!({
                         // Not "already ... done": a small model took that as done before, and
-                        // told the wearer it had "already danced earlier" (2026-11-20).
+                        // told the buddy it had "already danced earlier" (2026-11-20).
                         "did": format!(
                             "You are {} {known} now. Answer in character as you do it. (It is one of your {what}: appearance does it by its name; make_move only makes new ones, by new names.)",
                             if key == "pose" { "holding" } else { "doing" }
@@ -886,11 +886,11 @@ impl Pal {
             }
             // Several at once, each done as it comes: one at a time, "Forget that, do a cartwheel
             // instead" was answered "still making the pose -- ask again once it is done", and
-            // the wearer was told to wait for what they had let go of (2026-11-20).
+            // the buddy was told to wait for what they had let go of (2026-11-20).
             Ok(moves::Asked::Make { ref name, .. }) if self.making.iter().any(|m| &m.name == name) => json!({"error": format!("{name} is being made already: a moment")}),
             Ok(moves::Asked::Make { ask, name, kind }) => {
                 log::info!("making the {} {name}: {}", kind.word(), store::quoted(&ask.prompt));
-                // Kept in the pal's own folder: Pixel's is made now, the wearer's alone, if it
+                // Kept in the pal's own folder: Pixel's is made now, the buddy's alone, if it
                 // was not there yet.
                 if let Err(e) = p.own_dir() {
                     return json!({"error": format!("its folder could not be made: {e}")});
@@ -912,7 +912,7 @@ impl Pal {
                 self.making.push(making);
                 let mut did = moves::begun(&name, kind);
                 if !others.is_empty() {
-                    did.push_str(&format!(" ({} still being made too, and done when made: if the wearer no longer wants it, make_move with kind forget and its name.)", others.join(", ")));
+                    did.push_str(&format!(" ({} still being made too, and done when made: if the buddy no longer wants it, make_move with kind forget and its name.)", others.join(", ")));
                 }
                 json!({"did": did})
             }
@@ -1006,7 +1006,7 @@ impl Pal {
     }
 
     /// A pose or a face held is let go once nothing has been asked of it, said or done by it for
-    /// `pack::HELD_FOR`: it stands as its figure does by itself again, looking at the wearer.
+    /// `pack::HELD_FOR`: it stands as its figure does by itself again, looking at the buddy.
     fn tend_pose(&mut self) {
         if self.answering.is_some() || self.voice.speaking() || !self.making.is_empty() {
             self.stirred = Some(Instant::now());
@@ -1035,7 +1035,7 @@ impl Pal {
     /// What the figure is doing, told to the room when it changes: by name (`state`), and as one
     /// of the moods every room knows (`mood`), for a room that does not know the name yet.
     ///
-    /// Its voice heard is talking, whatever else; then what the wearer is saying, in a
+    /// Its voice heard is talking, whatever else; then what the buddy is saying, in a
     /// conversation (heard, being written); then the answer's work (a tool, the larger model
     /// thinking, the small one). Out of a conversation, a phrase being written is only checked
     /// for the name -- the figure barely stirs, as it may not be for it at all. After an answer
@@ -1482,7 +1482,7 @@ mod tests {
         // Never: a new chat for every conversation -- but a follow-up goes on in its own.
         assert_eq!(chat_to_go_on(&chats, Some(1), Some(false), 0, now), None);
         assert_eq!(chat_to_go_on(&chats, Some(1), Some(true), 0, now), Some(1));
-        // Typed: the chat the wearer has open, however old.
+        // Typed: the chat the buddy has open, however old.
         assert_eq!(chat_to_go_on(&chats, Some(0), None, 4, now), Some(0));
         // None open: the latest by when it changed, not the first in the list.
         assert_eq!(chat_to_go_on(&chats, None, Some(false), 4, now), Some(1));

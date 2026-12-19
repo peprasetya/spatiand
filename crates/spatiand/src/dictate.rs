@@ -19,7 +19,7 @@ pub struct Dictation {
     /// A terminal's text, waiting for the card to be pressed.
     review: Option<String>,
     trouble: Option<(String, Instant)>,
-    /// The wearer's last phrases, which steer how the next is written. Kept for as long as the
+    /// The buddy's last phrases, which steer how the next is written. Kept for as long as the
     /// room runs, and nowhere else.
     recent: Vec<String>,
     /// Whether this dictation has typed anything: the next phrase then needs a space before it.
@@ -30,7 +30,7 @@ pub struct Dictation {
     /// itself is awaited (`xr::ask_description`).
     asking: Option<(Description, std::sync::mpsc::Receiver<String>, Instant)>,
     /// What dictation typed lately and into which window, to be compared with what the window
-    /// shows when it is next looked at: a word the wearer changed since is a word put right,
+    /// shows when it is next looked at: a word the buddy changed since is a word put right,
     /// and is learnt (`spatiand_voice::learn`). Kept for as long as the room runs, and nowhere
     /// else -- the glossary keeps the word and its mishearing, never the phrase.
     typed_there: Option<(usize, Vec<Typed>)>,
@@ -71,7 +71,7 @@ impl Dictation {
     pub fn press(&mut self, state: &crate::state::Spatiand) {
         let (focus, window, answer) = focus_of(state, true);
         if self.running.is_none() {
-            // The names in the titles of the room's windows are names the wearer may say: into
+            // The names in the titles of the room's windows are names the buddy may say: into
             // the glossary, off this thread (a file or two read and written).
             let windows: Vec<(String, String)> =
                 state.space.elements().filter_map(|w| Some((state.layout.id_of(w).and_then(|id| state.app_id_of_id(id)).unwrap_or_default(), state.title_of(w)?))).collect();
@@ -160,7 +160,7 @@ impl Dictation {
         }
     }
 
-    /// The window dictation is in shows `shown` now: what the wearer changed in what was
+    /// The window dictation is in shows `shown` now: what the buddy changed in what was
     /// typed there since is learnt. Only ever when a window has just described itself -- as
     /// dictation starts in it, or the focus comes back to it -- never on a timer; and off this
     /// thread, which draws the room.
@@ -210,7 +210,7 @@ impl Dictation {
             match answer.try_recv() {
                 Ok(json) => {
                     let told = told(basic, &json);
-                    // And shows what the wearer has put right in what was typed there before.
+                    // And shows what the buddy has put right in what was typed there before.
                     self.look_for_corrections(&told.text);
                     if let Some(running) = &self.running {
                         log::info!(
@@ -467,7 +467,7 @@ fn focus_of(state: &crate::state::Spatiand, ask: bool) -> (Description, Option<u
         None
     };
     let mut description = Description::titled(&app, &title);
-    // What else is in front of the wearer: a name on another window's title fits what they
+    // What else is in front of the buddy: a name on another window's title fits what they
     // are about to say (`spatiand_voice::glossary`). The room's own knowledge, sent nowhere.
     description.around = state.space.elements().filter(|w| state.layout.id_of(w) != Some(id)).filter_map(|w| state.title_of(w)).collect();
     if is_terminal(&app) {

@@ -237,7 +237,7 @@ pub enum Request {
         #[serde(default)]
         window: Option<u64>,
     },
-    /// The window the wearer was in before SpatiKey's own. Answers [`TargetAnswer`].
+    /// The window the buddy was in before SpatiKey's own. Answers [`TargetAnswer`].
     Target,
     /// Answers [`SetupAnswer`] (the new code).
     RecoveryNew {
@@ -247,7 +247,7 @@ pub enum Request {
     Recover {
         code: String,
     },
-    /// The wearer said the recovery code shown is saved: it is not shown again at the next
+    /// The buddy said the recovery code shown is saved: it is not shown again at the next
     /// opening ([`OpenAnswer::recovery_code`]). The code itself, as only one who saw it has it.
     /// Answers `{}`; a service before 2026-11-18 refuses it `bad_request`, which is no matter.
     RecoverySaved {
@@ -292,7 +292,7 @@ pub enum Request {
     PairReveal {
         nonce: String,
     },
-    /// The third: whether the device's wearer saw the same six digits on the Mac. With `ok`,
+    /// The third: whether the device's buddy saw the same six digits on the Mac. With `ok`,
     /// answered once the Mac's owner has answered as well: [`PairAnswer`] with `paired` true when
     /// both said yes and the device is written down, or the refusal. Without, nothing is written
     /// down, whatever the owner answers.
@@ -307,7 +307,7 @@ pub enum Request {
     PairWith {
         fp: String,
     },
-    /// On a device: the wearer saw the same six digits on the Mac (or did not). With `ok`,
+    /// On a device: the buddy saw the same six digits on the Mac (or did not). With `ok`,
     /// answered once the Mac's owner has answered too: `{}` when the Mac let this device in and
     /// is kept here, or the refusal. Without, the Mac is told, and `{}`.
     PairConfirm {
@@ -616,7 +616,7 @@ pub struct Found {
 }
 
 /// A pairing as it stands: the six digits both ends show, and whether the device is let in --
-/// false until the Mac's owner and the device's wearer have both said yes.
+/// false until the Mac's owner and the device's buddy have both said yes.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PairAnswer {
     pub code: String,

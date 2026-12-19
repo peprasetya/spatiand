@@ -23,7 +23,7 @@
 //! last; then the folder goes, unless something in it could not be sent.
 //!
 //! It has no window, and says nothing in the room: Spatiand's applications have no way to show
-//! the wearer a notice of their own (the room's notice card is for the platform's notifications),
+//! the buddy a notice of their own (the room's notice card is for the platform's notifications),
 //! so the log is all it can say.
 
 use std::io::Write;
@@ -201,7 +201,7 @@ pub fn wait_seeing(folder: &Path, name: &str, rules: &Rules, seen: &Seen, asker:
             match now.iter().find(|t| t.path.as_os_str() == name) {
                 // With the program that asked known, waited on as long as it runs (a page may
                 // write a while after its file was chosen), and never sent: an empty file over
-                // the remote's, which the wearer may have said Replace to, would lose it. With
+                // the remote's, which the buddy may have said Replace to, would lose it. With
                 // none known, as before: half a minute, then sent as it is.
                 Some(_) if placeholder => {
                     if asker.is_none() && still >= rules.placeholder {
@@ -273,7 +273,7 @@ pub fn send(remotes: &dyn Remotes, folder: &Path, name: &str, to: &Place, pauses
     }
 }
 
-/// Said on the room's card (`App::notify`), where the wearer hears it: the sender has no window.
+/// Said on the room's card (`App::notify`), where the buddy hears it: the sender has no window.
 /// Nothing, where there is no room to say it in.
 fn tell(summary: &str, body: &str) {
     match spatiand_app::App::connect("id.prasetya.spatiand.choose") {

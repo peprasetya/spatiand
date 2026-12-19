@@ -244,7 +244,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         // Dictation (the keyboard's mic key) and a host's applications listen through it. Asked
         // for here, where macOS's question can be seen and answered: asked for in the room, it
-        // would appear on a screen the wearer cannot see, with the mouse the room's.
+        // would appear on a screen the buddy cannot see, with the mouse the room's.
         if AVCaptureDevice.authorizationStatus(for: .audio) != .authorized {
             let ask = NSMenuItem(title: "Allow the microphone, for dictation\u{2026}", action: #selector(allowMicrophone), keyEquivalent: "")
             ask.target = self
@@ -1633,7 +1633,7 @@ if CommandLine.arguments.contains("--selftest-local") {
 }
 
 if CommandLine.arguments.contains("--selftest-host-mic") {
-    // The wearer's microphone as a device of this Mac's, with no session: a tone is played into
+    // The buddy's microphone as a device of this Mac's, with no session: a tone is played into
     // it as a session's voice is, and what an application would record from it is measured
     // (`HostMicrophone.selfTest`). The device has to be on this Mac first (Spatiand's settings).
     exit(HostMicrophone.selfTest() ? 0 : 1)

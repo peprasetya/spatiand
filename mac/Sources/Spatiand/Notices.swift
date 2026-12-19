@@ -30,7 +30,7 @@ final class Notices {
     private var banner: AXUIElement?
 
     /// Told of each notification as it comes, and of its going (empty): for a session this Mac
-    /// is the host of, whose wearer cannot see this screen.
+    /// is the host of, whose buddy cannot see this screen.
     var onShown: ((String) -> Void)?
 
     /// Who the banners are read for. **Each starts and stops its own reading**: the room's

@@ -1,6 +1,6 @@
 //! Which of the desktop's own settings panels this system has, and how to open them.
 //!
-//! A HUD row that opens nothing is worse than a missing row: the wearer concludes the whole
+//! A HUD row that opens nothing is worse than a missing row: the buddy concludes the whole
 //! HUD is broken rather than that one panel is absent. So availability is a fact to be
 //! checked — and checked *per panel*, because "a desktop is installed" and "this particular
 //! panel is installed" are different questions. Bluetooth is the case that forces the

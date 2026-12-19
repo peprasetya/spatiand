@@ -1012,7 +1012,7 @@ async fn listen_control(
     }
 }
 
-/// Play the wearer's microphone into the graph until the session stops sending it.
+/// Play the buddy's microphone into the graph until the session stops sending it.
 async fn listen(mut stream: quinn::RecvStream, first: &[u8]) {
     let microphone = crate::microphone::shared();
     use spatiand_stream::audio::{AudioHeader, Coding};

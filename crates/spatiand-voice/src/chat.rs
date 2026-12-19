@@ -1,5 +1,5 @@
 //! A conversation with a model through hemera, as it is written: words, thinking and tool calls
-//! as they come, so that speech can start on the first sentence and the wearer can watch (or
+//! as they come, so that speech can start on the first sentence and the buddy can watch (or
 //! hear) a larger model think.
 //!
 //! OpenAI's streamed chat (`stream: true`): server-sent events, each a `chat.completion.chunk`

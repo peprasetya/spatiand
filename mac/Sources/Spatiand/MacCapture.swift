@@ -285,7 +285,7 @@ enum MacWindows {
     /// the Mac's print panel, which SpatiMesh opens for "Print using system dialog" (a printer's
     /// own options -- an accounting code, trays, finishing -- are in that panel and nowhere
     /// else). Such an application's windows are Wayland's and in the room already; this one is
-    /// the Mac's, above the ordinary windows where nothing looked for it, so a wearer who asked
+    /// the Mac's, above the ordinary windows where nothing looked for it, so a buddy who asked
     /// to print saw nothing happen. Known by where the program is, inside this application; and
     /// below the level of menus, so that the panel's own pop-up lists are not taken for panels.
     static func isOwnPanel(pid: pid_t, layer: Int) -> Bool {

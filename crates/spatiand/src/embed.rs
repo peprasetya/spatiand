@@ -57,8 +57,8 @@ pub struct Slot {
 #[derive(Default)]
 pub struct Embeds {
     pub slots: Vec<Slot>,
-    /// The window inside a place that the wearer last pressed in: the keyboard's while its host
-    /// has the keyboard. Remembered when the wearer goes to another window, so that coming back
+    /// The window inside a place that the buddy last pressed in: the keyboard's while its host
+    /// has the keyboard. Remembered when the buddy goes to another window, so that coming back
     /// to the host comes back to where they were typing, as in a browser's page.
     pub focus: Option<WlSurface>,
     /// Places taken away before their window came, by token and when: a window that still comes
@@ -153,7 +153,7 @@ pub fn committed(state: &mut Spatiand, surface: &WlSurface, embedded: Option<Str
 /// asked into a place, opens the page in a window of its own -- this one -- and the place that has
 /// waited longest for SpatiMesh is told so (`refused`) as it arrives. A SpatiMesh new enough for
 /// places names one in the window it opens for a place, so a window of its naming none is one the
-/// wearer opened, and nothing is told.
+/// buddy opened, and nothing is told.
 fn came_without_place(state: &mut Spatiand, surface: &WlSurface) {
     use smithay::reexports::wayland_server::Resource;
     state.embeds.awaited.retain(|(_, since)| since.elapsed() < AWAITED_KEPT);
@@ -497,7 +497,7 @@ pub fn pressed(state: &mut Spatiand, surface: Option<&WlSurface>) {
     }
 }
 
-/// Where the keyboard goes for a host's window: inside its place, when the wearer last pressed
+/// Where the keyboard goes for a host's window: inside its place, when the buddy last pressed
 /// there.
 pub fn keyboard_inside(state: &Spatiand, host: &WlSurface) -> Option<WlSurface> {
     state

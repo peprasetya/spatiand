@@ -29,7 +29,7 @@ const OLDER_ASSISTANT: &str = "assistant.json";
 pub struct AiSettings {
     /// hemera's address, `http://name:12434`: every model and voice is there. **None until one is
     /// set** (empty, as a fresh install's settings are): what would ask hemera is then off,
-    /// quietly, and what the wearer asks for says so ([`AiSettings::has_hemera`]).
+    /// quietly, and what the buddy asks for says so ([`AiSettings::has_hemera`]).
     pub hemera: String,
     pub models: Models,
     pub dictation: Dictation,
@@ -78,11 +78,11 @@ pub struct Models {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Dictation {
-    /// The languages the wearer speaks, as Whisper names them. **Not a choice made per phrase**:
+    /// The languages the buddy speaks, as Whisper names them. **Not a choice made per phrase**:
     /// with one, Whisper is told it; with several, Whisper hears which -- and a sentence that
     /// mixes them stays mixed. None: Whisper decides.
     pub languages: Vec<String>,
-    /// The wearer's own names and words, put right when Whisper hears them nearly.
+    /// The buddy's own names and words, put right when Whisper hears them nearly.
     pub words: Vec<String>,
     /// How long a pause ends a phrase, in milliseconds. Not offered on the card.
     pub pause_ms: u32,
@@ -199,19 +199,19 @@ impl Default for TextInPictures {
 impl AiSettings {
     /// Whether hemera's address is set. Without one, nothing asks hemera by itself -- no picture
     /// is read as it is shown, SpatiPal does not listen, no list of models is fetched -- and what
-    /// the wearer asks for says that the address is not set.
+    /// the buddy asks for says that the address is not set.
     pub fn has_hemera(&self) -> bool {
         !self.hemera.trim().is_empty()
     }
 
-    /// **Whether every model these settings name is the wearer's own**: served by hemera, their
+    /// **Whether every model these settings name is the buddy's own**: served by hemera, their
     /// own server, so that nothing a model is given leaves their machines. Today that is all there
     /// is -- one address, no provider and no key -- so it is true unless the file says something
     /// of a provider this build does not know (a newer build's `providers`, `provider`, `cloud`
     /// or `api_key`, kept as they came): then it is not, rather than guessed.
     ///
     /// **The rule that rests on it** (the owner, 2026-12-18): what the assistant is given beyond
-    /// what the wearer sees -- a browser's cookies and storage, its other tabs and windows,
+    /// what the buddy sees -- a browser's cookies and storage, its other tabs and windows,
     /// private windows, the values of password and card fields
     /// ([`AiSettings::assistant_wide_access`]) -- is given because its models are private. A
     /// build that adds a provider must answer false here while any role is served by it.
@@ -220,7 +220,7 @@ impl AiSettings {
     }
 
     /// Whether the assistant has the wide access to a page (`spatiand_xr_surface_v1.page`): while
-    /// every model is the wearer's own, or, with a provider's, only when the wearer has turned it
+    /// every model is the buddy's own, or, with a provider's, only when the buddy has turned it
     /// on for that (`"assistant_wide_access_with_cloud": true`; no settings page writes it yet,
     /// as there is no provider yet).
     pub fn assistant_wide_access(&self) -> bool {
@@ -316,7 +316,7 @@ impl AiSettings {
         settings
     }
 
-    /// Written whole, through a temporary of this process's own, **the wearer's alone** (0600:
+    /// Written whole, through a temporary of this process's own, **the buddy's alone** (0600:
     /// their words are in it), dated `when` if given.
     fn write(&self, folder: &Path, when: Option<SystemTime>) -> Result<(), String> {
         use std::io::Write;
@@ -359,7 +359,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_assistants_wide_access_rests_on_every_model_being_the_wearers_own() {
+    fn the_assistants_wide_access_rests_on_every_model_being_the_buddys_own() {
         let own: AiSettings = serde_json::from_str(r#"{"hemera": "http://deepmagpie:12434"}"#).unwrap();
         assert!(own.models_are_private() && own.assistant_wide_access());
         assert!(AiSettings::default().assistant_wide_access());
@@ -368,7 +368,7 @@ mod tests {
             let s: AiSettings = serde_json::from_str(cloud).unwrap();
             assert!(!s.models_are_private() && !s.assistant_wide_access(), "{cloud}");
         }
-        // Unless the wearer turned it on for that.
+        // Unless the buddy turned it on for that.
         let on: AiSettings = serde_json::from_str(r#"{"provider": "x", "assistant_wide_access_with_cloud": true}"#).unwrap();
         assert!(!on.models_are_private() && on.assistant_wide_access());
         let null: AiSettings = serde_json::from_str(r#"{"provider": null}"#).unwrap();
@@ -445,7 +445,7 @@ mod tests {
 
     #[test]
     fn a_fresh_install_names_no_hemera_and_a_saved_address_is_still_used() {
-        // The defaults name no server, nor the author's machine among the wearer's words.
+        // The defaults name no server, nor the author's machine among the buddy's words.
         let fresh = AiSettings::default();
         assert_eq!(fresh.hemera, "");
         assert!(!fresh.has_hemera());
@@ -556,7 +556,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn the_store_is_the_wearer_s_alone_and_leaves_no_temporary() {
+    fn the_store_is_the_buddy_s_alone_and_leaves_no_temporary() {
         use std::os::unix::fs::PermissionsExt;
         let dir = folder("mode");
         AiSettings::default().save(&dir).unwrap();

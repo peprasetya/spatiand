@@ -59,7 +59,7 @@ import java.util.UUID;
  * are hex. Services, characteristics and descriptors are named by the device's address and their
  * places in what Android discovered ("AA:BB:../s0/c1/d0").
  *
- * Android's Bluetooth asks the wearer once (BLUETOOTH_SCAN, BLUETOOTH_CONNECT): the first page that
+ * Android's Bluetooth asks the buddy once (BLUETOOTH_SCAN, BLUETOOTH_CONNECT): the first page that
  * uses Bluetooth brings the question up on the phone, and until it is answered the adapter is off.
  */
 final class BluetoothBridge {
@@ -88,12 +88,12 @@ final class BluetoothBridge {
         running = new BluetoothBridge(activity);
     }
 
-    /** Ask the wearer for Bluetooth on the phone's screen: the room's Bluetooth page needs it too (Radios). */
+    /** Ask the buddy for Bluetooth on the phone's screen: the room's Bluetooth page needs it too (Radios). */
     static synchronized void ask() {
         if (running != null && !running.permitted()) running.askPermission();
     }
 
-    /** The wearer answered Android's question. */
+    /** The buddy answered Android's question. */
     static synchronized void permissionsAnswered() {
         if (running != null) running.handler.post(running::sayAdapter);
     }

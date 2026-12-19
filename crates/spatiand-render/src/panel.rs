@@ -61,7 +61,7 @@ pub const ROW_HEIGHT: f32 = 60.0;
 const ROW_GAP: f32 = 4.0;
 /// Em size of a row's label, and the inset from the row's own edge to its text.
 ///
-/// Just under a degree of the wearer's field, which is as small as this gets: the optics
+/// Just under a degree of the buddy's field, which is as small as this gets: the optics
 /// resolve about 48 pixels per degree and a row label is read at a glance, not studied.
 pub const ROW_EM: f32 = 36.0;
 pub const ROW_INSET: f32 = 24.0;
@@ -442,7 +442,7 @@ mod field_of_view {
     ///
     /// Written down because it is the number that decides whether the settings list scrolls,
     /// and it is otherwise buried in three multiplications. If chrome grows and this drops,
-    /// the test says so rather than the wearer discovering it.
+    /// the test says so rather than the buddy discovering it.
     #[test]
     fn a_card_in_the_air_holds_six_rows() {
         // 23.14 degrees vertical, about two thirds of it comfortably readable, and a card

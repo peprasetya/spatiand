@@ -8,7 +8,7 @@
 //! ## What this is not
 //!
 //! It is not a remote desktop. A host serves **applications**, one window each, and the
-//! session draws each of them where the wearer put it. There is no remote screen, no remote
+//! session draws each of them where the buddy put it. There is no remote screen, no remote
 //! cursor to chase, and nothing that assumes the two ends agree about what a display is.
 //!
 //! ## The shape of a session

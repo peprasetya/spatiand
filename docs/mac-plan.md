@@ -83,7 +83,7 @@ builds both. This Mac is paired with the owner's host and everything below was r
   Ctrl-Space is the system's input-source switch if that is turned on, and Ctrl-Tab is taken
   from every other application while Spatiand runs, so both can be switched off.
 
-* **The glasses message.** The Mac tells the host whether the wearer has glasses on
+* **The glasses message.** The Mac tells the host whether the buddy has glasses on
   (`ClientMessage::Glasses { on }`, last in the enum), when it connects and whenever they are
   plugged or unplugged, or the "Show windows" choice changes. A host assumes `on` until told, so
   the Deck and the Beam Pro are unaffected. When it is `off` the host tells each virtual-reality
@@ -115,7 +115,7 @@ the host, and the Deck would see the same.
 * Where windows are, what the pointer is over, what to draw, and the pinned-to-the-glass window
   are Rust (`room.rs`, reusing `spatiand-render`'s ray, bend and picture-in-picture maths) and are
   unit-tested. Each window is decoded with VideoToolbox, textured onto strips bent round the
-  wearer (the Deck's own geometry), and drawn once per eye.
+  buddy (the Deck's own geometry), and drawn once per eye.
 * The Mac's mouse, trackpad and keyboard are taken (a transparent window; no Accessibility
   permission) to steer a cursor in the room: clicks, the wheel and keys go to the window pointed at.
   Option-drag moves a window, Option-wheel or a pinch resizes it. Ctrl-Option-G gives the Mac its
@@ -312,7 +312,7 @@ if the screen hidden, then spatiand override the mac behaviour." What that is in
   are on show is kept by what was asked for, not the display's number, which changes each time the
   virtual screen is made anew (a lock).
 - **Nothing on it is brought forward or made active by the room alone.** The room gives a window the
-  keys for many reasons that are not the wearer using it (its bar taken hold of, its edge pulled, it
+  keys for many reasons that are not the buddy using it (its bar taken hold of, its edge pulled, it
   came out, the window that had the keys was put away); each used to raise it on the Mac and make its
   application the active one, over whatever was being used in the screen. While its screen is on
   show a window pulled out beside it is brought forward only by a press in its own picture, the
