@@ -126,6 +126,15 @@ final class Native {
      */
     static native void volume(int level, int max, boolean muted);
 
+    /** Whether the recording with this audio session is the room's own (MicUse.java). */
+    static native boolean micOurs(int session);
+
+    /**
+     * Whether another application is recording from the microphone and is given its sound
+     * (MicUse.java): at the start and at each change. The assistant does not listen meanwhile.
+     */
+    static native void micUse(boolean inUse);
+
     /**
      * The phone's apps, for the room's launcher (Shell.listApps): a JSON list of objects with
      * "name", "exec" ("package/activity") and "icon" (a PNG's path).

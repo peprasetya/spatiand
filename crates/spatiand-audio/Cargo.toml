@@ -33,6 +33,10 @@ env_logger.workspace = true
 name = "spatial-check"
 required-features = ["server"]
 
+[[example]]
+name = "mic-use"
+required-features = ["server"]
+
 [features]
 default = []
 server = ["dep:pipewire"]

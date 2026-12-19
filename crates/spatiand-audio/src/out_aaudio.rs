@@ -85,6 +85,17 @@ pub fn open_output(rate: u32, device: i32) -> Option<Output> {
 pub struct Capture {
     stream: *mut ndk::AAudioStream,
     _sink: Box<Sink>,
+    /// Its audio session, by which Android names this recording among all that are going.
+    session: i32,
+}
+
+/// The sessions of the room's own recordings now: what Android lists as recording that is
+/// not another application's (`MicUse.java`).
+static OUR_SESSIONS: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether a recording with this audio session is the room's own.
+pub fn records_as(session: i32) -> bool {
+    OUR_SESSIONS.lock().unwrap().contains(&session)
 }
 
 unsafe impl Send for Capture {}
@@ -122,6 +133,9 @@ impl Capture {
             ndk::AAudioStreamBuilder_setDeviceId(builder, super::INPUT_DEVICE.load(Ordering::SeqCst));
             ndk::AAudioStreamBuilder_setInputPreset(builder, ndk::AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION as i32);
             ndk::AAudioStreamBuilder_setPerformanceMode(builder, ndk::AAUDIO_PERFORMANCE_MODE_LOW_LATENCY as i32);
+            // A session of its own, so that it can be told from another application's
+            // recording. (It may cost the fastest path, which a voice at 16 kHz does not need.)
+            ndk::AAudioStreamBuilder_setSessionId(builder, ndk::AAUDIO_SESSION_ID_ALLOCATE as i32);
             let user = &mut *sink as *mut Sink as *mut c_void;
             ndk::AAudioStreamBuilder_setDataCallback(builder, Some(captured), user);
             let mut stream = std::ptr::null_mut();
@@ -130,11 +144,15 @@ impl Capture {
             if opened != ndk::AAUDIO_OK as i32 || stream.is_null() {
                 return Err(format!("the microphone would not open ({opened}); has the app been allowed to record?"));
             }
+            // Known before it starts: Android tells of the recording once it has.
+            let session = ndk::AAudioStream_getSessionId(stream);
+            OUR_SESSIONS.lock().unwrap().push(session);
             if ndk::AAudioStream_requestStart(stream) != ndk::AAUDIO_OK as i32 {
+                OUR_SESSIONS.lock().unwrap().retain(|s| *s != session);
                 ndk::AAudioStream_close(stream);
                 return Err("the microphone would not start".into());
             }
-            Ok(Capture { stream, _sink: sink })
+            Ok(Capture { stream, _sink: sink, session })
         }
     }
 }
@@ -142,5 +160,9 @@ impl Capture {
 impl Drop for Capture {
     fn drop(&mut self) {
         unsafe { ndk::AAudioStream_close(self.stream) };
+        let mut ours = OUR_SESSIONS.lock().unwrap();
+        if let Some(at) = ours.iter().position(|s| *s == self.session) {
+            ours.remove(at);
+        }
     }
 }

@@ -1,0 +1,137 @@
+//! Whether another application is recording from the microphone: the Mac's way of `mic_use.rs`.
+//!
+//! CoreAudio keeps an object for every process that speaks to it (macOS 14 on), each saying
+//! whether that process has input running. A listener on the list of them and one on each
+//! one's "is running input" say when that changes: nothing is polled.
+//!
+//! **Not seen from here**: a mute of any kind. An application that keeps its input running
+//! while muted (a meeting's own mute button) is, to the system, still recording.
+//!
+//! Left out: this process -- the room records for dictation, the assistant and a remote host
+//! itself -- and the system's own listeners for a spoken wake word.
+
+use std::ffi::c_void;
+use std::sync::Mutex;
+
+#[repr(C)]
+struct Address {
+    selector: u32,
+    scope: u32,
+    element: u32,
+}
+
+type Listener = unsafe extern "C" fn(object: u32, count: u32, addresses: *const Address, client: *mut c_void) -> i32;
+
+#[link(name = "CoreAudio", kind = "framework")]
+extern "C" {
+    fn AudioObjectGetPropertyDataSize(object: u32, address: *const Address, qualifier_size: u32, qualifier: *const c_void, size: *mut u32) -> i32;
+    fn AudioObjectGetPropertyData(object: u32, address: *const Address, qualifier_size: u32, qualifier: *const c_void, size: *mut u32, data: *mut c_void) -> i32;
+    fn AudioObjectAddPropertyListener(object: u32, address: *const Address, listener: Listener, client: *mut c_void) -> i32;
+}
+
+extern "C" {
+    /// libproc's, in libSystem: a process's name by its number.
+    fn proc_name(pid: i32, buffer: *mut c_void, size: u32) -> i32;
+}
+
+const fn four(code: &[u8; 4]) -> u32 {
+    u32::from_be_bytes(*code)
+}
+
+const SYSTEM: u32 = 1;
+const GLOBAL: u32 = four(b"glob");
+/// `kAudioHardwarePropertyProcessObjectList`, `kAudioProcessPropertyPID`,
+/// `kAudioProcessPropertyIsRunningInput`.
+const PROCESSES: Address = Address { selector: four(b"prs#"), scope: GLOBAL, element: 0 };
+const PID: Address = Address { selector: four(b"ppid"), scope: GLOBAL, element: 0 };
+const RUNNING_INPUT: Address = Address { selector: four(b"piri"), scope: GLOBAL, element: 0 };
+
+/// The system's own, which listen for a spoken word all day and are no call.
+const SYSTEMS_OWN: &[&str] = &["corespeechd", "siriactionsd", "Siri", "assistantd", "speechrecognitiond"];
+
+struct State {
+    changed: Box<dyn Fn(Option<String>) + Send>,
+    /// The process objects that have a listener.
+    watched: Vec<u32>,
+    last: Option<Option<String>>,
+}
+
+static STATE: Mutex<Option<State>> = Mutex::new(None);
+
+unsafe fn number(object: u32, address: &Address) -> Option<u32> {
+    let mut value = 0u32;
+    let mut size = 4u32;
+    (AudioObjectGetPropertyData(object, address, 0, std::ptr::null(), &mut size, &mut value as *mut u32 as *mut c_void) == 0).then_some(value)
+}
+
+unsafe fn processes() -> Vec<u32> {
+    let mut size = 0u32;
+    if AudioObjectGetPropertyDataSize(SYSTEM, &PROCESSES, 0, std::ptr::null(), &mut size) != 0 || size == 0 {
+        return Vec::new();
+    }
+    let mut all = vec![0u32; size as usize / 4];
+    if AudioObjectGetPropertyData(SYSTEM, &PROCESSES, 0, std::ptr::null(), &mut size, all.as_mut_ptr() as *mut c_void) != 0 {
+        return Vec::new();
+    }
+    all.truncate(size as usize / 4);
+    all
+}
+
+fn name_of(pid: i32) -> String {
+    let mut buffer = [0u8; 256];
+    let n = unsafe { proc_name(pid, buffer.as_mut_ptr() as *mut c_void, buffer.len() as u32) };
+    if n <= 0 {
+        return "an application".into();
+    }
+    String::from_utf8_lossy(&buffer[..n as usize]).into_owned()
+}
+
+/// Look at who records now, listen to any process not listened to yet, and say if it changed.
+fn look() {
+    let mut state = STATE.lock().unwrap();
+    let Some(state) = state.as_mut() else { return };
+    let ours = std::process::id() as i32;
+    let mut names = Vec::new();
+    for object in unsafe { processes() } {
+        if !state.watched.contains(&object) {
+            unsafe { AudioObjectAddPropertyListener(object, &RUNNING_INPUT, heard, std::ptr::null_mut()) };
+            state.watched.push(object);
+        }
+        let (Some(pid), Some(running)) = (unsafe { number(object, &PID) }, unsafe { number(object, &RUNNING_INPUT) }) else { continue };
+        if running == 0 || pid as i32 == ours {
+            continue;
+        }
+        let name = name_of(pid as i32);
+        if !SYSTEMS_OWN.contains(&name.as_str()) {
+            names.push(name);
+        }
+    }
+    names.sort();
+    let now = names.into_iter().next();
+    if state.last.as_ref() != Some(&now) {
+        state.last = Some(now.clone());
+        (state.changed)(now);
+    }
+}
+
+unsafe extern "C" fn heard(_: u32, _: u32, _: *const Address, _: *mut c_void) -> i32 {
+    look();
+    0
+}
+
+/// Watch for other applications recording: `changed` is told the name of one that does, or
+/// None when none does, each time that changes -- and once at the start. For as long as the
+/// process runs. `changed` is called on a thread of CoreAudio's, or on the caller's at the start.
+pub fn watch(changed: impl Fn(Option<String>) + Send + 'static) {
+    {
+        let mut state = STATE.lock().unwrap();
+        if state.is_some() {
+            return;
+        }
+        *state = Some(State { changed: Box::new(changed), watched: Vec::new(), last: None });
+    }
+    if unsafe { AudioObjectAddPropertyListener(SYSTEM, &PROCESSES, heard, std::ptr::null_mut()) } != 0 {
+        log::warn!("microphone use: not watched (CoreAudio would not say which processes there are)");
+    }
+    look();
+}

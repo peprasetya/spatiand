@@ -126,6 +126,11 @@ struct Pal {
     /// it is asked for again (the microphone's button, the setting changed, opened again after
     /// being dismissed). Kept apart from the setting, which is the buddy's and is what is saved.
     deaf: bool,
+    /// Another application is using the microphone, unmuted: its name. The room gives none of
+    /// it meanwhile, and what was heard just before is not taken either.
+    mic_by: Option<String>,
+    /// The line that says so, in place of "listening".
+    mic_in_use: Option<String>,
     name: Arc<Mutex<String>>,
     /// Wakes the window's thread from any other: the SDK's ([`App::waker`]), which `wait` sleeps on.
     waker: spatiand_app::Waker,
@@ -167,7 +172,10 @@ macro_rules! view {
             settings: &$pal.settings,
             listening: $pal.settings.hear_all && $pal.ears.is_some(),
             look: $pal.look,
-            status: status($pal.state, ($pal.settings.listening || $pal.settings.hear_all) && !$pal.deaf, $pal.settings.hear_all),
+            status: match &$pal.mic_in_use {
+                Some(line) if ($pal.settings.listening || $pal.settings.hear_all) && !$pal.deaf && matches!($pal.state, "idle" | "listening" | "checking" | "attentive" | "hearing" | "transcribing") => line.as_str(),
+                _ => status($pal.state, ($pal.settings.listening || $pal.settings.hear_all) && !$pal.deaf, $pal.settings.hear_all),
+            },
             trouble: $pal.trouble.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(8)).map(|(t, _)| t.as_str()),
             held: $pal.held.as_ref().filter(|(_, at)| at.elapsed() < HELD_SHOWN).map(|(t, _)| t.as_slice()),
             question: $pal.question.as_ref().map(|q| ui::Asked { text: &q.text, choices: &q.choices, free: q.free, report: q.report() }),
@@ -826,6 +834,11 @@ impl Pal {
     }
 
     fn heard(&mut self, heard: Heard) {
+        // Said while another application had the microphone: for the people there, not for it.
+        if self.mic_by.is_some() && !matches!(heard, Heard::Ear(_) | Heard::LetGo | Heard::Trouble(_)) {
+            log::info!("heard while another application uses the microphone: not taken");
+            return;
+        }
         match heard {
             Heard::Ear(ear) => {
                 // Someone speaking: a model stopped since is started while they talk.
@@ -1520,6 +1533,14 @@ impl Pal {
                     self.waker.wake();
                     return true;
                 }
+                // Another application has the microphone, or has let it go.
+                if let Some(mic) = said.get("microphone") {
+                    let by = mic.get("in_use").and_then(Value::as_bool).unwrap_or(false).then(|| mic.get("by").and_then(Value::as_str).unwrap_or("another application").to_string());
+                    log::info!("the microphone is {}", if by.is_some() { "in another application's use: not listening" } else { "free again: listening" });
+                    self.mic_in_use = by.as_ref().map(|by| format!("not listening \u{2014} {by} is using the microphone"));
+                    self.mic_by = by;
+                    self.dirty = true;
+                }
                 if let Some(trouble) = said.get("trouble").and_then(Value::as_str) {
                     self.say_trouble(trouble);
                     // Its microphone would not open: deaf for now, and asked for again in a
@@ -1962,6 +1983,8 @@ fn main() {
             drawn_speaking: false,
             listen_again: None,
             deaf: false,
+            mic_by: None,
+            mic_in_use: None,
             name,
             waker,
             listener,

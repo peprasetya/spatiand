@@ -291,6 +291,8 @@ class Hemera:
         self.release = threading.Event()
         self.loads = []
         self.speech_asked = 0
+        # When something heard was sent to be written down.
+        self.heard_at = []
         owner = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -327,6 +329,9 @@ class Hemera:
                 if self.path.startswith("/hemera/api/models/load"):
                     owner.loads.append(request.get("name"))
                     self.reply(200, {})
+                elif self.path.startswith("/v1/audio/transcriptions"):
+                    owner.heard_at.append(time.time())
+                    self.reply(200, {"text": ""})
                 elif self.path.startswith("/v1/audio"):
                     owner.on_speech()
                     self.reply(503, {"error": {"message": "no speech here"}})
@@ -1498,6 +1503,39 @@ def main():
             stop_host("elm")
             if web:
                 web.stop()
+
+    # ---- micuse: while another application records from the microphone, the room gives the
+    # assistant none of it, and the window says why it is not listening; after, it hears again.
+    if want("micuse"):
+        import math, random, struct, wave
+        spoken = os.path.join(work, "micuse-talk.wav")
+        with wave.open(spoken, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(16000)
+            rng = random.Random(7)
+            frames = bytearray()
+            # A voice-like sound for a second and a half, a second and a half of quiet, for 48 s.
+            for i in range(16000 * 48):
+                t = i / 16000
+                on = (t % 3.0) < 1.5
+                v = (0.35 * math.sin(2 * math.pi * 180 * t) * (0.6 + 0.4 * math.sin(2 * math.pi * 4 * t)) + 0.1 * (rng.random() - 0.5)) if on else 0.002 * (rng.random() - 0.5)
+                frames += struct.pack("<h", int(max(-1, min(1, v)) * 32767))
+            w.writeframes(bytes(frames))
+        began = time.time()
+        run("micuse", ["wait:16", "window:Pixel", f"dump:{p('micuse', 'busy')}", "wait:26", "window:Pixel", f"dump:{p('micuse', 'free')}"],
+            script=[], clients=(), environment={"SPATIAND_LISTEN_WAV": spoken, "SPATIAND_MIC_USE": "0:Made-up Meeting,24:"}, settings={"listening": True})
+        r = results["micuse"]
+        said = [l for l in r["pal"].splitlines() if "the microphone is" in l]
+        check(f"micuse: the window is told when another application has the microphone, and when it is free ({[l[-60:] for l in said]})",
+              len(said) == 2 and "another application's use" in said[0] and "free again" in said[1])
+        room_said = [l for l in r["room"].splitlines() if "assist:" in l and "microphone" in l]
+        freed = next((l for l in room_said if "the assistant's again" in l), "")
+        heard = [round(t - began, 1) for t in r["hemera"].heard_at]
+        check(f"micuse: the room says both ({len(room_said)} lines)", any("is using the microphone" in l for l in room_said) and bool(freed))
+        # (The room's clock is the log's; the stand-in's is this script's: 24 s after the room
+        # began to listen is some seconds more after `began`.)
+        check(f"micuse: nothing said meanwhile was sent to be written down, and what was said after was (at {heard} s)", bool(heard) and min(heard) > 24)
 
     # ---- no host: SpatiPal has no mind of its own. Asked, it says so; nothing is asked of a
     # model, nothing kept, and it does not listen.

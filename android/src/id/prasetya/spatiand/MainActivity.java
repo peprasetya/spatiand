@@ -127,6 +127,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         Native.begin();
         Battery.watch(this);
         Volume.watch(this);
+        MicUse.watch(this);
         // The phone's clipboard joined to the room's, and its notifications on the room's card.
         PhoneClipboard.start(this);
         Notices.rebind(this);

@@ -114,6 +114,44 @@ host; the setup syncs between hosts." `spatipal-core/src/mcp.rs`.
   transport, a service's resources and prompts, pictures in a tool's answer (said as "a part
   that is image, not shown").
 
+## Not listening while another application uses the microphone (2026-12-20)
+
+The owner, 2026-12-19: "Is spatiand/spatipal, can detect if one app using mic? ... It only
+hear, even call pal name, when no app actively (not muted) using mic." What is said in a call
+is for the people in it, and the pal's name said there is not for the pal.
+
+- **The room** learns it from each system's own events, never by looking again and again, and
+  from when the assistant first listens:
+  - **Linux** (`spatiand-audio/src/mic_use.rs`): PipeWire's registry and each recording
+    stream's own events. In use is a `Stream/Input/Audio` that is running and not muted in the
+    system's mixer. Left out: the room's own streams (named Spatiand...), level meters, and
+    streams that record what is played.
+  - **Mac** (`mic_use_coreaudio.rs`): CoreAudio's process objects (macOS 14 on), each saying
+    whether its process has input running; this process and the system's own wake-word
+    listeners are left out.
+  - **Android** (`MicUse.java`): `AudioRecordingCallback`. Of two applications recording,
+    Android gives one the microphone and the other silence and says which: one that is
+    silenced is not using it. The room's own recordings are known by their audio sessions
+    (allocated for it in `out_aaudio.rs`). Android does not say whose the other is, so it is
+    "another application".
+- **While it is in use** the room writes none of the microphone to the assistant (`listen`)
+  and tells it (`happened`: `{"microphone": {"in_use": true, "by": "its name"}}`, and
+  `false` when free). SpatiPal's window says "not listening -- <name> is using the
+  microphone" where it would say it listens, and takes nothing heard just before. What is
+  typed is answered as ever. Dictation is the buddy's own key and is not changed.
+- **Not seen**: a mute inside the other application that leaves it recording (a meeting's own
+  mute button, in most): to the system that is still an application recording. On Linux a mute
+  in the system's mixer is seen; on the Mac no mute is. The proper way for SpatiMesh, which
+  is ours, is for it to say through `spatiand_xr_v1` when a page's microphone track is muted;
+  not built.
+- **Tried**: on Linux with `--example mic-use` against this machine's PipeWire: a recorder
+  started (in use), muted with `wpctl` (free), unmuted (in use), ended (free), with the
+  room's own stream and a meter ignored. The rig's `micuse` case (`SPATIAND_MIC_USE` stands
+  in for the watcher; a voice-like WAV is the microphone): nothing said while in use is sent
+  to be written down, what is said after is, and the window's line says why. On the Mac the
+  probe builds and says "free" with nothing recording. **Not tried**: a real recorder on the
+  Mac or on the Beam Pro (the Android part is built, not run), and the glasses.
+
 ## The small model before: `neohorse-1:4b`
 
 The owner's choice: **huihui-ai/Huihui-NeoHorse-1-4B-abliterated-GGUF**, `Q4_K` (2.78 GB) with

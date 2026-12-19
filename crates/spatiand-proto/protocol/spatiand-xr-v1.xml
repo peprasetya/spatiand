@@ -1037,7 +1037,12 @@
     <event name="happened">
       <description summary="something the assistant may want to know">
         JSON: `{"focus": window}` when the focus moves, `{"wake": true}` when the
-        buddy asks for the assistant by a control (the mic key held, say).
+        buddy asks for the assistant by a control (the mic key held, say),
+        `{"microphone": {"in_use": true, "by": "its name"}}` when another
+        application begins to record from the microphone unmuted, and the
+        same with `false` and no name when none does any more: while it is in
+        use the room writes none of the microphone to `listen`, and the
+        assistant does not take what is said for itself.
       </description>
       <arg name="json" type="string" summary="what happened, as JSON"/>
     </event>

@@ -646,6 +646,8 @@ pub fn set_input_device(id: i32) {
 }
 
 pub use device::Capture;
+#[cfg(target_os = "android")]
+pub use device::records_as;
 
 /// What a capture hands its samples to.
 pub type Sink = Box<dyn FnMut(&[i16]) + Send>;

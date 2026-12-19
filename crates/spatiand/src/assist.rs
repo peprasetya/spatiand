@@ -366,6 +366,51 @@ pub fn heard_level() -> f32 {
 /// The assistant went: its microphone closes.
 static STOP_EARS: AtomicBool = AtomicBool::new(false);
 
+/// Another application is recording from the microphone, unmuted, and which. The owner,
+/// 2026-12-19: "It only hear, even call pal name, when no app actively (not muted) using
+/// mic": what is said in a call is for the people in it. While it is so the assistant is given
+/// none of the microphone, and is told (`happened`, `{"microphone": {"in_use": .., "by": ..}}`)
+/// so that it can say why it does not listen.
+static MIC_BY: Mutex<Option<String>> = Mutex::new(None);
+static MIC_BUSY: AtomicBool = AtomicBool::new(false);
+/// It changed, and the assistant is yet to be told (on the room's own thread).
+static MIC_CHANGED: AtomicBool = AtomicBool::new(false);
+
+pub fn mic_use(by: Option<String>) {
+    // Said again as it was (Android tells of each recording's every change): nothing new.
+    if *MIC_BY.lock().unwrap() == by {
+        return;
+    }
+    log::info!("assist: {}", if by.is_some() { "another application is using the microphone: the assistant is not given it" } else { "the microphone is the assistant's again" });
+    MIC_BUSY.store(by.is_some(), Ordering::Relaxed);
+    *MIC_BY.lock().unwrap() = by;
+    MIC_CHANGED.store(true, Ordering::Relaxed);
+}
+
+/// Begin to be told of other applications' use of the microphone, once: by the system's own
+/// events (`spatiand_audio::mic_use`), never by looking again and again.
+/// `SPATIAND_MIC_USE=<seconds>:<name>,<seconds>:` stands in for it in a test: in use by that
+/// name from then, free from the second time.
+fn watch_mic_use() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        if let Ok(steps) = std::env::var("SPATIAND_MIC_USE") {
+            let steps: Vec<(f32, String)> = steps.split(',').filter_map(|s| s.split_once(':')).filter_map(|(at, by)| Some((at.trim().parse().ok()?, by.trim().to_string()))).collect();
+            let began = std::time::Instant::now();
+            let _ = std::thread::Builder::new().name("mic-use-test".into()).spawn(move || {
+                for (at, by) in steps {
+                    std::thread::sleep(std::time::Duration::from_secs_f32(at).saturating_sub(began.elapsed()));
+                    mic_use((!by.is_empty()).then_some(by));
+                }
+            });
+            return;
+        }
+        // (Android's own callback tells `mic_use` itself: `MicUse.java`.)
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        spatiand_audio::mic_use::watch(mic_use);
+    });
+}
+
 struct Ears {
     _microphone: crate::listen::Microphone,
     /// Set by the sink when the assistant stopped reading.
@@ -391,6 +436,11 @@ fn tend_ears() {
             if flag.load(Ordering::Relaxed) {
                 return;
             }
+            // In another application's use: none of it is the assistant's.
+            if MIC_BUSY.load(Ordering::Relaxed) {
+                HEARD_LEVEL.store(0, Ordering::Relaxed);
+                return;
+            }
             // A voice at arm's length is about -30 dBFS; a quiet room under -55.
             let energy = samples.iter().map(|&s| (s as f32 / 32768.0).powi(2)).sum::<f32>() / samples.len().max(1) as f32;
             let level = ((10.0 * (energy + 1e-10).log10() + 55.0) / 30.0).clamp(0.0, 1.0);
@@ -406,6 +456,11 @@ fn tend_ears() {
         match crate::listen::Microphone::open(spatiand_voice::RATE, sink) {
             Ok(microphone) => {
                 log::info!("assist: the assistant is listening");
+                watch_mic_use();
+                // One that begins to listen while it is in use is told so.
+                if MIC_BUSY.load(Ordering::Relaxed) {
+                    MIC_CHANGED.store(true, Ordering::Relaxed);
+                }
                 EARS.with(|e| *e.borrow_mut() = Some(Ears { _microphone: microphone, gone }));
             }
             Err(why) => {
@@ -413,6 +468,10 @@ fn tend_ears() {
                 tell(json!({ "trouble": why }));
             }
         }
+    }
+    if MIC_CHANGED.swap(false, Ordering::Relaxed) {
+        let by = MIC_BY.lock().unwrap().clone();
+        tell(json!({"microphone": {"in_use": by.is_some(), "by": by}}));
     }
     EARS.with(|e| {
         let mut e = e.borrow_mut();

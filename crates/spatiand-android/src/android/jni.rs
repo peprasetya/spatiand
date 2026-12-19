@@ -306,6 +306,21 @@ pub extern "system" fn Java_id_prasetya_spatiand_Native_volume(
     crate::volume_shown::tell(level.max(0) as f32 / max as f32, muted == JNI_TRUE);
 }
 
+/// `Native.micOurs(session)`: whether the recording with this audio session is the room's own
+/// (`MicUse.java`).
+#[no_mangle]
+pub extern "system" fn Java_id_prasetya_spatiand_Native_micOurs(_env: *mut JNIEnv, _class: jclass, session: jint) -> jboolean {
+    if spatiand_audio::server::records_as(session) { JNI_TRUE } else { JNI_FALSE }
+}
+
+/// `Native.micUse(in_use)`: whether another application is recording from the microphone and
+/// is given its sound, at the start and at each change (`MicUse.java`). Android does not say
+/// whose it is.
+#[no_mangle]
+pub extern "system" fn Java_id_prasetya_spatiand_Native_micUse(_env: *mut JNIEnv, _class: jclass, in_use: jboolean) {
+    crate::assist::mic_use((in_use == JNI_TRUE).then(|| "another application".to_string()));
+}
+
 /// `Native.padButton(device, code, down)`: a gamepad's button. Returns whether it was one.
 #[no_mangle]
 pub extern "system" fn Java_id_prasetya_spatiand_Native_padButton(
