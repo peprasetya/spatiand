@@ -622,26 +622,22 @@ impl Pal {
                 self.crafting = None;
                 let place = made.place();
                 log::info!("made a {said}");
-                // (A 3D object has no viewer of Spatiand's yet: it is said where it is.)
+                // (SpatiLoupe shows pictures and 3D objects, SpatiReel videos.)
                 let viewer = match made.kind {
-                    Kind::Picture => Some("spatiloupe"),
-                    Kind::Video => Some("spatireel"),
-                    Kind::Object => None,
+                    Kind::Picture | Kind::Object => "spatiloupe",
+                    Kind::Video => "spatireel",
                 };
-                if let (Some(viewer), Some(path)) = (viewer, made.path.to_str()) {
+                if let (viewer, Some(path)) = (viewer, made.path.to_str()) {
                     if let Err(why) = self.app.open_own(viewer, &[path]) {
                         log::warn!("the {said} could not be shown: {why}");
                     }
                 }
                 self.remind(&format!("Your {said} is ready: {place}"));
-                // Making it may have put the models that answer out of hemera: made ready again.
-                self.warm(true);
             }
             Crafting::Done(said, Err(why)) => {
                 self.crafting = None;
                 log::warn!("a {said} could not be made: {why}");
                 self.remind(&format!("The {said} could not be made: {why}"));
-                self.warm(true);
             }
         }
     }
@@ -751,6 +747,20 @@ impl Pal {
                 Down::Services { shown } => {
                     self.services = shown;
                     self.dirty = true;
+                }
+                // A piece of a thing the host made while nobody was in the room: kept here as
+                // if made here, and the host told how much of it there is now -- which brings
+                // the next piece, or lets it delete its own. Whole, it is said and shown.
+                Down::Made { name, offset, total, data } => {
+                    match spatipal_core::make::take_piece(&name, offset, total, &data) {
+                        Ok((have, made)) => {
+                            self.to_host(&from, &Up::Made { name, have });
+                            if let Some(made) = made {
+                                self.crafted(Crafting::Done(made.kind.said(), Ok(made)));
+                            }
+                        }
+                        Err(why) => log::warn!("a thing the host made could not be kept here: {why}"),
+                    }
                 }
                 // The host has the address: opened in SpatiMesh, in the profile chosen.
                 Down::SignInAt { name, url } => {

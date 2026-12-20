@@ -12,15 +12,25 @@
 //! **Where**: on the device the buddy is at. The mind on the host only asks (through the
 //! room's link, as for a file); the device's window speaks to hemera itself, as it does for
 //! sound, keeps what comes in the buddy's own folders -- `~/Pictures/SpatiPal`,
-//! `~/Videos/SpatiPal`, `~/Documents/SpatiPal` -- and shows it. Nothing that large crosses the
-//! link. With nobody at a device nothing is made.
+//! `~/Videos/SpatiPal`, `~/Documents/SpatiPal` -- and shows it.
+//!
+//! **With nobody at a device** -- a scheduled task run by the host -- the host makes it and
+//! keeps it by itself ([`waiting_folder`], this machine's alone, sent nowhere) until the buddy
+//! is in the room: then it goes to their device in pieces over the link ([`piece`],
+//! [`take_piece`]), is kept there as if made there, and the host's copy is deleted. The owner,
+//! 2026-12-20: "if scheduled task run at spatiand-host, then save in host temporarily until
+//! user in room".
 //!
 //! **When**: a picture takes about a minute, a video or an object several. The tool answers
 //! at once that it has begun; the window says when it is there, and opens it. A video and an
 //! object are jobs of hemera's (`POST`, then its state read until it is done -- see [`wait`]).
 //!
-//! A 3D model is made from a picture: `make_object` is given one of the buddy's (`from`), or
-//! words, of which a picture is made first.
+//! **From a picture** (`from`: one of the buddy's): a picture changed (the picture model is
+//! given it to edit), a video that begins with it, a 3D object of what it shows. A 3D model
+//! is always made from a picture: given words alone, a picture is made of them first.
+//!
+//! **hemera's models are hemera's to manage** (the owner, 2026-12-20: "SpatiPal should not
+//! stop model in hemera, hemera manage it's memory"): nothing is stopped or loaded here.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -35,9 +45,11 @@ use crate::tools::{done, Done, Room};
 /// How long one picture may take, and a job.
 const PICTURE_WAIT: Duration = Duration::from_secs(600);
 const JOB_WAIT: Duration = Duration::from_secs(90 * 60);
-/// How often a job's state is read while it is waited for.
-const LOOK_EVERY: Duration = Duration::from_secs(5);
-/// The largest picture of the buddy's a model is made from.
+/// How long one read of a job's state waits for a change (`?wait=`; hemera allows 60 at most).
+const LOOK_WAITS: u64 = 30;
+/// How much of a file made on the host goes to a device in one message of the link.
+pub const PIECE: u64 = 256 << 10;
+/// The largest picture of the buddy's a thing is made from.
 const LARGEST_FROM: u64 = 24 << 20;
 
 /// What is made.
@@ -101,14 +113,14 @@ pub fn tools() -> Vec<Value> {
     vec![
         tool(
             "make_picture",
-            "Make a picture from a description, when the buddy asks for one to be made, drawn or generated. It takes about a minute and is shown to them when it is ready: say that you have begun.",
-            json!({"prompt": {"type": "string", "description": "What is in the picture, in full: subject, setting, style, light."}, "shape": shape}),
+            "Make a picture from a description, when the buddy asks for one to be made, drawn or generated; or change a picture of theirs (`from`) as described. It takes about a minute and is shown to them when it is ready: say that you have begun.",
+            json!({"prompt": {"type": "string", "description": "What is in the picture, in full: subject, setting, style, light. With `from`: what to change in it."}, "from": {"type": "string", "description": "The path of a picture of the buddy's to change. Left out: a new picture."}, "shape": shape}),
             &["prompt"],
         ),
         tool(
             "make_video",
-            "Make a short video clip, with sound, from a description, when the buddy asks for one. It takes some minutes and is shown to them when it is ready: say that you have begun.",
-            json!({"prompt": {"type": "string", "description": "What happens in the clip, sound included."}, "seconds": {"type": "integer", "description": "Its length, 2 to 10. Left out: 5."}, "shape": shape}),
+            "Make a short video clip, with sound, from a description, when the buddy asks for one; with `from`, a clip that begins with a picture of theirs. It takes some minutes and is shown to them when it is ready: say that you have begun.",
+            json!({"prompt": {"type": "string", "description": "What happens in the clip, sound included."}, "from": {"type": "string", "description": "The path of a picture of the buddy's for the clip to begin with. Left out: from the words alone."}, "seconds": {"type": "integer", "description": "Its length, 2 to 10. Left out: 5."}, "shape": shape}),
             &["prompt"],
         ),
         tool(
@@ -137,30 +149,43 @@ pub fn run(call: &ToolCall, room: &Room) -> Done {
     match (far.get("content").and_then(Value::as_str), far.get("error").and_then(Value::as_str)) {
         (Some(begun), _) => done(begun.to_string(), Some(format!("began a {}", kind.said()))),
         (_, Some(why)) => done(format!("That did not work: {why}"), None),
-        _ => done(format!("That did not work: a {} is made on the device the buddy is at, and they are at none now.", kind.said()), None),
+        _ => done(format!("That did not work: there is nobody to make a {} for now.", kind.said()), None),
     }
 }
 
 /// hemera's models that make things, each with its kind: for the settings' choice.
 pub fn models(hemera: &Hemera) -> Vec<(Kind, String)> {
+    listed(hemera).into_iter().map(|(kind, id, _)| (kind, id)).collect()
+}
+
+/// The same, each with whether it takes a picture to work from (`hemera.parameters.image`).
+fn listed(hemera: &Hemera) -> Vec<(Kind, String, bool)> {
     let Ok(listed) = hemera.get_json("/v1/models") else { return Vec::new() };
     let mut found = Vec::new();
     for m in listed.get("data").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default() {
         let (Some(id), Some(kind)) = (m.get("id").and_then(Value::as_str), m.pointer("/hemera/kind").and_then(Value::as_str)) else { continue };
         if let Some(kind) = Kind::ALL.into_iter().find(|k| k.hemeras() == kind) {
-            found.push((kind, id.to_string()));
+            found.push((kind, id.to_string(), m.pointer("/hemera/parameters/image").is_some()));
         }
     }
     found
 }
 
-/// The model for a kind: the one chosen, or the first hemera lists. An error where it is
-/// turned off, or hemera has none.
-fn model_for(hemera: &Hemera, kind: Kind, chosen: &str) -> Result<String, String> {
+/// The model for a kind: the one chosen, or the first hemera lists -- the first that takes a
+/// picture, where there is one to work from. An error where it is turned off, hemera has
+/// none, or the one chosen takes no picture.
+fn model_for(hemera: &Hemera, kind: Kind, chosen: &str, from_picture: bool) -> Result<String, String> {
+    let fits = |takes: bool| takes || !from_picture;
     match chosen.trim() {
         "none" => Err(format!("making a {} is turned off in SpatiPal's settings", kind.said())),
-        "" => models(hemera).into_iter().find(|(k, _)| *k == kind).map(|(_, id)| id).ok_or_else(|| format!("hemera has no model that makes a {}", kind.said())),
-        named => Ok(named.to_string()),
+        "" => listed(hemera).into_iter().find(|(k, _, takes)| *k == kind && fits(*takes)).map(|(_, id, _)| id).ok_or_else(|| match from_picture {
+            true => format!("hemera has no model that makes a {} from a picture", kind.said()),
+            false => format!("hemera has no model that makes a {}", kind.said()),
+        }),
+        named => match listed(hemera).into_iter().find(|(k, id, _)| *k == kind && id == named) {
+            Some((_, _, takes)) if !fits(takes) => Err(format!("{named}, chosen for a {} in SpatiPal's settings, takes no picture to work from: another can be chosen there", kind.said())),
+            _ => Ok(named.to_string()),
+        },
     }
 }
 
@@ -174,6 +199,9 @@ pub struct Asked {
     from: Option<PathBuf>,
     /// The models chosen in the settings, for a picture, a video and an object.
     chosen: [String; 3],
+    /// Where it is kept: the buddy's own folders, or -- made by the host with nobody at a
+    /// device -- the host's, until they come ([`waiting_folder`]).
+    waits: bool,
 }
 
 impl Asked {
@@ -183,7 +211,16 @@ impl Asked {
             Kind::Picture => "about a minute",
             _ => "some minutes",
         };
+        if self.waits {
+            return format!("Begun: the {} takes {long}. Nobody is in the room, so it is kept until the buddy is: then it is put on their device and shown to them. You need do nothing more about it.", self.kind.said());
+        }
         format!("Begun: the {} takes {long}. The buddy is shown it when it is ready, and told where it is kept; you need do nothing more about it.", self.kind.said())
+    }
+
+    /// The same, to be made by the host and kept there until the buddy is in the room.
+    pub fn on_the_host(mut self) -> Self {
+        self.waits = true;
+        self
     }
 }
 
@@ -197,7 +234,7 @@ pub fn asked(with: &Value, chosen: [&str; 3]) -> Result<Asked, String> {
         return Err(format!("making a {} is turned off in SpatiPal's settings", if which(kind) == "none" { kind.said() } else { "picture, which an object is made from," }));
     }
     let from = match text("from") {
-        from if from.is_empty() || kind != Kind::Object => None,
+        from if from.is_empty() => None,
         from => {
             let home = crate::files::home();
             let path = crate::files::place_in(&from, &home);
@@ -207,7 +244,7 @@ pub fn asked(with: &Value, chosen: [&str; 3]) -> Result<Asked, String> {
             let size = std::fs::metadata(&path).map_err(|_| format!("there is no picture at {from}"))?.len();
             let pictured = path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["png", "jpg", "jpeg", "webp"].contains(&e.to_lowercase().as_str()));
             if !pictured || size > LARGEST_FROM {
-                return Err(format!("{from} is not a picture a model can be made from (PNG, JPEG or WebP, up to 24 MB)"));
+                return Err(format!("{from} is not a picture to make it from (PNG, JPEG or WebP, up to 24 MB)"));
             }
             Some(path)
         }
@@ -215,7 +252,7 @@ pub fn asked(with: &Value, chosen: [&str; 3]) -> Result<Asked, String> {
     if text("prompt").is_empty() && from.is_none() {
         return Err("what to make was not said".into());
     }
-    Ok(Asked { kind, prompt: text("prompt"), shape: text("shape"), seconds: with.get("seconds").and_then(Value::as_u64).unwrap_or(5).clamp(2, 10), from, chosen: chosen.map(str::to_string) })
+    Ok(Asked { kind, prompt: text("prompt"), shape: text("shape"), seconds: with.get("seconds").and_then(Value::as_u64).unwrap_or(5).clamp(2, 10), from, chosen: chosen.map(str::to_string), waits: false })
 }
 
 /// What was made, on this machine.
@@ -244,8 +281,20 @@ fn named(prompt: &str, stamp: u64) -> String {
     format!("{}-{stamp}", words.chars().take(40).collect::<String>())
 }
 
-fn keep(kind: Kind, name: &str, extension: &str, bytes: &[u8]) -> Result<PathBuf, String> {
-    let folder = crate::files::home().join(kind.folder());
+/// Where the host keeps what it made with nobody at a device, until the buddy is in the room:
+/// this machine's own (`local/`, which is never sent to another), not the folder every machine
+/// shares.
+pub fn waiting_folder() -> PathBuf {
+    let shared = crate::store::shared();
+    shared.parent().unwrap_or(&shared).join("local").join("spatipal-made")
+}
+
+fn keep(kind: Kind, name: &str, extension: &str, bytes: &[u8], waits: bool) -> Result<PathBuf, String> {
+    // (On the host its kind goes in its name: `picture--red-lantern-17.png`.)
+    let (folder, name) = match waits {
+        true => (waiting_folder(), format!("{}--{name}", kind.name())),
+        false => (crate::files::home().join(kind.folder()), name.to_string()),
+    };
     std::fs::create_dir_all(&folder).map_err(|e| format!("{} could not be made: {e}", folder.display()))?;
     let path = folder.join(format!("{name}.{extension}"));
     std::fs::write(&path, bytes).map_err(|e| format!("{} could not be written: {e}", path.display()))?;
@@ -265,8 +314,22 @@ fn size(kind: Kind, shape: &str) -> Option<(u32, u32)> {
     }
 }
 
-fn picture(hemera: &Hemera, model: &str, prompt: &str, shape: &str) -> Result<Vec<u8>, String> {
+/// A picture as hemera takes one in a request: `data:image/png;base64,...`.
+fn as_data(path: &std::path::Path) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let kind = match path.extension().and_then(|e| e.to_str()).map(str::to_lowercase).as_deref() {
+        Some("jpg" | "jpeg") => "jpeg",
+        Some("webp") => "webp",
+        _ => "png",
+    };
+    Ok(format!("data:image/{kind};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
+
+fn picture(hemera: &Hemera, model: &str, prompt: &str, shape: &str, from: Option<&std::path::Path>) -> Result<Vec<u8>, String> {
     let mut request = json!({"model": model, "prompt": prompt});
+    if let Some(from) = from {
+        request["image"] = json!(as_data(from)?);
+    }
     if let Some((width, height)) = size(Kind::Picture, shape) {
         request["width"] = json!(width);
         request["height"] = json!(height);
@@ -276,27 +339,122 @@ fn picture(hemera: &Hemera, model: &str, prompt: &str, shape: &str) -> Result<Ve
     base64::engine::general_purpose::STANDARD.decode(coded).map_err(|_| "hemera's picture was not readable".to_string())
 }
 
-/// **Wait for a job of hemera's**: its state read every few seconds until it is done, has
-/// failed, or `JOB_WAIT` is over. hemera has no other way to say a job is done -- no read that
-/// waits, no events -- so this looks again and again, for as long as this one job runs and no
-/// longer. (The proper way is for hemera to offer one; then this is that.)
+/// **Wait for a job of hemera's**: its state read with `?wait=30`, which hemera answers as
+/// soon as the job's state or progress changes, at once if it is over, and after those
+/// seconds with the job as it is if nothing changed -- so this asks again only when there is
+/// something new or half a minute has gone, until it is done, has failed, or `JOB_WAIT` is
+/// over. (A hemera from before 2026-12-20 knows no `wait` and answers at once: an answer
+/// that came in under a second with nothing new is followed by five seconds' rest, so that
+/// such a one is not asked without pause.)
 fn wait(hemera: &Hemera, at: &str, progress: &dyn Fn(u64)) -> Result<Value, String> {
     let began = Instant::now();
+    let mut last = None;
     loop {
-        let state = hemera.get_json(at)?;
-        match state.get("status").and_then(Value::as_str).unwrap_or_default() {
+        let asked = Instant::now();
+        let state = hemera.get_json_within(&format!("{at}?wait={LOOK_WAITS}"), Duration::from_secs(LOOK_WAITS + 30))?;
+        let status = state.get("status").and_then(Value::as_str).unwrap_or_default().to_string();
+        let far = state.get("progress").and_then(Value::as_u64).unwrap_or(0);
+        match status.as_str() {
             "completed" => return Ok(state),
             "failed" | "cancelled" | "canceled" => {
                 let why = state.pointer("/error/message").or_else(|| state.get("error")).and_then(Value::as_str).unwrap_or("hemera could not make it");
                 return Err(why.chars().take(200).collect());
             }
-            _ => progress(state.get("progress").and_then(Value::as_u64).unwrap_or(0)),
+            _ => progress(far),
         }
         if began.elapsed() > JOB_WAIT {
             return Err("it took too long, and was given up".into());
         }
-        std::thread::sleep(LOOK_EVERY);
+        let now = Some((status, far));
+        if now == last && asked.elapsed() < Duration::from_secs(1) {
+            std::thread::sleep(Duration::from_secs(5));
+        }
+        last = now;
     }
+}
+
+/// What the host has made and keeps for the buddy ([`waiting_folder`]), oldest first: each
+/// file's name, which begins with its kind.
+pub fn waiting() -> Vec<String> {
+    waiting_in(&waiting_folder())
+}
+
+fn waiting_in(folder: &std::path::Path) -> Vec<String> {
+    let mut found: Vec<(std::time::SystemTime, String)> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_str()?.to_string();
+            let meta = entry.metadata().ok()?;
+            (meta.is_file() && kind_and_name(&name).is_some()).then(|| (meta.modified().unwrap_or(std::time::UNIX_EPOCH), name))
+        })
+        .collect();
+    found.sort();
+    found.into_iter().map(|(_, name)| name).collect()
+}
+
+/// `picture--red-lantern-17.png` is a picture to be kept as `red-lantern-17.png`. None for a
+/// name that is not one file's own name, or of no kind.
+fn kind_and_name(name: &str) -> Option<(Kind, &str)> {
+    let (kind, rest) = name.split_once("--")?;
+    let plain = !rest.is_empty() && !rest.starts_with('.') && rest.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    Some((Kind::of(kind)?, rest)).filter(|_| plain)
+}
+
+/// **A piece of a file the host keeps**, from `offset`, for the device that asked for it: its
+/// bytes, and how long the whole is. None when there is no such file (any more).
+pub fn piece(name: &str, offset: u64) -> Option<(Vec<u8>, u64)> {
+    piece_from(&waiting_folder(), name, offset)
+}
+
+fn piece_from(folder: &std::path::Path, name: &str, offset: u64) -> Option<(Vec<u8>, u64)> {
+    use std::io::{Read, Seek, SeekFrom};
+    kind_and_name(name)?;
+    let mut file = std::fs::File::open(folder.join(name)).ok()?;
+    let total = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(offset.min(total))).ok()?;
+    let mut bytes = Vec::new();
+    file.take(PIECE).read_to_end(&mut bytes).ok()?;
+    Some((bytes, total))
+}
+
+/// The device has all of it: the host's copy is deleted.
+pub fn handed_over(name: &str) {
+    if kind_and_name(name).is_some() {
+        let _ = std::fs::remove_file(waiting_folder().join(name));
+    }
+}
+
+/// **A piece taken on the device**: written where the whole will be, beside it as `.part`
+/// until the last one. Answers how much of it is here now, and the thing itself once it is
+/// whole. A piece that does not follow what is here begins it again from nothing.
+pub fn take_piece(name: &str, offset: u64, total: u64, coded: &str) -> Result<(u64, Option<Made>), String> {
+    let bytes = base64::engine::general_purpose::STANDARD.decode(coded).map_err(|_| "the piece was not readable".to_string())?;
+    take_piece_into(&crate::files::home(), name, offset, total, &bytes)
+}
+
+fn take_piece_into(home: &std::path::Path, name: &str, offset: u64, total: u64, bytes: &[u8]) -> Result<(u64, Option<Made>), String> {
+    use std::io::Write;
+    let (kind, plain) = kind_and_name(name).ok_or("that is no name of a thing made")?;
+    let folder = home.join(kind.folder());
+    std::fs::create_dir_all(&folder).map_err(|e| format!("{} could not be made: {e}", folder.display()))?;
+    let (whole, part) = (folder.join(plain), folder.join(format!(".{plain}.part")));
+    let have = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+    if offset != have {
+        let _ = std::fs::remove_file(&part);
+        if offset != 0 {
+            return Ok((0, None));
+        }
+    }
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&part).map_err(|e| format!("{}: {e}", part.display()))?;
+    file.write_all(bytes).map_err(|e| format!("{}: {e}", part.display()))?;
+    let have = offset + bytes.len() as u64;
+    if have < total {
+        return Ok((have, None));
+    }
+    std::fs::rename(&part, &whole).map_err(|e| format!("{}: {e}", whole.display()))?;
+    Ok((have, Some(Made { kind, path: whole })))
 }
 
 fn content(hemera: &Hemera, at: &str) -> Result<Vec<u8>, String> {
@@ -318,38 +476,24 @@ fn extension(bytes: &[u8], or: &'static str) -> &'static str {
     }
 }
 
-/// **Make it**: asked of hemera, waited for, and kept in the buddy's folder. Slow -- a minute
-/// to many: on a thread of its own. `progress` is told how far a job is, in hundredths.
-///
-/// hemera keeps a model it has loaded, and loading one of these puts the models that answer
-/// and listen out of it (seen 2026-12-20: after a picture, a video and an object, none of the
-/// six it had was loaded). So the models this used are stopped after, made or not, and the
-/// caller makes the pal's own ready again (`crate::warm`).
+/// **Make it**: asked of hemera, waited for, and kept. Slow -- a minute to many: on a thread
+/// of its own. `progress` is told how far a job is, in hundredths.
 pub fn make(hemera: &Hemera, asked: &Asked, progress: &dyn Fn(u64)) -> Result<Made, String> {
-    let used = std::cell::RefCell::new(Vec::new());
-    let made = make_with(hemera, asked, progress, &used);
-    for model in used.into_inner() {
-        let _ = hemera.post_json("/hemera/api/models/stop", &json!({"name": model}), Duration::from_secs(60));
-    }
-    made
-}
-
-fn make_with(hemera: &Hemera, asked: &Asked, progress: &dyn Fn(u64), used: &std::cell::RefCell<Vec<String>>) -> Result<Made, String> {
-    let model_for = |hemera: &Hemera, kind: Kind, chosen: &str| {
-        let model = model_for(hemera, kind, chosen)?;
-        used.borrow_mut().push(model.clone());
-        Ok::<String, String>(model)
-    };
     let stamp = crate::store::now();
     let which = |k: Kind| asked.chosen[Kind::ALL.iter().position(|a| *a == k).unwrap()].as_str();
     let name = named(if asked.prompt.is_empty() { asked.from.as_ref().and_then(|p| p.file_stem()).and_then(|s| s.to_str()).unwrap_or("object") } else { &asked.prompt }, stamp);
     match asked.kind {
         Kind::Picture => {
-            let bytes = picture(hemera, &model_for(hemera, Kind::Picture, which(Kind::Picture))?, &asked.prompt, &asked.shape)?;
-            Ok(Made { kind: Kind::Picture, path: keep(Kind::Picture, &name, extension(&bytes, "png"), &bytes)? })
+            let from = asked.from.as_deref();
+            let bytes = picture(hemera, &model_for(hemera, Kind::Picture, which(Kind::Picture), from.is_some())?, &asked.prompt, &asked.shape, from)?;
+            Ok(Made { kind: Kind::Picture, path: keep(Kind::Picture, &name, extension(&bytes, "png"), &bytes, asked.waits)? })
         }
         Kind::Video => {
-            let mut request = json!({"model": model_for(hemera, Kind::Video, which(Kind::Video))?, "prompt": asked.prompt, "seconds": asked.seconds});
+            let mut request = json!({"model": model_for(hemera, Kind::Video, which(Kind::Video), asked.from.is_some())?, "prompt": asked.prompt, "seconds": asked.seconds});
+            // The picture it begins with, if one was given.
+            if let Some(from) = &asked.from {
+                request["image"] = json!(as_data(from)?);
+            }
             if let Some((width, height)) = size(Kind::Video, &asked.shape) {
                 request["width"] = json!(width);
                 request["height"] = json!(height);
@@ -359,18 +503,18 @@ fn make_with(hemera: &Hemera, asked: &Asked, progress: &dyn Fn(u64), used: &std:
             let at = format!("/v1/videos/{id}");
             wait(hemera, &at, progress)?;
             let bytes = content(hemera, &at)?;
-            Ok(Made { kind: Kind::Video, path: keep(Kind::Video, &name, extension(&bytes, "mp4"), &bytes)? })
+            Ok(Made { kind: Kind::Video, path: keep(Kind::Video, &name, extension(&bytes, "mp4"), &bytes, asked.waits)? })
         }
         Kind::Object => {
-            let model = model_for(hemera, Kind::Object, which(Kind::Object))?;
+            let model = model_for(hemera, Kind::Object, which(Kind::Object), true)?;
             // The picture it is made from: the buddy's, or one made of the words -- one
             // object, whole, on a plain ground, which is what these models want.
             let (image, image_name) = match &asked.from {
                 Some(path) => (std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?, path.file_name().and_then(|n| n.to_str()).unwrap_or("picture.png").to_string()),
                 None => {
                     let words = format!("{}. One single object, whole and uncropped, centred, on a plain light grey background, soft even studio light, no shadow, no text.", asked.prompt.trim_end_matches('.'));
-                    let bytes = picture(hemera, &model_for(hemera, Kind::Picture, which(Kind::Picture))?, &words, "square")?;
-                    keep(Kind::Picture, &name, extension(&bytes, "png"), &bytes)?;
+                    let bytes = picture(hemera, &model_for(hemera, Kind::Picture, which(Kind::Picture), false)?, &words, "square", None)?;
+                    keep(Kind::Picture, &name, extension(&bytes, "png"), &bytes, asked.waits)?;
                     (bytes, format!("{name}.png"))
                 }
             };
@@ -393,7 +537,7 @@ fn make_with(hemera: &Hemera, asked: &Asked, progress: &dyn Fn(u64), used: &std:
             let at = format!("/v1/3d/generations/{id}");
             wait(hemera, &at, progress)?;
             let bytes = content(hemera, &at)?;
-            Ok(Made { kind: Kind::Object, path: keep(Kind::Object, &name, extension(&bytes, "glb"), &bytes)? })
+            Ok(Made { kind: Kind::Object, path: keep(Kind::Object, &name, extension(&bytes, "glb"), &bytes, asked.waits)? })
         }
     }
 }
@@ -417,6 +561,39 @@ mod tests {
         // A picture that is not there, or is no picture, or is not the pal's to read.
         assert!(asked(&json!({"kind": "object", "from": "~/nowhere/teapot.png"}), all).unwrap_err().contains("no picture"));
         assert!(asked(&json!({"kind": "object", "from": "~/.ssh/id_ed25519.png"}), all).unwrap_err().contains("not for you"));
+    }
+
+    #[test]
+    fn what_the_host_made_goes_to_a_device_in_pieces_and_is_then_the_hosts_no_more() {
+        let dir = std::env::temp_dir().join(format!("spatipal-made-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (kept, home) = (dir.join("local/spatipal-made"), dir.join("home"));
+        std::fs::create_dir_all(&kept).unwrap();
+        // As the host keeps it: its kind in its name.
+        let bytes: Vec<u8> = (0..(PIECE * 2 + 1000)).map(|i| (i % 251) as u8).collect();
+        let name = "video--kite-over-dunes-17.mp4";
+        std::fs::write(kept.join(name), &bytes).unwrap();
+        std::fs::write(kept.join("notes.txt"), "not a thing made").unwrap();
+        assert_eq!(waiting_in(&kept), [name]);
+        // The device takes it piece by piece, saying how much it has.
+        let (mut have, mut made, mut pieces) = (0, None, 0);
+        while made.is_none() {
+            let (piece, total) = piece_from(&kept, name, have).unwrap();
+            (have, made) = take_piece_into(&home, name, have, total, &piece).unwrap();
+            pieces += 1;
+        }
+        let made = made.unwrap();
+        assert_eq!((pieces, made.kind), (3, Kind::Video));
+        assert_eq!(made.path, home.join("Videos/SpatiPal/kite-over-dunes-17.mp4"));
+        assert_eq!(std::fs::read(&made.path).unwrap(), bytes);
+        assert!(!home.join("Videos/SpatiPal/.kite-over-dunes-17.mp4.part").exists());
+        // A piece that does not follow what is here begins again; a name that is a path, or
+        // of no kind, is no thing made.
+        assert_eq!(take_piece_into(&home, "picture--a.png", 500, 1000, b"xx").unwrap(), (0, None));
+        assert!(take_piece_into(&home, "picture--../../x.png", 0, 2, b"xx").is_err());
+        assert!(take_piece_into(&home, "song--a.mp3", 0, 2, b"xx").is_err());
+        assert!(piece_from(&kept, "picture--../../../etc/passwd", 0).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -448,6 +625,13 @@ mod tests {
         let bytes = std::fs::read(&made.path).unwrap();
         eprintln!("{} ({} bytes)", made.place(), bytes.len());
         assert!(bytes.starts_with(b"\x89PNG") && made.place().starts_with("~/Pictures/SpatiPal/small-blue-teapot-on-"));
+        // And changed: the picture given back to the model with what to change in it.
+        let a = asked(&json!({"kind": "picture", "prompt": "make the teapot red", "from": made.path.to_str().unwrap()}), [chosen.as_str(), "", ""]).unwrap();
+        let changed = make(&hemera, &a, &|_| {}).expect("changed");
+        let again = std::fs::read(&changed.path).unwrap();
+        eprintln!("{} ({} bytes)", changed.place(), again.len());
+        assert!(again.starts_with(b"\x89PNG") && again != bytes);
         std::fs::remove_file(&made.path).unwrap();
+        std::fs::remove_file(&changed.path).unwrap();
     }
 }

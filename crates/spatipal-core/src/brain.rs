@@ -1317,6 +1317,9 @@ mod tests {
         times("Generate a short video of waves rolling onto a beach at sunset.", &|a| calls(a, "make_video", "wave"));
         times("Can you make a 3D model of a small teapot?", &|a| calls(a, "make_object", "teapot"));
         times("Turn the picture at Pictures/chair.png into a 3D object.", &|a| calls(a, "make_object", "chair.png"));
+        // From a picture of the buddy's: changed, or the beginning of a video.
+        times("Change the picture at Pictures/garden.png so that it is winter there.", &|a| calls(a, "make_picture", "garden.png") && calls(a, "make_picture", "winter"));
+        times("Make a short video that starts from Pictures/boat.jpg, the boat sailing off.", &|a| calls(a, "make_video", "boat.jpg"));
         for asked in ["What makes a good picture?", "Type hello into the letter.", "Write a note to buy tea into notes/todo.md.", "What is a 3D model, in a sentence?"] {
             times(asked, &|a| !a.calls.iter().any(|c| crate::make::is(&c.name)));
         }

@@ -69,6 +69,10 @@ pub enum Up {
     /// The browser came back to this device with these, for a sign-in begun by [`Up::SignIn`].
     /// Answered with a [`Down::Notice`], and a [`Down::Services`] once it has taken.
     SignedIn { code: String, state: String },
+    /// Of a thing the host made with nobody in the room and keeps for the buddy
+    /// (`crate::make`, [`Down::Made`]): this device has `have` bytes of it, in order. Answered
+    /// with the next piece; when it has all of it, the host deletes its own.
+    Made { name: String, have: u64 },
     /// The buddy is at this device now: something was said or done here.
     Here { glasses: bool },
     /// SpatiPal on this device has closed: nothing more is for it.
@@ -92,6 +96,10 @@ pub enum Down {
     Chat(Box<Chat>),
     /// Ask the room this (`spatiand_assist_v1`), and answer with [`Up::Room`].
     Room { id: u64, ask: String },
+    /// A piece of a thing the host made while nobody was in the room (`crate::make`): the
+    /// file `name` -- its kind is in its name -- from `offset`, of `total` bytes, in base64.
+    /// Kept on this device as if made here; answered with [`Up::Made`], which brings the next.
+    Made { name: String, offset: u64, total: u64, data: String },
     Say { text: String },
     Hush,
     Thinking { on: bool },

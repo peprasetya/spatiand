@@ -99,6 +99,7 @@ Nothing of anyone else's is touched: a home, a settings folder (SPATIAND_APPS_CO
 folder of the test's own, no headset, no input devices; removed after.
 """
 
+import base64
 import http.client
 import http.server
 import importlib.util
@@ -366,6 +367,7 @@ class Hemera:
         # each read as in progress twice before it is done.
         self.made = []
         self.jobs = {}
+        self.waits = []
         owner = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -386,8 +388,14 @@ class Hemera:
                 if self.path.startswith("/hemera/api/status"):
                     self.reply(200, {"instances": [{"name": SMALL}], "loading": []})
                 elif self.path.startswith("/v1/models"):
-                    self.reply(200, {"data": [{"id": SMALL}] + [{"id": f"made-up-{kind}-{n}", "hemera": {"kind": kind}} for kind in ("image", "video", "3d") for n in (1, 2)]})
+                    # (Of the picture models only the second takes a picture to change.)
+                    self.reply(200, {"data": [{"id": SMALL}] + [{"id": f"made-up-{kind}-{n}", "hemera": {"kind": kind, "parameters": {"prompt": {"type": "string"}} if (kind, n) == ("image", 1) else {"image": {"type": "image"}}}}
+                                                                for kind in ("image", "video", "3d") for n in (1, 2)]})
                 elif self.path.startswith(("/v1/videos/", "/v1/3d/generations/")):
+                    # (A job's state is read with ?wait=N, which hemera holds until it changes.)
+                    self.path, _, query = self.path.partition("?")
+                    if query:
+                        owner.waits.append(query)
                     job = owner.jobs.get(self.path.split("/")[-2 if self.path.endswith("/content") else -1])
                     if job is None:
                         self.reply(404, {"error": "no such job"})
@@ -395,7 +403,8 @@ class Hemera:
                         if job["looked"] < 3:
                             self.reply(409, {"error": "not ready"})
                         else:
-                            self.reply(200, (b"\0\0\0\x20ftypisom-made-up-video" if job["kind"] == "video" else b"glTF\x02\0\0\0made-up-mesh"), "application/octet-stream")
+                            # (A video of more than two of the pieces a host hands a device.)
+                            self.reply(200, (b"\0\0\0\x20ftypisom-made-up-video" + bytes(range(256)) * 2400 if job["kind"] == "video" else b"glTF\x02\0\0\0made-up-mesh"), "application/octet-stream")
                     else:
                         job["looked"] += 1
                         done = job["looked"] >= 3
@@ -419,12 +428,16 @@ class Hemera:
                     owner.made.append(("stop", request.get("name")))
                     self.reply(200, {})
                 elif self.path.startswith("/v1/images/generations"):
+                    if "image" in request:
+                        request["image"] = request["image"][:22] + f"... ({len(request['image'])} characters)"
                     owner.made.append(("picture", request))
                     # (A one-pixel PNG.)
                     self.reply(200, {"data": [{"b64_json": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="}]})
                 elif self.path.startswith(("/v1/videos", "/v1/3d/generations")):
                     kind = "video" if self.path.startswith("/v1/videos") else "object"
                     # (An object's is a form: its model and its picture, as bytes.)
+                    if "image" in request:
+                        request["image"] = request["image"][:22] + f"... ({len(request['image'])} characters)"
                     owner.made.append((kind, request if kind == "video" else {"form": body[:400].decode("latin-1"), "png": b"\x89PNG" in body}))
                     job = {"id": f"job{len(owner.jobs) + 1}", "kind": kind, "looked": 0}
                     owner.jobs[job["id"]] = job
@@ -1645,40 +1658,94 @@ def main():
     # the settings.
     if want("make"):
         said = lambda words: next_round(lambda m: [("text", words)])
+        # (A picture of the buddy's own, to change and to begin a video with: one pixel.)
+        mine = os.path.join(work, "make", "home", "Pictures")
+        os.makedirs(mine, exist_ok=True)
+        open(os.path.join(mine, "mine.png"), "wb").write(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="))
         run("make", ["wait:6"] + talk("make me a picture of a red paper lantern", 10) + talk("now a short video of it swaying", 4) + ["window:Pixel", f"dump:{p('make', 'making')}", "wait:16"]
             + talk("and a 3d model of a teapot", 24) + talk("make a picture of a kite", 8)
+            + talk("make my picture blue", 8) + talk("and a video that begins with it", 22)
             # The settings: the picture model stepped once, the video model to off.
             + ["window:Pixel", "click:0.952,0.928", "wait:3", "move:0.5,0.5", "scroll:0,900", "wait:1", f"dump:{p('make', 'settings')}"],
             script=[lambda m: [("call", "make_picture", {"prompt": "A red paper lantern on a wooden table", "shape": "wide"})], said("I have begun your picture."),
                     lambda m: [("call", "make_video", {"prompt": "A red paper lantern swaying", "seconds": 4})], said("The video is on its way."),
                     lambda m: [("call", "make_object", {"prompt": "A small blue teapot"})], said("The teapot is being made."),
-                    lambda m: [("call", "make_picture", {"prompt": "A kite"})], said("Begun.")],
+                    lambda m: [("call", "make_picture", {"prompt": "A kite"})], said("Begun."),
+                    lambda m: [("call", "make_picture", {"prompt": "Make it blue", "from": "Pictures/mine.png"})], said("Changing it."),
+                    lambda m: [("call", "make_video", {"prompt": "It drifts away", "from": "~/Pictures/mine.png", "seconds": 2})], said("Begun.")],
             clients=(), settings={"continue_hours": 4, "video_model": "made-up-video-2"})
         r = results["make"]
         home = r["home"]
         kept = {folder: sorted(os.listdir(os.path.join(home, folder, "SpatiPal"))) if os.path.isdir(os.path.join(home, folder, "SpatiPal")) else [] for folder in ("Pictures", "Videos", "Documents")}
         stopped = [m[1] for m in r["hemera"].made if m[0] == "stop"]
         made = [m for m in r["hemera"].made if m[0] != "stop"]
-        check(f"make: each model used is stopped after, for hemera to have room for the pal's own ({stopped})",
-              stopped == ["made-up-image-1", "made-up-video-2", "made-up-3d-1", "made-up-image-1", "made-up-image-1"])
+        check(f"make: no model of hemera's is stopped, nor loaded, for it: its models are its own to manage ({stopped}, {[l for l in r['hemera'].loads if 'made-up' in str(l)]})",
+              stopped == [] and not any("made-up" in str(l) for l in r["hemera"].loads))
+        check(f"make: a job's state is read with the wait hemera offers, each read with something new ({sorted(set(r['hemera'].waits))}, {len(r['hemera'].waits)} reads of 3 jobs)",
+              set(r["hemera"].waits) == {"wait=30"} and len(r["hemera"].waits) == 9)
+        check(f"make: a picture of the buddy's is changed by the first model that takes one, and begins a video ({made[5:7]})",
+              [m[0] for m in made[5:7]] == ["picture", "video"] and made[5][1].get("model") == "made-up-image-2" and made[5][1].get("image", "").startswith("data:image/png;base64,")
+              and made[6][1].get("image", "").startswith("data:image/png;base64,") and made[6][1].get("seconds") == 2)
         check(f"make: the picture is asked of hemera's first picture model, in the shape asked ({made[:1]})",
               made[:1] == [("picture", {"model": "made-up-image-1", "prompt": "A red paper lantern on a wooden table", "width": 1344, "height": 768})])
         check(f"make: the video of the model the settings choose, for the seconds asked ({made[1:2]})", made[1:2] == [("video", {"model": "made-up-video-2", "prompt": "A red paper lantern swaying", "seconds": 4})])
         check(f"make: an object from words has a picture made first, then is asked with it ({[m[0] for m in made[2:4]]})",
               [m[0] for m in made[2:4]] == ["picture", "object"] and "plain light grey background" in made[2][1].get("prompt", "") and made[3][1]["png"] and "made-up-3d-1" in made[3][1]["form"])
         check(f"make: each is kept in the buddy's own folder, by what it is ({kept})",
-              len(kept["Pictures"]) == 3 and all(n.endswith(".png") for n in kept["Pictures"]) and kept["Pictures"][0].startswith("kite-") and any(n.startswith("red-paper-lantern-on-") for n in kept["Pictures"])
-              and len(kept["Videos"]) == 1 and kept["Videos"][0].startswith("red-paper-lantern-swaying-") and kept["Videos"][0].endswith(".mp4")
+              len(kept["Pictures"]) == 4 and all(n.endswith(".png") for n in kept["Pictures"]) and kept["Pictures"][0].startswith("kite-") and any(n.startswith("red-paper-lantern-on-") for n in kept["Pictures"])
+              and len(kept["Videos"]) == 2 and any(n.startswith("red-paper-lantern-swaying-") and n.endswith(".mp4") for n in kept["Videos"])
               and len(kept["Documents"]) == 1 and kept["Documents"][0].startswith("small-blue-teapot-") and kept["Documents"][0].endswith(".glb"))
         ready = [l.split("] ", 1)[-1] for l in r["pal"].splitlines() if "is ready: ~/" in l]
-        check(f"make: the buddy is told when each is ready, and where ({ready})", len(ready) == 4 and any("Your video is ready: ~/Videos/SpatiPal/" in l for l in ready) and any("Your 3D object is ready: ~/Documents/SpatiPal/" in l for l in ready))
+        check(f"make: the buddy is told when each is ready, and where ({ready})", len(ready) == 6 and any("Your video is ready: ~/Videos/SpatiPal/" in l for l in ready) and any("Your 3D object is ready: ~/Documents/SpatiPal/" in l for l in ready))
         opened = [l for l in r["room"].splitlines() if "to be started, with what it is to open" in l]
-        check(f"make: a picture is shown in SpatiLoupe and a video in SpatiReel ({[l.split('asked for ')[-1][:12] for l in opened]})",
-              sum("SpatiLoupe" in l for l in opened) == 2 and sum("SpatiReel" in l for l in opened) == 1)
+        check(f"make: a picture and a 3D object are shown in SpatiLoupe and a video in SpatiReel ({[l.split('asked for ')[-1][:12] for l in opened]})",
+              sum("SpatiLoupe" in l for l in opened) == 4 and sum("SpatiReel" in l for l in opened) == 2)
         tools_said = [json.loads(q["messages"][-1]["content"]) if str(q["messages"][-1].get("content", "")).startswith("{") else q["messages"][-1].get("content") for q in r["requests"] if q.get("messages") and q["messages"][-1].get("role") == "tool"]
-        check(f"make: the model is told at once that it has begun ({[str(t)[:40] for t in tools_said]})", len(tools_said) == 4 and all(str(t).startswith("Begun: the") for t in tools_said))
+        check(f"make: the model is told at once that it has begun ({[str(t)[:40] for t in tools_said]})", len(tools_said) == 6 and all(str(t).startswith("Begun: the") for t in tools_said))
         dids = [d for line in r["said"] for d in line.get("did", [])]
-        check(f"make: the chat shows what was begun ({dids})", dids == ["began a picture", "began a video", "began a 3D object", "began a picture"])
+        check(f"make: the chat shows what was begun ({dids})", dids == ["began a picture", "began a video", "began a 3D object", "began a picture", "began a picture", "began a video"])
+
+    # ---- makeaway: a scheduled task makes a video with nobody in the room: the host makes it
+    # and keeps it by itself; the device that comes is given it, in pieces, and shows it.
+    if want("makeaway"):
+        make_host("elm", 47742)
+        away = None
+        try:
+            device("makeaway-back", ["elm"])
+            away = Hemera(os.path.join(out, "requests-makeaway.jsonl"))
+            open(os.path.join(out, "requests-makeaway.jsonl"), "w").close()
+            away.script = [lambda m: [("call", "make_video", {"prompt": "The sun rising over a bay", "seconds": 3})], next_round(lambda m: [("text", "The video is being made.")])]
+            os.makedirs(os.path.join(hosts["elm"]["shared"], "assistant"), exist_ok=True)
+            json.dump({"hemera": f"http://127.0.0.1:{away.port}", "models": {"everyday": SMALL, "larger": SMALL}}, open(os.path.join(hosts["elm"]["shared"], "ai.json"), "w"))
+            json.dump([{"id": 9, "text": "morning video", "task": "Make a short video of the sun rising over a bay.", "due": int(time.time()) + 3}],
+                      open(os.path.join(hosts["elm"]["shared"], "assistant", "reminders.json"), "w"))
+            start_host("elm")
+            kept_at = os.path.join(os.path.dirname(hosts["elm"]["shared"]), "local", "spatipal-made")
+            kept = lambda: sorted(os.listdir(kept_at)) if os.path.isdir(kept_at) else []
+            began = time.time()
+            while time.time() - began < 40 and not kept():
+                time.sleep(0.5)
+            on_host = kept()
+            size = os.path.getsize(os.path.join(kept_at, on_host[0])) if on_host else 0
+            check(f"makeaway: with nobody in the room the host made it and keeps it by itself ({on_host}, {size} bytes)",
+                  len(on_host) == 1 and on_host[0].startswith("video--sun-rising-over-bay-") and on_host[0].endswith(".mp4") and size > 600000)
+            told = [str(q["messages"][-1].get("content")) for q in requests_of(os.path.join(out, "requests-makeaway.jsonl")) if q.get("messages") and q["messages"][-1].get("role") == "tool"]
+            check(f"makeaway: the model was told it is kept until the buddy is in the room ({[t[:80] for t in told]})", any("kept until the buddy is" in t for t in told))
+            check(f"makeaway: the task is done, not put off for the room ({[l[-40:] for l in host_log('elm').splitlines() if 'task 9' in l][-1:]})", "task 9 is done" in host_log("elm") or "task 9 left" in host_log("elm"))
+            run("makeaway-back", start + ["wait:14", "window:Pixel", f"dump:{p('makeaway-back', 'given')}"], script=[], clients=(), environment={"SPATIAND_SIDE": "1"}, settings={"continue_hours": 4})
+            r = results["makeaway-back"]
+            videos = os.path.join(r["home"], "Videos", "SpatiPal")
+            there = sorted(os.listdir(videos)) if os.path.isdir(videos) else []
+            check(f"makeaway: the device that comes is given it whole, as if made there ({there}, {os.path.getsize(os.path.join(videos, there[0])) if there else 0} bytes)",
+                  len(there) == 1 and there[0].startswith("sun-rising-over-bay-") and there[0].endswith(".mp4") and os.path.getsize(os.path.join(videos, there[0])) == size)
+            check(f"makeaway: and the host's own is deleted ({kept()})", kept() == [])
+            check(f"makeaway: the buddy is told, and it is shown in SpatiReel ({[l[-70:] for l in pal_lines('makeaway-back', 'is ready')][:1]})",
+                  any("Your video is ready: ~/Videos/SpatiPal/sun-rising-over-bay-" in l for l in pal_lines("makeaway-back", "is ready"))
+                  and any("SpatiReel" in l for l in r["room"].splitlines() if "to be started, with what it is to open" in l))
+        finally:
+            stop_host("elm")
+            if away:
+                away.stop()
 
     # ---- micuse: while another application records from the microphone, the room gives the
     # assistant none of it, and the window says why it is not listening; after, it hears again.

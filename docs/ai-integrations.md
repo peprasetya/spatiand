@@ -196,11 +196,21 @@ shows where to press and lets the buddy do it.
 ## Making a picture, a video or a 3D object (2026-12-20)
 
 The owner, 2026-12-19: "Add tools to generate image and video. Setting in spatipal", and "Also
-3d object". `spatipal-core/src/make.rs`.
+3d object"; and on 2026-12-20, having seen the first build: "SpatiPal should not stop model in
+hemera, hemera manage it's memory", the waiting read hemera now has, "let the tools feed image
+for make pictures, or video or 3d object", "Spatiloupe can open 3d file", and "No device
+present, if scheduled task run at spatiand-host, then save in host temporarily until user in
+room". `spatipal-core/src/make.rs`.
 
-- **The tools**: `make_picture` (`prompt`, `shape`: square, wide or tall), `make_video`
-  (`prompt`, `seconds` 2 to 10, `shape`) and `make_object` (`prompt`, or `from`: a picture of
-  the buddy's). hemera makes them, with the model chosen for each kind.
+- **The tools**: `make_picture` (`prompt`, `from`, `shape`: square, wide or tall),
+  `make_video` (`prompt`, `from`, `seconds` 2 to 10, `shape`) and `make_object` (`prompt`, or
+  `from`). hemera makes them, with the model chosen for each kind.
+- **From a picture of the buddy's** (`from`: PNG, JPEG or WebP, up to 24 MB, not from a
+  folder the pal is kept from): a picture changed as the words say, a video that begins with
+  it, a 3D object of what it shows. hemera is given it in the request (`"image"`, as
+  `data:image/...;base64,`; an object's as a form). A model takes a picture if hemera says so
+  (`hemera.parameters.image`): with none chosen the first of the kind that does is used, and
+  one chosen that does not is said, with where to choose another.
 - **In SpatiPal's settings**, under *Making things*: *Pictures made with*, *Videos made
   with*, *3D objects made with* -- each press the next of hemera's models of that kind
   (`/v1/models`, `hemera.kind`: `image`, `video`, `3d`), from "hemera's first" round to *Off*.
@@ -209,42 +219,58 @@ The owner, 2026-12-19: "Add tools to generate image and video. Setting in spatip
   (`{"do": "make"}`, as for a file); the device's window speaks to hemera itself, as it does
   for sound, and keeps what comes in `~/Pictures/SpatiPal`, `~/Videos/SpatiPal` or
   `~/Documents/SpatiPal` (on the phone, its shared storage), named from the first words asked
-  and the time. Nothing that large crosses the link. With nobody at a device nothing is made,
-  and the model is told so.
+  and the time.
+- **With nobody at a device** -- a scheduled task the host does by itself -- **the host
+  makes it and keeps it**, in its own `~/.config/spatiand/local/spatipal-made` (this
+  machine's alone: `local/` is sent nowhere), its kind in its name. When a device says hello,
+  or one is there when it is done, the host sends the oldest thing's first piece
+  (`Down::Made`, 256 KiB a piece, base64); the device writes it where it would have made it,
+  as `.name.part`, and says how much it has (`Up::Made`), which brings the next piece -- one
+  at a time, so that nothing else said on the link waits behind a whole video. Whole, it is
+  renamed, said and shown as if made there; told so, the host deletes its own and offers the
+  next. What could not be made waits for the buddy as a report. The task is done, not put
+  off for the room.
 - **It does not hold the turn.** The tool answers at once that it has begun; the window's
   line beside the name says "making a video -- 40%"; when it is there the pal says "Your video
-  is ready: ~/Videos/SpatiPal/...", and the room opens a picture in SpatiLoupe and a video in
-  SpatiReel (`open_own`). One thing at a time: a second asked meanwhile is refused with why.
-- **A 3D object is made from a picture**: the buddy's (PNG, JPEG or WebP, up to 24 MB, not
-  from a folder the pal is kept from), or one made first from the words -- "one single
-  object, whole, centred, on a plain light grey background" -- which is kept too. What comes is
-  a GLB. No application of Spatiand's shows one yet: the pal says where it is.
-- **hemera's ways**: a picture is one request answered with the picture (`/v1/images/
-  generations`); a video and an object are jobs (`POST /v1/videos`, `POST /v1/3d/generations`
-  as a form with the picture), whose state is read every five seconds until done, then
-  fetched from `.../content`. **That reading again and again is a workaround**: hemera has no
-  read that waits and no events for a job. It runs only while that one job does (90 minutes at
-  most). The proper way is for hemera to offer one.
-- **hemera keeps what it loads**, and loading one of these put every model that answers and
-  listens out of it (seen 2026-12-20: none of the six it had was loaded after a picture, a
-  video and an object). So each model used is stopped when its job ends
-  (`/hemera/api/models/stop`), and the pal's own are made ready again (`warm`). The first
-  answer after a job is still slower, while they load.
+  is ready: ~/Videos/SpatiPal/...", and the room opens a picture or a 3D object in SpatiLoupe
+  and a video in SpatiReel (`open_own`). One thing at a time on a device: a second asked
+  meanwhile is refused with why.
+- **A 3D object is made from a picture**: the buddy's, or one made first from the words --
+  "one single object, whole, centred, on a plain light grey background" -- which is kept too.
+  What comes is a GLB.
+- **hemera's ways**: a picture is one request answered with the picture
+  (`/v1/images/generations`); a video and an object are jobs (`POST /v1/videos`, `POST
+  /v1/3d/generations`), whose state is read with `?wait=30`: hemera answers when the state or
+  the progress changes, at once when it is over, and after those seconds otherwise. So it is
+  asked again only when there is something new (90 minutes at most), then the thing fetched
+  from `.../content`. (A hemera from before 2026-12-20 answers at once: an answer in under a
+  second with nothing new is followed by five seconds' rest.)
+- **hemera's models are hemera's to manage**: SpatiPal stops and loads nothing for this.
+  (The first build stopped each model it had used and made the pal's own ready again,
+  because one generation had put all six of hemera's models out: taken out on the owner's
+  word.)
 - **Measured on hemera, 2026-12-20**: a 768-pixel picture 70 s with the model not loaded; a
-  two-second 512x288 video 3.5 minutes; an object (TRELLIS.2, vertex colours, 60 000 faces)
-  17 minutes, a 1.8 MB GLB.
-- **Tried**: unit tests; the rig's `make` case with a stand-in hemera that makes a picture and
-  runs a video and an object as jobs: the right model of each kind (the first, or the one
-  the settings name), shape and seconds as asked, an object from words by way of a picture,
-  each kept by what it is, said when ready, a picture shown in SpatiLoupe and a video in
-  SpatiReel, the models stopped after; against hemera `asked_to_make_something_it_begins_it`
-  (qwen4, not thinking: the right tool three times of three for a picture, a video, an object
-  from words and from a picture's path; none for talk of pictures, typing, a note, a file) and
-  `makes_a_picture` (a real picture through this code).
-- **Not tried**: a real video or object through SpatiPal's own code (by hand with `curl`
-  only), anything on the Mac, the Beam Pro or the glasses. **Not built**: a video from a
-  first frame, a picture changed (`/v1/images/edits`), making on the host with nobody at a
-  device, a viewer for a GLB, cancelling a job.
+  512-pixel picture changed 70 s; a two-second video 3.5 minutes, the same from a first
+  frame; an object (TRELLIS.2, vertex colours, 60 000 faces) 17 minutes, a 1.8 MB GLB.
+- **Tried**: unit tests (what is asked; names and kinds; a file of three pieces from the
+  host's folder to a device's, a piece out of order, a name that is a path); the rig's `make`
+  case with a stand-in hemera: the right model of each kind, shape and seconds as asked, an
+  object from words by way of a picture, a picture of the buddy's changed by the first model
+  that takes one and beginning a video, each job read with `wait=30` and no more reads than
+  changes, no model stopped or loaded, each kept by what it is, said when ready, pictures and
+  the object shown in SpatiLoupe and videos in SpatiReel; `makeaway`: a task with nobody in
+  the room, a 614 KB video made and kept by the host, the task done, the device that comes
+  given it whole in pieces and shown it, the host's copy gone. Against hemera:
+  `asked_to_make_something_it_begins_it` (qwen4, not thinking: the right tool three times of
+  three for a picture, a video, an object from words and from a picture's path, a picture
+  changed and a video from a picture, each with the path in `from`; none for talk of
+  pictures, typing, a note, a file) and `makes_a_picture` (a real picture made, then changed,
+  through this code); by hand with `curl`, a video from a first frame followed with `?wait=`.
+- **Not tried**: a real video or object through SpatiPal's own code, a real GLB opened in
+  SpatiLoupe by this path, anything on the Mac, the Beam Pro or the glasses. **Not built**: a
+  last frame for a video, more than one picture to combine, cancelling a job; a thing the
+  host keeps is offered when a device says hello, so one made while a device is linked but
+  the buddy elsewhere goes to that device.
 
 ## Not listening while another application uses the microphone (2026-12-20)
 

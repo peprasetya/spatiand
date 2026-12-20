@@ -344,6 +344,13 @@ impl Hemera {
         json_of(reply).map_err(|e| format!("hemera's answer was not readable: {e}"))
     }
 
+    /// [`Self::get_json`], given this long: for a read hemera holds until something changes
+    /// (a job's `?wait=`).
+    pub fn get_json_within(&self, path: &str, timeout: Duration) -> Result<Value, String> {
+        let reply = answered(within(self.agent.get(&self.url(path)?), timeout).call(), &self.base)?;
+        json_of(reply).map_err(|e| format!("hemera's answer was not readable: {e}"))
+    }
+
     /// hemera's models of one kind (`text`, `transcription`, `speech`), by name.
     pub fn models(&self, kind: &str) -> Result<Vec<String>, String> {
         Ok(self.models_thinking(kind)?.into_iter().map(|(name, _)| name).collect())

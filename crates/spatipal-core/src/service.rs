@@ -99,6 +99,16 @@ impl State {
 
     /// The device to say something unasked to: where the buddy was last, else one with glasses,
     /// else any.
+    /// The oldest thing made here with nobody in the room (`crate::make::waiting`) is begun to
+    /// be sent to the device `link`: its first piece. The rest follow as the device asks.
+    fn offer_made(&self, link: u64) {
+        let Some(name) = crate::make::waiting().into_iter().next() else { return };
+        if let Some((bytes, total)) = crate::make::piece(&name, 0) {
+            log::info!("pal: a thing made while the buddy was out goes to their device ({total} bytes)");
+            self.tell(link, made_piece(&name, 0, total, &bytes));
+        }
+    }
+
     fn present(&self) -> Option<u64> {
         self.active
             .filter(|l| self.links.contains_key(l))
@@ -211,6 +221,47 @@ pub struct Service {
     brain: Arc<Brain>,
     /// Look at the reminders again.
     look: Sender<()>,
+}
+
+fn made_piece(name: &str, offset: u64, total: u64, bytes: &[u8]) -> Down {
+    use base64::Engine;
+    Down::Made { name: name.to_string(), offset, total, data: base64::engine::general_purpose::STANDARD.encode(bytes) }
+}
+
+impl Service {
+    /// **Make a picture, a video or an object here**, for a turn with no device in the room (a
+    /// scheduled task): begun on a thread of its own and answered at once; kept by this
+    /// machine (`crate::make::waiting_folder`) and given to the buddy's device when they are
+    /// in the room -- at once, if one has come meanwhile. What could not be made waits for
+    /// them as a report.
+    fn make_here(&self, with: &serde_json::Value, settings: &store::Settings, ai: &spatiand_ai::AiSettings) -> serde_json::Value {
+        let hemera = spatiand_voice::hemera::Hemera::new(&ai.hemera);
+        if !hemera.is_set() {
+            return json!({"error": "no hemera is set to make it with"});
+        }
+        let asked = match crate::make::asked(with, [settings.picture_model.as_str(), settings.video_model.as_str(), settings.object_model.as_str()]) {
+            Ok(asked) => asked.on_the_host(),
+            Err(why) => return json!({"error": why}),
+        };
+        let begun = asked.begun();
+        let said = asked.kind.said();
+        log::info!("pal: making a {said} here, with nobody in the room");
+        let s = self.clone();
+        let _ = std::thread::Builder::new().name("spatipal-make".into()).spawn(move || match crate::make::make(&hemera, &asked, &|_| {}) {
+            Ok(_) => {
+                log::info!("pal: made a {said}; kept until the buddy is in the room");
+                let state = s.state.lock().unwrap();
+                if let Some(link) = state.present() {
+                    state.offer_made(link);
+                }
+            }
+            Err(why) => {
+                log::warn!("pal: a {said} could not be made: {why}");
+                let _ = store::wait_for_buddy(store::Waiting { kind: "report".into(), text: format!("The {said} could not be made: {why}"), ..Default::default() });
+            }
+        });
+        json!({"content": begun})
+    }
 }
 
 /// Put a question to wait for the buddy: what the tool that asked it is answered.
@@ -351,6 +402,8 @@ impl Service {
                         state.tell(link, Down::Waiting { items });
                     }
                 }
+                // And what was made for them meanwhile, by this machine.
+                state.offer_made(link);
                 drop(state);
                 let _ = self.look.send(());
             }
@@ -473,6 +526,17 @@ impl Service {
                     }
                 });
             }
+            // A device has so much of a thing made here: the next piece, or -- it has all of
+            // it -- this machine's own deleted, and the next thing offered.
+            Up::Made { name, have } => match crate::make::piece(&name, have) {
+                Some((bytes, total)) if have < total => state.tell(link, made_piece(&name, have, total, &bytes)),
+                Some(_) => {
+                    log::info!("pal: what was made here is on the buddy's device now");
+                    crate::make::handed_over(&name);
+                    state.offer_made(link);
+                }
+                None => state.offer_made(link),
+            },
             Up::SignedIn { code, state: begun } => {
                 let s = self.clone();
                 let _ = std::thread::Builder::new().name("spatipal-sign-in".into()).spawn(move || {
@@ -532,6 +596,19 @@ impl Service {
                 if let Some(asked) = serde_json::from_str::<serde_json::Value>(&ask).ok().filter(|a| a["do"] == "file") {
                     drop(state);
                     let _ = answer.send(crate::files::here(&asked["with"]).to_string());
+                    continue;
+                }
+            }
+            // A picture, a video or an object to make (`crate::make`), with no device to make
+            // it on: made here, and kept until the buddy is in the room.
+            if state.turn_link().is_none() && ask.contains("\"make\"") {
+                if let Some(asked) = serde_json::from_str::<serde_json::Value>(&ask).ok().filter(|a| a["do"] == "make") {
+                    let (settings, ai) = match state.last.clone() {
+                        Some((settings, ai, _, _)) => (settings, ai),
+                        None => (store::Settings::read().0, spatiand_ai::AiSettings::load(&store::shared())),
+                    };
+                    drop(state);
+                    let _ = answer.send(self.make_here(&asked["with"], &settings, &ai).to_string());
                     continue;
                 }
             }
