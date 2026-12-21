@@ -320,8 +320,24 @@ button, "when off, it should listen to name".
   hemera, qwen4 told its picture is ready reads it three times of three, and asked to change
   a picture looks at it first.
 - **Not tried**: a real picture judged by the real model and made again; `show_file` and a
-  look at a real video; on the Mac's own microphone. **Not built**: the pal seeing its own
-  figure (it knows what it wears by the names of its outfits, not by sight).
+  look at a real video; on the Mac's own microphone. 
+- **The pal sees itself** (the owner, 2026-12-21: "let her see herself from 3 angle, so she
+  know her overall look"). `{"do": "self"}` of `spatiand_assist_v1` (noted in
+  `spatiand-xr-v1.xml`): the room, which draws the figure into a picture of its own for each
+  eye, draws it three more times when asked -- turned about its own upright to show its
+  front, its side and its back, as it is dressed and posed now -- reads them back, and answers
+  with the three side by side on plain grey, each cut to the figure (`png`), and the front
+  alone (`front_png`). `crate::avatar` and `crate::assist`, which the Deck, the Mac and the
+  Beam Pro share. Refused when the figure is not shown or no frame is drawn. A pal whose
+  figure can be changed has **`look_at_yourself`**; and `make_picture` and `make_video` take
+  **`from: "yourself"`**: the front view is kept as `~/Pictures/SpatiPal/me-<time>.png` and
+  made from, so a picture of the pal shows it as it is, not as words guess.
+  Tried: the rig's `itself` (the robot from three sides, seen and upright; a picture made
+  from itself by the model that takes one, the view kept); against hemera, a made-up pal
+  asked to look at itself calls `look_at_yourself` three times of three, and asked for a
+  photo of itself gives `from: "yourself"`. Not tried: a figure of the buddy's with clothes
+  (only the robot was drawn so), on the Mac, the phone or the glasses; the views are as
+  large as the figure's own picture (512 to 1536 pixels square), no finer.
 
 ## Not listening while another application uses the microphone (2026-12-20)
 

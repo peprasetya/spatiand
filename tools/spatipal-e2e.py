@@ -1742,6 +1742,28 @@ def main():
         check(f"laststep: and the turn ends in words ({[line.get('text') for line in r['said'] if line.get('role') == 'assistant'][-1:]})",
               any("I looked nine times" in (line.get("text") or "") for line in r["said"]))
 
+    # ---- itself: the pal looks at itself -- the room draws its figure from the front, the side
+    # and the back -- and makes a picture from how it looks.
+    if want("itself"):
+        run("itself", ["wait:6"] + talk("how do you look today", 10) + talk("make a photo of yourself at the beach", 10) + ["window:Pixel", f"dump:{p('itself', 'after')}"],
+            script=[lambda m: [("call", "look_at_yourself", {})], next_round(lambda m: [("text", "A small robot, I see.")]),
+                    lambda m: [("call", "make_picture", {"prompt": "This character on a beach", "from": "yourself"})], next_round(lambda m: [("text", "Begun.")])],
+            clients=(), settings={"continue_hours": 4, "shown": True})
+        r = results["itself"]
+        shown = [part["image_url"]["url"] for q in r["requests"] for before, m in zip(q.get("messages", []), q.get("messages", [])[1:])
+                 if before.get("role") == "tool" and "you as you look now" in str(before.get("content")) and isinstance(m.get("content"), list) for part in m["content"] if part.get("type") == "image_url"]
+        sheet = base64.b64decode(shown[0].split(",", 1)[1]) if shown else b""
+        open(os.path.join(out, "itself-sheet.png"), "wb").write(sheet)
+        size = (int.from_bytes(sheet[16:20], "big"), int.from_bytes(sheet[20:24], "big")) if sheet[:4] == b"\x89PNG" else (0, 0)
+        check(f"itself: asked to look at itself, the model is given the room's picture of its figure from three sides ({len(sheet)} bytes, {size[0]}x{size[1]})",
+              sheet[:4] == b"\x89PNG" and size[0] > size[1] * 0.9 and size[1] > 100)
+        made = [m for m in r["hemera"].made if m[0] == "picture"]
+        mine = sorted(n for n in os.listdir(os.path.join(r["home"], "Pictures", "SpatiPal")) if n.startswith("me-")) if os.path.isdir(os.path.join(r["home"], "Pictures", "SpatiPal")) else []
+        check(f"itself: a picture from itself is made from the room's picture of it, which is kept ({[m[1].get('image', '')[:22] for m in made]}, {mine})",
+              len(made) == 1 and made[0][1].get("image", "").startswith("data:image/png;base64,") and made[0][1].get("model") == "made-up-image-2" and len(mine) == 1)
+        if mine:
+            shutil.copy(os.path.join(r["home"], "Pictures", "SpatiPal", mine[0]), os.path.join(out, "itself-front.png"))
+
     # ---- makeaway: a scheduled task makes a video with nobody in the room: the host makes it
     # and keeps it by itself; the device that comes is given it, in pieces, and shows it.
     if want("makeaway"):

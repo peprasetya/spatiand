@@ -1017,6 +1017,13 @@
         window it came to (a new one, or the one whose title changed), or
         `{"ok": true}` alone when it has not seen that in a few seconds.
 
+        `{"do": "self"}` is the assistant's look at itself: its figure as the
+        room shows it now -- what it wears, how it stands -- drawn from the
+        front, the side and the back and answered as `{"png": ..., "views":
+        ["front", "side", "back"], "front_png": ...}`: the three side by side
+        on plain grey, and the front alone. The same on every platform.
+        Refused when its figure is not shown, or nothing is being drawn.
+
         `{"do": "mark", "window": w, "x": 0.4, "y": 0.6, "label": "Press
         here"}` points a place of a window out to the buddy, for them to press
         themselves: a ring round it -- `x` and `y` fractions of the window's

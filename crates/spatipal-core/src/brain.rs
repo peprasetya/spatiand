@@ -1039,8 +1039,8 @@ fn remembered(history: &[Said]) -> &[Said] {
 
 /// Tools whose answers are what was read -- a window's text, what is on screen, the lists --:
 /// the buddy's, and long, so not kept with the chat.
-const READING_TOOLS: [&str; 18] = [
-    "read_window", "look_at_window", "list_windows", "list_apps", "list_reminders", "read_page", "find_elements", "page_html", "page_console", "browser_tabs", "page_data", "page_script", "page_command", "memory_list",
+const READING_TOOLS: [&str; 19] = [
+    "read_window", "look_at_window", "look_at_yourself", "list_windows", "list_apps", "list_reminders", "read_page", "find_elements", "page_html", "page_console", "browser_tabs", "page_data", "page_script", "page_command", "memory_list",
     "memory_read", "read_file", "list_folder", "search_files",
 ];
 
@@ -1197,6 +1197,30 @@ mod tests {
         let ai = ai_for_tests();
         let hemera = Hemera::new(&ai.hemera);
         let tools = tools::all(true, pack.tool().as_ref());
+        // Asked how it looks, or for a picture of itself, it looks at itself or makes from itself.
+        for (asked, right) in [
+            ("What do you look like right now? Take a look at yourself and tell me.", &(|c: &[spatiand_voice::chat::ToolCall]| c.iter().any(|c| c.name == "look_at_yourself")) as &dyn Fn(&[spatiand_voice::chat::ToolCall]) -> bool),
+            ("Make a photo of yourself on a beach, wearing what you wear now.", &|c: &[spatiand_voice::chat::ToolCall]| {
+                c.iter().any(|c| c.name == "look_at_yourself" || (c.name == "make_picture" && c.arguments.to_lowercase().contains("yourself")))
+            }),
+        ] {
+            let ask = Ask {
+                model: ai.models.everyday.clone(),
+                messages: vec![json!({"role": "system", "content": system(&s, false, None)}), json!({"role": "user", "content": format!("[It is 22:10.]\n{}\n{asked}", pack.note())})],
+                tools: tools.clone(),
+                max_tokens: 300,
+                temperature: 0.2,
+                thinking: false,
+                effort: String::new(),
+            };
+            let mut good = 0;
+            for _ in 0..3 {
+                let answer = converse(&hemera, &ask, |_| true).expect("hemera answers");
+                eprintln!("{asked:?} -> {:?} {:?}", answer.calls.iter().map(|c| format!("{}({})", c.name, c.arguments)).collect::<Vec<_>>(), answer.text);
+                good += right(&answer.calls) as usize;
+            }
+            assert!(good >= 2, "{asked:?}: right {good} of 3 times");
+        }
         for (asked, group, value, mv) in [("Put on your dress and give me a twirl!", "outfit", "dress", Some("spin")), ("Time for bed. Get into your pyjamas.", "outfit", "pyjamas", None)] {
             let ask = Ask {
                 model: ai.models.everyday.clone(),

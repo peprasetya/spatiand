@@ -497,6 +497,7 @@ pub fn serve(
 ) -> Vec<ShellEvent> {
     tend_ears();
     tend_view_owed();
+    tend_self_owed();
     tend_closing(state);
     tend_opening(state);
     crate::page::tend(|id| state.space.elements().any(|w| state.layout.id_of(w) == Some(id)));
@@ -609,6 +610,15 @@ pub fn serve(
                     continue;
                 }
                 describe(state, id, asked);
+            }
+            // The assistant looks at itself: answered when its figure is next drawn (`crate::avatar`).
+            "self" => {
+                let shown = present() && FIGURE.lock().unwrap().as_ref().and_then(|f| f.get("visible")).and_then(Value::as_bool) != Some(false);
+                if shown {
+                    SELF_OWED.lock().unwrap().push((asked, std::time::Instant::now()));
+                } else {
+                    asked.refuse("your figure is not shown now");
+                }
             }
             "seen" => {
                 // The room's own cards that carry a secret: SpatiKey's (the Touch ID card), and
@@ -1694,6 +1704,88 @@ pub fn view_read(raw: Vec<u8>, w: u32, h: u32, bottom_up: bool) {
             asked.answer(answer);
         }
     });
+}
+
+/// `{"do": "self"}` questions, waiting for the figure to be drawn.
+static SELF_OWED: Mutex<Vec<(Asked, std::time::Instant)>> = Mutex::new(Vec::new());
+
+/// Whether the assistant is waiting for a look at its own figure: `crate::avatar` draws it from
+/// three sides and reads them back only then.
+pub fn self_wanted() -> bool {
+    !SELF_OWED.lock().unwrap().is_empty()
+}
+
+/// The figure from the front, the side and the back, each `px` square as GL reads a picture
+/// back (bottom row first, its colours already multiplied by how solid they are): the assistant
+/// is answered with them side by side on plain grey, each cut to the figure (`png`, its `views`
+/// from left to right), and with the front alone (`front_png`).
+pub fn self_read(views: Vec<Vec<u8>>, px: u32) {
+    let owed: Vec<_> = std::mem::take(&mut *SELF_OWED.lock().unwrap());
+    if owed.is_empty() {
+        return;
+    }
+    std::thread::spawn(move || {
+        let answer = match self_pictures(views, px) {
+            Ok((sheet, front)) => json!({
+                "png": spatiand_voice::speech::encode_base64(&sheet),
+                "front_png": spatiand_voice::speech::encode_base64(&front),
+                "views": ["front", "side", "back"],
+            }),
+            Err(why) => json!({ "error": why }),
+        };
+        for (asked, _) in owed {
+            asked.answer(answer.clone());
+        }
+    });
+}
+
+/// The sheet of all the views, and the first alone, as PNGs.
+fn self_pictures(views: Vec<Vec<u8>>, px: u32) -> Result<(Vec<u8>, Vec<u8>), String> {
+    const GREY: [f32; 3] = [176.0, 178.0, 184.0];
+    let mut cut = Vec::new();
+    for raw in views {
+        let image = image::RgbaImage::from_raw(px, px, raw).ok_or("the figure's picture could not be read back")?;
+        // The part the figure is in, with a little around it.
+        let solid = image.enumerate_pixels().filter(|(_, _, p)| p[3] > 8);
+        let (mut x0, mut y0, mut x1, mut y1) = (px, px, 0, 0);
+        for (x, y, _) in solid {
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+        }
+        if x1 < x0 {
+            return Err("your figure is not drawn now".into());
+        }
+        let margin = px / 24;
+        let (x0, y0) = (x0.saturating_sub(margin), y0.saturating_sub(margin));
+        let (x1, y1) = ((x1 + margin).min(px - 1), (y1 + margin).min(px - 1));
+        // On grey, the right way up.
+        let mut flat = image::RgbaImage::new(x1 - x0 + 1, y1 - y0 + 1);
+        for (x, y, out) in flat.enumerate_pixels_mut() {
+            let p = image.get_pixel(x0 + x, y1 - y);
+            let through = 1.0 - p[3] as f32 / 255.0;
+            *out = image::Rgba([0, 1, 2].map(|c| (p[c] as f32 + GREY[c] * through).min(255.0) as u8).into_iter().chain([255]).collect::<Vec<u8>>().try_into().unwrap());
+        }
+        cut.push(flat);
+    }
+    let first = cut.first().cloned().ok_or("your figure is not in the room now")?;
+    let (wide, tall) = (cut.iter().map(|c| c.width()).sum::<u32>(), cut.iter().map(|c| c.height()).max().unwrap_or(1));
+    let mut sheet = image::RgbaImage::from_pixel(wide, tall, image::Rgba([GREY[0] as u8, GREY[1] as u8, GREY[2] as u8, 255]));
+    let mut x = 0;
+    for c in &cut {
+        image::imageops::overlay(&mut sheet, c, x as i64, (tall - c.height()) as i64);
+        x += c.width();
+    }
+    Ok((encode(sheet, 1536)?.0, encode(first, 1024)?.0))
+}
+
+/// What waited too long for its figure to be drawn (no frame: the glasses off): answered so.
+fn tend_self_owed() {
+    let mut owed = SELF_OWED.lock().unwrap();
+    let (late, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut *owed).into_iter().partition(|(_, at)| at.elapsed() > std::time::Duration::from_millis(1500));
+    *owed = waiting;
+    drop(owed);
+    for (asked, _) in late {
+        asked.refuse("your figure was not drawn: nothing is being shown now");
+    }
 }
 
 /// What waited too long for a frame: answered without the view.

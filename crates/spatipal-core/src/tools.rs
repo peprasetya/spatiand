@@ -217,6 +217,15 @@ pub fn all(small: bool, appearance: Option<&Value>) -> Vec<Value> {
         Some(appearance) => tools.push(own(appearance)),
         None => {}
     }
+    // And a look at itself, for a pal whose figure can be changed.
+    if appearance.is_some() {
+        tools.push(tool(
+            "look_at_yourself",
+            "See yourself as you look now, from the front, the side and the back: what you wear, your hair, how you stand. Use it before you describe your look or make a picture of yourself.",
+            json!({}),
+            &[],
+        ));
+    }
     if small {
         tools.push(tool(
             "hand_over",
@@ -472,6 +481,18 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
                 v.truncate(40);
             }
             done(answer.to_string(), Some("read a window".into()))
+        }
+        "look_at_yourself" => {
+            let answer = room.ask(json!({"do": "self"}));
+            match answer.get("png").and_then(Value::as_str) {
+                Some(png) => Done {
+                    content: "The picture follows: you as you look now, from the front, from the side and from the back.".to_string(),
+                    picture: Some(format!("data:image/png;base64,{png}")),
+                    did: Some("looked at itself".into()),
+                    held: None,
+                },
+                None => done(format!("That did not work: {}.", answer.get("error").and_then(Value::as_str).unwrap_or("there is nobody in the room to be seen by")), None),
+            }
         }
         "look_at_window" => {
             // What the room shows the buddy of it -- the part in view -- not the whole window.

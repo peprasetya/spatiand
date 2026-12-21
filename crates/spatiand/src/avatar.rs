@@ -729,6 +729,71 @@ impl Avatar {
         gl.UseProgram(self.program);
         let light = Vec3::new(0.55, 0.6, 0.58).normalize();
         gl.Uniform3f(self.loc[5], light.x, light.y, light.z);
+        // One picture of it: through `rect` of `eye`'s view into picture `slot`, the figure
+        // turned by `turn` (about its own upright, for a look at itself; else as it stands).
+        let draw_picture = |slot: usize, eye: &Eye, rect: [f32; 4], turn: Mat4| {
+            #[allow(unused_unsafe)]
+            unsafe {
+                let vp = eye.view_projection();
+                let crop = crop_matrix(rect);
+                gl.BindFramebuffer(ffi::FRAMEBUFFER, self.fbo);
+                gl.FramebufferTexture2D(ffi::FRAMEBUFFER, ffi::COLOR_ATTACHMENT0, ffi::TEXTURE_2D, self.pictures[slot], 0);
+                if self.samples > 1 {
+                    gl.BindFramebuffer(ffi::FRAMEBUFFER, self.msaa.0);
+                }
+                gl.ClearColor(0.0, 0.0, 0.0, 0.0);
+                gl.ClearDepthf(1.0);
+                gl.Clear(ffi::COLOR_BUFFER_BIT | ffi::DEPTH_BUFFER_BIT);
+                let eye_at = eye.position.as_vec3();
+                if let Some((place, gpu)) = &model {
+                    self.draw_model(gl, gpu, crop * vp, turn * *place, light, eye_at);
+                    gl.UseProgram(self.program);
+                }
+                gl.Uniform3f(self.loc[6], eye_at.x, eye_at.y, eye_at.z);
+                for part in &parts {
+                    let mesh = if part.cylinder { &self.cylinder } else { &self.sphere };
+                    let placed = turn * part.model;
+                    let mvp = crop * vp * placed;
+                    let normal = Mat3::from_mat4(placed).inverse().transpose();
+                    gl.UniformMatrix4fv(self.loc[0], 1, ffi::FALSE, mvp.to_cols_array().as_ptr());
+                    gl.UniformMatrix4fv(self.loc[1], 1, ffi::FALSE, placed.to_cols_array().as_ptr());
+                    gl.UniformMatrix3fv(self.loc[2], 1, ffi::FALSE, normal.to_cols_array().as_ptr());
+                    gl.Uniform3f(self.loc[3], part.color.x, part.color.y, part.color.z);
+                    gl.Uniform3f(self.loc[4], part.emissive.x, part.emissive.y, part.emissive.z);
+                    gl.Uniform1f(self.loc[7], part.gloss);
+                    gl.BindVertexArray(mesh.vao);
+                    gl.DrawElements(ffi::TRIANGLES, mesh.count, ffi::UNSIGNED_SHORT, std::ptr::null());
+                }
+                // The samples into the picture: each pixel as much of the figure as covers it.
+                if self.samples > 1 {
+                    gl.BindFramebuffer(ffi::READ_FRAMEBUFFER, self.msaa.0);
+                    gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, self.fbo);
+                    gl.BlitFramebuffer(0, 0, px, px, 0, 0, px, px, ffi::COLOR_BUFFER_BIT, ffi::NEAREST);
+                }
+            }
+        };
+        // **The assistant looks at itself** (`{"do": "self"}`): its figure as it is now -- what it
+        // wears, how it stands -- from the front, the side and the back, each drawn as the eye's
+        // picture is and read back, before the eyes' own pictures are drawn over them. Turned
+        // about its own upright, so that the light it stands in falls on each side in turn.
+        if wanted && crate::assist::self_wanted() {
+            let views: Vec<Vec<u8>> = match eyes.first().and_then(|eye| crop_of(&eye.view_projection(), middle, reach_m).map(|rect| (eye, rect))) {
+                Some((eye, rect)) => [0.0f32, 90.0, 180.0]
+                    .iter()
+                    .map(|degrees| {
+                        let upright = at.as_vec3();
+                        let turn = Mat4::from_translation(upright) * Mat4::from_rotation_z(degrees.to_radians()) * Mat4::from_translation(-upright);
+                        draw_picture(0, eye, rect, turn);
+                        let mut raw = vec![0u8; (px * px * 4) as usize];
+                        gl.BindFramebuffer(ffi::FRAMEBUFFER, self.fbo);
+                        gl.ReadPixels(0, 0, px, px, ffi::RGBA, ffi::UNSIGNED_BYTE, raw.as_mut_ptr() as *mut _);
+                        raw
+                    })
+                    .collect(),
+                None => Vec::new(),
+            };
+            crate::assist::self_read(views, px as u32);
+        }
         // Upright in the room, as it is drawn.
         for (index, eye) in eyes.iter().enumerate().take(2) {
             let slot = match eye.side {
@@ -741,40 +806,7 @@ impl Avatar {
                 continue;
             };
             live.rects[slot] = Some(rect);
-            let crop = crop_matrix(rect);
-            gl.BindFramebuffer(ffi::FRAMEBUFFER, self.fbo);
-            gl.FramebufferTexture2D(ffi::FRAMEBUFFER, ffi::COLOR_ATTACHMENT0, ffi::TEXTURE_2D, self.pictures[slot], 0);
-            if self.samples > 1 {
-                gl.BindFramebuffer(ffi::FRAMEBUFFER, self.msaa.0);
-            }
-            gl.ClearColor(0.0, 0.0, 0.0, 0.0);
-            gl.ClearDepthf(1.0);
-            gl.Clear(ffi::COLOR_BUFFER_BIT | ffi::DEPTH_BUFFER_BIT);
-            let eye_at = eye.position.as_vec3();
-            if let Some((place, gpu)) = &model {
-                self.draw_model(gl, gpu, crop * vp, *place, light, eye_at);
-                gl.UseProgram(self.program);
-            }
-            gl.Uniform3f(self.loc[6], eye_at.x, eye_at.y, eye_at.z);
-            for part in &parts {
-                let mesh = if part.cylinder { &self.cylinder } else { &self.sphere };
-                let mvp = crop * vp * part.model;
-                let normal = Mat3::from_mat4(part.model).inverse().transpose();
-                gl.UniformMatrix4fv(self.loc[0], 1, ffi::FALSE, mvp.to_cols_array().as_ptr());
-                gl.UniformMatrix4fv(self.loc[1], 1, ffi::FALSE, part.model.to_cols_array().as_ptr());
-                gl.UniformMatrix3fv(self.loc[2], 1, ffi::FALSE, normal.to_cols_array().as_ptr());
-                gl.Uniform3f(self.loc[3], part.color.x, part.color.y, part.color.z);
-                gl.Uniform3f(self.loc[4], part.emissive.x, part.emissive.y, part.emissive.z);
-                gl.Uniform1f(self.loc[7], part.gloss);
-                gl.BindVertexArray(mesh.vao);
-                gl.DrawElements(ffi::TRIANGLES, mesh.count, ffi::UNSIGNED_SHORT, std::ptr::null());
-            }
-            // The samples into the picture: each pixel as much of the figure as covers it.
-            if self.samples > 1 {
-                gl.BindFramebuffer(ffi::READ_FRAMEBUFFER, self.msaa.0);
-                gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, self.fbo);
-                gl.BlitFramebuffer(0, 0, px, px, 0, 0, px, px, ffi::COLOR_BUFFER_BIT, ffi::NEAREST);
-            }
+            draw_picture(slot, eye, rect, Mat4::IDENTITY);
             gl.BindTexture(ffi::TEXTURE_2D, self.pictures[slot]);
             gl.GenerateMipmap(ffi::TEXTURE_2D);
             let _ = index;

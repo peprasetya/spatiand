@@ -113,14 +113,14 @@ pub fn tools() -> Vec<Value> {
     vec![
         tool(
             "make_picture",
-            "Make a picture from a description, when the buddy asks for one to be made, drawn or generated; or change a picture of theirs (`from`) as described. It takes about a minute and is shown to them when it is ready: say that you have begun.",
-            json!({"prompt": {"type": "string", "description": "What is in the picture, in full: subject, setting, style, light. With `from`: what to change in it."}, "from": {"type": "string", "description": "The path of a picture of the buddy's to change. Left out: a new picture."}, "shape": shape}),
+            "Make a picture from a description, when the buddy asks for one to be made, drawn or generated; or change a picture of theirs (`from`) as described. A picture of you yourself always has `from` \"yourself\": it is made from how you really look now, which words alone would only guess. It takes about a minute and is shown to them when it is ready: say that you have begun.",
+            json!({"prompt": {"type": "string", "description": "What is in the picture, in full: subject, setting, style, light. With `from`: what to change in it."}, "from": {"type": "string", "description": "The path of a picture of the buddy's to change, or \"yourself\" whenever the picture is of you. Left out: a new picture of something else."}, "shape": shape}),
             &["prompt"],
         ),
         tool(
             "make_video",
             "Make a short video clip, with sound, from a description, when the buddy asks for one; with `from`, a clip that begins with a picture of theirs. It takes some minutes and is shown to them when it is ready: say that you have begun.",
-            json!({"prompt": {"type": "string", "description": "What happens in the clip, sound included."}, "from": {"type": "string", "description": "The path of a picture of the buddy's for the clip to begin with. Left out: from the words alone."}, "seconds": {"type": "integer", "description": "Its length, 2 to 10. Left out: 5."}, "shape": shape}),
+            json!({"prompt": {"type": "string", "description": "What happens in the clip, sound included."}, "from": {"type": "string", "description": "The path of a picture of the buddy's for the clip to begin with, or \"yourself\" for you as you look now. Left out: from the words alone."}, "seconds": {"type": "integer", "description": "Its length, 2 to 10. Left out: 5."}, "shape": shape}),
             &["prompt"],
         ),
         tool(
@@ -144,13 +144,26 @@ pub fn run(call: &ToolCall, room: &Room) -> Done {
     if text("prompt").is_empty() && (kind != Kind::Object || text("from").is_empty()) {
         return done("That did not work: say what to make, in `prompt`.".to_string(), None);
     }
-    let with = json!({"kind": kind.name(), "prompt": text("prompt"), "shape": text("shape"), "from": text("from"), "seconds": args.get("seconds").and_then(Value::as_u64)});
+    let mut with = json!({"kind": kind.name(), "prompt": text("prompt"), "shape": text("shape"), "from": text("from"), "seconds": args.get("seconds").and_then(Value::as_u64)});
+    // From itself: the room's picture of its figure from the front, as it looks now.
+    if is_itself(&text("from")) {
+        let seen = room.ask(json!({"do": "self"}));
+        match seen.get("front_png").and_then(Value::as_str) {
+            Some(png) => with["from_png"] = json!(png),
+            None => return done(format!("That did not work: {}.", seen.get("error").and_then(Value::as_str).unwrap_or("you can be seen only with the buddy in the room")), None),
+        }
+    }
     let far = room.ask(json!({"do": "make", "with": with}));
     match (far.get("content").and_then(Value::as_str), far.get("error").and_then(Value::as_str)) {
         (Some(begun), _) => done(begun.to_string(), Some(format!("began a {}", kind.said()))),
         (_, Some(why)) => done(format!("That did not work: {why}"), None),
         _ => done(format!("That did not work: there is nobody to make a {} for now.", kind.said()), None),
     }
+}
+
+/// Whether `from` says the pal itself, not a file.
+fn is_itself(from: &str) -> bool {
+    matches!(from.trim().to_lowercase().as_str(), "yourself" | "myself" | "me" | "self")
 }
 
 /// hemera's models that make things, each with its kind: for the settings' choice.
@@ -238,6 +251,12 @@ pub fn asked(with: &Value, chosen: [&str; 3]) -> Result<Asked, String> {
     }
     let from = match text("from") {
         from if from.is_empty() => None,
+        // The pal itself: the room's picture of it, which came with what was asked, is kept
+        // with the buddy's pictures and made from.
+        from if is_itself(&from) => {
+            let png = with.get("from_png").and_then(Value::as_str).and_then(|coded| base64::engine::general_purpose::STANDARD.decode(coded).ok()).ok_or("the picture of yourself did not come")?;
+            Some(keep(Kind::Picture, &format!("me-{}", crate::store::now()), "png", &png, false)?)
+        }
         from => {
             let home = crate::files::home();
             let path = crate::files::place_in(&from, &home);

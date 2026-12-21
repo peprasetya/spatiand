@@ -1091,6 +1091,17 @@ pub fn run(
                                 if let Some(prefs) = &side_prefs {
                                     _remotes.tend_side(prefs);
                                 }
+                                // The assistant asked for a look at itself: no frame is drawn
+                                // between a script's steps, so its figure is drawn for it here,
+                                // as a session's every frame draws it.
+                                if crate::assist::self_wanted() {
+                                    let eye = spatiand_render::eye_for(EyeSide::Left, sight.orientation, DVec3::ZERO, &sight.stereo);
+                                    let fov = (sight.stereo.h_fov_deg, sight.stereo.v_fov_deg());
+                                    scene.avatar_arrive();
+                                    let _ = renderer.with_context(|gl| unsafe {
+                                        scene.prepare_avatar(gl, sight.orientation, &[eye], fov, spatiand_render::pip::Corner::default(), &windows, &std::collections::BTreeMap::new())
+                                    });
+                                }
                                 for event in crate::assist::serve(&mut runtime.state, None, &windows, &mut renderer, 0, Some(&sight)) {
                                     let window_of = |state: &Spatiand, id: usize| state.space.elements().find(|w| state.layout.id_of(w) == Some(id)).cloned();
                                     match event {
