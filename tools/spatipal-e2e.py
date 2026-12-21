@@ -401,7 +401,8 @@ class Hemera:
                     self.reply(200, {"instances": [{"name": SMALL}], "loading": []})
                 elif self.path.startswith("/v1/models"):
                     # (Of the picture models only the second takes a picture to change.)
-                    self.reply(200, {"data": [{"id": SMALL}] + [{"id": f"made-up-{kind}-{n}", "hemera": {"kind": kind, "parameters": {"prompt": {"type": "string"}} if (kind, n) == ("image", 1) else {"image": {"type": "image"}}}}
+                    self.reply(200, {"data": [{"id": SMALL}] + [{"id": f"made-up-{kind}-{n}", "hemera": {"kind": kind, "parameters": {"prompt": {"type": "string"}} if (kind, n) == ("image", 1) else
+                                                                                                           {key: {"type": "image"} for key in (("image", "image_2", "image_3") if kind == "image" else ("image", "end_image") if kind == "video" else ("image",))}}}
                                                                 for kind in ("image", "video", "3d") for n in (1, 2)]})
                 elif self.path.startswith(("/v1/videos/", "/v1/3d/generations/")):
                     # (A job's state is read with ?wait=N, which hemera holds until it changes.)
@@ -440,16 +441,18 @@ class Hemera:
                     owner.made.append(("stop", request.get("name")))
                     self.reply(200, {})
                 elif self.path.startswith("/v1/images/generations"):
-                    if "image" in request:
-                        request["image"] = request["image"][:22] + f"... ({len(request['image'])} characters)"
+                    for key in ("image", "image_2", "image_3", "end_image"):
+                        if key in request:
+                            request[key] = request[key][:22] + f"... ({len(request[key])} characters)"
                     owner.made.append(("picture", request))
                     # (A one-pixel PNG.)
                     self.reply(200, {"data": [{"b64_json": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="}]})
                 elif self.path.startswith(("/v1/videos", "/v1/3d/generations")):
                     kind = "video" if self.path.startswith("/v1/videos") else "object"
                     # (An object's is a form: its model and its picture, as bytes.)
-                    if "image" in request:
-                        request["image"] = request["image"][:22] + f"... ({len(request['image'])} characters)"
+                    for key in ("image", "image_2", "image_3", "end_image"):
+                        if key in request:
+                            request[key] = request[key][:22] + f"... ({len(request[key])} characters)"
                     owner.made.append((kind, request if kind == "video" else {"form": body[:400].decode("latin-1"), "png": b"\x89PNG" in body}))
                     job = {"id": f"job{len(owner.jobs) + 1}", "kind": kind, "looked": 0}
                     owner.jobs[job["id"]] = job
@@ -1689,8 +1692,8 @@ def main():
                     lambda m: [("call", "make_video", {"prompt": "A red paper lantern swaying", "seconds": 4})], said("The video is on its way."),
                     lambda m: [("call", "make_object", {"prompt": "A small blue teapot"})], said("The teapot is being made."),
                     lambda m: [("call", "make_picture", {"prompt": "A kite"})], said("Begun."),
-                    lambda m: [("call", "make_picture", {"prompt": "Make it blue", "from": "Pictures/mine.png"})], said("Changing it."),
-                    lambda m: [("call", "make_video", {"prompt": "It drifts away", "from": "~/Pictures/mine.png", "seconds": 2})], said("Begun.")],
+                    lambda m: [("call", "make_picture", {"prompt": "Make it blue", "from": ["Pictures/mine.png", "~/Pictures/mine.png"]})], said("Changing it."),
+                    lambda m: [("call", "make_video", {"prompt": "It drifts away", "from": "~/Pictures/mine.png", "end": "Pictures/mine.png", "seconds": 2})], said("Begun.")],
             clients=(), settings={"continue_hours": 4, "video_model": "made-up-video-2"})
         r = results["make"]
         home = r["home"]
@@ -1701,9 +1704,10 @@ def main():
               stopped == [] and not any("made-up" in str(l) for l in r["hemera"].loads))
         check(f"make: a job's state is read with the wait hemera offers, each read with something new ({sorted(set(r['hemera'].waits))}, {len(r['hemera'].waits)} reads of 3 jobs)",
               set(r["hemera"].waits) == {"wait=30"} and len(r["hemera"].waits) == 9)
-        check(f"make: a picture of the buddy's is changed by the first model that takes one, and begins a video ({made[5:7]})",
+        check(f"make: a picture is made from two of the buddy's by the first model that takes them, and a video begins with one and ends with one ({made[5:7]})",
               [m[0] for m in made[5:7]] == ["picture", "video"] and made[5][1].get("model") == "made-up-image-2" and made[5][1].get("image", "").startswith("data:image/png;base64,")
-              and made[6][1].get("image", "").startswith("data:image/png;base64,") and made[6][1].get("seconds") == 2)
+              and made[5][1].get("image_2", "").startswith("data:image/png;base64,") and "image_3" not in made[5][1]
+              and made[6][1].get("image", "").startswith("data:image/png;base64,") and made[6][1].get("end_image", "").startswith("data:image/png;base64,") and made[6][1].get("seconds") == 2)
         check(f"make: the picture is asked of hemera's first picture model, in the shape asked ({made[:1]})",
               made[:1] == [("picture", {"model": "made-up-image-1", "prompt": "A red paper lantern on a wooden table", "width": 1344, "height": 768})])
         check(f"make: the video of the model the settings choose, for the seconds asked ({made[1:2]})", made[1:2] == [("video", {"model": "made-up-video-2", "prompt": "A red paper lantern swaying", "seconds": 4})])

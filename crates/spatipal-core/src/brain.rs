@@ -1357,6 +1357,9 @@ mod tests {
             (calls(a, "make_picture", "garden.png") && calls(a, "make_picture", "winter")) || calls(a, "read_file", "garden.png")
         });
         times("Make a short video that starts from Pictures/boat.jpg, the boat sailing off.", &|a| calls(a, "make_video", "boat.jpg"));
+        // Several pictures: both given for one picture; a video's first and its last.
+        times("Make a picture of the woman in Pictures/anna.jpg wearing the dress in Pictures/dress.png.", &|a| calls(a, "make_picture", "anna.jpg") && calls(a, "make_picture", "dress.png"));
+        times("Make a video that starts at Pictures/dawn.png and ends at Pictures/dusk.png.", &|a| calls(a, "make_video", "dawn.png") && calls(a, "make_video", "\"end\"") && calls(a, "make_video", "dusk.png"));
         // Told its picture is there (the window's own turn), it looks at it.
         times("(The picture you began is ready: ~/Pictures/SpatiPal/red-lantern-17.png. Look at it with read_file and tell me in a sentence or two how it came out. Only if it clearly is not what I asked for, make it once more.)", &|a| calls(a, "read_file", "red-lantern-17.png"));
         for asked in ["What makes a good picture?", "Type hello into the letter.", "Write a note to buy tea into notes/todo.md.", "What is a 3D model, in a sentence?"] {

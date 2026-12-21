@@ -211,6 +211,18 @@ room". `spatipal-core/src/make.rs`.
   `data:image/...;base64,`; an object's as a form). A model takes a picture if hemera says so
   (`hemera.parameters.image`): with none chosen the first of the kind that does is used, and
   one chosen that does not is said, with where to choose another.
+- **From several pictures** (the owner, 2026-12-21: "it can't feed the image editing with 2
+  or more base pictures... video also may need more than 1 image"). `make_picture`'s `from`
+  is a list of up to three (paths, or "yourself"): hemera is given them as `image`,
+  `image_2`, `image_3`, and the words say how they go together. `make_video` has `end`, the
+  picture it ends with (`end_image`). A 3D object is from one: none of hemera's 3D models
+  takes more. The model must take as many (`hemera.parameters`); where the one chosen in the
+  settings does not and another of hemera's does, that other is used for this one, and said
+  in the log -- the choice is otherwise kept. Tried against hemera 2026-12-21: one picture
+  made of two through this code (two teapots, each from its own picture, on one table); qwen4
+  gives both paths for "the woman in ... wearing the dress in ..." and `from` and `end` for a
+  video from one picture to another, three times of three. Not tried: a real video with an
+  end picture.
 - **In SpatiPal's settings**, under *Making things*: *Pictures made with*, *Videos made
   with*, *3D objects made with* -- each press the next of hemera's models of that kind
   (`/v1/models`, `hemera.kind`: `image`, `video`, `3d`), from "hemera's first" round to *Off*.

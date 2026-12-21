@@ -25,8 +25,9 @@
 //! at once that it has begun; the window says when it is there, and opens it. A video and an
 //! object are jobs of hemera's (`POST`, then its state read until it is done -- see [`wait`]).
 //!
-//! **From a picture** (`from`: one of the buddy's): a picture changed (the picture model is
-//! given it to edit), a video that begins with it, a 3D object of what it shows. A 3D model
+//! **From pictures** (`from`: the buddy's, or the pal itself): a picture changed, or made of up
+//! to three put together (the picture model is given them to edit); a video that begins with
+//! one, and ends with another (`end`); a 3D object of what one shows. A 3D model
 //! is always made from a picture: given words alone, a picture is made of them first.
 //!
 //! **hemera's models are hemera's to manage** (the owner, 2026-12-20: "SpatiPal should not
@@ -113,14 +114,14 @@ pub fn tools() -> Vec<Value> {
     vec![
         tool(
             "make_picture",
-            "Make a picture from a description, when the buddy asks for one to be made, drawn or generated; or change a picture of theirs (`from`) as described. A picture of you yourself always has `from` \"yourself\": it is made from how you really look now, which words alone would only guess. It takes about a minute and is shown to them when it is ready: say that you have begun.",
-            json!({"prompt": {"type": "string", "description": "What is in the picture, in full: subject, setting, style, light. With `from`: what to change in it."}, "from": {"type": "string", "description": "The path of a picture of the buddy's to change, or \"yourself\" whenever the picture is of you. Left out: a new picture of something else."}, "shape": shape}),
+            "Make a picture from a description, when the buddy asks for one to be made, drawn or generated; or from pictures of theirs (`from`, up to three): one changed as described, or several put together -- this person in that dress, in that place. A picture of you yourself always has \"yourself\" in `from`: it is made from how you really look now, which words alone would only guess. It takes about a minute and is shown to them when it is ready: say that you have begun.",
+            json!({"prompt": {"type": "string", "description": "What is in the picture, in full: subject, setting, style, light. With `from`: what to change, or how the pictures go together (\"the first picture's person wearing the second picture's dress\")."}, "from": {"type": "array", "items": {"type": "string"}, "description": "Up to three pictures to make it from: paths of the buddy's pictures, and \"yourself\" whenever the picture is of you. Left out: a new picture of something else."}, "shape": shape}),
             &["prompt"],
         ),
         tool(
             "make_video",
-            "Make a short video clip, with sound, from a description, when the buddy asks for one; with `from`, a clip that begins with a picture of theirs. It takes some minutes and is shown to them when it is ready: say that you have begun.",
-            json!({"prompt": {"type": "string", "description": "What happens in the clip, sound included."}, "from": {"type": "string", "description": "The path of a picture of the buddy's for the clip to begin with, or \"yourself\" for you as you look now. Left out: from the words alone."}, "seconds": {"type": "integer", "description": "Its length, 2 to 10. Left out: 5."}, "shape": shape}),
+            "Make a short video clip, with sound, from a description, when the buddy asks for one; with `from`, a clip that begins with a picture of theirs, and with `end` one that ends with another. It takes some minutes and is shown to them when it is ready: say that you have begun.",
+            json!({"prompt": {"type": "string", "description": "What happens in the clip, sound included."}, "from": {"type": "string", "description": "The path of a picture of the buddy's for the clip to begin with, or \"yourself\" for you as you look now. Left out: from the words alone."}, "end": {"type": "string", "description": "The path of a picture for the clip to end with. Left out: it ends as the words say."}, "seconds": {"type": "integer", "description": "Its length, 2 to 10. Left out: 5."}, "shape": shape}),
             &["prompt"],
         ),
         tool(
@@ -141,12 +142,13 @@ pub fn run(call: &ToolCall, room: &Room) -> Done {
     let Some(kind) = Kind::of(&call.name) else { return done(format!("There is no tool {:?}.", call.name), None) };
     let args: Value = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
     let text = |key: &str| args.get(key).and_then(Value::as_str).map(str::trim).unwrap_or_default().to_string();
-    if text("prompt").is_empty() && (kind != Kind::Object || text("from").is_empty()) {
+    let from = given(args.get("from"));
+    if text("prompt").is_empty() && (kind != Kind::Object || from.is_empty()) {
         return done("That did not work: say what to make, in `prompt`.".to_string(), None);
     }
-    let mut with = json!({"kind": kind.name(), "prompt": text("prompt"), "shape": text("shape"), "from": text("from"), "seconds": args.get("seconds").and_then(Value::as_u64)});
+    let mut with = json!({"kind": kind.name(), "prompt": text("prompt"), "shape": text("shape"), "from": from, "end": text("end"), "seconds": args.get("seconds").and_then(Value::as_u64)});
     // From itself: the room's picture of its figure from the front, as it looks now.
-    if is_itself(&text("from")) {
+    if from.iter().any(|from| is_itself(from)) || is_itself(&text("end")) {
         let seen = room.ask(json!({"do": "self"}));
         match seen.get("front_png").and_then(Value::as_str) {
             Some(png) => with["from_png"] = json!(png),
@@ -161,6 +163,16 @@ pub fn run(call: &ToolCall, room: &Room) -> Done {
     }
 }
 
+/// The pictures named in `from`: one path, or several.
+fn given(from: Option<&Value>) -> Vec<String> {
+    let one = |v: &Value| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    match from {
+        Some(Value::Array(many)) => many.iter().filter_map(one).collect(),
+        Some(v) => one(v).into_iter().collect(),
+        None => Vec::new(),
+    }
+}
+
 /// Whether `from` says the pal itself, not a file.
 fn is_itself(from: &str) -> bool {
     matches!(from.trim().to_lowercase().as_str(), "yourself" | "myself" | "me" | "self")
@@ -168,35 +180,50 @@ fn is_itself(from: &str) -> bool {
 
 /// hemera's models that make things, each with its kind: for the settings' choice.
 pub fn models(hemera: &Hemera) -> Vec<(Kind, String)> {
-    listed(hemera).into_iter().map(|(kind, id, _)| (kind, id)).collect()
+    listed(hemera).into_iter().map(|(kind, id, _, _)| (kind, id)).collect()
 }
 
-/// The same, each with whether it takes a picture to work from (`hemera.parameters.image`).
-fn listed(hemera: &Hemera) -> Vec<(Kind, String, bool)> {
+/// The same, each with how many pictures it takes to work from (`hemera.parameters`: `image`,
+/// `image_2`, `image_3`) and whether a picture to end with (`end_image`).
+fn listed(hemera: &Hemera) -> Vec<(Kind, String, usize, bool)> {
     let Ok(listed) = hemera.get_json("/v1/models") else { return Vec::new() };
     let mut found = Vec::new();
     for m in listed.get("data").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default() {
         let (Some(id), Some(kind)) = (m.get("id").and_then(Value::as_str), m.pointer("/hemera/kind").and_then(Value::as_str)) else { continue };
         if let Some(kind) = Kind::ALL.into_iter().find(|k| k.hemeras() == kind) {
-            found.push((kind, id.to_string(), m.pointer("/hemera/parameters/image").is_some()));
+            let has = |key: &str| m.pointer(&format!("/hemera/parameters/{key}")).is_some();
+            found.push((kind, id.to_string(), TAKEN.iter().take_while(|key| has(key)).count(), has("end_image")));
         }
     }
     found
 }
 
-/// The model for a kind: the one chosen, or the first hemera lists -- the first that takes a
-/// picture, where there is one to work from. An error where it is turned off, hemera has
-/// none, or the one chosen takes no picture.
-fn model_for(hemera: &Hemera, kind: Kind, chosen: &str, from_picture: bool) -> Result<String, String> {
-    let fits = |takes: bool| takes || !from_picture;
+/// What hemera calls the pictures a model works from, in their order.
+const TAKEN: [&str; 3] = ["image", "image_2", "image_3"];
+
+/// The model for a kind: the one chosen, or the first hemera lists -- the first that takes as
+/// many pictures as there are to work from (`pictures`), and one to end with if there is one
+/// (`end`). An error where it is turned off, hemera has none, or the one chosen takes fewer.
+fn model_for(hemera: &Hemera, kind: Kind, chosen: &str, pictures: usize, end: bool) -> Result<String, String> {
+    let fits = |takes: usize, ends: bool| takes >= pictures && (ends || !end);
+    let what = match (pictures, end) {
+        (0, false) => String::new(),
+        (1, false) => " from a picture".to_string(),
+        (n, false) => format!(" from {n} pictures"),
+        (_, true) => " that ends with a picture given".to_string(),
+    };
     match chosen.trim() {
         "none" => Err(format!("making a {} is turned off in SpatiPal's settings", kind.said())),
-        "" => listed(hemera).into_iter().find(|(k, _, takes)| *k == kind && fits(*takes)).map(|(_, id, _)| id).ok_or_else(|| match from_picture {
-            true => format!("hemera has no model that makes a {} from a picture", kind.said()),
-            false => format!("hemera has no model that makes a {}", kind.said()),
-        }),
-        named => match listed(hemera).into_iter().find(|(k, id, _)| *k == kind && id == named) {
-            Some((_, _, takes)) if !fits(takes) => Err(format!("{named}, chosen for a {} in SpatiPal's settings, takes no picture to work from: another can be chosen there", kind.said())),
+        "" => listed(hemera).into_iter().find(|(k, _, takes, ends)| *k == kind && fits(*takes, *ends)).map(|(_, id, _, _)| id).ok_or_else(|| format!("hemera has no model that makes a {}{what}", kind.said())),
+        named => match listed(hemera).into_iter().find(|(k, id, _, _)| *k == kind && id == named) {
+            Some((_, _, takes, ends)) if !fits(takes, ends) => match listed(hemera).into_iter().find(|(k, _, takes, ends)| *k == kind && fits(*takes, *ends)) {
+                // The one chosen cannot, and another of hemera's can: that one, for this.
+                Some((_, other, _, _)) => {
+                    log::info!("make: {named} makes no {}{what}: {other} for this one", kind.said());
+                    Ok(other)
+                }
+                None => Err(format!("{named}, chosen for a {} in SpatiPal's settings, makes none{what}, and hemera has no model that does", kind.said())),
+            },
             _ => Ok(named.to_string()),
         },
     }
@@ -209,7 +236,11 @@ pub struct Asked {
     prompt: String,
     shape: String,
     seconds: u64,
-    from: Option<PathBuf>,
+    /// The pictures it is made from, in the order given: a picture from up to three, a video
+    /// from the one it begins with, an object from one.
+    from: Vec<PathBuf>,
+    /// The picture a video ends with.
+    end: Option<PathBuf>,
     /// The models chosen in the settings, for a picture, a video and an object.
     chosen: [String; 3],
     /// Where it is kept: the buddy's own folders, or -- made by the host with nobody at a
@@ -246,35 +277,49 @@ pub fn asked(with: &Value, chosen: [&str; 3]) -> Result<Asked, String> {
     let kind = with.get("kind").and_then(Value::as_str).and_then(Kind::of).ok_or("what to make was not said")?;
     let text = |key: &str| with.get(key).and_then(Value::as_str).map(str::trim).unwrap_or_default().to_string();
     let which = |k: Kind| chosen[Kind::ALL.iter().position(|a| *a == k).unwrap()];
-    if which(kind) == "none" || (kind == Kind::Object && text("from").is_empty() && which(Kind::Picture) == "none") {
+    if which(kind) == "none" || (kind == Kind::Object && given(with.get("from")).is_empty() && which(Kind::Picture) == "none") {
         return Err(format!("making a {} is turned off in SpatiPal's settings", if which(kind) == "none" { kind.said() } else { "picture, which an object is made from," }));
     }
-    let from = match text("from") {
-        from if from.is_empty() => None,
-        // The pal itself: the room's picture of it, which came with what was asked, is kept
-        // with the buddy's pictures and made from.
-        from if is_itself(&from) => {
-            let png = with.get("from_png").and_then(Value::as_str).and_then(|coded| base64::engine::general_purpose::STANDARD.decode(coded).ok()).ok_or("the picture of yourself did not come")?;
-            Some(keep(Kind::Picture, &format!("me-{}", crate::store::now()), "png", &png, false)?)
+    // A picture to work from, by its path -- or the pal itself: the room's picture of it, which
+    // came with what was asked, kept with the buddy's pictures.
+    let itself = std::cell::OnceCell::new();
+    let pictured = |from: &str| -> Result<PathBuf, String> {
+        if is_itself(from) {
+            return itself
+                .get_or_init(|| {
+                    let png = with.get("from_png").and_then(Value::as_str).and_then(|coded| base64::engine::general_purpose::STANDARD.decode(coded).ok()).ok_or("the picture of yourself did not come")?;
+                    keep(Kind::Picture, &format!("me-{}", crate::store::now()), "png", &png, false)
+                })
+                .clone();
         }
-        from => {
-            let home = crate::files::home();
-            let path = crate::files::place_in(&from, &home);
-            if let Some(why) = crate::files::kept_from(&path) {
-                return Err(format!("{from} is not for you: {why}"));
-            }
-            let size = std::fs::metadata(&path).map_err(|_| format!("there is no picture at {from}"))?.len();
-            let pictured = path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["png", "jpg", "jpeg", "webp"].contains(&e.to_lowercase().as_str()));
-            if !pictured || size > LARGEST_FROM {
-                return Err(format!("{from} is not a picture to make it from (PNG, JPEG or WebP, up to 24 MB)"));
-            }
-            Some(path)
+        let home = crate::files::home();
+        let path = crate::files::place_in(from, &home);
+        if let Some(why) = crate::files::kept_from(&path) {
+            return Err(format!("{from} is not for you: {why}"));
         }
+        let size = std::fs::metadata(&path).map_err(|_| format!("there is no picture at {from}"))?.len();
+        let is_picture = path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["png", "jpg", "jpeg", "webp"].contains(&e.to_lowercase().as_str()));
+        if !is_picture || size > LARGEST_FROM {
+            return Err(format!("{from} is not a picture to make it from (PNG, JPEG or WebP, up to 24 MB)"));
+        }
+        Ok(path)
     };
-    if text("prompt").is_empty() && from.is_none() {
+    let named = given(with.get("from"));
+    match kind {
+        Kind::Picture if named.len() > TAKEN.len() => return Err("a picture is made from three pictures at most".into()),
+        Kind::Video if named.len() > 1 => return Err("a video begins with one picture: `from`; the one it ends with is `end`".into()),
+        Kind::Object if named.len() > 1 => return Err("a 3D object is made from one picture".into()),
+        _ => {}
+    }
+    let from = named.iter().map(|from| pictured(from)).collect::<Result<Vec<_>, _>>()?;
+    let end = match text("end") {
+        end if end.is_empty() => None,
+        end => Some(pictured(&end)?),
+    };
+    if text("prompt").is_empty() && from.is_empty() {
         return Err("what to make was not said".into());
     }
-    Ok(Asked { kind, prompt: text("prompt"), shape: text("shape"), seconds: with.get("seconds").and_then(Value::as_u64).unwrap_or(5).clamp(2, 10), from, chosen: chosen.map(str::to_string), waits: false })
+    Ok(Asked { kind, prompt: text("prompt"), shape: text("shape"), seconds: with.get("seconds").and_then(Value::as_u64).unwrap_or(5).clamp(2, 10), from, end: end.filter(|_| kind == Kind::Video), chosen: chosen.map(str::to_string), waits: false })
 }
 
 /// What was made, on this machine.
@@ -347,10 +392,10 @@ fn as_data(path: &std::path::Path) -> Result<String, String> {
     Ok(format!("data:image/{kind};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
 }
 
-fn picture(hemera: &Hemera, model: &str, prompt: &str, shape: &str, from: Option<&std::path::Path>) -> Result<Vec<u8>, String> {
+fn picture(hemera: &Hemera, model: &str, prompt: &str, shape: &str, from: &[PathBuf]) -> Result<Vec<u8>, String> {
     let mut request = json!({"model": model, "prompt": prompt});
-    if let Some(from) = from {
-        request["image"] = json!(as_data(from)?);
+    for (key, from) in TAKEN.iter().zip(from) {
+        request[*key] = json!(as_data(from)?);
     }
     if let Some((width, height)) = size(Kind::Picture, shape) {
         request["width"] = json!(width);
@@ -503,18 +548,22 @@ fn extension(bytes: &[u8], or: &'static str) -> &'static str {
 pub fn make(hemera: &Hemera, asked: &Asked, progress: &dyn Fn(u64)) -> Result<Made, String> {
     let stamp = crate::store::now();
     let which = |k: Kind| asked.chosen[Kind::ALL.iter().position(|a| *a == k).unwrap()].as_str();
-    let name = named(if asked.prompt.is_empty() { asked.from.as_ref().and_then(|p| p.file_stem()).and_then(|s| s.to_str()).unwrap_or("object") } else { &asked.prompt }, stamp);
+    let name = named(if asked.prompt.is_empty() { asked.from.first().and_then(|p| p.file_stem()).and_then(|s| s.to_str()).unwrap_or("object") } else { &asked.prompt }, stamp);
     match asked.kind {
         Kind::Picture => {
-            let from = asked.from.as_deref();
-            let bytes = picture(hemera, &model_for(hemera, Kind::Picture, which(Kind::Picture), from.is_some())?, &asked.prompt, &asked.shape, from)?;
+            let from = &asked.from;
+            let bytes = picture(hemera, &model_for(hemera, Kind::Picture, which(Kind::Picture), from.len(), false)?, &asked.prompt, &asked.shape, from)?;
             Ok(Made { kind: Kind::Picture, path: keep(Kind::Picture, &name, extension(&bytes, "png"), &bytes, asked.waits)? })
         }
         Kind::Video => {
-            let mut request = json!({"model": model_for(hemera, Kind::Video, which(Kind::Video), asked.from.is_some())?, "prompt": asked.prompt, "seconds": asked.seconds});
+            let mut request = json!({"model": model_for(hemera, Kind::Video, which(Kind::Video), asked.from.len(), asked.end.is_some())?, "prompt": asked.prompt, "seconds": asked.seconds});
             // The picture it begins with, if one was given.
-            if let Some(from) = &asked.from {
+            if let Some(from) = asked.from.first() {
                 request["image"] = json!(as_data(from)?);
+            }
+            // And the one it ends with.
+            if let Some(end) = &asked.end {
+                request["end_image"] = json!(as_data(end)?);
             }
             if let Some((width, height)) = size(Kind::Video, &asked.shape) {
                 request["width"] = json!(width);
@@ -528,14 +577,14 @@ pub fn make(hemera: &Hemera, asked: &Asked, progress: &dyn Fn(u64)) -> Result<Ma
             Ok(Made { kind: Kind::Video, path: keep(Kind::Video, &name, extension(&bytes, "mp4"), &bytes, asked.waits)? })
         }
         Kind::Object => {
-            let model = model_for(hemera, Kind::Object, which(Kind::Object), true)?;
+            let model = model_for(hemera, Kind::Object, which(Kind::Object), 1, false)?;
             // The picture it is made from: the buddy's, or one made of the words -- one
             // object, whole, on a plain ground, which is what these models want.
-            let (image, image_name) = match &asked.from {
+            let (image, image_name) = match asked.from.first() {
                 Some(path) => (std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?, path.file_name().and_then(|n| n.to_str()).unwrap_or("picture.png").to_string()),
                 None => {
                     let words = format!("{}. One single object, whole and uncropped, centred, on a plain light grey background, soft even studio light, no shadow, no text.", asked.prompt.trim_end_matches('.'));
-                    let bytes = picture(hemera, &model_for(hemera, Kind::Picture, which(Kind::Picture), false)?, &words, "square", None)?;
+                    let bytes = picture(hemera, &model_for(hemera, Kind::Picture, which(Kind::Picture), 0, false)?, &words, "square", &[])?;
                     keep(Kind::Picture, &name, extension(&bytes, "png"), &bytes, asked.waits)?;
                     (bytes, format!("{name}.png"))
                 }
@@ -582,6 +631,11 @@ mod tests {
         assert!(asked(&json!({"kind": "object", "prompt": "a teapot"}), all).is_ok());
         // A picture that is not there, or is no picture, or is not the pal's to read.
         assert!(asked(&json!({"kind": "object", "from": "~/nowhere/teapot.png"}), all).unwrap_err().contains("no picture"));
+        // Several pictures: three at most for a picture, one for a video (and one to end with) and an object.
+        assert!(asked(&json!({"kind": "picture", "prompt": "together", "from": ["a.png", "b.png", "c.png", "d.png"]}), all).unwrap_err().contains("three pictures at most"));
+        assert!(asked(&json!({"kind": "video", "prompt": "moving", "from": ["a.png", "b.png"]}), all).unwrap_err().contains("`end`"));
+        assert_eq!(given(Some(&json!(["a.png", " ", "b.png"]))), ["a.png", "b.png"]);
+        assert_eq!(given(Some(&json!("a.png"))), ["a.png"]);
         assert!(asked(&json!({"kind": "object", "from": "~/.ssh/id_ed25519.png"}), all).unwrap_err().contains("not for you"));
     }
 
@@ -653,6 +707,15 @@ mod tests {
         let again = std::fs::read(&changed.path).unwrap();
         eprintln!("{} ({} bytes)", changed.place(), again.len());
         assert!(again.starts_with(b"\x89PNG") && again != bytes);
+        // And made of two: both given to the model.
+        let a = asked(&json!({"kind": "picture", "prompt": "the teapot of the first picture standing beside the teapot of the second picture, on one table", "from": [made.path.to_str().unwrap(), changed.path.to_str().unwrap()]}), [chosen.as_str(), "", ""]).unwrap();
+        let both = make(&hemera, &a, &|_| {}).expect("made of two");
+        eprintln!("{} ({} bytes)", both.place(), std::fs::read(&both.path).unwrap().len());
+        if std::env::var_os("KEEP_MADE").is_none() {
+            std::fs::remove_file(&both.path).unwrap();
+        } else {
+            return;
+        }
         std::fs::remove_file(&made.path).unwrap();
         std::fs::remove_file(&changed.path).unwrap();
     }
