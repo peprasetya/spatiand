@@ -2,7 +2,7 @@
 //!
 //! CoreAudio keeps an object for every process that speaks to it (macOS 14 on), each saying
 //! whether that process has input running. A listener on the list of them and one on each
-//! one's "is running input" say when that changes: nothing is polled.
+//! one's input devices (and "is running input") say when that changes: nothing is polled.
 //!
 //! **Not seen from here**: a mute of any kind. An application that keeps its input running
 //! while muted (a meeting's own mute button) is, to the system, still recording.
@@ -45,6 +45,14 @@ const GLOBAL: u32 = four(b"glob");
 const PROCESSES: Address = Address { selector: four(b"prs#"), scope: GLOBAL, element: 0 };
 const PID: Address = Address { selector: four(b"ppid"), scope: GLOBAL, element: 0 };
 const RUNNING_INPUT: Address = Address { selector: four(b"piri"), scope: GLOBAL, element: 0 };
+/// `kAudioProcessPropertyDevices` of the input side: the devices a process records from.
+/// **This is what gives notice** when a process begins or stops recording; "is running input"
+/// does not (macOS 27, 2026-12-21: a recorder begun and stopped twice gave four notices of
+/// this and none of that, while what "is running input" read at each was right). Listening to
+/// that alone, the room never knew of another application recording unless the application
+/// was also started or quit at that moment -- the owner spoke to another application with
+/// the pal's microphone on, and the pal took it too.
+const INPUT_DEVICES: Address = Address { selector: four(b"pdv#"), scope: four(b"inpt"), element: 0 };
 
 /// The system's own, which listen for a spoken word all day and are no call.
 const SYSTEMS_OWN: &[&str] = &["corespeechd", "siriactionsd", "Siri", "assistantd", "speechrecognitiond"];
@@ -98,6 +106,7 @@ fn look() {
     for object in unsafe { processes() } {
         if !state.watched.contains(&object) {
             unsafe { AudioObjectAddPropertyListener(object, &RUNNING_INPUT, heard, std::ptr::null_mut()) };
+            unsafe { AudioObjectAddPropertyListener(object, &INPUT_DEVICES, heard, std::ptr::null_mut()) };
             state.watched.push(object);
         }
         let (Some(pid), Some(running)) = (unsafe { number(object, &PID) }, unsafe { number(object, &RUNNING_INPUT) }) else { continue };

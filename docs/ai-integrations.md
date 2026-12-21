@@ -283,6 +283,10 @@ room". `spatipal-core/src/make.rs`.
   buttons still to press. Now the answer to `ask_buddy`, while something is held, is read as
   the yes or the no to it (`agreement`): a yes does all that is held then and there, a no
   lets it go and the model is told not to try again.
+- **The Mac never knew of another application recording** (found 12-21 with a recorder of
+  our own on littleotter): CoreAudio gives no notice when a process's "is running input"
+  changes, only when its input devices do (`pdv#`, input scope). `mic_use_coreaudio.rs`
+  listens to both now. Tried on littleotter: see the entry's end.
 - **Who records beside the room is in the Mac's log by name** (`mic use: recording beside
   the room now: [...]`), each time it changes: the owner spoke to another application with
   the pal's microphone on and the pal took it too, and the log had no word of any other
