@@ -214,6 +214,9 @@ impl Asked {
         if self.waits {
             return format!("Begun: the {} takes {long}. Nobody is in the room, so it is kept until the buddy is: then it is put on their device and shown to them. You need do nothing more about it.", self.kind.said());
         }
+        if self.kind == Kind::Picture {
+            return format!("Begun: the picture takes {long}. It is not there yet, so it cannot be looked at in this turn: the buddy is shown it when it is ready, and you are told then where it is, to look at it with read_file.");
+        }
         format!("Begun: the {} takes {long}. The buddy is shown it when it is ready, and told where it is kept; you need do nothing more about it.", self.kind.said())
     }
 

@@ -35,6 +35,8 @@ use crate::tools::{done, held, Done, HeldKind, Room};
 /// The most of a file given back at once, in characters, and the largest file read at all.
 const SHOWN: usize = 12_000;
 const LARGEST: u64 = 2 << 20;
+/// The largest picture looked at (`read_file`).
+const LARGEST_PICTURE: u64 = 8 << 20;
 /// The most a file is written with.
 const WRITTEN: usize = 200_000;
 const LISTED: usize = 200;
@@ -44,7 +46,7 @@ const DEEPEST: usize = 6;
 
 /// Whether `name` is one of these tools.
 pub fn is(name: &str) -> bool {
-    matches!(name, "read_file" | "write_file" | "edit_file" | "list_folder" | "search_files")
+    matches!(name, "read_file" | "write_file" | "edit_file" | "list_folder" | "search_files" | "show_file")
 }
 
 /// Whether a tool's answer is a file's own words: what it reads is the file's, not the buddy's.
@@ -62,7 +64,13 @@ pub fn tools() -> Vec<Value> {
     let on = || json!({"type": "string", "description": "\"host\" for the computer that runs you; else leave out"});
     let path = || json!({"type": "string", "description": "In the home folder unless it begins with /"});
     vec![
-        tool("read_file", "Read a text file on the buddy's computer.", json!({"from_line": {"type": "integer"}, "on": on(), "path": path()}), &["path"]),
+        tool("read_file", "Read a file on the buddy's computer: a text file's words, or a picture (PNG, JPEG, WebP) to see -- one of theirs, or one you made.", json!({"from_line": {"type": "integer"}, "on": on(), "path": path()}), &["path"]),
+        tool(
+            "show_file",
+            "Open a file in the app that shows it -- a video, a PDF, a 3D object, a picture -- for the buddy to see, and for you: look at it after with look_at_window.",
+            json!({"path": path()}),
+            &["path"],
+        ),
         tool("write_file", "Write a text file on the buddy's computer, new or over the old one.", json!({"on": on(), "path": path(), "text": {"type": "string"}}), &["path", "text"]),
         tool(
             "edit_file",
@@ -188,6 +196,31 @@ fn text_of(path: &Path) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| format!("{} is not a text file", path.display()))
 }
 
+/// A picture a model can be shown, by its ending: what goes after `image/`.
+fn picture_kind(path: &Path) -> Option<&'static str> {
+    match path.extension()?.to_str()?.to_lowercase().as_str() {
+        "png" => Some("png"),
+        "jpg" | "jpeg" => Some("jpeg"),
+        "webp" => Some("webp"),
+        _ => None,
+    }
+}
+
+/// The app of the room's that shows a file, by its ending: its program and its name. SpatiLoupe
+/// for pictures, PDFs and 3D objects, SpatiReel for video and sound.
+fn shown_by(path: &Path) -> Option<(&'static str, &'static str)> {
+    let ending = path.extension()?.to_str()?.to_lowercase();
+    const LOUPE: &[&str] = &["png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "heic", "avif", "svg", "pdf", "glb", "gltf", "vrm", "stl", "3mf", "obj", "bvh", "vrma"];
+    const REEL: &[&str] = &["mp4", "m4v", "mkv", "webm", "mov", "avi", "ts", "mpg", "mpeg", "wmv", "flv", "ogv", "3gp", "mp3", "m4a", "flac", "ogg", "opus", "wav", "aac"];
+    if LOUPE.contains(&ending.as_str()) {
+        Some(("spatiloupe", "SpatiLoupe"))
+    } else if REEL.contains(&ending.as_str()) {
+        Some(("spatireel", "SpatiReel"))
+    } else {
+        None
+    }
+}
+
 /// Write `text` whole, by way of a file beside it, so that a file is never half written.
 fn write(path: &Path, text: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
@@ -224,7 +257,37 @@ fn here_in(with: &Value, home: &Path, own: &Path) -> Value {
     }
     let wrong = |why: String| json!({"error": why.replace(&home.display().to_string(), "~")});
     match name {
+        "show_file" => {
+            if !path.is_file() {
+                return wrong(format!("there is no file at {shown}"));
+            }
+            let Some((app, named)) = shown_by(&path) else {
+                return wrong(format!("{shown} is of no kind an app of the room's shows; read_file reads a text file"));
+            };
+            // (The window opens it: `open` is for it, and not the model's.)
+            json!({"content": format!("Opened in {named}: {shown}. look_at_window shows you its window."), "did": "opened a file", "open": {"app": app, "path": path.to_string_lossy()}})
+        }
         "read_file" => {
+            // A picture is seen, not read.
+            if let Some(kind) = picture_kind(&path) {
+                match std::fs::metadata(&path) {
+                    Ok(meta) if meta.is_file() && meta.len() <= LARGEST_PICTURE => {}
+                    Ok(meta) if meta.is_file() => return wrong(format!("{shown} is too large to look at ({} MB; up to 8)", meta.len() >> 20)),
+                    _ => return wrong(format!("there is no picture at {shown}")),
+                }
+                return match std::fs::read(&path) {
+                    Ok(bytes) => {
+                        use base64::Engine;
+                        json!({"content": format!("The picture follows: {shown}."), "did": "looked at a picture", "picture": format!("data:image/{kind};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes))})
+                    }
+                    Err(e) => wrong(format!("{shown}: {e}")),
+                };
+            }
+            // What an app shows and no words tell -- a video, a PDF, a 3D object: said, with how to see it.
+            if let (Some((_, named)), true) = (shown_by(&path), path.is_file()) {
+                let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                return json!({"content": format!("{shown} is not words to read ({} KB): {named} shows it. Open it with show_file, then look at its window with look_at_window.", size.div_ceil(1024))});
+            }
             let text = match text_of(&path) {
                 Ok(text) => text,
                 Err(why) => return wrong(why),
@@ -367,12 +430,20 @@ pub fn run(call: &ToolCall, room: &Room, agreed: bool) -> Done {
     // with nothing in it is no device's: then, as with "host", it is done here.
     let far = if on_host { Value::Null } else { room.ask(json!({"do": "file", "with": with})) };
     let answer = if ["content", "held", "error"].iter().any(|key| far.get(key).is_some()) { far } else { here(&with) };
+    // (Shown on a device, by its window. Done here there is nobody to show it to.)
+    if answer.get("open").is_some() {
+        return done("That did not work: there is nobody in the room to show it to.".to_string(), None);
+    }
     if let Some(what) = answer.get("held").and_then(Value::as_str) {
         return held(call, what.to_string(), None, HeldKind::File);
     }
     match answer.get("error").and_then(Value::as_str) {
         Some(why) => done(format!("That did not work: {why}"), None),
-        None => done(answer.get("content").and_then(Value::as_str).unwrap_or_default().to_string(), answer.get("did").and_then(Value::as_str).map(str::to_string)),
+        None => Done {
+            // (A picture looked at comes with the answer, for the model to see.)
+            picture: answer.get("picture").and_then(Value::as_str).map(str::to_string),
+            ..done(answer.get("content").and_then(Value::as_str).unwrap_or_default().to_string(), answer.get("did").and_then(Value::as_str).map(str::to_string))
+        },
     }
 }
 
@@ -401,6 +472,20 @@ mod tests {
         assert_eq!((wrote["content"].as_str(), wrote["did"].as_str()), (Some("Written: ~/notes/todo.md."), Some("wrote ~/notes/todo.md")));
         assert_eq!(std::fs::read_to_string(home.join("notes/todo.md")).unwrap(), "Buy tea.\nCall Lena.\n");
         assert_eq!(ask(&home, "read_file", json!({"path": "~/notes/todo.md"}), false)["content"], "Buy tea.\nCall Lena.\n");
+        // A picture looked at comes whole, for the model to see; what is no picture does not.
+        std::fs::write(home.join("notes/dot.png"), b"\x89PNG-made-up").unwrap();
+        let looked = ask(&home, "read_file", json!({"path": "notes/dot.png"}), false);
+        assert_eq!((looked["content"].as_str(), looked["did"].as_str()), (Some("The picture follows: ~/notes/dot.png."), Some("looked at a picture")));
+        assert!(looked["picture"].as_str().unwrap().starts_with("data:image/png;base64,iVBORy1t"));
+assert!(ask(&home, "read_file", json!({"path": "~/notes/none.png"}), false)["error"].as_str().unwrap().contains("no picture"));
+        // What an app shows is not read: said, with how to see it; and shown by the app for its kind.
+        std::fs::write(home.join("notes/clip.mp4"), b"\0\0\0\x20ftypisom").unwrap();
+        assert!(ask(&home, "read_file", json!({"path": "notes/clip.mp4"}), false)["content"].as_str().unwrap().contains("SpatiReel shows it. Open it with show_file"));
+        let shown = ask(&home, "show_file", json!({"path": "notes/clip.mp4"}), false);
+        assert_eq!((shown["open"]["app"].as_str(), shown["did"].as_str()), (Some("spatireel"), Some("opened a file")));
+        assert_eq!(ask(&home, "show_file", json!({"path": "notes/dot.png"}), false)["open"]["app"], "spatiloupe");
+        assert!(ask(&home, "show_file", json!({"path": "notes/todo.md"}), false)["error"].as_str().unwrap().contains("of no kind"));
+        assert!(ask(&home, "show_file", json!({"path": "notes/none.glb"}), false)["error"].as_str().unwrap().contains("no file"));
         // Written over, in the home folder, with no question.
         let over = ask(&home, "write_file", json!({"path": "notes/todo.md", "text": "Buy tea.\nCall Lena.\nWater the fern.\n"}), false);
         assert_eq!(over["did"], "wrote over ~/notes/todo.md");

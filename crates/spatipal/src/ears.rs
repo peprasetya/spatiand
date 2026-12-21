@@ -106,11 +106,15 @@ pub struct Conversation {
     followed: AtomicBool,
     /// Everything said is for it, name or not: the microphone's button is on.
     all: AtomicBool,
+    /// The conversation is one of voices: begun by its name being said. One typed is not -- its
+    /// answer, spoken, is followed by no time in which talk in the room is taken without the
+    /// name (the owner, 2026-12-21: he typed, and it took his talk with a friend five times).
+    by_voice: AtomicBool,
 }
 
 impl Conversation {
     pub fn new() -> Conversation {
-        Conversation { epoch: Instant::now(), at: AtomicU64::new(0), muted: AtomicBool::new(false), followed: AtomicBool::new(false), all: AtomicBool::new(false) }
+        Conversation { epoch: Instant::now(), at: AtomicU64::new(0), muted: AtomicBool::new(false), followed: AtomicBool::new(false), all: AtomicBool::new(false), by_voice: AtomicBool::new(false) }
     }
 
     /// Whether its answers are only written. Then one follow-up is taken without the name, and
@@ -124,13 +128,28 @@ impl Conversation {
         self.all.store(all, Ordering::Relaxed);
     }
 
+    /// Whether talk without its name may be for it: a conversation begun by its name, or
+    /// everything heard.
+    pub fn by_voice(&self) -> bool {
+        self.hears_all() || self.by_voice.load(Ordering::Relaxed)
+    }
+
     pub fn hears_all(&self) -> bool {
         self.all.load(Ordering::Relaxed)
     }
 
-    /// It was called by its name, or asked something typed: a conversation begun afresh.
+    /// It was called by its name: a conversation begun afresh, in which what is said next
+    /// needs no name.
     pub fn named(&self) {
         self.followed.store(false, Ordering::Relaxed);
+        self.by_voice.store(true, Ordering::Relaxed);
+        self.touch();
+    }
+
+    /// It was asked something typed: what is said aloud after needs its name.
+    pub fn typed(&self) {
+        self.followed.store(false, Ordering::Relaxed);
+        self.by_voice.store(false, Ordering::Relaxed);
         self.touch();
     }
 
@@ -147,6 +166,10 @@ impl Conversation {
 
     /// Until when a phrase may begin and still be part of it.
     pub fn open_until(&self, voice: &Voice) -> Option<Instant> {
+        // Not begun by its name -- typed, or only something it announced: the name is needed.
+        if !self.by_voice.load(Ordering::Relaxed) {
+            return None;
+        }
         // Muted, and its one follow-up taken: the name again.
         if self.muted.load(Ordering::Relaxed) && self.followed.load(Ordering::Relaxed) {
             return None;
@@ -200,10 +223,11 @@ pub fn start(
     let written = said_tx.clone();
     let stopped = stop.clone();
     let busy = voice.clone();
+    let talking = conversation.clone();
     std::thread::Builder::new()
         .name("ears".into())
         .spawn(move || {
-            cut(microphone, busy, stopped, said_tx.clone(), test_room());
+            cut(microphone, busy, talking, stopped, said_tx.clone(), test_room());
             // The judge holds a sender to its own channel (for Whisper's helpers), so the
             // channel never ends by itself: it is told.
             let _ = said_tx.send(Said::Closed);
@@ -245,7 +269,7 @@ pub fn start(
 /// while its voice is heard, and only by a voice: busy and silent (a sentence being made, the
 /// larger model thinking), or with keys clicking under its voice, nothing stops it. `room`: a
 /// test's made-up room ([`test_room`]).
-fn cut(mut microphone: std::fs::File, voice: Voice, stopped: Arc<AtomicBool>, said: Sender<Said>, room: Option<SimulatedRoom>) {
+fn cut(mut microphone: std::fs::File, voice: Voice, conversation: Arc<Conversation>, stopped: Arc<AtomicBool>, said: Sender<Said>, room: Option<SimulatedRoom>) {
     let mut cutter = Cutter { phrases: Phrases::new(RATE, PAUSE_MS), began: Instant::now(), hearing: false, jobs: 0, draft: None, said };
     let mut bytes = vec![0u8; (RATE as usize / 50) * 2];
     let played = voice.played();
@@ -286,7 +310,11 @@ fn cut(mut microphone: std::fs::File, voice: Voice, stopped: Arc<AtomicBool>, sa
         }
         for heard in blocks {
             let clean: Vec<i16> = heard.left.iter().map(|s| (s * 32768.0).clamp(-32768.0, 32767.0) as i16).collect();
-            if heard.barge_in && !over_it {
+            // Spoken over in a conversation of voices (or with everything heard): it stops for
+            // what is said. Speaking the answer to something typed, or what it announces, talk
+            // in the room is not for it and does not stop it: its name does, as ever (the owner's
+            // Mac, 2026-12-21: his colleagues' talk stopped it three times and was taken).
+            if heard.barge_in && !over_it && conversation.by_voice() {
                 over_it = true;
                 voice.interrupt();
                 log::info!("ears: the buddy began speaking over it: it stops ({}, its voice back after {:?} ms)", echo.last, echo.delay_ms());
@@ -913,7 +941,10 @@ mod tests {
         let stopped = Arc::new(AtomicBool::new(false));
         let ears = {
             let (voice, stopped) = (voice.clone(), stopped.clone());
-            std::thread::spawn(move || cut(microphone, voice, stopped, said_tx, Some(SimulatedRoom::new(0.1, 0.12, 0.0))))
+            // (A conversation begun by its name: one in which it is spoken over.)
+            let conversation = Arc::new(Conversation::new());
+            conversation.named();
+            std::thread::spawn(move || cut(microphone, voice, conversation, stopped, said_tx, Some(SimulatedRoom::new(0.1, 0.12, 0.0))))
         };
         let keys = SimulatedRoom::typing(seconds as f32 + 1.0, typing, 3);
         let own = SimulatedRoom::voice(seconds as f32, 210.0, 1, SPEECH_RATE);
@@ -993,7 +1024,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(360));
         let c = Conversation::new();
         assert!(c.open_until(&voice).is_none());
-        c.touch();
+        c.named();
         let until = c.open_until(&voice).unwrap();
         // Begun just inside the window: in the conversation, however long Whisper then takes.
         assert!(Instant::now() + FOLLOW_UP - Duration::from_millis(100) <= until);
@@ -1018,7 +1049,12 @@ mod tests {
         c.touch();
         assert!(c.open_until(&voice).is_none() && !c.open(&voice));
         assert_eq!(taken("so what did the vet say", "Pixel", c.open_until(&voice).is_some(), c.hears_all()), None);
-        // Its name, or something typed, and there is one more.
+        // Something typed opens no time for talk: said aloud after it, the name is needed.
+        c.typed();
+        c.touch();
+        assert!(c.open_until(&voice).is_none() && !c.open(&voice));
+        assert_eq!(taken("so what did the vet say", "Pixel", c.open_until(&voice).is_some(), c.hears_all()), None);
+        // Its name, and there is one more.
         let (heard, by_name) = taken("Pixel, and tomorrow?", "Pixel", false, false).unwrap();
         assert!(by_name && matches!(heard, Heard::Asked { ref text, .. } if text == "and tomorrow?"));
         c.named();

@@ -366,6 +366,8 @@ fn not_set_answer() -> Said {
 const ANSWER_FAULT: &str = "Something went wrong while answering. Ask again.";
 /// How many times a turn may go back to the model with what its tools did.
 const ROUNDS: usize = 10;
+/// What the model is told at its last step, which has no tools ([`ROUNDS`]).
+const LAST_STEP: &str = "[You have used all the steps of this turn, and can do no more in it. Answer the buddy now, in words: what you did, what you found, and what is left to do or could not be done.]";
 /// How much of the chat the model is given.
 const REMEMBERED: usize = 16;
 
@@ -470,9 +472,17 @@ fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn
     // Asked again once, when hemera failed before a word: an answer it broke off as it began, or
     // a kept connection it had closed -- seen once in some sixty asks of a test (2026-11-20).
     let mut asked_again = false;
-    'rounds: for _ in 0..ROUNDS {
+    'rounds: for round in 0..ROUNDS {
         if stopped() {
             break;
+        }
+        // Its last step is words: a turn that looked and pressed ten times over ended with
+        // nothing said, and the buddy asked "so?" (the owner, 2026-12-21). So the last request
+        // has no tools, and is told why.
+        let last = round + 1 == ROUNDS;
+        if last {
+            log::info!("brain: the last step of the turn: asked for words, with no tools");
+            messages.push(json!({"role": "user", "content": LAST_STEP}));
         }
         // How hard it thinks is the settings' for each role (`everyday_effort`, `larger_effort`),
         // as the model takes it: the same model for both is the larger one at its own effort.
@@ -482,7 +492,7 @@ fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn
         let ask = Ask {
             model: model.clone(),
             messages: messages.clone(),
-            tools: named_tools(tools::all(!large, turn.appearance.as_ref()), buddy.as_deref()),
+            tools: if last { Vec::new() } else { named_tools(tools::all(!large, turn.appearance.as_ref()), buddy.as_deref()) },
             max_tokens: if thinks { 4096 } else { 700 },
             temperature: if large { 0.6 } else { 0.4 },
             thinking: large,
@@ -1318,8 +1328,13 @@ mod tests {
         times("Can you make a 3D model of a small teapot?", &|a| calls(a, "make_object", "teapot"));
         times("Turn the picture at Pictures/chair.png into a 3D object.", &|a| calls(a, "make_object", "chair.png"));
         // From a picture of the buddy's: changed, or the beginning of a video.
-        times("Change the picture at Pictures/garden.png so that it is winter there.", &|a| calls(a, "make_picture", "garden.png") && calls(a, "make_picture", "winter"));
+        times("Change the picture at Pictures/garden.png so that it is winter there.", &|a| {
+            // (It may look at the picture first, to say what to change in it: then the next step is the making.)
+            (calls(a, "make_picture", "garden.png") && calls(a, "make_picture", "winter")) || calls(a, "read_file", "garden.png")
+        });
         times("Make a short video that starts from Pictures/boat.jpg, the boat sailing off.", &|a| calls(a, "make_video", "boat.jpg"));
+        // Told its picture is there (the window's own turn), it looks at it.
+        times("(The picture you began is ready: ~/Pictures/SpatiPal/red-lantern-17.png. Look at it with read_file and tell me in a sentence or two how it came out. Only if it clearly is not what I asked for, make it once more.)", &|a| calls(a, "read_file", "red-lantern-17.png"));
         for asked in ["What makes a good picture?", "Type hello into the letter.", "Write a note to buy tea into notes/todo.md.", "What is a 3D model, in a sentence?"] {
             times(asked, &|a| !a.calls.iter().any(|c| crate::make::is(&c.name)));
         }

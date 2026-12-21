@@ -346,6 +346,17 @@ def next_round(answer):
 
 
 class Hemera:
+    def ready(self, messages):
+        """A turn the window asks by itself when a picture is there: the stand-in looks at the
+        picture, then says how it came out -- whatever the script holds for the buddy's turns."""
+        asked = [i for i, m in enumerate(messages) if m.get("role") == "user" and READY in user_text(m)]
+        if not asked or any(m.get("role") == "user" and "What you looked at" not in user_text(m) for m in messages[asked[-1] + 1:]):
+            return None
+        if any(m.get("role") == "tool" for m in messages[asked[-1] + 1:]):
+            self.reviewed.append(any(isinstance(m.get("content"), list) and any(p.get("type") == "image_url" for p in m["content"]) for m in messages[asked[-1] + 1:]))
+            return [("text", "It came out as you asked.")]
+        return [("call", "read_file", {"path": user_text(messages[asked[-1]]).split(READY, 1)[1].split(". Look", 1)[0]})]
+
     """A stand-in hemera: `script` is what each turn is answered with, in order -- each a function
     of the request's messages giving events: ("text", s), ("call", name, args), ("sleep", s),
     ("break",) (the connection closed with neither [DONE] nor a reason: hemera gone). A request
@@ -368,6 +379,7 @@ class Hemera:
         self.made = []
         self.jobs = {}
         self.waits = []
+        self.reviewed = []
         owner = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -481,7 +493,10 @@ class Hemera:
         if self.real:
             return self.hand_on(handler, body)
         last = messages[-1] if messages else {}
-        if last.get("role") == "tool":
+        ready = self.ready(messages)
+        if ready is not None:
+            events = ready
+        elif last.get("role") == "tool":
             answer = last.get("content", "")
             if answer.startswith("Held:"):
                 events = [("text", "Shall I? Say yes or no.")]
@@ -553,6 +568,9 @@ def requests_of(path):
         return [json.loads(line) for line in open(path)]
     except OSError:
         return []
+
+
+READY = "(The picture you began is ready: "
 
 
 def user_text(message):
@@ -1696,14 +1714,33 @@ def main():
               and len(kept["Videos"]) == 2 and any(n.startswith("red-paper-lantern-swaying-") and n.endswith(".mp4") for n in kept["Videos"])
               and len(kept["Documents"]) == 1 and kept["Documents"][0].startswith("small-blue-teapot-") and kept["Documents"][0].endswith(".glb"))
         ready = [l.split("] ", 1)[-1] for l in r["pal"].splitlines() if "is ready: ~/" in l]
-        check(f"make: the buddy is told when each is ready, and where ({ready})", len(ready) == 6 and any("Your video is ready: ~/Videos/SpatiPal/" in l for l in ready) and any("Your 3D object is ready: ~/Documents/SpatiPal/" in l for l in ready))
+        check(f"make: the buddy is told when each is ready, and where ({ready})", len(ready) == 3 and any("Your video is ready: ~/Videos/SpatiPal/" in l for l in ready) and any("Your 3D object is ready: ~/Documents/SpatiPal/" in l for l in ready))
         opened = [l for l in r["room"].splitlines() if "to be started, with what it is to open" in l]
         check(f"make: a picture and a 3D object are shown in SpatiLoupe and a video in SpatiReel ({[l.split('asked for ')[-1][:12] for l in opened]})",
               sum("SpatiLoupe" in l for l in opened) == 4 and sum("SpatiReel" in l for l in opened) == 2)
         tools_said = [json.loads(q["messages"][-1]["content"]) if str(q["messages"][-1].get("content", "")).startswith("{") else q["messages"][-1].get("content") for q in r["requests"] if q.get("messages") and q["messages"][-1].get("role") == "tool"]
-        check(f"make: the model is told at once that it has begun ({[str(t)[:40] for t in tools_said]})", len(tools_said) == 6 and all(str(t).startswith("Begun: the") for t in tools_said))
+        check(f"make: the model is told at once that it has begun ({[str(t)[:40] for t in tools_said]})", len([t for t in tools_said if str(t).startswith("Begun: the")]) == 6)
+        looked = [d for line in r["said"] for d in line.get("did", []) if d == "looked at a picture"]
+        check(f"make: when a picture is there the pal is asked to look at it, sees it, and says how it came out ({len(looked)} looked, seen {r['hemera'].reviewed}, {sum('It came out as you asked.' in (line.get('text') or '') for line in r['said'])} said)",
+              len(looked) == 3 and r["hemera"].reviewed == [True, True, True] and sum("It came out as you asked." in (line.get("text") or "") for line in r["said"]) == 3)
         dids = [d for line in r["said"] for d in line.get("did", [])]
+        dids = [d for d in dids if d != "looked at a picture"]
         check(f"make: the chat shows what was begun ({dids})", dids == ["began a picture", "began a video", "began a 3D object", "began a picture", "began a picture", "began a video"])
+
+    # ---- laststep: a turn that only does things, step after step, ends in words: its last
+    # request has no tools and is told to answer.
+    if want("laststep"):
+        looks = lambda m: [("call", "list_windows", {})]
+        run("laststep", ["wait:6"] + talk("what is on my screen", 30) + ["window:Pixel", f"dump:{p('laststep', 'said')}"],
+            script=[looks] + [next_round(looks) for _ in range(8)] + [lambda m: [("text", "I looked nine times and found only your windows.")]],
+            clients=(), settings={"continue_hours": 4})
+        r = results["laststep"]
+        asks = [q for q in r["requests"] if q.get("stream") and q.get("messages")]
+        final = asks[-1] if asks else {}
+        check(f"laststep: after nine steps of doing, the tenth request has no tools and says to answer ({len(asks)} requests, {len(final.get('tools') or [])} tools)",
+              len(asks) == 10 and not final.get("tools") and "used all the steps" in user_text(final["messages"][-1]) and all(q.get("tools") for q in asks[:-1]))
+        check(f"laststep: and the turn ends in words ({[line.get('text') for line in r['said'] if line.get('role') == 'assistant'][-1:]})",
+              any("I looked nine times" in (line.get("text") or "") for line in r["said"]))
 
     # ---- makeaway: a scheduled task makes a video with nobody in the room: the host makes it
     # and keeps it by itself; the device that comes is given it, in pieces, and shows it.

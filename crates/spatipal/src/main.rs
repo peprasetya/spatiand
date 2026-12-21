@@ -164,6 +164,10 @@ struct Pal {
     pointed: bool,
     /// The buddy pressed it: the pal is told, as soon as it is not still answering.
     pressed_due: bool,
+    /// A picture made is there, at this place: the pal is asked to look at it, as the next turn.
+    ready_due: Option<String>,
+    /// How many pictures in a row the pal was asked to look at with nothing from the buddy between.
+    looked_alone: u8,
     made_rx: Receiver<Crafting>,
     made_tx: Sender<Crafting>,
     /// Told to go: it does once it has finished speaking.
@@ -632,7 +636,17 @@ impl Pal {
                         log::warn!("the {said} could not be shown: {why}");
                     }
                 }
-                self.remind(&format!("Your {said} is ready: {place}"));
+                // A picture made here is the pal's to look at: asked as the next turn, so that
+                // it sees how it came out, says so in its own words and may make it once more
+                // (the owner, 2026-12-21: "remember to review... if not match remake it" -- it
+                // could not: it was never told the picture was there). Twice in a row at most
+                // with nothing from the buddy between; then, as for a video or an object, said.
+                if made.kind == Kind::Picture && self.looked_alone < 2 {
+                    self.looked_alone += 1;
+                    self.ready_due = Some(place);
+                } else {
+                    self.remind(&format!("Your {said} is ready: {place}"));
+                }
             }
             Crafting::Done(said, Err(why)) => {
                 self.crafting = None;
@@ -646,7 +660,8 @@ impl Pal {
         log::info!("{}", store::quoted(line));
         self.voice.say(line);
         let _ = self.app.room_ask(&json!({"do": "notice", "text": format!("{}\n{}", self.settings.name, line)}).to_string(), channel().0);
-        self.conversation.touch();
+        // Something it says by itself begins no conversation: what is said after needs its name.
+        self.conversation.typed();
     }
 
     /// A chat as a host has it: kept here if it is newer than this machine's, shown, and the
@@ -830,6 +845,10 @@ impl Pal {
 
     fn ask(&mut self, text: String, spoken: Option<(Instant, bool)>) {
         let ended = spoken.map(|(ended, _)| ended);
+        // (What the buddy asks, not a picture's being ready, lets the pal look by itself again.)
+        if !text.starts_with(READY) {
+            self.looked_alone = 0;
+        }
         // What the pal pointed out before is over with whatever is asked now.
         if std::mem::take(&mut self.pointed) {
             let _ = self.app.room_ask(&json!({"do": "mark", "clear": true}).to_string(), channel().0);
@@ -844,9 +863,10 @@ impl Pal {
             self.say_trouble(NO_HOST);
             return;
         };
-        if spoken.is_none() {
-            // Typed: as good as its name. Muted, the one follow-up without it is there again.
-            self.conversation.named();
+        if spoken.is_none() && text != PRESSED {
+            // Typed, or its own turn when a picture is there: what is said aloud after its
+            // answer needs its name -- talk in the room after it is not for it.
+            self.conversation.typed();
         }
         if self.answering.is_some() {
             self.cut_answer();
@@ -1782,6 +1802,18 @@ impl Pal {
                 // (`spatipal_core::files`): done here, off this thread, with no word to the room.
                 if asked.get("do").and_then(Value::as_str) == Some("file") {
                     let with = asked.get("with").cloned().unwrap_or_default();
+                    // A file to show: opened here, in the app of the room's for its kind.
+                    if with.get("tool").and_then(Value::as_str) == Some("show_file") {
+                        let mut answer = spatipal_core::files::here(&with);
+                        if let Some(open) = answer.as_object_mut().and_then(|a| a.remove("open")) {
+                            let (app, path) = (open["app"].as_str().unwrap_or_default().to_string(), open["path"].as_str().unwrap_or_default().to_string());
+                            if let Err(why) = self.app.open_own(&app, &[&path]) {
+                                answer = json!({"error": format!("it could not be opened: {why}")});
+                            }
+                        }
+                        let _ = reply.send(answer.to_string());
+                        continue;
+                    }
                     let wake = self.app.waker();
                     std::thread::spawn(move || {
                         let _ = reply.send(spatipal_core::files::here(&with).to_string());
@@ -1813,6 +1845,10 @@ impl Pal {
                     self.pressed_due = false;
                 }
                 self.app.room_ask(&json, reply);
+            }
+            if self.ready_due.is_some() && self.answering.is_none() {
+                let place = self.ready_due.take().unwrap_or_default();
+                self.ask(ready(&place), None);
             }
             if self.pressed_due && self.answering.is_none() {
                 self.pressed_due = false;
@@ -2091,6 +2127,11 @@ fn spoken_voice(s: &Settings) -> Spoken {
 /// What the pal is told when the buddy pressed where it pointed (`show_where`): in the chat as
 /// theirs, since it is what they did.
 const PRESSED: &str = "(I pressed it.)";
+/// What the pal is asked when a picture it began is there.
+const READY: &str = "(The picture you began is ready: ";
+fn ready(place: &str) -> String {
+    format!("{READY}{place}. Look at it with read_file and tell me in a sentence or two how it came out. Only if it clearly is not what I asked for, make it once more.)")
+}
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
@@ -2188,6 +2229,8 @@ fn main() {
             crafting: None,
             pointed: false,
             pressed_due: false,
+            ready_due: None,
+            looked_alone: 0,
             made_rx: made.1,
             made_tx: made.0,
             leaving: false,

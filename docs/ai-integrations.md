@@ -272,6 +272,57 @@ room". `spatipal-core/src/make.rs`.
   host keeps is offered when a device says hello, so one made while a device is linked but
   the buddy elsewhere goes to that device.
 
+## Files seen, a turn that ends in words, and talk that is not for it (2026-12-21)
+
+The owner's chat with a pal on the Mac, 2026-12-21: asked for a picture "as the cloth you wear
+now. remember to review... if not match remake it", it answered "I've begun it" three times,
+and asked what it thought of the result it looked at the screen and pressed things ten times
+over, twice, and said nothing. And with the microphone's button off and its name not said, what
+he said to his colleagues was written in the chat as asked of it. He: "any generated file
+should be read by the pal ... it should able to read any file within its scope"; of the
+button, "when off, it should listen to name".
+
+- **`read_file` sees a picture** (`spatipal-core/src/files.rs`): a PNG, JPEG or WebP, up to
+  8 MB, is given to the model to see, as a window looked at is. A text file is read as
+  before. For a file an app of the room's shows and no words tell -- a video, a PDF, a 3D
+  object, sound -- it says so, and how to see it.
+- **`show_file`** (`path`): opens a file in the app for its kind -- SpatiLoupe for pictures,
+  PDFs and 3D objects, SpatiReel for video and sound -- on the buddy's device, by SpatiPal's
+  window (`open_own`). The pal then looks at that window with `look_at_window`. With nobody
+  in the room it is refused. So everything the pal makes it can see: a picture directly, a
+  video and an object in their viewers.
+- **Its scope** is the buddy's machine, with the home folder as where a bare path is; never
+  the folders it is kept from (keys, browsers' own files, Spatiand's own); a write outside
+  the home folder waits for a yes.
+- **A picture made is looked at.** The tool still answers at once that it has begun -- and
+  now that the picture cannot be seen in this turn. When it is there the window asks the pal,
+  as the next turn, "(The picture you began is ready: ... Look at it with read_file ... Only
+  if it clearly is not what I asked for, make it once more.)", in place of the spoken "Your
+  picture is ready": the pal looks, says how it came out in its own words, and may make it
+  again. Twice in a row at most with nothing from the buddy between; a video, an object, and
+  a thing the host hands over are said as before.
+- **A turn's last step is words** (`brain.rs`, `LAST_STEP`): the tenth request of a turn has
+  no tools and is told to say what it did, what it found and what is left. Before, ten steps
+  of doing ended the turn with nothing said.
+- **Talk in the room is for it only in a conversation begun by its name** (`ears.rs`,
+  `Conversation::by_voice`). The Mac's log showed what happened: he typed, it answered
+  aloud, and (a) for eight seconds after its voice whatever was said needed no name -- five
+  things taken "in the conversation", each answered aloud and so opening eight more -- and
+  (b) talk over its voice stopped it, three times, and was heard as said to it. Now a
+  question typed, the pal's own turn when a picture is there, and anything it announces by
+  itself (a reminder, "Your video is ready") begin no such conversation: what is said after
+  needs its name, and talk over its voice then does not stop it. Called by its name, both
+  are as they were. The microphone's button is unchanged: off, its name is listened for.
+- **Tried**: unit tests (a picture seen, a video said to be shown, each kind's app, what is
+  no file; the conversation typed and named); the rig's `make` (three pictures each looked
+  at with the picture in the request and spoken of, videos and the object announced) and
+  `laststep` (ten requests, the last with no tools, the turn ending in words); against
+  hemera, qwen4 told its picture is ready reads it three times of three, and asked to change
+  a picture looks at it first.
+- **Not tried**: a real picture judged by the real model and made again; `show_file` and a
+  look at a real video; on the Mac's own microphone. **Not built**: the pal seeing its own
+  figure (it knows what it wears by the names of its outfits, not by sight).
+
 ## Not listening while another application uses the microphone (2026-12-20)
 
 The owner, 2026-12-19: "Is spatiand/spatipal, can detect if one app using mic? ... It only
