@@ -1221,6 +1221,30 @@ mod tests {
             }
             assert!(good >= 2, "{asked:?}: right {good} of 3 times");
         }
+        // With photos of its own (the buddy's, in its folder), a picture of itself is made from one.
+        std::fs::create_dir_all(pack.dir.join("photos")).unwrap();
+        std::fs::write(pack.dir.join("photos/base.png"), b"\x89PNG").unwrap();
+        std::fs::write(pack.dir.join("photos/face.jpg"), b"\xff\xd8").unwrap();
+        assert!(pack.note().contains("\"photo:base.png\", \"photo:face.jpg\""), "{}", pack.note());
+        for asked in ["Make a photo of yourself in a café.", "Make a picture of you in what you are wearing now, in a garden."] {
+            let ask = Ask {
+                model: ai.models.everyday.clone(),
+                messages: vec![json!({"role": "system", "content": system(&s, false, None)}), json!({"role": "user", "content": format!("[It is 22:10.]\n{}\n{asked}", pack.note())})],
+                tools: tools.clone(),
+                max_tokens: 300,
+                temperature: 0.2,
+                thinking: false,
+                effort: String::new(),
+            };
+            let mut good = 0;
+            for _ in 0..3 {
+                let answer = converse(&hemera, &ask, |_| true).expect("hemera answers");
+                eprintln!("{asked:?} -> {:?} {:?}", answer.calls.iter().map(|c| format!("{}({})", c.name, c.arguments)).collect::<Vec<_>>(), answer.text);
+                good += answer.calls.iter().any(|c| c.name == "make_picture" && c.arguments.contains("photo:base.png") || c.arguments.contains("photo:face.jpg")) as usize;
+            }
+            assert!(good >= 2, "{asked:?}: right {good} of 3 times");
+        }
+        let _ = std::fs::remove_dir_all(pack.dir.join("photos"));
         for (asked, group, value, mv) in [("Put on your dress and give me a twirl!", "outfit", "dress", Some("spin")), ("Time for bed. Get into your pyjamas.", "outfit", "pyjamas", None)] {
             let ask = Ask {
                 model: ai.models.everyday.clone(),

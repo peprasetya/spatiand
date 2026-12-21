@@ -589,6 +589,10 @@ impl Pal {
             return json!({"error": "no hemera is set to make it with"});
         }
         let s = &self.settings;
+        // (The pal's own folder, for its photos: this machine's word, not the model's.)
+        let mut with = with.clone();
+        with["own"] = json!(self.pack.dir.to_string_lossy());
+        let with = &with;
         let asked = match make::asked(with, [s.picture_model.as_str(), s.video_model.as_str(), s.object_model.as_str()]) {
             Ok(asked) => asked,
             Err(why) => return json!({"error": why}),

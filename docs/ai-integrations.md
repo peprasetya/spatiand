@@ -223,6 +223,19 @@ room". `spatipal-core/src/make.rs`.
   gives both paths for "the woman in ... wearing the dress in ..." and `from` and `end` for a
   video from one picture to another, three times of three. Not tried: a real video with an
   end picture.
+- **A pal's own photos** (the owner, 2026-12-21: "the pal have its own base photo that it
+  can edit with different pose cloth ... the image I can put in the pal folder"). Pictures
+  (PNG, JPEG, WebP) in `photos/` of the pal's folder (`assistant/pals/<pal>/photos/`, Pixel's
+  `pals/pixel/photos/`), each named for what it shows: `base.png`, `face.jpg`. Nothing is
+  set: with every turn the pal is told its photos by name (`Pack::note`: "Your own photos,
+  real pictures of you ..."), and gives one in `from` as `"photo:base.png"`, with
+  "yourself" beside it for what it wears and how it stands now. Only a picture in that
+  folder is reached so, by its name; the rest of the pal's folder stays kept from the file
+  tools. With the pal's folder the photos are on every machine. Tried: a unit test (a photo
+  by name, whatever its case; no other file of the folder; none without the folder); against
+  hemera, a made-up pal with `base.png` and `face.jpg` asked for a photo of itself gives
+  `["photo:base.png", "yourself"]` six times of six, and without photos `["yourself"]`. Not
+  tried: a real photo of a person through hemera with the figure's view beside it.
 - **In SpatiPal's settings**, under *Making things*: *Pictures made with*, *Videos made
   with*, *3D objects made with* -- each press the next of hemera's models of that kind
   (`/v1/models`, `hemera.kind`: `image`, `video`, `3d`), from "hemera's first" round to *Off*.

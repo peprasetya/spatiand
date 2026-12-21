@@ -239,7 +239,9 @@ impl Service {
         if !hemera.is_set() {
             return json!({"error": "no hemera is set to make it with"});
         }
-        let asked = match crate::make::asked(with, [settings.picture_model.as_str(), settings.video_model.as_str(), settings.object_model.as_str()]) {
+        let mut with = with.clone();
+        with["own"] = json!(crate::pack::dir_of(&settings.pal).to_string_lossy());
+        let asked = match crate::make::asked(&with, [settings.picture_model.as_str(), settings.video_model.as_str(), settings.object_model.as_str()]) {
             Ok(asked) => asked.on_the_host(),
             Err(why) => return json!({"error": why}),
         };

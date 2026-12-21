@@ -139,6 +139,24 @@ pub fn root() -> PathBuf {
     crate::store::shared().join("assistant").join("pals")
 }
 
+/// **A pal's own photos**: the pictures (PNG, JPEG, WebP) in `photos/` of its folder `dir`, by
+/// name, in order. The buddy puts them there -- "base.png", "face.jpg" -- and the pal makes
+/// pictures of itself from them (`crate::make`, `from: "photo:base.png"`); it is told of them
+/// with every turn ([`Pack::note`]). With the pal's folder, they are on every machine.
+pub fn photos_in(dir: &Path) -> Vec<String> {
+    let mut found: Vec<String> = std::fs::read_dir(dir.join("photos"))
+        .map(|entries| entries.flatten().filter(|e| e.path().is_file()).filter_map(|e| e.file_name().to_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+    found.retain(|name| !name.starts_with('.') && Path::new(name).extension().and_then(|e| e.to_str()).is_some_and(|e| ["png", "jpg", "jpeg", "webp"].contains(&e.to_lowercase().as_str())));
+    found.sort();
+    found
+}
+
+/// The folder of the pal chosen as `pal` (`Settings::pal`; none is Pixel).
+pub fn dir_of(pal: &str) -> PathBuf {
+    root().join(if pal.trim().is_empty() { PIXEL } else { pal.trim() })
+}
+
 /// Pixel's own folder in [`root`]: its look and its moves, never a pal of that name.
 pub const PIXEL: &str = "pixel";
 
@@ -1032,10 +1050,21 @@ impl Pack {
         } else {
             " [Your body can do anything asked of it: one of your moves or poses, or a new move with make_move -- never say you cannot; to let a move you made go, make_move with kind forget.]"
         };
+        // Its own photos (`photos/` in its folder): told of with every turn, by their names.
+        let photos = photos_in(&self.dir);
+        let photos = if photos.is_empty() {
+            String::new()
+        } else {
+            let named: Vec<String> = photos.iter().map(|name| format!("\"photo:{name}\"")).collect();
+            format!(
+                " [Your own photos, real pictures of you, each named for what it shows: {}. A picture of yourself is made from one of them (in `from`), with \"yourself\" beside it when it is to show what you wear or how you stand now.]",
+                named.join(", ")
+            )
+        };
         if parts.is_empty() {
-            return body.trim().to_string();
+            return format!("{body}{photos}").trim().to_string();
         }
-        format!("[How you look now: {}.]{body}", parts.join("; "))
+        format!("[How you look now: {}.]{body}{photos}", parts.join("; "))
     }
 }
 

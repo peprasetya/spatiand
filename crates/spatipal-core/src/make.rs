@@ -114,14 +114,14 @@ pub fn tools() -> Vec<Value> {
     vec![
         tool(
             "make_picture",
-            "Make a picture from a description, when the buddy asks for one to be made, drawn or generated; or from pictures of theirs (`from`, up to three): one changed as described, or several put together -- this person in that dress, in that place. A picture of you yourself always has \"yourself\" in `from`: it is made from how you really look now, which words alone would only guess. It takes about a minute and is shown to them when it is ready: say that you have begun.",
-            json!({"prompt": {"type": "string", "description": "What is in the picture, in full: subject, setting, style, light. With `from`: what to change, or how the pictures go together (\"the first picture's person wearing the second picture's dress\")."}, "from": {"type": "array", "items": {"type": "string"}, "description": "Up to three pictures to make it from: paths of the buddy's pictures, and \"yourself\" whenever the picture is of you. Left out: a new picture of something else."}, "shape": shape}),
+            "Make a picture from a description, when the buddy asks for one to be made, drawn or generated; or from pictures of theirs (`from`, up to three): one changed as described, or several put together -- this person in that dress, in that place. A picture of you yourself is always made from how you really look, which words alone would only guess: `from` has one of your own photos first, if you have any, and \"yourself\" for how you look now. It takes about a minute and is shown to them when it is ready: say that you have begun.",
+            json!({"prompt": {"type": "string", "description": "What is in the picture, in full: subject, setting, style, light. With `from`: what to change, or how the pictures go together (\"the first picture's person wearing the second picture's dress\")."}, "from": {"type": "array", "items": {"type": "string"}, "description": "Up to three pictures to make it from: paths of the buddy's pictures; one of your own photos (\"photo:base.png\"), if you have any; and \"yourself\" whenever the picture is of you as you look now. Left out: a new picture of something else."}, "shape": shape}),
             &["prompt"],
         ),
         tool(
             "make_video",
             "Make a short video clip, with sound, from a description, when the buddy asks for one; with `from`, a clip that begins with a picture of theirs, and with `end` one that ends with another. It takes some minutes and is shown to them when it is ready: say that you have begun.",
-            json!({"prompt": {"type": "string", "description": "What happens in the clip, sound included."}, "from": {"type": "string", "description": "The path of a picture of the buddy's for the clip to begin with, or \"yourself\" for you as you look now. Left out: from the words alone."}, "end": {"type": "string", "description": "The path of a picture for the clip to end with. Left out: it ends as the words say."}, "seconds": {"type": "integer", "description": "Its length, 2 to 10. Left out: 5."}, "shape": shape}),
+            json!({"prompt": {"type": "string", "description": "What happens in the clip, sound included."}, "from": {"type": "string", "description": "The path of a picture of the buddy's for the clip to begin with, one of your own photos (\"photo:base.png\"), or \"yourself\" for you as you look now. Left out: from the words alone."}, "end": {"type": "string", "description": "The path of a picture for the clip to end with. Left out: it ends as the words say."}, "seconds": {"type": "integer", "description": "Its length, 2 to 10. Left out: 5."}, "shape": shape}),
             &["prompt"],
         ),
         tool(
@@ -291,6 +291,15 @@ pub fn asked(with: &Value, chosen: [&str; 3]) -> Result<Asked, String> {
                     keep(Kind::Picture, &format!("me-{}", crate::store::now()), "png", &png, false)
                 })
                 .clone();
+        }
+        // One of the pal's own photos, by its name: in `photos/` of its folder (`own`, which
+        // the machine that makes it gives, never the model).
+        if let Some(name) = from.strip_prefix("photo:").map(str::trim) {
+            let own = with.get("own").and_then(Value::as_str).map(PathBuf::from).ok_or("you have no photos of your own")?;
+            return match crate::pack::photos_in(&own).into_iter().find(|photo| photo.eq_ignore_ascii_case(name)) {
+                Some(photo) => Ok(own.join("photos").join(photo)),
+                None => Err(format!("you have no photo called {name}; yours are: {}", crate::pack::photos_in(&own).join(", "))),
+            };
         }
         let home = crate::files::home();
         let path = crate::files::place_in(from, &home);
@@ -636,6 +645,17 @@ mod tests {
         assert!(asked(&json!({"kind": "video", "prompt": "moving", "from": ["a.png", "b.png"]}), all).unwrap_err().contains("`end`"));
         assert_eq!(given(Some(&json!(["a.png", " ", "b.png"]))), ["a.png", "b.png"]);
         assert_eq!(given(Some(&json!("a.png"))), ["a.png"]);
+        // A pal's own photo, by its name, from the folder the machine gives -- and no other file there.
+        let own = std::env::temp_dir().join(format!("spatipal-own-{}", std::process::id()));
+        std::fs::create_dir_all(own.join("photos")).unwrap();
+        std::fs::write(own.join("photos/Base.png"), b"\x89PNG").unwrap();
+        std::fs::write(own.join("pal.json"), b"{}").unwrap();
+        assert_eq!(crate::pack::photos_in(&own), ["Base.png"]);
+        let a = asked(&json!({"kind": "picture", "prompt": "on a beach", "from": ["photo:base.png"], "own": own.to_str().unwrap()}), all).unwrap();
+        assert_eq!(a.from, [own.join("photos/Base.png")]);
+        assert!(asked(&json!({"kind": "picture", "prompt": "x", "from": ["photo:../pal.json"], "own": own.to_str().unwrap()}), all).unwrap_err().contains("no photo called"));
+        assert!(asked(&json!({"kind": "picture", "prompt": "x", "from": ["photo:base.png"]}), all).unwrap_err().contains("no photos of your own"));
+        let _ = std::fs::remove_dir_all(&own);
         assert!(asked(&json!({"kind": "object", "from": "~/.ssh/id_ed25519.png"}), all).unwrap_err().contains("not for you"));
     }
 
