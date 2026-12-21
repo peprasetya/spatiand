@@ -123,6 +123,9 @@ pub struct Settings {
     /// Everything said is heard as said to it, name or not: the microphone's button, lit while
     /// on. Off, it is its name that is listened for (if `listening`), and a follow-up after it.
     pub hear_all: bool,
+    /// Each request goes on in the conversation it belongs in (`crate::topics`): the everyday
+    /// chat, a topic there is, or a new one. Off, in the chat that is open.
+    pub topics: bool,
     /// Answers spoken aloud, or only written.
     pub spoken: bool,
     /// Its figure in the room; hidden, it still hears and answers.
@@ -153,6 +156,7 @@ impl Default for Settings {
             continue_hours: 4,
             listening: true,
             hear_all: false,
+            topics: true,
             spoken: true,
             shown: true,
             picture_model: String::new(),

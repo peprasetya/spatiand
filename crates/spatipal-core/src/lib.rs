@@ -22,6 +22,7 @@ pub mod speak;
 pub mod store;
 pub mod time;
 pub mod tools;
+pub mod topics;
 pub mod warm;
 pub mod watch;
 

@@ -108,6 +108,11 @@ struct Pal {
     waiting: Vec<store::Waiting>,
     /// The next turn asked is the answer to this one of them.
     answers: Option<u64>,
+    /// A request whose conversation the host is being asked for (`spatipal_core::topics`):
+    /// the asking's number, the words, and how they were spoken. Asked when that comes.
+    routing: Option<(u64, String, Option<(Instant, bool)>)>,
+    /// The request being asked has been routed: it goes on in the chat open.
+    routed: bool,
     /// The room's answers to what was said to a host (`to_host`).
     host_sent: (Sender<String>, Receiver<String>),
     /// The hosts linked, of which one may keep the mind instead (`crate::host`).
@@ -421,6 +426,41 @@ impl Pal {
         i
     }
 
+    /// The chat a routed request goes on in is the one open: `chat` by its id (the everyday
+    /// chat is begun if there is none yet), or a new topic titled `new`; with neither, the one
+    /// it would have gone on in, as with no topics -- but a new conversation is the everyday
+    /// chat, not an empty one.
+    fn go_to(&mut self, chat: Option<String>, new: Option<String>) {
+        let pal = self.settings.pal.clone();
+        let main = spatipal_core::topics::main_id(&pal);
+        if let Some(title) = new {
+            let chat = Chat { pal, title, ..Chat::new() };
+            self.current = Some(chat.id.clone());
+            self.chats.insert(0, chat);
+            return;
+        }
+        let id = match chat {
+            Some(id) => id,
+            None => match chat_to_go_on(&self.chats, self.current_index(), None, self.settings.continue_hours, store::now()).filter(|_| self.current_index().is_some()) {
+                Some(i) => self.chats[i].id.clone(),
+                None => main.clone(),
+            },
+        };
+        if !self.chats.iter().any(|c| c.id == id) {
+            self.read_chats_again();
+        }
+        if !self.chats.iter().any(|c| c.id == id) {
+            // (A topic that has gone since -- deleted on another machine -- is not begun again.)
+            let id = main.clone();
+            if !self.chats.iter().any(|c| c.id == id) {
+                self.chats.insert(0, Chat { id: id.clone(), pal, title: spatipal_core::topics::MAIN_TITLE.into(), ..Chat::new() });
+            }
+            self.current = Some(id);
+            return;
+        }
+        self.current = Some(id);
+    }
+
     /// Where the chat open is in the list.
     fn current_index(&self) -> Option<usize> {
         self.current.as_ref().and_then(|id| self.chats.iter().position(|c| &c.id == id))
@@ -720,6 +760,12 @@ impl Pal {
                 log::info!("the host {name} is no longer linked");
                 self.hosts.linked.retain(|h| h.fingerprint != fingerprint);
                 self.tend_ears();
+                // A request whose conversation it was being asked for: asked where it would have gone.
+                if let Some((_, text, spoken)) = self.routing.take() {
+                    self.go_to(None, None);
+                    self.routed = true;
+                    self.ask(text, spoken);
+                }
                 // It was answering: what there is of the answer is kept here. If the host goes
                 // on and finishes it, its chat is the newer one when it is linked again.
                 if self.hosts.turn.as_ref().is_some_and(|(_, host)| *host == fingerprint) {
@@ -753,6 +799,14 @@ impl Pal {
                     }
                 }
                 Down::Chat(chat) => self.take_chat(*chat),
+                // Where the request waiting belongs: asked there.
+                Down::Routed { tag, chat, new } => {
+                    if let Some((_, text, spoken)) = self.routing.take_if(|(asked, _, _)| *asked == tag) {
+                        self.go_to(chat, new);
+                        self.routed = true;
+                        self.ask(text, spoken);
+                    }
+                }
                 // Asked as this window's own mind asks: of the room, or of the pal's figure here.
                 Down::Room { id, ask } => {
                     let (answer, answered) = channel();
@@ -867,6 +921,21 @@ impl Pal {
             self.say_trouble(NO_HOST);
             return;
         };
+        // **Which conversation it belongs in** is asked first (`spatipal_core::topics`): the
+        // everyday chat, a topic, a new one. Not for its own turns, an answer to what waits
+        // for a yes, or a look: those are of the chat they came in.
+        let routed = std::mem::take(&mut self.routed);
+        if !routed && self.settings.topics && !text.starts_with('(') && self.held.is_none() && self.answers.is_none() && !self.look {
+            let tag = self.hosts.next_tag();
+            let follow_up = spoken.map(|(_, follow_up)| follow_up);
+            let current = match chat_to_go_on(&self.chats, self.current_index(), follow_up, self.settings.continue_hours, store::now()) {
+                Some(i) => self.chats[i].id.clone(),
+                None => spatipal_core::topics::main_id(&self.settings.pal),
+            };
+            self.to_host(&host, &Up::Route { tag, text: text.clone(), current, pal: self.settings.pal.clone(), ai: self.pal_ai() });
+            self.routing = Some((tag, text, spoken));
+            return;
+        }
         if spoken.is_none() && text != PRESSED {
             // Typed, or its own turn when a picture is there: what is said aloud after its
             // answer needs its name -- talk in the room after it is not for it.
@@ -876,7 +945,11 @@ impl Pal {
             self.cut_answer();
             self.voice.hush();
         }
-        let i = self.chat_for_turn(spoken.map(|(_, follow_up)| follow_up));
+        // (Routed, it is the chat open: the one the host named.)
+        let i = match self.current_index().filter(|_| routed) {
+            Some(i) => i,
+            None => self.chat_for_turn(spoken.map(|(_, follow_up)| follow_up)),
+        };
         let chat_id = self.chats[i].id.clone();
         // Gone on with on another machine meanwhile (the folder is synchronised): that is the
         // chat, not what this one remembers of it, which would be saved over it.
@@ -2206,6 +2279,8 @@ fn main() {
             question: None,
             waiting: Vec::new(),
             answers: None,
+            routing: None,
+            routed: false,
             asks: asks_tx,
             ears: None,
             heard_tx,

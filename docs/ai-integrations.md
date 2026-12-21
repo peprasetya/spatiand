@@ -193,6 +193,37 @@ shows where to press and lets the buddy do it.
   only as far as the page may look; a place outside a page (`x`, `y`) is as good as the
   model's reading of the picture; the ring does not follow the page when it is scrolled.
 
+
+## Topics: each request in the conversation it belongs in (2026-12-21)
+
+The owner: "spatipal just invoke another chat session or topic. Keep the little chit chat in
+the main context. And it does not need to fit to AI full context. And this main context can
+be easily cleared. The AI should know what any available chat session or topic so can
+redirect a question to the right topic. With this, I hope we can manage the context rather
+automatically."
+
+- A pal has one **everyday chat** (`main-<pal>`, titled "Everyday") and **topics**: its other
+  chats, each about one subject that is worked on. `crates/spatipal-core/src/topics.rs`.
+- **Before a request is asked, the device asks the host where it belongs** (`Up::Route`,
+  answered with `Down::Routed`): the small model is given where the buddy is, the topics
+  (the latest 24: title, what was asked first and last) and the request, and answers in a
+  word -- `main`, a topic's number, or `new: <title>`. The request then goes on in that
+  chat, shown in the window, with that chat's history and no other's. One short request
+  before the answer (0.1 to 0.4 s on hemera, 12-21); three words or fewer ("yes", "thanks",
+  "make it shorter") stay where they are and nothing is asked.
+- Not routed: the pal's own turns (a picture ready), an answer to what waits for a yes, a
+  look. A decision that fails, or a host gone, is "where it would have gone on".
+- **The everyday chat clears itself**: the model is given only what was said in it within
+  "Go on in the last chat"'s hours. It can be deleted in the list like any chat.
+- With no chat open, or the last one too long ago, a request goes on in the everyday chat,
+  not in a new empty chat.
+- `Settings::topics` (on by default) turns it off: no row for it in the settings yet.
+- Tried: `topics` in the rig (five requests: small talk and the time in the everyday chat,
+  a trip begun as a new topic, its follow-up asked from the everyday chat sent to it, each
+  with its own history); against hemera `the_small_model_routes_requests_to_their_topics`,
+  16 requests right three runs of three. Not tried: on a device with his real chats, by
+  voice; a device with this and a host without it waits for an answer that never comes.
+
 ## Making a picture, a video or a 3D object (2026-12-20)
 
 The owner, 2026-12-19: "Add tools to generate image and video. Setting in spatipal", and "Also

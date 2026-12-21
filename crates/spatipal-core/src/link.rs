@@ -73,6 +73,9 @@ pub enum Up {
     /// (`crate::make`, [`Down::Made`]): this device has `have` bytes of it, in order. Answered
     /// with the next piece; when it has all of it, the host deletes its own.
     Made { name: String, have: u64 },
+    /// Where does this request belong (`crate::topics`): asked before it is asked. `current`
+    /// is the chat it would go on in. Answered with a [`Down::Routed`], always.
+    Route { tag: u64, text: String, current: String, pal: String, ai: AiSettings },
     /// The buddy is at this device now: something was said or done here.
     Here { glasses: bool },
     /// SpatiPal on this device has closed: nothing more is for it.
@@ -87,6 +90,10 @@ pub enum Down {
     Welcome { name: String, holder: bool },
     /// Whether it holds the session, when that changes.
     Holder { holder: bool },
+    /// The answer to [`Up::Route`] `tag`: the chat the request goes on in (`chat`, by its id:
+    /// a topic, or the everyday chat), or a new topic of the title `new`; neither is the chat
+    /// it would have gone on in.
+    Routed { tag: u64, chat: Option<String>, new: Option<String> },
     /// Of the turn the device marked `tag`.
     Told { tag: u64, told: Told },
     /// An answer is being given that this device did not ask for, or asked before it went away:

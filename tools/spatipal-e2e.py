@@ -67,6 +67,7 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
     meshnarrow   narrow in SpatiMesh: a typed password and a card's number never given, no script
               while they are there; chrome:// and an extension's page refused; the way ended by
               the buddy's going there
+    topics    requests go on in the everyday chat, a topic there is or a new one, each with its own history
     askheld   typing held for a yes, asked about with ask_buddy: a yes does it, a no lets it go
     ask       ask_buddy: a question with choices answered by a word, a number or its
               button, or let go; only the choices taken when the pal says so; asked with the device gone it
@@ -339,6 +340,10 @@ class CloudServer:
         self.server.shutdown()
 
 
+# What the stand-in model says of a request's conversation (topics), by words in the request.
+ROUTES = {"plan my trip to Kyoto": "new: Trip to Kyoto", "what time is it right now": "main", "which temple there": "topic:Trip to Kyoto"}
+
+
 def next_round(answer):
     """A scripted answer for a turn's next round -- the request after its tools were done --
     rather than for a turn's beginning."""
@@ -490,6 +495,15 @@ class Hemera:
         streamed = request.get("stream")
         with open(self.log_path, "a") as f:
             f.write(json.dumps({"at": time.time(), "stream": streamed, "tools": bool(request.get("tools")), "named": sorted(t.get("function", {}).get("name", "") for t in request.get("tools") or []), "messages": messages}, ensure_ascii=False) + "\n")
+        if not streamed and messages and str(messages[0].get("content", "")).startswith("You sort what the buddy asks"):
+            # Which conversation a request belongs in (topics): as ROUTES says of its words, else it stays.
+            asked = str(messages[-1].get("content", ""))
+            word = next((to for part, to in ROUTES.items() if part in asked.split("Request: ")[-1]), "stay")
+            # (A topic by its title, as the list in the request numbers it.)
+            if word.startswith("topic:"):
+                word = next((line.split(".")[0] for line in asked.splitlines() if word[6:] in line and line[:1].isdigit()), "stay")
+            handler.reply(200, {"choices": [{"message": {"role": "assistant", "content": word}}]})
+            return
         if not streamed:
             # The warming's request (it reads the start of every request): answered at once.
             handler.reply(200, {"choices": [{"message": {"role": "assistant", "content": "ok"}}], "timings": {"prompt_n": 1}})
@@ -1022,6 +1036,29 @@ def main():
         check(f"askheld: the model was told it is done, and not to do it again ({sorted(set(told))[-1:]})", any("what was held is done now" in t for t in told))
         check(f"askheld: a no let go of what was held, and nothing ran ({pal_lines('askheld', 'lets go of what was held')[-1:]})", len(pal_lines("askheld", "lets go of what was held")) == 1 and not os.path.exists(os.path.join(r["home"], "ran8")))
         check(f"askheld: after the no the model was told it is let go ({len(told)})", any("What was held is let go" in t for t in told))
+
+    # ---- topics: a request goes on in the conversation it belongs in, with that one's history only.
+    if want("topics"):
+        run("topics", start + talk("hello there my dear pal", 4) + talk("let us plan my trip to Kyoto in April", 4) + talk("what time is it right now, please?", 4)
+            + talk("which temple there should I see first?", 4) + talk("thanks", 4) + ["window:Pixel", f"dump:{p('topics', 'after')}"],
+            script=[lambda m: [("text", "Hello!")], lambda m: [("text", "Kyoto in April: cherry blossom.")], lambda m: [("text", "Ten past nine.")],
+                    lambda m: [("text", "Kiyomizu-dera first.")], lambda m: [("text", "A pleasure.")]], settings={"continue_hours": 4})
+        r = results["topics"]
+        folder = os.path.join(r["shared"], "assistant", "chats")
+        chats = {f[:-5]: json.load(open(os.path.join(folder, f))) for f in sorted(os.listdir(folder))}
+        words = lambda c: [s_.get("text", "") for s_ in c.get("said", [])]
+        main = chats.get("main-pixel", {})
+        topic = next((c for i, c in chats.items() if c.get("title") == "Trip to Kyoto"), {})
+        check(f"topics: two conversations, the everyday one and the topic ({sorted((c.get('title'), len(c.get('said', []))) for c in chats.values())})", len(chats) == 2 and main.get("title") == "Everyday")
+        check(f"topics: small talk and the time are in the everyday chat ({words(main)})", words(main) == ["hello there my dear pal", "Hello!", "what time is it right now, please?", "Ten past nine."])
+        check(f"topics: the trip, its follow-up from the everyday chat, and the thanks are in the topic ({words(topic)})",
+              words(topic) == ["let us plan my trip to Kyoto in April", "Kyoto in April: cherry blossom.", "which temple there should I see first?", "Kiyomizu-dera first.", "thanks", "A pleasure."])
+        asked = [[user_text(m) if m.get("role") == "user" else str(m.get("content", "")) for m in q["messages"][1:]] for q in r["requests"] if q["stream"]]
+        temple = next((a for a in asked if "which temple" in a[-1]), [])
+        time_ = next((a for a in asked if "what time" in a[-1]), [])
+        check(f"topics: the model was given the topic's history with its follow-up, and not the everyday chat ({len(temple)})", any("plan my trip" in t for t in temple[:-1]) and not any("what time" in t or "hello there" in t for t in temple))
+        check(f"topics: and the everyday chat's with the time, not the topic's ({len(time_)})", any("hello there" in t for t in time_[:-1]) and not any("Kyoto" in t for t in time_))
+        check(f"topics: a word or three is not asked about ({len(pal_lines('topics', 'topics: '))})", len([l for l in open(os.path.join(out, 'host-of-topics.log')).read().splitlines() if 'topics: ' in l]) == 4)
 
     # ---- 2: a close held, "please" lets it go; held again, "yes" closes it.
     if want("please"):

@@ -455,7 +455,14 @@ impl Service {
                     }
                     state.tell_all(&Down::Waiting { items: store::waiting() }, None);
                 }
-                let history = chat.said.clone();
+                // The everyday chat is not a subject gone on with: the model is given what was
+                // said in it lately ("Go on in the last chat"'s hours), and not what is older.
+                let history = if crate::topics::is_main(&chat) {
+                    let since = store::now().saturating_sub(settings.continue_hours as u64 * 3600);
+                    chat.said.iter().filter(|s| s.at >= since).cloned().collect()
+                } else {
+                    chat.said.clone()
+                };
                 let text = question.text.clone();
                 chat.said.push(question);
                 chat.updated = store::now();
@@ -472,6 +479,27 @@ impl Service {
                     }
                     None => state.tell(link, Down::Told { tag, told: Told::Trouble("The host's mind has stopped.".into()) }),
                 }
+            }
+            // Where a request belongs: the small model's word, off this thread.
+            Up::Route { tag, text, current, pal, ai } => {
+                drop(state);
+                let s = self.clone();
+                let _ = std::thread::Builder::new().name("spatipal-route".into()).spawn(move || {
+                    let hemera = spatiand_voice::hemera::Hemera::new(&ai.hemera);
+                    let routed = if hemera.is_set() {
+                        let chats = store::chats_with(&pal);
+                        crate::topics::route(&hemera, &ai.models.everyday, &text, chats.iter().find(|c| c.id == current), &chats)
+                    } else {
+                        crate::topics::Routed::Stay
+                    };
+                    let (chat, new) = match routed {
+                        crate::topics::Routed::Stay => (None, None),
+                        crate::topics::Routed::Main => (Some(crate::topics::main_id(&pal)), None),
+                        crate::topics::Routed::Topic(id) => (Some(id), None),
+                        crate::topics::Routed::New(title) => (None, Some(title)),
+                    };
+                    s.state.lock().unwrap().tell(link, Down::Routed { tag, chat, new });
+                });
             }
             Up::Stop => {
                 self.brain.stop();
