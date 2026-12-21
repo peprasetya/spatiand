@@ -1057,14 +1057,16 @@ impl Pack {
         } else {
             let named: Vec<String> = photos.iter().map(|name| format!("\"photo:{name}\"")).collect();
             format!(
-                " [Your own photos, real pictures of you, each named for what it shows: {}. A picture of yourself is made from one of them (in `from`), with \"yourself\" beside it when it is to show what you wear or how you stand now.]",
+                " [Your own photos, real pictures of you, each named for what it shows: {}. A picture of yourself is made from one of them (in `from`), with \"yourself\" beside it when it is to show what you wear or how you stand now. They are yours by these names and not files to search for: read_file looks at one, keep_photo keeps one more.]",
                 named.join(", ")
             )
         };
+        // Its own folder, an installed pal's: its own to read and write.
+        let folder = if self.is_pixel() || self.folder == "made-up" { String::new() } else { format!(" [Your own folder, yours to read and write with no asking: {}.]", crate::files::said_here(&self.dir)) };
         if parts.is_empty() {
-            return format!("{body}{photos}").trim().to_string();
+            return format!("{body}{photos}{folder}").trim().to_string();
         }
-        format!("[How you look now: {}.]{body}{photos}", parts.join("; "))
+        format!("[How you look now: {}.]{body}{photos}{folder}", parts.join("; "))
     }
 }
 
@@ -1327,7 +1329,7 @@ mod tests {
         assert_eq!(room["pose"], "wave");
         let (room, _) = p.apply(&json!({"keep_doing": "none", "pose": "none"})).unwrap();
         assert_eq!(room["pose"], "");
-        assert_eq!(p.note(), "[How you look now: outfit dress; hair long; your face smirk.]");
+        assert!(p.note().starts_with("[How you look now: outfit dress; hair long; your face smirk.]"), "{}", p.note());
         let _ = std::fs::remove_dir_all(&p.dir);
     }
 

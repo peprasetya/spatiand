@@ -54,6 +54,8 @@ struct State {
     /// The process objects that have a listener.
     watched: Vec<u32>,
     last: Option<Option<String>>,
+    /// Every process recording at the last look, the system's own too: for the log.
+    all: Vec<String>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -92,6 +94,7 @@ fn look() {
     let Some(state) = state.as_mut() else { return };
     let ours = std::process::id() as i32;
     let mut names = Vec::new();
+    let mut all = Vec::new();
     for object in unsafe { processes() } {
         if !state.watched.contains(&object) {
             unsafe { AudioObjectAddPropertyListener(object, &RUNNING_INPUT, heard, std::ptr::null_mut()) };
@@ -102,9 +105,17 @@ fn look() {
             continue;
         }
         let name = name_of(pid as i32);
+        all.push(name.clone());
         if !SYSTEMS_OWN.contains(&name.as_str()) {
             names.push(name);
         }
+    }
+    // Who records, by name, each time that changes: when the assistant heard what was said to
+    // another application, the log says which one the system did or did not report.
+    all.sort();
+    if all != state.all {
+        log::info!("mic use: recording beside the room now: {all:?} (not counted: {SYSTEMS_OWN:?})");
+        state.all = all;
     }
     names.sort();
     let now = names.into_iter().next();
@@ -128,7 +139,7 @@ pub fn watch(changed: impl Fn(Option<String>) + Send + 'static) {
         if state.is_some() {
             return;
         }
-        *state = Some(State { changed: Box::new(changed), watched: Vec::new(), last: None });
+        *state = Some(State { changed: Box::new(changed), watched: Vec::new(), last: None, all: Vec::new() });
     }
     if unsafe { AudioObjectAddPropertyListener(SYSTEM, &PROCESSES, heard, std::ptr::null_mut()) } != 0 {
         log::warn!("microphone use: not watched (CoreAudio would not say which processes there are)");

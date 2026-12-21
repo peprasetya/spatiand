@@ -46,7 +46,7 @@ const DEEPEST: usize = 6;
 
 /// Whether `name` is one of these tools.
 pub fn is(name: &str) -> bool {
-    matches!(name, "read_file" | "write_file" | "edit_file" | "list_folder" | "search_files" | "show_file")
+    matches!(name, "read_file" | "write_file" | "edit_file" | "list_folder" | "search_files" | "show_file" | "keep_photo")
 }
 
 /// Whether a tool's answer is a file's own words: what it reads is the file's, not the buddy's.
@@ -64,7 +64,13 @@ pub fn tools() -> Vec<Value> {
     let on = || json!({"type": "string", "description": "\"host\" for the computer that runs you; else leave out"});
     let path = || json!({"type": "string", "description": "In the home folder unless it begins with /"});
     vec![
-        tool("read_file", "Read a file on the buddy's computer: a text file's words, or a picture (PNG, JPEG, WebP) to see -- one of theirs, or one you made.", json!({"from_line": {"type": "integer"}, "on": on(), "path": path()}), &["path"]),
+        tool("read_file", "Read a file on the buddy's computer: a text file's words, or a picture (PNG, JPEG, WebP) to see -- one of theirs, one you made, or one of your own photos (\"photo:base.png\").", json!({"from_line": {"type": "integer"}, "on": on(), "path": path()}), &["path"]),
+        tool(
+            "keep_photo",
+            "Keep a picture as one of your own photos, the real pictures of you that pictures of yourself are made from: when the buddy gives you one, or says one you made is to be how you look.",
+            json!({"name": {"type": "string", "description": "What it shows, as its name: base, face, red-dress"}, "path": path()}),
+            &["name", "path"],
+        ),
         tool(
             "show_file",
             "Open a file in the app that shows it -- a video, a PDF, a 3D object, a picture -- for the buddy to see, and for you: look at it after with look_at_window.",
@@ -128,6 +134,11 @@ fn place(path: &str, home: &Path) -> PathBuf {
         }
     }
     out
+}
+
+/// A folder of this machine's as it is said to the model.
+pub(crate) fn said_here(path: &Path) -> String {
+    said(path, &home())
 }
 
 /// A path as it is said: the home folder as `~`.
@@ -238,10 +249,96 @@ fn write(path: &Path, text: &str) -> Result<(), String> {
 /// `{error}`. Called by the host for its own files and by a device's window for its host.
 pub fn here(with: &Value) -> Value {
     let own = store::shared();
-    here_in(with, &home(), own.parent().unwrap_or(&own))
+    // (The pal's own folder is this machine's word: the pal chosen here.)
+    here_in(with, &home(), own.parent().unwrap_or(&own), &crate::pack::dir_of(&store::Settings::read().0.pal))
 }
 
-fn here_in(with: &Value, home: &Path, own: &Path) -> Value {
+/// A path that is one of the pal's own photos, or all of them: `photo:base.png`, `photo:`,
+/// `photos`. The name after it, if any.
+fn own_photo(given: &str) -> Option<&str> {
+    let given = given.trim();
+    let lower = given.to_ascii_lowercase();
+    ["photo:", "photos:"].iter().find(|p| lower.starts_with(*p)).map(|p| given[p.len()..].trim().trim_start_matches('/'))
+}
+
+/// The pal's own photos (`crate::pack::photos_in`, `photos/` of its folder `pal`), which the
+/// file tools reach by name and by nothing else: looked at, listed, opened, and one more kept.
+fn photos(name: &str, args: &Value, home: &Path, own: &Path, pal: &Path) -> Value {
+    let get = |key: &str| args.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+    let mine = || crate::pack::photos_in(pal);
+    let listed = || if mine().is_empty() { "you have no photos of your own yet".to_string() } else { format!("yours are: {}", mine().iter().map(|n| format!("photo:{n}")).collect::<Vec<_>>().join(", ")) };
+    if name == "keep_photo" {
+        let from = place(&get("path"), home);
+        let shown = said(&from, home);
+        // (One of its own, kept under another name, is found by its name.)
+        let from = match own_photo(&get("path")) {
+            Some(named) => match mine().into_iter().find(|n| n.eq_ignore_ascii_case(named)) {
+                Some(n) => pal.join("photos").join(n),
+                None => return json!({"error": format!("you have no photo called {named}; {}", listed())}),
+            },
+            None => {
+                if let (Some(why), false) = (kept_from_with(&from, own), from.starts_with(pal)) {
+                    return json!({"error": format!("{shown} is not for you: {why}.")});
+                }
+                from
+            }
+        };
+        let Some(kind) = picture_kind(&from) else { return json!({"error": format!("{shown} is not a picture (PNG, JPEG or WebP)")}) };
+        match std::fs::metadata(&from) {
+            Ok(meta) if meta.is_file() && meta.len() <= crate::make::LARGEST_FROM => {}
+            Ok(meta) if meta.is_file() => return json!({"error": format!("{shown} is too large to keep ({} MB; up to 24)", meta.len() >> 20)}),
+            _ => return json!({"error": format!("there is no picture at {shown}")}),
+        }
+        // Its name: what it shows, in the letters a file name is safe with, and the picture's kind.
+        let said_name = get("name");
+        let stem = Path::new(said_name.trim()).file_stem().and_then(|n| n.to_str()).unwrap_or_default();
+        let stem: String = stem.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c.to_ascii_lowercase() } else { '-' }).collect();
+        let stem = stem.trim_matches('-');
+        if stem.is_empty() {
+            return json!({"error": "say what it shows, as its name: base, face, red-dress"});
+        }
+        let ext = if kind == "jpeg" { "jpg" } else { kind };
+        let folder = pal.join("photos");
+        // (One name, one photo: an older one of the name, of another kind, gives way.)
+        let older: Vec<String> = mine().into_iter().filter(|n| Path::new(n).file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case(stem))).collect();
+        let kept = std::fs::create_dir_all(&folder).and_then(|()| std::fs::read(&from)).and_then(|bytes| {
+            for n in &older {
+                let _ = std::fs::remove_file(folder.join(n));
+            }
+            std::fs::write(folder.join(format!("{stem}.{ext}")), bytes)
+        });
+        return match kept {
+            Ok(()) => json!({"content": format!("Kept as your own photo: photo:{stem}.{ext}. A picture of yourself is made from it by that name."), "did": format!("kept a photo of itself: {stem}")}),
+            Err(e) => json!({"error": format!("it could not be kept: {e}")}),
+        };
+    }
+    let given = get("path");
+    let named = own_photo(&given).unwrap_or_default();
+    if named.is_empty() || name == "list_folder" || name == "search_files" {
+        return json!({"content": json!({"in": "your own photos", "entries": mine().iter().map(|n| json!({"file": format!("photo:{n}")})).collect::<Vec<_>>()}).to_string()});
+    }
+    let Some(found) = mine().into_iter().find(|n| n.eq_ignore_ascii_case(named) || Path::new(n).file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case(named))) else {
+        return json!({"error": format!("you have no photo called {named}; {}", listed())});
+    };
+    let path = pal.join("photos").join(&found);
+    match name {
+        "read_file" => match std::fs::metadata(&path) {
+            Ok(meta) if meta.len() > LARGEST_PICTURE => json!({"error": format!("photo:{found} is too large to look at ({} MB; up to 8)", meta.len() >> 20)}),
+            _ => match std::fs::read(&path) {
+                Ok(bytes) => {
+                    use base64::Engine;
+                    let kind = picture_kind(&path).unwrap_or("png");
+                    json!({"content": format!("Your own photo follows: photo:{found}."), "did": "looked at a photo of itself", "picture": format!("data:image/{kind};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes))})
+                }
+                Err(e) => json!({"error": format!("photo:{found}: {e}")}),
+            },
+        },
+        "show_file" => json!({"content": format!("Opened in SpatiLoupe: photo:{found}. look_at_window shows you its window."), "did": "opened a file", "open": {"app": "spatiloupe", "path": path.to_string_lossy()}}),
+        _ => json!({"error": "your own photos are pictures: they are looked at (read_file), and one more is kept with keep_photo"}),
+    }
+}
+
+fn here_in(with: &Value, home: &Path, own: &Path, pal: &Path) -> Value {
     let name = with.get("tool").and_then(Value::as_str).unwrap_or_default();
     let args = with.get("args").cloned().unwrap_or(Value::Null);
     let agreed = with.get("agreed").and_then(Value::as_bool).unwrap_or(false);
@@ -250,9 +347,23 @@ fn here_in(with: &Value, home: &Path, own: &Path) -> Value {
     if given.trim().is_empty() && !matches!(name, "list_folder" | "search_files") {
         return json!({"error": "say which file: its path"});
     }
+    // The pal's own photos, by name -- and its photos folder, however the path to it is said.
+    let its_photos = place(if given.trim().is_empty() { "~" } else { &given }, home).starts_with(pal.join("photos"));
+    if name == "keep_photo" || own_photo(&given).is_some() || (its_photos && matches!(name, "read_file" | "list_folder" | "show_file")) {
+        let mut args = args.clone();
+        if its_photos && own_photo(&given).is_none() {
+            let rest = place(&given, home).strip_prefix(pal.join("photos")).map(|r| r.to_string_lossy().to_string()).unwrap_or_default();
+            args["path"] = json!(format!("photo:{rest}"));
+        }
+        return photos(name, &args, home, own, pal);
+    }
     let path = place(if given.trim().is_empty() { "~" } else { &given }, home);
     let shown = said(&path, home);
-    if let Some(why) = kept_from_with(&path, own) {
+    // The pal's own folder is its own (the owner, 2026-12-21: "it should be able to access its
+    // own folder without any approval"): read and written as the home folder is, with no yes.
+    // The rest of Spatiand's folder -- other pals, the chats, this machine's identity -- is not.
+    let its_own = path.starts_with(pal);
+    if let (Some(why), false) = (kept_from_with(&path, own), its_own) {
         return json!({"error": format!("{shown} is not for you: {why}.")});
     }
     let wrong = |why: String| json!({"error": why.replace(&home.display().to_string(), "~")});
@@ -318,7 +429,7 @@ fn here_in(with: &Value, home: &Path, own: &Path) -> Value {
             if path.is_dir() {
                 return json!({"error": format!("{shown} is a folder")});
             }
-            if needs_yes(&path, home) && !agreed {
+            if needs_yes(&path, home) && !its_own && !agreed {
                 return json!({"held": format!("{} {}", if over { "writing over" } else { "writing" }, asked(&path, home))});
             }
             match write(&path, &text) {
@@ -339,7 +450,7 @@ fn here_in(with: &Value, home: &Path, own: &Path) -> Value {
             if text[at + old.len()..].contains(&old) {
                 return json!({"error": format!("{shown} says that more than once: give more of the text around it, so that it is one place")});
             }
-            if needs_yes(&path, home) && !agreed {
+            if needs_yes(&path, home) && !its_own && !agreed {
                 return json!({"held": format!("changing {}", asked(&path, home))});
             }
             match write(&path, &format!("{}{new}{}", &text[..at], &text[at + old.len()..])) {
@@ -461,7 +572,47 @@ mod tests {
 
     fn ask(home: &Path, tool: &str, args: Value, agreed: bool) -> Value {
         // Spatiand's own folder, as it is in a home folder.
-        here_in(&json!({"tool": tool, "args": args, "agreed": agreed}), home, &home.join(".config/spatiand"))
+        here_in(&json!({"tool": tool, "args": args, "agreed": agreed}), home, &home.join(".config/spatiand"), &home.join(".config/spatiand/apps/assistant/pals/mira"))
+    }
+
+    #[test]
+    fn a_pals_own_photos_are_kept_looked_at_and_listed_and_nothing_else_of_its_folder() {
+        let home = home_of("photos");
+        let pal = home.join(".config/spatiand/apps/assistant/pals/mira");
+        std::fs::create_dir_all(home.join("Pictures")).unwrap();
+        std::fs::create_dir_all(&pal).unwrap();
+        std::fs::write(pal.join("pal.json"), b"{}").unwrap();
+        std::fs::write(home.join("Pictures/Me At Sea.JPG"), b"\xff\xd8-made-up").unwrap();
+        // None yet: said so.
+        assert!(ask(&home, "read_file", json!({"path": "photo:base.png"}), false)["error"].as_str().unwrap().contains("no photos of your own yet"));
+        // One of the buddy's pictures is kept, by the name given; the buddy's own stays.
+        let kept = ask(&home, "keep_photo", json!({"name": "Base Photo", "path": "Pictures/Me At Sea.JPG"}), false);
+        assert_eq!(kept["did"], "kept a photo of itself: base-photo", "{kept}");
+        assert!(pal.join("photos/base-photo.jpg").is_file() && home.join("Pictures/Me At Sea.JPG").is_file());
+        assert_eq!(crate::pack::photos_in(&pal), ["base-photo.jpg"]);
+        // Looked at by its name, with or without its kind, and by the path of its folder.
+        for path in ["photo:base-photo.jpg", "photo:BASE-PHOTO", "~/.config/spatiand/apps/assistant/pals/mira/photos/base-photo.jpg"] {
+            let looked = ask(&home, "read_file", json!({"path": path}), false);
+            assert_eq!(looked["did"], "looked at a photo of itself", "{path}: {looked}");
+            assert!(looked["picture"].as_str().unwrap().starts_with("data:image/jpeg;base64,"));
+        }
+        // Listed.
+        for path in ["photo:", "photos:", "~/.config/spatiand/apps/assistant/pals/mira/photos"] {
+            assert!(ask(&home, "list_folder", json!({"path": path}), false)["content"].as_str().unwrap().contains("photo:base-photo.jpg"), "{path}");
+        }
+        // The rest of its folder is as kept from it as before; a photo is not written as text; no name leads out.
+        // Its own folder is its own: read, listed and written with no yes. Another pal's, and the chats, are not.
+        assert_eq!(ask(&home, "read_file", json!({"path": "~/.config/spatiand/apps/assistant/pals/mira/pal.json"}), false)["content"], "{}\n");
+        assert!(ask(&home, "list_folder", json!({"path": "~/.config/spatiand/apps/assistant/pals/mira"}), false)["content"].as_str().unwrap().contains("pal.json"));
+        assert_eq!(ask(&home, "write_file", json!({"path": "~/.config/spatiand/apps/assistant/pals/mira/notes.md", "text": "mine"}), false)["did"], "wrote ~/.config/spatiand/apps/assistant/pals/mira/notes.md");
+        assert!(ask(&home, "read_file", json!({"path": "~/.config/spatiand/apps/assistant/pals/rob/pal.json"}), false)["error"].as_str().unwrap().contains("not for you"));
+        assert!(ask(&home, "list_folder", json!({"path": "~/.config/spatiand/apps/assistant"}), false)["error"].as_str().unwrap().contains("not for you"));
+        assert!(ask(&home, "write_file", json!({"path": "photo:base-photo.jpg", "text": "x"}), true)["error"].as_str().unwrap().contains("are pictures"));
+        assert!(ask(&home, "read_file", json!({"path": "photo:../pal.json"}), false)["error"].as_str().unwrap().contains("no photo called"));
+        assert!(ask(&home, "keep_photo", json!({"name": "x", "path": "~/.config/spatiand/apps/assistant/pals/rob/face.png"}), false)["error"].as_str().unwrap().contains("not for you"));
+        assert!(ask(&home, "keep_photo", json!({"name": "../../x", "path": "Pictures/Me At Sea.JPG"}), false)["did"].as_str().unwrap().ends_with(": x"));
+        assert!(pal.join("photos/x.jpg").is_file());
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

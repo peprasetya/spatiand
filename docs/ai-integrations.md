@@ -236,6 +236,30 @@ room". `spatipal-core/src/make.rs`.
   hemera, a made-up pal with `base.png` and `face.jpg` asked for a photo of itself gives
   `["photo:base.png", "yourself"]` six times of six, and without photos `["yourself"]`. Not
   tried: a real photo of a person through hemera with the figure's view beside it.
+- **A pal's own folder is its own** (the owner, 2026-12-21: "it should be able to access its
+  own folder without any approval"). The file tools read, list and write `pals/<pal>/` as
+  they do the home folder, with no yes; the pal is told where it is with every turn. The rest
+  of Spatiand's folder (other pals, the chats, the machine's identity) stays kept from it.
+  Its photos are also reached by name in every file tool (`read_file "photo:base.png"`
+  looks at one, `list_folder "photo:"` lists them), and `keep_photo{name, path}` keeps a
+  picture as one more -- before this the pal, asked to look at its photo or to put one in
+  its folder, searched the home folder for it in vain (the Mac's log, 12-21). Tried against
+  hemera: "Look at your base photo" gives `read_file photo:base.png` and "Keep ... as your
+  photo of you at the sea" gives `keep_photo`, three times of three each.
+- **A yes to the pal's own question does what was held** (the owner's Mac, 2026-12-21):
+  typing held for a yes, the model asked "Can I type ... into SpatiQuill?" with `ask_buddy`;
+  the answer did nothing, it tried, was held and asked again, and the turn ended with the
+  buttons still to press. Now the answer to `ask_buddy`, while something is held, is read as
+  the yes or the no to it (`agreement`): a yes does all that is held then and there, a no
+  lets it go and the model is told not to try again.
+- **Who records beside the room is in the Mac's log by name** (`mic use: recording beside
+  the room now: [...]`), each time it changes: the owner spoke to another application with
+  the pal's microphone on and the pal took it too, and the log had no word of any other
+  application recording. Not found yet which application it was and why it was not counted.
+- **What a request read afresh is in the log** (`N tokens read (M afresh)`, from the
+  stream's `usage`): hemera reads about a thousand tokens a second when it has not kept
+  them (measured 12-21: 10,289 tokens in 9.9 s, 0.14 s kept), so a slow first step of a turn
+  is a prompt that changed near its start.
 - **In SpatiPal's settings**, under *Making things*: *Pictures made with*, *Videos made
   with*, *3D objects made with* -- each press the next of hemera's models of that kind
   (`/v1/models`, `hemera.kind`: `image`, `video`, `3d`), from "hemera's first" round to *Off*.

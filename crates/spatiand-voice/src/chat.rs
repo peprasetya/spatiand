@@ -58,6 +58,10 @@ pub struct Answer {
     pub calls: Vec<ToolCall>,
     /// Stopped by whoever was listening, not by the model.
     pub cut: bool,
+    /// How much the server read for it, in tokens, and how much of that it had kept from the
+    /// request before (`usage` of the stream's end): a turn is slow by what is read afresh.
+    pub read: u64,
+    pub kept: u64,
 }
 
 impl Answer {
@@ -110,6 +114,7 @@ fn request(hemera: &Hemera, ask: &Ask) -> Value {
         "model": ask.model,
         "messages": ask.messages,
         "stream": true,
+        "stream_options": {"include_usage": true},
         "max_tokens": ask.max_tokens,
         "temperature": ask.temperature,
     });
@@ -156,6 +161,10 @@ fn read(reply: Box<dyn std::io::Read + Send + Sync>, mut heard: impl FnMut(&Piec
         let Ok(event) = serde_json::from_str::<Value>(data) else { continue };
         if let Some(error) = event.get("error") {
             return Err(error.as_str().map(str::to_string).unwrap_or_else(|| error.to_string()));
+        }
+        if let Some(usage) = event.get("usage").filter(|u| u.is_object()) {
+            answer.read = usage.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0);
+            answer.kept = usage.pointer("/prompt_tokens_details/cached_tokens").and_then(Value::as_u64).unwrap_or(0);
         }
         finished |= event.pointer("/choices/0/finish_reason").is_some_and(|r| !r.is_null());
         let Some(delta) = event.pointer("/choices/0/delta") else { continue };

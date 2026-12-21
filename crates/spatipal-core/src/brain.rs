@@ -607,10 +607,12 @@ fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn
             voice.say(&thought);
         }
         log::info!(
-            "brain: {model} answered in {:.1} s: {} characters, {} of thinking, calls {:?}",
+            "brain: {model} answered in {:.1} s: {} characters, {} of thinking, {} tokens read ({} afresh), calls {:?}",
             asked_at.elapsed().as_secs_f32(),
             answer.text.len(),
             answer.thinking.len(),
+            answer.read,
+            answer.read.saturating_sub(answer.kept),
             answer.calls.iter().map(|c| c.name.as_str()).collect::<Vec<_>>()
         );
         said.text.push_str(&answer.text);
@@ -685,6 +687,35 @@ fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn
             // Each held as it comes: "close both terminals" is two closes, and a yes does both.
             if let Some(h) = done.held.clone() {
                 held.push(h);
+            }
+            // **Asked with ask_buddy about what is held, their answer is the yes or the no to
+            // it**: a yes said to "Can I type ... into SpatiQuill?" did nothing, the typing was
+            // tried and held again, asked again, and the turn ended with the buttons still to
+            // press (the owner's Mac, 2026-12-21).
+            let mut done = done;
+            if let (false, Some(answer)) = (held.is_empty(), (call.name == "ask_buddy").then(|| done.content.strip_prefix("The buddy answered: ")).flatten()) {
+                let kinds: Vec<HeldKind> = held.iter().map(|h| h.kind).collect();
+                match agreement(answer, &kinds) {
+                    Some(true) => {
+                        log::info!("brain: a yes to its own question does what was held: {}", whats(held));
+                        let mut went = Vec::new();
+                        for one in held.drain(..) {
+                            let did = tools::run_held(&one, room);
+                            if let Some(did) = &did.did {
+                                said.did.push(did.clone());
+                                say(Told::Did(did.clone()));
+                            }
+                            went.push(format!("{}: {}", one.what, did.content));
+                        }
+                        done.content = format!("The buddy answered yes, and what was held is done now -- {}. Do not do it again: go on from here.", went.join("; "));
+                    }
+                    Some(false) => {
+                        log::info!("brain: a no to its own question lets go of what was held: {}", whats(held));
+                        held.clear();
+                        done.content = format!("The buddy answered: {answer}. What was held is let go: do not try it again, and say in a sentence that you did not do it.");
+                    }
+                    None => {}
+                }
             }
             if let Some(did) = &done.did {
                 said.did.push(did.clone());
@@ -1241,6 +1272,25 @@ mod tests {
                 let answer = converse(&hemera, &ask, |_| true).expect("hemera answers");
                 eprintln!("{asked:?} -> {:?} {:?}", answer.calls.iter().map(|c| format!("{}({})", c.name, c.arguments)).collect::<Vec<_>>(), answer.text);
                 good += answer.calls.iter().any(|c| c.name == "make_picture" && c.arguments.contains("photo:base.png") || c.arguments.contains("photo:face.jpg")) as usize;
+            }
+            assert!(good >= 2, "{asked:?}: right {good} of 3 times");
+        }
+        // Its photos are looked at by their names, and one more is kept, with no searching.
+        for (asked, tool, has) in [("Look at your base photo and tell me what you see.", "read_file", "photo:base"), ("Keep Pictures/me-at-sea.jpg as your photo of you at the sea.", "keep_photo", "me-at-sea.jpg")] {
+            let ask = Ask {
+                model: ai.models.everyday.clone(),
+                messages: vec![json!({"role": "system", "content": system(&s, false, None)}), json!({"role": "user", "content": format!("[It is 22:10.]\n{}\n{asked}", pack.note())})],
+                tools: tools.clone(),
+                max_tokens: 300,
+                temperature: 0.2,
+                thinking: false,
+                effort: String::new(),
+            };
+            let mut good = 0;
+            for _ in 0..3 {
+                let answer = converse(&hemera, &ask, |_| true).expect("hemera answers");
+                eprintln!("{asked:?} -> {:?} {:?}", answer.calls.iter().map(|c| format!("{}({})", c.name, c.arguments)).collect::<Vec<_>>(), answer.text);
+                good += answer.calls.first().is_some_and(|c| c.name == tool && c.arguments.contains(has)) as usize;
             }
             assert!(good >= 2, "{asked:?}: right {good} of 3 times");
         }

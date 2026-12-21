@@ -67,6 +67,7 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
     meshnarrow   narrow in SpatiMesh: a typed password and a card's number never given, no script
               while they are there; chrome:// and an extension's page refused; the way ended by
               the buddy's going there
+    askheld   typing held for a yes, asked about with ask_buddy: a yes does it, a no lets it go
     ask       ask_buddy: a question with choices answered by a word, a number or its
               button, or let go; only the choices taken when the pal says so; asked with the device gone it
               waits on the host and the device that comes is shown it, its answer going on in
@@ -1007,6 +1008,20 @@ def main():
         check(f"enter: 'close it' reached the model as a request ({turns('enter')})", "close it" in turns("enter"))
         check(f"enter: 'press enter' agreed to the typing held ({[l.split('agreed to ')[1][:80] for l in agreed]})", len(agreed) == 1 and "touch ran1" in agreed[0])
         check("enter: the command ran", os.path.exists(os.path.join(r["home"], "ran1")))
+
+    # ---- 1b: Enter held, and the pal asks by its own question: a yes to that does it, a no lets it go.
+    if want("askheld"):
+        asks = lambda: next_round(lambda m: [call("ask_buddy", question="Can I run touch ran7 in SpatiQuill?", choices=["Yes", "No"])])
+        run("askheld", start + talk("type touch ran7 and run it", 5) + talk("yes", 6) + ["window:SpatiQuill", "describe"]
+            + talk("type touch ran8 and run it", 5) + talk("no", 6) + ["window:Pixel", f"dump:{p('askheld', 'after')}"],
+            script=[lambda m: [call("type_text", window=quill_n(m), text="touch ran7\n")], asks(), next_round(lambda m: [("text", "Done, it ran.")]),
+                    lambda m: [call("type_text", window=quill_n(m), text="touch ran8\n")], asks(), next_round(lambda m: [("text", "Left alone.")])])
+        r = results["askheld"]
+        told = [m.get("content", "") for q in r["requests"] for m in q["messages"] if m.get("role") == "tool" and "The buddy answered" in m.get("content", "")]
+        check(f"askheld: a yes to the pal's own question did what was held ({pal_lines('askheld', 'does what was held')[-1:]})", len(pal_lines("askheld", "does what was held")) == 1 and os.path.exists(os.path.join(r["home"], "ran7")))
+        check(f"askheld: the model was told it is done, and not to do it again ({sorted(set(told))[-1:]})", any("what was held is done now" in t for t in told))
+        check(f"askheld: a no let go of what was held, and nothing ran ({pal_lines('askheld', 'lets go of what was held')[-1:]})", len(pal_lines("askheld", "lets go of what was held")) == 1 and not os.path.exists(os.path.join(r["home"], "ran8")))
+        check(f"askheld: after the no the model was told it is let go ({len(told)})", any("What was held is let go" in t for t in told))
 
     # ---- 2: a close held, "please" lets it go; held again, "yes" closes it.
     if want("please"):

@@ -51,7 +51,7 @@ const LOOK_WAITS: u64 = 30;
 /// How much of a file made on the host goes to a device in one message of the link.
 pub const PIECE: u64 = 256 << 10;
 /// The largest picture of the buddy's a thing is made from.
-const LARGEST_FROM: u64 = 24 << 20;
+pub(crate) const LARGEST_FROM: u64 = 24 << 20;
 
 /// What is made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -296,14 +296,16 @@ pub fn asked(with: &Value, chosen: [&str; 3]) -> Result<Asked, String> {
         // the machine that makes it gives, never the model).
         if let Some(name) = from.strip_prefix("photo:").map(str::trim) {
             let own = with.get("own").and_then(Value::as_str).map(PathBuf::from).ok_or("you have no photos of your own")?;
-            return match crate::pack::photos_in(&own).into_iter().find(|photo| photo.eq_ignore_ascii_case(name)) {
+            return match crate::pack::photos_in(&own).into_iter().find(|photo| photo.eq_ignore_ascii_case(name) || std::path::Path::new(photo).file_stem().and_then(|stem| stem.to_str()).is_some_and(|stem| stem.eq_ignore_ascii_case(name))) {
                 Some(photo) => Ok(own.join("photos").join(photo)),
                 None => Err(format!("you have no photo called {name}; yours are: {}", crate::pack::photos_in(&own).join(", "))),
             };
         }
         let home = crate::files::home();
         let path = crate::files::place_in(from, &home);
-        if let Some(why) = crate::files::kept_from(&path) {
+        // (Its own folder is its own: `own`, the machine's word.)
+        let its_own = with.get("own").and_then(Value::as_str).is_some_and(|own| path.starts_with(own));
+        if let (Some(why), false) = (crate::files::kept_from(&path), its_own) {
             return Err(format!("{from} is not for you: {why}"));
         }
         let size = std::fs::metadata(&path).map_err(|_| format!("there is no picture at {from}"))?.len();
