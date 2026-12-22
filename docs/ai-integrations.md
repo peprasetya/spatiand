@@ -1961,7 +1961,7 @@ the built-in pal". How it came in:
 - **Its voice** was chosen by measure, from 60 descriptions said by hemera: 170 Hz, midway between
   its man's and its woman's.
 - **Light enough for the phone, after some work.** The Beam Pro took 19 ms to draw it, more than a
-  whole frame; it takes 7.4 to 8 now, and a pal that is a person is quicker too
+  whole frame; it takes 7 to 8 now, and a pal that is a person is quicker too
   ([spatipal-pals.md](spatipal-pals.md), "What a figure costs to draw").
 - **SpatiPal's list of chats is a little wider**: "Everyday" was cut to "Every..." beside its time.
 - **What it is doing is told in more words** (`work.rs`): beside thinking, working and the rest, the

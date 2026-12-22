@@ -849,14 +849,14 @@ same on every platform:
 
 ## What a figure costs to draw (2026-12-22)
 
-Spati was as good as done when it was first drawn by the Beam Pro itself, for the time it takes: 19
-to 21 ms a frame for both eyes, where Pixel had taken 5.4 to 5.8 and a whole frame is 16.7. A
-person took longer still. Now (`crates/spatiand/src/avatar.rs`, the same on every platform):
+Spati was as good as done before the Beam Pro itself was asked how long it takes to draw: 19 to 22 ms
+a frame for both eyes, where Pixel had taken 5.4 to 5.8 and a whole frame is 16.7. A person took
+longer still. Now (`crates/spatiand/src/avatar.rs`, the same on every platform):
 
 | A frame of both eyes on the Beam Pro, asleep | before | now |
 |---|---|---|
-| Spati, 13,700 vertices | 19.2-21.7 ms, 7.6-8.4 of it the processor's | **7.4-8.0 ms**, 1.8-2.0 |
-| The kit's sample man, 14,000-30,000 vertices shown | 21.5-24.5 ms, 11.3-14.2 | **14.2-16.2 ms**, 3.3-4.0 |
+| Spati, 13,700 vertices | 18.6-21.7 ms, 7.3-8.4 of it the processor's | **7.3-8.2 ms**, 1.8-2.1 |
+| The kit's sample man, 14,000-30,000 vertices shown | 21.5-24.5 ms, 11.3-14.2 | **14.1-16.7 ms**, 3.2-4.0 |
 | Pixel, for comparison | 5.4-5.8 ms, 1.2-1.3 | |
 
 These are for comparing with each other: with the phone asleep its clocks are low.
@@ -881,4 +881,8 @@ installed. A figure is drawn there as it was before all this: of the sample man'
 100 differ, at his edges, but where one thing had come through another. That is right now in his
 shoes and his suit's lapel, and less at a sharply bent elbow, where a little skin is still seen: the
 sleeve and the arm do cross there.
+
+Not checked: on a Mac, which had no build of it yet. Its room draws through ANGLE, and Chrome's ANGLE
+on Linux, asked for the same GLSL ES 3.00, compiles these programs and moves a vertex by them to
+where it belongs (over OpenGL and over Vulkan; the Mac's goes over Metal).
 
