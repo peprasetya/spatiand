@@ -12,9 +12,14 @@
 
 use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+
+#[cfg(target_os = "android")]
+use crate::spawn::{Started, start};
+#[cfg(not(target_os = "android"))]
+use std::process::Child as Started;
 
 /// How soon after its start a program's failing end is one the buddy never saw begin.
 const AT_ONCE: Duration = Duration::from_secs(5);
@@ -344,13 +349,6 @@ pub fn launch_named(
     }
 
     let log = open_app_log(program);
-    let (out, err) = match log
-        .as_ref()
-        .and_then(|f| Some((f.try_clone().ok()?, f.try_clone().ok()?)))
-    {
-        Some((a, b)) => (Stdio::from(a), Stdio::from(b)),
-        None => (Stdio::null(), Stdio::null()),
-    };
     let mut command = Command::new(program);
     // Whatever the session inherited is not what an application launched into *this* session
     // should see. A DISPLAY from an outer session points at another machine's X server, and
@@ -361,16 +359,8 @@ pub fn launch_named(
     for (key, value) in extra {
         command.env(key, value);
     }
-    let child = command
-        .args(&args)
-        .env("WAYLAND_DISPLAY", wayland_display)
-        .env("XDG_SESSION_TYPE", "wayland")
-        .stdin(Stdio::null())
-        // Into the application log, not ours and not /dev/null. See `app_log_path`.
-        .stdout(out)
-        .stderr(err)
-        .spawn()
-        .map_err(|e| format!("could not start {program}: {e}"))?;
+    command.args(&args).env("WAYLAND_DISPLAY", wayland_display).env("XDG_SESSION_TYPE", "wayland");
+    let child = start(&mut command, log.as_ref()).map_err(|e| format!("could not start {program}: {e}"))?;
 
     let pid = child.id();
     prefer_as_oom_victim(pid);
@@ -385,6 +375,15 @@ pub fn launch_named(
     });
     reap_when_it_exits(child, program, known_as);
     Ok(pid)
+}
+
+/// Start it, with nothing to read and what it says going into the application log, not ours and
+/// not `/dev/null` (see `app_log_path`). Called on the render loop, so it must not take long:
+/// `spawn` has what that asks for on Android.
+#[cfg(not(target_os = "android"))]
+fn start(command: &mut Command, log: Option<&std::fs::File>) -> std::io::Result<Started> {
+    let into = || log.and_then(|f| f.try_clone().ok()).map_or_else(Stdio::null, Stdio::from);
+    command.stdin(Stdio::null()).stdout(into()).stderr(into()).spawn()
 }
 
 /// Wait for a launched application on a thread of its own, so that it is reaped when it exits.
@@ -406,7 +405,7 @@ pub fn launch_named(
 /// Its one other job is saying how the application ended. An application that starts and
 /// dies straight away looks, from the launcher, exactly like one that never started; the exit
 /// status is the line in the log that tells them apart.
-fn reap_when_it_exits(mut child: Child, program: &str, known_as: String) {
+fn reap_when_it_exits(mut child: Started, program: &str, known_as: String) {
     let pid = child.id();
     let name = program.to_string();
     let started = Instant::now();

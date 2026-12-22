@@ -13,6 +13,8 @@ pub mod icons;
 pub mod installed;
 pub mod launch;
 pub mod settings;
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+mod spawn;
 
 pub use desktop_entry::{icon_for_app, scan, DesktopEntry};
 pub use icons::resolve as resolve_icon;
