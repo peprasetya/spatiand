@@ -651,10 +651,7 @@ fn run_host(
                         here_session = session;
                         // Whoever this is says for itself whether it opens links; what crossed to
                         // the one before, and its ways back, are not this one's.
-                        host.session_opens_links = false;
-                        if let Some(links) = host.links.as_mut() {
-                            links.session_changed();
-                        }
+                        links_left(&mut host);
                         if paired.contains(&who) {
                             log::info!("{} is a session this host knows", who.short());
                             admitted = true;
@@ -720,10 +717,7 @@ fn run_host(
                     FromSession::Left { .. } => {
                         here = None;
                         host.settings_peer = false;
-                        host.session_opens_links = false;
-                        if let Some(links) = host.links.as_mut() {
-                            links.session_changed();
-                        }
+                        links_left(&mut host);
                         attached = false;
                         // What the session was holding goes with it. What was copied here
                         // stays, so a paste between two applications on this machine still
@@ -1934,7 +1928,7 @@ fn said(
         }
         // Whether it has SpatiMesh to open links in: from now on the links the applications here
         // open go to it (`links`).
-        Says::Links { opens, .. } => {
+        Says::Links { opens, says_had } => {
             log::info!(
                 "the session {}",
                 match (opens, host.links.is_some()) {
@@ -1944,6 +1938,15 @@ fn said(
                 }
             );
             host.session_opens_links = opens;
+            if let Some(links) = host.links.as_mut() {
+                links.says_had = says_had;
+            }
+        }
+        // It has that link: not one to be opened here when it goes.
+        Says::LinkHad { id } => {
+            if let Some(links) = host.links.as_mut() {
+                links.had(id);
+            }
         }
         // **That link, here instead**: the buddy asked from the application's window's menu, or
         // the device could not open it or give it its way back.
@@ -2058,14 +2061,10 @@ fn link_here(host: &mut state::Host, id: u32) {
     let Some(links) = host.links.as_mut() else { return };
     let opened = match links.take(id) {
         None => Err("that link is no longer kept here".to_string()),
-        Some(crossed) => match links.open_here(&crossed, &host.app_of_pid) {
-            Ok(opener) => {
-                log::info!("{} opens a link to {} here, as the session asked (pid {})", crossed.app, spatiand_stream::control::link_for_log(&crossed.url), opener.id());
-                host.app_of_pid.insert(opener.id() as i32, crossed.app);
-                Ok(())
-            }
-            Err(why) => Err(why),
-        },
+        Some(crossed) => {
+            let what = format!("{} opens a link to {} here", crossed.app, spatiand_stream::control::link_for_log(&crossed.url));
+            open_crossed(host, crossed).map(|pid| log::info!("{what}, as the session asked (pid {pid})"))
+        }
     };
     if let Err(why) = opened {
         log::info!("the session asked for a link to be opened here, and it was not: {why}");
@@ -2073,6 +2072,30 @@ fn link_here(host: &mut state::Host, id: u32) {
             let _ = out.send(crate::net::ToSession::Control(HostMessage::Notice { text: format!("{}\nA link was not opened here: {why}", hostname()) }));
         }
     }
+}
+
+/// **The session has gone**, or another has come: nobody opens links until one says so again, and
+/// the ways back it had close. A link it was sent and never said it had was on its way as the
+/// connection died -- a device that goes to sleep or out of reach says nothing, and is only known to
+/// be gone when it has been silent for a while -- and the application was told that it was opened:
+/// it is opened here, as [`link_here`] would have.
+fn links_left(host: &mut state::Host) {
+    host.session_opens_links = false;
+    for crossed in host.links.as_mut().map(|links| links.session_changed()).unwrap_or_default() {
+        let what = format!("{}'s link to {}", crossed.app, spatiand_stream::control::link_for_log(&crossed.url));
+        match open_crossed(host, crossed) {
+            Ok(pid) => log::info!("{what} is opened here (pid {pid}): the session has gone, and never said that it had it"),
+            Err(why) => log::warn!("{what} was not opened here ({why}), and the session it was sent to has gone"),
+        }
+    }
+}
+
+/// Open a link that crossed here: the opener's process, which is the application's from now on.
+fn open_crossed(host: &mut state::Host, crossed: links::Crossed) -> Result<u32, String> {
+    let links = host.links.as_ref().ok_or("this host sends no links")?;
+    let pid = links.open_here(&crossed, &host.app_of_pid)?.id();
+    host.app_of_pid.insert(pid as i32, crossed.app);
+    Ok(pid)
 }
 
 /// Ask a window to close: `xdg_toplevel.close`, or `WM_DELETE_WINDOW` for an X11 one.

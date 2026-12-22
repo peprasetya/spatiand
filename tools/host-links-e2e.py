@@ -29,7 +29,8 @@ beside the owner's host and room:
                      drives it, both SPATIAND_HMD=null SPATIAND_INPUT=off, attached as the session
                      -- SpatiMesh a stand-in that writes down what it was started with, which is
                      what arrived on the device -- and one with no SpatiMesh; and probe-session, a
-                     session that never says it opens links.
+                     session that never says it opens links, or says so and no more, as a device
+                     built before it could say which links it has.
 
 (And the part of tools/install-host-here.sh that restarts a running host or leaves it, against a
 made-up host and a systemctl that only writes down what it was asked.)
@@ -502,11 +503,11 @@ class Rig:
                 proc.kill()
                 proc.wait()
 
-    def start_probe(self):
+    def start_probe(self, *more):
         tmp = os.path.join(self.work, "probe-tmp")
         env = self.base_env(os.path.join(self.work, "probe-home"), "/run/user/%d/probe" % self.uid, make=False)
         env["TMPDIR"] = tmp
-        self.device.ask(op="spawn", name="probe", argv=[self.programs["probe-session"], "127.0.0.1:%d" % PORT, self.host_fp, "--seconds", "60"],
+        self.device.ask(op="spawn", name="probe", argv=[self.programs["probe-session"], "127.0.0.1:%d" % PORT, self.host_fp, "--seconds", "60", *more],
                         env=env, log=os.path.join(self.work, "probe.log"), mkdirs=[env["XDG_RUNTIME_DIR"]])
         return "probe"
 
@@ -865,6 +866,73 @@ def inside(work, folder, run, only):
         rig.stop_room(room)
         room = None
 
+        if wanted("lost"):
+            # A device that goes to sleep or out of reach goes without a word, as the room does here,
+            # killed: the host goes on sending to it until its connection has been silent for a
+            # quarter of a minute.
+            def goes_without_a_word():
+                mark = rig.log_size(rig.host_log)
+                rig.start_room("opens", spatimesh=True)
+                rig.wait_log(rig.host_log, "the session opens links: those the applications here open go to it", 60, "the room again", mark)
+                time.sleep(1)
+                yield
+                rig.device.ask(op="signal", name="opens", sig=signal.SIGKILL)
+                rig.device.ask(op="wait", name="opens", timeout=5)
+                yield
+
+            def opened(link):
+                return {kind: len(rig.with_url(kind, link)) for kind in ("host", "browser", "device")}
+
+            here, there = {"host": 1, "browser": 1, "device": 0}, {"host": 0, "browser": 0, "device": 1}
+            time.sleep(11)
+            device = goes_without_a_word()
+            next(device)
+            had, lost, launched = url("had"), url("lost"), url("lost-launched")
+            crosses("a link of a device's that has it, before it goes out of reach", had)
+            next(device)
+            mark = rig.log_size(rig.host_log)
+            rig.run("linker", "lost", ["xdg-open", lost])
+            rig.run("launched", "lost", ["xdg-open", launched])
+            settle()
+            sent = open(rig.host_log).read()[mark:].count(": sent to the session, for SpatiMesh")
+            before = [opened(lost), opened(launched)]
+            for _ in range(300):
+                if open(rig.host_log).read()[mark:].count("never said that it had it") == 2:
+                    break
+                time.sleep(0.1)
+            settle()
+            after = [opened(lost), opened(launched)]
+            check("links sent to a device that had gone without a word -> opened on the host once it knows, each once",
+                  sent == 2 and before == [dict.fromkeys(here, 0)] * 2 and after == [here] * 2, {"sent": sent, "before": before, "after": after})
+            check("... each in its application's environment, one of them of an application that has ended itself",
+                  [[(r["links"], r["app"]) for r in rig.with_url("host", link)] for link in (lost, launched)] == [[("here", "linker")], [("here", "launched")]],
+                  [rig.with_url("host", link) for link in (lost, launched)])
+            check("... and the one that device had is left alone", opened(had) == there, opened(had))
+            # Another device takes the session over from one that has gone and is not yet known to
+            # have: it says that it opens links, but is one built before a session said what it has.
+            device = goes_without_a_word()
+            next(device)
+            next(device)
+            link = url("taken-over")
+            rig.run("linker", "taken-over", ["xdg-open", link])
+            asked = time.time()
+            mark = rig.log_size(rig.host_log)
+            probe = rig.start_probe("--links")
+            rig.wait_log(rig.host_log, "the session opens links: those the applications here open go to it", 30, "the probe session", mark)
+            took = time.time() - asked
+            settle()
+            check("another device takes over from one that had gone -> the link that one never had is opened on the host, at once and once",
+                  took < 12 and opened(link) == here, {"seconds": round(took, 1), "opened": opened(link)})
+            link = url("older-device")
+            mark = rig.log_size(rig.host_log)
+            rig.run("linker", "older-device", ["xdg-open", link])
+            rig.wait_log(os.path.join(work, "probe.log"), link, 10, "the link at the older device")
+            rig.stop_room(probe)
+            rig.wait_log(rig.host_log, " left", 40, "the end of the older device's session", mark)
+            settle()
+            check("a device built before it could say what it has -> nothing is opened on the host when its session ends",
+                  opened(link) == dict.fromkeys(here, 0) and "never said that it had it" not in open(rig.host_log).read()[mark:], opened(link))
+
         if wanted("install"):
             # What tools/install-host-here.sh does with a host that is running, once the new one is in
             # place: it restarts it, which closes what is open in it, only if the host has said that
@@ -912,6 +980,9 @@ def inside(work, folder, run, only):
             check("the opener asked with the host stopped -> the host's own opener, at once",
                   done_["rc"] == 0 and done_["seconds"] < 2.5 and len(rig.with_url("host", link)) == 1, done_)
 
+        # Over the whole run, sessions that ended with links they had among it.
+        both = {link for r in rig.seen("device") for link in r["argv"] if "://" in link and rig.with_url("host", link)}
+        check("no link was opened on the device and on the host, but the one whose row was pressed", both <= {url("row")}, both)
         logs = [rig.host_log] + list(rig.rooms.values())
         check("no log carries a link whole", not any(SECRET in open(l, errors="replace").read() for l in logs),
               [l for l in logs if SECRET in open(l, errors="replace").read()])

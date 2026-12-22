@@ -37,7 +37,9 @@
 //! -- the buddy pressed its row in the application's window's menu, or the device could not open
 //! it or give it its way back -- and it is opened here as it would have been before all this: by
 //! this computer's own opener, in the environment the application was started with, and belonging
-//! to that application as a browser it started itself would.
+//! to that application as a browser it started itself would. So is every link that a session was sent
+//! and never said it had (`LinkHad`), when that session ends ([`Links::session_changed`]): its
+//! connection had died, which is not known at once, and the link never arrived.
 //!
 //! **Not covered**: Flatpak and Snap applications, which ask the desktop's portal; a GIO
 //! application whose default browser's entry is in `XDG_DATA_HOME`, which no folder of the host's
@@ -62,8 +64,10 @@ use spatiand_stream::App;
 pub const SENT_AT_MOST: usize = 5;
 pub const SENT_WITHIN: Duration = Duration::from_secs(10);
 
-/// How many links that crossed are kept, for `LinkHere`.
-const CROSSED_KEPT: usize = 8;
+/// How many links that crossed are kept, for `LinkHere` and for the session's end: more than can go
+/// into a connection that has died before that is known ([`SENT_AT_MOST`] in [`SENT_WITHIN`], for
+/// `transport::IDLE_TIMEOUT_MS`), so that every one of those is still here to be opened here.
+const CROSSED_KEPT: usize = 16;
 
 /// What `XDG_DATA_DIRS` means when it is not set.
 const DEFAULT_DATA_DIRS: &str = "/usr/local/share:/usr/share";
@@ -379,6 +383,8 @@ pub struct Crossed {
     pub app: String,
     pub url: String,
     pub at: Instant,
+    /// The session says of each link that it has it, and has not said it of this one.
+    pub unsaid: bool,
 }
 
 /// **The ways back this host offered the session**: which ports of its loopback, for which link,
@@ -474,6 +480,9 @@ pub struct Links {
     given: HashMap<String, Vec<(OsString, OsString)>>,
     /// The ways back offered to the session, shared with the network thread.
     pub ways: WaysBack,
+    /// Whether the session says of each link that it has it (`ClientMessage::Links`'s `says_had`):
+    /// one built before that does not, and is not waited for.
+    pub says_had: bool,
 }
 
 impl Links {
@@ -521,6 +530,7 @@ impl Links {
             started: HashMap::new(),
             given: HashMap::new(),
             ways: WaysBack::default(),
+            says_had: false,
         })
     }
 
@@ -538,14 +548,24 @@ impl Links {
         if self.crossed.len() >= CROSSED_KEPT {
             self.crossed.pop_front();
         }
-        self.crossed.push_back(Crossed { id, app: app.to_string(), url: url.to_string(), at: now });
+        self.crossed.push_back(Crossed { id, app: app.to_string(), url: url.to_string(), at: now, unsaid: self.says_had });
         Ok((id, back))
     }
 
+    /// The session has the link `id`.
+    pub fn had(&mut self, id: u32) {
+        if let Some(crossed) = self.crossed.iter_mut().find(|c| c.id == id) {
+            crossed.unsaid = false;
+        }
+    }
+
     /// The session went, or another came: what crossed to it, and its ways back, are let go of.
-    pub fn session_changed(&mut self) {
-        self.crossed.clear();
+    /// The links it says of each that it has it, and never said it of, oldest first: they did not
+    /// arrive, and the caller opens them here ([`Links::open_here`]).
+    pub fn session_changed(&mut self) -> Vec<Crossed> {
         self.ways.forget();
+        self.says_had = false;
+        self.crossed.drain(..).filter(|c| c.unsaid).collect()
     }
 
     /// The link `id`, to be opened here: kept no longer, and its ways back closed.
@@ -1117,8 +1137,8 @@ mod tests {
         assert_eq!((taken.app.as_str(), taken.url.as_str()), ("claude", "https://login.example.com/?redirect_uri=http://localhost:8123/cb"));
         assert!(!links.ways.allows(7, 8123, now));
         assert_eq!(links.take(first), None, "once");
-        // Eight at most, the oldest going first.
-        for n in 0..10 {
+        // So many at most, the oldest going first.
+        for n in 0..CROSSED_KEPT as u32 + 2 {
             links.ask("claude", &format!("https://example.com/{n}"), Session::Opens, now + SENT_WITHIN * (n + 1)).unwrap();
         }
         assert_eq!(links.crossed.len(), CROSSED_KEPT);
@@ -1128,6 +1148,53 @@ mod tests {
         links.session_changed();
         assert!(links.crossed.is_empty());
         assert!(!links.ways.allows(7, 9000, now));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What a session was sent and never said it had is handed back when it ends, to be opened here:
+    /// it was on its way as the connection died. Nothing else is.
+    #[test]
+    fn a_link_the_session_never_said_it_had_is_handed_back_when_it_goes() {
+        let dir = folder("never-had");
+        let mut links = Links::at(PathBuf::from("/usr/bin/spatiand-host-open"), &dir, Path::new("/nonexistent/control")).unwrap();
+        let mut now = Instant::now();
+        let mut sent = |links: &mut Links, url: &str| {
+            now += SENT_WITHIN;
+            links.ask("claude", url, Session::Opens, now).unwrap().0
+        };
+        let left = |links: &mut Links| links.session_changed().into_iter().map(|c| c.url).collect::<Vec<_>>();
+        // A session built before it could say so has what it was sent, as far as anybody knows.
+        sent(&mut links, "https://example.com/older");
+        assert!(left(&mut links).is_empty());
+        // One that says so, and was sent nothing.
+        links.says_had = true;
+        assert!(left(&mut links).is_empty());
+        assert!(!links.says_had, "and the next one says for itself");
+        // One link had, one had opened here instead, and one that never came.
+        links.says_had = true;
+        let had = sent(&mut links, "https://example.com/had");
+        let here = sent(&mut links, "https://example.com/here");
+        let lost = sent(&mut links, "https://example.com/lost");
+        links.had(had);
+        assert_eq!(links.take(here).map(|c| c.id), Some(here));
+        assert_eq!(links.take(had).map(|c| c.id), Some(had), "the row still finds one that was had");
+        links.had(had);
+        links.had(lost + 1); // no link of this host's
+        assert_eq!(left(&mut links), ["https://example.com/lost"]);
+        assert!(left(&mut links).is_empty(), "once");
+        // As many as can be sent before it is known that nobody is there: none pushes another out.
+        links.says_had = true;
+        let start = now + SENT_WITHIN;
+        let silent = Duration::from_millis(spatiand_stream::transport::IDLE_TIMEOUT_MS as u64);
+        let mut lost = Vec::new();
+        for tick in 0..=silent.as_millis() as u64 / 100 {
+            let url = format!("https://example.com/{tick}");
+            if links.ask("claude", &url, Session::Opens, start + Duration::from_millis(tick * 100)).is_ok() {
+                lost.push(url);
+            }
+        }
+        assert_eq!(lost.len(), 2 * SENT_AT_MOST);
+        assert_eq!(left(&mut links), lost);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

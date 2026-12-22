@@ -1348,8 +1348,21 @@ what the host gave it -- and belonging to that application, as a browser it star
 its windows come to the room as that application's. The card says so. It is the way out of a
 sign-in that cannot end on the device: one whose page goes on to an address of the application's
 own (`claude://...`). The device says `LinkHere` itself for a link it cannot open (no SpatiMesh, not
-an address of the web) or whose way back it cannot have. A link the host no longer keeps (eight,
-for this session) is not opened, and the card says that instead.
+an address of the web, eight already waiting) or whose way back it cannot have. A link the host no
+longer keeps (sixteen, for this session) is not opened, and the card says that instead.
+
+**A link that never arrived** (2026-12-23) opens on the host. A device that goes to sleep or out of
+reach says nothing: the host only knows when its connection has been silent for fifteen seconds
+(`transport::IDLE_TIMEOUT_MS`), and until then a link was sent into it, the application told that it
+was open, and it opened nowhere. So the device answers each link, with `ClientMessage::LinkHad` as
+soon as it has it or with `LinkHere`; that it does so it says once, in `Links` (`says_had`). When the
+session ends, or another device takes it over, the host opens every link it had sent it and heard
+neither of, once, by the same pass-through as the row's. Nothing is timed for it and nothing asked:
+there is only the device's word and the session's end. A device built before this says nothing of
+the links it has, and nothing is opened for it when it goes; a host built before it passes the word
+over. **The case that stays**: the device had the link and its word was lost with the connection --
+the link is then open in both places. And a host that is itself stopped opens nothing: the
+applications it started lose their display with it.
 
 `tools/host-links-e2e.py` photographs the row in the snapshot room, as a window's menu is
 photographed by `tools/window-menu-e2e.py`.
@@ -1396,3 +1409,9 @@ in its own opener, once; twenty links at once sent five and kept fifteen, each o
 asked of a host held still answered on the host within its patience and was not sent later; asked
 with the host stopped, at once; no log carried a link whole. Not tried: from a headset, with the
 real SpatiMesh; the Beam Pro and the Mac (the Android library is compiled, the Mac's not built).
+Added 2026-12-23: the room killed, so that it went without a word, and two links sent to it after
+that were opened on the host when it knew, once each, one of them of an application that had ended;
+the link that room had was left alone; another device taking the session over had the link opened
+at once; and nothing was opened for a device that says no more than that it opens links. The same
+with programs built before this on either side: an older host opened such a link nowhere, as it
+had, and so did a newer one for an older room; nothing else changed.

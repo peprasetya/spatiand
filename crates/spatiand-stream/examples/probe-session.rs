@@ -8,8 +8,11 @@
 //!
 //! ```text
 //! probe-session <host:port> <fingerprint> [--launch chrome] [--out /tmp/seen.hevc] [--seconds 20] [--menu [--menu-window n]]
-//!               [--refresh 72000] [--pad] [--force-quit <app>] [--hold-key <evdev code>]
+//!               [--links] [--refresh 72000] [--pad] [--force-quit <app>] [--hold-key <evdev code>]
 //! ```
+//!
+//! `--links` says that this session opens links, as one built before `LinkHad` does: what it is sent
+//! is written down like everything else, and it never says that it has one.
 //!
 //! The last four are what a host does besides windows, said as a session says them and to be
 //! read in the host's log: `--refresh` is the display's rate in the `Hello`, in millihertz;
@@ -91,6 +94,9 @@ async fn main() {
         },
     )
     .await;
+    if args.iter().any(|a| a == "--links") {
+        say(&connection, ClientMessage::Links { opens: true, says_had: false }).await;
+    }
     // (`--launch` may be said more than once: each application's windows are then sent.)
     for (i, arg) in args.iter().enumerate() {
         if let ("--launch", Some(app)) = (arg.as_str(), args.get(i + 1)) {
