@@ -621,6 +621,16 @@ def inside(work, folder, run, only):
               and not any(k.startswith("SPATIAND_LINKS_") for k in kept) and kept.get("XDG_DATA_DIRS", "").split(":")[0] != share,
               {k: kept.get(k) for k in ("PATH", "BROWSER", "XDG_DATA_DIRS")})
 
+        if wanted("launcher"):
+            rig.run("launched", "window", window_client + ["lonewin", "300", "200", "8"], background=True)
+            for _ in range(50):
+                listed = rig.ask("list")
+                if "lonewin" in listed:
+                    break
+                time.sleep(0.1)
+            check("a window of an application whose launcher has ended is still that application's, whose menu has the row",
+                  any(line.split()[2:] == ["launched", "lonewin"] for line in listed.splitlines()), listed)
+
         if wanted("no session"):
             # Nobody attached yet.
             records = stays("no session attached: xdg-open of a link -> the host's own opener", url("no-session"))

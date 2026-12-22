@@ -489,9 +489,11 @@ impl Host {
         self.app_of_process(credentials.pid)
     }
 
-    /// Which catalogue entry a process belongs to, looking up through its parents.
-    pub(crate) fn app_of_process(&self, pid: i32) -> String {
-        let mut pid = pid;
+    /// Which catalogue entry a process belongs to, looking up through its parents, and failing that
+    /// by what the host told it: one whose launcher ended once it ran (VS Code's `code`) has no
+    /// parent left to say it.
+    pub(crate) fn app_of_process(&self, process: i32) -> String {
+        let mut pid = process;
         // Up to a few generations: a game is often a launcher that started a script that
         // started the binary, and the window belongs to the application either way.
         for _ in 0..8 {
@@ -503,7 +505,7 @@ impl Host {
                 _ => break,
             }
         }
-        "unknown".into()
+        told_to_be(process).unwrap_or_else(|| "unknown".into())
     }
 
     /// Offer dmabuf in whatever formats this renderer can import.
@@ -587,6 +589,14 @@ fn free_id(from: u32, in_use: impl Fn(u32) -> bool) -> u32 {
         id = if id >= LAST { 1 } else { id + 1 };
     }
     id
+}
+
+/// Which catalogue entry the host told a process it is (`apps::environment`), itself or what
+/// started it; `None` for one that no host started, or that cannot be read.
+fn told_to_be(pid: i32) -> Option<String> {
+    let environ = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+    let app = environ.split(|b| *b == 0).find_map(|pair| pair.strip_prefix(b"SPATIAND_REMOTE_APP="))?;
+    String::from_utf8(app.to_vec()).ok().filter(|app| !app.is_empty())
 }
 
 /// The parent process of a pid, or `None` if it cannot be read.
@@ -1131,7 +1141,22 @@ impl smithay::input::keyboard::KeyboardTarget<Host> for KeyboardFocus {
 
 #[cfg(test)]
 mod tests {
-    use super::free_id;
+    use super::{free_id, told_to_be};
+
+    /// A process whose parents have gone, as an application's whose launcher ended once it ran.
+    #[test]
+    fn a_process_still_knows_which_application_the_host_started_it_as() {
+        let mut child = std::process::Command::new("sleep").arg("30").env("SPATIAND_REMOTE_APP", "code").spawn().unwrap();
+        // Once it is that program: until then its environment is still this one's.
+        let started = std::time::Instant::now();
+        while told_to_be(child.id() as i32).as_deref() != Some("code") {
+            assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", told_to_be(child.id() as i32));
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(told_to_be(child.id() as i32), None);
+    }
 
     #[test]
     fn window_ids_count_up_from_where_they_were() {
