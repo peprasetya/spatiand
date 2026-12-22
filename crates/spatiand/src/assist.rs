@@ -598,9 +598,8 @@ fn refused(asked: &Value, shown: &Shown) -> Option<&'static str> {
 /// or an answer owed by a deadline of its own -- a close, a link, typing waiting for its field,
 /// the view, its figure, a page's answer or its way's end. A loop that draws no room serves its
 /// assistant only while this is so, on the turns it makes anyway, and otherwise does nothing for
-/// it: no window collected, nothing drawn or read.
-#[cfg_attr(not(any(target_os = "android", target_os = "macos")), allow(dead_code))] // the Mac's and the Beam Pro's loop
-pub fn waiting() -> bool {
+/// it: no window collected, nothing drawn or read ([`serve_with_no_room`]).
+fn waiting() -> bool {
     !ASKED.lock().unwrap().is_empty()
         || !CLOSING.lock().unwrap().is_empty()
         || !OPENING.lock().unwrap().is_empty()
@@ -619,9 +618,52 @@ pub fn waiting() -> bool {
 /// whole, and taken, by the time [`serve`] looks -- with no windows collected for it, it was
 /// answered with none ("not on show"). None comes any other way between this and `serve`: the
 /// short ones arrive with the dispatch, on the loop's own thread.
-#[cfg_attr(not(any(target_os = "android", target_os = "macos")), allow(dead_code))] // the Mac's and the Beam Pro's loop
-pub fn questions() -> bool {
+fn questions() -> bool {
     !ASKED.lock().unwrap().is_empty() || !IN_LINE.lock().unwrap().is_empty()
+}
+
+/// What a loop with no room on show has of the room for its assistant ([`serve_with_no_room`]).
+pub struct NoRoom<'a> {
+    pub shell: Option<&'a spatiand_shell::Shell>,
+    pub scene: &'a crate::scene::Scene,
+    pub remotes: &'a mut crate::remote::Remotes,
+    pub prefs: &'a crate::prefs::Prefs,
+    /// Whether glasses are on this device, open and with nothing drawn into them yet.
+    pub glasses: bool,
+    pub time_ms: u32,
+}
+
+/// **The assistant's turn of a loop with no room on show** ([`Shown::NOTHING`]): no glasses -- the
+/// Mac's desktop in 2D mode, where the Mac shows the session's windows itself, or a phone or a Mac
+/// with none. On the pass such a loop makes anyway, and nothing is done on it but what waits.
+///
+/// - **What it asked is answered**, while something of its waits ([`waiting`]). Its questions get
+///   the windows as a frame has them, from `windows`, which is called only when there is one. What
+///   comes back is for the shell, as from [`serve`].
+/// - **Its hosts are tended** (`crate::remote::side`), after that, so that its words for one go now
+///   and not a pass later. Its mind is a host's and nowhere else: an assistant without them is
+///   there and can do nothing.
+///
+/// A frame does these in places of its own. Here they are one call, and the snapshot room makes it
+/// too (`SPATIAND_SNAPSHOT_NO_ROOM`), so what the phone and the Mac run is what the rig runs
+/// (`tools/spatipal-e2e.py`, `noroom`). Until 2026-12-23 that room tended the links by itself, and
+/// nothing showed that the phone's and the Mac's loop did not: started with no glasses, the
+/// assistant had no host.
+pub fn serve_with_no_room(
+    state: &mut Spatiand,
+    renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
+    room: NoRoom,
+    windows: impl FnOnce(&mut Spatiand, &mut smithay::backend::renderer::gles::GlesRenderer) -> Vec<crate::scene::WindowQuad>,
+) -> Vec<ShellEvent> {
+    let NoRoom { shell, scene, remotes, prefs, glasses, time_ms } = room;
+    let mut events = Vec::new();
+    if waiting() {
+        let windows = if questions() { windows(state, renderer) } else { Vec::new() };
+        events = serve(state, shell, &windows, renderer, time_ms, Shown::NOTHING, scene);
+    }
+    remotes.glasses(glasses);
+    remotes.tend_with_no_room(prefs);
+    events
 }
 
 /// Answer what the assistant asked since the last frame. What needs the shell comes back as its

@@ -194,12 +194,13 @@ pub fn run(
     }
     super::adopt_paired_hosts(&mut prefs);
     // A Mac in 2D mode watches no host: its own 2D view has them, and a host shows its windows
-    // to one viewer at a time. They are watched from when the glasses have the session.
+    // to one viewer at a time. They are watched from when the glasses have the session. The links
+    // beside the windows it has all the same (`Remotes::beside`): the assistant's mind is there.
     let mut remotes_started = !super::desk_on();
     let mut remotes = if remotes_started {
         crate::remote::Remotes::start(&mut runtime.display_handle, &prefs)
     } else {
-        crate::remote::Remotes::default()
+        crate::remote::Remotes::beside()
     };
     // This machine's own clipboard, where it is not the session's (a Mac's pasteboard).
     remotes.local_clipboard = super::local_clipboard();
@@ -391,8 +392,8 @@ pub fn run(
         phone = output_for(&shared.phone, &egl_display, renderer.egl_context(), phone.take());
         // The stand-in for the glasses (tools/beam-stand-in): a display with no glasses behind
         // it, for testing the room on the phone alone. A headset that is not there stands in
-        // for theirs, so the world is drawn as on the glasses. The hosts are let go of while it
-        // lasts, as a host shows its windows to one viewer at a time and a test is not to take
+        // for theirs, so the world is drawn as on the glasses. The hosts' windows are let go of
+        // while it lasts, as a host shows them to one viewer at a time and a test is not to take
         // them from whoever is watching; and nothing is remembered of the sensors, which are
         // not the glasses'.
         // The Beam Pro's alone: the Mac's glasses are always its own.
@@ -408,10 +409,8 @@ pub fn run(
             tracker.set_axes(AxisMap::IDENTITY);
             sensor_memory = spatiand_track::SensorMemory::new();
             if remotes_started {
-                log::info!("stand-in glasses: the hosts are let go of while it lasts");
-                let local = remotes.local_clipboard.take();
-                remotes = crate::remote::Remotes::default();
-                remotes.local_clipboard = local;
+                log::info!("stand-in glasses: the hosts' windows are let go of while it lasts");
+                remotes.let_go();
                 remotes_started = false;
             }
         } else if !standing_in && null_stands_in {
@@ -419,9 +418,7 @@ pub fn run(
             hmd = None;
             null_stands_in = false;
             if !remotes_started && !super::desk_on() {
-                let local = remotes.local_clipboard.take();
-                remotes = crate::remote::Remotes::start(&mut runtime.display_handle, &prefs);
-                remotes.local_clipboard = local;
+                remotes.take_hosts(&mut runtime.display_handle, &prefs);
                 remotes_started = true;
             }
         }
@@ -444,10 +441,8 @@ pub fn run(
                 // The glasses gone from a Mac: its own 2D view has the hosts again (see where
                 // `remotes_started` is set), and has them back when the glasses return.
                 if remotes_started {
-                    log::info!("2D: the hosts are left to the Mac's own view");
-                    let local = remotes.local_clipboard.take();
-                    remotes = crate::remote::Remotes::default();
-                    remotes.local_clipboard = local;
+                    log::info!("2D: the hosts' windows are left to the Mac's own view");
+                    remotes.let_go();
                     remotes_started = false;
                 }
                 crate::clipboard::exchange(&mut remotes, &mut runtime.state);
@@ -470,18 +465,30 @@ pub fn run(
                     crate::own::launch(&app, &runtime.state.socket_name, &[]);
                 }
             }
-            // And the assistant answered, as it is in the room: what was asked is in from the
-            // dispatch just made, and what is told it goes out with the flush after.
-            serve_with_no_room(runtime, &mut renderer, &shell, &scene, started.elapsed().as_millis() as u32);
+            // And the assistant answered, as it is in the room, and its hosts tended: what was asked
+            // is in from the dispatch just made, and what is told it goes out with the flush after.
+            serve_with_no_room(
+                runtime,
+                &mut renderer,
+                crate::assist::NoRoom {
+                    shell: Some(&shell),
+                    scene: &scene,
+                    remotes: &mut remotes,
+                    prefs: &prefs,
+                    glasses: hmd.is_some(),
+                    time_ms: started.elapsed().as_millis() as u32,
+                },
+            );
             display.flush_clients()?;
             event_loop.dispatch(Some(Duration::from_millis(if desk { 4 } else { 50 })), runtime)?;
             continue;
         };
         away = false;
         if !remotes_started && !null_stands_in {
-            let local = remotes.local_clipboard.take();
-            remotes = crate::remote::Remotes::start(&mut runtime.display_handle, &prefs);
-            remotes.local_clipboard = local;
+            // Said before they are connected to: each is told as it is, not that nobody has
+            // glasses on and a frame later that somebody has.
+            remotes.glasses(hmd.is_some());
+            remotes.take_hosts(&mut runtime.display_handle, &prefs);
             remotes_started = true;
         }
         let generation = output.generation;
@@ -1229,7 +1236,8 @@ pub fn run(
             if let Some(channel) = pose_channel.as_mut() {
                 channel.write_slot(slot);
             }
-            remotes.glasses(hmd.is_some());
+            // (The headset that stands in for glasses is on nobody's head.)
+            remotes.glasses(hmd.is_some() && !null_stands_in);
             if hmd.is_some() {
                 remotes.viewport(&slot, (stereo.per_eye.0 * 2, stereo.per_eye.1));
             }
@@ -2661,31 +2669,24 @@ pub fn run(
     Ok(())
 }
 
-/// **The assistant answered with no room on show** (`assist::Shown::NOTHING`): no glasses -- the
-/// Mac's desktop in 2D mode, where the Mac shows the session's windows itself, or a phone or a Mac
-/// with none. On the pass the loop makes anyway -- every 4 ms in 2D mode, for the windows'
-/// pictures, and every 50 otherwise, to keep the clients answered -- and only while something of
-/// the assistant's waits (`assist::waiting`); else nothing at all is done for it. Its questions
-/// get the windows as a frame has them, and their pictures are drawn from them as a frame draws
-/// them. What the room's shell would do of what it asked is done here: a window closed, an
+/// **The assistant's turn with no room on show** (`assist::serve_with_no_room`), on the pass the
+/// loop makes anyway -- every 4 ms in 2D mode, for the windows' pictures, and every 50 otherwise,
+/// to keep the clients answered. What is this loop's of it: the windows collected as its frame
+/// collects them, and what the room's shell would do of what was asked -- a window closed, an
 /// application opened. The rest is the room's alone, and is refused with the reason.
 ///
 /// Until 2026-12-22 nothing here answered it: on the Mac's desktop the assistant could not see,
 /// read or work a window at all, and every question waited until glasses came.
-fn serve_with_no_room(runtime: &mut Runtime, renderer: &mut GlesRenderer, shell: &Shell, scene: &Scene, time_ms: u32) {
-    if !crate::assist::waiting() {
-        return;
-    }
-    let collected = crate::assist::questions();
-    let windows = if collected {
-        crate::dmabuf::settle(&mut runtime.state, renderer);
+fn serve_with_no_room(runtime: &mut Runtime, renderer: &mut GlesRenderer, room: crate::assist::NoRoom) {
+    let mut collected = false;
+    let events = crate::assist::serve_with_no_room(&mut runtime.state, renderer, room, |state, renderer| {
+        collected = true;
+        crate::dmabuf::settle(state, renderer);
         #[cfg(target_os = "android")]
         super::explicit_sync::wait_for_clients(renderer);
-        crate::scene::collect_windows(renderer, &runtime.state)
-    } else {
-        Vec::new()
-    };
-    for event in crate::assist::serve(&mut runtime.state, Some(shell), &windows, renderer, time_ms, crate::assist::Shown::NOTHING, scene) {
+        crate::scene::collect_windows(renderer, state)
+    });
+    for event in events {
         match event {
             ShellEvent::LaunchOwn(app) => crate::own::launch(&app, &runtime.state.socket_name, &[]),
             ShellEvent::Launch(app) => super::launch_local(&app),

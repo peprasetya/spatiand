@@ -78,7 +78,16 @@ struct State {
     holder: bool,
     links: BTreeMap<u64, Link>,
     last_link: u64,
-    /// The device the buddy was last at.
+    /// **The device the buddy is at**, as far as this host knows: what nobody asked for just then
+    /// -- a reminder, a report, a thing made meanwhile -- is told there ([`State::present`]). It is
+    ///
+    /// - the device last asked from, or that last said the buddy is there ([`Up::Here`]: something
+    ///   was said or done there, or the glasses were put on), with glasses on it or not;
+    /// - not one that has only come ([`Up::Hello`], [`State::arrived`]): that is where the buddy is
+    ///   if it has glasses on and the one before has not, or if there was none and no other device
+    ///   has them on;
+    /// - not one whose glasses came off ([`State::here`]), while another device has them on. With
+    ///   none anywhere, the buddy is taken to be where they were.
     active: Option<u64>,
     answering: Option<Answering>,
     /// The chat last talked in: what a device attaching is shown.
@@ -113,8 +122,6 @@ impl State {
         self.answering.as_ref().map(|a| a.link).filter(|l| self.links.contains_key(l))
     }
 
-    /// The device to say something unasked to: where the buddy was last, else one with glasses,
-    /// else any.
     /// The oldest thing made here with nobody in the room (`crate::make::waiting`) is begun to
     /// be sent to the device `link`: its first piece. The rest follow as the device asks.
     fn offer_made(&self, link: u64) {
@@ -125,11 +132,50 @@ impl State {
         }
     }
 
+    /// The device to say something unasked to: where the buddy was last, else one with glasses,
+    /// else any.
     fn present(&self) -> Option<u64> {
         self.active
             .filter(|l| self.links.contains_key(l))
             .or_else(|| self.links.iter().find(|(_, l)| l.glasses).map(|(id, _)| *id))
             .or_else(|| self.links.keys().next().copied())
+    }
+
+    /// A device with glasses on, other than `but`.
+    fn wearing(&self, but: u64) -> Option<u64> {
+        self.links.iter().find(|(id, l)| **id != but && l.glasses).map(|(id, _)| *id)
+    }
+
+    /// The device `link` has come and said who it is: whether the buddy is there
+    /// ([`State::active`]).
+    fn arrived(&mut self, link: u64, name: String, glasses: bool) {
+        if let Some(l) = self.links.get_mut(&link) {
+            l.name = name;
+            l.glasses = glasses;
+        }
+        let elsewhere = match self.active {
+            Some(at) => at == link || !glasses || self.links.get(&at).is_some_and(|l| l.glasses),
+            None => !glasses && self.wearing(link).is_some(),
+        };
+        if !elsewhere {
+            self.active = Some(link);
+        }
+    }
+
+    /// The buddy is at the device `link` ([`Up::Here`]) -- or its glasses came off, where it had
+    /// them on by what it said last: then that is all it says, and the buddy is where another
+    /// device has them on, if one has ([`State::active`]).
+    fn here(&mut self, link: u64, glasses: bool) {
+        let Some(l) = self.links.get_mut(&link) else { return };
+        let before = std::mem::replace(&mut l.glasses, glasses);
+        if before != glasses {
+            log::info!("pal: the glasses {} at {}", if glasses { "are on" } else { "came off" }, l.name);
+        }
+        if !before || glasses {
+            self.active = Some(link);
+        } else if self.active == Some(link) {
+            self.active = self.wearing(link).or(self.active);
+        }
     }
 
     /// The answer being given goes to `link` from here on: it is given what there is of it.
@@ -432,14 +478,8 @@ impl Service {
         match said {
             Up::Hello { name, glasses } => {
                 log::info!("pal: {name} is here{}", if glasses { ", with glasses" } else { "" });
-                if let Some(l) = state.links.get_mut(&link) {
-                    l.name = name;
-                    l.glasses = glasses;
-                }
+                state.arrived(link, name, glasses);
                 state.tell(link, Down::Welcome { name: state.name.clone(), holder: state.holder });
-                if state.active.is_none() {
-                    state.active = Some(link);
-                }
                 // An answer whose device went away is this one's now; else it sees the chat.
                 if state.answering.is_some() && state.turn_link().is_none() {
                     state.hand_answer_to(link);
@@ -460,10 +500,7 @@ impl Service {
                 let _ = self.look.send(());
             }
             Up::Here { glasses } => {
-                state.active = Some(link);
-                if let Some(l) = state.links.get_mut(&link) {
-                    l.glasses = glasses;
-                }
+                state.here(link, glasses);
                 if state.answering.is_some() && state.turn_link().is_none() {
                     state.hand_answer_to(link);
                 }
@@ -994,11 +1031,15 @@ mod tests {
 
     impl Device {
         fn attach(service: &Service, name: &str) -> Device {
+            Device::attach_with(service, name, true)
+        }
+
+        fn attach_with(service: &Service, name: &str, glasses: bool) -> Device {
             let (tx, got) = channel();
             let link = service.attach(move |d| {
                 let _ = tx.send(d);
             });
-            service.heard(link, Up::Hello { name: name.into(), glasses: true });
+            service.heard(link, Up::Hello { name: name.into(), glasses });
             Device { service: service.clone(), link, got }
         }
 
@@ -1064,6 +1105,45 @@ mod tests {
             _ => None,
         });
         assert_eq!(shown, (chat.id.clone(), 2));
+    }
+
+    #[test]
+    fn what_nobody_asked_for_goes_where_the_buddy_is() {
+        let rig = Rig::start("host");
+        let service = rig.service.clone();
+        let at = || service.state.lock().unwrap().present();
+        // A phone with no glasses, its assistant on, and then the Deck with glasses on.
+        let phone = Device::attach_with(&service, "phone", false);
+        assert_eq!(at(), Some(phone.link), "nobody else is there");
+        let deck = Device::attach_with(&service, "deck", true);
+        assert_eq!(at(), Some(deck.link), "that is where the glasses are");
+        // A Mac's desktop comes, with none: it takes nothing by coming.
+        let mac = Device::attach_with(&service, "mac", false);
+        assert_eq!(at(), Some(deck.link));
+        // The buddy says or does something there: it is where they are, glasses or not.
+        service.heard(mac.link, Up::Here { glasses: false });
+        assert_eq!(at(), Some(mac.link));
+        // Glasses put on where there were none, or on where the buddy is not: they are there.
+        service.heard(phone.link, Up::Here { glasses: true });
+        assert_eq!(at(), Some(phone.link));
+        // And off again: that is no sign of the buddy there. The Deck has them on still.
+        service.heard(phone.link, Up::Here { glasses: false });
+        assert_eq!(at(), Some(deck.link));
+        // Off where the buddy was not: nothing changes.
+        service.heard(mac.link, Up::Here { glasses: false });
+        service.heard(deck.link, Up::Here { glasses: false });
+        assert_eq!(at(), Some(mac.link));
+        // The last pair off, where the buddy was: nobody has any, and they are taken to be there.
+        service.heard(deck.link, Up::Here { glasses: true });
+        service.heard(deck.link, Up::Here { glasses: false });
+        assert_eq!(at(), Some(deck.link));
+        // Gone, and one with glasses on is there: one that comes with none is not where they are.
+        service.heard(phone.link, Up::Here { glasses: true });
+        service.heard(mac.link, Up::Here { glasses: false });
+        service.detach(mac.link);
+        let tablet = Device::attach_with(&service, "tablet", false);
+        assert_eq!(at(), Some(phone.link));
+        drop(tablet);
     }
 
     #[test]

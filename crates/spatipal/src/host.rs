@@ -2,7 +2,8 @@
 //!
 //! The room keeps a link to every host of the owner's (its side links) and carries what the
 //! assistant and a host say to each other without reading it: this window asks
-//! `{"do":"host","to":…,"say":…}` and is told `{"host":{…}}`. Of the hosts linked, the one that
+//! `{"do":"host","to":…,"say":…}` and is told `{"host":{…}}` -- as it is of the glasses put on
+//! this device or taken off, which it says on to them. Of the hosts linked, the one that
 //! **holds the session** is asked each turn (`spatipal_core::service`); with none, the mind is
 //! this window's own, as it was before there were hosts.
 
@@ -20,12 +21,16 @@ pub struct Host {
     pub name: String,
     /// Whether it holds the session: not known until it has said.
     pub holder: Option<bool>,
+    /// Whether glasses are on this device, as this host was last told.
+    glasses: bool,
 }
 
 /// What the room said of its hosts.
 pub enum Said {
     Linked { fingerprint: String, name: String, glasses: bool },
     Unlinked(String),
+    /// The glasses were put on this device, or taken off, while there were links.
+    Glasses(bool),
     From(String, Down),
 }
 
@@ -40,6 +45,9 @@ pub fn read(said: &Value) -> Option<Said> {
     }
     if let Some(fingerprint) = host.get("unlinked").and_then(Value::as_str) {
         return Some(Said::Unlinked(fingerprint.to_string()));
+    }
+    if let Some(on) = host.get("glasses").and_then(Value::as_bool) {
+        return Some(Said::Glasses(on));
     }
     let from = host.get("from").and_then(Value::as_str)?;
     match serde_json::from_value::<Down>(host.get("said")?.clone()) {
@@ -106,9 +114,21 @@ impl Hosts {
         self.turn.as_ref().is_some_and(|(tag, _)| *tag == turn)
     }
 
-    pub fn link(&mut self, fingerprint: String, name: String) {
+    /// A host is linked, and is told now whether `glasses` are on this device.
+    pub fn link(&mut self, fingerprint: String, name: String, glasses: bool) {
+        self.glasses = glasses;
         self.linked.retain(|h| h.fingerprint != fingerprint);
-        self.linked.push(Host { fingerprint, name, holder: None });
+        self.linked.push(Host { fingerprint, name, holder: None, glasses });
+    }
+
+    /// The glasses are on this device now, or are not: the hosts to tell, which are those last
+    /// told otherwise. (One linked just as they changed was told as it was linked.)
+    pub fn glasses_are(&mut self, on: bool) -> Vec<String> {
+        self.glasses = on;
+        self.linked.iter_mut().filter(|h| h.glasses != on).map(|h| {
+            h.glasses = on;
+            h.fingerprint.clone()
+        }).collect()
     }
 
     pub fn holds(&mut self, fingerprint: &str, holder: bool) {
@@ -152,6 +172,7 @@ mod tests {
     fn the_rooms_words_about_hosts_are_read_and_others_passed_over() {
         assert!(matches!(read(&json!({"host": {"linked": "ab", "name": "alder", "glasses": false}})), Some(Said::Linked { glasses: false, .. })));
         assert!(matches!(read(&json!({"host": {"unlinked": "ab"}})), Some(Said::Unlinked(fp)) if fp == "ab"));
+        assert!(matches!(read(&json!({"host": {"glasses": false}})), Some(Said::Glasses(false))));
         assert!(matches!(read(&json!({"host": {"from": "ab", "said": {"Holder": {"holder": true}}}})), Some(Said::From(_, Down::Holder { holder: true }))));
         assert!(matches!(read(&json!({"host": {"from": "ab", "said": "Hush"}})), Some(Said::From(_, Down::Hush))));
         // A message of a later build, and something not about hosts.
@@ -163,8 +184,8 @@ mod tests {
     fn the_host_asked_is_the_one_that_holds_the_session() {
         let mut hosts = Hosts::new(|| {});
         assert_eq!(hosts.holder(""), None);
-        hosts.link("cc".into(), "cedar".into());
-        hosts.link("bb".into(), "birch".into());
+        hosts.link("cc".into(), "cedar".into(), true);
+        hosts.link("bb".into(), "birch".into(), true);
         // Linked, but neither has said.
         assert_eq!(hosts.holder(""), None);
         hosts.holds("cc", true);
@@ -182,6 +203,21 @@ mod tests {
         assert!(hosts.new_reminder("Reminder: drink"));
         let (first, second) = (hosts.next_tag(), hosts.next_tag());
         assert!(first > 1 << 39 && second == first + 1);
+    }
+
+    #[test]
+    fn the_glasses_put_on_or_taken_off_are_told_once_to_each_host_that_does_not_know() {
+        let mut hosts = Hosts::new(|| {});
+        assert!(hosts.glasses_are(false).is_empty(), "nobody to tell");
+        hosts.link("cc".into(), "cedar".into(), false);
+        assert!(hosts.glasses_are(false).is_empty(), "told as it was linked");
+        assert_eq!(hosts.glasses_are(true), ["cc"]);
+        // Another, linked as they come off: it knows, and the first is still to be told.
+        hosts.link("bb".into(), "birch".into(), false);
+        assert_eq!(hosts.glasses_are(false), ["cc"]);
+        assert!(hosts.glasses_are(false).is_empty());
+        assert_eq!(hosts.glasses_are(true), ["cc", "bb"]);
+        assert!(hosts.glasses);
     }
 }
 

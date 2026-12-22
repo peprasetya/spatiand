@@ -2161,6 +2161,10 @@ pub fn run(
             if let Some(channel) = pose_channel.as_mut() {
                 channel.write_slot(slot);
             }
+            // As the phone's and the Mac's loop tells them (`Remotes::glasses`): with the glasses
+            // unplugged the world waits on the Deck's own screen, and until 2026-12-23 every host
+            // was left thinking they were on.
+            remotes.glasses(hmd.is_some());
             if hmd.is_some() {
                 // What a host's application draws is two eyes side by side, each the size of
                 // one here.

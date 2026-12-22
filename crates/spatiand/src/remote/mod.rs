@@ -803,31 +803,58 @@ struct PairingInProgress {
 }
 
 impl Remotes {
-    /// Start every host in the preferences.
+    /// Start every host in the preferences, and the links beside them ([`Remotes::beside`]).
+    pub fn start(display: &mut DisplayHandle, prefs: &crate::prefs::Prefs) -> Remotes {
+        let mut remotes = Remotes::beside();
+        remotes.take_hosts(display, prefs);
+        remotes
+    }
+
+    /// **No host's windows, and all there is of the hosts beside a session**: who this device is,
+    /// and its side links ([`side`]) -- the settings kept in step, and the assistant's mind, which
+    /// is a host's and nowhere else. For a room whose hosts are another viewer's: a Mac's desktop
+    /// in 2D mode, the phone's stand-in display.
+    ///
+    /// A side link takes no windows from anyone, so no such room is without them. Until 2026-12-23
+    /// they went with the windows, and an assistant started there had nobody to think for it.
+    pub fn beside() -> Remotes {
+        let mut remotes = Remotes::default();
+        if let Ok(me) = spatiand_stream::Identity::load_or_create(&spatiand_track::config::config_dir()) {
+            remotes.me = me.fingerprint().to_string();
+            remotes.side = side::SideLinks::start(&me, &crate::system::machine_name());
+        }
+        remotes
+    }
+
+    /// The hosts' windows let go of, for another viewer to have: what is beside a session stays
+    /// ([`Remotes::beside`]), and so does this machine's own clipboard. [`Remotes::take_hosts`]
+    /// has them again.
+    pub fn let_go(&mut self) {
+        *self = Remotes {
+            me: std::mem::take(&mut self.me),
+            side: self.side.take(),
+            local_clipboard: self.local_clipboard.take(),
+            ..Remotes::default()
+        };
+    }
+
+    /// Every host in the preferences, its windows shown here from now on.
     ///
     /// A host that is asleep, unreachable or has not paired with this session costs one line
     /// in the log and nothing else — the session carries on, and keeps trying.
-    pub fn start(display: &mut DisplayHandle, prefs: &crate::prefs::Prefs) -> Remotes {
-        let mut remotes = Remotes {
-            microphone: prefs.remote_microphone,
-            ..Remotes::default()
-        };
-        let dir = spatiand_track::config::config_dir();
-        let identity = spatiand_stream::Identity::load_or_create(&dir).ok();
-        if let Some(me) = &identity {
-            remotes.me = me.fingerprint().to_string();
-        }
+    pub fn take_hosts(&mut self, display: &mut DisplayHandle, prefs: &crate::prefs::Prefs) {
+        self.microphone = prefs.remote_microphone;
         for entry in &prefs.remotes {
-            remotes.add(display, entry);
+            self.add(display, entry);
         }
-        if let Some(me) = identity {
-            let fp = me.fingerprint().to_string();
+        // (With no identity of its own there is nobody to note on the owner's list.)
+        if !self.me.is_empty() {
+            let fp = self.me.clone();
             let name = crate::system::machine_name();
-            remotes.side = side::SideLinks::start(&me, &name);
             // Read again only when the file has changed: reading it says so in the log.
-            let prefs_file = dir.join("prefs.toml");
+            let prefs_file = spatiand_track::config::config_dir().join("prefs.toml");
             let mut read: Option<(Option<std::time::SystemTime>, Vec<(String, String)>)> = None;
-            remotes.roster = Some(spatiand_sync::roster::Roster::watch(move || {
+            self.roster = Some(spatiand_sync::roster::Roster::watch(move || {
                 spatiand_sync::roster::Roster::open_default().note(&fp, &name, "", true);
                 let changed = std::fs::metadata(&prefs_file).and_then(|m| m.modified()).ok();
                 if read.as_ref().is_none_or(|(when, _)| *when != changed) {
@@ -837,7 +864,6 @@ impl Remotes {
                 read.as_ref().map(|(_, hosts)| hosts.clone()).unwrap_or_default()
             }));
         }
-        remotes
     }
 
     /// Whether a host on the list is this machine itself: a Mac is a host and a room under one
@@ -998,7 +1024,8 @@ impl Remotes {
     /// **Every host is told whenever the glasses come on or go off**, not only when it is
     /// connected to: an application there that can draw a room for a head, or an ordinary window
     /// for nobody's, changes over while it runs (`set_glasses` on its control channel). Called
-    /// every frame; says something only when it has changed.
+    /// on every pass of every loop, with a room to draw or without; says something only when it
+    /// has changed. The assistant is told as well ([`side`]).
     pub fn glasses(&mut self, on: bool) {
         if GLASSES_ON.swap(on, std::sync::atomic::Ordering::Relaxed) == on {
             return;
@@ -1108,6 +1135,16 @@ impl Remotes {
                 shell.set_pairing(view.clone());
                 self.shown_pairing = Some(view);
             }
+        }
+    }
+
+    /// **The side links of a room that is not drawn** -- no glasses, or a Mac's desktop --, on the
+    /// pass its loop makes anyway: tended when something has happened for them
+    /// ([`side::SideLinks::stirred`]) and else left alone, a few flags read. So nobody is dialled
+    /// there until an assistant has come, and nothing looks at the settings by the clock.
+    pub fn tend_with_no_room(&mut self, prefs: &crate::prefs::Prefs) {
+        if self.side.as_ref().is_some_and(side::SideLinks::stirred) {
+            self.tend_side(prefs);
         }
     }
 

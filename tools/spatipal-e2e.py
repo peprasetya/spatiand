@@ -122,8 +122,10 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
     pressheld a press held down as the pal clicks: refused at once and why (the seat gives every
               move and press to the window the press began in); let go, the click done
     noroom    no room drawn (SPATIAND_SNAPSHOT_NO_ROOM), as with no glasses on the Mac's desktop in
-              2D mode: a window seen whole by its own picture, and clicked; the view and a recentre
-              refused, and why
+              2D mode, and by the call the phone's and the Mac's loop make: a window seen whole by its
+              own picture, and clicked; the view and a recentre refused, and why. Its host -- all it
+              has of a mind -- linked there though nobody's windows are taken, told that no glasses
+              are on, and told when they are put on and when they come off
     sightremote  a host's window (a spatiand-host of the test's own, on SPP_PORTS): decoded as on the
               Deck, and shown to the pal as made
     meshreal  (only with SPP_MODEL=real SPP_SMALL=<a model hemera has loaded>) a real model asked
@@ -839,6 +841,11 @@ class Hemera:
     def stop(self):
         self.release.set()
         self.server.shutdown()
+        # Its port closed too: a request that comes later is refused, as by a server that has
+        # stopped. Left open it was taken and never answered -- `ask`, on a busy machine: the
+        # host's turn hung on its last request, and the next device was given that turn before
+        # the question that waited for it (2026-12-23).
+        self.server.server_close()
 
 
 def requests_of(path):
@@ -2807,8 +2814,13 @@ def main():
                   lambda m: [call("look_at_window", view=True)], next_round(lambda m: [("text", "There is no view.")]),
                   lambda m: [call("click", window=sight_window(m, "plain"), x=0.5, y=0.5)], next_round(lambda m: [("text", "Clicked.")]),
                   lambda m: [call("recentre")], next_round(lambda m: [("text", "Not without the room.")])]
+        steps += ["glasses:1", "wait:1", "glasses:0", "wait:1"]
         run("noroom", steps, script=script, clients=("sight:plain",), environment={"SPATIAND_SNAPSHOT_NO_ROOM": "1"}, settings={"continue_hours": 4})
         r = results["noroom"]
+        here = [l.split("pal: ", 1)[1] for l in pal_lines("noroom", "pal: ") if " is here" in l]
+        check(f"noroom: the host was linked, once, and told that no glasses are on ({here})", len(here) == 1 and "with glasses" not in here[0])
+        glasses = [l.split("pal: ", 1)[1] for l in pal_lines("noroom", "pal: the glasses ")]
+        check(f"noroom: and told when they were put on, and when they came off ({glasses})", len(glasses) == 2 and "are on" in glasses[0] and "came off" in glasses[1])
         given = pictures_given("noroom") + [("", None)] * 2
         ok, measured = sight_check("plain", given[0][0], given[0][1], "noroom")
         check(f"noroom: a window is seen whole, as made ({measured}; told {given[0][0][:90]!r})", ok and "all of it" in given[0][0])

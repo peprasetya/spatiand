@@ -83,7 +83,9 @@ pub enum Up {
     /// Where does this request belong (`crate::topics`): asked before it is asked. `current`
     /// is the chat it would go on in. Answered with a [`Down::Routed`], always.
     Route { tag: u64, text: String, current: String, pal: String, ai: AiSettings },
-    /// The buddy is at this device now: something was said or done here.
+    /// The buddy is at this device now: something was said or done here, with `glasses` on it or
+    /// not, or they were put on here. One says less: where they were on by the last this device
+    /// said and are not by this, they came off, and that is all that is said.
     Here { glasses: bool },
     /// SpatiPal on this device has closed: nothing more is for it.
     Bye,

@@ -85,8 +85,9 @@
 //! (`spatiand_xr_v1.display_mode`), for looking at what a Spatiand application does in 2D.
 //!
 //! `SPATIAND_SNAPSHOT_NO_ROOM=1` answers the assistant as the phone's and the Mac's loop does
-//! with no glasses -- the Mac's desktop in 2D mode --, where no room is drawn
-//! (`assist::Shown::NOTHING`): no view, every window whole, what only the room does refused.
+//! with no glasses -- the Mac's desktop in 2D mode --, where no room is drawn, and by the same call
+//! (`assist::serve_with_no_room`): no view, every window whole, what only the room does refused;
+//! its hosts tended in it (with `SPATIAND_SIDE`), of which nobody's windows are taken.
 //!
 //! `SPATIAND_SNAPSHOT_BATTERY=<percent>[,charging]` draws the status pill with that battery
 //! instead of the machine's own, which a desktop does not have; `none` draws it with none.
@@ -631,12 +632,20 @@ pub fn run(
     // for a window, and photographs it.
     let mut windows = Vec::new();
     let mut _remotes = crate::remote::Remotes::default();
+    // No room drawn, as with no glasses on the Mac's desktop: see the top of this file. And
+    // whether glasses are on, which the hosts are told: the step `glasses` changes it.
+    let no_room = std::env::var_os("SPATIAND_SNAPSHOT_NO_ROOM").is_some();
+    let mut glasses_on = !no_room;
     // `SPATIAND_SIDE`: the hosts in the preferences linked beside any session, as a real room
     // links them (`remote::side`), and tended while the steps run -- for the assistant's mind on
     // a host. No session is made with a host that is only connected to when asked.
     let side_prefs = std::env::var("SPATIAND_SIDE").is_ok().then(crate::prefs::Prefs::load);
     if let Some(prefs) = &side_prefs {
         _remotes = crate::remote::Remotes::start(&mut runtime.display_handle, prefs);
+        if no_room {
+            // As a Mac's room does as its glasses go: the windows are another viewer's then.
+            _remotes.let_go();
+        }
     }
     if std::env::var("SPATIAND_REMOTE").is_ok() {
         let prefs = crate::prefs::Prefs::load();
@@ -1002,6 +1011,10 @@ pub fn run(
                             if let Scripted::Window(title) = &step {
                                 std::env::set_var("SPATIAND_WINDOW", title);
                             }
+                            if let Scripted::Glasses(on) = &step {
+                                glasses_on = *on;
+                                log::info!("glasses: {} from here on", if glasses_on { "on" } else { "off" });
+                            }
                             if matches!(step, Scripted::Figure { .. } | Scripted::FigureBack) {
                                 let head = DQuat::from_axis_angle(DVec3::Z, yaw_deg.to_radians()) * DQuat::from_axis_angle(DVec3::Y, pitch_deg.to_radians());
                                 let stereo = StereoConfig { per_eye: (width, height), ..Default::default() };
@@ -1091,8 +1104,11 @@ pub fn run(
                                 // rooms' shells do it (`backend_winit`), so a rig can see it done:
                                 // a close asked for is then answered when the window goes. The
                                 // rest needs a shell this room has not.
-                                if let Some(prefs) = &side_prefs {
-                                    _remotes.tend_side(prefs);
+                                if !no_room {
+                                    _remotes.glasses(glasses_on);
+                                    if let Some(prefs) = &side_prefs {
+                                        _remotes.tend_side(prefs);
+                                    }
                                 }
                                 // The assistant asked for a look at itself: no frame is drawn
                                 // between a script's steps, so its figure is drawn for it here,
@@ -1107,14 +1123,24 @@ pub fn run(
                                 }
                                 // As a session's loop answers it: with a menu of the room's holding
                                 // the pointer or not (`roommenu:1`), and -- `SPATIAND_SNAPSHOT_NO_ROOM`
-                                // -- as the phone's and the Mac's loop does with no glasses, with no
-                                // room drawn.
-                                let showing = if std::env::var_os("SPATIAND_SNAPSHOT_NO_ROOM").is_some() {
-                                    crate::assist::Shown::NOTHING
+                                // -- as the phone's and the Mac's loop does with no glasses, by the
+                                // one call that loop makes: its hosts are tended there or nowhere.
+                                let asked = if no_room {
+                                    let none = crate::prefs::Prefs::default();
+                                    let room = crate::assist::NoRoom {
+                                        shell: None,
+                                        scene: &scene,
+                                        remotes: &mut _remotes,
+                                        prefs: side_prefs.as_ref().unwrap_or(&none),
+                                        glasses: glasses_on,
+                                        time_ms: 0,
+                                    };
+                                    crate::assist::serve_with_no_room(&mut runtime.state, &mut renderer, room, |state, renderer| crate::scene::collect_windows(renderer, state))
                                 } else {
-                                    crate::assist::Shown { sight: Some(sight), menu: shell.menu_is_open() && !shell.wants_text() }
+                                    let showing = crate::assist::Shown { sight: Some(sight), menu: shell.menu_is_open() && !shell.wants_text() };
+                                    crate::assist::serve(&mut runtime.state, None, &windows, &mut renderer, 0, showing, &scene)
                                 };
-                                for event in crate::assist::serve(&mut runtime.state, None, &windows, &mut renderer, 0, showing, &scene) {
+                                for event in asked {
                                     let window_of = |state: &Spatiand, id: usize| state.space.elements().find(|w| state.layout.id_of(w) == Some(id)).cloned();
                                     match event {
                                         spatiand_shell::ShellEvent::CloseWindow(id) => {
@@ -1983,7 +2009,7 @@ fn swipe_on_the_window(state: &mut Spatiand, windows: &[crate::scene::WindowQuad
 /// click:u,v  rclick:u,v  back:u,v  forward:u,v  move:u,v  down:u,v  up:u,v  press  release  drag:u,v,u,v
 /// scroll:dx,dy  thumbs:dy,seconds,hover[,stop]  fingers:dx,dy,seconds  axisstop  pinch:1.5  key:28  key:ctrl+shift+20  keydown:42  keyup:42  type:hello world  wait:2  pace:0.1  dump:/tmp/a.png  window:<title>
 /// roomup  notice  dictate:/tmp/said.wav  pad:3,1  clipboard  key:rctrl+46
-/// figure:-0.2,-0.4  figure:0.1,0.7,0.8,0.1  figureback  roommenu:1  roommenu:0  wheel:0,120
+/// figure:-0.2,-0.4  figure:0.1,0.7,0.8,0.1  figureback  roommenu:1  roommenu:0  wheel:0,120  glasses:0
 /// control:quick  control:a  command:launcher  command:keyboard  head:90,0  view:/tmp/v.png
 /// roomaim:0.5,0.6  roomkey:t  roombubble:0  roomclick  hudrow:Take a screenshot
 /// ```
@@ -2036,6 +2062,10 @@ fn swipe_on_the_window(state: &mut Spatiand, windows: &[crate::scene::WindowQuad
 /// do (`input_map::wheel_in_menu`), and through the same pointer it goes to the window the pointer
 /// is on, and to none while the menu is open. Each logs what has the pointer (`roommenu: ...`,
 /// `wheel: ...`).
+///
+/// `glasses:0` and `glasses:1` are the glasses taken off this device and put on, as every loop
+/// notices it and tells its hosts (`Remotes::glasses`). They are on to begin with, and off with no
+/// room drawn (`SPATIAND_SNAPSHOT_NO_ROOM`). What is drawn is the same either way.
 ///
 /// `clipboard` reads the room's clipboard as a pasting window would and logs it
 /// (`clipboard: held ...`, then `clipboard: text ...`), as the control socket's `clipboard`
@@ -2135,6 +2165,8 @@ enum Scripted {
     /// `wheel:dx,dy`: a scroll as a session's loop takes it: an open menu turned, and through
     /// the room's pointer to a window. See [`Session::wheel`].
     Wheel(f64, f64),
+    /// `glasses:1` / `glasses:0`: the glasses put on this device or taken off.
+    Glasses(bool),
     /// `control:<button>`: a controller's button, as every loop maps it. See [`Session::control`].
     Control(spatiand_input::Control),
     /// `command:<action>`: a layout's Spatiand action. See [`Session::command`].
@@ -2237,6 +2269,7 @@ fn scripted_steps() -> Vec<Scripted> {
                 ("figureback", []) => Scripted::FigureBack,
                 ("roommenu", [open]) => Scripted::RoomMenu(*open != 0.0),
                 ("wheel", [dx, dy]) => Scripted::Wheel(*dx, *dy),
+                ("glasses", [on]) => Scripted::Glasses(*on != 0.0),
                 ("control", _) => {
                     // By the name the code gives it (`Quick`, `A`, `Up`), in any case.
                     let wanted = rest.trim();
@@ -3885,7 +3918,8 @@ fn act_scripted(state: &mut Spatiand, windows: &[crate::scene::WindowQuad], step
         | Scripted::RoomAim(_)
         | Scripted::RoomClick
         | Scripted::RoomRClick
-        | Scripted::HudRow(_) => {}
+        | Scripted::HudRow(_)
+        | Scripted::Glasses(_) => {}
         // Done frame by frame by the steps' loop, after the pointer is put there.
         Scripted::Thumbs(..) | Scripted::Fingers(..) => pointer_event(state, windows, *at, None),
         Scripted::AxisStop => {

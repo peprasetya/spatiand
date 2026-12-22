@@ -1254,9 +1254,14 @@ impl Pal {
         match said {
             host::Said::Linked { fingerprint, name, glasses } => {
                 log::info!("the host {name} is linked");
-                self.hosts.glasses = glasses;
-                self.hosts.link(fingerprint.clone(), name);
+                self.hosts.link(fingerprint.clone(), name, glasses);
                 self.to_host(&fingerprint, &Up::Hello { name: host::device_name(), glasses });
+            }
+            // What a host says unasked goes where the buddy is (`service::State::active`).
+            host::Said::Glasses(on) => {
+                for host in self.hosts.glasses_are(on) {
+                    self.to_host(&host, &Up::Here { glasses: on });
+                }
             }
             host::Said::Unlinked(fingerprint) => {
                 let name = self.hosts.linked.iter().find(|h| h.fingerprint == fingerprint).map(|h| h.name.clone()).unwrap_or_default();

@@ -1115,6 +1115,14 @@ window. Now (`assist::Shown`):
   A switched-on assistant is started there on that state's events -- come to, its setting changed
   (watched: inotify on the phone, FSEvents on the Mac), the assistant gone, and once more as a
   start's 20 seconds end, for one that did not come or went in them --, never on a timer.
+  **Its hosts are linked there too** (since 2026-12-23): the side links are tended on the same pass
+  when something has happened for them -- a word on a link, a word of the assistant's for its host,
+  either of them come or gone, the glasses put on or taken off --, and a room whose hosts' windows
+  are another viewer's (the Mac's desktop, the phone's stand-in display) keeps its side links, which
+  take no windows from anyone (`Remotes::let_go`). Until then an assistant started with no glasses
+  had no host, so no mind: it said so, and did not listen. Found on the Beam Pro; the rig had not
+  shown it, as its room tended the links by itself. All of it is one call now,
+  `assist::serve_with_no_room`, made by the phone's and the Mac's loop and by the rig's room.
   On the Mac's desktop the session's pointer and keyboard are given back to the window the Mac's
   own are in before its next press, scroll or key (`mac::desk`).
 - **While a press is held down** -- the Mac's mouse button, a trigger --, in every loop, a click,
@@ -1717,7 +1725,7 @@ picks up; several hosts stay in step; each scheduled task is claimed by one host
 | `spatipal-core::service` | **The session a host keeps**: the brain run where no room is, the chat kept there, devices attached. `link::Up` is what a device says (what was asked with the chat whole, the room's answers, stop), `link::Down` what the host says (the answer as it is written, what to say aloud, what to ask the room, a chat as it now is, a reminder). |
 | `spatiand_stream::side` | **The side link**: a connection between the owner's machines beside any session, on the port after the session's (47601) with a protocol name of its own. It takes no windows over, so every device keeps one to every host -- the hosts nobody has asked for too -- and the hosts keep them to each other. It carries the shared settings (`Side::Sync`) and SpatiPal's messages (`Side::Pal`, JSON, not read on the way). A host built before it listens on no such port. |
 | `spatipal-host` | What a host runs: the session on the side links, the settings handled on each, the other hosts dialled (the lower fingerprint dials), and which host holds the session. It watches the shared folder and says a change on every link when one happens; nothing is looked at in between. Started by `spatiand-host`, and by the Mac's host (`spatiand-mac-core`, in `sp_host_start`): the same code on both. A Mac is a host and a room in one program, under one certificate, so its room links to its own host by `spatiand_stream::side::listening_here`, which no list of hosts names. |
-| `crates/spatiand/src/remote/side.rs` | The room's end: a side link to every host on its list, the settings in step on it, and the assistant's words carried both ways -- it asks `{"do":"host","to":…,"say":…}` and is told `{"host":{"from":…,"said":…}}`, and `{"host":{"linked":…}}` / `{"unlinked":…}`. |
+| `crates/spatiand/src/remote/side.rs` | The room's end: a side link to every host on its list, the settings in step on it, and the assistant's words carried both ways -- it asks `{"do":"host","to":…,"say":…}` and is told `{"host":{"from":…,"said":…}}`, and `{"host":{"linked":…}}` / `{"unlinked":…}`, and `{"glasses":…}` when they are put on or taken off. Tended once a frame, and with no room drawn when something has happened for it. |
 | `crates/spatipal/src/host.rs` | The window's end: which hosts are linked and which holds the session; a turn is asked of that one. **With none the window has no mind**: asked, it says that none of the hosts is on, asks no model, keeps nothing, and does not listen (the owner, 2026-12-19: "No host available, spatipal disabled. I will not make local ai, especially on beam-pro"). |
 
 **One session.** A turn is asked with the chat whole, so the host needs nothing of the device's
@@ -1731,8 +1739,12 @@ it is answered "no device is in the room" and the model goes on without.
 **Several hosts.** They learn of each other from the owner's list (the roster), link, and keep the
 shared folder in step directly -- before this, two hosts were in step only through a device linked
 to both. **Of the hosts linked, the lowest fingerprint holds the session**: devices ask that one and
-only it says reminders, to the device the buddy was last at; with no device attached they wait for
-one, as they waited on a device for the room. **The owner may choose the host** ("Assume user can have
+only it says reminders, to the device the buddy is at; with no device attached they wait for
+one, as they waited on a device for the room. **Where the buddy is** (`service::State::active`, since
+2026-12-23): the device last asked from, or that last said they are there -- something said or done
+there, or the glasses put on (`Up::Here`) --, with glasses or not. A device that only comes takes that
+from none that has glasses on, and one whose glasses come off gives it up to one that still has them.
+Every loop says whether they are on, the Deck's with them unplugged too. **The owner may choose the host** ("Assume user can have
 more multiple host, so select in ai setting"): the AI settings' card has "Its host" under SpatiPal,
 stepped through Any that is on and each host of the list (`AiSettings::pal_host`, in `ai.json`, so
 every machine has it). The one chosen holds the session while it is on; while it is off the rest

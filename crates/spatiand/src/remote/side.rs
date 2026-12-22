@@ -9,13 +9,18 @@
 //!   with as well;
 //! - **the assistant talks to the host that keeps its mind** (`spatipal_host`). The room does
 //!   not read what they say: the assistant asks `{"do":"host","to":…,"say":…}` and is told
-//!   `{"host":{"from":…,"said":…}}`, and of links coming and going
-//!   (`{"host":{"linked":…}}`, `{"host":{"unlinked":…}}`).
+//!   `{"host":{"from":…,"said":…}}`, of links coming and going
+//!   (`{"host":{"linked":…}}`, `{"host":{"unlinked":…}}`), and of the glasses put on or taken off
+//!   while there are links (`{"host":{"glasses":…}}`).
 //!
 //! What the assistant has changed in its folder goes ahead of what it asks a host: the chat it
 //! asks about is there when the question is.
+//!
+//! A session that draws the room tends them once a frame ([`SideLinks::tend`]); one that draws
+//! none has no frame, and tends them when something has happened for it ([`SideLinks::stirred`]).
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -36,9 +41,19 @@ static TO_SAY: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
 /// The hosts linked now: fingerprint and name.
 static LINKED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
+/// Something came on a link, or the assistant has something for a host, since the links were last
+/// tended for it ([`SideLinks::stirred`]). Raised after what it tells of is there to be found, and
+/// taken down before that is looked for: nothing is missed between the two.
+static STIRRED: AtomicBool = AtomicBool::new(false);
+
+fn stir() {
+    STIRRED.store(true, Ordering::Release);
+}
+
 /// The assistant has this for the host `to`.
 pub fn say(to: &str, what: Value) {
     TO_SAY.lock().unwrap().push((to.to_string(), what));
+    stir();
 }
 
 /// The hosts linked now, for the assistant.
@@ -74,7 +89,10 @@ pub struct SideLinks {
     /// looked for.
     sent: HashMap<u64, HashMap<String, u64>>,
     since_ms: u64,
+    /// Whether the assistant was in the room when the links were last tended, and whether it was
+    /// told then that glasses are on.
     assistant: bool,
+    glasses: bool,
 }
 
 fn now_ms() -> u64 {
@@ -83,7 +101,7 @@ fn now_ms() -> u64 {
 
 impl SideLinks {
     pub fn start(identity: &Identity, name: &str) -> Option<SideLinks> {
-        match Sides::start(identity, name, None, || {}) {
+        match Sides::start(identity, name, None, stir) {
             Ok((sides, events)) => Some(SideLinks {
                 sides,
                 events,
@@ -94,6 +112,7 @@ impl SideLinks {
                 sent: HashMap::new(),
                 since_ms: now_ms(),
                 assistant: false,
+                glasses: glasses(),
             }),
             Err(why) => {
                 log::warn!("side: no links to the owner's hosts beside a session: {why}");
@@ -131,7 +150,17 @@ impl SideLinks {
         *LINKED.lock().unwrap() = self.links.values().map(|(fp, name)| (fp.to_string(), name.clone())).collect();
     }
 
-    /// Once a frame: what the links said, what the assistant has for them, the settings.
+    /// Whether there is anything for [`SideLinks::tend`] to do beside its look at the settings: for
+    /// a session with no frame to tend the links from, which asks on the pass it makes anyway. A
+    /// link has said something, or come or gone; the assistant has something for its host; it has
+    /// itself come or gone; the glasses have, with it there. Nothing else is looked at.
+    pub fn stirred(&self) -> bool {
+        let assistant = crate::assist::present();
+        STIRRED.swap(false, Ordering::AcqRel) | (assistant != self.assistant) | (assistant && glasses() != self.glasses)
+    }
+
+    /// Once a frame, or when [stirred](SideLinks::stirred): what the links said, what the assistant
+    /// has for them, the settings.
     pub fn tend(&mut self) {
         while let Ok(event) = self.events.try_recv() {
             match event {
@@ -166,13 +195,19 @@ impl SideLinks {
             }
         }
         // The assistant gone: the host is not left thinking it is here. And come: it is told
-        // the hosts there are, which were linked before it was in the room.
+        // the hosts there are, which were linked before it was in the room. There all along, it is
+        // told of the glasses when they are put on or taken off, and tells its hosts: where one
+        // says what nobody asked for just then depends on it.
         let assistant = crate::assist::present();
+        let glasses = glasses();
         if assistant && !self.assistant {
             for (who, name) in self.links.values() {
-                crate::assist::tell(json!({"host": {"linked": who.to_string(), "name": name, "glasses": glasses()}}));
+                crate::assist::tell(json!({"host": {"linked": who.to_string(), "name": name, "glasses": glasses}}));
             }
+        } else if assistant && glasses != self.glasses {
+            crate::assist::tell(json!({"host": {"glasses": glasses}}));
         }
+        self.glasses = glasses;
         if self.assistant && !assistant {
             for link in self.links.keys() {
                 self.sides.say(*link, Side::Pal("\"Bye\"".into()));
