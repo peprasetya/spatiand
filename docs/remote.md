@@ -778,6 +778,13 @@ decoder. And where this host moves an application's capture stream to its source
 the device its default input for as long as a session is attached. See docs/mac.md, "A Mac host
 beside a Linux host".
 
+**Meanwhile the room's assistant has none of it (2026-12-23).** From the moment the host asks
+until it withdraws or the link goes, the room's assistant is given none of the microphone and is
+told the host is using it, by the host's name, as when an application on the device records: what
+is said to Claude on the Mac, or in a viewer's voice chat, is not heard by SpatiPal, nor its name
+said there taken for it. The owner: "So they are not conflicting". See docs/ai-integrations.md,
+"Not listening while somebody else uses the microphone".
+
 ## One sink per application, not per window
 
 Two YouTube videos in two Chrome windows are one sink and so one place in the room: Chrome

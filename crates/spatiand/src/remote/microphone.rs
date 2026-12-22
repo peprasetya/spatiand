@@ -15,6 +15,14 @@
 //! Capture is `pw-record` on the default source, which is whatever the buddy has chosen in
 //! the desktop's own sound settings — the Deck's built-in microphone, the glasses, or a
 //! headset. There is nothing to configure here that is not already configured there.
+//!
+//! **Meanwhile the room's assistant has none of it**, and is told that the host is using it, as
+//! when another application records (`assist::MicTaken`): from the moment the host asks until it
+//! withdraws or the link goes, whatever the capture makes of it. The owner, 2026-12-23: "If
+//! spatipal listen, surely only when the claude desktop not open mic, the sound goes to hemera"
+//! -- what is said to an application on the host is for it, and the pal's name said there is not
+//! for the pal. The host does not say which of its applications listens, so it is told by the
+//! host's name.
 
 use std::io::Read;
 use std::process::{Command, Stdio};
@@ -32,17 +40,24 @@ const CHUNK_BYTES: usize = (RATE as usize / 100) * CHANNELS as usize * 2;
 #[derive(Default)]
 pub struct Microphone {
     sending: Option<Arc<AtomicBool>>,
+    /// The assistant's none of it meanwhile.
+    taken: Option<crate::assist::MicTaken>,
 }
 
 impl Microphone {
-    /// Start or stop sending, as the host asks. Doing either twice is harmless.
-    pub fn want(&mut self, connection: &quinn::Connection, host: &str, wanted: bool) {
+    /// Start or stop sending, as the host asks. Doing either twice is harmless. `view`: the
+    /// host as it has said it is, whose name the assistant is told meanwhile.
+    pub fn want(&mut self, connection: &quinn::Connection, host: &str, view: &std::sync::Mutex<super::HostView>, wanted: bool) {
         // On the Mac, opening the microphone before its owner has allowed it puts a question on a
         // screen they cannot see or click, with the mouse the room's.
         #[cfg(target_os = "macos")]
         let wanted = wanted && crate::mac::MICROPHONE_ALLOWED.load(Ordering::Relaxed);
         match (wanted, self.sending.is_some()) {
-            (true, false) => self.start(connection, host),
+            (true, false) => {
+                let name = view.lock().ok().and_then(|v| v.name.clone()).unwrap_or_else(|| host.to_string());
+                self.taken = Some(crate::assist::MicTaken::new(&name));
+                self.start(connection, host);
+            }
             (false, true) => self.stop(),
             _ => {}
         }
@@ -54,6 +69,7 @@ impl Microphone {
             stop.store(true, Ordering::Relaxed);
             log::info!("remote: the microphone is no longer being sent");
         }
+        self.taken = None;
     }
 
     fn start(&mut self, connection: &quinn::Connection, host: &str) {

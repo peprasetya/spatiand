@@ -8,7 +8,8 @@
 //! while muted (a meeting's own mute button) is, to the system, still recording.
 //!
 //! Left out: this process -- the room records for dictation, the assistant and a remote host
-//! itself -- and the system's own listeners for a spoken wake word.
+//! itself, and counts dictation's, a host's and a page's itself (`assist::MicTaken`) -- and the
+//! system's own listeners for a spoken wake word.
 
 use std::ffi::c_void;
 use std::sync::Mutex;

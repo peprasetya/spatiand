@@ -50,8 +50,10 @@ const TYPED_LOOKS: u8 = 3;
 
 struct Running {
     voice: spatiand_voice::Dictation,
-    /// `None` once the key has been pressed again: the last phrase is still being written.
-    microphone: Option<Microphone>,
+    /// `None` once the key has been pressed again: the last phrase is still being written. While
+    /// it records, the room's assistant has none of it, and is told so (`assist::MicTaken`): what
+    /// is dictated is for the window it is typed into.
+    microphone: Option<(Microphone, crate::assist::MicTaken)>,
     /// Whether a phrase is being heard right now, for the card.
     hearing: bool,
     writing: usize,
@@ -114,7 +116,7 @@ impl Dictation {
         let feeder = voice.feeder();
         match Microphone::open(spatiand_voice::RATE, Box::new(move |samples: &[i16]| feeder.feed(samples))) {
             Ok(microphone) => {
-                self.running = Some(Running { voice, microphone: Some(microphone), hearing: false, writing: 0 });
+                self.running = Some(Running { voice, microphone: Some((microphone, crate::assist::MicTaken::new("dictation"))), hearing: false, writing: 0 });
                 self.typed = false;
                 self.window = window;
                 self.trouble = None;

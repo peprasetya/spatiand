@@ -14,7 +14,8 @@ import java.util.List;
  * Android tells of every recording that begins, ends or changes (AudioRecordingCallback): no
  * looking again and again. Of two applications recording at once it gives the microphone to
  * one and silence to the other, and says which (isClientSilenced): one that is silenced is
- * not using it. The room's own recordings are known by their audio sessions (Native.micOurs).
+ * not using it. The room's own recordings are known by their audio sessions (Native.micOurs);
+ * of those, the room counts dictation's, a host's and a page's itself (assist.rs, MicTaken).
  * Whose the other recording is Android does not tell an ordinary application, so no name is
  * given.
  *

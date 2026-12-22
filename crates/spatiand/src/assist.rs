@@ -394,25 +394,136 @@ pub fn heard_level() -> f32 {
 /// The assistant went: its microphone closes.
 static STOP_EARS: AtomicBool = AtomicBool::new(false);
 
-/// Another application is recording from the microphone, unmuted, and which. The owner,
-/// 2026-12-19: "It only hear, even call pal name, when no app actively (not muted) using
-/// mic": what is said in a call is for the people in it. While it is so the assistant is given
-/// none of the microphone, and is told (`happened`, `{"microphone": {"in_use": .., "by": ..}}`)
-/// so that it can say why it does not listen.
-static MIC_BY: Mutex<Option<String>> = Mutex::new(None);
+/// **Who has the microphone, and so the assistant none of it**: one answer, joined here from all
+/// that take it ([`MicJoin`]), each by its own events -- nothing is looked at again and again.
+///
+/// - **Another application** recording from it, unmuted, as the system's own watcher says
+///   ([`mic_use`]). The owner, 2026-12-19: "It only hear, even call pal name, when no app
+///   actively (not muted) using mic": what is said in a call is for the people in it.
+/// - **A host the room sends it to** for an application there, from the moment the host asks
+///   for it until it withdraws or the link goes (`remote::microphone`); and SpatiMesh's pages on
+///   the phone and the Mac, which record through the room (`own::mic`).
+/// - **The room's own dictation**, while it records (`dictate`).
+///
+/// The owner, 2026-12-23, of Claude's dictation on the Mac through the glasses: "If spatipal
+/// listen, surely only when the claude desktop not open mic, the sound goes to hemera", and "So
+/// they are not conflicting": the microphone goes to a host for its application or to the
+/// assistant, never to both. Until then the room's own recordings were left out by every
+/// system's watcher -- they are the room's, not another application's -- and the assistant went
+/// on hearing, and taking, what was said to the application on the host and what was dictated.
+///
+/// While anybody has it the assistant is given none of it, and is told (`happened`,
+/// `{"microphone": {"in_use": .., "by": ..}}`) by the name of the first of them still using it,
+/// each time that changes and only then, so that it can say why it does not listen. The same on
+/// every platform: the watchers are each system's own (`spatiand_audio::mic_use`, `MicUse.java`),
+/// the rest is here. The assistant's own ears and a recording of the room take nothing from it,
+/// and are not counted.
+static MIC: Mutex<MicJoin> = Mutex::new(MicJoin::new());
+/// Someone has it: read by the assistant's sink, on the capture's thread, for every piece.
 static MIC_BUSY: AtomicBool = AtomicBool::new(false);
-/// It changed, and the assistant is yet to be told (on the room's own thread).
+/// Who has it changed, and the assistant is yet to be told (on the room's own thread).
 static MIC_CHANGED: AtomicBool = AtomicBool::new(false);
 
+/// The system's watcher's own in [`MicJoin`]: the room's own each have a number of their own.
+const MIC_OTHER: u64 = 0;
+
+/// **The joining of all that take the microphone** ([`MIC`]): each says when it begins and when
+/// it ends, and the answer is who of them uses it -- the first of them still using it -- or nobody.
+struct MicJoin {
+    /// Who uses it, in the order they began: each one's number and the name it is told by.
+    using: Vec<(u64, String)>,
+    /// The number of the next of the room's own ([`MicTaken`]).
+    next: u64,
+    /// What the assistant was last told: who had it then, or nobody. One that has only begun to
+    /// listen has been told nothing, and takes it to be free.
+    told: Option<String>,
+}
+
+impl MicJoin {
+    const fn new() -> MicJoin {
+        MicJoin { using: Vec::new(), next: MIC_OTHER + 1, told: None }
+    }
+
+    /// Who uses it: the first of them still using it.
+    fn by(&self) -> Option<&str> {
+        self.using.first().map(|(_, by)| by.as_str())
+    }
+
+    /// `source` uses it now, by the name `by`, or no longer: whether who uses it changed.
+    fn set(&mut self, source: u64, by: Option<String>) -> bool {
+        let before = self.by().map(str::to_string);
+        match (self.using.iter().position(|(s, _)| *s == source), by) {
+            (Some(at), Some(by)) => self.using[at].1 = by,
+            (Some(at), None) => {
+                self.using.remove(at);
+            }
+            (None, Some(by)) => self.using.push((source, by)),
+            (None, None) => {}
+        }
+        self.by() != before.as_deref()
+    }
+
+    /// What the assistant is to be told now, if anything: who uses it, when that is not what it
+    /// was last told.
+    fn to_tell(&mut self) -> Option<Option<String>> {
+        let now = self.by().map(str::to_string);
+        (now != self.told).then(|| {
+            self.told = now.clone();
+            now
+        })
+    }
+}
+
+/// Another application is recording from the microphone, unmuted, and which -- None when none
+/// is: from the system's watcher, at the start and at each change ([`watch_mic_use`]; Android's
+/// `MicUse.java`).
 pub fn mic_use(by: Option<String>) {
-    // Said again as it was (Android tells of each recording's every change): nothing new.
-    if *MIC_BY.lock().unwrap() == by {
+    mic_used(MIC_OTHER, by);
+}
+
+/// **The microphone, taken from the assistant for as long as this is held** by something of the
+/// room's own that records it for somebody else -- a host it is sent to for an application there,
+/// dictation, a page of SpatiMesh's -- and told to it by `by`, as another application's use is
+/// ([`MIC`]).
+pub struct MicTaken(u64);
+
+impl MicTaken {
+    pub fn new(by: &str) -> MicTaken {
+        let source = {
+            let mut join = MIC.lock().unwrap();
+            join.next += 1;
+            join.next - 1
+        };
+        mic_used(source, Some(by.to_string()));
+        MicTaken(source)
+    }
+}
+
+impl Drop for MicTaken {
+    fn drop(&mut self) {
+        mic_used(self.0, None);
+    }
+}
+
+fn mic_used(source: u64, by: Option<String>) {
+    let mut join = MIC.lock().unwrap();
+    let new = by.clone().filter(|_| !join.using.iter().any(|(s, _)| *s == source));
+    // Said again as it was (Android tells of each recording's every change), or one more beside
+    // the one the assistant is told of: nothing new for it.
+    if !join.set(source, by) {
+        if let Some(new) = new {
+            log::info!("assist: {new} is using the microphone too");
+        }
         return;
     }
-    log::info!("assist: {}", if by.is_some() { "another application is using the microphone: the assistant is not given it" } else { "the microphone is the assistant's again" });
-    MIC_BUSY.store(by.is_some(), Ordering::Relaxed);
-    *MIC_BY.lock().unwrap() = by;
+    let now = join.by().map(str::to_string);
+    MIC_BUSY.store(now.is_some(), Ordering::Relaxed);
     MIC_CHANGED.store(true, Ordering::Relaxed);
+    drop(join);
+    match now {
+        Some(by) => log::info!("assist: {by} is using the microphone: the assistant is not given it"),
+        None => log::info!("assist: the microphone is the assistant's again"),
+    }
 }
 
 /// Begin to be told of other applications' use of the microphone, once: by the system's own
@@ -464,7 +575,8 @@ fn tend_ears() {
             if flag.load(Ordering::Relaxed) {
                 return;
             }
-            // In another application's use: none of it is the assistant's.
+            // Somebody else's now -- another application's, a host's, dictation's ([`MIC`]):
+            // none of it is the assistant's.
             if MIC_BUSY.load(Ordering::Relaxed) {
                 HEARD_LEVEL.store(0, Ordering::Relaxed);
                 return;
@@ -485,10 +597,9 @@ fn tend_ears() {
             Ok(microphone) => {
                 log::info!("assist: the assistant is listening");
                 watch_mic_use();
-                // One that begins to listen while it is in use is told so.
-                if MIC_BUSY.load(Ordering::Relaxed) {
-                    MIC_CHANGED.store(true, Ordering::Relaxed);
-                }
+                // One that begins to listen while it is in use is told so: it knows nothing yet.
+                MIC.lock().unwrap().told = None;
+                MIC_CHANGED.store(true, Ordering::Relaxed);
                 EARS.with(|e| *e.borrow_mut() = Some(Ears { _microphone: microphone, gone }));
             }
             Err(why) => {
@@ -498,8 +609,11 @@ fn tend_ears() {
         }
     }
     if MIC_CHANGED.swap(false, Ordering::Relaxed) {
-        let by = MIC_BY.lock().unwrap().clone();
-        tell(json!({"microphone": {"in_use": by.is_some(), "by": by}}));
+        // (Changed and changed back since the last turn: nothing to tell.)
+        let told = MIC.lock().unwrap().to_tell();
+        if let Some(by) = told {
+            tell(json!({"microphone": {"in_use": by.is_some(), "by": by}}));
+        }
     }
     EARS.with(|e| {
         let mut e = e.borrow_mut();
@@ -594,8 +708,8 @@ fn refused(asked: &Value, shown: &Shown) -> Option<&'static str> {
 }
 
 /// **Whether anything of the assistant's is to be done**: a question not yet answered, a request
-/// not yet acted on (its microphone to open or close, another application's use of it to tell),
-/// or an answer owed by a deadline of its own -- a close, a link, typing waiting for its field,
+/// not yet acted on (its microphone to open or close, who has the microphone to tell it), or an
+/// answer owed by a deadline of its own -- a close, a link, typing waiting for its field,
 /// the view, its figure, a page's answer or its way's end. A loop that draws no room serves its
 /// assistant only while this is so, on the turns it makes anyway, and otherwise does nothing for
 /// it: no window collected, nothing drawn or read ([`serve_with_no_room`]).
@@ -2686,7 +2800,7 @@ mod tests {
         assert!(!waiting() && questions(), "a long question being read");
         IN_LINE.lock().unwrap().clear();
         assert!(!questions());
-        // Another application's use of the microphone, for the assistant to be told: no question.
+        // Who has the microphone changed, for the assistant to be told: no question.
         MIC_CHANGED.store(true, Ordering::Relaxed);
         assert!(waiting() && !questions());
         MIC_CHANGED.store(false, Ordering::Relaxed);
@@ -2767,5 +2881,64 @@ mod tests {
         assert_eq!(keys_of("f5"), Some((63, false, false, false, false)));
         assert_eq!(keys_of("?"), Some((53, true, false, false, false)));
         assert_eq!(keys_of("ctrl+nothing"), None);
+    }
+
+    // --- who has the microphone (`MicJoin`): what the assistant is told, and when ---
+
+    // (Pure: the room's own `MIC` is global, and another test asks it whether anything waits.)
+    use super::{MicJoin, MIC_OTHER};
+
+    /// What the assistant is told after each step, `None` for nothing.
+    fn told_after(join: &mut MicJoin, steps: &[(u64, Option<&str>)]) -> Vec<Option<Option<String>>> {
+        steps.iter().map(|(source, by)| {
+            join.set(*source, by.map(str::to_string));
+            join.to_tell()
+        }).collect()
+    }
+
+    const HOST: u64 = 1;
+    const DICTATION: u64 = 2;
+
+    #[test]
+    fn each_that_takes_the_microphone_is_told_alone_when_it_begins_and_when_it_ends() {
+        for (source, by) in [(MIC_OTHER, "Made-up Meeting"), (HOST, "littleOtter"), (DICTATION, "dictation")] {
+            let mut join = MicJoin::new();
+            assert_eq!(told_after(&mut join, &[(source, Some(by)), (source, None)]), [Some(Some(by.to_string())), Some(None)], "{by}");
+            assert_eq!(join.to_tell(), None, "{by}: nothing more");
+        }
+    }
+
+    #[test]
+    fn two_at_once_are_told_once_by_the_first_and_by_the_other_when_the_first_ends() {
+        let mut join = MicJoin::new();
+        let told = told_after(&mut join, &[(MIC_OTHER, Some("Made-up Meeting")), (HOST, Some("littleOtter")), (MIC_OTHER, None), (HOST, None)]);
+        assert_eq!(told, [Some(Some("Made-up Meeting".into())), None, Some(Some("littleOtter".into())), Some(None)]);
+        // The first goes on while the other ends: nothing changes for the assistant.
+        let mut join = MicJoin::new();
+        let told = told_after(&mut join, &[(DICTATION, Some("dictation")), (HOST, Some("littleOtter")), (HOST, None), (DICTATION, None)]);
+        assert_eq!(told, [Some(Some("dictation".into())), None, None, Some(None)]);
+        // All three, ended in the order they began.
+        let mut join = MicJoin::new();
+        let told = told_after(&mut join, &[(HOST, Some("deepmagpie")), (DICTATION, Some("dictation")), (MIC_OTHER, Some("another application")), (HOST, None), (DICTATION, None), (MIC_OTHER, None)]);
+        assert_eq!(told, [Some(Some("deepmagpie".into())), None, None, Some(Some("dictation".into())), Some(Some("another application".into())), Some(None)]);
+    }
+
+    #[test]
+    fn nothing_is_told_twice() {
+        // Said again as it was (Android tells of each recording's every change), an end of one
+        // that never began, and a use begun and ended between two turns of the room: nothing.
+        let mut join = MicJoin::new();
+        let told = told_after(&mut join, &[(MIC_OTHER, None), (MIC_OTHER, Some("another application")), (MIC_OTHER, Some("another application")), (HOST, None), (MIC_OTHER, None), (MIC_OTHER, None)]);
+        assert_eq!(told, [None, Some(Some("another application".into())), None, None, Some(None), None]);
+        join.set(DICTATION, Some("dictation".into()));
+        join.set(DICTATION, None);
+        assert_eq!(join.to_tell(), None);
+        // Another application's name changing while it records is a change.
+        let told = told_after(&mut join, &[(MIC_OTHER, Some("Made-up Meeting")), (MIC_OTHER, Some("Made-up Call"))]);
+        assert_eq!(told, [Some(Some("Made-up Meeting".into())), Some(Some("Made-up Call".into()))]);
+        // One that has only begun to listen knows nothing: it is told again.
+        join.told = None;
+        assert_eq!(join.to_tell(), Some(Some("Made-up Call".into())));
+        assert_eq!(join.to_tell(), None);
     }
 }

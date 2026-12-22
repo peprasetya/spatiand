@@ -592,7 +592,7 @@ async fn serve(
                                             config.host
                                         );
                                     } else {
-                                        microphone.want(connection, &config.host, wanted);
+                                        microphone.want(connection, &config.host, view, wanted);
                                     }
                                 }
                                 HostMessage::Closed { window } => {

@@ -1071,7 +1071,8 @@
       <description summary="the microphone, while the assistant listens">
         The room writes the microphone into `fd` -- 16 kHz, mono, 16-bit little
         endian -- until either end closes it or `listen` is asked again. One
-        microphone serves the whole room: dictation and the assistant share it.
+        microphone serves the whole room: while somebody else has it (see
+        `happened`), none of it is written here.
       </description>
       <arg name="fd" type="fd" summary="where the microphone is written"/>
     </request>
@@ -1080,11 +1081,14 @@
       <description summary="something the assistant may want to know">
         JSON: `{"focus": window}` when the focus moves, `{"wake": true}` when the
         buddy asks for the assistant by a control (the mic key held, say),
-        `{"microphone": {"in_use": true, "by": "its name"}}` when another
-        application begins to record from the microphone unmuted, and the
-        same with `false` and no name when none does any more: while it is in
-        use the room writes none of the microphone to `listen`, and the
-        assistant does not take what is said for itself. `{"mark":
+        `{"microphone": {"in_use": true, "by": "its name"}}` when somebody else
+        takes the microphone -- another application begins to record from it
+        unmuted, the room sends it to a host for an application there (by the
+        host's name), the room's dictation records ("dictation") --, again
+        when who has it changes, and the same with `false` and no name when
+        nobody has it any more: while it is in use the room writes none of the
+        microphone to `listen`, and the assistant does not take what is said
+        for itself. `{"mark":
         {"pressed": true, "window": w}}` when the buddy pressed what the
         assistant pointed out (`ask`'s `mark`).
       </description>

@@ -16,7 +16,9 @@
 //!
 //! Left out: the room's own streams (dictation, the assistant's ears, a remote host's
 //! microphone, a recording), streams that only measure a level (a mixer's meters), and streams
-//! that record what is played rather than the microphone (a screen recording's sound).
+//! that record what is played rather than the microphone (a screen recording's sound). Of its
+//! own, the room counts dictation's and a host's itself, as it knows them (`assist::MicTaken`),
+//! the same on every platform.
 
 use std::cell::RefCell;
 use std::collections::HashMap;

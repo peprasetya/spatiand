@@ -959,7 +959,10 @@ pub mod mic {
     #[derive(Default)]
     struct Recording {
         listeners: Vec<Listener>,
-        capture: Option<spatiand_audio::server::Capture>,
+        /// What records, and the room's assistant none of it meanwhile: a page that records is
+        /// another application's use of the microphone, as SpatiMesh's on the Deck is to
+        /// PipeWire's watcher (`assist::MicTaken`).
+        capture: Option<(spatiand_audio::server::Capture, crate::assist::MicTaken)>,
     }
 
     fn recording() -> &'static Mutex<Recording> {
@@ -1020,7 +1023,7 @@ pub mod mic {
         if recording.capture.is_none() {
             match spatiand_audio::server::Capture::open(RATE, 1, Box::new(hand_on)) {
                 Ok(capture) => {
-                    recording.capture = Some(capture);
+                    recording.capture = Some((capture, crate::assist::MicTaken::new("SpatiMesh")));
                     log::info!("the microphone is open for Spatiand's applications");
                 }
                 Err(e) => {

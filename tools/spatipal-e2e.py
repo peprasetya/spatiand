@@ -105,6 +105,16 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
               could not be written down, and why -- in the window, or on the room's card with the
               window closed; heard again when hemera is back. The same of what it cannot say aloud,
               but never in place of a reminder's card
+    micuse    another application records (SPATIAND_MIC_USE stands in for the system's watcher):
+              the room gives the assistant none of the microphone, the window says why; after, it
+              hears again
+    micdictate  the room's own dictation records: the assistant is told that dictation has the
+              microphone, as when another application records -- not listening, and what is heard
+              meanwhile (SPATIPAL_TEST_HEARD) not taken; after, listening and taking it again
+    michost   an application on a host records (a real spatiand-host of the test's own; its sound
+              graph, pw-dump, and the device's capture, pw-record, stood in for): the host asks for
+              the buddy's microphone and the assistant is told the host has it, by its name; the
+              same as for dictation, until the host withdraws, and again until its link goes
     host      the mind on a host: real spatiand-host processes (ports 47710 and 47720, their
               own homes), devices with their own certificates and folders. Asked on one device,
               answered and kept by the host; a second device shown the conversation and going
@@ -3006,6 +3016,163 @@ def main():
         card = [l.split("the card says ", 1)[1] for l in results["unsaid-reminder"]["room"].splitlines() if "the card says " in l]
         check(f"unsaid-reminder: it could not be said, and its card stays ({len(pal_lines('unsaid-reminder', 'It could not be said aloud'))}, {card})",
               len(pal_lines("unsaid-reminder", "It could not be said aloud")) == 1 and len(card) == 1 and "stretch" in card[0])
+    def quiet(path, seconds):
+        """A WAV file for the microphone (SPATIAND_LISTEN_WAV): a room's quiet, as `talking`'s
+        pauses are."""
+        import random, struct, wave
+        with wave.open(path, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(16000)
+            rng = random.Random(7)
+            w.writeframes(b"".join(struct.pack("<h", int(0.002 * (rng.random() - 0.5) * 32767)) for _ in range(16000 * seconds)))
+        return path
+
+    def mic_said(name):
+        """What the room said of who has the microphone (`assist::MIC`), and the window of it."""
+        room = [l.split("assist: ", 1)[1] for l in results[name]["room"].splitlines() if "assist: " in l and "the microphone" in l and "listening" not in l]
+        return room, [l.split("the microphone is ", 1)[1] for l in pal_lines(name, "the microphone is ")]
+
+    # ---- micdictate: while the room's own dictation records, the assistant is told dictation has
+    # the microphone, as when another application records (the owner, 2026-12-23: "So they are not
+    # conflicting"): not listening, and nothing heard meanwhile taken; after, it listens and takes
+    # what is heard. The assistant's ears are a room's quiet (SPATIAND_LISTEN_WAV); what they hear
+    # is told through SPATIPAL_TEST_HEARD; dictation's microphone is a WAV of its own (`dictate:`).
+    if want("micdictate"):
+        quietly = quiet(os.path.join(work, "micdictate-quiet.wav"), 2)
+        spoken = talking(os.path.join(work, "micdictate-talk.wav"), 9)
+        pipe = heard_pipe("micdictate")
+
+        def dictating(c):
+            if log_has(c["pal_log"], "in another application's use: not listening", seconds=150):
+                tell_heard(pipe, "asked:what is the capital of France")
+                if log_has(c["pal_log"], "free again: listening", seconds=60):
+                    time.sleep(1)
+                    tell_heard(pipe, "asked:what is two and two")
+        run("micdictate", start + ["wait:4", "window:Quill", f"dictate:{spoken}", "wait:14", "window:Spati", f"dump:{p('micdictate', 'after')}"],
+            script=[lambda m: [("text", "Four.")]], environment={"SPATIAND_LISTEN_WAV": quietly}, settings={"listening": True, "continue_hours": 4},
+            pal_env={"SPATIPAL_TEST_HEARD": pipe}, during=dictating)
+        room, window = mic_said("micdictate")
+        check(f"micdictate: the room tells the assistant that dictation has the microphone, then that it is its own again ({room})",
+              len(room) == 2 and room[0].startswith("dictation is using the microphone") and room[1].startswith("the microphone is the assistant's again"))
+        check(f"micdictate: the window is told both, and says why it does not listen ({window})", len(window) == 2 and window[0].startswith("in another application's use") and window[1].startswith("free again"))
+        check(f"micdictate: what was heard meanwhile was not taken ({len(pal_lines('micdictate', 'not taken'))}; turns {turns('micdictate')})",
+              len(pal_lines("micdictate", "uses the microphone: not taken")) == 1 and not any("capital of France" in t for t in turns("micdictate")))
+        check(f"micdictate: what was heard after was taken and answered ({turns('micdictate')}, {answers('micdictate')})", turns("micdictate") == ["what is two and two"] and "Four." in answers("micdictate"))
+        check(f"micdictate: dictation listened and wrote ({len([l for l in results['micdictate']['room'].splitlines() if 'dictation: ' in l])} lines)",
+              any("dictation: listening for" in l for l in results["micdictate"]["room"].splitlines()) and any("dictate: done" in l for l in results["micdictate"]["room"].splitlines()))
+
+    # ---- michost: an application on a host records -- Claude's dictation on the Mac, a viewer's
+    # voice chat on the Linux host --: the host asks for the buddy's microphone, the room sends it,
+    # and the assistant is told the host has it, by the host's name, as when another application
+    # records; when the host withdraws, and when its link goes, it is the assistant's again. A real
+    # spatiand-host of the test's own starts a made-up window; what stands in is only the sound
+    # graph its router reads (`pw-dump`: a recording stream of the application it started, or
+    # nothing) and the device's capture (`pw-record`: a room's quiet). A scratch session has no
+    # PipeWire, and this machine's microphone is never opened.
+    if want("michost"):
+        name, host = "michost", "michost-h"
+        port = next(ports)
+        make_host(host, port, config=os.path.join(work, name, "home", "cfg"))
+        catalogue = os.path.join(hosts[host]["env"]["XDG_CONFIG_HOME"], "spatiand-host")
+        os.makedirs(catalogue, exist_ok=True)
+        open(os.path.join(catalogue, "apps.toml"), "w").write(
+            f'[[app]]\nid = "sightplain"\nname = "Sight plain"\nexec = "{target}/examples/sight-probe"\nargs = ["plain"]\n')
+        stand_ins = os.path.join(work, name, "stand-ins")
+        os.makedirs(os.path.join(stand_ins, "host"), exist_ok=True)
+        os.makedirs(os.path.join(stand_ins, "device"), exist_ok=True)
+        graph = os.path.join(stand_ins, "graph.json")
+        open(graph, "w").write("[]")
+        open(os.path.join(stand_ins, "host", "pw-dump"), "w").write(f'#!/bin/sh\ncat "{graph}"\n')
+        open(os.path.join(stand_ins, "device", "pw-record"), "w").write(
+            "#!/usr/bin/env python3\n# A room's quiet, 16 kHz mono 16-bit, in real time: what the device's microphone would give.\n"
+            "import random, struct, sys, time\nout, due = sys.stdout.buffer, time.time()\nwhile True:\n"
+            "    out.write(struct.pack('<160h', *[random.randint(-40, 40) for _ in range(160)]))\n    out.flush()\n"
+            "    due += 0.01\n    time.sleep(max(0.0, due - time.time()))\n")
+        for tool in ("host/pw-dump", "device/pw-record"):
+            os.chmod(os.path.join(stand_ins, tool), 0o755)
+        hosts[host]["env"]["PATH"] = os.path.join(stand_ins, "host") + ":" + os.environ.get("PATH", "")
+        quietly = quiet(os.path.join(work, "michost-quiet.wav"), 2)
+        pipe = heard_pipe(name)
+        hostname = open("/proc/sys/kernel/hostname").read().strip()
+
+        def recording(on):
+            """The host's application records from its microphone, or not: as its sound graph says."""
+            pid = None
+            until = time.time() + 30
+            while on and pid is None and time.time() < until:
+                for each in filter(str.isdigit, os.listdir("/proc")):
+                    try:
+                        command = open(f"/proc/{each}/cmdline", "rb").read()
+                        environment = open(f"/proc/{each}/environ", "rb").read().split(b"\0")
+                    except OSError:
+                        continue
+                    if b"examples/sight-probe" in command and f"HOME={hosts[host]['env']['HOME']}".encode() in environment:
+                        pid = int(each)
+                time.sleep(0.5)
+            nodes = [{"id": 901, "type": "PipeWire:Interface:Node", "info": {"props": {"media.class": "Stream/Input/Audio", "node.name": "made-up-recorder", "application.process.id": pid}}}] if pid else []
+            open(graph + ".new", "w").write(json.dumps(nodes))
+            os.replace(graph + ".new", graph)
+            return pid
+
+        def host_records(c):
+            if not log_has(c["log"], "assist: the assistant is listening", seconds=150):
+                return
+            c["recorder"] = recording(True)
+            if not log_has(c["pal_log"], "in another application's use: not listening", seconds=40):
+                return
+            tell_heard(pipe, "asked:what is the capital of France")
+            # The window's picture while it is so, before the host withdraws.
+            until = time.time() + 90
+            while not os.path.exists(p(name, "busy")) and time.time() < until:
+                time.sleep(0.5)
+            recording(False)
+            if not log_has(c["pal_log"], "free again: listening", seconds=40):
+                return
+            time.sleep(1)
+            tell_heard(pipe, "asked:what is two and two")
+            # Answered, and the window's picture taken: again, and then the link goes with the host.
+            log_has(os.path.join(out, f"requests-{name}.jsonl"), "two and two", seconds=40)
+            until = time.time() + 60
+            while not os.path.exists(p(name, "free")) and time.time() < until:
+                time.sleep(0.5)
+            recording(True)
+            if log_has(c["pal_log"], "in another application's use: not listening", times=2, seconds=40):
+                c["host_stopped"] = time.time()
+                stop_host(host)
+        for picture in ("busy", "free"):
+            if os.path.exists(p(name, picture)):
+                os.remove(p(name, picture))
+        try:
+            device(name, [host])
+            start_host(host)
+            time.sleep(2)
+            steps = start + ["wait:24", "window:Spati", f"dump:{p(name, 'busy')}", "wait:12", "window:Spati", f"dump:{p(name, 'free')}", "wait:30"]
+            run(name, steps, script=[lambda m: [("text", "Four.")]], clients=(), settings={"listening": True, "continue_hours": 4},
+                pal_env={"SPATIPAL_TEST_HEARD": pipe}, during=host_records,
+                environment={"SPATIAND_SIDE": "1", "SPATIAND_REMOTE": "1", "SPATIAND_REMOTE_USE": f"127.0.0.1:{port},sightplain", "SPATIAND_REMOTE_WAIT": "8",
+                             "SPATIAND_LISTEN_WAV": quietly, "PATH": os.path.join(stand_ins, "device") + ":" + os.environ.get("PATH", "")})
+        finally:
+            stop_host(host)
+        r = results[name]
+        room, window = mic_said(name)
+        # (The router's words; its microphone's own come too, the source made again and again with
+        # no PipeWire to make it in.)
+        asked = [l.split("microphone: ", 1)[1][:40] for l in host_log(host).splitlines() if "microphone: an application here is listening" in l or "microphone: nothing here is listening" in l]
+        check(f"michost: the host's application recorded (pid {r['context'].get('recorder')}), and the host asked for the buddy's microphone, withdrew and asked again ({asked})",
+              bool(r["context"].get("recorder")) and len(asked) == 3 and "an application" in asked[0] and "nothing" in asked[1] and "an application" in asked[2])
+        check(f"michost: the room sent it ({[l.split('remote: ', 1)[1] for l in r['room'].splitlines() if 'remote: ' in l and 'microphone' in l][:4]})",
+              len([l for l in r["room"].splitlines() if "remote: sending the microphone" in l]) == 2)
+        check(f"michost: the assistant was told the host has it, by its name, and that it is its own again, twice ({room})",
+              room == [f"{hostname} is using the microphone: the assistant is not given it", "the microphone is the assistant's again"] * 2)
+        check(f"michost: the window was told each ({window})", [w.split(":")[0] for w in window] == ["in another application's use", "free again"] * 2)
+        check(f"michost: what was heard while the host had it was not taken ({turns(name)})",
+              len(pal_lines(name, "uses the microphone: not taken")) == 1 and not any("capital of France" in t for t in turns(name)))
+        check(f"michost: what was heard after it withdrew was taken and answered ({turns(name)}, {answers(name)})", turns(name) == ["what is two and two"] and "Four." in answers(name))
+        freed = [l for l in r["room"].splitlines() if "the microphone is the assistant's again" in l]
+        gone = [l for l in r["room"].splitlines() if "remote: the microphone is no longer being sent" in l]
+        check(f"michost: with the host gone the microphone was let go and the assistant's again ({len(gone)} let go, {len(freed)} freed; stopped {bool(r['context'].get('host_stopped'))})",
+              bool(r["context"].get("host_stopped")) and len(gone) == 2 and len(freed) == 2)
 
     # ---- no host: SpatiPal has no mind of its own. Asked, it says so; nothing is asked of a
     # model, nothing kept, and it does not listen.
