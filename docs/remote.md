@@ -1254,7 +1254,9 @@ on any machine), three ways, by `links::Links::environment` after the catalogue 
 - as `xdg-open`, by a folder of the host's first on `PATH` (`$XDG_RUNTIME_DIR/spatiand-host/links/bin`)
   holding a link of that name to it: how Electron (Claude), Chromium, Qt outside KDE, Wine and most
   scripts open a link;
-- as `$BROWSER`, which Python's `webbrowser` and many scripts read first; what it was is kept;
+- as `$BROWSER`, which Python's `webbrowser` and many scripts read first; what it was is kept. Python
+  waits for what `$BROWSER` names, so an address that is opened here (a link that stays, a `file://`
+  page) is not waited for: `xdg-open` may be the browser until that is closed;
 - as the `Exec` of an entry that stands in for the machine's default browser by its desktop file id,
   in a folder of the host's first in `XDG_DATA_DIRS` (`.../links/share/applications`): GIO -- GTK,
   GNOME's applications, Firefox, Java's `Desktop.browse` -- starts the default browser's entry

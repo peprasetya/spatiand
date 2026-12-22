@@ -2,7 +2,8 @@
 //! `xdg-open`, its `$BROWSER` and its default browser. See the library half for the whole of it.
 //!
 //! Its exit is `xdg-open`'s: 0 opened (or sent to the device), 3 no tool to open it with, 4 it
-//! could not be opened -- here, that what was handed on kept coming back.
+//! could not be opened -- here, that what was handed on kept coming back. As `$BROWSER` it does not
+//! wait to hear how an address went that is opened here.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -58,7 +59,25 @@ fn hand_on(args: &[OsString], env: &mut BTreeMap<OsString, OsString>, me: &std::
     restore(env, me);
     let path = env.get(&OsString::from("PATH")).cloned().unwrap_or_default();
     if let Some(real) = real_opener(&path, me) {
-        let error = Command::new(&real).args(args).env_clear().envs(env.iter()).exec();
+        let mut opener = Command::new(&real);
+        opener.args(args).env_clear().envs(env.iter());
+        // By its own name this is $BROWSER, and what asks that for an address may wait for it to end
+        // (Python's webbrowser does, and not for an xdg-open): but the computer's opener may be its
+        // browser until that is closed. So it is started then, not become, in a group of its own
+        // that a Ctrl+C meant for what asked does not reach. (Not for a plain file, which what asked
+        // may take away once this ends, as `man -H` does; nor for the host, which waits for nothing
+        // and knows this process as the application's: `Links::open_here`.)
+        let as_xdg_open = std::env::args_os().next().is_some_and(|called| std::path::Path::new(&called).ends_with("xdg-open"));
+        let by_the_host = env.get(&OsString::from(var::LINKS)).is_some_and(|links| links == "here");
+        let address = matches!(args, [only] if only.to_string_lossy().contains("://"));
+        let error = if !as_xdg_open && !by_the_host && address {
+            match opener.process_group(0).spawn() {
+                Ok(_) => std::process::exit(0),
+                Err(error) => error,
+            }
+        } else {
+            opener.exec()
+        };
         eprintln!("spatiand-host-open: could not run {}: {error}", real.display());
         std::process::exit(3);
     }

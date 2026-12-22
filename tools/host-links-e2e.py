@@ -304,7 +304,7 @@ kind, folder = %r, %r
 record = {"argv": sys.argv[1:], "turn": os.environ.get("SPATIAND_LINKS_TURN"), "browser": os.environ.get("BROWSER"),
           "path": os.environ.get("PATH"), "data_dirs": os.environ.get("XDG_DATA_DIRS"),
           "socket": os.environ.get("SPATIAND_LINKS_SOCKET"), "links": os.environ.get("SPATIAND_LINKS"),
-          "app": os.environ.get("SPATIAND_REMOTE_APP"), "at": time.time()}
+          "app": os.environ.get("SPATIAND_REMOTE_APP"), "pid": os.getpid(), "at": time.time()}
 name = os.path.join(folder, "%%s-%%d-%%d.json" %% (kind, os.getpid(), time.time_ns()))
 with open(name + ".new", "w") as f:
     json.dump(record, f)
@@ -327,13 +327,16 @@ class Rig:
         self.device = Device(run)
         self.relay = Relay(run, "a")
         self.made_up_browser = os.path.join(work, "bin", "madeup-browser")
-        write(self.made_up_browser, RECORDER % ("browser", self.records, ""), 0o755)
+        # It ends at once, as a second start of a browser does, but for one address it stays open.
+        write(self.made_up_browser, RECORDER % ("browser", self.records,
+              'if any("stays-open" in arg for arg in sys.argv[1:]):\n    time.sleep(30)\n'), 0o755)
         # The host's own opener: after writing down, an address of the web goes on to the system's
         # xdg-open, which opens the made-up browser; anything else stops here.
         self.real_bin = os.path.join(work, "realbin")
         write(os.path.join(self.real_bin, "xdg-open"), RECORDER % ("host", self.records,
               'if sys.argv[1:] and sys.argv[1].startswith(("http://", "https://")):\n'
-              '    os.execv("/usr/bin/xdg-open", ["xdg-open"] + sys.argv[1:])\n'), 0o755)
+              '    os.execv("/usr/bin/xdg-open", ["xdg-open"] + sys.argv[1:])\n'
+              'if any("stays-open" in arg for arg in sys.argv[1:]):\n    time.sleep(30)\n'), 0o755)
         self.mesh = os.path.join(work, "mesh")
         write(os.path.join(self.mesh, "run.sh"), RECORDER % ("device", self.records, ""), 0o755)
         write(os.path.join(work, "signin.py"), SIGN_IN_SERVER)
@@ -672,6 +675,19 @@ def inside(work, folder, run, only):
             crosses("Python's webbrowser, the BROWSER way -> the device", link,
                     [sys.executable, "-I", "-c", "import sys, webbrowser; sys.exit(0 if webbrowser.open(sys.argv[1]) else 1)", link],
                     env={"PATH": no_links_bin})
+            # Python waits for what $BROWSER names, as it does not for the xdg-open it runs where there
+            # is none: a program that shows its own page this way and serves it after would never.
+            for name, link, opened_by in [("a link", "http://localhost:8123/stays-open?code=" + SECRET, "browser"),
+                                          ("a page of a program's own", "file://" + os.path.join(work, "stays-open.html"), "host")]:
+                on = os.path.join(work, "went-on")
+                rig.run("linker", "BROWSER-open", [sys.executable, "-I", "-c", "import sys, webbrowser; went = webbrowser.open(sys.argv[1]); open(sys.argv[2], 'w').write(str(went))", link, on],
+                        env={"SPATIAND_LINKS_BROWSER_WAS": None}, background=True)
+                settle(5)
+                check("Python's webbrowser, %s kept on the host in a browser that stays open -> opened there, and not waited for" % name,
+                      os.path.exists(on) and open(on).read() == "True" and len(rig.with_url(opened_by, link)) == 1 and not rig.with_url("device", link),
+                      {"went on": os.path.exists(on), "opened": rig.with_url(opened_by, link)})
+                if os.path.exists(on):
+                    os.unlink(on)
         if wanted("gio"):
             # Neither xdg-open nor BROWSER: only the stand-in entry leads to the opener.
             link = url("gio")
@@ -827,7 +843,8 @@ def inside(work, folder, run, only):
             check("pressed -> the host's own opener ran with that link, in linker's environment, and the row is gone",
                   "its application's last link is opened on its computer, as asked" in open(menu_log, errors="replace").read()
                   and len(from_host) == 1 and from_host[0]["links"] == "here" and from_host[0]["app"] == "linker"
-                  and "linker opens a link to https://example.com here, as the session asked" in open(rig.host_log).read()[mark:],
+                  # The process the host has as linker's is that opener: what it opens is linker's too.
+                  and "linker opens a link to https://example.com here, as the session asked (pid %d)" % from_host[0]["pid"] in open(rig.host_log).read()[mark:],
                   from_host)
             if os.path.exists(pictures["row"]):
                 shutil.copy(pictures["row"], KEEP_PICTURE)
