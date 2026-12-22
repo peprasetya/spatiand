@@ -733,12 +733,13 @@ fn stand_in_cache(lookup: &Lookup, opens: &[(&str, String)]) -> String {
     for (scheme, id) in opens {
         opened_by.entry(scheme.to_string()).or_default().push(id.clone());
     }
-    for dir in &lookup.data_dirs {
-        let cache = std::fs::read_to_string(dir.join("applications/mimeinfo.cache")).unwrap_or_default();
-        for (mime, value) in desktop_group(&cache, "MIME Cache") {
+    for (path, adds, applications) in lookup.lists() {
+        let Some(applications) = applications else { continue };
+        let mut hidden: HashMap<String, bool> = HashMap::new();
+        for (mime, value) in desktop_group(&std::fs::read_to_string(path).unwrap_or_default(), adds) {
             let ids = opened_by.entry(mime).or_default();
             for id in value.split(';').map(str::trim).filter(|id| !id.is_empty()) {
-                if !ids.iter().any(|had| had == id) {
+                if !*hidden.entry(id.to_string()).or_insert_with(|| lookup.hidden_before(id, &applications)) && !ids.iter().any(|had| had == id) {
                     ids.push(id.to_string());
                 }
             }
@@ -836,23 +837,26 @@ impl Lookup {
         }
     }
 
-    /// The `mimeapps.list` files, and GLib's own `defaults.list` of a data folder, in the order they
-    /// count; a data folder's last one is with the folder of applications it belongs to.
-    fn lists(&self) -> Vec<(PathBuf, Option<PathBuf>)> {
+    /// The files that say what opens a type, in the order they count: the `mimeapps.list` files, and
+    /// in a data folder GLib's own `defaults.list` and the folder's `mimeinfo.cache`. With each, the
+    /// group of it that adds associations (none where it may only name defaults), and the folder of
+    /// applications it is in, for a data folder's.
+    fn lists(&self) -> Vec<(PathBuf, &'static str, Option<PathBuf>)> {
         let mut lists = Vec::new();
         for dir in std::iter::once(&self.config_home).chain(&self.config_dirs) {
             for desktop in &self.desktops {
-                lists.push((dir.join(format!("{desktop}-mimeapps.list")), None));
+                lists.push((dir.join(format!("{desktop}-mimeapps.list")), "", None));
             }
-            lists.push((dir.join("mimeapps.list"), None));
+            lists.push((dir.join("mimeapps.list"), "Added Associations", None));
         }
         for dir in std::iter::once(&self.data_home).chain(&self.data_dirs) {
             let applications = dir.join("applications");
             for desktop in &self.desktops {
-                lists.push((applications.join(format!("{desktop}-mimeapps.list")), None));
+                lists.push((applications.join(format!("{desktop}-mimeapps.list")), "", Some(applications.clone())));
             }
-            lists.push((applications.join("mimeapps.list"), None));
-            lists.push((applications.join("defaults.list"), Some(applications)));
+            lists.push((applications.join("mimeapps.list"), "Added Associations", Some(applications.clone())));
+            lists.push((applications.join("defaults.list"), "", Some(applications.clone())));
+            lists.push((applications.join("mimeinfo.cache"), "MIME Cache", Some(applications)));
         }
         lists
     }
@@ -860,12 +864,13 @@ impl Lookup {
     /// **The default application for `mime`**: the first one installed of those a
     /// `[Default Applications]` lists for it, in the order the files count; failing that, the first
     /// installed of its associations -- `[Added Associations]`, and each data folder's own
-    /// applications after its list (its `mimeinfo.cache`), less those a `[Removed Associations]`
-    /// before took away. What GIO finds too.
+    /// applications after its lists (its `mimeinfo.cache`), less those a `[Removed Associations]`
+    /// before took away, and those of a data folder's that a folder before it has an entry for.
+    /// What GIO finds too: it never reads the entries' own `MimeType`.
     pub fn default_for(&self, mime: &str) -> Option<Found> {
-        let lists: Vec<(String, Option<PathBuf>)> =
-            self.lists().into_iter().map(|(path, apps)| (std::fs::read_to_string(path).unwrap_or_default(), apps)).collect();
-        for (text, _) in &lists {
+        let lists: Vec<(String, &str, Option<PathBuf>)> =
+            self.lists().into_iter().map(|(path, adds, apps)| (std::fs::read_to_string(path).unwrap_or_default(), adds, apps)).collect();
+        for (text, ..) in &lists {
             for id in listed(text, "Default Applications", mime) {
                 if let Some(found) = self.installed(&id) {
                     return Some(found);
@@ -873,26 +878,27 @@ impl Lookup {
             }
         }
         let mut removed: HashSet<String> = HashSet::new();
-        for (text, applications) in &lists {
-            for id in listed(text, "Added Associations", mime) {
-                if !removed.contains(&id) {
+        for (text, adds, applications) in &lists {
+            for id in listed(text, adds, mime) {
+                if !removed.contains(&id) && !applications.as_ref().is_some_and(|dir| self.hidden_before(&id, dir)) {
                     if let Some(found) = self.installed(&id) {
                         return Some(found);
                     }
                 }
             }
             removed.extend(listed(text, "Removed Associations", mime));
-            if let Some(applications) = applications {
-                for id in declaring(applications, mime) {
-                    if !removed.contains(&id) {
-                        if let Some(found) = self.installed(&id) {
-                            return Some(found);
-                        }
-                    }
-                }
-            }
         }
         None
+    }
+
+    /// Whether a data folder before this one has an entry with this id: GIO then passes over what
+    /// this one says of it.
+    fn hidden_before(&self, id: &str, applications: &Path) -> bool {
+        std::iter::once(&self.data_home)
+            .chain(&self.data_dirs)
+            .map(|dir| dir.join("applications"))
+            .take_while(|before| before != applications)
+            .any(|before| id_paths(id).iter().any(|path| before.join(path).is_file()))
     }
 
     /// Where the entry with this desktop file id is -- the first data folder that has it, as an
@@ -928,33 +934,6 @@ fn id_paths(id: &str) -> Vec<String> {
         paths.push(String::from_utf8(path).unwrap_or_default());
     }
     paths
-}
-
-/// The applications of one folder that say they open `mime`: its `mimeinfo.cache`, or where it
-/// has none, the entries themselves (and those in folders within), by id.
-fn declaring(applications: &Path, mime: &str) -> Vec<String> {
-    if let Ok(cache) = std::fs::read_to_string(applications.join("mimeinfo.cache")) {
-        return listed(&cache, "MIME Cache", mime);
-    }
-    fn walk(dir: &Path, prefix: &str, depth: usize, mime: &str, found: &mut Vec<String>) {
-        let Ok(entries) = std::fs::read_dir(dir) else { return };
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let path = entry.path();
-            if path.is_dir() && depth < 3 {
-                walk(&path, &format!("{prefix}{name}-"), depth + 1, mime, found);
-            } else if name.ends_with(".desktop") {
-                let text = std::fs::read_to_string(&path).unwrap_or_default();
-                if listed(&text, "Desktop Entry", "MimeType").iter().any(|m| m == mime) {
-                    found.push(format!("{prefix}{name}"));
-                }
-            }
-        }
-    }
-    let mut found = Vec::new();
-    walk(applications, "", 0, mime, &mut found);
-    found.sort();
-    found
 }
 
 #[cfg(test)]
@@ -1228,12 +1207,14 @@ mod tests {
         browser(&data, "firefox.desktop", "firefox");
         browser(&data, "chromium.desktop", "chromium");
         browser(&other, "vendor-browser.desktop", "browser");
+        write(&data.join("applications/mimeinfo.cache"), "[MIME Cache]\nx-scheme-handler/https=chromium.desktop;firefox.desktop;\n");
+        write(&other.join("applications/mimeinfo.cache"), "[MIME Cache]\nx-scheme-handler/https=vendor-browser.desktop;\n");
         let config = dir.join("home/.config");
         let lookup = |extra: &[(&str, &str)]| {
             let env = environment_in(&dir, extra);
             Lookup::new(&|k| env.get(k).cloned(), Some(&format!("{}:{}", data.display(), other.display())))
         };
-        // Nothing said: the first that says it opens it, from the folders' own entries.
+        // Nothing said: the first of the first folder's cache.
         let found = lookup(&[]).default_for("x-scheme-handler/https").unwrap();
         assert_eq!((found.id.as_str(), found.in_data_home), ("chromium.desktop", false));
         // The user's own default, the first listed that is installed.
@@ -1261,7 +1242,6 @@ mod tests {
         // No default: an added association, less what was removed.
         write(&config.join("mimeapps.list"), "[Added Associations]\nx-scheme-handler/http=vendor-browser.desktop;\n[Removed Associations]\nx-scheme-handler/https=chromium.desktop;\n");
         assert_eq!(lookup(&[]).default_for("x-scheme-handler/http").unwrap().id, "vendor-browser.desktop");
-        write(&data.join("applications/mimeinfo.cache"), "[MIME Cache]\nx-scheme-handler/https=chromium.desktop;firefox.desktop;\n");
         assert_eq!(lookup(&[]).default_for("x-scheme-handler/https").unwrap().id, "vendor-browser.desktop", "chromium removed, firefox hidden");
         // Nothing at all.
         assert_eq!(lookup(&[]).default_for("x-scheme-handler/gopher"), None);
@@ -1405,6 +1385,30 @@ mod tests {
         assert_eq!(found(), "firefox.desktop");
         write(&applications.join("mimeapps.list"), "[Default Applications]\nx-scheme-handler/https=falkon.desktop\n");
         assert_eq!(found(), "falkon.desktop");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An entry put in the user's own folder by hand, whose cache nobody made again: GIO does not
+    /// know it for a browser, and opens links with the system's.
+    #[test]
+    fn a_browser_that_no_cache_names_is_not_the_default() {
+        let dir = folder("no-cache");
+        let data = dir.join("data");
+        browser(&data, "chromium.desktop", "chromium");
+        write(&data.join("applications/mimeinfo.cache"), "[MIME Cache]\nx-scheme-handler/http=chromium.desktop;\nx-scheme-handler/https=chromium.desktop;\n");
+        browser(&dir.join("home/.local/share"), "firefox.desktop", "firefox");
+        let env = environment_in(&dir, &[]);
+        let found = Lookup::new(&|k| env.get(k).cloned(), data.to_str()).default_for("x-scheme-handler/https").unwrap();
+        assert_eq!((found.id.as_str(), found.in_data_home), ("chromium.desktop", false));
+        // A copy of the system's there hides the system's, and is not named either: the next one.
+        browser(&dir.join("home/.local/share"), "chromium.desktop", "chromium");
+        browser(&data, "falkon.desktop", "falkon");
+        write(&data.join("applications/mimeinfo.cache"), "[MIME Cache]\nx-scheme-handler/http=chromium.desktop;falkon.desktop;\nx-scheme-handler/https=chromium.desktop;falkon.desktop;\n");
+        write(&data.join("applications/mimeapps.list"), "[Added Associations]\nx-scheme-handler/https=chromium.desktop;\n");
+        let lookup = Lookup::new(&|k| env.get(k).cloned(), data.to_str());
+        assert_eq!(lookup.default_for("x-scheme-handler/https").unwrap().id, "falkon.desktop");
+        let cache = stand_in_cache(&lookup, &[("x-scheme-handler/https", "falkon.desktop".into())]);
+        assert_eq!(cache, "[MIME Cache]\nx-scheme-handler/http=falkon.desktop;\nx-scheme-handler/https=falkon.desktop;\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
