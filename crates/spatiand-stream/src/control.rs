@@ -365,7 +365,7 @@ pub fn link_for_log(url: &str) -> String {
         return "an address with no scheme".into();
     };
     let scheme: String = scheme.chars().take(16).filter(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')).collect();
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or_default();
     // Who signs in is not the host: a name and password before the `@` are left out.
     let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
     let host: String = host.chars().take(80).filter(|c| !c.is_whitespace() && !c.is_control()).collect();
@@ -1091,6 +1091,8 @@ mod tests {
         assert_eq!(link_for_log("https://[::1]:3000/cb?code=SECRET"), "https://[::1]:3000");
         assert_eq!(link_for_log("mailto:someone@example.com"), "an address with no scheme");
         assert!(!link_for_log("https://example.com?code=SECRET").contains("SECRET"));
+        // A backslash is a slash to a browser: such a link never crosses, but it is logged that it stays.
+        assert_eq!(link_for_log("https://example.com\\in\\SECRET"), "https://example.com");
     }
 
     #[test]
