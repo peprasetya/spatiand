@@ -29,8 +29,9 @@
 #   SPATIAND_DIST     a scratch folder (tools/scratch_dir.py), removed when the install is done
 #   SPATIAND_VERSION  today's date and the commit: this is a development install, not a release
 #
-# A host that is running is restarted only while no application is open in it, as restarting
-# closes them; otherwise this says which are open, and how to restart it when they may close.
+# A host that is running is restarted only once it has said that no application's window is open
+# in it, as restarting closes them; otherwise this says which are open, and how to restart it when
+# they may close.
 # With --no-restart it is never restarted, nor started.
 set -euo pipefail
 
@@ -39,7 +40,7 @@ restart=true
 for arg in "$@"; do
     case "$arg" in
         --no-restart) restart=false ;;
-        -h|--help) sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "!! unknown option: $arg (see --help)" >&2; exit 2 ;;
     esac
 done
@@ -88,7 +89,7 @@ release="$SPATIAND_DIST/spatiand-$SPATIAND_VERSION-host-linux-$(uname -m)"
 [ -x "$release/install.sh" ] || die "make-host-release.sh left no release at $release"
 
 # The applications' windows open in the host that is running, one a line, as its control socket
-# lists them; nothing for a host that is not running or does not answer.
+# lists them. It fails if the host has not answered to the end: it may have some open.
 open_windows() {
     python3 - "${XDG_RUNTIME_DIR:-/tmp}/spatiand-host/control" <<'EOT'
 import socket, sys
@@ -104,7 +105,9 @@ try:
             break
         said += more
 except OSError:
-    sys.exit(0)
+    sys.exit(1)
+if not said.endswith(b"end\n"):
+    sys.exit(1)
 for line in said.decode(errors="replace").splitlines():
     if line.startswith("window "):
         print(line.split(" ", 2)[2])
@@ -121,8 +124,11 @@ if $restart; then "$release/install.sh"; else "$release/install.sh" --no-start; 
 dest="$(realpath "${XDG_DATA_HOME:-$HOME/.local/share}/spatiand-host")"
 restarted=false
 if $running && $restart; then
-    open="$(open_windows)"
-    if [ -n "$open" ]; then
+    if ! open="$(open_windows)"; then
+        echo
+        echo "== not restarted: the host did not say what is open in it, and restarting it closes that =="
+        echo "When it may close:  systemctl --user restart spatiand-host"
+    elif [ -n "$open" ]; then
         echo
         echo "== not restarted: these are open in the host, and restarting it closes them =="
         echo "$open" | sed 's/^/    /'

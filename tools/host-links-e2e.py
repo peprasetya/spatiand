@@ -31,6 +31,9 @@ beside the owner's host and room:
                      what arrived on the device -- and one with no SpatiMesh; and probe-session, a
                      session that never says it opens links.
 
+(And the part of tools/install-host-here.sh that restarts a running host or leaves it, against a
+made-up host and a systemctl that only writes down what it was asked.)
+
 Each side has a loopback of its own, which a sign-in's way back needs: the device listens on its
 own `localhost:PORT` while the application listens on the host's. The two are joined by a relay of
 the session's UDP over a Unix socket in a runtime folder of the run's own. (A veth pair between two
@@ -831,6 +834,45 @@ def inside(work, folder, run, only):
                 print("      the menu with its row:", KEEP_PICTURE, flush=True)
         rig.stop_room(room)
         room = None
+
+        if wanted("install"):
+            # What tools/install-host-here.sh does with a host that is running, once the new one is in
+            # place: it restarts it, which closes what is open in it, only if the host has said that
+            # nothing is. That part of the script by itself, with a systemctl and an install.sh that
+            # only write down what they were asked.
+            script = open(os.path.join(HERE, "install-host-here.sh"), encoding="utf-8").read()
+            part = "set -euo pipefail\nrestart=true\n" + script[script.index("open_windows() {"):script.index("# What it would load")]
+            made = os.path.join(work, "install")
+            for name in ("systemctl", "install.sh"):
+                write(os.path.join(made, name), "#!/bin/sh\necho \"$@\" >> \"$0.asked\"\n", 0o755)
+            runtime = "/run/user/%d/install" % os.getuid()
+            os.makedirs(runtime + "/spatiand-host")
+            answers = socket.socket(socket.AF_UNIX)
+            answers.bind(runtime + "/spatiand-host/control")
+            answers.listen(1)
+            kept = []
+
+            def installed(answer, then_closes):
+                def host():
+                    kept.append(answers.accept()[0])
+                    kept[-1].sendall(answer)
+                    if then_closes:
+                        kept[-1].shutdown(socket.SHUT_RDWR)
+                threading.Thread(target=host, daemon=True).start()
+                asked = os.path.join(made, "systemctl.asked")
+                write(asked, "")
+                ran = subprocess.run(["bash", "-c", part], capture_output=True, text=True, timeout=30,
+                                     env={"PATH": made + ":/usr/bin:/bin", "HOME": made, "XDG_DATA_HOME": made, "XDG_RUNTIME_DIR": runtime, "release": made})
+                return {"rc": ran.returncode, "restarted": "restart" in open(asked).read(), "said": ran.stdout + ran.stderr}
+
+            one = b"window 3 linker a page\n"
+            for name, answer, closes, restarted in [
+                    ("says that nothing is open -> restarted", b"end\n", False, True),
+                    ("has a window open -> not restarted", one + b"end\n", False, False),
+                    ("does not answer to the end -> not restarted", one, False, False),
+                    ("closes before it has answered -> not restarted", b"", True, False)]:
+                got = installed(answer, closes)
+                check("the install script, of a running host that " + name, got["rc"] == 0 and got["restarted"] == restarted, got)
 
         if wanted("host gone"):
             rig.stop(rig.host)
