@@ -277,13 +277,21 @@ fn once() -> Result<Graph, String> {
 
 /// Read what `pw-dump` printed.
 ///
-/// Its shape is one array of objects, each with an `id`, a `type` and an `info.props`. Only
-/// two kinds matter: a node, which is a device or a stream depending on its `media.class`, and
-/// a link, which says what is joined to what.
+/// Its shape is one array of objects, each with an `id`, a `type` and an `info.props`. Three
+/// kinds matter: a node, which is a device or a stream depending on its `media.class`; a link,
+/// which says what is joined to what; and a client, for whose a stream is.
+///
+/// **A program that talks to PipeWire itself says which process it is on its connection only.**
+/// Its streams name the connection and nothing more, where one that speaks PulseAudio has the
+/// process on both. OpenAL Soft is such a one: SpatiWorld opened its sound again when another
+/// output became this computer's default, and played there from then on, since a stream without
+/// a process was nobody's (2026-12-22).
 pub fn parse(text: &str) -> Result<Graph, String> {
     let objects: Vec<serde_json::Value> =
         serde_json::from_str(text).map_err(|e| format!("pw-dump said something unreadable: {e}"))?;
     let mut graph = Graph::default();
+    let mut clients: HashMap<u32, i32> = HashMap::new();
+    let mut of_client: Vec<(usize, u32)> = Vec::new();
     for object in &objects {
         let kind = object.get("type").and_then(|v| v.as_str()).unwrap_or("");
         let id = object.get("id").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
@@ -307,12 +315,18 @@ pub fn parse(text: &str) -> Result<Graph, String> {
                             graph.ids.insert(name, id);
                         }
                     }
-                    "Stream/Output/Audio" | "Stream/Input/Audio" => graph.streams.push(Stream {
-                        node: id,
-                        name,
-                        pid: number("application.process.id").map(|p| p as i32),
-                        capture: class == "Stream/Input/Audio",
-                    }),
+                    "Stream/Output/Audio" | "Stream/Input/Audio" => {
+                        let pid = number("application.process.id").map(|p| p as i32);
+                        if let (None, Some(client)) = (pid, number("client.id")) {
+                            of_client.push((graph.streams.len(), client as u32));
+                        }
+                        graph.streams.push(Stream {
+                            node: id,
+                            name,
+                            pid,
+                            capture: class == "Stream/Input/Audio",
+                        });
+                    }
                     _ => {}
                 }
             }
@@ -322,8 +336,17 @@ pub fn parse(text: &str) -> Result<Graph, String> {
                     graph.links.insert((from as u32, to as u32));
                 }
             }
+            "PipeWire:Interface:Client" => {
+                if let Some(pid) = number("application.process.id") {
+                    clients.insert(id, pid as i32);
+                }
+            }
             _ => {}
         }
+    }
+    // Last, as a client may come after its streams.
+    for (stream, client) in of_client {
+        graph.streams[stream].pid = clients.get(&client).copied();
     }
     Ok(graph)
 }
@@ -384,6 +407,25 @@ mod tests {
         assert!(act(&graph, &wiring(), &mut tried));
         assert_eq!(tried.get(&80), Some(&(450, 1)));
         assert_eq!(tried.get(&81), Some(&(470, 1)));
+    }
+
+    #[test]
+    fn a_stream_that_names_only_its_client_is_that_clients() {
+        // As OpenAL Soft's are, the client after the stream.
+        let text = DUMP
+            .replace(r#""application.process.id": "4242" } } },"#, r#""client.id": 66 } } },"#)
+            .replace(
+                r#"{ "id": 900,"#,
+                r#"{ "id": 66, "type": "PipeWire:Interface:Client",
+                     "info": { "props": { "application.process.id": 4242, "pipewire.sec.pid": 4242 } } },
+                   { "id": 900,"#,
+            );
+        let graph = parse(&text).expect("readable");
+        let stream = graph.streams.iter().find(|s| s.node == 80).expect("the stream");
+        assert_eq!(stream.pid, Some(4242));
+        let mut tried = HashMap::new();
+        act(&graph, &wiring(), &mut tried);
+        assert_eq!(tried.get(&80), Some(&(450, 1)), "moved to its application's sink");
     }
 
     #[test]
