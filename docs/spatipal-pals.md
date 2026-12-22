@@ -887,7 +887,7 @@ installed. A figure is drawn there as it was before all this: of the sample man'
 shoes and his suit's lapel, and less at a sharply bent elbow, where a little skin is still seen: the
 sleeve and the arm do cross there.
 
-Not checked: on a Mac, which had no build of it yet. Its room draws through ANGLE, and Chrome's ANGLE
-on Linux, asked for the same GLSL ES 3.00, compiles these programs and moves a vertex by them to
-where it belongs (over OpenGL and over Vulkan; the Mac's goes over Metal).
+On the Mac (Apple M6, macOS 27.2, ANGLE over Metal) Spati and the sample man were drawn in the
+snapshot room the same day, listening, dancing and talking, and Spati in a blink: as on the Deck and
+on Linux, the man compared pixel by pixel. What a frame takes there was not measured.
 
