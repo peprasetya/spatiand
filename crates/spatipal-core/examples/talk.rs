@@ -102,9 +102,25 @@ fn room(seen: Vec<String>) -> Room {
     Room { ask, wake: Arc::new(|| {}) }
 }
 
+/// The account's own home folder, as the system has it (not `$HOME`).
+fn real_home() -> Option<std::path::PathBuf> {
+    // SAFETY: getpwuid's answer is read at once, on this one thread, before anything else asks.
+    unsafe {
+        let entry = libc::getpwuid(libc::getuid());
+        (!entry.is_null() && !(*entry).pw_dir.is_null()).then(|| std::path::PathBuf::from(std::ffi::CStr::from_ptr((*entry).pw_dir).to_string_lossy().into_owned()))
+    }
+}
+
 fn main() {
     let file = std::env::args().nth(1).expect("talk <conversations.json>");
     assert!(std::env::var_os("SPATIAND_APPS_CONFIG").is_some(), "SPATIAND_APPS_CONFIG names a folder of the test's own");
+    // **`HOME` a test's own too** (the review of 444043b9): the file tools act on it, and keep
+    // the model only from the Spatiand folder that SPATIAND_APPS_CONFIG names -- the account's
+    // own, with its sign-ins, would have been read and written as any other folder.
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).expect("HOME names a folder of the test's own");
+    let real = |path: &std::path::Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let own = real(&real_home().expect("the account's home folder"));
+    assert!(!own.starts_with(real(&home)), "HOME ({}) is the account's own home folder, or holds it: give it a folder of the test's own", home.display());
     let _ = log::set_logger(&Kept).map(|()| log::set_max_level(log::LevelFilter::Info));
     let conversations: Vec<Value> = serde_json::from_slice(&std::fs::read(file).expect("the conversations")).expect("JSON");
     let mut ai = spatiand_ai::AiSettings { hemera: std::env::var("HEMERA").expect("HEMERA"), ..Default::default() };

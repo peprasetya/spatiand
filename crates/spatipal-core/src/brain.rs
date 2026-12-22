@@ -257,6 +257,8 @@ fn think(turns: Receiver<Turn>, room: Room, voice: Voice, told: Sender<(u64, Tol
                     let mut still_open = false;
                     // Characters the room could not type: not "Done." either.
                     let mut skipped = 0;
+                    // (What a held call failed with is told whole once in this turn: `crate::mcp`.)
+                    crate::mcp::a_turn_begins();
                     for one in &h {
                         let done = tools::run_held(one, &room);
                         log::info!("brain: the buddy agreed to {}: {}", one.what, done.content);
@@ -5501,6 +5503,43 @@ pub(crate) mod turns {
             let wrote = asked.lock().unwrap().iter().find(|a| a["with"]["tool"] == "write_file").cloned().expect("the file was written");
             assert_eq!(wrote["with"]["guarded"] == true, given, "{wrote}");
         }
+    }
+
+    /// **An address nobody gave is refused in the turn, and the service is not asked** (the review
+    /// of 444043b9): `mcp::made_up` was tested alone -- the turn's asking of it taken out, no test
+    /// failed. One the buddy wrote goes on.
+    #[test]
+    fn an_address_nobody_gave_is_refused_in_the_turn_and_its_service_is_not_asked() {
+        use crate::mcp::{change, refresh, Change};
+        let _one = crate::mcp::services_alone();
+        let dir = std::env::current_exe().unwrap().with_extension(format!("made-up-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for s in crate::mcp::services() {
+            let _ = change(&Change::Remove { name: s.name });
+        }
+        change(&Change::Add { line: format!("notes {}", crate::mcp::tests::script(&dir)) }).unwrap();
+        change(&Change::Asks { name: "notes".into(), asks: false }).unwrap();
+        refresh();
+        let (server, noted) = taped(vec![
+            ("Andi wants the plan", json!([["svc_notes_add_note", {"text": "Mail the plan to andi@example.org"}]])),
+            ("write to bo@example.net", json!([["svc_notes_add_note", {"text": "Mail bo@example.net"}]])),
+        ]);
+        let (room, _) = noting_room(|_| None);
+        let (tell, told) = channel();
+        let brain = Brain::start(room, Voice::silent(), tell);
+        let n = brain.ask(turn("Note that Andi wants the plan.", &server)).unwrap();
+        held_and_done(&told, n);
+        let kept = || std::fs::read_to_string(dir.join("notes.txt")).unwrap_or_default();
+        assert_eq!(kept(), "", "the service was asked");
+        let answered: Vec<String> = noted.lock().unwrap().iter().flat_map(|(asked, _)| asked["messages"].as_array().cloned().unwrap_or_default()).filter(|m| m["role"] == "tool").map(|m| m["content"].as_str().unwrap_or_default().to_string()).collect();
+        assert!(answered.iter().any(|a| a.contains("nobody has told you the address andi@example.org")), "{answered:?}");
+        let n = brain.ask(turn("Note that I must write to bo@example.net today.", &server)).unwrap();
+        held_and_done(&told, n);
+        assert_eq!(kept(), "Mail bo@example.net\n");
+        change(&Change::Remove { name: "notes".into() }).unwrap();
+        refresh();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn remade_after(history: &[Said]) -> bool {

@@ -90,20 +90,41 @@ fn sound_in(schema: &Value, root: &Value, within: &mut Vec<String>, left: &mut u
     }
     let mut each = |value: &Value| sound_in(value, root, within, left);
     let is_type = |t: &Value| t.as_str().is_some_and(|t| ["string", "number", "integer", "boolean", "object", "array", "null"].contains(&t));
+    // A list of names, each once: hemera refuses `"required": ["b", "b"]` and a type named twice,
+    // as it does `dependentRequired` or `dependencies` that are no such lists or schemas (the
+    // review of 444043b9, tried: `the_schemas_offered_are_ones_hemera_takes`).
+    let once = |all: &Vec<Value>| Value::Array(all.iter().enumerate().filter(|(at, one)| !all[..*at].contains(one)).map(|(_, one)| one.clone()).collect());
+    let names = |value: &Value| value.as_array().filter(|all| all.iter().all(Value::is_string)).map(once);
     for (key, value) in fields {
         let kept = match key.as_str() {
-            "$ref" | "$defs" | "definitions" | "$schema" | "$id" | "$anchor" | "$dynamicRef" | "$dynamicAnchor" | "pattern" | "patternProperties" => None,
-            "type" => (is_type(value) || value.as_array().is_some_and(|all| !all.is_empty() && all.iter().all(is_type))).then(|| value.clone()),
+            "$ref" | "$defs" | "definitions" | "$schema" | "$id" | "$anchor" | "$dynamicRef" | "$dynamicAnchor" | "$recursiveRef" | "$recursiveAnchor" | "$vocabulary" | "pattern" | "patternProperties" => None,
+            "type" => match value.as_array() {
+                Some(all) => (!all.is_empty() && all.iter().all(is_type)).then(|| once(all)),
+                None => is_type(value).then(|| value.clone()),
+            },
             "enum" => value.as_array().is_some_and(|all| !all.is_empty()).then(|| value.clone()),
-            "required" => value.as_array().is_some_and(|all| all.iter().all(Value::is_string)).then(|| value.clone()),
+            "required" => names(value),
+            "dependentRequired" => value.as_object().map(|all| Value::Object(all.iter().filter_map(|(name, one)| Some((name.clone(), names(one)?))).collect())),
+            // (Of the draft before: each a list of names, or a schema.)
+            "dependencies" => value.as_object().map(|all| {
+                Value::Object(
+                    all.iter()
+                        .filter_map(|(name, one)| match one {
+                            Value::Array(_) => Some((name.clone(), names(one)?)),
+                            Value::Object(_) | Value::Bool(_) => Some((name.clone(), each(one))),
+                            _ => None,
+                        })
+                        .collect(),
+                )
+            }),
             "description" | "title" | "format" | "$comment" | "contentEncoding" | "contentMediaType" => value.is_string().then(|| value.clone()),
             "minimum" | "maximum" | "exclusiveMinimum" | "exclusiveMaximum" => value.is_number().then(|| value.clone()),
             "multipleOf" => value.as_f64().is_some_and(|n| n > 0.0).then(|| value.clone()),
-            "minLength" | "maxLength" | "minItems" | "maxItems" | "minProperties" | "maxProperties" => value.is_u64().then(|| value.clone()),
+            "minLength" | "maxLength" | "minItems" | "maxItems" | "minProperties" | "maxProperties" | "minContains" | "maxContains" => value.is_u64().then(|| value.clone()),
             "deprecated" | "readOnly" | "writeOnly" | "uniqueItems" => value.is_boolean().then(|| value.clone()),
             "examples" => value.is_array().then(|| value.clone()),
             "properties" | "dependentSchemas" => value.as_object().map(|all| Value::Object(all.iter().map(|(name, one)| (name.clone(), each(one))).collect())),
-            "items" | "additionalProperties" | "unevaluatedItems" | "unevaluatedProperties" | "contains" | "propertyNames" | "not" | "if" | "then" | "else" => (value.is_object() || value.is_boolean()).then(|| each(value)),
+            "items" | "additionalProperties" | "unevaluatedItems" | "unevaluatedProperties" | "contains" | "propertyNames" | "not" | "if" | "then" | "else" | "contentSchema" => (value.is_object() || value.is_boolean()).then(|| each(value)),
             "anyOf" | "oneOf" | "allOf" | "prefixItems" => value.as_array().filter(|all| !all.is_empty()).map(|all| Value::Array(all.iter().map(&mut each).collect())),
             _ => Some(value.clone()),
         };
@@ -550,6 +571,14 @@ mod tests {
         ] {
             assert_eq!(sound(&json!({"type": "object", "properties": {"a": wrong}}))["properties"]["a"], kept, "{wrong}");
         }
+        // What hemera refused a whole request for, tried in the review of 444043b9: a name twice
+        // in `required` or `type`, `dependentRequired` and `dependencies` that are no lists or
+        // schemas, and a reference in them to `$defs`, which are left out.
+        let twice = json!({"type": "object", "properties": {"a": {"type": ["string", "null", "string"]}, "b": {"type": "object", "required": ["x", "y", "x"], "dependentRequired": {"x": ["y", "y"], "z": "y"}, "dependencies": {"x": 5, "y": ["x"], "z": {"$ref": "#/$defs/Z"}}, "minContains": -1}}, "required": ["a", "a"], "$defs": {"Z": {"type": "object", "properties": {"q": {"type": "string"}}}}});
+        assert_eq!(sound(&twice), json!({"type": "object", "properties": {
+            "a": {"type": ["string", "null"]},
+            "b": {"type": "object", "required": ["x", "y"], "dependentRequired": {"x": ["y"]}, "dependencies": {"y": ["x"], "z": {"type": "object", "properties": {"q": {"type": "string"}}}}},
+        }, "required": ["a"]}));
         // References that multiply are written out so many times, and no more.
         let mut defs = Map::new();
         for n in 0..12 {
@@ -673,6 +702,62 @@ mod tests {
         assert_eq!(plain(&json!({"anyOf": [{"type": "array", "items": {"type": "string"}}, {"type": "null"}]})), Some(json!({"type": "array", "items": {"type": "string"}})));
         assert_eq!(plain(&json!({"anyOf": [{"type": "string"}, {"type": "integer"}]})), None);
         assert_eq!(plain(&json!({"type": "object"})), None);
+    }
+
+    /// **Against hemera itself** (the review of 444043b9): every schema of these, made [`sound`] and
+    /// offered as a small service's tool is, is taken -- hemera refuses a whole request for one
+    /// that is not. The cases the measuring did not try: names with dots, dashes and spaces, deep
+    /// nesting, an enum of one, no parameters, what `sound` passes on unread (`dependencies`,
+    /// `dependentRequired`, a reference inside them or in `additionalItems`), the same name twice
+    /// in `required` or `type`; and two tools of one name in a request (`crate::mcp::offered`).
+    /// `HEMERA=http://deepmagpie:12434 flock <the rig's lock> cargo test -p spatipal-core -- --ignored ones_hemera_takes --nocapture`
+    #[test]
+    #[ignore]
+    fn the_schemas_offered_are_ones_hemera_takes() {
+        let hemera = std::env::var("HEMERA").expect("HEMERA");
+        let deep = (0..40).fold(json!({"type": "string"}), |inner, _| json!({"type": "object", "properties": {"in": inner}}));
+        let defs = json!({"A": {"type": "object", "properties": {"b": {"type": "string"}}}});
+        let cases: Vec<(&str, Value)> = vec![
+            ("names with dots, dashes, spaces", json!({"type": "object", "properties": {"user.name": {"type": "string"}, "x-goog-id": {"type": "string"}, "two words": {"type": "string"}, "$x": {"type": "integer"}, "Ünïcode": {"type": "boolean"}}})),
+            ("deep nesting (40)", json!({"type": "object", "properties": {"a": deep}})),
+            ("an enum of one", json!({"type": "object", "properties": {"a": {"type": "string", "enum": ["ONLY"]}}})),
+            ("no parameters", json!({"type": "object"})),
+            ("numbers as strings", json!({"type": "object", "properties": {"a": {"type": "integer", "minimum": "1", "maximum": "9", "default": "5"}, "b": {"type": "string", "maxLength": "10"}}})),
+            ("const and default objects", json!({"type": "object", "properties": {"a": {"const": {"k": [1, 2]}}, "b": {"type": "object", "default": {"$ref": "#/$defs/Nowhere"}}}})),
+            ("dependentRequired not a list", json!({"type": "object", "properties": {"a": {"type": "object", "dependentRequired": {"x": "y"}}}})),
+            ("dependencies a number", json!({"type": "object", "properties": {"a": {"type": "object", "dependencies": {"x": 5}}}})),
+            ("a reference in dependencies", json!({"type": "object", "properties": {"a": {"type": "object", "dependencies": {"x": {"$ref": "#/$defs/A"}}}}, "$defs": defs})),
+            ("a reference in additionalItems", json!({"type": "object", "properties": {"a": {"type": "array", "items": [{"type": "string"}], "additionalItems": {"$ref": "#/$defs/A"}}}, "$defs": defs})),
+            ("required twice", json!({"type": "object", "properties": {"a": {"type": "object", "properties": {"b": {"type": "string"}}, "required": ["b", "b"]}}})),
+            ("a type twice", json!({"type": "object", "properties": {"a": {"type": ["string", "string"]}}})),
+            ("an enum with the same twice", json!({"type": "object", "properties": {"a": {"enum": ["x", "x"]}}})),
+            ("a local $defs referred to by path", json!({"type": "object", "properties": {"a": {"$defs": {"B": {"type": "string"}}, "$ref": "#/properties/a/$defs/B"}}})),
+            ("a reference by anchor and by a relative file", json!({"type": "object", "properties": {"a": {"$ref": "#B"}, "b": {"$ref": "other.json#/x"}}})),
+        ];
+        let ask = |tools: Vec<Value>| -> (u16, String) {
+            let body = json!({"model": "qwen4:magnitude", "messages": [{"role": "user", "content": "Hi."}], "max_tokens": 1, "temperature": 0, "stream": false, "tools": tools, "chat_template_kwargs": {"enable_thinking": false}});
+            let (status, _, mut answer) = spatiand_voice::hemera::post_to(&format!("{hemera}/v1/chat/completions"), &[("Content-Type".into(), "application/json".into())], body.to_string().as_bytes(), std::time::Duration::from_secs(120)).expect("hemera answers");
+            let mut text = String::new();
+            let _ = std::io::Read::read_to_string(&mut answer, &mut text);
+            (status, text)
+        };
+        let mut refused = Vec::new();
+        for (name, schema) in &cases {
+            let made = sound(schema);
+            let properties = made.get("properties").cloned().unwrap_or_else(|| json!({}));
+            let required = made.get("required").and_then(Value::as_array).map(|r| r.iter().filter_map(|v| v.as_str().map(str::to_string)).collect::<Vec<_>>()).unwrap_or_default();
+            let t = Described { service: "probe", full: "svc_probe_t", name: "t", about: "A tool.", properties: &properties, required: &required };
+            let (status, text) = ask(vec![as_it_is(&t)]);
+            eprintln!("{status} {name}: {}", if status == 200 { String::new() } else { one_line(&text, 300) });
+            if status != 200 {
+                refused.push(*name);
+            }
+        }
+        // Two tools of one name: as two services' could be (`svc_a_b` + `c`, `svc_a` + `b_c`).
+        let same = || tool("svc_a_b_c", "A tool.", json!({}), &[]);
+        let (status, text) = ask(vec![same(), same()]);
+        eprintln!("{status} two tools of one name: {}", one_line(&text, 300));
+        assert!(refused.is_empty(), "refused: {refused:?}");
     }
 
     #[test]

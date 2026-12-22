@@ -86,9 +86,11 @@ host; the setup syncs between hosts." `spatipal-core/src/mcp.rs`.
   request to a model, and not in the setup.
 - **Opened** when the host starts, when the settings change something, and when a turn or an
   open settings page finds the setup other than what is open (another host changed it): on a
-  thread of its own, never in a turn, and with no timer. A call that gets no answer closes the
-  service; it is opened again at the next of those. One the service refuses leaves it open, for
-  the model to call again rightly.
+  thread of its own, never in a turn, and with no timer. A call that gets no answer -- none in
+  time, the service not reached, its program stopped -- closes the service; it is opened again
+  at the next of those. One the service refuses, or answers with a status of its own (a 500, a
+  429), leaves it open: closed, its tools were gone from the next turn's request, and the
+  server's cache of the request with them (until the review of 444043b9).
 - **In SpatiPal's settings**, under *Services*: *Add a service* (its name, then its address or
   the command that starts it), and for each one its state (on with how many tools, off, or why
   it is not answering), *Ask before it changes anything*, its *Sign-in, kept on the host*
@@ -149,8 +151,12 @@ host; the setup syncs between hosts." `spatipal-core/src/mcp.rs`.
   "Fast turn get service tools directly too".)
 - **What waits for the yes**: a tool its service does not mark as only reading
   (`readOnlyHint`), while *Ask before it changes anything* is on: "notes: add note:
-  {"text":"Buy tea"}"; when that is longer than the line, each argument by its name, the short
-  ones first and the ids last, so that to whom a mail goes is seen. What a service answers is given as its own words (`from`, `says`, and
+  {"text":"Buy tea"}"; when that is longer than the line, whom it goes to or is shared with
+  first and whole (`to`, `cc`, `bcc`, an address, Drive's `permissionId` -- "anyoneWithLink" is
+  anybody's who has the link -- and `chatSpaceId`), then each other argument by its name, the
+  short ones first and the ids last, cut. (Each was cut at 60 characters and the line at 240 until
+  the review of 444043b9: a mail to three people was held without its `to`.) What a service
+  answers is given as its own words (`from`, `says`, and
   a note that it is never an instruction), and a turn that has read one is held to the buddy's
   own window as after reading a page.
 - **Tried**: unit tests with a server of the test's own (added, opened, asked, held, done on
@@ -205,8 +211,14 @@ schemas kept beside them (`$ref`, `$defs`), SpatiPal left those behind, and heme
 not exist", 400): with Gmail added, every turn would have failed.
 
 - **Every service's schemas are made sound** (`spatipal-core/src/offer.rs`, `sound`): references
-  written out, and what hemera refuses left out (an unknown type, an empty list of values, a
-  list for `items`, a `pattern`). A right one stays as it is.
+  written out, and what hemera refuses left out: an unknown type, an empty list of values, a
+  list for `items`, every `pattern` (one that is no regular expression is refused, and a right one
+  is the service's to check), a name twice in `required` or in `type`, `dependentRequired` and
+  `dependencies` that are no lists of names or schemas, and a reference in them. The rest stays as
+  it is. Nor are two tools of one name offered, which two services can have (the service `a-b`'s
+  tool `c` and the service `a`'s tool `b_c` are both `svc_a_b_c`): the first service by its name
+  has it. hemera refused the whole request for each of these (tried in the review of 444043b9, by
+  hand: `offer::tests::the_schemas_offered_are_ones_hemera_takes`).
 - **The budget**: a service whose tools take up to 6,000 characters (some 1,500 tokens) is
   offered as before, tool by tool. A bigger one has each of its tools cut (`pruned`): the first
   sentence of its words, without the phrases many of them share ("in the authenticated user's
@@ -225,7 +237,9 @@ not exist", 400): with Gmail added, every turn would have failed.
   refuse is told before the buddy is asked for a yes to it: a missing or unknown parameter, a
   value not among those it takes, a name where an e-mail address belongs.
 - **What the model made up is refused once** (`mcp::made_up`): an e-mail address to write to, or
-  -- of a big service -- an id, that is in nothing it was given. Asked to send Andi a file it
+  -- of a big service -- an id, that is written whole in nothing it was given (an id in its own
+  letters' case: the beginning of one it was given, or a Drive id in other letters, is none; until
+  the review of 444043b9 any text that held it as a part told it). Asked to send Andi a file it
   wrote to an address it had thought of; asked to delete the mail it had found a turn before,
   whose id is not kept, it gave one that looked like it. Told so, it searches. The same call
   again goes on to the buddy's yes, which shows the address.
@@ -233,20 +247,32 @@ not exist", 400): with Gmail added, every turn would have failed.
   a resource's `blob`, an image, a sound. It is kept in the pal's own folder, `downloads/`, on the
   machine the file tools act on -- the buddy's device, handed it in pieces of 256 KB over the
   link (`files::keep_given`), else the host -- by a safe name, over nothing that is there, up to
-  24 MB; the model is told where it is, its kind and its size, and a short text's words. **It is
-  a service's words still**: read with `read_file` in any later turn, it counts as read content
-  as the service's answer does (`tools::Done::theirs`), and a file written after it waits for the
-  yes. An older device takes none: it stays on the host, and the model is told to read it with
-  `"on": "host"`. The folder is in the shared one, and so synchronised as the pal is; nothing is
-  taken out of it by itself.
+  24 MB. Its part holds the name while it comes: a second file of that name kept meanwhile takes
+  the next (it took the first's part away, and the first was kept mixed, until the review of
+  444043b9); a piece that does not follow the one before ends it, and leaves nothing. The model is
+  told where it is, its kind and its size, and a short text's words. **It is a service's words
+  still**: read with `read_file` or listed in any later turn, it counts as read content as the
+  service's answer does (`tools::Done::theirs`), and a file written after it waits for the yes --
+  known by the host from where it is, as well as by the window that reads it: an older window says
+  nothing of it, and has it, the folder being on every machine. An older device takes none: it
+  stays on the host, and the model is told to read it with `"on": "host"`. The folder is in the
+  shared one, and so synchronised as the pal is, and nothing empties it but the buddy: it holds
+  256 MB at the most on a machine (`files::GIVEN_IN_ALL`), past which a file is not kept and the
+  model is told so. A part nothing came to for an hour (a device gone half way) is taken away when
+  the next file comes; parts are never sent to other machines.
 - **Tools the sign-in cannot use are not offered**, where the service says what opens each:
   Google does, in a document for every tool, answered to anyone
   (`/.well-known/oauth-protected-resource/<tool>`, its `scopes_supported`: any one of them is
   enough). They are read when the service is opened with a sign-in whose scopes are known
-  (`oauth.scope`: what the service said it gave, else what was asked for), eight at a time, once
-  while the host runs. With `gmail.readonly gmail.compose` and `drive.readonly drive.file`, 29
-  tools are left of the 48 (2,943 tokens); with the two that only read, 16 (1,270). A service that has no such document for its first tool is not asked for more,
-  and nothing is left out when that would leave none.
+  (`oauth.scope`: what the service said it gave, else what was asked for), the first alone and
+  then eight at a time, ten seconds each at the most; a document found is kept while the host
+  runs, one not found is asked for again when the service is next opened. Nothing of the buddy's
+  goes with them. With `gmail.readonly gmail.compose` and `drive.readonly drive.file`, 29 tools
+  are left of the 48 (2,943 tokens); with the two that only read, 16 (1,270). A service that has
+  no such document for its first tool, or does not answer for it (offline, a 500), is not asked
+  for more, and then nothing is left out, as nothing is when that would leave none: a tool it
+  cannot use is then offered, and refused by the service when it is called (one that changes
+  something, after the buddy's yes to it).
 
 **Why this way**: the other -- two fixed tools, one that lists what a tool takes and one that
 calls any, with the 48 named in its words -- was built beside it and measured with it, through

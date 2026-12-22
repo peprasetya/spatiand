@@ -460,6 +460,9 @@ impl Offered {
 enum Failed {
     /// The service answered that it will not, in its words: it is there, and is asked again.
     Refused(String),
+    /// It answered with a status that is not one of doing it -- busy, a fault of its own -- and
+    /// is there: nothing said of what the call was given.
+    Status(String),
     /// It gave no answer, or none that can be used.
     NoAnswer(String),
 }
@@ -467,7 +470,7 @@ enum Failed {
 impl Failed {
     fn why(self) -> String {
         match self {
-            Failed::Refused(why) | Failed::NoAnswer(why) => why,
+            Failed::Refused(why) | Failed::Status(why) | Failed::NoAnswer(why) => why,
         }
     }
 }
@@ -564,8 +567,12 @@ impl Open {
                     None => "it wants a sign-in, or the one it has is not taken".into(),
                 })
             }
+            // (Also what a session the service has ended is answered: opened again, it has a new one.)
             404 => return Err("nothing answers at its address".into()),
-            other => return Err(format!("it answered {other}").into()),
+            // **It is there, and did not do it** (the review of 444043b9): busy, a fault of its
+            // own, a question it would not take. Closed for it, its tools were gone from the next
+            // turn's request, and back in the one after -- the server's cache of it lost twice.
+            other => return Err(Failed::Status(format!("it answered {other}"))),
         }
         let Some(id) = id else { return Ok(Value::Null) };
         let mine = |m: &Value| m.get("method").is_none() && m.get("id").and_then(Value::as_u64) == Some(id);
@@ -673,12 +680,13 @@ fn open(service: &Service, sign_in: &SignIn) -> Result<Open, String> {
             if open.tools.len() >= MOST_LISTED {
                 continue;
             }
-            let schema = t.get("inputSchema").cloned().unwrap_or(Value::Null);
+            // (Its own `required` too: a name twice in it is refused with the whole request.)
+            let schema = sound(&t.get("inputSchema").cloned().unwrap_or(Value::Null));
             open.tools.push(Offered {
                 full,
                 name: name.to_string(),
                 about: t.get("description").or_else(|| t.get("title")).and_then(Value::as_str).unwrap_or(name).chars().take(LONGEST_ABOUT).collect(),
-                properties: sound(&schema).get("properties").cloned().unwrap_or_else(|| json!({})),
+                properties: schema.get("properties").cloned().unwrap_or_else(|| json!({})),
                 required: schema.get("required").and_then(Value::as_array).map(|r| r.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default(),
                 reads: t.pointer("/annotations/readOnlyHint").and_then(Value::as_bool) == Some(true),
             });
@@ -768,6 +776,15 @@ pub fn refresh() {
         }
     }
     *TROUBLE.lock().unwrap() = Some(trouble);
+    // Two of a name: one is offered ([`offered`]), and the other said here.
+    let open = opened();
+    let mut names: Vec<&String> = open.keys().collect();
+    names.sort();
+    for (at, name) in names.iter().enumerate() {
+        for t in open[*name].tools.iter().filter(|t| names[..at].iter().any(|before| open[*before].tools.iter().any(|o| o.full == t.full))) {
+            log::warn!("services: {name}'s tool {} has the name another service's has: it is not offered (a service of another name has it)", t.name);
+        }
+    }
 }
 
 /// [`refresh`] on a thread of its own, once at a time; `after` is called when it is done.
@@ -851,26 +868,47 @@ pub fn tools() -> Vec<Value> {
     offered()
 }
 
+/// **No name twice** (the review of 444043b9): two services' tools can have one -- the service
+/// `a-b`'s tool `c` and the service `a`'s tool `b_c` are both `svc_a_b_c` -- and hemera refuses a
+/// request with two tools of one name, every turn while both are open. The service first by its
+/// name has it, as a call of it finds it ([`find`]).
 fn offered() -> Vec<Value> {
     let open = opened();
     let mut names: Vec<&String> = open.keys().collect();
     names.sort();
-    names.into_iter().flat_map(|name| open[name].offer.iter().cloned()).collect()
+    let mut all = Vec::new();
+    for name in names {
+        all.extend(open[name].offer.iter().filter(|t| find(&open, t["function"]["name"].as_str().unwrap_or_default()).is_some_and(|(by, _, _)| &by == name)).cloned());
+    }
+    all
 }
 
-/// The tools whose words and parameters were given whole since the turn began.
-static TOLD_WHOLE: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
+/// The open service whose tool `full` is, and that tool: the first by the service's name that has
+/// one of that name ([`offered`]).
+fn find(open: &HashMap<String, Opened>, full: &str) -> Option<(String, Opened, Offered)> {
+    let mut names: Vec<&String> = open.keys().collect();
+    names.sort();
+    names.into_iter().find_map(|name| open[name].tools.iter().find(|t| t.full == full).map(|t| (name.clone(), open[name].clone(), t.clone())))
+}
+
+thread_local! {
+    /// The tools whose words and parameters were given whole since the turn began: the turn's
+    /// own, on the thread that answers it (`crate::brain`: each answer has a thread of its own).
+    /// One for all (until the review of 444043b9), a turn stopped while its call hung, going on
+    /// beside the next, took the next turn's "whole" for a tool, or gave it its own.
+    static TOLD_WHOLE: std::cell::RefCell<std::collections::HashSet<String>> = Default::default();
+}
 
 /// A turn begins: what a tool takes, given whole after a failed call in the turn before, is not
 /// before the model any more (`crate::brain`, `as_the_chat_keeps`), and is given again if a call
 /// of it fails.
 pub fn a_turn_begins() {
-    TOLD_WHOLE.lock().unwrap().take();
+    TOLD_WHOLE.with(|told| told.borrow_mut().clear());
 }
 
 /// What a big service's tool takes, whole, to go with a call of it that failed: once a turn.
 fn whole_once(service: &str, of: &Opened, t: &Offered) -> String {
-    if !of.big || !TOLD_WHOLE.lock().unwrap().get_or_insert_with(Default::default).insert(t.full.clone()) {
+    if !of.big || !TOLD_WHOLE.with(|told| told.borrow_mut().insert(t.full.clone())) {
         return String::new();
     }
     format!("\nWhat it takes, whole:\n{}\nCall it again with that.", crate::offer::whole(&t.described(service)))
@@ -1047,22 +1085,84 @@ pub fn made_up(call: &ToolCall, messages: &[Value]) -> Option<String> {
     }
     let mut arguments = serde_json::from_str::<Value>(&call.arguments).ok()?;
     let open = opened();
-    let (of, t) = open.values().find_map(|of| Some((of, of.tools.iter().find(|t| t.full == call.name)?)))?;
+    let (_, of, t) = find(&open, &call.name)?;
+    let (of, t) = (&of, &t);
     if of.big {
         crate::offer::unfold(&t.properties, &mut arguments);
     }
     let makes_it = |m: &Value| m["tool_calls"].as_array().is_some_and(|calls| calls.iter().any(|c| c["id"] == call.id.as_str()));
-    let given = messages.iter().filter(|m| !makes_it(m)).map(|m| m.to_string().to_lowercase()).collect::<Vec<_>>();
-    let told = |what: &str| given.iter().any(|text| text.contains(&what.to_lowercase()));
-    if let Some(address) = addresses(&arguments.to_string()).into_iter().find(|address| !t.reads && !told(address)) {
+    // **Told is written whole** (the review of 444043b9): a message that held it as a part told
+    // it, so the beginning of an id it was given, or an address inside another, went on. Read as
+    // the model reads them: the texts, and JSON written in a text as what it says.
+    let mut given = Vec::new();
+    messages.iter().filter(|m| !makes_it(m)).for_each(|m| texts(m, &mut given));
+    let mut theirs = vec![t.about.clone()];
+    texts(&t.properties, &mut theirs);
+    let mut written = Vec::new();
+    texts(&arguments, &mut written);
+    let address_told = |address: &str| written_whole(&given, address, address_part, true);
+    if let Some(address) = written.iter().flat_map(|text| addresses(text)).find(|address| !t.reads && !address_told(address)) {
         return Some(format!("That did not work: nobody has told you the address {address}. Look it up -- a mail from them has it -- or ask the buddy; never make one up."));
     }
     if !of.big {
         return None;
     }
-    // (One its service names itself, `STARRED`, is no thing of the buddy's to be found.)
-    let (name, id) = ids(&arguments).into_iter().find(|(_, id)| !told(id) && !t.about.contains(id) && !t.properties.to_string().contains(id))?;
+    // (One its service names itself, `STARRED`, is no thing of the buddy's to be found.) An id is
+    // told in its own letters' case: a Drive id is another in another's.
+    let id_told = |id: &str| written_whole(&given, id, id_part, false) || written_whole(&theirs, id, id_part, false);
+    let (name, id) = ids(&arguments).into_iter().find(|(_, id)| !id_told(id))?;
     Some(format!("That did not work: you were not given the {name} {}. What you found in an earlier turn is not kept: find it now, with a search or a list, and call this with the id you are given.", one_line(&id, 60)))
+}
+
+/// Every text in `value` -- its keys too --, a text that is JSON as what that says.
+fn texts(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::String(text) => match text.trim_start().starts_with(['{', '[']).then(|| serde_json::from_str::<Value>(text.trim()).ok()).flatten() {
+            Some(json) => texts(&json, out),
+            None => out.push(text.clone()),
+        },
+        Value::Array(all) => all.iter().for_each(|one| texts(one, out)),
+        Value::Object(fields) => fields.iter().for_each(|(key, one)| {
+            out.push(key.clone());
+            texts(one, out);
+        }),
+        Value::Null => {}
+        other => out.push(other.to_string()),
+    }
+}
+
+/// What an id is written in: letters, digits, `-` and `_`.
+fn id_part(c: char) -> bool {
+    c.is_alphanumeric() || c == '-' || c == '_'
+}
+
+/// What an e-mail address is written in.
+fn address_part(c: char) -> bool {
+    c.is_alphanumeric() || "._%+-@".contains(c)
+}
+
+/// Whether `what` is in one of `texts` as a whole: neither before it nor after it is more of the
+/// same kind (`part`) -- but a full stop that ends a sentence. `folded`: without case.
+fn written_whole(texts: &[String], what: &str, part: fn(char) -> bool, folded: bool) -> bool {
+    let what = if folded { what.to_lowercase() } else { what.to_string() };
+    if what.is_empty() {
+        return false;
+    }
+    texts.iter().any(|text| {
+        let text = if folded { text.to_lowercase() } else { text.clone() };
+        text.match_indices(what.as_str()).any(|(at, _)| {
+            let (before, after) = (&text[..at], &text[at + what.len()..]);
+            let ends = match after.chars().next() {
+                None => true,
+                Some('.') => !after[1..].starts_with(|c: char| c.is_alphanumeric()),
+                Some(c) => !part(c),
+            };
+            // (An escape before it is no part of it: `\nlisa@...` in a service's JSON that was cut
+            // short, and so is read as it was written.)
+            let escaped = before.len() >= 2 && before.ends_with(['n', 't', 'r', '"', '/']) && before[..before.len() - 1].ends_with('\\');
+            ends && (escaped || !before.chars().next_back().is_some_and(part))
+        })
+    })
 }
 
 /// The e-mail addresses in `text`.
@@ -1091,9 +1191,12 @@ fn ids(arguments: &Value) -> Vec<(String, String)> {
 }
 
 /// What a call that waits for the buddy's yes is given, as they are shown it: as it is while it
-/// is short. Longer, each by its name, the short ones first and what only a program reads (an id)
-/// last, so that **to whom a mail goes is seen before its words**, of which the line holds the
-/// beginning: written as it is, its `body` came first and `to` was cut off.
+/// is short. Longer, **whom it goes to or is shared with first, and whole** ([`whom`]); then each
+/// of the rest by its name, the short ones first and what only a program reads (an id) last, so
+/// that to whom a mail goes is seen before its words, of which the line holds the beginning:
+/// written as it is, its `body` came first and `to` was cut off. (Each was cut at 60 characters
+/// and the line at 240 until the review of 444043b9: the third of three addresses, or `to` behind
+/// a long subject, was not on the line agreed to.)
 fn with_what(arguments: &Value) -> String {
     let all = match arguments.as_object() {
         Some(all) if !all.is_empty() => all,
@@ -1108,15 +1211,35 @@ fn with_what(arguments: &Value) -> String {
         Value::Array(some) if some.iter().all(Value::is_string) => some.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
         other => other.to_string(),
     };
+    let plain = |text: &str| text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
+    let to: Vec<String> = all.iter().filter(|(name, value)| whom(name, value)).map(|(name, value)| format!("{name}: {}", plain(&said(value)))).collect();
     let mut each: Vec<(bool, usize, String)> = all
         .iter()
+        .filter(|(name, value)| !whom(name, value))
         .map(|(name, value)| {
             let value = one_line(&crate::tools::clean_title(&said(value)), 60);
             (["id", "ids", "token"].iter().any(|ends| name.to_lowercase().ends_with(ends)), value.chars().count(), format!("{name}: {value}"))
         })
         .collect();
     each.sort();
-    format!(": {}", one_line(&each.into_iter().map(|(_, _, said)| said).collect::<Vec<_>>().join("; "), 240))
+    let rest = one_line(&each.into_iter().map(|(_, _, said)| said).collect::<Vec<_>>().join("; "), 240);
+    format!(": {}", to.into_iter().chain(Some(rest).filter(|r| !r.is_empty())).collect::<Vec<_>>().join("; "))
+}
+
+/// **Whether a parameter says whom a call goes to, or shares with**: by its name -- `to`, `cc`,
+/// `bcc`, an e-mail address, Drive's `permissionId` ("anyoneWithLink" makes a file anybody's
+/// who has its link) and `chatSpaceId` -- or by what it is: an address, or a list of them.
+fn whom(name: &str, value: &Value) -> bool {
+    const NAMED: &[&str] = &["to", "cc", "bcc", "from", "replyto", "reply_to", "recipient", "recipients", "attendees", "invitees", "email", "emails", "emailaddress", "email_address", "emailaddresses", "permissionid", "chatspaceid"];
+    if NAMED.contains(&name.to_lowercase().as_str()) {
+        return true;
+    }
+    let one = |text: &str| !text.contains('\n') && text.chars().count() <= 160 && addresses(text).len() == 1 && text.split_whitespace().count() <= 6;
+    match value {
+        Value::String(text) => one(text),
+        Value::Array(all) => !all.is_empty() && all.iter().all(|v| v.as_str().is_some_and(one)),
+        _ => false,
+    }
 }
 
 /// Do a service's tool for a model. None if `call` is not one. `agreed`: the buddy's yes.
@@ -1128,8 +1251,7 @@ pub fn run(call: &ToolCall, room: &Room, agreed: bool) -> Option<Done> {
         Ok(arguments) if arguments.is_object() => arguments,
         _ => return Some(done("That did not work: the call's arguments were not readable. Call it again.", None)),
     };
-    let found = opened().into_iter().find_map(|(name, of)| of.tools.iter().find(|t| t.full == call.name).cloned().map(|t| (name, of.clone(), t)));
-    let Some((service, of, offered)) = found else {
+    let Some((service, of, offered)) = find(&opened(), &call.name) else {
         return Some(done("That did not work: that service is not on, or does not offer that now.", None));
     };
     let does = offered.name.replace(['_', '-'], " ");
@@ -1169,10 +1291,14 @@ pub fn run(call: &ToolCall, room: &Room, agreed: bool) -> Option<Done> {
         }
         // It is there, and will not do that: asked again, it may.
         Err(Failed::Refused(why)) => done(format!("That did not work: {service} says: {}{}", one_line(&why, 600), whole_once(&service, &of, &offered)), None),
+        Err(Failed::Status(why)) => done(format!("That did not work: {service}: {why}. It may do it when asked again later."), None),
         Err(Failed::NoAnswer(why)) => {
             // It may have stopped: closed here, and opened again when the setup is next looked at.
+            // (This one: opened again meanwhile, the new one stays.)
             if let Some(all) = OPEN.lock().unwrap().as_mut() {
-                all.remove(&service);
+                if all.get(&service).is_some_and(|now| Arc::ptr_eq(&now.conn, &of.conn)) {
+                    all.remove(&service);
+                }
             }
             done(format!("That did not work: {service}: {why}."), None)
         }
@@ -1190,7 +1316,7 @@ pub(crate) fn services_alone() -> std::sync::MutexGuard<'static, ()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::sign_in::{Client, OAuth};
 
@@ -1369,7 +1495,8 @@ mod tests {
 
     /// A service of the test's own: a shell script that answers as an MCP server does on its
     /// standard output, with one tool that reads and one that does not.
-    fn script(dir: &std::path::Path) -> String {
+    /// A notes service, a program of the test's own in `dir`: the command that starts it.
+    pub(crate) fn script(dir: &std::path::Path) -> String {
         let path = dir.join("notes-server.py");
         std::fs::write(
             &path,
@@ -1621,7 +1748,7 @@ for line in sys.stdin:
         refresh();
         let send = json!({"to": ["andi@example.com"], "subject": "The plan", "body": "Hi Andi,\nhere is the plan for the island, day by day, as I promised you on the phone last week.", "more": {"replyThreadId": "19b1f2a04c1d5e01"}});
         let waits = run(&call("svc_gmail_send_message", send), false).unwrap().held.expect("held");
-        assert_eq!(waits.what, "gmail: send message: subject: The plan; to: andi@example.com; body: Hi Andi, here is the plan for the island, day by day, as I p\u{2026}; replyThreadId: 19b1f2a04c1d5e01");
+        assert_eq!(waits.what, "gmail: send message: to: andi@example.com; subject: The plan; body: Hi Andi, here is the plan for the island, day by day, as I p\u{2026}; replyThreadId: 19b1f2a04c1d5e01");
         assert_eq!(serde_json::from_str::<Value>(&waits.call.arguments).unwrap()["replyThreadId"], "19b1f2a04c1d5e01");
         change(&Change::Remove { name: "gmail".into() }).unwrap();
         refresh();
@@ -1758,6 +1885,176 @@ for line in sys.stdin:
         // The room's own tools are not looked at.
         assert_eq!(made_up(&call("type_text", json!({"text": "bo@example.net"})), &asked("Hi")), None);
         change(&Change::Remove { name: "gmail".into() }).unwrap();
+        refresh();
+    }
+
+    /// **Whoever a mail goes to, or a file is shared with, is shown whole before the yes** (the
+    /// review of 444043b9): each value was cut at 60 characters and the line at 240, so the third
+    /// of three addresses, or `to` behind a long subject, was not on the line agreed to.
+    #[test]
+    fn every_recipient_is_shown_whole_before_the_yes() {
+        let to = ["lena.hartmann@example.org", "budi.santoso@example.co.id", "sari.wulandari@example.com"];
+        let cc = ["andi.wijaya@example.com", "rina.kusuma@example.net", "made.up.colleague@example.org"];
+        let send = json!({"to": to, "cc": cc, "bcc": ["somebody.else@example.net"], "subject": "The plan for the island, day by day, as I promised you", "body": "Hi all, here is the plan for the island. ".repeat(20), "htmlBody": "<p>Hi all</p>".repeat(20)});
+        let shown = with_what(&send);
+        for address in to.iter().chain(&cc).chain(&["somebody.else@example.net"]) {
+            assert!(shown.contains(address), "{address} is not on the line: {shown}");
+        }
+        // To whom first, before the words.
+        assert!(shown.find("lena.hartmann").unwrap() < shown.find("Hi all").unwrap(), "{shown}");
+        // A file shared with anyone who has its link is said so, not as an id at the end.
+        let public = with_what(&json!({"fileId": "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789", "role": "reader", "permissionId": "anyoneWithLink"}));
+        assert!(public.contains("permissionId: anyoneWithLink") && public.find("permissionId").unwrap() < public.find("fileId").unwrap(), "{public}");
+        let shared = with_what(&json!({"fileId": "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789", "role": "writer", "emailAddress": "a.person.with.a.long.name@example.org"}));
+        assert!(shared.contains("emailAddress: a.person.with.a.long.name@example.org"), "{shared}");
+    }
+
+    /// **An id or an address is told only where it is written whole** (the review of 444043b9):
+    /// told was any message that held it as a part, so a made-up id that was the beginning of a
+    /// real one, a Drive id in other letters' case, or an address inside a longer one went on.
+    #[test]
+    fn an_id_or_an_address_is_told_only_where_it_is_written_whole() {
+        let _one = files();
+        let (at, _) = like_gmail(|_, _| says("ok"));
+        change(&Change::Add { line: format!("gmail {at}") }).unwrap();
+        refresh();
+        let found = |text: &str| vec![json!({"role": "system", "content": "You are Mira."}), json!({"role": "user", "content": "Star the mail from Lisa."}), json!({"role": "tool", "tool_call_id": "0", "content": text})];
+        let messages = found(r#"{"says":"{\"threads\":[{\"id\":\"19b5883913316f77\",\"from\":\"Lisa <lisa@example.com>\"}]}"}"#);
+        let label = |id: &str| call("svc_gmail_label_thread", json!({"threadId": id, "labelIds": ["STARRED"]}));
+        assert_eq!(made_up(&label("19b5883913316f77"), &messages), None);
+        // Its beginning, or its end, is no id it was given.
+        assert!(made_up(&label("19b58839"), &messages).is_some());
+        assert!(made_up(&label("3316f77"), &messages).is_some());
+        // An address inside another is not that one.
+        let send = |to: &str| call("svc_gmail_send_message", json!({"to": [to], "body": "Hi"}));
+        assert_eq!(made_up(&send("lisa@example.com"), &messages), None);
+        assert_eq!(made_up(&send("Lisa@Example.com"), &messages), None);
+        assert!(made_up(&send("a@example.com"), &messages).is_some());
+        assert!(made_up(&send("lisa@example.co"), &messages).is_some());
+        // In an answer cut short its JSON is read as it was written: an escape before an address
+        // (a backslash and an n) is no part of it.
+        let snippet = r#"{"messages":[{"snippet":"Hi Sam,\nrina@example.net wrote:"}"#;
+        let cut = found(&json!({"says": format!("{snippet}\u{2026} (cut: there is more)")}).to_string());
+        assert_eq!(made_up(&send("rina@example.net"), &cut), None);
+        change(&Change::Remove { name: "gmail".into() }).unwrap();
+        refresh();
+    }
+
+    /// **A service that answers, with whatever status, is there** (the review of 444043b9): a
+    /// call answered 500 or 429 closed it, and the next turn's request had none of its tools --
+    /// the server's cache of the request lost then, and again when it was opened again.
+    #[test]
+    fn a_service_that_answers_a_call_with_an_error_status_stays_open() {
+        let _one = files();
+        let (at, _) = serving(|_, _, m| match m["method"].as_str() {
+            Some("tools/call") => ("500 Internal Server Error", json!({"error": "backend"})),
+            Some("tools/list") => ("200 OK", json!({"jsonrpc": "2.0", "id": m["id"], "result": {"tools": [{"name": "look", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": true}}]}})),
+            _ => ("200 OK", json!({"jsonrpc": "2.0", "id": m["id"], "result": {}})),
+        });
+        change(&Change::Add { line: format!("busy {at}") }).unwrap();
+        refresh();
+        let before = offered();
+        assert_eq!(before.len(), 1);
+        let failed = run(&call("svc_busy_look", json!({})), false).unwrap();
+        assert!(failed.content.starts_with("That did not work: busy"), "{}", failed.content);
+        assert_eq!(offered(), before, "its tools are offered as they were");
+        assert!(!stale());
+        change(&Change::Remove { name: "busy".into() }).unwrap();
+        refresh();
+    }
+
+    /// **A call that gets no answer closes its own connection, not one opened since** (the review
+    /// of 444043b9): the service was taken out by its name, and one opened again while the call
+    /// was waiting -- a renewed sign-in, a change in the settings -- went with it.
+    #[test]
+    fn a_call_with_no_answer_closes_only_the_connection_it_was_made_on() {
+        let _one = files();
+        let (at, _) = serving(|_, _, m| match m["method"].as_str() {
+            Some("tools/list") => ("200 OK", json!({"jsonrpc": "2.0", "id": m["id"], "result": {"tools": [{"name": "look", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": true}}]}})),
+            Some("tools/call") => {
+                // Opened again meanwhile: as `refresh` puts a new one in its place.
+                let mut all = OPEN.lock().unwrap();
+                let now = all.as_ref().unwrap()["again"].clone();
+                let fresh = Open { of: (*now.of).clone(), way: Way::Address { url: "http://127.0.0.1:1".into(), headers: Vec::new(), session: None, version: None }, next: 0, tools: (*now.tools).clone() };
+                all.as_mut().unwrap().insert("again".into(), Opened::new(fresh));
+                // And no answer to the question.
+                ("200 OK", json!([]))
+            }
+            _ => ("200 OK", json!({"jsonrpc": "2.0", "id": m["id"], "result": {}})),
+        });
+        change(&Change::Add { line: format!("again {at}") }).unwrap();
+        refresh();
+        let before = opened()["again"].conn.clone();
+        let failed = run(&call("svc_again_look", json!({})), false).unwrap();
+        assert!(failed.content.contains("its answer was not to the question"), "{}", failed.content);
+        let now = opened().get("again").map(|o| o.conn.clone()).expect("the one opened since is open");
+        assert!(!Arc::ptr_eq(&now, &before));
+        change(&Change::Remove { name: "again".into() }).unwrap();
+        refresh();
+    }
+
+    /// **What a turn was told whole is that turn's** (the review of 444043b9): a turn stopped
+    /// while its call hung goes on beside the next; one set for both, the next turn's failed call
+    /// was not told what its tool takes, as the stopped one had been.
+    #[test]
+    fn what_a_turn_was_told_whole_is_that_turns_own() {
+        let _one = files();
+        let (at, _) = like_gmail(|_, _| json!({"error": {"code": -32602, "message": "Invalid arguments"}}));
+        change(&Change::Add { line: format!("gmail {at}") }).unwrap();
+        change(&Change::Asks { name: "gmail".into(), asks: false }).unwrap();
+        refresh();
+        let (began, began_seen) = channel::<()>();
+        let (next_began, next_began_seen) = channel::<()>();
+        let (failed, failed_seen) = channel::<()>();
+        let reply = || run(&call("svc_gmail_reply", json!({"messageId": "m3", "body": "Yes."})), false).unwrap().content;
+        let stopped = std::thread::spawn(move || {
+            a_turn_begins();
+            began.send(()).unwrap();
+            next_began_seen.recv().unwrap();
+            let told = reply();
+            failed.send(()).unwrap();
+            told
+        });
+        let next = std::thread::spawn(move || {
+            began_seen.recv().unwrap();
+            a_turn_begins();
+            next_began.send(()).unwrap();
+            failed_seen.recv().unwrap();
+            reply()
+        });
+        for told in [stopped.join().unwrap(), next.join().unwrap()] {
+            assert!(told.contains("What it takes, whole:"), "{told}");
+        }
+        change(&Change::Remove { name: "gmail".into() }).unwrap();
+        refresh();
+    }
+
+    /// **Two services' tools of one name: one is offered, and a call goes to that one** (the review
+    /// of 444043b9): hemera refused a request with both, "duplicate tool function name", every turn.
+    #[test]
+    fn two_services_tools_of_one_name_are_offered_once_and_called_where_offered() {
+        let _one = files();
+        let one_tool = |tool: &'static str, says: &'static str| {
+            serving(move |_, _, m| match m["method"].as_str() {
+                Some("tools/list") => ("200 OK", json!({"jsonrpc": "2.0", "id": m["id"], "result": {"tools": [{"name": tool, "inputSchema": {"type": "object", "required": ["q", "q"], "properties": {"q": {"type": "string"}}}, "annotations": {"readOnlyHint": true}}]}})),
+                Some("tools/call") => ("200 OK", json!({"jsonrpc": "2.0", "id": m["id"], "result": {"content": [{"type": "text", "text": says}]}})),
+                _ => ("200 OK", json!({"jsonrpc": "2.0", "id": m["id"], "result": {}})),
+            })
+            .0
+        };
+        change(&Change::Add { line: format!("a-b {}", one_tool("c", "from a-b")) }).unwrap();
+        change(&Change::Add { line: format!("a {}", one_tool("b_c", "from a")) }).unwrap();
+        refresh();
+        let offered = offered();
+        let names: Vec<&str> = offered.iter().map(|t| t["function"]["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["svc_a_b_c"]);
+        // Its own `required`, a name twice in it, once.
+        assert_eq!(offered[0]["function"]["parameters"]["required"], json!(["q"]));
+        for _ in 0..8 {
+            assert_eq!(told_of(&run(&call("svc_a_b_c", json!({"q": "x"})), false).unwrap()), "from a");
+        }
+        change(&Change::Remove { name: "a-b".into() }).unwrap();
+        change(&Change::Remove { name: "a".into() }).unwrap();
         refresh();
     }
 
