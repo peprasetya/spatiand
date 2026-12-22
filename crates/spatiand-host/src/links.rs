@@ -578,7 +578,14 @@ impl Links {
                 command.env(std::ffi::OsStr::from_bytes(&pair[..eq]), std::ffi::OsStr::from_bytes(&pair[eq + 1..]));
             }
         }
-        command.env(var::LINKS, "here").stdin(std::process::Stdio::null()).process_group(0);
+        // Its words go nowhere: the computer's own xdg-open names the whole address where it finds
+        // nothing to open it with, and this host's log would have it.
+        command
+            .env(var::LINKS, "here")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .process_group(0);
         command.spawn().map_err(|e| format!("{} could not be started ({e})", self.opener.display()))
     }
 
@@ -1132,7 +1139,7 @@ mod tests {
         // The opener, standing in: what it was started with, written down.
         let opener = dir.join("spatiand-host-open");
         let told = dir.join("told");
-        std::fs::write(&opener, format!("#!/bin/sh\nprintf '%s\\n' \"$1\" \"$SPATIAND_LINKS\" \"$THE_APPS_OWN\" > '{}'\n", told.display())).unwrap();
+        std::fs::write(&opener, format!("#!/bin/sh\nprintf '%s\\n' \"$1\" \"$SPATIAND_LINKS\" \"$THE_APPS_OWN\" \"$(readlink /proc/$$/fd/1 /proc/$$/fd/2)\" > '{}'\n", told.display())).unwrap();
         std::fs::set_permissions(&opener, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut links = Links::at(opener, &dir.join("links"), &dir.join("control")).unwrap();
         // The application, a process of its own with an environment of its own.
@@ -1151,7 +1158,8 @@ mod tests {
         let mut opened = links.open_here(&crossed, &apps).expect("opened");
         assert!(opened.wait().unwrap().success());
         let said = std::fs::read_to_string(&told).unwrap();
-        assert_eq!(said, "https://example.com/sign-in?code=1\nhere\nyes\n");
+        // Its words go nowhere, for they can have the whole address in them.
+        assert_eq!(said, "https://example.com/sign-in?code=1\nhere\nyes\n/dev/null\n/dev/null\n");
         // An application that has gone has nothing to open it in.
         app.kill().unwrap();
         app.wait().unwrap();
