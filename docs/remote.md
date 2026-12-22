@@ -1399,6 +1399,15 @@ the link itself does not show (the page opens `claude://...` later, on the devic
 answers it: the row opens the link on the host instead); a program with a browser inside it
 (Chrome, Firestorm's web panels) opens its own links itself.
 
+**Limits that stay** (2026-12-23). An application the host started cannot make itself the default
+browser with `xdg-settings set default-web-browser`: that refuses while `$BROWSER` is set. `localhost`
+in letters that only the table of international names reads as it (circled ones, or with a soft
+hyphen inside), and a return address written with a tab, with backslashes or with no slashes, which a
+browser takes all the same, are not known here for what they are: the link goes to the device and
+leads nowhere there, and the row opens it on the host. No sign-in is known to write one. And a browser
+that the opener started as `$BROWSER` is in a process group of its own, out of reach of a Ctrl+C meant
+for the program that asked, so it stays open when the application is force-quit.
+
 **[verified]** on deepmagpie, 2026-12-22, by `tools/host-links-e2e.py` -- two sealed sides, each with
 a loopback of its own (a veth pair could not be made: Ubuntu keeps unprivileged user namespaces from
 having capabilities, so the session's UDP is relayed between the two over a Unix socket): a host on
