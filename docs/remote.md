@@ -1259,8 +1259,9 @@ on any machine), three ways, by `links::Links::environment` after the catalogue 
   in a folder of the host's first in `XDG_DATA_DIRS` (`.../links/share/applications`): GIO -- GTK,
   GNOME's applications, Firefox, Java's `Desktop.browse` -- starts the default browser's entry
   itself and never asks `xdg-open`. The default is found as the MIME applications specification
-  says (the `mimeapps.list` files, the desktop's own first, then the associations and each data
-  folder's `mimeinfo.cache`), again at every launch, so a default changed since is followed. The
+  says (the `mimeapps.list` files, the desktop's own first, and a data folder's `defaults.list`,
+  which GLib still reads, then the associations and each data folder's `mimeinfo.cache`), again at
+  every launch, so a default changed since is followed. The
   stand-in's folder has a `mimeinfo.cache` of its own, from the lines of the other folders' that name
   it: where no list names a default, GIO goes by those files alone, and passes over what a folder's
   says of an id that a folder before it has. With no browser for a scheme at all, an entry of the

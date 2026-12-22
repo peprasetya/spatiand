@@ -836,8 +836,8 @@ impl Lookup {
         }
     }
 
-    /// The `mimeapps.list` files, in the order they count, each with the folder of applications it
-    /// belongs to where it is in one (a data folder's).
+    /// The `mimeapps.list` files, and GLib's own `defaults.list` of a data folder, in the order they
+    /// count; a data folder's last one is with the folder of applications it belongs to.
     fn lists(&self) -> Vec<(PathBuf, Option<PathBuf>)> {
         let mut lists = Vec::new();
         for dir in std::iter::once(&self.config_home).chain(&self.config_dirs) {
@@ -851,7 +851,8 @@ impl Lookup {
             for desktop in &self.desktops {
                 lists.push((applications.join(format!("{desktop}-mimeapps.list")), None));
             }
-            lists.push((applications.join("mimeapps.list"), Some(applications)));
+            lists.push((applications.join("mimeapps.list"), None));
+            lists.push((applications.join("defaults.list"), Some(applications)));
         }
         lists
     }
@@ -1384,6 +1385,26 @@ mod tests {
         }
         // What else it opens it is listed for where it was, not before the others.
         assert_eq!(listed(&cache, "MIME Cache", "text/html"), ["editor.desktop", "firefox.desktop"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// GLib's own list, from before the specification had one: GIO and xdg-mime both read it still,
+    /// after a folder's `mimeapps.list` and before its cache.
+    #[test]
+    fn a_folders_defaults_list_names_a_default_too() {
+        let dir = folder("defaults-list");
+        let data = dir.join("data");
+        for name in ["chromium", "falkon", "firefox"] {
+            browser(&data, &format!("{name}.desktop"), name);
+        }
+        let env = environment_in(&dir, &[]);
+        let found = || Lookup::new(&|k| env.get(k).cloned(), data.to_str()).default_for("x-scheme-handler/https").unwrap().id;
+        let applications = data.join("applications");
+        write(&applications.join("mimeinfo.cache"), "[MIME Cache]\nx-scheme-handler/https=chromium.desktop;falkon.desktop;firefox.desktop;\n");
+        write(&applications.join("defaults.list"), "[Default Applications]\nx-scheme-handler/https=firefox.desktop\n");
+        assert_eq!(found(), "firefox.desktop");
+        write(&applications.join("mimeapps.list"), "[Default Applications]\nx-scheme-handler/https=falkon.desktop\n");
+        assert_eq!(found(), "falkon.desktop");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
