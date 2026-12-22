@@ -462,8 +462,11 @@ pub struct Links {
     opener: PathBuf,
     /// First on an application's `PATH`: `xdg-open`, a link to the opener.
     bin: PathBuf,
-    /// First in its `XDG_DATA_DIRS`: `applications/<the default browser's id>`, the stand-in.
+    /// First in its `XDG_DATA_DIRS`: `applications/<the default browser's id>`, the stand-in. This is
+    /// the folder of the first of `lookups`; each other has one beside it ([`Links::share_for`]).
     share: PathBuf,
+    /// Where the applications started so far look for their default browser, each way once.
+    lookups: Vec<Lookup>,
     /// The control socket the opener asks.
     socket: PathBuf,
     sent: VecDeque<Instant>,
@@ -522,6 +525,7 @@ impl Links {
             opener,
             bin,
             share,
+            lookups: Vec::new(),
             socket: socket.to_path_buf(),
             sent: VecDeque::new(),
             said: HashSet::new(),
@@ -653,23 +657,37 @@ impl Links {
         }
         let data_was = get(env, "XDG_DATA_DIRS").filter(|d| !d.is_empty());
         let lookup = Lookup::new(&|key| get(env, key), data_was.as_deref());
-        self.stand_in(&lookup);
+        let share = self.share_for(&lookup);
+        self.stand_in(&lookup, &share);
         if let Some(was) = &data_was {
             env.insert(var::DATA_DIRS_WAS.into(), was.clone());
         }
-        env.insert("XDG_DATA_DIRS".into(), format!("{}:{}", self.share.display(), data_was.as_deref().unwrap_or(DEFAULT_DATA_DIRS)));
+        env.insert("XDG_DATA_DIRS".into(), format!("{}:{}", share.display(), data_was.as_deref().unwrap_or(DEFAULT_DATA_DIRS)));
         env.insert(var::SOCKET.into(), self.socket.display().to_string());
         env.insert(var::APP.into(), app.id.clone());
         env.insert(var::BIN.into(), self.bin.display().to_string());
-        env.insert(var::SHARE.into(), self.share.display().to_string());
+        env.insert(var::SHARE.into(), share.display().to_string());
     }
 
-    /// Write the entries that stand in for the default browser of each scheme, as an application
-    /// with this `lookup` would find it, and the folder's `mimeinfo.cache`, which GIO finds them by;
-    /// and take away any other entry. Where the default's own entry is
+    /// The folder with the stand-ins of the applications that look for their default browser this
+    /// way. An entry with an `XDG_CONFIG_HOME` or `XDG_DATA_DIRS` of its own may have another default,
+    /// and written into one folder its stand-in would take away that of the applications that run
+    /// already, whose links would then stay here.
+    fn share_for(&mut self, lookup: &Lookup) -> PathBuf {
+        let known = self.lookups.iter().position(|had| had == lookup);
+        let n = known.unwrap_or_else(|| {
+            self.lookups.push(lookup.clone());
+            self.lookups.len() - 1
+        });
+        if n == 0 { self.share.clone() } else { self.share.with_file_name(format!("share-{}", n + 1)) }
+    }
+
+    /// Write into `share` the entries that stand in for the default browser of each scheme, as an
+    /// application with this `lookup` would find it, and the folder's `mimeinfo.cache`, which GIO
+    /// finds them by; and take away any other entry. Where the default's own entry is
     /// in `XDG_DATA_HOME`, which GIO reads before every folder of `XDG_DATA_DIRS`, nothing can stand
     /// in for it: said once, and those links stay here for GIO's applications.
-    fn stand_in(&mut self, lookup: &Lookup) {
+    fn stand_in(&mut self, lookup: &Lookup, share: &Path) {
         let mut wanted: BTreeMap<String, Option<PathBuf>> = BTreeMap::new();
         let mut opens: Vec<(&str, String)> = Vec::new();
         for scheme in SCHEMES {
@@ -690,7 +708,10 @@ impl Links {
                 }
             }
         }
-        let applications = self.share.join("applications");
+        let applications = share.join("applications");
+        if let Err(e) = std::fs::create_dir_all(&applications) {
+            self.say_once(format!("links: could not make {} ({e})", applications.display()));
+        }
         let mut files = Vec::new();
         for (id, original) in &wanted {
             let Some(text) = stand_in_entry(&self.opener, id, original.as_deref()) else {
@@ -844,6 +865,7 @@ fn listed(text: &str, group: &str, mime: &str) -> Vec<String> {
 
 /// Where an application looks for its default applications (the XDG base directories and the
 /// MIME applications associations specifications), as it would have them.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Lookup {
     config_home: PathBuf,
     config_dirs: Vec<PathBuf>,
@@ -1426,6 +1448,48 @@ mod tests {
         assert_eq!(get(&env, "BROWSER"), None);
         assert_eq!(get(&env, "XDG_DATA_DIRS"), None);
         assert_eq!(get(&env, var::SOCKET), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An entry may have folders of its own (`XDG_CONFIG_HOME`, `XDG_DATA_DIRS`), and in them another
+    /// default browser. What stands in for that of the applications that run already stays.
+    #[test]
+    fn an_application_with_folders_of_its_own_leaves_what_stands_in_for_the_others() {
+        let dir = folder("own-folders");
+        let (data, bare) = (dir.join("data"), dir.join("bare"));
+        browser(&data, "firefox.desktop", "firefox");
+        browser(&data, "chromium.desktop", "chromium");
+        std::fs::create_dir_all(&bare).unwrap();
+        let prefers = |config: &str, id: &str| {
+            write(&dir.join(config).join("mimeapps.list"), &format!("[Default Applications]\nx-scheme-handler/https={id}\nx-scheme-handler/http={id}\n"));
+        };
+        prefers("home/.config", "firefox.desktop");
+        prefers("own", "chromium.desktop");
+        let mut links = Links::at(dir.join("spatiand-host-open"), &dir.join("links"), &dir.join("control")).unwrap();
+        let host = environment_in(&dir, &[("XDG_DATA_DIRS", &data.display().to_string())]);
+        let mut launch = |own: &[(&str, &Path)]| {
+            let mut env: HashMap<String, String> = own.iter().map(|(k, v)| (k.to_string(), v.display().to_string())).collect();
+            links.environment(&App::new("tool", "Tool", "/usr/bin/tool"), &mut env, &|k| host.get(k).cloned());
+            assert_eq!(env["XDG_DATA_DIRS"].split(':').next(), Some(env[var::SHARE].as_str()));
+            PathBuf::from(&env[var::SHARE])
+        };
+        let stood_in = |share: &Path| {
+            let entries = std::fs::read_dir(share.join("applications")).unwrap().flatten();
+            entries.map(|e| e.file_name().into_string().unwrap()).filter(|name| name.ends_with(".desktop")).collect::<Vec<_>>()
+        };
+        let usual = launch(&[]);
+        let own = launch(&[("XDG_CONFIG_HOME", &dir.join("own"))]);
+        let none = launch(&[("XDG_DATA_DIRS", &bare)]);
+        assert_eq!(stood_in(&usual), ["firefox.desktop"]);
+        assert_eq!(stood_in(&own), ["chromium.desktop"]);
+        assert_eq!(stood_in(&none), [NO_BROWSER_ID]);
+        // Each of these again has what the first of its kind had, and a default changed since is
+        // followed for both.
+        prefers("home/.config", "chromium.desktop");
+        assert_eq!(launch(&[]), usual);
+        assert_eq!(stood_in(&usual), ["chromium.desktop"]);
+        assert_eq!(launch(&[("XDG_DATA_DIRS", &bare)]), none);
+        assert_eq!(launch(&[("XDG_CONFIG_HOME", &dir.join("own"))]), own);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -17,8 +17,9 @@ beside the owner's host and room:
                      browser (an entry in a data folder and the home's mimeapps.list) and a
                      recording xdg-open later on PATH that hands an address of the web on to the
                      system's own xdg-open -- which opens the made-up browser, so "kept on the host"
-                     is seen, not assumed. Four applications it starts, "linker", "keeper"
-                     (SPATIAND_LINKS=here) and "plain" (a home where nobody chose a default browser), and
+                     is seen, not assumed. Five applications it starts, "linker", "keeper"
+                     (SPATIAND_LINKS=here), "plain" (a home where nobody chose a default browser), "own"
+                     (a home where another one was chosen) and
                      "launched", whose launcher ends as it starts,
                      run the commands they are given: xdg-open, Python's
                      webbrowser and gio are real programs opening links inside an application the
@@ -348,6 +349,10 @@ class Rig:
         write(os.path.join(self.sysdata, "applications", "madeup-browser.desktop"),
               "[Desktop Entry]\nType=Application\nName=Made-up Browser\nExec=%s %%u\n"
               "MimeType=x-scheme-handler/http;x-scheme-handler/https;text/html;\n" % self.made_up_browser)
+        write(os.path.join(self.sysdata, "applications", "other-browser.desktop"),
+              "[Desktop Entry]\nType=Application\nName=Other Browser\nExec=%s %%u\nMimeType=x-scheme-handler/http;x-scheme-handler/https;\n" % self.made_up_browser)
+        write(os.path.join(work, "own-config", "mimeapps.list"),
+              "[Default Applications]\nx-scheme-handler/http=other-browser.desktop\nx-scheme-handler/https=other-browser.desktop\n")
         write(os.path.join(self.sysdata, "applications", "mimeinfo.cache"),
               "[MIME Cache]\ntext/html=madeup-browser.desktop;\nx-scheme-handler/http=madeup-browser.desktop;\n"
               "x-scheme-handler/https=madeup-browser.desktop;\n")
@@ -363,7 +368,8 @@ class Rig:
         self.host_fp = self.fingerprint(self.host_env)
         apps = []
         for app, extra in (("linker", ""), ("keeper", 'env = [["SPATIAND_LINKS", "here"]]\n'),
-                           ("plain", 'env = [["XDG_CONFIG_HOME", "%s"]]\n' % os.path.join(work, "plain-config"))):
+                           ("plain", 'env = [["XDG_CONFIG_HOME", "%s"]]\n' % os.path.join(work, "plain-config")),
+                           ("own", 'env = [["XDG_CONFIG_HOME", "%s"]]\n' % os.path.join(work, "own-config"))):
             apps.append('[[app]]\nid = "%s"\nname = "%s"\nexec = "%s"\nargs = ["-I", "%s", "%s"]\n%s' % (
                 app, app.title(), sys.executable, os.path.join(work, "app.py"), os.path.join(work, app), extra))
         apps.append('[[app]]\nid = "launched"\nname = "Launched"\nexec = "/bin/sh"\nargs = ["-c", "%s -I %s %s &"]\n' % (
@@ -625,7 +631,7 @@ def inside(work, folder, run, only):
         kept = rig.app_env("keeper")
         check("an entry with SPATIAND_LINKS=here is handed none of it",
               not kept.get("PATH", "").startswith(bin_) and kept.get("BROWSER") == rig.made_up_browser
-              and not any(k.startswith("SPATIAND_LINKS_") for k in kept) and kept.get("XDG_DATA_DIRS", "").split(":")[0] != share,
+              and not any(k.startswith("SPATIAND_LINKS_") for k in kept) and not kept.get("XDG_DATA_DIRS", "").startswith(share),
               {k: kept.get(k) for k in ("PATH", "BROWSER", "XDG_DATA_DIRS")})
 
         if wanted("launcher"):
@@ -697,6 +703,13 @@ def inside(work, folder, run, only):
             link = url("gio-cache")
             crosses("gio open where no mimeapps.list names a default, only its folder's mimeinfo.cache -> the device", link,
                     ["gio", "open", link], env={"PATH": no_links_bin, "BROWSER": None}, app="plain")
+            rig.launch("own")
+            link = url("gio-own")
+            crosses("gio open in an application with folders of its own, whose default browser is another -> the device", link,
+                    ["gio", "open", link], env={"PATH": no_links_bin, "BROWSER": None}, app="own")
+            link = url("gio-since")
+            crosses("... and still in one that was running when that one was started", link,
+                    ["gio", "open", link], env={"PATH": no_links_bin, "BROWSER": None})
         if wanted("loopback"):
             stays("a link to this computer (http://localhost:8123/...) -> the host", "http://localhost:8123/cb?code=" + SECRET)
             stays("a link to this computer through gio -> the host, in the made-up browser", "http://127.0.0.1:8124/cb?code=" + SECRET,
