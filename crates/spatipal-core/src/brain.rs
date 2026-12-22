@@ -608,6 +608,7 @@ fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn
     // A pal's look is part of the room as it is -- given again only when it has changed since the
     // model was last given it (`Asked::message`).
     let (note, titled) = room_note(&windows, &seen);
+    let note = with_unseen(note, &seen, about != About::Nothing);
     // What the pal remembers: read here, at each turn's start, so a new conversation knows it.
     let remembered = crate::memory::Memory::of(&turn.settings.pal).note();
     let kept_text = agreed.and_then(|a| a.kept_line.as_ref()).map(|line| format!("{}\n{line}", turn.text));
@@ -1361,6 +1362,22 @@ fn room_note(windows: &Value, seen: &Value) -> (String, bool) {
     }
     let hidden = if hidden.is_empty() { String::new() } else { format!("\nHidden, not in the room:{hidden}") };
     (format!("[It is {}. Windows on show in the room:{shown}{hidden}]", crate::time::now_line(crate::store::now())), titled)
+}
+
+/// **A look at the turn's start that was wanted and gave no picture is said, and why**: the
+/// room's reason (`looking_at.picture_error`, `view_error`), on a line of the note, so that the
+/// model tells the buddy it cannot see and why -- the owner, 2026-12-22: "if fail, it should tell
+/// that it can see, and the reason". The model was given no picture and no word, and answered as
+/// if it had looked. Said in the log too. The note as it was when a picture came, or none was
+/// wanted.
+fn with_unseen(note: String, seen: &Value, wanted: bool) -> String {
+    if !wanted || seen.get("view_png").is_some() || seen.pointer("/looking_at/png").is_some() {
+        return note;
+    }
+    let why = [seen.get("error"), seen.pointer("/looking_at/picture_error"), seen.get("view_error")].into_iter().flatten().find_map(Value::as_str).unwrap_or("no window is in front of the buddy");
+    let what = seen.pointer("/looking_at/window").and_then(Value::as_u64).map_or("what the buddy sees".to_string(), |w| format!("window {w}"));
+    log::info!("brain: no picture of {what} at the turn's start: {why}");
+    format!("{note}\n[You were given no picture of {what}: {why}. Asked about what they see, say you cannot see it, and why.]")
 }
 
 /// What is held, in words, for the log.
@@ -3950,6 +3967,19 @@ mod tests {
         assert!(note.contains("window 4: spatiquill \u{2014} ~ (also in view)") && note.contains("window 5: spatishelf \u{2014} Home (out of view)"), "{note}");
         assert_eq!(part_words(Some(&json!([0.0, 1.0, 0.0, 1.0]))), "all of it");
         assert_eq!(part_words(Some(&json!([0.4, 0.6, 0.4, 0.6]))), "the middle of it, 4% of the window");
+    }
+
+    #[test]
+    fn a_look_that_gave_no_picture_is_said_with_the_rooms_reason() {
+        let note = || "[Windows on show]".to_string();
+        // A picture came, or none was wanted: the note as it was.
+        assert_eq!(with_unseen(note(), &json!({"looking_at": {"window": 3, "png": "AAAA"}}), true), note());
+        assert_eq!(with_unseen(note(), &json!({"looking_at": {"window": 3, "picture_error": "x"}}), false), note());
+        // None came: why, as the room said it.
+        let said = with_unseen(note(), &json!({"looking_at": {"window": 3, "picture_error": "that window is SpatiKey's"}}), true);
+        assert!(said.ends_with("\n[You were given no picture of window 3: that window is SpatiKey's. Asked about what they see, say you cannot see it, and why.]"), "{said}");
+        assert!(with_unseen(note(), &json!({"view_error": "a password is on show in the view", "others": []}), true).contains("no picture of what the buddy sees: a password is on show"));
+        assert!(with_unseen(note(), &json!({"flat": false, "others": []}), true).contains("no window is in front of the buddy"));
     }
 
     #[test]

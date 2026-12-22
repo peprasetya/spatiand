@@ -1079,11 +1079,9 @@ pub fn run(
                                         Err(std::sync::mpsc::TryRecvError::Empty) => {}
                                     }
                                 }
-                                // Where the snapshot looks from: what the assistant is told the buddy sees.
-                                let sight = crate::assist::Sight {
-                                    orientation: DQuat::from_axis_angle(DVec3::Z, yaw_deg.to_radians()) * DQuat::from_axis_angle(DVec3::Y, pitch_deg.to_radians()),
-                                    stereo: StereoConfig { per_eye: (width, height), ..Default::default() },
-                                };
+                                // Where the snapshot looks from -- the head as the steps have turned it, as
+                                // the view is drawn -- is what the assistant is told the buddy sees.
+                                let sight = crate::assist::Sight { orientation: session.head(), stereo: session.stereo };
                                 // What the assistant asks of a window is done here as the other
                                 // rooms' shells do it (`backend_winit`), so a rig can see it done:
                                 // a close asked for is then answered when the window goes. The
@@ -1102,7 +1100,7 @@ pub fn run(
                                         scene.prepare_avatar(gl, sight.orientation, &[eye], fov, spatiand_render::pip::Corner::default(), &windows, &std::collections::BTreeMap::new())
                                     });
                                 }
-                                for event in crate::assist::serve(&mut runtime.state, None, &windows, &mut renderer, 0, Some(&sight)) {
+                                for event in crate::assist::serve(&mut runtime.state, None, &windows, &mut renderer, 0, Some(&sight), &scene) {
                                     let window_of = |state: &Spatiand, id: usize| state.space.elements().find(|w| state.layout.id_of(w) == Some(id)).cloned();
                                     match event {
                                         spatiand_shell::ShellEvent::CloseWindow(id) => {
@@ -2515,6 +2513,13 @@ impl Session {
         SESSION_POINTER.with(|p| p.borrow_mut().menu(room.state, room.shell.menu_is_open(), room.windows, time));
         self.struck.retain(|(_, at)| at.elapsed() < PRESS_SHOWN);
         self.window_tools(room);
+        // The view, while the assistant waits for it (`crate::assist`): the left eye as this
+        // room draws it, as a session reads its frame back. Between a script's steps no frame
+        // is drawn, so it is drawn for it here.
+        if crate::assist::view_wanted() {
+            let pixels = self.picture(room, true).map_err(|e| e.to_string())?;
+            crate::assist::view_read(pixels, self.stereo.per_eye.0, self.stereo.per_eye.1, false);
+        }
         // A picture owed, and this the turn it is taken on: as every room loop asks of the
         // frame it is about to draw (`crate::shot`). The left eye, where a session's is both.
         if let Some(take) = self.shots.due(room.shell, room.scene.is_dismissing()) {
@@ -3146,6 +3151,12 @@ impl Session {
     /// The room as the left eye sees it now, RGBA from the top row: what `view` writes, and a
     /// picture the room was asked for (`crate::shot`) -- that one without the room's pointer.
     fn picture(&mut self, room: &mut Room, with_pointer: bool) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        // The environment as an application has it now -- an immersive film, its own eye views
+        // -- asked for each picture, as a session asks each frame (`scene::sky_surface`).
+        let sky = crate::scene::sky_surface(room.renderer, room.state);
+        room.scene.set_sky_override(sky);
+        let projection = crate::scene::projection_surface(room.renderer, room.state, crate::pose::eye_fovs(&self.stereo));
+        room.scene.set_projection(projection);
         let ppd = TextRenderer::px_per_degree(self.stereo.per_eye.0, self.stereo.h_fov_deg);
         name_windows(room.renderer, room.text, room.scene, room.state, room.windows, ppd);
         let pressed: Vec<&'static spatiand_shell::keyboard::Key> = self.struck.iter().map(|(k, _)| *k).collect();

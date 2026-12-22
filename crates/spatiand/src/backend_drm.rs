@@ -3473,7 +3473,7 @@ pub fn run(
                     // What a client asked the room to start (a link for SpatiMesh): started as
                     // from the launcher, with a place for its sound.
                     pointed_events.extend(runtime.state.own_launches.get_or_insert_with(Vec::new).drain(..).map(ShellEvent::LaunchOwn));
-                    pointed_events.extend(crate::assist::serve(&mut runtime.state, Some(&shell), &windows, &mut renderer, time_ms, Some(&crate::assist::Sight { orientation, stereo })));
+                    pointed_events.extend(crate::assist::serve(&mut runtime.state, Some(&shell), &windows, &mut renderer, time_ms, Some(&crate::assist::Sight { orientation, stereo }), &scene));
                     crate::spatikey::serve(&mut runtime.state, time_ms);
 
                     if !typed

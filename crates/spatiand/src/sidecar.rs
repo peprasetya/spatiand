@@ -496,6 +496,8 @@ impl Layout {
 pub struct Shown {
     /// The window's texture, in the renderer the panel is drawn with.
     pub texture: u32,
+    /// It is an external image: see `crate::scene::WindowQuad::external`.
+    pub external: bool,
     /// The window's size, which is its shape.
     pub pixels: (u32, u32),
     /// Which part of the texture is the window, as `(u0, u1, v0, v1)`.
@@ -519,7 +521,7 @@ impl Shown {
         {
             picture += crate::mac::remote_video::pictures_of(&window.surface);
         }
-        Shown { texture: window.texture, pixels: window.pixels, crop: window.crop, picture }
+        Shown { texture: window.texture, external: window.external, pixels: window.pixels, crop: window.crop, picture }
     }
 }
 
@@ -1622,12 +1624,8 @@ impl Sidecar {
         quads.draw(gl, self.white, &(projection * layout.of(Rect { x: 0.0, y: 0.0, w, h })), [0.0, 0.0, 0.0, 1.0], (0.0, 1.0));
         // As the room sets a window's texture before drawing it: a client's texture arrives
         // asking for mipmaps it does not have, and sampled so it is black.
-        gl.BindTexture(ffi::TEXTURE_2D, shown.texture);
-        gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MIN_FILTER, ffi::LINEAR as i32);
-        gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MAG_FILTER, ffi::LINEAR as i32);
-        gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE as i32);
-        gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE as i32);
-        quads.draw_opaque_rect(gl, shown.texture, &(projection * layout.of(self.shown_rect(shown.pixels))), [1.0, 1.0, 1.0, 1.0], shown.crop);
+        quads.sampling(gl, shown.texture, shown.external);
+        quads.draw_picture(gl, shown.texture, shown.external, &(projection * layout.of(self.shown_rect(shown.pixels))), [1.0, 1.0, 1.0, 1.0], shown.crop, false);
     }
 
     /// Work out the text to draw and make sure every label exists.
@@ -2020,7 +2018,7 @@ mod tests {
     fn a_window_on_the_screen_is_drawn_again_for_a_new_picture_and_not_on_a_clock() {
         use std::time::Duration;
         let every = Duration::from_secs(1);
-        let window = Shown { texture: 7, pixels: (800, 600), crop: [0.0, 1.0, 0.0, 1.0], picture: 3 };
+        let window = Shown { texture: 7, external: false, pixels: (800, 600), crop: [0.0, 1.0, 0.0, 1.0], picture: 3 };
         let soon = Duration::from_millis(40);
         // The same picture, drawn 40 ms ago: nothing to do -- where it used to be drawn again.
         assert!(!screen_due(Some(window), Some(window), soon, every));

@@ -85,7 +85,7 @@ impl Tools {
 
     /// Once a frame, with the frame's windows: light each one's mark for the state it is in --
     /// the recording before the screen before the pin, as `WindowState::mark` has it -- and the
-    /// `⋯` of the one whose menu is open.
+    /// `⋯` of the one whose menu is open; and say which is on the device's screen.
     pub fn mark(&self, windows: &mut [WindowQuad], shell: &Shell, on_screen: Option<&Window>) {
         let open = (shell.mode() == Mode::WindowMenu).then(|| shell.window_menu().window());
         for quad in windows {
@@ -96,6 +96,7 @@ impl Tools {
             };
             quad.mark = state.mark();
             quad.more_open = open.is_some() && quad.id == open;
+            quad.on_screen = on_screen == Some(&quad.window);
         }
     }
 
@@ -129,20 +130,7 @@ pub fn recording_size(window: &WindowQuad) -> (u32, u32) {
 /// is the caller's to play, once this says the picture was taken.
 pub fn take_picture(renderer: &mut GlesRenderer, scene: &Scene, window: &WindowQuad) -> Result<(), String> {
     let size = crate::scene::window_picture_size(window);
-    let pixels = renderer
-        .with_context(|gl| unsafe {
-            let canvas = Canvas::new(gl, size)?;
-            gl.BindFramebuffer(ffi::FRAMEBUFFER, canvas.fbo);
-            // Top row first: read back from the first row, it is the file's own order.
-            scene.draw_window_alone(gl, window, size, true);
-            let mut pixels = vec![0u8; (size.0 * size.1 * 4) as usize];
-            gl.PixelStorei(ffi::PACK_ALIGNMENT, 1);
-            gl.ReadPixels(0, 0, size.0 as i32, size.1 as i32, ffi::RGBA, ffi::UNSIGNED_BYTE, pixels.as_mut_ptr() as *mut _);
-            gl.BindFramebuffer(ffi::FRAMEBUFFER, 0);
-            canvas.destroy(gl);
-            Ok::<_, String>(pixels)
-        })
-        .map_err(|e| format!("no GL context: {e}"))??;
+    let pixels = drawn_alone(renderer, scene, window, size, [0.0, 1.0, 0.0, 1.0])?;
     // Stamped now, so that two pictures taken one after the other are named in that order.
     let stamp = crate::shot::stamp();
     std::thread::Builder::new()
@@ -165,6 +153,29 @@ pub fn take_picture(renderer: &mut GlesRenderer, scene: &Scene, window: &WindowQ
         })
         .map_err(|e| format!("could not start saving: {e}"))?;
     Ok(())
+}
+
+/// **A window drawn alone and read back**: the part `part` of it (`[u0, u1, v0, v1]`, fractions
+/// of it from its top left) as large as fits `size` (`Scene::draw_window_part`), RGBA, top row
+/// first. What every picture of one window is made of -- the buddy's own ([`take_picture`]) and
+/// what the assistant is shown of it (`crate::assist`) -- by the room's own drawing, so whatever
+/// the room can draw is in it: a picture the GPU only samples, one swapped in at the draw (a
+/// host's, the phone's apps', the Mac's), one eye of a stereo window, its subsurfaces and menus.
+pub fn drawn_alone(renderer: &mut GlesRenderer, scene: &Scene, window: &WindowQuad, size: (u32, u32), part: [f32; 4]) -> Result<Vec<u8>, String> {
+    renderer
+        .with_context(|gl| unsafe {
+            let canvas = Canvas::new(gl, size)?;
+            gl.BindFramebuffer(ffi::FRAMEBUFFER, canvas.fbo);
+            // Top row first: read back from the first row, it is the file's own order.
+            scene.draw_window_part(gl, window, size, part, true);
+            let mut pixels = vec![0u8; (size.0 * size.1 * 4) as usize];
+            gl.PixelStorei(ffi::PACK_ALIGNMENT, 1);
+            gl.ReadPixels(0, 0, size.0 as i32, size.1 as i32, ffi::RGBA, ffi::UNSIGNED_BYTE, pixels.as_mut_ptr() as *mut _);
+            gl.BindFramebuffer(ffi::FRAMEBUFFER, 0);
+            canvas.destroy(gl);
+            Ok::<_, String>(pixels)
+        })
+        .map_err(|e| format!("no GL context: {e}"))?
 }
 
 /// A picture written: on the phone it is shown to the system's gallery, as the room's are.

@@ -447,15 +447,51 @@ impl RoundedPipeline {
 }
 
 pub struct QuadPipeline {
-    program: u32,
+    plain: QuadProgram,
+    /// The same shader sampling an **external image** (`samplerExternalOES`): a client's picture
+    /// the GPU can sample and not draw into -- a hardware decoder's NV12, any YUV dmabuf -- which
+    /// GL holds only as `TEXTURE_EXTERNAL_OES`, and which the plain shader cannot sample at all
+    /// (bound as a 2D texture it is refused, and whatever was bound before is drawn in its
+    /// place: the close button's cross, over a whole window). None where GL has no such sampler
+    /// (ANGLE on Metal, the Mac's, where no picture is one).
+    external: Option<QuadProgram>,
     quad: UnitQuad,
+    /// Whether the next quads' left and right edges are seams ([`QuadPipeline::seams`]): given
+    /// to whichever program draws them.
+    seams: std::cell::Cell<(f32, f32)>,
+}
+
+/// One program of the quad pipeline, and where its uniforms are.
+struct QuadProgram {
+    program: u32,
     loc_mvp: i32,
     loc_tex: i32,
     loc_tint: i32,
     loc_uv_range: i32,
     loc_opaque: i32,
     loc_seam: i32,
+    /// The picture's size in its texels: the external shader's, which cannot ask GL for it.
+    loc_size: i32,
 }
+
+impl QuadProgram {
+    unsafe fn of(gl: &ffi::Gles2, program: u32) -> QuadProgram {
+        let name = |s: &str| std::ffi::CString::new(s).unwrap();
+        QuadProgram {
+            program,
+            loc_mvp: gl.GetUniformLocation(program, name("u_mvp").as_ptr()),
+            loc_tex: gl.GetUniformLocation(program, name("u_tex").as_ptr()),
+            loc_tint: gl.GetUniformLocation(program, name("u_tint").as_ptr()),
+            loc_uv_range: gl.GetUniformLocation(program, name("u_uv_range").as_ptr()),
+            loc_opaque: gl.GetUniformLocation(program, name("u_opaque").as_ptr()),
+            loc_seam: gl.GetUniformLocation(program, name("u_seam").as_ptr()),
+            loc_size: gl.GetUniformLocation(program, name("u_size").as_ptr()),
+        }
+    }
+}
+
+/// The GL extension an external image is sampled with in GLSL ES 3.
+const EXTERNAL_EXTENSION: &str = "GL_OES_EGL_image_external_essl3";
 
 /// A horizontal span over the whole height, which is what every non-stereo caller means.
 fn whole_height(range: (f32, f32)) -> [f32; 4] {
@@ -470,19 +506,36 @@ impl QuadPipeline {
     }
 
     unsafe fn build(gl: &ffi::Gles2) -> Result<Self, String> {
-        let program = link(gl, QUAD_VERT, QUAD_FRAG)?;
+        let plain = QuadProgram::of(gl, link(gl, QUAD_VERT, QUAD_FRAG)?);
         let quad = make_unit_quad(gl);
-        let name = |s: &str| std::ffi::CString::new(s).unwrap();
-        Ok(Self {
-            program,
-            quad,
-            loc_mvp: gl.GetUniformLocation(program, name("u_mvp").as_ptr()),
-            loc_tex: gl.GetUniformLocation(program, name("u_tex").as_ptr()),
-            loc_tint: gl.GetUniformLocation(program, name("u_tint").as_ptr()),
-            loc_uv_range: gl.GetUniformLocation(program, name("u_uv_range").as_ptr()),
-            loc_opaque: gl.GetUniformLocation(program, name("u_opaque").as_ptr()),
-            loc_seam: gl.GetUniformLocation(program, name("u_seam").as_ptr()),
-        })
+        // The external one only where GL samples external images in GLSL ES 3; its source is
+        // the plain one's with the sampler's type changed, so the two draw alike.
+        let offered = {
+            let raw = gl.GetString(ffi::EXTENSIONS);
+            !raw.is_null() && std::ffi::CStr::from_ptr(raw as *const _).to_string_lossy().split(' ').any(|e| e == EXTERNAL_EXTENSION)
+        };
+        let external = if offered {
+            // Its size a uniform, not `textureSize()`: asked of an external image, that crashed
+            // radeonsi's shader compiler (Mesa 26.0.8, 2026-12-22) and the room with it.
+            let frag = QUAD_FRAG
+                .replace("uniform sampler2D u_tex;", "uniform samplerExternalOES u_tex;\nuniform vec2 u_size;")
+                .replace("vec2 size = vec2(textureSize(u_tex, 0));", "vec2 size = max(u_size, vec2(1.0));");
+            match link_with(gl, QUAD_VERT, &frag, Some(EXTERNAL_EXTENSION)) {
+                Ok(program) => Some(QuadProgram::of(gl, program)),
+                Err(why) => {
+                    log::warn!("the window shader for external images would not build ({why}): a picture GL holds only as one is drawn wrongly");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        Ok(Self { plain, external, quad, seams: std::cell::Cell::new((0.0, 0.0)) })
+    }
+
+    /// Whether external images are drawn: see [`QuadPipeline::external`].
+    pub fn draws_external(&self) -> bool {
+        self.external.is_some()
     }
 
     /// Say whether the next quads' left and right edges join a neighbour, so they are not
@@ -491,9 +544,53 @@ impl QuadPipeline {
     ///
     /// # Safety
     /// Must be called with the GL context current.
-    pub unsafe fn seams(&self, gl: &ffi::Gles2, left: bool, right: bool) {
-        gl.UseProgram(self.program);
-        gl.Uniform2f(self.loc_seam, left as u32 as f32, right as u32 as f32);
+    pub unsafe fn seams(&self, _gl: &ffi::Gles2, left: bool, right: bool) {
+        self.seams.set((left as u32 as f32, right as u32 as f32));
+    }
+
+    /// **Make a client's picture ready to be sampled**: filtered linearly and clamped at its
+    /// edges, bound to texture unit 0 -- as the target GL holds it by, `external` or 2D.
+    ///
+    /// Client textures arrive with GL's *default* sampler state, which is NEAREST_MIPMAP_LINEAR.
+    /// A texture with no mipmaps and a mipmap filter is incomplete, and an incomplete texture
+    /// samples as opaque black -- so the window draws as a perfect black rectangle while the
+    /// import is entirely correct. Nothing errors, and reading the texture back shows full
+    /// content.
+    ///
+    /// # Safety
+    /// Must be called with the GL context current.
+    pub unsafe fn sampling(&self, gl: &ffi::Gles2, texture: u32, external: bool) {
+        let target = if external { ffi::TEXTURE_EXTERNAL_OES } else { ffi::TEXTURE_2D };
+        gl.ActiveTexture(ffi::TEXTURE0);
+        gl.BindTexture(target, texture);
+        gl.TexParameteri(target, ffi::TEXTURE_MIN_FILTER, ffi::LINEAR as i32);
+        gl.TexParameteri(target, ffi::TEXTURE_MAG_FILTER, ffi::LINEAR as i32);
+        gl.TexParameteri(target, ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE as i32);
+        gl.TexParameteri(target, ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE as i32);
+    }
+
+    /// **Draw a client's picture**: opaque, whatever its alpha holds, or with `see_through` as
+    /// [`draw_rect`](Self::draw_rect) keeping it; sampling it as GL holds it -- an external image
+    /// through the external shader. Every window, menu and subsurface is drawn by this.
+    ///
+    /// `rect` is `(u0, u1, v0, v1)`, the part of the texture to draw, and for one eye of a
+    /// stereoscopic surface comes from [`crate::xr::XrState::eye_rect`]. The quad and its
+    /// transform are identical for both eyes; only this differs. That is the entire rendering
+    /// consequence of the stereo protocol.
+    ///
+    /// # Safety
+    /// Must be called with the GL context current.
+    pub unsafe fn draw_picture(
+        &self,
+        gl: &ffi::Gles2,
+        texture: u32,
+        external: bool,
+        mvp: &Mat4,
+        tint: [f32; 4],
+        rect: [f32; 4],
+        see_through: bool,
+    ) {
+        self.draw_with(gl, texture, external, mvp, tint, rect, if see_through { 0.0 } else { 1.0 });
     }
 
     /// Draw one textured quad. `mvp` already contains the eye's view-projection.
@@ -509,25 +606,6 @@ impl QuadPipeline {
         uv_range: (f32, f32),
     ) {
         self.draw_inner(gl, texture, mvp, tint, whole_height(uv_range), 0.0);
-    }
-
-    /// Draw one eye's half of a stereoscopic surface.
-    ///
-    /// `rect` is `(u0, u1, v0, v1)` and comes from [`crate::xr::XrState::eye_rect`]. The quad
-    /// and its transform are identical for both eyes; only this differs. That is the entire
-    /// rendering consequence of the stereo protocol.
-    ///
-    /// # Safety
-    /// Must be called with the GL context current.
-    pub unsafe fn draw_opaque_rect(
-        &self,
-        gl: &ffi::Gles2,
-        texture: u32,
-        mvp: &Mat4,
-        tint: [f32; 4],
-        rect: [f32; 4],
-    ) {
-        self.draw_inner(gl, texture, mvp, tint, rect, 1.0);
     }
 
     /// Draw part of a texture, keeping its alpha.
@@ -558,7 +636,27 @@ impl QuadPipeline {
         uv_range: [f32; 4],
         opaque: f32,
     ) {
-        gl.UseProgram(self.program);
+        self.draw_with(gl, texture, false, mvp, tint, uv_range, opaque);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn draw_with(
+        &self,
+        gl: &ffi::Gles2,
+        texture: u32,
+        external: bool,
+        mvp: &Mat4,
+        tint: [f32; 4],
+        uv_range: [f32; 4],
+        opaque: f32,
+    ) {
+        // An external image with no shader for it is drawn by the plain one, wrongly, as before:
+        // said once where the pipeline was built.
+        let (p, target) = match (external, self.external.as_ref()) {
+            (true, Some(p)) => (p, ffi::TEXTURE_EXTERNAL_OES),
+            _ => (&self.plain, ffi::TEXTURE_2D),
+        };
+        gl.UseProgram(p.program);
         gl.BindVertexArray(self.quad.vao);
 
         gl.Enable(ffi::BLEND);
@@ -566,28 +664,40 @@ impl QuadPipeline {
         gl.BlendFunc(ffi::SRC_ALPHA, ffi::ONE_MINUS_SRC_ALPHA);
 
         gl.ActiveTexture(ffi::TEXTURE0);
-        gl.BindTexture(ffi::TEXTURE_2D, texture);
-        gl.Uniform1i(self.loc_tex, 0);
-        gl.UniformMatrix4fv(self.loc_mvp, 1, ffi::FALSE, mvp.to_cols_array().as_ptr());
-        gl.Uniform4f(self.loc_tint, tint[0], tint[1], tint[2], tint[3]);
+        gl.BindTexture(target, texture);
+        gl.Uniform1i(p.loc_tex, 0);
+        gl.UniformMatrix4fv(p.loc_mvp, 1, ffi::FALSE, mvp.to_cols_array().as_ptr());
+        gl.Uniform4f(p.loc_tint, tint[0], tint[1], tint[2], tint[3]);
         gl.Uniform4f(
-            self.loc_uv_range,
+            p.loc_uv_range,
             uv_range[0],
             uv_range[1],
             uv_range[2],
             uv_range[3],
         );
-        gl.Uniform1f(self.loc_opaque, opaque);
+        gl.Uniform1f(p.loc_opaque, opaque);
+        let (left, right) = self.seams.get();
+        gl.Uniform2f(p.loc_seam, left, right);
+        if target != ffi::TEXTURE_2D {
+            let (w, h) = crate::scene::external_size(texture).unwrap_or((1, 1));
+            gl.Uniform2f(p.loc_size, w as f32, h as f32);
+        }
 
         gl.DrawArrays(ffi::TRIANGLES, 0, 6);
         gl.BindVertexArray(0);
+        if target != ffi::TEXTURE_2D {
+            gl.BindTexture(target, 0);
+        }
     }
 
     /// # Safety
     /// Context must be current.
     #[allow(dead_code)]
     pub unsafe fn destroy(&self, gl: &ffi::Gles2) {
-        gl.DeleteProgram(self.program);
+        gl.DeleteProgram(self.plain.program);
+        if let Some(p) = &self.external {
+            gl.DeleteProgram(p.program);
+        }
         gl.DeleteBuffers(1, &self.quad.vbo);
         gl.DeleteVertexArrays(1, &self.quad.vao);
     }
@@ -950,8 +1060,21 @@ pub unsafe fn white_texture(gl: &ffi::Gles2) -> u32 {
 }
 
 pub unsafe fn link(gl: &ffi::Gles2, vert: &str, frag: &str) -> Result<u32, String> {
+    link_with(gl, vert, frag, None)
+}
+
+/// [`link`], the fragment shader asking for a GL extension: named after the version, before
+/// anything else, as GLSL wants it.
+unsafe fn link_with(gl: &ffi::Gles2, vert: &str, frag: &str, extension: Option<&str>) -> Result<u32, String> {
     let vs = compile(gl, ffi::VERTEX_SHADER, &format!("{PREAMBLE}{vert}"))?;
-    let fs = compile(gl, ffi::FRAGMENT_SHADER, &format!("{PREAMBLE}{frag}"))?;
+    let frag = match extension {
+        Some(name) => {
+            let (version, rest) = PREAMBLE.split_once('\n').unwrap_or((PREAMBLE, ""));
+            format!("{version}\n#extension {name} : require\n{rest}{frag}")
+        }
+        None => format!("{PREAMBLE}{frag}"),
+    };
+    let fs = compile(gl, ffi::FRAGMENT_SHADER, &frag)?;
     let program = gl.CreateProgram();
     gl.AttachShader(program, vs);
     gl.AttachShader(program, fs);

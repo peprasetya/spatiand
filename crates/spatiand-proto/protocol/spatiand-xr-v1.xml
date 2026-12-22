@@ -958,6 +958,21 @@
         true` adds the left eye's picture of the whole view as last drawn
         (`view_png`); `"picture": false` leaves the pictures out. A room with
         no head to look from (a flat room) answers with every window whole.
+        A window's picture is drawn by the room's own drawing of it, on its
+        own: whatever kind of picture it is (a decoder's that the GPU only
+        samples, one a host or the device's own system gives), one eye of a
+        stereo window, with its subsurfaces and open menus over it; of a
+        window shown on the device's own screen, all of it (`on_screen`).
+        Where it cannot be drawn but the window is in view, its part of the
+        left eye's picture is given instead, said so (`from_view`,
+        `picture_note`). The surroundings -- a surface that has become the
+        environment, an immersive film -- are listed among the windows
+        (`{"do": "windows"}`, `"surroundings": true`) and are what is looked
+        at when named or when no window is in the middle of the view: their
+        picture is the left eye's. No picture is given of a window the
+        assistant never sees, nor of the view or the surroundings while one is
+        in view. A picture not given is said why: `looking_at.picture_error`,
+        `view_error`.
         `{"do": "target"}`, the window a request with none named acts on, is
         likewise the one looked at when the room knows where the buddy looks.
 

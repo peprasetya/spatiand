@@ -106,6 +106,18 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
               answered and kept by the host; a second device shown the conversation and going
               on in it; a device gone mid-answer; two hosts, one holding the session, a
               reminder said once; the holder stopped and the other answering
+    sight     what the pal is shown of each kind of window, by colours at known places (made-up windows,
+              crates/spatiand/examples/sight-probe.rs): plain, an NV12 dmabuf (a decoder's, sampled as an
+              external image) said with and without its modifier, a linear ARGB dmabuf (as a host's window
+              comes on Linux), one with a subsurface, one with a menu open, a side-by-side one (one eye);
+              the part in view at the edge of the view; the whole view
+    sightenv  the surroundings (an immersive film) listed and seen, as the left eye is; refused while
+              SpatiKey's window is in view, and why; a turn's own look that gave no picture says why
+    sightscreen  a window on the device's own screen is seen whole, whatever the glasses show of it
+    sightshown   a window whose own picture cannot be drawn: its part of what the buddy is shown is
+              given, and said to be; out of view, nothing, and why
+    sightremote  a host's window (a spatiand-host of the test's own, on SPP_PORTS): decoded as on the
+              Deck, and shown to the pal as made
     meshreal  (only with SPP_MODEL=real SPP_SMALL=<a model hemera has loaded>) a real model asked
               in words, 40 s a turn (SPP_REAL_WAIT): which page tools it chooses, printed
 
@@ -1159,6 +1171,11 @@ def main():
             if client == "quill":
                 lines.append(f'env -u SPATIAND_ASSIST_KEY "{quill}" 2>>"{out}/{name}-spatiquill.log" &')
                 lines.append("sleep 1.5")
+            elif client.startswith("sight:"):
+                # "sight:<kind>": a made-up window of known colours, of that kind
+                # (crates/spatiand/examples/sight-probe.rs).
+                lines.append(f'env -u SPATIAND_ASSIST_KEY "{target}/examples/sight-probe" {client[6:]} 2>>"{out}/{name}-sight.log" &')
+                lines.append("sleep 0.7")
             elif client == "page" or client.startswith("page|"):
                 # "page", or "page|NAME=value|...": the made-up page, with that environment.
                 given = " ".join(f"'{pair}'" for pair in client.split("|")[1:])
@@ -2522,6 +2539,237 @@ def main():
               len(made) == 1 and made[0][1].get("image", "").startswith("data:image/png;base64,") and made[0][1].get("model") == "made-up-image-2" and len(mine) == 1)
         if mine:
             shutil.copy(os.path.join(r["home"], "Pictures", "SpatiPal", mine[0]), os.path.join(out, "itself-front.png"))
+
+    # ---- sight: what the pal is shown of each kind of window, checked by its colours at known
+    # places. Each made-up window (crates/spatiand/examples/sight-probe.rs) is 640x400 in four
+    # quarters -- red, green, blue, white -- and some have more over them.
+    def pictures_given(name, tool="look_at_window"):
+        """What `tool` gave the model, in order: (its words, the picture's PNG or None)."""
+        found, seen, called = [], set(), {}
+        for q in results[name]["requests"]:
+            ms = q.get("messages", [])
+            for m in ms:
+                for c in m.get("tool_calls") or []:
+                    called[c.get("id")] = c.get("function", {}).get("name")
+            for i, m in enumerate(ms):
+                key = m.get("tool_call_id")
+                if m.get("role") != "tool" or key in seen or str(key).startswith("past_") or called.get(key) != tool:
+                    continue
+                content = str(m.get("content", ""))
+                seen.add(key)
+                after = ms[i + 1] if i + 1 < len(ms) else {}
+                png = None
+                if content.startswith("The picture follows") and isinstance(after.get("content"), list):
+                    for part in after["content"]:
+                        if isinstance(part, dict) and part.get("type") == "image_url":
+                            png = base64.b64decode(part["image_url"]["url"].split(",", 1)[1])
+                found.append((content, png))
+        return found
+
+    SIGHT_COLOURS = {"red": (255, 0, 0), "green": (0, 255, 0), "blue": (0, 0, 255), "white": (255, 255, 255), "yellow": (255, 255, 0),
+                     "magenta": (255, 0, 255), "cyan": (0, 255, 255), "orange": (255, 128, 0), "black": (0, 0, 0)}
+
+    def colour_name(rgb):
+        name, d = min(((n, sum((a - b) ** 2 for a, b in zip(rgb, c)) ** 0.5) for n, c in SIGHT_COLOURS.items()), key=lambda t: t[1])
+        return name if d < 100 else "other"
+
+    def sight_expected(kind, u, v):
+        """The colour of made-up window `kind` at (u, v), fractions from its top left; None near an edge."""
+        x, y = u * 640, v * 400
+        edges_x, edges_y = [0, 320, 640], [0, 200, 400]
+        if kind == "sub":
+            edges_x, edges_y = edges_x + [440, 600], edges_y + [40, 160]
+        # (An NV12 picture's colour is in half as many pixels: wider edges.)
+        margin = 14 if kind.startswith("nv12") else 10
+        if kind == "menu":
+            edges_x, edges_y = edges_x + [40, 240], edges_y + [240, 360]
+        if any(abs(x - e) < margin for e in edges_x) or any(abs(y - e) < margin for e in edges_y):
+            return None
+        if kind == "sub" and 440 <= x < 600 and 40 <= y < 160:
+            return "yellow"
+        if kind == "menu" and 40 <= x < 240 and 240 <= y < 360:
+            return "magenta"
+        return {(True, True): "red", (False, True): "green", (True, False): "blue", (False, False): "white"}[(x < 320, y < 200)]
+
+    def sight_check(kind, said, png, label):
+        """Whether the picture shows the window as made, for the part of it the words say it is
+        (`[u0,u1,v0,v1]`): (ok, what was measured)."""
+        if not png:
+            return False, "no picture"
+        path = p("sight", label)
+        open(path, "wb").write(png)
+        w, h, rows = e2e.read_png(path)
+        found = re.search(r"part \[([-\d.e]+),([-\d.e]+),([-\d.e]+),([-\d.e]+)\]", said)
+        u0, u1, v0, v1 = (float(x) for x in found.groups()) if found else (0.0, 1.0, 0.0, 1.0)
+        wrong, measured = [], []
+        for fy in (0.1, 0.25, 0.4, 0.6, 0.75, 0.9):
+            for fx in (0.1, 0.25, 0.4, 0.6, 0.75, 0.9):
+                want_ = sight_expected(kind, u0 + fx * (u1 - u0), v0 + fy * (v1 - v0))
+                if want_ is None:
+                    continue
+                rgb = rows[min(h - 1, int(fy * h))][min(w - 1, int(fx * w))]
+                got = colour_name(rgb)
+                if (fx, fy) in ((0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)):
+                    measured.append(f"{got}{tuple(rgb)}")
+                if got != want_:
+                    wrong.append(f"({fx},{fy}) {got}{tuple(rgb)} not {want_}")
+        # The window's own shape, of the part shown: one eye of a side-by-side one, not both.
+        aspect = (w / h) / ((u1 - u0) * 640 / max(1e-6, (v1 - v0) * 400))
+        if abs(aspect - 1) > 0.05:
+            wrong.append(f"{w}x{h} is not the window's shape")
+        return not wrong, f"{w}x{h}, part {[round(x, 2) for x in (u0, u1, v0, v1)]}, quarters {measured}" + (f"; WRONG {wrong[:4]}" if wrong else "")
+
+    def sight_window(m, kind):
+        """The number of made-up window `kind` in the room's note (SpatiKey's is listed untitled)."""
+        for n, (app, title) in sorted(windows_in(m).items()):
+            # (The note's title ends with what it says of the window: "(also in view)"; a host's
+            # window's title with the host's name: "sight plain — deepMagpie".)
+            shown = title.split(" (")[0].strip()
+            if shown == f"sight {kind}" or shown.startswith(f"sight {kind} —") or (kind == "secret" and app == "spatikey"):
+                return n
+        return 0
+
+    if want("sight"):
+        kinds = ["plain", "nv12", "nv12i", "dmabuf", "sub", "menu", "sbs"]
+        steps, script = start + ["wait:4"], []
+        for kind in kinds:
+            steps += talk(f"look at sight {kind}", 6)
+            script += [lambda m, kind=kind: [call("look_at_window", window=sight_window(m, kind))], next_round(lambda m: [("text", "I see it.")])]
+        # Put to the left, so that the edge of the view cuts it: only its right part is in view.
+        steps += ["window:sight plain", "place:21", "wait:1"] + talk("look at sight plain again", 6)
+        script += [lambda m: [call("look_at_window", window=sight_window(m, "plain"))], next_round(lambda m: [("text", "I see part of it.")])]
+        # And the whole view.
+        steps += talk("look at everything in view", 6) + [f"view:{p('sight', 'view')}"]
+        script += [lambda m: [call("look_at_window", view=True)], next_round(lambda m: [("text", "I see them all.")])]
+        run("sight", steps, script=script, clients=tuple(f"sight:{k}" for k in kinds), settings={"continue_hours": 4})
+        r = results["sight"]
+        given = pictures_given("sight")
+        print(f"      (the probe said: {[l for l in open(os.path.join(out, 'sight-sight.log')).read().splitlines() if 'dmabuf' in l or 'menu' in l][:4]})")
+        for n, kind in enumerate(kinds + ["plain"]):
+            said, png = given[n] if n < len(given) else ("(not asked)", None)
+            ok, measured = sight_check(kind, said, png, f"{kind}{'-part' if n == len(kinds) else ''}")
+            check(f"sight: {kind}{' (cut by the edge of the view)' if n == len(kinds) else ''}: the picture shows it as made ({measured}; told {said[:110]!r})", ok)
+        part = re.search(r"part \[([-\d.e]+),", given[len(kinds)][0]) if len(given) > len(kinds) else None
+        check(f"sight: put at the edge of the view, only its part in view is given ({part.group(0) if part else None})", bool(part) and float(part.group(1)) > 0.2)
+        view = given[len(kinds) + 1] if len(given) > len(kinds) + 1 else ("", None)
+        check(f"sight: asked for everything in view, the view is given ({view[0][:80]!r}, {len(view[1] or b'')} bytes)", "everything in view" in view[0] and bool(view[1]))
+        lines = [l for l in r["room"].splitlines() if "no picture of window" in l]
+        check(f"sight: the room said of no window that it could not take its picture ({lines[:2]})", not lines)
+
+    # ---- sightenv: the surroundings (an immersive film) are seen, as the left eye is shown them;
+    # never while a password is in view; and when a look at a turn's start gives no picture, the
+    # model is told why.
+    if want("sightenv"):
+        # (SpatiKey's window to the right and SpatiPal's to the left, out of view: the surroundings
+        # are all that is in front.)
+        steps = start + ["wait:4", "window:sight secret", "place:-70", "window:Spati", "place:70", "wait:1"]
+        steps += talk("look at the surroundings", 6) + talk("look at the secret one", 6)
+        steps += ["head:-70,0", "wait:1"] + talk("look at the surroundings again", 6) + talk("what do I see now", 6) + talk("list the windows", 6)
+        script = [lambda m: [call("look_at_window", window=sight_window(m, "env"))], next_round(lambda m: [("text", "Orange all round.")]),
+                  lambda m: [call("look_at_window", window=sight_window(m, "secret"))], next_round(lambda m: [("text", "I may not see it.")]),
+                  lambda m: [call("look_at_window", window=sight_window(m, "env"))], next_round(lambda m: [("text", "I may not see it now.")]),
+                  lambda m: [("text", "I cannot see it.")],
+                  lambda m: [call("list_windows")], next_round(lambda m: [("text", "Two, and the surroundings.")])]
+        run("sightenv", steps, script=script, clients=("sight:env", "sight:secret"), settings={"continue_hours": 4})
+        r = results["sightenv"]
+        given = pictures_given("sightenv") + [("", None)] * 4
+        said, png = given[0]
+        share = 0
+        if png:
+            path = p("sightenv", "surroundings")
+            open(path, "wb").write(png)
+            w, h, rows = e2e.read_png(path)
+            names = [colour_name(rows[int(fy * h)][int(fx * w)]) for fy in (0.1, 0.3, 0.5, 0.7, 0.9) for fx in (0.1, 0.3, 0.5, 0.7, 0.9)]
+            share = names.count("orange") / len(names)
+        check(f"sightenv: the surroundings looked at by name: the view, orange ({share:.0%} of it; told {said[:90]!r})", png is not None and share >= 0.8)
+        check(f"sightenv: SpatiKey's window is not shown, and the pal is told why ({given[1][0][:120]!r})", given[1][1] is None and "never shown" in given[1][0])
+        check(f"sightenv: the surroundings while SpatiKey's window is in view: not shown, and why ({given[2][0][:120]!r})", given[2][1] is None and "password" in given[2][0])
+        asked = [q for q in r["requests"] if q.get("stream") and q["messages"] and user_text(q["messages"][-1]).endswith("what do I see now")]
+        note = user_text(asked[0]["messages"][-1]) if asked else ""
+        check(f"sightenv: a turn's own look that gave no picture tells the model why ({[l for l in note.splitlines() if 'given no picture' in l][:1]})",
+              bool(asked) and "password" in note and not isinstance(asked[0]["messages"][-1].get("content"), list))
+        check(f"sightenv: and says so in the log ({pal_lines('sightenv', 'no picture')[:1]})", bool(pal_lines("sightenv", "no picture")))
+        listed = [said for said, _ in pictures_given("sightenv", "list_windows")]
+        check(f"sightenv: the surroundings are among the windows ({listed[-1][:160] if listed else None!r})", bool(listed) and '"surroundings":true' in listed[-1])
+
+    # ---- sightscreen: a window shown on the device's own screen is seen whole there, whatever
+    # part of it the glasses show.
+    if want("sightscreen"):
+        steps = start + ["wait:4", "window:Spati", "place:70", "window:sight plain", "head:22,0", "wait:1"] + talk("look at sight plain", 6)
+        steps += ["window:sight plain", "head:0,0", "wait:1", "roombar:more", "roomclick", "wait:1", "roomrow:4", "roomclick", "wait:1", "head:22,0", "wait:1"]
+        steps += talk("look at sight plain again", 6) + talk("hide it and look at it", 6)
+        script = [lambda m: [call("look_at_window", window=sight_window(m, "plain"))], next_round(lambda m: [("text", "Part of it.")]),
+                  lambda m: [call("look_at_window", window=sight_window(m, "plain"))], next_round(lambda m: [("text", "All of it, on your screen.")]),
+                  lambda m: [call("window", action="hide", window=sight_window(m, "plain")), call("look_at_window", window=sight_window(m, "plain"))],
+                  next_round(lambda m: [("text", "It is hidden now.")])]
+        run("sightscreen", steps, script=script, clients=("sight:plain",), environment={"SPATIAND_SNAPSHOT_SCREEN": "1"}, settings={"continue_hours": 4})
+        r = results["sightscreen"]
+        given = pictures_given("sightscreen") + [("", None)] * 3
+        part = re.search(r"part \[([-\d.e]+),([-\d.e]+),", given[0][0])
+        check(f"sightscreen: turned away, only part of the window is in the glasses' view ({given[0][0][:100]!r})", bool(part) and float(part.group(2)) - float(part.group(1)) < 0.9)
+        check(f"sightscreen: it was put on the device's screen ({[l.split('INFO ')[-1] for l in r['room'].splitlines() if 'on the device' in l][:1]})", "on the device's screen is Some" in r["room"])
+        ok, measured = sight_check("plain", given[1][0], given[1][1], "screen")
+        check(f"sightscreen: on the screen, all of it is seen ({measured}; told {given[1][0][:100]!r})", ok and "own screen" in given[1][0])
+        check(f"sightscreen: hidden, it is not seen, and the pal is told why ({given[2][0][:110]!r})", given[2][1] is None and "hidden" in given[2][0])
+
+    # ---- sightshown: where a window's own picture cannot be drawn (SPATIAND_PICTURE_FAILS stands
+    # in for that), what the buddy is shown of it -- its part of the eye's frame -- is given, and
+    # said to be; out of view, nothing, and why.
+    if want("sightshown"):
+        steps = start + ["wait:4", "window:Spati", "place:70", "window:sight plain", "head:0,0", "wait:1"] + talk("look at sight plain", 6)
+        steps += ["head:180,0", "wait:1"] + talk("look at sight plain again", 6)
+        script = [lambda m: [call("look_at_window", window=sight_window(m, "plain"))], next_round(lambda m: [("text", "As you see it.")]),
+                  lambda m: [call("look_at_window", window=sight_window(m, "plain"))], next_round(lambda m: [("text", "I cannot see it.")])]
+        run("sightshown", steps, script=script, clients=("sight:plain",), environment={"SPATIAND_PICTURE_FAILS": "a rig says this window's picture cannot be drawn"}, settings={"continue_hours": 4})
+        r = results["sightshown"]
+        given = pictures_given("sightshown") + [("", None)] * 2
+        names = []
+        if given[0][1]:
+            path = p("sightshown", "from-view")
+            open(path, "wb").write(given[0][1])
+            w, h, rows = e2e.read_png(path)
+            names = [colour_name(rows[int(fy * h)][int(fx * w)]) for fx, fy in ((0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75))]
+        check(f"sightshown: its part of what the buddy is shown is given, and said to be ({names}; told {given[0][0][-150:]!r})",
+              names == ["red", "green", "blue", "white"] and "part of what the buddy is shown" in given[0][0])
+        check(f"sightshown: out of view, no picture, and why ({given[1][0][:120]!r})", given[1][1] is None and "cannot be drawn" in given[1][0])
+        lines = [l for l in r["room"].splitlines() if "no picture of window" in l]
+        check(f"sightshown: the room said so once ({len(lines)} lines: {[l.split('assist: ')[-1][:80] for l in lines]})", len(lines) == 1)
+
+    # ---- sightremote: a host's window, as one comes to the Deck: a real spatiand-host of the
+    # test's own (its own home and ports) starts the made-up window, encodes it, and the room
+    # decodes it into the dmabuf a host's window is on Linux; the pal is shown it as made.
+    # (The room's FFmpeg bindings are made from third_party's FFmpeg; linked against another --
+    # Ubuntu's own, which a build on deepmagpie finds first unless told -- its codec numbers name
+    # other codecs, and no host's window is ever decoded: said, and not tried.)
+    linked = subprocess.run(["ldd", os.path.join(target, "spatiand")], capture_output=True, text=True).stdout
+    room_ffmpeg = re.findall(r"libavcodec\.so\.\d+ => (\S+)", linked)
+    if want("sightremote") and not all("/third_party/ffmpeg/" in path for path in room_ffmpeg):
+        print(f"skip  sightremote: the room links {room_ffmpeg}, not third_party's FFmpeg: built with "
+              f"RUSTFLAGS=\"-L native=<third_party/ffmpeg/out/linux/lib>\" it decodes a host's windows", flush=True)
+    elif want("sightremote"):
+        name, host = "sightremote", "sightremote-h"
+        port = next(ports)
+        make_host(host, port, config=os.path.join(work, name, "home", "cfg"))
+        catalogue = os.path.join(hosts[host]["env"]["XDG_CONFIG_HOME"], "spatiand-host")
+        os.makedirs(catalogue, exist_ok=True)
+        open(os.path.join(catalogue, "apps.toml"), "w").write(
+            f'[[app]]\nid = "sightplain"\nname = "Sight plain"\nexec = "{target}/examples/sight-probe"\nargs = ["plain"]\n')
+        try:
+            device(name, [host])
+            start_host(host)
+            time.sleep(2)
+            steps = start + ["wait:4", "window:Spati", "place:70", "wait:1"] + talk("look at sight plain", 8)
+            script = [lambda m: [call("look_at_window", window=sight_window(m, "plain"))], next_round(lambda m: [("text", "I see the host's window.")])]
+            run(name, steps, script=script, clients=(), settings={"continue_hours": 4},
+                environment={"SPATIAND_SIDE": "1", "SPATIAND_REMOTE": "1", "SPATIAND_REMOTE_USE": f"127.0.0.1:{port},sightplain", "SPATIAND_REMOTE_WAIT": "30"})
+        finally:
+            stop_host(host)
+        r = results[name]
+        arrived = [l.split("INFO ")[-1][:120] for l in r["room"].splitlines() if "remote window" in l and ("modifier" in l or "understands" in l)]
+        check(f"sightremote: the host's window came, as the decoder's dmabuf ({arrived[:2]})", bool(arrived))
+        given = pictures_given(name) + [("", None)]
+        ok, measured = sight_check("plain", given[0][0], given[0][1], "remote")
+        check(f"sightremote: the pal is shown the host's window as made ({measured}; told {given[0][0][:100]!r})", ok)
 
     # ---- makeaway: a scheduled task makes a video with nobody in the room: the host makes it
     # and keeps it by itself; the device that comes is given it, in pieces, and shows it.

@@ -541,43 +541,78 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
             }
             let answer = room.ask(what);
             let looked = answer.get("looking_at").cloned().unwrap_or(Value::Null);
+            let w = looked.get("window").and_then(Value::as_u64);
+            let surroundings = looked.get("surroundings").and_then(Value::as_bool) == Some(true);
             let (png, about) = match (answer.get("view_png").and_then(Value::as_str), looked.get("png").and_then(Value::as_str)) {
                 (Some(png), _) => (Some(png.to_string()), "everything in view, as the buddy sees it".to_string()),
+                (None, Some(png)) if surroundings => (
+                    Some(png.to_string()),
+                    format!("window {} is the buddy's surroundings, all round them (an immersive picture or film): this is what they are shown now, with any window in front", w.unwrap_or(0)),
+                ),
                 (None, Some(png)) => {
                     let part = crate::brain::part_words(looked.get("part"));
                     let in_view = looked.get("in_view").and_then(Value::as_bool) != Some(false);
-                    let w = looked.get("window").and_then(Value::as_u64).unwrap_or(0);
+                    let w = w.unwrap_or(0);
                     (
                         Some(png.to_string()),
-                        if in_view { format!("window {w} as the buddy sees it: {part}") } else { format!("window {w}, all of it -- it is not in view now") },
+                        if looked.get("on_screen").and_then(Value::as_bool) == Some(true) {
+                            format!("window {w}, all of it, as the buddy sees it on their device's own screen")
+                        } else if in_view {
+                            format!("window {w} as the buddy sees it: {part}")
+                        } else {
+                            format!("window {w}, all of it -- it is not in view now")
+                        },
                     )
                 }
                 _ => (None, String::new()),
             };
             match png {
                 Some(png) => {
-                    // Places are fractions of the window, so a picture of a part says which.
-                    let part = looked.get("part").cloned().unwrap_or(json!([0.0, 1.0, 0.0, 1.0]));
+                    // Places are fractions of the window, so a picture of a part says which (all of
+                    // it, for one not in view: the room says no part of it then).
+                    let part = looked.get("part").filter(|p| !p.is_null()).cloned().unwrap_or(json!([0.0, 1.0, 0.0, 1.0]));
+                    // What else the room said of it: a picture taken from what the buddy is shown,
+                    // or the whole view asked for and not had, and why.
+                    let mut also = String::new();
+                    if let Some(note) = looked.get("picture_note").and_then(Value::as_str) {
+                        also.push_str(&format!(" Of this picture: {note}."));
+                    }
+                    if let Some(e) = answer.get("view_error").and_then(Value::as_str).filter(|_| view) {
+                        also.push_str(&format!(" The whole view could not be seen: {e}."));
+                    }
                     Done {
-                        content: if window_name(room, looked.get("window").and_then(Value::as_u64)).to_lowercase().starts_with("spatimesh") {
+                        content: if surroundings {
+                            format!("The picture follows: {about}.{also}")
+                        } else if window_name(room, looked.get("window").and_then(Value::as_u64)).to_lowercase().starts_with("spatimesh") {
                             // A page is pressed and filled by its elements (`crate::page`): said
                             // here, with the picture, where it costs no turn that has none.
-                            format!("The picture follows: {about}. This is a web page: press a thing on it with click_element and fill a field with fill_field, by the words on it; read_page gives its text.")
+                            format!("The picture follows: {about}. This is a web page: press a thing on it with click_element and fill a field with fill_field, by the words on it; read_page gives its text.{also}")
                         } else {
-                            format!("The picture follows: {about}. Places to click are fractions of the whole window from its top left; this picture is its part {part} (u0, u1, v0, v1).")
+                            format!("The picture follows: {about}. Places to click are fractions of the whole window from its top left; this picture is its part {part} (u0, u1, v0, v1).{also}")
                         },
                         picture: Some(format!("data:image/png;base64,{png}")),
                         did: Some("looked at what the buddy sees".into()),
                         held: None,
                     }
                 }
-                // No picture, and no word why: said so, with what does without one (the review
-                // of 2026-12-22: the room's bare answer went back, and an empty line was shown
-                // as what it did).
-                None => match answer.get("error").and_then(Value::as_str) {
-                    Some(e) => done(format!("That did not work: {e}"), None),
-                    None => done("That did not work: the room gave no picture of it (a window hidden, or not drawn yet). read_window gives its text.".to_string(), None),
-                },
+                // No picture: the room's own reason, for the buddy to be told -- the owner,
+                // 2026-12-22: "if fail, it should tell that it can see, and the reason". It had
+                // been read from `error` alone, where the room says only what it could not do at
+                // all: why a picture was not given it says in `looking_at.picture_error` and
+                // `view_error`, and the model was told a window was hidden or not drawn yet.
+                None => {
+                    let why = [answer.get("error"), looked.get("picture_error"), answer.get("view_error").filter(|_| view)].into_iter().flatten().find_map(Value::as_str);
+                    let what = w.map_or("it".to_string(), |w| format!("window {w}"));
+                    match (why, named) {
+                        (Some(why), _) => done(format!("That did not work: you cannot see {what}: {why}. Tell the buddy you cannot see it, and why."), None),
+                        (None, Some(n)) if looked.is_null() => done(format!("That did not work: there is no window {n}. list_windows gives their numbers."), None),
+                        (None, None) if looked.is_null() => done(
+                            "That did not work: you cannot see a window now: none is in front of the buddy, and none was named. list_windows gives their numbers.".to_string(),
+                            None,
+                        ),
+                        _ => done("That did not work: the room gave no picture of it (a window hidden, or not drawn yet). read_window gives its text.".to_string(), None),
+                    }
+                }
             }
         }
         "click" => {
@@ -1375,6 +1410,35 @@ mod tests {
         });
         let looked = run(&call("look_at_window", json!({"window": 3})), &blank);
         assert!(looked.content.starts_with("That did not work: the room gave no picture of it") && looked.did.is_none() && looked.picture.is_none(), "{}", looked.content);
+        // The room's own reason, when it gives one, is what the model is told: to say so.
+        let refused = room(|what| match what["do"].as_str() {
+            Some("seen") if what.get("view") == Some(&json!(true)) => json!({"view_error": "a password is on show in the view", "others": []}),
+            Some("seen") => json!({"looking_at": {"window": 4, "picture_error": "that window is SpatiKey's: it is never shown to the assistant"}}),
+            _ => json!({}),
+        });
+        let looked = run(&call("look_at_window", json!({"window": 4})), &refused);
+        assert_eq!(looked.content, "That did not work: you cannot see window 4: that window is SpatiKey's: it is never shown to the assistant. Tell the buddy you cannot see it, and why.");
+        let looked = run(&call("look_at_window", json!({"view": true})), &refused);
+        assert_eq!(looked.content, "That did not work: you cannot see it: a password is on show in the view. Tell the buddy you cannot see it, and why.");
+        // A window named that is not there, and none in front of the buddy.
+        let nothing = room(|what| match what["do"].as_str() {
+            Some("seen") => json!({"flat": false, "others": []}),
+            _ => json!({}),
+        });
+        assert_eq!(run(&call("look_at_window", json!({"window": 7})), &nothing).content, "That did not work: there is no window 7. list_windows gives their numbers.");
+        assert!(run(&call("look_at_window", json!({})), &nothing).content.contains("none is in front of the buddy"));
+        // The surroundings, seen; and a window not in view, all of it.
+        let around = room(|what| match what["do"].as_str() {
+            Some("seen") => json!({"looking_at": {"window": 9, "surroundings": true, "png": "AAAA", "part": null}}),
+            _ => json!({}),
+        });
+        let looked = run(&call("look_at_window", json!({})), &around);
+        assert!(looked.content.starts_with("The picture follows: window 9 is the buddy's surroundings") && looked.picture.is_some(), "{}", looked.content);
+        let away = room(|what| match what["do"].as_str() {
+            Some("seen") => json!({"looking_at": {"window": 5, "in_view": false, "png": "AAAA", "part": null}}),
+            _ => json!({}),
+        });
+        assert!(run(&call("look_at_window", json!({"window": 5})), &away).content.contains("its part [0.0,1.0,0.0,1.0]"));
         // (Answered before anything is kept: no reminder is written by this test.)
         assert_eq!(run(&call("set_reminder", json!({"in_minutes": 5, "text": " "})), &blank).content, "Say what to remind the buddy of, in text.");
         assert_eq!(run(&call("do_later", json!({"in_minutes": 5})), &blank).content, "Say what you are to do then, in what.");

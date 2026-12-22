@@ -186,11 +186,12 @@ pub fn settle(state: &mut Spatiand, renderer: &mut GlesRenderer) {
         // Smithay decides that by one test: is the buffer's format-and-modifier one EGL can
         // *render to*? If not, the EGLImage can only be sampled through
         // `GL_TEXTURE_EXTERNAL_OES` and a `samplerExternalOES`, never as an ordinary
-        // `GL_TEXTURE_2D`. Binding an external texture to the 2D target is not an error; it
-        // silently samples nothing, which is what a window of flat grey — or a diagonal
-        // smear, when tiled memory is read as if it were linear — actually is.
+        // `GL_TEXTURE_2D`: bound to the 2D target it is refused, and whatever texture was bound
+        // before is sampled in its place -- an NV12 window was drawn as the close button's cross
+        // (2026-12-22). The room draws such a picture, and any YUV one, through its own
+        // external shader (`scene::client_picture`).
         //
-        // Local clients never hit this, because they post formats the GPU can also render to.
+        // Local clients rarely post one, because they post formats the GPU can also render to.
         // A hardware video decoder does not have that courtesy.
         {
             use smithay::backend::allocator::Buffer;
@@ -201,7 +202,7 @@ pub fn settle(state: &mut Spatiand, renderer: &mut GlesRenderer) {
                 .contains(&format);
             if !renderable {
                 let code = u32::from(format.code as u32).to_le_bytes();
-                log::warn!(
+                log::info!(
                     "a client's dmabuf is {} modifier {:#x}, which this EGL cannot render to: \
                      it will import as an EXTERNAL texture",
                     String::from_utf8_lossy(&code),

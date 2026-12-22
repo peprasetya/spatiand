@@ -1,0 +1,343 @@
+//! **A made-up window of known colours**, for the rig that checks what the room's assistant is
+//! shown of a window (`tools/spatipal-e2e.py`, case `sight`): one window of one kind, drawn
+//! the way that kind of window comes to the room, with a picture known to the pixel.
+//!
+//! ```text
+//! target/debug/examples/sight-probe <kind>
+//! ```
+//!
+//! Every window is 640 by 400 and its picture four quarters: red at the top left, green at the
+//! top right, blue at the bottom left and white at the bottom right. What the kinds add to it:
+//!
+//! - `plain`: in shared memory.
+//! - `nv12`: the same picture as an NV12 dmabuf, linear, as a hardware decoder hands one over --
+//!   a format the GPU can sample and not draw into, which the room imports as an EXTERNAL
+//!   texture. `nv12i` is the same said with no modifier (implicit), as some clients send it.
+//! - `dmabuf`: the same picture as a linear ARGB8888 dmabuf: what the room's own client for a
+//!   host's window posts on Linux (`remote/client.rs`, the decoder's picture converted).
+//! - `sub`: plain, with a subsurface over its green quarter: yellow, 160 by 120 at (440, 40).
+//! - `menu`: plain, with a menu open over its blue quarter: magenta, 200 by 120 at (40, 240)
+//!   (an `xdg_popup`, opened again whenever the room closes it).
+//! - `sbs`: side by side (`spatiand_xr_v1`): a buffer of 1280 by 400 shown at 640 by 400, the
+//!   left eye's half the four quarters and the right eye's all cyan.
+//! - `env`: the surroundings: an equirect 360 layer (`spatiand_xr_v1`), all orange.
+//! - `secret`: plain, as SpatiKey's (its application id): a window the assistant never sees.
+//!
+//! The title is `sight <kind>`. What it did is said on its standard error. A test client, not
+//! one of Spatiand's applications: it speaks Wayland by hand, to hand the room exactly the
+//! buffers a kind of window does.
+
+#[cfg(target_os = "linux")]
+mod probe {
+    use std::os::fd::{AsFd, FromRawFd, OwnedFd};
+
+    use smithay::reexports::gbm;
+    use spatiand_proto::client::{spatiand_xr_surface_v1, spatiand_xr_v1};
+    use wayland_client::globals::{registry_queue_init, GlobalListContents};
+    use wayland_client::protocol::{
+        wl_buffer, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface,
+    };
+    use wayland_client::{delegate_noop, Connection, Dispatch, QueueHandle};
+    use wayland_protocols::wp::linux_dmabuf::zv1::client::{zwp_linux_buffer_params_v1, zwp_linux_dmabuf_v1};
+    use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
+    use wayland_protocols::xdg::shell::client::{xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base};
+
+    const W: u32 = 640;
+    const H: u32 = 400;
+    const SPATIKEY: &str = "id.prasetya.spatiand.spatikey";
+
+    /// The four quarters, as (r, g, b).
+    pub fn quarters(x: u32, y: u32) -> [u8; 3] {
+        match (x < W / 2, y < H / 2) {
+            (true, true) => [255, 0, 0],
+            (false, true) => [0, 255, 0],
+            (true, false) => [0, 0, 255],
+            (false, false) => [255, 255, 255],
+        }
+    }
+
+    /// BT.601, narrow range: what EGL takes a YUV dmabuf to be when nothing is said of it.
+    fn yuv([r, g, b]: [u8; 3]) -> (u8, u8, u8) {
+        let (r, g, b) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
+        let y = 16.0 + 65.481 * r + 128.553 * g + 24.966 * b;
+        let u = 128.0 - 37.797 * r - 74.203 * g + 112.0 * b;
+        let v = 128.0 + 112.0 * r - 93.786 * g - 18.214 * b;
+        (y.round() as u8, u.round() as u8, v.round() as u8)
+    }
+
+    struct State {
+        /// The toplevel's first configure has come and been answered.
+        configured: bool,
+        /// The menu's surface has been configured and is waiting for its picture.
+        popup_configured: bool,
+        /// The room closed the menu (`popup_done`): opened again.
+        popup_gone: bool,
+        closed: bool,
+    }
+
+    impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
+        fn event(_: &mut Self, _: &wl_registry::WlRegistry, _: wl_registry::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {}
+    }
+
+    impl Dispatch<xdg_wm_base::XdgWmBase, ()> for State {
+        fn event(_: &mut Self, wm: &xdg_wm_base::XdgWmBase, event: xdg_wm_base::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+            if let xdg_wm_base::Event::Ping { serial } = event {
+                wm.pong(serial);
+            }
+        }
+    }
+
+    /// The window's own xdg surface is 0, the menu's 1.
+    impl Dispatch<xdg_surface::XdgSurface, u32> for State {
+        fn event(state: &mut Self, surface: &xdg_surface::XdgSurface, event: xdg_surface::Event, which: &u32, _: &Connection, _: &QueueHandle<Self>) {
+            if let xdg_surface::Event::Configure { serial } = event {
+                surface.ack_configure(serial);
+                if *which == 0 {
+                    state.configured = true;
+                } else {
+                    state.popup_configured = true;
+                }
+            }
+        }
+    }
+
+    impl Dispatch<xdg_toplevel::XdgToplevel, ()> for State {
+        fn event(state: &mut Self, _: &xdg_toplevel::XdgToplevel, event: xdg_toplevel::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+            if let xdg_toplevel::Event::Close = event {
+                state.closed = true;
+            }
+        }
+    }
+
+    impl Dispatch<xdg_popup::XdgPopup, ()> for State {
+        fn event(state: &mut Self, _: &xdg_popup::XdgPopup, event: xdg_popup::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+            if let xdg_popup::Event::PopupDone = event {
+                state.popup_gone = true;
+            }
+        }
+    }
+
+    delegate_noop!(State: ignore wl_compositor::WlCompositor);
+    delegate_noop!(State: ignore wl_subcompositor::WlSubcompositor);
+    delegate_noop!(State: ignore wl_subsurface::WlSubsurface);
+    delegate_noop!(State: ignore wl_surface::WlSurface);
+    delegate_noop!(State: ignore wl_shm::WlShm);
+    delegate_noop!(State: ignore wl_shm_pool::WlShmPool);
+    delegate_noop!(State: ignore wl_buffer::WlBuffer);
+    delegate_noop!(State: ignore xdg_positioner::XdgPositioner);
+    delegate_noop!(State: ignore zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1);
+    delegate_noop!(State: ignore zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1);
+    delegate_noop!(State: ignore wp_viewporter::WpViewporter);
+    delegate_noop!(State: ignore wp_viewport::WpViewport);
+    delegate_noop!(State: ignore spatiand_xr_v1::SpatiandXrV1);
+    delegate_noop!(State: ignore spatiand_xr_surface_v1::SpatiandXrSurfaceV1);
+
+    fn say(kind: &str, what: impl std::fmt::Display) {
+        eprintln!("sight-probe {kind}: {what}");
+    }
+
+    /// A buffer in shared memory, XRGB, whose pixel at (x, y) is `colour(x, y)`.
+    fn shm_buffer(shm: &wl_shm::WlShm, qh: &QueueHandle<State>, (w, h): (u32, u32), colour: impl Fn(u32, u32) -> [u8; 3]) -> wl_buffer::WlBuffer {
+        let size = (w * h * 4) as usize;
+        let mut pixels = vec![0u8; size];
+        for y in 0..h {
+            for x in 0..w {
+                let [r, g, b] = colour(x, y);
+                let i = ((y * w + x) * 4) as usize;
+                pixels[i..i + 4].copy_from_slice(&[b, g, r, 255]);
+            }
+        }
+        // SAFETY: a new descriptor, owned from here.
+        let fd = unsafe { OwnedFd::from_raw_fd(libc::memfd_create(c"sight-probe".as_ptr(), libc::MFD_CLOEXEC)) };
+        let mut file = std::fs::File::from(fd);
+        std::io::Write::write_all(&mut file, &pixels).expect("the picture written to shared memory");
+        let pool = shm.create_pool(file.as_fd(), size as i32, qh, ());
+        let buffer = pool.create_buffer(0, w as i32, h as i32, (w * 4) as i32, wl_shm::Format::Xrgb8888, qh, ());
+        pool.destroy();
+        buffer
+    }
+
+    /// The four quarters as a dmabuf of the GPU's, linear: NV12 (Y, then U and V together at
+    /// half the size, in one buffer object) or ARGB8888.
+    fn dmabuf(kind: &str, dmabuf: &zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1, qh: &QueueHandle<State>, nv12: bool) -> Result<wl_buffer::WlBuffer, String> {
+        let node = std::fs::OpenOptions::new().read(true).write(true).open("/dev/dri/renderD128").map_err(|e| format!("no render node: {e}"))?;
+        let device = gbm::Device::new(node).map_err(|e| format!("no GBM device: {e}"))?;
+        let (format, rows) = if nv12 { (gbm::Format::R8, H * 3 / 2) } else { (gbm::Format::Argb8888, H) };
+        let mut bo = device
+            .create_buffer_object::<()>(W, rows, format, gbm::BufferObjectFlags::LINEAR)
+            .map_err(|e| format!("no buffer object of {W}x{rows} {format:?}: {e}"))?;
+        let stride = bo.stride();
+        bo.map_mut(0, 0, W, rows, |map| {
+            let at = map.stride() as usize;
+            let bytes = map.buffer_mut();
+            for y in 0..H {
+                for x in 0..W {
+                    let colour = quarters(x, y);
+                    if nv12 {
+                        bytes[y as usize * at + x as usize] = yuv(colour).0;
+                    } else {
+                        let [r, g, b] = colour;
+                        let i = y as usize * at + x as usize * 4;
+                        bytes[i..i + 4].copy_from_slice(&[b, g, r, 255]);
+                    }
+                }
+            }
+            if nv12 {
+                // The chroma, a pair for each two by two of the picture, from the second half of
+                // the rows on.
+                for y in 0..H / 2 {
+                    for x in 0..W / 2 {
+                        let (_, u, v) = yuv(quarters(x * 2, y * 2));
+                        let i = (H + y) as usize * at + x as usize * 2;
+                        bytes[i] = u;
+                        bytes[i + 1] = v;
+                    }
+                }
+            }
+        })
+        .map_err(|e| format!("the buffer object could not be written: {e}"))?;
+        let fd = bo.fd().map_err(|e| format!("no descriptor for the buffer object: {e}"))?;
+        // Linear, as asked for, and said so -- or, for `nv12i`, not said (an implicit modifier).
+        let modifier: u64 = if kind.ends_with('i') { bo.modifier().into() } else { 0 };
+        let params = dmabuf.create_params(qh, ());
+        params.add(fd.as_fd(), 0, 0, stride, (modifier >> 32) as u32, (modifier & 0xffff_ffff) as u32);
+        let fourcc = if nv12 {
+            params.add(fd.as_fd(), 1, stride * H, stride, (modifier >> 32) as u32, (modifier & 0xffff_ffff) as u32);
+            gbm::Format::Nv12 as u32
+        } else {
+            gbm::Format::Argb8888 as u32
+        };
+        let buffer = params.create_immed(W as i32, H as i32, fourcc, zwp_linux_buffer_params_v1::Flags::empty(), qh, ());
+        params.destroy();
+        say(kind, format!("a {} dmabuf of {W}x{H}, stride {stride}, modifier {modifier:#x}", if nv12 { "NV12" } else { "ARGB8888" }));
+        // The buffer object may go: the room holds the memory through the descriptor.
+        drop(bo);
+        Ok(buffer)
+    }
+
+    pub fn main() {
+        let kind = std::env::args().nth(1).unwrap_or_else(|| "plain".into());
+        let connection = Connection::connect_to_env().expect("a Wayland display to speak to");
+        let (globals, mut queue) = registry_queue_init::<State>(&connection).expect("the room's globals");
+        let qh = queue.handle();
+        let compositor: wl_compositor::WlCompositor = globals.bind(&qh, 4..=6, ()).expect("wl_compositor");
+        let subcompositor: wl_subcompositor::WlSubcompositor = globals.bind(&qh, 1..=1, ()).expect("wl_subcompositor");
+        let shm: wl_shm::WlShm = globals.bind(&qh, 1..=1, ()).expect("wl_shm");
+        let wm: xdg_wm_base::XdgWmBase = globals.bind(&qh, 1..=5, ()).expect("xdg_wm_base");
+        let linux_dmabuf: Option<zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1> = globals.bind(&qh, 3..=3, ()).ok();
+        // Only the side-by-side window and the surroundings need these: a host's compositor, where
+        // a window is started for a room to see it as a host's (case `sightremote`), has neither.
+        let viewporter: Option<wp_viewporter::WpViewporter> = globals.bind(&qh, 1..=1, ()).ok();
+        let xr: Option<spatiand_xr_v1::SpatiandXrV1> = globals.bind(&qh, 1..=14, ()).ok();
+
+        let surface = compositor.create_surface(&qh, ());
+        let xdg = wm.get_xdg_surface(&surface, &qh, 0);
+        let toplevel = xdg.get_toplevel(&qh, ());
+        toplevel.set_title(format!("sight {kind}"));
+        toplevel.set_app_id(if kind == "secret" { SPATIKEY.to_string() } else { format!("sight.{kind}") });
+        let xr_surface = matches!(kind.as_str(), "sbs" | "env").then(|| xr.as_ref().expect("spatiand_xr_v1").get_xr_surface(&surface, &qh, ()));
+        let _viewport = match (kind.as_str(), xr_surface.as_ref()) {
+            ("sbs", Some(xr_surface)) => {
+                xr_surface.set_eye_layout(spatiand_xr_surface_v1::EyeLayout::SideBySide);
+                let viewport = viewporter.as_ref().expect("wp_viewporter").get_viewport(&surface, &qh, ());
+                viewport.set_destination(W as i32, H as i32);
+                Some(viewport)
+            }
+            ("env", Some(xr_surface)) => {
+                xr_surface.set_layer(spatiand_xr_surface_v1::Layer::Equirect360);
+                None
+            }
+            _ => None,
+        };
+        surface.commit();
+
+        let mut state = State { configured: false, popup_configured: false, popup_gone: false, closed: false };
+        while !state.configured {
+            if queue.blocking_dispatch(&mut state).is_err() {
+                return;
+            }
+        }
+        let buffer = match kind.as_str() {
+            "nv12" | "nv12i" | "dmabuf" => {
+                let made = linux_dmabuf.as_ref().ok_or("the room offers no linux-dmabuf".to_string()).and_then(|d| dmabuf(&kind, d, &qh, kind.starts_with("nv12")));
+                match made {
+                    Ok(buffer) => buffer,
+                    Err(why) => {
+                        say(&kind, format!("no dmabuf could be made ({why}): nothing is shown"));
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "sbs" => shm_buffer(&shm, &qh, (W * 2, H), |x, y| if x < W { quarters(x, y) } else { [0, 255, 255] }),
+            "env" => shm_buffer(&shm, &qh, (1024, 512), |_, _| [255, 128, 0]),
+            _ => shm_buffer(&shm, &qh, (W, H), quarters),
+        };
+        surface.attach(Some(&buffer), 0, 0);
+        surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+
+        // What hangs over it: a subsurface, committed with the window.
+        let _child = (kind == "sub").then(|| {
+            let child = compositor.create_surface(&qh, ());
+            let sub = subcompositor.get_subsurface(&child, &surface, &qh, ());
+            sub.set_position(440, 40);
+            sub.set_desync();
+            let yellow = shm_buffer(&shm, &qh, (160, 120), |_, _| [255, 255, 0]);
+            child.attach(Some(&yellow), 0, 0);
+            child.damage_buffer(0, 0, i32::MAX, i32::MAX);
+            child.commit();
+            (child, sub, yellow)
+        });
+        surface.commit();
+        say(&kind, format!("the window is shown: {}", if kind == "env" { "the surroundings" } else { "640x400" }));
+
+        // And a menu, once the window is: opened again whenever it is closed.
+        let mut menu: Option<(wl_surface::WlSurface, xdg_surface::XdgSurface, xdg_popup::XdgPopup)> = None;
+        let mut opened = 0;
+        loop {
+            if kind == "menu" && (menu.is_none() || state.popup_gone) && opened < 20 {
+                if let Some((s, x, p)) = menu.take() {
+                    p.destroy();
+                    x.destroy();
+                    s.destroy();
+                }
+                state.popup_gone = false;
+                state.popup_configured = false;
+                let positioner = wm.create_positioner(&qh, ());
+                positioner.set_size(200, 120);
+                positioner.set_anchor_rect(40, 240, 1, 1);
+                positioner.set_anchor(xdg_positioner::Anchor::TopLeft);
+                positioner.set_gravity(xdg_positioner::Gravity::BottomRight);
+                let popup_surface = compositor.create_surface(&qh, ());
+                let popup_xdg = wm.get_xdg_surface(&popup_surface, &qh, 1);
+                let popup = popup_xdg.get_popup(Some(&xdg), &positioner, &qh, ());
+                positioner.destroy();
+                popup_surface.commit();
+                menu = Some((popup_surface, popup_xdg, popup));
+                opened += 1;
+            }
+            // The room gone (the rig's run over): so is this.
+            if queue.blocking_dispatch(&mut state).is_err() {
+                break;
+            }
+            if state.popup_configured {
+                state.popup_configured = false;
+                if let Some((popup_surface, _, _)) = menu.as_ref() {
+                    let magenta = shm_buffer(&shm, &qh, (200, 120), |_, _| [255, 0, 255]);
+                    popup_surface.attach(Some(&magenta), 0, 0);
+                    popup_surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+                    popup_surface.commit();
+                    say(&kind, "the menu is open: 200x120 at (40, 240)");
+                }
+            }
+            if state.closed {
+                say(&kind, "asked to close");
+                break;
+            }
+        }
+    }
+}
+
+fn main() {
+    #[cfg(target_os = "linux")]
+    probe::main();
+}

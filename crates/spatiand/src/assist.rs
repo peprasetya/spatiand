@@ -487,6 +487,9 @@ fn tend_ears() {
 
 /// Answer what the assistant asked since the last frame. What needs the shell comes back as its
 /// events, for the backend to handle as it handles the buddy's.
+///
+/// `scene` is what draws the room: a window's picture is drawn by it, as the room draws the
+/// window ([`picture`]).
 pub fn serve(
     state: &mut Spatiand,
     shell: Option<&spatiand_shell::Shell>,
@@ -494,6 +497,7 @@ pub fn serve(
     renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
     time_ms: u32,
     sight: Option<&Sight>,
+    scene: &crate::scene::Scene,
 ) -> Vec<ShellEvent> {
     tend_ears();
     tend_view_owed();
@@ -624,7 +628,7 @@ pub fn serve(
                 // The room's own cards that carry a secret: SpatiKey's (the Touch ID card), and
                 // the hosts' page where a pairing code is typed.
                 let card = !crate::spatikey::notice().is_empty() || shell.is_some_and(|s| s.mode() == spatiand_shell::Mode::Hosts);
-                seen(state, windows, renderer, sight, card, asked)
+                seen(state, windows, renderer, scene, sight, card, asked)
             }
             "picture" => {
                 let Some(id) = window_of(state, &asked) else {
@@ -637,9 +641,12 @@ pub fn serve(
                 }
                 let largest = asked.number("largest").unwrap_or(1280.0).clamp(256.0, 2048.0) as u32;
                 match windows.iter().find(|q| state.layout.id_of(&q.window) == Some(id)) {
-                    Some(quad) => match picture(renderer, quad, largest, [0.0, 1.0, 0.0, 1.0]) {
+                    Some(quad) => match picture(renderer, scene, quad, largest, [0.0, 1.0, 0.0, 1.0]) {
                         Ok((png, w, h)) => asked.answer(json!({ "png": spatiand_voice::speech::encode_base64(&png), "width": w, "height": h })),
-                        Err(why) => asked.refuse(&why),
+                        Err(why) => {
+                            no_picture(Some(id), &why);
+                            asked.refuse(&why)
+                        }
                     },
                     None => asked.refuse("that window is not on show: show it first"),
                 }
@@ -1198,7 +1205,7 @@ fn window_list(state: &Spatiand, windows: &[crate::scene::WindowQuad]) -> Vec<Va
             let id = state.layout.id_of(w)?;
             let size = windows.iter().find(|q| &q.window == w).map(|q| q.pixels);
             let private = secret(state, w);
-            Some(json!({
+            let mut listed = json!({
                 "window": id,
                 "app": state.app_id_of_id(id).unwrap_or_default(),
                 "title": if private { String::new() } else { state.title_of(w).unwrap_or_default() },
@@ -1208,7 +1215,12 @@ fn window_list(state: &Spatiand, windows: &[crate::scene::WindowQuad]) -> Vec<Va
                 "pinned": state.layout.is_pinned(w),
                 "own": is_own(w),
                 "size": size.map(|(w, h)| json!([w, h])),
-            }))
+            });
+            // Not a window in the room but the room itself: an immersive film all round.
+            if is_surroundings(w) {
+                listed["surroundings"] = json!(true);
+            }
+            Some(listed)
         })
         .collect()
 }
@@ -1263,47 +1275,77 @@ fn describe(state: &Spatiand, id: usize, asked: Asked) {
     }
 }
 
-/// A window's picture as the buddy sees it, at most `largest` pixels across, as PNG: the part
-/// `part` of it (`[u0, u1, v0, v1]`, fractions from its top left).
+/// **A window's picture as the buddy is shown it**, at most `largest` pixels across, as PNG: the
+/// part `part` of it (`[u0, u1, v0, v1]`, fractions from its top left), at the window's own
+/// pixels or fewer.
+///
+/// Drawn by the room's own drawing of the window, on its own into a buffer of that size, and
+/// read back (`window_menu::drawn_alone`): the same for every kind of window on every platform
+/// -- a picture the GPU only samples (a hardware decoder's, an EXTERNAL texture), one swapped in
+/// at the draw (a host's window, the phone's apps', the Mac's own), a surface with a picture for
+/// each eye (its left eye's), its subsurfaces and menus over it. Reading the window's texture
+/// back as a 2D one, as this did until 2026-12-22, could read none of the first, the wrong part
+/// of a swapped one, both eyes of the third, and nothing of the fourth.
 fn picture(
     renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
+    scene: &crate::scene::Scene,
     quad: &crate::scene::WindowQuad,
     largest: u32,
     part: [f32; 4],
 ) -> Result<(Vec<u8>, u32, u32), String> {
-    use smithay::backend::renderer::gles::ffi;
-    let (tw, th) = (quad.buffer.0 as i32, quad.buffer.1 as i32);
-    let tex = quad.texture;
-    let raw = renderer
-        .with_context(|gl| unsafe {
-            let mut fbo = 0;
-            gl.GenFramebuffers(1, &mut fbo);
-            gl.BindFramebuffer(ffi::FRAMEBUFFER, fbo);
-            gl.FramebufferTexture2D(ffi::FRAMEBUFFER, ffi::COLOR_ATTACHMENT0, ffi::TEXTURE_2D, tex, 0);
-            let mut raw = Vec::new();
-            if gl.CheckFramebufferStatus(ffi::FRAMEBUFFER) == ffi::FRAMEBUFFER_COMPLETE && tw > 0 && th > 0 {
-                raw = vec![0u8; (tw * th * 4) as usize];
-                gl.ReadPixels(0, 0, tw, th, ffi::RGBA, ffi::UNSIGNED_BYTE, raw.as_mut_ptr() as *mut _);
-            }
-            gl.BindFramebuffer(ffi::FRAMEBUFFER, 0);
-            gl.DeleteFramebuffers(1, &fbo);
-            raw
-        })
-        .map_err(|e| format!("no GL context: {e}"))?;
-    if raw.is_empty() {
-        return Err("the window's picture could not be read".into());
+    if quad.external && !scene.quads().draws_external() {
+        return Err(NOT_DRAWN.into());
     }
-    let image = image::RgbaImage::from_raw(tw as u32, th as u32, raw).ok_or("the window's picture was the wrong size")?;
-    // Only the part the window shows (a viewport may crop its buffer) -- and of that, the part
-    // asked for -- no wider than asked.
-    let [c0, c1, d0, d1] = quad.crop;
-    let [p0, p1, q0, q1] = part;
-    let (u0, u1) = (c0 + (c1 - c0) * p0, c0 + (c1 - c0) * p1);
-    let (v0, v1) = (d0 + (d1 - d0) * q0, d0 + (d1 - d0) * q1);
-    let (x, y) = (((u0 * tw as f32) as u32).min(tw as u32 - 1), ((v0 * th as f32) as u32).min(th as u32 - 1));
-    let (w, h) = ((((u1 - u0) * tw as f32) as u32).max(1), (((v1 - v0) * th as f32) as u32).max(1));
-    let image = image::imageops::crop_imm(&image, x, y, w.min(tw as u32 - x), h.min(th as u32 - y)).to_image();
+    // `SPATIAND_PICTURE_FAILS=<why>`: no window's own picture can be drawn, for a rig to see
+    // what is given instead (`tools/spatipal-e2e.py`, case `sightshown`).
+    if let Ok(why) = std::env::var("SPATIAND_PICTURE_FAILS") {
+        return Err(why);
+    }
+    let own = crate::scene::window_picture_size(quad);
+    let [u0, u1, v0, v1] = part;
+    let across = (own.0 as f32 * (u1 - u0).max(0.0)).round().max(1.0);
+    let down = (own.1 as f32 * (v1 - v0).max(0.0)).round().max(1.0);
+    // At the window's own pixels -- no wider than asked, nor taller than twice that.
+    let scale = (largest as f32 / across).min(2.0 * largest as f32 / down).min(1.0);
+    let size = (((across * scale).round() as u32).max(1), ((down * scale).round() as u32).max(1));
+    let pixels = crate::window_menu::drawn_alone(renderer, scene, quad, size, part)?;
+    let image = image::RgbaImage::from_raw(size.0, size.1, pixels).ok_or("the window's picture was the wrong size")?;
     encode(image, largest)
+}
+
+/// Why a window's picture is not given when the room cannot draw it either: what the buddy is
+/// shown of it is not its picture, and is not given in its place.
+const NOT_DRAWN: &str = "the window's picture is one the graphics here can only sample as an external image, and this room has no way to draw those: it is not shown as it is";
+
+/// **Said once for each window and reason** that a picture of it could not be given: why the
+/// assistant was not shown it. No title: what a window shows is not the log's.
+fn no_picture(window: Option<usize>, why: &str) {
+    static SAID: Mutex<Vec<(Option<usize>, String)>> = Mutex::new(Vec::new());
+    let mut said = SAID.lock().unwrap();
+    if said.iter().any(|(w, said)| *w == window && said == why) {
+        return;
+    }
+    said.push((window, why.to_string()));
+    let what = window.map_or("the view".to_string(), |w| format!("window {w}"));
+    // Refused by the room's rule, it is no fault.
+    if why == NOT_SEEN || why == VIEW_NOT_SEEN {
+        log::info!("assist: no picture of {what}: {why}");
+    } else {
+        log::warn!("assist: no picture of {what}: {why}");
+    }
+}
+
+/// Whether a window is the surroundings: a surface that has become the environment -- an
+/// immersive film -- and is not put away. It is no panel in the room, and is not among the
+/// windows drawn (`scene::collect_windows`); it is seen in the view.
+fn is_surroundings(window: &smithay::desktop::Window) -> bool {
+    use smithay::wayland::seat::WaylandFocus;
+    window.wl_surface().is_some_and(|surface| crate::xr::state_of(&surface).is_environment())
+}
+
+/// The surroundings' window, if there are any and they are not put away.
+fn surroundings(state: &Spatiand) -> Option<usize> {
+    state.space.elements().filter(|w| !state.layout.is_hidden(w)).find(|w| is_surroundings(w)).and_then(|w| state.layout.id_of(w))
 }
 
 /// The pointer on a window at a fraction of it across and down, with a button going down or up.
@@ -1486,7 +1528,7 @@ pub fn on_show(quads: &[spatiand_render::Quad], sight: &Sight) -> Vec<OnShow> {
         for j in 0..=n {
             for i in 0..=n {
                 let (u, v) = (i as f64 / n as f64, j as f64 / n as f64);
-                let p = quad.centre + quad.orientation * DVec3::new(0.0, (0.5 - u) * quad.width, (0.5 - v) * quad.height);
+                let p = point_on(quad, u, v);
                 let clip = vp * Vec4::new(p.x as f32, p.y as f32, p.z as f32, 1.0);
                 if clip.w > 0.0 && (clip.x / clip.w).abs() <= 1.0 && (clip.y / clip.w).abs() <= 1.0 {
                     u0 = u0.min(u as f32);
@@ -1506,6 +1548,17 @@ pub fn on_show(quads: &[spatiand_render::Quad], sight: &Sight) -> Vec<OnShow> {
         out.push(OnShow { quad: k, part, share: hits[k] as f32 / total, centre: centre == Some(k) });
     }
     out
+}
+
+/// The point of a window at `u` across and `v` down (fractions from its top left), in the room:
+/// on the cylinder it is drawn bent round the buddy by (`spatiand_render::Bend`), or on its plane.
+fn point_on(quad: &spatiand_render::Quad, u: f64, v: f64) -> glam::DVec3 {
+    let (y, z) = ((0.5 - u) * quad.width, (0.5 - v) * quad.height);
+    let local = match quad.bend {
+        Some(bend) => crate::window::on_cylinder(bend.radius, y + bend.offset, z).0,
+        None => glam::DVec3::new(0.0, y, z),
+    };
+    quad.centre + quad.orientation * local
 }
 
 /// The windows that count for what the buddy sees: those on show, **without the assistant's own**
@@ -1550,23 +1603,32 @@ fn looked_at(state: &Spatiand, windows: &[crate::scene::WindowQuad], shown: &[On
 /// without pictures. The same in every room, for every kind of window: the room's own picture,
 /// not the application's account of itself (that is `describe`).
 ///
+/// **The surroundings** -- an application's picture that has become the environment, an
+/// immersive film -- are what is looked at when they are named, or when no window is in the
+/// middle of the view (`"surroundings": true`): their picture is what the left eye is shown.
+///
+/// A picture that cannot be given is said why (`looking_at.picture_error`, `view_error`), and
+/// the room says so in its log, once for each window and reason ([`no_picture`]). Where the
+/// window's own picture cannot be drawn but the window is in view, what the buddy is shown of
+/// it is given instead -- its part of the left eye's frame -- and said to be (`from_view`).
+///
 /// What it may not see ([`secret_by`]) is neither looked at nor among the others; named, it is
 /// said to be private, with no picture and no title. While one is in view, or a card of the
-/// room's that carries a secret is up (`secret_card`), the view is not given.
+/// room's that carries a secret is up (`secret_card`), neither the view nor the surroundings are
+/// given.
 fn seen(
     state: &Spatiand,
     windows: &[crate::scene::WindowQuad],
     renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
+    scene: &crate::scene::Scene,
     sight: Option<&Sight>,
     secret_card: bool,
     asked: Asked,
 ) {
     let largest = asked.number("largest").unwrap_or(1280.0).clamp(256.0, 2048.0) as u32;
+    let pictures = asked.get("picture").and_then(Value::as_bool) != Some(false);
     let visible = seeable(state, windows);
-    let quads: Vec<spatiand_render::Quad> = visible
-        .iter()
-        .map(|&k| crate::scene::window_quad(&windows[k].placement, windows[k].pixels.0 as f64 / windows[k].pixels.1.max(1) as f64))
-        .collect();
+    let quads: Vec<spatiand_render::Quad> = visible.iter().map(|&k| quad_of_window(&windows[k])).collect();
     let mut shown = match sight {
         Some(sight) => on_show(&quads, sight),
         None => Vec::new(),
@@ -1574,15 +1636,32 @@ fn seen(
     for s in shown.iter_mut() {
         s.quad = visible[s.quad];
     }
+    // Any window it may not see that is in view, by the same rays as the rest: then neither the
+    // view nor the surroundings are given.
+    let secret_in_view = secret_card
+        || sight.is_some_and(|sight| {
+            let private: Vec<usize> = (0..windows.len()).filter(|&k| !state.layout.is_hidden(&windows[k].window) && secret(state, &windows[k].window)).collect();
+            let quads: Vec<spatiand_render::Quad> = private.iter().map(|&k| quad_of_window(&windows[k])).collect();
+            !quads.is_empty() && !on_show(&quads, sight).is_empty()
+        });
+    let named = asked.number("window").map(|n| n as usize);
+    // The surroundings, named; or looked at, with no window of the buddy's in the middle of the
+    // view -- only where there is a view to see them in.
+    let around = surroundings(state);
+    let on_surroundings = match named {
+        Some(id) => around == Some(id),
+        None => sight.is_some() && around.is_some() && !shown.iter().any(|s| s.centre && !is_own(&windows[s.quad].window)),
+    };
     // No head to look from (a flat room, a desktop), or nothing found in view: every window is
     // seen whole, and the one worked in is the one looked at.
-    let flat = shown.is_empty();
+    let flat = shown.is_empty() && !on_surroundings;
     if flat {
         shown = visible.iter().map(|&k| OnShow { quad: k, part: [0.0, 1.0, 0.0, 1.0], share: 0.0, centre: false }).collect();
     }
-    let named = asked.number("window").map(|n| n as usize);
-    let quad_of = |id: usize| windows.iter().position(|q| state.layout.id_of(&q.window) == Some(id));
+    // (Not one put away since the frame was drawn: it is not seen.)
+    let quad_of = |id: usize| windows.iter().position(|q| state.layout.id_of(&q.window) == Some(id) && !state.layout.is_hidden(&q.window));
     let target = match named {
+        _ if on_surroundings => None,
         Some(id) => quad_of(id),
         None if flat => window_of(state, &asked).and_then(quad_of),
         None => looked_at(state, windows, &shown),
@@ -1602,55 +1681,178 @@ fn seen(
             "share": s.map(|s| (s.share * 100.0).round() / 100.0),
         })
     };
+    let around_of = |id: usize| {
+        let window = state.space.elements().find(|w| state.layout.id_of(w) == Some(id));
+        json!({
+            "window": id,
+            "app": state.app_id_of_id(id).unwrap_or_default(),
+            "title": window.and_then(|w| state.title_of(w)).unwrap_or_default(),
+            "surroundings": true,
+            "in_view": sight.is_some(),
+        })
+    };
     let mut answer = json!({ "flat": flat });
-    if let Some(k) = target {
+    // What is to be read back from the left eye's frame for this answer.
+    let mut look = None;
+    if on_surroundings {
+        let id = around.expect("the surroundings are there");
+        let mut about = around_of(id);
+        about["private"] = json!(false);
+        about["own"] = json!(false);
+        about["whole"] = json!(true);
+        if pictures {
+            let why = if secret_in_view {
+                Some(VIEW_NOT_SEEN)
+            } else if sight.is_none() {
+                Some("this room draws no view of its own, so its surroundings are not seen")
+            } else {
+                look = Some(FromView::Surroundings);
+                None
+            };
+            if let Some(why) = why {
+                no_picture(Some(id), why);
+                about["picture_error"] = json!(why);
+            }
+        }
+        answer["looking_at"] = about;
+    } else if let Some(k) = target {
         let s = shown.iter().find(|s| s.quad == k);
         let mut about = describe(k, s);
-        let part = s.map_or([0.0, 1.0, 0.0, 1.0], |s| s.part);
+        // On the device's own screen it is shown whole, whatever part of it the glasses show.
+        let on_screen = windows[k].on_screen;
+        let part = if on_screen { [0.0, 1.0, 0.0, 1.0] } else { s.map_or([0.0, 1.0, 0.0, 1.0], |s| s.part) };
+        if on_screen {
+            about["on_screen"] = json!(true);
+            about["in_view"] = json!(true);
+            about["part"] = json!(part);
+        }
         about["whole"] = json!(part == [0.0, 1.0, 0.0, 1.0]);
+        let id = state.layout.id_of(&windows[k].window);
         if secret(state, &windows[k].window) {
+            no_picture(id, NOT_SEEN);
             about["picture_error"] = json!(NOT_SEEN);
-        } else if asked.get("picture").and_then(Value::as_bool) != Some(false) {
-            match picture(renderer, &windows[k], largest, part) {
+        } else if pictures {
+            match picture(renderer, scene, &windows[k], largest, part) {
                 Ok((png, w, h)) => {
                     about["png"] = json!(spatiand_voice::speech::encode_base64(&png));
                     about["width"] = json!(w);
                     about["height"] = json!(h);
                 }
-                Err(why) => about["picture_error"] = json!(why),
+                Err(why) => {
+                    no_picture(id, &why);
+                    // At least what the buddy is shown of it, where they are shown it.
+                    let rect = sight.filter(|_| s.is_some() && !secret_in_view && why != NOT_DRAWN).and_then(|sight| rect_in_view(&quad_of_window(&windows[k]), part, sight));
+                    match rect {
+                        Some(rect) => look = Some(FromView::Window { rect, why }),
+                        None => about["picture_error"] = json!(why),
+                    }
+                }
             }
         }
         answer["looking_at"] = about;
     }
-    answer["others"] = json!(shown.iter().filter(|s| Some(s.quad) != target).map(|s| describe(s.quad, Some(s))).collect::<Vec<_>>());
+    // Named, and not drawn: put away, or nothing drawn yet -- said, as a picture not given.
+    if let (Some(id), None, false) = (named, target, on_surroundings) {
+        if let Some(w) = state.space.elements().find(|w| state.layout.id_of(w) == Some(id)) {
+            let private = secret(state, w);
+            let why = if private {
+                NOT_SEEN
+            } else if state.layout.is_hidden(w) {
+                "that window is hidden: it is not drawn until it is shown again"
+            } else {
+                "that window has drawn nothing yet"
+            };
+            no_picture(Some(id), why);
+            answer["looking_at"] = json!({
+                "window": id,
+                "app": state.app_id_of_id(id).unwrap_or_default(),
+                "title": if private { String::new() } else { state.title_of(w).unwrap_or_default() },
+                "private": private,
+                "own": is_own(w),
+                "in_view": false,
+                "picture_error": why,
+            });
+        }
+    }
+    let mut others: Vec<Value> = shown.iter().filter(|s| Some(s.quad) != target).map(|s| describe(s.quad, Some(s))).collect();
+    if let Some(id) = around.filter(|_| !on_surroundings) {
+        others.push(around_of(id));
+    }
+    answer["others"] = json!(others);
+    let mut view = false;
     if asked.get("view").and_then(Value::as_bool) == Some(true) {
-        // Any window it may not see that is in view, by the same rays as the rest.
-        let hidden_in_view = sight.is_some_and(|sight| {
-            let private: Vec<usize> =
-                (0..windows.len()).filter(|&k| !state.layout.is_hidden(&windows[k].window) && secret(state, &windows[k].window)).collect();
-            let quads: Vec<spatiand_render::Quad> = private
-                .iter()
-                .map(|&k| crate::scene::window_quad(&windows[k].placement, windows[k].pixels.0 as f64 / windows[k].pixels.1.max(1) as f64))
-                .collect();
-            !quads.is_empty() && !on_show(&quads, sight).is_empty()
-        });
-        if hidden_in_view || secret_card {
+        if secret_in_view {
+            no_picture(None, VIEW_NOT_SEEN);
             answer["view_error"] = json!(VIEW_NOT_SEEN);
-            asked.answer(answer);
-            return;
+        } else if sight.is_some() {
+            view = true;
+        } else {
+            answer["view_error"] = json!("this room draws no view of its own");
         }
-        if sight.is_some() {
-            // Answered once the frame being drawn is: what the eye was shown.
-            VIEW_OWED.lock().unwrap().push((asked, answer, largest, std::time::Instant::now()));
-            return;
-        }
-        answer["view_error"] = json!("this room draws no view of its own");
+    }
+    // The surroundings' picture is the view's: given once, as the view, when that is asked too.
+    if view && matches!(look, Some(FromView::Surroundings)) {
+        look = None;
+    }
+    if view || look.is_some() {
+        // Answered once the frame being drawn is: what the eye was shown.
+        VIEW_OWED.lock().unwrap().push(Owed { asked, answer, largest, at: std::time::Instant::now(), view, look });
+        return;
     }
     asked.answer(answer);
 }
 
+/// A window's quad in the room, as it is drawn and pointed at.
+fn quad_of_window(window: &crate::scene::WindowQuad) -> spatiand_render::Quad {
+    crate::scene::window_quad(&window.placement, window.pixels.0 as f64 / window.pixels.1.max(1) as f64)
+}
+
+/// Where the part `part` of a window (`quad`) is in the left eye's picture: `[x0, x1, y0, y1]`,
+/// fractions of the picture from its top left. None if it is not in front of the eye.
+fn rect_in_view(quad: &spatiand_render::Quad, part: [f32; 4], sight: &Sight) -> Option<[f32; 4]> {
+    use glam::{DVec3, Vec4};
+    let eye = spatiand_render::eye_for(spatiand_render::EyeSide::Left, sight.orientation, DVec3::ZERO, &sight.stereo);
+    let vp = eye.view_projection();
+    let (mut x0, mut x1, mut y0, mut y1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+    // Round the part's edge, which a bent window curves.
+    let edge = (0..=8).map(|i| i as f32 / 8.0).flat_map(|t| {
+        let (u, v) = (part[0] + (part[1] - part[0]) * t, part[2] + (part[3] - part[2]) * t);
+        [(u, part[2]), (u, part[3]), (part[0], v), (part[1], v)]
+    });
+    for (u, v) in edge {
+        let p = point_on(quad, u as f64, v as f64);
+        let clip = vp * Vec4::new(p.x as f32, p.y as f32, p.z as f32, 1.0);
+        if clip.w <= 0.0 {
+            return None;
+        }
+        let (x, y) = ((clip.x / clip.w + 1.0) * 0.5, (1.0 - clip.y / clip.w) * 0.5);
+        (x0, x1, y0, y1) = (x0.min(x), x1.max(x), y0.min(y), y1.max(y));
+    }
+    let rect = [x0.clamp(0.0, 1.0), x1.clamp(0.0, 1.0), y0.clamp(0.0, 1.0), y1.clamp(0.0, 1.0)];
+    (rect[1] > rect[0] && rect[3] > rect[2]).then_some(rect)
+}
+
+/// What of the left eye's frame an answer waits for.
+enum FromView {
+    /// The surroundings: the whole of it.
+    Surroundings,
+    /// A window whose own picture could not be drawn (`why`): its part of the frame, `rect`.
+    Window { rect: [f32; 4], why: String },
+}
+
+/// A `seen` question waiting for the frame being drawn: for the view (`view`), what it looks at
+/// (`look`), or both.
+struct Owed {
+    asked: Asked,
+    answer: Value,
+    largest: u32,
+    at: std::time::Instant,
+    view: bool,
+    look: Option<FromView>,
+}
+
 /// `seen` questions that want the view, waiting for the frame being drawn.
-static VIEW_OWED: Mutex<Vec<(Asked, Value, u32, std::time::Instant)>> = Mutex::new(Vec::new());
+static VIEW_OWED: Mutex<Vec<Owed>> = Mutex::new(Vec::new());
 
 /// Whether the assistant is waiting for a picture of the view: the backend reads the frame back
 /// for it ([`view_read`]) only then.
@@ -1682,24 +1884,52 @@ pub fn frame_drawn(renderer: &mut smithay::backend::renderer::gles::GlesRenderer
 }
 
 /// The left eye's picture, read back by the backend (`bottom_up` when its rows came bottom
-/// first, as from a window's own framebuffer): what asked for the view is answered with it.
+/// first, as from a window's own framebuffer): what asked for the view is answered with it --
+/// and what looks at the surroundings, or at a window of which nothing else could be had.
 pub fn view_read(raw: Vec<u8>, w: u32, h: u32, bottom_up: bool) {
-    let owed: Vec<_> = std::mem::take(&mut *VIEW_OWED.lock().unwrap());
+    let owed: Vec<Owed> = std::mem::take(&mut *VIEW_OWED.lock().unwrap());
     if owed.is_empty() {
         return;
     }
     std::thread::spawn(move || {
         let raw = if bottom_up && w > 0 { raw.chunks((w * 4) as usize).rev().flatten().copied().collect() } else { raw };
         let image = image::RgbaImage::from_raw(w, h, raw);
-        for (asked, mut answer, largest, _) in owed {
-            match image.as_ref().map(|i| encode(i.clone(), largest)) {
-                Some(Ok((png, pw, ph))) => {
-                    answer["view_png"] = json!(spatiand_voice::speech::encode_base64(&png));
-                    answer["view_width"] = json!(pw);
-                    answer["view_height"] = json!(ph);
+        for Owed { asked, mut answer, largest, view, look, .. } in owed {
+            if view {
+                match image.as_ref().map(|i| encode(i.clone(), largest)) {
+                    Some(Ok((png, pw, ph))) => {
+                        answer["view_png"] = json!(spatiand_voice::speech::encode_base64(&png));
+                        answer["view_width"] = json!(pw);
+                        answer["view_height"] = json!(ph);
+                    }
+                    Some(Err(why)) => answer["view_error"] = json!(why),
+                    None => answer["view_error"] = json!("the view could not be read back"),
                 }
-                Some(Err(why)) => answer["view_error"] = json!(why),
-                None => answer["view_error"] = json!("the view could not be read back"),
+            }
+            if let Some(look) = look {
+                let (part, why) = match &look {
+                    FromView::Surroundings => ([0.0, 1.0, 0.0, 1.0], "the view could not be read back".to_string()),
+                    FromView::Window { rect, why } => (*rect, why.clone()),
+                };
+                let cut = image.as_ref().filter(|_| w > 0 && h > 0).map(|i| {
+                    let (x, y) = (((part[0] * w as f32) as u32).min(w.saturating_sub(1)), ((part[2] * h as f32) as u32).min(h.saturating_sub(1)));
+                    let (cw, ch) = ((((part[1] - part[0]) * w as f32) as u32).clamp(1, w - x), (((part[3] - part[2]) * h as f32) as u32).clamp(1, h - y));
+                    image::imageops::crop_imm(i, x, y, cw, ch).to_image()
+                });
+                let about = &mut answer["looking_at"];
+                match cut.map(|c| encode(c, largest)) {
+                    Some(Ok((png, pw, ph))) => {
+                        about["png"] = json!(spatiand_voice::speech::encode_base64(&png));
+                        about["width"] = json!(pw);
+                        about["height"] = json!(ph);
+                        if let FromView::Window { why, .. } = &look {
+                            about["from_view"] = json!(true);
+                            about["picture_note"] = json!(format!("its own picture could not be drawn ({why}): this is its part of what the buddy is shown, with whatever is in front of it"));
+                        }
+                    }
+                    Some(Err(e)) => about["picture_error"] = json!(e),
+                    None => about["picture_error"] = json!(why),
+                }
             }
             asked.answer(answer);
         }
@@ -1788,14 +2018,26 @@ fn tend_self_owed() {
     }
 }
 
-/// What waited too long for a frame: answered without the view.
+/// What waited too long for a frame: answered without the view -- and what looked at the
+/// surroundings, or at a window by what the eye was shown, without a picture of it, and why.
 fn tend_view_owed() {
     let mut owed = VIEW_OWED.lock().unwrap();
-    let (late, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut *owed).into_iter().partition(|(_, _, _, at)| at.elapsed() > std::time::Duration::from_millis(500));
+    let (late, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut *owed).into_iter().partition(|o| o.at.elapsed() > std::time::Duration::from_millis(500));
     *owed = waiting;
     drop(owed);
-    for (asked, mut answer, _, _) in late {
-        answer["view_error"] = json!("no frame was drawn to see the view in");
+    for Owed { asked, mut answer, view, look, .. } in late {
+        const NO_FRAME: &str = "no frame was drawn to see it in: nothing is being shown now";
+        if view {
+            answer["view_error"] = json!("no frame was drawn to see the view in");
+        }
+        match look {
+            Some(FromView::Surroundings) => {
+                no_picture(answer.pointer("/looking_at/window").and_then(Value::as_u64).map(|w| w as usize), NO_FRAME);
+                answer["looking_at"]["picture_error"] = json!(NO_FRAME);
+            }
+            Some(FromView::Window { why, .. }) => answer["looking_at"]["picture_error"] = json!(why),
+            None => {}
+        }
         asked.answer(answer);
     }
 }
@@ -1921,6 +2163,36 @@ mod tests {
         // Turned right round, neither is seen.
         let behind = Sight { orientation: DQuat::from_axis_angle(DVec3::Z, std::f64::consts::PI), ..ahead() };
         assert!(on_show(&quads, &behind).is_empty());
+    }
+
+    #[test]
+    fn a_near_window_is_seen_by_the_part_drawn_where_the_buddy_looks() {
+        // Very near and wider than the view, it wraps round the head as it is drawn (bent by its
+        // distance). Looked at 50 degrees to its left, the part in view is the one drawn there:
+        // the middle of the view 0.52 m round a 0.6 m curve, u 0.15 of its 1.5 m. Taken as flat
+        // -- as until 2026-12-22 -- that place was 0.72 m out, at its very edge.
+        let near = window(0.0, 0.0, 0.6, 1.5, 1.6);
+        let sight = Sight { orientation: DQuat::from_axis_angle(DVec3::Z, 50f64.to_radians()), ..ahead() };
+        let shown = on_show(&[near], &sight);
+        let [u0, u1, v0, v1] = shown[0].part;
+        assert!(u0 < 0.08 && u1 > 0.2 && u1 < 0.33 && v0 > 0.0 && v1 < 1.0, "{:?}", shown[0].part);
+        assert!(shown[0].centre && shown[0].share > 0.9, "{shown:?}");
+    }
+
+    #[test]
+    fn a_window_is_found_in_the_eyes_picture_where_it_is_drawn() {
+        // Straight ahead at 2.2 m, 1.1 m wide: about 14 degrees either side of the middle of a
+        // view 40 degrees across -- from the left eye, a little forward of the head, above it
+        // and left of it, so a little wider and lower and to the right: [0.15, 0.89, 0.18, 1.0].
+        let ahead_window = window(0.0, 0.0, 2.2, 1.1, 1.6);
+        let [x0, x1, y0, y1] = super::rect_in_view(&ahead_window, [0.0, 1.0, 0.0, 1.0], &ahead()).unwrap();
+        assert!((0.1..0.2).contains(&x0) && (0.82..0.93).contains(&x1) && (0.12..0.25).contains(&y0) && y1 > 0.9, "{:?}", [x0, x1, y0, y1]);
+        // Its right half, the right half of that.
+        let [x0, half, ..] = super::rect_in_view(&ahead_window, [0.5, 1.0, 0.0, 1.0], &ahead()).unwrap();
+        assert!((x0 - 0.52).abs() < 0.04 && (half - x1).abs() < 0.01, "{:?}", [x0, half]);
+        // Behind the head: nowhere.
+        let behind = Sight { orientation: DQuat::from_axis_angle(DVec3::Z, std::f64::consts::PI), ..ahead() };
+        assert!(super::rect_in_view(&ahead_window, [0.0, 1.0, 0.0, 1.0], &behind).is_none());
     }
 
     #[test]

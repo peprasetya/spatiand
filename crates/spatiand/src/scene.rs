@@ -139,6 +139,10 @@ pub struct WindowQuad {
     pub window: smithay::desktop::Window,
     pub surface: smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
     pub texture: u32,
+    /// The texture is an external image (`TEXTURE_EXTERNAL_OES`): a picture the GPU samples and
+    /// does not draw into, such as a hardware decoder's NV12 ([`client_picture`]). Drawn by the
+    /// quad pipeline's external shader (`QuadPipeline::draw_picture`).
+    pub external: bool,
     /// The surface's size, in the surface's own logical pixels -- **not** the texture's.
     ///
     /// Everything about the window's shape comes from this: its aspect, the pointer
@@ -179,6 +183,10 @@ pub struct WindowQuad {
     pub mark_hot: bool,
     /// The window's own menu is open: its button stays lit.
     pub more_open: bool,
+    /// It is shown on the device's own screen too ("Show on screen"), whole: set by the room's
+    /// loop once a frame with the marks (`crate::window_menu`). What the buddy sees of it there
+    /// is all of it, whatever the glasses show (`crate::assist`).
+    pub on_screen: bool,
     /// True while a pointer is anywhere over this window. A pinned window has no bar to keep
     /// its buttons on, so it shows them only then: the picture is the point.
     pub aimed: bool,
@@ -252,6 +260,8 @@ pub struct WindowSound {
 pub struct PopupQuad {
     pub surface: smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
     pub texture: u32,
+    /// An external image: see [`WindowQuad::external`].
+    pub external: bool,
     /// Top-left corner in the parent surface's pixels. May be negative: a menu is allowed to
     /// hang off the edge of the window that opened it, and frequently does.
     pub offset: (i32, i32),
@@ -3138,26 +3148,9 @@ impl Scene {
                 draw_buttons();
             }
 
-            // Client textures arrive with GL's *default* sampler state, which is
-            // NEAREST_MIPMAP_LINEAR. A texture with no mipmaps and a mipmap filter is
-            // incomplete, and an incomplete texture samples as opaque black -- so the window
-            // draws as a perfect black rectangle while the import is entirely correct. That is
-            // a genuinely nasty failure: nothing errors, and reading the texture back shows
-            // full content.
-            gl.ActiveTexture(ffi::TEXTURE0);
-            gl.BindTexture(ffi::TEXTURE_2D, window.texture);
-            gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MIN_FILTER, ffi::LINEAR as i32);
-            gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MAG_FILTER, ffi::LINEAR as i32);
-            gl.TexParameteri(
-                ffi::TEXTURE_2D,
-                ffi::TEXTURE_WRAP_S,
-                ffi::CLAMP_TO_EDGE as i32,
-            );
-            gl.TexParameteri(
-                ffi::TEXTURE_2D,
-                ffi::TEXTURE_WRAP_T,
-                ffi::CLAMP_TO_EDGE as i32,
-            );
+            // Client textures arrive with GL's *default* sampler state, which samples as black
+            // without mipmaps: set as the pipeline does for every client's picture.
+            self.quads.sampling(gl, window.texture, window.external);
 
             // The surface itself. Fully opaque: a client's own transparency would otherwise
             // let the environment through, and a half-transparent terminal floating in a room
@@ -3196,14 +3189,14 @@ impl Scene {
             let seen_through = window.xr.see_through;
             for strip in across(0.0, 0.0, width, height, 0.0) {
                 self.quads.seams(gl, strip.seams.0, strip.seams.1);
-                let draw = if seen_through { QuadPipeline::draw_rect } else { QuadPipeline::draw_opaque_rect };
-                draw(
-                    &self.quads,
+                self.quads.draw_picture(
                     gl,
                     window.texture,
+                    window.external,
                     &(eye.view_projection() * strip.model),
                     [1.0, 1.0, 1.0, window.fade],
                     cut(rect, strip.from, strip.to),
+                    seen_through,
                 );
             }
             self.quads.seams(gl, false, false);
@@ -3243,37 +3236,21 @@ impl Scene {
                     popup_h,
                     lift,
                 );
-                gl.BindTexture(ffi::TEXTURE_2D, popup.texture);
-                gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MIN_FILTER, ffi::LINEAR as i32);
-                gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MAG_FILTER, ffi::LINEAR as i32);
-                gl.TexParameteri(
-                    ffi::TEXTURE_2D,
-                    ffi::TEXTURE_WRAP_S,
-                    ffi::CLAMP_TO_EDGE as i32,
-                );
-                gl.TexParameteri(
-                    ffi::TEXTURE_2D,
-                    ffi::TEXTURE_WRAP_T,
-                    ffi::CLAMP_TO_EDGE as i32,
-                );
+                self.quads.sampling(gl, popup.texture, popup.external);
                 // Unlike the window behind it, a menu keeps its alpha when it has any: a
                 // rounded corner or a drop shadow is drawn in it, and squaring those off looks
                 // worse than the transparency costs. Only a buffer with no alpha channel at
                 // all is forced.
-                let draw = if popup.opaque {
-                    QuadPipeline::draw_opaque_rect
-                } else {
-                    QuadPipeline::draw_rect
-                };
                 for strip in strips {
                     self.quads.seams(gl, strip.seams.0, strip.seams.1);
-                    draw(
-                        &self.quads,
+                    self.quads.draw_picture(
                         gl,
                         popup.texture,
+                        popup.external,
                         &(eye.view_projection() * strip.model),
                         [1.0, 1.0, 1.0, window.fade],
                         cut(popup.crop, strip.from, strip.to),
+                        !popup.opaque,
                     );
                 }
                 self.quads.seams(gl, false, false);
@@ -3395,15 +3372,32 @@ impl Scene {
     /// # Safety
     /// Context current, and the framebuffer to draw into bound; the viewport is set to `size`.
     pub unsafe fn draw_window_alone(&self, gl: &ffi::Gles2, window: &WindowQuad, size: (u32, u32), top_first: bool) {
+        self.draw_window_part(gl, window, size, [0.0, 1.0, 0.0, 1.0], top_first);
+    }
+
+    /// [`draw_window_alone`](Self::draw_window_alone), of the part `part` of the window
+    /// (`[u0, u1, v0, v1]`, fractions of it from its top left) alone: that part as large as fits
+    /// `size`, drawn from the window's whole picture as the room draws it -- the part of a window
+    /// the buddy has in view, which is what the assistant is shown of it (`crate::assist`).
+    ///
+    /// # Safety
+    /// As [`draw_window_alone`](Self::draw_window_alone).
+    pub unsafe fn draw_window_part(&self, gl: &ffi::Gles2, window: &WindowQuad, size: (u32, u32), part: [f32; 4], top_first: bool) {
         let (tw, th) = (size.0.max(1) as f32, size.1.max(1) as f32);
         gl.Viewport(0, 0, size.0 as i32, size.1 as i32);
         gl.Disable(ffi::SCISSOR_TEST);
         gl.ClearColor(0.0, 0.0, 0.0, 1.0);
         gl.Clear(ffi::COLOR_BUFFER_BIT);
         let own = window_picture_size(window);
-        let aspect = own.0 as f32 / own.1.max(1) as f32;
+        let [u0, u1, v0, v1] = part;
+        let (across, down) = ((u1 - u0).max(1e-4), (v1 - v0).max(1e-4));
+        let aspect = own.0 as f32 * across / (own.1.max(1) as f32 * down);
+        // The part, as large as fits, in the middle...
         let (w, h) = if tw / th > aspect { (th * aspect, th) } else { (tw, tw / aspect) };
         let (x, y) = ((tw - w) * 0.5, (th - h) * 0.5);
+        // ...and the whole window, of which that is the part.
+        let (ww, wh) = (w / across, h / down);
+        let (wx, wy) = (x - u0 * ww, y - v0 * wh);
         // A rectangle of the picture, in its pixels from its top left, as a model for the unit
         // quad: whose top edge is the texture's first row.
         let place = |rx: f32, ry: f32, rw: f32, rh: f32| {
@@ -3411,33 +3405,27 @@ impl Scene {
             let (cy, sy) = if top_first { (cy, -2.0 * rh / th) } else { (-cy, 2.0 * rh / th) };
             Mat4::from_translation(Vec3::new(cx, cy, 0.0)) * Mat4::from_scale(Vec3::new(2.0 * rw / tw, sy, 1.0))
         };
-        let sampled = |texture: u32| {
-            gl.ActiveTexture(ffi::TEXTURE0);
-            gl.BindTexture(ffi::TEXTURE_2D, texture);
-            gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MIN_FILTER, ffi::LINEAR as i32);
-            gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MAG_FILTER, ffi::LINEAR as i32);
-            gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE as i32);
-            gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE as i32);
-        };
-        self.quads.seams(gl, false, false);
-        sampled(window.texture);
-        self.quads.draw_opaque_rect(gl, window.texture, &place(x, y, w, h), [1.0, 1.0, 1.0, 1.0], window.xr.eye_rect_within(window.crop, true));
-        // Its menus where they are over it; what hangs past the window's edge is not the
-        // window's picture. The scissor's rows count from the framebuffer's first.
+        // Only the part, and of what is over the window only what is over it: what hangs past
+        // the window's edge is not the window's picture. The scissor's rows count from the
+        // framebuffer's first.
         gl.Enable(ffi::SCISSOR_TEST);
         let rows_from = if top_first { y } else { th - y - h };
         gl.Scissor(x.round() as i32, rows_from.round() as i32, w.round() as i32, h.round() as i32);
-        let per = (w / window.pixels.0.max(1) as f32, h / window.pixels.1.max(1) as f32);
+        self.quads.seams(gl, false, false);
+        self.quads.sampling(gl, window.texture, window.external);
+        self.quads.draw_picture(gl, window.texture, window.external, &place(wx, wy, ww, wh), [1.0, 1.0, 1.0, 1.0], window.xr.eye_rect_within(window.crop, true), false);
+        // Its menus and subsurfaces where they are over it.
+        let per = (ww / window.pixels.0.max(1) as f32, wh / window.pixels.1.max(1) as f32);
         for popup in &window.popups {
-            sampled(popup.texture);
-            let draw = if popup.opaque { QuadPipeline::draw_opaque_rect } else { QuadPipeline::draw_rect };
-            draw(
-                &self.quads,
+            self.quads.sampling(gl, popup.texture, popup.external);
+            self.quads.draw_picture(
                 gl,
                 popup.texture,
-                &place(x + popup.offset.0 as f32 * per.0, y + popup.offset.1 as f32 * per.1, popup.pixels.0 as f32 * per.0, popup.pixels.1 as f32 * per.1),
+                popup.external,
+                &place(wx + popup.offset.0 as f32 * per.0, wy + popup.offset.1 as f32 * per.1, popup.pixels.0 as f32 * per.0, popup.pixels.1 as f32 * per.1),
                 [1.0, 1.0, 1.0, 1.0],
                 popup.crop,
+                !popup.opaque,
             );
         }
         gl.Disable(ffi::SCISSOR_TEST);
@@ -4892,6 +4880,7 @@ pub fn collect_windows(
     use smithay::backend::renderer::{Renderer, Texture};
 
     let mut out = Vec::new();
+    let_go_of_pictures(renderer);
     let windows: Vec<smithay::desktop::Window> = state.space.elements().cloned().collect();
     // Which window X11 menus belong to. Worked out once: it is a property of the session, not
     // of the window being drawn.
@@ -4950,6 +4939,8 @@ pub fn collect_windows(
         let texture = crate::android::remote_video::substitute(renderer, &surface, texture);
         #[cfg(target_os = "macos")]
         let texture = crate::mac::remote_video::substitute(renderer, &surface, texture);
+        // A picture the GPU only samples (a hardware decoder's), as the room's own external image.
+        let (texture, external) = client_picture(renderer, &surface, texture);
         // And the part of that picture which is the window: a capture hands over a picture
         // bigger than a window that has shrunk, with the window in its corner.
         #[cfg(target_os = "macos")]
@@ -4999,7 +4990,7 @@ pub fn collect_windows(
         let beside_opaque = true;
         for (offset, pixels, crop, within) in beside_parts(&crate::xr::beside_of(&surface), whole.0, whole.1, (origin, (width, height))) {
             let crop = inset(crop, (buffer.0 as u32, buffer.1 as u32));
-            popups.push(PopupQuad { surface: surface.clone(), texture, offset, pixels, crop, opaque: beside_opaque, input: None, within });
+            popups.push(PopupQuad { surface: surface.clone(), texture, external, offset, pixels, crop, opaque: beside_opaque, input: None, within });
         }
         push_subsurfaces(renderer, &surface, (-origin.0, -origin.1), &mut popups);
 
@@ -5043,6 +5034,7 @@ pub fn collect_windows(
                     }
                     continue;
                 };
+                let (texture, external) = client_picture(renderer, &popup_surface, texture);
                 let loc = x11.geometry().loc;
                 if note_once(5, &popup_surface) {
                     log::info!(
@@ -5062,6 +5054,7 @@ pub fn collect_windows(
                 popups.push(PopupQuad {
                     surface: popup_surface,
                     texture,
+                    external,
                     offset,
                     pixels: (pw, ph),
                     crop,
@@ -5097,6 +5090,7 @@ pub fn collect_windows(
             window: window.clone(),
             surface: surface.clone(),
             texture,
+            external,
             pixels: (width, height),
             origin,
             buffer: (buffer.0 as u32, buffer.1 as u32),
@@ -5113,6 +5107,7 @@ pub fn collect_windows(
             mark: placement.pip.then_some(spatiand_shell::WindowAction::Pin),
             mark_hot: false,
             more_open: false,
+            on_screen: false,
             id: state.layout.id_of(&window),
             aimed: false,
             // Both filled in by the backend, which is where the audio engine lives.
@@ -5307,9 +5302,11 @@ fn push_popups(
         // A menu drawn by an application's GPU is a placeholder too, as its window is.
         #[cfg(target_os = "macos")]
         let texture = crate::mac::remote_video::substitute(renderer, &popup_surface, texture);
+        let (texture, external) = client_picture(renderer, &popup_surface, texture);
         popups.push(PopupQuad {
             surface: popup_surface.clone(),
             texture,
+            external,
             offset,
             pixels: (pw, ph),
             crop,
@@ -5360,7 +5357,8 @@ fn push_guests(
         let offset = (corner.0 - geometry.x, corner.1 - geometry.y);
         #[cfg(target_os = "macos")]
         let texture = crate::mac::remote_video::substitute(renderer, &guest, texture);
-        popups.push(PopupQuad { surface: guest.clone(), texture, offset, pixels: (pw, ph), crop, opaque, input: None, within: (0, 0) });
+        let (texture, external) = client_picture(renderer, &guest, texture);
+        popups.push(PopupQuad { surface: guest.clone(), texture, external, offset, pixels: (pw, ph), crop, opaque, input: None, within: (0, 0) });
         push_subsurfaces(renderer, &guest, offset, popups);
         push_popups(renderer, &guest, corner, popups);
     }
@@ -5396,7 +5394,8 @@ fn push_subsurfaces(
             // bubble and menu of SpatiMesh's was a clear rectangle: there, and unseen.
             #[cfg(target_os = "macos")]
             let texture = crate::mac::remote_video::substitute(renderer, &child, texture);
-            out.push(PopupQuad { surface: child.clone(), texture, offset: at, pixels: (pw, ph), crop, opaque, input, within: (0, 0) });
+            let (texture, external) = client_picture(renderer, &child, texture);
+            out.push(PopupQuad { surface: child.clone(), texture, external, offset: at, pixels: (pw, ph), crop, opaque, input, within: (0, 0) });
         }
         push_subsurfaces(renderer, &child, at, out);
     }
@@ -5449,6 +5448,134 @@ fn has_no_alpha(texture: &smithay::backend::renderer::gles::GlesTexture) -> bool
                 | Fourcc::Rgb565
         )
     )
+}
+
+thread_local! {
+    /// The room's own imports of clients' pictures it samples as external images
+    /// ([`client_picture`]), by the dmabuf each is of: its texture, its EGL image and its size.
+    /// The room's loop's own, as the GL context is; let go of once the dmabuf has gone
+    /// ([`let_go_of_pictures`]).
+    static EXTERNAL: std::cell::RefCell<std::collections::HashMap<smithay::backend::allocator::dmabuf::WeakDmabuf, ExternalPicture>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// One of [`EXTERNAL`]: a texture, the EGL image it is of, and the picture's size.
+type ExternalPicture = (u32, smithay::backend::egl::ffi::egl::types::EGLImage, (u32, u32));
+
+/// The size of a picture the room samples as an external image, by its texture: what the quad
+/// pipeline's external shader samples by (`crate::gl`). None for any other texture.
+pub fn external_size(texture: u32) -> Option<(u32, u32)> {
+    EXTERNAL.with(|cache| cache.borrow().values().find(|(own, _, _)| *own == texture).map(|(_, _, size)| *size))
+}
+
+/// Whether a picture in this format is in YUV: what EGL defines only as an external image.
+fn is_yuv(code: smithay::backend::allocator::Fourcc) -> bool {
+    use smithay::backend::allocator::Fourcc as F;
+    matches!(
+        code,
+        F::Nv12 | F::Nv21 | F::Nv16 | F::Nv61 | F::Nv24 | F::Nv42 | F::P010 | F::P012 | F::P016 | F::P210 | F::Yuv410 | F::Yvu410 | F::Yuv411 | F::Yvu411
+            | F::Yuv420 | F::Yvu420 | F::Yuv422 | F::Yvu422 | F::Yuv444 | F::Yvu444 | F::Yuyv | F::Yvyu | F::Uyvy | F::Vyuy | F::Ayuv | F::Xyuv8888
+            | F::Y210 | F::Y212 | F::Y216 | F::Y410 | F::Y412 | F::Y416 | F::Vuy888 | F::Vuy101010
+    )
+}
+
+/// **A surface's picture as the room's drawing samples it**: the texture smithay made of its
+/// buffer -- or, for a dmabuf in YUV (a hardware decoder's NV12) or in a format the GPU cannot draw
+/// into, the room's own import of it as an external image, and `true`, so that it is drawn by
+/// the quad pipeline's external shader.
+///
+/// smithay imports a dmabuf as an external image only when the GPU cannot draw into its format
+/// *with the modifier given*: one given with no modifier (implicit) it makes a 2D texture of
+/// whatever its format, and a YUV picture sampled so is its first plane alone -- an NV12 window
+/// drawn in shades of red (radeonsi, 2026-12-22). EGL defines a YUV image only as an external
+/// one, so every YUV picture is imported here that way. (The proper place for that rule is
+/// smithay's own import, with the texture saying what it is -- 0.7's `is_external` is private:
+/// upstream, or a patch of ours, would make this import unneeded.)
+pub fn client_picture(
+    renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
+    surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+    texture: u32,
+) -> (u32, bool) {
+    use smithay::backend::allocator::Buffer;
+    use smithay::backend::renderer::utils::with_renderer_surface_state;
+    let dmabuf = with_renderer_surface_state(surface, |st| st.buffer().and_then(|b| smithay::wayland::dmabuf::get_dmabuf(b).ok().cloned())).flatten();
+    let Some(dmabuf) = dmabuf else { return (texture, false) };
+    let format = dmabuf.format();
+    if !is_yuv(format.code) && renderer.egl_context().dmabuf_render_formats().contains(&format) {
+        return (texture, false);
+    }
+    let weak = dmabuf.weak();
+    if let Some(&(own, image, _)) = EXTERNAL.with(|cache| cache.borrow().get(&weak).copied()).as_ref() {
+        // Bound again, as smithay binds a dmabuf's image again each time the buffer comes back:
+        // a driver that copies the picture when it is bound shows the new one.
+        let _ = renderer.with_context(|gl| unsafe {
+            gl.BindTexture(ffi::TEXTURE_EXTERNAL_OES, own);
+            gl.EGLImageTargetTexture2DOES(ffi::TEXTURE_EXTERNAL_OES, image);
+            gl.BindTexture(ffi::TEXTURE_EXTERNAL_OES, 0);
+        });
+        return (own, true);
+    }
+    let image = match renderer.egl_context().display().create_image_from_dmabuf(&dmabuf) {
+        Ok(image) => image,
+        Err(e) => {
+            if note_once(6, surface) {
+                log::warn!("a window's picture ({:?}) could not be made an external image ({e}): it is drawn as smithay imported it", format.code);
+            }
+            return (texture, false);
+        }
+    };
+    let own = renderer.with_context(|gl| unsafe {
+        let mut own = 0;
+        gl.GenTextures(1, &mut own);
+        gl.BindTexture(ffi::TEXTURE_EXTERNAL_OES, own);
+        gl.EGLImageTargetTexture2DOES(ffi::TEXTURE_EXTERNAL_OES, image);
+        gl.TexParameteri(ffi::TEXTURE_EXTERNAL_OES, ffi::TEXTURE_MIN_FILTER, ffi::LINEAR as i32);
+        gl.TexParameteri(ffi::TEXTURE_EXTERNAL_OES, ffi::TEXTURE_MAG_FILTER, ffi::LINEAR as i32);
+        gl.BindTexture(ffi::TEXTURE_EXTERNAL_OES, 0);
+        own
+    });
+    match own {
+        Ok(own) => {
+            if note_once(7, surface) {
+                log::info!("a window's picture is {:?} modifier {:#x}: drawn as an external image", format.code, u64::from(format.modifier));
+            }
+            let size = dmabuf.size();
+            EXTERNAL.with(|cache| cache.borrow_mut().insert(weak, (own, image, (size.w.max(1) as u32, size.h.max(1) as u32))));
+            (own, true)
+        }
+        Err(_) => {
+            destroy_image(renderer, image);
+            (texture, false)
+        }
+    }
+}
+
+fn destroy_image(renderer: &smithay::backend::renderer::gles::GlesRenderer, image: smithay::backend::egl::ffi::egl::types::EGLImage) {
+    // SAFETY: an image this display made, and used by nothing now.
+    unsafe {
+        smithay::backend::egl::ffi::egl::DestroyImageKHR(**renderer.egl_context().display().get_display_handle(), image);
+    }
+}
+
+/// The external images of pictures whose dmabufs have gone, let go of: once a frame, with the
+/// windows collected.
+fn let_go_of_pictures(renderer: &mut smithay::backend::renderer::gles::GlesRenderer) {
+    let gone: Vec<ExternalPicture> = EXTERNAL.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let dead: Vec<_> = cache.keys().filter(|weak| weak.is_gone()).cloned().collect();
+        dead.iter().filter_map(|weak| cache.remove(weak)).collect()
+    });
+    if gone.is_empty() {
+        return;
+    }
+    let _ = renderer.with_context(|gl| unsafe {
+        for (texture, _, _) in &gone {
+            gl.DeleteTextures(1, texture);
+        }
+    });
+    for (_, image, _) in gone {
+        destroy_image(renderer, image);
+    }
 }
 
 /// An application's own eye views standing in for the environment.
@@ -5708,18 +5835,18 @@ fn note_surface_size(
 
 /// A window's quad in the world, for ray-casting against.
 ///
-/// Not called yet: windows are tracked by `WindowLayout` but not drawn, so there is nothing
-/// for the pointer to hit. It lives here — with its tests — because the aspect-ratio trap it
-/// guards against is the kind that is much cheaper to get right before there is a picture to
-/// misread.
-#[allow(dead_code)]
+/// **The quad a window's surface is in the room**: its picture alone, without the bar and frame
+/// (`pointer::quad_of` is the whole window), curved round the buddy by its distance as it is
+/// drawn -- flat when pinned to the glass. What the assistant finds the part of a window in view
+/// by (`crate::assist::on_show`): with the window taken as flat, a near one -- which wraps well
+/// round the head -- was said to be in view by parts it is not drawn in.
 pub fn window_quad(placement: &crate::window::Placement, aspect: f64) -> Quad {
     Quad {
         centre: placement.position(),
         orientation: placement.orientation(),
         width: placement.width,
         height: placement.width / aspect.max(0.01),
-        bend: None,
+        bend: placement.bend_radius().map(|radius| spatiand_render::Bend { radius, offset: 0.0 }),
     }
 }
 

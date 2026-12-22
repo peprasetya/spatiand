@@ -1033,6 +1033,51 @@ the request needs beyond the view; other windows only when asked for, and then r
 more than is on screen. Both models take pictures: `neohorse-1:4b` and `Qwen3.8:27b-q3` are each
 loaded in hemera with their `mmproj` (`/opt/hemera/hemera.json`).
 
+**Every kind of window, as the room draws it** (2026-12-22; the owner: "spatipal can see any
+Window, right?"). A window's picture was the window's texture read back as a 2D one. Reproduced
+in the snapshot room with made-up windows of known colours
+(`crates/spatiand/examples/sight-probe.rs`; rig cases `sight`, `sightenv`, `sightscreen`,
+`sightshown`, `sightremote`): an NV12 dmabuf, as a hardware decoder hands one over, gave no
+picture at all -- and the room itself drew it as the close button's cross,
+the texture bound before it, because GL holds such a picture only as an external image, which the
+room's shader could not sample; said with no modifier, smithay made a 2D texture of it and the
+room drew its luma alone, in shades of red. A subsurface and an open menu were missing from the
+picture, a side-by-side window gave both eyes, the surroundings (an immersive film) could not be
+looked at, and the snapshot room drew no view for `"view": true`. A linear ARGB8888 dmabuf -- what
+the room's own client for a host's window posts on Linux -- and plain windows were right. Now:
+
+- **The room draws a picture the GPU only samples**: a YUV dmabuf, or one in a format it cannot
+  draw into, is imported by the room as an external image (`scene::client_picture`) and drawn by
+  the quad pipeline's external shader (`gl::QuadPipeline::draw_picture`), in the room, on the
+  device's screen and in pictures alike. Its size is a uniform: `textureSize()` of an external
+  image crashed radeonsi's shader compiler (Mesa 26.0.8), and the room with it.
+- **A window's picture is drawn by the room's own drawing**, alone into a buffer at its own size
+  (`Scene::draw_window_part`, `window_menu::drawn_alone`, as its Screenshot is): the part in view,
+  one eye, its subsurfaces and menus, a picture swapped in at the draw (a host's, the phone's apps',
+  the Mac's) as it is drawn. Where it cannot be drawn and the window is in view, its part of the
+  left eye's frame is given, said so (`from_view`). A window shown on the device's own screen is
+  seen whole (`on_screen`).
+- **The part in view is found on the window as it is drawn**, bent round the buddy by its
+  distance (`scene::window_quad`, `assist::point_on`): taken as flat, a near window was said to be
+  in view by parts it is not drawn in.
+- **The surroundings** are among the windows (`"surroundings": true`) and are what is looked at
+  when named, or when no window is in the middle of the view; their picture is the left eye's.
+- **A picture not given is said why**: the room's reason (`looking_at.picture_error`,
+  `view_error`, logged once for each window and reason) reaches the model in `look_at_window`'s
+  answer and, for the look at a turn's start, in the turn's note (`brain::with_unseen`), to say
+  to the buddy that it cannot see and why. SpatiKey's windows and a view with one in it stay
+  unseen, as before.
+
+A host's window end to end (case `sightremote`: a spatiand-host of the test's own starts the
+made-up window and encodes it, the room decodes it with VA-API into the linear ARGB8888 dmabuf a
+host's window is on Linux): shown to the pal as made, as the probe's own dmabuf of that format was
+before the change too. A room built on deepmagpie links Ubuntu's own FFmpeg (`libavcodec.so.62`,
+whose development link comes first on its link line) though its bindings are made from
+third_party's (63): the codec numbers then name other codecs and no host's window is decoded
+("hnm4video ... Extradata missing"). Built with `RUSTFLAGS="-L native=<third_party/ffmpeg/out/linux/lib>"`
+it decodes them; the case says so and skips otherwise. The Deck has no such library. Not seen
+here: the Deck's own decoder, and the phone's and the Mac's swapped-in pictures in a real room.
+
 No browser change (the owner's decision). `describe` keeps its meaning, now written down in the
 protocol's notes: the client's own account, which may be more than is on show. The assistant
 protocol's `ask` notes say what `seen` answers; no request was added, so no client's copy of the
