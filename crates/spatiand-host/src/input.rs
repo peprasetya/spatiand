@@ -267,6 +267,12 @@ pub fn apply(host: &mut Host, window: WindowId, input: Input, time_ms: u32) {
                 host.pointer_last = Some((held, origin, location));
                 return;
             }
+            // **Coming onto a surface is not a movement on it.** Its place there comes with the enter,
+            // and the enter is all a client is told: with a relative movement in the same frame and
+            // no absolute one, Xwayland takes it for more movement and adds it to the place, so the
+            // first click after the pointer jumped onto a window or a menu landed as far again past
+            // it (2026-12-22, found with a program whose X11 events were watched).
+            let entering = pointer.current_focus().as_ref() != Some(&focus.0);
             pointer.motion(
                 host,
                 Some(focus.clone()),
@@ -276,7 +282,7 @@ pub fn apply(host: &mut Host, window: WindowId, input: Input, time_ms: u32) {
                     time: time_ms,
                 },
             );
-            if delta != Point::default() {
+            if delta != Point::default() && !entering {
                 pointer.relative_motion(
                     host,
                     Some(focus.clone()),
