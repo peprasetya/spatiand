@@ -1652,6 +1652,28 @@ mod tests {
         }
     }
 
+    /// A caller's own bytes reach the reply the host sends back: a property's name into an error's
+    /// text (shown with `{:?}`, so a control byte grows sixfold), a `handle_token` into a request's
+    /// path. None of it is bounded, so a legal call -- one this host's own `frame_len` lets in,
+    /// under the 2^27 bytes a D-Bus message may have -- turns into a reply the bus will not carry.
+    /// The bus drops a connection that sends one, and `Service::run` ends the portal thread for good
+    /// on that read error: no desktop portal here again until the host is started afresh, which
+    /// closes every application it holds. Reproduced end to end on a sealed host (28 MiB of control
+    /// bytes to `Properties.Get`: "the session bus has gone ...").
+    #[test]
+    fn a_legal_call_must_not_become_a_reply_the_bus_cannot_carry() {
+        const MAX: usize = 1 << 27;
+        // A property name of control bytes, 30 MiB: a legal body on the way in (far under 2^27, valid
+        // UTF-8, no NUL), that `{:?}` shows as at least five bytes each -- over 2^27 together.
+        let name = "\u{1}".repeat(30 << 20);
+        let mut w = text(OPEN_URI);
+        w.s(&name);
+        let call = Msg { signature: "ss".into(), body: w.b, ..Msg::default() };
+        let Err((_, why)) = property(&call, "Get", true) else { panic!("a property name is answered or refused") };
+        // The error's text alone is the whole of a string field; past 2^27 no message holds it.
+        assert!(why.len() < MAX, "a {}-byte property name becomes a {}-byte error, which the bus will not carry", name.len(), why.len());
+    }
+
     /// The service on one end of a socket, and the bus, played by the test, on the other.
     struct Stage {
         service: Service,
