@@ -317,8 +317,12 @@ A VRM's expressions, by VRM 1.0's names (0.x's are read under them: `joy` is `ha
 GLB's morph targets by their own names -- what Blender calls shape keys, which it exports as the
 mesh's `extras.targetNames`. The room moves `blink` now and then, `aa` and `oh` while its voice is
 heard, `happy` after an answer, `relaxed`, `surprised` and the looks (`lookUp`, `lookDown`) with
-the states. Any other can be held, as its model asks (`faces` in `pal.json`). A MakeHuman body
-gets them all from MakeHuman's own expression units (below).
+the states. Any other can be held, as its model asks (`faces` in `pal.json`): it is worn **in place
+of** the state's own `happy`, `relaxed` or `surprised`, not on top of it, while the looks, the lids
+and the spoken mouth go on (since 2026-12-22; the targets are added up, and two faces at once are
+neither: Spati, dancing while it was not listening, lost its eyes). A move played once is made with
+its eyes open, though not listening they are half shut. A MakeHuman body gets its faces from
+MakeHuman's own expression units (below).
 
 ### Its colours
 
@@ -341,7 +345,7 @@ out by most figures; Spati's own are made with them:
 | a mesh | `loose`: true | It flies about the figure and is no part of it: not counted in how tall the figure is. Keep it within a quarter of the figure's height over the head. |
 | a mesh | `overrideBlink`: `["happy"]` | Faces that shut the eyes themselves: no blink over them (a VRM's `overrideBlink` is read too). |
 | a material | `glow`, `gloss`: 0 to 1 | How much of its colour it shows with no light on it, and how brightly the light is seen in it. |
-| a material | `closed`: true | Its surfaces have no holes and are seen from outside alone, so that their inner sides need not be drawn: a little quicker. Every other surface is drawn from both sides, a skirt being one surface thick. |
+| a material | `closed`: true | Its surfaces have no holes and are seen from outside alone, so that their inner sides need not be drawn: a little quicker. Never for a face: targets added up can turn a patch over, and it is gone. Every other surface is drawn from both sides, a skirt being one surface thick. |
 | an animation | `face`: `"happy"` | The expression it is done with. |
 | an animation | `quiet`: `"attentive"` | For `hearing`: the animation it is while the buddy says nothing. The room goes from that one to this as their voice is louder (Spati's ear opens so). |
 
@@ -628,7 +632,8 @@ own start (a cube, a camera, a light) is deleted first: it was exported with the
   `turn` (degrees, a test's) to see it from the side.
 
 - **A figure alone, in the snapshot room**: `SPATIAND_FIGURE` takes what `avatar` takes, and
-  `time`, which holds every animation that many seconds in, for one picture of one moment:
+  `time`, which holds every animation, its blinking and its mouth that many seconds in, for one
+  picture of one moment (it blinks at 0.05, and its eyes are open at 1):
 
   ```text
   SPATIAND_BACKEND=snapshot SPATIAND_SNAPSHOT=/tmp/f.png SPATIAND_VIEW=world SPATIAND_HMD=null \
@@ -855,7 +860,7 @@ longer still. Now (`crates/spatiand/src/avatar.rs`, the same on every platform):
 
 | A frame of both eyes on the Beam Pro, asleep | before | now |
 |---|---|---|
-| Spati, 13,700 vertices | 18.6-21.7 ms, 7.3-8.4 of it the processor's | **7.3-8.2 ms**, 1.8-2.1 |
+| Spati, 13,700 vertices | 18.6-21.7 ms, 7.3-8.4 of it the processor's | **7.3-8.4 ms**, 1.8-2.3 |
 | The kit's sample man, 14,000-30,000 vertices shown | 21.5-24.5 ms, 11.3-14.2 | **14.1-16.7 ms**, 3.2-4.0 |
 | Pixel, for comparison | 5.4-5.8 ms, 1.2-1.3 | |
 

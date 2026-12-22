@@ -714,7 +714,8 @@ impl Avatar {
         // The box it stands in, as drawn: what a press on it finds.
         live.stand = Some(place::Stand { middle: at + DVec3::Z * feet_up(k), wide: wide_1 * k as f64, tall: tall_1 * k as f64 });
 
-        let t = now.duration_since(self.started).as_secs_f32();
+        // What it blinks, talks and floats by; a picture held at one moment is of all of them then.
+        let t = figure.get("time").and_then(|t| t.as_f64()).map_or_else(|| now.duration_since(self.started).as_secs_f32(), |t| t as f32);
         let mut chosen = self.chosen.borrow_mut();
         let Chosen::Ready { gpu, .. } = &mut *chosen else { return };
         let lights = if gpu.lights(&figure) { signs_over(at, t, &live, gpu.top * k) } else { Vec::new() };
@@ -1638,8 +1639,8 @@ fn state_clip(skeleton: &crate::figure::Skeleton, mood: Mood, doing: Option<&str
 }
 
 /// The face for the moment: its expressions, each with how far. What its mood puts on it -- the
-/// mouth moving while it talks -- and `held`, the one it keeps; and it blinks, but for a face
-/// that shuts its eyes (`shut`). VRM 1.0 names its looks `lookUp`, 0.x `lookup`: both are asked
+/// mouth moving while it talks -- and `held`, the one it keeps, in place of the mood's own; and it
+/// blinks, but for a face that shuts its eyes (`shut`). VRM 1.0 names its looks `lookUp`, 0.x `lookup`: both are asked
 /// for, and a figure has one.
 fn face_of<'a>(mood: Mood, since: f32, t: f32, level: f32, held: Option<&'a str>, shut: &[String]) -> Vec<(&'a str, f32)> {
     let mut want: Vec<(&'a str, f32)> = match mood {
@@ -1656,6 +1657,11 @@ fn face_of<'a>(mood: Mood, since: f32, t: f32, level: f32, held: Option<&'a str>
         Mood::Pondering => vec![("relaxed", 0.4), ("lookUp", 0.35), ("lookup", 0.35)],
         _ => Vec::new(),
     };
+    // A face held is worn in place of the mood's own: a grin over rest's half smile was neither,
+    // and took Spati's eyes away (2026-12-22). Where it looks, its lids and its words go on.
+    if held.is_some() {
+        want.retain(|(n, _)| !matches!(*n, "happy" | "relaxed" | "surprised"));
+    }
     // As far as the one that asks the most of it, when two ask for the same.
     let mut also = |name: &'a str, amount: f32| match want.iter_mut().find(|(n, _)| *n == name) {
         Some((_, was)) => *was = was.max(amount),
@@ -1993,8 +1999,11 @@ impl ModelGpu {
         let asked = said.get("expression").and_then(|e| e.as_str()).map(str::trim).filter(|e| !e.is_empty());
         let playing = self.motion.key.and_then(|k| k.0).and_then(|c| self.skeleton.clips.get(c));
         let held = asked.or_else(|| playing.and_then(|c| self.faces.get(&c.name)).map(String::as_str));
+        // A move is made awake: not listening, its eyes are half shut, but not while it waves.
+        let moving = self.motion.key.is_some_and(|k| k.1 == 2);
+        let mood = if moving && live.mood == Mood::Idle { Mood::Listening } else { live.mood };
         let mut weights: std::collections::HashMap<(usize, usize), f32> = std::collections::HashMap::new();
-        for (name, amount) in face_of(live.mood, live.mood_since.elapsed().as_secs_f32(), t, live.level, held, &self.shut) {
+        for (name, amount) in face_of(mood, live.mood_since.elapsed().as_secs_f32(), t, live.level, held, &self.shut) {
             for (mesh, target, weight) in self.expressions.get(name).into_iter().flatten() {
                 for (p, _) in self.parts.iter().enumerate().filter(|(_, p)| p.mesh == *mesh && *target < p.face.targets.len()) {
                     *weights.entry((p, *target)).or_insert(0.0) += amount * weight;
@@ -2157,6 +2166,12 @@ mod model_tests {
         // Held as asked, over what its mood puts on it.
         let held = face_of(Mood::Idle, 0.0, open, 0.0, Some("happy"), &shut);
         assert_eq!((amount(&held, "happy"), amount(&held, "blink")), (1.0, 0.0));
+        // In place of the mood's own face, while where it looks and what it says go on.
+        assert_eq!((amount(&held, "relaxed"), amount(&face_of(Mood::Idle, 0.0, open, 0.0, None, &shut), "relaxed")), (0.0, 0.5));
+        assert_eq!(amount(&face_of(Mood::Hearing, 0.0, open, 1.0, Some("sad"), &shut), "surprised"), 0.0);
+        assert_eq!(amount(&face_of(Mood::Thinking, 0.0, open, 0.0, Some("sad"), &shut), "lookUp"), 0.5);
+        assert!(amount(&face_of(Mood::Talking, 0.0, open, 0.0, Some("happy"), &shut), "aa") > 0.0);
+        assert_eq!(amount(&face_of(Mood::Idle, 0.0, open, 0.0, Some("relaxed"), &shut), "relaxed"), 1.0);
         assert_eq!(amount(&face_of(Mood::Idle, 0.0, open, 0.0, Some("blink"), &shut), "blink"), 1.0);
         // Asked for by two, once: as far as the one that asks the most.
         let twice = face_of(Mood::Attentive, 0.0, open, 0.0, Some("surprised"), &shut);
