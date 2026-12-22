@@ -850,17 +850,25 @@ pub fn run(call: &ToolCall, agreed: bool) -> Option<Done> {
     })
 }
 
+/// **The tests that open services, or count on none being open, one at a time**: the services
+/// open are the process's ([`OPEN`]), and the tests run side by side in it. A brain test's call
+/// of `svc_notes_list_notes`, made to find no service, was answered about once in ten runs by
+/// the notes service this module's test had open at that moment (2026-12-22).
+#[cfg(test)]
+pub(crate) fn services_alone() -> std::sync::MutexGuard<'static, ()> {
+    static ALONE: Mutex<()> = Mutex::new(());
+    ALONE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::sign_in::{Client, OAuth};
 
-    /// The tests that change the setup and the sign-ins, one at a time: the files are the
-    /// process's.
-    static FILES: Mutex<()> = Mutex::new(());
-
+    /// The tests that change the setup and the sign-ins -- and open services --, one at a time:
+    /// the files are the process's, as are the services open ([`services_alone`]).
     fn files() -> std::sync::MutexGuard<'static, ()> {
-        let one = FILES.lock().unwrap_or_else(|e| e.into_inner());
+        let one = services_alone();
         let _ = std::fs::remove_file(setup_file());
         let _ = std::fs::remove_file(sign_ins_file());
         one

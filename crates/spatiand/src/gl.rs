@@ -448,20 +448,14 @@ impl RoundedPipeline {
 
 pub struct QuadPipeline {
     plain: QuadProgram,
-    /// The same shader sampling an **external image** (`samplerExternalOES`): a client's picture
-    /// the GPU can sample and not draw into -- a hardware decoder's NV12, any YUV dmabuf -- which
-    /// GL holds only as `TEXTURE_EXTERNAL_OES`, and which the plain shader cannot sample at all
-    /// (bound as a 2D texture it is refused, and whatever was bound before is drawn in its
-    /// place: the close button's cross, over a whole window). None where GL has no such sampler
-    /// (ANGLE on Metal, the Mac's, where no picture is one).
-    external: Option<QuadProgram>,
     quad: UnitQuad,
-    /// Whether the next quads' left and right edges are seams ([`QuadPipeline::seams`]): given
-    /// to whichever program draws them.
+    /// Whether the next quads' left and right edges are seams ([`QuadPipeline::seams`]): kept
+    /// for the external shader ([`external_shader`]), which is given it at each of its draws.
     seams: std::cell::Cell<(f32, f32)>,
 }
 
 /// One program of the quad pipeline, and where its uniforms are.
+#[derive(Clone, Copy)]
 struct QuadProgram {
     program: u32,
     loc_mvp: i32,
@@ -493,6 +487,73 @@ impl QuadProgram {
 /// The GL extension an external image is sampled with in GLSL ES 3.
 const EXTERNAL_EXTENSION: &str = "GL_OES_EGL_image_external_essl3";
 
+thread_local! {
+    /// The quad shader for **external images** (`samplerExternalOES`): a client's picture the GPU
+    /// can sample and not draw into -- a hardware decoder's NV12, any YUV dmabuf -- which GL holds
+    /// only as `TEXTURE_EXTERNAL_OES`, and which the plain shader cannot sample at all (bound as a
+    /// 2D texture it is refused, and whatever was bound before is drawn in its place: the close
+    /// button's cross, over a whole window). `None` until the first such picture asks for it
+    /// ([`external_shader`]); `Some(None)` where this GL would not build it. The room's thread's,
+    /// as its GL context is.
+    static EXTERNAL: std::cell::Cell<Option<Option<QuadProgram>>> = const { std::cell::Cell::new(None) };
+}
+
+/// **Whether this GL draws external images**, the shader for them built the first time this is
+/// asked -- by the first picture that is one (`scene::client_picture`), not as the room starts:
+/// most rooms never show one (the Mac's never: no picture there is a dmabuf), and a driver whose
+/// compiler cannot build it -- or fails on it, as radeonsi's did on `textureSize()` -- does so
+/// then, not at every start. Where it is not built, that is said once, and such a picture is drawn
+/// as it was before there was one.
+///
+/// # Safety
+/// Must be called with the GL context current.
+pub unsafe fn external_shader(gl: &ffi::Gles2) -> bool {
+    if let Some(built) = EXTERNAL.with(|e| e.get()) {
+        return built.is_some();
+    }
+    let built = build_external(gl);
+    EXTERNAL.with(|e| e.set(Some(built)));
+    built.is_some()
+}
+
+/// Whether the external shader is built ([`external_shader`]), which this never does: only then
+/// is a picture GL holds as an external image drawn as it is.
+pub fn draws_external() -> bool {
+    EXTERNAL.with(|e| e.get()).flatten().is_some()
+}
+
+/// Whether the external shader has been asked for yet ([`external_shader`]), built or not.
+pub fn external_tried() -> bool {
+    EXTERNAL.with(|e| e.get()).is_some()
+}
+
+/// The plain quad shader with the sampler an external image's, and the picture's size a uniform:
+/// `textureSize()` asked of an external image crashed radeonsi's shader compiler (Mesa 26.0.8,
+/// 2026-12-22) and the room with it. Otherwise the two are the same source, and draw alike.
+fn external_frag() -> String {
+    QUAD_FRAG
+        .replace("uniform sampler2D u_tex;", "uniform samplerExternalOES u_tex;\nuniform vec2 u_size;")
+        .replace("vec2 size = vec2(textureSize(u_tex, 0));", "vec2 size = max(u_size, vec2(1.0));")
+}
+
+unsafe fn build_external(gl: &ffi::Gles2) -> Option<QuadProgram> {
+    let raw = gl.GetString(ffi::EXTENSIONS);
+    let offered = !raw.is_null() && std::ffi::CStr::from_ptr(raw as *const _).to_string_lossy().split(' ').any(|e| e == EXTERNAL_EXTENSION);
+    let why = if offered {
+        match link_with(gl, QUAD_VERT, &external_frag(), Some(EXTERNAL_EXTENSION)) {
+            Ok(program) => {
+                log::info!("the window shader for external images is built: a decoder's picture is drawn as it is");
+                return Some(QuadProgram::of(gl, program));
+            }
+            Err(why) => why,
+        }
+    } else {
+        format!("this GL has no {EXTERNAL_EXTENSION}")
+    };
+    log::warn!("the window shader for external images is not built ({why}): a picture GL holds only as one is drawn as it was, wrongly, and not shown to the assistant");
+    None
+}
+
 /// A horizontal span over the whole height, which is what every non-stereo caller means.
 fn whole_height(range: (f32, f32)) -> [f32; 4] {
     [range.0, range.1, 0.0, 1.0]
@@ -508,34 +569,12 @@ impl QuadPipeline {
     unsafe fn build(gl: &ffi::Gles2) -> Result<Self, String> {
         let plain = QuadProgram::of(gl, link(gl, QUAD_VERT, QUAD_FRAG)?);
         let quad = make_unit_quad(gl);
-        // The external one only where GL samples external images in GLSL ES 3; its source is
-        // the plain one's with the sampler's type changed, so the two draw alike.
-        let offered = {
-            let raw = gl.GetString(ffi::EXTENSIONS);
-            !raw.is_null() && std::ffi::CStr::from_ptr(raw as *const _).to_string_lossy().split(' ').any(|e| e == EXTERNAL_EXTENSION)
-        };
-        let external = if offered {
-            // Its size a uniform, not `textureSize()`: asked of an external image, that crashed
-            // radeonsi's shader compiler (Mesa 26.0.8, 2026-12-22) and the room with it.
-            let frag = QUAD_FRAG
-                .replace("uniform sampler2D u_tex;", "uniform samplerExternalOES u_tex;\nuniform vec2 u_size;")
-                .replace("vec2 size = vec2(textureSize(u_tex, 0));", "vec2 size = max(u_size, vec2(1.0));");
-            match link_with(gl, QUAD_VERT, &frag, Some(EXTERNAL_EXTENSION)) {
-                Ok(program) => Some(QuadProgram::of(gl, program)),
-                Err(why) => {
-                    log::warn!("the window shader for external images would not build ({why}): a picture GL holds only as one is drawn wrongly");
-                    None
-                }
-            }
-        } else {
-            None
-        };
-        Ok(Self { plain, external, quad, seams: std::cell::Cell::new((0.0, 0.0)) })
+        Ok(Self { plain, quad, seams: std::cell::Cell::new((0.0, 0.0)) })
     }
 
-    /// Whether external images are drawn: see [`QuadPipeline::external`].
+    /// Whether external images are drawn as they are: see [`draws_external`].
     pub fn draws_external(&self) -> bool {
-        self.external.is_some()
+        draws_external()
     }
 
     /// Say whether the next quads' left and right edges join a neighbour, so they are not
@@ -544,12 +583,27 @@ impl QuadPipeline {
     ///
     /// # Safety
     /// Must be called with the GL context current.
-    pub unsafe fn seams(&self, _gl: &ffi::Gles2, left: bool, right: bool) {
-        self.seams.set((left as u32 as f32, right as u32 as f32));
+    pub unsafe fn seams(&self, gl: &ffi::Gles2, left: bool, right: bool) {
+        let seams = (left as u32 as f32, right as u32 as f32);
+        // The plain shader's, set now and kept by GL until it is set again, as it always was;
+        // the external shader is given it at each of its own draws.
+        gl.UseProgram(self.plain.program);
+        gl.Uniform2f(self.plain.loc_seam, seams.0, seams.1);
+        self.seams.set(seams);
+    }
+
+    /// Which program draws a picture, and the target it is bound by: one GL holds as an external
+    /// image by the external shader, where that is built; anything else -- and such a picture
+    /// where it is not -- by the plain one as a 2D texture, as before there was one.
+    fn program_for(&self, external: bool) -> (QuadProgram, u32) {
+        match external.then(|| EXTERNAL.with(|e| e.get()).flatten()).flatten() {
+            Some(p) => (p, ffi::TEXTURE_EXTERNAL_OES),
+            None => (self.plain, ffi::TEXTURE_2D),
+        }
     }
 
     /// **Make a client's picture ready to be sampled**: filtered linearly and clamped at its
-    /// edges, bound to texture unit 0 -- as the target GL holds it by, `external` or 2D.
+    /// edges, bound to texture unit 0 -- by the target it is drawn by ([`Self::program_for`]).
     ///
     /// Client textures arrive with GL's *default* sampler state, which is NEAREST_MIPMAP_LINEAR.
     /// A texture with no mipmaps and a mipmap filter is incomplete, and an incomplete texture
@@ -560,7 +614,7 @@ impl QuadPipeline {
     /// # Safety
     /// Must be called with the GL context current.
     pub unsafe fn sampling(&self, gl: &ffi::Gles2, texture: u32, external: bool) {
-        let target = if external { ffi::TEXTURE_EXTERNAL_OES } else { ffi::TEXTURE_2D };
+        let (_, target) = self.program_for(external);
         gl.ActiveTexture(ffi::TEXTURE0);
         gl.BindTexture(target, texture);
         gl.TexParameteri(target, ffi::TEXTURE_MIN_FILTER, ffi::LINEAR as i32);
@@ -580,6 +634,7 @@ impl QuadPipeline {
     ///
     /// # Safety
     /// Must be called with the GL context current.
+    #[allow(clippy::too_many_arguments)]
     pub unsafe fn draw_picture(
         &self,
         gl: &ffi::Gles2,
@@ -650,12 +705,7 @@ impl QuadPipeline {
         uv_range: [f32; 4],
         opaque: f32,
     ) {
-        // An external image with no shader for it is drawn by the plain one, wrongly, as before:
-        // said once where the pipeline was built.
-        let (p, target) = match (external, self.external.as_ref()) {
-            (true, Some(p)) => (p, ffi::TEXTURE_EXTERNAL_OES),
-            _ => (&self.plain, ffi::TEXTURE_2D),
-        };
+        let (p, target) = self.program_for(external);
         gl.UseProgram(p.program);
         gl.BindVertexArray(self.quad.vao);
 
@@ -676,9 +726,10 @@ impl QuadPipeline {
             uv_range[3],
         );
         gl.Uniform1f(p.loc_opaque, opaque);
-        let (left, right) = self.seams.get();
-        gl.Uniform2f(p.loc_seam, left, right);
+        // (The plain shader has its seams from `seams`, as it always had.)
         if target != ffi::TEXTURE_2D {
+            let (left, right) = self.seams.get();
+            gl.Uniform2f(p.loc_seam, left, right);
             let (w, h) = crate::scene::external_size(texture).unwrap_or((1, 1));
             gl.Uniform2f(p.loc_size, w as f32, h as f32);
         }
@@ -695,7 +746,7 @@ impl QuadPipeline {
     #[allow(dead_code)]
     pub unsafe fn destroy(&self, gl: &ffi::Gles2) {
         gl.DeleteProgram(self.plain.program);
-        if let Some(p) = &self.external {
+        if let Some(p) = EXTERNAL.with(|e| e.replace(None)).flatten() {
             gl.DeleteProgram(p.program);
         }
         gl.DeleteBuffers(1, &self.quad.vbo);
@@ -1074,7 +1125,15 @@ unsafe fn link_with(gl: &ffi::Gles2, vert: &str, frag: &str, extension: Option<&
         }
         None => format!("{PREAMBLE}{frag}"),
     };
-    let fs = compile(gl, ffi::FRAGMENT_SHADER, &frag)?;
+    // (A failure is no longer the room's end -- the external shader's is said and gone on from --
+    // so nothing of one is left behind.)
+    let fs = match compile(gl, ffi::FRAGMENT_SHADER, &frag) {
+        Ok(fs) => fs,
+        Err(why) => {
+            gl.DeleteShader(vs);
+            return Err(why);
+        }
+    };
     let program = gl.CreateProgram();
     gl.AttachShader(program, vs);
     gl.AttachShader(program, fs);
@@ -1092,6 +1151,9 @@ unsafe fn link_with(gl: &ffi::Gles2, vert: &str, frag: &str, extension: Option<&
             std::ptr::null_mut(),
             buf.as_mut_ptr() as *mut _,
         );
+        gl.DeleteProgram(program);
+        gl.DeleteShader(vs);
+        gl.DeleteShader(fs);
         return Err(format!("link failed: {}", String::from_utf8_lossy(&buf)));
     }
     gl.DeleteShader(vs);
@@ -1118,7 +1180,24 @@ unsafe fn compile(gl: &ffi::Gles2, kind: u32, source: &str) -> Result<u32, Strin
             std::ptr::null_mut(),
             buf.as_mut_ptr() as *mut _,
         );
+        gl.DeleteShader(shader);
         return Err(format!("compile failed: {}", String::from_utf8_lossy(&buf)));
     }
     Ok(shader)
+}
+
+#[cfg(test)]
+mod tests {
+    /// The external shader is the plain one with only its sampler and the picture's size changed:
+    /// a change to the plain one that the two replacements no longer find would build an
+    /// "external" shader that samples a 2D texture -- or asks `textureSize()` of an external
+    /// image again, which took radeonsi's compiler and the room down with it.
+    #[test]
+    fn the_external_shader_is_the_plain_one_sampling_an_external_image_by_a_given_size() {
+        let external = super::external_frag();
+        assert!(super::QUAD_FRAG.contains("uniform sampler2D u_tex;") && super::QUAD_FRAG.contains("textureSize(u_tex, 0)"));
+        assert!(external.contains("uniform samplerExternalOES u_tex;") && external.contains("uniform vec2 u_size;"));
+        assert!(!external.contains("sampler2D") && !external.contains("textureSize"), "{external}");
+        assert_eq!(external.matches("u_size").count(), 2, "{external}");
+    }
 }

@@ -2400,8 +2400,9 @@ pub fn run(
                 let no_pointer = take_shot.is_some_and(|take| take.bare);
                 let recording = recorder_ref.is_some();
                 let mut shot: Option<Vec<u8>> = None;
-                // What the assistant asked to see of the view: the left eye, as drawn.
-                let want_view = crate::assist::view_wanted();
+                // What the assistant asked to see of the view: the left eye, as drawn -- with
+                // nothing it may not see in this frame (`assist::view_allowed`).
+                let want_view = crate::assist::view_wanted() && crate::assist::view_allowed(&runtime.state, Some(shell), windows, Some(&crate::assist::Sight { orientation, stereo }));
                 let eye_w = if on_glasses { w / 2 } else { w };
                 let mut view: Option<Vec<u8>> = None;
                 let mut target = renderer.bind(&mut output.surface)?;

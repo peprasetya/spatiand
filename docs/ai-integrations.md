@@ -1067,6 +1067,14 @@ the room's own client for a host's window posts on Linux -- and plain windows we
   answer and, for the look at a turn's start, in the turn's note (`brain::with_unseen`), to say
   to the buddy that it cannot see and why. SpatiKey's windows and a view with one in it stay
   unseen, as before.
+- **Reviewed the same day for the room's own sake** (`buddy-review/SIGHT-REVIEW.md`): the
+  external shader is built when the first picture that needs it comes (`gl::external_shader`), not
+  as the room starts -- where it is not built, such a picture is drawn as smithay imported it, as
+  before, and a look at it is told why; the plain shader's draws are as they were; the room's
+  import is bound again only when its surface has committed since. What may not be seen counts as
+  in view by any part of it or of what hangs off it, or of a window in one of its places
+  (`assist::secret_shown`), and the view, the surroundings and a window's part of the view are
+  looked at again for the very frame they are read from (`assist::view_allowed`).
 
 A host's window end to end (case `sightremote`: a spatiand-host of the test's own starts the
 made-up window and encodes it, the room decodes it with VA-API into the linear ARGB8888 dmabuf a

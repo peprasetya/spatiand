@@ -2515,8 +2515,10 @@ impl Session {
         self.window_tools(room);
         // The view, while the assistant waits for it (`crate::assist`): the left eye as this
         // room draws it, as a session reads its frame back. Between a script's steps no frame
-        // is drawn, so it is drawn for it here.
-        if crate::assist::view_wanted() {
+        // is drawn, so it is drawn for it here -- with nothing in it the assistant may not see
+        // (`assist::view_allowed`).
+        let sight = crate::assist::Sight { orientation: self.head(), stereo: self.stereo };
+        if crate::assist::view_wanted() && crate::assist::view_allowed(room.state, Some(&*room.shell), room.windows, Some(&sight)) {
             let pixels = self.picture(room, true).map_err(|e| e.to_string())?;
             crate::assist::view_read(pixels, self.stereo.per_eye.0, self.stereo.per_eye.1, false);
         }

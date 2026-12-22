@@ -139,9 +139,11 @@ pub struct WindowQuad {
     pub window: smithay::desktop::Window,
     pub surface: smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
     pub texture: u32,
-    /// The texture is an external image (`TEXTURE_EXTERNAL_OES`): a picture the GPU samples and
-    /// does not draw into, such as a hardware decoder's NV12 ([`client_picture`]). Drawn by the
-    /// quad pipeline's external shader (`QuadPipeline::draw_picture`).
+    /// The picture is one GL holds only as an external image (`TEXTURE_EXTERNAL_OES`): a picture
+    /// the GPU samples and does not draw into, such as a hardware decoder's NV12
+    /// ([`client_picture`]). Drawn by the quad pipeline's external shader
+    /// (`QuadPipeline::draw_picture`) -- or, where this GL has none, smithay's texture of it as
+    /// before, which is not the picture as it is (`crate::gl::draws_external`).
     pub external: bool,
     /// The surface's size, in the surface's own logical pixels -- **not** the texture's.
     ///
@@ -3407,13 +3409,23 @@ impl Scene {
         };
         // Only the part, and of what is over the window only what is over it: what hangs past
         // the window's edge is not the window's picture. The scissor's rows count from the
-        // framebuffer's first.
+        // framebuffer's first. (The whole window is drawn before it is set, as it always was: a
+        // Screenshot or a recording -- at an even size, its edge half a pixel off -- as before.)
+        let whole = part == [0.0, 1.0, 0.0, 1.0];
+        let drawn = || {
+            self.quads.seams(gl, false, false);
+            self.quads.sampling(gl, window.texture, window.external);
+            self.quads.draw_picture(gl, window.texture, window.external, &place(wx, wy, ww, wh), [1.0, 1.0, 1.0, 1.0], window.xr.eye_rect_within(window.crop, true), false);
+        };
+        if whole {
+            drawn();
+        }
         gl.Enable(ffi::SCISSOR_TEST);
         let rows_from = if top_first { y } else { th - y - h };
         gl.Scissor(x.round() as i32, rows_from.round() as i32, w.round() as i32, h.round() as i32);
-        self.quads.seams(gl, false, false);
-        self.quads.sampling(gl, window.texture, window.external);
-        self.quads.draw_picture(gl, window.texture, window.external, &place(wx, wy, ww, wh), [1.0, 1.0, 1.0, 1.0], window.xr.eye_rect_within(window.crop, true), false);
+        if !whole {
+            drawn();
+        }
         // Its menus and subsurfaces where they are over it.
         let per = (ww / window.pixels.0.max(1) as f32, wh / window.pixels.1.max(1) as f32);
         for popup in &window.popups {
@@ -5452,20 +5464,27 @@ fn has_no_alpha(texture: &smithay::backend::renderer::gles::GlesTexture) -> bool
 
 thread_local! {
     /// The room's own imports of clients' pictures it samples as external images
-    /// ([`client_picture`]), by the dmabuf each is of: its texture, its EGL image and its size.
-    /// The room's loop's own, as the GL context is; let go of once the dmabuf has gone
-    /// ([`let_go_of_pictures`]).
-    static EXTERNAL: std::cell::RefCell<std::collections::HashMap<smithay::backend::allocator::dmabuf::WeakDmabuf, ExternalPicture>> =
+    /// ([`client_picture`]), by the dmabuf each is of -- `None` for one that could not be made one,
+    /// so that it is not tried again each frame. The room's loop's own, as the GL context is; let
+    /// go of once the dmabuf has gone ([`let_go_of_pictures`]).
+    static EXTERNAL: std::cell::RefCell<std::collections::HashMap<smithay::backend::allocator::dmabuf::WeakDmabuf, Option<ExternalPicture>>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
-/// One of [`EXTERNAL`]: a texture, the EGL image it is of, and the picture's size.
-type ExternalPicture = (u32, smithay::backend::egl::ffi::egl::types::EGLImage, (u32, u32));
+/// One of [`EXTERNAL`]: a texture, the EGL image it is of, the picture's size, and the surface's
+/// commit it was last bound at.
+#[derive(Clone, Copy)]
+struct ExternalPicture {
+    texture: u32,
+    image: smithay::backend::egl::ffi::egl::types::EGLImage,
+    size: (u32, u32),
+    bound: smithay::backend::renderer::utils::CommitCounter,
+}
 
 /// The size of a picture the room samples as an external image, by its texture: what the quad
 /// pipeline's external shader samples by (`crate::gl`). None for any other texture.
 pub fn external_size(texture: u32) -> Option<(u32, u32)> {
-    EXTERNAL.with(|cache| cache.borrow().values().find(|(own, _, _)| *own == texture).map(|(_, _, size)| *size))
+    EXTERNAL.with(|cache| cache.borrow().values().flatten().find(|own| own.texture == texture).map(|own| own.size))
 }
 
 /// Whether a picture in this format is in YUV: what EGL defines only as an external image.
@@ -5491,6 +5510,14 @@ fn is_yuv(code: smithay::backend::allocator::Fourcc) -> bool {
 /// one, so every YUV picture is imported here that way. (The proper place for that rule is
 /// smithay's own import, with the texture saying what it is -- 0.7's `is_external` is private:
 /// upstream, or a patch of ours, would make this import unneeded.)
+///
+/// **Every other picture is as it was**, by two looks a frame -- whether its buffer is a dmabuf,
+/// and in which format -- and so is such a picture where this GL draws no external images
+/// (`crate::gl::external_shader`): smithay's texture, said to be external, which the pipeline then
+/// draws as it always did, and the assistant is told it cannot be seen as it is. An import is
+/// made once for each dmabuf, bound again only when the surface has committed a buffer since (as
+/// smithay binds its own again when it imports a buffer that comes back), and let go of with the
+/// dmabuf.
 pub fn client_picture(
     renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
     surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
@@ -5498,22 +5525,44 @@ pub fn client_picture(
 ) -> (u32, bool) {
     use smithay::backend::allocator::Buffer;
     use smithay::backend::renderer::utils::with_renderer_surface_state;
-    let dmabuf = with_renderer_surface_state(surface, |st| st.buffer().and_then(|b| smithay::wayland::dmabuf::get_dmabuf(b).ok().cloned())).flatten();
-    let Some(dmabuf) = dmabuf else { return (texture, false) };
+    let found = with_renderer_surface_state(surface, |st| {
+        let dmabuf = st.buffer().and_then(|b| smithay::wayland::dmabuf::get_dmabuf(b).ok().cloned())?;
+        Some((dmabuf, st.current_commit()))
+    })
+    .flatten();
+    let Some((dmabuf, commit)) = found else { return (texture, false) };
     let format = dmabuf.format();
     if !is_yuv(format.code) && renderer.egl_context().dmabuf_render_formats().contains(&format) {
         return (texture, false);
     }
+    // No shader to draw it by: smithay's own texture, drawn as it always was. (Built the first
+    // time such a picture comes; asked of GL only then.)
+    let drawn = if crate::gl::external_tried() {
+        crate::gl::draws_external()
+    } else {
+        renderer.with_context(|gl| unsafe { crate::gl::external_shader(gl) }).unwrap_or(false)
+    };
+    if !drawn {
+        return (texture, true);
+    }
     let weak = dmabuf.weak();
-    if let Some(&(own, image, _)) = EXTERNAL.with(|cache| cache.borrow().get(&weak).copied()).as_ref() {
-        // Bound again, as smithay binds a dmabuf's image again each time the buffer comes back:
-        // a driver that copies the picture when it is bound shows the new one.
-        let _ = renderer.with_context(|gl| unsafe {
-            gl.BindTexture(ffi::TEXTURE_EXTERNAL_OES, own);
-            gl.EGLImageTargetTexture2DOES(ffi::TEXTURE_EXTERNAL_OES, image);
-            gl.BindTexture(ffi::TEXTURE_EXTERNAL_OES, 0);
-        });
-        return (own, true);
+    match EXTERNAL.with(|cache| cache.borrow().get(&weak).copied()) {
+        // Tried, and not made one: as smithay imported it, said once when it was tried.
+        Some(None) => return (texture, false),
+        Some(Some(own)) => {
+            if own.bound != commit {
+                // Bound again, as smithay binds a dmabuf's image again each time the buffer comes
+                // back: a driver that copies the picture when it is bound shows the new one.
+                let _ = renderer.with_context(|gl| unsafe {
+                    gl.BindTexture(ffi::TEXTURE_EXTERNAL_OES, own.texture);
+                    gl.EGLImageTargetTexture2DOES(ffi::TEXTURE_EXTERNAL_OES, own.image);
+                    gl.BindTexture(ffi::TEXTURE_EXTERNAL_OES, 0);
+                });
+                EXTERNAL.with(|cache| cache.borrow_mut().insert(weak, Some(ExternalPicture { bound: commit, ..own })));
+            }
+            return (own.texture, true);
+        }
+        None => {}
     }
     let image = match renderer.egl_context().display().create_image_from_dmabuf(&dmabuf) {
         Ok(image) => image,
@@ -5521,6 +5570,7 @@ pub fn client_picture(
             if note_once(6, surface) {
                 log::warn!("a window's picture ({:?}) could not be made an external image ({e}): it is drawn as smithay imported it", format.code);
             }
+            EXTERNAL.with(|cache| cache.borrow_mut().insert(weak, None));
             return (texture, false);
         }
     };
@@ -5540,7 +5590,8 @@ pub fn client_picture(
                 log::info!("a window's picture is {:?} modifier {:#x}: drawn as an external image", format.code, u64::from(format.modifier));
             }
             let size = dmabuf.size();
-            EXTERNAL.with(|cache| cache.borrow_mut().insert(weak, (own, image, (size.w.max(1) as u32, size.h.max(1) as u32))));
+            let picture = ExternalPicture { texture: own, image, size: (size.w.max(1) as u32, size.h.max(1) as u32), bound: commit };
+            EXTERNAL.with(|cache| cache.borrow_mut().insert(weak, Some(picture)));
             (own, true)
         }
         Err(_) => {
@@ -5558,23 +5609,26 @@ fn destroy_image(renderer: &smithay::backend::renderer::gles::GlesRenderer, imag
 }
 
 /// The external images of pictures whose dmabufs have gone, let go of: once a frame, with the
-/// windows collected.
+/// windows collected -- a look at each import kept, of which there are none but a decoder's.
 fn let_go_of_pictures(renderer: &mut smithay::backend::renderer::gles::GlesRenderer) {
     let gone: Vec<ExternalPicture> = EXTERNAL.with(|cache| {
         let mut cache = cache.borrow_mut();
+        if cache.is_empty() {
+            return Vec::new();
+        }
         let dead: Vec<_> = cache.keys().filter(|weak| weak.is_gone()).cloned().collect();
-        dead.iter().filter_map(|weak| cache.remove(weak)).collect()
+        dead.iter().filter_map(|weak| cache.remove(weak)).flatten().collect()
     });
     if gone.is_empty() {
         return;
     }
     let _ = renderer.with_context(|gl| unsafe {
-        for (texture, _, _) in &gone {
-            gl.DeleteTextures(1, texture);
+        for own in &gone {
+            gl.DeleteTextures(1, &own.texture);
         }
     });
-    for (_, image, _) in gone {
-        destroy_image(renderer, image);
+    for own in gone {
+        destroy_image(renderer, own.image);
     }
 }
 

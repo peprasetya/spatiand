@@ -2002,12 +2002,21 @@ fn as_the_chat_keeps(messages: &mut Vec<Value>, at: usize, kept_user: Option<&Va
         *message = user.clone();
         changed += 1;
     }
-    for message in messages.iter_mut().skip(at) {
-        if message["role"] != "tool" {
-            continue;
+    // **By the call, failing closed**: a read's answer is the tool's message answering its call,
+    // by the call's id -- where more than one answers that id (a model that numbers its calls
+    // again each step), the one with the words it gave; where none has them (changed on the
+    // way), every answer to that id after the turn's message is taken for it. What was read
+    // never stays because its words were not found (until 2026-12-22 it did: found by its words).
+    let mut keep: Vec<Option<&str>> = vec![None; messages.len()];
+    for (id, given, kept) in &reads.answers {
+        let answering: Vec<usize> = (at..messages.len()).filter(|&i| messages[i]["role"] == "tool" && messages[i]["tool_call_id"] == id.as_str()).collect();
+        let worded: Vec<usize> = answering.iter().copied().filter(|&i| messages[i]["content"] == given.as_str()).collect();
+        for i in if worded.is_empty() { answering } else { worded } {
+            keep[i].get_or_insert(kept.as_str());
         }
-        // (By the id and the words given: a stand-in model numbers its calls again each step.)
-        if let Some((_, _, kept)) = reads.answers.iter().find(|(id, given, _)| message["tool_call_id"] == id.as_str() && message["content"] == given.as_str()) {
+    }
+    for (message, kept) in messages.iter_mut().zip(keep) {
+        if let Some(kept) = kept {
             message["content"] = json!(kept);
             changed += 1;
         }
@@ -3982,6 +3991,39 @@ mod tests {
         assert!(with_unseen(note(), &json!({"flat": false, "others": []}), true).contains("no window is in front of the buddy"));
     }
 
+    /// **A read's answer goes from the tape by its call, whatever its words** ([`as_the_chat_keeps`]):
+    /// found by the call's id and the words it gave, an answer whose words had changed on the way
+    /// stayed, read, before the next turn's model -- where nothing is guarded.
+    #[test]
+    fn what_a_call_read_leaves_the_tape_by_the_call_and_not_by_its_words() {
+        const KEPT: &str = "(What it answered was read then, and is not kept.)";
+        let tool = |id: &str, content: &str| json!({"role": "tool", "tool_call_id": id, "content": content});
+        let turn = |answers: Vec<Value>| {
+            let mut messages = vec![json!({"role": "user", "content": "Before."}), json!({"role": "user", "content": "Read it."})];
+            messages.extend(answers);
+            messages
+        };
+        let reads = Reads { answers: vec![("c0".into(), "SECRET as read".into(), KEPT.into())], pictures: Vec::new() };
+        // As given: kept as the chat keeps it -- and not an answer before the turn's message.
+        let mut messages = turn(vec![tool("c0", "SECRET as read")]);
+        messages.insert(0, tool("c0", "an earlier turn's"));
+        assert_eq!(as_the_chat_keeps(&mut messages, 2, None, &reads), 1);
+        assert_eq!((messages[0]["content"].as_str(), messages[3]["content"].as_str()), (Some("an earlier turn's"), Some(KEPT)));
+        // Its words changed on the way: still its call's answer, and gone all the same.
+        let mut messages = turn(vec![tool("c0", "SECRET as read, and more")]);
+        assert_eq!(as_the_chat_keeps(&mut messages, 1, None, &reads), 1);
+        assert!(!serde_json::to_string(&messages).unwrap().contains("SECRET"), "{messages:?}");
+        // A model that numbers its calls again each step: the answer with the words is the read's,
+        // and the next step's own c0 is left as it was...
+        let mut messages = turn(vec![tool("c0", "SECRET as read"), tool("c0", "Written: ~/notes.txt.")]);
+        assert_eq!(as_the_chat_keeps(&mut messages, 1, None, &reads), 1);
+        assert_eq!((messages[2]["content"].as_str(), messages[3]["content"].as_str()), (Some(KEPT), Some("Written: ~/notes.txt.")));
+        // ...unless none has its words: then every c0 is taken for it, the read's among them.
+        let mut messages = turn(vec![tool("c0", "Written: ~/notes.txt."), tool("c0", "SECRET, changed")]);
+        assert_eq!(as_the_chat_keeps(&mut messages, 1, None, &reads), 2);
+        assert!(!serde_json::to_string(&messages).unwrap().contains("SECRET"), "{messages:?}");
+    }
+
     #[test]
     fn the_everyday_chat_s_lately_starts_in_steps_and_keeps_the_last_exchange() {
         let at = |i: u64| Said { text: i.to_string(), at: 1000 + i * 60, ..Default::default() };
@@ -5556,9 +5598,11 @@ pub(crate) mod turns {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let server = format!("http://{}", listener.local_addr().unwrap());
         let (hung, hung_up) = channel();
+        // When the answer's head has gone out: the turn is wedged from then.
+        let (wedged, is_wedged) = channel();
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                let hung = hung.clone();
+                let (hung, wedged) = (hung.clone(), wedged.clone());
                 std::thread::spawn(move || {
                     let mut stream = stream;
                     let mut buffer = [0u8; 65536];
@@ -5570,6 +5614,7 @@ pub(crate) mod turns {
                     }
                     let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n");
                     let _ = stream.flush();
+                    let _ = wedged.send(());
                     // The rest of the request, if any, and then nothing until it goes.
                     loop {
                         match stream.read(&mut buffer) {
@@ -5584,7 +5629,11 @@ pub(crate) mod turns {
         let (tell, _told) = channel();
         let brain = Brain::start(no_room(), Voice::silent(), tell);
         brain.ask(turn("the wedged one", &server)).unwrap();
-        std::thread::sleep(Duration::from_millis(400));
+        // Stopped once its request is with the server, not after a guess at how long that takes:
+        // 400 ms were too few with the machine busy, the turn stopped before it asked anything,
+        // and no connection came to be hung up (seen once, 2026-12-22, under a load of 18).
+        is_wedged.recv_timeout(Duration::from_secs(10)).expect("the request reached the server");
+        std::thread::sleep(Duration::from_millis(100));
         let stopped = Instant::now();
         brain.stop();
         // Called off: its connection shut now, not when the server answers or ten minutes pass
@@ -5741,6 +5790,9 @@ pub(crate) mod turns {
     /// what the chat keeps of that turn -- and what it writes is not held for a yes.
     #[test]
     fn what_a_turn_read_is_not_on_the_tape_and_the_next_turn_is_not_guarded() {
+        // No service open meanwhile: the services are the process's, and `mcp`'s own test opens
+        // one named notes -- whose answer to the call below, now and then, was not "not on".
+        let _alone = crate::mcp::services_alone();
         let (server, noted) = taped(vec![
             ("Describe this and the rest of the page.", json!([["read_window", {}], ["page_console", {}], ["svc_notes_list_notes", {}]])),
             ("Write it down.", json!([["write_file", {"path": "notes.txt", "text": "a note"}]])),

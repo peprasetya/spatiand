@@ -4160,7 +4160,10 @@ pub fn run(
 
             // What the assistant asked to see of the view: this frame's left eye, as drawn.
             if !flip_waiting {
-                crate::assist::frame_drawn(&mut renderer, target_fbo, (0, 0, stereo.per_eye.0 as i32, stereo.per_eye.1 as i32));
+                // (Nothing it may not see in it, looked at again for this frame: `assist::view_allowed`.)
+                crate::assist::frame_drawn(&mut renderer, target_fbo, (0, 0, stereo.per_eye.0 as i32, stereo.per_eye.1 as i32), || {
+                    crate::assist::view_allowed(&runtime.state, Some(&shell), &windows, Some(&crate::assist::Sight { orientation, stereo }))
+                });
             }
 
             if let Some(take) = shot {

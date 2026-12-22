@@ -178,8 +178,30 @@ fn secret_by(app: &str, title: &str) -> bool {
     is(crate::audio::CHROMIUM_APP_ID) && (title.ends_with(" is locked") || title.starts_with("What opens "))
 }
 
+/// What it may not see ([`secret_by`]): the window, or a window shown inside one of its places
+/// (`crate::embed`) -- drawn in its picture and in the view as part of it, so that a SpatiMesh
+/// asking for a profile's PIN inside a viewer's window is as secret there as in a window of its
+/// own. Fails closed: a window in a place whose own window is not found is taken to be one.
 fn secret(state: &Spatiand, window: &smithay::desktop::Window) -> bool {
-    secret_by(&state.app_id_of(window).unwrap_or_default(), &state.title_of(window).unwrap_or_default())
+    use smithay::wayland::seat::WaylandFocus;
+    let named = |w: &smithay::desktop::Window| (state.app_id_of(w).unwrap_or_default(), state.title_of(w).unwrap_or_default());
+    let insides: Vec<Option<(String, String)>> = window
+        .wl_surface()
+        .map(|host| {
+            crate::embed::guests_of(state, &host)
+                .into_iter()
+                .map(|(_, guest)| state.space.elements().find(|w| w.wl_surface().is_some_and(|s| *s == guest)).map(named))
+                .collect()
+        })
+        .unwrap_or_default();
+    let (app, title) = named(window);
+    secret_among(&app, &title, &insides)
+}
+
+/// [`secret`] by names: a window's application and title, and those of the windows in its places
+/// (`None` for one not found).
+fn secret_among(app: &str, title: &str, insides: &[Option<(String, String)>]) -> bool {
+    secret_by(app, title) || insides.iter().any(|inside| inside.as_ref().is_none_or(|(app, title)| secret_by(app, title)))
 }
 
 /// What the assistant is told instead of what it may not see.
@@ -624,12 +646,7 @@ pub fn serve(
                     asked.refuse("your figure is not shown now");
                 }
             }
-            "seen" => {
-                // The room's own cards that carry a secret: SpatiKey's (the Touch ID card), and
-                // the hosts' page where a pairing code is typed.
-                let card = !crate::spatikey::notice().is_empty() || shell.is_some_and(|s| s.mode() == spatiand_shell::Mode::Hosts);
-                seen(state, windows, renderer, scene, sight, card, asked)
-            }
+            "seen" => seen(state, windows, renderer, scene, sight, shell, asked),
             "picture" => {
                 let Some(id) = window_of(state, &asked) else {
                     asked.refuse("no such window");
@@ -1293,7 +1310,8 @@ fn picture(
     largest: u32,
     part: [f32; 4],
 ) -> Result<(Vec<u8>, u32, u32), String> {
-    if quad.external && !scene.quads().draws_external() {
+    // A picture of it, or of a menu or subsurface over it, that this GL cannot draw as it is.
+    if (quad.external || quad.popups.iter().any(|p| p.external)) && !scene.quads().draws_external() {
         return Err(NOT_DRAWN.into());
     }
     // `SPATIAND_PICTURE_FAILS=<why>`: no window's own picture can be drawn, for a rig to see
@@ -1613,16 +1631,16 @@ fn looked_at(state: &Spatiand, windows: &[crate::scene::WindowQuad], shown: &[On
 /// it is given instead -- its part of the left eye's frame -- and said to be (`from_view`).
 ///
 /// What it may not see ([`secret_by`]) is neither looked at nor among the others; named, it is
-/// said to be private, with no picture and no title. While one is in view, or a card of the
-/// room's that carries a secret is up (`secret_card`), neither the view nor the surroundings are
-/// given.
+/// said to be private, with no picture and no title. While anything of the kind is shown in the
+/// view ([`secret_shown`]), neither the view, nor the surroundings, nor a window's part of the
+/// view is given -- looked at again for the frame they are read from ([`view_allowed`]).
 fn seen(
     state: &Spatiand,
     windows: &[crate::scene::WindowQuad],
     renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
     scene: &crate::scene::Scene,
     sight: Option<&Sight>,
-    secret_card: bool,
+    shell: Option<&spatiand_shell::Shell>,
     asked: Asked,
 ) {
     let largest = asked.number("largest").unwrap_or(1280.0).clamp(256.0, 2048.0) as u32;
@@ -1636,14 +1654,9 @@ fn seen(
     for s in shown.iter_mut() {
         s.quad = visible[s.quad];
     }
-    // Any window it may not see that is in view, by the same rays as the rest: then neither the
-    // view nor the surroundings are given.
-    let secret_in_view = secret_card
-        || sight.is_some_and(|sight| {
-            let private: Vec<usize> = (0..windows.len()).filter(|&k| !state.layout.is_hidden(&windows[k].window) && secret(state, &windows[k].window)).collect();
-            let quads: Vec<spatiand_render::Quad> = private.iter().map(|&k| quad_of_window(&windows[k])).collect();
-            !quads.is_empty() && !on_show(&quads, sight).is_empty()
-        });
+    // Anything it may not see shown in the view: then neither the view nor the surroundings
+    // are given, nor a window's part of the view.
+    let secret_in_view = secret_shown(state, shell, windows, sight);
     let named = asked.number("window").map(|n| n as usize);
     // The surroundings, named; or looked at, with no window of the buddy's in the middle of the
     // view -- only where there is a view to see them in.
@@ -1683,10 +1696,12 @@ fn seen(
     };
     let around_of = |id: usize| {
         let window = state.space.elements().find(|w| state.layout.id_of(w) == Some(id));
+        let private = window.is_some_and(|w| secret(state, w));
         json!({
             "window": id,
             "app": state.app_id_of_id(id).unwrap_or_default(),
-            "title": window.and_then(|w| state.title_of(w)).unwrap_or_default(),
+            "title": if private { String::new() } else { window.and_then(|w| state.title_of(w)).unwrap_or_default() },
+            "private": private,
             "surroundings": true,
             "in_view": sight.is_some(),
         })
@@ -1697,7 +1712,6 @@ fn seen(
     if on_surroundings {
         let id = around.expect("the surroundings are there");
         let mut about = around_of(id);
-        about["private"] = json!(false);
         about["own"] = json!(false);
         about["whole"] = json!(true);
         if pictures {
@@ -1807,6 +1821,120 @@ fn quad_of_window(window: &crate::scene::WindowQuad) -> spatiand_render::Quad {
     crate::scene::window_quad(&window.placement, window.pixels.0 as f64 / window.pixels.1.max(1) as f64)
 }
 
+/// **Whether anything it may not see is shown in the view now** -- the left eye's, which is what
+/// a picture of the view is: a card of the room's that carries a secret (SpatiKey's Touch ID
+/// card, the hosts' page where a pairing code is typed), surroundings that are such a window's
+/// own picture, or such a window by any part of it or of what is drawn with it, in front of
+/// others or behind them ([`shown_quad`], [`any_in_view`]). With no view (`sight`: a flat room)
+/// only the cards count.
+pub fn secret_shown(state: &Spatiand, shell: Option<&spatiand_shell::Shell>, windows: &[crate::scene::WindowQuad], sight: Option<&Sight>) -> bool {
+    if !crate::spatikey::notice().is_empty() || shell.is_some_and(|s| s.mode() == spatiand_shell::Mode::Hosts) {
+        return true;
+    }
+    let Some(sight) = sight else { return false };
+    // Surroundings are all round the buddy: in every view.
+    if state.space.elements().any(|w| !state.layout.is_hidden(w) && is_surroundings(w) && secret(state, w)) {
+        return true;
+    }
+    let private: Vec<spatiand_render::Quad> = windows.iter().filter(|q| !state.layout.is_hidden(&q.window) && secret(state, &q.window)).map(shown_quad).collect();
+    any_in_view(&private, sight)
+}
+
+/// A window as far as it is drawn: its quad, widened and heightened about its middle to hold all
+/// that is drawn with it -- menus, subsurfaces and the windows in its places, which may hang past
+/// its edges ([`reach`]).
+fn shown_quad(window: &crate::scene::WindowQuad) -> spatiand_render::Quad {
+    let mut quad = quad_of_window(window);
+    let (across, down) = reach(window.pixels, window.popups.iter().map(|p| (p.offset, p.pixels)));
+    quad.width *= across;
+    quad.height *= down;
+    quad
+}
+
+/// How many times its own width and height a window's drawing spans about its middle, with the
+/// parts drawn over it (`parts`: each one's top left and size, in the window's pixels from its top
+/// left): 1 for a window with nothing hanging past its edges.
+fn reach(pixels: (u32, u32), parts: impl Iterator<Item = ((i32, i32), (u32, u32))>) -> (f64, f64) {
+    let (w, h) = (pixels.0.max(1) as f64, pixels.1.max(1) as f64);
+    let (mut across, mut down) = (0.5f64, 0.5f64);
+    for ((x, y), (pw, ph)) in parts {
+        let (x0, x1) = (x as f64 / w, (x as f64 + pw as f64) / w);
+        let (y0, y1) = (y as f64 / h, (y as f64 + ph as f64) / h);
+        across = across.max(0.5 - x0).max(x1 - 0.5);
+        down = down.max(0.5 - y0).max(y1 - 0.5);
+    }
+    (2.0 * across, 2.0 * down)
+}
+
+/// **Whether any of `quads` is in the view at all**, by any part: a point of one inside the left
+/// eye's field (a grid of points on each, as [`on_show`] finds the part in view), or a ray of the
+/// view meeting one (a grid of rays across it, as `on_show` finds how much each fills). `on_show`
+/// counts a window only by both -- a small one between its rays, or a sliver between its points,
+/// is not one the buddy sees -- which is right for what is looked at, and wrong for what may not
+/// be: for that, either is enough.
+fn any_in_view(quads: &[spatiand_render::Quad], sight: &Sight) -> bool {
+    use glam::{DVec3, Vec4};
+    if quads.is_empty() {
+        return false;
+    }
+    let eye = spatiand_render::eye_for(spatiand_render::EyeSide::Left, sight.orientation, DVec3::ZERO, &sight.stereo);
+    let vp = eye.view_projection();
+    let inside = |p: DVec3| {
+        let clip = vp * Vec4::new(p.x as f32, p.y as f32, p.z as f32, 1.0);
+        clip.w > 0.0 && (clip.x / clip.w).abs() <= 1.0 && (clip.y / clip.w).abs() <= 1.0
+    };
+    let n = 48;
+    if quads.iter().any(|quad| (0..=n).any(|j| (0..=n).any(|i| inside(point_on(quad, i as f64 / n as f64, j as f64 / n as f64))))) {
+        return true;
+    }
+    let (tx, ty) = ((sight.stereo.h_fov_deg / 2.0).to_radians().tan(), (sight.stereo.v_fov_deg() / 2.0).to_radians().tan());
+    let (across, down) = (64usize, 36usize);
+    (0..=down).any(|j| {
+        (0..=across).any(|i| {
+            let (x, y) = (2.0 * i as f64 / across as f64 - 1.0, 1.0 - 2.0 * j as f64 / down as f64);
+            let direction = (sight.orientation * DVec3::new(1.0, -x * tx, y * ty)).normalize();
+            spatiand_render::pick(&spatiand_render::Ray { origin: eye.position, direction }, quads).is_some()
+        })
+    })
+}
+
+/// **The last word on a picture read back from the view** -- the view's, the surroundings', a
+/// window's part of it --, asked by the backend just before it reads back the frame it has drawn,
+/// and only while one waits ([`view_wanted`]). What was shown was looked at when it was asked
+/// (`seen`), but the frame read is drawn later: the next one drawn, from a head that has turned
+/// since, perhaps with a window opened or a card put up in between. So the frame being read is
+/// looked at again, with the windows, the head and the shell it was drawn with. With anything it
+/// may not see shown in it ([`secret_shown`]), what waits is answered without it, and why, and
+/// nothing is read (false).
+pub fn view_allowed(state: &Spatiand, shell: Option<&spatiand_shell::Shell>, windows: &[crate::scene::WindowQuad], sight: Option<&Sight>) -> bool {
+    if !secret_shown(state, shell, windows, sight) {
+        return true;
+    }
+    let owed: Vec<Owed> = std::mem::take(&mut *VIEW_OWED.lock().unwrap());
+    if !owed.is_empty() {
+        no_picture(None, VIEW_NOT_SEEN);
+    }
+    for Owed { asked, answer, view, look, .. } in owed {
+        asked.answer(without_the_view(answer, view, look.as_ref(), VIEW_NOT_SEEN));
+    }
+    false
+}
+
+/// An answer that waited for the view, given without it: why (`why`) where the view's picture
+/// would have been, and where the surroundings' -- and for a window whose own picture could not be
+/// drawn, that reason, as when nothing of the view could be given for it (`seen`).
+fn without_the_view(mut answer: Value, view: bool, look: Option<&FromView>, why: &str) -> Value {
+    if view {
+        answer["view_error"] = json!(why);
+    }
+    match look {
+        Some(FromView::Surroundings) => answer["looking_at"]["picture_error"] = json!(why),
+        Some(FromView::Window { why: own, .. }) => answer["looking_at"]["picture_error"] = json!(own),
+        None => {}
+    }
+    answer
+}
+
 /// Where the part `part` of a window (`quad`) is in the left eye's picture: `[x0, x1, y0, y1]`,
 /// fractions of the picture from its top left. None if it is not in front of the eye.
 fn rect_in_view(quad: &spatiand_render::Quad, part: [f32; 4], sight: &Sight) -> Option<[f32; 4]> {
@@ -1863,9 +1991,10 @@ pub fn view_wanted() -> bool {
 /// The frame has been drawn into `fbo`, the left eye in `eye` (`x, y, width, height`): what
 /// asked for the view is answered with it, read back as the screenshot is -- exactly what was on
 /// the glass. Called by the backend after it draws; what waits more than half a second (no frame
-/// drawn: the glasses off) is answered without it.
-pub fn frame_drawn(renderer: &mut smithay::backend::renderer::gles::GlesRenderer, fbo: u32, eye: (i32, i32, i32, i32)) {
-    if !view_wanted() {
+/// drawn: the glasses off) is answered without it. `allowed` is [`view_allowed`] of the frame
+/// drawn, asked only while something waits.
+pub fn frame_drawn(renderer: &mut smithay::backend::renderer::gles::GlesRenderer, fbo: u32, eye: (i32, i32, i32, i32), allowed: impl FnOnce() -> bool) {
+    if !view_wanted() || !allowed() {
         return;
     }
     use smithay::backend::renderer::gles::ffi;
@@ -2193,6 +2322,72 @@ mod tests {
         // Behind the head: nowhere.
         let behind = Sight { orientation: DQuat::from_axis_angle(DVec3::Z, std::f64::consts::PI), ..ahead() };
         assert!(super::rect_in_view(&ahead_window, [0.0, 1.0, 0.0, 1.0], &behind).is_none());
+    }
+
+    #[test]
+    fn what_may_not_be_seen_counts_as_in_view_by_any_part_of_it() {
+        // A small window in the view, between the rays across it: no part of the view is said
+        // to be it, so it is not what the buddy looks at -- and it is in the view, so a secret
+        // one keeps the view's picture from being taken.
+        let sight = ahead();
+        let eye = spatiand_render::eye_for(spatiand_render::EyeSide::Left, sight.orientation, DVec3::ZERO, &sight.stereo);
+        let (tx, ty) = ((sight.stereo.h_fov_deg / 2.0).to_radians().tan(), (sight.stereo.v_fov_deg() / 2.0).to_radians().tan());
+        // Half a ray's step right of the middle and half a row's down, 10 m out.
+        let between = (sight.orientation * DVec3::new(1.0, -0.5 / 32.0 * tx, -0.5 / 18.0 * ty)).normalize();
+        let step = 10.0 * tx / 32.0;
+        let small = spatiand_render::Quad { centre: eye.position + between * 10.0, orientation: DQuat::IDENTITY, width: step / 4.0, height: step / 4.0, bend: None };
+        assert!(on_show(&[small], &sight).is_empty());
+        assert!(super::any_in_view(&[small], &sight));
+        // One so large and near that it fills the view with none of its points in it -- they are
+        // 4 m apart, half a step off the middle: the rays meet it.
+        let huge = spatiand_render::Quad { centre: DVec3::new(2.0, 200.0 / 96.0, 200.0 / 96.0), orientation: DQuat::IDENTITY, width: 200.0, height: 200.0, bend: None };
+        assert!(on_show(&[huge], &sight).is_empty());
+        assert!(super::any_in_view(&[huge], &sight));
+        // Behind the head, or with nothing to see: not in view.
+        let behind = Sight { orientation: DQuat::from_axis_angle(DVec3::Z, std::f64::consts::PI), ..ahead() };
+        assert!(!super::any_in_view(&[window(0.0, 0.0, 2.2, 1.1, 1.6)], &behind));
+        assert!(!super::any_in_view(&[], &sight));
+    }
+
+    #[test]
+    fn a_window_reaches_as_far_as_what_hangs_off_it() {
+        // Nothing over it, or a menu inside it: its own size.
+        assert_eq!(super::reach((800, 600), std::iter::empty()), (1.0, 1.0));
+        assert_eq!(super::reach((800, 600), [((100, 100), (200, 300))].into_iter()), (1.0, 1.0));
+        // A menu hanging 100 px past its right edge and 60 past its bottom, and one 200 px off its
+        // left: about its middle, as far as the furthest.
+        let (across, down) = super::reach((800, 600), [((700, 500), (200, 160)), ((-200, 0), (100, 100))].into_iter());
+        assert!((across - 1.5).abs() < 1e-9 && (down - 1.2).abs() < 1e-9, "{across} {down}");
+    }
+
+    #[test]
+    fn a_window_with_a_secret_one_inside_it_is_secret_itself() {
+        let mesh = crate::audio::CHROMIUM_APP_ID;
+        let inside = |title: &str| Some((mesh.to_string(), title.to_string()));
+        let viewer = "id.prasetya.spatiand.spatiloupe";
+        assert!(!super::secret_among(viewer, "a.pdf", &[]));
+        assert!(!super::secret_among(viewer, "a.pdf", &[inside("a.pdf")]));
+        assert!(super::secret_among(viewer, "a.pdf", &[inside("a.pdf"), inside("Work is locked")]));
+        assert!(super::secret_among(viewer, "a.pdf", &[inside("What opens Work")]));
+        // One whose window is not found: taken to be.
+        assert!(super::secret_among(viewer, "a.pdf", &[None]));
+        assert!(super::secret_among("id.prasetya.spatiand.spatikey", "SpatiKey", &[]));
+    }
+
+    #[test]
+    fn what_waited_for_the_view_is_answered_without_it_and_why() {
+        use super::{without_the_view, FromView};
+        use serde_json::json;
+        let answer = || json!({"flat": false, "looking_at": {"window": 3}});
+        // The view, and the surroundings looked at: why, in both places.
+        let both = without_the_view(answer(), true, Some(&FromView::Surroundings), "secret");
+        assert_eq!((both["view_error"].as_str(), both["looking_at"]["picture_error"].as_str()), (Some("secret"), Some("secret")));
+        assert!(both.pointer("/looking_at/png").is_none() && both.get("view_png").is_none());
+        // A window whose own picture could not be drawn: that reason, as when no part of the view
+        // could be given for it.
+        let window = without_the_view(answer(), false, Some(&FromView::Window { rect: [0.0, 1.0, 0.0, 1.0], why: "its own".into() }), "secret");
+        assert_eq!((window.get("view_error"), window["looking_at"]["picture_error"].as_str()), (None, Some("its own")));
+        assert_eq!(without_the_view(answer(), false, None, "secret"), answer());
     }
 
     #[test]
