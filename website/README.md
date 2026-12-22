@@ -53,7 +53,9 @@ and written small for the page by `tools/figure.py`, lit as the room lights it.
 
 Apache on silentelephant serves `/var/www/virtual/spatiand.com/` as it is, behind Cloudflare, which
 does the HTTPS and the compression. `three.module.min.js` (MIT) and Space Grotesk (OFL) are served
-from the site itself; nothing is loaded from anywhere else.
+from the site itself, and nothing of ours is loaded from anywhere else. Cloudflare puts one script of
+its own into the pages on their way out, its count of visits (Web Analytics, `beacon.min.js`): that is
+a setting of the owner's account there, and in none of these files.
 
 Cloudflare keeps a picture for four hours by its address, so `build.py` puts a number made from the
 picture's own bytes behind every one (`spati.json?v=...`): a changed picture has a new address and is
