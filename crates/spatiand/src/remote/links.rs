@@ -61,8 +61,14 @@ impl Listening {
     /// the host's over `connection`. Nothing is listened at if any port cannot be.
     pub async fn listen(&mut self, id: u32, ports: &[u16], connection: &quinn::Connection) -> Result<(), Refused> {
         self.links.retain(|_, (_, tasks)| tasks.iter().any(|t| !t.is_finished()));
+        let (ours, others): (Vec<u16>, Vec<u16>) = ports.iter().partition(|port| self.links.values().any(|(had, _)| had.contains(port)));
+        let mut listeners = Vec::new();
+        for port in others {
+            both(port, &mut listeners).await?;
+        }
         // **A sign-in begun again** comes back to the same port as the one before it, still
-        // listened for: that one is let go of first -- both were carried to the same port there.
+        // listened for: that one is let go of first -- both were carried to the same port there --
+        // now that no other port of the newer one's is in use here, which would keep it on the host.
         let older: Vec<u32> = self.links.iter().filter(|(_, (had, _))| had.iter().any(|p| ports.contains(p))).map(|(id, _)| *id).collect();
         for old in older {
             if let Some((_, tasks)) = self.links.remove(&old) {
@@ -75,17 +81,8 @@ impl Listening {
         if self.links.len() >= LINKS_AT_ONCE {
             return Err(Refused::Busy);
         }
-        let mut listeners = Vec::new();
-        for &port in ports {
-            let v4 = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await.map_err(|_| Refused::InUse(port))?;
-            listeners.push((v4, port));
-            match tokio::net::TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, port)).await {
-                Ok(v6) => listeners.push((v6, port)),
-                // No IPv6 loopback on this device: what a browser here asks for, it asks of 127.0.0.1.
-                Err(e) if matches!(e.kind(), std::io::ErrorKind::AddrNotAvailable | std::io::ErrorKind::Unsupported) => {}
-                Err(e) if e.raw_os_error() == Some(libc::EAFNOSUPPORT) => {}
-                Err(_) => return Err(Refused::InUse(port)),
-            }
+        for port in ours {
+            both(port, &mut listeners).await?;
         }
         let until = tokio::time::Instant::now() + OPEN_FOR;
         let open = Arc::new(AtomicUsize::new(0));
@@ -105,6 +102,20 @@ impl Listening {
             }
         }
     }
+}
+
+/// Listen at `port` of both this device's loopbacks.
+async fn both(port: u16, listeners: &mut Vec<(tokio::net::TcpListener, u16)>) -> Result<(), Refused> {
+    let v4 = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await.map_err(|_| Refused::InUse(port))?;
+    listeners.push((v4, port));
+    match tokio::net::TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, port)).await {
+        Ok(v6) => listeners.push((v6, port)),
+        // No IPv6 loopback on this device: what a browser here asks for, it asks of 127.0.0.1.
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::AddrNotAvailable | std::io::ErrorKind::Unsupported) => {}
+        Err(e) if e.raw_os_error() == Some(libc::EAFNOSUPPORT) => {}
+        Err(_) => return Err(Refused::InUse(port)),
+    }
+    Ok(())
 }
 
 /// Take connections at one port until `until`, and carry each to the host: a stream of its own,
@@ -266,6 +277,25 @@ mod tests {
             for free in ports {
                 assert!(tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, free)).await.is_ok(), "gone with the connection");
             }
+        });
+    }
+
+    #[test]
+    fn an_older_sign_ins_way_back_stays_where_the_newer_ones_cannot_be_had() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let port = || async { tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap() };
+            let shared = port().await.local_addr().unwrap().port();
+            let held = port().await;
+            let in_use = held.local_addr().unwrap().port();
+            let (connection, _endpoints) = loopback_connection().await;
+            let mut listening = Listening::default();
+            assert_eq!(listening.listen(1, &[shared], &connection).await, Ok(()));
+            // One that comes back to the same port and to one in use here is opened on the host: the
+            // first is still open on the device, and still comes back.
+            assert_eq!(listening.listen(2, &[shared, in_use], &connection).await, Err(Refused::InUse(in_use)));
+            assert!(tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, shared)).await.is_ok(), "the older one's way back");
+            assert_eq!(listening.links.keys().copied().collect::<Vec<_>>(), [1]);
         });
     }
 
