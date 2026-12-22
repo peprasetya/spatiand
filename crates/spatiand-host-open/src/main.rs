@@ -23,11 +23,12 @@ fn main() {
         eprintln!("spatiand-host-open: what was handed to this computer's own opener came back here {turns} times; not opened");
         std::process::exit(4);
     }
+    let mut browser = None;
     match stand_in(&args) {
         // Handed on before, and back by the entry: this computer's opener was still given the host's
         // folder, as nothing said to `restore` which it is. The browser itself, or it goes round.
         Some(StandIn::Link(_)) if turns > 0 => start(&args[1..], &mut env, &me),
-        Some(StandIn::Link(link)) => args = vec![link],
+        Some(StandIn::Link(link)) => browser = Some(std::mem::replace(&mut args, vec![link]).split_off(1)),
         Some(StandIn::Browser(command)) => start(&command, &mut env, &me),
         None => {}
     }
@@ -43,6 +44,11 @@ fn main() {
                 Err(e) => eprintln!("spatiand-host-open: no host answered ({e}); opened on this computer"),
             }
         }
+    }
+    // By the entry, on a computer with no xdg-open, which GIO never needed: the browser itself.
+    let path = env.get(&OsString::from("PATH")).cloned().unwrap_or_default();
+    if let Some(command) = browser.filter(|_| real_opener(&path, &me).is_none()) {
+        start(&command, &mut env, &me);
     }
     hand_on(&args, &mut env, &me);
 }

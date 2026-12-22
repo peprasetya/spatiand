@@ -700,6 +700,15 @@ def inside(work, folder, run, only):
             stays("a link to this computer (http://localhost:8123/...) -> the host", "http://localhost:8123/cb?code=" + SECRET)
             stays("a link to this computer through gio -> the host, in the made-up browser", "http://127.0.0.1:8124/cb?code=" + SECRET,
                   ["gio", "open", "http://127.0.0.1:8124/cb?code=" + SECRET], env={"PATH": no_links_bin, "BROWSER": None})
+            # GIO never needed an xdg-open: a computer may have none.
+            without = os.path.join(work, "no-opener")
+            os.makedirs(without)
+            os.symlink(sys.executable, os.path.join(without, "python3"))
+            link = "http://127.0.0.1:8125/cb?code=" + SECRET
+            done_ = rig.run("linker", "gio-alone", [shutil.which("gio"), "open", link], env={"PATH": without, "BROWSER": None, "SPATIAND_LINKS_BROWSER_WAS": None})
+            settle()
+            check("... and so where this computer has no xdg-open", len(rig.with_url("browser", link)) == 1 and not rig.with_url("device", link),
+                  {"done": done_, "browser": rig.with_url("browser", link)})
         if wanted("way back"):
             # The application listens on the host's loopback for its sign-in's return; the sign-in
             # crosses with it, and what the device's browser loads at localhost reaches it.

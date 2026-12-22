@@ -1278,8 +1278,9 @@ which site -- its tab may be in a window out of view. The same shared code on th
 and the Mac (`remote::open_links`, one line in each backend's loop). Anything else -- the host keeps
 it, no host answers in a second and a half, what was asked is not one address of the web (a file,
 `mailto:`) -- the opener hands to the machine's own opener exactly as it was asked: the next
-`xdg-open` on `PATH` that is not itself, with `PATH`, `BROWSER` and `XDG_DATA_DIRS` put back as they
-were and `SPATIAND_LINKS_TURN` set. That putting back is what keeps it from going round: a real
+`xdg-open` on `PATH` that is not itself (where there is none and the stand-in's entry asked, the
+browser's own command, as GIO never needed an `xdg-open`), with `PATH`, `BROWSER` and
+`XDG_DATA_DIRS` put back as they were and `SPATIAND_LINKS_TURN` set. That putting back is what keeps it from going round: a real
 `xdg-open` reads `$BROWSER`, and in a GNOME session asks GIO, which would find the stand-in again;
 reached once more with the turn set the opener does not ask the host, runs the browser's own command
 where the stand-in's entry is what brought it back (a program that passed on `PATH` and
