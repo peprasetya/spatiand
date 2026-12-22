@@ -51,6 +51,9 @@ async fn main() {
     };
     let seconds: u64 = value("--seconds").and_then(|v| v.parse().ok()).unwrap_or(20);
     let out = value("--out");
+    // When each frame came, a line each, in nanoseconds of the clock every program shares: for the
+    // time from something done to the frame that shows it.
+    let mut stamps = value("--stamps").map(|p| std::fs::File::create(p).expect("a file for the stamps"));
 
     // Kept between runs, in the same place a session would keep it, so a host only has to pair
     // with this probe once.
@@ -204,6 +207,10 @@ async fn main() {
                     Arrival::Frame(frame) => {
                         frames += 1;
                         bytes += frame.bytes.len() as u64;
+                        if let Some(stamps) = stamps.as_mut() {
+                            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("after 1970");
+                            writeln!(stamps, "{}", now.as_nanos()).expect("writes");
+                        }
                         if let Some(file) = file.as_mut() {
                             file.write_all(&frame.bytes).expect("writes");
                         }

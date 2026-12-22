@@ -229,7 +229,8 @@ fn accept(listener: UnixListener, tx: Sender<Asked>, clients: Arc<Mutex<HashMap<
     }
 }
 
-/// `3 move 640 400`, `3 button 272 1`, `3 keycode 56 0`.
+/// `3 move 640 400`, `3 button 272 1`, `3 keycode 56 0`, `3 text ü` (one character without a key, as
+/// the session's keyboard and dictation send it).
 fn parse_input(rest: &str) -> Result<(u32, spatiand_stream::Input), String> {
     let words: Vec<&str> = rest.split_whitespace().collect();
     let number = |i: usize| -> Result<f64, String> {
@@ -254,6 +255,13 @@ fn parse_input(rest: &str) -> Result<(u32, spatiand_stream::Input), String> {
             code: number(2)? as u32,
             pressed: number(3)? != 0.0,
         },
+        Some("text") => {
+            let mut said = words.get(2).ok_or("missing argument 2")?.chars();
+            match (said.next(), said.next()) {
+                (Some(character), None) => spatiand_stream::Input::Text { character },
+                _ => return Err("text takes one character".into()),
+            }
+        }
         other => return Err(format!("unknown input {other:?}")),
     };
     Ok((window, input))
