@@ -1395,7 +1395,25 @@ pub enum About {
 /// that my sister...") no longer do.
 pub fn about_the_view(text: &str) -> About {
     let lower = text.to_lowercase().replace('\u{2019}', "'");
-    let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric() && c != '\'').map(|w| w.trim_matches('\'')).filter(|w| !w.is_empty()).collect();
+    let all: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric() && c != '\'').map(|w| w.trim_matches('\'')).filter(|w| !w.is_empty()).collect();
+    // A word that points at a time, not at what is seen: "hari ini" is today, "this morning" a
+    // morning, "akhir-akhir ini" lately. "Halo, apa kabar hari ini?" came with the view's picture
+    // (the real-model conversation of 2026-12-22): thirteen seconds for a greeting, and the
+    // request after it differed from it, with the picture taken off again.
+    const TIMES_ID: &[&str] = &[
+        "hari", "malam", "pagi", "siang", "sore", "petang", "minggu", "pekan", "bulan", "tahun", "saat", "kali", "sekarang", "belakangan", "sementara", "selama", "waktu", "senin",
+        "selasa", "rabu", "kamis", "jumat", "sabtu",
+    ];
+    const TIMES_EN: &[&str] = &[
+        "morning", "afternoon", "evening", "night", "day", "week", "weekend", "month", "year", "time", "moment", "days", "weeks", "months", "years", "monday", "tuesday", "wednesday",
+        "thursday", "friday", "saturday", "sunday",
+    ];
+    let of_a_time = |i: usize| match all[i] {
+        "ini" | "itu" => i > 0 && (TIMES_ID.contains(&all[i - 1]) || (i > 1 && all[i - 1] == all[i - 2] && ["akhir", "baru"].contains(&all[i - 1]))),
+        "this" | "these" | "that" | "those" => all.get(i + 1).is_some_and(|next| TIMES_EN.contains(next)),
+        _ => false,
+    };
+    let words: Vec<&str> = (0..all.len()).filter(|&i| !of_a_time(i)).map(|i| all[i]).collect();
     let has = |list: &[&str]| words.iter().any(|w| list.contains(w));
     let phrase = |list: &[&str]| list.iter().any(|p| lower.contains(p));
     // What is pointed at: what they see.
@@ -3862,6 +3880,21 @@ mod tests {
         }
         for said in ["what time is it?", "remind me at eight to call mum", "buka browser", "how are you", "berapa derajat di Jakarta besok?"] {
             assert_eq!(about_the_view(said), About::Nothing, "{said:?}");
+        }
+        // A time pointed at is not what is seen; what is seen today still is.
+        for said in [
+            "Halo Mira, apa kabar hari ini?",
+            "how are you this morning?",
+            "akhir-akhir ini kamu sibuk apa?",
+            "what shall we do this weekend",
+            "kamu ingat waktu itu?",
+            "buatkan gambar kucing malam ini",
+            "saat ini jam berapa?",
+        ] {
+            assert_eq!(about_the_view(said), About::Nothing, "{said:?}");
+        }
+        for said in ["apa ini hari ini?", "what's this, this morning?", "yang baru ini apa?", "lihat ini malam ini", "bagian akhir ini maksudnya apa?"] {
+            assert_eq!(about_the_view(said), About::Window, "{said:?}");
         }
         // A picture named is not the one seen, nor a picture to make, nor its own photos
         // (the review of 2026-12-22); pointed at, it is.
