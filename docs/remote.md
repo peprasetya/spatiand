@@ -1281,8 +1281,9 @@ it, no host answers in a second and a half, what was asked is not one address of
 `xdg-open` on `PATH` that is not itself, with `PATH`, `BROWSER` and `XDG_DATA_DIRS` put back as they
 were and `SPATIAND_LINKS_TURN` set. That putting back is what keeps it from going round: a real
 `xdg-open` reads `$BROWSER`, and in a GNOME session asks GIO, which would find the stand-in again;
-reached once more with the turn set the opener does not ask the host, and after three turns it
-gives up with an error. A host that took longer than the opener's patience to answer does not send
+reached once more with the turn set the opener does not ask the host, runs the browser's own command
+where the stand-in's entry is what brought it back (a program that passed on `PATH` and
+`XDG_DATA_DIRS` but not the host's variables), and after three turns gives up with an error. A host that took longer than the opener's patience to answer does not send
 the link afterwards: the opener has already opened it here.
 
 **Which links stay on the host, and why.** A link goes to the device only if all of these hold:

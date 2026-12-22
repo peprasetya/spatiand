@@ -759,6 +759,10 @@ def inside(work, folder, run, only):
             settle(1)
             check("come back three times -> given up, exit 4, nothing opened anywhere",
                   done_["rc"] == 4 and not rig.with_url("host", url("turned-out")) and not rig.with_url("device", url("turned-out")), done_)
+            # A program that passes on only the names it knows: PATH and XDG_DATA_DIRS begin with the
+            # host's folders, and nothing says so.
+            stays("the host's variables gone from the environment, its folders not -> the host's own opener, once, and its browser", url("cleaned"),
+                  env=dict.fromkeys(["BROWSER"] + ["SPATIAND_LINKS_" + name for name in ("SOCKET", "APP", "BIN", "SHARE", "BROWSER_WAS", "DATA_DIRS_WAS")]))
         if wanted("twenty"):
             time.sleep(11)  # what went before is out of the count
             links = [url("burst-%02d" % n) for n in range(20)]

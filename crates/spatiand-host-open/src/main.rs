@@ -24,6 +24,9 @@ fn main() {
         std::process::exit(4);
     }
     match stand_in(&args) {
+        // Handed on before, and back by the entry: this computer's opener was still given the host's
+        // folder, as nothing said to `restore` which it is. The browser itself, or it goes round.
+        Some(StandIn::Link(_)) if turns > 0 => start(&args[1..], &mut env, &me),
         Some(StandIn::Link(link)) => args = vec![link],
         Some(StandIn::Browser(command)) => start(&command, &mut env, &me),
         None => {}
