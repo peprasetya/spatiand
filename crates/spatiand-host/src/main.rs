@@ -2090,7 +2090,7 @@ fn report(
     over: Duration,
 ) {
     if host.windows.is_empty() {
-        log::info!("no windows yet");
+        log::debug!("loop alive, no windows");
         return;
     }
     log::debug!("loop alive, {} window(s)", host.windows.len());
