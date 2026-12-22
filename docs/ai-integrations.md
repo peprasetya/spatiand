@@ -1102,7 +1102,10 @@ window. Now (`assist::Shown`):
   turn's input.
 - **With a menu of the room's open that does not ask for text**, which has the pointer and the
   keys, the assistant is answered too: what it reads and looks at as ever, and a click, a drag, a
-  scroll, typing and keys refused at once, and why. A menu that asks for text is served as it
+  scroll, typing and keys refused at once, and why -- and so is whatever would change the room
+  under the menu: a window brought forward, opened, closed, hidden, shown or pinned, a recentre,
+  the room's controls (a screenshot puts the menu itself away). Its figure, its card, a place
+  pointed out and a page's own way are done as ever. A menu that asks for text is served as it
   always was.
 - **With no glasses**, the phone's and the Mac's loop answers on the pass it makes anyway (every
   4 ms in 2D mode, 50 otherwise), only while something of the assistant's waits
@@ -1110,11 +1113,15 @@ window. Now (`assist::Shown`):
   pressed, closed and opened; what only the room does -- a window brought forward, hidden or
   pinned, a recentre, its controls, a place pointed out, a look at the figure -- refused, and why.
   A switched-on assistant is started there on that state's events -- come to, its setting changed
-  (watched: inotify on the phone, FSEvents on the Mac), the assistant gone --, never on a timer.
+  (watched: inotify on the phone, FSEvents on the Mac), the assistant gone, and once more as a
+  start's 20 seconds end, for one that did not come or went in them --, never on a timer.
   On the Mac's desktop the session's pointer and keyboard are given back to the window the Mac's
   own are in before its next press, scroll or key (`mac::desk`).
+- **While a press is held down** -- the Mac's mouse button, a trigger --, in every loop, a click,
+  a move, a scroll or a drag of the assistant's is refused at once, and why: until it is let go,
+  the seat gives all of it to the window the press began in, where it landed.
 
-Rig cases `menuopen`, `menutext` and `noroom` (`SPATIAND_SNAPSHOT_NO_ROOM`).
+Rig cases `menuopen`, `menutext`, `pressheld` and `noroom` (`SPATIAND_SNAPSHOT_NO_ROOM`).
 
 Checked, 2026-11-15:
 

@@ -212,6 +212,10 @@ const NOT_SEEN: &str = "that window is SpatiKey's or asks for a profile's PIN or
 /// it. Not seen, it was still worked: clicked blind, or typed into by a model a page's words had
 /// steered (a security review, 2026-12-04). The buddy works it themselves.
 const NOT_WORKED: &str = "that window is SpatiKey's or asks for a profile's PIN or password: the assistant does not type, press keys or click in it";
+
+/// What it is told when it would point, click, scroll or drag while the buddy holds a press down:
+/// until it is let go, all of it goes to the window the press began in (`serve`).
+const PRESS_HELD: &str = "the buddy is holding a press down: nothing is pointed at, pressed or scrolled in a window until it is let go";
 const VIEW_NOT_SEEN: &str = "a password, a PIN or a code is on show in the view (SpatiKey, a locked profile, the Touch ID card or a pairing code): no picture of the view is taken while it is";
 
 /// What one message to the assistant holds of text (a Wayland message is 4096 bytes).
@@ -525,8 +529,9 @@ pub struct Shown {
     /// is seen, every window is seen whole, and its own picture is still drawn for the assistant.
     pub sight: Option<Sight>,
     /// A menu of the room's own is open, and has the pointer and the keys: no window hears either
-    /// until it closes (`PointerState::menu`, `input_map::MenuKeys`). Not one that asks for text,
-    /// whose state was always served as the room with no menu is, and still is.
+    /// until it closes (`PointerState::menu`, `input_map::MenuKeys`), and nothing of the room is
+    /// moved under it ([`MENU_HOLDS`]). Not one that asks for text, whose state was always served
+    /// as the room with no menu is, and still is.
     pub menu: bool,
 }
 
@@ -542,6 +547,15 @@ impl Shown {
 /// nothing of it. Said at once; reading and pictures are answered as ever.
 const MENU_OPEN: &str = "a menu of the room's is open, and has the pointer and the keys: nothing is pointed at, pressed or typed in a window until the buddy closes it";
 
+/// What it is told when it would change the room under such a menu: a window brought forward,
+/// opened, closed, hidden, shown or pinned, the view recentred, the room's own controls. None of
+/// it needs the pointer or the keys, but each moves what the menu is over or what it lists --
+/// the keyboard given to another window, the window list's rows moved under the buddy's thumb, a
+/// recentre turning the room the menu was opened in, a screenshot putting the menu itself away
+/// (`Shots::ask`). Said at once, as for a click; reading, pictures, the figure, a card, a place
+/// pointed out and a page's own way (`crate::page`) are answered as ever.
+const MENU_HOLDS: &str = "a menu of the room's is open: no window is opened, closed, brought forward, hidden, shown or pinned, nor is the room recentred or one of its controls used, until the buddy closes it";
+
 /// What it is told when it asks for what only the room does -- a window brought forward, hidden,
 /// shown or pinned, the view recentred, the room's own controls, a place on a window pointed out
 /// -- where no room is drawn: none of it would be seen until glasses show the room again, and on
@@ -556,9 +570,15 @@ const NO_SURROUNDINGS: &str = "the room is not on show now (no glasses are showi
 /// done for it -- or none, for one answered there as anywhere. Either way it is answered at once.
 fn refused(asked: &Value, shown: &Shown) -> Option<&'static str> {
     let what = asked.get("do").and_then(Value::as_str).unwrap_or_default();
-    // A window worked as the buddy works one, by the pointer or the keys: the menu has both.
-    if shown.menu && matches!(what, "click" | "move" | "scroll" | "drag" | "type" | "key") {
-        return Some(MENU_OPEN);
+    if shown.menu {
+        // A window worked as the buddy works one, by the pointer or the keys: the menu has both.
+        if matches!(what, "click" | "move" | "scroll" | "drag" | "type" | "key") {
+            return Some(MENU_OPEN);
+        }
+        // And nothing of the room moved under the menu: what it is over, or what it lists.
+        if matches!(what, "focus" | "open_app" | "open_link" | "close" | "hide" | "show" | "pin" | "unpin" | "recentre" | "control") {
+            return Some(MENU_HOLDS);
+        }
     }
     if shown.sight.is_none() {
         // (A mark taken down is none shown.)
@@ -581,7 +601,7 @@ fn refused(asked: &Value, shown: &Shown) -> Option<&'static str> {
 /// it: no window collected, nothing drawn or read.
 #[cfg_attr(not(any(target_os = "android", target_os = "macos")), allow(dead_code))] // the Mac's and the Beam Pro's loop
 pub fn waiting() -> bool {
-    questions()
+    !ASKED.lock().unwrap().is_empty()
         || !CLOSING.lock().unwrap().is_empty()
         || !OPENING.lock().unwrap().is_empty()
         || !VIEW_OWED.lock().unwrap().is_empty()
@@ -594,10 +614,14 @@ pub fn waiting() -> bool {
         || crate::page::waiting()
 }
 
-/// Whether questions wait to be answered: what the windows as drawn are wanted for.
+/// Whether questions wait to be answered, or one is still being read (a long one, on a thread of
+/// its own: [`asked_long`]): what the windows as drawn are wanted for. The one being read may be
+/// whole, and taken, by the time [`serve`] looks -- with no windows collected for it, it was
+/// answered with none ("not on show"). None comes any other way between this and `serve`: the
+/// short ones arrive with the dispatch, on the loop's own thread.
 #[cfg_attr(not(any(target_os = "android", target_os = "macos")), allow(dead_code))] // the Mac's and the Beam Pro's loop
 pub fn questions() -> bool {
-    !ASKED.lock().unwrap().is_empty()
+    !ASKED.lock().unwrap().is_empty() || !IN_LINE.lock().unwrap().is_empty()
 }
 
 /// Answer what the assistant asked since the last frame. What needs the shell comes back as its
@@ -782,6 +806,14 @@ pub fn serve(
                 }
                 if secret(state, &quad.window) {
                     asked.refuse(NOT_WORKED);
+                    continue;
+                }
+                // Not while the buddy holds a press: until it is let go, the seat gives every move,
+                // press and scroll to the window it began in (smithay's `ClickGrab`), and the
+                // assistant's landed there, where it was not asked -- on the Mac's desktop, the
+                // window under the Mac's own mouse button.
+                if state.seat.get_pointer().is_some_and(|p| p.is_grabbed()) {
+                    asked.refuse(PRESS_HELD);
                     continue;
                 }
                 let at = (asked.number("x").unwrap_or(0.5), asked.number("y").unwrap_or(0.5));
@@ -1028,29 +1060,47 @@ fn keep_running(_state: &Spatiand, shell: &spatiand_shell::Shell) -> Option<Shel
 }
 
 /// When the assistant was last started for being switched on: it is given time to start and say
-/// its key before it is started again.
+/// its key before it is started again ([`START_GIVEN`]).
 static STARTED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+const START_GIVEN: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// A start made, or held back for [`START_GIVEN`], since a loop with no frame last looked again
+/// ([`look_again`]).
+static LOOK_AGAIN: AtomicBool = AtomicBool::new(false);
 
 /// **The assistant to start, in the background, if it is switched on and not in the room**: its
 /// entry, as the shell has it, with `--background`. What [`keep_running`] looks at every few
 /// seconds from the frame, and what a loop with no frame to look from -- the phone's and the
 /// Mac's with no glasses, the Mac's desktop in 2D mode -- asks on its events instead: that state
-/// come to, the setting changed ([`SETTING`]), the assistant gone ([`left`]). Never more than once
-/// in 20 seconds.
+/// come to, the setting changed ([`SETTING`]), the assistant gone ([`left`]), a start's time over
+/// ([`look_again`]). Never more than once in 20 seconds.
 pub fn start_if_switched_on(shell: &spatiand_shell::Shell) -> Option<spatiand_shell::AppEntry> {
     if present() || !switched_on() {
         return None;
     }
     let mut started = STARTED.lock().unwrap();
-    if started.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(20)) {
+    if started.is_some_and(|at| at.elapsed() < START_GIVEN) {
+        LOOK_AGAIN.store(true, Ordering::Relaxed);
         return None;
     }
     let app = shell.own_apps().iter().find(|a| crate::own::is_assistant(a))?;
     log::info!("assist: starting the assistant, which is switched on");
     *started = Some(std::time::Instant::now());
+    LOOK_AGAIN.store(true, Ordering::Relaxed);
     let mut background = app.clone();
     background.exec = format!("{} --background", app.exec);
     Some(background)
+}
+
+/// **Whether a loop with no frame is to look again** ([`start_if_switched_on`]), once, now that
+/// the last start has had its 20 seconds: the assistant may not have come, may have gone in them
+/// (its leaving then held back), or the setting may have changed in them. The frame's look every
+/// few seconds finds each of these (`keep_running`); without one, an assistant that went soon
+/// after it was started was not started again until glasses came. A deadline of its own, looked
+/// at on the pass the loop makes anyway: a flag read, and the clock only for those 20 seconds.
+#[cfg_attr(not(any(target_os = "android", target_os = "macos")), allow(dead_code))] // the Mac's and the Beam Pro's loop
+pub fn look_again() -> bool {
+    LOOK_AGAIN.load(Ordering::Relaxed) && STARTED.lock().unwrap().is_none_or(|at| at.elapsed() >= START_GIVEN) && LOOK_AGAIN.swap(false, Ordering::Relaxed)
 }
 
 /// The assistant's setting's file, in the folder every machine shares.
@@ -2522,49 +2572,62 @@ mod tests {
     }
 
     /// Every question is answered at once wherever the room is: done as ever, or refused with why
-    /// -- with a menu of the room's open, what would work a window by the pointer or the keys; with
-    /// no room on show, what only the room does. Reading and pictures are refused by neither.
+    /// -- with a menu of the room's open, what would work a window by the pointer or the keys, and
+    /// what would change the room under it; with no room on show, what only the room does.
+    /// Reading and pictures are refused by neither. Every question `serve` knows is in one list.
     #[test]
     fn what_cannot_be_done_where_the_room_is_is_refused_and_all_else_answered() {
-        use super::{refused, Shown, MENU_OPEN, NO_FIGURE, NO_ROOM};
+        use super::{refused, Shown, MENU_HOLDS, MENU_OPEN, NO_FIGURE, NO_ROOM};
         let asked = |what: &str| json!({ "do": what, "window": 3, "x": 0.5, "y": 0.5, "text": "hi", "keys": "enter" });
         let reading = ["windows", "apps", "describe", "picture", "seen", "focused", "target", "page", "page_events", "page_close", "hosts"];
         let working = ["click", "move", "scroll", "drag", "type", "key"];
-        let rooms_own = ["focus", "hide", "show", "pin", "unpin", "recentre", "control", "mark"];
-        let others = ["close", "open_app", "open_link", "avatar", "notice", "host"];
+        // The room's own: a window brought, hidden, shown or pinned, the view, the controls.
+        let rooms_own = ["focus", "hide", "show", "pin", "unpin", "recentre", "control"];
+        // A window opened or closed.
+        let coming_and_going = ["close", "open_app", "open_link"];
+        // Nothing of the room moved: the figure, its card, the host that keeps its mind, a place
+        // pointed out.
+        let others = ["avatar", "notice", "host", "mark"];
         let room = Shown { sight: Some(ahead()), menu: false };
-        for what in reading.iter().chain(&working).chain(&rooms_own).chain(&others).chain(&["self"]) {
+        for what in reading.iter().chain(&working).chain(&rooms_own).chain(&coming_and_going).chain(&others).chain(&["self"]) {
             assert_eq!(refused(&asked(what), &room), None, "the room on show: {what}");
         }
         let menu = Shown { sight: Some(ahead()), menu: true };
         for what in working {
             assert_eq!(refused(&asked(what), &menu), Some(MENU_OPEN), "a menu open: {what}");
         }
-        for what in reading.iter().chain(&rooms_own).chain(&others).chain(&["self"]) {
+        for what in rooms_own.iter().chain(&coming_and_going) {
+            assert_eq!(refused(&asked(what), &menu), Some(MENU_HOLDS), "a menu open: {what}");
+        }
+        for what in reading.iter().chain(&others).chain(&["self"]) {
             assert_eq!(refused(&asked(what), &menu), None, "a menu open: {what}");
         }
         let nothing = Shown::NOTHING;
-        for what in rooms_own {
+        for what in rooms_own.iter().chain(&["mark"]) {
             assert_eq!(refused(&asked(what), &nothing), Some(NO_ROOM), "no room: {what}");
         }
         assert_eq!(refused(&asked("self"), &nothing), Some(NO_FIGURE));
         // A window is still read, pictured, worked, closed and opened with no room on show; a mark
         // taken down is taken down.
-        for what in reading.iter().chain(&working).chain(&others) {
+        for what in reading.iter().chain(&working).chain(&coming_and_going).chain(&["avatar", "notice", "host"]) {
             assert_eq!(refused(&asked(what), &nothing), None, "no room: {what}");
         }
         assert_eq!(refused(&json!({"do": "mark", "clear": true}), &nothing), None);
         assert_eq!(refused(&json!({"do": "mark"}), &nothing), None);
-        // Both at once (no loop asks so now): each refused for its own reason.
+        // Both at once (no loop asks so now): each refused, the menu's reason first.
         let both = Shown { sight: None, menu: true };
-        assert_eq!((refused(&asked("click"), &both), refused(&asked("pin"), &both), refused(&asked("picture"), &both)), (Some(MENU_OPEN), Some(NO_ROOM), None));
+        assert_eq!(
+            (refused(&asked("click"), &both), refused(&asked("pin"), &both), refused(&asked("self"), &both), refused(&asked("picture"), &both)),
+            (Some(MENU_OPEN), Some(MENU_HOLDS), Some(NO_FIGURE), None)
+        );
     }
 
     /// A loop that draws no room does something for its assistant only while something of its
-    /// waits, and then knows whether it is questions, which the windows are collected for.
+    /// waits, and then knows whether it is questions, which the windows are collected for --
+    /// a long one still being read too, which may be whole by the time they are taken.
     #[test]
     fn a_loop_with_no_room_has_work_only_while_something_of_the_assistants_waits() {
-        use super::{questions, waiting, Asked, ASKED, MIC_CHANGED};
+        use super::{questions, waiting, Asked, ASKED, IN_LINE, MIC_CHANGED};
         use std::sync::atomic::Ordering;
         assert!(!waiting() && !questions(), "nothing asked, nothing owed");
         let mut ends = [0i32; 2];
@@ -2575,11 +2638,35 @@ mod tests {
         drop(std::mem::take(&mut *ASKED.lock().unwrap()));
         drop(read);
         assert!(!waiting() && !questions());
+        // A long one being read on its own thread: nothing to do until it is whole, but should
+        // anything else be done meanwhile, the windows are collected for it.
+        IN_LINE.lock().unwrap().push_back((u64::MAX, None));
+        assert!(!waiting() && questions(), "a long question being read");
+        IN_LINE.lock().unwrap().clear();
+        assert!(!questions());
         // Another application's use of the microphone, for the assistant to be told: no question.
         MIC_CHANGED.store(true, Ordering::Relaxed);
         assert!(waiting() && !questions());
         MIC_CHANGED.store(false, Ordering::Relaxed);
         assert!(!waiting());
+    }
+
+    /// With no frame to look every few seconds, a start of the assistant is looked at once more as
+    /// its 20 seconds end -- not before, not twice, and not with none made.
+    #[test]
+    fn a_start_is_looked_at_again_once_its_time_is_over() {
+        use super::{look_again, LOOK_AGAIN, STARTED, START_GIVEN};
+        use std::sync::atomic::Ordering;
+        let now = std::time::Instant::now();
+        *STARTED.lock().unwrap() = Some(now);
+        LOOK_AGAIN.store(true, Ordering::Relaxed);
+        assert!(!look_again(), "started just now");
+        assert!(LOOK_AGAIN.load(Ordering::Relaxed), "and still to be looked at");
+        *STARTED.lock().unwrap() = now.checked_sub(START_GIVEN);
+        assert!(look_again(), "its time over");
+        assert!(!look_again(), "once");
+        *STARTED.lock().unwrap() = None;
+        assert!(!look_again(), "none started since");
     }
 
     #[test]

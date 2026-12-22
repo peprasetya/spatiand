@@ -117,8 +117,10 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
     sightshown   a window whose own picture cannot be drawn: its part of what the buddy is shown is
               given, and said to be; out of view, nothing, and why
     menuopen  the room's settings open, which have the pointer and the keys: a window looked at as
-              ever, a click refused at once and why; closed, the click done
+              ever, a click and a recentre refused at once and why; closed, the click done
     menutext  a menu that asks for text open (the AI card's hemera address): a click done, as ever
+    pressheld a press held down as the pal clicks: refused at once and why (the seat gives every
+              move and press to the window the press began in); let go, the click done
     noroom    no room drawn (SPATIAND_SNAPSHOT_NO_ROOM), as with no glasses on the Mac's desktop in
               2D mode: a window seen whole by its own picture, and clicked; the view and a recentre
               refused, and why
@@ -2743,13 +2745,16 @@ def main():
 
     # ---- menuopen: the room's settings open (STEAM, as the buddy opens them), which have the
     # pointer and the keys: what the pal looks at is answered, and a click it would make is
-    # refused at once, and why -- every question waited for as long as a menu was open, until
-    # 2026-12-22. Closed, the click is done.
+    # refused at once, and why, as is a recentre, which would turn the room under the menu --
+    # every question waited for as long as a menu was open, until 2026-12-22. Closed, the click
+    # is done.
     if want("menuopen"):
         steps = start + ["wait:4", "window:sight plain", "roommenu:1", "wait:1"] + talk("look at sight plain", 6) + talk("click sight plain", 6)
+        steps += talk("recentre the room", 6)
         steps += ["window:sight plain", "roommenu:0", "wait:1"] + talk("click sight plain again", 6)
         script = [lambda m: [call("look_at_window", window=sight_window(m, "plain"))], next_round(lambda m: [("text", "I see it.")]),
                   lambda m: [call("click", window=sight_window(m, "plain"), x=0.5, y=0.5)], next_round(lambda m: [("text", "A menu is open.")]),
+                  lambda m: [call("recentre")], next_round(lambda m: [("text", "Not under the menu.")]),
                   lambda m: [call("click", window=sight_window(m, "plain"), x=0.5, y=0.5)], next_round(lambda m: [("text", "Clicked.")])]
         run("menuopen", steps, script=script, clients=("sight:plain",), settings={"continue_hours": 4})
         r = results["menuopen"]
@@ -2760,6 +2765,8 @@ def main():
         check(f"menuopen: with the menu open, a window is looked at as ever ({measured}; told {given[0][0][:90]!r})", ok)
         clicked = pictures_given("menuopen", "click") + [("", None)] * 2
         check(f"menuopen: a click with the menu open is refused at once, and why ({clicked[0][0][:150]!r})", "menu of the room's is open" in clicked[0][0])
+        recentred = pictures_given("menuopen", "recentre") + [("", None)]
+        check(f"menuopen: a recentre with the menu open is refused at once, and why ({recentred[0][0][:170]!r})", "menu of the room's is open" in recentred[0][0] and "recentred" in recentred[0][0])
         check(f"menuopen: closed, the click is done ({clicked[1][0][:80]!r})", '"done":"click"' in clicked[1][0])
 
     # ---- menutext: a menu that asks for text open (the AI card's page for hemera's address): the
@@ -2774,6 +2781,20 @@ def main():
         check(f"menutext: the AI card was open, asking for hemera's address ({opened})", bool(opened))
         clicked = pictures_given("menutext", "click") + [("", None)]
         check(f"menutext: the click is done ({clicked[0][0][:80]!r})", '"done":"click"' in clicked[0][0])
+
+    # ---- pressheld: a press held down (the Mac's mouse button, a trigger), here on the pal's own
+    # field as its question is sent: until it is let go the seat gives every move and press to the
+    # window it began in, where a click the pal made elsewhere landed. Refused at once, and why;
+    # let go, the click is done.
+    if want("pressheld"):
+        steps = start + ["wait:4", "window:Spati", "click:0.3,0.95", "type:click sight plain", "press", ENTER, "wait:6", "release", "wait:1"]
+        steps += talk("click sight plain again", 6)
+        script = [lambda m: [call("click", window=sight_window(m, "plain"), x=0.5, y=0.5)], next_round(lambda m: [("text", "A press is held.")]),
+                  lambda m: [call("click", window=sight_window(m, "plain"), x=0.5, y=0.5)], next_round(lambda m: [("text", "Clicked.")])]
+        run("pressheld", steps, script=script, clients=("sight:plain",), settings={"continue_hours": 4})
+        clicked = pictures_given("pressheld", "click") + [("", None)] * 2
+        check(f"pressheld: a click while a press is held is refused at once, and why ({clicked[0][0][:140]!r})", "holding a press down" in clicked[0][0])
+        check(f"pressheld: let go, the click is done ({clicked[1][0][:80]!r})", '"done":"click"' in clicked[1][0])
 
     # ---- noroom: no room drawn (SPATIAND_SNAPSHOT_NO_ROOM: the room answers as the phone's and the
     # Mac's loop does with no glasses, as on the Mac's desktop in 2D mode): a window is still seen

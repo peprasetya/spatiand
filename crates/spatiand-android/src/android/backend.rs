@@ -457,13 +457,15 @@ pub fn run(
             // **A switched-on assistant is started here too**, where no frame looks every few
             // seconds as the room's does (`assist::keep_running`): on this state's events, never
             // on a pass -- the loop just come to it, the setting changed (here, or brought from
-            // another machine: `SettingWatch`), the assistant gone. A pass costs two flags read.
+            // another machine: `SettingWatch`), the assistant gone, and a start's 20 seconds over
+            // (`assist::look_again`: one that did not come, or went in them). A pass costs three
+            // flags read.
             let came = !std::mem::replace(&mut away, true);
             if came && setting_watch.is_none() {
                 setting_watch = SettingWatch::start();
             }
             let changed = setting_watch.as_ref().is_some_and(SettingWatch::changed);
-            if came | changed | crate::assist::left() {
+            if came | changed | crate::assist::left() | crate::assist::look_again() {
                 if let Some(app) = crate::assist::start_if_switched_on(&shell) {
                     crate::own::launch(&app, &runtime.state.socket_name, &[]);
                 }
@@ -2719,9 +2721,13 @@ struct SettingWatch {
 impl SettingWatch {
     /// The folder watched from now on, or None, said once, where it cannot be: then the setting is
     /// looked at as the passes with no glasses begin and as the assistant goes, and in the room.
+    /// Made first if it is not there yet, as the sync and the host's minder make it: a phone that
+    /// has never had glasses on has none, and nothing would be watched until the next time the
+    /// glasses went.
     fn start() -> Option<SettingWatch> {
         use notify::Watcher;
         let folder = spatiand_sync::default_folders().0;
+        let _ = std::fs::create_dir_all(&folder);
         let changed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = changed.clone();
         let watched = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
@@ -2739,7 +2745,7 @@ impl SettingWatch {
             Ok(watcher) => Some(SettingWatch { _watcher: watcher, changed }),
             Err(e) => {
                 static SAID: std::sync::Once = std::sync::Once::new();
-                SAID.call_once(|| log::warn!("assist: the assistant's setting cannot be watched in {} ({e}): with no glasses, it is looked at only as that begins and as the assistant goes", folder.display()));
+                SAID.call_once(|| log::warn!("assist: the assistant's setting cannot be watched in {} ({e}): with no glasses, it is looked at only as that begins, as the assistant goes and once its start has had its time", folder.display()));
                 None
             }
         }
