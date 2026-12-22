@@ -86,7 +86,7 @@ mod phone {
     use std::time::{Duration, Instant};
 
     use ndk_sys as ndk;
-    use rsmpeg::ffi;
+    use spatiand_ffmpeg::ffi;
 
     use super::{crop_in, judge, Taken};
 

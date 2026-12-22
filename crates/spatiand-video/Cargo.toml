@@ -8,10 +8,10 @@ license.workspace = true
 # Decoding, for the headset end. Deliberately separate from the compositor: it can be built and
 # run on its own, which is how the picture is checked without a session, glasses or a person.
 #
-# libva and nothing else. The Deck's build container has no VA headers and no libva to link
-# against, so both are supplied by hand — see docs/remote.md and `spatiand-host-build` in
-# memory. That is also why this is not built on the ffmpeg the host uses: the Deck has no
-# ffmpeg headers either, and the two ends do not have to agree on a library, only on a codec.
+# FFmpeg is the one Spatiand ships, as at the host's end (`spatiand-ffmpeg`), though the two ends
+# do not have to agree on a library, only on a codec. libva is the system's, at both ends: it
+# loads the GPU's driver. The Deck's build container has none to link against, so there it is
+# supplied by hand (tools/make-release.sh, SPATIAND_LINK_DIR).
 [dependencies]
 spatiand-stream = { path = "../spatiand-stream" }
 # Applications' pictures, handed over in private on a Mac.
@@ -24,11 +24,7 @@ libc = "0.2"
 # over libva, which is pure Rust and needs no headers — and cannot run here: it opens its
 # decoder with a 16x16 probe context, and this GPU refuses any video context below 64x64. Both
 # codecs, measured. See docs/remote.md.
-#
-# The FFmpeg Spatiand ships on every platform (third_party/ffmpeg, 9.1), found through
-# pkg-config; `ffmpeg8` is the newest API rsmpeg names, and third_party/rsmpeg's patch makes it
-# build against FFmpeg 9.
-rsmpeg = { version = "0.18", default-features = false, features = ["ffmpeg8", "link_system_ffmpeg"] }
+spatiand-ffmpeg = { path = "../spatiand-ffmpeg" }
 
 # Android decodes with MediaCodec into GPU buffers instead; see `android`.
 [target.'cfg(target_os = "android")'.dependencies]

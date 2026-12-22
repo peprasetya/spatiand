@@ -22,7 +22,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use rsmpeg::ffi;
+use spatiand_ffmpeg::ffi;
 
 use crate::bell::Bell;
 use crate::hints::{ContainerHints, ContainerStereo};
@@ -745,6 +745,7 @@ impl Player {
     /// the log, in an error the buddy is told -- it is without what lets its fetcher in
     /// ([`crate::shown`]).
     fn open_named(name: CString, url: &str, options: &[(String, String)], heard: Heard) -> Result<Player, String> {
+        spatiand_ffmpeg::usable()?;
         crate::trusted_certificates();
         let shown = crate::shown(url);
         // The film's sound is an output of its own.

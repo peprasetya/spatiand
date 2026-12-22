@@ -1,0 +1,22 @@
+[package]
+name = "spatiand-ffmpeg"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+# FFmpeg's C functions for every crate that decodes or encodes with it, and what each of them
+# needs with them: that a build pointed at an FFmpeg links that one (build.rs), and that the one
+# a program loaded is the one it was compiled for (`usable`). The only crate here that names
+# rsmpeg, so that no user of FFmpeg is without the two.
+[dependencies]
+# The FFmpeg Spatiand ships on every platform (third_party/ffmpeg, 9.1), where a build is pointed
+# at it; the system's where it is not. `ffmpeg8` is the newest API rsmpeg names, and
+# third_party/rsmpeg's patch makes it build against FFmpeg 9.
+rsmpeg = { version = "0.18", default-features = false, features = ["ffmpeg8", "link_system_ffmpeg"] }
+log.workspace = true
+libc = "0.2"
+
+[build-dependencies]
+# What the bindings' own build script asks for the same folder.
+pkg-config = "0.3"

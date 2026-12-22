@@ -7,7 +7,7 @@
 use std::ffi::{CStr, CString};
 use std::ptr;
 
-use rsmpeg::ffi;
+use spatiand_ffmpeg::ffi;
 use spatiand_stream::Codec;
 
 /// libavutil's description of a dmabuf. Declared here for the same reason as in the host's
@@ -173,6 +173,7 @@ unsafe impl Send for Decoder {}
 impl Decoder {
     /// Open a hardware decoder for `codec` on `node`.
     pub fn new(node: &str, codec: Codec) -> Result<Decoder> {
+        spatiand_ffmpeg::usable().map_err(VideoError)?;
         unsafe {
             let mut device = ptr::null_mut();
             let path = CString::new(node).unwrap();

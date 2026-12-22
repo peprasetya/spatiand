@@ -5083,6 +5083,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "spatiand-ffmpeg"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "log",
+ "pkg-config",
+ "rsmpeg",
+]
+
+[[package]]
 name = "spatiand-figure"
 version = "0.1.0"
 dependencies = [
@@ -5115,10 +5125,10 @@ dependencies = [
  "libc",
  "log",
  "quinn",
- "rsmpeg",
  "serde",
  "serde_json",
  "smithay",
+ "spatiand-ffmpeg",
  "spatiand-host-catalog",
  "spatiand-host-open",
  "spatiand-pad",
@@ -5215,8 +5225,8 @@ dependencies = [
  "log",
  "ndk-sys",
  "png",
- "rsmpeg",
  "spatiand-app",
+ "spatiand-ffmpeg",
  "ureq",
 ]
 
@@ -5355,7 +5365,7 @@ dependencies = [
  "libc",
  "log",
  "ndk-sys",
- "rsmpeg",
+ "spatiand-ffmpeg",
  "spatiand-stream",
  "spatiand-surfaces",
 ]

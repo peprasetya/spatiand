@@ -37,16 +37,16 @@
 //! function block that does exactly this conversion, it costs a fraction of a millisecond, and
 //! it is already in the path.
 //!
-//! Everything here is libavcodec's VA-API encoder. The decode half, on the headset, is a
-//! different library for a reason given in `docs/remote.md`.
+//! Everything here is libavcodec's VA-API encoder. The decode half, on the headset, is
+//! `spatiand-video`: libavcodec too where that is Linux, the system's own decoder elsewhere.
 
 use std::ffi::{CStr, CString};
 use std::os::fd::FromRawFd;
 use std::ptr;
 
-use rsmpeg::ffi;
 use smithay::backend::allocator::dmabuf::{Dmabuf, DmabufFlags};
 use smithay::backend::allocator::{Fourcc, Modifier};
+use spatiand_ffmpeg::ffi;
 
 use spatiand_stream::Codec;
 
@@ -166,6 +166,7 @@ impl Encoder {
         bitrate_kbit: u32,
         fps: u32,
     ) -> Result<Encoder> {
+        spatiand_ffmpeg::usable().map_err(EncodeError)?;
         unsafe {
             // Everything made on the way is the `Opening`'s until the end, so that leaving by
             // any of the errors below frees what there was. They used to return with the

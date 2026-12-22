@@ -11,7 +11,7 @@
 
 use std::ptr;
 
-use rsmpeg::ffi;
+use spatiand_ffmpeg::ffi;
 use spatiand_stream::Codec;
 
 /// Splits a byte stream into access units, using libavcodec's own parser.
@@ -22,6 +22,7 @@ pub struct Units {
 
 impl Units {
     pub fn new(codec: Codec) -> Result<Units, String> {
+        spatiand_ffmpeg::usable()?;
         unsafe {
             let id = match codec {
                 Codec::H264 => ffi::AV_CODEC_ID_H264,

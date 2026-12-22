@@ -13,14 +13,14 @@
 //!   track and any number of audio tracks, each uncompressed 24-bit PCM: lossless for editing,
 //!   and not FLAC because FLAC stops at eight channels and the surround track has twelve.
 //!
-//! Built on the Deck's own ffmpeg 7.1, like the decoder beside it. The host encodes with its
-//! own copy of this and a different ffmpeg; the two only have to agree on a codec.
+//! On the same FFmpeg as the decoder beside it, the one Spatiand ships. The host encodes with
+//! its own copy of this.
 
 use std::ffi::{CStr, CString};
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::ptr;
 
-use rsmpeg::ffi;
+use spatiand_ffmpeg::ffi;
 
 /// What went wrong, naming the step.
 #[derive(Debug)]
@@ -131,6 +131,7 @@ pub struct Coded {
 impl VideoEncoder {
     /// Open the encoder on `node` (a render node), with `canvases` surfaces to draw into.
     pub fn new(node: &str, settings: VideoSettings, canvases: usize) -> Result<VideoEncoder> {
+        spatiand_ffmpeg::usable().map_err(RecordError)?;
         unsafe {
             let mut device = ptr::null_mut();
             let path = CString::new(node).unwrap();

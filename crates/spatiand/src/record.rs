@@ -649,4 +649,11 @@ mod tests {
         assert_eq!(channels_of(list, "alsa_input.usb-mic"), Some(1));
         assert_eq!(channels_of(list, "missing"), None);
     }
+
+    /// Others of the room's crates name the system's folders to the linker, and the room was once
+    /// linked to the system's FFmpeg past the one its build was pointed at (`spatiand-ffmpeg`).
+    #[test]
+    fn the_rooms_ffmpeg_is_the_one_it_was_compiled_for() {
+        assert_eq!(spatiand_video::voice::Encoder::new(48_000, 1).err(), None);
+    }
 }

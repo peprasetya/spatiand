@@ -1,10 +1,10 @@
 //! The buddy's voice, turned back into samples.
 //!
 //! The other half of `spatiand_video::voice`, which is on the Deck and does the encoding. It
-//! is written again here rather than shared because the two ends build against different
-//! ffmpeg versions — the Deck has 7.1's libraries, this machine has 8's — and that was always
-//! allowed: they agree on a codec, not on a library. The shape is small enough that saying it
-//! twice is cheaper than making one crate build two ways.
+//! was written again here rather than shared when the two ends built against different ffmpeg
+//! versions, the Deck's 7.1 and this machine's 8, which was always allowed: they agree on a
+//! codec, not on a library. Both are on the FFmpeg Spatiand ships now, and the shape is small
+//! enough to have stayed said twice.
 //!
 //! ffmpeg's own Opus decoder is built in everywhere and needs no library at all, so this asks
 //! for `libopus` only if the built-in one is missing, which is the opposite way round from the
@@ -12,7 +12,7 @@
 
 use std::ffi::{CStr, CString};
 
-use rsmpeg::ffi;
+use spatiand_ffmpeg::ffi;
 
 pub struct Decoder {
     ctx: *mut ffi::AVCodecContext,
@@ -25,6 +25,7 @@ unsafe impl Send for Decoder {}
 
 impl Decoder {
     pub fn new(rate: u32, channels: u16) -> Result<Decoder, String> {
+        spatiand_ffmpeg::usable()?;
         unsafe {
             let mut codec = ffi::avcodec_find_decoder(ffi::AV_CODEC_ID_OPUS);
             if codec.is_null() {

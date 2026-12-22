@@ -434,6 +434,7 @@ Remote applications:
 |---|---|
 | `spatiand-stream` | the wire to a remote host: messages, pairing, video packets, the clipboard |
 | `spatiand-video` | decoding a host's pictures, and encoding recordings |
+| `spatiand-ffmpeg` | FFmpeg, for everything here that uses it: a program is linked to the one its build was pointed at, and runs on no other |
 | `spatiand-host` | the remote application host, a small compositor of its own |
 | `spatiand-host-catalog` | what a host keeps on disk: its applications and settings |
 | `spatiand-host-config` | the host's settings, as an application the headset opens |

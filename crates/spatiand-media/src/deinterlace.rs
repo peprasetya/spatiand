@@ -18,7 +18,7 @@
 use std::ffi::{c_int, CStr};
 use std::ptr;
 
-use rsmpeg::ffi;
+use spatiand_ffmpeg::ffi;
 
 /// How many pictures a deinterlacer on the GPU must have room for besides its own: those held
 /// outside it, as the decoder's own pool keeps room for (`player::open_decoder`).

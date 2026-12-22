@@ -4,12 +4,12 @@
 //! pictures never touch the CPU: what comes out is a dmabuf, which is what a Wayland surface
 //! takes, so a remote window is shown exactly as a local application's window is.
 //!
-//! ## Built against headers that are not installed
+//! ## Whose libraries
 //!
-//! The Deck has ffmpeg 7.1's libraries and no headers at all, and nothing is installed on it to
-//! fix that. So the headers are vendored, the libraries are the system's own, and the version
-//! is pinned to what SteamOS ships. The same trick was needed for libva, and `docs/remote.md`
-//! has the incantation.
+//! Where the decoding is FFmpeg's -- the Deck and other Linux -- it is on the FFmpeg Spatiand
+//! builds and ships (`third_party/ffmpeg`, through `spatiand-ffmpeg`). Until 2026-10-22 it was
+//! SteamOS's own 7.1, built against vendored headers, as the Deck has none. libva is the
+//! system's still, as it loads the GPU's driver.
 //!
 //! The first attempt used `cros-codecs` over libva — pure Rust, no headers needed at all — and
 //! it cannot run here: it opens a decoder by creating a 16x16 probe context, and this GPU

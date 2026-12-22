@@ -17,6 +17,7 @@ members = [
     "crates/spatiand-host-open",
     "crates/spatiand-host-catalog",
     "crates/spatiand-host-config",
+    "crates/spatiand-ffmpeg",
     "crates/spatiand-video",
     "crates/spatiand-surfaces",
     "crates/spatiand",

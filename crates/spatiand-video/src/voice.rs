@@ -5,23 +5,21 @@
 //! same voice in about twenty-four, and it is the codec every real-time system reaches for
 //! because it is the one unambiguously good answer for speech at low delay.
 //!
-//! **Nothing is installed for it.** The ffmpeg this already links carries Opus through
-//! `libopus`, on both machines and at both versions — the Deck's `libavcodec` links
-//! `libopus.so.0` and the host's the same. The two ends never had to agree on a library, only
-//! on a codec, and this is the second thing they agree on after HEVC.
+//! **Nothing is installed for it.** The FFmpeg this already links, the one Spatiand ships,
+//! carries Opus through `libopus`, at both ends. The two ends never had to agree on a library,
+//! only on a codec, and this is the second thing they agree on after HEVC.
 //!
 //! **Twenty milliseconds a frame, voice mode.** The delay a codec adds is one frame, and
 //! twenty milliseconds of it is nothing beside the hundreds a queue adds when a link cannot
 //! keep up with raw samples. `application=voip` tells Opus that what it is carrying is a
 //! person rather than music, which is where its bit rate comes from.
 //!
-//! Raw ffi rather than a wrapper, as everywhere else here: the two ends build against
-//! different ffmpeg versions, and this is the part of the API that has not changed in a
-//! decade.
+//! Raw ffi rather than a wrapper, as everywhere else here: this is the part of the API that has
+//! not changed in a decade.
 
 use std::ffi::{CStr, CString};
 
-use rsmpeg::ffi;
+use spatiand_ffmpeg::ffi;
 
 /// What a voice costs. Generous for speech; Opus spends less when there is less to say.
 const BITS_PER_SECOND: i64 = 24_000;
@@ -48,6 +46,7 @@ unsafe impl Send for Encoder {}
 impl Encoder {
     /// An encoder for `channels` channels at `rate`, or why there is none.
     pub fn new(rate: u32, channels: u16) -> Result<Encoder, String> {
+        spatiand_ffmpeg::usable()?;
         unsafe {
             let name = CString::new("libopus").expect("a literal");
             let mut codec = ffi::avcodec_find_encoder_by_name(name.as_ptr());

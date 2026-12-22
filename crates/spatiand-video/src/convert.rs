@@ -41,7 +41,7 @@
 use std::os::fd::RawFd;
 use std::sync::{Arc, Mutex};
 
-use rsmpeg::ffi;
+use spatiand_ffmpeg::ffi;
 
 use crate::decode::{Picture, VideoError};
 use crate::export::{self, Exported};

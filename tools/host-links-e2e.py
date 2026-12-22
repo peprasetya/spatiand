@@ -7,10 +7,7 @@ row that opens it on the host instead -- or kept on the host.
 The folder holds spatiand-host, spatiand-host-open, spatiand (the room) and
 examples/probe-session (cargo build -p spatiand-host -p ... -- one cargo go each: see
 tools/check-own-wayland.sh), all against Spatiand's FFmpeg as CI builds them (tools/ci-deps.sh), and
-this run with the LD_LIBRARY_PATH CI uses. On a machine with an FFmpeg of its own installed for
-building (deepmagpie), build them with RUSTFLAGS="-L native=<third_party/ffmpeg/out/linux>/lib" as
-well: other build scripts put the system's library folder first, and the room then takes FFmpeg
-9.1's bindings with the system's libraries, and cannot decode a host's windows (the row's case).
+this run with the LD_LIBRARY_PATH CI uses.
 
 **Two machines in one**, each sealed off from this one's own (bwrap: its own /tmp, runtime folder,
 process numbers and network; the homes in a folder on disk, tools/scratch_dir.py), so it is safe

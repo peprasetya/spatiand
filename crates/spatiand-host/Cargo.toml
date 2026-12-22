@@ -33,11 +33,11 @@ libc = "0.2"
 # `net`: a sign-in's way back is carried to a port of this computer's loopback (`net::way_back`).
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time", "io-util", "net"] }
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
-# The VA-API encoders, and nothing else from it. Built against the system's libavcodec while
-# iterating; the release tarball carries its own minimal build, because libavcodec has no
-# opinion about the machine it runs on. libva is the opposite and always comes from the system:
-# it loads the GPU vendor's own driver, which belongs to the installed Mesa.
-rsmpeg = { version = "0.18", default-features = false, features = ["ffmpeg8", "link_system_ffmpeg"] }
+# The VA-API encoders and Opus, and nothing else from it: the FFmpeg Spatiand ships, which the
+# release carries, because libavcodec has no opinion about the machine it runs on. libva is the
+# opposite and always comes from the system: it loads the GPU vendor's own driver, which belongs
+# to the installed Mesa.
+spatiand-ffmpeg = { path = "../spatiand-ffmpeg" }
 
 [dependencies.smithay]
 version = "0.7"

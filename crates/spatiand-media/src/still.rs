@@ -11,7 +11,7 @@
 use std::ffi::{c_int, CString};
 use std::ptr;
 
-use rsmpeg::ffi;
+use spatiand_ffmpeg::ffi;
 
 /// A small picture: four bytes a pixel, red first, top row first.
 pub struct Still {
@@ -100,6 +100,7 @@ fn opened<T>(name: CString, read: impl FnOnce(*mut ffi::AVFormatContext) -> Opti
 
 /// `name` opened, FFmpeg told `options` (its protocols' and demuxers'), and read by `read`.
 pub(crate) fn opened_with<T>(name: CString, options: &[(&str, &str)], read: impl FnOnce(*mut ffi::AVFormatContext) -> Option<T>) -> Option<T> {
+    spatiand_ffmpeg::usable().ok()?;
     unsafe {
         let mut told: *mut ffi::AVDictionary = ptr::null_mut();
         for (key, value) in options {

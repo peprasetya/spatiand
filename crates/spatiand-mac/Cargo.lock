@@ -3075,6 +3075,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "spatiand-ffmpeg"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "log",
+ "pkg-config",
+ "rsmpeg",
+]
+
+[[package]]
 name = "spatiand-figure"
 version = "0.1.0"
 dependencies = [
@@ -3286,7 +3296,7 @@ dependencies = [
  "libc",
  "log",
  "ndk-sys",
- "rsmpeg",
+ "spatiand-ffmpeg",
  "spatiand-stream",
  "spatiand-surfaces",
 ]

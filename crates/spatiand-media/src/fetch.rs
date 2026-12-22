@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use rsmpeg::ffi;
+use spatiand_ffmpeg::ffi;
 
 /// What is held is held in blocks of this many bytes.
 const BLOCK: u64 = 64 * 1024;

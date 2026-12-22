@@ -45,7 +45,7 @@ use std::ffi::{c_int, CStr, CString};
 use std::path::Path;
 use std::ptr;
 
-use rsmpeg::ffi;
+use spatiand_ffmpeg::ffi;
 
 use crate::still::{self, Still};
 

@@ -1546,6 +1546,8 @@ fn open_renderer(node: &str) -> Result<GlesRenderer, String> {
         EGLContext::new(&egl_display).map_err(|e| format!("{node} could not be used to draw with ({e})"))?;
     let renderer = unsafe { GlesRenderer::new(egl_context) }
         .map_err(|e| format!("{node} could not be used to draw with ({e})"))?;
+    // Asked before the encoder asks it, or its answer would be put down to the driver.
+    spatiand_ffmpeg::usable()?;
     // A window is sent as HEVC, encoded by the GPU. Opened once here, at an ordinary size, and
     // let go: a window's own is opened when it has a size.
     Encoder::new(node, Codec::H265, 1280, 720, 4000, 60)
@@ -1569,6 +1571,9 @@ fn check() {
         Err(why) => println!("  applications shown in the glasses:  no -- {why}"),
     }
     if pictures.is_ok() {
+        if let Ok(which) = spatiand_ffmpeg::usable() {
+            println!("  their pictures encoded by:          {which}");
+        }
         println!(
             "  X11 applications:                   {}",
             if found("Xwayland") { "yes" } else { "no -- Xwayland is not installed" }

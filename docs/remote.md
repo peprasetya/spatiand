@@ -308,8 +308,10 @@ FFMPEG_LIBS_DIR=<dir of symlinks into /run/host/usr/lib>
 FFMPEG_LINK_MODE=dynamic          # without this it looks for static libraries and fails
 ```
 
-The host builds against ffmpeg 8, the Deck against 7.1, and neither has to agree with the
-other: the two ends agree on a *codec*, which is the only agreement a video format needs.
+The host built against ffmpeg 8 then, the Deck against 7.1, and neither had to agree with the
+other: the two ends agree on a *codec*, which is the only agreement a video format needs. (Both
+are on the FFmpeg Spatiand builds now, `third_party/ffmpeg`: the Deck since 2026-10-22, the host
+as the package below.)
 
 ### A decoder must be told to stay on the GPU
 
@@ -753,7 +755,7 @@ on the uplink, which is the direction with the least to spare; the same voice in
 24. Nothing was installed for it: the ffmpeg both ends already link carries Opus through
 `libopus` — the Deck's `libavcodec` links `libopus.so.0` and so does this machine's — and the
 two ends never had to agree on a library, only on a codec, which is the arrangement HEVC
-already uses. The Deck builds against ffmpeg 7.1 and the host against 8, and neither cares.
+already uses. The Deck built against ffmpeg 7.1 then and the host against 8, and neither cared.
 
 Twenty milliseconds a frame, `application=voip`, and `packet_loss=5` so the encoder protects
 itself rather than relying on a retransmission that would arrive after the moment for it had
@@ -1170,6 +1172,20 @@ package from the tree it is run in (FFmpeg from that tree or, in a worktree, fro
 runs its `install.sh`, restarts the host only while no application is open in it, and stops with an
 error unless the host then running has loaded FFmpeg from the package's own `lib/`. Nothing is copied
 over `~/.local/bin/spatiand-host` any more: it is the link to the launcher.
+
+**A program runs the FFmpeg it was compiled for, or none** (2026-12-22). A build is pointed at
+Spatiand's FFmpeg by `FFMPEG_PKG_CONFIG_PATH` (`tools/ci-deps.sh`), and on a machine with an FFmpeg
+of its own for development that was not enough: other crates of the room's name the system's
+library folder to the linker before it. deepmagpie's room was compiled for 9.1 and linked to
+Ubuntu's 8, asked for HEVC, was given another decoder, and showed a host's windows empty.
+Everything here reaches FFmpeg through `crates/spatiand-ffmpeg` now. Its build script puts the
+libraries of the FFmpeg that was named where cargo has the linker look first, so nothing more is to
+be set. And its `usable` is asked before a decoder or an encoder is made or a film opened: an
+FFmpeg of another major version than the program was compiled for is not used, and the log says
+once which two they are and which files were loaded; else it says once which FFmpeg the program
+runs, as `spatiand-host --check` does. A program started by hand still has to be told where that
+FFmpeg is (`LD_LIBRARY_PATH`, its `lib/`); one that `cargo run` or `cargo test` starts is told by
+cargo.
 
 **The system's libraries stay the system's, where it has them.** libva loads the GPU's driver, and
 a driver is loaded only by a libva at least as new as the one it was built for, so the package
