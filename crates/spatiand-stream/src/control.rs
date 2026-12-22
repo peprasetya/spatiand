@@ -156,8 +156,17 @@ pub enum ClientMessage {
     /// The owner, 2026-12-22: "when an app offer to open a link, instead using default browser on
     /// the host, send the link to the running spatiand and open in spatimesh on device".
     ///
+    /// `says_had`: it also says of each link that it has it, when it does
+    /// ([`ClientMessage::LinkHad`]), so that a link sent into a connection that had already died is
+    /// known not to have arrived. At the end, and absent from an older session: such a one says
+    /// nothing of the links it has, and a host does not wait to hear it.
+    ///
     /// After `NoticePress`: a host built before it passes it over.
-    Links { opens: bool },
+    Links {
+        opens: bool,
+        #[serde(default, deserialize_with = "absent_at_end")]
+        says_had: bool,
+    },
     /// **Open that link on the host instead** ([`HostMessage::OpenLink`]'s `id`): in the host's
     /// own browser, as it would have opened before links came to the device. Said when the buddy
     /// presses the row for it in the menu of the application's window (a sign-in that cannot end
@@ -165,8 +174,18 @@ pub enum ClientMessage {
     /// its way back (a port of it in use here). The host opens it as the application that asked
     /// would have, and its ways back close.
     ///
-    /// After `Links`, and last: a host built before it passes it over.
+    /// After `Links`: a host built before it passes it over.
     LinkHere { id: u32 },
+    /// **This session has that link** ([`HostMessage::OpenLink`]'s `id`): said as soon as it is
+    /// here and to be opened here, by a session that says so of every one
+    /// ([`ClientMessage::Links`]'s `says_had`). One it cannot open is answered with `LinkHere`
+    /// instead, and `LinkHere` may still follow this, when the buddy asks for it. Of a link it has
+    /// heard neither, a host knows when the session ends that it never arrived -- a device that
+    /// went to sleep, or out of reach, is only known to be gone a quarter of a minute later -- and
+    /// opens it itself.
+    ///
+    /// Last, and must stay so: a host built before it passes it over.
+    LinkHad { id: u32 },
 }
 
 /// What the host sends.
@@ -318,6 +337,9 @@ pub enum HostMessage {
     /// A link carries what signs somebody in as often as not: neither end writes one whole into
     /// its log, only its scheme and host.
     ///
+    /// Answered with [`ClientMessage::LinkHad`] or [`ClientMessage::LinkHere`], by a session that
+    /// says so ([`ClientMessage::Links`]'s `says_had`).
+    ///
     /// After `Part`, and last: a session built before it reports it as unknown.
     OpenLink {
         /// The link's number for the rest of the session: what [`ClientMessage::LinkHere`] names
@@ -421,11 +443,11 @@ pub enum MenuAsk {
     Back,
 }
 
-/// A number added at the end of a message, read as none from an older peer's, which ends before
-/// it: postcard, which is not self-describing, says so as an error (`#[serde(default)]` alone is
-/// only for formats that can say a field is missing, as JSON can).
-fn absent_at_end<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
-    Ok(Option::<u32>::deserialize(d).unwrap_or(None))
+/// A field added at the end of a message, read as its default -- no number, `false` -- from an
+/// older peer's, which ends before it: postcard, which is not self-describing, says so as an error
+/// (`#[serde(default)]` alone is only for formats that can say a field is missing, as JSON can).
+fn absent_at_end<'de, D: serde::Deserializer<'de>, T: Deserialize<'de> + Default>(d: D) -> Result<T, D::Error> {
+    Ok(T::deserialize(d).unwrap_or_default())
 }
 
 /// What the host says of a window's application menus.
@@ -816,8 +838,9 @@ mod tests {
             ClientMessage::Menu(MenuAsk::Choose { row: 2, level: Some(7) }),
             ClientMessage::Menu(MenuAsk::Back),
             ClientMessage::NoticePress {},
-            ClientMessage::Links { opens: true },
+            ClientMessage::Links { opens: true, says_had: true },
             ClientMessage::LinkHere { id: 7 },
+            ClientMessage::LinkHad { id: 8 },
         ];
         for message in client {
             let bytes = crate::to_bytes(&message).expect("encodes");
@@ -1000,7 +1023,12 @@ mod tests {
 
     #[test]
     fn whether_a_session_opens_links_and_a_link_to_open_survive_the_wire() {
-        for message in [ClientMessage::Links { opens: true }, ClientMessage::Links { opens: false }] {
+        for message in [
+            ClientMessage::Links { opens: true, says_had: true },
+            ClientMessage::Links { opens: true, says_had: false },
+            ClientMessage::Links { opens: false, says_had: true },
+            ClientMessage::LinkHad { id: 3 },
+        ] {
             let bytes = crate::to_bytes(&message).unwrap();
             assert_eq!(crate::from_bytes::<ClientMessage>(&bytes).unwrap(), message);
         }
@@ -1010,7 +1038,8 @@ mod tests {
         let here = ClientMessage::LinkHere { id: 3 };
         assert_eq!(crate::from_bytes::<ClientMessage>(&crate::to_bytes(&here).unwrap()).unwrap(), here);
         // As the Mac's host hands what a session says to its app, and as its app would write one.
-        assert_eq!(serde_json::to_string(&ClientMessage::Links { opens: true }).unwrap(), r#"{"Links":{"opens":true}}"#);
+        assert_eq!(serde_json::to_string(&ClientMessage::Links { opens: true, says_had: true }).unwrap(), r#"{"Links":{"opens":true,"says_had":true}}"#);
+        assert_eq!(serde_json::from_str::<ClientMessage>(r#"{"Links":{"opens":true}}"#).unwrap(), ClientMessage::Links { opens: true, says_had: false });
         assert_eq!(serde_json::to_string(&ClientMessage::LinkHere { id: 3 }).unwrap(), r#"{"LinkHere":{"id":3}}"#);
         assert_eq!(
             serde_json::from_str::<HostMessage>(r#"{"OpenLink":{"id":1,"app":"claude","url":"https://example.com/","back":[]}}"#).unwrap(),
@@ -1021,11 +1050,13 @@ mod tests {
     #[test]
     fn links_are_messages_an_older_peer_passes_over() {
         // Each after the last variant an older build knows: a tag it has not got.
-        let links = crate::to_bytes(&ClientMessage::Links { opens: true }).unwrap();
+        let links = crate::to_bytes(&ClientMessage::Links { opens: true, says_had: true }).unwrap();
         let press = crate::to_bytes(&ClientMessage::NoticePress {}).unwrap();
         assert_eq!(links[0], press[0] + 1);
         let here = crate::to_bytes(&ClientMessage::LinkHere { id: 1 }).unwrap();
         assert_eq!(here[0], links[0] + 1);
+        let had = crate::to_bytes(&ClientMessage::LinkHad { id: 1 }).unwrap();
+        assert_eq!(had[0], here[0] + 1);
         let open = crate::to_bytes(&HostMessage::OpenLink { id: 1, app: "a".into(), url: "https://example.com/".into(), back: vec![] }).unwrap();
         let part = crate::to_bytes(&HostMessage::Part {
             window: WindowId(1),
@@ -1040,12 +1071,28 @@ mod tests {
         // And a tag one past what an end knows is an error there, not something else: what an
         // older end does with these two (the host's `listen_control`, the session's
         // `link::hear`) is to say so and read the next message.
-        let mut unknown = here.clone();
+        let mut unknown = had.clone();
         unknown[0] += 1;
         assert!(crate::from_bytes::<ClientMessage>(&unknown).is_err());
         let mut unknown = open.clone();
         unknown[0] += 1;
         assert!(crate::from_bytes::<HostMessage>(&unknown).is_err());
+    }
+
+    /// `says_had` came after `opens`: either end may have been built before it.
+    #[test]
+    fn whether_a_session_says_it_has_links_is_understood_whichever_end_is_older() {
+        #[derive(Deserialize)]
+        struct OldLinks {
+            opens: bool,
+        }
+        for opens in [true, false] {
+            let new = crate::to_bytes(&ClientMessage::Links { opens, says_had: true }).unwrap();
+            // An older host reads what it knows of it.
+            assert_eq!(crate::from_bytes::<OldLinks>(&new[1..]).unwrap().opens, opens);
+            // An older session's ends before it, and it says nothing of the links it gets.
+            assert_eq!(crate::from_bytes::<ClientMessage>(&new[..new.len() - 1]).unwrap(), ClientMessage::Links { opens, says_had: false });
+        }
     }
 
     #[test]

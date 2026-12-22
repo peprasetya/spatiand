@@ -1934,7 +1934,7 @@ fn said(
         }
         // Whether it has SpatiMesh to open links in: from now on the links the applications here
         // open go to it (`links`).
-        Says::Links { opens } => {
+        Says::Links { opens, .. } => {
             log::info!(
                 "the session {}",
                 match (opens, host.links.is_some()) {

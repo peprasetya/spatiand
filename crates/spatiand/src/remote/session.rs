@@ -448,7 +448,9 @@ async fn serve(
         // the links its applications ask to open, to be opened in SpatiMesh (`OpenLink` below),
         // where they used to open in that computer's own browser, on a screen nobody was looking
         // at. One that does not know of it passes this over and opens them there, as before.
-        say(&out, ClientMessage::Links { opens: crate::own::chromium_spatimesh().is_some() });
+        // And this device says of each that it has it (`LinkHad` below): one that was on its way
+        // as the connection died is then opened there, and not nowhere.
+        say(&out, ClientMessage::Links { opens: crate::own::chromium_spatimesh().is_some(), says_had: true });
         // Spatiand's applications' settings, the same here and there: what this machine has,
         // said first; a host that knows of it answers, one that does not ignores it.
         let mut settings = spatiand_sync::Sync::open_default();
@@ -645,6 +647,7 @@ async fn serve(
                                                 log::info!("remote {}: a link to {site} comes back to port {back:?} there, listened for here", config.host);
                                             }
                                             if super::link_arrived(&config.host, view, super::LinkToOpen { id, url }) {
+                                                say(&out, ClientMessage::LinkHad { id });
                                                 super::links::crossed(&config.host, &name, &super::app_id(&config.host, &app), id);
                                             } else {
                                                 listening.close(id);
