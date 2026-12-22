@@ -25,7 +25,8 @@ pub const MAGIC: [u8; 4] = *b"SPwb";
 /// and one left half-way should not leave a port open for good.
 pub const OPEN_FOR: Duration = Duration::from_secs(600);
 
-/// The most ports one link's sign-in may come back to; a link naming more is kept on the host.
+/// The most ports one link's sign-in may come back to; a link naming more is kept on the host. A
+/// session holds a host to this and to [`LOWEST_PORT`]: asked for more, it leaves the link to it.
 pub const MOST_PORTS: usize = 2;
 
 /// The lowest port a way back is offered for: below it, ports are the system's, and a session

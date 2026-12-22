@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use spatiand_stream::way_back::{self, CONNECTIONS_PER_LINK, LINKS_AT_ONCE, OPEN_FOR};
+use spatiand_stream::way_back::{self, CONNECTIONS_PER_LINK, LINKS_AT_ONCE, LOWEST_PORT, MOST_PORTS, OPEN_FOR};
 
 /// How long a window's menu offers to open its application's last link on its computer.
 pub const ROW_FOR: Duration = Duration::from_secs(15 * 60);
@@ -33,6 +33,9 @@ pub enum Refused {
     InUse(u16),
     /// Already [`LINKS_AT_ONCE`] links' ways back are open.
     Busy,
+    /// Not what a host asks for by its own rule: a port below [`LOWEST_PORT`], where the system's
+    /// own services are, or more of them than [`MOST_PORTS`].
+    Ports,
 }
 
 /// The ways back being listened for on one connection to a host, by the link they are for. Let
@@ -58,8 +61,12 @@ impl Listening {
     /// **Listen for link `id`'s way back** at each of `ports` on this device's loopback --
     /// 127.0.0.1, which must be had, and `::1`, which must too unless this device has no IPv6
     /// loopback -- for [`OPEN_FOR`]; every connection taken there is carried to the same port of
-    /// the host's over `connection`. Nothing is listened at if any port cannot be.
+    /// the host's over `connection`. Nothing is listened at if any port cannot be, and nothing for
+    /// a host that asks for what its own rule does not let it ask for: this end holds it to that.
     pub async fn listen(&mut self, id: u32, ports: &[u16], connection: &quinn::Connection) -> Result<(), Refused> {
+        if ports.len() > MOST_PORTS || ports.iter().any(|port| *port < LOWEST_PORT) {
+            return Err(Refused::Ports);
+        }
         self.links.retain(|_, (_, tasks)| tasks.iter().any(|t| !t.is_finished()));
         let (ours, others): (Vec<u16>, Vec<u16>) = ports.iter().partition(|port| self.links.values().any(|(had, _)| had.contains(port)));
         let mut listeners = Vec::new();
@@ -375,6 +382,28 @@ mod tests {
             }
             resetting.join().unwrap();
             assert_eq!(taken, ASKED, "reset at once");
+        });
+    }
+
+    #[test]
+    fn a_host_is_held_to_its_own_rule_for_the_ports_of_a_way_back() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let free = || async { tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap().local_addr().unwrap().port() };
+            let ports = [free().await, free().await, free().await];
+            let (connection, _endpoints) = loopback_connection().await;
+            let mut listening = Listening::default();
+            assert_eq!(listening.listen(1, &ports[..1], &connection).await, Ok(()));
+            // A port of the system's, none at all, and one more than a host ever names -- the first
+            // of them an older sign-in's, whose way back stays as it is.
+            for asked in [&[443][..], &[LOWEST_PORT - 1], &[0], &[ports[1], 80], &ports] {
+                assert_eq!(listening.listen(2, asked, &connection).await, Err(Refused::Ports), "{asked:?}");
+                assert_eq!(listening.links.keys().copied().collect::<Vec<_>>(), [1], "{asked:?}");
+            }
+            assert!(tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, ports[1])).await.is_ok(), "not listened at");
+            assert!(tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, ports[0])).await.is_ok(), "the older one's");
+            // As many as it names, as before.
+            assert_eq!(listening.listen(2, &ports[1..], &connection).await, Ok(()));
         });
     }
 

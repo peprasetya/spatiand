@@ -634,6 +634,7 @@ async fn serve(
                                             let why = match refused {
                                                 super::links::Refused::InUse(port) => format!("Its sign-in comes back to port {port}, which is in use on this device"),
                                                 super::links::Refused::Busy => "Other sign-ins are waiting for their way back here".to_string(),
+                                                super::links::Refused::Ports => "Its sign-in comes back to ports this device does not listen at".to_string(),
                                             };
                                             log::info!("remote {}: a link to {site} is opened there: {why}", config.host);
                                             super::room_word(super::links::kept_there(&name, &why));
