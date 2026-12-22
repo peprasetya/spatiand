@@ -48,6 +48,13 @@ use crate::voice::Voice;
 
 /// A phrase begun within this long of the last thing in a conversation needs no name.
 pub const FOLLOW_UP: Duration = Duration::from_secs(8);
+/// A reply without its name is this many words at most ([`Heard::Reply`]).
+const REPLY_WORDS: usize = 6;
+/// How long a yes or a no may take and still be words, though few for the time (`made_up`): "ya..."
+/// while thinking it over. Not longer: "Okay." is what Whisper made of 25 s of the owner's silent
+/// room (2026-10-30), and with nothing to bound it, that "Okay." heard while something waited for
+/// an answer was a yes -- to closing a window, say (the review of 2026-12-22).
+const SLOW_ANSWER: f32 = 6.0;
 /// How long a pause ends a phrase. Longer than dictation's: a phrase cut in two would be two
 /// requests, the second interrupting the answer to the first.
 const PAUSE_MS: u32 = 800;
@@ -63,7 +70,12 @@ pub enum Heard {
     Asked { text: String, ended: Instant, follow_up: bool },
     /// Only the name: the buddy wants its attention.
     Called,
-    /// The buddy began speaking over it: it has stopped speaking, and stops answering.
+    /// A few words without its name, which nothing else takes, begun soon after it asked
+    /// something that waits for an answer ([`Conversation::set_awaiting`]): the window takes them
+    /// only if they answer it -- a choice, a yes or a no -- and lets them go without a word if not.
+    Reply { text: String, ended: Instant },
+    /// The buddy began speaking over it: it has stopped speaking, and stops answering -- unless
+    /// it was asking, and they are answering it (the window's to tell).
     Interrupted,
     /// A phrase was heard and let go: not meant for it, not words, or not written.
     LetGo,
@@ -110,11 +122,71 @@ pub struct Conversation {
     /// answer, spoken, is followed by no time in which talk in the room is taken without the
     /// name (the owner, 2026-12-21: he typed, and it took his talk with a friend five times).
     by_voice: AtomicBool,
+    /// What it asked waits for an answer -- a question shown, or the yes or no to what waits for
+    /// one -- since this many ms after `epoch`; 0 when nothing does.
+    awaiting: AtomicU64,
+    /// It was asked aloud: only then is there a time for a reply without its name.
+    aloud: AtomicBool,
+    /// When its asking was heard out, in ms after `epoch`; 0 while it is still being said.
+    heard_out: AtomicU64,
 }
 
 impl Conversation {
     pub fn new() -> Conversation {
-        Conversation { epoch: Instant::now(), at: AtomicU64::new(0), muted: AtomicBool::new(false), followed: AtomicBool::new(false), all: AtomicBool::new(false), by_voice: AtomicBool::new(false) }
+        Conversation {
+            epoch: Instant::now(),
+            at: AtomicU64::new(0),
+            muted: AtomicBool::new(false),
+            followed: AtomicBool::new(false),
+            all: AtomicBool::new(false),
+            by_voice: AtomicBool::new(false),
+            awaiting: AtomicU64::new(0),
+            aloud: AtomicBool::new(false),
+            heard_out: AtomicU64::new(0),
+        }
+    }
+
+    /// What it asked waits for an answer since `since` (the window says, as it changes), or
+    /// nothing does; it was asked `aloud` or not, and was heard out at `heard_out`, if it has
+    /// been. Then a yes or a no with its name ("Ya, Pixel") is that answer, and -- asked aloud --
+    /// a few words without it, begun soon after its asking ended, a reply ([`Heard::Reply`]): in
+    /// a conversation that was typed too, after which nothing said without its name was taken,
+    /// though it had asked aloud (the review of 2026-12-22).
+    pub fn set_awaiting(&self, since: Option<Instant>, aloud: bool, heard_out: Option<Instant>) {
+        let ms = |at: Option<Instant>| at.map_or(0, |at| (at.saturating_duration_since(self.epoch).as_millis() as u64).max(1));
+        self.heard_out.store(if since.is_some() { ms(heard_out) } else { 0 }, Ordering::Relaxed);
+        self.aloud.store(since.is_some() && aloud, Ordering::Relaxed);
+        self.awaiting.store(ms(since), Ordering::Relaxed);
+    }
+
+    /// Whether what it asked waits for an answer.
+    pub fn awaiting(&self) -> bool {
+        self.awaiting.load(Ordering::Relaxed) > 0
+    }
+
+    /// Until when a phrase begun without its name may be a reply to what it asked: the
+    /// follow-up's time after its asking ended, its voice quiet. Not for as long as the question
+    /// is shown: talk in the room a minute later is not taken for its answer -- a colleague's
+    /// "ok" is not to close a window (the owner, 2026-12-21: it took his talk with a friend).
+    /// **Nor after whatever it says later**: from when its asking was heard out, once it has been
+    /// (`heard_out`), and not from its voice's last quiet -- a reminder said, a picture's being
+    /// ready told, the thinking tone, each opened eight more seconds in which "ok thanks"
+    /// answered the question still up, or agreed to what waited for a yes (the review of
+    /// 2026-12-22). **And never for an asking not said aloud** (the same review): with its voice
+    /// off, a few words said within eight seconds of a question put up were taken for its
+    /// answer, though nothing had been heard to answer -- then it is its name, the field or the
+    /// button.
+    pub fn reply_until(&self, voice: &Voice) -> Option<Instant> {
+        let since = self.awaiting.load(Ordering::Relaxed);
+        if since == 0 || !self.aloud.load(Ordering::Relaxed) {
+            return None;
+        }
+        let asked = self.epoch + Duration::from_millis(since);
+        let ended = match self.heard_out.load(Ordering::Relaxed) {
+            0 => voice.quiet_at().map_or(asked, |quiet| quiet.max(asked)),
+            out => (self.epoch + Duration::from_millis(out)).max(asked),
+        };
+        Some(ended + FOLLOW_UP)
     }
 
     /// Whether its answers are only written. Then one follow-up is taken without the name, and
@@ -588,8 +660,10 @@ impl Judge {
     fn judge(&mut self, text: Result<(String, f32), String>, began: Instant, ended: Instant, seconds: f32) -> bool {
         // What the ears are doing now: someone may have begun speaking again meanwhile.
         let now = if self.hearing { Ear::Hearing } else { Ear::Quiet };
+        let called = self.name.lock().unwrap().clone();
+        let awaiting = self.conversation.awaiting();
         let text = match text {
-            Ok((t, sure)) => match made_up(&t, seconds, sure) {
+            Ok((t, sure)) => match made_up(&t, seconds, sure, awaiting && is_answer(&t, &called)) {
                 None => t,
                 Some(why) => {
                     if !t.is_empty() {
@@ -613,14 +687,16 @@ impl Judge {
                 return self.tell(Heard::Ear(now)) && self.tell(Heard::LetGo);
             }
         };
-        let called = self.name.lock().unwrap().clone();
         let in_conversation = self.conversation.open_until(&self.voice).is_some_and(|until| began <= until);
-        let Some((meant, by_name)) = taken(&text, &called, in_conversation, self.conversation.hears_all()) else {
+        let replying = self.conversation.reply_until(&self.voice).is_some_and(|until| began <= until);
+        let Some((meant, by_name)) = heard_as(&text, &called, in_conversation, self.conversation.hears_all(), awaiting, replying) else {
             log::debug!("ears: not for us: {} characters", text.chars().count());
             return self.tell(Heard::Ear(now)) && self.tell(Heard::LetGo);
         };
         match (by_name, in_conversation) {
             (true, _) => self.conversation.named(),
+            // A reply is the window's to take or not: it touches the conversation if it does.
+            _ if matches!(meant, Heard::Reply { .. }) => {}
             // Without its name, in the conversation: muted, the one follow-up there is.
             (false, true) => self.conversation.followed_up(),
             // Heard only because everything is: neither a call nor a follow-up.
@@ -628,12 +704,14 @@ impl Judge {
         }
         let what = match &meant {
             Heard::Asked { text, .. } => crate::store::quoted(text),
+            Heard::Reply { text, .. } => format!("{} as a reply, if it answers what it asked", crate::store::quoted(text)),
             Heard::Called => "its name".to_string(),
             other => format!("{other:?}"),
         };
         log::info!("ears: heard {what}{}", if in_conversation { " (in the conversation)" } else { "" });
         let meant = match meant {
             Heard::Asked { text, .. } => Heard::Asked { text, ended, follow_up: in_conversation },
+            Heard::Reply { text, .. } => Heard::Reply { text, ended },
             other => other,
         };
         // The ears first: the figure goes from hearing straight to what the asking makes it.
@@ -668,9 +746,11 @@ fn prompt(name: &str, settings: &VoiceSettings, names: &[String]) -> String {
 ///
 /// - One of its favourites.
 /// - Words it barely believes (noise came back at 0.06-0.2, speech at 0.88 or more).
-/// - Far too few for the time they took: "Okay." from 25 s of a silent room.
+/// - Far too few for the time they took: "Okay." from 25 s of a silent room -- but not an
+///   `answer` to what it asked, which may come slowly: "ya..." while thinking it over, up to
+///   [`SLOW_ANSWER`].
 /// - One sentence over and over, which is how it runs away with a sentence from its prompt.
-fn made_up(text: &str, seconds: f32, sure: f32) -> Option<&'static str> {
+fn made_up(text: &str, seconds: f32, sure: f32, answer: bool) -> Option<&'static str> {
     if is_hallucination(text) {
         return Some("one of Whisper's favourites");
     }
@@ -678,7 +758,7 @@ fn made_up(text: &str, seconds: f32, sure: f32) -> Option<&'static str> {
         return Some("Whisper barely believes it");
     }
     let letters = text.chars().filter(|c| c.is_alphanumeric()).count();
-    if seconds > 2.0 && (letters as f32) < 1.5 * seconds {
+    if seconds > 2.0 && (letters as f32) < 1.5 * seconds && !(answer && seconds <= SLOW_ANSWER) {
         return Some("too few words for the time");
     }
     let lower = text.to_lowercase();
@@ -707,6 +787,94 @@ fn meant(text: &str, name: &str, in_conversation: bool) -> Option<Heard> {
 fn taken(text: &str, name: &str, in_conversation: bool, all: bool) -> Option<(Heard, bool)> {
     let by_name = addressed(text, name).is_some();
     meant(text, name, in_conversation || all).map(|heard| (heard, by_name))
+}
+
+/// What is taken of `text`, as [`taken`] has it -- and, while what it asked waits for an answer
+/// (`awaiting`): a yes or a no with its name after it ("Ya, Pixel", "No, Pixel") is that answer,
+/// whenever said (the greeting before its name made "Ya, Pixel" a call, answered "Yes?"); and a
+/// few words that nothing else takes, begun soon after its asking ended (`replying`), are a
+/// reply, which the window takes only if it answers what was asked ([`Heard::Reply`]).
+fn heard_as(text: &str, name: &str, in_conversation: bool, all: bool, awaiting: bool, replying: bool) -> Option<(Heard, bool)> {
+    if awaiting {
+        if let Some(answer) = named_answer(text, name) {
+            return Some((Heard::Asked { text: answer, ended: Instant::now(), follow_up: in_conversation }, true));
+        }
+    }
+    match taken(text, name, in_conversation, all) {
+        Some(taken) => Some(taken),
+        None if awaiting && replying && text.split_whitespace().count() <= REPLY_WORDS => Some((Heard::Reply { text: text.trim().to_string(), ended: Instant::now() }, false)),
+        None => None,
+    }
+}
+
+/// Whether `text` is an answer to what waits for one, by its words alone: a yes or a no, with
+/// its name after it or not. (A choice is the window's to know.)
+fn is_answer(text: &str, name: &str) -> bool {
+    crate::brain::agrees(text).is_some() || named_answer(text, name).is_some()
+}
+
+/// A yes or a no said with its name after it -- "Ya, Pixel", "Oke Pixel", "No, Pixel" -- as the
+/// words before the name; nothing for anything else.
+fn named_answer(text: &str, name: &str) -> Option<String> {
+    before_name(text, name).filter(|before| crate::brain::agrees(before).is_some())
+}
+
+/// The words before `name`, when it ends what was said ("Ya, Pixel" -> "Ya"); nothing when it
+/// does not, or nothing comes before it.
+fn before_name(text: &str, name: &str) -> Option<String> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let wanted = plain_word(name);
+    if wanted.is_empty() {
+        return None;
+    }
+    // The name may come as one word more than it has ("Pi xel"), as many, or one.
+    let most = (name.split_whitespace().count().max(1) + 1).min(words.len().saturating_sub(1));
+    for n in 1..=most {
+        let said: String = words[words.len() - n..].iter().map(|w| plain_word(w)).collect();
+        if near(&said, &wanted, n) {
+            let before = words[..words.len() - n].join(" ");
+            let before = before.trim_end_matches([',', '.', '!', '?', ':', ';', ' ']).trim().to_string();
+            return (!before.is_empty()).then_some(before);
+        }
+    }
+    None
+}
+
+/// **`text` without its name**, wherever it is said in it -- "yes Pixel", "ya, Pixel", "the
+/// second one, Pixel" -- for what was said to be judged an answer, which its name is no part of:
+/// the window's yes and no (`brain::agrees`) and its choices do not know it, and each made such an
+/// answer none (the review of 2026-12-22). Its name as it sounds (`plain_word`), anywhere; nearly
+/// it -- a letter off, as [`addressed`] has it -- only at either end, where a name is said to
+/// someone, so that a word in the middle that is merely like it stays. Nothing but its name: the
+/// text as it was.
+pub fn without_name(text: &str, name: &str) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let wanted = plain_word(name);
+    if wanted.is_empty() {
+        return text.trim().to_string();
+    }
+    // The name may come as one word more than it has ("Pi xel"), as many, or one.
+    let most = name.split_whitespace().count().max(1) + 1;
+    let said = |at: usize, n: usize| words[at..at + n].iter().map(|w| plain_word(w)).collect::<String>();
+    let name_at = |at: usize| {
+        let fits = |n: &usize| at + n <= words.len();
+        (1..=most).filter(fits).find(|&n| said(at, n) == wanted).or_else(|| (1..=most).filter(fits).filter(|&n| at == 0 || at + n == words.len()).find(|&n| near(&said(at, n), &wanted, n)))
+    };
+    let mut kept = Vec::new();
+    let mut at = 0;
+    while at < words.len() {
+        match name_at(at) {
+            Some(n) => at += n,
+            None => {
+                kept.push(words[at]);
+                at += 1;
+            }
+        }
+    }
+    if kept.iter().all(|w| plain_word(w).is_empty()) {
+        return text.trim().to_string();
+    }
+    kept.join(" ")
 }
 
 /// Whether what was said is only "be quiet" -- "stop", "shh", "quiet please", "diam", "sudah,
@@ -770,7 +938,7 @@ pub fn not_its_own(text: &str, lately_said: &str) -> Option<String> {
 /// is Indonesian, so both are put into one spelling first (`x` as `ks`, `ph` as `f`, ...).
 pub fn addressed(text: &str, name: &str) -> Option<String> {
     let words: Vec<&str> = text.split_whitespace().collect();
-    let plain = |w: &str| -> String { sounded(&w.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>()) };
+    let plain = plain_word;
     let wanted = plain(name);
     if wanted.is_empty() {
         return None;
@@ -794,6 +962,11 @@ pub fn addressed(text: &str, name: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// A word as names are compared: its letters and digits, in lower case, spelled as it sounds.
+fn plain_word(w: &str) -> String {
+    sounded(&w.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>())
 }
 
 /// One spelling for what sounds alike, in English and Indonesian.
@@ -913,14 +1086,130 @@ mod tests {
     #[test]
     fn what_whisper_makes_of_a_silent_room_is_let_go() {
         // As they came from the owner's room, 2026-10-30.
-        assert!(made_up("Okay.", 25.0, 0.73).is_some());
-        assert!(made_up("the", 3.0, 0.9).is_some());
-        assert!(made_up("Pixel, can you check the log? Pixel, can you check the log? Pixel, can you check the log?", 25.0, 0.9).is_some());
-        assert!(made_up("Oke.", 1.0, 0.06).is_some());
+        assert!(made_up("Okay.", 25.0, 0.73, false).is_some());
+        assert!(made_up("the", 3.0, 0.9, false).is_some());
+        assert!(made_up("Pixel, can you check the log? Pixel, can you check the log? Pixel, can you check the log?", 25.0, 0.9, false).is_some());
+        assert!(made_up("Oke.", 1.0, 0.06, false).is_some());
         // What people say.
-        assert_eq!(made_up("Oke.", 0.8, 0.9), None);
-        assert_eq!(made_up("Pixel, can you check the log?", 2.0, 0.95), None);
-        assert_eq!(made_up("ya", 1.2, 0.7), None);
+        assert_eq!(made_up("Oke.", 0.8, 0.9, false), None);
+        assert_eq!(made_up("Pixel, can you check the log?", 2.0, 0.95, false), None);
+        assert_eq!(made_up("ya", 1.2, 0.7, false), None);
+        // A yes thought over while something waits for one: slow, and not too few for its time.
+        assert!(made_up("ya", 2.6, 0.8, false).is_some());
+        assert_eq!(made_up("ya", 2.6, 0.8, true), None);
+        // Whisper's own favourites, and what it barely believes, are not saved by it.
+        assert!(made_up("Oke.", 2.6, 0.2, true).is_some());
+        // Nor what it made of a silent room: "Okay." from 25 s is no slow yes, whatever waits
+        // for one (the review of 2026-12-22).
+        assert!(made_up("Okay.", 25.0, 0.73, true).is_some());
+        assert_eq!(made_up("iya", 5.5, 0.8, true), None);
+    }
+
+    #[test]
+    fn while_it_waits_for_an_answer_a_few_words_soon_after_are_a_reply_and_its_name_after_a_yes_is_the_yes() {
+        let asked = |text: &str, heard: Option<(Heard, bool)>| match heard {
+            Some((Heard::Asked { text: said, .. }, by_name)) => Some(("asked", said, by_name)),
+            Some((Heard::Reply { text: said, .. }, by_name)) => Some(("reply", said, by_name)),
+            Some((Heard::Called, by_name)) => Some(("called", String::new(), by_name)),
+            other => {
+                assert!(other.is_none(), "{text:?}: {other:?}");
+                None
+            }
+        };
+        let judge = |text: &str, in_conversation: bool, all: bool, awaiting: bool, replying: bool| asked(text, heard_as(text, "Pixel", in_conversation, all, awaiting, replying));
+        // Out of a conversation -- typed, or muted after its one follow-up -- soon after it asked:
+        // a few words are a reply, for the window to take if they answer.
+        assert_eq!(judge("yes", false, false, true, true), Some(("reply", "yes".into(), false)));
+        assert_eq!(judge("ya, tutup aja", false, false, true, true), Some(("reply", "ya, tutup aja".into(), false)));
+        // Not later, though the question is still shown; not more than a few words; not with
+        // nothing asked.
+        assert_eq!(judge("yes", false, false, true, false), None);
+        assert_eq!(judge("so then he said yes to the whole plan", false, false, true, true), None);
+        assert_eq!(judge("yes", false, false, false, true), None);
+        // In the conversation, or with everything heard, it is asked as ever.
+        assert_eq!(judge("yes", true, false, true, true), Some(("asked", "yes".into(), false)));
+        assert_eq!(judge("yes", false, true, true, false), Some(("asked", "yes".into(), false)));
+        // Its name after a yes or a no is that answer, any time while it waits for one; without
+        // anything waiting it is a call, as a greeting and its name always were.
+        assert_eq!(judge("Ya, Pixel.", false, false, true, false), Some(("asked", "Ya".into(), true)));
+        assert_eq!(judge("Oke Pixel", false, false, true, false), Some(("asked", "Oke".into(), true)));
+        assert_eq!(judge("No, Pixel", false, false, true, false), Some(("asked", "No".into(), true)));
+        assert_eq!(judge("Ya, Pixel.", false, false, false, false), Some(("called", String::new(), true)));
+        assert_eq!(judge("Hei Pixel", false, false, true, true), Some(("called", String::new(), true)));
+        // Its name first is asked as it was: "Pixel, yes" is "yes".
+        assert_eq!(judge("Pixel, yes", false, false, true, false), Some(("asked", "yes".into(), true)));
+        // Its name at the end of something else is no answer.
+        assert_eq!(judge("I like that Pixel", false, false, true, false), None);
+        assert!(is_answer("Ya, Pixel", "Pixel") && is_answer("no thanks", "Pixel") && !is_answer("Hei Pixel", "Pixel") && !is_answer("music", "Pixel"));
+    }
+
+    #[test]
+    fn a_reply_counts_from_when_its_asking_ended_in_a_typed_conversation_too() {
+        let voice = Voice::silent();
+        std::thread::sleep(Duration::from_millis(360));
+        let c = Conversation::new();
+        // Typed: no conversation of voices, so nothing without its name -- but what it asked
+        // is answered without it for a while.
+        c.typed();
+        assert!(c.open_until(&voice).is_none());
+        assert!(c.reply_until(&voice).is_none() && !c.awaiting());
+        let asked = Instant::now();
+        c.set_awaiting(Some(asked), true, None);
+        let until = c.reply_until(&voice).unwrap();
+        assert!(c.awaiting() && until >= asked + FOLLOW_UP - Duration::from_millis(5) && until <= asked + FOLLOW_UP + Duration::from_millis(5));
+        assert!(c.open_until(&voice).is_none(), "a reply opens no conversation");
+        c.set_awaiting(None, true, None);
+        assert!(c.reply_until(&voice).is_none() && !c.awaiting());
+        // Not asked aloud (its voice off): it waits for an answer -- its name with a yes is
+        // one -- but there is no time for a reply without its name (the review of 2026-12-22).
+        c.set_awaiting(Some(Instant::now()), false, None);
+        assert!(c.awaiting() && c.reply_until(&voice).is_none());
+        let heard = |text: &str| heard_as(text, "Pixel", false, false, c.awaiting(), c.reply_until(&voice).is_some()).map(|(h, _)| h);
+        assert!(heard("yes").is_none());
+        assert!(matches!(heard("Ya, Pixel"), Some(Heard::Asked { text, .. }) if text == "Ya"));
+    }
+
+    #[test]
+    fn its_name_is_taken_out_of_an_answer_wherever_it_is_said() {
+        // (The review of 2026-12-22: "yes Pixel" was no yes to the window.)
+        assert_eq!(without_name("yes Pixel", "Pixel"), "yes");
+        assert_eq!(without_name("Ya, Pixel.", "Pixel"), "Ya,");
+        assert_eq!(without_name("Pixel, the second one", "Pixel"), "the second one");
+        assert_eq!(without_name("the second one, Piksel", "Pixel"), "the second one,");
+        assert_eq!(without_name("yes Pixel please", "Pixel"), "yes please");
+        assert_eq!(without_name("Yes, Lara X, close it", "Lara X"), "Yes, close it");
+        // Nearly its name at an end ("Pixil"), not in the middle: a word like it stays there.
+        assert_eq!(without_name("ok Pixil", "Pixel"), "ok");
+        assert_eq!(without_name("Mira a film", "Mira"), "a film");
+        assert_eq!(without_name("call Mia and Tom", "Mira"), "call Mia and Tom");
+        // Nothing but its name, or nothing of it: as it was.
+        assert_eq!(without_name("Pixel.", "Pixel"), "Pixel.");
+        assert_eq!(without_name("a film please", "Pixel"), "a film please");
+    }
+
+    #[test]
+    fn what_it_says_after_its_asking_was_heard_out_opens_no_more_time_for_a_reply() {
+        use spatiand_voice::speech::SPEECH_RATE;
+        let near = |a: Instant, b: Instant| a.max(b).duration_since(a.min(b)) < Duration::from_millis(5);
+        let voice = Voice::silent();
+        let c = Conversation::new();
+        let asked = Instant::now();
+        // Its question said, two seconds of it: while it is being said, the time counts from its
+        // voice's quiet.
+        voice.pretend_played(asked, &vec![0.0; SPEECH_RATE as usize * 2]);
+        c.set_awaiting(Some(asked), true, None);
+        assert!(near(c.reply_until(&voice).unwrap(), asked + Duration::from_secs(2) + FOLLOW_UP));
+        // Heard out; then a reminder said, a picture's being ready told, half a minute later:
+        // the time still counts from the asking's end (the review of 2026-12-22).
+        let out = asked + Duration::from_secs(2);
+        c.set_awaiting(Some(asked), true, Some(out));
+        voice.pretend_played(asked + Duration::from_secs(30), &vec![0.0; SPEECH_RATE as usize * 3]);
+        assert!(near(c.reply_until(&voice).unwrap(), out + FOLLOW_UP));
+        // Nothing asked: no time for a reply, and nothing left of the last.
+        c.set_awaiting(None, true, Some(out));
+        assert!(c.reply_until(&voice).is_none());
+        c.set_awaiting(Some(asked + Duration::from_secs(40)), true, None);
+        assert!(near(c.reply_until(&voice).unwrap(), asked + Duration::from_secs(40) + FOLLOW_UP));
     }
 
     /// The ears as they run ([`cut`]), on a microphone fed in real time through a pipe, with the

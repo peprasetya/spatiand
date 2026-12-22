@@ -211,6 +211,12 @@ impl Voice {
         let _ = self.lines.send(Line::Say(text.to_string(), self.shared.cuts.load(Ordering::Relaxed)));
     }
 
+    /// Whether what it is asked to say is said aloud: its voice is on, and there is a hemera to
+    /// say it with ([`Voice::say`]).
+    pub fn speaks(&self) -> bool {
+        self.shared.spoken.load(Ordering::Relaxed) && self.has_hemera()
+    }
+
     /// What it said, or was about to, in the last half minute.
     pub fn lately_said(&self) -> String {
         self.shared.said.lock().unwrap().iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join(" ")

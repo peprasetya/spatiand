@@ -40,6 +40,8 @@ const MOST: usize = 200;
 const LOGGED: usize = 200;
 /// How much of the notes' own text goes with a turn; past it they are listed, and read by name.
 const WITH_A_TURN: usize = 1200;
+/// How many notes go with a turn at most, the latest changed: the rest are named by memory_list.
+const LISTED: usize = 30;
 
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
@@ -354,15 +356,26 @@ impl Memory {
     /// **What goes with a turn**: the notes there are, with their text while it is little, and
     /// past that by name and what each is about, to be read by name. Nothing, with no notes:
     /// the tools say what memory is for.
+    ///
+    /// **At most [`LISTED`] of them, the latest changed** (the review of 2026-12-22): every note's
+    /// line went with every turn, and a pal that keeps two hundred notes would have them all read
+    /// with each request. The others are said in a number, and named by `memory_list`.
     pub fn note(&self) -> String {
         let notes = self.list();
         if notes.is_empty() {
             return String::new();
         }
+        // The index has them in the order they were last changed (`set` puts a note changed at
+        // its end); the files it does not have, after it, are older as far as it knows.
+        let (_, index) = self.index();
+        let indexed = notes.iter().filter(|n| index.iter().any(|(name, _)| *name == n.name)).count();
+        let mut latest: Vec<usize> = (0..indexed).rev().chain(indexed..notes.len()).take(LISTED).collect();
+        latest.sort_unstable();
+        let more = notes.len() - latest.len();
         let mut lines = vec!["[Your memory: the notes you keep, from earlier conversations too.".to_string()];
         let mut left = WITH_A_TURN;
         let mut listed = false;
-        for note in &notes {
+        for note in latest.iter().map(|i| &notes[*i]) {
             let about = if note.about.is_empty() { String::new() } else { format!(" ({})", note.about) };
             match self.read(&note.name).filter(|text| text.chars().count() <= left) {
                 Some(text) => {
@@ -374,6 +387,9 @@ impl Memory {
                     lines.push(format!("- {}{about}: not shown here", note.name));
                 }
             }
+        }
+        if more > 0 {
+            lines.push(format!("- and {more} more: memory_list names them."));
         }
         if listed {
             lines.push("A note not shown here is read with memory_read.".into());
@@ -551,6 +567,29 @@ mod tests {
         std::fs::write(m.folder().join("by-hand.md"), "Written in an editor.\n").unwrap();
         std::fs::write(m.folder().join("Not A Note.md"), "x").unwrap();
         assert_eq!(m.list().iter().map(|n| n.name.as_str()).collect::<Vec<_>>(), ["short", "long", "by-hand"]);
+    }
+
+    #[test]
+    fn a_turn_is_given_the_latest_thirty_notes_and_how_many_more() {
+        let m = memory("thirty");
+        for i in 0..34 {
+            m.write(&format!("note-{i}"), "", &format!("Note {i}.")).unwrap();
+        }
+        // The first one changed since: among the latest.
+        m.edit("note-0", "", "Changed.").unwrap();
+        let note = m.note();
+        let shown: Vec<&str> = note.lines().filter_map(|l| l.strip_prefix("- note-")).collect();
+        assert_eq!(shown.len(), 30, "{note}");
+        // The four changed longest ago are left out, and said in a number.
+        for gone in 1..5 {
+            assert!(!note.contains(&format!("- note-{gone}:")), "{gone}: {note}");
+        }
+        assert!(note.contains("- note-0:") && note.contains("- note-33:"));
+        assert!(note.contains("- and 4 more: memory_list names them."), "{note}");
+        // A few: all of them, as before.
+        let few = memory("few");
+        few.write("tea", "", "Black.").unwrap();
+        assert!(!few.note().contains("more"));
     }
 
     #[test]

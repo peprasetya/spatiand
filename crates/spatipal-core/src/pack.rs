@@ -1050,10 +1050,12 @@ impl Pack {
         } else {
             " [Your body can do anything asked of it: one of your moves or poses, or a new move with make_move -- never say you cannot; to let a move you made go, make_move with kind forget.]"
         };
-        // Its own photos (`photos/` in its folder): told of with every turn, by their names.
+        // Its own photos (`photos/` in its folder): told of with every turn, by their names --
+        // and that there are none: not told, it listed and searched folders eight times in a row
+        // for them (the owner's log of 2026-12-21).
         let photos = photos_in(&self.dir);
         let photos = if photos.is_empty() {
-            String::new()
+            " [You have no photos of your own yet: a picture of yourself is made from \"yourself\" (in `from`), as you look in the room. The buddy can give you a photo, and keep_photo keeps it.]".to_string()
         } else {
             let named: Vec<String> = photos.iter().map(|name| format!("\"photo:{name}\"")).collect();
             format!(

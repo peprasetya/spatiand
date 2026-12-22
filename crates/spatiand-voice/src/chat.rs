@@ -62,6 +62,9 @@ pub struct Answer {
     /// request before (`usage` of the stream's end): a turn is slow by what is read afresh.
     pub read: u64,
     pub kept: u64,
+    /// Why the model stopped, as the server says it (`finish_reason`): "stop", "tool_calls", or
+    /// "length" -- cut off by the most it may write, a call it was writing then not whole.
+    pub finish: String,
 }
 
 impl Answer {
@@ -167,6 +170,9 @@ fn read(reply: Box<dyn std::io::Read + Send + Sync>, mut heard: impl FnMut(&Piec
             answer.kept = usage.pointer("/prompt_tokens_details/cached_tokens").and_then(Value::as_u64).unwrap_or(0);
         }
         finished |= event.pointer("/choices/0/finish_reason").is_some_and(|r| !r.is_null());
+        if let Some(reason) = event.pointer("/choices/0/finish_reason").and_then(Value::as_str) {
+            answer.finish = reason.to_string();
+        }
         let Some(delta) = event.pointer("/choices/0/delta") else { continue };
         let mut pieces = Vec::new();
         if let Some(t) = delta.get("reasoning_content").and_then(Value::as_str).filter(|t| !t.is_empty()) {
@@ -362,6 +368,10 @@ mod tests {
         assert_eq!(read_events(&half[..1], true).unwrap().text, "The capital of");
         let finished = [half[0].clone(), json!({"choices": [{"delta": {}, "finish_reason": "stop"}]})];
         assert_eq!(read_events(&finished, false).unwrap().text, "The capital of");
+        // Why it ended is kept: cut off by the most it may write, a call half written.
+        let long = [half[1].clone(), json!({"choices": [{"delta": {}, "finish_reason": "length"}]})];
+        assert_eq!(read_events(&long, false).unwrap().finish, "length");
+        assert_eq!(read_events(&finished, false).unwrap().finish, "stop");
         // A finish_reason of null, as every piece before the last carries, is not the end.
         let going = [json!({"choices": [{"delta": {"content": "Hi"}, "finish_reason": null}]})];
         assert!(read_events(&going, false).is_err());

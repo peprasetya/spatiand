@@ -102,10 +102,21 @@ struct Pal {
     /// the next thing asked, which settles it there one way or another.
     held: Option<(Vec<String>, Instant)>,
     voice: Voice,
-    /// The question the pal is asking, shown over the field.
-    question: Option<Question>,
-    /// What waits for the buddy on the host, as it last said: shown one at a time.
-    waiting: Vec<store::Waiting>,
+    /// The question shown over the field -- the pal's, or what waited for the buddy on the host
+    /// -- and what else waits there.
+    asking: Asking,
+    /// The turn being answered was asked aloud: what goes wrong with it is said aloud too.
+    turn_spoken: bool,
+    /// What it asked that waits for an answer, as the ears were last told (`tend_awaiting`):
+    /// since when, whether it was asked aloud, and when its asking was heard out, once it was.
+    awaited: Option<(Instant, bool, Option<Instant>)>,
+    /// Its answer asked for again, in the clear, after only its own words came back over its
+    /// voice (`Awaits::again`): for the asking since the first, when. Once an asking at most, so
+    /// that an echo of its own asking cannot have it ask again and again.
+    again: Option<(Instant, Instant)>,
+    /// The host's model thinks with the tone in the turn it answers here, as it last said
+    /// (`Down::Thinking`): the tone is off while that turn asks the buddy, and back after.
+    tone: bool,
     /// The next turn asked is the answer to this one of them.
     answers: Option<u64>,
     /// A request whose conversation the host is being asked for (`spatipal_core::topics`):
@@ -209,7 +220,7 @@ macro_rules! view {
             },
             trouble: $pal.trouble.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(8)).map(|(t, _)| t.as_str()),
             held: $pal.held.as_ref().filter(|(_, at)| at.elapsed() < HELD_SHOWN).map(|(t, _)| t.as_slice()),
-            question: $pal.question.as_ref().map(|q| ui::Asked { text: &q.text, choices: &q.choices, free: q.free, report: q.report() }),
+            question: $pal.asking.shown.as_ref().map(|q| ui::Asked { text: &q.text, choices: &q.choices, free: q.free, report: q.report() }),
             voices: &$pal.voices,
             characters: &$pal.characters,
             pack: &$pal.pack,
@@ -230,32 +241,405 @@ struct Question {
     choices: Vec<String>,
     free: bool,
     from: Asker,
+    /// When it was put up: a few words said without its name soon after its asking ended are
+    /// heard as the answer (`ears::Conversation::set_awaiting`).
+    at: Instant,
 }
 
 enum Asker {
-    /// The turn being answered: it goes on with the answer.
-    Turn(Sender<String>),
+    /// A turn being answered on a host, which waits on it: the host, and its number for the
+    /// asking (`Down::Room`). Answered to that host (`Up::Room`) however long the buddy takes:
+    /// relayed as the room's own asks are, it had their fifteen seconds -- then the host was told
+    /// "the room did not answer" while the question stayed up and its answer went nowhere, and
+    /// the next turn's asks of the room waited behind it (the review of 2026-12-22).
+    Host { host: String, id: u64 },
     /// What waited on the host (`store::Waiting`): its number, its chat, its kind.
     Waited { id: u64, chat: String, kind: String },
 }
+
+/// What a host is told for a question that was a turn's, when it is let go.
+const SKIPPED: &str = "{\"skipped\":true}";
+/// A choice's number in words, from one, as counted: the choice that is that number, if there is
+/// one, else the one in that place ([`number_said`]).
+const COUNTED: &[&[&str]] = &[&["one", "satu"], &["two", "dua"], &["three", "tiga"], &["four", "empat"]];
+/// A choice's place in words, from the first: always the place.
+const PLACES: &[&[&str]] = &[&["first", "1st", "pertama", "kesatu"], &["second", "2nd", "kedua"], &["third", "3rd", "ketiga"], &["fourth", "4th", "keempat"]];
+/// At most this many words name a choice inside them ("music, I think"): more is a sentence of its
+/// own, whatever word of it is a choice's ([`Question::choice`]).
+const NAMED_IN: usize = 6;
 
 impl Question {
     fn report(&self) -> bool {
         matches!(&self.from, Asker::Waited { kind, .. } if kind != "question")
     }
 
-    /// The answer `said` is, if it is one: a choice by its words or its number, else the
-    /// buddy's own words where those are taken.
-    fn answer(&self, said: &str) -> Option<String> {
-        let said = said.trim();
-        let plain = |t: &str| t.trim().trim_end_matches(['.', '!', '?']).to_lowercase();
-        if let Some(choice) = self.choices.iter().find(|c| plain(c) == plain(said)) {
+    /// A turn waits on it: whatever the buddy says next is its answer.
+    fn of_turn(&self) -> bool {
+        matches!(self.from, Asker::Host { .. })
+    }
+
+    /// The choice `said` names, if it names one: the choice itself, or its number ("2", "two",
+    /// "the second one", "dua", "yang kedua"); a yes or a no in their own words ("yes please",
+    /// "nggak") for the choice that is one; or the one choice a few words name ("music, I
+    /// think"). `said` as it is judged ([`as_judged`]).
+    fn choice(&self, said: &str) -> Option<String> {
+        let heard = plain_words(said).join(" ");
+        if heard.is_empty() {
+            return None;
+        }
+        let plain = |c: &String| plain_words(c).join(" ");
+        if let Some(choice) = self.choices.iter().find(|c| plain(c) == heard) {
             return Some(choice.clone());
         }
-        if let Some(choice) = plain(said).parse::<usize>().ok().and_then(|n| self.choices.get(n.checked_sub(1)?)) {
-            return Some(choice.clone());
+        // **A number counted is first the choice that is that number** (the review of
+        // 2026-12-22): with the choices 2, 3 and 4, "two" was the second of them -- 3. Else, and
+        // said as a place ("the second one"), the choice in that place.
+        if let Some((n, counted)) = number_said(said) {
+            let that = self.choices.iter().find(|c| counted && is_number(&plain(c), n));
+            if let Some(choice) = that.or_else(|| self.choices.get(n.checked_sub(1)?)) {
+                return Some(choice.clone());
+            }
         }
-        (self.free && !said.is_empty()).then(|| said.to_string())
+        if let Some(yes) = brain::agrees(said) {
+            if let Some(choice) = self.choices.iter().find(|c| brain::agrees(c) == Some(yes)) {
+                return Some(choice.clone());
+            }
+        }
+        // **One choice named inside a few words, and never a yes or a no** (the review of
+        // 2026-12-22): "Pixel, I have no idea what time it is" answered a Yes-or-No question
+        // "No" by its "no". A sentence is no choice, and a yes or a no is chosen only by being
+        // one (`brain::agrees`, above), not by a word of it anywhere.
+        if heard.split(' ').count() > NAMED_IN {
+            return None;
+        }
+        let named: Vec<&String> = self.choices.iter().filter(|c| brain::agrees(c).is_none() && !plain(c).is_empty() && format!(" {heard} ").contains(&format!(" {} ", plain(c)))).collect();
+        (named.len() == 1).then(|| named[0].clone())
+    }
+
+    /// Their answer: the choice they named, else their own words as they are -- free or not,
+    /// the model reads them. (Words that were no choice were refused, "Choose one of the answers
+    /// shown", and a yes said otherwise than as the button has it was no answer: the owner's
+    /// "yes" by voice, 2026-12-21, and the review of 2026-12-22.) `name`: the pal's.
+    fn answer(&self, said: &str, name: &str) -> String {
+        self.choice(&as_judged(said, name)).unwrap_or_else(|| said.trim().to_string())
+    }
+
+    /// Whether a few words heard without its name answer it (`ears::Heard::Reply`): a choice, or
+    /// a yes or a no -- not any words at all, as typed ones are.
+    fn answered_by(&self, said: &str, name: &str) -> bool {
+        let judged = as_judged(said, name);
+        self.choice(&judged).is_some() || brain::agrees(&judged).is_some()
+    }
+
+    /// Whether its choices are a plain yes and no.
+    fn yes_or_no(&self) -> bool {
+        let agreeing: Vec<Option<bool>> = self.choices.iter().map(|c| brain::agrees(c)).collect();
+        self.choices.len() == 2 && agreeing.contains(&Some(true)) && agreeing.contains(&Some(false))
+    }
+
+    /// What is said aloud: the question, and after it its choices, unless they are a plain yes
+    /// and no -- heard and not seen, "A film or music?" is answered "the second", or by name.
+    fn spoken(&self) -> String {
+        let Some((last, others)) = self.choices.split_last().filter(|(_, others)| !others.is_empty() && !self.yes_or_no()) else { return self.text.clone() };
+        let or = if looks_indonesian(&self.text) { "atau" } else { "or" };
+        format!("{} {}, {or} {last}?", self.text.trim(), others.join(", "))
+    }
+}
+
+/// The words of `text` as they are compared: lower case, without the marks around them.
+fn plain_words(text: &str) -> Vec<String> {
+    text.split_whitespace().map(|w| w.replace('\u{2019}', "'").trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase()).filter(|w| !w.is_empty()).collect()
+}
+
+/// **What was said, as it is judged an answer**: without the pal's own name -- "yes Pixel", "ya,
+/// Pixel", "the second one, Pixel" -- which the window's yes and no (`brain::agrees`) and its
+/// choices do not know (the mind's yes does), and without Whisper's notes of sounds ("(laughs)
+/// Yes."): each made an answer none (the review of 2026-12-22). For judging only: an answer
+/// that is no choice is passed on as it was said.
+fn as_judged(said: &str, name: &str) -> String {
+    brain::without_notes(&ears::without_name(said, name))
+}
+
+/// The number a choice is said by, when that is all that is said -- "2", "two", "the second
+/// one", "number three", "dua", "yang kedua", "nomor tiga" -- and whether it is counted ("2",
+/// "two", "dua": the choice that is that number, if one is) or a place ("second", "kedua").
+fn number_said(said: &str) -> Option<(usize, bool)> {
+    const WITH: &[&str] = &["the", "number", "nomor", "option", "choice", "pilihan", "yang", "please", "tolong", "dong", "deh", "aja", "saja"];
+    let named = |names: &[&[&str]], word: &str| names.iter().position(|names| names.contains(&word)).map(|i| i + 1);
+    let mut found = None;
+    for word in plain_words(said) {
+        if WITH.contains(&word.as_str()) {
+            continue;
+        }
+        // "the second one": the one after a number is no number of its own.
+        if word == "one" && found.is_some() {
+            continue;
+        }
+        let n = word.parse::<usize>().ok().or_else(|| named(COUNTED, &word)).map(|n| (n, true)).or_else(|| named(PLACES, &word).map(|n| (n, false)))?;
+        if found.replace(n).is_some() {
+            return None;
+        }
+    }
+    found
+}
+
+/// Whether a choice, in plain words, is the number `n`: its digits, or its name ("two", "dua").
+fn is_number(choice: &str, n: usize) -> bool {
+    choice == n.to_string() || COUNTED.get(n.wrapping_sub(1)).is_some_and(|names| names.contains(&choice))
+}
+
+/// Whether a question is put in Indonesian, for the word its choices are said with.
+fn looks_indonesian(text: &str) -> bool {
+    const WORDS: &[&str] = &["apa", "apakah", "mau", "atau", "yang", "kamu", "aku", "saya", "ini", "itu", "dengan", "untuk", "sekarang", "boleh", "bisa", "sudah", "belum", "mana", "kapan", "gimana", "bagaimana", "nanti", "besok", "malam"];
+    plain_words(text).iter().any(|w| WORDS.contains(&w.as_str()))
+}
+
+/// What is asked of the buddy: the question shown over the field -- the pal's, which a turn
+/// waits on, or one that waited for them on the host -- and what else waits there, to be shown
+/// one at a time. What each change is to tell a host is given back, for the window to send.
+#[derive(Default)]
+struct Asking {
+    shown: Option<Question>,
+    /// What waits for the buddy on the host, as it last said, the one shown among them.
+    waiting: Vec<store::Waiting>,
+}
+
+/// What a question settled is to tell, or to ask.
+#[derive(Debug, PartialEq)]
+enum Settled {
+    /// To the host whose turn asked it (`Up::Room`): `{"answer": …}`, or [`SKIPPED`].
+    Room { host: String, id: u64, answer: String },
+    /// To the host that holds the session (`Up::Seen`): what waited was read, or let go.
+    Seen(u64),
+    /// The answer to a question that waited: asked as a turn of its own, in its chat.
+    Answers { id: u64, chat: String, answer: String },
+}
+
+impl Asking {
+    /// `question` shown. The one there gives way: a turn's is let go, as if the buddy had; one
+    /// that waited goes back among the waiting, to be shown again when nothing else is asked
+    /// (taken as seen, it was never shown again: the review of 2026-12-22).
+    fn show(&mut self, question: Question) -> Option<Settled> {
+        let gave_way = match self.shown.replace(question)?.from {
+            Asker::Host { host, id } => Some(Settled::Room { host, id, answer: SKIPPED.into() }),
+            Asker::Waited { .. } => None,
+        };
+        gave_way
+    }
+
+    /// A turn's question goes with its turn -- stopped, done, failed, its host gone (`host`:
+    /// only that one's) -- and nothing is said: its host lets go of it with the turn
+    /// (`service::State::cut`), or keeps it for the buddy when this device went. Shown on, what
+    /// was said next was taken as its answer and sent to a turn that was no more (the owner,
+    /// 2026-12-21). Whether one went.
+    fn drop_turn(&mut self, host: Option<&str>) -> bool {
+        let goes = matches!(&self.shown, Some(Question { from: Asker::Host { host: asker, .. }, .. }) if host.is_none_or(|h| h == asker));
+        if goes {
+            self.shown = None;
+        }
+        goes
+    }
+
+    /// The buddy's answer to the question shown, `said`, the pal called `name`: what it is to tell.
+    fn answer(&mut self, said: &str, name: &str) -> Option<Settled> {
+        let question = self.shown.take()?;
+        let answer = question.answer(said, name);
+        Some(match question.from {
+            Asker::Host { host, id } => Settled::Room { host, id, answer: json!({ "answer": answer }).to_string() },
+            Asker::Waited { id, chat, kind } => {
+                self.waiting.retain(|w| w.id != id);
+                if kind == "question" {
+                    Settled::Answers { id, chat, answer }
+                } else {
+                    Settled::Seen(id)
+                }
+            }
+        })
+    }
+
+    /// The question shown let go, if it is a turn's: told to be quiet, or Stop pressed. One that
+    /// waited stays (`Pal::let_turn_question_go`).
+    fn let_turn_go(&mut self) -> Option<Settled> {
+        self.shown.as_ref().is_some_and(Question::of_turn).then(|| self.let_go()).flatten()
+    }
+
+    /// The question shown let go without an answer, or a report read.
+    fn let_go(&mut self) -> Option<Settled> {
+        Some(match self.shown.take()?.from {
+            Asker::Host { host, id } => Settled::Room { host, id, answer: SKIPPED.into() },
+            Asker::Waited { id, .. } => {
+                self.waiting.retain(|w| w.id != id);
+                Settled::Seen(id)
+            }
+        })
+    }
+
+    /// What waited on the host, the oldest first, to be shown: only when `free` -- nothing else
+    /// asked, answered or waiting for a yes -- and nothing is shown.
+    fn next(&self, free: bool) -> Option<Question> {
+        if !free || self.shown.is_some() {
+            return None;
+        }
+        let next = self.waiting.first()?;
+        let text = if next.kind == "question" { format!("While you were away I wanted to ask: {}", next.text) } else { next.text.clone() };
+        Some(Question { text, choices: next.choices.clone(), free: next.free, from: Asker::Waited { id: next.id, chat: next.chat.clone(), kind: next.kind.clone() }, at: Instant::now() })
+    }
+
+    /// What waits on the host, as it says now: one shown that waits no more (answered on
+    /// another device) is taken down.
+    fn waiting_now(&mut self, items: Vec<store::Waiting>) {
+        self.waiting = items;
+        if matches!(&self.shown, Some(Question { from: Asker::Waited { id, .. }, .. }) if !self.waiting.iter().any(|w| w.id == *id)) {
+            self.shown = None;
+        }
+    }
+}
+
+/// What being spoken over stops, by what it is asking.
+#[derive(Debug, PartialEq)]
+enum Over {
+    /// A turn waits on its question: the buddy is answering it. Only its voice stops; the turn
+    /// goes on with what they say.
+    Answering,
+    /// What waits for a yes is shown, or a question that waited: they may be answering it. It
+    /// stays, and what they say decides (`Pal::ask`); an answer being given stops.
+    Awaited,
+    /// Nothing is asked: the answer stops, and what waited for a yes is let go.
+    All,
+}
+
+/// What speaking over it stops (`Heard::Interrupted`). The owner, 2026-12-21: "I replied my
+/// voice... it does not answering the approval... so I need to press button" -- his "yes", said
+/// as it was finishing its question, stopped the turn, and went to a question that was no more.
+fn spoken_over(question: Option<&Question>, held_shown: bool) -> Over {
+    match question {
+        Some(q) if q.of_turn() => Over::Answering,
+        Some(q) if !q.report() => Over::Awaited,
+        _ if held_shown => Over::Awaited,
+        _ => Over::All,
+    }
+}
+
+/// What it asked that waits for an answer: the question shown -- a turn's, or one that waited
+/// and is not a report -- or the yes or the no to what waits for one (the bar). **What waits for
+/// a yes before a question that waited**, as the window shows them (`answers_question`); a
+/// turn's question before both.
+#[derive(Clone, Copy)]
+enum Awaits<'a> {
+    Question(&'a Question),
+    Bar,
+}
+
+/// What waits for an answer now, if anything does.
+fn awaits(question: Option<&Question>, held_shown: bool) -> Option<Awaits<'_>> {
+    match question.filter(|q| !q.report()) {
+        Some(q) if q.of_turn() || !held_shown => Some(Awaits::Question(q)),
+        _ if held_shown => Some(Awaits::Bar),
+        _ => None,
+    }
+}
+
+impl Awaits<'_> {
+    /// Whether `said`, as it is judged ([`as_judged`]), names an answer to it: a choice of the
+    /// question's, or a yes or a no to the bar -- not just any words.
+    fn named(&self, judged: &str) -> bool {
+        match self {
+            Awaits::Question(q) => q.choice(judged).is_some(),
+            Awaits::Bar => brain::agrees(judged).is_some(),
+        }
+    }
+
+    /// What it says for its answer to be said again, in the clear ([`Pal::heard`], over its
+    /// voice): which one, for choices; yes or no, for the bar and a yes-or-no question; again,
+    /// for words. In Indonesian when the question, or what it said last (`lately`), is.
+    fn again(&self, lately: &str) -> &'static str {
+        let indonesian = looks_indonesian(lately) || matches!(self, Awaits::Question(q) if looks_indonesian(&q.text));
+        match (self, indonesian) {
+            (Awaits::Question(q), false) if q.choices.is_empty() => "Sorry, say it again?",
+            (Awaits::Question(q), true) if q.choices.is_empty() => "Maaf, bisa diulang?",
+            (Awaits::Question(q), false) if !q.yes_or_no() => "Sorry, which one?",
+            (Awaits::Question(q), true) if !q.yes_or_no() => "Maaf, yang mana?",
+            (_, false) => "Sorry, yes or no?",
+            (_, true) => "Maaf, ya atau tidak?",
+        }
+    }
+}
+
+/// Whether a few words heard without its name (`Heard::Reply`) are taken: only if they answer
+/// what it asked -- a question shown, or what waits for a yes -- so that the room's talk is not
+/// taken for an answer (the owner, 2026-12-21: it heard his talk with a friend). What waits for
+/// a yes before a question that waited, as `answers_question` has it. `name`: the pal's.
+fn takes_reply(question: Option<&Question>, held_shown: bool, text: &str, name: &str) -> bool {
+    match awaits(question, held_shown) {
+        Some(Awaits::Question(q)) => q.answered_by(text, name),
+        Some(Awaits::Bar) => brain::agrees(&as_judged(text, name)).is_some(),
+        None => false,
+    }
+}
+
+/// Whether what the buddy said (`spoken`) or typed is the answer to `question`, shown: typed,
+/// anything is; said, anything is when a turn waits on it, and for one that waited only what
+/// answers it (`Question::answered_by`) -- else it is a request of its own, and the question
+/// stays. **What waits for a yes comes first**, before a question that waited, as the window
+/// shows them (the bar over the field, the question hidden behind it): a request said over a
+/// question that waited left it shown, the request's turn held a close, and the bar's Yes --
+/// asked as "Yes" -- went to the hidden question, whose answer was asked with the yes to the
+/// close: the window closed, and the question was taken off the host unanswered (the review of
+/// 2026-12-22).
+fn answers_question(question: &Question, held_shown: bool, spoken: bool, said: &str, name: &str) -> bool {
+    if held_shown && !question.of_turn() {
+        return false;
+    }
+    !spoken || question.of_turn() || question.answered_by(said, name)
+}
+
+/// Whether a turn asked is the answer to what waits for a yes (`link::Ask::may_agree`): the
+/// buddy's words -- said or typed, whatever they begin with ("(laughs) Yes.") -- while the bar is
+/// shown, and not the answer to a question that waited (`answers`), nor one of its own turns
+/// (`own`: `Pal::ask_own`), which leave it waiting and its bar shown. Its own turns were told by
+/// a '(' at the start, and Whisper's "(laughs) Yes." said to the bar was taken for one: no answer
+/// (the review of 2026-12-22).
+fn may_agree(own: bool, answers: bool, held_shown: bool) -> bool {
+    !own && !answers && held_shown
+}
+
+/// What is taken of words heard over its voice ([`heard_over`]).
+#[derive(Debug, PartialEq)]
+enum Overheard {
+    /// These words, asked as said in the conversation.
+    Words(String),
+    /// None of them: they were its own. Its answer is asked for again, in these words.
+    Again(&'static str),
+    /// None of them, and nothing said.
+    Nothing,
+}
+
+/// What words heard over its voice (`text`) are taken as, `said` being what it said lately: what
+/// was not its own words (`ears::not_its_own`) -- and, **while it waits for an answer**
+/// (`awaited`), the words whole when they name an answer to it, and none of them when they were
+/// all its own, its answer then asked for again (`Pal::ask_again`). "A film please", said over
+/// "A film or some music tonight? A film, or Music?", went as the answer "please", and "A film"
+/// alone was let go as its own voice (the review of 2026-12-22): its own words must not cut an
+/// answer down, and an echo of its asking must not choose one.
+fn heard_over(text: &str, said: &str, awaited: Option<Awaits>, name: &str) -> Overheard {
+    match (ears::not_its_own(text, said), awaited) {
+        (Some(rest), Some(awaited)) if rest != text && awaited.named(&as_judged(text, name)) => Overheard::Words(text.to_string()),
+        (Some(rest), _) => Overheard::Words(rest),
+        (None, Some(awaited)) => Overheard::Again(awaited.again(said)),
+        (None, None) => Overheard::Nothing,
+    }
+}
+
+/// When an asking that waits for an answer since `since` was heard out: kept once known
+/// (`before`, as last found), else now if its voice has said everything (`busy`: not), at its
+/// voice's quiet (`quiet`) or the asking, the later. So what it says after -- a reminder, a
+/// picture's being ready, its thinking tone -- does not open more time for a reply without its
+/// name (`ears::Conversation::reply_until`; the review of 2026-12-22).
+fn heard_out(since: Instant, before: Option<(Instant, Option<Instant>)>, busy: bool, quiet: Option<Instant>) -> Option<Instant> {
+    match before {
+        Some((was, Some(out))) if was == since => Some(out),
+        _ if busy => None,
+        _ => Some(quiet.map_or(since, |q| q.max(since))),
     }
 }
 
@@ -404,6 +788,70 @@ impl Pal {
         self.dirty = true;
     }
 
+    /// What went wrong with a request, shown -- and said aloud when it was asked aloud
+    /// (`spoken`) or the window is not on show: asked by voice in the glasses, no host on, or
+    /// the host gone mid-answer, was met with silence and a line nobody saw (the review of
+    /// 2026-12-22). Not while it is away: dismissed, it is silent.
+    fn trouble_aloud(&mut self, why: &str, spoken: bool) {
+        self.say_trouble(why);
+        if (spoken || self.window.is_none()) && !self.away {
+            if let Some((line, _)) = self.trouble.clone() {
+                self.voice.say(&line);
+            }
+        }
+    }
+
+    /// What waits for a yes is on show: the window shows it with Yes and No for as long as the
+    /// brain keeps it.
+    fn held_shown(&self) -> bool {
+        self.held.as_ref().is_some_and(|(_, at)| at.elapsed() < HELD_SHOWN)
+    }
+
+    /// Since when what it asked waits for an answer, if anything does: a question shown, or what
+    /// waits for a yes -- the later of them.
+    fn asking_since(&self) -> Option<Instant> {
+        let question = self.asking.shown.as_ref().filter(|q| !q.report()).map(|q| q.at);
+        let held = self.held.as_ref().filter(|_| self.held_shown()).map(|(_, at)| *at);
+        question.into_iter().chain(held).max()
+    }
+
+    /// The ears are told whether what it asked waits for an answer, and since when (a question
+    /// shown, or what waits for a yes: the later of them; or its answer asked for again since,
+    /// `ask_again`), and when that asking was heard out: a few words said without its name soon
+    /// after are heard as the answer, in a typed conversation too
+    /// (`ears::Conversation::set_awaiting`). **Only after an asking said aloud** (the review of
+    /// 2026-12-22): with its voice off, a few words said within eight seconds of a question put
+    /// up were taken for its answer, though nothing had been heard to answer. Then its name is
+    /// needed ("Ya, Pixel"), or the field, or the button.
+    fn tend_awaiting(&mut self) {
+        let since = self.asking_since().map(|at| self.again.filter(|(of, _)| *of == at).map_or(at, |(_, again)| again));
+        self.awaited = since.map(|at| {
+            // (Aloud or not as its voice was when it asked: known at the first look after.)
+            let (aloud, before) = match self.awaited {
+                Some((was, aloud, out)) if was == at => (aloud, Some((was, out))),
+                _ => (self.voice.speaks(), None),
+            };
+            (at, aloud, aloud.then(|| heard_out(at, before, self.voice.busy(), self.voice.quiet_at())).flatten())
+        });
+        let (aloud, out) = self.awaited.map_or((false, None), |(_, aloud, out)| (aloud, out));
+        self.conversation.set_awaiting(since, aloud, out);
+    }
+
+    /// What was heard over its voice, while it waits for an answer, was only its own words (an
+    /// echo of its asking): not taken -- it must never choose an answer -- and the answer asked
+    /// for again, aloud, in `words` ([`Awaits::again`]). Once an asking, so that an echo of this
+    /// cannot have it ask for ever; the reply's time counts from it (`tend_awaiting`).
+    fn ask_again(&mut self, words: &str) {
+        let Some(since) = self.asking_since() else { return };
+        if self.again.is_some_and(|(of, _)| of == since) {
+            log::info!("heard over it: only its own words again, and asked again once already: let go");
+            return;
+        }
+        log::info!("heard over it: only its own words, while it waits for an answer: asked again ({words:?})");
+        self.voice.say(words);
+        self.again = Some((since, Instant::now()));
+    }
+
     /// The chat a new turn goes in. Typed, the one open (the buddy chose it). Spoken (`Some`,
     /// with whether it follows on in the conversation): a follow-up goes on in the chat open; a
     /// conversation begun anew goes on in it only if that was "Go on in the last chat"'s hours
@@ -504,6 +952,13 @@ impl Pal {
     /// what of it was shown is kept in its chat as it is. What the brain still says of it is not
     /// this window's any more (`told` goes by the turn's number).
     fn cut_answer(&mut self) {
+        // Its question goes with it (`Asking::drop_turn`).
+        self.drop_turn_question();
+        // The thinking tone and the voice's waiting for the model end with it: a host tells
+        // only the device of the turn it is answering, so a device that stopped its turn was
+        // never told they were off, and the tone played on after Stop (the review of 2026-12-22).
+        self.voice.set_thinking(false);
+        self.voice.set_generating(false);
         // A host's answer is stopped there, and kept there: the chat comes back with it.
         if let Some((_, host)) = self.hosts.turn.take() {
             self.to_host(&host, &Up::Stop);
@@ -515,77 +970,102 @@ impl Pal {
         self.keep_answer(&chat, said);
     }
 
-    /// A question is shown over the field and said aloud.
+    /// A question is shown over the field and said aloud, with its choices.
     fn show_question(&mut self, question: Question) {
-        // One already there gives way: let go, as if the buddy had.
-        self.let_question_go();
         log::info!("asking the buddy: {:?} ({} choices)", question.text.chars().take(60).collect::<String>(), question.choices.len());
-        self.voice.say(&question.text);
-        self.question = Some(question);
+        self.voice.say(&question.spoken());
+        // One already there gives way (`Asking::show`).
+        if let Some(settled) = self.asking.show(question) {
+            self.settled(settled, None);
+        }
+        // **Asking, it is not thinking**: the tone stops while a turn waits on the buddy, and
+        // comes back with their word (`settled`). The host turns it off only at the turn's end:
+        // with no time limit on the question, the larger model's tone played on every two
+        // seconds for as long as it waited, and each one kept the conversation open -- whatever
+        // was said in the room was taken as the answer (the review of 2026-12-22).
+        if self.asking.shown.as_ref().is_some_and(Question::of_turn) {
+            self.voice.set_thinking(false);
+        }
         self.open_window();
         self.dirty = true;
     }
 
     /// What waited for the buddy on the host, the oldest first, when nothing else is asked or
-    /// being answered.
+    /// being answered -- nor what waits for a yes, which is theirs to answer first, nor while
+    /// it is away (dismissed, it opened its window for it); nor while a request waits to be
+    /// sorted (`routing`), which would then have been taken as its answer.
     fn next_waiting(&mut self) {
-        if self.question.is_some() || self.answering.is_some() || self.answers.is_some() {
-            return;
+        let free = self.answering.is_none() && self.answers.is_none() && self.routing.is_none() && !self.held_shown() && !self.away;
+        if let Some(next) = self.asking.next(free) {
+            self.show_question(next);
         }
-        let Some(next) = self.waiting.first().cloned() else { return };
-        let text = if next.kind == "question" { format!("While you were away I wanted to ask: {}", next.text) } else { next.text.clone() };
-        self.show_question(Question { text, choices: next.choices, free: next.free, from: Asker::Waited { id: next.id, chat: next.chat, kind: next.kind } });
     }
 
-    /// The buddy's answer to the question shown: a choice, or their own words.
-    fn answer_question(&mut self, said: &str) {
-        let Some(question) = self.question.as_ref() else { return };
-        let Some(answer) = question.answer(said) else {
-            self.say_trouble("Choose one of the answers shown.");
-            return;
-        };
-        let Some(question) = self.question.take() else { return };
+    /// The buddy's answer to the question shown: a choice, or their own words. `spoken`: when
+    /// they said it, as `ask` has it.
+    fn answer_question(&mut self, said: &str, spoken: Option<(Instant, bool)>) {
+        let name = self.settings.name.clone();
+        let Some(settled) = self.asking.answer(said, &name) else { return };
         self.voice.hush();
-        self.dirty = true;
-        match question.from {
-            Asker::Turn(reply) => {
-                log::info!("the buddy answered: {answer:?}");
-                let _ = reply.send(json!({ "answer": answer }).to_string());
-            }
-            Asker::Waited { id, chat, kind } => {
-                self.waiting.retain(|w| w.id != id);
-                if kind != "question" {
-                    if let Some(host) = self.hosts.holder(&self.ai.pal_host) {
-                        self.to_host(&host, &Up::Seen { id });
-                    }
-                    self.next_waiting();
-                    return;
-                }
-                // The answer goes on in the question's chat, as a turn of its own.
-                if self.chats.iter().any(|c| c.id == chat) {
-                    self.current = Some(chat);
-                }
-                self.answers = Some(id);
-                self.ask(answer, None);
-                self.answers = None;
-            }
-        }
+        self.settled(settled, spoken);
     }
 
     /// The question shown is let go without an answer; a report is read.
     fn let_question_go(&mut self) {
-        let Some(question) = self.question.take() else { return };
+        if let Some(settled) = self.asking.let_go() {
+            self.settled(settled, None);
+        }
+    }
+
+    /// A turn's question is let go with its turn, its host told (told to be quiet, Stop
+    /// pressed). **One that waited stays** -- shown, silent, and the host's -- until its own
+    /// dismiss or an answer: let go by a hush, a task's question was gone from the host for good,
+    /// unanswered (the review of 2026-12-22). A report as well: it is read when they next ask.
+    fn let_turn_question_go(&mut self) {
+        if let Some(settled) = self.asking.let_turn_go() {
+            self.settled(settled, None);
+        }
+    }
+
+    /// A turn's question goes with its turn, with no word to its host (`Asking::drop_turn`).
+    fn drop_turn_question(&mut self) {
+        if self.asking.drop_turn(None) {
+            log::info!("the question goes with its turn");
+            self.dirty = true;
+        }
+    }
+
+    /// What a question settled tells, told; or its answer asked. (What waited is shown next by
+    /// the window's thread, when nothing else is asked: `next_waiting`.)
+    fn settled(&mut self, settled: Settled, spoken: Option<(Instant, bool)>) {
         self.dirty = true;
-        match question.from {
-            Asker::Turn(reply) => {
-                let _ = reply.send(json!({ "skipped": true }).to_string());
+        match settled {
+            Settled::Room { host, id, answer } => {
+                match answer.as_str() {
+                    SKIPPED => log::info!("the question is let go"),
+                    _ => log::info!("the buddy answered: {}", store::quoted(serde_json::from_str::<Value>(&answer).ok().and_then(|a| a["answer"].as_str().map(str::to_string)).as_deref().unwrap_or_default())),
+                }
+                self.to_host(&host, &Up::Room { id, answer });
+                // The turn goes on with their word: thinking again, if it was (`show_question`).
+                if self.tone && self.hosts.turn.as_ref().is_some_and(|(_, h)| *h == host) {
+                    self.voice.set_thinking(true);
+                }
             }
-            Asker::Waited { id, .. } => {
-                self.waiting.retain(|w| w.id != id);
+            Settled::Seen(id) => {
                 if let Some(host) = self.hosts.holder(&self.ai.pal_host) {
                     self.to_host(&host, &Up::Seen { id });
                 }
-                self.next_waiting();
+            }
+            // The answer goes on in the question's chat, as a turn of its own -- said, as said:
+            // a spoken answer was asked as typed, and the conversation of voices ended with it
+            // (the review of 2026-12-22). It follows on, in the chat the question was in.
+            Settled::Answers { id, chat, answer } => {
+                if self.chats.iter().any(|c| c.id == chat) {
+                    self.current = Some(chat);
+                }
+                self.answers = Some(id);
+                self.ask(answer, spoken.map(|(ended, _)| (ended, true)));
+                self.answers = None;
             }
         }
     }
@@ -605,7 +1085,8 @@ impl Pal {
                 self.answering = None;
                 self.voice.set_generating(false);
                 self.voice.set_thinking(false);
-                self.say_trouble(&format!("The host could not be asked: {why}"));
+                self.drop_turn_question();
+                self.trouble_aloud(&format!("The host could not be asked: {why}"), self.turn_spoken);
             }
         }
     }
@@ -776,7 +1257,12 @@ impl Pal {
                     }
                     self.voice.set_generating(false);
                     self.voice.set_thinking(false);
-                    self.say_trouble(HOST_GONE);
+                    self.trouble_aloud(HOST_GONE, self.turn_spoken);
+                }
+                // A question its turn waited on goes with it: the host keeps it for the buddy now
+                // (`service::Service::detach`), and shows it again once it is linked again.
+                if self.asking.drop_turn(Some(&fingerprint)) {
+                    log::info!("the question goes with its host");
                 }
                 self.dirty = true;
             }
@@ -795,6 +1281,8 @@ impl Pal {
                     if self.answering.is_none() {
                         self.answering = Some(Answering { turn: tag, chat, text, thinking, did, model, handed_over, doing: None });
                         self.hosts.turn = Some((tag, from));
+                        self.turn_spoken = false;
+                        self.tone = false;
                         self.dirty = true;
                     }
                 }
@@ -809,14 +1297,36 @@ impl Pal {
                 }
                 // Asked as this window's own mind asks: of the room, or of the pal's figure here.
                 Down::Room { id, ask } => {
+                    // A question to the buddy (`ask_buddy`): shown and said, and answered to the
+                    // host when they answer, however long that takes (`Asker::Host`).
+                    let asked = ask.contains("\"ask_buddy\"").then(|| serde_json::from_str::<Value>(&ask).ok()).flatten().filter(|a| a["do"] == "ask_buddy");
+                    if let Some(with) = asked.map(|a| a["with"].clone()) {
+                        let question = Question {
+                            text: with["question"].as_str().unwrap_or_default().to_string(),
+                            choices: with["choices"].as_array().map(|c| c.iter().filter_map(|c| c.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+                            free: with["free"].as_bool().unwrap_or(true),
+                            from: Asker::Host { host: from, id },
+                            at: Instant::now(),
+                        };
+                        self.show_question(question);
+                        return;
+                    }
                     let (answer, answered) = channel();
                     self.hosts.wait_for(&from, id, answered);
                     let _ = self.asks.send((ask, answer));
                 }
-                Down::Say { text } => self.voice.say(&text),
+                // What a host says, and how its models work, of the turn it answers here -- not
+                // of one stopped here since, whose words and tone still coming were said and left
+                // on after the stop (the review of 2026-12-22), nor of a scheduled task's, which
+                // is done quietly.
+                Down::Say { text } if self.hosts.turn.as_ref().is_some_and(|(_, host)| *host == from) => self.voice.say(&text),
+                Down::Thinking { on } if self.hosts.turn.as_ref().is_some_and(|(_, host)| *host == from) => {
+                    self.tone = on;
+                    self.voice.set_thinking(on);
+                }
+                Down::Generating { on } if self.hosts.turn.as_ref().is_some_and(|(_, host)| *host == from) => self.voice.set_generating(on),
+                Down::Say { .. } | Down::Thinking { .. } | Down::Generating { .. } => log::debug!("a host spoke of no turn of this device's: not taken"),
                 Down::Hush => self.voice.hush(),
-                Down::Thinking { on } => self.voice.set_thinking(on),
-                Down::Generating { on } => self.voice.set_generating(on),
                 Down::Services { shown } => {
                     self.services = shown;
                     self.dirty = true;
@@ -848,12 +1358,8 @@ impl Pal {
                     self.dirty = true;
                 }
                 Down::Waiting { items } => {
-                    self.waiting = items;
-                    // One shown that waits no more (answered on another device) is taken down.
-                    if matches!(self.question.as_ref().map(|q| &q.from), Some(Asker::Waited { id, .. }) if !self.waiting.iter().any(|w| w.id == *id)) {
-                        self.question = None;
-                        self.dirty = true;
-                    }
+                    self.asking.waiting_now(items);
+                    self.dirty = true;
                     self.next_waiting();
                 }
                 Down::Notice { line } => {
@@ -902,30 +1408,57 @@ impl Pal {
     }
 
     fn ask(&mut self, text: String, spoken: Option<(Instant, bool)>) {
+        self.ask_as(text, spoken, false);
+    }
+
+    /// One of its own turns -- a picture it began is there ([`READY`]), the buddy pressed where
+    /// it showed ([`PRESSED`]) -- asked as theirs are, and said to be its own (`link::Ask::own`):
+    /// not the buddy's words, so no answer to what it asked, nor to what waits for a yes. **Said
+    /// so, not told by its words**: a '(' at the start was taken for one, and Whisper writes its
+    /// notes of sounds there -- "(laughs) Yes." said to the bar was no yes (the review of
+    /// 2026-12-22).
+    fn ask_own(&mut self, text: String) {
+        self.ask_as(text, None, true);
+    }
+
+    fn ask_as(&mut self, text: String, spoken: Option<(Instant, bool)>, own: bool) {
         let ended = spoken.map(|(ended, _)| ended);
+        let name = self.settings.name.clone();
         // (What the buddy asks, not a picture's being ready, lets the pal look by itself again.)
-        if !text.starts_with(READY) {
+        if !(own && text.starts_with(READY)) {
             self.looked_alone = 0;
         }
         // What the pal pointed out before is over with whatever is asked now.
         if std::mem::take(&mut self.pointed) {
             let _ = self.app.room_ask(&json!({"do": "mark", "clear": true}).to_string(), channel().0);
         }
-        // A question is being asked: what is typed or said is its answer.
-        if self.question.as_ref().is_some_and(|q| !q.report()) && self.answers.is_none() {
-            self.answer_question(&text);
-            return;
+        // A question is being asked: what is typed or said is its answer -- to one that waited
+        // on the host, said, only if it answers it (a choice, a yes or a no): anything else said
+        // is a request of its own, and the question stays (the review of 2026-12-22: whatever
+        // was said while it was shown was taken as its answer). What waits for a yes before
+        // one that waited (`answers_question`).
+        if !own && self.answers.is_none() {
+            if let Some(question) = self.asking.shown.as_ref().filter(|q| !q.report()) {
+                if answers_question(question, self.held_shown(), spoken.is_some(), &text, &name) {
+                    self.answer_question(&text, spoken);
+                    return;
+                }
+            }
         }
         // No host, no mind: said, and nothing is asked or kept.
         let Some(host) = self.hosts.holder(&self.ai.pal_host) else {
-            self.say_trouble(NO_HOST);
+            self.trouble_aloud(NO_HOST, spoken.is_some());
             return;
         };
+        // A report shown is read once the buddy asks anything.
+        if !own && self.asking.shown.as_ref().is_some_and(Question::report) {
+            self.let_question_go();
+        }
         // **Which conversation it belongs in** is asked first (`spatipal_core::topics`): the
         // everyday chat, a topic, a new one. Not for its own turns, an answer to what waits
         // for a yes, or a look: those are of the chat they came in.
         let routed = std::mem::take(&mut self.routed);
-        if !routed && self.settings.topics && !text.starts_with('(') && self.held.is_none() && self.answers.is_none() && !self.look {
+        if !routed && self.settings.topics && !own && self.held.is_none() && self.answers.is_none() && !self.look {
             let tag = self.hosts.next_tag();
             let follow_up = spoken.map(|(_, follow_up)| follow_up);
             let current = match chat_to_go_on(&self.chats, self.current_index(), follow_up, self.settings.continue_hours, store::now()) {
@@ -936,7 +1469,7 @@ impl Pal {
             self.routing = Some((tag, text, spoken));
             return;
         }
-        if spoken.is_none() && text != PRESSED {
+        if spoken.is_none() && !(own && text == PRESSED) {
             // Typed, or its own turn when a picture is there: what is said aloud after its
             // answer needs its name -- talk in the room after it is not for it.
             self.conversation.typed();
@@ -970,9 +1503,16 @@ impl Pal {
         let looks = self.pack.note();
         // An answer to what waits for a yes only if the window was showing it: what a turn cut
         // short held, unseen, is not agreed to by the next "ok" (the brain lets it go).
-        let may_agree = self.held.as_ref().is_some_and(|(_, at)| at.elapsed() < HELD_SHOWN);
+        // Its own turns are no answer to it, and leave it waiting, its bar shown: a picture
+        // being ready was taken as the answer to what waited for a yes, and let it go (the
+        // review of 2026-12-22). Nor is the answer to a question that waited (`answers`): its
+        // choice pressed while the bar was hidden behind the question (both up, the voice still
+        // speaking) did the close held as well, the same review.
+        let may_agree = may_agree(own, self.answers.is_some(), self.held_shown());
         // Whatever waited for a yes is settled by this turn: done, let go, or dropped for it.
-        self.held = None;
+        if !own {
+            self.held = None;
+        }
         // The host that holds the session is asked, with the chat whole; this window is its
         // ears, voice and hands.
         {
@@ -991,9 +1531,12 @@ impl Pal {
                 ended_ms: ended.map(|at| at.elapsed().as_millis() as u64),
                 may_agree,
                 answers: self.answers.take(),
+                own,
             };
             self.to_host(&host, &Up::Ask(Box::new(ask)));
             self.hosts.turn = Some((tag, host));
+            self.turn_spoken = spoken.is_some();
+            self.tone = false;
             self.answering = Some(Answering { turn: tag, chat: chat_id, ..Default::default() });
             self.dirty = true;
         }
@@ -1033,9 +1576,13 @@ impl Pal {
                         self.keep_answer(&chat, said);
                     }
                 }
-                self.say_trouble(&why);
+                self.drop_turn_question();
+                self.trouble_aloud(&why, self.turn_spoken);
             }
-            Told::Held(what) => self.held = Some((what, Instant::now())),
+            Told::Held(what) => {
+                log::info!("waiting for the buddy's yes: {} action(s) shown", what.len());
+                self.held = Some((what, Instant::now()));
+            }
             Told::Done(said) => {
                 let chat = std::mem::take(&mut a.chat);
                 self.answering = None;
@@ -1047,6 +1594,7 @@ impl Pal {
                 } else {
                     self.keep_answer(&chat, said);
                 }
+                self.drop_turn_question();
             }
         }
         self.dirty = true;
@@ -1079,31 +1627,55 @@ impl Pal {
                 self.finished_at = None;
             }
             Heard::Interrupted => {
-                // Its voice has stopped already (the ears stopped it); the answer stops too, and
-                // what they say next is the next thing asked.
+                // Its voice has stopped already (the ears stopped it).
                 self.interrupted = Some((Instant::now(), self.voice.lately_said()));
-                self.cut_answer();
                 self.voice.interrupt();
-                self.let_go();
-                self.held = None;
                 self.finished_at = None;
-                log::info!("interrupted: listening to the buddy");
+                // **Spoken over while it asks, they are answering** (`spoken_over`): what they
+                // say next is the answer, which `ask` settles -- the question's, or the yes or
+                // no to what waits for one. Else the answer stops too, what waited for a yes is
+                // let go, and what they say next is the next thing asked.
+                match spoken_over(self.asking.shown.as_ref(), self.held_shown()) {
+                    Over::Answering => log::info!("spoken over while it asks: listening for the answer"),
+                    Over::Awaited => {
+                        self.cut_answer();
+                        log::info!("spoken over while something waits for an answer: listening to the buddy");
+                    }
+                    Over::All => {
+                        self.cut_answer();
+                        self.let_go();
+                        self.held = None;
+                        log::info!("interrupted: listening to the buddy");
+                    }
+                }
             }
-            // Heard over its voice: what was its own voice is not asked.
+            // Heard over its voice: what was its own voice is not asked. **While it waits for an
+            // answer, an answer said over it is not cut down to what was not its own words** (the
+            // review of 2026-12-22): "a film please", said over "A film or some music tonight? A
+            // film, or Music?", went as the answer "please", and "A film" alone was let go as its
+            // own voice. So words that name an answer whole are taken whole; and words that were
+            // all its own are never an answer -- an echo of its asking must not choose one -- but
+            // the answer is asked for again, aloud, once (`ask_again`).
             Heard::Asked { text, ended, .. } if self.interrupted.as_ref().is_some_and(|(at, _)| at.elapsed() < Duration::from_secs(15)) => {
                 let (_, said) = self.interrupted.take().unwrap();
-                match ears::not_its_own(&text, &said) {
-                    Some(rest) if rest != text => {
-                        log::debug!("heard over it {} characters: its own words left out, {} are the buddy's", text.chars().count(), rest.chars().count());
-                        self.heard(Heard::Asked { text: rest, ended, follow_up: true });
+                let awaited = awaits(self.asking.shown.as_ref(), self.held_shown());
+                match heard_over(&text, &said, awaited, &self.settings.name) {
+                    Overheard::Words(words) => {
+                        if words != text {
+                            log::debug!("heard over it {} characters: its own words left out, {} are the buddy's", text.chars().count(), words.chars().count());
+                        }
+                        self.heard(Heard::Asked { text: words, ended, follow_up: true });
                     }
-                    Some(_) => self.heard(Heard::Asked { text, ended, follow_up: true }),
-                    None => log::debug!("heard over it {} characters: its own voice, not the buddy's -- nothing asked", text.chars().count()),
+                    Overheard::Again(words) => self.ask_again(words),
+                    Overheard::Nothing => log::debug!("heard over it {} characters: its own voice, not the buddy's -- nothing asked", text.chars().count()),
                 }
             }
             // "Stop", "quiet", "diam": only that -- nothing is asked of the model.
             Heard::Asked { text, .. } if ears::is_hush(&text) => {
                 log::info!("told to be quiet ({}): quiet", store::quoted(&text));
+                // A turn's question is let go with the rest: shown on, the next request was taken
+                // as its answer (the review of 2026-12-22). One that waited stays, silent.
+                self.let_turn_question_go();
                 self.cut_answer();
                 self.voice.interrupt();
                 // What waited for a yes is not waiting any more.
@@ -1112,6 +1684,17 @@ impl Pal {
                 self.finished_at = None;
             }
             Heard::Asked { text, ended, follow_up } => self.ask(text, Some((ended, follow_up))),
+            // A few words without its name soon after it asked (`ears`): taken only if they
+            // answer what it asked (`takes_reply`), then as if said in the conversation.
+            Heard::Reply { text, ended } => {
+                if takes_reply(self.asking.shown.as_ref(), self.held_shown(), &text, &self.settings.name) {
+                    log::info!("a reply to what it asked: {}", store::quoted(&text));
+                    self.conversation.touch();
+                    self.heard(Heard::Asked { text, ended, follow_up: true });
+                } else {
+                    log::info!("a few words that answer nothing it asked: let go");
+                }
+            }
         }
     }
 
@@ -1119,8 +1702,8 @@ impl Pal {
         match want {
             Want::Ask(text) => self.ask(text, None),
             Want::Choose(i) => {
-                if let Some(choice) = self.question.as_ref().and_then(|q| q.choices.get(i).cloned()) {
-                    self.answer_question(&choice);
+                if let Some(choice) = self.asking.shown.as_ref().and_then(|q| q.choices.get(i).cloned()) {
+                    self.answer_question(&choice, None);
                 }
             }
             Want::LetGo => self.let_question_go(),
@@ -1141,8 +1724,11 @@ impl Pal {
                         self.to_host(&host, &Up::Stop);
                     }
                     self.answering = None;
+                    self.drop_turn_question();
+                    self.voice.set_thinking(false);
+                    self.voice.set_generating(false);
                     self.let_go();
-                self.held = None;
+                    self.held = None;
                     self.voice.hush();
                 }
                 if let Some(i) = self.chats.iter().position(|c| c.id == id) {
@@ -1170,7 +1756,8 @@ impl Pal {
             Want::Spoken => self.keep_saved(Settings { spoken: !self.settings.spoken, ..self.saved.clone() }, false),
             Want::Look => self.look = !self.look,
             Want::Stop => {
-                self.let_question_go();
+                // (A question that waited stays, silent: `let_turn_question_go`.)
+                self.let_turn_question_go();
                 self.cut_answer();
                 self.let_go();
                 self.held = None;
@@ -1898,18 +2485,7 @@ impl Pal {
                     });
                     continue;
                 }
-                // A question to the buddy: shown and said, and answered when they answer.
-                if asked.get("do").and_then(Value::as_str) == Some("ask_buddy") {
-                    let with = asked.get("with").cloned().unwrap_or_default();
-                    let question = Question {
-                        text: with["question"].as_str().unwrap_or_default().to_string(),
-                        choices: with["choices"].as_array().map(|c| c.iter().filter_map(|c| c.as_str().map(str::to_string)).collect()).unwrap_or_default(),
-                        free: with["free"].as_bool().unwrap_or(true),
-                        from: Asker::Turn(reply),
-                    };
-                    self.show_question(question);
-                    continue;
-                }
+                // (A question to the buddy is not relayed: `Down::Room` shows it itself.)
                 if asked.get("do").and_then(Value::as_str) == Some("make_move") {
                     let answer = self.make_move(asked.get("with").unwrap_or(&Value::Null));
                     let _ = reply.send(answer.to_string());
@@ -1925,14 +2501,13 @@ impl Pal {
             }
             if self.ready_due.is_some() && self.answering.is_none() {
                 let place = self.ready_due.take().unwrap_or_default();
-                self.ask(ready(&place), None);
+                self.ask_own(ready(&place));
             }
             if self.pressed_due && self.answering.is_none() {
                 self.pressed_due = false;
-                self.ask(PRESSED.to_string(), None);
+                self.ask_own(PRESSED.to_string());
             }
             self.look_at_host_sent();
-            self.next_waiting();
             for (host, id, answer) in self.hosts.answers.try_iter().collect::<Vec<_>>() {
                 self.to_host(&host, &Up::Room { id, answer });
             }
@@ -1973,6 +2548,11 @@ impl Pal {
             if self.warm_due.is_some_and(|at| Instant::now() >= at) {
                 self.warm(true);
             }
+            // What waited, once nothing else is asked -- after all that may have settled a
+            // question this time round, the buddy's words among them -- and the ears told what
+            // waits for an answer now.
+            self.next_waiting();
+            self.tend_awaiting();
             self.look_at_moves();
             self.tend_pose();
             self.tend_mood();
@@ -2151,6 +2731,311 @@ mod tests {
         assert_eq!(chats.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["x", "new", "y"]);
     }
 
+    fn question(text: &str, choices: &[&str], from: Asker) -> Question {
+        Question { text: text.into(), choices: choices.iter().map(|c| c.to_string()).collect(), free: true, from, at: Instant::now() }
+    }
+
+    fn of_host(id: u64) -> Asker {
+        Asker::Host { host: "cedar".into(), id }
+    }
+
+    fn waited(id: u64, kind: &str) -> store::Waiting {
+        store::Waiting { id, kind: kind.into(), chat: format!("chat-{id}"), text: format!("waited {id}"), choices: vec!["Yes".into(), "No".into()], free: true, ..Default::default() }
+    }
+
+    #[test]
+    fn an_answer_is_never_refused_and_names_a_choice_however_it_is_said() {
+        let evening = question("A film or some music tonight?", &["A film", "Music"], of_host(1));
+        // The choice itself, or its number, in either language.
+        for said in ["music", "Music.", "2", "two", "the second one", "Second", "dua", "yang kedua", "number 2"] {
+            assert_eq!(evening.choice(said).as_deref(), Some("Music"), "{said:?}");
+        }
+        assert_eq!(evening.choice("the first").as_deref(), Some("A film"));
+        assert_eq!(evening.choice("satu").as_deref(), Some("A film"));
+        // The one choice their words name.
+        assert_eq!(evening.choice("I think music tonight").as_deref(), Some("Music"));
+        assert_eq!(evening.choice("a film please").as_deref(), Some("A film"));
+        // Neither, or both, or a number there is no choice for: their own words, as they are --
+        // free or not (the model reads them); never "Choose one of the answers shown".
+        for said in ["music or a film, you choose", "7", "neither, I am tired"] {
+            assert_eq!(evening.choice(said), None, "{said:?}");
+            assert_eq!(evening.answer(said, "Pixel"), said);
+        }
+        let only = Question { free: false, ..question("Which of the two?", &["Walk", "Read"], of_host(2)) };
+        assert_eq!(only.answer("7", "Pixel"), "7");
+        assert_eq!(only.answer("read", "Pixel"), "Read");
+        // A yes or a no in their own words is the choice that is one.
+        let shall = question("Shall I type it into SpatiQuill?", &["Yes", "No"], of_host(3));
+        for (said, choice) in [("yes please", "Yes"), ("yeah", "Yes"), ("ok", "Yes"), ("go ahead", "Yes"), ("no", "No"), ("nope", "No"), ("tidak", "No"), ("don't", "No")] {
+            assert_eq!(shall.choice(said).as_deref(), Some(choice), "{said:?}");
+        }
+        let indonesian = question("Boleh aku ketik?", &["Ya", "Tidak"], of_host(4));
+        assert_eq!(indonesian.choice("iya boleh").as_deref(), Some("Ya"));
+        assert_eq!(indonesian.choice("nggak").as_deref(), Some("Tidak"));
+        // With no yes among the choices, a yes is their words.
+        assert_eq!(evening.answer("yes", "Pixel"), "yes");
+        // Spoken, the choices follow the question -- unless they are a yes and a no.
+        assert_eq!(evening.spoken(), "A film or some music tonight? A film, or Music?");
+        assert_eq!(question("Teh atau kopi untuk besok?", &["Teh", "Kopi", "Air"], of_host(5)).spoken(), "Teh atau kopi untuk besok? Teh, Kopi, atau Air?");
+        assert_eq!(shall.spoken(), "Shall I type it into SpatiQuill?");
+        assert_eq!(question("What is it called?", &[], of_host(6)).spoken(), "What is it called?");
+    }
+
+    #[test]
+    fn a_choice_is_named_inside_a_few_words_only_and_never_a_yes_or_a_no() {
+        // (The review of 2026-12-22: "no" in a sentence answered a yes-or-no question "No".)
+        let shall = question("Shall I close it?", &["Yes", "No"], of_host(1));
+        let said = "Pixel, I have no idea what time it is";
+        assert_eq!(shall.choice(said), None);
+        assert_eq!(shall.answer(said, "Pixel"), said);
+        assert_eq!(shall.choice("no idea"), None);
+        assert_eq!(shall.choice("no"), Some("No".into()));
+        // A choice that is no yes or no, named in a few words -- not in a sentence.
+        let evening = question("A film or some music tonight?", &["A film", "Music"], of_host(2));
+        assert_eq!(evening.choice("music, I think").as_deref(), Some("Music"));
+        assert_eq!(evening.choice("well, I said music to him before you came in"), None);
+    }
+
+    #[test]
+    fn a_number_counted_is_the_choice_that_is_that_number_and_a_place_is_the_place() {
+        // (The review of 2026-12-22: with 2, 3 and 4, "two" was the second of them.)
+        let how_many = question("How many copies?", &["2", "3", "4"], of_host(1));
+        for (said, choice) in [("two", "2"), ("2", "2"), ("dua", "2"), ("number 2", "2"), ("four", "4"), ("the second one", "3"), ("second", "3"), ("kedua", "3"), ("yang kedua", "3"), ("2nd", "3"), ("the first", "2")] {
+            assert_eq!(how_many.choice(said).as_deref(), Some(choice), "{said:?}");
+        }
+        // A number no choice is: the choice in that place, as before.
+        assert_eq!(how_many.choice("one").as_deref(), Some("2"));
+        let named = question("Which floor?", &["One", "Two", "Three"], of_host(2));
+        assert_eq!(named.choice("two").as_deref(), Some("Two"));
+        assert_eq!(named.choice("the third").as_deref(), Some("Three"));
+        let evening = question("A film or some music tonight?", &["A film", "Music"], of_host(3));
+        assert_eq!(evening.choice("two").as_deref(), Some("Music"));
+    }
+
+    #[test]
+    fn its_name_and_whispers_notes_are_no_part_of_an_answer() {
+        // (The review of 2026-12-22: the window's yes and choices do not know its name.)
+        let shall = question("Shall I close it?", &["Yes", "No"], of_host(1));
+        let evening = question("A film or some music tonight?", &["A film", "Music"], of_host(2));
+        assert_eq!(shall.answer("yes Pixel", "Pixel"), "Yes");
+        assert_eq!(shall.answer("ya, Pixel", "Pixel"), "Yes");
+        assert_eq!(shall.answer("(laughs) Yes.", "Pixel"), "Yes");
+        assert_eq!(evening.answer("the second one, Pixel", "Pixel"), "Music");
+        assert!(takes_reply(None, true, "yes Pixel", "Pixel") && takes_reply(Some(&evening), false, "music, Pixel", "Pixel"));
+        // Words that are no choice go as they were said, its name and all.
+        assert_eq!(evening.answer("Pixel, surprise me", "Pixel"), "Pixel, surprise me");
+    }
+
+    #[test]
+    fn a_few_words_heard_without_its_name_are_taken_only_if_they_answer_what_it_asked() {
+        let evening = question("A film or some music tonight?", &["A film", "Music"], of_host(1));
+        let shall = question("Shall I close it?", &["Yes", "No"], of_host(2));
+        // A question: a choice, a yes or a no.
+        let takes = |question: Option<&Question>, held: bool, text: &str| takes_reply(question, held, text, "Pixel");
+        assert!(takes(Some(&evening), false, "music"));
+        assert!(takes(Some(&evening), false, "the second one"));
+        assert!(takes(Some(&shall), false, "yes please"));
+        assert!(takes(Some(&evening), false, "okay"));
+        assert!(!takes(Some(&evening), false, "and then we went home"));
+        // What waits for a yes: a yes or a no, and nothing else -- talk in the room is not one.
+        assert!(takes(None, true, "yes"));
+        assert!(takes(None, true, "no, don't"));
+        assert!(!takes(None, true, "so how was the trip"));
+        // Nothing asked, or only a report shown: nothing is a reply.
+        assert!(!takes(None, false, "yes"));
+        let report = question("The backup is done.", &[], Asker::Waited { id: 1, chat: "c".into(), kind: "report".into() });
+        assert!(!takes(Some(&report), false, "okay"));
+    }
+
+    #[test]
+    fn what_waits_for_a_yes_is_answered_before_a_question_that_waited() {
+        let waited = question("While you were away I wanted to ask: the domain?", &["Renew", "Let it lapse"], Asker::Waited { id: 2, chat: "c".into(), kind: "question".into() });
+        let asked = question("A film or some music tonight?", &["A film", "Music"], of_host(1));
+        // The bar shown over a question that waited: its Yes -- typed or pressed, asked as "Yes"
+        // -- and what is said are the bar's, not the hidden question's (the review of 2026-12-22).
+        let answers = |question: &Question, held: bool, spoken: bool, said: &str| answers_question(question, held, spoken, said, "Pixel");
+        let takes = |question: Option<&Question>, held: bool, text: &str| takes_reply(question, held, text, "Pixel");
+        assert!(!answers(&waited, true, false, "Yes"));
+        assert!(!answers(&waited, true, true, "renew"));
+        assert!(takes(Some(&waited), true, "yes please") && !takes(Some(&waited), true, "renew"));
+        // Without the bar, the question that waited is answered as before: typed, anything;
+        // said, what answers it.
+        assert!(answers(&waited, false, false, "renew it next week") && takes(Some(&waited), false, "renew"));
+        assert!(answers(&waited, false, true, "renew") && !answers(&waited, false, true, "open the browser"));
+        // A turn's question waits on what is said next, whatever is shown.
+        assert!(answers(&asked, true, true, "open the browser") && takes(Some(&asked), true, "music"));
+    }
+
+    #[test]
+    fn what_is_said_is_the_buddys_whatever_it_begins_with_and_its_own_turns_leave_the_bar() {
+        // Said while the bar is shown, Whisper's note of a sound before it: a reply taken, and
+        // the answer to what waits for a yes (the review of 2026-12-22: taken for its own turn).
+        assert!(takes_reply(None, true, "(laughs) Yes.", "Pixel"));
+        assert!(may_agree(false, false, true));
+        // Its own turns -- a picture ready, a press -- leave it waiting; the answer to a question
+        // that waited is no yes to it either; and nothing is with no bar shown.
+        assert!(!may_agree(true, false, true) && !may_agree(false, true, true) && !may_agree(false, false, false));
+        // Said to the host outright, and nothing from an older device that does not say it.
+        let own = serde_json::to_value(link::Ask { own: true, ..Default::default() }).unwrap();
+        assert_eq!(own["own"], json!(true));
+        let mut older = own.clone();
+        older.as_object_mut().unwrap().remove("own");
+        assert!(!serde_json::from_value::<link::Ask>(older).unwrap().own);
+    }
+
+    #[test]
+    fn an_answer_said_over_its_asking_is_taken_whole_and_its_own_words_ask_again() {
+        let evening = question("A film or some music tonight?", &["A film", "Music"], of_host(1));
+        let said = evening.spoken();
+        let over = |text: &str, awaited: Option<Awaits>| heard_over(text, &said, awaited, "Pixel");
+        let asked = Some(Awaits::Question(&evening));
+        // Its own words left out, "a film please" went as "please": whole, it names an answer
+        // (the review of 2026-12-22). What names none is cut down as before.
+        assert_eq!(over("a film please", asked), Overheard::Words("a film please".into()));
+        assert_eq!(over("music please", asked), Overheard::Words("music please".into()));
+        assert_eq!(over("or some cake please", asked), Overheard::Words("cake please".into()));
+        // All its own words: never an answer -- it asks for one again.
+        assert_eq!(over("A film", asked), Overheard::Again("Sorry, which one?"));
+        // Nothing waiting for an answer: as it was.
+        assert_eq!(over("a film please", None), Overheard::Words("please".into()));
+        assert_eq!(over("A film", None), Overheard::Nothing);
+        // A yes-or-no question, and the bar: yes or no; a question in words: again.
+        let shall = question("Shall I close it?", &["Yes", "No"], of_host(2));
+        assert_eq!(heard_over("close it", "Shall I close it?", Some(Awaits::Question(&shall)), "Pixel"), Overheard::Again("Sorry, yes or no?"));
+        assert_eq!(heard_over("close SpatiQuill", "Shall I close SpatiQuill?", Some(Awaits::Bar), "Pixel"), Overheard::Again("Sorry, yes or no?"));
+        assert_eq!(heard_over("Shall I? yes", "Shall I close SpatiQuill?", Some(Awaits::Bar), "Pixel"), Overheard::Words("yes".into()));
+        let called = question("What is it called?", &[], of_host(3));
+        assert_eq!(heard_over("it called", "What is it called?", Some(Awaits::Question(&called)), "Pixel"), Overheard::Again("Sorry, say it again?"));
+        // In Indonesian when it was asked so.
+        let malam = question("Mau nonton film atau dengar musik?", &["Film", "Musik"], of_host(4));
+        assert_eq!(heard_over("Film atau Musik", &malam.spoken(), Some(Awaits::Question(&malam)), "Pixel"), Overheard::Again("Maaf, yang mana?"));
+        assert_eq!(heard_over("tutup SpatiQuill", "Boleh saya tutup SpatiQuill sekarang?", Some(Awaits::Bar), "Pixel"), Overheard::Again("Maaf, ya atau tidak?"));
+    }
+
+    #[test]
+    fn what_the_test_hook_reads_from_a_plain_file_is_told_once() {
+        // (The review of 2026-12-22: opened again at its end, it was told over and over.)
+        let file = std::env::current_exe().unwrap().with_extension(format!("heard-{}", std::process::id()));
+        std::fs::write(&file, "called\nasked:yes\n").unwrap();
+        let (tx, rx) = channel();
+        test_heard(file.clone(), tx, || {});
+        let mut told = Vec::new();
+        while let Ok(heard) = rx.recv_timeout(Duration::from_millis(800)) {
+            told.push(heard);
+            assert!(told.len() <= 2, "read again and again");
+        }
+        let _ = std::fs::remove_file(&file);
+        assert!(matches!(told.as_slice(), [Heard::Called, Heard::Asked { text, .. }] if text == "yes"), "{told:?}");
+    }
+
+    #[test]
+    fn a_hush_or_stop_lets_a_turns_question_go_and_leaves_one_that_waited() {
+        let mut asking = Asking::default();
+        asking.waiting_now(vec![waited(1, "question")]);
+        let first = asking.next(true).unwrap();
+        asking.show(first);
+        // One that waited: shown still, and the host's -- no Seen (the review of 2026-12-22).
+        assert_eq!(asking.let_turn_go(), None);
+        assert!(asking.shown.as_ref().is_some_and(|q| !q.of_turn()) && asking.waiting.len() == 1);
+        // A turn's: let go, its host told.
+        asking.show(question("A film or music?", &["A film", "Music"], of_host(9)));
+        assert_eq!(asking.let_turn_go(), Some(Settled::Room { host: "cedar".into(), id: 9, answer: SKIPPED.into() }));
+        // Its own dismiss lets one that waited go.
+        let again = asking.next(true).unwrap();
+        asking.show(again);
+        assert_eq!(asking.let_go(), Some(Settled::Seen(1)));
+    }
+
+    #[test]
+    fn a_reply_counts_from_when_its_asking_was_heard_out_not_from_what_it_says_after() {
+        let asked = Instant::now();
+        let quiet = asked + Duration::from_secs(3);
+        // Still being said: not yet heard out.
+        assert_eq!(heard_out(asked, None, true, Some(quiet)), None);
+        // Said: heard out at its voice's quiet; with nothing heard after it (its sentence could
+        // not be said), when it was asked. (Not asked aloud at all, there is no time for a reply:
+        // `tend_awaiting`.)
+        assert_eq!(heard_out(asked, Some((asked, None)), false, Some(quiet)), Some(quiet));
+        assert_eq!(heard_out(asked, None, false, Some(asked - Duration::from_secs(60))), Some(asked));
+        assert_eq!(heard_out(asked, None, false, None), Some(asked));
+        // Once heard out it stays: a reminder said, the thinking tone, a picture's being ready
+        // told later move its voice's quiet, not the time for a reply.
+        let later = asked + Duration::from_secs(40);
+        assert_eq!(heard_out(asked, Some((asked, Some(quiet))), true, Some(later)), Some(quiet));
+        assert_eq!(heard_out(asked, Some((asked, Some(quiet))), false, Some(later)), Some(quiet));
+        // Something else asked since: its own.
+        assert_eq!(heard_out(later, Some((asked, Some(quiet))), true, Some(later)), None);
+    }
+
+    #[test]
+    fn spoken_over_while_it_asks_they_are_answering() {
+        let asked = question("Shall I close it?", &["Yes", "No"], of_host(1));
+        let waited = question("While you were away I wanted to ask: tea?", &["Yes", "No"], Asker::Waited { id: 2, chat: "c".into(), kind: "question".into() });
+        let report = question("The backup is done.", &[], Asker::Waited { id: 3, chat: "c".into(), kind: "report".into() });
+        // A turn waits on its question: it goes on, with what they say next.
+        assert_eq!(spoken_over(Some(&asked), false), Over::Answering);
+        assert_eq!(spoken_over(Some(&asked), true), Over::Answering);
+        // What waits for a yes, or a question that waited: kept, for what they say to decide.
+        assert_eq!(spoken_over(None, true), Over::Awaited);
+        assert_eq!(spoken_over(Some(&waited), false), Over::Awaited);
+        assert_eq!(spoken_over(Some(&report), true), Over::Awaited);
+        // Nothing asked: it stops, all of it.
+        assert_eq!(spoken_over(None, false), Over::All);
+        assert_eq!(spoken_over(Some(&report), false), Over::All);
+    }
+
+    #[test]
+    fn a_turns_question_lives_as_long_as_its_turn_and_what_waited_comes_back_after_it() {
+        let mut asking = Asking::default();
+        // A turn's question, answered: to its host, with the choice named.
+        assert_eq!(asking.show(question("A film or music?", &["A film", "Music"], of_host(7))), None);
+        assert_eq!(asking.answer("the second one", "Pixel"), Some(Settled::Room { host: "cedar".into(), id: 7, answer: json!({"answer": "Music"}).to_string() }));
+        assert!(asking.shown.is_none() && asking.answer("again", "Pixel").is_none());
+        // Let go ("Not now", Stop): its host is told it was skipped.
+        asking.show(question("A film or music?", &["A film", "Music"], of_host(8)));
+        assert_eq!(asking.let_go(), Some(Settled::Room { host: "cedar".into(), id: 8, answer: SKIPPED.into() }));
+        // Its turn stopped, done, failed: it goes, and nothing is said -- the host lets go of it.
+        asking.show(question("A film or music?", &["A film", "Music"], of_host(9)));
+        assert!(asking.drop_turn(None) && asking.shown.is_none());
+        // Its host gone: only that host's goes.
+        asking.show(question("A film or music?", &[], of_host(10)));
+        assert!(!asking.drop_turn(Some("birch")) && asking.drop_turn(Some("cedar")));
+        // A second question of a turn's: the first is let go, to its host.
+        asking.show(question("First?", &[], of_host(11)));
+        assert_eq!(asking.show(question("Second?", &[], of_host(12))), Some(Settled::Room { host: "cedar".into(), id: 11, answer: SKIPPED.into() }));
+        asking.drop_turn(None);
+
+        // What waited, shown when nothing else is: not while something is asked or answered.
+        asking.waiting_now(vec![waited(1, "question"), waited(2, "report")]);
+        assert!(asking.next(false).is_none());
+        let first = asking.next(true).expect("the first that waited");
+        assert!(first.text.starts_with("While you were away I wanted to ask: waited 1") && !first.of_turn());
+        asking.show(first);
+        assert!(asking.next(true).is_none(), "one at a time");
+        // A turn's question over it: it goes back among the waiting, unseen -- no Seen.
+        assert_eq!(asking.show(question("A film or music?", &[], of_host(13))), None);
+        assert_eq!(asking.waiting.len(), 2);
+        // Its turn over, what waited comes back, and answered goes on as a turn in its chat.
+        asking.drop_turn(None);
+        let again = asking.next(true).expect("what waited, again");
+        assert!(matches!(again.from, Asker::Waited { id: 1, .. }));
+        asking.show(again);
+        assert_eq!(asking.answer("yes please", "Pixel"), Some(Settled::Answers { id: 1, chat: "chat-1".into(), answer: "Yes".into() }));
+        // The report after it: read, it is seen, and waits no more.
+        let report = asking.next(true).expect("the report");
+        assert!(report.report() && !report.of_turn());
+        asking.show(report);
+        assert!(!asking.drop_turn(None), "a turn's end leaves what waited");
+        assert_eq!(asking.let_go(), Some(Settled::Seen(2)));
+        assert!(asking.waiting.is_empty() && asking.next(true).is_none());
+        // One shown that is answered on another device is taken down.
+        asking.waiting_now(vec![waited(5, "question")]);
+        let shown = asking.next(true).unwrap();
+        asking.show(shown);
+        asking.waiting_now(Vec::new());
+        assert!(asking.shown.is_none());
+    }
+
     #[test]
     fn a_conversation_goes_on_in_the_last_chat_only_while_it_is_recent() {
         let now = 1_000_000;
@@ -2210,6 +3095,53 @@ fn ready(place: &str) -> String {
     format!("{READY}{place}. Look at it with read_file and tell me in a sentence or two how it came out. Only if it clearly is not what I asked for, make it once more.)")
 }
 
+/// `SPATIPAL_TEST_HEARD=<a named pipe>`: **for tests only**, what the ears would tell, a line at a
+/// time -- `interrupted`, `called`, `asked:<words>`, `reply:<words>` -- given to the window as
+/// the ears give it, so that a test drives speaking over it, answering by voice and replying
+/// without its name through the real host and mind, with no microphone and nobody speaking. Read
+/// on a thread of its own, which waits on the pipe (opened again after each writer): nothing is
+/// looked at on a timer. **A plain file is read once**: opened again at its end, the same lines
+/// were told over and over, as fast as they could be read (the review of 2026-12-22).
+fn test_heard(fifo: std::path::PathBuf, heard: Sender<Heard>, wake: impl Fn() + Send + 'static) {
+    use std::io::BufRead;
+    log::warn!("SPATIPAL_TEST_HEARD: what is heard is read from {}", fifo.display());
+    let spawned = std::thread::Builder::new().name("test-heard".into()).spawn(move || loop {
+        // (A pipe is neither a plain file nor a folder; whatever cannot be told is read once.)
+        let again = std::fs::metadata(&fifo).is_ok_and(|m| !m.is_file() && !m.is_dir());
+        let Ok(pipe) = std::fs::File::open(&fifo) else {
+            log::warn!("SPATIPAL_TEST_HEARD: {} cannot be read", fifo.display());
+            return;
+        };
+        if !again {
+            log::warn!("SPATIPAL_TEST_HEARD: {} is no pipe: read once", fifo.display());
+        }
+        for line in std::io::BufReader::new(pipe).lines().map_while(Result::ok) {
+            let line = line.trim_end();
+            let told = match line.split_once(':') {
+                _ if line == "interrupted" => Heard::Interrupted,
+                _ if line == "called" => Heard::Called,
+                Some(("asked", words)) => Heard::Asked { text: words.trim().to_string(), ended: Instant::now(), follow_up: true },
+                Some(("reply", words)) => Heard::Reply { text: words.trim().to_string(), ended: Instant::now() },
+                _ => {
+                    log::warn!("SPATIPAL_TEST_HEARD: {line:?} is nothing the ears say");
+                    continue;
+                }
+            };
+            log::info!("test: heard {line:?}");
+            if heard.send(told).is_err() {
+                return;
+            }
+            wake();
+        }
+        if !again {
+            return;
+        }
+    });
+    if let Err(e) = spawned {
+        log::warn!("SPATIPAL_TEST_HEARD: no thread for it: {e}");
+    }
+}
+
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let background = std::env::var("SPATIPAL_BACKGROUND").as_deref() == Ok("1") || std::env::args().any(|a| a == "--background");
@@ -2239,6 +3171,10 @@ fn main() {
         let w = waker.clone();
         let hosts = host::Hosts::new(move || w.wake());
         let (heard_tx, heard) = channel();
+        if let Some(fifo) = std::env::var_os("SPATIPAL_TEST_HEARD") {
+            let w = waker.clone();
+            test_heard(fifo.into(), heard_tx.clone(), move || w.wake());
+        }
         let (lists_tx, lists) = channel();
         let (makers, made) = (channel(), channel());
         let name = Arc::new(Mutex::new(settings.name.clone()));
@@ -2276,8 +3212,11 @@ fn main() {
             hosts,
             room_asks,
             host_sent: channel(),
-            question: None,
-            waiting: Vec::new(),
+            asking: Asking::default(),
+            turn_spoken: false,
+            awaited: None,
+            again: None,
+            tone: false,
             answers: None,
             routing: None,
             routed: false,

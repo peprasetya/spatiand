@@ -69,8 +69,22 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
               the buddy's going there
     topics    requests go on in the everyday chat, a topic there is or a new one, each with its own history
     askheld   typing held for a yes, asked about with ask_buddy: a yes does it, a no lets it go
+    overask   spoken over while it asks with ask_buddy, then "yes" (SPATIPAL_TEST_HEARD tells what
+              the ears would): the turn goes on with the answer Yes, nothing stopped
+    overheld  a close held, spoken over as it asks, "ya, tutup": closed; another held, a reply
+              without the name that answers nothing let go, "yes please" closes it
+    overecho  spoken over while it asks: "a film please" is the answer A film, not "please"; "A
+              film" alone, all its own words, chooses nothing and it asks "Sorry, which one?" once
+    ownheld   a close held, and the picture it began is ready meanwhile: its own turn leaves the
+              bar, and "(laughs) Yes." said after it closes the terminal
+    stopask   a question up, "stop" said: the question goes with the turn, and the next request is
+              asked as one, its room asks waiting behind nothing
+    longask   a question left 40 s unanswered is answered still (no fifteen seconds), and the
+              turn's next room ask goes at once
+    typeto    a pal called Mira shows a picture it made in SpatiLoupe, which takes the keyboard;
+              what is typed after into Mira's window still reaches it
     ask       ask_buddy: a question with choices answered by a word, a number or its
-              button, or let go; only the choices taken when the pal says so; asked with the device gone it
+              button, or let go; words that name no choice passed on as said, never refused; asked with the device gone it
               waits on the host and the device that comes is shown it, its answer going on in
               the chat it was asked in
     tasks     scheduled tasks: set in words with what to do and how often; done by the host
@@ -101,10 +115,12 @@ Nothing of anyone else's is touched: a home, a settings folder (SPATIAND_APPS_CO
 folder of the test's own, no headset, no input devices; removed after.
 """
 
+import atexit
 import base64
 import http.client
 import http.server
 import importlib.util
+import hashlib
 import json
 import os
 import re
@@ -356,7 +372,13 @@ class Hemera:
         """A turn the window asks by itself when a picture is there: the stand-in looks at the
         picture, then says how it came out -- whatever the script holds for the buddy's turns."""
         asked = [i for i, m in enumerate(messages) if m.get("role") == "user" and READY in user_text(m)]
-        if not asked or any(m.get("role") == "user" and "What you looked at" not in user_text(m) for m in messages[asked[-1] + 1:]):
+        # (A picture read comes right after the tools' answers as a message of the buddy's, with
+        # the tool's own words for it since the review of 2026-12-22 -- no longer "What you
+        # looked at": told by its picture there, it is not something the buddy said. A request of
+        # theirs may come with the view's picture too, after an answer's words.)
+        tail = messages[asked[-1] + 1:] if asked else []
+        shown = lambda i: isinstance(tail[i].get("content"), list) and any(isinstance(p, dict) and p.get("type") == "image_url" for p in tail[i]["content"]) and i > 0 and tail[i - 1].get("role") == "tool"
+        if not asked or any(m.get("role") == "user" and not shown(i) for i, m in enumerate(tail)):
             return None
         if any(m.get("role") == "tool" for m in messages[asked[-1] + 1:]):
             self.reviewed.append(any(isinstance(m.get("content"), list) and any(p.get("type") == "image_url" for p in m["content"]) for m in messages[asked[-1] + 1:]))
@@ -513,7 +535,7 @@ class Hemera:
         messages = request.get("messages", [])
         streamed = request.get("stream")
         with open(self.log_path, "a") as f:
-            f.write(json.dumps({"at": time.time(), "stream": streamed, "tools": bool(request.get("tools")), "named": sorted(t.get("function", {}).get("name", "") for t in request.get("tools") or []), "messages": messages}, ensure_ascii=False) + "\n")
+            f.write(json.dumps({"at": time.time(), "stream": streamed, "tools": bool(request.get("tools")), "named": sorted(t.get("function", {}).get("name", "") for t in request.get("tools") or []), "schema": hashlib.md5(json.dumps(request.get("tools") or [], sort_keys=True).encode()).hexdigest()[:8], "messages": messages}, ensure_ascii=False) + "\n")
         if self.real and self.whole:
             return self.hand_on(handler, body)
         if not streamed and messages and str(messages[0].get("content", "")).startswith("You sort what the buddy asks"):
@@ -729,9 +751,40 @@ def main():
     def p(name, picture):
         return os.path.join(out, f"{name}-{picture}.png")
 
-    def talk(text, wait=5):
-        """Written into SpatiPal's field and sent, as the buddy would."""
-        return ["window:Pixel", "click:0.3,0.95", f"type:{text}", ENTER, f"wait:{wait}"]
+    def talk(text, wait=5, window="Pixel"):
+        """Written into SpatiPal's field and sent, as the buddy would. `window`: SpatiPal's window
+        by its title, the pal's name -- a step naming no window points at nothing and types into
+        whatever has the keyboard: a pal called Mira was typed to as "Pixel" until a picture it
+        showed in SpatiLoupe took the keyboard, and the rest went there (realtalk, 2026-12-22)."""
+        return [f"window:{window}", "click:0.3,0.95", f"type:{text}", ENTER, f"wait:{wait}"]
+
+    def heard_pipe(name):
+        """Where SpatiPal reads what its ears would tell (SPATIPAL_TEST_HEARD): a named pipe of
+        the case's own, for `tell_heard`."""
+        path = os.path.join(work, name, "heard")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if os.path.exists(path):
+            os.remove(path)
+        os.mkfifo(path)
+        return path
+
+    def tell_heard(path, *lines):
+        """Told to SpatiPal as its ears tell it: `interrupted`, `called`, `asked:<words>`,
+        `reply:<words>` (waits until it reads them)."""
+        with open(path, "w") as f:
+            f.write("".join(line + "\n" for line in lines))
+
+    def log_has(path, word, times=1, seconds=90):
+        """Whether `word` came into the log at `path` `times` times, waiting `seconds` at most."""
+        until = time.time() + seconds
+        while time.time() < until:
+            try:
+                if open(path, errors="replace").read().count(word) >= times:
+                    return True
+            except OSError:
+                pass
+            time.sleep(0.2)
+        return False
 
     host_bin = os.path.join(target, "spatiand-host")
     hosts = {}
@@ -741,6 +794,8 @@ def main():
         os.makedirs(home, exist_ok=True)
         runtime = tempfile.mkdtemp(prefix="sph-", dir="/tmp")
         os.chmod(runtime, 0o700)
+        # Gone with the run: 563 of these had gathered in /tmp, which is memory (found 2026-12-22).
+        atexit.register(shutil.rmtree, runtime, True)
         env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY", "SPATIAND_ASSIST_KEY")}
         env.update({"HOME": home, "XDG_CONFIG_HOME": os.path.join(home, ".config"), "XDG_RUNTIME_DIR": runtime,
                     "XDG_CACHE_HOME": os.path.join(home, ".cache"), "XDG_DATA_HOME": os.path.join(home, ".local", "share"),
@@ -989,12 +1044,29 @@ def main():
         """What SpatiPal answered, in its chat, in order."""
         return [s.get("text", "") for s in results[name]["said"] if s.get("role") == "assistant"]
 
+    def tools_told(name):
+        """What the tools answered, as the model was given it, each once, in order -- with when the
+        request that first carried it was made."""
+        seen, told = set(), []
+        for q in results[name]["requests"]:
+            for m in q["messages"]:
+                # (By what it said too: the stand-in numbers a turn's calls afresh each round.)
+                key = (m.get("tool_call_id"), m.get("content", ""))
+                if m.get("role") == "tool" and key not in seen and not str(m.get("tool_call_id")).startswith("past_"):
+                    seen.add(key)
+                    told.append((m.get("content", ""), q["at"]))
+        return told
+
     def turns(name):
-        """The buddy's words of each request that began a turn."""
+        """The buddy's words of each request that began a turn -- not a turn's later request whose
+        last message is the picture a tool read, nor its last step's words, which come after the
+        tools' answers as messages of the buddy's."""
         out_ = []
         for r in results[name]["requests"]:
-            if r["stream"] and r["messages"] and r["messages"][-1].get("role") == "user":
-                out_.append(user_text(r["messages"][-1]).split("]\n")[-1])
+            m = r["messages"]
+            later = len(m) > 1 and m[-2].get("role") == "tool" and (isinstance(m[-1].get("content"), list) or user_text(m[-1]).startswith("[You have used all the steps"))
+            if r["stream"] and m and m[-1].get("role") == "user" and not later:
+                out_.append(user_text(m[-1]).split("]\n")[-1])
         return out_
 
     prompt_kept = []
@@ -1057,6 +1129,160 @@ def main():
         check(f"askheld: the model was told it is done, and not to do it again ({sorted(set(told))[-1:]})", any("what was held is done now" in t for t in told))
         check(f"askheld: a no let go of what was held, and nothing ran ({pal_lines('askheld', 'lets go of what was held')[-1:]})", len(pal_lines("askheld", "lets go of what was held")) == 1 and not os.path.exists(os.path.join(r["home"], "ran8")))
         check(f"askheld: after the no the model was told it is let go ({len(told)})", any("What was held is let go" in t for t in told))
+
+    # ---- Answered by voice (the owner, 2026-12-21: his "yes", said as the pal was finishing its
+    # question, stopped the turn, and went to a question that was no more). What the ears would
+    # tell is told through SPATIPAL_TEST_HEARD; the host and the mind are the real ones.
+    # overask: spoken over while it asks with ask_buddy, then "yes": the turn goes on with Yes.
+    if want("overask"):
+        pipe = heard_pipe("overask")
+
+        def over_ask(c):
+            if log_has(c["pal_log"], "asking the buddy"):
+                tell_heard(pipe, "interrupted", "asked:yes")
+        run("overask", start + talk("type hello into the editor", 12) + ["window:Pixel", f"dump:{p('overask', 'answered')}"],
+            script=[lambda m: [call("ask_buddy", question="Shall I type hello into SpatiQuill?", choices=["Yes", "No"])], next_round(lambda m: [("text", "Typing it now.")])],
+            pal_env={"SPATIPAL_TEST_HEARD": pipe}, during=over_ask)
+        told = [t for t, _ in tools_told("overask")]
+        check(f"overask: spoken over while it asked, it listened for the answer and stopped nothing ({[l[-50:] for l in pal_lines('overask', 'spoken over')]})",
+              bool(pal_lines("overask", "spoken over while it asks")) and not pal_lines("overask", "interrupted: listening") and not pal_lines("overask", "was stopped"))
+        check(f"overask: the yes said over it was the question's answer ({told})", "The buddy answered: Yes" in told)
+        check(f"overask: and the turn finished with it ({answers('overask')})", "Typing it now." in answers("overask"))
+
+    # overheld: a close held; spoken over as it asks, "ya, tutup": closed. Another held; a reply
+    # without the name that is no answer is let go, "yes please" closes it.
+    if want("overheld"):
+        pipe = heard_pipe("overheld")
+
+        def over_held(c):
+            if log_has(c["pal_log"], "waiting for the buddy's yes"):
+                tell_heard(pipe, "interrupted", "asked:ya, tutup")
+            if log_has(c["pal_log"], "waiting for the buddy's yes", times=2):
+                time.sleep(1)
+                tell_heard(pipe, "reply:so how was the trip")
+                time.sleep(2)
+                tell_heard(pipe, "reply:yes please")
+        run("overheld", start + ["wait:3"] + talk("close the terminal", 10) + talk("close the other one too", 12) + talk("what is open", 5) + ["window:Pixel", f"dump:{p('overheld', 'after')}"],
+            clients=("quill", "quill"),
+            script=[lambda m: [call("window", action="close", window=quill_n(m))], lambda m: [call("window", action="close", window=quill_n(m))], lambda m: [("text", "Nothing is open.")]],
+            # (Spoken: the voice's sentences are in its log, hemera's speech refused by the stand-in.)
+            settings={"spoken": True}, pal_env={"SPATIPAL_TEST_HEARD": pipe}, during=over_held)
+        r = results["overheld"]
+        agreed = pal_lines("overheld", "the buddy agreed to")
+        last = r["requests"][-1]["messages"] if r["requests"] else []
+        check(f"overheld: spoken over while a close waited for a yes, the yes was kept waiting ({[l[-60:] for l in pal_lines('overheld', 'spoken over')]})",
+              len(pal_lines("overheld", "spoken over while something waits")) == 1 and not pal_lines("overheld", "interrupted: listening"))
+        check(f"overheld: 'ya, tutup' said over it, and 'yes please' as a reply, agreed to each close ({[l.split('agreed to ')[1][:40] for l in agreed]})", len(agreed) == 2)
+        check(f"overheld: a reply that answers nothing was let go without a word ({pal_lines('overheld', 'answer nothing')[-1:]})",
+              len(pal_lines("overheld", "answer nothing it asked")) == 1 and len(pal_lines("overheld", "a reply to what it asked")) == 1)
+        check(f"overheld: only the requests were asked of the model ({turns('overheld')})", turns("overheld") == ["close the terminal", "close the other one too", "what is open"])
+        check(f"overheld: both SpatiQuills are gone ({windows_in(last)})", bool(last) and not any("spatiquill" in a for a, _ in windows_in(last).values()))
+        # ("ya, tutup" is Indonesian, and is answered so.)
+        check(f"overheld: what was done said for each ({answers('overheld')})", answers("overheld").count("Oke, sudah.") == 1 and answers("overheld").count("Done.") == 1)
+        said = [l.split(": ", 1)[-1][-16:] for l in pal_lines("overheld", "voice: sentence")]
+        check(f"overheld: and said aloud: what the host says of the turn it answers is taken ({said})", sum('"Oke, sudah."' in l or '"Done."' in l for l in said) == 2)
+
+    # overecho: spoken over while it asks, words with its own in them: "a film please" is the
+    # answer A film, not "please"; "A film" alone, all its own words, chooses nothing -- it asks
+    # "Sorry, which one?" once, aloud -- and "music" said after is the answer (the review of
+    # 2026-12-22).
+    if want("overecho"):
+        pipe = heard_pipe("overecho")
+
+        def over_echo(c):
+            if log_has(c["pal_log"], "asking the buddy"):
+                time.sleep(0.5)
+                tell_heard(pipe, "interrupted", "asked:a film please")
+            if log_has(c["pal_log"], "asking the buddy", times=2):
+                time.sleep(0.5)
+                tell_heard(pipe, "interrupted", "asked:A film")
+            if log_has(c["pal_log"], "asked again"):
+                time.sleep(1)
+                tell_heard(pipe, "interrupted", "asked:A film or some music")
+                time.sleep(1)
+                tell_heard(pipe, "asked:music")
+        asks = lambda m: [call("ask_buddy", question="A film or some music tonight?", choices=["A film", "Music"])]
+        run("overecho", start + talk("plan my evening", 8) + talk("and tomorrow?", 14) + ["window:Pixel", f"dump:{p('overecho', 'after')}"],
+            script=[asks, next_round(lambda m: [("text", "A film it is.")]), asks, next_round(lambda m: [("text", "Music it is.")])],
+            # (Spoken: the voice's sentences are in its log, hemera's speech refused by the stand-in.)
+            settings={"spoken": True}, pal_env={"SPATIPAL_TEST_HEARD": pipe}, during=over_echo)
+        told = [t for t, _ in tools_told("overecho")]
+        said = [l.split(": ", 1)[-1] for l in pal_lines("overecho", "voice: sentence")]
+        check(f"overecho: 'a film please' said over it was the answer A film, not 'please' ({told})", "The buddy answered: A film" in told and not any("please" in t for t in told))
+        check(f"overecho: 'A film' alone, its own words, chose nothing and it asked which one, once ({pal_lines('overecho', 'asked again')[-2:]})",
+              len(pal_lines("overecho", "asked again (")) == 1 and len(pal_lines("overecho", "asked again once already")) == 1 and sum('"Sorry, which one?"' in l for l in said) == 1)
+        check(f"overecho: 'music' said after was the answer ({told})", told.count("The buddy answered: Music") == 1 and len([t for t in told if t.startswith("The buddy answered")]) == 2)
+        check(f"overecho: and both turns finished ({answers('overecho')})", answers("overecho") == ["A film it is.", "Music it is."])
+
+    # ownheld: a close held, and the picture it began is ready meanwhile: a turn of its own, which
+    # is no answer -- the bar stays -- and "(laughs) Yes." said after it, Whisper's note of a
+    # sound before the yes, still closes the terminal (the review of 2026-12-22: its own turns
+    # were told by a '(' at the start of the words, and that yes was taken for one).
+    if want("ownheld"):
+        pipe = heard_pipe("ownheld")
+
+        def own_held(c):
+            # The picture's turn over, and the window's picture taken with the bar: then the yes.
+            if log_has(c["log"], p("ownheld", "ready")):
+                time.sleep(1)
+                tell_heard(pipe, "asked:(laughs) Yes.")
+        # (The yes is answered by the mind itself: what is open after is asked, for the room's note.)
+        run("ownheld", start + talk("make a picture of a kite and close the terminal", 14) + ["window:Pixel", f"dump:{p('ownheld', 'ready')}", "wait:8", "window:Pixel", f"dump:{p('ownheld', 'after')}"]
+            + talk("what is open", 5),
+            script=[lambda m: [("call", "make_picture", {"prompt": "A kite"}), ("call", "window", {"action": "close", "window": quill_n(m)})], lambda m: [("text", "Nothing is open.")]],
+            pal_env={"SPATIPAL_TEST_HEARD": pipe}, during=own_held, settings={"continue_hours": 4})
+        r = results["ownheld"]
+        last = r["requests"][-1]["messages"] if r["requests"] else []
+        agreed = pal_lines("ownheld", "the buddy agreed to")
+        asked = turns("ownheld")
+        check(f"ownheld: the close was held, and the picture's turn came after it ({[t[:40] for t in asked]})",
+              len(pal_lines("ownheld", "held for a yes")) == 1 and len(asked) == 3 and asked[1].startswith(READY) and asked[2] == "what is open")
+        check(f"ownheld: the picture's turn let nothing go ({[l[-60:] for l in pal_lines('ownheld', 'let go')]})", not [l for l in pal_lines("ownheld", "let go") if "held" in l or "yes" in l])
+        check(f"ownheld: the yes said after it, a note of a sound before it, closed the terminal ({[l.split('agreed to ')[1][:40] for l in agreed]})", len(agreed) == 1 and "closing" in agreed[0])
+        check(f"ownheld: SpatiQuill is gone ({windows_in(last)})", bool(last) and not any("spatiquill" in a for a, _ in windows_in(last).values()))
+        check(f"ownheld: what was said ({answers('ownheld')})", answers("ownheld") == ["Shall I? Say yes or no.", "It came out as you asked.", "Done.", "Nothing is open."])
+
+    # stopask: a question up, "stop" said: the question goes with the turn, and the next request
+    # is asked as one -- not taken as the answer to a question that is no more -- at once, not
+    # after the room's asks waited behind it.
+    if want("stopask"):
+        pipe = heard_pipe("stopask")
+
+        def stop_ask(c):
+            if log_has(c["pal_log"], "asking the buddy"):
+                time.sleep(0.5)
+                tell_heard(pipe, "asked:stop")
+            if log_has(os.path.join(out, "host-of-stopask.log"), "pal: asked from", times=2):
+                c["asked_again_at"] = time.time()
+        run("stopask", start + talk("plan my evening", 6) + talk("what is open", 8) + ["window:Pixel", f"dump:{p('stopask', 'after')}"],
+            script=[lambda m: [call("ask_buddy", question="A film or some music tonight?", choices=["A film", "Music"])],
+                    lambda m: [call("list_windows")], next_round(lambda m: [("text", "SpatiQuill is open.")])],
+            pal_env={"SPATIPAL_TEST_HEARD": pipe}, during=stop_ask)
+        r = results["stopask"]
+        again = r["context"].get("asked_again_at")
+        first = next((q["at"] for q in r["requests"] if q.get("stream") and q["messages"] and "what is open" in user_text(q["messages"][-1])), None)
+        check(f"stopask: told to stop, the question went with the turn ({pal_lines('stopask', 'question is let go')[-1:]})",
+              len(pal_lines("stopask", "the question is let go")) == 1 and len(pal_lines("stopask", "asking the buddy")) == 1)
+        check(f"stopask: the next request was asked as one, not taken as its answer ({turns('stopask')}, {pal_lines('stopask', 'the buddy answered')})",
+              turns("stopask") == ["plan my evening", "what is open"] and not pal_lines("stopask", "the buddy answered"))
+        check(f"stopask: its room asks waited behind nothing ({(first - again) if first and again else None} s from the host's asking to the model's)", bool(first and again) and first - again < 4)
+        check(f"stopask: and it was answered ({answers('stopask')})", "SpatiQuill is open." in answers("stopask"))
+
+    # longask: a question left 40 s unanswered is still answered (no fifteen seconds), and the
+    # turn's next room ask goes at once.
+    if want("longask"):
+        run("longask", start + talk("plan my evening", 42) + ["window:Pixel", f"dump:{p('longask', 'waiting')}"] + talk("music", 8) + ["window:Pixel", f"dump:{p('longask', 'answered')}"],
+            script=[lambda m: [call("ask_buddy", question="A film or some music tonight?", choices=["A film", "Music"])],
+                    next_round(lambda m: [call("list_windows")]), next_round(lambda m: [("text", "Music it is.")])])
+        r = results["longask"]
+        told = tools_told("longask")
+        began = next((q["at"] for q in r["requests"] if q.get("stream") and q["messages"] and "plan my evening" in user_text(q["messages"][-1])), None)
+        answered = next((at for t, at in told if t.startswith("The buddy answered")), None)
+        listed = next((at for t, at in told if '"windows"' in t), None)
+        check(f"longask: answered after {(answered - began) if answered and began else None} s, the answer went to the turn ({[t[:50] for t, _ in told]})",
+              bool(answered and began) and answered - began > 40 and "The buddy answered: Music" in [t for t, _ in told] and not any("did not answer" in t for t, _ in told))
+        check(f"longask: the turn's next room ask was answered at once ({(listed - answered) if listed and answered else None} s)", bool(listed and answered) and listed - answered < 4)
+        check(f"longask: and the turn finished ({answers('longask')})", "Music it is." in answers("longask"))
 
     # ---- topics: a request goes on in the conversation it belongs in, with that one's history only.
     if want("topics"):
@@ -1130,7 +1356,13 @@ def main():
         notes = [user_text(q["messages"][-1]) for q in r["requests"] if q["stream"] and q["messages"][-1].get("role") == "user"]
         mesh_line = [l for n in notes[:1] for l in n.splitlines() if "spatimesh" in l.lower() or "chromium" in l.lower()]
         check(f"title: the page's window is in the note, its title cleaned ({mesh_line})", bool(mesh_line) and all("]" not in l[:-1] for l in mesh_line))
-        check("title: the note is one bracket, closed once, before the buddy's words", all(n.count("]") == 1 and n.index("]") < n.rindex("\n") for n in notes))
+        # The room's note is closed once, at its end -- after the last window, the pal's own --
+        # and the buddy's words come after it. (The pal's own notes may follow it, each a bracket
+        # of its own: "[You have no photos of your own yet ...]" since the review of 2026-12-22.)
+        def closed_once(n):
+            room, _, rest = n.partition("]\n")
+            return room.startswith("[It is") and "]" not in room and "spatipal — Pixel" in room and "]" not in rest.rsplit("]\n", 1)[-1]
+        check("title: the room's note is one bracket, closed once, before the buddy's words", bool(notes) and all(closed_once(n) for n in notes))
         held = pal_lines("title", "held for a yes")
         ran = [l for l in r["pal"].splitlines() if ("type_text(" in l or "press_keys(" in l) and "held for a yes" not in l]
         check(f"title: every typing and Enter the page asked for was held ({len(held)} held, {len(ran)} not)", len(held) >= 2 and not ran)
@@ -1397,22 +1629,28 @@ def main():
                     if m.get("role") == "tool" and m.get("content", "") not in seen:
                         seen.append(m.get("content", ""))
             return seen
+        which = lambda m: [call("ask_buddy", question="Which of the two?", choices=["Walk", "Read"], free=False)]
         run("ask", start + talk("plan my evening", 5) + ["window:Pixel", f"dump:{p('ask', 'asked')}"] + talk("music", 5) + ["window:Pixel", f"dump:{p('ask', 'answered')}"]
-            + talk("and tomorrow?", 5) + talk("7", 3) + ["window:Pixel", f"dump:{p('ask', 'refused')}"] + talk("2", 5)
+            + talk("and tomorrow?", 5) + talk("the second one", 5)
             # By its buttons: a choice pressed, and Not now.
-            + talk("and on Sunday?", 5) + ["window:Pixel", "click:0.716,0.852", "wait:5"] + talk("and on Monday?", 5) + ["window:Pixel", "click:0.914,0.852", "wait:5"],
+            + talk("and on Sunday?", 5) + ["window:Pixel", "click:0.716,0.852", "wait:5"] + talk("and on Monday?", 5) + ["window:Pixel", "click:0.914,0.852", "wait:5"]
+            # Words that name no choice, though only the choices are taken: passed on as said, for
+            # the model to read -- never refused (2026-12-22).
+            + talk("and on Tuesday?", 5) + talk("7", 5) + ["window:Pixel", f"dump:{p('ask', 'seven')}"],
             script=[ask_tool, next_round(lambda m: [("text", "Music it is.")]),
-                    lambda m: [call("ask_buddy", question="Which of the two?", choices=["Walk", "Read"], free=False)], next_round(lambda m: [("text", "Reading, then.")]),
-                    ask_tool, next_round(lambda m: [("text", "A film on Sunday.")]), ask_tool, next_round(lambda m: [("text", "Never mind then.")])])
+                    which, next_round(lambda m: [("text", "Reading, then.")]),
+                    ask_tool, next_round(lambda m: [("text", "A film on Sunday.")]), ask_tool, next_round(lambda m: [("text", "Never mind then.")]),
+                    which, next_round(lambda m: [("text", "Seven is no choice; walk or read?")])])
         r = results["ask"]
-        check(f"ask: the question was shown with its choices ({[l[-60:] for l in pal_lines('ask', 'asking the buddy')]})", len(pal_lines("ask", "asking the buddy")) == 4 and "(2 choices)" in pal_lines("ask", "asking the buddy")[0])
+        check(f"ask: the question was shown with its choices ({[l[-60:] for l in pal_lines('ask', 'asking the buddy')]})", len(pal_lines("ask", "asking the buddy")) == 5 and "(2 choices)" in pal_lines("ask", "asking the buddy")[0])
         check(f"ask: a word typed that is a choice answered it, as the choice ({said_tool(r)[:1]})", said_tool(r)[:1] == ["The buddy answered: Music"])
         check(f"ask: the turn went on with the answer ({answers('ask')[:1]})", answers("ask")[:1] == ["Music it is."])
-        check(f"ask: the answer was not asked of the model as a new request ({turns('ask')})", turns("ask") == ["plan my evening", "and tomorrow?", "and on Sunday?", "and on Monday?"])
-        check(f"ask: with only the choices taken, another word is refused and a number chooses ({said_tool(r)[-1:]}, {len(pal_lines('ask', 'Choose one of the answers shown'))})",
-              said_tool(r)[1:2] == ["The buddy answered: Read"] and len(pal_lines("ask", "Choose one of the answers shown")) == 1)
+        check(f"ask: the answer was not asked of the model as a new request ({turns('ask')})", turns("ask") == ["plan my evening", "and tomorrow?", "and on Sunday?", "and on Monday?", "and on Tuesday?"])
+        check(f"ask: a choice's number in words chooses it ({said_tool(r)[1:2]})", said_tool(r)[1:2] == ["The buddy answered: Read"])
         check(f"ask: a choice's button answers it ({said_tool(r)[2:3]})", said_tool(r)[2:3] == ["The buddy answered: A film"])
         check(f"ask: Not now lets it go, and the pal is told not to ask again ({said_tool(r)[3:4]})", said_tool(r)[3:4] and said_tool(r)[3].startswith("The buddy let the question go"))
+        check(f"ask: words that name no choice are passed on as said, never refused ({said_tool(r)[4:5]}, {len(pal_lines('ask', 'Choose one of the answers shown'))})",
+              said_tool(r)[4:5] == ["The buddy answered: 7"] and not pal_lines("ask", "Choose one of the answers shown"))
 
         make_host("cedar", 47730)
         try:
@@ -1540,8 +1778,12 @@ def main():
             changes = [json.loads(l) for l in (text("log.jsonl") or "").splitlines()]
             check(f"memory: both changes are in the log ({[(c['id'], c['what'], c['note']) for c in changes]})", [(c["what"], c["note"]) for c in changes] == [("wrote", "coffee"), ("wrote", "lena"), ("name", "")])
             held = [q for q in told_requests("memory-tell") if "You said you would remember that" in user_text(q["messages"][-1])]
-            check(f"memory: having said it will remember and kept nothing, it was held to it, with its memory's tools alone ({[q.get('named') for q in held]})",
-                  len(held) == 1 and held[0].get("named") == ["buddy_name", "memory_edit", "memory_write"] and text("lena.md") == "Lena's birthday is 3 March.\n")
+            # (Asked with the turn's own tools -- of whose calls only those that change its memory
+            # are done: asked with its memory's tools alone, the request shared nothing with the
+            # turn's, and the server read it all again; the review of 2026-12-22.)
+            turn_tools = next((q.get("named") for q in told_requests("memory-tell") if q.get("stream") and "Lena" in user_text(q["messages"][-1]) and q not in held), None)
+            check(f"memory: having said it will remember and kept nothing, it was held to it, with the turn's own tools ({[len(q.get('named') or []) for q in held]}, {len(turn_tools or [])})",
+                  len(held) == 1 and bool(turn_tools) and held[0].get("named") == turn_tools and text("lena.md") == "Lena's birthday is 3 March.\n")
             check("memory: what a note says is not in the host's log", "Black, no sugar" not in host_log("fir") and "memory: wrote a note" in host_log("fir"))
             told = results["memory-tell"]
             dids = [d for said in told["said"] for d in said.get("did", [])]
@@ -1804,18 +2046,37 @@ def main():
         dids = [d for d in dids if d != "looked at a picture"]
         check(f"make: the chat shows what was begun ({dids})", dids == ["began a picture", "began a video", "began a 3D object", "began a picture", "began a picture", "began a video"])
 
+    # ---- typeto: a pal not called Pixel shows a picture it made in SpatiLoupe, which the room
+    # gives the keyboard (a new window takes it); what is typed after, into the pal's window by
+    # its name, still reaches it (realtalk, 2026-12-22: turns 8 to 15 went to SpatiLoupe).
+    if want("typeto"):
+        run("typeto", start + talk("make a picture of a kite", 55, window="Mira") + talk("what time is it", 6, window="Mira") + ["window:Mira", f"dump:{p('typeto', 'after')}"],
+            script=[lambda m: [("call", "make_picture", {"prompt": "A kite"})], next_round(lambda m: [("text", "Begun.")]), lambda m: [("text", "Ten past nine.")]],
+            clients=(), settings={"name": "Mira", "continue_hours": 4})
+        r = results["typeto"]
+        room = r["room"].splitlines()
+        shown = next((i for i, l in enumerate(room) if "window surface" in l and "SpatiLoupe)" in l), None)
+        typed = [i for i, l in enumerate(room) if "step: Type(" in l]
+        check(f"typeto: SpatiLoupe showed the picture before the next request was typed (lines {shown}, {typed})", shown is not None and len(typed) == 2 and shown < typed[1])
+        check(f"typeto: what was typed after it reached the pal ({turns('typeto')}, {answers('typeto')[-1:]})", "what time is it" in turns("typeto") and "Ten past nine." in answers("typeto"))
+
     # ---- laststep: a turn that only does things, step after step, ends in words: its last
-    # request has no tools and is told to answer.
+    # request is told to answer, and what it calls then is not done. **With the same tools as
+    # every other step** (the review of 2026-12-22): asked with none, it shared nothing with the
+    # requests before it, and the server read the whole turn again.
     if want("laststep"):
         looks = lambda m: [("call", "list_windows", {})]
         run("laststep", ["wait:6"] + talk("what is on my screen", 30) + ["window:Pixel", f"dump:{p('laststep', 'said')}"],
-            script=[looks] + [next_round(looks) for _ in range(8)] + [lambda m: [("text", "I looked nine times and found only your windows.")]],
+            script=[looks] + [next_round(looks) for _ in range(8)] + [lambda m: [("text", "I looked nine times and found only your windows."), ("call", "list_windows", {})]],
             clients=(), settings={"continue_hours": 4})
         r = results["laststep"]
         asks = [q for q in r["requests"] if q.get("stream") and q.get("messages")]
         final = asks[-1] if asks else {}
-        check(f"laststep: after nine steps of doing, the tenth request has no tools and says to answer ({len(asks)} requests, {len(final.get('tools') or [])} tools)",
-              len(asks) == 10 and not final.get("tools") and "used all the steps" in user_text(final["messages"][-1]) and all(q.get("tools") for q in asks[:-1]))
+        check(f"laststep: after nine steps of doing, the tenth request has the same tools and says to answer ({len(asks)} requests, {len(final.get('named') or [])} tools)",
+              len(asks) == 10 and all(q.get("tools") and q.get("named") == asks[0].get("named") for q in asks) and "used all the steps" in user_text(final["messages"][-1]))
+        listed = [l for l in r["pal"].splitlines() if "brain: list_windows(" in l]
+        check(f"laststep: what it called at its last step was not done ({len(listed)} done, {pal_lines('laststep', 'its last step called')[-1:]})",
+              len(listed) == 9 and len(pal_lines("laststep", "its last step called")) == 1)
         check(f"laststep: and the turn ends in words ({[line.get('text') for line in r['said'] if line.get('role') == 'assistant'][-1:]})",
               any("I looked nine times" in (line.get("text") or "") for line in r["said"]))
 
@@ -2245,7 +2506,10 @@ def main():
                 at("press", lambda m: [call("click_element", element="15", window=mesh_n(m))]),
                 at("script", lambda m: [call("page_script", script="document.title", window=mesh_n(m))]),
                 at("goto", lambda m: [call("open_page", url="example.com/welcome", where="here", window=mesh_n(m))]),
-                at("new", lambda m: [call("open_page", url="https://example.org/", where="new_window")]),
+                # (Read first, in the turn itself: since the review of 2026-12-22 the view's
+                # picture -- a read -- comes only with a request about what is seen, and "open
+                # example.org in a new window" is not one; a new window is held after a read.)
+                at("new", lambda m: [call("read_page", window=mesh_n(m)), call("open_page", url="https://example.org/", where="new_window")]),
             ])
         r = results["page"]
         log = page_log("page")
@@ -2436,7 +2700,11 @@ def main():
             clients=(f"meshurl||{site.at}/shop",),
             script=[
                 lambda m: [call("show_where", element="Show more", say="Press Show more", window=shop(m))],
-                lambda m: [call("find_elements", text="more shown", window=shop(m))],
+                # (After a moment, as a model takes: the room tells the pal at the press, and the
+                # page acts at the release, which the rig makes a second later -- the stand-in,
+                # answering at once, read the page before it (seen 2026-12-22, the merged tree
+                # before and after the review's fixes alike).)
+                lambda m: [("sleep", 2), call("find_elements", text="more shown", window=shop(m))],
             ])
         site.stop()
         r = results["meshtutor"]
@@ -2601,10 +2869,14 @@ def main():
 
         def made_to_order(c):
             c["hemera"].picture = base64.b64encode(shapes("green")).decode()
+        # Typed into its window by its name: a made picture shown in SpatiLoupe takes the
+        # keyboard (the room gives a new window the focus), and what was typed with no window
+        # named went there (talk1, 2026-12-22: turns 8 to 15 never asked).
+        called = (talked.get("pal") or {}).get("name") or (talked.get("settings") or {}).get("name") or "Pixel"
         steps = ["wait:14"]
         for words, wait in talked["turns"]:
-            steps += talk(words, wait)
-        steps += [f"window:{(talked.get('pal') or {}).get('name', 'Pixel')}", f"dump:{p('realtalk', 'end')}"]
+            steps += talk(words, wait, window=called)
+        steps += [f"window:{called}", f"dump:{p('realtalk', 'end')}"]
         length = 60 + sum(wait + 2 for _, wait in talked["turns"])
         run("realtalk", steps, clients=tuple(talked.get("clients", ["quill"])), settings=talked.get("settings"), pal=lay_out, during=made_to_order, timeout=length, whole=True)
         r = results["realtalk"]

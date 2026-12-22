@@ -293,18 +293,25 @@ pub fn asked(with: &Value, chosen: [&str; 3]) -> Result<Asked, String> {
                 .clone();
         }
         // One of the pal's own photos, by its name: in `photos/` of its folder (`own`, which
-        // the machine that makes it gives, never the model).
-        if let Some(name) = from.strip_prefix("photo:").map(str::trim) {
+        // the machine that makes it gives, never the model) -- "photo:", "Photo:" and "photos:"
+        // as the file tools take them (`crate::files::own_photo`).
+        if let Some(name) = crate::files::own_photo(from) {
             let own = with.get("own").and_then(Value::as_str).map(PathBuf::from).ok_or("you have no photos of your own")?;
-            return match crate::pack::photos_in(&own).into_iter().find(|photo| photo.eq_ignore_ascii_case(name) || std::path::Path::new(photo).file_stem().and_then(|stem| stem.to_str()).is_some_and(|stem| stem.eq_ignore_ascii_case(name))) {
-                Some(photo) => Ok(own.join("photos").join(photo)),
-                None => Err(format!("you have no photo called {name}; yours are: {}", crate::pack::photos_in(&own).join(", "))),
+            let mine = crate::pack::photos_in(&own);
+            return match mine.iter().find(|photo| photo.eq_ignore_ascii_case(name) || std::path::Path::new(photo).file_stem().and_then(|stem| stem.to_str()).is_some_and(|stem| stem.eq_ignore_ascii_case(name))) {
+                // (Really in its folder: not a link that leads out of it.)
+                Some(photo) if crate::files::really_in(&own.join("photos").join(photo), &own.join("photos")) => Ok(own.join("photos").join(photo)),
+                Some(photo) => Err(format!("photo:{photo} is not a picture in your photos folder")),
+                None if mine.is_empty() => Err("you have no photos of your own yet: the buddy can give you one, and keep_photo keeps it".to_string()),
+                None if name.is_empty() => Err(format!("say which photo: yours are {}", mine.iter().map(|n| format!("photo:{n}")).collect::<Vec<_>>().join(", "))),
+                None => Err(format!("you have no photo called {name}; yours are {}", mine.iter().map(|n| format!("photo:{n}")).collect::<Vec<_>>().join(", "))),
             };
         }
         let home = crate::files::home();
         let path = crate::files::place_in(from, &home);
-        // (Its own folder is its own: `own`, the machine's word.)
-        let its_own = with.get("own").and_then(Value::as_str).is_some_and(|own| path.starts_with(own));
+        // (Its own folder is its own: `own`, the machine's word -- as it really is, a link in
+        // it to another folder not its own: `crate::files::really_in`.)
+        let its_own = with.get("own").and_then(Value::as_str).is_some_and(|own| crate::files::really_in(&path, std::path::Path::new(own)));
         if let (Some(why), false) = (crate::files::kept_from(&path), its_own) {
             return Err(format!("{from} is not for you: {why}"));
         }
@@ -656,6 +663,15 @@ mod tests {
         let a = asked(&json!({"kind": "picture", "prompt": "on a beach", "from": ["photo:base.png"], "own": own.to_str().unwrap()}), all).unwrap();
         assert_eq!(a.from, [own.join("photos/Base.png")]);
         assert!(asked(&json!({"kind": "picture", "prompt": "x", "from": ["photo:../pal.json"], "own": own.to_str().unwrap()}), all).unwrap_err().contains("no photo called"));
+        // As the file tools take its name: any case, "photos:" too; the names it has said.
+        for from in ["Photo:base", "photos:BASE.png", " photo: base.png"] {
+            assert_eq!(asked(&json!({"kind": "picture", "prompt": "x", "from": [from], "own": own.to_str().unwrap()}), all).unwrap().from, [own.join("photos/Base.png")], "{from}");
+        }
+        assert_eq!(asked(&json!({"kind": "picture", "prompt": "x", "from": ["photo:sea"], "own": own.to_str().unwrap()}), all).unwrap_err(), "you have no photo called sea; yours are photo:Base.png");
+        assert!(asked(&json!({"kind": "picture", "prompt": "x", "from": ["photo:"], "own": own.to_str().unwrap()}), all).unwrap_err().starts_with("say which photo"));
+        let none = own.join("none");
+        std::fs::create_dir_all(&none).unwrap();
+        assert!(asked(&json!({"kind": "picture", "prompt": "x", "from": ["photo:base"], "own": none.to_str().unwrap()}), all).unwrap_err().contains("no photos of your own yet"));
         assert!(asked(&json!({"kind": "picture", "prompt": "x", "from": ["photo:base.png"]}), all).unwrap_err().contains("no photos of your own"));
         let _ = std::fs::remove_dir_all(&own);
         assert!(asked(&json!({"kind": "object", "from": "~/.ssh/id_ed25519.png"}), all).unwrap_err().contains("not for you"));

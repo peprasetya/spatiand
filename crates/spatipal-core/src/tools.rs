@@ -55,8 +55,13 @@ impl Room {
 
 /// A pal's `appearance` for the small model: without `own_pose`, a pose made part by part, which a
 /// 4B wrote wrongly five times in eight (neohorse-1:4b, 2026-11-19: a pose by name put among its
-/// parts, a tool description's example copied for another pose) -- it hands such a pose over to
-/// the larger model, which makes it. The rest as it is.
+/// parts, a tool description's example copied for another pose) -- it makes such a pose from
+/// words with `make_move`. The rest as it is.
+///
+/// What it does with its body is one field, `body`, since 2026-12-17 (`crate::pack`); this went on
+/// looking for the `pose` of before, so the small model was still told to make a pose with the
+/// `own_pose` it had not, and never that its poses by name are the only ones (the review of
+/// 2026-12-22).
 fn for_the_small(tool: &Value) -> Value {
     let mut t = tool.clone();
     if t.pointer("/function/name").and_then(Value::as_str) != Some("appearance") {
@@ -66,10 +71,14 @@ fn for_the_small(tool: &Value) -> Value {
     if props.remove("own_pose").is_none() {
         return t;
     }
-    if let Some(d) = props.get_mut("pose").and_then(|p| p.get_mut("description")) {
-        let words = d.as_str().unwrap_or_default().replace(" (or make your own with own_pose)", "").replace(" (make one with own_pose)", "");
-        // Left to choose, it took the nearest by name: "look up at the sky" over its shoulder.
-        *d = json!(format!("{words}. Only one of these by name: for any other pose, make_move with kind pose."));
+    for field in ["body", "pose"] {
+        if let Some(d) = props.get_mut(field).and_then(|p| p.get_mut("description")) {
+            let words = d.as_str().unwrap_or_default().replace(" Or make a pose of your own with own_pose.", "").replace(" (or make your own with own_pose)", "").replace(" (make one with own_pose)", "");
+            let words = words.trim_end();
+            let stop = if words.ends_with('.') { "" } else { "." };
+            // Left to choose, it took the nearest by name: "look up at the sky" over its shoulder.
+            *d = json!(format!("{words}{stop} Only one of these by name: for any other pose, make_move with kind pose."));
+        }
     }
     if let Some(d) = t.pointer_mut("/function/description") {
         let words = d.as_str().unwrap_or_default().replace(", a pose of your own", "");
@@ -202,14 +211,22 @@ pub fn all(small: bool, appearance: Option<&Value>) -> Vec<Value> {
             &["word"],
         ),
     ];
-    // A page of SpatiMesh's, from the inside (`crate::page`).
-    tools.extend(crate::page::tools(small));
+    // **What both models have comes first, in the same order, and what is one model's last**
+    // (the review of 2026-12-22): the server reads a request again from where it first differs
+    // from the one before, so the larger model, handed a turn, read every tool after the first
+    // page tool only it has -- and the whole conversation after them -- again.
+    // A page of SpatiMesh's, from the inside (`crate::page`): what both models work a page by.
+    tools.extend(crate::page::tools(true));
     tools.extend(crate::memory::tools());
     tools.extend(crate::files::tools());
     // A picture, a video, a 3D object made (`crate::make`).
     tools.extend(crate::make::tools());
     // The buddy's services (`crate::mcp`).
     tools.extend(crate::mcp::tools());
+    // The page tools that are written rather than chosen: the larger model's.
+    if !small {
+        tools.extend(crate::page::larger_tools());
+    }
     // A pal's own: `appearance`, and with it `make_move` for a figure with a body (`crate::moves`).
     let own = |t: &Value| if small { for_the_small(t) } else { t.clone() };
     match appearance {
@@ -281,6 +298,11 @@ pub(crate) fn done(content: impl Into<String>, did: Option<String>) -> Done {
     Done { content: content.into(), picture: None, did, held: None }
 }
 
+/// What `ask_buddy` is answered when the host let its question go unanswered: it waited long,
+/// and a task was due (`service`, `QUESTION_KEEPS`). The turn is to end by itself, and not ask
+/// again: asked again, it would wait as long once more (the review of 2026-12-22).
+pub(crate) const NOT_ANSWERED: &str = "The buddy has not answered. Do not ask again now: say in one sentence that you will go on when they answer, and end.";
+
 /// Held, on the window it was meant for: the window resolved now is written into the call, so
 /// that a yes acts on the window the buddy was asked about, not on whichever is looked at then.
 pub(crate) fn held(call: &ToolCall, what: String, window: Option<u64>, kind: HeldKind) -> Done {
@@ -312,9 +334,19 @@ pub struct Guard {
     pub read: bool,
     /// The window the buddy was looking at when they asked.
     pub named: Option<u64>,
+    /// A window's or a page's own text or picture, or a service's answer, has reached the model
+    /// this turn -- more than a window's title, and not a file of the buddy's: a file written
+    /// after it waits for their yes (`crate::files`; the review of 2026-12-22).
+    pub content: bool,
 }
 
 impl Guard {
+    /// Whether a call brings back a window's or a page's own words or picture, or a service's
+    /// answer: what a file written after it may have been told to say.
+    pub fn shows(name: &str) -> bool {
+        matches!(name, "read_window" | "look_at_window") || crate::page::reads(name) || name.starts_with("svc_")
+    }
+
     /// Whether a call brings back a window's own words or picture: what it reads is the window's.
     pub fn reads(name: &str) -> bool {
         // The list of windows carries every window's title, which a page sets as it likes.
@@ -362,7 +394,7 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
     };
     // A file, read or written directly: no window is acted on.
     if crate::files::is(&call.name) {
-        return crate::files::run(call, room, agreed);
+        return crate::files::run(call, room, agreed, guard);
     }
     let get = |k: &str| args.get(k).cloned().unwrap_or(Value::Null);
     // A place on the window, if it was given as one: a fraction from 0 to 1.
@@ -533,7 +565,13 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
                         held: None,
                     }
                 }
-                None => answer_of(answer, String::new()),
+                // No picture, and no word why: said so, with what does without one (the review
+                // of 2026-12-22: the room's bare answer went back, and an empty line was shown
+                // as what it did).
+                None => match answer.get("error").and_then(Value::as_str) {
+                    Some(e) => done(format!("That did not work: {e}"), None),
+                    None => done("That did not work: the room gave no picture of it (a window hidden, or not drawn yet). read_window gives its text.".to_string(), None),
+                },
             }
         }
         "click" => {
@@ -692,6 +730,10 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
                     Some(format!("left a question for later: \"{short}\"")),
                 );
             }
+            // Let go by the host, unanswered, for a task that is due (`service`).
+            if answer.get("unanswered").is_some() {
+                return done(NOT_ANSWERED, Some(format!("asked \"{short}\": not answered yet")));
+            }
             match answer.get("error").and_then(Value::as_str) {
                 Some(e) => done(format!("The question was not answered: {e}"), None),
                 None => done("The buddy let the question go without answering. Do not ask it again unless they bring it up.", Some(format!("asked \"{short}\": not answered"))),
@@ -706,6 +748,11 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
             let repeat = get("repeat").as_str().unwrap_or_default().trim().to_lowercase();
             if !repeat.is_empty() && !store::repeats(&repeat) {
                 return done("Say how often as one of: hourly, daily, weekdays, weekly, or every N minutes, hours, days or weeks.", None);
+            }
+            // Nothing to say then: asked for, not taken for a missing time (the review of
+            // 2026-12-22: "Say when" was the answer to a reminder of no words).
+            if text.is_empty() {
+                return done(if call.name == "do_later" { "Say what you are to do then, in what." } else { "Say what to remind the buddy of, in text." }, None);
             }
             let due = due(get("in_minutes").as_f64(), get("at").as_str(), store::now());
             match due {
@@ -1055,6 +1102,30 @@ mod pal_tools {
     use super::*;
 
     #[test]
+    fn the_small_model_is_given_its_poses_by_name_and_make_move_for_any_other() {
+        use spatiand_voice::figure::{Offers, BODY_PARTS};
+        // A pal's own tool as it is made (`Pack::tool`): a body, moves and poses by name.
+        let offers = Offers { animations: vec!["idle".into(), "talking".into(), "wave".into()], body: BODY_PARTS.iter().map(|p| p.to_string()).collect(), ..Default::default() };
+        let about = serde_json::from_value::<crate::pack::About>(json!({"name": "Mira", "moves": {"wave": "a wave"}})).unwrap();
+        let pack = crate::pack::Pack::made_up(about, "You are Mira.", offers);
+        let own = Value::Array(vec![pack.tool().unwrap(), crate::moves::tool()]);
+        assert!(own[0]["function"]["parameters"]["properties"].get("own_pose").is_some(), "the pal's tool has own_pose");
+        let small = all(true, Some(&own));
+        let a = small.iter().find(|t| t["function"]["name"] == "appearance").unwrap();
+        let text = a.to_string();
+        assert!(!text.contains("own_pose") && !text.contains("a pose of your own"), "{text}");
+        let body = a["function"]["parameters"]["properties"]["body"]["description"].as_str().unwrap();
+        assert!(body.ends_with("wave (a wave). Only one of these by name: for any other pose, make_move with kind pose."), "{body}");
+        assert!(body.contains("hands_on_hips"), "{body}");
+        // make_move is beside it; the larger model keeps own_pose.
+        assert!(small.iter().any(|t| t["function"]["name"] == "make_move"));
+        let large = all(false, Some(&own));
+        let a = large.iter().find(|t| t["function"]["name"] == "appearance").unwrap();
+        assert!(a["function"]["parameters"]["properties"].get("own_pose").is_some() && a.to_string().contains("Or make a pose of your own with own_pose."));
+        let _ = std::fs::remove_dir_all(&pack.dir);
+    }
+
+    #[test]
     fn the_small_model_hands_a_pose_of_its_own_over() {
         let appearance = spatiand_voice::chat::tool(
             "appearance",
@@ -1290,6 +1361,20 @@ mod tests {
     }
 
     #[test]
+    fn a_look_with_no_picture_and_a_reminder_of_no_words_are_said_as_they_are() {
+        let blank = room(|what| match what["do"].as_str() {
+            Some("seen") => json!({"looking_at": {"window": 3}}),
+            Some("windows") => json!({"windows": [{"window": 3, "app": "spatiquill", "focused": true}]}),
+            _ => json!({}),
+        });
+        let looked = run(&call("look_at_window", json!({"window": 3})), &blank);
+        assert!(looked.content.starts_with("That did not work: the room gave no picture of it") && looked.did.is_none() && looked.picture.is_none(), "{}", looked.content);
+        // (Answered before anything is kept: no reminder is written by this test.)
+        assert_eq!(run(&call("set_reminder", json!({"in_minutes": 5, "text": " "})), &blank).content, "Say what to remind the buddy of, in text.");
+        assert_eq!(run(&call("do_later", json!({"in_minutes": 5})), &blank).content, "Say what you are to do then, in what.");
+    }
+
+    #[test]
     fn a_window_with_no_application_id_is_taken_for_a_terminal() {
         let unknown = room(|what| match what["do"].as_str() {
             Some("windows") => json!({"windows": [{"window": 2, "app": "", "focused": true}]}),
@@ -1387,7 +1472,7 @@ mod tests {
                 json!({})
             }
         });
-        let read = Guard { read: true, named: Some(3) };
+        let read = Guard { read: true, named: Some(3), ..Default::default() };
         // Read, then into another window: held, on that window, nothing typed or pressed.
         for c in [call("type_text", json!({"text": "hello", "window": 5})), call("press_keys", json!({"keys": "enter", "window": 5}))] {
             let held = run_guarded(&c, &two, read).held.expect("held");
@@ -1399,9 +1484,9 @@ mod tests {
         assert!(run_guarded(&call("press_keys", json!({"keys": "enter", "window": 3})), &two, read).held.is_none());
         // Keys that are not Enter go anywhere; nothing read, typing goes anywhere.
         assert!(run_guarded(&call("press_keys", json!({"keys": "down", "window": 5})), &two, read).held.is_none());
-        assert!(run_guarded(&call("type_text", json!({"text": "hello", "window": 5})), &two, Guard { read: false, named: Some(3) }).held.is_none());
+        assert!(run_guarded(&call("type_text", json!({"text": "hello", "window": 5})), &two, Guard { read: false, named: Some(3), ..Default::default() }).held.is_none());
         // Read with no window looked at: none is named, so typing waits wherever it would go.
-        assert!(run_guarded(&call("type_text", json!({"text": "hello"})), &two, Guard { read: true, named: None }).held.is_some());
+        assert!(run_guarded(&call("type_text", json!({"text": "hello"})), &two, Guard { read: true, named: None, ..Default::default() }).held.is_some());
         assert_eq!(typed.lock().unwrap().len(), 4);
         // Yes said: the held typing is done.
         let held = run_guarded(&call("type_text", json!({"text": "hello", "window": 5})), &two, read).held.unwrap();

@@ -51,6 +51,12 @@ pub const MAIN_TITLE: &str = "Everyday";
 
 /// The topics of a pal's chats: not the everyday one, a task's record, nor one never used; the
 /// latest first.
+///
+/// (Tried on 2026-12-22, for the server to keep more of the router's request from one to the
+/// next: the topics in the order they were begun, and before where the buddy is. A request of
+/// three words in a topic went astray -- "book the ryokan", in the Kyoto topic, made a new topic
+/// three times of three, where it had stayed three of three; longer ones went as before. With
+/// the latest first, the topic they are in is mostly the first listed. Kept as it was.)
 pub fn of(chats: &[Chat]) -> Vec<&Chat> {
     let mut topics: Vec<&Chat> = chats.iter().filter(|c| !is_main(c) && !c.is_task() && !c.said.is_empty()).collect();
     topics.sort_by(|a, b| b.updated.cmp(&a.updated));
@@ -96,6 +102,12 @@ const SYSTEM: &str = "You sort what the buddy asks their assistant into the conv
 
 /// What the model is asked: where they are, the topics, the request.
 fn asked(text: &str, current: Option<&Chat>, topics: &[&Chat]) -> String {
+    let (at, last, listed) = parts(current, topics);
+    format!("They are in: {at}\n{last}Topics:\n{listed}\n\nRequest: {}", short(text, 600))
+}
+
+/// Where they are, the last reply there (a line, or nothing), and the topics' lines.
+fn parts(current: Option<&Chat>, topics: &[&Chat]) -> (String, String, String) {
     let at = match current {
         Some(chat) if is_main(chat) || chat.said.is_empty() => "main".to_string(),
         Some(chat) => match topics.iter().position(|t| t.id == chat.id) {
@@ -107,7 +119,7 @@ fn asked(text: &str, current: Option<&Chat>, topics: &[&Chat]) -> String {
     let last = current.and_then(|c| c.said.iter().rev().find(|s| s.role == "assistant")).map(|s| short(&s.text, 200)).unwrap_or_default();
     let listed = if topics.is_empty() { "(none yet)".to_string() } else { topics.iter().enumerate().map(|(i, t)| line(i + 1, t)).collect::<Vec<_>>().join("\n") };
     let last = if last.is_empty() { String::new() } else { format!("The assistant's last reply there: {last}\n") };
-    format!("They are in: {at}\n{last}Topics:\n{listed}\n\nRequest: {}", short(text, 600))
+    (at, last, listed)
 }
 
 /// The model's word, read. What is no answer of these is `Stay`.
@@ -115,7 +127,9 @@ fn read(answer: &str, current: Option<&Chat>, topics: &[&Chat]) -> Routed {
     let answer = answer.trim().trim_matches(|c: char| c == '"' || c == '`' || c == '.').trim();
     let lower = answer.to_lowercase();
     let in_main = current.is_none_or(|c| is_main(c) || c.said.is_empty());
-    if let Some(title) = lower.starts_with("new").then(|| answer[3..].trim_start_matches([':', ' ', '-'])).map(str::trim).filter(|t| !t.is_empty()) {
+    // "new" only as the answer that says it -- "new:" or "new -" -- not a word that begins so.
+    let new = lower.starts_with("new") && (answer[3..].starts_with(':') || answer[3..].starts_with(" -"));
+    if let Some(title) = new.then(|| answer[3..].trim_start_matches([':', ' ', '-'])).map(str::trim).filter(|t| !t.is_empty()) {
         let title = short(title.trim_matches(|c: char| c == '"' || c == '<' || c == '>'), 48);
         return Routed::New(title);
     }
@@ -139,9 +153,14 @@ pub fn route(hemera: &Hemera, model: &str, text: &str, current: Option<&Chat>, c
     if text.split_whitespace().count() <= 3 {
         return Routed::Stay;
     }
+    asked_of(hemera, model, text, current, &topics)
+}
+
+/// Where `text` belongs, by the small model's word.
+fn asked_of(hemera: &Hemera, model: &str, text: &str, current: Option<&Chat>, topics: &[&Chat]) -> Routed {
     let started = std::time::Instant::now();
-    let answer = hemera.complete(model, &[Message::system(SYSTEM), Message::user(asked(text, current, &topics))], 16, Duration::from_secs(4));
-    let routed = answer.as_deref().map(|a| read(a, current, &topics)).unwrap_or(Routed::Stay);
+    let answer = hemera.complete(model, &[Message::system(SYSTEM), Message::user(asked(text, current, topics))], 16, Duration::from_secs(4));
+    let routed = answer.as_deref().map(|a| read(a, current, topics)).unwrap_or(Routed::Stay);
     log::info!(
         "topics: {} in {:.2} s, of {} topics",
         match (&routed, &answer) {
@@ -192,7 +211,7 @@ mod tests {
         assert_eq!(read("Main", Some(&chats[1]), &topics), Routed::Main);
         assert_eq!(read("new: Tax return 2026", Some(main), &topics), Routed::New("Tax return 2026".into()));
         assert_eq!(read("New - \"Garden plan\"", Some(main), &topics), Routed::New("Garden plan".into()));
-        for nothing in ["stay", "", "7", "new:", "I think it belongs to the trip"] {
+        for nothing in ["stay", "", "7", "new:", "I think it belongs to the trip", "newspaper", "new topic"] {
             assert_eq!(read(nothing, Some(main), &topics), Routed::Stay, "{nothing:?}");
         }
         // What the model is asked: where they are, each topic in a line.
@@ -203,6 +222,8 @@ mod tests {
     }
 
     /// The small model itself: run with `HEMERA=http://deepmagpie:12434 cargo test -p spatipal-core -- --ignored routes`.
+    /// Requests of three words, which stay unasked, are asked here too, to see what the model
+    /// would say of them (printed, not held to).
     #[test]
     #[ignore]
     fn the_small_model_routes_requests_to_their_topics() {
@@ -249,6 +270,20 @@ mod tests {
                 wrong.push(format!("{text:?}: {got:?}, not a new topic"));
             }
         }
+        // Three words, asked all the same.
+        let three: &[(&str, &Chat, Routed)] = &[
+            ("open the browser", main, Routed::Stay),
+            ("what's the weather?", kyoto, Routed::Main),
+            ("backup script fails", main, Routed::Topic("backup".into())),
+            ("book the ryokan", kyoto, Routed::Stay),
+        ];
+        let topics = of(&chats);
+        let right = three.iter().filter(|(text, current, want)| {
+            let got = asked_of(&hemera, &model, text, Some(current), &topics);
+            eprintln!("(three words) {text:?} in {:?} -> {got:?}", current.title);
+            got == *want
+        });
+        eprintln!("COUNTS\nthree words: right {} of {}", right.count(), three.len());
         assert!(wrong.len() <= 1, "{} wrong: {wrong:#?}", wrong.len());
     }
 }

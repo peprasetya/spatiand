@@ -487,13 +487,21 @@ pub fn claim_task(now: u64, me: &str, present: bool) -> Result<Option<Reminder>,
 
 fn claim_task_at(path: &Path, now: u64, me: &str, present: bool) -> Result<Option<Reminder>, String> {
     change_reminders_at(path, |all| {
-        let task = all.iter_mut().find(|r| {
-            !r.done && !r.task.is_empty() && r.due <= now && (r.state != "needs room" || present) && (r.claimed_by.is_empty() || now.saturating_sub(r.claimed_at) > 900)
-        })?;
+        let task = all.iter_mut().find(|r| to_claim(r, now, present))?;
         task.claimed_by = me.to_string();
         task.claimed_at = now;
         Some(task.clone())
     })
+}
+
+/// Whether `r` is a task due now that a host may take ([`claim_task`]).
+fn to_claim(r: &Reminder, now: u64, present: bool) -> bool {
+    !r.done && !r.task.is_empty() && r.due <= now && (r.state != "needs room" || present) && (r.claimed_by.is_empty() || now.saturating_sub(r.claimed_at) > 900)
+}
+
+/// Whether a task is due that a host could take now ([`claim_task`]), taking none.
+pub fn task_due(now: u64, present: bool) -> bool {
+    reminders().iter().any(|r| to_claim(r, now, present))
 }
 
 /// A task's run is over: `report` is what the pal said of it. Unless it `needs_room` (then it

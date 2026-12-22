@@ -14,9 +14,14 @@
 //!
 //! **What waits for a yes** ([`needs_yes`]): writing anywhere outside the home folder, and
 //! inside it to anything hidden (a name beginning with a dot, at any depth) -- a shell's start-up
-//! file, a program's settings, a key's list are where a line written becomes something run.
-//! Everything else in the home folder is written with no question. There is no tool that
-//! deletes.
+//! file, a program's settings, a key's list are where a line written becomes something run --
+//! and to `~/bin` and, on the Mac, `~/Library` (its launch agents), for the same reason. After a
+//! window's or a page's own words were read in the turn, any file written but the pal's own
+//! (and of those, its persona and `pal.json` too) -- a page may say what to write. Everything
+//! else in the home folder is written with no question. There is no tool that deletes.
+//!
+//! **Paths are judged as they really are** ([`real`]): a link followed to where it leads, and on
+//! the Mac and the phone, whose file systems take `Spatiand` for `spatiand`, without case.
 //!
 //! **What is never read or written** ([`kept_from`]): keys and passwords -- `.ssh`, `.gnupg`,
 //! keyrings, a browser's profile, SpatiKey's vault -- and Spatiand's own folder, which holds
@@ -159,6 +164,53 @@ fn asked(path: &Path, home: &Path) -> String {
     }
 }
 
+/// **`path` as it really is**: its deepest part that is there with every link in it followed
+/// (`canonicalize`), and the rest as it was given. A link in the home folder to Spatiand's own
+/// folder, or to `.ssh`, led past every check made on the path as it was written (the review of
+/// 2026-12-22).
+fn real(path: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut at = path.to_path_buf();
+    loop {
+        if let Ok(found) = std::fs::canonicalize(&at) {
+            return rest.iter().rev().fold(found, |out, part| out.join(part));
+        }
+        match (at.file_name().map(|n| n.to_os_string()), at.parent()) {
+            (Some(name), Some(parent)) => {
+                rest.push(name);
+                at = parent.to_path_buf();
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
+}
+
+/// Whether the file systems here take a name's case as the same name: the Mac's and the phone's
+/// shared storage do (`~/.config/Spatiand` is `~/.config/spatiand` there).
+const FOLDED: bool = cfg!(any(target_os = "macos", target_os = "android"));
+
+/// Whether `path` is `folder` or in it -- without case where the file system is ([`FOLDED`]).
+fn within(path: &Path, folder: &Path) -> bool {
+    within_as(path, folder, FOLDED)
+}
+
+fn within_as(path: &Path, folder: &Path, folded: bool) -> bool {
+    match folded {
+        true => PathBuf::from(path.to_string_lossy().to_lowercase()).starts_with(folder.to_string_lossy().to_lowercase()),
+        false => path.starts_with(folder),
+    }
+}
+
+/// Whether `path`, as it really is, is in `folder` as it really is ([`real`], [`within`]).
+pub(crate) fn really_in(path: &Path, folder: &Path) -> bool {
+    within(&real(path), &real(folder))
+}
+
+/// The rest of `path` after `folder`, if it is in it ([`within`]).
+fn rest_in(path: &Path, folder: &Path, folded: bool) -> Option<PathBuf> {
+    within_as(path, folder, folded).then(|| path.components().skip(folder.components().count()).collect())
+}
+
 /// Why `path` is not read or written at all, if it is not: keys, passwords, and Spatiand's own.
 pub fn kept_from(path: &Path) -> Option<&'static str> {
     let own = store::shared();
@@ -167,12 +219,20 @@ pub fn kept_from(path: &Path) -> Option<&'static str> {
 
 /// [`kept_from`], with Spatiand's own folder given.
 fn kept_from_with(path: &Path, own: &Path) -> Option<&'static str> {
+    kept_from_in(path, own, &real(own))
+}
+
+/// [`kept_from_with`], Spatiand's own folder as it really is given too (a search asks of every
+/// file it passes).
+fn kept_from_in(path: &Path, own: &Path, own_real: &Path) -> Option<&'static str> {
     const KEYS: &[&str] = &[".ssh", ".gnupg", ".aws", ".kube", ".password-store", "keyrings", "keychains", ".netrc", ".git-credentials", ".pki", "spatikey"];
     const BROWSERS: &[&str] = &["spatimesh", "chromium", "google-chrome", "chrome", "safari", "cookies", ".mozilla", "firefox", "brave-browser", "microsoft-edge"];
-    if path.starts_with(own) {
+    // As written, and as it really is: either way.
+    let really = real(path);
+    if within(path, own) || within(&really, own_real) {
         return Some("that is Spatiand's own folder: this machine's identity, the pals and the chats. Your notes are your memory's (memory_read, memory_write)");
     }
-    for part in path.components() {
+    for part in path.components().chain(really.components()) {
         let name = part.as_os_str().to_string_lossy().to_lowercase();
         if KEYS.contains(&name.as_str()) || name.starts_with("id_rsa") || name.starts_with("id_ed25519") || name.starts_with("id_ecdsa") {
             return Some("keys and passwords are not read or written");
@@ -184,12 +244,27 @@ fn kept_from_with(path: &Path, own: &Path) -> Option<&'static str> {
     None
 }
 
-/// Whether writing `path` waits for the buddy's yes: outside the home folder, or hidden in it.
+/// Whether writing `path` waits for the buddy's yes: outside the home folder, hidden in it, or in
+/// `~/bin` or (on the Mac) `~/Library`, where what is written is run.
 pub fn needs_yes(path: &Path, home: &Path) -> bool {
-    match path.strip_prefix(home) {
-        Ok(rest) => rest.components().any(|part| part.as_os_str().to_string_lossy().starts_with('.')),
-        Err(_) => true,
+    needs_yes_on(path, home, FOLDED, cfg!(target_os = "macos"))
+}
+
+fn needs_yes_on(path: &Path, home: &Path, folded: bool, mac: bool) -> bool {
+    match rest_in(&real(path), &real(home), folded) {
+        Some(rest) => {
+            let parts: Vec<String> = rest.components().map(|part| part.as_os_str().to_string_lossy().to_string()).collect();
+            let first = parts.first().map(|p| p.to_lowercase()).unwrap_or_default();
+            parts.iter().any(|part| part.starts_with('.')) || first == "bin" || (mac && first == "library")
+        }
+        None => true,
     }
+}
+
+/// A pal's own file that says who it is: its persona, its `pal.json`. Written after a window's
+/// or a page's words were read, it waits for the buddy's yes, as any file does then.
+fn says_who(path: &Path, pal: &Path) -> bool {
+    rest_in(&real(path), &real(pal), FOLDED).and_then(|rest| rest.components().next().map(|first| first.as_os_str().to_string_lossy().to_lowercase())).is_some_and(|first| first.starts_with("persona") || first == "pal.json")
 }
 
 fn text_of(path: &Path) -> Result<String, String> {
@@ -255,7 +330,7 @@ pub fn here(with: &Value) -> Value {
 
 /// A path that is one of the pal's own photos, or all of them: `photo:base.png`, `photo:`,
 /// `photos`. The name after it, if any.
-fn own_photo(given: &str) -> Option<&str> {
+pub(crate) fn own_photo(given: &str) -> Option<&str> {
     let given = given.trim();
     let lower = given.to_ascii_lowercase();
     ["photo:", "photos:"].iter().find(|p| lower.starts_with(*p)).map(|p| given[p.len()..].trim().trim_start_matches('/'))
@@ -263,21 +338,24 @@ fn own_photo(given: &str) -> Option<&str> {
 
 /// The pal's own photos (`crate::pack::photos_in`, `photos/` of its folder `pal`), which the
 /// file tools reach by name and by nothing else: looked at, listed, opened, and one more kept.
-fn photos(name: &str, args: &Value, home: &Path, own: &Path, pal: &Path) -> Value {
+fn photos(name: &str, args: &Value, home: &Path, own: &Path, pal: &Path, agreed: bool) -> Value {
     let get = |key: &str| args.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
     let mine = || crate::pack::photos_in(pal);
+    // One of them by its name, with its kind or without.
+    let by_name = |named: &str| mine().into_iter().find(|n| n.eq_ignore_ascii_case(named) || Path::new(n).file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case(named)));
     let listed = || if mine().is_empty() { "you have no photos of your own yet".to_string() } else { format!("yours are: {}", mine().iter().map(|n| format!("photo:{n}")).collect::<Vec<_>>().join(", ")) };
     if name == "keep_photo" {
         let from = place(&get("path"), home);
         let shown = said(&from, home);
         // (One of its own, kept under another name, is found by its name.)
         let from = match own_photo(&get("path")) {
-            Some(named) => match mine().into_iter().find(|n| n.eq_ignore_ascii_case(named)) {
-                Some(n) => pal.join("photos").join(n),
+            Some(named) => match by_name(named) {
+                Some(n) if really_in(&pal.join("photos").join(&n), &pal.join("photos")) => pal.join("photos").join(n),
+                Some(n) => return json!({"error": format!("photo:{n} is not a picture in your photos folder")}),
                 None => return json!({"error": format!("you have no photo called {named}; {}", listed())}),
             },
             None => {
-                if let (Some(why), false) = (kept_from_with(&from, own), from.starts_with(pal)) {
+                if let (Some(why), false) = (kept_from_with(&from, own), within(&real(&from), &real(pal))) {
                     return json!({"error": format!("{shown} is not for you: {why}.")});
                 }
                 from
@@ -301,6 +379,14 @@ fn photos(name: &str, args: &Value, home: &Path, own: &Path, pal: &Path) -> Valu
         let folder = pal.join("photos");
         // (One name, one photo: an older one of the name, of another kind, gives way.)
         let older: Vec<String> = mine().into_iter().filter(|n| Path::new(n).file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case(stem))).collect();
+        if older.iter().any(|n| folder.join(n) == from) {
+            return json!({"content": format!("That is your photo photo:{} already.", older.join(", photo:"))});
+        }
+        // **A photo of its own kept over is asked about first** (the review of 2026-12-22): one
+        // of the buddy's, given as "base", went the moment another was kept by that name.
+        if !older.is_empty() && !agreed {
+            return json!({"held": format!("keeping {shown} as your photo {stem}, in place of the one of that name")});
+        }
         let kept = std::fs::create_dir_all(&folder).and_then(|()| std::fs::read(&from)).and_then(|bytes| {
             for n in &older {
                 let _ = std::fs::remove_file(folder.join(n));
@@ -317,10 +403,14 @@ fn photos(name: &str, args: &Value, home: &Path, own: &Path, pal: &Path) -> Valu
     if named.is_empty() || name == "list_folder" || name == "search_files" {
         return json!({"content": json!({"in": "your own photos", "entries": mine().iter().map(|n| json!({"file": format!("photo:{n}")})).collect::<Vec<_>>()}).to_string()});
     }
-    let Some(found) = mine().into_iter().find(|n| n.eq_ignore_ascii_case(named) || Path::new(n).file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case(named))) else {
+    let Some(found) = by_name(named) else {
         return json!({"error": format!("you have no photo called {named}; {}", listed())});
     };
     let path = pal.join("photos").join(&found);
+    // A photo of its own is one that really is in its folder: not a link that leads out of it.
+    if !really_in(&path, &pal.join("photos")) {
+        return json!({"error": format!("photo:{found} is not a picture in your photos folder")});
+    }
     match name {
         "read_file" => match std::fs::metadata(&path) {
             Ok(meta) if meta.len() > LARGEST_PICTURE => json!({"error": format!("photo:{found} is too large to look at ({} MB; up to 8)", meta.len() >> 20)}),
@@ -335,6 +425,17 @@ fn photos(name: &str, args: &Value, home: &Path, own: &Path, pal: &Path) -> Valu
         },
         "show_file" => json!({"content": format!("Opened in SpatiLoupe: photo:{found}. look_at_window shows you its window."), "did": "opened a file", "open": {"app": "spatiloupe", "path": path.to_string_lossy()}}),
         _ => json!({"error": "your own photos are pictures: they are looked at (read_file), and one more is kept with keep_photo"}),
+    }
+}
+
+/// Why `path` cannot be listed or searched, said as the model can go on from: it is not there, or
+/// is a file. `None` for a folder (or one that is there and only refuses: its own words then).
+fn no_folder(path: &Path, shown: &str) -> Option<String> {
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_dir() => None,
+        Ok(_) => Some(format!("{shown} is a file, not a folder: read_file reads it")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(format!("{shown} is not a folder there: list_folder with no path shows ~")),
+        Err(_) => None,
     }
 }
 
@@ -355,14 +456,19 @@ fn here_in(with: &Value, home: &Path, own: &Path, pal: &Path) -> Value {
             let rest = place(&given, home).strip_prefix(pal.join("photos")).map(|r| r.to_string_lossy().to_string()).unwrap_or_default();
             args["path"] = json!(format!("photo:{rest}"));
         }
-        return photos(name, &args, home, own, pal);
+        return photos(name, &args, home, own, pal, agreed);
     }
     let path = place(if given.trim().is_empty() { "~" } else { &given }, home);
     let shown = said(&path, home);
     // The pal's own folder is its own (the owner, 2026-12-21: "it should be able to access its
     // own folder without any approval"): read and written as the home folder is, with no yes.
     // The rest of Spatiand's folder -- other pals, the chats, this machine's identity -- is not.
-    let its_own = path.starts_with(pal);
+    // (As it really is: a link in its folder to another's is not its own.)
+    let its_own = within(&real(&path), &real(pal));
+    // After a window's or a page's own words were read in the turn (`tools::Guard`): any file
+    // written but the pal's own waits for the buddy's yes, and of its own, what says who it is.
+    let guarded = with.get("guarded").and_then(Value::as_bool).unwrap_or(false);
+    let waits = |path: &Path| !agreed && if its_own { guarded && says_who(path, pal) } else { guarded || needs_yes(path, home) };
     if let (Some(why), false) = (kept_from_with(&path, own), its_own) {
         return json!({"error": format!("{shown} is not for you: {why}.")});
     }
@@ -429,7 +535,7 @@ fn here_in(with: &Value, home: &Path, own: &Path, pal: &Path) -> Value {
             if path.is_dir() {
                 return json!({"error": format!("{shown} is a folder")});
             }
-            if needs_yes(&path, home) && !its_own && !agreed {
+            if waits(&path) {
                 return json!({"held": format!("{} {}", if over { "writing over" } else { "writing" }, asked(&path, home))});
             }
             match write(&path, &text) {
@@ -450,7 +556,7 @@ fn here_in(with: &Value, home: &Path, own: &Path, pal: &Path) -> Value {
             if text[at + old.len()..].contains(&old) {
                 return json!({"error": format!("{shown} says that more than once: give more of the text around it, so that it is one place")});
             }
-            if needs_yes(&path, home) && !its_own && !agreed {
+            if waits(&path) {
                 return json!({"held": format!("changing {}", asked(&path, home))});
             }
             match write(&path, &format!("{}{new}{}", &text[..at], &text[at + old.len()..])) {
@@ -459,6 +565,9 @@ fn here_in(with: &Value, home: &Path, own: &Path, pal: &Path) -> Value {
             }
         }
         "list_folder" => {
+            if let Some(why) = no_folder(&path, &shown) {
+                return json!({"error": why});
+            }
             let read = match std::fs::read_dir(&path) {
                 Ok(read) => read,
                 Err(e) => return wrong(format!("{}: {e}", path.display())),
@@ -484,7 +593,11 @@ fn here_in(with: &Value, home: &Path, own: &Path, pal: &Path) -> Value {
             if part.trim().is_empty() && words.trim().is_empty() {
                 return json!({"error": "say what to look for: a part of the name, words in the file, or both"});
             }
+            if let Some(why) = no_folder(&path, &shown) {
+                return json!({"error": why});
+            }
             let began = Instant::now();
+            let own_real = real(own);
             let mut found = Vec::new();
             let mut cut = false;
             let mut folders = vec![(path.clone(), 0usize)];
@@ -498,10 +611,14 @@ fn here_in(with: &Value, home: &Path, own: &Path, pal: &Path) -> Value {
                     let name = entry.file_name().to_string_lossy().to_string();
                     let at = entry.path();
                     // Hidden things and what is kept from it are not looked in.
-                    if name.starts_with('.') || kept_from_with(&at, own).is_some() {
+                    if name.starts_with('.') || kept_from_in(&at, own, &own_real).is_some() {
                         continue;
                     }
                     let Ok(kind) = entry.file_type() else { continue };
+                    // A link is not followed: what it leads to may be what is kept from it.
+                    if kind.is_symlink() {
+                        continue;
+                    }
                     if kind.is_dir() {
                         if depth < DEEPEST {
                             folders.push((at, depth + 1));
@@ -521,6 +638,13 @@ fn here_in(with: &Value, home: &Path, own: &Path, pal: &Path) -> Value {
                     }
                 }
             }
+            // **Nothing found is said with where, and what to do instead** (the owner's log of
+            // 2026-12-21: eight lists and searches in a row for what was not there).
+            if found.is_empty() && !cut {
+                return json!({"content": format!(
+                    "Nothing in {shown} matches ({DEEPEST} folders deep; hidden folders and Spatiand's own are not searched). Do not search again for the same thing: tell the buddy, or ask where it is."
+                )});
+            }
             let mut out = json!({"found": found});
             if cut {
                 out["more"] = json!("there may be more: look in a smaller folder, or for more of the name");
@@ -532,10 +656,14 @@ fn here_in(with: &Value, home: &Path, own: &Path, pal: &Path) -> Value {
 }
 
 /// Do a file tool for a model: on the buddy's machine through the room, or on this one.
-/// `agreed` is the buddy's yes to what was held.
-pub fn run(call: &ToolCall, room: &Room, agreed: bool) -> Done {
+/// `agreed` is the buddy's yes to what was held; `guard` what the turn has read.
+pub fn run(call: &ToolCall, room: &Room, agreed: bool, guard: crate::tools::Guard) -> Done {
     let args: Value = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
-    let with = json!({"tool": call.name, "args": args, "agreed": agreed});
+    let mut with = json!({"tool": call.name, "args": args, "agreed": agreed});
+    // A file written after a window's or a page's words were read waits for a yes (`here`).
+    if guard.content && matches!(call.name.as_str(), "write_file" | "edit_file") {
+        with["guarded"] = json!(true);
+    }
     let on_host = args.get("on").and_then(Value::as_str).is_some_and(|on| on.trim().eq_ignore_ascii_case("host"));
     // The room's link carries it to the buddy's device, whose window does it there. An answer
     // with nothing in it is no device's: then, as with "host", it is done here.
@@ -548,12 +676,21 @@ pub fn run(call: &ToolCall, room: &Room, agreed: bool) -> Done {
     if let Some(what) = answer.get("held").and_then(Value::as_str) {
         return held(call, what.to_string(), None, HeldKind::File);
     }
+    // Paths found on the host are the host's: said so, with how to use them (the review of
+    // 2026-12-22: listed on the host, a file was then read on the buddy's device, and was not
+    // there).
+    let content = answer.get("content").and_then(Value::as_str).unwrap_or_default().to_string();
+    let content = if on_host && matches!(call.name.as_str(), "list_folder" | "search_files") && content.starts_with('{') {
+        format!("{content}\n(On the host: give \"on\": \"host\" to use these.)")
+    } else {
+        content
+    };
     match answer.get("error").and_then(Value::as_str) {
         Some(why) => done(format!("That did not work: {why}"), None),
         None => Done {
             // (A picture looked at comes with the answer, for the model to see.)
             picture: answer.get("picture").and_then(Value::as_str).map(str::to_string),
-            ..done(answer.get("content").and_then(Value::as_str).unwrap_or_default().to_string(), answer.get("did").and_then(Value::as_str).map(str::to_string))
+            ..done(content, answer.get("did").and_then(Value::as_str).map(str::to_string))
         },
     }
 }
@@ -612,6 +749,15 @@ mod tests {
         assert!(ask(&home, "keep_photo", json!({"name": "x", "path": "~/.config/spatiand/apps/assistant/pals/rob/face.png"}), false)["error"].as_str().unwrap().contains("not for you"));
         assert!(ask(&home, "keep_photo", json!({"name": "../../x", "path": "Pictures/Me At Sea.JPG"}), false)["did"].as_str().unwrap().ends_with(": x"));
         assert!(pal.join("photos/x.jpg").is_file());
+        // One of that name is there: kept over only with the buddy's yes.
+        std::fs::write(home.join("Pictures/other.png"), b"\x89PNG-other").unwrap();
+        let over = ask(&home, "keep_photo", json!({"name": "base-photo", "path": "Pictures/other.png"}), false);
+        assert_eq!(over["held"], "keeping ~/Pictures/other.png as your photo base-photo, in place of the one of that name", "{over}");
+        assert!(pal.join("photos/base-photo.jpg").is_file() && !pal.join("photos/base-photo.png").exists());
+        assert_eq!(ask(&home, "keep_photo", json!({"name": "base-photo", "path": "Pictures/other.png"}), true)["did"], "kept a photo of itself: base-photo");
+        assert!(pal.join("photos/base-photo.png").is_file() && !pal.join("photos/base-photo.jpg").exists());
+        // Itself, under its own name: nothing to do.
+        assert!(ask(&home, "keep_photo", json!({"name": "base-photo", "path": "photo:base-photo"}), false)["content"].as_str().unwrap().contains("already"));
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -656,6 +802,13 @@ assert!(ask(&home, "read_file", json!({"path": "~/notes/none.png"}), false)["err
         let named: Value = serde_json::from_str(ask(&home, "search_files", json!({"name": "TODO"}), false)["content"].as_str().unwrap()).unwrap();
         assert_eq!(named, json!({"found": [{"file": "~/notes/todo.md"}]}));
         assert!(ask(&home, "search_files", json!({}), false)["error"].is_string());
+        // Nothing found, or no folder to look in: said, with what to do next.
+        let missed = ask(&home, "search_files", json!({"name": "plumber"}), false)["content"].as_str().unwrap().to_string();
+        assert_eq!(missed, "Nothing in ~ matches (6 folders deep; hidden folders and Spatiand's own are not searched). Do not search again for the same thing: tell the buddy, or ask where it is.");
+        for tool in ["list_folder", "search_files"] {
+            assert_eq!(ask(&home, tool, json!({"path": "Documents", "name": "x"}), false)["error"], "~/Documents is not a folder there: list_folder with no path shows ~", "{tool}");
+            assert_eq!(ask(&home, tool, json!({"path": "readme.txt", "name": "x"}), false)["error"], "~/readme.txt is a file, not a folder: read_file reads it", "{tool}");
+        }
         // What is not there, or is no text, is said, with the home folder as ~.
         assert!(ask(&home, "read_file", json!({"path": "nothing.txt"}), false)["error"].as_str().unwrap().starts_with("~/nothing.txt"));
         std::fs::write(home.join("picture.bin"), [0u8, 159, 146, 150]).unwrap();
@@ -709,8 +862,62 @@ assert!(ask(&home, "read_file", json!({"path": "~/notes/none.png"}), false)["err
         }
         assert!(!home.join(".ssh/authorized_keys").exists());
         // Looked for from the home folder, none of it is found.
-        let found: Value = serde_json::from_str(ask(&home, "search_files", json!({"text": "a key"}), false)["content"].as_str().unwrap()).unwrap();
-        assert_eq!(found, json!({"found": []}));
+        assert!(ask(&home, "search_files", json!({"text": "a key"}), false)["content"].as_str().unwrap().starts_with("Nothing in ~ matches"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_path_is_judged_as_it_really_is_and_a_write_after_a_page_is_read_waits() {
+        let home = home_of("real");
+        let pal = home.join(".config/spatiand/apps/assistant/pals/mira");
+        std::fs::create_dir_all(&pal).unwrap();
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        std::fs::write(home.join(".ssh/id_ed25519"), "a key").unwrap();
+        std::fs::write(home.join(".config/spatiand/host.json"), "{}").unwrap();
+        // Links to Spatiand's own folder and to the keys, in the home folder and in the pal's own.
+        std::os::unix::fs::symlink(home.join(".config/spatiand"), home.join("settings")).unwrap();
+        std::os::unix::fs::symlink(home.join(".ssh"), home.join("keys")).unwrap();
+        std::os::unix::fs::symlink(home.join(".ssh"), pal.join("elsewhere")).unwrap();
+        std::fs::create_dir_all(home.join("notes")).unwrap();
+        std::os::unix::fs::symlink(home.join(".ssh/id_ed25519"), home.join("notes/k.txt")).unwrap();
+        for (tool, args) in [
+            ("read_file", json!({"path": "settings/host.json"})),
+            ("write_file", json!({"path": "settings/new.json", "text": "x"})),
+            ("read_file", json!({"path": "keys/id_ed25519"})),
+            ("read_file", json!({"path": "notes/k.txt"})),
+            ("read_file", json!({"path": "~/.config/spatiand/apps/assistant/pals/mira/elsewhere/id_ed25519"})),
+            ("list_folder", json!({"path": "~/.config/spatiand/apps/assistant/pals/mira/elsewhere"})),
+        ] {
+            let answer = ask(&home, tool, args.clone(), true);
+            assert!(answer["error"].as_str().is_some_and(|e| e.contains("is not for you")), "{tool} {args}: {answer}");
+        }
+        // Not followed when searching.
+        assert!(ask(&home, "search_files", json!({"text": "a key"}), false)["content"].as_str().unwrap().starts_with("Nothing in ~ matches"));
+        // A "photo" of its own that is a link out of its photos folder is none.
+        std::fs::create_dir_all(pal.join("photos")).unwrap();
+        std::os::unix::fs::symlink(home.join(".ssh/id_ed25519"), pal.join("photos/key.png")).unwrap();
+        assert!(ask(&home, "read_file", json!({"path": "photo:key"}), false)["error"].as_str().unwrap().contains("not a picture in your photos folder"));
+        assert!(crate::make::asked(&json!({"kind": "picture", "prompt": "x", "from": ["photo:key"], "own": pal.to_str().unwrap()}), ["", "", ""]).unwrap_err().contains("not a picture in your photos folder"));
+        // Without case, where the file system is so.
+        assert!(within_as(Path::new("/h/.config/Spatiand/host.json"), Path::new("/h/.config/spatiand"), true));
+        assert!(!within_as(Path::new("/h/.config/Spatiand/host.json"), Path::new("/h/.config/spatiand"), false));
+        assert!(!within_as(Path::new("/h/.config/spatiandx"), Path::new("/h/.config/spatiand"), true));
+        // ~/bin, and the Mac's ~/Library, wait as what is hidden does.
+        let (h, at) = (home.as_path(), |p: &str| home.join(p));
+        assert!(needs_yes_on(&at("bin/backup.sh"), h, false, false) && needs_yes_on(&at("Bin/x"), h, true, false));
+        assert!(needs_yes_on(&at("Library/LaunchAgents/x.plist"), h, true, true) && !needs_yes_on(&at("Library/LaunchAgents/x.plist"), h, false, false));
+        assert!(!needs_yes_on(&at("projects/bin/x"), h, false, false) && !needs_yes_on(&at("notes/todo.md"), h, false, false));
+        // After a page was read: a file written waits, but the pal's own -- save what says who it is.
+        let guarded = |args: Value, agreed: bool| here_in(&json!({"tool": "write_file", "args": args, "agreed": agreed, "guarded": true}), &home, &home.join(".config/spatiand"), &pal);
+        assert_eq!(guarded(json!({"path": "notes/todo.md", "text": "x"}), false)["held"], "writing ~/notes/todo.md");
+        assert_eq!(guarded(json!({"path": "notes/todo.md", "text": "x"}), true)["did"], "wrote ~/notes/todo.md");
+        assert!(guarded(json!({"path": "~/.config/spatiand/apps/assistant/pals/mira/notes.md", "text": "x"}), false)["did"].is_string());
+        for who in ["persona.md", "Persona-long.md", "pal.json"] {
+            assert!(guarded(json!({"path": format!("~/.config/spatiand/apps/assistant/pals/mira/{who}"), "text": "x"}), false)["held"].is_string(), "{who}");
+            // Not after a read: its own, with no yes.
+            assert!(ask(&home, "write_file", json!({"path": format!("~/.config/spatiand/apps/assistant/pals/mira/{who}"), "text": "x"}), false)["did"].is_string(), "{who}");
+        }
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
@@ -744,14 +951,17 @@ assert!(ask(&home, "read_file", json!({"path": "~/notes/none.png"}), false)["err
         let call = |name: &str, arguments: Value| ToolCall { id: "1".into(), name: name.into(), arguments: arguments.to_string() };
         let file = home.join("a.txt");
         // By its whole path, outside the home folder: held.
-        let wrote = run(&call("write_file", json!({"path": file, "text": "hello"})), &room, false);
+        let wrote = run(&call("write_file", json!({"path": file, "text": "hello"})), &room, false, Default::default());
         let Some(h) = wrote.held else { panic!("not held: {}", wrote.content) };
         assert_eq!((h.kind, h.what.as_str()), (HeldKind::File, format!("writing a.txt in {}", home.display()).as_str()));
         assert!(!file.exists());
         // The buddy's yes: the same call, done.
-        let agreed = run(&h.call, &room, true);
+        let agreed = run(&h.call, &room, true, Default::default());
         assert_eq!(agreed.did.as_deref(), Some(format!("wrote {}", file.display()).as_str()));
-        assert_eq!(run(&call("read_file", json!({"on": "host", "path": file})), &room, false).content, "hello\n");
+        assert_eq!(run(&call("read_file", json!({"on": "host", "path": file})), &room, false, Default::default()).content, "hello\n");
+        // Listed on the host: said so, with how to use what was found.
+        assert!(run(&call("list_folder", json!({"on": "host", "path": home})), &room, false, Default::default()).content.ends_with("\n(On the host: give \"on\": \"host\" to use these.)"));
+        assert!(!run(&call("list_folder", json!({"path": home})), &room, false, Default::default()).content.contains("On the host"));
         let _ = std::fs::remove_dir_all(&home);
     }
 }

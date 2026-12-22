@@ -25,6 +25,12 @@ use crate::tools::Room;
 
 /// What was said is remembered this long ([`Speaks::lately_said`]).
 const LATELY: Duration = Duration::from_secs(30);
+/// **How long a question to the buddy keeps a scheduled task waiting** (the review of
+/// 2026-12-22): a turn waits on its question for as long as the buddy takes, and a task is not
+/// done over a turn -- so a question nobody answered held every task back, for as long as the
+/// device stayed. A task due once its question has waited this long lets it go as not answered
+/// (`State::let_unanswered_go`), the turn ends by itself, and the task is done.
+const QUESTION_KEEPS: Duration = Duration::from_secs(120);
 
 /// A device attached.
 struct Link {
@@ -53,6 +59,19 @@ struct Answering {
     needs_room: bool,
 }
 
+/// What the room was asked through a device, and has not answered.
+struct Asked {
+    /// The device it was asked through.
+    link: u64,
+    /// Where the answer goes.
+    answer: Sender<String>,
+    /// A question to the buddy (`ask_buddy`): it waits for them if that device goes.
+    question: Option<store::Waiting>,
+    /// When it was asked: a question to the buddy that has waited [`QUESTION_KEEPS`] is let go
+    /// when a task is due.
+    at: Instant,
+}
+
 #[derive(Default)]
 struct State {
     name: String,
@@ -64,11 +83,8 @@ struct State {
     answering: Option<Answering>,
     /// The chat last talked in: what a device attaching is shown.
     chat: Option<Chat>,
-    /// What the room was asked and has not answered: by which device, and where the answer goes.
-    /// What the room was asked through a device and has not answered: the device, where the
-    /// answer goes, and -- for a question to the buddy -- the question, which waits for them
-    /// if that device goes.
-    asked: HashMap<u64, (u64, Sender<String>, Option<store::Waiting>)>,
+    /// What the room was asked through a device and has not answered, by its number.
+    asked: HashMap<u64, Asked>,
     last_asked: u64,
     said: Vec<(Instant, String)>,
     /// How the buddy last asked: the pal's settings, models and look, which a scheduled task
@@ -155,8 +171,17 @@ impl State {
         self.chat = Some(chat);
     }
 
-    /// The answer being given ends here, kept as far as it came.
+    /// The answer being given ends here, kept as far as it came. A question to the buddy it
+    /// waits on is let go with it: stopped, or cut by the next thing asked -- which left the
+    /// question waiting, its turn's thread with it, and a late answer went to a turn that was
+    /// no more (the review of 2026-12-22).
     fn cut(&mut self) {
+        let asking: Vec<u64> = self.asked.iter().filter(|(_, asked)| asked.question.is_some()).map(|(id, _)| *id).collect();
+        for id in asking {
+            if let Some(asked) = self.asked.remove(&id) {
+                let _ = asked.answer.send(json!({"skipped": true}).to_string());
+            }
+        }
         if let Some(a) = self.answering.take() {
             let task = a.task.clone();
             let said = Said { role: "assistant".into(), text: a.text, thinking: a.thinking, did: a.did, calls: Vec::new(), model: if a.handed_over { a.model } else { String::new() }, at: store::now() };
@@ -169,6 +194,31 @@ impl State {
                 None => self.keep(a.chat, said),
             }
         }
+    }
+
+    /// **A question to the buddy nobody answers does not keep a task from its time** (the review
+    /// of 2026-12-22): looked at because a task is due, a question the turn has waited on for
+    /// [`QUESTION_KEEPS`] is let go as not answered -- the model is told so, and ends the turn by
+    /// itself (`tools::NOT_ANSWERED`), and the device takes the question down with the turn. When
+    /// a question has not waited that long yet: when it will have, to look again then.
+    fn let_unanswered_go(&mut self, now: Instant) -> Option<Instant> {
+        let mut later: Option<Instant> = None;
+        let mut old = Vec::new();
+        for (id, asked) in self.asked.iter().filter(|(_, asked)| asked.question.is_some()) {
+            let keeps = asked.at + QUESTION_KEEPS;
+            if now >= keeps {
+                old.push(*id);
+            } else {
+                later = Some(later.map_or(keeps, |l| l.min(keeps)));
+            }
+        }
+        for id in old {
+            if let Some(asked) = self.asked.remove(&id) {
+                log::info!("pal: a question to the buddy waited {} s unanswered, and a task is due: let go", asked.at.elapsed().as_secs());
+                let _ = asked.answer.send(json!({"unanswered": true}).to_string());
+            }
+        }
+        later
     }
 }
 
@@ -330,14 +380,14 @@ impl Service {
         let mut state = self.state.lock().unwrap();
         let Some(gone) = state.links.remove(&link) else { return };
         log::info!("pal: {} has gone", if gone.name.is_empty() { "a device" } else { &gone.name });
-        let unanswered: Vec<u64> = state.asked.iter().filter(|(_, (l, _, _))| *l == link).map(|(id, _)| *id).collect();
+        let unanswered: Vec<u64> = state.asked.iter().filter(|(_, asked)| asked.link == link).map(|(id, _)| *id).collect();
         for id in unanswered {
             match state.asked.remove(&id) {
                 // A question to the buddy, who has gone: it waits for them.
-                Some((_, answer, Some(question))) => {
+                Some(Asked { answer, question: Some(question), .. }) => {
                     let _ = answer.send(wait_with(question).to_string());
                 }
-                Some((_, answer, None)) => {
+                Some(Asked { answer, question: None, .. }) => {
                     let _ = answer.send(json!({"error": "the device has gone"}).to_string());
                 }
                 None => {}
@@ -419,7 +469,7 @@ impl Service {
                 }
             }
             Up::Ask(ask) => {
-                let Ask { tag, mut chat, look, settings, ai, appearance, looks, ended_ms, may_agree, answers } = *ask;
+                let Ask { tag, mut chat, look, settings, ai, appearance, looks, ended_ms, may_agree, answers, own } = *ask;
                 log::info!("pal: asked from {}", state.links.get(&link).map(|l| l.name.as_str()).unwrap_or_default());
                 // The services' setup changed on another host since: this turn has what is
                 // open, the next what is opened now.
@@ -456,10 +506,11 @@ impl Service {
                     state.tell_all(&Down::Waiting { items: store::waiting() }, None);
                 }
                 // The everyday chat is not a subject gone on with: the model is given what was
-                // said in it lately ("Go on in the last chat"'s hours), and not what is older.
+                // said in it lately ("Go on in the last chat"'s hours), and not what is older --
+                // from a step back, and the last exchange always (`brain::lately`).
                 let history = if crate::topics::is_main(&chat) {
                     let since = store::now().saturating_sub(settings.continue_hours as u64 * 3600);
-                    chat.said.iter().filter(|s| s.at >= since).cloned().collect()
+                    crate::brain::lately(&chat.said, since).to_vec()
                 } else {
                     chat.said.clone()
                 };
@@ -470,7 +521,7 @@ impl Service {
                     log::warn!("the chat could not be kept: {e}");
                 }
                 let ended = ended_ms.and_then(|ms| Instant::now().checked_sub(Duration::from_millis(ms)));
-                let turn = Turn { number: 0, text, history, look, settings, ai, appearance, looks, ended, may_agree, unattended: false };
+                let turn = Turn { number: 0, text, history, look, settings, ai, appearance, looks, ended, may_agree, unattended: false, own };
                 match self.brain.ask(turn) {
                     Some(turn) => {
                         state.tell_all(&Down::Chat(Box::new(chat.clone())), Some(link));
@@ -503,13 +554,7 @@ impl Service {
             }
             Up::Stop => {
                 self.brain.stop();
-                // A question to the buddy the turn waits on is let go with it.
-                let asking: Vec<u64> = state.asked.iter().filter(|(_, (_, _, question))| question.is_some()).map(|(id, _)| *id).collect();
-                for id in asking {
-                    if let Some((_, answer, _)) = state.asked.remove(&id) {
-                        let _ = answer.send(json!({"skipped": true}).to_string());
-                    }
-                }
+                // (A question to the buddy the turn waits on is let go with it: `State::cut`.)
                 state.cut();
             }
             Up::LetGo => self.brain.let_go(),
@@ -597,8 +642,8 @@ impl Service {
                 state.tell(link, Down::Notice { line });
             }
             Up::Room { id, answer } => {
-                if let Some((_, to, _)) = state.asked.remove(&id) {
-                    let _ = to.send(answer);
+                if let Some(asked) = state.asked.remove(&id) {
+                    let _ = asked.answer.send(answer);
                 }
             }
         }
@@ -646,7 +691,7 @@ impl Service {
                 Some(link) => {
                     state.last_asked += 1;
                     let id = state.last_asked;
-                    state.asked.insert(id, (link, answer, question));
+                    state.asked.insert(id, Asked { link, answer, question, at: Instant::now() });
                     state.tell(link, Down::Room { id, ask });
                 }
                 None if question.is_some() => {
@@ -784,7 +829,7 @@ impl Service {
             log::warn!("the task's chat could not be kept: {e}");
         }
         log::info!("pal: task {} is due: doing it{}", task.id, if present.is_some() { "" } else { " with nobody in the room" });
-        let turn = Turn { number: 0, text, history, look: false, settings, ai, appearance, looks, ended: None, may_agree: false, unattended: present.is_none() };
+        let turn = Turn { number: 0, text, history, look: false, settings, ai, appearance, looks, ended: None, may_agree: false, unattended: present.is_none(), own: false };
         match self.brain.ask(turn) {
             Some(turn) => {
                 state.answering = Some(Answering {
@@ -844,8 +889,18 @@ impl Service {
                 state.present().is_some()
             };
             // **A task that is due is done here**, with or without a device: one at a time,
-            // and not over an answer being given.
-            let free = self.state.lock().unwrap().answering.is_none();
+            // and not over an answer being given -- nor kept from its time by a question to the
+            // buddy that nobody answers: let go once it has waited long enough, and looked at
+            // again when it will have (`State::let_unanswered_go`). Its turn then ends, which
+            // looks again, and the task is done.
+            let (free, question_keeps) = {
+                let mut state = self.state.lock().unwrap();
+                match state.answering.is_some() {
+                    true if store::task_due(now, present) => (false, state.let_unanswered_go(Instant::now())),
+                    busy => (!busy, None),
+                }
+            };
+            let question_keeps = question_keeps.map(|at| now + at.saturating_duration_since(Instant::now()).as_secs() + 1);
             let name = self.state.lock().unwrap().name.clone();
             match free.then(|| store::claim_task(now, &name, present)).transpose() {
                 Ok(Some(Some(task))) => self.do_task(task),
@@ -858,12 +913,12 @@ impl Service {
             if !present {
                 // With nobody to say a reminder to, only the tasks are waited for by the clock.
                 let coming = store::reminders().iter().filter(|r| !r.done && !r.task.is_empty() && r.due > now).map(|r| r.due).min();
-                next = [coming, later].into_iter().flatten().min();
+                next = [coming, later, question_keeps].into_iter().flatten().min();
                 continue;
             }
             let due = match store::take_due(now) {
                 Ok((due, then)) => {
-                    next = [then, later].into_iter().flatten().min();
+                    next = [then, later, question_keeps].into_iter().flatten().min();
                     due
                 }
                 Err(why) => {
@@ -1081,6 +1136,106 @@ mod tests {
             _ => None,
         });
         assert_eq!(kept, "Beginning ");
+    }
+
+    #[test]
+    fn a_turn_cut_by_the_next_request_lets_go_of_its_question_to_the_buddy() {
+        let rig = Rig::start("host");
+        let service = rig.service.clone();
+        let server = crate::brain::testing::stand_in_events(|body| {
+            if body.contains("plan my evening") && !body.contains("never mind") && !body.contains("tool_call_id") {
+                let call = json!({"index": 0, "id": "q1", "function": {"name": "ask_buddy", "arguments": "{\"choices\": [\"A film\", \"Music\"], \"question\": \"A film or music?\"}"}});
+                vec![(0, json!({"choices": [{"delta": {"tool_calls": [call]}}]}))]
+            } else {
+                vec![(0, json!({"choices": [{"delta": {"content": "Fine."}}]}))]
+            }
+        });
+        let deck = Device::attach(&service, "deck");
+        let chat = Chat::new();
+        service.heard(deck.link, ask(1, &chat, "plan my evening", &server));
+        // The question is asked on the device, and not answered there.
+        let id = deck.until(|d| match d {
+            Down::Room { id, ask } if ask.contains("ask_buddy") => Some(*id),
+            _ => None,
+        });
+        assert!(service.state.lock().unwrap().asked.get(&id).is_some_and(|asked| asked.question.is_some()));
+        // Something else asked over it: the turn ends, and its question with it -- not left
+        // waiting for an answer that would go to a turn that is no more.
+        service.heard(deck.link, ask(2, &chat, "never mind, what time is it?", &server));
+        assert!(!service.state.lock().unwrap().asked.contains_key(&id), "the cut turn's question still waits");
+        assert_eq!(deck.done(), "Fine.");
+        // A late answer to it is nobody's.
+        service.heard(deck.link, Up::Room { id, answer: json!({"answer": "Music"}).to_string() });
+    }
+
+    #[test]
+    fn a_question_nobody_answers_is_let_go_when_a_task_is_due_and_the_task_is_done() {
+        let rig = Rig::start("host");
+        let service = rig.service.clone();
+        let _ = store::change_waiting(|all| all.clear());
+        let bodies = Arc::new(Mutex::new(Vec::<String>::new()));
+        let noted = bodies.clone();
+        let server = crate::brain::testing::stand_in_events(move |body| {
+            noted.lock().unwrap().push(body.to_string());
+            let words = |w: &str| vec![(0, json!({"choices": [{"delta": {"content": w}}]}))];
+            if body.contains("A scheduled task") {
+                words("Two new letters.")
+            } else if body.contains("The buddy has not answered") {
+                words("I will go on when you answer.")
+            } else if body.contains("plan my evening") {
+                let call = json!({"index": 0, "id": "q1", "function": {"name": "ask_buddy", "arguments": "{\"choices\": [\"A film\", \"Music\"], \"question\": \"A film or music?\"}"}});
+                vec![(0, json!({"choices": [{"delta": {"tool_calls": [call]}}]}))]
+            } else {
+                words("Fine.")
+            }
+        });
+        let deck = Device::attach(&service, "deck");
+        let chat = Chat::new();
+        service.heard(deck.link, ask(1, &chat, "plan my evening", &server));
+        let id = deck.until(|d| match d {
+            Down::Room { id, ask } if ask.contains("ask_buddy") => Some(*id),
+            _ => None,
+        });
+        // Nobody answers it. A task is due a while later: it waits while the question is young...
+        let task = store::Reminder { id: 5, text: "post".into(), task: "Look for new letters.".into(), due: store::now(), ..Default::default() };
+        service.state.lock().unwrap().asked.get_mut(&id).unwrap().at = Instant::now() - Duration::from_secs(30);
+        store::change_reminders(|all| all.push(task.clone())).unwrap();
+        let _ = service.look.send(());
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(service.state.lock().unwrap().asked.contains_key(&id), "a question of half a minute let go");
+        assert!(store::reminders().iter().all(|r| r.claimed_by.is_empty()), "the task was begun over the turn");
+        // ...and once it has waited two minutes, the question is let go as not answered: the
+        // turn ends by itself, and the task is done.
+        service.state.lock().unwrap().asked.get_mut(&id).unwrap().at = Instant::now() - QUESTION_KEEPS - Duration::from_secs(1);
+        let _ = service.look.send(());
+        assert_eq!(deck.done(), "I will go on when you answer.");
+        assert!(!service.state.lock().unwrap().asked.contains_key(&id));
+        assert!(bodies.lock().unwrap().iter().any(|b| b.contains(crate::tools::NOT_ANSWERED)));
+        let line = deck.until(|d| match d {
+            Down::Notice { line } => Some(line.clone()),
+            _ => None,
+        });
+        assert_eq!(line, "post: Two new letters.");
+        let _ = store::change_waiting(|all| all.clear());
+    }
+
+    #[test]
+    fn only_a_question_that_has_waited_long_enough_is_let_go_and_the_next_one_is_said() {
+        let mut state = State::default();
+        let now = Instant::now();
+        let (young_tx, young) = channel();
+        let (old_tx, old) = channel();
+        let (room_tx, room) = channel();
+        let question = || Some(store::Waiting { kind: "question".into(), text: "A film or music?".into(), ..Default::default() });
+        state.asked.insert(1, Asked { link: 1, answer: young_tx, question: question(), at: now - Duration::from_secs(20) });
+        state.asked.insert(2, Asked { link: 1, answer: old_tx, question: question(), at: now - QUESTION_KEEPS - Duration::from_secs(5) });
+        // A room's ask is never a question to let go, however old.
+        state.asked.insert(3, Asked { link: 1, answer: room_tx, question: None, at: now - QUESTION_KEEPS * 2 });
+        let later = state.let_unanswered_go(now);
+        assert_eq!(later, Some(now - Duration::from_secs(20) + QUESTION_KEEPS));
+        assert_eq!(old.try_recv().ok().as_deref(), Some("{\"unanswered\":true}"));
+        assert!(young.try_recv().is_err() && room.try_recv().is_err());
+        assert_eq!(state.asked.keys().copied().collect::<std::collections::BTreeSet<u64>>(), std::collections::BTreeSet::from([1, 3]));
     }
 
     #[test]

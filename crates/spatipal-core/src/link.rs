@@ -36,6 +36,13 @@ pub struct Ask {
     /// (`store::Waiting`): it is taken off the list, and the model is given the question too.
     #[serde(default)]
     pub answers: Option<u64>,
+    /// A turn the device began itself, not the buddy's words: a picture it began is ready, the
+    /// buddy pressed what it pointed out (`brain::Turn::own`). Said outright, not told by a '('
+    /// at the start of the words: Whisper writes "(laughs)" before what was said, and the buddy
+    /// may type one too -- "(laughs) Yes." said to what waited for a yes was taken for the pal's
+    /// own turn, and was no yes (the review of 2026-12-22). False from a device older than this.
+    #[serde(default)]
+    pub own: bool,
 }
 
 /// From a device to the host.
