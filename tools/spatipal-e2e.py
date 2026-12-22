@@ -1015,7 +1015,8 @@ def main():
     first = int(os.environ.get("SPP_PORTS", "48100"))
     ports = iter(range(first, first + 800, 2))
     # A case's own fixed ports -- its hosts, the window's sign-in port -- move with it, by as much.
-    moved = lambda port: port + first - 48100
+    # (By how much is taken here: `first` is a name of several cases' own further down.)
+    moved = lambda port, by=first - 48100: port + by
 
     def run(name, steps, script=(), clients=("quill",), settings=None, pal=None, during=None, environment=None, runtime=None, background=False, binary=None, pal_env=None, ai=None, timeout=600, whole=False):
         """One run of the room with SpatiPal as its assistant, and `clients` beside it.
