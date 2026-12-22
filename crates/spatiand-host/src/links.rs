@@ -281,10 +281,11 @@ fn percent_decode(text: &str) -> String {
 }
 
 /// **The ways back to this computer in a link's parameters** -- in its query or its fragment, each
-/// value percent-decoded once, and again while that changes it (three times at most), so that a
-/// way back carried inside another parameter's address is found too ([`ways_in`]): the ports of
-/// those the device can stand in for, each once; or the name of the first parameter holding one it
-/// cannot, for which the link stays here.
+/// percent-decoded once, and again while that changes it (three times at most), so that a way back
+/// carried inside another parameter's address is found too ([`ways_in`]), and one that has no name
+/// but is all the query, with an `=` of its own: the ports of those the device can stand in for,
+/// each once; or the name of the first parameter holding one it cannot, for which the link stays
+/// here.
 fn ways_back(url: &str) -> Result<Vec<u16>, String> {
     let (main, fragment) = match url.split_once('#') {
         Some((main, fragment)) => (main, Some(fragment)),
@@ -296,16 +297,16 @@ fn ways_back(url: &str) -> Result<Vec<u16>, String> {
         if piece.is_empty() {
             continue;
         }
-        let (key, value) = piece.split_once('=').unwrap_or(("", piece));
-        let mut seen = value.to_string();
+        let mut seen = piece.to_string();
         for _ in 0..3 {
             let decoded = percent_decode(&seen);
             let mut back = Back::default();
             ways_in(&decoded, &mut back);
             if back.stays {
-                // Its name, as it can be said on one line.
-                let key: String = percent_decode(key).chars().filter(|c| c.is_ascii_graphic() && *c != '"').take(40).collect();
-                return Err(if key.is_empty() { "(unnamed)".into() } else { key });
+                // Its name, as it can be said on one line; none if what is before the `=` is an address.
+                let key = percent_decode(piece.split_once('=').map_or("", |(key, _)| key));
+                let name: String = key.chars().filter(|c| c.is_ascii_graphic() && *c != '"').take(40).collect();
+                return Err(if name.is_empty() || key.contains([':', '%']) { "(unnamed)".into() } else { name });
             }
             for port in back.ports {
                 if !ports.contains(&port) {
@@ -1452,6 +1453,16 @@ mod tests {
         let cache = stand_in_cache(&lookup, &[("x-scheme-handler/https", "falkon.desktop".into())]);
         assert_eq!(cache, "[MIME Cache]\nx-scheme-handler/http=falkon.desktop;\nx-scheme-handler/https=falkon.desktop;\n");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_way_back_that_is_the_whole_query_may_have_a_query_of_its_own() {
+        let said = |url: &str| decide(url, Session::Opens, 0);
+        assert_eq!(said("https://a.example/in?http://localhost:8123/back"), Ok(vec![8123]));
+        assert_eq!(said("https://a.example/in?http://localhost:8123/back?state=1"), Ok(vec![8123]));
+        assert_eq!(said("https://a.example/in?http%3A%2F%2Flocalhost%3A8123%2Fback%3Fstate%3D1=2"), Ok(vec![8123]));
+        assert_eq!(said("https://a.example/in?claude://back?state=1"), Err(Stays::ComesBack("(unnamed)".into())));
+        assert_eq!(said("https://a.example/#claude://back?state=1"), Err(Stays::ComesBack("(unnamed)".into())));
     }
 
     #[test]
