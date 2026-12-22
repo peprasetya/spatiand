@@ -622,11 +622,13 @@ impl Links {
     }
 
     /// Write the entries that stand in for the default browser of each scheme, as an application
-    /// with this `lookup` would find it, and take away any other. Where the default's own entry is
+    /// with this `lookup` would find it, and the folder's `mimeinfo.cache`, which GIO finds them by;
+    /// and take away any other entry. Where the default's own entry is
     /// in `XDG_DATA_HOME`, which GIO reads before every folder of `XDG_DATA_DIRS`, nothing can stand
     /// in for it: said once, and those links stay here for GIO's applications.
     fn stand_in(&mut self, lookup: &Lookup) {
         let mut wanted: BTreeMap<String, Option<PathBuf>> = BTreeMap::new();
+        let mut opens: Vec<(&str, String)> = Vec::new();
         for scheme in SCHEMES {
             match lookup.default_for(scheme) {
                 Some(found) if found.in_data_home => self.say_once(format!(
@@ -635,15 +637,18 @@ impl Links {
                     found.path.display()
                 )),
                 Some(found) => {
+                    opens.push((scheme, found.id.clone()));
                     wanted.insert(found.id, Some(found.path));
                 }
                 None => {
                     self.say_once(format!("links: no browser on this computer opens {scheme}; GIO's applications are given one of this host's for it"));
+                    opens.push((scheme, NO_BROWSER_ID.to_string()));
                     wanted.entry(NO_BROWSER_ID.to_string()).or_insert(None);
                 }
             }
         }
         let applications = self.share.join("applications");
+        let mut files = Vec::new();
         for (id, original) in &wanted {
             let Some(text) = stand_in_entry(&self.opener, id, original.as_deref()) else {
                 self.say_once(format!(
@@ -652,12 +657,16 @@ impl Links {
                 ));
                 continue;
             };
-            let path = applications.join(id);
+            files.push((id.clone(), text));
+        }
+        files.push(("mimeinfo.cache".to_string(), stand_in_cache(lookup, &opens)));
+        for (name, text) in files {
+            let path = applications.join(&name);
             if std::fs::read_to_string(&path).ok().as_deref() == Some(text.as_str()) {
                 continue;
             }
             // Beside and renamed over: an application may be reading it as it is written.
-            let new = applications.join(format!(".{id}.new"));
+            let new = applications.join(format!(".{name}.new"));
             if let Err(e) = std::fs::write(&new, &text).and_then(|_| std::fs::rename(&new, &path)) {
                 self.say_once(format!("links: could not write {} ({e})", path.display()));
             }
@@ -711,6 +720,37 @@ fn stand_in_entry(opener: &Path, id: &str, original: Option<&Path>) -> Option<St
         out.push_str(&format!("X-Spatiand-Stands-In-For={}\n", original.display()));
     }
     Some(out)
+}
+
+/// The `mimeinfo.cache` of the stand-ins' folder; `opens` says which of them opens each scheme.
+/// Where no `mimeapps.list` names a default, GIO goes by these files alone, and passes over what a
+/// folder's says of an id that a folder before it has -- so without one of its own a stand-in would
+/// open nothing, nor would what it stands in for. Each scheme's stand-in is first; what else it
+/// opens it is listed for as in the data folders' own, one after another as GIO reads them: where
+/// the application it stands in for was, after the same others.
+fn stand_in_cache(lookup: &Lookup, opens: &[(&str, String)]) -> String {
+    let mut opened_by: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (scheme, id) in opens {
+        opened_by.entry(scheme.to_string()).or_default().push(id.clone());
+    }
+    for dir in &lookup.data_dirs {
+        let cache = std::fs::read_to_string(dir.join("applications/mimeinfo.cache")).unwrap_or_default();
+        for (mime, value) in desktop_group(&cache, "MIME Cache") {
+            let ids = opened_by.entry(mime).or_default();
+            for id in value.split(';').map(str::trim).filter(|id| !id.is_empty()) {
+                if !ids.iter().any(|had| had == id) {
+                    ids.push(id.to_string());
+                }
+            }
+        }
+    }
+    let mut out = String::from("[MIME Cache]\n");
+    for (mime, ids) in opened_by {
+        if ids.iter().any(|id| opens.iter().any(|(_, stand_in)| stand_in == id)) {
+            out.push_str(&format!("{mime}={};\n", ids.join(";")));
+        }
+    }
+    out
 }
 
 /// A program's path as one word of a desktop entry's `Exec`: quoted where it has a character the
@@ -1312,6 +1352,38 @@ mod tests {
         let entry = std::fs::read_to_string(dir.join("links/share/applications").join(NO_BROWSER_ID)).unwrap();
         assert!(entry.contains(&format!("Exec={} %u\n", opener.display())), "{entry}");
         assert!(entry.contains("MimeType=x-scheme-handler/http;x-scheme-handler/https;\n"), "{entry}");
+        // Said where GIO reads it, or it is no application for them at all.
+        let cache = std::fs::read_to_string(dir.join("links/share/applications/mimeinfo.cache")).unwrap_or_default();
+        for scheme in SCHEMES {
+            assert_eq!(listed(&cache, "MIME Cache", scheme), [NO_BROWSER_ID], "{scheme}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Where no `mimeapps.list` names a default, GIO goes by each folder's `mimeinfo.cache` alone: it
+    /// never reads an entry's own `MimeType`, and passes over what a folder's says of an id that a
+    /// folder before it has -- which the stand-in's is.
+    #[test]
+    fn a_default_known_by_its_folders_cache_alone_is_still_one_once_it_is_stood_in_for() {
+        let dir = folder("cache");
+        let data = dir.join("data");
+        browser(&data, "firefox.desktop", "firefox");
+        browser(&data, "chromium.desktop", "chromium");
+        write(
+            &data.join("applications/mimeinfo.cache"),
+            "[MIME Cache]\ntext/html=editor.desktop;firefox.desktop;\nx-scheme-handler/http=firefox.desktop;chromium.desktop;\nx-scheme-handler/https=firefox.desktop;chromium.desktop;\n",
+        );
+        let mut links = Links::at(dir.join("spatiand-host-open"), &dir.join("links"), &dir.join("control")).unwrap();
+        let host = environment_in(&dir, &[("XDG_DATA_DIRS", &data.display().to_string())]);
+        links.environment(&App::new("tool", "Tool", "/usr/bin/tool"), &mut HashMap::new(), &|k| host.get(k).cloned());
+        let applications = dir.join("links/share/applications");
+        assert!(applications.join("firefox.desktop").is_file());
+        let cache = std::fs::read_to_string(applications.join("mimeinfo.cache")).expect("the stand-in's folder has a cache of its own");
+        for scheme in SCHEMES {
+            assert_eq!(listed(&cache, "MIME Cache", scheme), ["firefox.desktop", "chromium.desktop"], "{scheme}");
+        }
+        // What else it opens it is listed for where it was, not before the others.
+        assert_eq!(listed(&cache, "MIME Cache", "text/html"), ["editor.desktop", "firefox.desktop"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
