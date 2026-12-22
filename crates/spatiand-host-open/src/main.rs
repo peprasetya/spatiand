@@ -10,10 +10,10 @@ use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
 
-use spatiand_host_open::{ask_host, asked, browser_commands, may_ask, real_opener, restore, turn, var, Answer, Asked, PATIENCE, TURNS};
+use spatiand_host_open::{ask_host, asked, browser_commands, may_ask, real_opener, restore, stand_in, turn, var, Answer, Asked, StandIn, PATIENCE, TURNS};
 
 fn main() {
-    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let mut env: BTreeMap<OsString, OsString> = std::env::vars_os().collect();
     let me = std::env::current_exe().unwrap_or_else(|_| PathBuf::from(spatiand_host_open::PROGRAM));
 
@@ -21,6 +21,11 @@ fn main() {
     if turns >= TURNS {
         eprintln!("spatiand-host-open: what was handed to this computer's own opener came back here {turns} times; not opened");
         std::process::exit(4);
+    }
+    match stand_in(&args) {
+        Some(StandIn::Link(link)) => args = vec![link],
+        Some(StandIn::Browser(command)) => start(&command, &mut env, &me),
+        None => {}
     }
     if may_ask(&env) {
         if let Asked::Link(url) = asked(&args) {
@@ -36,6 +41,15 @@ fn main() {
         }
     }
     hand_on(&args, &mut env, &me);
+}
+
+/// The default browser itself, as its own entry would have started it, with the environment as it
+/// was. Does not return.
+fn start(command: &[OsString], env: &mut BTreeMap<OsString, OsString>, me: &std::path::Path) -> ! {
+    restore(env, me);
+    let error = Command::new(&command[0]).args(&command[1..]).env_clear().envs(env.iter()).exec();
+    eprintln!("spatiand-host-open: could not run {}: {error}", command[0].display());
+    std::process::exit(3);
 }
 
 /// To the machine's own opener, as it was asked, with the environment as it was. Does not return.

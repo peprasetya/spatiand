@@ -711,13 +711,15 @@ impl Links {
 }
 
 /// The entry that stands in for `id`, whose own entry is `original` (none, for [`NO_BROWSER_ID`]):
-/// its name, icon and types, and the opener to run. `None` if the opener's path cannot be written
-/// in an `Exec`.
+/// its name, icon and types, and the opener to run, with the application's own command after it for
+/// what is not a link (`spatiand_host_open::ELSE`): it is also what starts that application, and
+/// what opens a file with it. `None` if the opener's path cannot be written in an `Exec`.
 fn stand_in_entry(opener: &Path, id: &str, original: Option<&Path>) -> Option<String> {
     let exec = exec_word(&opener.to_string_lossy())?;
     let mut out = String::from("[Desktop Entry]\nType=Application\n");
     let mut has_name = false;
     let mut has_types = false;
+    let mut own = String::new();
     if let Some(original) = original {
         for (key, value) in desktop_group(&std::fs::read_to_string(original).unwrap_or_default(), "Desktop Entry") {
             let base = key.split('[').next().unwrap_or_default();
@@ -725,6 +727,10 @@ fn stand_in_entry(opener: &Path, id: &str, original: Option<&Path>) -> Option<St
                 has_name |= key == "Name";
                 has_types |= key == "MimeType";
                 out.push_str(&format!("{key}={value}\n"));
+            }
+            // One address at a time, as the opener takes them.
+            if key == "Exec" && (value.contains("%u") || value.contains("%U")) {
+                own = format!("{} {}", spatiand_host_open::ELSE, value.replace("%U", "%u"));
             }
         }
     }
@@ -737,7 +743,7 @@ fn stand_in_entry(opener: &Path, id: &str, original: Option<&Path>) -> Option<St
     out.push_str(&format!(
         "Comment=Stands in for {id} in the applications spatiand-host starts: a link opens in SpatiMesh on the device in use, anything else as {id} would open it\n"
     ));
-    out.push_str(&format!("Exec={exec} %u\nTerminal=false\n"));
+    out.push_str(&format!("Exec={exec} {}\nTerminal=false\n", if own.is_empty() { "%u" } else { own.as_str() }));
     if let Some(original) = original {
         out.push_str(&format!("X-Spatiand-Stands-In-For={}\n", original.display()));
     }
@@ -1321,12 +1327,12 @@ mod tests {
         assert_eq!(get(&env, var::SOCKET), Some(dir.join("control").display().to_string()));
         assert_eq!(get(&env, var::BIN), Some(bin.display().to_string()));
         assert_eq!(get(&env, var::SHARE), Some(share.display().to_string()));
-        // The stand-in: the same id, name and types as the default, and the opener to run.
+        // The stand-in: the same id, name and types as the default, and the opener to run, with the
+        // browser's own command for what is not a link.
         let stand_in = std::fs::read_to_string(share.join("applications/firefox.desktop")).unwrap();
-        assert!(stand_in.contains(&format!("Exec=\"{}\" %u\n", opener.display())), "{stand_in}");
+        assert!(stand_in.contains(&format!("Exec=\"{}\" --else /opt/firefox/firefox %u\n", opener.display())), "{stand_in}");
         assert!(stand_in.contains("Name=firefox\n") && stand_in.contains("Name[id]=firefox (id)\n"), "{stand_in}");
         assert!(stand_in.contains("MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;\n"), "{stand_in}");
-        assert!(!stand_in.contains("/opt/firefox"), "never the original's Exec: {stand_in}");
 
         // The entry's own PATH and XDG_DATA_DIRS are what the host's folders go in front of, and a
         // BROWSER of its own is left alone.
@@ -1445,6 +1451,24 @@ mod tests {
         assert_eq!(lookup.default_for("x-scheme-handler/https").unwrap().id, "falkon.desktop");
         let cache = stand_in_cache(&lookup, &[("x-scheme-handler/https", "falkon.desktop".into())]);
         assert_eq!(cache, "[MIME Cache]\nx-scheme-handler/http=falkon.desktop;\nx-scheme-handler/https=falkon.desktop;\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_stand_in_carries_the_browsers_own_command() {
+        let dir = folder("own-command");
+        let entry = dir.join("browser.desktop");
+        let exec = |own: &str| {
+            write(&entry, &format!("[Desktop Entry]\nType=Application\nName=Browser\n{own}\n[Desktop Action new-window]\nExec=other %u\n"));
+            let text = stand_in_entry(Path::new("/bin/opener"), "browser.desktop", Some(&entry)).unwrap();
+            desktop_group(&text, "Desktop Entry").into_iter().find(|(key, _)| key == "Exec").unwrap().1
+        };
+        // One address at a time, as the opener takes them, whatever the browser itself takes.
+        assert_eq!(exec("Exec=/usr/bin/google-chrome-stable %U"), "/bin/opener --else /usr/bin/google-chrome-stable %u");
+        assert_eq!(exec("Exec=/usr/bin/flatpak run --file-forwarding org.a.B @@u %U @@"), "/bin/opener --else /usr/bin/flatpak run --file-forwarding org.a.B @@u %u @@");
+        // Nothing to run that takes an address: the opener alone.
+        assert_eq!(exec("Exec=/usr/bin/viewer %F"), "/bin/opener %u");
+        assert_eq!(exec("DBusActivatable=true"), "/bin/opener %u");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -12,7 +12,8 @@
 //! * as the `Exec` of an entry that stands in for the machine's default browser, by its desktop file
 //!   id, in a folder of the host's first in `XDG_DATA_DIRS` -- how GIO (GTK, GNOME, Firefox,
 //!   Java's `Desktop.browse`) opens one: it starts the default handler's entry itself and never
-//!   asks `xdg-open`.
+//!   asks `xdg-open`. That entry is also how the browser itself is started, and how a file is opened
+//!   with it: its own command is given too ([`ELSE`]), and is run for anything but a link.
 //!
 //! **Asked to open one address of the web**, it asks the running host over its control socket
 //! (`link <app> <url>`, answered `sent` or `here <why>`) and is done if the host sent it. **Anything
@@ -94,6 +95,31 @@ pub fn asked(args: &[OsString]) -> Asked {
     } else {
         Asked::Other
     }
+}
+
+/// First of the arguments the stand-in's entry gives this program: the default browser's own
+/// command follows, as its own entry has it.
+pub const ELSE: &str = "--else";
+
+/// What the stand-in's entry was started for.
+#[derive(Debug, PartialEq, Eq)]
+pub enum StandIn {
+    /// One address of the web: asked about as ever.
+    Link(OsString),
+    /// The browser itself, by its own command: started with nothing, or given a file ("Open with").
+    Browser(Vec<OsString>),
+}
+
+/// What the arguments ask for where the stand-in's entry gave them ([`ELSE`]); `None` where it did
+/// not, and this program is `xdg-open` or `$BROWSER`.
+pub fn stand_in(args: &[OsString]) -> Option<StandIn> {
+    let (_, command) = args.split_first().filter(|(first, _)| *first == ELSE)?;
+    let (_, given) = command.split_first()?;
+    let mut links = given.iter().filter(|arg| matches!(asked(std::slice::from_ref(*arg)), Asked::Link(_)));
+    Some(match (links.next(), links.next()) {
+        (Some(link), None) => StandIn::Link(link.clone()),
+        _ => StandIn::Browser(command.to_vec()),
+    })
 }
 
 /// How many times this chain has been handed on already ([`var::TURN`]).
@@ -320,6 +346,23 @@ mod tests {
         assert_eq!(asked(&[OsString::from(long)]), Asked::Other);
         // Not UTF-8: not one the host could be asked about on a line of text.
         assert_eq!(asked(&[OsString::from(OsStr::from_bytes(b"https://a.example/\xff"))]), Asked::Other);
+    }
+
+    #[test]
+    fn the_stand_ins_entry_is_asked_for_a_link_or_for_the_browser_itself() {
+        let link = "https://a.example/?b=c";
+        for (args, wanted) in [
+            (vec!["--else", "/opt/firefox/firefox", link], Some(StandIn::Link(link.into()))),
+            (vec!["--else", "flatpak", "run", "org.a.B", "@@u", link, "@@"], Some(StandIn::Link(link.into()))),
+            (vec!["--else", "/opt/firefox/firefox"], Some(StandIn::Browser(os(&["/opt/firefox/firefox"])))),
+            (vec!["--else", "/opt/firefox/firefox", "file:///a%20b.pdf"], Some(StandIn::Browser(os(&["/opt/firefox/firefox", "file:///a%20b.pdf"])))),
+            // As xdg-open, or as $BROWSER: not by the entry.
+            (vec![link], None),
+            (vec!["--else"], None),
+            (vec![], None),
+        ] {
+            assert_eq!(stand_in(&os(&args)), wanted, "{args:?}");
+        }
     }
 
     #[test]

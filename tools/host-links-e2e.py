@@ -614,7 +614,7 @@ def inside(work, folder, run, only):
         stand_in = os.path.join(share, "applications", "madeup-browser.desktop")
         text = open(stand_in).read() if os.path.exists(stand_in) else ""
         check("the made-up default browser's entry is stood in for, by its id",
-              ("Exec=%s %%u\n" % named) in text and "Name=Made-up Browser\n" in text, text)
+              ("Exec=%s --else %s %%u\n" % (named, rig.made_up_browser)) in text and "Name=Made-up Browser\n" in text, text)
         kept = rig.app_env("keeper")
         check("an entry with SPATIAND_LINKS=here is handed none of it",
               not kept.get("PATH", "").startswith(bin_) and kept.get("BROWSER") == rig.made_up_browser
@@ -714,6 +714,15 @@ def inside(work, folder, run, only):
         if wanted("long"):
             stays("a link over 2048 bytes -> the host", url("long", "&pad=" + "a" * 2100))
         if wanted("not a link"):
+            # By its entry, as a file manager's "Open with" and a menu of applications start it.
+            rig.run("linker", "browser", ["gio", "launch", stand_in])
+            page = os.path.join(rig.work, "a page of mine.html")
+            write(page, "<p>hello\n")
+            rig.run("linker", "browser-file", ["gio", "launch", stand_in, page])
+            settle()
+            began = {kind: sorted(r["argv"] for r in rig.seen(kind) if r["argv"] in ([], [page])) for kind in ("browser", "host", "device")}
+            check("the default browser started by its entry with nothing, and with a file -> that browser, once each",
+                  began == {"browser": [[], [page]], "host": [], "device": []}, began)
             stays("mailto: -> the host's own opener, as it was asked", "mailto:someone@example.com", browser=False)
             path = os.path.join(rig.work, "a file of mine.txt")
             write(path, "hello\n")
