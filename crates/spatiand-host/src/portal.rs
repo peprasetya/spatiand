@@ -1674,6 +1674,30 @@ mod tests {
         assert!(why.len() < MAX, "a {}-byte property name becomes a {}-byte error, which the bus will not carry", name.len(), why.len());
     }
 
+    /// Who asked for a link is found from the process id the bus gives for the caller's connection
+    /// (`Watch::process_of` -> `GetConnectionUnixProcessID`). But the standard dbus-daemon session
+    /// bus -- the policy its `session.conf` ships, which the rig mirrors -- delivers a reply to a
+    /// peer that never made the call (confirmed on a sealed bus). So any caller on the bus can answer
+    /// that question first, naming whatever process id it likes, and the host opens the link as that
+    /// application: in its environment, under its name to the device, with its window's row. The host
+    /// must not take a reply from a sender it did not ask; here `Bus::ask` matches by `reply_serial`
+    /// alone and never reads `Msg::sender`, and the serial is one a caller can predict from its own
+    /// traffic.
+    #[test]
+    fn a_reply_is_matched_by_its_serial_with_no_regard_for_who_sent_it() {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        ours.set_nonblocking(true).unwrap();
+        let mut bus = Bus { conn: Conn { stream: ours, inbox: Vec::new() }, serial: 10, me: ":1.1".into(), kept: VecDeque::new(), late: Vec::new() };
+        // A forged answer to the question the host is about to ask (serial 11): a process id of the
+        // forger's choosing, in place of the bus driver's.
+        let mut body = W::default();
+        body.u(4242);
+        (&theirs).write_all(&encode(RETURN, 0, 77, &Header { reply_serial: Some(11), ..Header::default() }, "u", &body.b)).unwrap();
+        let got = bus.ask(THE_BUS, "GetConnectionUnixProcessID", "s", text(":1.500"), Some(Instant::now() + Duration::from_secs(1))).unwrap();
+        let pid = holding(&got, "u").unwrap().u32().unwrap();
+        assert_ne!(pid, 4242, "the host took a process id from a reply it matched by serial alone, not from the bus");
+    }
+
     /// The service on one end of a socket, and the bus, played by the test, on the other.
     struct Stage {
         service: Service,
