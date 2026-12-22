@@ -1332,7 +1332,10 @@ at once, sixteen connections each (a sign-in begun again to the same port takes 
 the one before); they close after ten minutes, when the session ends, or when the link is opened on
 the host instead. **Its limits**: the port must be free on the device -- one in
 use there, and the link is opened on the host at once, the card saying why; and the session must
-stay attached until the sign-in is done.
+stay attached until the sign-in is done. In use is also what answers at `localhost` there: a Mac,
+unlike Linux, lets the room listen at 127.0.0.1 beside a program that listens on all addresses, and
+that program's visitors would go to the host for ten minutes, so the room, on every system, tries a
+connection to a port it could have before it takes it.
 
 **The row: "Open link on computer"**. For fifteen minutes after an application of a host's last
 sent a link, and until it is used, the `⋯` menu of that application's windows has a row more (the

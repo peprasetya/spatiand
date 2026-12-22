@@ -104,18 +104,53 @@ impl Listening {
     }
 }
 
-/// Listen at `port` of both this device's loopbacks.
+/// Listen at `port` of both this device's loopbacks, if nothing on this device is there already.
+///
+/// **In use on every system alike.** Linux lets nobody listen at 127.0.0.1 beside a program that
+/// listens at that port on all addresses. A Mac does, and every connection made to `localhost` there
+/// would then go to the host, for ten minutes, and not to that program. So a port that could be
+/// listened at is let go of again and [asked](answered), and one that answers is somebody's. Asked
+/// only then: where the system itself says that it is in use, nobody is connected to -- a program
+/// waiting there for a sign-in of this device's own would take that for its answer.
 async fn both(port: u16, listeners: &mut Vec<(tokio::net::TcpListener, u16)>) -> Result<(), Refused> {
-    let v4 = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await.map_err(|_| Refused::InUse(port))?;
-    listeners.push((v4, port));
+    drop(loopbacks(port).await?);
+    if answered(port).await {
+        return Err(Refused::InUse(port));
+    }
+    listeners.extend(loopbacks(port).await?.into_iter().map(|listener| (listener, port)));
+    Ok(())
+}
+
+/// A listener at `port` of each of this device's loopbacks.
+async fn loopbacks(port: u16) -> Result<Vec<tokio::net::TcpListener>, Refused> {
+    let mut at = vec![tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await.map_err(|_| Refused::InUse(port))?];
     match tokio::net::TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, port)).await {
-        Ok(v6) => listeners.push((v6, port)),
+        Ok(v6) => at.push(v6),
         // No IPv6 loopback on this device: what a browser here asks for, it asks of 127.0.0.1.
         Err(e) if matches!(e.kind(), std::io::ErrorKind::AddrNotAvailable | std::io::ErrorKind::Unsupported) => {}
         Err(e) if e.raw_os_error() == Some(libc::EAFNOSUPPORT) => {}
         Err(_) => return Err(Refused::InUse(port)),
     }
-    Ok(())
+    Ok(at)
+}
+
+/// How long a port of this device's loopback is given to answer: its system answers for it at once,
+/// whatever the program there is doing.
+const ANSWERS_WITHIN: Duration = Duration::from_millis(100);
+
+/// Whether anything answers at `port` of either of this device's loopbacks: takes a connection in,
+/// or resets it, or says nothing at all, as a program does that has as many waiting as it lets wait.
+/// Where nobody is, the connection is refused. (Once in some tens of thousands such a connection is
+/// given that very port to come from and is answered by itself: that sign-in runs on the host.)
+async fn answered(port: u16) -> bool {
+    async fn at(address: std::net::IpAddr, port: u16) -> bool {
+        match tokio::time::timeout(ANSWERS_WITHIN, tokio::net::TcpStream::connect((address, port))).await {
+            Ok(Ok(_)) | Err(_) => true,
+            Ok(Err(e)) => e.kind() == std::io::ErrorKind::ConnectionReset,
+        }
+    }
+    let (v4, v6) = tokio::join!(at(std::net::Ipv4Addr::LOCALHOST.into(), port), at(std::net::Ipv6Addr::LOCALHOST.into(), port));
+    v4 || v6
 }
 
 /// Take connections at one port until `until`, and carry each to the host: a stream of its own,
@@ -253,6 +288,9 @@ mod tests {
             let (connection, _endpoints) = loopback_connection().await;
             let mut listening = Listening::default();
             assert_eq!(listening.listen(1, &[port], &connection).await, Err(Refused::InUse(port)));
+            // And whoever has it is not disturbed: to a program that waits there for one answer, of
+            // a sign-in of this device's own, a connection made to find out would be that answer.
+            assert!(tokio::time::timeout(Duration::from_millis(50), held.accept()).await.is_err(), "nobody connected to it");
             drop(held);
             assert_eq!(listening.listen(1, &[port], &connection).await, Ok(()));
             assert!(tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await.is_ok(), "listened at");
@@ -277,6 +315,66 @@ mod tests {
             for free in ports {
                 assert!(tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, free)).await.is_ok(), "gone with the connection");
             }
+        });
+    }
+
+    /// A program that listens on all this device's addresses is what `localhost` is there, and stays
+    /// it. Linux lets nobody listen at 127.0.0.1 beside one, and so refuses this `listen` whether or
+    /// not anything is asked; a Mac does, and there it is only refused because the port was asked and
+    /// answered. That question is what is shown here by itself, for each way a program can listen.
+    #[test]
+    fn a_port_that_something_here_answers_at_is_in_use_on_every_system() {
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let (connection, _endpoints) = loopback_connection().await;
+            let mut listening = Listening::default();
+            let ways: [IpAddr; 4] = [Ipv4Addr::UNSPECIFIED.into(), Ipv6Addr::UNSPECIFIED.into(), Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()];
+            for address in ways {
+                let held = match tokio::net::TcpListener::bind((address, 0)).await {
+                    Ok(held) => held,
+                    Err(_) if address.is_ipv6() => continue, // no IPv6 where this is run
+                    Err(e) => panic!("{address}: {e}"),
+                };
+                let port = held.local_addr().unwrap().port();
+                assert!(answered(port).await, "{address}");
+                assert_eq!(listening.listen(1, &[port], &connection).await, Err(Refused::InUse(port)), "{address}");
+                drop(held);
+                assert!(!answered(port).await, "{address}, gone");
+                assert_eq!(listening.listen(1, &[port], &connection).await, Ok(()), "{address}, gone");
+                listening.close(1);
+            }
+            // One that listens and takes nobody in just now says nothing at all: it is there.
+            let full = tokio::net::TcpSocket::new_v4().unwrap();
+            full.bind((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+            let full = full.listen(0).unwrap();
+            let port = full.local_addr().unwrap().port();
+            let mut waiting = Vec::new();
+            while let Ok(Ok(one)) = tokio::time::timeout(Duration::from_millis(200), tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port))).await {
+                waiting.push(one);
+                assert!(waiting.len() < 64, "it goes on taking them in");
+            }
+            assert!(answered(port).await, "full");
+            // Nor is one that resets every connection as it takes it in taken for nobody.
+            const ASKED: usize = 2000;
+            let (said, resets) = std::sync::mpsc::channel();
+            let resetting = std::thread::spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+                runtime.block_on(async {
+                    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+                    said.send(listener.local_addr().unwrap().port()).unwrap();
+                    for _ in 0..ASKED {
+                        let _ = listener.accept().await.unwrap().0.set_zero_linger();
+                    }
+                });
+            });
+            let port = resets.recv().unwrap();
+            let mut taken = 0;
+            for _ in 0..ASKED {
+                taken += usize::from(answered(port).await);
+            }
+            resetting.join().unwrap();
+            assert_eq!(taken, ASKED, "reset at once");
         });
     }
 
