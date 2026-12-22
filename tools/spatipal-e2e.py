@@ -369,9 +369,14 @@ class Hemera:
     whose last message is a tool's answer is the same turn's next round: answered in words.
     `real`: every chat handed on to the real hemera instead."""
 
-    def __init__(self, log_path, real=False):
+    def __init__(self, log_path, real=False, whole=False):
         self.script = []
         self.real = real
+        # Every request of the model's handed on (the deciding, the sorting, the warming too).
+        self.whole = whole
+        # What a picture asked for is answered with: a PNG in base64, else one pixel.
+        self.picture = None
+        self.listed = None
         self.log_path = log_path
         self.turns = 0
         self.speech_stalled = False
@@ -407,7 +412,7 @@ class Hemera:
                     self.reply(200, {"instances": [{"name": SMALL}], "loading": []})
                 elif self.path.startswith("/v1/models"):
                     # (Of the picture models only the second takes a picture to change.)
-                    self.reply(200, {"data": [{"id": SMALL}] + [{"id": f"made-up-{kind}-{n}", "hemera": {"kind": kind, "parameters": {"prompt": {"type": "string"}} if (kind, n) == ("image", 1) else
+                    self.reply(200, {"data": [owner.small()] + [{"id": f"made-up-{kind}-{n}", "hemera": {"kind": kind, "parameters": {"prompt": {"type": "string"}} if (kind, n) == ("image", 1) else
                                                                                                            {key: {"type": "image"} for key in (("image", "image_2", "image_3") if kind == "image" else ("image", "end_image") if kind == "video" else ("image",))}}}
                                                                 for kind in ("image", "video", "3d") for n in (1, 2)]})
                 elif self.path.startswith(("/v1/videos/", "/v1/3d/generations/")):
@@ -452,7 +457,7 @@ class Hemera:
                             request[key] = request[key][:22] + f"... ({len(request[key])} characters)"
                     owner.made.append(("picture", request))
                     # (A one-pixel PNG.)
-                    self.reply(200, {"data": [{"b64_json": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="}]})
+                    self.reply(200, {"data": [{"b64_json": owner.picture or "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="}]})
                 elif self.path.startswith(("/v1/videos", "/v1/3d/generations")):
                     kind = "video" if self.path.startswith("/v1/videos") else "object"
                     # (An object's is a form: its model and its picture, as bytes.)
@@ -485,6 +490,20 @@ class Hemera:
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
+    def small(self):
+        """The model asked, as hemera lists it: with the real one, what the real hemera says of
+        it -- how it thinks, above all, which is what its requests are written by."""
+        if self.real and self.whole and self.listed is None:
+            try:
+                host, port = REAL.split(":")
+                connection = http.client.HTTPConnection(host, int(port), timeout=10)
+                connection.request("GET", "/v1/models")
+                self.listed = next((m for m in json.load(connection.getresponse()).get("data", []) if m.get("id") == SMALL), {})
+                connection.close()
+            except (OSError, ValueError):
+                self.listed = {}
+        return self.listed or {"id": SMALL}
+
     def on_speech(self):
         self.speech_asked += 1
         if self.speech_stalled:
@@ -495,6 +514,8 @@ class Hemera:
         streamed = request.get("stream")
         with open(self.log_path, "a") as f:
             f.write(json.dumps({"at": time.time(), "stream": streamed, "tools": bool(request.get("tools")), "named": sorted(t.get("function", {}).get("name", "") for t in request.get("tools") or []), "messages": messages}, ensure_ascii=False) + "\n")
+        if self.real and self.whole:
+            return self.hand_on(handler, body)
         if not streamed and messages and str(messages[0].get("content", "")).startswith("You sort what the buddy asks"):
             # Which conversation a request belongs in (topics): as ROUTES says of its words, else it stays.
             asked = str(messages[-1].get("content", ""))
@@ -792,7 +813,7 @@ def main():
 
     ports = iter(range(48100, 48900, 2))
 
-    def run(name, steps, script=(), clients=("quill",), settings=None, pal=None, during=None, environment=None, runtime=None, background=False, binary=None, pal_env=None, ai=None):
+    def run(name, steps, script=(), clients=("quill",), settings=None, pal=None, during=None, environment=None, runtime=None, background=False, binary=None, pal_env=None, ai=None, timeout=600, whole=False):
         """One run of the room with SpatiPal as its assistant, and `clients` beside it.
 
         SpatiPal's mind is a host's and nowhere else, so every run has a host of its own (a
@@ -803,7 +824,7 @@ def main():
         config = os.path.join(home, "cfg")
         shared = os.path.join(config, "apps")
         os.makedirs(os.path.join(shared, "assistant"), exist_ok=True)
-        hemera = Hemera(os.path.join(out, f"requests-{name}.jsonl"), real=real and name in REAL_CASES)
+        hemera = Hemera(os.path.join(out, f"requests-{name}.jsonl"), real=real and name in REAL_CASES, whole=whole)
         open(os.path.join(out, f"requests-{name}.jsonl"), "w").close()
         hemera.script = list(script)
         ai_settings = {"hemera": f"http://127.0.0.1:{hemera.port}", "models": {"everyday": SMALL, "larger": SMALL, "transcription": "whisper-large-v3-turbo"}}
@@ -911,7 +932,7 @@ def main():
             if during:
                 threading.Thread(target=during, args=(context,), daemon=True).start()
             try:
-                room.wait(timeout=600)
+                room.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
                 room.kill()
                 room.wait()
@@ -2531,13 +2552,110 @@ def main():
         for answer in answers("meshreal"):
             print("      > " + answer[:200].replace("\n", " "))
 
+
+    # ---- A day with the real model, as the buddy would talk (SPP_MODEL=real SPP_SMALL=<model>
+    # SPP_TALK=<a JSON file>): nothing scripted, and every request of SpatiPal's handed on to
+    # hemera -- the deciding and the sorting too. The file: {"settings": {...}, "pal": {"folder",
+    # "name", "persona", "photos": [names]}, "files": {path under the home: text, or
+    # "picture:<colour>"}, "clients": [...], "turns": [[words, seconds to wait], ...]}. What it
+    # called, what it was told and what it answered are printed turn by turn, to be read: nothing
+    # is checked.
+    if want("realtalk") and real:
+        talked = json.load(open(os.environ["SPP_TALK"]))
+
+        def shapes(colour, size=384):
+            """A PNG: a disc of `colour` on pale grey, a darker bar under it."""
+            named = {"red": (200, 40, 40), "blue": (40, 80, 200), "green": (40, 160, 70), "yellow": (230, 200, 40), "black": (20, 20, 20), "pink": (240, 130, 170)}
+            r, g, b = named.get(colour, (120, 120, 120))
+            rows = bytearray()
+            for y in range(size):
+                rows.append(0)
+                for x in range(size):
+                    inside = (x - size / 2) ** 2 + (y - size * 0.42) ** 2 < (size * 0.3) ** 2
+                    bar = size * 0.8 < y < size * 0.9 and size * 0.2 < x < size * 0.8
+                    rows += bytes((r, g, b) if inside else (60, 60, 70) if bar else (225, 225, 230))
+            import struct
+            import zlib
+
+            def chunk(kind, data):
+                return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+            return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(bytes(rows), 6)) + chunk(b"IEND", b"")
+
+        def lay_out(shared):
+            home = os.path.dirname(os.path.dirname(shared))
+            for path, what in (talked.get("files") or {}).items():
+                full = os.path.join(home, path)
+                os.makedirs(os.path.dirname(full), exist_ok=True)
+                if what.startswith("picture:"):
+                    open(full, "wb").write(shapes(what[8:]))
+                else:
+                    open(full, "w").write(what)
+            pal = talked.get("pal")
+            if pal:
+                folder = os.path.join(shared, "assistant", "pals", pal["folder"])
+                os.makedirs(os.path.join(folder, "photos"), exist_ok=True)
+                json.dump({"name": pal["name"], "persona": "persona.md"}, open(os.path.join(folder, "pal.json"), "w"))
+                open(os.path.join(folder, "persona.md"), "w").write(pal.get("persona", "A made-up pal for a test.") + "\n")
+                for name in pal.get("photos") or []:
+                    open(os.path.join(folder, "photos", name), "wb").write(shapes(name.split("-")[0].split(".")[0]))
+
+        def made_to_order(c):
+            c["hemera"].picture = base64.b64encode(shapes("green")).decode()
+        steps = ["wait:14"]
+        for words, wait in talked["turns"]:
+            steps += talk(words, wait)
+        steps += [f"window:{(talked.get('pal') or {}).get('name', 'Pixel')}", f"dump:{p('realtalk', 'end')}"]
+        length = 60 + sum(wait + 2 for _, wait in talked["turns"])
+        run("realtalk", steps, clients=tuple(talked.get("clients", ["quill"])), settings=talked.get("settings"), pal=lay_out, during=made_to_order, timeout=length, whole=True)
+        r = results["realtalk"]
+        # The turns, from what was asked of the model: a turn begins with the buddy's words (a
+        # picture given after a tool's answer is the model's too), and its last request holds
+        # every step before its closing words.
+        asked = [q for q in r["requests"] if q.get("stream")]
+        begun = [i for i, q in enumerate(asked) if q["messages"] and q["messages"][-1].get("role") == "user" and (len(q["messages"]) < 2 or q["messages"][-2].get("role") != "tool")]
+        closing = sorted((s for s in r["said"] if s.get("role") == "assistant"), key=lambda s: s.get("at", 0))
+        lines = [l for l in r["pal"].splitlines() if any(w in l for w in ("brain: decided", " answered in ", "first words", "topics:", "pal: asked", "held for a yes", "brain: turn"))]
+        print(f"      ({len(begun)} turns; the timing lines follow them)")
+        for n, at in enumerate(begun):
+            last = asked[(begun[n + 1] if n + 1 < len(begun) else len(asked)) - 1]
+            opening = len(asked[at]["messages"]) - 1
+            words = user_text(asked[at]["messages"][-1])
+            print(f"\n  [{n + 1}] BUDDY: {words.split(chr(10))[-1][:300]}")
+            if os.environ.get("SPP_NOTES"):
+                print(f"      note: {words[:int(os.environ['SPP_NOTES'])]!r}")
+            for m in last["messages"][opening + 1:]:
+                if m.get("role") == "assistant":
+                    for c in m.get("tool_calls") or []:
+                        print(f"      CALL  {c['function']['name']} {str(c['function'].get('arguments'))[:260]}")
+                    if m.get("content"):
+                        print(f"      said  {str(m['content'])[:300]!r}")
+                elif m.get("role") == "tool":
+                    print(f"      ->    {str(m.get('content'))[:330]!r}")
+                elif m.get("role") == "user":
+                    print(f"      (given: {user_text(m)[:200]!r}{' + a picture' if isinstance(m.get('content'), list) else ''})")
+        print("\n  ANSWERS, in the order they were kept:")
+        for s in closing:
+            print(f"      {time.strftime('%H:%M:%S', time.gmtime(s.get('at', 0)))} {s.get('text', '')[:500]!r}" + (f"  did={s.get('did')}" if s.get("did") else ""))
+        print("\n  TIMING:")
+        for l in lines:
+            print("      " + re.sub(r"^\[\S+ \w+ +", "", l)[:230])
+        folder = os.path.join(r["shared"], "assistant")
+        for top, _, files in os.walk(folder):
+            for f in sorted(files):
+                if "/memory" in top or "/photos" in top or f.endswith(".md"):
+                    print(f"      kept: {os.path.relpath(os.path.join(top, f), folder)} ({os.path.getsize(os.path.join(top, f))} bytes)")
+        chats = os.path.join(folder, "chats")
+        for f in sorted(os.listdir(chats)) if os.path.isdir(chats) else []:
+            c = json.load(open(os.path.join(chats, f)))
+            print(f"      chat {f}: {c.get('title')!r}, {len(c.get('said', []))} said")
+
     print(f"pictures, logs and requests in {out}")
     done(work)
     sys.exit(1 if failures else 0)
 
 
 # The cases the real small model may be asked in (SPP_MODEL=real): what is asked in words.
-REAL_CASES = {"enter", "please", "both", "title", "chords", "busy", "meshreal"}
+REAL_CASES = {"enter", "please", "both", "title", "chords", "busy", "meshreal", "realtalk"}
 
 if __name__ == "__main__":
     main()

@@ -1194,6 +1194,15 @@ fn agreement(text: &str, held: &[HeldKind]) -> Option<bool> {
     }
 }
 
+/// A yes or a no in the buddy's own words, to whatever is asked: `Some(true)` a yes, `Some(false)`
+/// a no, `None` neither. The window asks it of words answered to a question that has a yes and a
+/// no among its choices, and of a short phrase heard while something waits for a yes (so that
+/// room talk is not taken for an answer): what is held is not known there, so a word that names
+/// any action counts; the mind then judges it against what is really held (`agreement`).
+pub fn agrees(text: &str) -> Option<bool> {
+    agreement(text, &[])
+}
+
 /// Whether the buddy spoke Indonesian, to answer a yes in kind.
 fn looks_indonesian(text: &str) -> bool {
     const WORDS: &[&str] = &["ya", "iya", "boleh", "lanjut", "lanjutkan", "silakan", "tidak", "jangan", "nggak", "gak", "oke", "sudah", "tolong", "dong", "aja", "saja", "batal"];
