@@ -2738,14 +2738,14 @@ def main():
     # ---- sightremote: a host's window, as one comes to the Deck: a real spatiand-host of the
     # test's own (its own home and ports) starts the made-up window, encodes it, and the room
     # decodes it into the dmabuf a host's window is on Linux; the pal is shown it as made.
-    # (The room's FFmpeg bindings are made from third_party's FFmpeg; linked against another --
-    # Ubuntu's own, which a build on deepmagpie finds first unless told -- its codec numbers name
-    # other codecs, and no host's window is ever decoded: said, and not tried.)
+    # (The room's FFmpeg bindings are made from third_party's FFmpeg; a room that has loaded
+    # another -- Ubuntu's own, when it was built without FFMPEG_PKG_CONFIG_PATH -- refuses to
+    # decode, and no host's window is ever shown: said, and not tried.)
     linked = subprocess.run(["ldd", os.path.join(target, "spatiand")], capture_output=True, text=True).stdout
     room_ffmpeg = re.findall(r"libavcodec\.so\.\d+ => (\S+)", linked)
     if want("sightremote") and not all("/third_party/ffmpeg/" in path for path in room_ffmpeg):
         print(f"skip  sightremote: the room links {room_ffmpeg}, not third_party's FFmpeg: built with "
-              f"RUSTFLAGS=\"-L native=<third_party/ffmpeg/out/linux/lib>\" it decodes a host's windows", flush=True)
+              f"FFMPEG_PKG_CONFIG_PATH=<third_party/ffmpeg/out/linux/lib/pkgconfig> it decodes a host's windows", flush=True)
     elif want("sightremote"):
         name, host = "sightremote", "sightremote-h"
         port = next(ports)

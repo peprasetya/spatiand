@@ -1079,11 +1079,10 @@ the room's own client for a host's window posts on Linux -- and plain windows we
 A host's window end to end (case `sightremote`: a spatiand-host of the test's own starts the
 made-up window and encodes it, the room decodes it with VA-API into the linear ARGB8888 dmabuf a
 host's window is on Linux): shown to the pal as made, as the probe's own dmabuf of that format was
-before the change too. A room built on deepmagpie links Ubuntu's own FFmpeg (`libavcodec.so.62`,
-whose development link comes first on its link line) though its bindings are made from
-third_party's (63): the codec numbers then name other codecs and no host's window is decoded
-("hnm4video ... Extradata missing"). Built with `RUSTFLAGS="-L native=<third_party/ffmpeg/out/linux/lib>"`
-it decodes them; the case says so and skips otherwise. The Deck has no such library. Not seen
+before the change too. A room built on deepmagpie with `FFMPEG_PKG_CONFIG_PATH` naming
+third_party's FFmpeg links that one (`crates/spatiand-ffmpeg`, since 2026-12-22); built without
+it, it loads Ubuntu's own (`libavcodec.so.62`), says once that FFmpeg is not used, and decodes no
+host's window: the case says so and skips. The Deck has no such library. Not seen
 here: the Deck's own decoder, and the phone's and the Mac's swapped-in pictures in a real room.
 
 No browser change (the owner's decision). `describe` keeps its meaning, now written down in the
