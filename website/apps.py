@@ -132,7 +132,7 @@ APPS = [
         "frame": False,
         "numbers": [("1.6", "s", "from the end of your sentence to the first sound of the answer"), ("0.17", "s", "to the small model's first word"), ("0", "", "accounts with anybody's cloud needed")],
         "features": [
-            ("Spati, and pals of your own", "Spati is the built-in pal: a small being made of cubes of light, neither he nor she, drawn by Spatiand itself. Any other is a folder you make: a name, a personality, a voice, a figure, its own chats, even its own models. A pal can be marked private."),
+            ("Spati, and pals of your own", "Spati is the built-in pal: a small being made of cubes of light, neither he nor she, drawn by Spatiand itself. It is new, and comes with the next release: that of 2026-12-12 still has Pixel, a small robot, in its place. Any other is a folder you make: a name, a personality, a voice, a figure, its own chats, even its own models. A pal can be marked private."),
             ("Wakes on its name", "Or on a follow-up within about eight seconds. It can be spoken over, and told to stop."),
             ("Two minds", "A small, quick model answers at once and hands anything harder to a larger one by itself, while the figure shows it is thinking."),
             ("It sees what you see", "The picture of the window you are looking at first; its text only when you ask about more than is on screen."),

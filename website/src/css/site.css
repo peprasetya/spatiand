@@ -122,6 +122,10 @@ ul.ticks.open li::before { background: var(--amber); width: 8px; height: 8px; bo
 @media (prefers-reduced-motion: reduce) { .stills img { transition: opacity .2s; } }
 .stage::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(180deg, rgba(8,9,15,.5), transparent 16%, transparent 70%, rgba(8,9,15,.55)); }
 .stage.dim canvas { filter: brightness(.35) blur(6px); transition: filter .8s; } .stage canvas { transition: filter .8s; }
+/* The room lies under the page's own body: a press that meets nothing of the page's is the room's. (Until 2026-12-22 the
+   body took them all, and the room could be neither turned nor poked.) */
+.home, .home main { pointer-events: none; }
+.home > :not(main, .top), .home main > :not(.story) { pointer-events: auto; }
 .story { position: relative; pointer-events: none; }
 .story a, .story button, .story .touch { pointer-events: auto; }
 .chapter { min-height: 135vh; display: flex; align-items: center; padding: 0 var(--gutter); }

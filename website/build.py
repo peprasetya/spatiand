@@ -8,7 +8,7 @@
 Pages are website/pages/*.html and the journal's entries website/journal/*.html: a few lines of
 "key: value" between two lines of ---, then the page's own HTML. See website/README.md.
 """
-import datetime, hashlib, html, json, os, re, shutil, subprocess, sys, urllib.request
+import datetime, functools, hashlib, html, json, os, re, shutil, subprocess, sys, urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -145,12 +145,25 @@ def layout(meta, body):
 """
 
 
+@functools.lru_cache(None)
+def number(name):
+    """A number made from what is in one of `src`'s files, for its address; none for a name that is no file."""
+    f = HERE / "src" / name
+    return f"?v={int(hashlib.sha256(f.read_bytes()).hexdigest()[:8], 16)}" if f.is_file() else ""
+
+
+def stamp(text):
+    """Every picture's address with its number. Browsers and Cloudflare keep a file for four hours by its address: one
+    changed under the name it had would be the old one to them, beside words that speak of the new."""
+    return re.sub(r"(/assets/|\.\./)(img/[\w./-]+\.\w+)(?![\w?])", lambda m: m.group(0) + number(m.group(2)), text)
+
+
 def write(path, text):
     target = OUT / path
     if path.endswith("/") or path == "":
         target = target / "index.html"
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(text, encoding="utf-8")
+    target.write_text(stamp(text) if target.suffix == ".html" else text, encoding="utf-8")
 
 
 def journal():
@@ -253,6 +266,14 @@ def indexnow():
 DATES = {}
 
 
+def day(f):
+    """The day a page last changed: that of its last commit, or the file's own while what it says is in no commit.
+    (A file's time alone is when its checkout was made: from a new worktree every page said it had changed that day.)"""
+    git = lambda *a: subprocess.run(["git", *a, "--", str(f)], cwd=HERE, capture_output=True, text=True).stdout.strip()
+    kept = git("log", "-1", "--format=%cs")
+    return kept if kept and not git("status", "--porcelain") else datetime.date.fromtimestamp(f.stat().st_mtime).isoformat()
+
+
 def build():
     global VERSION
     VERSION = datetime.datetime.now().strftime("%m%d%H%M")
@@ -262,9 +283,11 @@ def build():
     for js in (OUT / "assets" / "js").glob("*.js"):
         if js.name.startswith("three."):
             continue
-        js.write_text(re.sub(r"(['\"])\./(room|rooms|demos)\.js(['\"])", lambda m: f"{m.group(1)}./{m.group(2)}.js?v={VERSION}{m.group(3)}", js.read_text(encoding="utf-8")), encoding="utf-8")
+        said = re.sub(r"(['\"])\./(room|rooms|demos)\.js(['\"])", lambda m: f"{m.group(1)}./{m.group(2)}.js?v={VERSION}{m.group(3)}", js.read_text(encoding="utf-8"))
+        js.write_text(stamp(said.replace("IMG + '", "'/assets/img/")), encoding="utf-8")
+    css = OUT / "assets" / "css" / "site.css"
+    css.write_text(stamp(css.read_text(encoding="utf-8")), encoding="utf-8")
     paths = []
-    day = lambda f: datetime.date.fromtimestamp(f.stat().st_mtime).isoformat()
     for f in sorted((HERE / "pages").glob("*.html")):
         meta, body = parse(f)
         DATES[meta.get("path", "")] = day(f)

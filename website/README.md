@@ -55,6 +55,16 @@ Apache on silentelephant serves `/var/www/virtual/spatiand.com/` as it is, behin
 does the HTTPS and the compression. `three.module.min.js` (MIT) and Space Grotesk (OFL) are served
 from the site itself; nothing is loaded from anywhere else.
 
+Cloudflare keeps a picture for four hours by its address, so `build.py` puts a number made from the
+picture's own bytes behind every one (`spati.json?v=...`): a changed picture has a new address and is
+seen at once. In `src/` and `pages/` the addresses are written without it.
+
+## At the next release
+
+Two sentences say that the release of 2026-12-12 still has Pixel in Spati's place: in
+`pages/install.html` (under "Which download is for you") and in `apps.py` (SpatiPal's "Spati, and
+pals of your own"). Both go when a release with Spati is out.
+
 ## Being found
 
 - Every page's `title:` carries the words people search for (XREAL glasses, Steam Deck, Beam Pro, Mac); an

@@ -1,7 +1,7 @@
 // Where the room is put on a page: behind the home page's story, and in a box of its own.
 import { Room, webglOk } from './room.js';
 
-const IMG = '/assets/img/';
+const IMG = '/assets/img/';   // build.py writes each `IMG + '...'` out, with a number made from what is in the file
 export const APPS = [
   { id: 'spatimesh', title: 'SpatiMesh', icon: IMG + 'apps/spatimesh.svg' },
   { id: 'spatishelf', title: 'SpatiShelf', icon: IMG + 'apps/spatishelf.svg' },
@@ -57,14 +57,14 @@ function fallback(el) {
 
 // With no WebGL the room cannot be drawn. The story is told in stills instead: a plain backdrop, and
 // beside each chapter's card the real picture of the window it speaks of -- never under the words.
-const STILLS = { top: 'win/spatimesh', glasses: 'room/launcher', sound: 'win/spatireel-playing', pictures: 'win/spatiloupe', keys: 'win/spatikey', pal: 'win/spatipal-room', work: 'win/spatiquill', remote: 'win/remote' };
+const STILLS = { top: IMG + 'win/spatimesh.jpg', glasses: IMG + 'room/launcher.jpg', sound: IMG + 'win/spatireel-playing.jpg', pictures: IMG + 'win/spatiloupe.jpg', keys: IMG + 'win/spatikey.jpg', pal: IMG + 'win/spatipal-room.jpg', work: IMG + 'win/spatiquill.jpg', remote: IMG + 'win/remote.jpg' };
 function stills(stage) {
   stage.classList.add('nogl');
   const frame = document.createElement('div'); frame.className = 'stills'; stage.append(frame);
   const chapters = [...document.querySelectorAll('.chapter')], story = document.querySelector('.story');
   const pics = chapters.map(c => { const i = new Image(); i.alt = ''; i.decoding = 'async';
     i.className = (c.classList.contains('low') ? 'mid' : c.classList.contains('right') ? 'l' : '') + (c.classList.contains('first') ? ' first' : '');
-    i.src = '/assets/img/' + (STILLS[c.id] || 'win/spatimesh') + '.jpg'; frame.append(i); return i; });
+    i.src = STILLS[c.id] || STILLS.top; frame.append(i); return i; });
   const hint = document.querySelector('.chapter.first .hint');
   if (hint) hint.lastChild.textContent = 'This browser gave no WebGL, so the room is shown in pictures. Scroll for the tour.';
   document.querySelectorAll('[data-gl]').forEach(e => e.remove());
@@ -105,9 +105,10 @@ export function mountStory() {
     // glide between one chapter's pose and the next
     let i = best, j = centres[best] < mid ? Math.min(best + 1, chapters.length - 1) : Math.max(best - 1, 0);
     const a = chapters[i], b = chapters[j], span = Math.abs(centres[j] - centres[i]) || 1, k = i === j ? 0 : Math.min(1, Math.abs(centres[i] - mid) / span);
-    const e = k * k * (3 - 2 * k), num = (el, n) => parseFloat(el.dataset[n] || 0);
     // On a phone the words lie over the lower half: the view is turned down, so that what they speak of is above them.
-    const down = window.innerWidth <= 700 ? 11 : 0;
+    // A chapter may say of itself where that is (`data-phone-yaw`, `data-phone-pitch`): Spati stands lower than a window, and beside one.
+    const phone = window.innerWidth <= 700, down = phone ? 11 : 0;
+    const e = k * k * (3 - 2 * k), num = (el, n) => parseFloat((phone && el.dataset['phone' + n[0].toUpperCase() + n.slice(1)]) || el.dataset[n] || 0);
     room.guide = { yaw: num(a, 'yaw') + (num(b, 'yaw') - num(a, 'yaw')) * e, pitch: num(a, 'pitch') + (num(b, 'pitch') - num(a, 'pitch')) * e - down };
     if (best !== current) { current = best; const c = chapters[best];
       [...(dots?.children || [])].forEach((d, n) => d.classList.toggle('on', n === best));
