@@ -1176,7 +1176,8 @@ the newest from GitHub, checks it against its checksum and runs that installer.
 use the same ffmpeg of spatiand"). Until then deepmagpie's own host was a bare `cargo build`, linked
 to Ubuntu's FFmpeg 8 and copied into `~/.local/bin` by hand. `tools/install-host-here.sh` builds the
 package from the tree it is run in (FFmpeg from that tree or, in a worktree, from the main checkout),
-runs its `install.sh`, restarts the host only while no application is open in it, and stops with an
+runs its `install.sh`, restarts the host only while nothing it started is running, with a window or
+without (`tools/host-in-use.py` asks it, `list` and `running` on its control socket), and stops with an
 error unless the host then running has loaded FFmpeg from the package's own `lib/`. Nothing is copied
 over `~/.local/bin/spatiand-host` any more: it is the link to the launcher.
 

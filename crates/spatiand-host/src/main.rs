@@ -1018,6 +1018,15 @@ fn run_host(
                         }
                         control.tell(client, "end");
                     }
+                    control::Asked::Running { client } => match host.programs() {
+                        Ok(programs) => {
+                            for (pid, app, name) in programs {
+                                control.tell(client, &format!("program {pid} {app} {name}"));
+                            }
+                            control.tell(client, "end");
+                        }
+                        Err(e) => control.tell(client, &format!("failed the processes here cannot be read: {e}")),
+                    },
                     control::Asked::Close { client, window } => {
                         match host.windows.iter().find(|t| t.id.0 == window) {
                             Some(tracked) => {

@@ -33,8 +33,9 @@ beside the owner's host and room:
                      session that never says it opens links, or says so and no more, as a device
                      built before it could say which links it has.
 
-(And the part of tools/install-host-here.sh that restarts a running host or leaves it, against a
-made-up host and a systemctl that only writes down what it was asked.)
+(And tools/install-host-here.sh, which restarts a running host only if nothing is open in it: the
+whole script against this host and against made-up answers, with a build, an installer and a
+systemctl that do nothing but write down what they were asked.)
 
 Each side has a loopback of its own, which a sign-in's way back needs: the device listens on its
 own `localhost:PORT` while the application listens on the host's. The two are joined by a relay of
@@ -445,7 +446,7 @@ class Rig:
                     break
                 got += part
                 last = got.rstrip(b"\n").split(b"\n")[-1]
-                if got.endswith(b"\n") and not last.startswith(b"window "):
+                if got.endswith(b"\n") and not last.startswith((b"window ", b"program ")):
                     break
         except socket.timeout:
             pass
@@ -603,9 +604,35 @@ def inside(work, folder, run, only):
                 said.append((of, json.loads(line.split("its rows are ", 1)[1])))
         return said
 
+    # tools/install-host-here.sh, all of it, with what it calls made up: a build that leaves a release
+    # whose installer does nothing, a git that names a commit, and a systemctl that only writes down
+    # what it was asked. It ends where it looks for the FFmpeg of the host that was not installed.
+    made = os.path.join(work, "install")
+
+    def install_script(runtime):
+        """Whether it restarted the host whose runtime folder this is, and what it said."""
+        for name, text in (("bin/systemctl", 'echo "$@" >> "%s/asked"' % made),
+                           ("bin/git", '[ "$3" != rev-parse ] || echo 00000000'),
+                           ("tools/make-host-release.sh", 'mkdir -p "$SPATIAND_DIST/spatiand-$SPATIAND_VERSION-host-linux-$(uname -m)"\n'
+                            'ln -sf /bin/true "$SPATIAND_DIST/spatiand-$SPATIAND_VERSION-host-linux-$(uname -m)/install.sh"')):
+            write(os.path.join(made, name), "#!/bin/sh\n" + text + "\n", 0o755)
+        for name in ("install-host-here.sh", "host-in-use.py"):
+            if not os.path.islink(os.path.join(made, "tools", name)):
+                os.symlink(os.path.join(HERE, name), os.path.join(made, "tools", name))
+        write(os.path.join(made, "asked"), "")
+        ran = subprocess.run(["bash", os.path.join(made, "tools", "install-host-here.sh")], capture_output=True, text=True, timeout=60,
+                             env={"PATH": made + "/bin:/usr/bin:/bin", "HOME": made, "XDG_DATA_HOME": made, "XDG_RUNTIME_DIR": runtime,
+                                  "SPATIAND_FFMPEG": made, "SPATIAND_TARGET": made, "SPATIAND_DIST": made, "SPATIAND_VERSION": "rig"})
+        asked = open(os.path.join(made, "asked")).read().splitlines()
+        assert "--user is-active --quiet spatiand-host" in asked, ran.stdout + ran.stderr
+        return {"restarted": "--user restart spatiand-host" in asked, "said": ran.stdout + ran.stderr}
+
     room = None
     try:
         rig.start_host()
+        if wanted("install"):
+            got = install_script(rig.host_env["XDG_RUNTIME_DIR"])
+            check("the install script, of a host that has started nothing -> restarted", got["restarted"], got)
         rig.launch("linker")
         rig.launch("keeper")
         rig.launch("plain")
@@ -960,43 +987,34 @@ def inside(work, folder, run, only):
                   opened(link) == dict.fromkeys(here, 0) and "never said that it had it" not in open(rig.host_log).read()[mark:], opened(link))
 
         if wanted("install"):
-            # What tools/install-host-here.sh does with a host that is running, once the new one is in
-            # place: it restarts it, which closes what is open in it, only if the host has said that
-            # nothing is. That part of the script by itself, with a systemctl and an install.sh that
-            # only write down what they were asked.
-            script = open(os.path.join(HERE, "install-host-here.sh"), encoding="utf-8").read()
-            part = "set -euo pipefail\nrestart=true\n" + script[script.index("open_windows() {"):script.index("# What it would load")]
-            made = os.path.join(work, "install")
-            for name in ("systemctl", "install.sh"):
-                write(os.path.join(made, name), "#!/bin/sh\necho \"$@\" >> \"$0.asked\"\n", 0o755)
-            runtime = "/run/user/%d/install" % os.getuid()
+            got = install_script(rig.host_env["XDG_RUNTIME_DIR"])
+            running = {line.split()[2] for line in rig.ask("running").splitlines() if line.startswith("program ")}
+            check("the install script, with applications running in the host, some with no window and one left by its launcher -> not restarted, and it says which",
+                  not got["restarted"] and "    plain, with no window: python3 (pid " in got["said"] and running >= {"linker", "keeper", "plain", "launched"}
+                  and all("    " + app in got["said"] for app in running), (sorted(running), got))
+            runtime = "/run/user/%d/install" % rig.uid
             os.makedirs(runtime + "/spatiand-host")
             answers = socket.socket(socket.AF_UNIX)
             answers.bind(runtime + "/spatiand-host/control")
             answers.listen(1)
             kept = []
 
-            def installed(answer, then_closes):
-                def host():
-                    kept.append(answers.accept()[0])
-                    kept[-1].sendall(answer)
-                    if then_closes:
-                        kept[-1].shutdown(socket.SHUT_RDWR)
-                threading.Thread(target=host, daemon=True).start()
-                asked = os.path.join(made, "systemctl.asked")
-                write(asked, "")
-                ran = subprocess.run(["bash", "-c", part], capture_output=True, text=True, timeout=30,
-                                     env={"PATH": made + ":/usr/bin:/bin", "HOME": made, "XDG_DATA_HOME": made, "XDG_RUNTIME_DIR": runtime, "release": made})
-                return {"rc": ran.returncode, "restarted": "restart" in open(asked).read(), "said": ran.stdout + ran.stderr}
+            def answered(answer, then_closes):
+                kept.append(answers.accept()[0])
+                kept[-1].sendall(answer)
+                if then_closes:
+                    kept[-1].shutdown(socket.SHUT_RDWR)
 
-            one = b"window 3 linker a page\n"
+            window, program = b"window 3 linker a page\n", b"program 7 linker python3\n"
             for name, answer, closes, restarted in [
-                    ("says that nothing is open -> restarted", b"end\n", False, True),
-                    ("has a window open -> not restarted", one + b"end\n", False, False),
-                    ("does not answer to the end -> not restarted", one, False, False),
-                    ("closes before it has answered -> not restarted", b"", True, False)]:
-                got = installed(answer, closes)
-                check("the install script, of a running host that " + name, got["rc"] == 0 and got["restarted"] == restarted, got)
+                    ("says that nothing is open -> restarted", b"end\nend\n", False, True),
+                    ("has a window open -> not restarted", window + b"end\n" + program + b"end\n", False, False),
+                    ("does not answer to the end -> not restarted", b"end\n" + program, False, False),
+                    ("closes before it has answered -> not restarted", b"end\n", True, False),
+                    ("was built before it could say what runs without a window -> not restarted", b"end\n", False, False)]:
+                threading.Thread(target=answered, args=(answer, closes), daemon=True).start()
+                got = install_script(runtime)
+                check("the install script, of a running host that " + name, got["restarted"] == restarted, got)
 
         if wanted("host gone"):
             rig.stop(rig.host)

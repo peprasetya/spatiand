@@ -26,6 +26,9 @@
 //! → list                            what is open
 //! ← window 3 chrome <title>         one line each, then
 //! ← end
+//! → running                         what runs here for an application, with a window or without
+//! ← program 4711 chrome <name>      its processes, one line each, then
+//! ← end | failed <why>
 //! → close 3                         ask window 3 to close, as its close button would
 //! → kill chrome                     kill the application and everything it started
 //! ← done | failed <why>
@@ -78,6 +81,8 @@ pub enum Asked {
     Launch { client: u64, app: String },
     /// What is open, one line per window.
     List { client: u64 },
+    /// What runs here for the applications, one line per process.
+    Running { client: u64 },
     /// Ask a window to close, the way its own close button would.
     Close { client: u64, window: u32 },
     /// Kill an application and everything it started.
@@ -203,6 +208,7 @@ fn accept(listener: UnixListener, tx: Sender<Asked>, clients: Arc<Mutex<HashMap<
                         "pair" => Asked::Pair { client },
                         "launch" if !rest.is_empty() => Asked::Launch { client, app: rest },
                         "list" => Asked::List { client },
+                        "running" => Asked::Running { client },
                         "close" => match rest.parse() {
                             Ok(window) => Asked::Close { client, window },
                             Err(_) => continue,

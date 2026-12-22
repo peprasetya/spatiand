@@ -567,6 +567,23 @@ impl Host {
         };
         self.dmabuf_global = Some(global);
     }
+
+    /// **What runs here for the applications**, with a window or without: each process this host
+    /// started and each that came of one ([`Host::app_of_process`]), with the application's id and
+    /// the process's own name. Every process of the computer is looked at, so it is for when
+    /// somebody asks.
+    pub fn programs(&self) -> std::io::Result<Vec<(i32, String, String)>> {
+        let mut programs = Vec::new();
+        for entry in std::fs::read_dir("/proc")? {
+            let Some(pid) = entry?.file_name().to_str().and_then(|name| name.parse().ok()) else { continue };
+            let app = self.app_of_process(pid);
+            if app != "unknown" {
+                let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+                programs.push((pid, app, name.trim_end().replace(char::is_control, " ")));
+            }
+        }
+        Ok(programs)
+    }
 }
 
 /// The first window id at or after `from` that no open window has, going round.
