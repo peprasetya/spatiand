@@ -130,7 +130,8 @@ pub fn decide(url: &str, session: Session, sent_lately: usize) -> Result<Vec<u16
     if !link_may_cross(url) {
         return Err(Stays::NotOfTheWeb);
     }
-    let rest = url.split_once("://").map(|(_, rest)| rest).unwrap_or_default();
+    // Any number of slashes is two to a browser.
+    let rest = url.split_once("://").map(|(_, rest)| rest.trim_start_matches('/')).unwrap_or_default();
     if is_this_computer(host_of(rest)) {
         return Err(Stays::ThisComputer);
     }
@@ -248,6 +249,7 @@ fn ipv4_part(part: &str) -> Option<u64> {
     } else {
         (part, 10)
     };
+    let digits = digits.trim_start_matches('0');
     if digits.is_empty() {
         return Some(0);
     }
@@ -983,6 +985,11 @@ mod tests {
             "http://%6c%6fcalhost/",
             "http://ｌｏｃａｌｈｏｓｔ/",
             "http://user:secret@localhost/",
+            // A browser takes any number of slashes there for two, and of zeros before a number for none.
+            "http:///localhost:8123/",
+            "https://///127.0.0.1/",
+            "http://0x000000000000000000007f000001/",
+            "http://000000000000000000017700000001/",
         ] {
             assert_eq!(opens(url), Err(Stays::ThisComputer), "{url}");
         }
