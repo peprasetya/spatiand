@@ -876,6 +876,15 @@ index f2f4597e44..ba9375385f 100644
        "//components/os_crypt/browser:posix_key_provider",
        "//third_party/libxml:xml_writer",
        "//ui/linux:display_server_utils",
+@@ -2245,7 +2281,7 @@ source_set("core") {
+     ]
+ 
+     # Spatiand: a page's WebXR session shown by the room (chrome/browser/spatiand/webxr.h).
+-    if (is_linux) {
++    if (is_linux || is_mac_linux_ui) {
+       sources += [
+         "spatiand/webxr.cc",
+         "spatiand/webxr.h",
 @@ -3981,7 +4017,8 @@ source_set("browser") {
      public_deps +=
          [ "//chrome/browser/enterprise/connectors/analysis:sdk_manager" ]
@@ -8347,6 +8356,28 @@ index 9d235d9fb9..a02d82bbfc 100644
  
  source_set("zoom") {
    sources = [
+diff --git a/chrome/browser/vr/chrome_xr_integration_client.cc b/chrome/browser/vr/chrome_xr_integration_client.cc
+index 99412a86ea..4388761430 100644
+--- a/chrome/browser/vr/chrome_xr_integration_client.cc
++++ b/chrome/browser/vr/chrome_xr_integration_client.cc
+@@ -26,7 +26,7 @@
+ #include "third_party/blink/public/common/mediastream/media_stream_request.h"
+ #include "third_party/blink/public/mojom/mediastream/media_stream.mojom.h"
+ 
+-#if BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC_LINUX_UI)
+ #include "chrome/browser/spatiand/webxr.h"
+ #endif
+ 
+@@ -142,7 +142,7 @@ ChromeXrIntegrationClient::GetInstallHelper(
+ content::XRProviderList ChromeXrIntegrationClient::GetAdditionalProviders() {
+   content::XRProviderList providers;
+ 
+-#if BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC_LINUX_UI)
+   // Spatiand: a page's immersive session shown by the room, from the room's own head.
+   providers.push_back(spatiand::CreateWebXrProvider());
+ #endif
 diff --git a/chrome/browser/webauthn/authenticator_request_dialog_controller.cc b/chrome/browser/webauthn/authenticator_request_dialog_controller.cc
 index 22e0fed14b..998855aa3b 100644
 --- a/chrome/browser/webauthn/authenticator_request_dialog_controller.cc
@@ -24206,7 +24237,7 @@ new file mode 100644
 index 0000000000..f8d8cf1ef5
 --- /dev/null
 +++ b/ui/ozone/platform/wayland/host/spatiand_iosurface_handover.cc
-@@ -0,0 +1,160 @@
+@@ -0,0 +1,166 @@
 +// Copyright 2026 Spatiand
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -24231,6 +24262,7 @@ index 0000000000..f8d8cf1ef5
 +#include "ui/gfx/geometry/rrect_f.h"
 +#include "ui/gfx/overlay_plane_data.h"
 +#include "ui/ozone/platform/wayland/common/wayland_overlay_config.h"
++#include "ui/ozone/platform/wayland/host/spatiand_xr.h"
 +#include "ui/ozone/platform/wayland/host/wayland_buffer_manager_host.h"
 +#include "ui/ozone/platform/wayland/host/wayland_connection.h"
 +#include "ui/ozone/platform/wayland/host/wayland_surface.h"
@@ -24362,6 +24394,11 @@ index 0000000000..f8d8cf1ef5
 +  // The same placeholder, a new name in it: whatever the room asked of the window since is
 +  // acknowledged with this frame, and it is committed.
 +  window->OnSequencePoint(-1);
++  // A window that is the room (a page's WebXR session) says with the commit the head its newest
++  // picture was drawn for. The frame's own viz sequence does not come with an IOSurface
++  // (gfx::CALayerParams has none), so it is the newest told, as Linux said it before its frames
++  // carried theirs: a picture late at most.
++  SpatiandXr::WillCommit(window, -1);
 +  wl_surface_commit(window->root_surface()->surface());
 +  connection_->Flush();
 +}

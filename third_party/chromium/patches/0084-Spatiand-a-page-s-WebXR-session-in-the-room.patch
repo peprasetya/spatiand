@@ -1,0 +1,1965 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Wed, 23 Dec 2026 02:52:54 +0700
+Subject: [PATCH] Spatiand: a page's WebXR session in the room
+
+The owner, 2026-12-22: "enable webxr and test with available sites". A page's immersive-vr session
+is shown by Spatiand's room, the same on every system: a runtime of SpatiMesh's own
+(chrome/browser/spatiand/webxr.cc, a device::VRDeviceBase added by ChromeXrIntegrationClient, chosen
+first for immersive-vr) takes the head and both eyes from the room's pose channel (spatiand_xr_v1),
+hands the page a side-by-side picture to draw both eyes into (DRAW_INTO_TEXTURE_MAILBOX), at the eye
+size the room says (the channel's render_size), and shows it in a frameless window of SpatiMesh's that
+it has made the room (side_by_side + projection + cursor_drawn). Each picture's head is said with the
+very commit that carries it (set_frame_pose): the window's compositor is given a new surface id with
+each picture, and viz hands that id's sequence to the platform with the frame it draws
+(gfx::FrameData::seq), where WaylandFrameManager says it before the root commit. Frames are paced by
+that window's compositor taking the last one, a frame the page did not draw too. The page's local
+space is levelled at the session's first head, as Spatiand's OpenXR runtime makes LOCAL. The room's
+pointer is a tracked-pointer input source, its ray from between the eyes through the pointer's pixel
+(left button select, right squeeze); Escape, closing the window from the room's window list, the room
+taking the layer back or the GPU process going ends the session. A page's picture is never larger than
+the runtime's own size (the browser's GPU memory is not a renderer's to ask for). Blink: a lost WebGL
+context in an immersive session no longer crashes the page's renderer at the frame's end
+(XRWebGLDrawingBuffer's client is gone with it). ui/platform_window/spatiand_immersive.h is the hook
+between the browser and the platform (on Wayland ui/ozone/platform/wayland/host/spatiand_xr.cc).
+Needs enable_vr = true (third_party/chromium/args.gn); OpenXR stays off, and without it the isolated
+XR service is no longer started for nothing.
+---
+ chrome/browser/BUILD.gn                       |   14 +
+ chrome/browser/spatiand/webxr.cc              | 1150 +++++++++++++++++
+ chrome/browser/spatiand/webxr.h               |   24 +
+ .../vr/chrome_xr_integration_client.cc        |    9 +
+ .../webxr_internals/xr_runtime_util.ts        |    3 +
+ .../xr/service/browser_xr_runtime_impl.cc     |    6 +
+ .../xr/service/xr_runtime_manager_impl.cc     |    9 +-
+ device/vr/public/mojom/xr_device.mojom        |    2 +
+ .../graphics/gpu/xr_webgl_drawing_buffer.cc   |    7 +-
+ .../spatiand/spatiand-xr-v1.xml               |   21 +-
+ ui/ozone/platform/wayland/host/spatiand_xr.cc |  309 ++++-
+ ui/ozone/platform/wayland/host/spatiand_xr.h  |   11 +-
+ .../wayland/host/wayland_frame_manager.cc     |    5 +
+ ui/platform_window/BUILD.gn                   |    4 +
+ ui/platform_window/spatiand_immersive.cc      |   20 +
+ ui/platform_window/spatiand_immersive.h       |   85 ++
+ 16 files changed, 1662 insertions(+), 17 deletions(-)
+ create mode 100644 chrome/browser/spatiand/webxr.cc
+ create mode 100644 chrome/browser/spatiand/webxr.h
+ create mode 100644 ui/platform_window/spatiand_immersive.cc
+ create mode 100644 ui/platform_window/spatiand_immersive.h
+
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index e2a057a34d..9fa8f7b51e 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -2244,6 +2244,20 @@ source_set("core") {
+       "//device/vr/public/mojom:isolated_xr_service",
+     ]
+ 
++    # Spatiand: a page's WebXR session shown by the room (chrome/browser/spatiand/webxr.h).
++    if (is_linux) {
++      sources += [
++        "spatiand/webxr.cc",
++        "spatiand/webxr.h",
++      ]
++      deps += [
++        "//device/vr:vr_base",
++        "//device/vr:vr_util",
++        "//ui/compositor",
++        "//ui/platform_window",
++      ]
++    }
++
+     if (is_android) {
+       deps += [ "//components/webxr/android" ]
+ 
+diff --git a/chrome/browser/spatiand/webxr.cc b/chrome/browser/spatiand/webxr.cc
+new file mode 100644
+index 0000000000..06bb4fa0ad
+--- /dev/null
++++ b/chrome/browser/spatiand/webxr.cc
+@@ -0,0 +1,1150 @@
++// Copyright 2026 Spatiand. Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/spatiand/webxr.h"
++
++#include <algorithm>
++#include <array>
++#include <atomic>
++#include <cmath>
++#include <cstdint>
++#include <memory>
++#include <optional>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "base/compiler_specific.h"
++#include "base/containers/span.h"
++#include "base/functional/bind.h"
++#include "base/logging.h"
++#include "base/memory/raw_ptr.h"
++#include "base/memory/scoped_refptr.h"
++#include "base/memory/weak_ptr.h"
++#include "base/no_destructor.h"
++#include "base/scoped_observation.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/numerics/angle_conversions.h"
++#include "base/time/time.h"
++#include "base/timer/timer.h"
++#include "components/viz/common/gpu/raster_context_provider.h"
++#include "gpu/command_buffer/client/raster_interface.h"
++#include "components/viz/common/gpu/context_lost_observer.h"
++#include "components/viz/common/resources/release_callback.h"
++#include "components/viz/common/resources/shared_image_format.h"
++#include "components/viz/common/resources/transferable_resource.h"
++#include "components/viz/common/surfaces/local_surface_id.h"
++#include "content/public/browser/context_factory.h"
++#include "device/vr/public/cpp/vr_device_provider.h"
++#include "device/vr/public/mojom/isolated_xr_service.mojom.h"
++#include "device/vr/public/mojom/vr_service.mojom.h"
++#include "device/vr/public/mojom/xr_device.mojom.h"
++#include "device/vr/public/mojom/xr_session.mojom.h"
++#include "device/vr/util/transform_utils.h"
++#include "device/vr/vr_device_base.h"
++#include "gpu/command_buffer/client/client_shared_image.h"
++#include "gpu/command_buffer/client/shared_image_interface.h"
++#include "gpu/command_buffer/common/shared_image_info.h"
++#include "gpu/command_buffer/common/shared_image_usage.h"
++#include "gpu/command_buffer/common/sync_token.h"
++#include "gpu/ipc/common/surface_handle.h"
++#include "mojo/public/cpp/bindings/pending_associated_receiver.h"
++#include "mojo/public/cpp/bindings/receiver.h"
++#include "mojo/public/cpp/bindings/remote.h"
++#include "ui/aura/window.h"
++#include "ui/aura/window_tree_host.h"
++#include "ui/base/metadata/metadata_header_macros.h"
++#include "ui/base/metadata/metadata_impl_macros.h"
++#include "ui/compositor/compositor.h"
++#include "ui/compositor/compositor_observer.h"
++#include "ui/compositor/layer.h"
++#include "ui/compositor/layer_type.h"
++#include "ui/compositor/layer_with_external_texture.h"
++#include "ui/display/display.h"
++#include "ui/display/screen.h"
++#include "ui/events/event.h"
++#include "ui/events/keycodes/keyboard_codes.h"
++#include "ui/gfx/color_space.h"
++#include "ui/gfx/geometry/decomposed_transform.h"
++#include "ui/gfx/geometry/point3_f.h"
++#include "ui/gfx/geometry/point_f.h"
++#include "ui/gfx/geometry/quaternion.h"
++#include "ui/gfx/geometry/rect.h"
++#include "ui/gfx/geometry/rect_f.h"
++#include "ui/gfx/geometry/size.h"
++#include "ui/gfx/geometry/transform.h"
++#include "ui/gfx/geometry/vector3d_f.h"
++#include "ui/gfx/presentation_feedback.h"
++#include "ui/platform_window/spatiand_immersive.h"
++#include "ui/views/layout/layout_types.h"
++#include "ui/views/view.h"
++#include "ui/views/widget/widget.h"
++#include "ui/views/widget/native_widget_private.h"
++#include "ui/views/widget/widget_delegate.h"
++#include "third_party/skia/include/core/SkAlphaType.h"
++#include "third_party/skia/include/gpu/ganesh/GrTypes.h"
++
++namespace spatiand {
++
++namespace {
++
++using ui::SpatiandImmersive;
++
++// An eye's size where the room does not say (`render_size`, which a room says with its pose
++// channel since 2026-12-23): the XREAL glasses' own, one eye of a 3840 by 1080 side by side.
++constexpr int kEyeWidth = 1920;
++constexpr int kEyeHeight = 1080;
++
++// Pictures in turn: one the room shows, one the page draws, one free.
++constexpr size_t kBuffers = 3;
++
++// The pose channel's memory, the protocol's notes exactly (spatiand_xr_pose_channel_v1, layout
++// version 1): little-endian, naturally aligned.
++struct WireHeader {
++  uint32_t version;
++  uint32_t slot_count;
++  uint32_t slot_stride;
++  uint32_t slots_offset;
++  uint64_t write_index;
++  uint64_t reserved;
++};
++struct WireEye {
++  std::array<float, 4> orientation;  // x, y, z, w
++  std::array<float, 3> position;     // metres
++  float pad;
++  std::array<float, 4> fov;  // angleLeft, angleRight, angleUp, angleDown, radians, signed
++};
++struct WireSlot {
++  uint64_t seq;
++  int64_t sample_ns;
++  int64_t predicted_ns;
++  int64_t reserved;
++  std::array<float, 4> head_orientation;
++  std::array<float, 3> head_position;
++  float pad;
++  std::array<WireEye, 2> eye;  // 0 is the left
++};
++static_assert(sizeof(WireHeader) == 32);
++static_assert(sizeof(WireEye) == 48);
++static_assert(sizeof(WireSlot) == 160);
++
++// The newest sample in the ring, read under its seqlock (the writer makes `seq` odd, writes the
++// body, makes it even): the newest slot, or the one before it if the room is writing that one.
++// None when nothing has been written, or the memory is not what version 1 says.
++std::optional<WireSlot> ReadNewest(const SpatiandImmersive::Poses& poses) {
++  if (!poses.memory || poses.size < sizeof(WireHeader)) {
++    return std::nullopt;
++  }
++  // SAFETY: the room's mapping is `poses.size` bytes for the life of the process
++  // (SpatiandImmersive::Poses); every offset below is checked against that size first.
++  base::span<const uint8_t> memory = UNSAFE_BUFFERS(base::span(poses.memory, poses.size));
++  WireHeader header;
++  base::byte_span_from_ref(header).copy_from(memory.first(sizeof(WireHeader)));
++  const uint64_t count = header.slot_count;
++  if (header.version != 1 || count == 0 || (count & (count - 1)) != 0 ||
++      header.slot_stride < sizeof(WireSlot) ||
++      header.slots_offset + count * header.slot_stride > memory.size()) {
++    return std::nullopt;
++  }
++  // The index is the one the room moves on after each write: read it as the room wrote it.
++  const uint64_t written =
++      reinterpret_cast<const std::atomic<uint64_t>*>(memory.subspan(16u, 8u).data())
++          ->load(std::memory_order_acquire);
++  for (uint64_t back = 1; back <= 2 && back <= written; ++back) {
++    const size_t at = header.slots_offset + ((written - back) & (count - 1)) * header.slot_stride;
++    base::span<const uint8_t> slot = memory.subspan(at, sizeof(WireSlot));
++    const auto* seq = reinterpret_cast<const std::atomic<uint64_t>*>(slot.data());
++    const uint64_t before = seq->load(std::memory_order_acquire);
++    WireSlot body;
++    base::byte_span_from_ref(base::allow_nonunique_obj, body).copy_from(slot);
++    std::atomic_thread_fence(std::memory_order_acquire);
++    const uint64_t after = seq->load(std::memory_order_relaxed);
++    if (before % 2 == 0 && before == after) {
++      return body;
++    }
++  }
++  return std::nullopt;
++}
++
++// A head still and looking straight ahead, for the frames before the room has written any.
++WireSlot StillHead() {
++  WireSlot slot{};
++  slot.head_orientation = {0.f, 0.f, 0.f, 1.f};
++  // A 16:9 eye of about the glasses' own field of view.
++  const float h = base::DegToRad(23.f);
++  const float v = base::DegToRad(13.4f);
++  for (WireEye& eye : slot.eye) {
++    eye.orientation = {0.f, 0.f, 0.f, 1.f};
++    eye.fov = {-h, h, v, -v};
++  }
++  slot.eye[0].position = {-0.032f, 0.f, 0.f};
++  slot.eye[1].position = {0.032f, 0.f, 0.f};
++  return slot;
++}
++
++// A pose of the protocol's (OpenXR's frame: +X right, +Y up, -Z forward, metres) as a transform
++// into the page's space, which is the same frame: WebXR's own conventions are OpenXR's.
++gfx::Transform PoseTransform(const std::array<float, 4>& q, const std::array<float, 3>& p) {
++  gfx::DecomposedTransform decomposed;
++  decomposed.translate = {p[0], p[1], p[2]};
++  decomposed.quaternion = gfx::Quaternion(q[0], q[1], q[2], q[3]);
++  return gfx::Transform::Compose(decomposed);
++}
++
++// The head's place and its turn about the vertical alone, as a transform from that origin to the
++// room: a session's origin stays level whatever the head's tilt was (OpenXR's LOCAL space is
++// gravity-aligned, and so is WebXR's `local`).
++gfx::Transform LevelOrigin(const WireSlot& head) {
++  const gfx::Quaternion q(head.head_orientation[0], head.head_orientation[1],
++                          head.head_orientation[2], head.head_orientation[3]);
++  const gfx::Transform turn(q);
++  const gfx::Point3F forward = turn.MapPoint(gfx::Point3F(0.f, 0.f, -1.f));
++  float yaw = 0.f;
++  if (forward.x() * forward.x() + forward.z() * forward.z() > 1e-6f) {
++    yaw = std::atan2(-forward.x(), -forward.z());
++  }
++  gfx::Transform origin;
++  origin.Translate3d(head.head_position[0], head.head_position[1], head.head_position[2]);
++  origin.RotateAboutYAxis(base::RadToDeg(yaw));
++  return origin;
++}
++
++device::mojom::VRFieldOfViewPtr FieldOfView(const std::array<float, 4>& fov) {
++  auto out = device::mojom::VRFieldOfView::New();
++  out->left_degrees = base::RadToDeg(-fov[0]);
++  out->right_degrees = base::RadToDeg(fov[1]);
++  out->up_degrees = base::RadToDeg(fov[2]);
++  out->down_degrees = base::RadToDeg(-fov[3]);
++  return out;
++}
++
++const std::vector<device::mojom::XRSessionFeature>& SupportedFeatures() {
++  // Glasses turn with the head and do not know where it is in the room: viewer, local, and
++  // local-floor at the height Blink assumes for a head it cannot place.
++  static const base::NoDestructor<std::vector<device::mojom::XRSessionFeature>> features({
++      device::mojom::XRSessionFeature::REF_SPACE_VIEWER,
++      device::mojom::XRSessionFeature::REF_SPACE_LOCAL,
++      device::mojom::XRSessionFeature::REF_SPACE_LOCAL_FLOOR,
++  });
++  return *features;
++}
++
++class Device;
++
++// The window the page's pictures are shown in, made the room: no frame, the picture filling it,
++// the room's pointer and keys coming to it.
++class RoomView : public views::View {
++  METADATA_HEADER(RoomView, views::View)
++
++ public:
++  RoomView(Device* device, const gfx::Size& size);
++  ~RoomView() override;
++
++  ui::LayerWithExternalTexture* picture() { return picture_.get(); }
++
++  // views::View:
++  // Its size is the picture's, whatever the room proposes for a new window (1280 by 800): the
++  // room shows a projection filling the view at any size, and one pixel drawn should be one shown.
++  gfx::Size CalculatePreferredSize(const views::SizeBounds& available_size) const override;
++  gfx::Size GetMinimumSize() const override;
++  gfx::Size GetMaximumSize() const override;
++  void OnBoundsChanged(const gfx::Rect& previous_bounds) override;
++  bool OnMousePressed(const ui::MouseEvent& event) override;
++  bool OnMouseDragged(const ui::MouseEvent& event) override;
++  void OnMouseReleased(const ui::MouseEvent& event) override;
++  void OnMouseMoved(const ui::MouseEvent& event) override;
++  bool OnKeyPressed(const ui::KeyEvent& event) override;
++
++ private:
++  raw_ptr<Device> device_;
++  const gfx::Size size_;
++  std::unique_ptr<ui::LayerWithExternalTexture> picture_;
++};
++
++class RoomWindow : public views::WidgetDelegate {
++ public:
++  RoomWindow(Device* device, const gfx::Size& size);
++  ~RoomWindow() override;
++
++  views::Widget* widget() { return widget_.get(); }
++  RoomView* view() { return view_; }
++  uint32_t surface_id() const;
++
++ private:
++  void CloseAsked(views::Widget::ClosedReason reason);
++
++  raw_ptr<Device> device_;
++  raw_ptr<RoomView> view_ = nullptr;
++  std::unique_ptr<views::Widget> widget_;
++};
++
++// One picture the page draws into and the room shows.
++struct Buffer {
++  enum class State { kFree, kDrawing, kShown };
++  scoped_refptr<gpu::ClientSharedImage> image;
++  // What a user of it next waits on: its making, or the room's last reading of it.
++  gpu::SyncToken sync_token;
++  State state = State::kFree;
++};
++
++// The runtime: the room's head, a page's session.
++class Device : public device::VRDeviceBase,
++               public device::mojom::XRSessionController,
++               public device::mojom::XRFrameDataProvider,
++               public device::mojom::XRPresentationProvider,
++               public ui::CompositorObserver,
++               public viz::ContextLostObserver {
++ public:
++  explicit Device(SpatiandImmersive::Poses poses);
++  ~Device() override;
++
++  // The room's pointer on the window, in the window's own coordinates; and its keys.
++  void OnPointerMoved(const gfx::PointF& at);
++  void OnButton(int flags, bool down);
++  void OnEscape();
++  void OnWindowClosing();
++
++  // device::mojom::XRRuntime:
++  void RequestSession(device::mojom::XRRuntimeSessionOptionsPtr options,
++                      device::mojom::XRRuntime::RequestSessionCallback callback) override;
++  void ShutdownSession(device::mojom::XRRuntime::ShutdownSessionCallback callback) override;
++
++  // device::mojom::XRSessionController:
++  void SetFrameDataRestricted(bool restricted) override;
++
++  // device::mojom::XRFrameDataProvider:
++  void GetFrameData(device::mojom::XRFrameDataRequestOptionsPtr options,
++                    GetFrameDataCallback callback) override;
++  void GetEnvironmentIntegrationProvider(
++      mojo::PendingAssociatedReceiver<device::mojom::XREnvironmentIntegrationProvider>
++          environment_provider) override;
++
++  // device::mojom::XRPresentationProvider:
++  void UpdateLayerBounds(int16_t frame_id,
++                         const gfx::RectF& left_bounds,
++                         const gfx::RectF& right_bounds,
++                         const gfx::Size& source_size) override;
++  void SubmitFrameMissing(int16_t frame_id,
++                          gpu::SharedImageExportResult camera_export_multi_result) override;
++  void SubmitFrame(int16_t frame_id, base::TimeDelta time_waited) override;
++  void SubmitFrameDrawnIntoTexture(
++      int16_t frame_id,
++      std::vector<device::mojom::XRLayerUpdatePtr> layer_updates,
++      gpu::SharedImageExportResult camera_export_multi_result,
++      base::TimeDelta time_waited) override;
++
++  // ui::CompositorObserver: the window's compositor has taken a frame, so the page may draw the
++  // next. Not the picture's presentation: a room that answers no presentation feedback (the
++  // snapshot room has no display to flip) would stop the page after one frame.
++  void OnCompositingAckDeprecated(ui::Compositor* compositor) override;
++  void OnCompositingShuttingDown(ui::Compositor* compositor) override;
++
++  // viz::ContextLostObserver: the GPU process went (crashed, or was restarted). The pictures were
++  // its, and the page's WebGL context is lost too: the session ends, so that the page is told and
++  // may enter again, rather than being handed pictures of a GPU that is no more.
++  void OnContextLost() override;
++
++ private:
++  void OnRoomAnswered(SpatiandImmersive::Answer answer);
++  // Ends the session from this side (the buddy left it, the room took it back): the page is told.
++  void EndByRoom(const char* why);
++  // The same, from a task of its own: for what is asked from inside the window's event handling.
++  void EndSoon(const char* why);
++  // Lets go of everything the session held.
++  void TearDown();
++  void OnBindingLost();
++
++  gfx::Size EyeSize() const;
++  // Both eyes side by side at the room's eye size: the picture a page is told to draw, and the
++  // largest it may ask for.
++  gfx::Size RecommendedTextureSize() const;
++  WireSlot Head();
++  // The page's space from the room's, fixed at the session's first real head (`local_from_room_`).
++  gfx::Transform LocalFromRoom(const WireSlot& head);
++  std::vector<device::mojom::XRViewPtr> Views(const WireSlot& slot,
++                                              const gfx::Transform& local_from_room) const;
++  device::mojom::XRInputSourceStatePtr Pointer(const WireSlot& slot,
++                                               const gfx::Transform& local_from_room);
++
++  // Answers a waiting GetFrameData if a picture is free and the last one has been shown.
++  void MaybeAnswerFrame();
++  Buffer* FreeBuffer();
++  bool MakeImage(Buffer& buffer);
++  void Show(size_t index, const gpu::SyncToken& drawn);
++  void OnReleased(size_t index, const gpu::SyncToken& sync_token, bool is_lost);
++
++  SpatiandImmersive::Poses poses_;
++  WireSlot last_head_ = StillHead();
++  // Whether `last_head_` came from the room, not StillHead().
++  bool head_is_real_ = false;
++  // The page's space from the room's: the head's place and its turn about the vertical when the
++  // session first had a pose, as Spatiand's OpenXR runtime makes its LOCAL space (local_origin), so
++  // that the page's forward is where the buddy faced when it began, whatever window they were at.
++  std::optional<gfx::Transform> local_from_room_;
++
++  device::mojom::XRRuntime::RequestSessionCallback pending_session_;
++  device::mojom::XRRuntimeSessionOptionsPtr pending_options_;
++  std::vector<device::mojom::XRSessionFeature> enabled_features_;
++  std::unique_ptr<RoomWindow> window_;
++  uint32_t surface_id_ = 0;
++  bool active_ = false;
++
++  scoped_refptr<viz::RasterContextProvider> context_;
++  std::array<Buffer, kBuffers> buffers_;
++  gfx::Size texture_size_;
++
++  // The frame the page is drawing: its number, its picture, the head it was given.
++  struct Drawing {
++    int16_t frame_id;
++    size_t buffer;
++    WireSlot head;
++  };
++  std::optional<Drawing> drawing_;
++  int16_t next_frame_id_ = 0;
++  GetFrameDataCallback waiting_frame_;
++  bool waiting_for_shown_ = false;
++  bool restricted_ = false;
++
++  // The room's pointer on the window: where (none before it has come), and its buttons.
++  std::optional<gfx::PointF> pointer_;
++  bool select_down_ = false;
++  bool select_clicked_ = false;
++  bool squeeze_down_ = false;
++  bool squeeze_clicked_ = false;
++
++  mojo::Receiver<device::mojom::XRSessionController> controller_receiver_{this};
++  mojo::Receiver<device::mojom::XRFrameDataProvider> frame_data_receiver_{this};
++  mojo::Receiver<device::mojom::XRPresentationProvider> presentation_receiver_{this};
++  mojo::Remote<device::mojom::XRPresentationClient> submit_client_;
++
++  base::ScopedObservation<ui::Compositor, ui::CompositorObserver> compositor_observation_{this};
++
++  base::WeakPtrFactory<Device> weak_factory_{this};
++};
++
++// --- the window ---------------------------------------------------------------------------------
++
++RoomView::RoomView(Device* device, const gfx::Size& size) : device_(device), size_(size) {
++  SetPaintToLayer(ui::LAYER_NOT_DRAWN);
++  picture_ = std::make_unique<ui::LayerWithExternalTexture>();
++  picture_->SetName("SpatiandWebXrPicture");
++  picture_->SetFillsBoundsOpaquely(true);
++  layer()->Add(picture_.get());
++  SetFocusBehavior(FocusBehavior::ALWAYS);
++}
++
++RoomView::~RoomView() {
++  layer()->Remove(picture_.get());
++}
++
++gfx::Size RoomView::CalculatePreferredSize(const views::SizeBounds& available_size) const {
++  return size_;
++}
++
++gfx::Size RoomView::GetMinimumSize() const {
++  return size_;
++}
++
++gfx::Size RoomView::GetMaximumSize() const {
++  return size_;
++}
++
++void RoomView::OnBoundsChanged(const gfx::Rect& previous_bounds) {
++  picture_->SetBounds(GetLocalBounds());
++}
++
++bool RoomView::OnMousePressed(const ui::MouseEvent& event) {
++  device_->OnPointerMoved(event.location_f());
++  device_->OnButton(event.changed_button_flags(), /*down=*/true);
++  RequestFocus();
++  return true;
++}
++
++bool RoomView::OnMouseDragged(const ui::MouseEvent& event) {
++  device_->OnPointerMoved(event.location_f());
++  return true;
++}
++
++void RoomView::OnMouseReleased(const ui::MouseEvent& event) {
++  device_->OnPointerMoved(event.location_f());
++  device_->OnButton(event.changed_button_flags(), /*down=*/false);
++}
++
++void RoomView::OnMouseMoved(const ui::MouseEvent& event) {
++  device_->OnPointerMoved(event.location_f());
++}
++
++bool RoomView::OnKeyPressed(const ui::KeyEvent& event) {
++  if (event.key_code() == ui::VKEY_ESCAPE) {
++    // Ended after this key's handling is over: ending destroys this view and its window.
++    device_->OnEscape();
++    return true;
++  }
++  return false;
++}
++
++BEGIN_METADATA(RoomView)
++END_METADATA
++
++RoomWindow::RoomWindow(Device* device, const gfx::Size& size) : device_(device) {
++  // The name the room's window list gives it: an application that is the room has no title bar,
++  // and that list is where the buddy ends it.
++  SetTitle(u"SpatiMesh: a page in the room (WebXR)");
++  SetCanResize(false);
++  // In the window's own units: as many of them as there are pixels in the picture, so that one
++  // pixel the page drew is one the room is given.
++  const float scale = display::Screen::Get()
++                          ? display::Screen::Get()->GetPrimaryDisplay().device_scale_factor()
++                          : 1.f;
++  const gfx::Size size_dip = gfx::ScaleToCeiledSize(size, 1.f / std::max(scale, 1.f));
++  view_ = SetContentsView(std::make_unique<RoomView>(device, size_dip));
++  widget_ = std::make_unique<views::Widget>();
++  views::Widget::InitParams params(views::Widget::InitParams::CLIENT_OWNS_WIDGET,
++                                   views::Widget::InitParams::TYPE_WINDOW_FRAMELESS);
++  params.delegate = this;
++  params.name = "SpatiandWebXr";
++  params.opacity = views::Widget::InitParams::WindowOpacity::kOpaque;
++  params.bounds = gfx::Rect(size_dip);
++  widget_->Init(std::move(params));
++  // A frameless widget has no frame to send its title through (Widget::UpdateWindowTitle needs
++  // one), and the room's window list would show a blank row for the page's room.
++  widget_->native_widget_private()->SetWindowTitle(GetWindowTitle());
++  widget_->MakeCloseSynchronous(
++      base::BindOnce(&RoomWindow::CloseAsked, base::Unretained(this)));
++}
++
++RoomWindow::~RoomWindow() {
++  // The widget goes before its delegate, which is this, and takes its view with it.
++  view_ = nullptr;
++  widget_.reset();
++}
++
++uint32_t RoomWindow::surface_id() const {
++  aura::Window* window = widget_ ? widget_->GetNativeWindow() : nullptr;
++  return window && window->GetHost() ? window->GetHost()->GetSpatiandSurfaceId() : 0u;
++}
++
++void RoomWindow::CloseAsked(views::Widget::ClosedReason reason) {
++  // The room's window list closed it (or the system did): the session ends, and the page with it
++  // goes back to being a page. This object goes in what that runs.
++  device_->OnWindowClosing();
++}
++
++// --- the runtime --------------------------------------------------------------------------------
++
++Device::Device(SpatiandImmersive::Poses poses)
++    : VRDeviceBase(device::mojom::XRDeviceId::SPATIAND_DEVICE_ID), poses_(poses) {
++  SetSupportedFeatures(SupportedFeatures());
++}
++
++Device::~Device() {
++  if (pending_session_) {
++    std::move(pending_session_).Run(nullptr);
++  }
++  TearDown();
++}
++
++gfx::Size Device::EyeSize() const {
++  uint32_t width = 0, height = 0;
++  if (SpatiandImmersive* platform = ui::GetSpatiandImmersive()) {
++    platform->GetRenderSize(&width, &height);
++  }
++  if (width < 16 || height < 16 || width > 8192 || height > 8192) {
++    return gfx::Size(kEyeWidth, kEyeHeight);
++  }
++  return gfx::Size(static_cast<int>(width), static_cast<int>(height));
++}
++
++gfx::Size Device::RecommendedTextureSize() const {
++  const gfx::Size eye = EyeSize();
++  return gfx::Size(eye.width() * 2, eye.height());
++}
++
++WireSlot Device::Head() {
++  if (std::optional<WireSlot> slot = ReadNewest(poses_)) {
++    last_head_ = *slot;
++    head_is_real_ = true;
++  }
++  return last_head_;
++}
++
++gfx::Transform Device::LocalFromRoom(const WireSlot& head) {
++  if (!local_from_room_ && head_is_real_) {
++    local_from_room_ = LevelOrigin(head).GetCheckedInverse();
++  }
++  return local_from_room_.value_or(gfx::Transform());
++}
++
++std::vector<device::mojom::XRViewPtr> Device::Views(const WireSlot& slot,
++                                                    const gfx::Transform& local_from_room) const {
++  const gfx::Size eye = EyeSize();
++  std::vector<device::mojom::XRViewPtr> views;
++  for (int i = 0; i < 2; ++i) {
++    auto view = device::mojom::XRView::New();
++    view->eye = i == 0 ? device::mojom::XREye::kLeft : device::mojom::XREye::kRight;
++    view->viewport = gfx::Rect(i * eye.width(), 0, eye.width(), eye.height());
++    view->geometry = device::mojom::XRViewGeometry::New();
++    const WireEye& wire = slot.eye[i];
++    view->geometry->field_of_view = FieldOfView(wire.fov);
++    view->geometry->mojo_from_view =
++        local_from_room * PoseTransform(wire.orientation, wire.position);
++    views.push_back(std::move(view));
++  }
++  return views;
++}
++
++device::mojom::XRInputSourceStatePtr Device::Pointer(const WireSlot& slot,
++                                                     const gfx::Transform& local_from_room) {
++  auto state = device::mojom::XRInputSourceState::New();
++  state->source_id = 1;
++  state->description = device::mojom::XRInputSourceDescription::New();
++  // The room's pointer is a ray from the head through a point the buddy moves (a mouse, a pad,
++  // the head itself): not a hand, and not fixed to the middle of the view as a gaze is. A
++  // tracked pointer with no grip of its own is what the standard has for it.
++  state->description->target_ray_mode = device::mojom::XRTargetRayMode::POINTING;
++  state->description->handedness = device::mojom::XRHandedness::NONE;
++  state->description->input_from_pointer = gfx::Transform();
++  state->description->profiles = {"generic-trigger-squeeze", "generic-trigger"};
++
++  // Where it is on the picture: the room sends it in the left eye's half of the surface
++  // (pointer::Room::point in the room), so through the left eye's field of view.
++  float u = 0.5f, v = 0.5f;
++  if (window_ && window_->view() && pointer_) {
++    const gfx::Size size = window_->view()->size();
++    if (size.width() > 1 && size.height() > 0) {
++      u = std::clamp(pointer_->x() / (size.width() * 0.5f), 0.f, 1.f);
++      v = std::clamp(pointer_->y() / static_cast<float>(size.height()), 0.f, 1.f);
++    }
++  }
++  const WireEye& left = slot.eye[0];
++  const float tan_left = std::tan(left.fov[0]), tan_right = std::tan(left.fov[1]);
++  const float tan_up = std::tan(left.fov[2]), tan_down = std::tan(left.fov[3]);
++  gfx::Vector3dF along(tan_left + u * (tan_right - tan_left), tan_up - v * (tan_up - tan_down),
++                       -1.f);
++  // From straight ahead in the eye to that direction, then the eye's own turn.
++  const gfx::Quaternion in_eye(gfx::Vector3dF(0.f, 0.f, -1.f), along);
++  const gfx::Quaternion eye(left.orientation[0], left.orientation[1], left.orientation[2],
++                            left.orientation[3]);
++  gfx::DecomposedTransform ray;
++  // From between the eyes, where the room casts its pointer from (scene::eye_centre), so that
++  // the page's ray and the room's are the one ray.
++  ray.translate = {(slot.eye[0].position[0] + slot.eye[1].position[0]) * 0.5,
++                   (slot.eye[0].position[1] + slot.eye[1].position[1]) * 0.5,
++                   (slot.eye[0].position[2] + slot.eye[1].position[2]) * 0.5};
++  ray.quaternion = eye * in_eye;
++  state->mojo_from_input = local_from_room * gfx::Transform::Compose(ray);
++  state->emulated_position = true;
++
++  state->primary_input_pressed = select_down_;
++  state->primary_input_clicked = select_clicked_;
++  state->primary_squeeze_pressed = squeeze_down_;
++  state->primary_squeeze_clicked = squeeze_clicked_;
++  select_clicked_ = false;
++  squeeze_clicked_ = false;
++  return state;
++}
++
++void Device::OnPointerMoved(const gfx::PointF& at) {
++  pointer_ = at;
++}
++
++void Device::OnButton(int flags, bool down) {
++  // The left button selects, the right one squeezes (OpenXR's runtime in Spatiand gives its two
++  // buttons to the two hands' triggers in the same way).
++  if (flags & ui::EF_LEFT_MOUSE_BUTTON) {
++    if (!down && select_down_) {
++      select_clicked_ = true;
++    }
++    select_down_ = down;
++  }
++  if (flags & ui::EF_RIGHT_MOUSE_BUTTON) {
++    if (!down && squeeze_down_) {
++      squeeze_clicked_ = true;
++    }
++    squeeze_down_ = down;
++  }
++}
++
++void Device::OnEscape() {
++  EndSoon("Escape");
++}
++
++void Device::OnWindowClosing() {
++  EndSoon("its window was closed");
++}
++
++void Device::EndSoon(const char* why) {
++  // Both come from inside the window's own handling of an event (a key on its view, the room's
++  // close of its toplevel), which goes on touching the view, the widget and the platform window
++  // after the handler returns: ending destroys all three, so it waits for a task of its own.
++  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE, base::BindOnce(&Device::EndByRoom, weak_factory_.GetWeakPtr(), why));
++}
++
++void Device::RequestSession(device::mojom::XRRuntimeSessionOptionsPtr options,
++                            device::mojom::XRRuntime::RequestSessionCallback callback) {
++  SpatiandImmersive* platform = ui::GetSpatiandImmersive();
++  if (HasExclusiveSession() || pending_session_ || window_ || !platform ||
++      options->mode != device::mojom::XRSessionMode::kImmersiveVr) {
++    std::move(callback).Run(nullptr);
++    return;
++  }
++  context_ = content::GetContextFactory()
++                 ? content::GetContextFactory()->SharedMainThreadRasterContextProvider()
++                 : nullptr;
++  if (!context_ || !context_->SharedImageInterface() ||
++      context_->RasterInterface()->GetGraphicsResetStatusKHR() != GL_NO_ERROR) {
++    LOG(ERROR) << "Spatiand WebXR: no GPU to share pictures with";
++    context_.reset();
++    std::move(callback).Run(nullptr);
++    return;
++  }
++  context_->AddObserver(this);
++  // Every feature asked for that got this far is one this runtime said it has.
++  enabled_features_.clear();
++  for (const std::vector<device::mojom::XRSessionFeature>* list :
++       {&options->required_features, &options->optional_features}) {
++    for (device::mojom::XRSessionFeature feature : *list) {
++      if (std::ranges::contains(SupportedFeatures(), feature) &&
++          !std::ranges::contains(enabled_features_, feature)) {
++        enabled_features_.push_back(feature);
++      }
++    }
++  }
++  pending_session_ = std::move(callback);
++  pending_options_ = std::move(options);
++
++  texture_size_ = RecommendedTextureSize();
++  window_ = std::make_unique<RoomWindow>(this, texture_size_);
++  window_->widget()->Show();
++  surface_id_ = window_->surface_id();
++  LOG(WARNING) << "Spatiand WebXR: a page asks for the room; window " << surface_id_ << ", "
++               << texture_size_.ToString();
++  platform->MakeRoom(surface_id_,
++                     base::BindOnce(&Device::OnRoomAnswered, weak_factory_.GetWeakPtr()),
++                     base::BindOnce(&Device::EndByRoom, weak_factory_.GetWeakPtr(),
++                                    "the room took it back"));
++}
++
++void Device::OnRoomAnswered(SpatiandImmersive::Answer answer) {
++  if (!pending_session_) {
++    return;
++  }
++  if (answer != SpatiandImmersive::Answer::kGranted) {
++    LOG(WARNING) << "Spatiand WebXR: the room would not be the page's (another application is "
++                    "the room)";
++    window_.reset();
++    surface_id_ = 0;
++    std::move(pending_session_).Run(nullptr);
++    return;
++  }
++  window_->view()->RequestFocus();
++  if (ui::Compositor* compositor = window_->widget()->GetCompositor()) {
++    compositor_observation_.Observe(compositor);
++  }
++
++  auto transport = device::mojom::XRPresentationTransportOptions::New();
++  transport->transport_method =
++      device::mojom::XRPresentationTransportMethod::DRAW_INTO_TEXTURE_MAILBOX;
++  transport->wait_for_transfer_notification = false;
++  transport->wait_for_render_notification = false;
++  transport->wait_for_gpu_fence = false;
++
++  auto result = device::mojom::XRRuntimeSessionResult::New();
++  result->controller = controller_receiver_.BindNewPipeAndPassRemote();
++  result->session = device::mojom::XRSession::New();
++  auto& session = *result->session;
++  session.data_provider = frame_data_receiver_.BindNewPipeAndPassRemote();
++  session.submit_frame_sink = device::mojom::XRPresentationConnection::New();
++  session.submit_frame_sink->client_receiver = submit_client_.BindNewPipeAndPassReceiver();
++  session.submit_frame_sink->provider = presentation_receiver_.BindNewPipeAndPassRemote();
++  session.submit_frame_sink->transport_options = std::move(transport);
++  session.enabled_features = enabled_features_;
++  session.device_config = device::mojom::XRSessionDeviceConfig::New();
++  session.device_config->default_framebuffer_scale = 1.f;
++  session.device_config->supports_viewport_scaling = false;
++  const WireSlot head = Head();
++  session.device_config->views = Views(head, LocalFromRoom(head));
++  session.enviroment_blend_mode = device::mojom::XREnvironmentBlendMode::kOpaque;
++  session.interaction_mode = device::mojom::XRInteractionMode::kWorldSpace;
++
++  controller_receiver_.set_disconnect_handler(
++      base::BindOnce(&Device::OnBindingLost, base::Unretained(this)));
++  frame_data_receiver_.set_disconnect_handler(
++      base::BindOnce(&Device::OnBindingLost, base::Unretained(this)));
++  presentation_receiver_.set_disconnect_handler(
++      base::BindOnce(&Device::OnBindingLost, base::Unretained(this)));
++  submit_client_.set_disconnect_handler(
++      base::BindOnce(&Device::OnBindingLost, base::Unretained(this)));
++
++  active_ = true;
++  OnStartPresenting();
++  LOG(WARNING) << "Spatiand WebXR: the page is the room";
++  std::move(pending_session_).Run(std::move(result));
++}
++
++void Device::ShutdownSession(device::mojom::XRRuntime::ShutdownSessionCallback callback) {
++  LOG(WARNING) << "Spatiand WebXR: the page ended its session";
++  TearDown();
++  OnExitPresent();
++  std::move(callback).Run();
++}
++
++void Device::EndByRoom(const char* why) {
++  if (!active_ && !pending_session_) {
++    return;
++  }
++  LOG(WARNING) << "Spatiand WebXR: the session ends: " << why;
++  if (pending_session_) {
++    std::move(pending_session_).Run(nullptr);
++  }
++  TearDown();
++  // The page is told (XRSession's `end`), through the browser.
++  OnExitPresent();
++}
++
++void Device::OnBindingLost() {
++  EndByRoom("the page went");
++}
++
++void Device::TearDown() {
++  active_ = false;
++  if (waiting_frame_) {
++    std::move(waiting_frame_).Run(nullptr);
++  }
++  controller_receiver_.reset();
++  frame_data_receiver_.reset();
++  presentation_receiver_.reset();
++  submit_client_.reset();
++  drawing_.reset();
++  waiting_for_shown_ = false;
++  compositor_observation_.Reset();
++  local_from_room_.reset();
++  pointer_.reset();
++  select_down_ = select_clicked_ = squeeze_down_ = squeeze_clicked_ = false;
++  if (window_) {
++    if (SpatiandImmersive* platform = ui::GetSpatiandImmersive()) {
++      platform->LeaveRoom(surface_id_);
++    }
++    if (window_->view() && window_->view()->picture()) {
++      window_->view()->picture()->ClearTexture();
++    }
++    window_.reset();
++  }
++  surface_id_ = 0;
++  for (Buffer& buffer : buffers_) {
++    if (buffer.image) {
++      buffer.image->UpdateDestructionSyncToken(buffer.sync_token);
++    }
++    buffer = Buffer();
++  }
++  if (context_) {
++    context_->RemoveObserver(this);
++    context_.reset();
++  }
++}
++
++void Device::SetFrameDataRestricted(bool restricted) {
++  restricted_ = restricted;
++}
++
++void Device::GetFrameData(device::mojom::XRFrameDataRequestOptionsPtr options,
++                          GetFrameDataCallback callback) {
++  if (!active_ || restricted_) {
++    std::move(callback).Run(nullptr);
++    return;
++  }
++  if (waiting_frame_) {
++    // One at a time, as the page asks; a second before the first is answered is let go.
++    std::move(waiting_frame_).Run(nullptr);
++  }
++  waiting_frame_ = std::move(callback);
++  MaybeAnswerFrame();
++}
++
++void Device::GetEnvironmentIntegrationProvider(
++    mojo::PendingAssociatedReceiver<device::mojom::XREnvironmentIntegrationProvider>
++        environment_provider) {
++  frame_data_receiver_.ReportBadMessage("Environment integration is not supported.");
++}
++
++Buffer* Device::FreeBuffer() {
++  for (Buffer& buffer : buffers_) {
++    if (buffer.state == Buffer::State::kFree) {
++      return &buffer;
++    }
++  }
++  return nullptr;
++}
++
++bool Device::MakeImage(Buffer& buffer) {
++  gpu::SharedImageInterface* sii = context_ ? context_->SharedImageInterface() : nullptr;
++  if (!sii) {
++    return false;
++  }
++  if (buffer.image) {
++    buffer.image->UpdateDestructionSyncToken(buffer.sync_token);
++    buffer.image.reset();
++  }
++  // Drawn by the page's WebGL (GL's rows bottom first), read by the compositor that puts it in
++  // the window.
++  const gpu::SharedImageInfo info(
++      viz::SinglePlaneFormat::kRGBA_8888, texture_size_, gfx::ColorSpace::CreateSRGB(),
++      kBottomLeft_GrSurfaceOrigin, kPremul_SkAlphaType,
++      gpu::SHARED_IMAGE_USAGE_DISPLAY_READ | gpu::SHARED_IMAGE_USAGE_GLES2_READ |
++          gpu::SHARED_IMAGE_USAGE_GLES2_WRITE,
++      "SpatiandWebXr");
++  buffer.image = sii->CreateSharedImage(info, gpu::kNullSurfaceHandle);
++  if (!buffer.image) {
++    return false;
++  }
++  buffer.sync_token = sii->GenVerifiedSyncToken();
++  return true;
++}
++
++void Device::MaybeAnswerFrame() {
++  if (!waiting_frame_ || !active_ || drawing_ || waiting_for_shown_) {
++    return;
++  }
++  Buffer* buffer = FreeBuffer();
++  if (!buffer) {
++    return;
++  }
++  if (!buffer->image || buffer->image->size() != texture_size_) {
++    if (!MakeImage(*buffer)) {
++      LOG(ERROR) << "Spatiand WebXR: no picture could be made for the page";
++      EndByRoom("no picture could be made");
++      return;
++    }
++  }
++  const size_t index = static_cast<size_t>(buffer - buffers_.data());
++  const WireSlot head = Head();
++
++  auto frame = device::mojom::XRFrameData::New();
++  frame->render_info = device::mojom::XRRenderInfo::New();
++  frame->render_info->frame_id = next_frame_id_;
++  next_frame_id_ = next_frame_id_ == INT16_MAX ? 0 : next_frame_id_ + 1;
++  const gfx::Transform local_from_room = LocalFromRoom(head);
++  frame->render_info->mojo_from_viewer = device::vr_utils::GfxTransformToVrPose(
++      local_from_room * PoseTransform(head.head_orientation, head.head_position),
++      /*emulated_position=*/true);
++  frame->render_info->views = Views(head, local_from_room);
++  frame->buffer_shared_image = buffer->image->Export();
++  frame->buffer_sync_token = buffer->sync_token;
++  std::vector<device::mojom::XRInputSourceStatePtr> inputs;
++  inputs.push_back(Pointer(head, local_from_room));
++  frame->input_state = std::move(inputs);
++  const base::TimeTicks now = base::TimeTicks::Now();
++  frame->time_delta = now - base::TimeTicks();
++  if (head.predicted_ns > 0) {
++    // The pose channel's clock is CLOCK_MONOTONIC, which is TimeTicks' on these systems.
++    frame->predicted_display_time = base::TimeTicks() + base::Nanoseconds(head.predicted_ns);
++  }
++
++  buffer->state = Buffer::State::kDrawing;
++  drawing_ = Drawing{frame->render_info->frame_id, index, head};
++  std::move(waiting_frame_).Run(std::move(frame));
++}
++
++void Device::UpdateLayerBounds(int16_t frame_id,
++                               const gfx::RectF& left_bounds,
++                               const gfx::RectF& right_bounds,
++                               const gfx::Size& source_size) {
++  // The page's own size for its pictures (a framebuffer scale of its choosing): the next one made
++  // is that big. Both eyes are still side by side halves, which is all the room shows. Never more
++  // than the runtime's own size: Blink holds a page to it (a framebuffer scale of at most 1, the
++  // native one), and a renderer that asks for more is not to be trusted with the browser's GPU
++  // memory (three pictures of what it says).
++  const gfx::Size most = RecommendedTextureSize();
++  if (source_size.width() >= 16 && source_size.height() >= 16 &&
++      source_size.width() <= most.width() && source_size.height() <= most.height()) {
++    texture_size_ = source_size;
++  } else {
++    LOG(WARNING) << "Spatiand WebXR: a picture size refused: " << source_size.ToString()
++                 << " (at most " << most.ToString() << ")";
++  }
++  if (std::abs(left_bounds.width() - 0.5f) > 0.01f ||
++      std::abs(right_bounds.x() - 0.5f) > 0.01f) {
++    LOG(WARNING) << "Spatiand WebXR: the page's eyes are not side by side halves ("
++                 << left_bounds.ToString() << ", " << right_bounds.ToString()
++                 << "); shown as halves";
++  }
++}
++
++void Device::SubmitFrameMissing(int16_t frame_id,
++                                gpu::SharedImageExportResult camera_export_multi_result) {
++  if (!drawing_ || drawing_->frame_id != frame_id) {
++    return;
++  }
++  buffers_[drawing_->buffer].state = Buffer::State::kFree;
++  drawing_.reset();
++  // Nothing drawn this time (a page that skips a frame, or whose WebGL context is lost): the next
++  // frame is still given at the room's pace, when the window's compositor has taken a frame of
++  // its own -- the last picture again -- as after a picture. Given at once, a page that drew
++  // nothing was handed frames as fast as it could take them (85,000 in a few seconds, a core of
++  // the browser's and one of the page's: seen with a page that lost its context in a session).
++  if (window_ && window_->view() && compositor_observation_.IsObserving()) {
++    window_->view()->picture()->SchedulePaint(
++        gfx::Rect(window_->view()->picture()->bounds().size()));
++    waiting_for_shown_ = true;
++  }
++  MaybeAnswerFrame();
++}
++
++void Device::SubmitFrame(int16_t frame_id, base::TimeDelta time_waited) {
++  presentation_receiver_.ReportBadMessage("SubmitFrame is not this runtime's transport");
++}
++
++void Device::SubmitFrameDrawnIntoTexture(
++    int16_t frame_id,
++    std::vector<device::mojom::XRLayerUpdatePtr> layer_updates,
++    gpu::SharedImageExportResult camera_export_multi_result,
++    base::TimeDelta time_waited) {
++  if (layer_updates.size() != 1) {
++    presentation_receiver_.ReportBadMessage("Layers are not supported");
++    return;
++  }
++  if (!drawing_ || drawing_->frame_id != frame_id) {
++    DLOG(WARNING) << "Spatiand WebXR: a picture for a frame not asked for";
++    return;
++  }
++  Buffer& buffer = buffers_[drawing_->buffer];
++  const gpu::SyncToken drawn =
++      buffer.image->EndExport(std::move(layer_updates[0]->shared_image_export_result));
++  Show(drawing_->buffer, drawn);
++}
++
++void Device::Show(size_t index, const gpu::SyncToken& drawn) {
++  Buffer& buffer = buffers_[index];
++  const WireSlot head = drawing_->head;
++  drawing_.reset();
++  if (!window_ || !window_->view() || !window_->widget()) {
++    buffer.state = Buffer::State::kFree;
++    return;
++  }
++  buffer.state = Buffer::State::kShown;
++  buffer.sync_token = drawn;
++  RoomView* view = window_->view();
++  viz::TransferableResource resource = viz::TransferableResource::Make(
++      buffer.image, viz::TransferableResource::ResourceSource::kUnknown, drawn);
++  view->picture()->SetTransferableResource(
++      resource, base::BindOnce(&Device::OnReleased, weak_factory_.GetWeakPtr(), index),
++      view->size());
++  // Setting the resource neither damages the layer nor asks for a frame: without this the window
++  // showed its first picture only.
++  view->picture()->SchedulePaint(gfx::Rect(view->picture()->bounds().size()));
++  // The head it was drawn for, said with the commit that carries it, so that the room turns it by
++  // how far the head has gone since (set_frame_pose). Which commit that is is known by the
++  // frame's own number: the window's compositor is given a new surface id with the picture, in
++  // the same task, so that the frame it makes of the two is the first of that id, and viz hands
++  // that id's sequence number to the platform with the frame it draws (gfx::FrameData::seq; the
++  // same way a window's new size reaches the commit that shows it). The page may be a picture
++  // ahead of the commit; the room is still told each picture's own head.
++  int64_t seq = -1;
++  aura::Window* native = window_->widget()->GetNativeWindow();
++  if (aura::WindowTreeHost* host = native ? native->GetHost() : nullptr) {
++    host->window()->AllocateLocalSurfaceId();
++    host->compositor()->SetLocalSurfaceIdFromParent(host->window()->GetLocalSurfaceId());
++    seq = host->window()->GetLocalSurfaceId().parent_sequence_number();
++  }
++  if (SpatiandImmersive* platform = ui::GetSpatiandImmersive()) {
++    platform->SetFramePose(surface_id_, seq, static_cast<uint32_t>(head.reserved),
++                           head.head_orientation);
++  }
++  VLOG(1) << "Spatiand WebXR: picture " << index << " for the head of slot " << head.reserved
++          << " goes with the window's frame " << seq;
++  // The next frame is given when the window's compositor has taken this one: the page draws as
++  // fast as the room takes pictures, not faster.
++  waiting_for_shown_ = compositor_observation_.IsObserving();
++  MaybeAnswerFrame();
++}
++
++void Device::OnReleased(size_t index, const gpu::SyncToken& sync_token, bool is_lost) {
++  Buffer& buffer = buffers_[index];
++  if (buffer.state != Buffer::State::kShown) {
++    return;
++  }
++  buffer.state = Buffer::State::kFree;
++  buffer.sync_token = sync_token;
++  if (is_lost && buffer.image) {
++    buffer.image->UpdateDestructionSyncToken(sync_token);
++    buffer.image.reset();
++  }
++  MaybeAnswerFrame();
++}
++
++void Device::OnCompositingAckDeprecated(ui::Compositor* compositor) {
++  if (waiting_for_shown_) {
++    waiting_for_shown_ = false;
++    MaybeAnswerFrame();
++  }
++}
++
++void Device::OnContextLost() {
++  EndSoon("the GPU process went");
++}
++
++void Device::OnCompositingShuttingDown(ui::Compositor* compositor) {
++  compositor_observation_.Reset();
++  waiting_for_shown_ = false;
++  MaybeAnswerFrame();
++}
++
++// --- the provider -------------------------------------------------------------------------------
++
++class Provider : public device::VRDeviceProvider {
++ public:
++  Provider() = default;
++  ~Provider() override = default;
++
++  void Initialize(device::VRDeviceProviderClient* client,
++                  content::WebContents* initializing_web_contents) override {
++    client_ = client;
++    SpatiandImmersive* platform = ui::GetSpatiandImmersive();
++    if (!platform) {
++      // Not in a room: nothing to show a session in.
++      Ready();
++      return;
++    }
++    // The room answers in a frame or two; a page is told nothing until every runtime is ready, so
++    // it is not waited for long.
++    give_up_.Start(FROM_HERE, base::Seconds(2),
++                   base::BindOnce(&Provider::Ready, weak_factory_.GetWeakPtr()));
++    platform->AskPoses(base::BindRepeating(&Provider::OnPoses, weak_factory_.GetWeakPtr()));
++  }
++
++  bool Initialized() override { return initialized_; }
++
++ private:
++  void OnPoses(SpatiandImmersive::Poses poses) {
++    if (poses.memory && !device_) {
++      device_ = std::make_unique<Device>(poses);
++      LOG(WARNING) << "Spatiand WebXR: the room's head is a WebXR device";
++      client_->AddRuntime(device_->GetId(), device_->GetDeviceData(), device_->BindXRRuntime());
++    }
++    Ready();
++  }
++
++  void Ready() {
++    if (initialized_) {
++      return;
++    }
++    initialized_ = true;
++    give_up_.Stop();
++    client_->OnProviderInitialized();
++  }
++
++  raw_ptr<device::VRDeviceProviderClient> client_ = nullptr;
++  std::unique_ptr<Device> device_;
++  bool initialized_ = false;
++  base::OneShotTimer give_up_;
++  base::WeakPtrFactory<Provider> weak_factory_{this};
++};
++
++}  // namespace
++
++std::unique_ptr<device::VRDeviceProvider> CreateWebXrProvider() {
++  return std::make_unique<Provider>();
++}
++
++}  // namespace spatiand
+diff --git a/chrome/browser/spatiand/webxr.h b/chrome/browser/spatiand/webxr.h
+new file mode 100644
+index 0000000000..84cbee5ef5
+--- /dev/null
++++ b/chrome/browser/spatiand/webxr.h
+@@ -0,0 +1,24 @@
++// Copyright 2026 Spatiand. Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_SPATIAND_WEBXR_H_
++#define CHROME_BROWSER_SPATIAND_WEBXR_H_
++
++#include <memory>
++
++namespace device {
++class VRDeviceProvider;
++}
++
++namespace spatiand {
++
++// A page's WebXR `immersive-vr` session, in the glasses, the same on every system: the room's own
++// head poses (spatiand_xr_v1's pose channel) and a window of SpatiMesh's made the room, the page's
++// two eye views side by side in it (ui/platform_window/spatiand_immersive.h). The runtime is
++// there only while the room hands out head poses; with none (no glasses, a flat room) a page is
++// told that immersive-vr is not supported, as on a desktop without a headset.
++std::unique_ptr<device::VRDeviceProvider> CreateWebXrProvider();
++
++}  // namespace spatiand
++
++#endif  // CHROME_BROWSER_SPATIAND_WEBXR_H_
+diff --git a/chrome/browser/vr/chrome_xr_integration_client.cc b/chrome/browser/vr/chrome_xr_integration_client.cc
+index 1f905800f9..99412a86ea 100644
+--- a/chrome/browser/vr/chrome_xr_integration_client.cc
++++ b/chrome/browser/vr/chrome_xr_integration_client.cc
+@@ -26,6 +26,10 @@
+ #include "third_party/blink/public/common/mediastream/media_stream_request.h"
+ #include "third_party/blink/public/mojom/mediastream/media_stream.mojom.h"
+ 
++#if BUILDFLAG(IS_LINUX)
++#include "chrome/browser/spatiand/webxr.h"
++#endif
++
+ #if BUILDFLAG(IS_ANDROID)
+ #if BUILDFLAG(ENABLE_ARCORE)
+ #include "chrome/browser/android/vr/ar_jni_headers/ArCompositorDelegateProviderImpl_jni.h"
+@@ -138,6 +142,11 @@ ChromeXrIntegrationClient::GetInstallHelper(
+ content::XRProviderList ChromeXrIntegrationClient::GetAdditionalProviders() {
+   content::XRProviderList providers;
+ 
++#if BUILDFLAG(IS_LINUX)
++  // Spatiand: a page's immersive session shown by the room, from the room's own head.
++  providers.push_back(spatiand::CreateWebXrProvider());
++#endif
++
+ #if BUILDFLAG(IS_ANDROID)
+ #if BUILDFLAG(ENABLE_OPENXR)
+   if (IsForcedByCommandLine(base::CommandLine::ForCurrentProcess(),
+diff --git a/content/browser/resources/webxr_internals/xr_runtime_util.ts b/content/browser/resources/webxr_internals/xr_runtime_util.ts
+index 7ec4f5c211..5d19b6d0e5 100644
+--- a/content/browser/resources/webxr_internals/xr_runtime_util.ts
++++ b/content/browser/resources/webxr_internals/xr_runtime_util.ts
+@@ -26,6 +26,9 @@ export function deviceIdToString(deviceId: XRDeviceId): string {
+     case XRDeviceId.CARDBOARD_DEVICE_ID:
+       return 'Cardboard Device';
+     // </if>
++    // Spatiand: the room's own head (chrome/browser/spatiand/webxr.cc).
++    case XRDeviceId.SPATIAND_DEVICE_ID:
++      return 'Spatiand Room';
+     default:
+       assertNotReachedCase(deviceId);
+   }
+diff --git a/content/browser/xr/service/browser_xr_runtime_impl.cc b/content/browser/xr/service/browser_xr_runtime_impl.cc
+index 7a70aee23f..e6bc95147a 100644
+--- a/content/browser/xr/service/browser_xr_runtime_impl.cc
++++ b/content/browser/xr/service/browser_xr_runtime_impl.cc
+@@ -198,6 +198,9 @@ bool BrowserXRRuntimeImpl::SupportsCustomIPD() const {
+     case device::mojom::XRDeviceId::OPENXR_DEVICE_ID:
+       return true;
+ #endif
++    // Spatiand: the room's eyes are where its glasses put them.
++    case device::mojom::XRDeviceId::SPATIAND_DEVICE_ID:
++      return true;
+   }
+ 
+   NOTREACHED();
+@@ -220,6 +223,9 @@ bool BrowserXRRuntimeImpl::SupportsNonEmulatedHeight() const {
+     case device::mojom::XRDeviceId::OPENXR_DEVICE_ID:
+       return true;
+ #endif  // ENABLE_OPENXR
++    // Spatiand: glasses turn with the head and do not know its height.
++    case device::mojom::XRDeviceId::SPATIAND_DEVICE_ID:
++      return false;
+   }
+ 
+   NOTREACHED();
+diff --git a/content/browser/xr/service/xr_runtime_manager_impl.cc b/content/browser/xr/service/xr_runtime_manager_impl.cc
+index 071e670250..3aeaae721f 100644
+--- a/content/browser/xr/service/xr_runtime_manager_impl.cc
++++ b/content/browser/xr/service/xr_runtime_manager_impl.cc
+@@ -187,9 +187,9 @@ XRRuntimeManagerImpl::GetOrCreateRuntimeManagerInternal(
+           : base::FeatureList::IsEnabled(device::features::kOpenXR)) {
+     providers.push_back(std::make_unique<IsolatedVRDeviceProvider>());
+   }
+-#else
+-  providers.push_back(std::make_unique<IsolatedVRDeviceProvider>());
+ #endif  // BUILDFLAG(ENABLE_OPENXR)
++  // Spatiand: without OpenXR the isolated XR service would host no runtime at all, and launching
++  // it would only start a sandboxed utility process that finds nothing.
+ #endif  // !BUILDFLAG(IS_ANDROID)
+ 
+   const bool is_orientation_provider_forced =
+@@ -307,6 +307,11 @@ BrowserXRRuntimeImpl* XRRuntimeManagerImpl::GetImmersiveVrRuntime() {
+     return GetRuntime(maybe_runtime.value());
+   }
+ 
++  // Spatiand: the room's own head, where the browser is in the room.
++  if (auto* spatiand = GetRuntime(device::mojom::XRDeviceId::SPATIAND_DEVICE_ID)) {
++    return spatiand;
++  }
++
+ // OpenXR is the highest priority if it's available.
+ #if BUILDFLAG(ENABLE_OPENXR)
+   auto* openxr = GetRuntime(device::mojom::XRDeviceId::OPENXR_DEVICE_ID);
+diff --git a/device/vr/public/mojom/xr_device.mojom b/device/vr/public/mojom/xr_device.mojom
+index 46852cd1d4..522825273f 100644
+--- a/device/vr/public/mojom/xr_device.mojom
++++ b/device/vr/public/mojom/xr_device.mojom
+@@ -20,4 +20,6 @@ enum XRDeviceId {
+   [EnableIf=enable_arcore] ARCORE_DEVICE_ID = 7,
+   [EnableIf=enable_openxr] OPENXR_DEVICE_ID = 8,
+   [EnableIf=enable_cardboard] CARDBOARD_DEVICE_ID = 9,
++  // Spatiand: the room's own head (chrome/browser/spatiand/webxr.cc).
++  SPATIAND_DEVICE_ID = 10,
+ };
+diff --git a/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc b/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc
+index ff3389c021..6a7ed4702d 100644
+--- a/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc
++++ b/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc
+@@ -610,7 +610,12 @@ void XRWebGLDrawingBuffer::BindAndResolveDestinationFramebuffer() {
+ 
+     gl->BindFramebuffer(GL_FRAMEBUFFER, resolved_framebuffer_);
+ 
+-    client->DrawingBufferClientRestoreScissorTest();
++    // Spatiand: a lost context has no client (the WebGL context let it go), and a page whose
++    // context was lost in an immersive session (its own WEBGL_lose_context, the GPU process gone)
++    // crashed its renderer here at the frame's end. The calls above are nothing on a lost context.
++    if (client) {
++      client->DrawingBufferClientRestoreScissorTest();
++    }
+   } else {
+     gl->BindFramebuffer(GL_FRAMEBUFFER, framebuffer_);
+     DVLOG(3) << __func__ << ": nothing to do";
+diff --git a/third_party/wayland-protocols/spatiand/spatiand-xr-v1.xml b/third_party/wayland-protocols/spatiand/spatiand-xr-v1.xml
+index d6234340b8..96c80ff079 100644
+--- a/third_party/wayland-protocols/spatiand/spatiand-xr-v1.xml
++++ b/third_party/wayland-protocols/spatiand/spatiand-xr-v1.xml
+@@ -1128,16 +1128,17 @@
+     </event>
+ 
+     <event name="render_size" since="2">
+-      <description summary="the size the viewer wants each eye drawn at">
+-        Sent when a viewer that is not on this machine -- a headset across a
+-        network, being streamed to -- has a size for each eye that is not the one
+-        the client would pick for itself, and again whenever it changes. A client
+-        that renders to its own idea of "an eye" is stretched to fit, which on a
+-        stream is a picture that has been resampled twice for nothing.
+-
+-        A compositor that drives the display directly has no such preference and
+-        never sends this. Dimensions are one eye's, in pixels; the client chooses
+-        its layout and multiplies them itself.
++      <description summary="the size each eye is shown at">
++        The size one eye's picture is shown at, in pixels: a compositor that
++        drives the glasses sends its own eye's with `channel`; one passing the
++        picture on to a viewer that is not on this machine -- a headset across a
++        network, being streamed to -- sends that viewer's, and again whenever it
++        changes. A client that renders to its own idea of "an eye" is resampled
++        to fit, which is sharpness lost for nothing, and twice over on a stream.
++
++        A compositor that predates this sending it from its own display says
++        nothing; the client then picks its own size. Dimensions are one eye's;
++        the client chooses its layout and multiplies them itself.
+       </description>
+       <arg name="width" type="uint"/>
+       <arg name="height" type="uint"/>
+diff --git a/ui/ozone/platform/wayland/host/spatiand_xr.cc b/ui/ozone/platform/wayland/host/spatiand_xr.cc
+index 87cd39bee9..1de3ecd389 100644
+--- a/ui/ozone/platform/wayland/host/spatiand_xr.cc
++++ b/ui/ozone/platform/wayland/host/spatiand_xr.cc
+@@ -4,15 +4,21 @@
+ #include "ui/ozone/platform/wayland/host/spatiand_xr.h"
+ 
+ #include <spatiand-xr-v1-client-protocol.h>
++#include <sys/mman.h>
+ #include <unistd.h>
+ 
+ #include <algorithm>
++#include <array>
++#include <cmath>
+ #include <map>
++#include <optional>
+ #include <set>
++#include <vector>
+ 
+ #include "base/files/scoped_file.h"
+ #include "base/functional/bind.h"
+ #include "base/logging.h"
++#include "base/memory/raw_ptr.h"
+ #include "base/no_destructor.h"
+ #include "base/strings/string_util.h"
+ #include "base/strings/stringprintf.h"
+@@ -20,6 +26,7 @@
+ #include "ui/ozone/platform/wayland/host/wayland_surface.h"
+ #include "ui/ozone/platform/wayland/host/wayland_window.h"
+ #include "ui/platform_window/platform_window.h"
++#include "ui/platform_window/spatiand_immersive.h"
+ #include "ui/platform_window/spatiand_place.h"
+ 
+ namespace ui {
+@@ -58,8 +65,68 @@ constexpr spatiand_xr_v1_listener kXrListener = {
+     .hands = &OnHands,
+ };
+ 
+-void OnLayerRefused(void*, spatiand_xr_surface_v1*, uint32_t, const char*) {}
+-void OnLayerLost(void*, spatiand_xr_surface_v1*, uint32_t) {}
++// A window made the room (a page's WebXR session: SpatiandImmersive), and what it waits to hear.
++struct Room {
++  // Run when the sync after the request comes back: refused if `layer_refused` came first.
++  base::OnceCallback<void(SpatiandImmersive::Answer)> answered;
++  // Run if the room takes the layer back later (`layer_lost`).
++  base::OnceClosure lost;
++  bool refused = false;
++  raw_ptr<wl_callback> sync = nullptr;
++  // The heads the window's pictures were drawn for, oldest first, each with the viz sequence of
++  // the frame that carries its picture: said with the commit of that frame (WillCommit).
++  struct Pose {
++    int64_t seq = -1;
++    uint32_t token = 0;
++    std::array<float, 4> orientation = {0.f, 0.f, 0.f, 1.f};
++  };
++  std::vector<Pose> poses;
++};
++
++// More pictures than this in flight between the page and the room is something gone wrong: the
++// oldest is let go of.
++constexpr size_t kPosesKept = 8;
++
++std::map<WaylandWindow*, Room>& Rooms() {
++  static base::NoDestructor<std::map<WaylandWindow*, Room>> rooms;
++  return *rooms;
++}
++
++WaylandWindow* WindowOf(uint32_t surface_id) {
++  if (!surface_id) {
++    return nullptr;
++  }
++  for (const auto& [window, object] : Objects()) {
++    if (window->GetSpatiandSurfaceId() == surface_id) {
++      return window;
++    }
++  }
++  return nullptr;
++}
++
++void OnLayerRefused(void* data, spatiand_xr_surface_v1*, uint32_t layer, const char* reason) {
++  auto* window = static_cast<WaylandWindow*>(data);
++  LOG(WARNING) << "Spatiand: the room refused layer " << layer << " for window "
++               << window->GetSpatiandSurfaceId() << ": " << (reason ? reason : "");
++  auto it = Rooms().find(window);
++  if (it != Rooms().end() && layer == SPATIAND_XR_SURFACE_V1_LAYER_PROJECTION) {
++    it->second.refused = true;
++  }
++}
++void OnLayerLost(void* data, spatiand_xr_surface_v1*, uint32_t layer) {
++  auto* window = static_cast<WaylandWindow*>(data);
++  auto it = Rooms().find(window);
++  if (it == Rooms().end() || layer != SPATIAND_XR_SURFACE_V1_LAYER_PROJECTION) {
++    return;
++  }
++  LOG(WARNING) << "Spatiand: the room took the room back from window "
++               << window->GetSpatiandSurfaceId();
++  // Taken out first: what it runs may leave the room, which forgets the entry.
++  base::OnceClosure lost = std::move(it->second.lost);
++  if (lost) {
++    std::move(lost).Run();
++  }
++}
+ void OnPinch(void*, spatiand_xr_surface_v1*, int32_t) {}
+ void OnMediaKey(void*, spatiand_xr_surface_v1*, uint32_t, uint32_t) {}
+ // What the host of the place this window is the inside of said: the browser's to hear
+@@ -116,6 +183,197 @@ bool PostToHost(uint32_t surface_id, const std::string& message) {
+   return false;
+ }
+ 
++// The answer to a window's asking to be the room: the sync that followed the request is back, so
++// a `layer_refused` would have come before it ("silence is the yes", the protocol's notes).
++void OnRoomSync(void* data, wl_callback* callback, uint32_t) {
++  auto* window = static_cast<WaylandWindow*>(data);
++  auto it = Rooms().find(window);
++  const bool waited_for = it != Rooms().end() && it->second.sync == callback;
++  if (waited_for) {
++    it->second.sync = nullptr;
++  }
++  wl_callback_destroy(callback);
++  if (!waited_for) {
++    return;
++  }
++  base::OnceCallback<void(SpatiandImmersive::Answer)> answered = std::move(it->second.answered);
++  const bool refused = it->second.refused;
++  if (answered) {
++    std::move(answered).Run(refused ? SpatiandImmersive::Answer::kRefused
++                                    : SpatiandImmersive::Answer::kGranted);
++  }
++}
++constexpr wl_callback_listener kRoomSyncListener = {
++    .done = &OnRoomSync,
++};
++
++// What the room offers a page's WebXR session (ui/platform_window/spatiand_immersive.h), over this
++// connection's spatiand_xr_v1.
++class Immersive : public SpatiandImmersive {
++ public:
++  void AskPoses(base::RepeatingCallback<void(Poses)> answered) override {
++    if (!g_xr) {
++      answered.Run(Poses());
++      return;
++    }
++    std::erase_if(askers_, [](const auto& asker) { return asker.IsCancelled(); });
++    askers_.push_back(answered);
++    if (heard_) {
++      answered.Run(poses_);
++      return;
++    }
++    if (!channel_) {
++      // Asked for only now, when a page wants to draw for the head: a window that never does is
++      // an ordinary one, as the protocol asks.
++      channel_ = spatiand_xr_v1_get_pose_channel(g_xr);
++      static constexpr spatiand_xr_pose_channel_v1_listener kListener = {
++          .channel = &Immersive::OnChannel,
++          .render_size = &Immersive::OnRenderSize,
++          .unavailable = &Immersive::OnUnavailable,
++      };
++      spatiand_xr_pose_channel_v1_add_listener(channel_, &kListener, this);
++      g_connection->Flush();
++    }
++  }
++
++  void GetRenderSize(uint32_t* width, uint32_t* height) override {
++    *width = render_width_;
++    *height = render_height_;
++  }
++
++  void MakeRoom(uint32_t surface_id,
++                base::OnceCallback<void(Answer)> answered,
++                base::OnceClosure lost) override {
++    WaylandWindow* window = WindowOf(surface_id);
++    auto object = window ? Objects().find(window) : Objects().end();
++    if (!g_connection || object == Objects().end()) {
++      std::move(answered).Run(Answer::kRefused);
++      return;
++    }
++    Room& room = Rooms()[window];
++    if (room.sync) {
++      wl_callback_destroy(room.sync.ExtractAsDangling());
++    }
++    room = Room();
++    room.answered = std::move(answered);
++    room.lost = std::move(lost);
++    spatiand_xr_surface_v1_set_eye_layout(object->second,
++                                          SPATIAND_XR_SURFACE_V1_EYE_LAYOUT_SIDE_BY_SIDE);
++    spatiand_xr_surface_v1_set_layer(object->second, SPATIAND_XR_SURFACE_V1_LAYER_PROJECTION);
++    // The page draws the pointer, at the depth of what it points at (set_cursor_drawn's notes).
++    if (spatiand_xr_surface_v1_get_version(object->second) >=
++        SPATIAND_XR_SURFACE_V1_SET_CURSOR_DRAWN_SINCE_VERSION) {
++      spatiand_xr_surface_v1_set_cursor_drawn(object->second, 1);
++    }
++    wl_callback* sync = g_connection->GetSyncCallback();
++    wl_callback_add_listener(sync, &kRoomSyncListener, window);
++    room.sync = sync;
++    // The layout and the layer are the surface's from its next commit, which a new window's
++    // first picture is.
++    g_connection->Flush();
++  }
++
++  void LeaveRoom(uint32_t surface_id) override {
++    WaylandWindow* window = WindowOf(surface_id);
++    if (!window) {
++      return;
++    }
++    auto room = Rooms().find(window);
++    if (room != Rooms().end()) {
++      if (room->second.sync) {
++        wl_callback_destroy(room->second.sync.ExtractAsDangling());
++      }
++      Rooms().erase(room);
++    }
++    auto object = Objects().find(window);
++    if (object == Objects().end()) {
++      return;
++    }
++    // The room is free for others at once (a layer left gives the sky back as it is asked).
++    spatiand_xr_surface_v1_set_layer(object->second, SPATIAND_XR_SURFACE_V1_LAYER_WINDOW);
++    spatiand_xr_surface_v1_set_eye_layout(object->second, SPATIAND_XR_SURFACE_V1_EYE_LAYOUT_MONO);
++    if (spatiand_xr_surface_v1_get_version(object->second) >=
++        SPATIAND_XR_SURFACE_V1_SET_CURSOR_DRAWN_SINCE_VERSION) {
++      spatiand_xr_surface_v1_set_cursor_drawn(object->second, 0);
++    }
++    g_connection->Flush();
++  }
++
++  void SetFramePose(uint32_t surface_id,
++                    int64_t seq,
++                    uint32_t token,
++                    const std::array<float, 4>& orientation) override {
++    WaylandWindow* window = WindowOf(surface_id);
++    auto room = window ? Rooms().find(window) : Rooms().end();
++    if (room == Rooms().end()) {
++      return;
++    }
++    std::vector<Room::Pose>& poses = room->second.poses;
++    // Without a sequence a pose is for whatever comes next, and the ones before it are for
++    // nothing any more.
++    if (seq < 0) {
++      poses.clear();
++    }
++    poses.push_back({seq, token, orientation});
++    if (poses.size() > kPosesKept) {
++      poses.erase(poses.begin());
++    }
++  }
++
++ private:
++  static void OnChannel(void* data, spatiand_xr_pose_channel_v1*, int32_t fd, uint32_t size) {
++    base::ScopedFD owned(fd);
++    auto* self = static_cast<Immersive*>(data);
++    void* memory = mmap(nullptr, size, PROT_READ, MAP_SHARED, fd, 0);
++    if (memory == MAP_FAILED) {
++      PLOG(ERROR) << "Spatiand: the room's pose channel could not be mapped";
++      self->Answer(Poses());
++      return;
++    }
++    // Mapped for the life of the process: whatever read the old one may still hold it.
++    self->poses_ = Poses{static_cast<const uint8_t*>(memory), size};
++    LOG(WARNING) << "Spatiand: the room's head poses, " << size << " bytes";
++    self->Answer(self->poses_);
++  }
++  static void OnRenderSize(void* data, spatiand_xr_pose_channel_v1*, uint32_t width,
++                           uint32_t height) {
++    auto* self = static_cast<Immersive*>(data);
++    self->render_width_ = width;
++    self->render_height_ = height;
++  }
++  static void OnUnavailable(void* data, spatiand_xr_pose_channel_v1*, const char* reason) {
++    auto* self = static_cast<Immersive*>(data);
++    LOG(WARNING) << "Spatiand: the room has no head poses: " << (reason ? reason : "");
++    if (!self->poses_.memory) {
++      self->Answer(Poses());
++    }
++  }
++
++  void Answer(Poses poses) {
++    heard_ = true;
++    // Askers that have gone (a page's runtime manager made and let go of each time the last page
++    // using WebXR goes) are forgotten rather than kept for the life of the process.
++    std::erase_if(askers_, [](const auto& asker) { return asker.IsCancelled(); });
++    // A copy: what is run may ask again.
++    std::vector<base::RepeatingCallback<void(Poses)>> askers = askers_;
++    for (auto& asker : askers) {
++      asker.Run(poses);
++    }
++  }
++
++  raw_ptr<spatiand_xr_pose_channel_v1> channel_ = nullptr;
++  std::vector<base::RepeatingCallback<void(Poses)>> askers_;
++  bool heard_ = false;
++  Poses poses_;
++  uint32_t render_width_ = 0;
++  uint32_t render_height_ = 0;
++};
++
++Immersive& TheImmersive() {
++  static base::NoDestructor<Immersive> immersive;
++  return *immersive;
++}
++
+ }  // namespace
+ 
+ // static
+@@ -138,6 +396,8 @@ void SpatiandXr::Instantiate(WaylandConnection* connection,
+   g_connection = connection;
+   // What the browser says to the host of a window that is the inside of a place.
+   SetSpatiandPostToHost(base::BindRepeating(&PostToHost));
++  // The room's head poses and a window made the room, for a page's WebXR session.
++  SetSpatiandImmersive(&TheImmersive());
+ }
+ 
+ // static
+@@ -184,9 +444,54 @@ void SpatiandXr::Detach(WaylandWindow* window) {
+   if (it == Objects().end()) {
+     return;
+   }
++  // A window made the room that goes is no longer waited on: its sync is let go of unheard.
++  auto room = Rooms().find(window);
++  if (room != Rooms().end()) {
++    if (room->second.sync) {
++      wl_callback_destroy(room->second.sync.ExtractAsDangling());
++    }
++    Rooms().erase(room);
++  }
+   spatiand_xr_surface_v1_destroy(it->second);
+   Objects().erase(it);
+   Insides().erase(window);
+ }
+ 
++// static
++void SpatiandXr::WillCommit(WaylandWindow* window, int64_t seq) {
++  auto room = Rooms().find(window);
++  if (room == Rooms().end() || room->second.poses.empty()) {
++    return;
++  }
++  // The newest pose told for this frame or an earlier one: a frame that took two pictures' turns
++  // shows the later picture. Those it passes are done with; a frame before them all (one drawn
++  // again, a picture not yet in it) leaves them waiting and says nothing, so that the room keeps
++  // the head it was told for the picture still shown.
++  std::vector<Room::Pose>& poses = room->second.poses;
++  std::optional<Room::Pose> said;
++  auto ahead = poses.begin();
++  while (ahead != poses.end() && (ahead->seq < 0 || seq < 0 || ahead->seq <= seq)) {
++    said = *ahead;
++    ++ahead;
++  }
++  poses.erase(poses.begin(), ahead);
++  if (!said) {
++    return;
++  }
++  auto object = Objects().find(window);
++  if (object == Objects().end() ||
++      spatiand_xr_surface_v1_get_version(object->second) <
++          SPATIAND_XR_SURFACE_V1_SET_FRAME_POSE_SINCE_VERSION) {
++    return;
++  }
++  const std::array<float, 4>& q = said->orientation;
++  auto millionths = [](float v) {
++    return static_cast<int32_t>(std::lround(std::clamp(v, -1.f, 1.f) * 1e6f));
++  };
++  spatiand_xr_surface_v1_set_frame_pose(object->second, said->token, millionths(q[0]),
++                                        millionths(q[1]), millionths(q[2]), millionths(q[3]));
++  VLOG(1) << "Spatiand: frame " << seq << " is committed with the head of slot " << said->token
++          << " (told for frame " << said->seq << ")";
++}
++
+ }  // namespace ui
+diff --git a/ui/ozone/platform/wayland/host/spatiand_xr.h b/ui/ozone/platform/wayland/host/spatiand_xr.h
+index 9d3917e97c..c2b8f35c94 100644
+--- a/ui/ozone/platform/wayland/host/spatiand_xr.h
++++ b/ui/ozone/platform/wayland/host/spatiand_xr.h
+@@ -21,8 +21,10 @@ class WaylandWindow;
+ // that is the inside of a place in another application's window (`set_embedded`, 13) and that
+ // application say things to each other through it (ui/platform_window/spatiand_place.h). The room
+ // may hand a window a way to speak for its page with the room's assistant (`page`, 15), which is
+-// the browser's to take up (ui::RunSpatiandPage). Nothing else of the protocol is asked for, so the
+-// room treats the window as before.
++// the browser's to take up (ui::RunSpatiandPage). A window of the browser's own may be made the room,
++// its picture a page's two eye views drawn from the room's head poses (a WebXR session:
++// ui/platform_window/spatiand_immersive.h). Nothing else of the protocol is asked for, so the room
++// treats every other window as before.
+ class SpatiandXr : public wl::GlobalObjectRegistrar<SpatiandXr> {
+  public:
+   static constexpr char kInterfaceName[] = "spatiand_xr_v1";
+@@ -40,6 +42,11 @@ class SpatiandXr : public wl::GlobalObjectRegistrar<SpatiandXr> {
+   static void Attach(WaylandWindow* window,
+                      const std::string& embed_token = std::string());
+   static void Detach(WaylandWindow* window);
++
++  // Just before the window's root surface is committed with the frame of viz sequence `seq`
++  // (gfx::FrameData::seq): the head that frame's picture was drawn for, where the window is the
++  // room and was told one for it (SpatiandImmersive::SetFramePose).
++  static void WillCommit(WaylandWindow* window, int64_t seq);
+ };
+ 
+ }  // namespace ui
+diff --git a/ui/ozone/platform/wayland/host/wayland_frame_manager.cc b/ui/ozone/platform/wayland/host/wayland_frame_manager.cc
+index 9b34d8d614..bd2aef2183 100644
+--- a/ui/ozone/platform/wayland/host/wayland_frame_manager.cc
++++ b/ui/ozone/platform/wayland/host/wayland_frame_manager.cc
+@@ -28,6 +28,7 @@
+ #include "ui/gfx/swap_result.h"
+ #include "ui/ozone/common/features.h"
+ #include "ui/ozone/platform/wayland/host/begin_frame_source_wayland.h"
++#include "ui/ozone/platform/wayland/host/spatiand_xr.h"
+ #include "ui/ozone/platform/wayland/host/wayland_buffer_factory.h"
+ #include "ui/ozone/platform/wayland/host/wayland_buffer_handle.h"
+ #include "ui/ozone/platform/wayland/host/wayland_buffer_manager_host.h"
+@@ -445,6 +446,10 @@ void WaylandFrameManager::PlayBackFrame(std::unique_ptr<WaylandFrame> frame) {
+         base::NotFatalUntil::M163);
+   TRACE_EVENT_BEGIN("wayland", "WaylandFrameManager.PlaybackFrame",
+                     perfetto::Track(frame->frame_id));
++  // Spatiand: the head a window that is the room drew this frame's picture for, said with it.
++  if (!empty_frame) {
++    SpatiandXr::WillCommit(window_, frame->seq);
++  }
+   root_surface->Commit(true);
+   window_->OnFrameCommitted(frame->seq);
+ 
+diff --git a/ui/platform_window/BUILD.gn b/ui/platform_window/BUILD.gn
+index 8e2a407a4a..d8fff57e58 100644
+--- a/ui/platform_window/BUILD.gn
++++ b/ui/platform_window/BUILD.gn
+@@ -21,6 +21,10 @@ component("platform_window") {
+     # Spatiand: a window inside a place in another application's window, and that application.
+     "spatiand_place.cc",
+     "spatiand_place.h",
++
++    # Spatiand: the room's head poses, and a window made the room (a page's WebXR session).
++    "spatiand_immersive.cc",
++    "spatiand_immersive.h",
+   ]
+ 
+   defines = [ "IS_PLATFORM_WINDOW_IMPL" ]
+diff --git a/ui/platform_window/spatiand_immersive.cc b/ui/platform_window/spatiand_immersive.cc
+new file mode 100644
+index 0000000000..56a498c543
+--- /dev/null
++++ b/ui/platform_window/spatiand_immersive.cc
+@@ -0,0 +1,20 @@
++// Copyright 2026 Spatiand. Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "ui/platform_window/spatiand_immersive.h"
++
++namespace ui {
++
++namespace {
++SpatiandImmersive* g_platform = nullptr;
++}  // namespace
++
++void SetSpatiandImmersive(SpatiandImmersive* platform) {
++  g_platform = platform;
++}
++
++SpatiandImmersive* GetSpatiandImmersive() {
++  return g_platform;
++}
++
++}  // namespace ui
+diff --git a/ui/platform_window/spatiand_immersive.h b/ui/platform_window/spatiand_immersive.h
+new file mode 100644
+index 0000000000..1e08a5446b
+--- /dev/null
++++ b/ui/platform_window/spatiand_immersive.h
+@@ -0,0 +1,85 @@
++// Copyright 2026 Spatiand. Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef UI_PLATFORM_WINDOW_SPATIAND_IMMERSIVE_H_
++#define UI_PLATFORM_WINDOW_SPATIAND_IMMERSIVE_H_
++
++#include <array>
++#include <cstddef>
++#include <cstdint>
++
++#include "base/component_export.h"
++#include "base/functional/callback.h"
++#include "base/memory/raw_ptr_exclusion.h"
++
++namespace ui {
++
++// Spatiand: what the room offers an application that draws the two eye views itself, as
++// spatiand_xr_v1 says it (crates/spatiand-proto/protocol/spatiand-xr-v1.xml in Spatiand; Chromium's
++// copy in third_party/wayland-protocols/spatiand): the room's head poses in shared memory (the pose
++// channel), and a window of the application's own made the room (`projection`, both eyes side by
++// side), told each picture which head it was drawn for (`set_frame_pose`). It is how a page's WebXR
++// session is shown in the glasses (chrome/browser/spatiand/webxr.cc), the same on every system; the
++// platform's side is on Wayland ui/ozone/platform/wayland/host/spatiand_xr.cc. A window is named by
++// its surface's protocol id, as the room's `describe` names it (PlatformWindow::GetSpatiandSurfaceId).
++class COMPONENT_EXPORT(PLATFORM_WINDOW) SpatiandImmersive {
++ public:
++  // The pose channel's memory as the room hands it out, mapped read-only for the life of the
++  // process: a header and a ring of samples, the layout of the protocol's notes
++  // (spatiand_xr_pose_channel_v1). `memory` is null where there are no poses.
++  struct Poses {
++    // A mapping of the room's, made once and never let go of: nothing is freed under it.
++    RAW_PTR_EXCLUSION const uint8_t* memory = nullptr;
++    size_t size = 0;
++  };
++
++  // How the room answered a window's asking to be the room.
++  enum class Answer {
++    kGranted,  // no `layer_refused` before the sync that followed the request
++    kRefused,  // another application is the room already, or the room cannot
++  };
++
++  virtual ~SpatiandImmersive() = default;
++
++  // Asks the room for its head poses, once (the protocol: a client that is not drawing for a head
++  // should not ask). `answered` runs when the room has answered, with the channel or with none
++  // (`unavailable`: no headset is tracked); and again if the channel comes later, a headset
++  // plugged in. Run at once where it has answered before.
++  virtual void AskPoses(base::RepeatingCallback<void(Poses)> answered) = 0;
++
++  // The size an eye is shown at, as the room says it with the pose channel (`render_size`: the
++  // glasses' own eye, or a viewer's across a network), else 0 by 0 (a room too old to say): the
++  // application picks its own.
++  virtual void GetRenderSize(uint32_t* width, uint32_t* height) = 0;
++
++  // Makes the window `surface_id` the room: its picture is the two eyes, left in the left half,
++  // presented filling the view; the room draws no pointer over it (the page does, at the depth of
++  // what it points at). `answered` runs once; `lost` runs if the room takes it back later
++  // (`layer_lost`). Both run on the thread this is called on.
++  virtual void MakeRoom(uint32_t surface_id,
++                        base::OnceCallback<void(Answer)> answered,
++                        base::OnceClosure lost) = 0;
++
++  // The window is an ordinary window again (and the room free for others).
++  virtual void LeaveRoom(uint32_t surface_id) = 0;
++
++  // The head a picture of the window's was drawn for: the orientation (x, y, z, w) in the
++  // protocol's frame, as read from the pose channel's slot, and that slot's `reserved` number.
++  // `seq` is the viz sequence of the frame that carries the picture (the parent sequence number
++  // of the window's LocalSurfaceId, which viz hands the platform with that frame as
++  // gfx::FrameData::seq): the pose is said with the commit of that frame and of no other, however
++  // many pictures are in flight. -1 where there is none: said with the next commit.
++  virtual void SetFramePose(uint32_t surface_id,
++                            int64_t seq,
++                            uint32_t token,
++                            const std::array<float, 4>& orientation) = 0;
++};
++
++// The platform's, set once it has bound the room's protocol (null where it has none: no room, or
++// a room too old for this).
++COMPONENT_EXPORT(PLATFORM_WINDOW) void SetSpatiandImmersive(SpatiandImmersive* platform);
++COMPONENT_EXPORT(PLATFORM_WINDOW) SpatiandImmersive* GetSpatiandImmersive();
++
++}  // namespace ui
++
++#endif  // UI_PLATFORM_WINDOW_SPATIAND_IMMERSIVE_H_

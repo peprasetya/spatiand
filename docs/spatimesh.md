@@ -854,6 +854,47 @@ security, where it shows without scrolling the menu. Cromite's firewall (`servic
 lets only listed downloads out; the spell-check dictionary is listed now, so it fetches from Google's
 `redirector.gvt1.com` once per language (patch 0015).
 
+**A page's WebXR session in the room (patch 0084; 2026-12-23).** The owner, 2026-12-22: "enable webxr and test
+with available sites". Chromium has no WebXR device for Linux but OpenXR's (a Vulkan binding run in a sandboxed
+utility process, for an OpenXR runtime that Spatiand has on Linux only) and none at all for the Mac, so SpatiMesh has a
+runtime of its own, the same on every system: `chrome/browser/spatiand/webxr.cc`, a `device::VRDeviceBase` that
+`ChromeXrIntegrationClient` adds (device id `SPATIAND_DEVICE_ID`, chosen first for immersive-vr). It exists while the room
+hands out head poses (`spatiand_xr_v1.get_pose_channel`, asked when a page first uses WebXR); with none (no glasses, a
+flat room) pages are told immersive-vr is not supported. A page learns no more before the permission is answered than
+that: `isSessionSupported('immersive-vr')` is true while glasses are on (as Chrome says it while a headset is plugged
+in). A session: a frameless window of SpatiMesh's own, sized to the picture -- two eyes side by side at the size the
+room says an eye is shown at (the pose channel's `render_size`, which a room driving glasses sends with the channel
+since this change; 1920x1080 from a room too old to say) -- made the room through `set_eye_layout(side_by_side)` +
+`set_layer(projection)` + `set_cursor_drawn` (a `layer_refused` before the sync that follows refuses the session); the
+page draws both eyes into shared images the runtime hands it (DRAW_INTO_TEXTURE_MAILBOX), never larger than that size,
+shown by the window's compositor (`ui::LayerWithExternalTexture`), so each system's own way of putting Chromium's
+pictures on a Wayland surface carries them. Each picture's head is said with the commit that carries that very picture
+(`set_frame_pose`, so the room turns a late picture back into place): the window's compositor is given a new surface
+id with each picture, and viz hands that id's sequence to the platform with the frame it draws (`gfx::FrameData::seq`),
+where `WaylandFrameManager` says it before the root commit; on the Mac, whose frames are committed by the IOSurface
+hand-over (mac/wip), the newest told is said with each commit, a picture late at most (the exact tie there needs
+`gfx::CALayerParams` to carry the swap's sequence). Frames are paced by the window's compositor taking the last one, a
+frame the page did not draw as well. Views and the viewer come from the pose channel's slot (OpenXR's frame is
+WebXR's), the page's `local` space levelled at the head of the session's first frame as the OpenXR runtime makes
+LOCAL; `local-floor` is Blink's emulated height. Input: the room's pointer on the window (its left eye's half, as the
+room sends it to a projection) is one tracked-pointer source (profiles `generic-trigger-squeeze`, `generic-trigger`),
+its ray from between the eyes through that pixel, as the room casts it; the left button selects, the right squeezes.
+Leaving: the page's `end()`, Escape on the window, closing it from the room's window list (it is named "SpatiMesh: a
+page in the room (WebXR)"; on the Deck the Steam button's Windows row, Y closes, X puts it away), the room taking the
+layer back, the GPU process going, the page or the browser dying. Blink no longer crashes a page's renderer whose WebGL
+context is lost in a session (its own `WEBGL_lose_context`, the GPU process restarted): `XRWebGLDrawingBuffer` called
+its gone client. The hook between the browser and the platform is `ui/platform_window/spatiand_immersive.h`, on Wayland
+`ui/ozone/platform/wayland/host/spatiand_xr.cc`. Needs `enable_vr=true` (`args.gn`, and the Mac's
+`mac/args-mac-ozone.gn`); without OpenXR the isolated XR service is no longer started for nothing. The room puts a room
+application's other windows away while it is the room and brings them back after (`hide_vr_companions`, in every room
+loop; an application is its process where the system says it, else its Wayland connection: the Mac). Tested
+2026-12-23 in deepmagpie's snapshot room (`SPATIAND_SNAPSHOT_POSES=1`; the night's notes, two passes): both eyes, head
+turns, each picture's own head with its commit, the room's eye size, the permission asked and answered with the room's
+pointer, the pointer's select, every way out, a reload, a GPU process crash and a lost context in a session; the WebXR
+samples, three.js, A-Frame and Babylon.js examples; in the Deck's and the Mac's snapshot rooms with each one's own GPU.
+Not yet on glasses or on the Beam Pro. Not offered: the pads' buttons and sticks (an `xr-standard` gamepad), hands,
+layers, immersive-ar, DOM overlay, bounded-floor.
+
 ## The monthly update (from 2026-11-14)
 
 **SpatiMesh's patches are for Chromium 160.0.8195.60 (`CHROMIUM_VERSION`, written back 2026-12-18; before that 159.0.8154.58, written back 2026-12-09; built that day on all three; installed that night on the Mac and the Beam Pro, and in the public release of 2026-12-09 for the Mac and the Beam Pro; the Deck still runs 157.0.8103.78 until its owner is back), and they are Spatiand's own**
