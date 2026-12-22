@@ -26,8 +26,9 @@ SpatiLoupe as a double click would -- on a scratch folder of the test's own maki
 
 Each is seen at two moments as it plays (the two pictures must differ), paused (Space) and
 dragged along its bar to a quarter and three quarters (the time said moves with it, the pictures
-differ), and then played on the made-up pal's figure (F): a mannequin made with Blender by
-tools/mannequin.py, its left orange and its right blue, put in a pal pack of the test's own.
+differ), and then played on Spati, the assistant Spatiand comes with (F), and on the made-up pal's
+figure (F again): a mannequin made with Blender by tools/mannequin.py, its left orange and its right
+blue, put in a pal pack of the test's own.
 
     tools/motion-view-e2e.py [target/debug] [out-folder]
 
@@ -368,6 +369,7 @@ def main():
         return [f"wait:{opening_wait}", "window:SpatiLoupe", "describe", shot("a"), "wait:0.7", shot("b"), "describe",
                 space, "wait:0.5", f"move:0.5,{track_y - 0.1}", "wait:0.3", f"click:{quarter},{track_y}", "wait:0.6", "describe", shot("quarter"),
                 f"click:{three_quarters},{track_y}", "wait:0.6", "describe", shot("three-quarters"),
+                f_key, "wait:6", "describe", shot("spati"), space, "wait:0.8", shot("spati-b"), space,
                 f_key, "wait:6", "describe", shot("pal"), space, "wait:0.8", shot("pal-b"), "describe"]
 
     for name, (file, _) in cases.items():
@@ -385,7 +387,7 @@ def main():
         write_bvh(os.path.join(keep_dir, "a-walk.bvh"))
         write_hemera(os.path.join(keep_dir, "b-wave.json"))
         run("keep", "spatiloupe", os.path.join(keep_dir, "a-walk.bvh"),
-            ["wait:8", "window:SpatiLoupe", "describe", f_key, "wait:6", "describe", "key:106", "wait:8", "describe",
+            ["wait:8", "window:SpatiLoupe", "describe", f_key, "wait:6", f_key, "wait:6", "describe", "key:106", "wait:8", "describe",
              f"dump:{os.path.join(out, 'keep-next.png')}", "key:105", "wait:8", "describe"])
     if not only or "shelfpkl" in only:
         run("shelfpkl", "spatishelf", shelf_pkl, ["wait:8", "window:ShelfPickle", "key:28", "wait:10", "window:SpatiLoupe", "describe",
@@ -410,7 +412,7 @@ def main():
 
     for name in [n for n in list(cases) if n in logs]:
         d = described(name)
-        d += [""] * (7 - len(d))
+        d += [""] * (8 - len(d))
         check(f"{name}: opened as a motion ({row(d[0], 'Motion')}), played on the neutral figure ({row(d[0], 'Played on')})", row(d[0], "Played on") == "Neutral" and row(d[0], "Motion") is not None)
         moved = differ(os.path.join(out, f"{name}-a.png"), os.path.join(out, f"{name}-b.png"))
         check(f"{name}: it plays: two moments 0.7 s apart differ ({moved} pixels; said at {at(d[0])} and {at(d[1])} s)", moved > 300 and at(d[1]) != at(d[0]))
@@ -419,7 +421,10 @@ def main():
         check(f"{name}: dragged along its bar, paused: a quarter is {a} s, three quarters {b} s, of {length}", a is not None and b is not None and b > a + 0.3 and "paused" in (row(d[3], "At") or ""))
         scrubbed = differ(os.path.join(out, f"{name}-quarter.png"), os.path.join(out, f"{name}-three-quarters.png"))
         check(f"{name}: and the figure moved with it ({scrubbed} pixels)", scrubbed > 300)
-        check(f"{name}: F plays it on the made-up pal's figure ({row(d[4], 'Played on')}; {row(d[4], 'Not played')})", row(d[4], "Played on") == "Testpal")
+        check(f"{name}: F plays it on Spati ({row(d[4], 'Played on')}; {row(d[4], 'Not played')})", row(d[4], "Played on") == "Spati")
+        on_spati = differ(os.path.join(out, f"{name}-spati.png"), os.path.join(out, f"{name}-spati-b.png"))
+        check(f"{name}: which plays it ({on_spati} pixels between two moments)", on_spati > 300)
+        check(f"{name}: F plays it on the made-up pal's figure ({row(d[5], 'Played on')}; {row(d[5], 'Not played')})", row(d[5], "Played on") == "Testpal")
         on_pal = differ(os.path.join(out, f"{name}-pal.png"), os.path.join(out, f"{name}-pal-b.png"))
         check(f"{name}: which plays it ({on_pal} pixels between two moments)", on_pal > 300)
         check(f"{name}: SpatiLoupe did not end", "panicked" not in logs[name][1])
@@ -436,7 +441,7 @@ def main():
         d = described("keep")
         said = [(row(t, "Name"), row(t, "Played on")) for t in d]
         check(f"keep: the first opens on Neutral ({said[:1]})", len(said) > 0 and said[0][1] == "Neutral")
-        check(f"keep: F puts it on the pal ({said[1:2]})", len(said) > 1 and said[1][1] == "Testpal")
+        check(f"keep: F, and F again, puts it on the pal ({said[1:2]})", len(said) > 1 and said[1][1] == "Testpal")
         check(f"keep: the next file opens on the pal too ({said[2:3]})", len(said) > 2 and said[2] == ("b-wave.json", "Testpal"))
         check(f"keep: and back to the first, still on the pal ({said[3:4]})", len(said) > 3 and said[3] == ("a-walk.bvh", "Testpal"))
 

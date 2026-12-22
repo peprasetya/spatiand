@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use glam::{Mat3, Mat4, Vec3, Vec4};
+use spatiand_figure::clear::Clear;
 use spatiand_figure::figure::{self as fig, Figure, Moves};
 use spatiand_figure::pals::Choice;
 use spatiand_voice::motion::Motion;
@@ -38,6 +39,8 @@ pub enum Wear {
     Own,
     /// The built-in figure.
     Neutral,
+    /// The assistant Spatiand comes with (`spatiand_figure::spati`).
+    Spati,
     /// A pal's figure, as SpatiPal has it installed.
     Pal(Choice),
 }
@@ -47,6 +50,7 @@ impl Wear {
         match self {
             Wear::Own => "Its own".into(),
             Wear::Neutral => "Neutral".into(),
+            Wear::Spati => "Spati".into(),
             Wear::Pal(c) => c.name.clone(),
         }
     }
@@ -56,6 +60,8 @@ impl Wear {
 pub struct Moving {
     figure: Figure,
     clip: usize,
+    /// What its arms are kept out of, for a motion that was not made for it.
+    clear: Clear,
     /// The figure's parts drawn, in the scene's order of pieces.
     parts: Vec<usize>,
     pub duration: f32,
@@ -111,6 +117,7 @@ pub fn remember(wear: &Wear) {
 fn chosen(choices: &[Choice]) -> Wear {
     match CHOSEN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
         Some(Wear::Pal(pal)) if choices.iter().any(|c| c.path == pal.path) => Wear::Pal(pal),
+        Some(Wear::Spati) => Wear::Spati,
         _ => Wear::Neutral,
     }
 }
@@ -148,6 +155,7 @@ pub fn wear(source: Arc<Source>, wear: Wear, choices: Vec<Choice>) -> Result<Loa
             (fig::parse(&spatiand_figure::motions::glb_bytes(path)?)?, Some(path.clone()))
         }
         Wear::Neutral => (spatiand_figure::neutral::figure(), None),
+        Wear::Spati => (spati(), None),
         Wear::Pal(choice) => (fig::read(&choice.path).map_err(|e| format!("{}'s figure: {e}", choice.name))?, Some(choice.path.clone())),
     };
     let clip = match (&wear, &source.own, &source.motion) {
@@ -171,9 +179,22 @@ pub fn wear(source: Arc<Source>, wear: Wear, choices: Vec<Choice>) -> Result<Loa
         })
         .collect();
     let parts: Vec<usize> = (0..figure.parts.len()).filter(|&p| figure.parts[p].option.as_ref().is_none_or(|o| chosen.contains(o))).collect();
-    let moving = Moving { figure, clip, parts, duration };
+    let clear = if wear == Wear::Own { Clear::default() } else { Clear::of(&figure) };
+    let moving = Moving { figure, clip, clear, parts, duration };
     let scene = moving.scene(file.as_deref())?;
     Ok(Loaded { source, wear, choices, moving, scene })
+}
+
+/// Spati, its colours made light to draw with: they are painted as a screen shows them, which is
+/// how the room takes a figure's.
+fn spati() -> Figure {
+    let mut figure = spatiand_figure::spati::figure();
+    for color in figure.parts.iter_mut().flat_map(|p| p.colors.iter_mut()) {
+        for c in &mut color[..3] {
+            *c = c.powf(2.2);
+        }
+    }
+    figure
 }
 
 /// The room's frame (+X front, +Y left, +Z up) as glTF's (+Y up, facing +Z, +X its left).
@@ -187,6 +208,7 @@ impl Moving {
         let s = &self.figure.skeleton;
         let mut local = s.rest();
         s.sample(self.clip, time, &mut local);
+        self.clear.apply(s, &mut local);
         let world = s.world(&local);
         self.parts
             .iter()

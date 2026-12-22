@@ -1,5 +1,5 @@
 //! A motion's controls: play and pause, where in it (a bar to drag along), how fast, over and over
-//! or once, and which figure plays it -- the neutral one, the model's own, or a pal's.
+//! or once, and which figure plays it -- the neutral one, the model's own, Spati or a pal's.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -144,7 +144,8 @@ impl Playing {
         self.time = (self.time + frames as f32 / 30.0).clamp(0.0, self.moving.duration);
     }
 
-    /// The figures it can be played on, in order: the model's own, the neutral one, the pals'.
+    /// The figures it can be played on, in order: the model's own, the neutral one, Spati, the
+    /// other pals'.
     pub fn wears(&self) -> Vec<Wear> {
         let mut out = Vec::new();
         if self.source.own.is_some() {
@@ -152,6 +153,7 @@ impl Playing {
         }
         if self.source.motion.is_some() {
             out.push(Wear::Neutral);
+            out.push(Wear::Spati);
             out.extend(self.choices.iter().cloned().map(Wear::Pal));
         }
         out

@@ -32,6 +32,13 @@ pub struct Motions {
     named: Vec<(String, String, Option<SystemTime>)>,
 }
 
+impl Motions {
+    /// Whether the figure's clip `clip` is one of these, not one of its own.
+    pub fn is_one(&self, clip: usize) -> bool {
+        self.own.is_some_and(|own| clip >= own)
+    }
+}
+
 /// The figure's clips brought up to what the assistant named: `true` when they changed.
 pub fn take(skeleton: &mut Skeleton, said: &Value, motions: &mut Motions) -> bool {
     let own = *motions.own.get_or_insert(skeleton.clips.len());

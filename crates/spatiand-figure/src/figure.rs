@@ -52,6 +52,9 @@ pub struct Part {
     /// Which group's option it is (`("outfit", "dress")` under a node named `outfit=dress`), in
     /// small letters; `None` for a part that is always there.
     pub option: Option<(String, String)>,
+    /// It flies about the figure rather than being part of it (`loose` in its mesh's `extras`):
+    /// Spati's loose cubes.
+    pub loose: bool,
 }
 
 /// How a part follows the figure's pose.
@@ -78,6 +81,11 @@ pub struct Material {
     pub texture: Option<usize>,
     /// Below this alpha, nothing is drawn: hair's ends, lashes.
     pub cutoff: f32,
+    /// How much of its own colour it shows with no light on it, and how brightly the light is
+    /// seen in it: the room's own (`glow` and `gloss` in the material's `extras`), 0 for a figure
+    /// that says nothing of them.
+    pub glow: f32,
+    pub gloss: f32,
 }
 
 /// A picture, decoded.
@@ -97,9 +105,21 @@ pub struct Figure {
     /// The figure's lowest and highest points at rest, room frame, before it is made smaller.
     pub low: Vec3,
     pub high: Vec3,
+    /// How far what flies about it is over its highest point at rest: no part of how tall it is,
+    /// but room it needs.
+    pub over: f32,
     pub skeleton: Skeleton,
     /// Its groups of options, in small letters, each with its options as the file first has them.
     pub groups: Vec<(String, Vec<String>)>,
+    /// The expression an animation of it is done with (`face` in the animation's `extras`), by the
+    /// animation's name: a dance done smiling.
+    pub faces: HashMap<String, String>,
+    /// The animation one of it is with no voice heard (`quiet` in the animation's `extras`), by
+    /// its name: the louder the voice, the more it is itself -- an ear that opens to it.
+    pub quiet: HashMap<String, String>,
+    /// The expressions that shut its eyes, so that it does not blink as well: a VRM 1.0's that
+    /// say so (`overrideBlink`), a plain GLB's that a mesh lists by that name in its `extras`.
+    pub shut: Vec<String>,
 }
 
 /// A node's own place: translation, rotation and scale, which is what animations move.
@@ -271,20 +291,23 @@ fn skinned(positions: &[[f32; 3]], normals: &[[f32; 3]], joints: &[[u16; 4]], we
     let mut out_n = Vec::with_capacity(positions.len());
     let fallback = mats.first().copied().unwrap_or(Mat4::IDENTITY);
     for (v, p) in positions.iter().enumerate() {
-        let mut m = Mat4::ZERO;
-        let mut total = 0.0;
-        if let (Some(j), Some(w)) = (joints.get(v), weights.get(v)) {
+        let hung = joints.get(v).zip(weights.get(v));
+        // From one joint alone, as a face, an accessory or a cube of Spati's is: its own matrix.
+        let alone = hung.filter(|(_, w)| w[0] == 1.0 && w[1] == 0.0 && w[2] == 0.0 && w[3] == 0.0).and_then(|(j, _)| mats.get(j[0] as usize));
+        let m = alone.copied().unwrap_or_else(|| {
+            let mut m = Mat4::ZERO;
+            let mut total = 0.0;
             for k in 0..4 {
-                if w[k] > 0.0 {
+                if let Some((j, w)) = hung.filter(|(_, w)| w[k] > 0.0) {
                     if let Some(joint) = mats.get(j[k] as usize) {
                         m += *joint * w[k];
                         total += w[k];
                     }
                 }
             }
-        }
-        // Hung from nothing (a file's slip): it goes with the first joint.
-        let m = if total > 1e-6 { m * (1.0 / total) } else { fallback };
+            // Hung from nothing (a file's slip): it goes with the first joint.
+            if total > 1e-6 { m * (1.0 / total) } else { fallback }
+        });
         out_p.push(m.transform_point3(Vec3::from(*p)).to_array());
         let n = normals.get(v).copied().unwrap_or([0.0, 0.0, 1.0]);
         out_n.push((Mat3::from_mat4(m) * Vec3::from(n)).normalize_or_zero().to_array());
@@ -514,6 +537,7 @@ pub fn parse_any(bytes: &[u8]) -> Result<Figure, String> {
                 indices,
                 material: primitive.get("material").and_then(Value::as_u64).unwrap_or(0) as usize,
                 targets: rest_targets,
+                loose: meshes.get(mesh).and_then(|m| m.pointer("/extras/loose")).and_then(Value::as_bool).unwrap_or(false),
                 mesh,
                 moves,
                 option: options[n].clone(),
@@ -542,7 +566,8 @@ pub fn parse_any(bytes: &[u8]) -> Result<Figure, String> {
                         _ => 0.0,
                     };
                     let name = m.get("name").and_then(Value::as_str).unwrap_or_default().trim().to_lowercase();
-                    Material { name, color, texture, cutoff }
+                    let extra = |key: &str| m.pointer(&format!("/extras/{key}")).and_then(Value::as_f64).unwrap_or(0.0).clamp(0.0, 1.0) as f32;
+                    Material { name, color, texture, cutoff, glow: extra("glow"), gloss: extra("gloss") }
                 })
                 .collect()
         })
@@ -570,13 +595,35 @@ pub fn parse_any(bytes: &[u8]) -> Result<Figure, String> {
     }
     let mut low = Vec3::splat(f32::MAX);
     let mut high = Vec3::splat(f32::MIN);
-    for p in &parts {
-        for v in &p.positions {
-            low = low.min(Vec3::from(*v));
-            high = high.max(Vec3::from(*v));
+    let all_loose = parts.iter().all(|p| p.loose);
+    for v in parts.iter().filter(|p| all_loose || !p.loose).flat_map(|p| &p.positions) {
+        low = low.min(Vec3::from(*v));
+        high = high.max(Vec3::from(*v));
+    }
+    let over = parts.iter().filter(|p| p.loose).flat_map(|p| &p.positions).map(|v| v[2] - high.z).fold(0.0, f32::max);
+    let said = |key: &str| -> HashMap<String, String> {
+        let all = root.get("animations").and_then(Value::as_array).into_iter().flatten();
+        all.filter_map(|a| Some((a.get("name")?.as_str()?.to_string(), a.pointer(&format!("/extras/{key}"))?.as_str()?.to_string()))).collect()
+    };
+    let (faces, quiet) = (said("face"), said("quiet"));
+    let shut = shutting(&root);
+    Ok(Figure { parts, materials, pictures, expressions, low, high, over, skeleton, groups, faces, quiet, shut })
+}
+
+/// The expressions that shut a figure's eyes ([`Figure::shut`]).
+fn shutting(root: &Value) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for kind in ["preset", "custom"] {
+        for (name, e) in root.pointer(&format!("/extensions/VRMC_vrm/expressions/{kind}")).and_then(Value::as_object).into_iter().flatten() {
+            if e.get("overrideBlink").and_then(Value::as_str).is_some_and(|o| o != "none") {
+                out.push(name.clone());
+            }
         }
     }
-    Ok(Figure { parts, materials, pictures, expressions, low, high, skeleton, groups })
+    for mesh in root.get("meshes").and_then(Value::as_array).into_iter().flatten() {
+        out.extend(mesh.pointer("/extras/overrideBlink").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string));
+    }
+    out
 }
 
 /// A morph target's moves, turned as each vertex's joints turn it at rest.

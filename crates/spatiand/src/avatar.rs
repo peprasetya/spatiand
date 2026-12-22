@@ -9,21 +9,24 @@
 //! head the way something that floats would, instead of being painted on the glass. Wherever the
 //! buddy drags it, for each pal; a double press on it puts it back.
 //!
-//! **What**: by default a small robot drawn from a few shapes -- a head with a visor and two
-//! eyes, a body, two arms, an antenna -- made here rather than loaded, so the default needs no
-//! file and no licence. The buddy's own figures (VRM, glTF) come through the same path.
+//! **What**: by default Spati, a small being made of cubes of light (`spatiand_figure::spati`).
+//! The room makes it by itself rather than reading a file, so the default needs no file and no
+//! licence; it took the place of a robot of a few round shapes on 2026-12-22. The buddy's own
+//! figures (VRM, glTF) are read, posed and drawn the same way.
 //!
 //! **What it is doing, at a glance** (the owner asked for it, 2026-10-29): each step of an answer
-//! has its own gesture, so that a slow one is seen to be working rather than stuck. Listening for
-//! its name it stands easy, its antenna glowing with the room's sound; in a conversation it leans
-//! in, the lights at its ears lit -- no name is needed then. Hearing the buddy it cups a hand to
-//! its ear, the sound drawn in as dots; while what was said is written down, its eyes narrow to a
-//! line running along it and three amber dots blink over its head; the small model thinking, a
-//! hand goes to its chin and a blue spark circles its head; the larger one, arms folded, three
-//! dots circle slowly; working a window, it types; talking, its mouth moves and a hand gestures.
-//! It smiles when an answer is heard out, waves when called, and dozes when not listening. A
-//! buddy's own figure shows the same with its expressions and a light over its head. Poses
-//! ease from one to the next.
+//! has its own gesture, so that a slow one is seen to be working rather than stuck -- an
+//! animation of the figure's, by the step's name. Spati's loose cubes show it: listening for its
+//! name it stands easy, they drift over its head and shine with the room's sound; in a
+//! conversation it leans in and they are an ear, half open -- no name is needed then. Hearing the
+//! buddy the ear opens and shines with their voice; while what was said is written down, lines
+//! of cubes fill one after another; the small model thinking, three cubes hop in turn; the
+//! larger one, a ring of them goes slowly round; working a window, it types under a turning wheel.
+//! For the kinds of work it has a picture for (`doing`), it looks through a magnifier, dances
+//! among notes, stands under an umbrella. Talking, its mouth moves and a hand gestures; it hops
+//! for joy when an answer is heard out, waves when called, and dozes when not listening. A
+//! buddy's own figure shows the same with its animations, its expressions and a light over its
+//! head. One gesture eases into the next.
 //!
 //! **How**, given that the room has no depth buffer (`scene.rs`): the figure is drawn for each eye
 //! into a small picture of its own, with depth, through just the part of that eye's view it
@@ -52,27 +55,28 @@ const FINER: f32 = 1.5;
 const PICTURE_FINEST: i32 = 1536;
 /// How long a figure's animation takes to blend into the next one, seconds.
 const FADE_S: f32 = 0.3;
-/// A buddy's figure's height, metres at size 1 (as tall as the robot's body and head), and
-/// how far below where it floats its feet are.
+/// A figure's height, metres at size 1, and how far below where it floats its feet are.
 const FIGURE_TALL_M: f32 = 0.155;
 const FIGURE_FEET_M: f32 = 0.044;
 /// How far from the eyes it floats, metres.
 const DISTANCE_M: f64 = 1.35;
 /// How long it takes to catch up with the head, seconds (to about two thirds of the way).
 const FOLLOW_S: f32 = 0.45;
-/// How big the figure is: its shapes are in metres at 1, about 22 cm tall, and that filled
-/// half the view.
+/// The measure of the lights over a figure's head: their places are in metres at 1.
 const SIZE: f32 = 0.58;
-/// The figure's bounding sphere, from its middle, metres: what is cropped to -- the signs over
-/// its head and the dots at its ear included.
+/// The sphere about a figure that is drawn, from its middle, metres at size 1, at the least --
+/// the lights over its head included -- and, of its height, for one that moves: its arms may go
+/// over its head. Less for one whose height already counts what flies over it.
 const REACH_M: f32 = 0.175 * SIZE;
-/// Where its middle is, above where it stands, metres.
-const MIDDLE_M: f64 = 0.08 * SIZE as f64;
-/// Its height, metres, for keeping all of it in view.
-const TALL_M: f64 = 0.33 * SIZE as f64;
-/// How far the robot's lights reach over a buddy's figure's head (`signs_over`), metres at
-/// size 1: counted in its height where it is placed, so that they are not cut off by the view.
+const REACH_MOVING: f32 = 0.75;
+const REACH_LOOSE: f32 = 0.62;
+/// How far the lights reach over a buddy's figure's head (`signs_over`), metres at size 1:
+/// counted in its height where it is placed, so that they are not cut off by the view.
 const SIGNS_M: f32 = 0.03;
+/// How much light a figure that glows throws about it.
+const HALO: f32 = 0.5;
+/// How long a face takes to come and go, seconds (to about two thirds of the way).
+const FACE_S: f32 = 0.035;
 
 const VERT: &str = r#"
 layout(location = 0) in vec3 a_pos;
@@ -89,30 +93,21 @@ void main() {
 }
 "#;
 
+/// One of the lights over a figure's head.
 const FRAG: &str = r#"
 in vec3 v_normal;
 in vec3 v_world;
 uniform vec3 u_color;
-uniform vec3 u_emissive;
-uniform vec3 u_light;
 uniform vec3 u_eye;
-uniform float u_gloss;
 out vec4 f_color;
 void main() {
-    vec3 n = normalize(v_normal);
-    vec3 v = normalize(u_eye - v_world);
-    vec3 l = normalize(u_light);
-    float diffuse = max(dot(n, l), 0.0);
-    vec3 h = normalize(l + v);
-    float spec = pow(max(dot(n, h), 0.0), 48.0) * u_gloss;
-    // A cool rim, as the room's glass has: the figure reads against a dark room or a bright one.
-    float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0);
-    vec3 c = u_color * (0.36 + 0.64 * diffuse) + vec3(spec) + rim * 0.25 * vec3(0.55, 0.85, 1.0) + u_emissive;
-    f_color = vec4(c, 1.0);
+    // A cool rim, as the room's glass has: it reads against a dark room or a bright one.
+    float rim = pow(1.0 - max(dot(normalize(v_normal), normalize(u_eye - v_world)), 0.0), 3.0);
+    f_color = vec4(u_color + rim * 0.25 * vec3(0.55, 0.85, 1.0), 1.0);
 }
 "#;
 
-/// A figure from a file: its own colours and pictures, lit softly -- figures made for VRM are
+/// A figure: its own colours and pictures, lit softly -- figures made for VRM are
 /// painted to be seen nearly flat, and a strong light makes them look like plastic.
 const MODEL_VERT: &str = r#"
 layout(location = 0) in vec3 a_pos;
@@ -143,14 +138,23 @@ in vec4 v_color;
 uniform sampler2D u_tex;
 uniform vec4 u_base;
 uniform float u_cutoff;
-uniform vec3 u_light;
 uniform vec3 u_eye;
 // What the part is, by its material's name: 0 cloth and the rest, 1 skin, 2 hair, 3 eyes,
 // 4 brows and lashes.
 uniform float u_kind;
+// How much of its own colour it shows with no light on it, and how brightly the light is seen
+// in it (`figure::Material`): Spati's cubes, its glasses, its eyes.
+uniform float u_glow;
+uniform float u_gloss;
+// Asked another colour, what glows shows that in place of the paint on it.
+uniform float u_tinted;
+// How much paler and brighter it is for the moment, with the sound it hears.
+uniform float u_pulse;
 out vec4 f_color;
 void main() {
-    vec4 base = texture(u_tex, v_uv) * u_base * v_color;
+    vec4 base = texture(u_tex, v_uv) * u_base;
+    // The paint's alpha is how much of it is colour rather than the pale of its edges.
+    base = u_tinted > 0.5 ? vec4(mix(vec3(0.91, 0.98, 1.0), base.rgb, v_color.a), base.a) : base * v_color;
     // A cut-out (hair, lace) fades over a pixel at its edge rather than stopping at it: drawn
     // into a multisampled picture, that becomes how many of the pixel's samples it covers.
     float cover = 1.0;
@@ -188,7 +192,8 @@ void main() {
         float through = clamp(wrap - max(ndl, 0.0), 0.0, 1.0);
         c = base.rgb * (ambient + key * 0.88 * wrap + vec3(0.28, 0.09, 0.05) * through);
     } else {
-        c = base.rgb * (ambient + key * max(ndl, 0.0));
+        // What glows is less in shade, and no brighter than its own colour for it.
+        c = base.rgb * mix(ambient + key * max(ndl, 0.0), vec3(1.0), u_glow);
     }
     // Shine from the key light: soft on skin, a bright point in the
     // eyes (what makes eyes look alive), a band across hair along its strands, faint on cloth.
@@ -208,6 +213,7 @@ void main() {
     }
     float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0);
     c += rim * (skin ? 0.07 : 0.12) * vec3(0.55, 0.85, 1.0);
+    c = mix(c, vec3(0.91, 0.98, 1.0), u_pulse) + vec3(1.0) * pow(nh, 48.0) * u_gloss;
     f_color = vec4(c, cover);
 }
 "#;
@@ -227,9 +233,20 @@ const LAY_FRAG: &str = r#"
 in vec2 v_uv;
 uniform sampler2D u_tex;
 uniform float u_alpha;
+// The light that a figure which glows throws about it (0 for one that does not): its own picture
+// made small and smaller, laid under it. `u_level` is the smaller picture 64 pixels across.
+uniform float u_halo;
+uniform float u_level;
 out vec4 f_color;
 void main() {
-    f_color = texture(u_tex, v_uv) * u_alpha;
+    vec4 c = texture(u_tex, v_uv);
+    if (u_halo > 0.0) {
+        vec3 light = textureLod(u_tex, v_uv, u_level).rgb * 0.45 + textureLod(u_tex, v_uv, u_level + 1.0).rgb * 0.30 + textureLod(u_tex, v_uv, u_level + 2.0).rgb * 0.25;
+        // None at the picture's edge, which would show as one.
+        vec2 in_it = smoothstep(vec2(0.0), vec2(0.15), v_uv) * smoothstep(vec2(0.0), vec2(0.15), 1.0 - v_uv);
+        c.rgb += light * u_halo * (1.0 - c.a) * in_it.x * in_it.y;
+    }
+    f_color = c * u_alpha;
 }
 "#;
 
@@ -277,65 +294,6 @@ impl Mood {
     }
 }
 
-/// How long a pose takes to become the next mood's, seconds (to about two thirds of the way).
-const EASE_S: f32 = 0.16;
-
-/// Where the robot holds itself in a mood, eased from one to the next; what moves on top of it --
-/// breathing, typing, a gesture -- is added as it is drawn.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Pose {
-    /// The body tipped towards the buddy (+), radians.
-    lean: f32,
-    /// The head bowed (+) or raised, and tilted to its right (+), radians.
-    nod: f32,
-    tilt: f32,
-    /// Where each hand is (its left, its right), from its shoulder, in the robot's metres: x
-    /// towards the buddy, y to its left, z up. An arm reaches about 0.075.
-    hands: [Vec3; 2],
-    /// The eyes: how open (1 as usual), how far up and to its left they look.
-    open: f32,
-    look_up: f32,
-    look_side: f32,
-}
-
-impl Pose {
-    fn of(mood: Mood) -> Pose {
-        let down = |out: f32| [Vec3::new(0.0, out, -0.074), Vec3::new(0.0, -out, -0.074)];
-        let rest = Pose { lean: 0.0, nod: 0.03, tilt: 0.0, hands: down(0.016), open: 1.0, look_up: 0.0, look_side: 0.0 };
-        match mood {
-            Mood::Idle => Pose { nod: 0.07, hands: down(0.008), open: 0.42, look_up: -0.002, ..rest },
-            Mood::Listening | Mood::Checking => rest,
-            Mood::Attentive => Pose { lean: 0.06, nod: 0.10, tilt: 0.05, hands: [Vec3::new(0.03, 0.015, -0.068), Vec3::new(0.03, -0.015, -0.068)], open: 1.12, ..rest },
-            // Leaning in, a hand cupped to the ear on its right, the head tipped to it.
-            Mood::Hearing => Pose { lean: 0.10, nod: 0.12, tilt: 0.2, hands: [Vec3::new(0.03, 0.015, -0.068), Vec3::new(0.012, -0.016, 0.079)], open: 1.15, ..rest },
-            // Writing it down: a hand at work over the other.
-            Mood::Transcribing => Pose { lean: 0.04, nod: 0.10, hands: [Vec3::new(0.058, -0.012, -0.044), Vec3::new(0.06, 0.008, -0.04)], open: 0.36, ..rest },
-            // A quick thought: a hand to its chin, looking up and aside.
-            Mood::Thinking => Pose { lean: -0.02, nod: -0.13, tilt: -0.12, hands: [Vec3::new(0.052, -0.05, 0.036), Vec3::new(0.0, -0.016, -0.074)], open: 0.9, look_up: 0.006, look_side: 0.007, ..rest },
-            // A long one: arms folded, head back.
-            Mood::Pondering => Pose { lean: -0.04, nod: -0.19, tilt: 0.08, hands: [Vec3::new(0.05, -0.058, -0.012), Vec3::new(0.052, 0.058, -0.018)], open: 0.8, look_up: 0.008, ..rest },
-            Mood::Working => Pose { lean: 0.05, nod: 0.11, hands: [Vec3::new(0.062, -0.02, -0.036), Vec3::new(0.062, 0.02, -0.036)], open: 0.75, ..rest },
-            Mood::Talking => Pose { lean: 0.02, nod: 0.0, hands: [Vec3::new(0.0, 0.016, -0.074), Vec3::new(0.038, -0.02, -0.062)], ..rest },
-            Mood::Happy => Pose { nod: -0.04, hands: [Vec3::new(0.01, 0.045, 0.058), Vec3::new(0.01, -0.045, 0.058)], ..rest },
-        }
-    }
-
-    /// Part of the way to `to`.
-    fn ease(&mut self, to: &Pose, dt: f32) {
-        let k = 1.0 - (-dt / EASE_S).exp();
-        let step = |a: f32, b: f32| a + (b - a) * k;
-        self.lean = step(self.lean, to.lean);
-        self.nod = step(self.nod, to.nod);
-        self.tilt = step(self.tilt, to.tilt);
-        for i in 0..2 {
-            self.hands[i] += (to.hands[i] - self.hands[i]) * k;
-        }
-        self.open = step(self.open, to.open);
-        self.look_up = step(self.look_up, to.look_up);
-        self.look_side = step(self.look_side, to.look_side);
-    }
-}
-
 struct Mesh {
     vao: u32,
     count: i32,
@@ -350,13 +308,12 @@ struct Live {
     /// How much of it there is, 0 to 1: it fades in and out rather than popping.
     shown: f32,
     mood: Mood,
-    /// When the mood began, for the moods that play out (happy, a wave).
+    /// When the mood began, for the one that plays out (happy).
     mood_since: Instant,
-    waves_seen: u64,
-    wave_since: Option<Instant>,
-    pose: Pose,
     /// How loud what it hears is, 0 to 1, quick to rise and slow to fall.
     level: f32,
+    /// How much light it throws about it.
+    halo: f32,
     /// How large it is drawn, against its usual size, chasing what its place makes it: `size`,
     /// as the assistant asks (0.5 to 3), in a corner of the view, smaller where that does not
     /// fit; beside the window, the window's share.
@@ -422,17 +379,16 @@ fn side_by_itself(live: &mut Live, w: &place::Window, (tall, wide): (f64, f64), 
 
 pub struct Avatar {
     program: u32,
-    loc: [i32; 8],
+    loc: [i32; 5],
     model_program: u32,
-    model_loc: [i32; 9],
+    model_loc: [i32; 12],
     white: u32,
-    /// The buddy's own figure, when one is chosen: read, being read, or not readable.
+    /// The figure it is.
     chosen: RefCell<Chosen>,
     lay_program: u32,
-    lay_loc: [i32; 3],
+    lay_loc: [i32; 5],
     lay_quad: u32,
     sphere: Mesh,
-    cylinder: Mesh,
     fbo: u32,
     depth: u32,
     pictures: [u32; 2],
@@ -452,15 +408,14 @@ impl Avatar {
     pub unsafe fn new(gl: &ffi::Gles2) -> Result<Avatar, String> {
         let program = crate::gl::link(gl, VERT, FRAG)?;
         let at = |p: u32, s: &str| gl.GetUniformLocation(p, std::ffi::CString::new(s).unwrap().as_ptr());
-        let loc = ["u_mvp", "u_model", "u_normal", "u_color", "u_emissive", "u_light", "u_eye", "u_gloss"].map(|n| at(program, n));
+        let loc = ["u_mvp", "u_model", "u_normal", "u_color", "u_eye"].map(|n| at(program, n));
         let model_program = crate::gl::link(gl, MODEL_VERT, MODEL_FRAG)?;
-        let model_loc = ["u_mvp", "u_model", "u_normal", "u_tex", "u_base", "u_cutoff", "u_light", "u_eye", "u_kind"].map(|n| at(model_program, n));
+        let model_loc = ["u_mvp", "u_model", "u_normal", "u_tex", "u_base", "u_cutoff", "u_eye", "u_kind", "u_glow", "u_gloss", "u_tinted", "u_pulse"].map(|n| at(model_program, n));
         let white = crate::gl::white_texture(gl);
         let lay_program = crate::gl::link(gl, LAY_VERT, LAY_FRAG)?;
-        let lay_loc = ["u_mvp", "u_tex", "u_alpha"].map(|n| at(lay_program, n));
+        let lay_loc = ["u_mvp", "u_tex", "u_alpha", "u_halo", "u_level"].map(|n| at(lay_program, n));
         let lay_quad = quad(gl);
         let sphere = upload(gl, &sphere_mesh(14, 22));
-        let cylinder = upload(gl, &cylinder_mesh(16));
         let mut pictures = [0u32; 2];
         gl.GenTextures(2, pictures.as_mut_ptr());
         for t in pictures {
@@ -500,7 +455,6 @@ impl Avatar {
             lay_loc,
             lay_quad,
             sphere,
-            cylinder,
             fbo,
             depth,
             pictures,
@@ -515,10 +469,8 @@ impl Avatar {
                 shown: 0.0,
                 mood: Mood::Idle,
                 mood_since: Instant::now(),
-                waves_seen: 0,
-                wave_since: None,
-                pose: Pose::of(Mood::Idle),
                 level: 0.0,
+                halo: 0.0,
                 size: 1.0,
                 turn: 0.0,
                 stand: None,
@@ -551,7 +503,7 @@ impl Avatar {
         // What the assistant says of itself.
         let figure = crate::assist::FIGURE.lock().unwrap().clone().unwrap_or_default();
         let wanted = crate::assist::present() && figure.get("visible").and_then(|v| v.as_bool()) != Some(false);
-        // What it is doing by name, from an assistant that names it; else one of the five moods.
+        // What it is doing by name, from an assistant that names it; else one of the few moods.
         let named = figure.get("state").or_else(|| figure.get("mood")).and_then(|m| m.as_str()).unwrap_or("idle");
         let mood = Mood::of(named);
         if mood != live.mood {
@@ -561,17 +513,8 @@ impl Avatar {
         let heard = crate::assist::heard_level();
         let rate = if heard > live.level { 0.04 } else { 0.25 };
         live.level += (heard - live.level) * (1.0 - (-dt / rate).exp());
-        // Coming into view, it is already as its mood holds it.
-        let target = Pose::of(mood);
         if live.at.is_none() {
-            live.pose = target;
             live.level = heard;
-        }
-        live.pose.ease(&target, dt);
-        let waves = figure.get("waves").and_then(|w| w.as_u64()).unwrap_or(0);
-        if waves != live.waves_seen {
-            live.waves_seen = waves;
-            live.wave_since = Some(now);
         }
         // Faded in and out as it is shown and hidden; there at once the first time.
         live.shown = if wanted && live.at.is_none() { 1.0 } else { (live.shown + if wanted { dt * 3.0 } else { -dt * 3.0 }).clamp(0.0, 1.0) };
@@ -591,16 +534,29 @@ impl Avatar {
         self.choose(gl, path);
         // Its middle above where it floats, how far it reaches from there, and how tall and how
         // wide it is, at its usual size.
-        let (middle_1, reach_1, tall_1, wide_1) = match &*self.chosen.borrow() {
+        let measures = match &*self.chosen.borrow() {
             Chosen::Ready { gpu, .. } => {
-                let tall = gpu.top + FIGURE_FEET_M;
-                // A figure that moves -- by its animations, or posed -- may raise its arms over its head.
-                let reach = if gpu.skeleton.clips.is_empty() && gpu.skeleton.bodies.is_empty() { REACH_M } else { REACH_M.max(0.75 * tall) };
+                let tall = gpu.top + gpu.over + FIGURE_FEET_M;
+                let (reach, middle) = match gpu.over > 0.0 {
+                    // What flies about it goes up and aside, never under its feet: its picture is
+                    // from just under them.
+                    true => (REACH_LOOSE * tall, (REACH_LOOSE - 0.05) * tall),
+                    false if gpu.skeleton.clips.is_empty() && gpu.skeleton.bodies.is_empty() => (REACH_M, 0.5 * tall),
+                    false => (REACH_M.max(REACH_MOVING * tall), 0.5 * tall),
+                };
                 // Placed by its height with the lights over its head, where it has them.
-                let signs = if figure.get("signs").and_then(|s| s.as_bool()) == Some(false) { 0.0 } else { SIGNS_M };
-                (((gpu.top - FIGURE_FEET_M) * 0.5) as f64, reach, (tall + signs) as f64, (gpu.wide as f64).max(tall as f64 * place::WIDE))
+                let signs = if gpu.lights(&figure) { SIGNS_M } else { 0.0 };
+                Some(((middle - FIGURE_FEET_M) as f64, reach, (tall + signs) as f64, (gpu.wide as f64).max((tall - gpu.over) as f64 * place::WIDE)))
             }
-            _ => (MIDDLE_M, REACH_M, TALL_M, TALL_M * place::WIDE),
+            _ => None,
+        };
+        // Still being read: nothing yet, and there at once when it is.
+        let Some((middle_1, reach_1, tall_1, wide_1)) = measures else {
+            live.rects = [None, None];
+            live.at = None;
+            live.stand = None;
+            live.grip.cancel();
+            return;
         };
 
         // Who it is, and where the buddy put it: each pal's own (`prefs.toml`).
@@ -667,29 +623,16 @@ impl Avatar {
         live.stand = Some(place::Stand { middle: at + DVec3::Z * feet_up(k), wide: wide_1 * k as f64, tall: tall_1 * k as f64 });
 
         let t = now.duration_since(self.started).as_secs_f32();
-        // A figure of the buddy's, placed as the robot would be, with only the robot's signs of
-        // what it is doing over its head -- or none, for a figure that shows it by itself.
-        let top = match &*self.chosen.borrow() {
-            Chosen::Ready { gpu, .. } => Some(gpu.top),
-            _ => None,
-        };
-        let parts = match top {
-            Some(_) if figure.get("signs").and_then(|s| s.as_bool()) == Some(false) => Vec::new(),
-            Some(top) => self.signs_over(at, t, &live, top * k),
-            None => self.figure_parts(at, t, &live),
-        };
         let mut chosen = self.chosen.borrow_mut();
-        let model = match &mut *chosen {
-            Chosen::Ready { gpu, .. } => {
-                let to_eye = (-at).as_vec3();
-                let face_yaw = to_eye.y.atan2(to_eye.x) + live.turn;
-                let bob = 0.006 * SIZE * k * (t * 1.6).sin();
-                let place = Mat4::from_translation(at.as_vec3() + Vec3::new(0.0, 0.0, bob)) * Mat4::from_rotation_z(face_yaw) * Mat4::from_scale(Vec3::splat(k)) * gpu.fit;
-                gpu.pose(gl, &live, t, &figure);
-                Some((place, &*gpu))
-            }
-            _ => None,
-        };
+        let Chosen::Ready { gpu, .. } = &mut *chosen else { return };
+        let lights = if gpu.lights(&figure) { signs_over(at, t, &live, gpu.top * k) } else { Vec::new() };
+        let to_eye = (-at).as_vec3();
+        let face_yaw = to_eye.y.atan2(to_eye.x) + live.turn;
+        let bob = 0.006 * SIZE * k * (t * 1.6).sin();
+        let stood = Mat4::from_translation(at.as_vec3() + Vec3::new(0.0, 0.0, bob)) * Mat4::from_rotation_z(face_yaw) * Mat4::from_scale(Vec3::splat(k)) * gpu.fit;
+        gpu.pose(gl, &live, t, &figure);
+        live.halo = if gpu.materials.iter().any(|m| m.glow > 0.0) { HALO } else { 0.0 };
+        let gpu = &*gpu;
         // The room's target, to put back.
         let mut previous_fbo = 0;
         gl.GetIntegerv(ffi::FRAMEBUFFER_BINDING, &mut previous_fbo);
@@ -726,9 +669,6 @@ impl Avatar {
         gl.Enable(ffi::DEPTH_TEST);
         gl.DepthFunc(ffi::LESS);
         gl.DepthMask(ffi::TRUE);
-        gl.UseProgram(self.program);
-        let light = Vec3::new(0.55, 0.6, 0.58).normalize();
-        gl.Uniform3f(self.loc[5], light.x, light.y, light.z);
         // One picture of it: through `rect` of `eye`'s view into picture `slot`, the figure
         // turned by `turn` (about its own upright, for a look at itself; else as it stands).
         let draw_picture = |slot: usize, eye: &Eye, rect: [f32; 4], turn: Mat4| {
@@ -745,24 +685,19 @@ impl Avatar {
                 gl.ClearDepthf(1.0);
                 gl.Clear(ffi::COLOR_BUFFER_BIT | ffi::DEPTH_BUFFER_BIT);
                 let eye_at = eye.position.as_vec3();
-                if let Some((place, gpu)) = &model {
-                    self.draw_model(gl, gpu, crop * vp, turn * *place, light, eye_at);
-                    gl.UseProgram(self.program);
-                }
-                gl.Uniform3f(self.loc[6], eye_at.x, eye_at.y, eye_at.z);
-                for part in &parts {
-                    let mesh = if part.cylinder { &self.cylinder } else { &self.sphere };
-                    let placed = turn * part.model;
+                self.draw_model(gl, gpu, crop * vp, turn * stood, eye_at);
+                gl.UseProgram(self.program);
+                gl.Uniform3f(self.loc[4], eye_at.x, eye_at.y, eye_at.z);
+                gl.BindVertexArray(self.sphere.vao);
+                for light in &lights {
+                    let placed = turn * light.model;
                     let mvp = crop * vp * placed;
                     let normal = Mat3::from_mat4(placed).inverse().transpose();
                     gl.UniformMatrix4fv(self.loc[0], 1, ffi::FALSE, mvp.to_cols_array().as_ptr());
                     gl.UniformMatrix4fv(self.loc[1], 1, ffi::FALSE, placed.to_cols_array().as_ptr());
                     gl.UniformMatrix3fv(self.loc[2], 1, ffi::FALSE, normal.to_cols_array().as_ptr());
-                    gl.Uniform3f(self.loc[3], part.color.x, part.color.y, part.color.z);
-                    gl.Uniform3f(self.loc[4], part.emissive.x, part.emissive.y, part.emissive.z);
-                    gl.Uniform1f(self.loc[7], part.gloss);
-                    gl.BindVertexArray(mesh.vao);
-                    gl.DrawElements(ffi::TRIANGLES, mesh.count, ffi::UNSIGNED_SHORT, std::ptr::null());
+                    gl.Uniform3f(self.loc[3], light.color.x, light.color.y, light.color.z);
+                    gl.DrawElements(ffi::TRIANGLES, self.sphere.count, ffi::UNSIGNED_SHORT, std::ptr::null());
                 }
                 // The samples into the picture: each pixel as much of the figure as covers it.
                 if self.samples > 1 {
@@ -850,9 +785,9 @@ impl Avatar {
     /// otherwise be taken before the file is read.
     pub fn settle_figure(&self, timeout: std::time::Duration) {
         let mut chosen = self.chosen.borrow_mut();
-        if let Chosen::Reading { path, rx } = &*chosen {
+        if let Chosen::Reading { path, own, rx } = &*chosen {
             if let Ok(result) = rx.recv_timeout(timeout) {
-                *chosen = Chosen::Read { path: path.clone(), result: Some(result) };
+                *chosen = Chosen::Read { path: path.clone(), own: *own, result: Some(result) };
             }
         }
     }
@@ -937,6 +872,8 @@ impl Avatar {
         gl.BindTexture(ffi::TEXTURE_2D, self.pictures[slot]);
         gl.Uniform1i(self.lay_loc[1], 0);
         gl.Uniform1f(self.lay_loc[2], live.shown);
+        gl.Uniform1f(self.lay_loc[3], live.halo);
+        gl.Uniform1f(self.lay_loc[4], (self.picture.get().max(64) as f32 / 64.0).log2());
         gl.UniformMatrix4fv(self.lay_loc[0], 1, ffi::FALSE, mvp.to_cols_array().as_ptr());
         gl.BindVertexArray(self.lay_quad);
         gl.DrawArrays(ffi::TRIANGLES, 0, 6);
@@ -945,68 +882,59 @@ impl Avatar {
         gl.BlendFunc(ffi::SRC_ALPHA, ffi::ONE_MINUS_SRC_ALPHA);
     }
 
-    /// Read the buddy's chosen figure when it changes, and once read, put it on the GPU. `None`
-    /// is the robot.
+    /// Read the figure asked for when it changes, and once read, put it on the GPU: the file at
+    /// `path`, or with none, the room's own.
     unsafe fn choose(&self, gl: &ffi::Gles2, path: Option<String>) {
         let mut chosen = self.chosen.borrow_mut();
         let current = match &*chosen {
             Chosen::None => None,
-            Chosen::Reading { path, .. } | Chosen::Read { path, .. } | Chosen::Ready { path, .. } | Chosen::Unreadable { path } => Some(path.clone()),
+            Chosen::Reading { path, .. } | Chosen::Read { path, .. } | Chosen::Ready { path, .. } => Some(path),
         };
-        if current != path {
+        if current != Some(&path) {
             // The figure worn until now gives back what it held: a VRM's pictures are tens of
             // megabytes.
             if let Chosen::Ready { gpu, .. } = &*chosen {
                 gpu.free(gl);
             }
-            *chosen = match path {
-                None => Chosen::None,
-                Some(path) => {
-                    let (tx, rx) = std::sync::mpsc::channel();
-                    let file = path.clone();
-                    std::thread::Builder::new()
-                        .name("figure".into())
-                        .spawn(move || {
-                            let _ = tx.send(crate::figure::read(std::path::Path::new(&file)));
-                        })
-                        .ok();
-                    log::info!("avatar: reading the figure {path}");
-                    Chosen::Reading { path, rx }
-                }
-            };
+            log::info!("avatar: reading the figure {}", path.as_deref().unwrap_or(OWN));
+            let own = path.is_none();
+            *chosen = Chosen::reading(path, own);
             return;
         }
-        let read = match &mut *chosen {
-            Chosen::Reading { rx, .. } => rx.try_recv().ok(),
-            Chosen::Read { result, .. } => result.take(),
-            _ => None,
+        let (own, read) = match &mut *chosen {
+            Chosen::Reading { own, rx, .. } => (*own, rx.try_recv().ok()),
+            Chosen::Read { own, result, .. } => (*own, result.take()),
+            _ => return,
         };
-        if let (Some(read), Chosen::Reading { path, .. } | Chosen::Read { path, .. }) = (read, &*chosen) {
-            let path = path.clone();
-            *chosen = match read {
-                Ok(figure) => {
-                    let clips: Vec<&str> = figure.skeleton.clips.iter().map(|c| c.name.as_str()).collect();
-                    log::info!(
-                        "avatar: {path} read: {} parts, {} pictures, {} joints in {} skins, {} bodies to pose, expressions {:?}, animations {clips:?}, options {:?}",
-                        figure.parts.len(),
-                        figure.pictures.len(),
-                        figure.skeleton.skins.iter().map(|s| s.joints.len()).sum::<usize>(),
-                        figure.skeleton.skins.len(),
-                        figure.skeleton.bodies.len(),
-                        figure.expressions.keys().collect::<Vec<_>>(),
-                        figure.groups
-                    );
-                    Chosen::Ready { path, gpu: ModelGpu::upload(gl, figure) }
-                }
-                Err(why) => {
-                    log::warn!("avatar: the figure {path} could not be read: {why}; the robot stays");
-                    Chosen::Unreadable { path }
-                }
-            };
-        }
+        let Some(read) = read else { return };
+        let name = if own { OWN } else { path.as_deref().unwrap_or(OWN) };
+        *chosen = match read {
+            Ok((figure, clear)) => {
+                let clips: Vec<&str> = figure.skeleton.clips.iter().map(|c| c.name.as_str()).collect();
+                log::info!(
+                    "avatar: {name} read: {} parts, {} pictures, {} joints in {} skins, {} bodies to pose, expressions {:?}, animations {clips:?}, options {:?}",
+                    figure.parts.len(),
+                    figure.pictures.len(),
+                    figure.skeleton.skins.iter().map(|s| s.joints.len()).sum::<usize>(),
+                    figure.skeleton.skins.len(),
+                    figure.skeleton.bodies.len(),
+                    figure.expressions.keys().collect::<Vec<_>>(),
+                    figure.groups
+                );
+                Chosen::Ready { path, gpu: ModelGpu::upload(gl, figure, clear, own) }
+            }
+            Err(why) if !own => {
+                log::warn!("avatar: the figure {name} could not be read: {why}; {OWN} stands in");
+                Chosen::reading(path, true)
+            }
+            Err(why) => {
+                log::error!("avatar: {OWN} could not be made: {why}");
+                Chosen::Read { path, own, result: None }
+            }
+        };
     }
 
-    unsafe fn draw_model(&self, gl: &ffi::Gles2, gpu: &ModelGpu, vp: Mat4, place: Mat4, light: Vec3, eye: Vec3) {
+    unsafe fn draw_model(&self, gl: &ffi::Gles2, gpu: &ModelGpu, vp: Mat4, place: Mat4, eye: Vec3) {
         gl.UseProgram(self.model_program);
         // A part with no colours painted on it is white where they would be.
         gl.VertexAttrib4f(3, 1.0, 1.0, 1.0, 1.0);
@@ -1016,8 +944,7 @@ impl Avatar {
         gl.UniformMatrix4fv(self.model_loc[1], 1, ffi::FALSE, place.to_cols_array().as_ptr());
         gl.UniformMatrix3fv(self.model_loc[2], 1, ffi::FALSE, normal.to_cols_array().as_ptr());
         gl.Uniform1i(self.model_loc[3], 0);
-        gl.Uniform3f(self.model_loc[6], light.x, light.y, light.z);
-        gl.Uniform3f(self.model_loc[7], eye.x, eye.y, eye.z);
+        gl.Uniform3f(self.model_loc[6], eye.x, eye.y, eye.z);
         gl.ActiveTexture(ffi::TEXTURE0);
         if self.samples > 1 {
             gl.Enable(ffi::SAMPLE_ALPHA_TO_COVERAGE);
@@ -1026,12 +953,18 @@ impl Avatar {
             let material = gpu.materials.get(part.material);
             // A colour asked for the material takes the place of its own: a picture on it is
             // tinted by it, as glTF's base colour tints its texture.
-            let color = gpu.tints.get(part.material).copied().flatten().or(material.map(|m| m.color)).unwrap_or([1.0; 4]);
+            let tint = gpu.tints.get(part.material).copied().flatten();
+            let color = tint.or(material.map(|m| m.color)).unwrap_or([1.0; 4]);
+            let glow = material.map_or(0.0, |m| m.glow);
             let texture = material.and_then(|m| m.texture).and_then(|t| gpu.textures.get(t)).copied().unwrap_or(self.white);
             gl.BindTexture(ffi::TEXTURE_2D, texture);
             gl.Uniform4f(self.model_loc[4], color[0], color[1], color[2], color[3]);
             gl.Uniform1f(self.model_loc[5], material.map_or(0.0, |m| m.cutoff).max(0.02));
-            gl.Uniform1f(self.model_loc[8], material.map_or(0.0, |m| kind_of(&m.name)));
+            gl.Uniform1f(self.model_loc[7], material.map_or(0.0, |m| kind_of(&m.name)));
+            gl.Uniform1f(self.model_loc[8], glow);
+            gl.Uniform1f(self.model_loc[9], material.map_or(0.0, |m| m.gloss));
+            gl.Uniform1f(self.model_loc[10], if glow > 0.0 && tint.is_some() { 1.0 } else { 0.0 });
+            gl.Uniform1f(self.model_loc[11], if part.loose { gpu.pulse } else { 0.0 });
             gl.BindVertexArray(part.vao);
             gl.DrawElements(ffi::TRIANGLES, part.count, ffi::UNSIGNED_INT, std::ptr::null());
         }
@@ -1039,124 +972,30 @@ impl Avatar {
         gl.BindVertexArray(0);
     }
 
-    /// The robot, part by part, at `at`, facing the buddy, at time `t`.
-    fn figure_parts(&self, at: DVec3, t: f32, live: &Live) -> Vec<Part> {
-        let since = live.mood_since.elapsed().as_secs_f32();
-        let mood = live.mood;
-        let pose = &live.pose;
-        let (base, head) = frames(at, t, live);
-
-        let white = Vec3::new(0.90, 0.93, 0.97);
-        let teal = Vec3::new(0.09, 0.90, 0.75);
-        let none = Vec3::ZERO;
-
-        // Blinking: a tenth of a second, every few, not in step with anything -- and not while
-        // its eyes are a line reading what was said.
-        let cycle = (t * 0.27).fract();
-        let blink = if cycle < 0.035 && mood != Mood::Transcribing { 0.12 } else { 1.0 };
-        let (mut open, mut up, mut side) = (pose.open, pose.look_up, pose.look_side);
-        match mood {
-            Mood::Happy if since < 2.0 => (open, up) = (0.32, 0.004),
-            Mood::Transcribing => side += 0.009 * (t * 7.0).sin(),
-            Mood::Hearing => open += 0.15 * live.level,
-            _ => {}
-        }
-        let talking = mood == Mood::Talking;
-        let mouth_open = if talking { 0.35 + 0.65 * ((t * 11.0).sin() * 0.5 + 0.5) * ((t * 3.7).sin() * 0.3 + 0.7) } else { 0.0 };
-        let glow = 1.0 + 0.25 * (t * 2.2).sin();
-
-        let mut parts = vec![
-            // The body, and a light on its front.
-            Part::sphere(base * scaled(Vec3::ZERO, Vec3::new(0.060, 0.066, 0.075)), white, none, 0.6),
-            Part::sphere(base * scaled(Vec3::new(0.057, 0.0, -0.002), Vec3::new(0.005, 0.011, 0.007)), none, teal * 0.9 * glow, 0.0),
-            // The head, its visor, eyes and mouth.
-            Part::sphere(head * scaled(Vec3::ZERO, Vec3::new(0.070, 0.086, 0.064)), white, none, 0.7),
-            Part::sphere(head * scaled(Vec3::new(0.030, 0.0, 0.0), Vec3::new(0.046, 0.073, 0.046)), Vec3::new(0.04, 0.05, 0.08), none, 1.0),
-            Part::sphere(head * scaled(Vec3::new(0.074, 0.024 + side, 0.007 + up), Vec3::new(0.005, 0.011, 0.016 * open * blink)), none, teal * 1.1, 0.0),
-            Part::sphere(head * scaled(Vec3::new(0.074, -0.024 + side, 0.007 + up), Vec3::new(0.005, 0.011, 0.016 * open * blink)), none, teal * 1.1, 0.0),
-        ];
-        if talking || mood == Mood::Happy {
-            let width = if talking { 0.012 } else { 0.016 };
-            parts.push(Part::sphere(head * scaled(Vec3::new(0.074, 0.0, -0.017), Vec3::new(0.004, width, 0.002 + 0.006 * mouth_open)), none, teal * 0.8, 0.0));
-        }
-        // The antenna's stalk; its tip is among the signs.
-        parts.push(Part::cylinder(head * scaled(Vec3::new(0.0, 0.0, 0.075), Vec3::new(0.003, 0.003, 0.03)), white, none, 0.4));
-
-        // Arms, each from its shoulder towards where its hand should be, and what moves on top:
-        // a swing at rest, typing, a hand writing, a gesture while it talks, a wave.
-        let waving = live.wave_since.map(|w| w.elapsed().as_secs_f32()).filter(|w| *w < 1.8);
-        for (i, side) in [1.0f32, -1.0].into_iter().enumerate() {
-            let mut hand = pose.hands[i];
-            match mood {
-                Mood::Idle | Mood::Listening | Mood::Checking | Mood::Attentive => hand.x += 0.008 * (t * 1.3 + side).sin(),
-                Mood::Working => hand.z += 0.007 * (t * 16.0 + side * 1.6).sin(),
-                Mood::Transcribing if i == 1 => hand += Vec3::new(0.004 * (t * 9.0).cos(), 0.004 * (t * 9.0).sin(), 0.0),
-                Mood::Talking if i == 1 => hand += Vec3::new(0.012 * (t * 2.6).sin(), 0.0, 0.014 * (t * 2.6 + 0.7).sin()),
-                _ => {}
-            }
-            if let (1, Some(w)) = (i, waving) {
-                hand = Vec3::new(0.02, -0.05 + 0.014 * (w * 12.0).sin(), 0.058);
-            }
-            let shoulder = Vec3::new(0.0, 0.074 * side, 0.025);
-            let reach = glam::Quat::from_rotation_arc(Vec3::NEG_Z, hand.normalize_or(Vec3::NEG_Z));
-            let arm = base * Mat4::from_translation(shoulder) * Mat4::from_quat(reach);
-            parts.push(Part::sphere(arm * scaled(Vec3::new(0.0, 0.0, -0.035), Vec3::new(0.017, 0.017, 0.042)), white, none, 0.5));
-        }
-        parts.extend(signs(head, t, live, true));
-        parts
-    }
-
-    /// Over a buddy's own figure, the robot's signs of what it is doing, as if its head were
-    /// just under them: what the figure's face cannot say on its own. `top` is how far above where
-    /// it floats the figure's head is, metres: the antenna's light a little over it (it was drawn
-    /// at the robot's chin height before 2026-11-19, which is a figure's neck).
-    fn signs_over(&self, at: DVec3, t: f32, live: &Live, top: f32) -> Vec<Part> {
-        let (base, _) = frames(at, t, live);
-        // `base` is in the robot's measure; the tip is 0.094 of it above the head.
-        let scale = SIZE * live.size;
-        let head = (top + 0.012 * live.size) / scale - 0.094;
-        signs(base * Mat4::from_translation(Vec3::new(0.0, 0.0, head)), t, live, false)
-    }
 }
 
-/// Where the robot's body and head are: facing the buddy, bobbing, leaning and turning its head
-/// as its pose has it.
-fn frames(at: DVec3, t: f32, live: &Live) -> (Mat4, Mat4) {
-    let since = live.mood_since.elapsed().as_secs_f32();
-    let pose = &live.pose;
+/// Over a buddy's own figure, what it is doing, as lights: what the figure's face and its
+/// animations cannot say on their own. `top` is how far above where it floats the figure's head
+/// is, metres: the first light a little over it.
+fn signs_over(at: DVec3, t: f32, live: &Live, top: f32) -> Vec<Light> {
     let to_eye = (-at).as_vec3();
     let face_yaw = to_eye.y.atan2(to_eye.x) + live.turn;
-    // A hop for joy, once.
-    let hop = if live.mood == Mood::Happy && since < 0.5 { 0.012 * (since * std::f32::consts::TAU).sin().max(0.0) } else { 0.0 };
     let size = SIZE * live.size;
-    let bob = 0.006 * size * (t * 1.6).sin() + hop * size;
-    let base = Mat4::from_translation(at.as_vec3() + Vec3::new(0.0, 0.0, bob)) * Mat4::from_rotation_z(face_yaw) * Mat4::from_scale(Vec3::splat(size)) * Mat4::from_rotation_y(pose.lean);
-    // A little life in the head when the pose leaves it still; more for listening.
-    let (nod, tilt) = match live.mood {
-        Mood::Listening | Mood::Checking => (0.0, 0.10 * (t * 0.7).sin()),
-        Mood::Hearing => (0.02 * live.level * (t * 5.0).sin(), 0.03 * (t * 1.1).sin()),
-        Mood::Idle | Mood::Talking | Mood::Happy => (0.03 * (t * 0.9).sin(), 0.04 * (t * 0.6).sin()),
-        _ => (0.0, 0.02 * (t * 0.8).sin()),
-    };
-    let head = base * Mat4::from_translation(Vec3::new(0.0, 0.0, 0.115)) * Mat4::from_rotation_y(pose.nod + nod) * Mat4::from_rotation_x(pose.tilt + tilt);
-    (base, head)
-}
+    let bob = 0.006 * size * (t * 1.6).sin();
+    // The lights' places are about a head whose first light is 0.094 over its middle.
+    let head = (top + 0.012 * live.size) / size - 0.094;
+    let place = Mat4::from_translation(at.as_vec3() + Vec3::new(0.0, 0.0, bob)) * Mat4::from_rotation_z(face_yaw) * Mat4::from_scale(Vec3::splat(size)) * Mat4::from_translation(Vec3::new(0.0, 0.0, head));
 
-/// What the figure is doing, as lights about its head (`head` is where the robot's head is):
-/// the antenna's tip, the lights at its ears, and what each step of an answer shows. The ears
-/// are the robot's only: on a buddy's figure they would float off its face.
-fn signs(head: Mat4, t: f32, live: &Live, ears: bool) -> Vec<Part> {
     let teal = Vec3::new(0.09, 0.90, 0.75);
     let blue = Vec3::new(0.22, 0.65, 0.97);
     let violet = Vec3::new(0.56, 0.42, 0.95);
     let amber = Vec3::new(1.0, 0.66, 0.16);
     let green = Vec3::new(0.35, 0.95, 0.45);
-    let none = Vec3::ZERO;
     let level = live.level;
     let on_off = |hz: f32| if (t * hz).fract() < 0.5 { 1.0 } else { 0.3 };
-    let mut parts = Vec::new();
+    let light = |at: Vec3, size: f32, color: Vec3| Light { model: place * Mat4::from_translation(at) * Mat4::from_scale(Vec3::splat(size)), color };
 
-    // The antenna's tip says what it is doing; listening, it glows with the room's sound.
+    // The first says what it is doing; listening, it glows with the room's sound.
     let tip = match live.mood {
         Mood::Idle => blue * 0.25,
         Mood::Listening => teal * (0.45 + 0.9 * level),
@@ -1171,74 +1010,38 @@ fn signs(head: Mat4, t: f32, live: &Live, ears: bool) -> Vec<Part> {
         Mood::Happy => teal * 1.1,
     };
     let tip_size = if live.mood == Mood::Hearing { 0.009 * (1.0 + 0.5 * level) } else { 0.009 };
-    parts.push(Part::sphere(head * scaled(Vec3::new(0.0, 0.0, 0.094), Vec3::splat(tip_size)), none, tip, 0.0));
-
-    // In a conversation, the lights at its ears are lit: it is listening for more, no name needed.
-    if ears && matches!(live.mood, Mood::Attentive | Mood::Hearing) {
-        let lit = if live.mood == Mood::Hearing { 0.9 + 1.0 * level } else { 1.0 };
-        for side in [1.0f32, -1.0] {
-            parts.push(Part::sphere(head * scaled(Vec3::new(0.004, 0.087 * side, 0.004), Vec3::new(0.006, 0.004, 0.013)), none, teal * lit, 0.0));
-        }
-    }
+    let mut lights = vec![light(Vec3::new(0.0, 0.0, 0.094), tip_size, tip)];
     match live.mood {
-        // The buddy's voice, drawn in as dots towards the cupped ear.
-        Mood::Hearing => {
-            for k in 0..3 {
-                let phase = (t * 1.8 - k as f32 / 3.0).rem_euclid(1.0);
-                let at = Vec3::new(0.012, -0.1 - 0.045 * (1.0 - phase), 0.012);
-                let brightness = (0.35 + 1.3 * level) * (phase * std::f32::consts::PI).sin();
-                parts.push(Part::sphere(head * scaled(at, Vec3::splat(0.0055)), none, teal * brightness, 0.0));
-            }
-        }
+        // The buddy's voice, drawn in as dots towards its ear.
+        Mood::Hearing => lights.extend((0..3).map(|k| {
+            let phase = (t * 1.8 - k as f32 / 3.0).rem_euclid(1.0);
+            let brightness = (0.35 + 1.3 * level) * (phase * std::f32::consts::PI).sin();
+            light(Vec3::new(0.012, -0.1 - 0.045 * (1.0 - phase), 0.012), 0.0055, teal * brightness)
+        })),
         // Written down: three dots over its head, lit in turn.
         Mood::Transcribing => {
             let lit = (t * 4.0) as usize % 3;
-            for k in 0..3 {
-                let at = Vec3::new(0.0, 0.018 * (k as f32 - 1.0), 0.124);
-                parts.push(Part::sphere(head * scaled(at, Vec3::splat(0.0065)), none, amber * if k == lit { 1.4 } else { 0.35 }, 0.0));
-            }
+            lights.extend((0..3).map(|k| light(Vec3::new(0.0, 0.018 * (k as f32 - 1.0), 0.124), 0.0065, amber * if k == lit { 1.4 } else { 0.35 })));
         }
         // The small model: one quick spark round its head, with a short tail.
-        Mood::Thinking => {
-            for k in 0..3 {
-                let a = t * 6.5 - k as f32 * 0.32;
-                let at = Vec3::new(0.05 * a.cos(), 0.062 * a.sin(), 0.098 + 0.008 * (a * 2.0).sin());
-                parts.push(Part::sphere(head * scaled(at, Vec3::splat(0.008 * (1.0 - 0.28 * k as f32))), none, blue * (1.4 - 0.4 * k as f32), 0.0));
-            }
-        }
+        Mood::Thinking => lights.extend((0..3).map(|k| {
+            let a = t * 6.5 - k as f32 * 0.32;
+            light(Vec3::new(0.05 * a.cos(), 0.062 * a.sin(), 0.098 + 0.008 * (a * 2.0).sin()), 0.008 * (1.0 - 0.28 * k as f32), blue * (1.4 - 0.4 * k as f32))
+        })),
         // The larger model: three dots in the mark's colours, circling slowly over its head.
-        Mood::Pondering => {
-            for (k, color) in [teal, blue, violet].into_iter().enumerate() {
-                let a = t * 2.4 + k as f32 * std::f32::consts::TAU / 3.0;
-                let at = Vec3::new(0.045 * a.cos(), 0.055 * a.sin(), 0.115 + 0.008 * (a * 2.0).sin());
-                parts.push(Part::sphere(head * scaled(at, Vec3::splat(0.008)), none, color * 1.2, 0.0));
-            }
-        }
+        Mood::Pondering => lights.extend([teal, blue, violet].into_iter().enumerate().map(|(k, color)| {
+            let a = t * 2.4 + k as f32 * std::f32::consts::TAU / 3.0;
+            light(Vec3::new(0.045 * a.cos(), 0.055 * a.sin(), 0.115 + 0.008 * (a * 2.0).sin()), 0.008, color * 1.2)
+        })),
         _ => {}
     }
-    parts
+    lights
 }
 
-struct Part {
+/// One of those lights: a ball, placed and as large as its matrix makes it.
+struct Light {
     model: Mat4,
     color: Vec3,
-    emissive: Vec3,
-    gloss: f32,
-    cylinder: bool,
-}
-
-impl Part {
-    fn sphere(model: Mat4, color: Vec3, emissive: Vec3, gloss: f32) -> Part {
-        Part { model, color, emissive, gloss, cylinder: false }
-    }
-
-    fn cylinder(model: Mat4, color: Vec3, emissive: Vec3, gloss: f32) -> Part {
-        Part { model, color, emissive, gloss, cylinder: true }
-    }
-}
-
-fn scaled(at: Vec3, size: Vec3) -> Mat4 {
-    Mat4::from_translation(at) * Mat4::from_scale(size)
 }
 
 /// The part of an eye's view a sphere at `middle` of `reach` covers, in its normalised device
@@ -1313,22 +1116,6 @@ fn sphere_mesh(stacks: u16, slices: u16) -> Shape {
             let b = a + row;
             indices.extend_from_slice(&[a, b, a + 1, a + 1, b, b + 1]);
         }
-    }
-    Shape { vertices, indices }
-}
-
-fn cylinder_mesh(slices: u16) -> Shape {
-    let mut vertices = Vec::new();
-    for j in 0..=slices {
-        let theta = std::f32::consts::TAU * j as f32 / slices as f32;
-        let (x, y) = (theta.cos(), theta.sin());
-        vertices.extend_from_slice(&[x, y, -0.5, x, y, 0.0]);
-        vertices.extend_from_slice(&[x, y, 0.5, x, y, 0.0]);
-    }
-    let mut indices = Vec::new();
-    for j in 0..slices {
-        let a = j * 2;
-        indices.extend_from_slice(&[a, a + 2, a + 1, a + 1, a + 2, a + 3]);
     }
     Shape { vertices, indices }
 }
@@ -1411,14 +1198,44 @@ mod tests {
     }
 }
 
-/// The buddy's own figure, as far as it has got.
+/// The figure the assistant is, as far as it has got: the buddy's own, from its file, or the
+/// room's -- when no file is asked for, and in place of one that cannot be read.
 enum Chosen {
+    /// None asked for yet.
     None,
-    Reading { path: String, rx: std::sync::mpsc::Receiver<Result<crate::figure::Figure, String>> },
+    Reading { path: Option<String>, own: bool, rx: std::sync::mpsc::Receiver<Read> },
     /// Read, waiting to be put on the GPU (see [`Avatar::settle_figure`]).
-    Read { path: String, result: Option<Result<crate::figure::Figure, String>> },
-    Ready { path: String, gpu: ModelGpu },
-    Unreadable { path: String },
+    Read { path: Option<String>, own: bool, result: Option<Read> },
+    Ready { path: Option<String>, gpu: ModelGpu },
+}
+
+/// A figure, and what its arms are to be kept out of.
+type Read = Result<(crate::figure::Figure, spatiand_figure::clear::Clear), String>;
+
+/// The room's own figure, in its log.
+const OWN: &str = "Spati";
+
+impl Chosen {
+    /// Read, or the room's own made, on a thread of its own: either takes longer than a frame.
+    /// `path` is what was asked for, whichever it is.
+    fn reading(path: Option<String>, own: bool) -> Chosen {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let file = path.clone().filter(|_| !own);
+        std::thread::Builder::new()
+            .name("figure".into())
+            .spawn(move || {
+                let read = match file {
+                    Some(file) => crate::figure::read(std::path::Path::new(&file)),
+                    None => crate::figure::parse(&spatiand_figure::spati::glb()),
+                };
+                let _ = tx.send(read.map(|figure| {
+                    let clear = spatiand_figure::clear::Clear::of(&figure);
+                    (figure, clear)
+                }));
+            })
+            .ok();
+        Chosen::Reading { path, own, rx }
+    }
 }
 
 struct GpuPart {
@@ -1436,6 +1253,8 @@ struct GpuPart {
     option: Option<(String, String)>,
     /// Shown with the options chosen now.
     shown: bool,
+    /// It flies about the figure (`figure::Part::loose`).
+    loose: bool,
 }
 
 struct ModelGpu {
@@ -1443,15 +1262,29 @@ struct ModelGpu {
     materials: Vec<crate::figure::Material>,
     textures: Vec<u32>,
     expressions: std::collections::HashMap<String, Vec<(usize, usize, f32)>>,
-    /// From the figure's own size and place to the robot's.
+    /// The face an animation of it is done with, and the faces that shut its eyes (`Figure`'s).
+    faces: std::collections::HashMap<String, String>,
+    shut: Vec<String>,
+    /// The animation one of it is with no voice heard (`Figure::quiet`).
+    quiet: std::collections::HashMap<String, String>,
+    /// The room's own figure: it shows what it is doing by itself, with no lights over its head.
+    own: bool,
+    /// From the figure's own size and place to where it stands.
     fit: Mat4,
-    /// How far above where it floats its head is once fitted, metres at size 1.
+    /// How far above where it floats its head is once fitted, metres at size 1, and how far over
+    /// that what flies about it goes.
     top: f32,
+    over: f32,
     /// How wide it is once fitted, its widest way round with its arms as they are at rest,
     /// metres at size 1: what a window it stands beside is kept clear of.
     wide: f32,
-    /// The weights its targets were last moved to, by (part, target).
+    /// How far each target is moved now, by (part, target), easing to where it is to be; since
+    /// when; and how far as last sent, for the parts that are sent only when they change.
     weights: std::collections::HashMap<(usize, usize), f32>,
+    faced: Option<Instant>,
+    sent: std::collections::HashMap<(usize, usize), f32>,
+    /// How much brighter what flies about it is for the moment, with the sound it hears.
+    pulse: f32,
     skeleton: crate::figure::Skeleton,
     groups: Vec<(String, Vec<String>)>,
     motion: Motion,
@@ -1459,6 +1292,8 @@ struct ModelGpu {
     tints: Vec<Option<[f32; 4]>>,
     /// The motions the assistant made from words, played as its animations (`crate::motion`).
     motions: crate::motion::Motions,
+    /// Its arms kept out of its own head, if that is a large one, in what was not made for it.
+    clear: spatiand_figure::clear::Clear,
     /// Its hair swung as it moves (`crate::sway`), and when it last was.
     sway: crate::sway::Sway,
     swayed: Option<Instant>,
@@ -1471,8 +1306,8 @@ struct Motion {
     /// pose of its own making held over it, by its words' hash.
     key: Option<(Option<usize>, u8, u64, u64)>,
     since: Instant,
-    /// The moves asked for so far (`moves`), and the one playing, from when.
-    moves_seen: u64,
+    /// The moves and the waves asked for so far (`moves`, `waves`), and the one playing, from when.
+    moves_seen: (u64, u64),
     moving: Option<(usize, Instant)>,
     /// What a change blends from: the pose last drawn, from when, over how long.
     from: Option<(Vec<crate::figure::Trs>, Instant, f32)>,
@@ -1485,6 +1320,9 @@ struct Motion {
     /// How many times the animation playing has started over (`since`), when it loops.
     lap: u64,
 }
+
+/// How far a figure's ear is open to a voice as soft as can be heard.
+const HEARS: f32 = 0.35;
 
 /// How long the start of an animation looped again takes over from its end, where the two are
 /// not one pose: a dance cut from a longer recording ends elsewhere than it began, and jumped back.
@@ -1516,8 +1354,9 @@ static AT_EASE: std::sync::LazyLock<Vec<(String, spatiand_voice::figure::Aim)>> 
 const MADE_FADE_S: f32 = 0.6;
 
 /// The animation for what the assistant is doing: the state's own, or one standing in for it,
-/// and `idle` for any the figure has none for.
-fn state_clip(skeleton: &crate::figure::Skeleton, mood: Mood) -> Option<usize> {
+/// and `idle` for any the figure has none for. While it works, thinks or talks, what the work is
+/// (`doing`) comes first, for a figure that has a picture of it.
+fn state_clip(skeleton: &crate::figure::Skeleton, mood: Mood, doing: Option<&str>) -> Option<usize> {
     let names: &[&str] = match mood {
         Mood::Idle => &["idle"],
         Mood::Listening => &["listening", "idle"],
@@ -1531,7 +1370,48 @@ fn state_clip(skeleton: &crate::figure::Skeleton, mood: Mood) -> Option<usize> {
         Mood::Talking => &["talking", "idle"],
         Mood::Happy => &["happy", "idle"],
     };
-    names.iter().find_map(|n| skeleton.clip(n))
+    let busy = matches!(mood, Mood::Thinking | Mood::Pondering | Mood::Working | Mood::Talking);
+    doing.filter(|_| busy).and_then(|d| skeleton.clip(d)).or_else(|| names.iter().find_map(|n| skeleton.clip(n)))
+}
+
+/// The face for the moment: its expressions, each with how far. What its mood puts on it -- the
+/// mouth moving while it talks -- and `held`, the one it keeps; and it blinks, but for a face
+/// that shuts its eyes (`shut`). VRM 1.0 names its looks `lookUp`, 0.x `lookup`: both are asked
+/// for, and a figure has one.
+fn face_of<'a>(mood: Mood, since: f32, t: f32, level: f32, held: Option<&'a str>, shut: &[String]) -> Vec<(&'a str, f32)> {
+    let mut want: Vec<(&'a str, f32)> = match mood {
+        Mood::Happy if since < 2.0 => vec![("happy", 1.0)],
+        Mood::Talking => {
+            let open = 0.35 + 0.55 * ((t * 11.0).sin() * 0.5 + 0.5);
+            vec![("aa", open * ((t * 3.7).sin() * 0.5 + 0.5)), ("oh", open * ((t * 3.7).cos() * 0.5 + 0.5) * 0.7)]
+        }
+        Mood::Idle => vec![("relaxed", 0.5), ("blink", 0.35)],
+        Mood::Attentive => vec![("surprised", 0.12)],
+        Mood::Hearing => vec![("surprised", 0.2 + 0.3 * level)],
+        Mood::Transcribing | Mood::Working => vec![("lookDown", 0.45), ("lookdown", 0.45)],
+        Mood::Thinking => vec![("relaxed", 0.3), ("lookUp", 0.5), ("lookup", 0.5)],
+        Mood::Pondering => vec![("relaxed", 0.4), ("lookUp", 0.35), ("lookup", 0.35)],
+        _ => Vec::new(),
+    };
+    // As far as the one that asks the most of it, when two ask for the same.
+    let mut also = |name: &'a str, amount: f32| match want.iter_mut().find(|(n, _)| *n == name) {
+        Some((_, was)) => *was = was.max(amount),
+        None => want.push((name, amount)),
+    };
+    if let Some(face) = held {
+        also(face, 1.0);
+    }
+    // Every few seconds, for a tenth of one: not in step with anything.
+    if (t * 0.27).fract() < 0.035 {
+        also("blink", 1.0);
+    }
+    if held != Some("blink") {
+        let closed = want.iter().filter(|(n, _)| *n != "blink" && shut.iter().any(|s| s == n)).map(|(_, a)| *a).fold(0.0, f32::max);
+        for (_, a) in want.iter_mut().filter(|(n, _)| *n == "blink") {
+            *a *= 1.0 - closed.min(1.0);
+        }
+    }
+    want
 }
 
 /// Which option of each group is chosen: as the assistant asked (`options`, by group), else each
@@ -1562,7 +1442,13 @@ fn colour_of(value: &serde_json::Value) -> Option<[f32; 4]> {
 }
 
 impl ModelGpu {
-    unsafe fn upload(gl: &ffi::Gles2, figure: crate::figure::Figure) -> ModelGpu {
+    /// Whether what it is doing is shown by lights over its head: a buddy's figure, unless it is
+    /// said that it shows it by itself.
+    fn lights(&self, said: &serde_json::Value) -> bool {
+        !self.own && said.get("signs").and_then(|s| s.as_bool()) != Some(false)
+    }
+
+    unsafe fn upload(gl: &ffi::Gles2, figure: crate::figure::Figure, clear: spatiand_figure::clear::Clear, own: bool) -> ModelGpu {
         let textures = figure
             .pictures
             .iter()
@@ -1616,9 +1502,10 @@ impl ModelGpu {
                 moves: part.moves,
                 option: part.option,
                 shown: true,
+                loose: part.loose,
             });
         }
-        // As tall as the robot, standing where it stands.
+        // As tall as every figure, its feet where theirs are.
         let size = figure.high - figure.low;
         let scale = (FIGURE_TALL_M / size.z.max(0.01)).min(FIGURE_TALL_M / size.x.max(size.y).max(0.01) * 2.0);
         let middle = (figure.low + figure.high) * 0.5;
@@ -1637,17 +1524,26 @@ impl ModelGpu {
             materials: figure.materials,
             textures,
             expressions: figure.expressions,
+            faces: figure.faces,
+            shut: figure.shut,
+            quiet: figure.quiet,
+            own,
             fit,
             top,
+            over: figure.over * scale,
             wide,
             weights: Default::default(),
+            faced: None,
+            sent: Default::default(),
+            pulse: 0.0,
             skeleton: figure.skeleton,
             groups: figure.groups,
-            motion: Motion { key: None, since: Instant::now(), moves_seen: 0, moving: None, from: None, last: rest, made: (0, Vec::new()), drawn: false, lap: 0 },
+            motion: Motion { key: None, since: Instant::now(), moves_seen: (0, 0), moving: None, from: None, last: rest, made: (0, Vec::new()), drawn: false, lap: 0 },
             sway,
             swayed: None,
             tints,
             motions: Default::default(),
+            clear,
         }
     }
 
@@ -1666,7 +1562,7 @@ impl ModelGpu {
     /// of its figure; its `time` (a test's) holds every animation at that many seconds. `None`
     /// when nothing moves it, or -- a figure with no animations -- nothing changed since it was
     /// last posed.
-    fn body(&mut self, mood: Mood, said: &serde_json::Value) -> Option<Vec<Mat4>> {
+    fn body(&mut self, mood: Mood, level: f32, said: &serde_json::Value) -> Option<Vec<Mat4>> {
         // The motions the assistant made from words (`motions`), as clips after the figure's own:
         // a move playing among them is let go when they change.
         if crate::motion::take(&mut self.skeleton, said, &mut self.motions) {
@@ -1680,16 +1576,19 @@ impl ModelGpu {
         }
         let now = Instant::now();
         let held_at = said.get("time").and_then(|t| t.as_f64()).map(|t| t as f32);
-        // A move is played once, each time the count of them goes up -- but not one asked for
-        // before this figure came (another pal's).
-        let moves = said.get("moves").and_then(|m| m.as_u64()).unwrap_or(0);
+        // A move is played once, each time the count of them goes up, and so is a wave -- but not
+        // one asked for before this figure came (another pal's).
+        let count = |key: &str| said.get(key).and_then(|m| m.as_u64()).unwrap_or(0);
+        let (moves, waves) = (count("moves"), count("waves"));
         if self.motion.key.is_none() {
-            self.motion.moves_seen = moves;
+            self.motion.moves_seen = (moves, waves);
         }
-        if moves != self.motion.moves_seen {
-            self.motion.moves_seen = moves;
+        if moves != self.motion.moves_seen.0 {
             self.motion.moving = said.get("move").and_then(|m| m.as_str()).and_then(|m| skeleton.clip(m)).map(|c| (c, now));
+        } else if waves != self.motion.moves_seen.1 {
+            self.motion.moving = skeleton.clip("wave").map(|c| (c, now)).or(self.motion.moving);
         }
+        self.motion.moves_seen = (moves, waves);
         if let Some((clip, from)) = self.motion.moving {
             if held_at.is_none() && from.elapsed().as_secs_f32() >= skeleton.clips[clip].duration {
                 self.motion.moving = None;
@@ -1713,11 +1612,11 @@ impl ModelGpu {
         let (clip, why, looping) = match (self.motion.moving, pose) {
             (Some((clip, _)), _) => (Some(clip), 2u8, false),
             (None, Some(clip)) => (Some(clip), 1, true),
-            (None, None) => (state_clip(skeleton, mood), 0, true),
+            (None, None) => (state_clip(skeleton, mood, said.get("doing").and_then(|d| d.as_str())), 0, true),
         };
         // A move is played whole; the pose of its own is taken up again after it.
         let made_now = if why == 2 { 0 } else { hash };
-        let key = (clip, why, if why == 2 { moves } else { 0 }, made_now);
+        let key = (clip, why, if why == 2 { moves + waves } else { 0 }, made_now);
         let changed = self.motion.key != Some(key);
         if changed {
             if let Some(was) = self.motion.key.filter(|_| held_at.is_none()) {
@@ -1750,6 +1649,15 @@ impl ModelGpu {
                 self.motion.lap = lap;
             }
             skeleton.sample(clip, time, &mut local);
+            // An ear that opens to the voice it hears: the quieter, the nearer to the animation
+            // it is with none.
+            if let Some(quiet) = self.quiet.get(&skeleton.clips[clip].name).and_then(|q| skeleton.clip(q)) {
+                let mut still = skeleton.rest();
+                skeleton.sample(quiet, elapsed % skeleton.clips[quiet].duration.max(1e-3), &mut still);
+                for (to, from) in local.iter_mut().zip(&still) {
+                    *to = from.towards(to, HEARS + (1.0 - HEARS) * level.clamp(0.0, 1.0));
+                }
+            }
         }
         if made_now != 0 {
             crate::posing::apply(skeleton, &self.motion.made.1, &mut local);
@@ -1759,6 +1667,10 @@ impl ModelGpu {
             // was bound in, arms held out (2026-12-17, the owner: "When people put the human
             // avatar, it should just work").
             crate::posing::apply(skeleton, &AT_EASE, &mut local);
+        }
+        // A pose told in words and a motion are of a person's arms and a person's head.
+        if made_now != 0 || clip.is_none_or(|c| self.motions.is_one(c)) {
+            self.clear.apply(skeleton, &mut local);
         }
         if let Some((from, at, fade)) = &self.motion.from {
             let k = at.elapsed().as_secs_f32() / fade;
@@ -1790,50 +1702,38 @@ impl ModelGpu {
     /// figure that does not move, only what changed is moved, and only the parts it moves are
     /// sent again.
     unsafe fn pose(&mut self, gl: &ffi::Gles2, live: &Live, t: f32, said: &serde_json::Value) {
-        let since = live.mood_since.elapsed().as_secs_f32();
-        let cycle = (t * 0.27).fract();
-        let mut want: Vec<(&str, f32)> = vec![("blink", if cycle < 0.035 { 1.0 } else { 0.0 })];
-        // VRM 1.0 names its looks `lookUp`, 0.x `lookup`: both are asked for, and a figure has one.
-        let look = |want: &mut Vec<(&str, f32)>, new: &'static str, old: &'static str, amount: f32| {
-            want.push((new, amount));
-            want.push((old, amount));
-        };
-        match live.mood {
-            Mood::Happy if since < 2.0 => want.push(("happy", 1.0)),
-            Mood::Talking => {
-                let open = 0.35 + 0.55 * ((t * 11.0).sin() * 0.5 + 0.5);
-                want.push(("aa", open * ((t * 3.7).sin() * 0.5 + 0.5)));
-                want.push(("oh", open * ((t * 3.7).cos() * 0.5 + 0.5) * 0.7));
-            }
-            Mood::Idle => {
-                want.push(("relaxed", 0.5));
-                want[0].1 = want[0].1.max(0.35);
-            }
-            Mood::Attentive => want.push(("surprised", 0.12)),
-            Mood::Hearing => want.push(("surprised", 0.2 + 0.3 * live.level)),
-            Mood::Transcribing | Mood::Working => look(&mut want, "lookDown", "lookdown", 0.45),
-            Mood::Thinking => {
-                want.push(("relaxed", 0.3));
-                look(&mut want, "lookUp", "lookup", 0.5);
-            }
-            Mood::Pondering => {
-                want.push(("relaxed", 0.4));
-                look(&mut want, "lookUp", "lookup", 0.35);
-            }
-            _ => {}
-        }
-        // A face held as the assistant asked (a pout, a smirk), under the blinking and the mouth.
-        if let Some(face) = said.get("expression").and_then(|e| e.as_str()).map(str::trim).filter(|e| !e.is_empty()) {
-            want.push((face, 1.0));
-        }
+        // What it does now first: its face goes with it.
+        let world = self.body(live.mood, live.level, said);
+        // A face held as the assistant asked (a pout, a smirk), else the one that the animation
+        // playing is done with (a dance, smiling).
+        let asked = said.get("expression").and_then(|e| e.as_str()).map(str::trim).filter(|e| !e.is_empty());
+        let playing = self.motion.key.and_then(|k| k.0).and_then(|c| self.skeleton.clips.get(c));
+        let held = asked.or_else(|| playing.and_then(|c| self.faces.get(&c.name)).map(String::as_str));
         let mut weights: std::collections::HashMap<(usize, usize), f32> = std::collections::HashMap::new();
-        for (name, amount) in want {
+        for (name, amount) in face_of(live.mood, live.mood_since.elapsed().as_secs_f32(), t, live.level, held, &self.shut) {
             for (mesh, target, weight) in self.expressions.get(name).into_iter().flatten() {
                 for (p, _) in self.parts.iter().enumerate().filter(|(_, p)| p.mesh == *mesh && *target < p.targets.len()) {
                     *weights.entry((p, *target)).or_insert(0.0) += amount * weight;
                 }
             }
         }
+        // One face into the next, rather than from one frame to the next -- but for a picture
+        // held at one moment (a test's), and the first.
+        let now = Instant::now();
+        let ease = match (said.get("time"), self.faced.replace(now)) {
+            (None, Some(at)) => 1.0 - (-now.duration_since(at).as_secs_f32() / FACE_S).exp(),
+            _ => 1.0,
+        };
+        for key in self.weights.keys() {
+            weights.entry(*key).or_insert(0.0);
+        }
+        for (key, w) in weights.iter_mut() {
+            let was = self.weights.get(key).copied().unwrap_or(0.0);
+            *w = was + (*w - was) * ease;
+        }
+        weights.retain(|_, w| w.abs() > 1e-3);
+        // Listening for its name, what flies about it shines with the room's sound.
+        self.pulse = if matches!(live.mood, Mood::Listening | Mood::Checking) { 0.5 * live.level } else { 0.0 };
 
         // Which parts are shown, and the colours asked for.
         let chosen = chosen_options(&self.groups, said);
@@ -1850,7 +1750,7 @@ impl ModelGpu {
             .collect();
 
         // The body: every part an animation moves, posed, with its face's targets moved first.
-        if let Some(world) = self.body(live.mood, said) {
+        if let Some(world) = world {
             for (p, part) in self.parts.iter().enumerate().filter(|(_, part)| part.shown) {
                 let morph: Vec<(usize, f32)> = weights.iter().filter(|((q, _), w)| *q == p && **w > 0.0).map(|((_, target), w)| (*target, *w)).collect();
                 let Some((positions, normals)) = self.skeleton.place(&part.moves, &world, &morph) else { continue };
@@ -1865,17 +1765,15 @@ impl ModelGpu {
 
         // What does not move: its face's targets, when they changed.
         let still = |part: &GpuPart| matches!(part.moves, crate::figure::Moves::Still);
-        let mut changed: std::collections::HashSet<usize> = std::collections::HashSet::new();
-        for (key, w) in &weights {
-            if (self.weights.get(key).copied().unwrap_or(0.0) - w).abs() > 0.01 {
-                changed.insert(key.0);
-            }
-        }
-        for (key, w) in &self.weights {
-            if *w > 0.0 && !weights.contains_key(key) {
-                changed.insert(key.0);
-            }
-        }
+        let changed: std::collections::HashSet<usize> = weights
+            .keys()
+            .chain(self.sent.keys())
+            .filter(|key| {
+                let (now, sent) = (weights.get(key).copied().unwrap_or(0.0), self.sent.get(key).copied().unwrap_or(0.0));
+                (now - sent).abs() > 0.01 || (now == 0.0) != (sent == 0.0)
+            })
+            .map(|key| key.0)
+            .collect();
         for p in changed.into_iter().filter(|p| still(&self.parts[*p])) {
             let part = &self.parts[p];
             let mut positions = part.rest.clone();
@@ -1892,6 +1790,8 @@ impl ModelGpu {
             let flat: Vec<f32> = positions.iter().flatten().copied().collect();
             gl.BindBuffer(ffi::ARRAY_BUFFER, part.buffers[0]);
             gl.BufferSubData(ffi::ARRAY_BUFFER, 0, (flat.len() * 4) as isize, flat.as_ptr() as *const _);
+            self.sent.retain(|key, _| key.0 != p);
+            self.sent.extend(weights.iter().filter(|(key, _)| key.0 == p).map(|(key, w)| (*key, *w)));
         }
         self.weights = weights;
     }
@@ -1918,6 +1818,48 @@ mod model_tests {
         assert_eq!(colour_of(&json!("#ff0000")), Some([1.0, 0.0, 0.0, 1.0]));
         assert_eq!(colour_of(&json!("red")), None);
         assert_eq!(colour_of(&json!([2.0, -1.0, 0.0, 0.5])), Some([1.0, 0.0, 0.0, 0.5]));
+    }
+
+    #[test]
+    fn what_the_work_is_has_its_own_animation_while_it_works() {
+        let mut spati = spatiand_figure::spati::figure().skeleton;
+        let playing = |s: &crate::figure::Skeleton, mood: &str, doing: Option<&str>| state_clip(s, Mood::of(mood), doing).map(|c| s.clips[c].name.clone()).unwrap_or_default();
+        for mood in ["idle", "listening", "attentive", "hearing", "transcribing", "thinking", "pondering", "working", "talking", "happy"] {
+            assert_eq!(playing(&spati, mood, None), mood, "its own for each");
+        }
+        for doing in ["search", "music", "weather"] {
+            assert_eq!(playing(&spati, "working", Some(doing)), doing);
+            assert_eq!(playing(&spati, "talking", Some(doing)), doing);
+            assert_eq!(playing(&spati, "hearing", Some(doing)), "hearing", "it listens to the buddy whatever it was at");
+        }
+        assert_eq!(playing(&spati, "working", Some("knitting")), "working");
+        // A figure without a picture of it shows that it works.
+        spati.clips.retain(|c| ["idle", "thinking"].contains(&c.name.as_str()));
+        assert_eq!(playing(&spati, "working", Some("search")), "thinking");
+        assert_eq!(playing(&spati, "talking", Some("music")), "idle");
+        spati.clips.clear();
+        assert_eq!(state_clip(&spati, Mood::Working, Some("search")), None);
+    }
+
+    #[test]
+    fn a_face_that_shuts_its_eyes_does_not_blink_as_well() {
+        let shut = vec!["happy".to_string()];
+        let amount = |face: &[(&str, f32)], name: &str| face.iter().find(|(n, _)| *n == name).map_or(0.0, |(_, a)| *a);
+        // A moment it blinks in, and one it does not.
+        let (blinks, open) = (0.01, 1.0);
+        assert_eq!(amount(&face_of(Mood::Listening, 0.0, blinks, 0.0, None, &shut), "blink"), 1.0);
+        assert_eq!(amount(&face_of(Mood::Listening, 0.0, open, 0.0, None, &shut), "blink"), 0.0);
+        let glad = face_of(Mood::Happy, 0.5, blinks, 0.0, None, &shut);
+        assert_eq!((amount(&glad, "happy"), amount(&glad, "blink")), (1.0, 0.0));
+        assert_eq!(amount(&face_of(Mood::Happy, 0.5, blinks, 0.0, None, &[]), "blink"), 1.0, "a face that leaves them open does");
+        // Held as asked, over what its mood puts on it.
+        let held = face_of(Mood::Idle, 0.0, open, 0.0, Some("happy"), &shut);
+        assert_eq!((amount(&held, "happy"), amount(&held, "blink")), (1.0, 0.0));
+        assert_eq!(amount(&face_of(Mood::Idle, 0.0, open, 0.0, Some("blink"), &shut), "blink"), 1.0);
+        // Asked for by two, once: as far as the one that asks the most.
+        let twice = face_of(Mood::Attentive, 0.0, open, 0.0, Some("surprised"), &shut);
+        assert_eq!(twice.iter().filter(|(n, _)| *n == "surprised").count(), 1);
+        assert_eq!(amount(&twice, "surprised"), 1.0);
     }
 }
 

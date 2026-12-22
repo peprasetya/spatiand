@@ -10,6 +10,7 @@
 //! can choose from, and the room draws what was chosen (`crates/spatiand/src/figure.rs`). The
 //! rule for a node's name, which option of a group is its first -- shown until another is
 //! chosen -- which joint is which, and what a pose's words mean, are this file's, for both.
+//! Spati, SpatiPal's own, has no file: what it offers is told here too ([`spati`]).
 
 use std::collections::HashSet;
 use std::io::Read;
@@ -31,6 +32,25 @@ pub struct Offers {
     /// The parts of its body a pose of its own can turn ([`BODY_PARTS`]): none for a figure
     /// without a person's skeleton.
     pub body: Vec<String>,
+}
+
+/// **What Spati offers**, the figure SpatiPal comes with. The room makes it by itself
+/// (`spatiand_figure::spati`), so there is no file of it to read; told here, for SpatiPal has no
+/// need of its shape, and a test there holds the two together.
+pub fn spati() -> Offers {
+    let all = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    Offers {
+        groups: Vec::new(),
+        animations: all(&[
+            "idle", "listening", "attentive", "hearing", "transcribing", "thinking", "pondering", "working", "talking", "happy", "search", "music", "weather", "wave", "dance", "jump", "cheer", "clap",
+            "spin", "nod", "shake head", "bow", "shrug",
+        ]),
+        expressions: all(&[
+            "blink", "blinkLeft", "blinkRight", "happy", "relaxed", "surprised", "sad", "angry", "aa", "ih", "ou", "ee", "oh", "lookUp", "lookDown", "lookLeft", "lookRight",
+        ]),
+        materials: all(&["cubes", "glasses"]),
+        body: all(BODY_PARTS),
+    }
 }
 
 /// A node's group and option, from its name, in small letters: `outfit=dress` is the group

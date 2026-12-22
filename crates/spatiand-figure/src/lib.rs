@@ -5,13 +5,17 @@
 //!   options and expressions -- and posed on the CPU.
 //! - [`play`]: a [`Motion`](spatiand_voice::motion::Motion) laid on a figure's own body as an
 //!   animation of it.
+//! - [`clear`]: the arms of a figure with a large head kept out of its head and its trunk.
 //! - [`motions`]: a motion from any file that holds one -- BVH, Second Life's `.anim`, the JSON
 //!   kinds `spatiand_voice::motions` reads, and glTF's animations (`.glb`, `.gltf`, `.vrma`).
 //! - [`neutral`]: the built-in figure, neutral, that a motion is shown on unless another is chosen.
+//! - [`spati`]: the figure of the assistant Spatiand comes with, made here too.
 //! - [`pals`]: the pals' figures SpatiPal has installed, by their names.
 
+pub mod clear;
 pub mod figure;
 pub mod motions;
 pub mod neutral;
 pub mod pals;
 pub mod play;
+pub mod spati;

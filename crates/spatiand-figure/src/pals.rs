@@ -1,9 +1,10 @@
 //! The pals' figures SpatiPal has installed, to show a motion on (the owner, 2026-12-17: "any pal
-//! models. That installed in the SpatiPal"): each pal's figure by its name, and Pixel's figures.
+//! models. That installed in the SpatiPal"): each pal's figure by its name, and the figures the
+//! buddy put on the one Spatiand comes with (`crate::spati` is its own).
 //!
 //! Only what a choice needs is read: a pal's `pal.json` for its name and its figure's file (as
-//! `crates/spatipal/src/pack.rs` lays a pal out), and the names of Pixel's figure files. Nothing
-//! else of a pal -- who it is, what was said to it, what it keeps -- is opened here.
+//! `crates/spatipal/src/pack.rs` lays a pal out), and the names of the built-in one's figure
+//! files. Nothing else of a pal -- who it is, what was said to it, what it keeps -- is opened here.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -20,7 +21,8 @@ pub struct Choice {
 const MOST_ABOUT: u64 = 1 << 20;
 
 /// The figures installed under SpatiPal's shared folder (`spatiand_app::config::shared()`): each
-/// pal's, by its name; then Pixel's own figures (`assistant/characters`), by their files' names.
+/// pal's, by its name; then those for the built-in one (`assistant/characters`), by their files'
+/// names.
 pub fn installed(shared: &Path) -> Vec<Choice> {
     let pals = shared.join("assistant").join("pals");
     let mut out: Vec<Choice> = Vec::new();
@@ -28,7 +30,7 @@ pub fn installed(shared: &Path) -> Vec<Choice> {
     folders.sort();
     for dir in folders {
         let folder = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
-        // Pixel's own folder holds its look and its moves, never a pal (pack.rs's `PIXEL`).
+        // The built-in one's folder holds its look and its moves, never a pal (pack.rs).
         if folder == "pixel" || folder.starts_with('.') {
             continue;
         }
@@ -55,7 +57,7 @@ pub fn installed(shared: &Path) -> Vec<Choice> {
     own.sort();
     for path in own {
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
-        out.push(Choice { name: format!("Pixel ({stem})"), path });
+        out.push(Choice { name: format!("Spati ({stem})"), path });
     }
     out
 }
@@ -76,7 +78,7 @@ mod tests {
             ("juniper", r#"{"name": "Juniper", "figure": "figure.glb", "persona": "persona.md"}"#),
             ("nofigure", r#"{"name": "Nobody"}"#),
             ("escape", r#"{"name": "Out", "figure": "../juniper/figure.glb"}"#),
-            ("pixel", r#"{"name": "Not Pixel", "figure": "figure.glb"}"#),
+            ("pixel", r#"{"name": "Not a pal", "figure": "figure.glb"}"#),
             ("unnamed", r#"{"figure": "body.vrm"}"#),
         ] {
             std::fs::create_dir_all(pals.join(folder)).unwrap();
@@ -89,7 +91,7 @@ mod tests {
         std::fs::write(shared.join("assistant").join("characters").join("Robo.vrm"), b"glTF").unwrap();
         let all = installed(&shared);
         let names: Vec<&str> = all.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(names, ["Juniper", "unnamed", "Pixel (Robo)"]);
+        assert_eq!(names, ["Juniper", "unnamed", "Spati (Robo)"]);
         assert_eq!(all[0].path, pals.join("juniper").join("figure.glb"));
         let _ = std::fs::remove_dir_all(&shared);
     }
