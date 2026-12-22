@@ -1839,7 +1839,8 @@ fn close_the_window(state: &Spatiand, windows: &[crate::scene::WindowQuad]) {
 /// 3D pointer would be testing the ray maths instead. These are the same events it ends up
 /// sending: enter, motion in surface pixels, press, release.
 /// The window the harness acts on: the one opened first, or with `SPATIAND_WINDOW=<text>` the first opened whose
-/// title contains that text — so one of several remote windows can be clicked and photographed.
+/// title is that text, else contains it — so one of several remote windows can be clicked and photographed, and
+/// SpatiPal's, which is called by its pal's name, "Spati", beside a SpatiQuill.
 fn chosen_window<'a>(
     state: &Spatiand,
     windows: &'a [crate::scene::WindowQuad],
@@ -1849,14 +1850,13 @@ fn chosen_window<'a>(
     // two windows each step went to the other one, and the picture was of whichever came up.
     let opened = |w: &&crate::scene::WindowQuad| state.layout.id_of(&w.window).unwrap_or(usize::MAX);
     match std::env::var("SPATIAND_WINDOW") {
-        Ok(wanted) => windows
-            .iter()
-            .filter(|w| {
-                state
-                    .title_of(&w.window)
-                    .is_some_and(|t| t.to_lowercase().contains(&wanted.to_lowercase()))
-            })
-            .min_by_key(opened),
+        Ok(wanted) => {
+            let wanted = wanted.to_lowercase();
+            let titled = |is: fn(&str, &str) -> bool| {
+                windows.iter().filter(|w| state.title_of(&w.window).is_some_and(|t| is(&t.to_lowercase(), &wanted))).min_by_key(opened)
+            };
+            titled(|t, wanted| t == wanted).or_else(|| titled(|t, wanted| t.contains(wanted)))
+        }
         Err(_) => windows.iter().min_by_key(opened),
     }
 }
