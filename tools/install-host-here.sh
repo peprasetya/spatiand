@@ -19,9 +19,13 @@
 #
 #   SPATIAND_FFMPEG   this tree's third_party/ffmpeg/out/linux; in a worktree, which has none,
 #                     the main checkout's (FFmpeg is built once a month, there)
-#   SPATIAND_TARGET   the main checkout's target/host-linux, by its real path: one folder for
-#                     every worktree's release build of the host, on the share on deepmagpie,
-#                     where `target` is a link to it
+#   SPATIAND_TARGET   this tree's own target/host-linux, as make-host-release.sh has it. Never
+#                     another tree's: cargo names a crate's files by its name, version and place
+#                     in the workspace, so two trees building into one folder take each other's
+#                     crates for their own, and an older one goes in without a word. On
+#                     deepmagpie every worktree's `target` is a link to its own folder on the
+#                     share; a worktree that has none yet is told so here, before anything is
+#                     built beside its source
 #   SPATIAND_DIST     a scratch folder (tools/scratch_dir.py), removed when the install is done
 #   SPATIAND_VERSION  today's date and the commit: this is a development install, not a release
 #
@@ -35,7 +39,7 @@ restart=true
 for arg in "$@"; do
     case "$arg" in
         --no-restart) restart=false ;;
-        -h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "!! unknown option: $arg (see --help)" >&2; exit 2 ;;
     esac
 done
@@ -56,9 +60,11 @@ if [ -z "${SPATIAND_FFMPEG:-}" ]; then
         die "no FFmpeg of Spatiand's in $REPO nor in $MAIN (third_party/ffmpeg/out/linux): build it in the 22.04 root, or set SPATIAND_FFMPEG"
 fi
 if [ -z "${SPATIAND_TARGET:-}" ]; then
-    # Never a build begun afresh beside the source: a main checkout whose `target` is a link
-    # (to the share, on deepmagpie) is followed; one with a folder of its own is used as it is.
-    SPATIAND_TARGET="$(realpath -m "$MAIN/target/host-linux")"
+    if [ ! -e "$REPO/target" ] && [ -L "$MAIN/target" ]; then
+        elsewhere="$(readlink -f "$MAIN/target")"
+        die "this tree has no target folder, and this machine keeps them away from the source (the main checkout's is $elsewhere): give it its own first, for one  ln -s $elsewhere-wt-$(basename "$REPO" | sed 's/.*-wt-//') $REPO/target"
+    fi
+    SPATIAND_TARGET="$(realpath -m "$REPO/target/host-linux")"
 fi
 commit="$(git -C "$REPO" rev-parse --short=8 HEAD)"
 [ -z "$(git -C "$REPO" status --porcelain --untracked-files=no)" ] || commit="$commit-changed"
@@ -170,5 +176,5 @@ elif [ "$(readlink "/proc/$pid/exe")" = "$dest/bin/spatiand-host" ]; then
 else
     echo "installed: spatiand-host $SPATIAND_VERSION in $dest"
     echo "the host that is running (pid $pid) is still the one from before: $(readlink "/proc/$pid/exe")"
-    $restarted && die "it was restarted and is not running from $dest"
+    if $restarted; then die "it was restarted and is not running from $dest"; fi
 fi
