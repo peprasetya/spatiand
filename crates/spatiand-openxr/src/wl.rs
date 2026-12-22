@@ -371,8 +371,9 @@ impl Link {
         let _ = self.conn.flush();
     }
 
-    /// What the viewer has asked one eye be drawn at, if it has. Only a viewer across a network
-    /// has an opinion; the headset's own compositor does not send one.
+    /// The size one eye is shown at, if the room has said: the glasses' own where it drives them, a
+    /// viewer's across a network where it passes the picture on. A room older than that says only
+    /// the second.
     pub fn render_size(&self) -> Option<(u32, u32)> {
         unpack(self.shared.render_size.load(Ordering::Acquire))
     }

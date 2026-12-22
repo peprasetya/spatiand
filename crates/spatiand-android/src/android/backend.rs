@@ -657,6 +657,9 @@ pub fn run(
                 }
             }
 
+            // A room app's own other windows put away while it is the room, as on the Deck
+            // (a game's mirror, SpatiMesh's browser window behind a page's WebXR session).
+            runtime.state.hide_vr_companions();
             runtime.state.settle_keyboard_focus();
             runtime.state.fit_screen_to_windows();
 
@@ -1230,7 +1233,7 @@ pub fn run(
             }
             crate::window::apply_resize_anchors(&mut runtime.state);
 
-            crate::pose::answer(&mut runtime.state, hmd.is_some(), &mut pose_channel, &mut pose_waiting);
+            crate::pose::answer(&mut runtime.state, hmd.is_some(), stereo.per_eye, &mut pose_channel, &mut pose_waiting);
             let sample = crate::pose::now_ns();
             let slot = crate::pose::wire_slot(orientation, DVec3::ZERO, &stereo, sample, sample + frame_ns);
             if let Some(channel) = pose_channel.as_mut() {

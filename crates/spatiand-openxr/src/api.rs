@@ -43,8 +43,9 @@ fn eye_size() -> (u32, u32) {
             let (w, h) = v.split_once('x')?;
             Some((w.parse().ok()?, h.parse().ok()?))
         })
-        // What the viewer wants, if it is one that says -- a headset across a network does, with the
-        // size of its own panels and the overscan it corrects rotation with.
+        // What the room says an eye is shown at: the glasses' own eye where it drives them, or a
+        // headset's across a network, with the size of its own panels and the overscan it corrects
+        // rotation with.
         .or_else(|| {
             *PROBED.get_or_init(|| {
                 let size = crate::wl::probe_render_size();

@@ -1047,7 +1047,8 @@ shows a `projection` window as the room.
 
 `render_size` is a new event on the pose channel (interface version 2): the host says what size one
 eye should be drawn at, from the viewport the headset last sent, because a game that picks its own
-size is resampled twice for nothing.
+size is resampled twice for nothing. (Since 2026-12-23 a room that drives the glasses says its own
+eye's size with the channel too.)
 
 **[verified]** against a second host in a sandbox (own `XDG_RUNTIME_DIR`, config and port, so the
 service was undisturbed), with the Deck as the headset: a Vulkan test client, then an OpenGL one, each

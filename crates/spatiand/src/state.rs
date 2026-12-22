@@ -56,6 +56,20 @@ const DEFAULT_WINDOW_SIZE: (i32, i32) = (1280, 800);
 #[derive(Default)]
 pub struct ClientState {
     pub compositor_state: CompositorClientState,
+    /// The room's own connection: a host's windows, the phone's apps' and the Mac's own, made
+    /// through a socket pair of this process. Never one application ([`AppKey`]).
+    pub own: bool,
+}
+
+/// Which application a window is, to tell a room application's other windows from everyone
+/// else's ([`Spatiand::hide_vr_companions`]): its process where the system says it (Linux and
+/// Android, and an X11 window's `_NET_WM_PID`), else its Wayland connection -- on the Mac, where
+/// wayland-backend knows no client's process, every window of one connection is one
+/// application's (SpatiMesh's browser and the window a page's WebXR session draws in).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum AppKey {
+    Process(u32),
+    Connection(smithay::reexports::wayland_server::backend::ClientId),
 }
 
 impl ClientData for ClientState {
@@ -190,6 +204,9 @@ pub struct Spatiand {
     /// App-id prefixes of remote hosts that have gone quiet, set once a frame from
     /// [`crate::remote::Remotes::quiet`]. An application of theirs that is the room is not.
     pub quiet_hosts: Vec<String>,
+    /// Windows put away because their application became the room ([`Self::hide_vr_companions`]),
+    /// to be brought back when it no longer is.
+    pub companions_put_away: Vec<smithay::desktop::Window>,
     /// How evenly the window in front is drawing. See [`crate::cadence`].
     pub cadence: crate::cadence::Cadence,
     /// The X11 window manager, once the X server has finished starting.
@@ -425,6 +442,7 @@ impl Spatiand {
             x11_sizing: Default::default(),
             focus_settled: None,
             quiet_hosts: Vec::new(),
+            companions_put_away: Vec::new(),
             cadence: Default::default(),
             xwm: None,
             clipboard: crate::clipboard::Board::new(),
@@ -832,9 +850,36 @@ impl Spatiand {
         })
     }
 
-    /// The processes whose own picture is the room: a game drawing through the OpenXR runtime.
-    fn room_pids(&self) -> std::collections::HashSet<u32> {
+    /// The application a surface is of ([`AppKey`]). None for the room's own connections, whose
+    /// windows are a host's, the phone's or the Mac's and never one application: on Linux and
+    /// Android they had this process's credentials, and were left out for that.
+    fn app_of_surface(&self, surface: &WlSurface) -> Option<AppKey> {
         use smithay::reexports::wayland_server::Resource;
+        let client = surface.client()?;
+        if client.get_data::<ClientState>().is_some_and(|c| c.own) {
+            return None;
+        }
+        match self.client_pid(&client) {
+            // Never this process: a remote host's picture arrives over a socket pair.
+            Some(pid) if pid == std::process::id() => None,
+            Some(pid) => Some(AppKey::Process(pid)),
+            None => Some(AppKey::Connection(client.id())),
+        }
+    }
+
+    /// The application a window is of: its X11 window's `_NET_WM_PID`, or its surface's
+    /// ([`Self::app_of_surface`]).
+    pub fn app_of(&self, window: &smithay::desktop::Window) -> Option<AppKey> {
+        if let Some(x11) = window.x11_surface() {
+            return self.x11_pids.get(&x11.window_id()).copied().flatten().map(AppKey::Process);
+        }
+        let surface = window.toplevel()?.wl_surface().clone();
+        self.app_of_surface(&surface)
+    }
+
+    /// The applications whose own picture is the room: a game drawing through the OpenXR runtime,
+    /// a page's WebXR session in SpatiMesh.
+    fn room_apps(&self) -> std::collections::HashSet<AppKey> {
         use smithay::wayland::seat::WaylandFocus;
         self.space
             .elements()
@@ -843,42 +888,60 @@ impl Spatiand {
                 if !self.is_room(window, &surface) {
                     return None;
                 }
-                let pid = self.client_pid(&surface.client()?)?;
-                // Never this process: a remote host's picture arrives over a socket pair.
-                (pid != std::process::id()).then_some(pid)
+                self.app_of_surface(&surface)
             })
             .collect()
     }
 
-    /// Whether a window is the flat window of a game that is drawing the room: Unreal's own
-    /// "(Shipping)" window mirroring the headset, which is not something to look at or switch to --
-    /// the picture it shows is the room already.
-    pub fn is_vr_companion(&self, window: &smithay::desktop::Window, room_pids: &std::collections::HashSet<u32>) -> bool {
+    /// Whether a window is the flat window of an application that is drawing the room: Unreal's
+    /// own "(Shipping)" window mirroring the headset, which is not something to look at or switch
+    /// to -- the picture it shows is the room already; SpatiMesh's browser behind a page's session.
+    pub fn is_vr_companion(&self, window: &smithay::desktop::Window, room_apps: &std::collections::HashSet<AppKey>) -> bool {
         use smithay::wayland::seat::WaylandFocus;
-        if room_pids.is_empty() {
+        if room_apps.is_empty() {
             return false;
         }
         if window.wl_surface().is_some_and(|s| crate::xr::state_of(&s).is_projection()) {
             return false;
         }
-        self.pid_of(window).is_some_and(|pid| room_pids.contains(&pid))
+        self.app_of(window).is_some_and(|app| room_apps.contains(&app))
     }
 
     /// Put away the windows of a game that is the room, once, as they appear. They stay running.
+    ///
+    /// And bring them back when it is the room no longer: a page's WebXR session in SpatiMesh ends
+    /// and the browser's windows are what the buddy was using, a game leaves its VR mode and goes
+    /// on flat. They used to stay put away, to be found again in the window list.
     pub fn hide_vr_companions(&mut self) {
-        let pids = self.room_pids();
-        if pids.is_empty() {
+        let apps = self.room_apps();
+        if !self.companions_put_away.is_empty() {
+            use smithay::utils::IsAlive;
+            let put_away = std::mem::take(&mut self.companions_put_away);
+            for window in put_away {
+                if !window.alive() {
+                    continue;
+                }
+                if self.app_of(&window).is_some_and(|app| apps.contains(&app)) {
+                    self.companions_put_away.push(window);
+                } else if self.layout.is_hidden(&window) {
+                    log::info!("showing {:?} again: its application is no longer the room", self.display_title(&window));
+                    self.show_window(&window);
+                }
+            }
+        }
+        if apps.is_empty() {
             return;
         }
         let companions: Vec<_> = self
             .space
             .elements()
-            .filter(|w| !self.layout.is_hidden(w) && self.is_vr_companion(w, &pids))
+            .filter(|w| !self.layout.is_hidden(w) && self.is_vr_companion(w, &apps))
             .cloned()
             .collect();
         for window in companions {
-            log::info!("hiding {:?}: it belongs to a game that is drawing the room", self.display_title(&window));
+            log::info!("hiding {:?}: it belongs to an application that is drawing the room", self.display_title(&window));
             self.hide_window(&window);
+            self.companions_put_away.push(window);
         }
     }
 
@@ -1018,11 +1081,11 @@ impl Spatiand {
     /// has no title bar, so this list is how it is ended. Leaving either out is leaving it
     /// running with no way to reach it.
     pub fn open_windows(&self) -> Vec<spatiand_shell::WindowEntry> {
-        let room_pids = self.room_pids();
+        let room_apps = self.room_apps();
         self.space
             .elements()
             .filter_map(|window| {
-                if self.is_vr_companion(window, &room_pids) {
+                if self.is_vr_companion(window, &room_apps) {
                     return None;
                 }
                 // The inside of another window's place is part of that one, not a window to go to.

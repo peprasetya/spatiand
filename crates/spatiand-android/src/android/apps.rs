@@ -346,7 +346,7 @@ pub fn attach(display: &mut DisplayHandle) -> Result<(), String> {
         std::os::unix::net::UnixStream::pair().map_err(|e| format!("could not make a socket pair: {e}"))?;
     spatiand_proto::connection::roomy(&server);
     display
-        .insert_client(server, Arc::new(ClientState::default()))
+        .insert_client(server, Arc::new(ClientState { own: true, ..Default::default() }))
         .map_err(|e| format!("could not attach the phone's apps: {e}"))?;
     let (commands, inbox) = channel();
     let (wake, woken) =

@@ -1205,16 +1205,17 @@
     </event>
 
     <event name="render_size" since="2">
-      <description summary="the size the viewer wants each eye drawn at">
-        Sent when a viewer that is not on this machine -- a headset across a
-        network, being streamed to -- has a size for each eye that is not the one
-        the client would pick for itself, and again whenever it changes. A client
-        that renders to its own idea of "an eye" is stretched to fit, which on a
-        stream is a picture that has been resampled twice for nothing.
+      <description summary="the size each eye is shown at">
+        The size one eye's picture is shown at, in pixels: a compositor that
+        drives the glasses sends its own eye's with `channel`; one passing the
+        picture on to a viewer that is not on this machine -- a headset across a
+        network, being streamed to -- sends that viewer's, and again whenever it
+        changes. A client that renders to its own idea of "an eye" is resampled
+        to fit, which is sharpness lost for nothing, and twice over on a stream.
 
-        A compositor that drives the display directly has no such preference and
-        never sends this. Dimensions are one eye's, in pixels; the client chooses
-        its layout and multiplies them itself.
+        A compositor that predates this sending it from its own display says
+        nothing; the client then picks its own size. Dimensions are one eye's;
+        the client chooses its layout and multiplies them itself.
       </description>
       <arg name="width" type="uint"/>
       <arg name="height" type="uint"/>

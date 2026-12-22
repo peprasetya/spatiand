@@ -2151,7 +2151,7 @@ pub fn run(
             // imports are: only this loop knows whether there is a head being tracked, and
             // telling a client "yes" and then never writing a pose would be worse than
             // telling it "no".
-            crate::pose::answer(&mut runtime.state, hmd.is_some(), &mut pose_channel, &mut pose_waiting);
+            crate::pose::answer(&mut runtime.state, hmd.is_some(), stereo.per_eye, &mut pose_channel, &mut pose_waiting);
             // The pose that is about to be drawn with, so a client reading now and the
             // compositor drawing now agree about where the head is. Built once and used twice,
             // so a local client and a host's application cannot be handed different numbers.

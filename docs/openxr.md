@@ -213,7 +213,8 @@ window as the room.
 
 The host tells the runtime what size an eye should be drawn at (the pose channel's `render_size`,
 from the headset's own viewport) so a game draws what the headset wants rather than what a desktop
-would; `SPATIAND_OPENXR_EYE=WxH` overrides it.
+would; `SPATIAND_OPENXR_EYE=WxH` overrides it. A room that drives the glasses says its own eye's size
+the same way with the channel (since 2026-12-23), so a game on the Deck draws at the glasses' panel.
 
 ## What is not there
 

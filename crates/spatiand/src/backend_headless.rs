@@ -98,7 +98,7 @@ pub fn run(
         runtime.state.send_frames(&screen, crate::pose::frame_time());
         match head_turn {
             Some(rate) => {
-                crate::pose::answer(&mut runtime.state, true, &mut pose_channel, &mut pose_waiting);
+                crate::pose::answer(&mut runtime.state, true, stereo.per_eye, &mut pose_channel, &mut pose_waiting);
                 if let Some(channel) = pose_channel.as_mut() {
                     // About the vertical, which is +Z in the room's own frame.
                     let yaw = (rate * head_started.elapsed().as_secs_f64()).to_radians();

@@ -1353,7 +1353,7 @@ them, and the SDK did not offer them. It does now, in `crates/spatiand-app/src/p
 | `App::pose() -> Option<HeadPose>` | The newest pose, read from the room's memory at the call: nothing is sent, so it is called just before drawing. `HeadPose`: `orientation` and `position` of the head, `eyes: [Eye; 2]` (left first; each its `orientation`, `position` and `fov` as `XrFovf`), `sample_ns` and `predicted_ns` (`CLOCK_MONOTONIC`, `pose::now_ns()`), and `token`. OpenXR's frame, as the protocol's is. |
 | `App::pose_history()` | What the ring still holds (16 slots), oldest first. |
 | `App::set_frame_pose(window, Some(&pose))` | Before `App::draw`: the pose the picture is drawn from, its orientation and its `token`, taken up with that picture. The room turns the picture by however far the head has moved since; a host passes the token on to the headset. `None` takes it back. |
-| `Event::EyeSize`, `App::eye_size()` | The channel's `render_size` (version 2): the size a viewer across a network wants each eye drawn at. A room that drives the glasses never says. |
+| `Event::EyeSize`, `App::eye_size()` | The channel's `render_size` (version 2): the size each eye is shown at, in pixels -- the glasses' own eye, said by a room that drives them with the channel (since 2026-12-23), or a viewer's across a network, said by a host. |
 | `App::stop_poses()` | The channel's `destroy`; the ring is unmapped. |
 | `Eye::view()`, `Eye::projection(near, far)`, `pose::multiply`, `pose::rotate` | The matrices to draw an eye with, column-major. The projection is for a picture drawn by `App::draw`, whose row 0 is the top. |
 
@@ -1398,7 +1398,7 @@ thread -- and the example builds.
 neither has a room without a display that hands out poses); in the glasses, on any of the three (the Deck's and the Beam Pro's and the
 Mac's rooms write the ring from their frame loops, which the headless one stands in for); a
 host's tokens end to end (the host keeps `token - 1` as the viewport a picture was drawn for,
-unchanged code; no session was streaming to one); `render_size`, which only a host sends; the
+unchanged code; no session was streaming to one); `render_size` from a host (a room has sent its own eye's with the channel since 2026-12-23); the
 ring being handed over after `unavailable` when glasses are plugged in (the room's `Waiting`,
 which needs glasses to appear).
 

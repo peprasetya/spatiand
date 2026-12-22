@@ -285,9 +285,9 @@ pub enum Event {
     /// flat window. Both may come, in that order or the other: glasses plugged in after the
     /// application started.
     Poses { available: bool },
-    /// A viewer that is not on this machine -- a headset being streamed to -- wants each eye
-    /// drawn at this size, in pixels ([`App::eye_size`]). A room that drives the glasses
-    /// itself never says.
+    /// Each eye is shown at this size, in pixels ([`App::eye_size`]): the glasses' own eye where
+    /// the room drives them, or a viewer's that is not on this machine -- a headset being
+    /// streamed to. Said with the poses ([`Event::Poses`]).
     EyeSize { width: u32, height: u32 },
     /// A window has gone inside a place in this window ([`App::embed`]): from now it is drawn
     /// there.
@@ -516,8 +516,8 @@ impl App {
         self.wire.pose_channel.as_ref().map(|c| c.history()).unwrap_or_default()
     }
 
-    /// The size a viewer that is not on this machine wants each eye drawn at, in pixels, where
-    /// there is one ([`Event::EyeSize`]): a picture drawn at another size is resampled for it.
+    /// The size each eye is shown at, in pixels, where the room has said ([`Event::EyeSize`]): a
+    /// picture drawn at another size is resampled for it.
     pub fn eye_size(&self) -> Option<(u32, u32)> {
         self.wire.eye_size
     }

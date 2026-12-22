@@ -98,7 +98,11 @@ pub struct Waiting(Vec<spatiand_proto::server::spatiand_xr_pose_channel_v1::Spat
 /// Answer the clients that asked for poses, from a frame loop that draws for a head: the
 /// channel while one is `tracked` (made when first wanted), and `unavailable` while none is --
 /// once each, and the channel after all when a headset appears.
-pub fn answer(state: &mut crate::Spatiand, tracked: bool, channel: &mut Option<Channel>, waiting: &mut Waiting) {
+///
+/// `eye` is the size one eye is shown at here, in pixels (`StereoConfig::per_eye`): each client
+/// handed the channel is told it with it (`render_size`), so that one drawing its own eye views
+/// draws one pixel for each the glasses show. A host passes on its viewer's the same way.
+pub fn answer(state: &mut crate::Spatiand, tracked: bool, eye: (u32, u32), channel: &mut Option<Channel>, waiting: &mut Waiting) {
     use smithay::reexports::wayland_server::Resource;
     if state.pose_clients.is_empty() && (waiting.0.is_empty() || !tracked) {
         return;
@@ -123,6 +127,11 @@ pub fn answer(state: &mut crate::Spatiand, tracked: bool, channel: &mut Option<C
         Some(channel) => {
             for client in waiting.0.drain(..).chain(asked).filter(|c| c.is_alive()) {
                 client.channel(channel.fd(), channel.size());
+                // Told only with the channel: a client with no poses draws no eye views. Each
+                // loop's eye is fixed for its run (a new display is a new run).
+                if client.version() >= 2 && eye.0 > 0 && eye.1 > 0 {
+                    client.render_size(eye.0, eye.1);
+                }
             }
             log::info!("a client is reading head poses");
         }

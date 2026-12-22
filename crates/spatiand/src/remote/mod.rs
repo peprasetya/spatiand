@@ -622,7 +622,7 @@ impl Remote {
             .map_err(|e| format!("could not make a socket pair: {e}"))?;
         spatiand_proto::connection::roomy(&server);
         display
-            .insert_client(server, Arc::new(ClientState::default()))
+            .insert_client(server, Arc::new(ClientState { own: true, ..Default::default() }))
             .map_err(|e| format!("could not attach the remote client: {e}"))?;
 
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
