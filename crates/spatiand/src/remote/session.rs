@@ -267,6 +267,9 @@ pub fn run(
             // ended (lost, refused, taken over, the host forgotten): nobody is there to show one
             // that is chosen, and a host that comes back says again what it has.
             super::offered_gone(&config.host, None);
+            // Its links' rows too: nobody is there to open one. (Their ways back went with the
+            // connection.)
+            super::links::host_gone(&config.host);
             // And it is not waited for to be unlocked: nobody is there to say it has been.
             super::held_gone(&config.host);
             if let Ok(mut v) = view.lock() {
@@ -403,6 +406,9 @@ async fn serve(
     // Sent only while the host says something there is listening, and never if the buddy
     // has said no.
     let mut microphone = super::microphone::Microphone::default();
+    // The ways back of the links this host sent, being listened for on this device's loopback:
+    // let go of when the connection ends (`super::links`).
+    let mut listening = super::links::Listening::default();
     // One ordered stream for everything this end says; see `talk`.
     let (out, outbox) = tokio::sync::mpsc::unbounded_channel::<ClientMessage>();
     let writer = tokio::spawn(talk(connection.clone(), outbox));
@@ -613,8 +619,39 @@ async fn serve(
                                 }
                                 HostMessage::Notice { text } => super::host_notice_said(&config.host, text),
                                 // A link an application there asked to open, for SpatiMesh here;
-                                // opened by the compositor (`super::open_links`).
-                                HostMessage::OpenLink { url } => super::link_arrived(&config.host, view, url),
+                                // opened by the compositor (`super::open_links`). With its sign-in's
+                                // way back listened for first: a port of it in use here, and the
+                                // host opens it itself (`LinkHere`), as does one not opened here.
+                                HostMessage::OpenLink { id, app, url, back } => {
+                                    let name = view.lock().ok().and_then(|v| v.name.clone()).unwrap_or_else(|| config.host.clone());
+                                    let site = spatiand_stream::control::link_for_log(&url);
+                                    let listened = match back.is_empty() {
+                                        true => Ok(()),
+                                        false => listening.listen(id, &back, connection).await,
+                                    };
+                                    match listened {
+                                        Err(refused) => {
+                                            let why = match refused {
+                                                super::links::Refused::InUse(port) => format!("Its sign-in comes back to port {port}, which is in use on this device"),
+                                                super::links::Refused::Busy => "Other sign-ins are waiting for their way back here".to_string(),
+                                            };
+                                            log::info!("remote {}: a link to {site} is opened there: {why}", config.host);
+                                            super::room_word(super::links::kept_there(&name, &why));
+                                            say(&out, ClientMessage::LinkHere { id });
+                                        }
+                                        Ok(()) => {
+                                            if !back.is_empty() {
+                                                log::info!("remote {}: a link to {site} comes back to port {back:?} there, listened for here", config.host);
+                                            }
+                                            if super::link_arrived(&config.host, view, super::LinkToOpen { id, url }) {
+                                                super::links::crossed(&config.host, &name, &super::app_id(&config.host, &app), id);
+                                            } else {
+                                                listening.close(id);
+                                                say(&out, ClientMessage::LinkHere { id });
+                                            }
+                                        }
+                                    }
+                                }
                                 // The host is locked, or no longer: its tab in the launcher
                                 // says so for as long as it is, and the card while the buddy
                                 // is waiting for something of it.
@@ -819,6 +856,12 @@ async fn serve(
                         }
                         Some(Command::NoticePress) => {
                             say(&out, ClientMessage::NoticePress {});
+                        }
+                        // That link on the host instead: its ways back here are let go of.
+                        Some(Command::LinkHere(id)) => {
+                            listening.close(id);
+                            super::links::forget(&config.host, id);
+                            say(&out, ClientMessage::LinkHere { id });
                         }
                         Some(Command::Glasses(on)) => {
                             say(&out, ClientMessage::Glasses { on });

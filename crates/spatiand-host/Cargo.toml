@@ -30,7 +30,8 @@ toml.workspace = true
 log.workspace = true
 env_logger.workspace = true
 libc = "0.2"
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time", "io-util"] }
+# `net`: a sign-in's way back is carried to a port of this computer's loopback (`net::way_back`).
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time", "io-util", "net"] }
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
 # The VA-API encoders, and nothing else from it. Built against the system's libavcodec while
 # iterating; the release tarball carries its own minimal build, because libavcodec has no

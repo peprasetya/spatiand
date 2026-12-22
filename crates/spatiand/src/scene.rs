@@ -483,6 +483,8 @@ pub struct Scene {
     camera_glyph: u32,
     record_glyph: u32,
     screen_glyph: u32,
+    /// A box with an arrow leaving it: the row that opens a host's link on its computer instead.
+    link_glyph: u32,
     /// The ring of what the assistant points out (`crate::assist::Mark`).
     mark_ring: u32,
     /// What it points out now, with its words as a picture: [`Self::sync_mark`], once a frame.
@@ -832,6 +834,12 @@ impl Scene {
                 upload_raw(gl, 128, 128, &r, false)
             })
             .map_err(|e| format!("no GL context for the mark: {e}"))?;
+        let link_glyph = renderer
+            .with_context(|gl| unsafe {
+                let g = link_glyph_image(64);
+                upload_raw(gl, 64, 64, &g, false)
+            })
+            .map_err(|e| format!("no GL context for the window menu's glyphs: {e}"))?;
         let (
             sky,
             white,
@@ -936,6 +944,7 @@ impl Scene {
             camera_glyph,
             record_glyph,
             screen_glyph,
+            link_glyph,
             mark_ring,
             mark: None,
             window_labels: Vec::new(),
@@ -3452,6 +3461,7 @@ impl Scene {
             WindowAction::Screenshot => self.camera_glyph,
             WindowAction::Record => self.record_glyph,
             WindowAction::OnScreen => self.screen_glyph,
+            WindowAction::LinkOnHost => self.link_glyph,
         }
     }
 
@@ -4601,6 +4611,29 @@ mod glyph_tests {
 
     #[test]
     #[ignore = "writes a picture to look at rather than asserting anything"]
+    fn draw_the_window_menu_glyphs() {
+        // Side by side, as large as on a row and larger, on the menu's own dark glass.
+        let glyphs = [screen_glyph_image(256), link_glyph_image(256), record_glyph_image(256)];
+        let (w, h) = (256 * glyphs.len() as u32, 256u32);
+        let mut flat = vec![0u8; (w * h * 3) as usize];
+        for (n, g) in glyphs.iter().enumerate() {
+            for y in 0..256u32 {
+                for x in 0..256u32 {
+                    let a = g[((y * 256 + x) * 4 + 3) as usize] as f32 / 255.0;
+                    let at = ((y * w + n as u32 * 256 + x) * 3) as usize;
+                    for (c, base) in [13.0f32, 18.0, 28.0].into_iter().enumerate() {
+                        flat[at + c] = (base + a * (235.0 - base)) as u8;
+                    }
+                }
+            }
+        }
+        let path = std::env::temp_dir().join("window-menu-glyphs.png");
+        image::save_buffer(&path, &flat, w, h, image::ColorType::Rgb8).unwrap();
+        println!("wrote {}", path.display());
+    }
+
+    #[test]
+    #[ignore = "writes a picture to look at rather than asserting anything"]
     fn draw_the_speaker_glyphs() {
         for (name, muted) in [("speaker-on", false), ("speaker-off", true)] {
             let g = speaker_glyph_image(256, muted);
@@ -4695,8 +4728,17 @@ pub fn window_picture_size(window: &WindowQuad) -> (u32, u32) {
 }
 
 /// Every word a window's own menu can say (`spatiand_shell::window_menu::rows`).
-const WINDOW_MENU_WORDS: [&str; 8] =
-    ["Pin to the glass", "Unpin", "Hide", "Screenshot", "Record", "Stop recording", "Show on screen", "Take off the screen"];
+const WINDOW_MENU_WORDS: [&str; 9] = [
+    "Pin to the glass",
+    "Unpin",
+    "Hide",
+    "Screenshot",
+    "Record",
+    "Stop recording",
+    "Show on screen",
+    "Take off the screen",
+    spatiand_shell::LINK_ON_HOST,
+];
 
 /// A white sign from a signed distance: `d(x, y)` in units of the picture's half side, negative
 /// inside, `x` rightwards and `y` downwards from its middle.
@@ -4746,6 +4788,29 @@ fn screen_glyph_image(size: u32) -> Vec<u8> {
     glyph_from(size, |x, y| {
         let panel = sd_box(x, y, (0.0, -0.16), (0.88, 0.56), 0.10).abs() - 0.075;
         panel.min(sd_box(x, y, (0.0, 0.56), (0.09, 0.16), 0.0)).min(sd_box(x, y, (0.0, 0.76), (0.42, 0.075), 0.07))
+    })
+}
+
+/// A box with an arrow leaving it by its open corner: "open this elsewhere" -- a host's link, on
+/// its computer instead.
+fn link_glyph_image(size: u32) -> Vec<u8> {
+    // The distance to a segment from `a` to `b`.
+    let segment = |x: f32, y: f32, a: (f32, f32), b: (f32, f32)| {
+        let (px, py, bx, by) = (x - a.0, y - a.1, b.0 - a.0, b.1 - a.1);
+        let h = ((px * bx + py * by) / (bx * bx + by * by)).clamp(0.0, 1.0);
+        ((px - bx * h).powi(2) + (py - by * h).powi(2)).sqrt()
+    };
+    glyph_from(size, |x, y| {
+        let stroke = 0.075;
+        // The box, its top right corner left open for the arrow to leave by.
+        let outline = sd_box(x, y, (-0.14, 0.14), (0.70, 0.70), 0.16).abs() - stroke;
+        let corner = (0.02 - x).max(y + 0.02);
+        let box_ = outline.max(-corner);
+        // The arrow, from the box's middle out past its corner, and its head.
+        let tip = (0.80, -0.80);
+        let shaft = segment(x, y, (-0.12, 0.12), tip) - stroke;
+        let head = segment(x, y, tip, (0.26, -0.80)).min(segment(x, y, tip, (0.80, -0.26))) - stroke;
+        box_.min(shaft).min(head)
     })
 }
 

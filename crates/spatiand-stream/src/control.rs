@@ -156,8 +156,17 @@ pub enum ClientMessage {
     /// The owner, 2026-12-22: "when an app offer to open a link, instead using default browser on
     /// the host, send the link to the running spatiand and open in spatimesh on device".
     ///
-    /// After `NoticePress`, and last: a host built before it passes it over.
+    /// After `NoticePress`: a host built before it passes it over.
     Links { opens: bool },
+    /// **Open that link on the host instead** ([`HostMessage::OpenLink`]'s `id`): in the host's
+    /// own browser, as it would have opened before links came to the device. Said when the buddy
+    /// presses the row for it in the menu of the application's window (a sign-in that cannot end
+    /// on the device), and by the session itself when it cannot open the link, or cannot give it
+    /// its way back (a port of it in use here). The host opens it as the application that asked
+    /// would have, and its ways back close.
+    ///
+    /// After `Links`, and last: a host built before it passes it over.
+    LinkHere { id: u32 },
 }
 
 /// What the host sends.
@@ -310,7 +319,20 @@ pub enum HostMessage {
     /// its log, only its scheme and host.
     ///
     /// After `Part`, and last: a session built before it reports it as unknown.
-    OpenLink { url: String },
+    OpenLink {
+        /// The link's number for the rest of the session: what [`ClientMessage::LinkHere`] names
+        /// it by.
+        id: u32,
+        /// The catalogue id of the application that asked (`App::id`): whose windows' menu has
+        /// the row that opens it on the host instead.
+        app: String,
+        url: String,
+        /// The host's loopback ports the link's sign-in comes back to (a parameter of it is
+        /// `http://localhost:PORT/...`): for ten minutes the session listens on its own loopback
+        /// at each and carries every connection to the host ([`crate::way_back`]). Empty for an
+        /// ordinary link.
+        back: Vec<u16>,
+    },
 }
 
 /// The longest link that crosses from a host to a session: the most SpatiMesh is given of one
@@ -795,6 +817,7 @@ mod tests {
             ClientMessage::Menu(MenuAsk::Back),
             ClientMessage::NoticePress {},
             ClientMessage::Links { opens: true },
+            ClientMessage::LinkHere { id: 7 },
         ];
         for message in client {
             let bytes = crate::to_bytes(&message).expect("encodes");
@@ -858,7 +881,8 @@ mod tests {
             HostMessage::Held(Held::Locked { unlock: "Touch ID or its password".into() }),
             HostMessage::Held(Held::No),
             HostMessage::Notice { text: "Messages\nLunch at one?".into() },
-            HostMessage::OpenLink { url: "https://example.com/sign-in".into() },
+            HostMessage::OpenLink { id: 1, app: "claude".into(), url: "https://example.com/sign-in".into(), back: vec![] },
+            HostMessage::OpenLink { id: 2, app: "claude".into(), url: "https://example.com/sign-in".into(), back: vec![8123, 53682] },
         ];
         for message in host {
             let bytes = crate::to_bytes(&message).expect("encodes");
@@ -980,14 +1004,17 @@ mod tests {
             let bytes = crate::to_bytes(&message).unwrap();
             assert_eq!(crate::from_bytes::<ClientMessage>(&bytes).unwrap(), message);
         }
-        let link = HostMessage::OpenLink { url: "https://github.com/peprasetya/spatiand/pull/7?tab=files#top".into() };
+        let link = HostMessage::OpenLink { id: 3, app: "claude".into(), url: "https://github.com/peprasetya/spatiand/pull/7?tab=files#top".into(), back: vec![8123] };
         let bytes = crate::to_bytes(&link).unwrap();
         assert_eq!(crate::from_bytes::<HostMessage>(&bytes).unwrap(), link);
+        let here = ClientMessage::LinkHere { id: 3 };
+        assert_eq!(crate::from_bytes::<ClientMessage>(&crate::to_bytes(&here).unwrap()).unwrap(), here);
         // As the Mac's host hands what a session says to its app, and as its app would write one.
         assert_eq!(serde_json::to_string(&ClientMessage::Links { opens: true }).unwrap(), r#"{"Links":{"opens":true}}"#);
+        assert_eq!(serde_json::to_string(&ClientMessage::LinkHere { id: 3 }).unwrap(), r#"{"LinkHere":{"id":3}}"#);
         assert_eq!(
-            serde_json::from_str::<HostMessage>(r#"{"OpenLink":{"url":"https://example.com/"}}"#).unwrap(),
-            HostMessage::OpenLink { url: "https://example.com/".into() }
+            serde_json::from_str::<HostMessage>(r#"{"OpenLink":{"id":1,"app":"claude","url":"https://example.com/","back":[]}}"#).unwrap(),
+            HostMessage::OpenLink { id: 1, app: "claude".into(), url: "https://example.com/".into(), back: vec![] }
         );
     }
 
@@ -997,7 +1024,9 @@ mod tests {
         let links = crate::to_bytes(&ClientMessage::Links { opens: true }).unwrap();
         let press = crate::to_bytes(&ClientMessage::NoticePress {}).unwrap();
         assert_eq!(links[0], press[0] + 1);
-        let open = crate::to_bytes(&HostMessage::OpenLink { url: "https://example.com/".into() }).unwrap();
+        let here = crate::to_bytes(&ClientMessage::LinkHere { id: 1 }).unwrap();
+        assert_eq!(here[0], links[0] + 1);
+        let open = crate::to_bytes(&HostMessage::OpenLink { id: 1, app: "a".into(), url: "https://example.com/".into(), back: vec![] }).unwrap();
         let part = crate::to_bytes(&HostMessage::Part {
             window: WindowId(1),
             from: 0,
@@ -1011,7 +1040,7 @@ mod tests {
         // And a tag one past what an end knows is an error there, not something else: what an
         // older end does with these two (the host's `listen_control`, the session's
         // `link::hear`) is to say so and read the next message.
-        let mut unknown = links.clone();
+        let mut unknown = here.clone();
         unknown[0] += 1;
         assert!(crate::from_bytes::<ClientMessage>(&unknown).is_err());
         let mut unknown = open.clone();

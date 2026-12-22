@@ -42,6 +42,9 @@ impl Tools {
             pinned: state.layout.is_pinned(window),
             recording: self.recording.as_ref() == Some(window),
             on_screen: shell.screen_offered().then(|| on_screen == Some(window)),
+            // A host's application that sent a link here lately: its windows offer to open it
+            // there instead (`remote::links`).
+            link_on_host: state.app_id_of(window).is_some_and(|id| crate::remote::links::row_offered(&id)),
         }
     }
 
@@ -80,6 +83,16 @@ impl Tools {
             WindowAction::Screenshot => self.shot = Some(window),
             WindowAction::Record => self.record = Some(window),
             WindowAction::OnScreen => self.screen = Some(window),
+            // The link its application last sent here, opened on its computer instead: said to
+            // the host, and on the card. The row goes with it.
+            WindowAction::LinkOnHost => {
+                let asked = state.app_id_of(&window).is_some_and(|id| crate::remote::links::row_pressed(&id));
+                log::info!(
+                    "{}: {}",
+                    state.display_title(&window),
+                    if asked { "its application's last link is opened on its computer, as asked" } else { "no link of its application's to open on its computer" }
+                );
+            }
         }
     }
 
@@ -93,6 +106,7 @@ impl Tools {
                 pinned: quad.placement.pip,
                 recording: self.recording.as_ref() == Some(&quad.window),
                 on_screen: Some(on_screen == Some(&quad.window)),
+                link_on_host: false,
             };
             quad.mark = state.mark();
             quad.more_open = open.is_some() && quad.id == open;

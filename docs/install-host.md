@@ -70,11 +70,17 @@ Links
 A link an application here opens -- in a chat, a sign-in, a help menu -- opens
 in SpatiMesh on your device, in the glasses, while the device is connected
 and has SpatiMesh; the card in the corner says so. With no device connected
-it opens in this computer's browser, as before, and so do a link to this
-computer itself and a sign-in that comes back to the application here. To
-keep one application's links on this computer, give it `SPATIAND_LINKS=here`
-in Host settings, under its "Environment". Applications installed as Flatpak
-or Snap open theirs here.
+it opens in this computer's browser, as before, and so does a link to this
+computer itself. A sign-in that comes back to the application through
+`localhost` is done in SpatiMesh too: for ten minutes the device carries what
+comes to that port there back to this computer -- so the port must be free on
+the device, and the device stay connected until you are signed in. One that
+comes back another way opens here. And if a sign-in cannot finish in the
+glasses, the application's window menu (`⋯`) has "Open link on computer" for
+a quarter of an hour: the link opens in this computer's browser instead, as
+before. To keep one application's links on this computer, give it
+`SPATIAND_LINKS=here` in Host settings, under its "Environment". Applications
+installed as Flatpak or Snap open theirs here.
 
 What is in the folder
 ---------------------

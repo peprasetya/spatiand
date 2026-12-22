@@ -314,6 +314,7 @@ impl Net {
         trust: Trust,
         paired: Vec<Fingerprint>,
         poses: Option<crate::pose::Poses>,
+        ways: crate::links::WaysBack,
     ) -> Result<Net, String> {
         let (out, outbox) = unbounded_channel();
         let (inbox_tx, inbox) = std::sync::mpsc::channel();
@@ -344,7 +345,7 @@ impl Net {
         std::thread::Builder::new()
             .name("spatiand-host-net".into())
             .spawn(move || {
-                runtime.block_on(serve(endpoint, outbox, inbox_tx, poses, admitted_there, known_there));
+                runtime.block_on(serve(endpoint, outbox, inbox_tx, poses, admitted_there, known_there, ways));
             })
             .map_err(|e| format!("could not start the network thread: {e}"))?;
         Ok(Net { admitted, known, out, inbox })
@@ -427,6 +428,7 @@ async fn serve(
     poses: Option<crate::pose::Poses>,
     admitted: Admission,
     known: Known,
+    ways: crate::links::WaysBack,
 ) {
     // Shared with whichever task is attending to the session: one at a time writes it, the
     // lock is only what lets the ring pass from one session's task to the next.
@@ -500,6 +502,7 @@ async fn serve(
                     poses.clone(),
                     admitted.clone(),
                     ended.clone(),
+                    ways.clone(),
                 ));
                 there.insert(serial, There { connection, who, standing, feed });
             }
@@ -646,6 +649,7 @@ async fn attend(
     poses: Option<Arc<Mutex<crate::pose::Poses>>>,
     admitted: Admission,
     ended: UnboundedSender<u64>,
+    ways: crate::links::WaysBack,
 ) {
     let mut control = match connection.open_uni().await {
         Ok(stream) => stream,
@@ -675,11 +679,75 @@ async fn attend(
         }
     });
 
+    // A sign-in's ways back, each a two-way stream the device opens: see [`way_back`].
+    let carrying = tokio::spawn({
+        let connection = connection.clone();
+        let admitted = admitted.clone();
+        let standing = standing.clone();
+        async move {
+            while let Ok((send, recv)) = connection.accept_bi().await {
+                tokio::spawn(way_back(send, recv, serial, admitted.clone(), standing.clone(), ways.clone()));
+            }
+        }
+    });
+
     if standing.is_session() || waiting(&connection, &mut control, &mut fed).await {
         session(&connection, serial, control, &mut fed, poses.as_deref(), &admitted).await;
     }
     reading.abort();
+    carrying.abort();
     let _ = ended.send(serial);
+}
+
+/// **One connection of a sign-in's way back** (`spatiand_stream::way_back`): a two-way stream the
+/// device opened, carried to the port it names on this computer's loopback -- 127.0.0.1, else `::1`
+/// -- both ways until either end closes. Only from the session that has been let in, never from a
+/// connection waiting to pair; only to a port offered that same session for a link of its, and not
+/// yet closed or past its time ([`crate::links::WaysBack`]); a few at once. Anything else is closed
+/// unanswered. What it carries is a sign-in, and is never logged.
+async fn way_back(
+    send: quinn::SendStream,
+    mut recv: quinn::RecvStream,
+    serial: u64,
+    admitted: Admission,
+    standing: Standing,
+    ways: crate::links::WaysBack,
+) {
+    let refuse = |mut send: quinn::SendStream, mut recv: quinn::RecvStream| {
+        let _ = send.reset(1u32.into());
+        let _ = recv.stop(1u32.into());
+    };
+    let mut head = [0u8; 6];
+    let read = tokio::time::timeout(std::time::Duration::from_secs(5), recv.read_exact(&mut head)).await;
+    let port = match read {
+        Ok(Ok(())) => spatiand_stream::way_back::port_of(&head),
+        _ => None,
+    };
+    let Some(port) = port else {
+        log::warn!("a two-way stream that is not a way back; closed");
+        return refuse(send, recv);
+    };
+    if !standing.is_session() || !admitted.is(serial) || !ways.allows(serial, port, std::time::Instant::now()) {
+        log::warn!("a way back to port {port} that this host did not offer this session; closed");
+        return refuse(send, recv);
+    }
+    let Some(_carrying) = ways.carry() else {
+        log::warn!("a way back to port {port} past the most carried at once; closed");
+        return refuse(send, recv);
+    };
+    let tcp = match tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await {
+        Ok(tcp) => tcp,
+        Err(_) => match tokio::net::TcpStream::connect((std::net::Ipv6Addr::LOCALHOST, port)).await {
+            Ok(tcp) => tcp,
+            Err(e) => {
+                log::info!("a way back to port {port}: nothing answers there ({e})");
+                return refuse(send, recv);
+            }
+        },
+    };
+    if let Err(e) = spatiand_stream::way_back::carry(send, recv, tcp).await {
+        log::debug!("a way back to port {port} ended: {e}");
+    }
 }
 
 /// How long a connection may wait to pair before it is hung up on whatever else happens: no
@@ -1338,6 +1406,7 @@ mod tests {
         heard: Receiver<FromSession>,
         admitted: Admission,
         paired: Identity,
+        ways: crate::links::WaysBack,
     }
 
     impl Rig {
@@ -1362,8 +1431,9 @@ mod tests {
             let admitted = Admission::default();
             let known = Known::default();
             known.set(vec![paired.fingerprint()]);
-            runtime.spawn(serve(endpoint, outbox, inbox, None, admitted.clone(), known));
-            Rig { runtime, address, host, out, heard, admitted, paired }
+            let ways = crate::links::WaysBack::default();
+            runtime.spawn(serve(endpoint, outbox, inbox, None, admitted.clone(), known, ways.clone()));
+            Rig { runtime, address, host, out, heard, admitted, paired, ways }
         }
 
         fn next(&self) -> FromSession {
@@ -1443,6 +1513,86 @@ mod tests {
                 other => panic!("closed another way: {other}"),
             }
         }
+    }
+
+    /// A made-up application's sign-in on this computer's loopback: each connection it takes is
+    /// answered with what it was sent, after a word of its own, and counted.
+    fn sign_in_listener() -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let taken = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = taken.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                counted.fetch_add(1, Ordering::SeqCst);
+                std::thread::spawn(move || {
+                    use std::io::{BufRead, Write};
+                    let mut line = String::new();
+                    let _ = std::io::BufReader::new(&stream).read_line(&mut line);
+                    let _ = write!(stream, "signed in: {line}");
+                });
+            }
+        });
+        (port, taken)
+    }
+
+    impl Rig {
+        /// A way-back stream to `port` from `connection`, with one line sent: what comes back
+        /// before it ends, or `None` if it is closed unanswered.
+        fn way_back(&self, connection: &Connection, port: u16, line: &str) -> Option<String> {
+            self.runtime.block_on(async {
+                let (mut send, mut recv) = connection.open_bi().await.ok()?;
+                send.write_all(&spatiand_stream::way_back::header(port)).await.ok()?;
+                send.write_all(line.as_bytes()).await.ok()?;
+                let _ = send.finish();
+                let read = tokio::time::timeout(std::time::Duration::from_secs(5), recv.read_to_end(1 << 16)).await.ok()?;
+                read.ok().map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            })
+        }
+    }
+
+    #[test]
+    fn over_the_loopback_a_way_back_offered_to_the_session_carries_its_bytes_both_ways() {
+        let rig = Rig::start();
+        let (_endpoint, paired, session) = rig.paired_session();
+        let (port, taken) = sign_in_listener();
+        let now = std::time::Instant::now();
+        rig.ways.offer(session, 1, &[port], now + spatiand_stream::way_back::OPEN_FOR);
+        let answer = rig.way_back(&paired, port, "GET /cb?code=1 HTTP/1.0\n");
+        assert_eq!(answer.as_deref(), Some("signed in: GET /cb?code=1 HTTP/1.0\n"));
+        // And again, a second connection of the same sign-in.
+        assert_eq!(rig.way_back(&paired, port, "again\n").as_deref(), Some("signed in: again\n"));
+        assert_eq!(taken.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn over_the_loopback_a_way_back_not_offered_expired_or_from_a_stranger_is_closed_unanswered() {
+        let rig = Rig::start();
+        let (_endpoint, paired, session) = rig.paired_session();
+        let (port, taken) = sign_in_listener();
+        let now = std::time::Instant::now();
+        // A port nobody offered.
+        assert_eq!(rig.way_back(&paired, port, "x\n"), None);
+        // One offered for another link that has since been opened here, and one past its time.
+        rig.ways.offer(session, 1, &[port], now + spatiand_stream::way_back::OPEN_FOR);
+        rig.ways.close(1);
+        assert_eq!(rig.way_back(&paired, port, "x\n"), None);
+        rig.ways.offer(session, 2, &[port], now);
+        assert_eq!(rig.way_back(&paired, port, "x\n"), None);
+        // The connection waiting to pair: not even a port offered to its own number is carried.
+        let (_stranger_endpoint, stranger, waiting) = rig.stranger();
+        rig.ways.offer(waiting, 3, &[port], now + spatiand_stream::way_back::OPEN_FOR);
+        assert_eq!(rig.way_back(&stranger, port, "x\n"), None);
+        // Nor a stream that is not a way back at all.
+        let refused = rig.runtime.block_on(async {
+            let (mut send, mut recv) = paired.open_bi().await.ok()?;
+            send.write_all(b"SPctnot a way back").await.ok()?;
+            let _ = send.finish();
+            tokio::time::timeout(std::time::Duration::from_secs(5), recv.read_to_end(1 << 16)).await.ok()?.ok()
+        });
+        assert_eq!(refused, None);
+        assert_eq!(taken.load(Ordering::SeqCst), 0, "nothing reached the application");
     }
 
     #[test]

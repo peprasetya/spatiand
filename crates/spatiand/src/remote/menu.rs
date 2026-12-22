@@ -93,6 +93,11 @@ pub(crate) fn host_up(host: &str, commands: tokio::sync::mpsc::UnboundedSender<C
     menus().hosts.insert(host.to_string(), commands);
 }
 
+/// Something for a host's thread, by the name the host is known by: `false` if it has none now.
+pub(crate) fn tell_host(host: &str, command: Command) -> bool {
+    menus().hosts.get(host).is_some_and(|commands| commands.send(command).is_ok())
+}
+
 /// A host's thread is going: nothing of its is offered any more, and a menu of its that is open
 /// is closed. Only if `commands` is still the one known for it -- a host started again has
 /// already said it is up.

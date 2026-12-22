@@ -21,31 +21,48 @@
 //!   nothing a command line would split) -- the session asks the same again;
 //! * its own host is not this computer (`localhost`, `*.localhost`, 127.0.0.0/8, `::1`, 0.0.0.0, in
 //!   any of the ways a browser writes them);
-//! * none of its parameters is a way back to this computer: a loopback address of the web, or an
-//!   address of any other scheme (`redirect_uri=http://localhost:PORT/...`,
-//!   `redirect_uri=claude://...`, `com.example.app:/callback`) -- how a desktop application's
-//!   sign-in comes back to it, which must end on the computer that asked;
+//! * none of its parameters is a way back to this computer that the device cannot stand in for:
+//!   an address of any other scheme (`redirect_uri=claude://...`, `com.example.app:/callback`), a
+//!   loopback address of the web without a port of its own of 1024 or more, or one on loopback but
+//!   not at `localhost`, 127.0.0.1 or `::1`. How a desktop application's sign-in comes back to it,
+//!   which must end on the computer that asked. **A way back to `http://localhost:PORT`** (at most
+//!   two ports) crosses with the link, in `OpenLink`'s `back`: the device listens on its own
+//!   loopback at each for ten minutes and carries every connection there to this computer's
+//!   (`spatiand_stream::way_back`, [`WaysBack`]) -- the owner, 2026-12-22, of the options for the
+//!   sign-ins a host kept: "okay opt 2 and 4";
 //! * no more than [`SENT_AT_MOST`] went in the last [`SENT_WITHIN`]: an application gone wild keeps
 //!   its links here rather than filling the device with tabs.
+//!
+//! **And back again** ([`Links::open_here`]): the session says `LinkHere` for a link that crossed
+//! -- the buddy pressed its row in the application's window's menu, or the device could not open
+//! it or give it its way back -- and it is opened here as it would have been before all this: by
+//! this computer's own opener, in the environment the application was started with, and belonging
+//! to that application as a browser it started itself would.
 //!
 //! **Not covered**: Flatpak and Snap applications, which ask the desktop's portal; a GIO
 //! application whose default browser's entry is in `XDG_DATA_HOME`, which no folder of the host's
 //! can stand in for (said once in the log); KDE's own applications in a KDE session, which ask
 //! KIO; a sign-in whose way back the link does not show (the page opens `claude://...` later, on the
-//! device). See `docs/remote.md`, "A link opened on a host".
+//! device: the row opens the link here instead). See `docs/remote.md`, "A link opened on a host".
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use spatiand_host_open::var;
 use spatiand_stream::control::{link_may_cross, LINK_LONGEST};
+use spatiand_stream::way_back::{LOWEST_PORT, MOST_PORTS, STREAMS_AT_ONCE};
 use spatiand_stream::App;
 
 /// How many links may go to the device in [`SENT_WITHIN`]. A person opens one at a time.
 pub const SENT_AT_MOST: usize = 5;
 pub const SENT_WITHIN: Duration = Duration::from_secs(10);
+
+/// How many links that crossed are kept, for `LinkHere`.
+const CROSSED_KEPT: usize = 8;
 
 /// What `XDG_DATA_DIRS` means when it is not set.
 const DEFAULT_DATA_DIRS: &str = "/usr/local/share:/usr/share";
@@ -75,8 +92,11 @@ pub enum Stays {
     SessionKeeps,
     NotOfTheWeb,
     ThisComputer,
-    /// One of its parameters, by name, is a way back to this computer.
+    /// One of its parameters, by name, is a way back to this computer that the device cannot
+    /// stand in for.
     ComesBack(String),
+    /// Its sign-in comes back to more ports here than are carried ([`MOST_PORTS`]).
+    TooManyWaysBack,
     TooMany,
 }
 
@@ -91,14 +111,17 @@ impl Stays {
             }
             Stays::ThisComputer => "its address is this computer's own".into(),
             Stays::ComesBack(key) => format!("its parameter {key:?} is a way back to this computer, as a sign-in's return is"),
+            Stays::TooManyWaysBack => format!("its sign-in comes back to more than {MOST_PORTS} ports of this computer"),
             Stays::TooMany => format!("more than {SENT_AT_MOST} links were sent in {} seconds", SENT_WITHIN.as_secs()),
         }
     }
 }
 
 /// **Whether a link an application here asked to open goes to the device**, `sent_lately` being
-/// how many went in the last [`SENT_WITHIN`]. See the top of this file.
-pub fn decide(url: &str, session: Session, sent_lately: usize) -> Result<(), Stays> {
+/// how many went in the last [`SENT_WITHIN`]: and if it goes, the ports of this computer's loopback
+/// its sign-in comes back to, for the device to stand in for (none for most links). See the top of
+/// this file.
+pub fn decide(url: &str, session: Session, sent_lately: usize) -> Result<Vec<u16>, Stays> {
     match session {
         Session::Away => return Err(Stays::NoSession),
         Session::Keeps => return Err(Stays::SessionKeeps),
@@ -111,13 +134,14 @@ pub fn decide(url: &str, session: Session, sent_lately: usize) -> Result<(), Sta
     if is_this_computer(host_of(rest)) {
         return Err(Stays::ThisComputer);
     }
-    if let Some(key) = comes_back(url) {
-        return Err(Stays::ComesBack(key));
+    let back = ways_back(url).map_err(Stays::ComesBack)?;
+    if back.len() > MOST_PORTS {
+        return Err(Stays::TooManyWaysBack);
     }
     if sent_lately >= SENT_AT_MOST {
         return Err(Stays::TooMany);
     }
-    Ok(())
+    Ok(back)
 }
 
 /// The host of what follows `scheme://`: up to the path, the query or the fragment, without who
@@ -131,10 +155,20 @@ fn host_of(rest: &str) -> &str {
     host.split(':').next().unwrap_or_default()
 }
 
-/// Whether a host, as written in a link, is this computer: as a browser reads it -- percent-decoded,
-/// full-width letters and dots made plain, lower case, without a dot at the end; an IPv4 address in
-/// any of the forms a browser takes (`127.1`, `0x7f000001`, `2130706433`, `0177.0.0.1`).
-pub fn is_this_computer(host: &str) -> bool {
+/// The port written in what follows `scheme://`, if one is: digits after the host's `:`.
+fn port_written(rest: &str) -> Option<u16> {
+    let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or_default();
+    let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    let port = match host.strip_prefix('[') {
+        Some(v6) => v6.split_once(']')?.1.strip_prefix(':')?,
+        None => host.split_once(':')?.1,
+    };
+    (!port.is_empty() && port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit())).then(|| port.parse().ok()).flatten()
+}
+
+/// A host name as a browser reads it: percent-decoded, full-width letters and dots made plain,
+/// lower case, without a dot at the end.
+fn plain_host(host: &str) -> String {
     let decoded = percent_decode(host);
     let plain: String = decoded
         .chars()
@@ -146,7 +180,15 @@ pub fn is_this_computer(host: &str) -> bool {
         })
         .collect::<String>()
         .to_ascii_lowercase();
-    let name = plain.trim_end_matches('.');
+    plain.trim_end_matches('.').to_string()
+}
+
+/// Whether a host, as written in a link, is this computer: as a browser reads it ([`plain_host`]);
+/// an IPv4 address in any of the forms a browser takes (`127.1`, `0x7f000001`, `2130706433`,
+/// `0177.0.0.1`).
+pub fn is_this_computer(host: &str) -> bool {
+    let name = plain_host(host);
+    let name = name.as_str();
     if name == "localhost" || name.ends_with(".localhost") {
         return true;
     }
@@ -157,6 +199,22 @@ pub fn is_this_computer(host: &str) -> bool {
         return inner.parse::<Ipv6Addr>().is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified() || ip.to_ipv4().is_some_and(here_v4));
     }
     whatwg_ipv4(name).is_some_and(here_v4)
+}
+
+/// Whether the device can stand in for this host of this computer's by listening on its own
+/// loopback: `localhost` (and a name under it, which a browser takes for loopback), 127.0.0.1 in any
+/// form, and `::1` -- where the device listens. Another address of 127.0.0.0/8, or 0.0.0.0, it
+/// cannot.
+fn device_stands_in(host: &str) -> bool {
+    let name = plain_host(host);
+    if name == "localhost" || name.ends_with(".localhost") {
+        return true;
+    }
+    if let Some(inner) = name.strip_prefix('[').and_then(|n| n.strip_suffix(']')) {
+        let inner = inner.split('%').next().unwrap_or(inner);
+        return inner.parse::<Ipv6Addr>().is_ok_and(|ip| ip == Ipv6Addr::LOCALHOST || ip.to_ipv4_mapped() == Some(Ipv4Addr::LOCALHOST));
+    }
+    whatwg_ipv4(&name) == Some(Ipv4Addr::LOCALHOST)
 }
 
 /// A host name read as an IPv4 address the way a browser reads one (the URL standard's IPv4
@@ -219,16 +277,18 @@ fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// The name of a parameter of the link -- in its query or its fragment -- that is a way back to
-/// this computer ([`returns_here`]), if one is: its value percent-decoded once, and again while that
-/// changes it (three times at most), so that a way back carried inside another parameter's address
-/// is found too.
-fn comes_back(url: &str) -> Option<String> {
+/// **The ways back to this computer in a link's parameters** -- in its query or its fragment, each
+/// value percent-decoded once, and again while that changes it (three times at most), so that a
+/// way back carried inside another parameter's address is found too ([`ways_in`]): the ports of
+/// those the device can stand in for, each once; or the name of the first parameter holding one it
+/// cannot, for which the link stays here.
+fn ways_back(url: &str) -> Result<Vec<u16>, String> {
     let (main, fragment) = match url.split_once('#') {
         Some((main, fragment)) => (main, Some(fragment)),
         None => (url, None),
     };
     let query = main.split_once('?').map(|(_, query)| query);
+    let mut ports: Vec<u16> = Vec::new();
     for piece in query.into_iter().chain(fragment).flat_map(|part| part.split(['&', ';'])) {
         if piece.is_empty() {
             continue;
@@ -237,10 +297,17 @@ fn comes_back(url: &str) -> Option<String> {
         let mut seen = value.to_string();
         for _ in 0..3 {
             let decoded = percent_decode(&seen);
-            if returns_here(&decoded) {
+            let mut back = Back::default();
+            ways_in(&decoded, &mut back);
+            if back.stays {
                 // Its name, as it can be said on one line.
                 let key: String = percent_decode(key).chars().filter(|c| c.is_ascii_graphic() && *c != '"').take(40).collect();
-                return Some(if key.is_empty() { "(unnamed)".into() } else { key });
+                return Err(if key.is_empty() { "(unnamed)".into() } else { key });
+            }
+            for port in back.ports {
+                if !ports.contains(&port) {
+                    ports.push(port);
+                }
             }
             if decoded == seen {
                 break;
@@ -248,13 +315,24 @@ fn comes_back(url: &str) -> Option<String> {
             seen = decoded;
         }
     }
-    None
+    Ok(ports)
 }
 
-/// Whether a parameter's value is, or holds, a way back to this computer: an address of the web
-/// whose host is this computer, or an address of any other scheme (`scheme:/` or `scheme://`),
-/// which is a program's on this computer -- the way a desktop application is handed its sign-in.
-fn returns_here(value: &str) -> bool {
+/// What one parameter's value holds of the ways back to this computer.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Back {
+    /// Ports of this computer's loopback the device can stand in for (`http://localhost:PORT`).
+    ports: Vec<u16>,
+    /// A way back it cannot: another scheme's, or one of loopback the device does not listen as.
+    stays: bool,
+}
+
+/// The ways back to this computer a parameter's value is or holds: an address of the web whose
+/// host is this computer -- at `localhost`, 127.0.0.1 or `::1` with a port of its own of 1024 or
+/// more, a port the device can stand in for; else one it cannot -- or an address of any other
+/// scheme (`scheme:/` or `scheme://`), which is a program's on this computer, the way a desktop
+/// application is handed its sign-in, and which it cannot.
+fn ways_in(value: &str, back: &mut Back) {
     let mut from = 0;
     while let Some(found) = value[from..].find(":/") {
         let colon = from + found;
@@ -271,14 +349,101 @@ fn returns_here(value: &str) -> bool {
             continue;
         }
         if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
-            if is_this_computer(host_of(value[colon + 1..].trim_start_matches('/'))) {
-                return true;
+            let rest = value[colon + 1..].trim_start_matches('/');
+            let host = host_of(rest);
+            if is_this_computer(host) {
+                match port_written(rest).filter(|port| *port >= LOWEST_PORT) {
+                    Some(port) if device_stands_in(host) => {
+                        if !back.ports.contains(&port) {
+                            back.ports.push(port);
+                        }
+                    }
+                    _ => back.stays = true,
+                }
             }
         } else {
-            return true;
+            back.stays = true;
         }
     }
-    false
+}
+
+/// A link that crossed, kept in memory (never in a log) for its `LinkHere`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Crossed {
+    pub id: u32,
+    /// The catalogue id of the application that asked.
+    pub app: String,
+    pub url: String,
+    pub at: Instant,
+}
+
+/// **The ways back this host offered the session**: which ports of its loopback, for which link,
+/// until when -- shared with the network thread, which carries a session's way-back stream only to
+/// a port offered to that same session and not yet closed or past its time
+/// (`spatiand_stream::way_back`). Never written anywhere.
+#[derive(Clone, Default)]
+pub struct WaysBack {
+    offers: Arc<Mutex<Vec<Offer>>>,
+    carrying: Arc<AtomicUsize>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Offer {
+    /// The connection the session is, as the network numbers them.
+    session: u64,
+    link: u32,
+    port: u16,
+    until: Instant,
+}
+
+/// One way-back stream being carried, counted while it lasts.
+pub struct Carrying(Arc<AtomicUsize>);
+
+impl Drop for Carrying {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl WaysBack {
+    /// The session `session` may come back to these ports of this computer for link `link`, until
+    /// `until`.
+    pub fn offer(&self, session: u64, link: u32, ports: &[u16], until: Instant) {
+        if let Ok(mut offers) = self.offers.lock() {
+            offers.extend(ports.iter().map(|&port| Offer { session, link, port, until }));
+        }
+    }
+
+    /// That link's ways back close: it is opened here.
+    pub fn close(&self, link: u32) {
+        if let Ok(mut offers) = self.offers.lock() {
+            offers.retain(|o| o.link != link);
+        }
+    }
+
+    /// Every one closes: the session went, or another came.
+    pub fn forget(&self) {
+        if let Ok(mut offers) = self.offers.lock() {
+            offers.clear();
+        }
+    }
+
+    /// Whether a way-back stream from the connection `session` to `port` is carried now.
+    pub fn allows(&self, session: u64, port: u16, now: Instant) -> bool {
+        let Ok(mut offers) = self.offers.lock() else { return false };
+        offers.retain(|o| o.until > now);
+        offers.iter().any(|o| o.session == session && o.port == port)
+    }
+
+    /// Room for one more stream, if there is ([`STREAMS_AT_ONCE`]).
+    pub fn carry(&self) -> Option<Carrying> {
+        let before = self.carrying.fetch_add(1, Ordering::Relaxed);
+        if before >= STREAMS_AT_ONCE {
+            self.carrying.fetch_sub(1, Ordering::Relaxed);
+            return None;
+        }
+        Some(Carrying(self.carrying.clone()))
+    }
 }
 
 /// Links on this host: the opener, the folders it is handed in, and what has been sent lately.
@@ -294,6 +459,15 @@ pub struct Links {
     sent: VecDeque<Instant>,
     /// What has been said in the log once, not to be said at every launch.
     said: HashSet<String>,
+    /// The number the next link to cross is given.
+    next_id: u32,
+    /// The links that crossed in this session, newest last, [`CROSSED_KEPT`] at most.
+    crossed: VecDeque<Crossed>,
+    /// The process each application was last started as, by catalogue id: whose environment a
+    /// link it asked for is opened here in.
+    started: HashMap<String, i32>,
+    /// The ways back offered to the session, shared with the network thread.
+    pub ways: WaysBack,
 }
 
 impl Links {
@@ -329,17 +503,81 @@ impl Links {
         std::fs::create_dir_all(&bin)?;
         std::fs::create_dir_all(share.join("applications"))?;
         std::os::unix::fs::symlink(&opener, bin.join("xdg-open"))?;
-        Ok(Links { opener, bin, share, socket: socket.to_path_buf(), sent: VecDeque::new(), said: HashSet::new() })
+        Ok(Links {
+            opener,
+            bin,
+            share,
+            socket: socket.to_path_buf(),
+            sent: VecDeque::new(),
+            said: HashSet::new(),
+            next_id: 1,
+            crossed: VecDeque::new(),
+            started: HashMap::new(),
+            ways: WaysBack::default(),
+        })
     }
 
-    /// The opener asked about a link, at `now`: whether it goes ([`decide`]), counted if it does.
-    pub fn ask(&mut self, url: &str, session: Session, now: Instant) -> Result<(), Stays> {
+    /// The opener asked about a link for the application `app`, at `now`: whether it goes
+    /// ([`decide`]), and if it does, counted, kept for its `LinkHere` and given its number --
+    /// with the ports its sign-in comes back to.
+    pub fn ask(&mut self, app: &str, url: &str, session: Session, now: Instant) -> Result<(u32, Vec<u16>), Stays> {
         while self.sent.front().is_some_and(|at| now.saturating_duration_since(*at) >= SENT_WITHIN) {
             self.sent.pop_front();
         }
-        decide(url, session, self.sent.len())?;
+        let back = decide(url, session, self.sent.len())?;
         self.sent.push_back(now);
-        Ok(())
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        if self.crossed.len() >= CROSSED_KEPT {
+            self.crossed.pop_front();
+        }
+        self.crossed.push_back(Crossed { id, app: app.to_string(), url: url.to_string(), at: now });
+        Ok((id, back))
+    }
+
+    /// The session went, or another came: what crossed to it, and its ways back, are let go of.
+    pub fn session_changed(&mut self) {
+        self.crossed.clear();
+        self.ways.forget();
+    }
+
+    /// The link `id`, to be opened here: kept no longer, and its ways back closed.
+    pub fn take(&mut self, id: u32) -> Option<Crossed> {
+        self.ways.close(id);
+        let at = self.crossed.iter().position(|c| c.id == id)?;
+        self.crossed.remove(at)
+    }
+
+    /// The application `app` was started as process `pid`.
+    pub fn started(&mut self, app: &str, pid: i32) {
+        self.started.insert(app.to_string(), pid);
+    }
+
+    /// **A link that crossed, opened here instead**, as it would have been before links went to the
+    /// device: this computer's own opener (the opener's pass-through, `SPATIAND_LINKS=here`), in the
+    /// environment the application that asked was started with -- its process's own, read from
+    /// `/proc` -- in a process group of its own. `apps` is which application each process the host
+    /// started is; the caller adds the new one to it, so that what it opens belongs to that
+    /// application as a browser it started itself would. Why not, where it cannot be.
+    pub fn open_here(&self, crossed: &Crossed, apps: &HashMap<i32, String>) -> Result<std::process::Child, String> {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::process::CommandExt;
+        let pid = self
+            .started
+            .get(&crossed.app)
+            .copied()
+            .filter(|pid| apps.get(pid) == Some(&crossed.app))
+            .ok_or_else(|| format!("{} is no longer running here", crossed.app))?;
+        let environ = std::fs::read(format!("/proc/{pid}/environ")).map_err(|e| format!("{}'s environment could not be read ({e})", crossed.app))?;
+        let mut command = std::process::Command::new(&self.opener);
+        command.arg(&crossed.url).env_clear();
+        for pair in environ.split(|b| *b == 0).filter(|pair| !pair.is_empty()) {
+            if let Some(eq) = pair.iter().position(|b| *b == b'=') {
+                command.env(std::ffi::OsStr::from_bytes(&pair[..eq]), std::ffi::OsStr::from_bytes(&pair[eq + 1..]));
+            }
+        }
+        command.env(var::LINKS, "here").stdin(std::process::Stdio::null()).process_group(0);
+        command.spawn().map_err(|e| format!("{} could not be started ({e})", self.opener.display()))
     }
 
     /// **What an application is told, for its links to come here**: added to `env` -- what the
@@ -682,7 +920,7 @@ fn declaring(applications: &Path, mime: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
-    fn opens(url: &str) -> Result<(), Stays> {
+    fn opens(url: &str) -> Result<Vec<u16>, Stays> {
         decide(url, Session::Opens, 0)
     }
 
@@ -691,7 +929,7 @@ mod tests {
         let url = "https://github.com/peprasetya/spatiand";
         assert_eq!(decide(url, Session::Away, 0), Err(Stays::NoSession));
         assert_eq!(decide(url, Session::Keeps, 0), Err(Stays::SessionKeeps));
-        assert_eq!(decide(url, Session::Opens, 0), Ok(()));
+        assert_eq!(decide(url, Session::Opens, 0), Ok(vec![]));
     }
 
     #[test]
@@ -729,21 +967,51 @@ mod tests {
             assert_eq!(opens(url), Err(Stays::ThisComputer), "{url}");
         }
         for url in ["http://example.com/", "http://192.168.1.10:8080/", "http://deepmagpie:47600/", "http://[2001:db8::1]/", "http://127.example.com/", "http://localhost.example.com/", "http://1.2.3.4.5/"] {
-            assert_eq!(opens(url), Ok(()), "{url}");
+            assert_eq!(opens(url), Ok(vec![]), "{url}");
         }
+        // A link to this computer's own page stays whatever its port: only a sign-in's way back
+        // is stood in for.
+        assert_eq!(opens("http://localhost:8123/cb?code=1"), Err(Stays::ThisComputer));
     }
 
     #[test]
-    fn a_sign_ins_way_back_to_this_computer_keeps_it_here() {
+    fn a_sign_ins_way_back_to_localhost_crosses_with_its_ports() {
+        for (url, ports) in [
+            ("https://accounts.example.com/o/oauth2/auth?client_id=1&redirect_uri=http%3A%2F%2Flocalhost%3A8123%2Fcb&state=x", vec![8123]),
+            ("https://accounts.example.com/auth?redirect_uri=http://127.0.0.1:53682/", vec![53682]),
+            ("https://example.com/login#next=http%3A%2F%2F%5B%3A%3A1%5D%3A9000", vec![9000]),
+            ("https://example.com/login?r=https://app.localhost:4443/done", vec![4443]),
+            ("https://example.com/login?r=http://127.1:8123/", vec![8123]),
+            ("https://example.com/login?r=http://LOCALHOST:8123/", vec![8123]),
+            // Carried inside another parameter's address, encoded twice.
+            ("https://accounts.example.com/signin?continue=https%3A%2F%2Fexample.com%2Fo%3Fredirect_uri%3Dhttp%253A%252F%252Flocalhost%253A1234", vec![1234]),
+            // Twice the same port is one; two ports, both.
+            ("https://login.example.com/?a=http://localhost:8123/x&b=http%3A%2F%2Flocalhost%3A8123%2Fy", vec![8123]),
+            ("https://login.example.com/?a=http://localhost:8123/x&b=http://[::1]:8124/y", vec![8123, 8124]),
+        ] {
+            assert_eq!(opens(url), Ok(ports), "{url}");
+        }
+        // Three are more than are carried.
+        assert_eq!(opens("https://login.example.com/?a=http://localhost:1025&b=http://localhost:1026&c=http://localhost:1027"), Err(Stays::TooManyWaysBack));
+    }
+
+    #[test]
+    fn a_way_back_the_device_cannot_stand_in_for_keeps_the_link_here() {
         for (url, key) in [
-            ("https://accounts.example.com/o/oauth2/auth?client_id=1&redirect_uri=http%3A%2F%2Flocalhost%3A8123%2Fcb&state=x", "redirect_uri"),
-            ("https://accounts.example.com/auth?redirect_uri=http://127.0.0.1:53682/", "redirect_uri"),
             ("https://claude.ai/oauth/authorize?redirect_uri=claude%3A%2F%2Foauth%2Fcallback", "redirect_uri"),
             ("https://login.example.com/?return=someapp://x", "return"),
             ("https://login.example.com/authorize?redirect_uri=com.example.app%3A%2Fcallback", "redirect_uri"),
-            ("https://example.com/login#next=http%3A%2F%2F%5B%3A%3A1%5D%3A9000", "next"),
-            // Carried inside another parameter's address, encoded twice.
-            ("https://accounts.example.com/signin?continue=https%3A%2F%2Fexample.com%2Fo%3Fredirect_uri%3Dhttp%253A%252F%252Flocalhost%253A1234", "continue"),
+            // No port of its own, or one of the system's: not one the device listens at.
+            ("https://login.example.com/?redirect_uri=http%3A%2F%2Flocalhost%2Fcb", "redirect_uri"),
+            ("https://login.example.com/?redirect_uri=http://localhost:80/cb", "redirect_uri"),
+            ("https://login.example.com/?redirect_uri=http://127.0.0.1:1023/cb", "redirect_uri"),
+            // On this computer, but not where the device listens.
+            ("https://login.example.com/?redirect_uri=http://127.0.0.2:8123/cb", "redirect_uri"),
+            ("https://login.example.com/?redirect_uri=http://0.0.0.0:8123/cb", "redirect_uri"),
+            // A way back to localhost does not take another scheme's with it.
+            ("https://login.example.com/?a=http://localhost:8123/x&b=someapp://y", "b"),
+            // Encoded twice, inside another address.
+            ("https://accounts.example.com/signin?continue=https%3A%2F%2Fexample.com%2Fo%3Fredirect_uri%3Dsomeapp%253A%252F%252Fcb", "continue"),
         ] {
             assert_eq!(opens(url), Err(Stays::ComesBack(key.into())), "{url}");
         }
@@ -754,34 +1022,119 @@ mod tests {
             "https://example.com/search?q=what+is+a%3A+thing",
             "https://example.com/?a=&b",
         ] {
-            assert_eq!(opens(url), Ok(()), "{url}");
+            assert_eq!(opens(url), Ok(vec![]), "{url}");
         }
     }
 
     #[test]
     fn an_application_gone_wild_keeps_its_links() {
         let url = "https://example.com/";
-        assert_eq!(decide(url, Session::Opens, SENT_AT_MOST - 1), Ok(()));
+        assert_eq!(decide(url, Session::Opens, SENT_AT_MOST - 1), Ok(vec![]));
         assert_eq!(decide(url, Session::Opens, SENT_AT_MOST), Err(Stays::TooMany));
         let dir = folder("burst");
         let mut links = Links::at(dir.join("opener"), &dir.join("links"), &dir.join("control")).unwrap();
         let start = Instant::now();
         let mut went = 0;
         for n in 0..20 {
-            if links.ask(&format!("https://example.com/{n}"), Session::Opens, start).is_ok() {
+            if links.ask("app", &format!("https://example.com/{n}"), Session::Opens, start).is_ok() {
                 went += 1;
             }
         }
         assert_eq!(went, SENT_AT_MOST);
         // A link that stays is not counted; and once the time has gone by, they go again.
-        assert_eq!(links.ask("http://localhost/", Session::Opens, start), Err(Stays::ThisComputer));
-        assert!(links.ask(url, Session::Opens, start + SENT_WITHIN).is_ok());
+        assert_eq!(links.ask("app", "http://localhost/", Session::Opens, start), Err(Stays::ThisComputer));
+        assert!(links.ask("app", url, Session::Opens, start + SENT_WITHIN).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_link_that_crossed_is_kept_for_its_link_here_and_let_go_with_the_session() {
+        let dir = folder("kept");
+        let mut links = Links::at(dir.join("opener"), &dir.join("links"), &dir.join("control")).unwrap();
+        let now = Instant::now();
+        let (first, back) = links.ask("claude", "https://login.example.com/?redirect_uri=http://localhost:8123/cb", Session::Opens, now).unwrap();
+        assert_eq!(back, [8123]);
+        links.ways.offer(7, first, &back, now + spatiand_stream::way_back::OPEN_FOR);
+        let (second, _) = links.ask("claude", "https://example.com/", Session::Opens, now).unwrap();
+        assert_ne!(first, second);
+        assert!(links.ways.allows(7, 8123, now));
+        // Opened here: kept no longer, and its way back closed with it.
+        let taken = links.take(first).unwrap();
+        assert_eq!((taken.app.as_str(), taken.url.as_str()), ("claude", "https://login.example.com/?redirect_uri=http://localhost:8123/cb"));
+        assert!(!links.ways.allows(7, 8123, now));
+        assert_eq!(links.take(first), None, "once");
+        // Eight at most, the oldest going first.
+        for n in 0..10 {
+            links.ask("claude", &format!("https://example.com/{n}"), Session::Opens, now + SENT_WITHIN * (n + 1)).unwrap();
+        }
+        assert_eq!(links.crossed.len(), CROSSED_KEPT);
+        assert_eq!(links.take(second), None);
+        // A session that goes takes all of it.
+        links.ways.offer(7, 99, &[9000], now + spatiand_stream::way_back::OPEN_FOR);
+        links.session_changed();
+        assert!(links.crossed.is_empty());
+        assert!(!links.ways.allows(7, 9000, now));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_way_back_is_carried_only_for_its_session_its_port_and_its_time() {
+        let ways = WaysBack::default();
+        let now = Instant::now();
+        ways.offer(3, 1, &[8123, 8124], now + Duration::from_secs(60));
+        assert!(ways.allows(3, 8123, now) && ways.allows(3, 8124, now));
+        assert!(!ways.allows(3, 8125, now), "a port not offered");
+        assert!(!ways.allows(4, 8123, now), "another connection");
+        assert!(!ways.allows(3, 8123, now + Duration::from_secs(61)), "past its time");
+        assert!(!ways.allows(3, 8124, now), "and gone for good");
+        ways.offer(3, 2, &[9000], now + Duration::from_secs(60));
+        ways.close(2);
+        assert!(!ways.allows(3, 9000, now), "closed");
+        // A few at once, and no more.
+        let held: Vec<Carrying> = (0..STREAMS_AT_ONCE).filter_map(|_| ways.carry()).collect();
+        assert_eq!(held.len(), STREAMS_AT_ONCE);
+        assert!(ways.carry().is_none());
+        drop(held);
+        assert!(ways.carry().is_some());
+    }
+
+    #[test]
+    fn a_link_opened_here_instead_is_opened_in_the_applications_own_environment() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = folder("here");
+        // The opener, standing in: what it was started with, written down.
+        let opener = dir.join("spatiand-host-open");
+        let told = dir.join("told");
+        std::fs::write(&opener, format!("#!/bin/sh\nprintf '%s\\n' \"$1\" \"$SPATIAND_LINKS\" \"$THE_APPS_OWN\" > '{}'\n", told.display())).unwrap();
+        std::fs::set_permissions(&opener, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut links = Links::at(opener, &dir.join("links"), &dir.join("control")).unwrap();
+        // The application, a process of its own with an environment of its own.
+        let mut app = std::process::Command::new("sleep").arg("30").env("THE_APPS_OWN", "yes").spawn().unwrap();
+        let pid = app.id() as i32;
+        // Once it is that program: until then its environment is still this one's.
+        let started = Instant::now();
+        while !std::fs::read(format!("/proc/{pid}/environ")).is_ok_and(|e| e.windows(13).any(|w| w == b"THE_APPS_OWN=")) {
+            assert!(started.elapsed() < Duration::from_secs(5), "the application never started");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        links.started("claude", pid);
+        let apps = HashMap::from([(pid, "claude".to_string())]);
+        let (id, _) = links.ask("claude", "https://example.com/sign-in?code=1", Session::Opens, Instant::now()).unwrap();
+        let crossed = links.take(id).unwrap();
+        let mut opened = links.open_here(&crossed, &apps).expect("opened");
+        assert!(opened.wait().unwrap().success());
+        let said = std::fs::read_to_string(&told).unwrap();
+        assert_eq!(said, "https://example.com/sign-in?code=1\nhere\nyes\n");
+        // An application that has gone has nothing to open it in.
+        app.kill().unwrap();
+        app.wait().unwrap();
+        assert!(links.open_here(&crossed, &HashMap::new()).unwrap_err().contains("no longer running"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn why_a_link_stays_is_one_line_without_the_link() {
-        for stays in [Stays::NoSession, Stays::SessionKeeps, Stays::NotOfTheWeb, Stays::ThisComputer, Stays::ComesBack("redirect_uri".into()), Stays::TooMany] {
+        for stays in [Stays::NoSession, Stays::SessionKeeps, Stays::NotOfTheWeb, Stays::ThisComputer, Stays::ComesBack("redirect_uri".into()), Stays::TooManyWaysBack, Stays::TooMany] {
             let why = stays.why();
             assert!(!why.is_empty() && !why.contains('\n'), "{why:?}");
         }

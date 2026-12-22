@@ -24,6 +24,11 @@ pub enum WindowAction {
     Record,
     /// Show it on the device's own screen, or take it off.
     OnScreen,
+    /// **Open the link its application last sent here on its computer instead**: in that
+    /// computer's own browser, as before links came to the device. For a sign-in that cannot end
+    /// here -- one whose page goes on to an address of the application's own (`claude://...`).
+    /// The owner, 2026-12-22, of the options for a host's sign-ins: "okay opt 2 and 4".
+    LinkOnHost,
 }
 
 /// What the window is in, as far as its menu's words and its bar's mark go.
@@ -35,6 +40,9 @@ pub struct WindowState {
     /// Whether it is the window on the device's own screen; `None` where there is no such
     /// screen to show one on, and then there is no row for it.
     pub on_screen: Option<bool>,
+    /// Its application is on another computer and sent a link here a little while ago (fifteen
+    /// minutes, and until the row is used): then there is a row to open that link there instead.
+    pub link_on_host: bool,
 }
 
 impl WindowState {
@@ -75,8 +83,15 @@ pub fn rows(state: WindowState) -> Vec<WindowRow> {
     if let Some(showing) = state.on_screen {
         rows.push(WindowRow { action: WindowAction::OnScreen, label: if showing { "Take off the screen" } else { "Show on screen" }, on: showing });
     }
+    if state.link_on_host {
+        rows.push(WindowRow { action: WindowAction::LinkOnHost, label: LINK_ON_HOST, on: false });
+    }
     rows
 }
+
+/// What the row for [`WindowAction::LinkOnHost`] says: as short as the others ("Show on screen"),
+/// in the room's own word for a host.
+pub const LINK_ON_HOST: &str = "Open link on computer";
 
 /// The menu's state.
 #[derive(Debug, Clone, Default)]
@@ -146,10 +161,26 @@ mod tests {
         let labels = |state| rows(state).iter().map(|r| r.label).collect::<Vec<_>>();
         assert_eq!(labels(WindowState::default()), ["Pin to the glass", "Hide", "Screenshot", "Record"]);
         assert_eq!(
-            labels(WindowState { pinned: true, recording: true, on_screen: Some(false) }),
+            labels(WindowState { pinned: true, recording: true, on_screen: Some(false), link_on_host: false }),
             ["Unpin", "Hide", "Screenshot", "Stop recording", "Show on screen"]
         );
         assert_eq!(labels(WindowState { on_screen: Some(true), ..Default::default() })[4], "Take off the screen");
+    }
+
+    #[test]
+    fn a_window_whose_application_sent_a_link_has_a_row_to_open_it_on_its_computer() {
+        assert!(rows(WindowState::default()).iter().all(|r| r.action != WindowAction::LinkOnHost));
+        let state = WindowState { link_on_host: true, on_screen: Some(false), ..Default::default() };
+        let all = rows(state);
+        assert_eq!(all.last().map(|r| (r.action, r.label, r.on)), Some((WindowAction::LinkOnHost, LINK_ON_HOST, false)));
+        // It names no state of the window's: the mark is not lit for it.
+        assert_eq!(state.mark(), None);
+        let mut menu = WindowMenu::default();
+        menu.open(3, state);
+        for _ in 0..9 {
+            menu.step(Direction::Down);
+        }
+        assert_eq!(menu.activate(), Some((3, WindowAction::LinkOnHost)));
     }
 
     #[test]
@@ -161,7 +192,7 @@ mod tests {
     fn the_mark_is_lit_for_a_state_that_is_on_and_ends_one_at_a_time() {
         assert_eq!(WindowState::default().mark(), None);
         assert_eq!(WindowState { on_screen: Some(false), ..Default::default() }.mark(), None);
-        let mut state = WindowState { pinned: true, recording: true, on_screen: Some(true) };
+        let mut state = WindowState { pinned: true, recording: true, on_screen: Some(true), link_on_host: true };
         assert_eq!(state.mark(), Some(WindowAction::Record));
         state.recording = false;
         assert_eq!(state.mark(), Some(WindowAction::OnScreen));

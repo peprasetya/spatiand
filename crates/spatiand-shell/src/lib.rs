@@ -41,7 +41,7 @@ pub use hud::{DesktopPanels, Hud, HudAction, HudItem};
 pub use keyboard::{Key, Keyboard};
 pub use launcher::{AppEntry, BubblePlacement, HostTab, Launch, Launcher, Level, RemoteEntry};
 pub use switcher::{Switcher, WindowEntry};
-pub use window_menu::{WindowAction, WindowMenu, WindowRow, WindowState};
+pub use window_menu::{WindowAction, WindowMenu, WindowRow, WindowState, LINK_ON_HOST};
 
 /// What the buddy meant, independent of which button they pressed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

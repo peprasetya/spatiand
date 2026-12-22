@@ -501,7 +501,10 @@ fn run_host(
                 format!("0.0.0.0:{}", options.port).parse()
             },
         )?;
-        Some(Net::start(bind, identity, trust, paired.fingerprints(), poses)?)
+        // The ways back a link's sign-in may take, which the network thread carries; one never
+        // offered where this host sends no links.
+        let ways = host.links.as_ref().map(|links| links.ways.clone()).unwrap_or_default();
+        Some(Net::start(bind, identity, trust, paired.fingerprints(), poses, ways)?)
     } else {
         None
     };
@@ -518,6 +521,9 @@ fn run_host(
                 let pose = host.pose_fd.as_ref().map(std::os::fd::AsFd::as_fd);
                 let launched = apps::launch(app, &host.socket_name, host.x11_display, &sound, pose, host.links.as_mut())?;
                 host.app_of_pid.insert(launched.pid as i32, app.id.clone());
+                if let Some(links) = host.links.as_mut() {
+                    links.started(&app.id, launched.pid as i32);
+                }
                 if let Some(control) = launched.control {
                     appcontrol::watch(&mut host, app.id.clone(), control);
                 }
@@ -643,8 +649,12 @@ fn run_host(
                         admitted = false;
                         here = Some(who);
                         here_session = session;
-                        // Whoever this is says for itself whether it opens links.
+                        // Whoever this is says for itself whether it opens links; what crossed to
+                        // the one before, and its ways back, are not this one's.
                         host.session_opens_links = false;
+                        if let Some(links) = host.links.as_mut() {
+                            links.session_changed();
+                        }
                         if paired.contains(&who) {
                             log::info!("{} is a session this host knows", who.short());
                             admitted = true;
@@ -711,6 +721,9 @@ fn run_host(
                         here = None;
                         host.settings_peer = false;
                         host.session_opens_links = false;
+                        if let Some(links) = host.links.as_mut() {
+                            links.session_changed();
+                        }
                         attached = false;
                         // What the session was holding goes with it. What was copied here
                         // stays, so a paste between two applications on this machine still
@@ -1093,17 +1106,26 @@ fn run_host(
                             (true, true) => links::Session::Opens,
                         };
                         let site = spatiand_stream::control::link_for_log(&url);
+                        let now = Instant::now();
                         let decided = match host.links.as_mut() {
-                            Some(links) => links.ask(&url, session, Instant::now()).map_err(|stays| stays.why()),
+                            Some(links) => links.ask(&app, &url, session, now).map_err(|stays| stays.why()),
                             None => Err("this host sends no links".to_string()),
                         };
                         match (decided, &net) {
-                            (Ok(()), Some(net)) => {
-                                log::info!("{app} opens a link to {site}: sent to the session, for SpatiMesh");
-                                net.send(ToSession::Control(HostMessage::OpenLink { url }));
+                            (Ok((id, back)), Some(net)) => {
+                                // Its sign-in's way back, for as long as a sign-in takes, to this
+                                // session and no other connection.
+                                if let (false, Some(links)) = (back.is_empty(), host.links.as_ref()) {
+                                    links.ways.offer(here_session, id, &back, now + spatiand_stream::way_back::OPEN_FOR);
+                                }
+                                log::info!(
+                                    "{app} opens a link to {site}: sent to the session, for SpatiMesh{}",
+                                    if back.is_empty() { String::new() } else { format!(", with its way back to port {back:?} here") }
+                                );
+                                net.send(ToSession::Control(HostMessage::OpenLink { id, app, url, back }));
                                 control.tell(client, "sent");
                             }
-                            (Ok(()), None) => control.tell(client, "here this host is not serving a session"),
+                            (Ok(_), None) => control.tell(client, "here this host is not serving a session"),
                             (Err(why), _) => {
                                 log::info!("{app} opens a link to {site} here: {why}");
                                 control.tell(client, &format!("here {why}"));
@@ -1605,6 +1627,9 @@ fn start_app(host: &mut state::Host, catalog: &Catalog, app: &str) -> Result<(),
         .map_err(|e| format!("could not start {app}: {e}"))?;
     host.app_of_pid.insert(launched.pid as i32, entry.id.clone());
     host.starting.insert(entry.id.clone(), (launched.pid as i32, Instant::now()));
+    if let Some(links) = host.links.as_mut() {
+        links.started(&entry.id, launched.pid as i32);
+    }
     if let Some(control) = launched.control {
         appcontrol::watch(host, entry.id.clone(), control);
         // It was told at launch, in its environment. Recorded, because otherwise the host takes
@@ -1915,6 +1940,9 @@ fn said(
             );
             host.session_opens_links = opens;
         }
+        // **That link, here instead**: the buddy asked from the application's window's menu, or
+        // the device could not open it or give it its way back.
+        Says::LinkHere { id } => link_here(host, id),
         Says::Hello {
             version,
             session,
@@ -2013,6 +2041,32 @@ fn said(
             }
         }
         other => log::debug!("nothing yet handles {other:?}"),
+    }
+}
+
+/// **A link that crossed, opened on this computer instead** (`ClientMessage::LinkHere`): by this
+/// computer's own opener, in the environment of the application that asked, and belonging to it
+/// -- its windows and its sound are that application's -- as a browser it started itself would be.
+/// Its ways back close. Where it cannot be (the link is not kept, the application has gone) the
+/// session is told why, on its card.
+fn link_here(host: &mut state::Host, id: u32) {
+    let Some(links) = host.links.as_mut() else { return };
+    let opened = match links.take(id) {
+        None => Err("that link is no longer kept here".to_string()),
+        Some(crossed) => match links.open_here(&crossed, &host.app_of_pid) {
+            Ok(opener) => {
+                log::info!("{} opens a link to {} here, as the session asked (pid {})", crossed.app, spatiand_stream::control::link_for_log(&crossed.url), opener.id());
+                host.app_of_pid.insert(opener.id() as i32, crossed.app);
+                Ok(())
+            }
+            Err(why) => Err(why),
+        },
+    };
+    if let Err(why) = opened {
+        log::info!("the session asked for a link to be opened here, and it was not: {why}");
+        if let Some(out) = host.out.as_ref() {
+            let _ = out.send(crate::net::ToSession::Control(HostMessage::Notice { text: format!("{}\nA link was not opened here: {why}", hostname()) }));
+        }
     }
 }
 

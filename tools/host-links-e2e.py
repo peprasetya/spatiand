@@ -1,59 +1,96 @@
 #!/usr/bin/env python3
-"""A link an application on a host opens, end to end: to the device, or kept on the host.
+"""A link an application on a host opens, end to end: to the device, its sign-in's way back, the
+row that opens it on the host instead -- or kept on the host.
 
     tools/host-links-e2e.py <folder of the debug programs> [--only name,name] [--keep]
 
 The folder holds spatiand-host, spatiand-host-open, spatiand (the room) and
 examples/probe-session (cargo build -p spatiand-host -p ... -- one cargo go each: see
-tools/check-own-wayland.sh). spatiand-host needs Spatiand's FFmpeg found: run this with the
-LD_LIBRARY_PATH CI uses (tools/ci-deps.sh).
+tools/check-own-wayland.sh), all against Spatiand's FFmpeg as CI builds them (tools/ci-deps.sh), and
+this run with the LD_LIBRARY_PATH CI uses. On a machine with an FFmpeg of its own installed for
+building (deepmagpie), build them with RUSTFLAGS="-L native=<third_party/ffmpeg/out/linux>/lib" as
+well: other build scripts put the system's library folder first, and the room then takes FFmpeg
+9.1's bindings with the system's libraries, and cannot decode a host's windows (the row's case).
 
-Everything runs sealed off from the machine's own (bwrap: its own /tmp, runtime folder, process
-numbers and network, the homes in a folder on disk, tools/scratch_dir.py), so it is safe beside
-the owner's host and room:
+**Two machines in one**, each sealed off from this one's own (bwrap: its own /tmp, runtime folder,
+process numbers and network; the homes in a folder on disk, tools/scratch_dir.py), so it is safe
+beside the owner's host and room:
 
-    a host     spatiand-host on a port of its own, a made-up catalogue, a made-up default browser
-               (an entry in a data folder and the home's mimeapps.list) and a recording xdg-open
-               later on PATH that hands an address of the web on to the system's own xdg-open --
-               which opens the made-up browser, so "kept on the host" is seen, not assumed
-    rooms      the headless room (SPATIAND_BACKEND=headless, SPATIAND_HMD=null,
-               SPATIAND_INPUT=off) attached as the session: one whose SpatiMesh is a stand-in
-               that writes down what it was started with -- what arrived on the device -- and one
-               with no SpatiMesh at all; and probe-session, a session that never says it opens
-               links
-    two apps   "linker" and "keeper" (SPATIAND_LINKS=here), started by the host: each runs the
-               commands it is given, so xdg-open, Python's webbrowser and gio are real programs
-               opening links inside an application the host started
+    the host side    spatiand-host on a port of its own, a made-up catalogue, a made-up default
+                     browser (an entry in a data folder and the home's mimeapps.list) and a
+                     recording xdg-open later on PATH that hands an address of the web on to the
+                     system's own xdg-open -- which opens the made-up browser, so "kept on the host"
+                     is seen, not assumed. Two applications it starts, "linker" and "keeper"
+                     (SPATIAND_LINKS=here), run the commands they are given: xdg-open, Python's
+                     webbrowser and gio are real programs opening links inside an application the
+                     host started; a sign-in's made-up listener, and a window of each
+                     (tools/window-menu-e2e.py's client), are theirs too.
+    the device side  the headless room (SPATIAND_BACKEND=headless) and the snapshot room, whose
+                     steps open a window's menu and press its rows as tools/window-menu-e2e.py
+                     drives it, both SPATIAND_HMD=null SPATIAND_INPUT=off, attached as the session
+                     -- SpatiMesh a stand-in that writes down what it was started with, which is
+                     what arrived on the device -- and one with no SpatiMesh; and probe-session, a
+                     session that never says it opens links.
+
+Each side has a loopback of its own, which a sign-in's way back needs: the device listens on its
+own `localhost:PORT` while the application listens on the host's. The two are joined by a relay of
+the session's UDP over a Unix socket in a runtime folder of the run's own. (A veth pair between two
+network namespaces would be the plainer join; on a system that keeps unprivileged user namespaces
+from having capabilities -- Ubuntu's kernel.apparmor_restrict_unprivileged_userns -- nothing here
+may make one.) The device side is driven over a socket of its own, by the host side.
 
 Each case is pass or fail; it exits 0 only if every case passed. Its records and logs are kept in
 the folder it says if anything failed (or with --keep).
 """
-import json, os, shutil, signal, socket, subprocess, sys, tempfile, time
+import json, os, secrets, selectors, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from scratch_dir import done, scratch  # noqa: E402  (a rig's files go on disk, not in /tmp's memory)
 
-PORT = 48410
+PORT = 48410          # the host's session port (and the one after it, its side link)
+SIGN_IN = 48731       # a made-up application's sign-in listener, on the host's loopback
+IN_USE = 48732        # a port the device has in use already
 SECRET = "SECRET4242"  # in every link: no log may carry it
+KEEP_PICTURE = "/home/paulus/data/spatiand/host-links-menu.png"
+
+
+def bwrap(run, work):
+    uid = os.getuid()
+    return ["bwrap", "--dev-bind", "/", "/", "--tmpfs", "/tmp", "--tmpfs", "/run/user/%d" % uid,
+            "--bind", run, run, "--proc", "/proc", "--bind", work, work,
+            # No gamepad of the sealed host's in the machine's own list of devices.
+            "--ro-bind", "/dev/null", "/dev/uinput",
+            "--unshare-net", "--unshare-ipc", "--unshare-pid", "--die-with-parent"]
 
 
 def sealed(argv):
-    """Run this script again inside the sandbox."""
+    """Run this script again in two sandboxes: the device side, and the host side, which drives it."""
     keep = "--keep" in argv
     argv = [a for a in argv if a != "--keep"]
     # What is running already, for the record: nothing of it is touched, and nothing here can reach
-    # it (its own network, process numbers and runtime folder).
+    # it (their own networks, process numbers and runtime folders).
     print("already running here:", subprocess.run(["pgrep", "-a", "spatiand"], capture_output=True, text=True).stdout.strip() or "nothing")
     work = tempfile.mkdtemp(prefix="hle-", dir=scratch("host-links-e2e"))
-    uid = os.getuid()
-    cmd = ["bwrap", "--dev-bind", "/", "/", "--tmpfs", "/tmp", "--tmpfs", "/run/user/%d" % uid,
-           "--proc", "/proc", "--bind", work, work,
-           # No gamepad of the sealed host's in the machine's own list of devices.
-           "--ro-bind", "/dev/null", "/dev/uinput",
-           "--unshare-net", "--unshare-ipc", "--unshare-pid", "--die-with-parent",
-           sys.executable, "-I", os.path.abspath(__file__), "--inside", work] + argv
-    code = subprocess.call(cmd)
+    # Sockets: the device side's, and the relay's two ends. In memory, and small.
+    run = os.path.join("/run/user/%d" % os.getuid(), "hle-" + secrets.token_hex(4))
+    os.makedirs(run, mode=0o700)
+    device = subprocess.Popen(bwrap(run, work) + [sys.executable, "-I", os.path.abspath(__file__), "--device", work, run],
+                              stdout=open(os.path.join(work, "device-agent.log"), "w"), stderr=subprocess.STDOUT)
+    try:
+        for _ in range(100):
+            if os.path.exists(os.path.join(run, "device.sock")):
+                break
+            time.sleep(0.1)
+        code = subprocess.call(bwrap(run, work) + [sys.executable, "-I", os.path.abspath(__file__), "--inside", work, run] + argv)
+    finally:
+        device.terminate()
+        try:
+            device.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            device.kill()
+            device.wait()
+        shutil.rmtree(run, ignore_errors=True)
     if code == 0 and not keep:
         done(work)
     else:
@@ -69,9 +106,143 @@ def write(path, text, mode=None):
         os.chmod(path, mode)
 
 
+class Relay:
+    """One end of the join between the two sides' networks: the session's UDP, each datagram on a
+    Unix socket with its flow and port before it. The device's end listens at the host's ports on
+    its loopback; the host's end sends each flow on from a socket of its own to the same port on its
+    loopback, and what comes back goes back the same way."""
+
+    def __init__(self, run, side, ports=()):
+        self.side = side
+        self.unix = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.unix.bind(os.path.join(run, "relay-%s.sock" % side))
+        self.peer = os.path.join(run, "relay-%s.sock" % ("b" if side == "a" else "a"))
+        self.select = selectors.DefaultSelector()
+        self.select.register(self.unix, selectors.EVENT_READ, ("unix", None))
+        self.flows = {}
+        self.known = {}
+        for port in ports:
+            listener = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            listener.bind(("127.0.0.1", port))
+            self.select.register(listener, selectors.EVENT_READ, ("listen", port))
+        threading.Thread(target=self.loop, daemon=True).start()
+
+    def send(self, flow, port, data):
+        try:
+            self.unix.sendto(struct.pack("!IH", flow, port) + data, self.peer)
+        except OSError:
+            pass  # the other end not there yet: QUIC sends again
+
+    def loop(self):
+        while True:
+            for key, _ in self.select.select():
+                kind, what = key.data
+                try:
+                    if kind == "unix":
+                        data = self.unix.recv(1 << 17)
+                        flow, port = struct.unpack("!IH", data[:6])
+                        if self.side == "a":
+                            if flow not in self.flows:
+                                out = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                                out.connect(("127.0.0.1", port))
+                                self.flows[flow] = (out, port)
+                                self.select.register(out, selectors.EVENT_READ, ("flow", flow))
+                            self.flows[flow][0].send(data[6:])
+                        elif flow in self.flows:
+                            listener, _, address = self.flows[flow]
+                            listener.sendto(data[6:], address)
+                    elif kind == "listen":
+                        data, address = key.fileobj.recvfrom(1 << 17)
+                        flow = self.known.get((what, address))
+                        if flow is None:
+                            flow = len(self.known) + 1
+                            self.known[(what, address)] = flow
+                            self.flows[flow] = (key.fileobj, what, address)
+                        self.send(flow, what, data)
+                    else:
+                        self.send(what, self.flows[what][1], key.fileobj.recv(1 << 17))
+                except OSError:
+                    pass
+
+
+def device_agent(work, run):
+    """The device side: the relay's end, and whatever the host side asks of it over a socket."""
+    Relay(run, "b", ports=(PORT, PORT + 1))
+    os.makedirs("/tmp/.X11-unix", mode=0o1777)
+    os.chmod("/tmp/.X11-unix", 0o1777)
+    procs, held = {}, {}
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(os.path.join(run, "device.sock"))
+    server.listen(4)
+    while True:
+        conn, _ = server.accept()
+        stream = conn.makefile("rw")
+        for line in stream:
+            asked = json.loads(line)
+            op, out = asked["op"], {}
+            try:
+                if op == "spawn":
+                    for folder in asked.get("mkdirs", []):
+                        os.makedirs(folder, mode=0o700, exist_ok=True)
+                    procs[asked["name"]] = subprocess.Popen(asked["argv"], env=asked["env"], stdout=open(asked["log"], "a"), stderr=subprocess.STDOUT)
+                    out = {"pid": procs[asked["name"]].pid}
+                elif op == "signal":
+                    proc = procs.get(asked["name"])
+                    if proc and proc.poll() is None:
+                        proc.send_signal(asked["sig"])
+                elif op == "wait":
+                    try:
+                        out = {"rc": procs[asked["name"]].wait(timeout=asked["timeout"])}
+                    except subprocess.TimeoutExpired:
+                        out = {"rc": None}
+                elif op == "alive":
+                    out = {"alive": procs[asked["name"]].poll() is None}
+                elif op == "run":
+                    env = {k: v for k, v in os.environ.items() if "proxy" not in k.lower()}
+                    r = subprocess.run(asked["argv"], env=env, capture_output=True, text=True, timeout=asked.get("timeout", 30))
+                    out = {"rc": r.returncode, "stdout": r.stdout, "stderr": r.stderr[-1500:]}
+                elif op == "hold":
+                    held[asked["port"]] = socket.create_server(("127.0.0.1", asked["port"]))
+                elif op == "release":
+                    held.pop(asked["port"]).close()
+                elif op == "open":
+                    probe = socket.socket()
+                    probe.settimeout(3)
+                    out = {"open": probe.connect_ex(("127.0.0.1", asked["port"])) == 0}
+                    probe.close()
+                elif op == "quit":
+                    for proc in procs.values():
+                        if proc.poll() is None:
+                            proc.terminate()
+                    stream.write("{}\n")
+                    stream.flush()
+                    return 0
+            except Exception as e:  # said back, for the host side to show
+                out = {"error": repr(e)}
+            stream.write(json.dumps(out) + "\n")
+            stream.flush()
+
+
+class Device:
+    """The device side, as the host side drives it."""
+
+    def __init__(self, run):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.connect(os.path.join(run, "device.sock"))
+        self.stream = self.sock.makefile("rw")
+
+    def ask(self, **asked):
+        self.stream.write(json.dumps(asked) + "\n")
+        self.stream.flush()
+        answer = json.loads(self.stream.readline())
+        if "error" in answer:
+            raise SystemExit("the device side: %s" % answer["error"])
+        return answer
+
+
 # The application the host starts: it writes down its environment, then runs each command it is
 # given (one JSON object a line, on a pipe of its own) with that environment, as an application's
-# own call of xdg-open would be, and writes down how it ended.
+# own call of xdg-open would be, and writes down how it ended; or starts it and goes on.
 APP = r'''
 import json, os, subprocess, sys, time
 here = sys.argv[1]
@@ -93,9 +264,35 @@ while True:
                 else:
                     env[k] = v
             began = time.time()
-            r = subprocess.run(asked["argv"], env=env, capture_output=True, text=True, timeout=60)
+            if asked.get("background"):
+                subprocess.Popen(asked["argv"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                r = subprocess.CompletedProcess(asked["argv"], 0, "", "")
+            else:
+                r = subprocess.run(asked["argv"], env=env, capture_output=True, text=True, timeout=60)
             with open(os.path.join(here, "done-%s.json" % asked["case"]), "w") as out:
                 json.dump({"rc": r.returncode, "seconds": time.time() - began, "stderr": r.stderr[-2000:]}, out)
+'''
+
+# A made-up application's sign-in, listening on the host's loopback as a desktop application's
+# does: each request written down, and answered.
+SIGN_IN_SERVER = r'''
+import http.server, json, os, sys, time
+port, records = int(sys.argv[1]), sys.argv[2]
+class Answer(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        name = os.path.join(records, "signin-%d-%d.json" % (os.getpid(), time.time_ns()))
+        with open(name + ".new", "w") as f:
+            json.dump({"path": self.path}, f)
+        os.rename(name + ".new", name)
+        body = ("signed in: %s" % self.path).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *args):
+        pass
+http.server.HTTPServer(("127.0.0.1", port), Answer).serve_forever()
 '''
 
 # A program that writes down how it was started: one file a call, as several run at once.
@@ -104,7 +301,8 @@ import json, os, sys, time
 kind, folder = %r, %r
 record = {"argv": sys.argv[1:], "turn": os.environ.get("SPATIAND_LINKS_TURN"), "browser": os.environ.get("BROWSER"),
           "path": os.environ.get("PATH"), "data_dirs": os.environ.get("XDG_DATA_DIRS"),
-          "socket": os.environ.get("SPATIAND_LINKS_SOCKET")}
+          "socket": os.environ.get("SPATIAND_LINKS_SOCKET"), "links": os.environ.get("SPATIAND_LINKS"),
+          "app": os.environ.get("SPATIAND_REMOTE_APP"), "at": time.time()}
 name = os.path.join(folder, "%%s-%%d-%%d.json" %% (kind, os.getpid(), time.time_ns()))
 with open(name + ".new", "w") as f:
     json.dump(record, f)
@@ -114,7 +312,7 @@ os.rename(name + ".new", name)
 
 
 class Rig:
-    def __init__(self, work, programs):
+    def __init__(self, work, run, programs):
         self.work = work
         self.programs = programs
         self.uid = os.getuid()
@@ -124,6 +322,8 @@ class Rig:
         os.chmod("/tmp/.X11-unix", 0o1777)
         self.procs = []
         self.cases = 0
+        self.device = Device(run)
+        self.relay = Relay(run, "a")
         self.made_up_browser = os.path.join(work, "bin", "madeup-browser")
         write(self.made_up_browser, RECORDER % ("browser", self.records, ""), 0o755)
         # The host's own opener: after writing down, an address of the web goes on to the system's
@@ -134,6 +334,7 @@ class Rig:
               '    os.execv("/usr/bin/xdg-open", ["xdg-open"] + sys.argv[1:])\n'), 0o755)
         self.mesh = os.path.join(work, "mesh")
         write(os.path.join(self.mesh, "run.sh"), RECORDER % ("device", self.records, ""), 0o755)
+        write(os.path.join(work, "signin.py"), SIGN_IN_SERVER)
 
         # The host's home.
         self.host_home = os.path.join(work, "host-home")
@@ -164,19 +365,21 @@ class Rig:
         self.rooms = {}
         # Every device's certificate, trusted before the host starts: it reads its list again only
         # once a second, and a device that came sooner would be refused.
-        for name in ("keeps", "opens"):
+        for name in ("keeps", "opens", "menu"):
             home = os.path.join(work, "room-" + name)
             self.identity("room-" + name, os.path.join(home, ".config", "spatiand"))
             write(os.path.join(home, ".config", "spatiand", "prefs.toml"),
                   '[[remote]]\nhost = "127.0.0.1:%d"\nfingerprint = "%s"\n' % (PORT, self.host_fp))
         self.identity("probe", os.path.join(work, "probe-tmp", "spatiand-probe-session"))
 
-    def base_env(self, home, runtime):
+    def base_env(self, home, runtime, make=True):
         env = {k: v for k, v in os.environ.items() if k not in (
             "DISPLAY", "WAYLAND_DISPLAY", "BROWSER", "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION",
             "KDE_FULL_SESSION", "GNOME_DESKTOP_SESSION_ID", "DBUS_SESSION_BUS_ADDRESS", "XDG_DATA_DIRS", "XDG_CONFIG_DIRS",
-            "SPATIAND_ASSIST_KEY", "SPATIAND_CHROMIUM", "SPATIAND_LINKS") and not k.startswith("SPATIAND_LINKS_")}
-        os.makedirs(runtime, mode=0o700, exist_ok=True)
+            "SPATIAND_ASSIST_KEY", "SPATIAND_CHROMIUM", "SPATIAND_LINKS", "SPATIAND_WINDOW") and not k.startswith("SPATIAND_LINKS_")
+            and "proxy" not in k.lower()}
+        if make:
+            os.makedirs(runtime, mode=0o700, exist_ok=True)
         env.update({"HOME": home, "XDG_CONFIG_HOME": home + "/.config", "XDG_DATA_HOME": home + "/.local/share",
                     "XDG_CACHE_HOME": home + "/.cache", "XDG_RUNTIME_DIR": runtime, "SPATIAND_APPS_CONFIG": home + "/cfg",
                     "TMPDIR": os.path.join(self.work, "tmp"), "RUST_LOG": "info", "GTK_USE_PORTAL": "0"})
@@ -215,11 +418,14 @@ class Rig:
         s.sendall(line.encode() + b"\n")
         got = b""
         try:
-            while not got.endswith(b"\n"):
+            while True:
                 part = s.recv(1 << 16)
                 if not part:
                     break
                 got += part
+                last = got.rstrip(b"\n").split(b"\n")[-1]
+                if got.endswith(b"\n") and not last.startswith(b"window "):
+                    break
         except socket.timeout:
             pass
         s.close()
@@ -237,12 +443,12 @@ class Rig:
     def app_env(self, app):
         return json.load(open(os.path.join(self.work, app, "env.json")))
 
-    def run(self, app, case, argv, env=None, timeout=40):
-        """Have `app` run `argv` and wait for it to end: how it ended."""
+    def run(self, app, case, argv, env=None, timeout=40, background=False):
+        """Have `app` run `argv` and wait for it to end (or only start, `background`): how it ended."""
         self.cases += 1
         case = "%03d" % self.cases  # a file's name, whatever the case is called
         with open(os.path.join(self.work, app, "in"), "w") as f:
-            f.write(json.dumps({"case": case, "argv": argv, "env": env or {}}) + "\n")
+            f.write(json.dumps({"case": case, "argv": argv, "env": env or {}, "background": background}) + "\n")
         answer = os.path.join(self.work, app, "done-%s.json" % case)
         until = time.time() + timeout
         while time.time() < until:
@@ -252,18 +458,29 @@ class Rig:
             time.sleep(0.05)
         return {"rc": None, "seconds": timeout, "stderr": "did not end"}
 
-    # -- the rooms
-    def start_room(self, name, spatimesh):
+    # -- the device side
+    def room_env(self, name, spatimesh, more=None):
         home = os.path.join(self.work, "room-" + name)
-        env = self.base_env(home, "/run/user/%d/room-%s" % (self.uid, name))
-        env.update({"SPATIAND_BACKEND": "headless", "SPATIAND_HMD": "null", "SPATIAND_INPUT": "off", "SPATIAND_MEDIA_MUTE": "1"})
+        runtime = "/run/user/%d/room-%s" % (self.uid, name)
+        env = self.base_env(home, runtime, make=False)
+        env.update({"SPATIAND_HMD": "null", "SPATIAND_INPUT": "off", "SPATIAND_MEDIA_MUTE": "1"})
         if spatimesh:
             env["SPATIAND_CHROMIUM"] = self.mesh
+        env.update(more or {})
+        return env, runtime
+
+    def start_room(self, name, spatimesh, more=None):
+        env, runtime = self.room_env(name, spatimesh, dict({"SPATIAND_BACKEND": "headless"}, **(more or {})))
         log = os.path.join(self.work, "room-%s.log" % name)
-        room = subprocess.Popen([self.programs["spatiand"]], env=env, stdout=open(log, "a"), stderr=subprocess.STDOUT)
-        self.procs.append(room)
-        self.rooms[name] = (room, log)
-        return room
+        self.device.ask(op="spawn", name=name, argv=[self.programs["spatiand"]], env=env, log=log, mkdirs=[runtime])
+        self.rooms[name] = log
+        return name
+
+    def stop_room(self, name, wait=10):
+        self.device.ask(op="signal", name=name, sig=signal.SIGTERM)
+        if self.device.ask(op="wait", name=name, timeout=wait)["rc"] is None:
+            self.device.ask(op="signal", name=name, sig=signal.SIGKILL)
+            self.device.ask(op="wait", name=name, timeout=5)
 
     def stop(self, proc, wait=10):
         if proc.poll() is None:
@@ -276,12 +493,11 @@ class Rig:
 
     def start_probe(self):
         tmp = os.path.join(self.work, "probe-tmp")
-        env = self.base_env(os.path.join(self.work, "probe-home"), "/run/user/%d/probe" % self.uid)
+        env = self.base_env(os.path.join(self.work, "probe-home"), "/run/user/%d/probe" % self.uid, make=False)
         env["TMPDIR"] = tmp
-        probe = subprocess.Popen([self.programs["probe-session"], "127.0.0.1:%d" % PORT, self.host_fp, "--seconds", "60"],
-                                 env=env, stdout=open(os.path.join(self.work, "probe.log"), "w"), stderr=subprocess.STDOUT)
-        self.procs.append(probe)
-        return probe
+        self.device.ask(op="spawn", name="probe", argv=[self.programs["probe-session"], "127.0.0.1:%d" % PORT, self.host_fp, "--seconds", "60"],
+                        env=env, log=os.path.join(self.work, "probe.log"), mkdirs=[env["XDG_RUNTIME_DIR"]])
+        return "probe"
 
     # -- reading
     def wait_log(self, path, words, seconds, what, after=0):
@@ -296,33 +512,33 @@ class Rig:
         return len(open(path, errors="replace").read())
 
     def seen(self, kind):
-        """What each recorder was started with, as (argv, record), in no order."""
+        """What each recorder was started with, in no order."""
         out = []
         for name in sorted(os.listdir(self.records)):
             if name.startswith(kind + "-") and name.endswith(".json"):
-                record = json.load(open(os.path.join(self.records, name)))
-                out.append(record)
+                out.append(json.load(open(os.path.join(self.records, name))))
         return out
 
     def with_url(self, kind, url):
         return [r for r in self.seen(kind) if url in r["argv"]]
 
 
-def inside(work, folder, only):
+def inside(work, folder, run, only):
     programs = {name: os.path.join(folder, name) for name in ("spatiand-host", "spatiand-host-open", "spatiand")}
     programs["probe-session"] = os.path.join(folder, "examples", "probe-session")
     for name, path in programs.items():
         if not os.access(path, os.X_OK):
             raise SystemExit("no %s at %s" % (name, path))
-    rig = Rig(work, programs)
+    rig = Rig(work, run, programs)
     results = []
     opener = os.path.realpath(programs["spatiand-host-open"])
     # The opener as the host names it: beside its own program, as that really is.
     named = os.path.join(os.path.dirname(os.path.realpath(programs["spatiand-host"])), "spatiand-host-open")
+    window_client = [sys.executable, "-I", os.path.join(HERE, "window-menu-e2e.py"), "--client"]
 
     def check(name, ok, detail=""):
         results.append((name, bool(ok)))
-        print(("ok    " if ok else "FAIL  ") + name + ("" if ok or not detail else "   " + str(detail)[:600]), flush=True)
+        print(("ok    " if ok else "FAIL  ") + name + ("" if ok or not detail else "   " + str(detail)[:900]), flush=True)
 
     def wanted(name):
         return not only or any(o in name for o in only)
@@ -356,6 +572,17 @@ def inside(work, folder, only):
         check(name, done_["rc"] == 0 and len(device) == 1 and not host and not browsed,
               {"done": done_, "device": device, "host": host, "browser": browsed})
 
+    def rows_said(log):
+        """Each `roomrow:` step's list of the menu's rows, with the window the menu is of, in order."""
+        said, of = [], None
+        for line in open(log, errors="replace").read().splitlines():
+            if "window: the menu of Some(" in line:
+                of = line.split("window: the menu of Some(", 1)[1].split(")", 1)[0].strip('"')
+            if "its rows are [" in line:
+                said.append((of, json.loads(line.split("its rows are ", 1)[1])))
+        return said
+
+    room = None
     try:
         rig.start_host()
         rig.launch("linker")
@@ -401,14 +628,14 @@ def inside(work, folder, only):
             rig.wait_log(rig.host_log, "session probe speaks version", 30, "the probe session", mark)
             time.sleep(1)
             stays("a session that never says it opens links (probe-session) -> the host", url("never-said"))
-            rig.stop(probe)
+            rig.stop_room(probe)
 
         if wanted("opens none"):
             mark = rig.log_size(rig.host_log)
-            room = rig.start_room("keeps", spatimesh=False)
+            keeps = rig.start_room("keeps", spatimesh=False)
             rig.wait_log(rig.host_log, "the session opens no links", 60, "the room with no SpatiMesh", mark)
             stays("a session with no SpatiMesh, which says it opens none -> the host", url("opens-none"))
-            rig.stop(room)
+            rig.stop_room(keeps)
             time.sleep(1)
 
         # The room with SpatiMesh (a stand-in): what it starts is what arrived on the device.
@@ -435,8 +662,30 @@ def inside(work, folder, only):
             stays("a link to this computer through gio -> the host, in the made-up browser", "http://127.0.0.1:8124/cb?code=" + SECRET,
                   ["gio", "open", "http://127.0.0.1:8124/cb?code=" + SECRET], env={"PATH": no_links_bin, "BROWSER": None})
         if wanted("way back"):
-            stays("a sign-in whose redirect_uri is http://localhost:PORT/x -> the host",
-                  "https://login.example.com/auth?code=%s&redirect_uri=http%%3A%%2F%%2Flocalhost%%3A8123%%2Fx" % SECRET)
+            # The application listens on the host's loopback for its sign-in's return; the sign-in
+            # crosses with it, and what the device's browser loads at localhost reaches it.
+            rig.run("linker", "sign-in listener", [sys.executable, "-I", os.path.join(work, "signin.py"), str(SIGN_IN), rig.records], background=True)
+            time.sleep(1)
+            link = "https://login.example.com/authorize?client_id=x&code=%s&redirect_uri=http%%3A%%2F%%2Flocalhost%%3A%d%%2Fcb" % (SECRET, SIGN_IN)
+            crosses("a sign-in whose redirect_uri is http://localhost:PORT/cb -> the device, with its way back", link)
+            check("... the device listens at that port on its own loopback", rig.device.ask(op="open", port=SIGN_IN)["open"])
+            back = "http://localhost:%d/cb?code=%s" % (SIGN_IN, SECRET)
+            got = rig.device.ask(op="run", argv=[sys.executable, "-I", "-c",
+                                                 "import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=10).read().decode())", back])
+            reached = [r["path"] for r in rig.seen("signin")]
+            check("... a request to localhost:PORT made on the device reaches the application on the host, and its answer comes back",
+                  got["rc"] == 0 and got["stdout"].strip() == "signed in: /cb?code=" + SECRET and reached == ["/cb?code=" + SECRET],
+                  {"answer": got, "reached": reached})
+        if wanted("in use"):
+            rig.device.ask(op="hold", port=IN_USE)
+            mark = rig.log_size(rig.rooms["opens"])
+            link = "https://login.example.com/authorize?code=%s&redirect_uri=http://localhost:%d/cb" % (SECRET, IN_USE)
+            records = stays("a sign-in whose way back is a port in use on the device -> the host's opener, SpatiMesh not asked", link)
+            check("... in the application's environment, by the host's own opener, the room saying why",
+                  records and records[0]["links"] == "here" and records[0]["app"] == "linker"
+                  and "which is in use on this device" in open(rig.rooms["opens"], errors="replace").read()[mark:], records)
+            rig.device.ask(op="release", port=IN_USE)
+        if wanted("way back"):
             stays("a sign-in whose redirect_uri is someapp://x -> the host",
                   "https://login.example.com/auth?code=%s&redirect_uri=someapp://x" % SECRET)
         if wanted("long"):
@@ -480,16 +729,76 @@ def inside(work, folder, only):
             link = url("held-up")
             began = time.time()
             done_ = rig.run("linker", "held-up", ["xdg-open", link])
-            took = time.time() - began
             os.kill(rig.host.pid, signal.SIGCONT)
             settle(3)
+            # When the host's own opener was started: after the opener's patience (1.5 s), not
+            # long after. (What that opener then does -- the system's xdg-open asks the X server
+            # of the host held still -- is slower, and not the opener's.)
+            handed = [r["at"] - began for r in rig.with_url("host", link)]
             check("the opener asked of a host that does not answer -> the host's own opener within its patience, and not sent later",
-                  done_["rc"] == 0 and took < 4 and len(rig.with_url("host", link)) == 1 and not rig.with_url("device", link),
-                  {"took": round(took, 2), "done": done_, "device": rig.with_url("device", link)})
-        room_log = rig.rooms["opens"][1]
-        check("the room's log says it opened them, naming their host only (the card is not read here)",
-              "a link to example.com from an application there, opened in SpatiMesh" in open(room_log, errors="replace").read(), room_log)
-        rig.stop(room)
+                  done_["rc"] == 0 and len(handed) == 1 and 1.4 < handed[0] < 3.0 and not rig.with_url("device", link),
+                  {"handed on after": [round(h, 2) for h in handed], "done": done_, "device": rig.with_url("device", link)})
+        if wanted("xdg-open"):
+            check("the room's log says it opened them, naming their host only (the card is not read here)",
+                  "a link to example.com from an application there, opened in SpatiMesh" in open(rig.rooms["opens"], errors="replace").read(), rig.rooms["opens"])
+
+        if wanted("row"):
+            # The row, in the snapshot room, which opens a window's menu and presses its rows as a
+            # buddy would (tools/window-menu-e2e.py): a window of linker's and one of keeper's on the
+            # host, and one of the room's own.
+            time.sleep(11)
+            rig.run("linker", "window", window_client + ["linkwin", "480", "300", "120"], background=True)
+            rig.run("keeper", "window", window_client + ["keepwin", "420", "280", "60"], background=True)
+            for _ in range(100):
+                listed = rig.ask("list")
+                if "linkwin" in listed and "keepwin" in listed:
+                    break
+                time.sleep(0.2)
+            pictures = {name: os.path.join(work, "menu-%s.png" % name) for name in ("row", "after", "keeper", "local")}
+            # The room's own window and keeper's each looked at, and put away (Hide, the second
+            # row) so as not to stand in front of linker's; then linker's, whose row is pressed.
+            steps = ["wait:2",
+                     "window:localwin", "head:0,0", "wait:1", "roombar:more", "roomclick", "wait:1", "roomrow:0", "view:%s" % pictures["local"],
+                     "roomrow:1", "roomclick", "wait:2",
+                     "window:keepwin", "roombar:more", "roomclick", "wait:1", "roomrow:0", "view:%s" % pictures["keeper"],
+                     "roomrow:1", "roomclick", "wait:2",
+                     "window:linkwin", "roombar:more", "roomclick", "wait:1", "view:%s" % pictures["row"], "roomrow:4", "roomclick", "wait:4",
+                     "roombar:more", "roomclick", "wait:1", "roomrow:0", "view:%s" % pictures["after"], "control:b", "wait:1"]
+            local = " ".join('"%s"' % part for part in window_client + ["localwin", "400", "300", "200"])
+            mark = rig.log_size(rig.host_log)
+            menu_log = os.path.join(work, "room-menu.log")
+            env, runtime = rig.room_env("menu", True, {
+                "SPATIAND_BACKEND": "snapshot", "SPATIAND_SNAPSHOT": os.path.join(work, "menu-room.png"), "SPATIAND_SNAPSHOT_MODE": "flat",
+                "SPATIAND_REMOTE": "1", "SPATIAND_REMOTE_WAIT": "20", "SPATIAND_CLIENT": local, "SPATIAND_CLIENT_WAIT": "30",
+                "SPATIAND_STEPS": ";".join(steps)})
+            rig.device.ask(op="spawn", name="menu", argv=[programs["spatiand"]], env=env, log=menu_log, mkdirs=[runtime])
+            rig.rooms["menu"] = menu_log
+            rig.wait_log(rig.host_log, "the session opens links: those the applications here open go to it", 60, "the snapshot room", mark)
+            # It took the session from the headless room: that one's way back is let go of.
+            time.sleep(2)
+            check("after the session ends the device's port is closed", not rig.device.ask(op="open", port=SIGN_IN)["open"])
+            link = url("row")
+            crosses("a link of linker's, while the snapshot room is attached -> the device", link)
+            ended = rig.device.ask(op="wait", name="menu", timeout=180)["rc"]
+            rows = rows_said(menu_log)
+            linker = [r for of, r in rows if of and "linkwin" in of]
+            others = [r for of, r in rows if not of or "linkwin" not in of]
+            from_host = rig.with_url("host", link)
+            check("the row is on linker's window after its link crossed, and on no other window",
+                  len(linker) == 2 and linker[0][-1] == "Open link on computer" and len(others) == 4
+                  and all("Open link on computer" not in r for r in others),
+                  {"rows": rows, "room ended": ended})
+            check("... and gone from it once pressed", len(linker) == 2 and "Open link on computer" not in linker[1], linker)
+            check("pressed -> the host's own opener ran with that link, in linker's environment, and the row is gone",
+                  "its application's last link is opened on its computer, as asked" in open(menu_log, errors="replace").read()
+                  and len(from_host) == 1 and from_host[0]["links"] == "here" and from_host[0]["app"] == "linker"
+                  and "linker opens a link to https://example.com here, as the session asked" in open(rig.host_log).read()[mark:],
+                  from_host)
+            if os.path.exists(pictures["row"]):
+                shutil.copy(pictures["row"], KEEP_PICTURE)
+                print("      the menu with its row:", KEEP_PICTURE, flush=True)
+        rig.stop_room(room)
+        room = None
 
         if wanted("host gone"):
             rig.stop(rig.host)
@@ -499,7 +808,7 @@ def inside(work, folder, only):
             check("the opener asked with the host stopped -> the host's own opener, at once",
                   done_["rc"] == 0 and done_["seconds"] < 2.5 and len(rig.with_url("host", link)) == 1, done_)
 
-        logs = [rig.host_log] + [log for _, log in rig.rooms.values()]
+        logs = [rig.host_log] + list(rig.rooms.values())
         check("no log carries a link whole", not any(SECRET in open(l, errors="replace").read() for l in logs),
               [l for l in logs if SECRET in open(l, errors="replace").read()])
     finally:
@@ -509,6 +818,10 @@ def inside(work, folder, only):
             except OSError:
                 pass
             rig.stop(p, wait=5)
+        try:
+            rig.device.ask(op="quit")
+        except (OSError, SystemExit, ValueError):
+            pass
         # The applications the host started, in groups of their own: everything left in this
         # sandbox's process numbers but this script goes with it, as the sandbox does.
     bad = [n for n, ok in results if not ok]
@@ -520,10 +833,12 @@ def inside(work, folder, only):
 
 if __name__ == "__main__":
     args = sys.argv[1:]
+    if args and args[0] == "--device":
+        sys.exit(device_agent(args[1], args[2]))
     if args and args[0] == "--inside":
-        work, folder = args[1], args[2]
-        only = args[4].split(",") if len(args) > 4 and args[3] == "--only" else []
-        sys.exit(inside(work, folder, only))
+        work, run, folder = args[1], args[2], args[3]
+        only = args[5].split(",") if len(args) > 5 and args[4] == "--only" else []
+        sys.exit(inside(work, folder, run, only))
     if not args:
         sys.exit(__doc__)
     args[0] = os.path.abspath(args[0])

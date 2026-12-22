@@ -45,6 +45,7 @@ pub mod pairing;
 pub mod side;
 pub mod transport;
 pub mod video;
+pub mod way_back;
 
 pub use catalog::{App, AppKind, AudioMode, Catalog, Detach, Eyes, Layer, PadProfile};
 pub use control::{

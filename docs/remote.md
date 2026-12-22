@@ -1267,12 +1267,47 @@ the link afterwards: the opener has already opened it here.
 - its own host is not this computer's: `localhost`, `*.localhost`, 127.0.0.0/8, `::1`, 0.0.0.0, in
   any form a browser reads (`127.1`, `0x7f000001`, percent-encoded, full-width);
 - none of its parameters (in the query or the fragment, percent-decoded once and again while that
-  changes it, three times at most) is a way back to this computer: a loopback address of the web, or
-  an address of any other scheme -- `redirect_uri=http://localhost:PORT/...`,
-  `redirect_uri=claude://...`, `com.example.app:/callback`. That is how a desktop application's
-  sign-in comes back to it, and the sign-in has to end on the computer that asked;
+  changes it, three times at most) is a way back to this computer that the device cannot stand in
+  for: an address of any other scheme -- `redirect_uri=claude://...`, `com.example.app:/callback` --
+  or a loopback address of the web without a port of its own of 1024 or more, or on loopback but not
+  at `localhost`, 127.0.0.1 or `::1`. That is how a desktop application's sign-in comes back to it,
+  and the sign-in has to end on the computer that asked. A way back to `http://localhost:PORT`
+  crosses with the link instead (below), two ports at most;
 - no more than five went in the last ten seconds: an application gone wild keeps its links here
   instead of filling the device with tabs.
+
+**A sign-in's way back** -- the owner, 2026-12-22, of the options for the sign-ins the first of
+this kept on the host: "okay opt 2 and 4". A desktop application's sign-in usually ends by loading
+`http://localhost:PORT/...`, where the application is listening, on the host. Such a link now
+crosses with those ports (`HostMessage::OpenLink`'s `back`, beside the link's number and the
+application's id), and for ten minutes the device listens on its own loopback at each -- 127.0.0.1,
+and `::1` where it has one -- and carries every connection made there to the same port on the
+host's loopback, each over a two-way stream of the session's own connection that begins with a
+magic of its own and the port (`spatiand_stream::way_back`). The sign-in runs in SpatiMesh on the
+device, with its profile and SpatiKey, and the application on the host still gets its answer. The
+host takes such a stream only from the session it has let in, never from a connection waiting to
+pair, and only for a port it offered that session, until it is opened there instead or its ten
+minutes are up (`links::WaysBack`); thirty-two at once. The device keeps four links' ways back open
+at once, sixteen connections each (a sign-in begun again to the same port takes the port over from
+the one before); they close after ten minutes, when the session ends, or when the link is opened on
+the host instead. **Its limits**: the port must be free on the device -- one in
+use there, and the link is opened on the host at once, the card saying why; and the session must
+stay attached until the sign-in is done.
+
+**The row: "Open link on computer"**. For fifteen minutes after an application of a host's last
+sent a link, and until it is used, the `⋯` menu of that application's windows has a row more (the
+owner's rule: "New window actions get a menu row, never a header button"): pressed, the device says
+`ClientMessage::LinkHere { id }` and the host opens that link as it would have before all this, by
+its own opener (the opener's pass-through) in the environment the application was started with --
+read from its process -- and belonging to that application, as a browser it started itself would:
+its windows come to the room as that application's. The card says so. It is the way out of a
+sign-in that cannot end on the device: one whose page goes on to an address of the application's
+own (`claude://...`). The device says `LinkHere` itself for a link it cannot open (no SpatiMesh, not
+an address of the web) or whose way back it cannot have. A link the host no longer keeps (eight,
+for this session), or whose application has gone, is not opened, and the card says that instead.
+
+`tools/host-links-e2e.py` photographs the row in the snapshot room, as a window's menu is
+photographed by `tools/window-menu-e2e.py`.
 
 **An application whose links should stay on the host**: `SPATIAND_LINKS=here` in its environment
 (Host settings, the application's "Environment"; in `apps.toml`, `env = [["SPATIAND_LINKS", "here"]]`).
@@ -1289,15 +1324,24 @@ GIO, GTK 4, Qt 6 and Flatpak would all ask; it is not built.
 
 **Not covered**: Flatpak and Snap applications started by the host (they ask the desktop's portal,
 which the host cannot see); KDE's own applications in a KDE session (KIO opens the browser itself);
-the Mac as a host (its own code; it passes `Links` over); the Mac's session without glasses (2D mode:
-its hosts are the app's own link, `spatiand-mac-core`, which does not say it opens links, so their
-links stay there); a sign-in that returns by a scheme the link itself does not show (the page opens
-`claude://...` later, on the device, where nothing answers it); a program with a browser inside it
+the Mac as a host (its own code; it passes `Links` over); **the Mac's session without glasses** (2D
+mode: its hosts are the app's own link, `spatiand-mac-core` and Swift, which says no `Links`, so
+their links stay on the host, as before -- and that is left so); a sign-in that returns by a scheme
+the link itself does not show (the page opens `claude://...` later, on the device, where nothing
+answers it: the row opens the link on the host instead); a program with a browser inside it
 (Chrome, Firestorm's web panels) opens its own links itself.
 
-**[verified]** on deepmagpie, 2026-12-22, by `tools/host-links-e2e.py` (a sealed host on a port of
-its own with a made-up catalogue, default browser and recording `xdg-open`; the headless room as
-the session, its SpatiMesh a stand-in that writes down what it was started with): `xdg-open`,
+**[verified]** on deepmagpie, 2026-12-22, by `tools/host-links-e2e.py` -- two sealed sides, each with
+a loopback of its own (a veth pair could not be made: Ubuntu keeps unprivileged user namespaces from
+having capabilities, so the session's UDP is relayed between the two over a Unix socket): a host on
+a port of its own with a made-up catalogue, default browser and recording `xdg-open`; the headless
+room and the snapshot room as the session, its SpatiMesh a stand-in that writes down what it was
+started with. A sign-in returning to `localhost:PORT` crossed, the device listened at that port,
+and a request made there reached the made-up application on the host and brought its answer back;
+the port closed when the session ended; a port in use on the device had the host's own opener open
+the link in the application's environment and SpatiMesh not asked; the row was on the windows of
+the application that sent a link and on no other, and pressed, the host's own opener opened the
+link in that application's environment, and the row was gone. And as before: `xdg-open`,
 Python's `webbrowser` with only `BROWSER` leading to the opener, and `gio open` with only the stand-in
 entry leading to it reached the device, and the made-up browser did not run; a loopback link (by
 `xdg-open` and by `gio`), a `redirect_uri` back to `localhost` or to `someapp://`, a link over 2048
