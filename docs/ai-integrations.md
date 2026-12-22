@@ -79,9 +79,11 @@ host; the setup syncs between hosts." `spatipal-core/src/mcp.rs`.
   the rest, so every host has it. The host that holds the session writes it.
 - **The sign-ins** are the host's own, in `spatipal-sign-ins.json` beside the shared folder
   (not in it, mode 600): for an address a token (sent as `Authorization: Bearer`) or a header
-  (`Name: value`), for a command `NAME=value` lines it is started with. A host that has the
-  setup and no sign-in says the service is not answering and why; the buddy signs in on that
-  host too. A token is in no log, no request to a model, and not in the setup.
+  (`Name: value`), for a command `NAME=value` lines it is started with; a sign-in with the
+  browser (`oauth`), and the service's *own application* (`client`: its ID, its secret, what it
+  may ask for; below). A host that has the setup and no sign-in says the service is not
+  answering and why; the buddy signs in on that host too. A token or a secret is in no log, no
+  request to a model, and not in the setup.
 - **Opened** when the host starts, when the settings change something, and when a turn or an
   open settings page finds the setup other than what is open (another host changed it): on a
   thread of its own, never in a turn, and with no timer. A call that fails closes the service;
@@ -89,9 +91,18 @@ host; the setup syncs between hosts." `spatipal-core/src/mcp.rs`.
 - **In SpatiPal's settings**, under *Services*: *Add a service* (its name, then its address or
   the command that starts it), and for each one its state (on with how many tools, off, or why
   it is not answering), *Ask before it changes anything*, its *Sign-in, kept on the host*
-  (typed unseen), *Whose SpatiMesh profile* and *Sign in with SpatiMesh* (below), and
-  *Remove*, which takes a second press and its sign-in with it. The window
-  sends the change to the host (`Up::Service`) and is told what there is (`Down::Services`).
+  (typed unseen), *Its own application*, *Whose SpatiMesh profile* and *Sign in with
+  SpatiMesh* (below), and *Remove*, which takes a second press and its sign-in with it. The
+  window sends the change to the host (`Up::Service`) and is told what there is
+  (`Down::Services`). A service's seven rows are one list in the window (`SERVICE_ROWS`, which
+  the drawing, the presses and the tests all count by), and the rig's `service_rows` is the
+  same list.
+- **When a service refuses** (a 401 or a 403), what it says is added, when its answer says
+  something: the words of the tool's result, its error's message or its `error_description`,
+  on one line of 160 characters (64 KiB of it read at most). Google says there what is missing
+  in the buddy's setup -- "... has not been used in project ... or it is disabled", "Request is
+  missing required authentication credential" -- and the buddy sees it in the settings, the
+  model in the tool's answer.
 - **Signing in with the browser** (2026-12-20; the owner: "Make also the sign in with browser,
   use spatimesh, let user select profile, like spatireel login to vibrefy"), for a service at
   an address: OAuth 2.1 as MCP asks it of a client. `spatipal-core/src/sign_in.rs`, and the
@@ -102,21 +113,35 @@ host; the setup syncs between hosts." `spatipal-core/src/mcp.rs`.
   - *Sign in with SpatiMesh*: the window listens on its own loopback
     (`http://127.0.0.1:47834/signed-in`; from the first sign-in until SpatiPal ends, a thread
     waiting on `accept`) and asks the host (`Up::SignIn`). The host asks the service how it is
-    signed in to -- its 401 names its resource metadata, that its authorization server, whose
-    metadata says where to register, to ask and to get a token --, registers SpatiPal there
-    (dynamic registration, a public client), and makes the address to open, with a proof key
-    (PKCE, S256), a `state` only it knows, the service's address as `resource` and the scopes
-    the service names (`Down::SignInAt`). The window opens it in SpatiMesh in the profile
-    chosen (`open_link`).
+    signed in to -- its 401 names its resource metadata, or that is at the well-known places;
+    the metadata names its authorization server, whose own says where to register, to ask and
+    to get a token. A service that answers `initialize` without a sign-in is looked up the
+    same way: only when no resource metadata names an authorization server is it "it answers
+    without a sign-in: none is needed" (Google's Gmail and Drive answer `initialize` and
+    `tools/list` to anyone, and refuse a tool's call). The host signs in with the service's own
+    application if it has one, as it is; else it registers SpatiPal there (dynamic
+    registration, a public client). It makes the address to open, with a proof key (PKCE,
+    S256), a `state` only it knows, the service's address as `resource` and what it asks for
+    (below), and sends it to the window (`Down::SignInAt`), which opens it in SpatiMesh in the
+    profile chosen (`open_link`).
   - The service sends the browser back to the loopback address with a code; the window
     sends the browser on to a page without it and the code up the link (`Up::SignedIn`); the
     host changes it for a token, kept in its own sign-ins file (`oauth`), and opens the
     service with it. The code has been in the browser's address, as in any such sign-in: it
     is good once and for nothing without the proof key, which never leaves the host.
-  - A token that runs out is renewed with its refresh token when the services are next
-    brought up to date (a turn, the settings opened): no timer.
-  - A service with no registration endpoint (it wants an application made by hand on its
-    own site) is not signed in to this way: its token is typed, as before.
+  - A token that runs out is renewed with its refresh token -- and the secret of the
+    application it was made with, as that has it now -- when the services are next brought up
+    to date (a turn, the settings opened): no timer.
+  - **A sign-in that is over** is not shown as good (2026-12-22): one whose renewal the
+    service *refused* (a 4xx, not 408 or 429: `oauth.ended`), or that has run out with nothing
+    to renew it (no refresh token, or one the service said had run out). It is not tried
+    again at every look, not sent, and the settings say it is not signed in, its trouble "its
+    sign-in has run out: sign in again". One the service could not be reached to renew is
+    left as it was and tried at the next look. A token not given says why in the service's
+    words: its `error` and its `error_description`, on one line of 80 characters at most --
+    "it gave no token (401: invalid_client: Unauthorized)". When the service says when its
+    refresh token runs out (`refresh_token_expires_in`) and that is under 30 days, the notice
+    says so: "Signed in to gmail on this host. The service ends this sign-in in 7 days."
 - **The tools** are the model's in every turn, each as `svc_<service>_<tool>` with the
   service's own description and arguments. (Until 2026-12-20 the everyday turn had one,
   `use_service`, that handed the turn over; the owner that day, both turns being one model:
@@ -139,15 +164,139 @@ host; the setup syncs between hosts." `spatipal-core/src/mcp.rs`.
   registered, asked with proof key, state, resource and scope, opened in the profile chosen,
   the code changed for a token, the service opened with it, and the token -- made to run out
   in 75 s -- renewed when the settings were opened again; no token in any log or the setup.
+- **Tried, 2026-12-22** (the application made by hand): unit tests -- what is asked for, with
+  Google's own two lists; Google's two fields for its host alone, not for names that look like
+  it; a token refused in the service's words; a sign-in refused at its renewal over, one not
+  reached left; the application kept only on the host, never in the setup, and kept by
+  whatever replaces a sign-in; its three steps in the window, the secret unseen in the second
+  only; a refusal's words -- and the rig's `services` case against a made-up service that
+  behaves as Google's (`GoogleLike`: greeting and tools without a token, a tool's call refused
+  with a resource document of its own and words, scopes as whole addresses one ending in '/',
+  no registration, a token endpoint that checks the secret and the proof key and renews with
+  the secret), worked in the window: Sign in with no application (told what to do and the
+  address), the three steps (kept, mode 600, in no shared file), Sign in with nothing named
+  (told what it offers, nothing opened), the scopes by their last names (the address opened in
+  SpatiMesh with the application, the whole names, the resource, no `access_type`), a wrong
+  secret (the notice says why), the right one (signed in, a tool called with the token), the
+  renewal with the secret, and the application forgotten with its sign-in: the case's 37
+  checks pass, its 23 earlier ones among them, and so do the other cases that open the
+  settings (memory, make). The beginning against Gmail itself (`begins_at_google`, below).
 - **Not tried**: a server not written here. `speaks_to_a_real_server` (ignored) opens one named
   by `MCP_COMMAND` or `MCP_ADDRESS` and calls a tool; running a reference server needed a
   package fetched from the internet, which the session was not allowed. The browser sign-in
   against a real service (a person signing in on its page, its consent screen, a locked
-  profile), and on the Mac and the Beam Pro (built; the loopback listener and SpatiMesh's
-  start are each platform's). Not built: a client made by hand for a service without
-  registration, the older HTTP+SSE
-  transport, a service's resources and prompts, pictures in a tool's answer (said as "a part
-  that is image, not shown").
+  profile) -- **for Google, not with a real account**: whether Google's token endpoint takes the
+  `resource` SpatiPal sends with the code, whether it says `refresh_token_expires_in` for an
+  application in testing, and what Gmail answers with a token, are not known. On the Mac and
+  the Beam Pro: built (the same code; the loopback listener and SpatiMesh's start are each
+  platform's), not run. Not built: a token endpoint that takes the secret only in a header
+  (`client_secret_basic` alone; Google takes it in the form), the older HTTP+SSE transport, a
+  service's resources and prompts, pictures in a tool's answer (said as "a part that is image,
+  not shown").
+
+### A service's own application, made by hand (2026-12-22)
+
+The owner, 2026-12-22: "let a service under SpatiPal's Services take a client ID and secret
+made by hand, so that 'Sign in with SpatiMesh' can work for Gmail and Google Drive over MCP."
+
+A service whose sign-in server registers no application itself (no `registration_endpoint`
+in its metadata: Google's) wants one made by hand on its own site, which gives an ID and a
+secret. Without one, *Sign in with SpatiMesh* says what to do, in one line: "gmail: it does not
+register applications itself: make one on its site, sent back to
+http://127.0.0.1:47834/signed-in, and give its ID and secret under Its own application."
+
+- **Where each thing is kept**: the ID, the secret and what it may ask for are in the host's
+  own sign-ins file (`client`, mode 600), beside the sign-in made with it, never in the shared
+  `services.json`. The settings are told the ID and what it may ask for, never the secret
+  (`Shown.client`, `Shown.client_asks`). Nothing that replaces a sign-in loses the
+  application: a sign-in with the browser, a token typed, a token emptied (the token goes, the
+  application stays; the record goes only when nothing is left of it).
+- **In the settings**, *Its own application*, after *Sign-in, kept on the host*: "None · the
+  service registers SpatiPal itself", or its ID (its first 16 characters), what it may ask for
+  and "press to change"; for a program on the host, as its other browser lines. Pressed, three
+  things are typed in the box at the foot, Enter going on and Escape (or Back) dropping all of
+  it; a press elsewhere leaves the steps where they are, and nothing is sent before the last
+  Enter (`Change::Client`):
+  1. its ID, the box holding the one kept, and over it, while it is typed, the address to
+     write down on the service's site: "On its site, write down where it sends you back:
+     http://127.0.0.1:47834/signed-in" (`sign_in::redirect`: the same always). Emptied, the
+     application is forgotten, with the sign-in made with it -- at once, there being nothing
+     more to ask;
+  2. its secret, typed unseen (only this step is); empty keeps the one held for the same ID,
+     and for another ID there is none. A new one for the same ID is also what a sign-in made
+     with it renews with -- typed after changing it on the service's site; mistyped, the
+     renewal is refused and the window says to sign in again;
+  3. what it may ask for, the box holding what is kept, its hint the form: "gmail.readonly
+     gmail.compose".
+
+  The host says back what it kept, in one line: "Kept on this host: gmail's own application,
+  with its secret, asking for gmail.readonly gmail.compose."
+- **What is asked for** (`sign_in::asked_for`, its `scope`): what was typed, each word (split
+  at spaces and commas) as it is when the service lists it (`scopes_supported`), when it is a
+  whole address, or when the service lists none; else the one it lists whose last part (after
+  its last '/') the word is -- `gmail.readonly` is `https://www.googleapis.com/auth/gmail.readonly`,
+  `drive` is `https://www.googleapis.com/auth/drive` and not `drive.readonly`; else as typed.
+  `https://mail.google.com/` (all of the mail) has no last part: it is asked for only when
+  typed whole. Nothing typed: what the service's 401 named. Nothing there either: with an
+  application made by hand, the buddy is asked to say first, and told what the service offers
+  ("it offers https://mail.google.com/, gmail.compose, gmail.drafts, ... and 8 more", twelve
+  named at most) -- such an application was set up on the service's site for certain scopes,
+  and Gmail lists twenty, all of the mail and sending among them. With SpatiPal registered by
+  the service: all it lists, as before. Each once, in the order given.
+- **Google's two fields**: the address of a sign-in server whose host is exactly
+  `accounts.google.com` (not a name that merely begins or ends so) is given
+  `access_type=offline` and `prompt=consent` (`sign_in::authorize_address`): Google gives a
+  token to renew with only when asked for offline access -- "Web application OAuth clients
+  default to online access" -- and at a later sign-in only when its consent is shown again
+  (developers.google.com/workspace/guides/configure-mcp-servers, "Repeated hourly sign-in
+  prompts"). No other server is sent them.
+- **What an older host does** with an application typed on a newer device: it cannot read
+  `Change::Client`, so the whole message is passed over (`spatiand-host`: "something this host
+  does not know", in its log at debug), and the device is told nothing back -- no notice, the
+  line unchanged. A newer host's `Shown` read by an older device: the two new fields are
+  passed over; an older host's read by a newer device: none, its line says "None".
+
+#### Gmail and Google Drive
+
+**The sign-in with a real Google account has not been run.** What is known of Google's side was
+measured without an account on 2026-12-22 (below); the rest is Google's guide.
+
+1. In the Google Cloud console, a project of your own.
+2. Turn on, in that project, the MCP services and the APIs behind them:
+   `gmailmcp.googleapis.com` and `gmail.googleapis.com` for Gmail, `drivemcp.googleapis.com`
+   and `drive.googleapis.com` for Drive (in the console's API library, or `gcloud services
+   enable ... --project=PROJECT_ID`). Google: "Both the MCP service and the required product
+   API must be enabled in the Google Cloud project that owns your OAuth client" -- a 403 that
+   says which is missing is shown in the settings.
+3. The consent screen (*Google Auth Platform*): *Audience* External, and yourself as a test
+   user. An application left in testing is signed out after 7 days (Google's OAuth docs:
+   "a refresh token expiring in 7 days"); the notice says how many days are left when Google
+   tells. Under *Data Access*, add the scopes it may ask for, e.g.
+   `https://www.googleapis.com/auth/gmail.readonly`, `.../gmail.compose` (and `.../gmail.modify`,
+   `.../gmail.settings.basic` if wanted), `.../drive.readonly`, `.../drive.file`.
+4. *Clients*, *Create client*: type *Desktop app* -- or *Web application* with the redirect
+   `http://127.0.0.1:47834/signed-in` added -- with *Use this client for an AI-powered agent*
+   on. Copy its client ID and its secret.
+5. In SpatiPal's settings, *Add a service*: `gmail https://gmailmcp.googleapis.com/mcp/v1` (and
+   `drive https://drivemcp.googleapis.com/mcp/v1`); its *Its own application*: the ID, the
+   secret, and what it may ask for by their last names (`gmail.readonly gmail.compose`, or
+   `drive.readonly drive.file`); then *Sign in with SpatiMesh*.
+
+Measured on Google's side without an account (2026-12-22): `initialize` and `tools/list`
+answer without a token (30 tools for Gmail, 18 for Drive); a tool's call answers 401 with
+`WWW-Authenticate: Bearer resource_metadata=".../.well-known/oauth-protected-resource/<tool>"`
+(no `scope`) and Google's words in a result. The resource metadata is at
+`/.well-known/oauth-protected-resource/mcp/v1` (none without the path), names
+`https://accounts.google.com/`, and lists 20 scopes for Gmail and 3 for Drive. Google's
+metadata has no `registration_endpoint`, offers S256, and takes the secret in the form
+(`client_secret_post`). Its sign-in page takes the address as SpatiPal makes it (`resource`,
+S256, `access_type=offline`, `prompt=consent`, the loopback redirect of a desktop client), and
+refuses an unknown scope, a wrong `access_type` and a redirect that is not loopback, in words.
+`begins_at_google` (ignored; `cargo test -p spatipal-core -- --ignored begins_at_google`) runs
+the beginning against Gmail itself with a made-up application, and asserts the address: Google's
+`authorize`, the application, the two scopes whole, `resource`, `access_type=offline` and
+`prompt=consent`; and, nothing named, the line with what Gmail offers. How many tools Google's
+two services give the model (some 20,000 tokens as offered today) is the next job's.
 
 ## Shown how, not done for them: the pal as a tutor (2026-12-20)
 

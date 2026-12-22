@@ -356,6 +356,151 @@ class CloudServer:
         self.server.shutdown()
 
 
+class GoogleLike:
+    """A made-up service that behaves as Google's Gmail does over MCP (measured on 2026-12-22,
+    docs/ai-integrations.md): `initialize` and `tools/list` answered to anyone; a tool's call
+    without a good token refused with a 401 that names a resource document of that tool's own
+    and says why in a result; its resource document at the well-known place under its path
+    (not without it), its scopes whole addresses, one of them ending in '/'; and a sign-in
+    server that registers nobody (no `registration_endpoint`): an application made by hand,
+    whose secret its token endpoint checks with the proof key, giving a refresh token that is
+    renewed with the secret."""
+
+    CLIENT = "rig-app-1234.apps.example"
+    SECRET = "made-up-app-secret"
+    WRONG = "made-up-wrong-secret"
+    SCOPES = ["https://mail.rig.example/", "https://www.rig.example/auth/rig.readonly", "https://www.rig.example/auth/rig.compose",
+              "https://www.rig.example/auth/rig.send", "https://www.rig.example/auth/rig.modify"]
+    REFUSAL = ("Request is missing required authentication credential. Expected OAuth 2 access token, login cookie or other valid "
+               "authentication credential. See https://developers.google.com/identity/sign-in/web/devconsole-project.")
+
+    def __init__(self, redirect):
+        google = self
+        self.redirect = redirect
+        # What each sign-in page was asked (as the browser asked it), the codes given, the
+        # tokens given, each renewal (whether it came with the secret), each refusal of a
+        # token, each call of a tool with the token it came with, and the token each greeting
+        # came with ("" for none).
+        self.authorized = []
+        self.codes = {}
+        self.issued = []
+        self.refreshed = []
+        self.refused = []
+        self.calls = []
+        self.opened = []
+        self.wrong = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def answer(self, code, body, headers=()):
+                data = json.dumps(body).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json; charset=UTF-8")
+                self.send_header("Content-Length", str(len(data)))
+                for k, v in headers:
+                    self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                import urllib.parse
+                base = f"http://127.0.0.1:{google.port}"
+                url = urllib.parse.urlparse(self.path)
+                under = "/.well-known/oauth-protected-resource/"
+                # (Google's is under the service's path, and one of each tool's own; none without a path.)
+                if url.path.startswith(under) and len(url.path) > len(under):
+                    return self.answer(200, {"authorization_servers": [f"{base}/"], "bearer_methods_supported": ["header"], "resource": f"{base}/mcp/v1",
+                                             "scopes_supported": GoogleLike.SCOPES})
+                if url.path == "/.well-known/oauth-authorization-server":
+                    return self.answer(200, {"issuer": base, "authorization_endpoint": f"{base}/o/oauth2/v2/auth", "token_endpoint": f"{base}/token",
+                                             "code_challenge_methods_supported": ["plain", "S256"], "grant_types_supported": ["authorization_code", "refresh_token"],
+                                             "token_endpoint_auth_methods_supported": ["client_secret_post", "client_secret_basic"]})
+                if url.path == "/o/oauth2/v2/auth":
+                    q = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
+                    google.authorized.append(q)
+                    scopes = q.get("scope", "").split()
+                    unknown = [s for s in scopes if s not in GoogleLike.SCOPES]
+                    ok = (q.get("client_id") == GoogleLike.CLIENT and q.get("redirect_uri") == google.redirect and q.get("response_type") == "code"
+                          and q.get("code_challenge_method") == "S256" and q.get("code_challenge") and q.get("state") and scopes and not unknown)
+                    if not ok:
+                        google.wrong.append(("authorize", q))
+                        return self.answer(400, {"error": "invalid_request", "error_description": f"Some requested scopes were invalid: {unknown}" if unknown else "Bad Request"})
+                    code = f"rig-google-code-{len(google.codes) + 1}"
+                    google.codes[code] = q
+                    # (As a person who signed in and agreed would be: sent back at once.)
+                    self.send_response(302)
+                    self.send_header("Location", q["redirect_uri"] + "?" + urllib.parse.urlencode({"state": q["state"], "code": code, "scope": q["scope"]}))
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.answer(404, {"error": "not here"})
+
+            def do_POST(self):
+                import base64, hashlib, urllib.parse
+                raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                if self.path == "/token":
+                    f = {k: v[0] for k, v in urllib.parse.parse_qs(raw.decode()).items()}
+                    if f.get("client_id") != GoogleLike.CLIENT or f.get("client_secret") != GoogleLike.SECRET:
+                        google.refused.append(f.get("grant_type"))
+                        return self.answer(401, {"error": "invalid_client", "error_description": "Unauthorized"})
+                    first = f.get("grant_type") == "authorization_code"
+                    if first:
+                        asked = google.codes.pop(f.get("code"), None)
+                        proof = base64.urlsafe_b64encode(hashlib.sha256(f.get("code_verifier", "").encode()).digest()).rstrip(b"=").decode()
+                        if not asked or proof != asked["code_challenge"] or f.get("redirect_uri") != asked["redirect_uri"]:
+                            google.wrong.append(("token", {k: v for k, v in f.items() if k not in ("code_verifier", "client_secret")}))
+                            return self.answer(400, {"error": "invalid_grant", "error_description": "Bad Request"})
+                    elif f.get("grant_type") == "refresh_token" and f.get("refresh_token") == "made-up-google-refresh":
+                        google.refreshed.append(f.get("client_secret") == GoogleLike.SECRET)
+                    else:
+                        google.wrong.append(("token", f.get("grant_type")))
+                        return self.answer(400, {"error": "invalid_grant", "error_description": "Token has been expired or revoked."})
+                    google.issued.append(f"made-up-google-access-{len(google.issued) + 1}")
+                    # (The first runs out soon, for the test to see it renewed; its refresh token
+                    # in six days, as an application in testing has it.)
+                    given = {"access_token": google.issued[-1], "token_type": "Bearer", "expires_in": 75 if first else 3599}
+                    if first:
+                        given.update({"refresh_token": "made-up-google-refresh", "refresh_token_expires_in": 6 * 86400})
+                    return self.answer(200, given)
+                if self.path != "/mcp/v1":
+                    return self.answer(404, {"error": "not here"})
+                m = json.loads(raw)
+                token = (self.headers.get("Authorization") or "")[len("Bearer "):]
+                method = m.get("method")
+                if "id" not in m:
+                    self.send_response(202)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if method == "initialize":
+                    google.opened.append(token)
+                    result = {"capabilities": {"tools": {"listChanged": False}}, "protocolVersion": "2025-06-18", "serverInfo": {"name": "StatelessServer", "version": "ESF"}}
+                elif method == "tools/list":
+                    result = {"tools": [{"name": "list_labels", "description": "Lists the labels of the mailbox.", "inputSchema": {"type": "object", "properties": {}},
+                                         "annotations": {"readOnlyHint": True}},
+                                        {"name": "create_draft", "description": "Creates a draft.", "inputSchema": {"type": "object", "properties": {"to": {"type": "string"}}}}]}
+                elif method == "tools/call":
+                    name = (m.get("params") or {}).get("name")
+                    google.calls.append((name, token))
+                    if token not in google.issued:
+                        refused = {"id": m["id"], "jsonrpc": "2.0", "result": {"content": [{"text": GoogleLike.REFUSAL, "type": "text"}], "isError": True}}
+                        return self.answer(401, refused, [("WWW-Authenticate", f'Bearer resource_metadata="http://127.0.0.1:{google.port}/.well-known/oauth-protected-resource/{name}"')])
+                    result = {"content": [{"type": "text", "text": "INBOX, Work, Receipts"}]}
+                else:
+                    return self.answer(200, {"error": {"code": -32601, "message": "not offered"}, "id": m["id"], "jsonrpc": "2.0"})
+                self.answer(200, {"id": m["id"], "jsonrpc": "2.0", "result": result})
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def stop(self):
+        self.server.shutdown()
+
+
 # What the stand-in model says of a request's conversation (topics), by words in the request.
 ROUTES = {"plan my trip to Kyoto": "new: Trip to Kyoto", "what time is it right now": "main", "which temple there": "topic:Trip to Kyoto"}
 
@@ -869,6 +1014,8 @@ def main():
     # (SPP_PORTS: where another run's begin, for two runs at one time.)
     first = int(os.environ.get("SPP_PORTS", "48100"))
     ports = iter(range(first, first + 800, 2))
+    # A case's own fixed ports -- its hosts, the window's sign-in port -- move with it, by as much.
+    moved = lambda port: port + first - 48100
 
     def run(name, steps, script=(), clients=("quill",), settings=None, pal=None, during=None, environment=None, runtime=None, background=False, binary=None, pal_env=None, ai=None, timeout=600, whole=False):
         """One run of the room with SpatiPal as its assistant, and `clients` beside it.
@@ -1654,7 +1801,7 @@ def main():
         check(f"ask: words that name no choice are passed on as said, never refused ({said_tool(r)[4:5]}, {len(pal_lines('ask', 'Choose one of the answers shown'))})",
               said_tool(r)[4:5] == ["The buddy answered: 7"] and not pal_lines("ask", "Choose one of the answers shown"))
 
-        make_host("cedar", 47730)
+        make_host("cedar", moved(47730))
         try:
             device("ask-gone", ["cedar"])
             device("ask-back", ["cedar"])
@@ -1686,7 +1833,7 @@ def main():
     # ---- scheduled tasks: set in words, done by the host -- with the buddy there, with nobody
     # there (its report kept for them), and put off when it needs the room until somebody is.
     if want("tasks"):
-        make_host("elm", 47740)
+        make_host("elm", moved(47740))
         away = None
         try:
             device("tasks-set", ["elm"])
@@ -1756,7 +1903,7 @@ def main():
     # ---- memory: told a fact and a name, the pal keeps them by itself in its own folder on the
     # host; a new session knows them; the settings list the changes, and a press undoes one.
     if want("memory"):
-        make_host("fir", 47750)
+        make_host("fir", moved(47750))
         try:
             device("memory-tell", ["fir"])
             device("memory-new", ["fir"])
@@ -1814,7 +1961,7 @@ def main():
     # ---- files: read and written directly, on the device the buddy is at; outside its home
     # folder only on a yes; on the host when said, and when nobody is in the room.
     if want("files"):
-        make_host("oak", 47760)
+        make_host("oak", moved(47760))
         away = None
         try:
             device("files-note", ["oak"])
@@ -1875,8 +2022,12 @@ def main():
     # that wants a sign-in. Their tools are the larger model's; what changes something waits
     # for a yes; the sign-in is the host's own and is not in the setup that syncs.
     if want("services"):
-        make_host("elm", 47770)
+        make_host("elm", moved(47770))
+        # Where the window listens for the browser coming back (SPATIPAL_SIGN_IN_PORT).
+        back_port = moved(47839)
+        back_to = f"http://127.0.0.1:{back_port}/signed-in"
         web = None
+        google = None
         try:
             device("services-notes", ["elm"])
             kept_at = os.path.join(work, "services")
@@ -1939,8 +2090,12 @@ def main():
             os.makedirs(os.path.dirname(extra), exist_ok=True)
             open(extra, "w").write(NOTES_SERVER)
             row = lambda n: f"click:0.5,{0.229 + 0.064 * n:.3f}"
-            # (The list ends at row 8 once scrolled down; a service has six rows: itself, asking,
-            # its typed sign-in, whose SpatiMesh profile, sign in with SpatiMesh, remove.)
+            # A service's rows, in the window's order (SERVICE_ROWS, crates/spatipal/src/ui.rs).
+            # Scrolled down, the list ends at row 8 with the last service's rows; "Add a service"
+            # is above the first service's.
+            service_rows = ["itself", "asks", "sign-in", "application", "profile", "browser", "remove"]
+            last = lambda what: row(8 - len(service_rows) + 1 + service_rows.index(what))
+            add = lambda services: row(8 - len(service_rows) * services)
             bottom = ["window:Spati", "move:0.5,0.5", "scroll:0,2000", "wait:1"]
 
             def profiles(shared):
@@ -1951,19 +2106,20 @@ def main():
 
             run("services-set", start + ["wait:6", "window:Spati", "click:0.952,0.928", "wait:3"] + bottom + [f"dump:{p('services-set', 'list')}",
                                          # cloud, with the browser: pressed with no profile chosen, then with one.
-                                         row(7), "wait:1", f"dump:{p('services-set', 'unchosen')}", row(6), "wait:1", f"dump:{p('services-set', 'profile')}", row(7), "wait:40",
-                                         "window:Spati", f"dump:{p('services-set', 'signed')}",
+                                         last("browser"), "wait:1", f"dump:{p('services-set', 'unchosen')}", last("profile"), "wait:1", f"dump:{p('services-set', 'profile')}",
+                                         last("browser"), "wait:40", "window:Spati", f"dump:{p('services-set', 'signed')}",
                                          # Out of the settings and in again, its first token run out: renewed.
                                          "click:0.08,0.072", "wait:2", "click:0.952,0.928", "wait:8"] + bottom + [
-                                         row(8), "wait:1", f"dump:{p('services-set', 'removing')}", row(8), "wait:3"] + bottom + [f"dump:{p('services-set', 'removed')}",
-                                         row(4), "wait:3", row(5), "wait:1", "type:NOTES_TOKEN=made-up-notes-token", "wait:1", f"dump:{p('services-set', 'typing')}", ENTER, "wait:4",
-                                         row(7), "wait:1", f"dump:{p('services-set', 'program')}",
-                                         row(2), "wait:1", f"type:extra python3 {extra}", ENTER, "wait:6"] + bottom + [f"dump:{p('services-set', 'after')}"],
-                script=[], clients=("meshready",), environment=here, settings={"continue_hours": 4}, pal=profiles, pal_env={"SPATIPAL_SIGN_IN_PORT": "47839"})
+                                         # (Removed, the rows move up: the host's answer is waited for, as a slow room took ten seconds.)
+                                         last("remove"), "wait:1", f"dump:{p('services-set', 'removing')}", last("remove"), "wait:10"] + bottom + [f"dump:{p('services-set', 'removed')}",
+                                         last("asks"), "wait:3"] + bottom + [last("sign-in"), "wait:1", "type:NOTES_TOKEN=made-up-notes-token", "wait:1", f"dump:{p('services-set', 'typing')}", ENTER, "wait:4"]
+                                         + bottom + [last("browser"), "wait:1", f"dump:{p('services-set', 'program')}",
+                                         add(1), "wait:1", f"type:extra python3 {extra}", ENTER, "wait:6"] + bottom + [f"dump:{p('services-set', 'after')}"],
+                script=[], clients=("meshready",), environment=here, settings={"continue_hours": 4}, pal=profiles, pal_env={"SPATIPAL_SIGN_IN_PORT": str(back_port)})
             pal_said = open(os.path.join(out, "services-set-spatipal.log"), errors="replace").read()
             asked = (web.authorized + [{}])[0]
             check(f"services: with no profile chosen nothing is asked of the service; with one, SpatiPal registers and asks ({len(web.registered)} registered, {len(web.authorized)} asked)",
-                  len(web.registered) == 1 and web.registered[0].get("redirect_uris") == ["http://127.0.0.1:47839/signed-in"] and web.registered[0].get("token_endpoint_auth_method") == "none" and len(web.authorized) == 1)
+                  len(web.registered) == 1 and web.registered[0].get("redirect_uris") == [back_to] and web.registered[0].get("token_endpoint_auth_method") == "none" and len(web.authorized) == 1)
             check(f"services: asked with a proof key, a state, what it is for and what it may do ({ {k: asked.get(k) for k in ('resource', 'scope', 'code_challenge_method')} })",
                   asked.get("resource") == f"http://127.0.0.1:{web.port}/mcp" and asked.get("scope") == "files.read" and len(asked.get("code_challenge", "")) == 43 and len(asked.get("state", "")) >= 20)
             mesh_said = open(os.path.join(out, "services-set-spatimesh.log"), errors="replace").read() if os.path.exists(os.path.join(out, "services-set-spatimesh.log")) else ""
@@ -1986,10 +2142,119 @@ def main():
                   [os.path.join(out, "services-set-spatipal.log"), hosts["elm"]["log"], os.path.join(hosts["elm"]["shared"], "assistant", "services.json")]))
             check(f"services: removed at the second press, with its sign-in ({sorted(setup_now)})", "cloud" not in setup_now and "cloud" not in signed)
             check(f"services: one added by its line is started by the host ({setup_now.get('extra')})", setup_now.get("extra", {}).get("command") == f"python3 {extra}" and "extra is open, with 2 tool(s)" in host_log("elm"))
+
+            # An application made by hand, for a service that behaves as Google's Gmail does: it
+            # answers without a sign-in but to a tool's call, and registers nobody.
+            stop_host("elm")
+            google = GoogleLike(back_to)
+            gmail_at = f"http://127.0.0.1:{google.port}/mcp/v1"
+            json.dump([{"name": "gmail", "address": gmail_at, "on": True, "asks": True}], open(os.path.join(hosts["elm"]["shared"], "assistant", "services.json"), "w"))
+            start_host("elm")
+            began = time.time()
+            while time.time() - began < 30 and "gmail is open" not in host_log("elm"):
+                time.sleep(0.5)
+            check(f"services: one that answers without a sign-in is open with its tools before any ({google.opened})", "gmail is open, with 2 tool(s)" in host_log("elm") and google.opened[:1] == [""])
+            device("services-google", ["elm"])
+            # The host's sign-ins each time they change: the file's mode, and what it holds.
+            seen = []
+
+            def watch_sign_ins(context):
+                while context["room"].poll() is None:
+                    try:
+                        held = (os.stat(sign_ins).st_mode & 0o777, json.load(open(sign_ins)))
+                    except (OSError, ValueError):
+                        held = None
+                    if held and (not seen or seen[-1] != held):
+                        seen.append(held)
+                    time.sleep(0.2)
+
+            # (The host has the two SpatiMesh profiles of services-set by now: one is chosen before
+            # each sign-in, as the buddy would, it being asked at every one.)
+            app, profile = last("application"), last("profile")
+            sign_in = [profile, "wait:1", last("browser")]
+            settings_open = ["window:Spati", "click:0.952,0.928", "wait:3"] + bottom
+            run("services-google", start + ["wait:5"] + talk("what labels do I have", 8) + settings_open + [f"dump:{p('services-google', 'list')}",
+                                            # Sign in pressed with no application of its own: told what to do, and where it sends the browser back.
+                                            *sign_in, "wait:4", f"dump:{p('services-google', 'none')}",
+                                            # Its own application, in three steps: its ID (the address to write down on show), its secret (a wrong one), nothing to ask for.
+                                            app, "wait:1", f"type:{GoogleLike.CLIENT}", "wait:1", f"dump:{p('services-google', 'id')}", ENTER, "wait:1",
+                                            f"type:{GoogleLike.WRONG}", "wait:1", f"dump:{p('services-google', 'secret')}", ENTER, "wait:1", f"dump:{p('services-google', 'asks')}", ENTER, "wait:3"]
+                                            # Sign in pressed with nothing named to ask for: told what it offers, and nothing opened.
+                                            + bottom + [*sign_in, "wait:4", f"dump:{p('services-google', 'unnamed')}",
+                                            # What it may ask for, by their last names; its ID and its secret as they are.
+                                            app, "wait:1", ENTER, "wait:1", ENTER, "wait:1", "type:rig.readonly, rig.compose", "wait:1", f"dump:{p('services-google', 'named')}", ENTER, "wait:3"]
+                                            # Signed in with SpatiMesh: the browser comes back, and the secret is refused.
+                                            + bottom + [*sign_in, "wait:40", "window:Spati", f"dump:{p('services-google', 'wrong')}"]
+                                            # The right secret, the rest as it is; signed in again, and taken.
+                                            + bottom + [app, "wait:1", ENTER, "wait:1", f"type:{GoogleLike.SECRET}", ENTER, "wait:1", ENTER, "wait:3"]
+                                            + bottom + [*sign_in, "wait:20", "window:Spati", f"dump:{p('services-google', 'signed')}", "click:0.08,0.072", "wait:2"]
+                                            # A tool called with the sign-in; its first token run out meanwhile, renewed.
+                                            + talk("and now what labels do I have", 8) + ["wait:12"] + settings_open + [f"dump:{p('services-google', 'renewed')}",
+                                            # Its own application forgotten, its ID emptied: and the sign-in made with it.
+                                            app, "wait:1", "key:14", "wait:1", ENTER, "wait:4"] + bottom + [f"dump:{p('services-google', 'forgotten')}"],
+                script=[lambda m: [("call", "svc_gmail_list_labels", {})], next_round(lambda m: [("text", "It asks you to sign in first.")]),
+                        lambda m: [("call", "svc_gmail_list_labels", {})], next_round(lambda m: [("text", "You have INBOX, Work and Receipts.")])],
+                clients=("meshready",), environment=here, settings={"continue_hours": 4}, pal_env={"SPATIPAL_SIGN_IN_PORT": str(back_port)}, during=watch_sign_ins)
+            r = results["services-google"]
+            pal_said = open(os.path.join(out, "services-google-spatipal.log"), errors="replace").read()
+            told = lambda line: f'"{line}"' in pal_said
+            gmails = [held.get("gmail", {}) for _, held in seen]
+            check("services: Sign in pressed for a service that registers nobody, with no application of its own: told what to do, and the address it sends the browser back to",
+                  told(f"gmail: it does not register applications itself: make one on its site, sent back to {back_to}, and give its ID and secret under Its own application."))
+            check(f"services: its own application typed in three steps is kept in the host's private sign-ins, by its ID and secret ({[sorted(g.get('client', {})) for g in gmails]})",
+                  any(mode == 0o600 and held.get("gmail", {}).get("client") == {"id": GoogleLike.CLIENT, "secret": GoogleLike.WRONG} for mode, held in seen)
+                  and told("Kept on this host: gmail's own application, with its secret, with nothing named to ask for."))
+
+            def holding(folder, words):
+                for root, _, files in os.walk(folder):
+                    for name in files:
+                        try:
+                            if any(w.encode() in open(os.path.join(root, name), "rb").read() for w in words):
+                                return os.path.join(root, name)
+                        except OSError:
+                            pass
+                return None
+
+            secrets = (GoogleLike.SECRET, GoogleLike.WRONG)
+            check(f"services: and nothing in the shared folders holds its secret ({holding(hosts['elm']['shared'], secrets) or holding(r['shared'], secrets)})",
+                  not holding(hosts["elm"]["shared"], secrets) and not holding(r["shared"], secrets))
+            check(f"services: nothing named to ask for: told what it offers, and no address opened ({len(google.authorized)} asked)",
+                  told("gmail: say first what it may ask for, under Its own application: it offers https://mail.rig.example/, rig.readonly, rig.compose, rig.send, rig.modify.")
+                  and len(google.authorized) == 2 and pal_said.count("signing in to gmail in SpatiMesh") == 2)
+            check("services: what it may ask for, typed by their last names, is kept as typed, the secret held kept",
+                  any(g.get("client") == {"id": GoogleLike.CLIENT, "secret": GoogleLike.WRONG, "asks": "rig.readonly, rig.compose"} for g in gmails))
+            asked = (google.authorized + [{}])[0]
+            check(f"services: the address opened in SpatiMesh has the application, the whole names asked for, the resource, and no access_type ({asked})",
+                  asked.get("client_id") == GoogleLike.CLIENT and asked.get("scope") == "https://www.rig.example/auth/rig.readonly https://www.rig.example/auth/rig.compose"
+                  and asked.get("resource") == gmail_at and asked.get("redirect_uri") == back_to and asked.get("code_challenge_method") == "S256"
+                  and "access_type" not in asked and "prompt" not in asked and not google.wrong)
+            check(f"services: a wrong secret: the sign-in did not take, and the notice says why ({google.refused})",
+                  google.refused[:1] == ["authorization_code"] and told("The sign-in did not take: it gave no token (401: invalid_client: Unauthorized)."))
+            check(f"services: the right secret: signed in, the application kept, and told when the service ends the sign-in ({google.issued})",
+                  told("Signed in to gmail on this host. The service ends this sign-in in 6 days.")
+                  and any(g.get("client", {}).get("secret") == GoogleLike.SECRET and g.get("oauth", {}).get("access") == "made-up-google-access-1" for g in gmails))
+            # (What the model was told of each tool it called.)
+            answered = [str(m.get("content", "")) for q in r["requests"] for m in q.get("messages", []) if m.get("role") == "tool"]
+            check(f"services: before it, a call was refused with the service's own words, told to the model ({google.calls[:1]})",
+                  google.calls[:1] == [("list_labels", "")] and any("it wants a sign-in" in c and "Request is missing required authentication credential" in c for c in answered))
+            check(f"services: after it, a tool's call came with the token ({google.calls[1:]})",
+                  any(name == "list_labels" and token in google.issued for name, token in google.calls[1:]) and any("INBOX, Work, Receipts" in c for c in answered))
+            check(f"services: its token renewed with the application's secret, and the service opened with the new one ({google.refreshed}, {google.opened})",
+                  google.refreshed == [True] and "made-up-google-access-2" in google.opened and "the sign-in for gmail is renewed" in host_log("elm"))
+            check(f"services: its application forgotten, and the sign-in made with it ({sorted(seen[-1][1]) if seen else None})",
+                  told("gmail's own application is forgotten on this host, with the sign-in made with it.") and bool(seen) and "gmail" not in seen[-1][1])
+            # (The room's log names each step of the rig's, the typing of the secret among them: those
+            # lines are the rig's own keyboard, not something SpatiPal or the host said.)
+            room_said = "\n".join(line for line in r["room"].splitlines() if "step: " not in line)
+            everywhere = [pal_said, host_log("elm"), room_said, open(os.path.join(hosts["elm"]["shared"], "assistant", "services.json")).read()]
+            check("services: no secret, token or refresh token of its own application's is in a log or in the setup",
+                  not any(secret in text for text in everywhere for secret in secrets + ("made-up-google-access", "made-up-google-refresh")))
         finally:
             stop_host("elm")
             if web:
                 web.stop()
+            if google:
+                google.stop()
 
     # ---- make: a picture, a video and a 3D object made by hemera for the device the buddy is
     # at, kept in their folders, said when ready and shown; and the model for each chosen in
@@ -2107,7 +2372,7 @@ def main():
     # ---- makeaway: a scheduled task makes a video with nobody in the room: the host makes it
     # and keeps it by itself; the device that comes is given it, in pieces, and shows it.
     if want("makeaway"):
-        make_host("elm", 47742)
+        make_host("elm", moved(47742))
         away = None
         try:
             device("makeaway-back", ["elm"])
@@ -2192,7 +2457,7 @@ def main():
     if want("host"):
         side = {"SPATIAND_SIDE": "1"}
         kept = {"continue_hours": 4}
-        make_host("alder", 47710)
+        make_host("alder", moved(47710))
         try:
             # One host, and the Deck: asked there, answered and kept by the host.
             device("host-deck", ["alder"])
@@ -2242,7 +2507,7 @@ def main():
             # Two hosts. They learn of each other from the owner's list, which the device's links
             # carry between them; one holds the session; a reminder is said once; the holder
             # stopped, the other carries on.
-            make_host("birch", 47720)
+            make_host("birch", moved(47720))
             device("host-two", ["alder", "birch"])
             start_host("birch")
             time.sleep(2)

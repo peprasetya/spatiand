@@ -121,16 +121,66 @@ pub enum Want {
     SignIn { name: String, profile: Option<String> },
 }
 
-/// What is typed for a service: a new one, or the sign-in for one.
+/// What is typed for a service: a new one, the sign-in for one, or its own application.
 #[derive(Clone, Debug, PartialEq)]
 enum ServiceEdit {
     Add,
     SignIn(String),
+    /// Its own application, made by hand on the service's site, typed a step at a time: its ID,
+    /// its secret, what it may ask for. Nothing is sent before the last Enter; Escape (or Back)
+    /// drops all of it.
+    Client { name: String, step: Step, id: String, secret: String },
 }
 
-/// The rows a service takes on the settings page: itself, whether it asks, its sign-in, and
-/// taking it away.
-const SERVICE_ROWS: usize = 6;
+/// A step of typing a service's own application.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Step {
+    Id,
+    Secret,
+    Asks,
+}
+
+impl ServiceEdit {
+    /// Typed unseen: a sign-in, and an application's secret -- nothing else.
+    fn unseen(&self) -> bool {
+        matches!(self, ServiceEdit::SignIn(_) | ServiceEdit::Client { step: Step::Secret, .. })
+    }
+
+    /// Its Enter goes on to the next step, rather than keeping what was typed.
+    fn goes_on(&self) -> bool {
+        matches!(self, ServiceEdit::Client { step: Step::Id | Step::Secret, .. })
+    }
+
+    /// What the field says while nothing is in it.
+    fn hint(&self) -> String {
+        match self {
+            ServiceEdit::Add => "Its name, then its address or the command that starts it".into(),
+            ServiceEdit::SignIn(name) => format!("{name}: a token, or NAME=value for a command"),
+            ServiceEdit::Client { name, step: Step::Id, .. } => format!("{name}: its application's ID, from its site (empty forgets it)"),
+            ServiceEdit::Client { name, step: Step::Secret, .. } => format!("{name}: its application's secret (empty keeps the one held)"),
+            ServiceEdit::Client { step: Step::Asks, .. } => "What it may ask for, like gmail.readonly gmail.compose".into(),
+        }
+    }
+}
+
+/// A row a service has on the settings page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ServiceRow {
+    /// Itself: on or off, and how it is.
+    Itself,
+    Asks,
+    /// Its sign-in, typed.
+    Typed,
+    /// Its own application, made by hand on the service's site.
+    Application,
+    Profile,
+    Browser,
+    Remove,
+}
+
+/// The rows a service takes on the settings page, in order: what is drawn, what a press on a
+/// row does, and the tests all count by this.
+const SERVICE_ROWS: [ServiceRow; 7] = [ServiceRow::Itself, ServiceRow::Asks, ServiceRow::Typed, ServiceRow::Application, ServiceRow::Profile, ServiceRow::Browser, ServiceRow::Remove];
 const NO_BROWSER: &str = "For a service at an address";
 const CHOOSE_PROFILE: &str = "Choose a profile";
 
@@ -549,16 +599,17 @@ impl Window {
         look::top(p, gl, &mut all, &mut self.back, "Back", Icon::Back, "Settings", "");
         let foot = all.take_bottom(Button::HEIGHT);
         all.take_bottom(16.0);
-        self.edit.secret = matches!(self.service_edit, Some(ServiceEdit::SignIn(_)));
+        self.edit.secret = self.service_edit.as_ref().is_some_and(ServiceEdit::unseen);
         if let Some(what) = &self.service_edit {
-            self.edit.hint = match what {
-                ServiceEdit::Add => "Its name, then its address or the command that starts it".to_string(),
-                ServiceEdit::SignIn(name) => format!("{name}: a token, or NAME=value for a command"),
-            };
+            self.edit.hint = what.hint();
             self.edit.focused = true;
             self.edit.draw(p, gl, foot);
             let keys = all.take_bottom(theme::FOOTER_EM * 1.8);
-            look::keys(p, gl, keys, "[Enter] Keep  [Esc] Drop", 0.0, 1.0);
+            look::keys(p, gl, keys, if what.goes_on() { "[Enter] Next  [Esc] Drop" } else { "[Enter] Keep  [Esc] Drop" }, 0.0, 1.0);
+            if let Some(note) = self.service_note() {
+                let line = all.take_bottom(theme::FOOTER_EM * 1.8);
+                p.label(gl, &note, line, theme::FOOTER_EM, theme::ink(), 0.0);
+            }
         } else if let Some(line) = self.editing {
             self.edit.hint = label(line).to_string();
             self.edit.focused = true;
@@ -590,37 +641,74 @@ impl Window {
         rows.push(Row::heading("Services"));
         rows.push(Row::with("Add a service", if view.services.is_empty() { "Mail, storage, office: an MCP server" } else { "" }.to_string()));
         for s in view.services {
-            let state = if !s.on {
-                "Off".to_string()
-            } else if !s.trouble.is_empty() {
-                format!("Not answering: {}", s.trouble)
-            } else {
-                match s.tools {
-                    0 => "Starting".to_string(),
-                    1 => "On \u{00b7} 1 tool".to_string(),
-                    n => format!("On \u{00b7} {n} tools"),
-                }
-            };
-            rows.push(Row::with(format!("{} ({})", s.name, s.what), state));
-            rows.push(Row::with("Ask before it changes anything", if s.asks { "Yes" } else { "No" }.to_string()));
-            rows.push(Row::with("Sign-in, kept on the host", if s.signed_in { "Signed in \u{00b7} press to change" } else { "None \u{00b7} press to give one" }.to_string()));
-            // With the browser: SpatiMesh, in the profile chosen here each time.
-            let program = s.what == "a program on the host";
-            let chosen = self.signing.as_ref().filter(|(name, _)| name == &s.name).and_then(|(_, at)| view.profiles.get(*at));
-            rows.push(Row::with(
-                "Whose SpatiMesh profile",
-                match (program, view.profiles.len(), chosen) {
-                    (true, ..) => NO_BROWSER.to_string(),
-                    (_, 0, _) => "SpatiMesh's own".to_string(),
-                    (_, 1, _) => view.profiles[0].name.clone(),
-                    (_, _, Some(profile)) => profile.name.clone(),
-                    _ => CHOOSE_PROFILE.to_string(),
-                },
-            ));
-            rows.push(Row::with("Sign in with SpatiMesh", if program { NO_BROWSER } else if s.signed_in { "Press to sign in again" } else { "Press to sign in" }.to_string()));
-            rows.push(Row::with("Remove", if self.removing.as_deref() == Some(s.name.as_str()) { "Press again to remove it" } else { "" }.to_string()));
+            rows.extend(SERVICE_ROWS.iter().map(|row| self.service_row(*row, s, view)));
         }
         self.lines.draw(p, gl, all, &rows);
+    }
+
+    /// A service's row, as drawn.
+    fn service_row(&self, row: ServiceRow, s: &spatipal_core::mcp::Shown, view: &View) -> Row {
+        let program = is_program(s);
+        match row {
+            ServiceRow::Itself => {
+                let state = if !s.on {
+                    "Off".to_string()
+                } else if !s.trouble.is_empty() {
+                    format!("Not answering: {}", s.trouble)
+                } else {
+                    match s.tools {
+                        0 => "Starting".to_string(),
+                        1 => "On \u{00b7} 1 tool".to_string(),
+                        n => format!("On \u{00b7} {n} tools"),
+                    }
+                };
+                Row::with(format!("{} ({})", s.name, s.what), state)
+            }
+            ServiceRow::Asks => Row::with("Ask before it changes anything", if s.asks { "Yes" } else { "No" }.to_string()),
+            ServiceRow::Typed => Row::with("Sign-in, kept on the host", if s.signed_in { "Signed in \u{00b7} press to change" } else { "None \u{00b7} press to give one" }.to_string()),
+            // An application made by hand on the service's site, for one that does not register
+            // SpatiPal itself (Google's): its ID, and what it may ask for.
+            ServiceRow::Application => Row::with(
+                "Its own application",
+                match (program, s.client.is_empty()) {
+                    (true, _) => NO_BROWSER.to_string(),
+                    (_, true) => "None \u{00b7} the service registers SpatiPal itself".to_string(),
+                    _ => format!("{} \u{00b7} {} \u{00b7} press to change", short_id(&s.client), if s.client_asks.is_empty() { "nothing named to ask for" } else { &s.client_asks }),
+                },
+            ),
+            // With the browser: SpatiMesh, in the profile chosen here each time.
+            ServiceRow::Profile => {
+                let chosen = self.signing.as_ref().filter(|(name, _)| name == &s.name).and_then(|(_, at)| view.profiles.get(*at));
+                Row::with(
+                    "Whose SpatiMesh profile",
+                    match (program, view.profiles.len(), chosen) {
+                        (true, ..) => NO_BROWSER.to_string(),
+                        (_, 0, _) => "SpatiMesh's own".to_string(),
+                        (_, 1, _) => view.profiles[0].name.clone(),
+                        (_, _, Some(profile)) => profile.name.clone(),
+                        _ => CHOOSE_PROFILE.to_string(),
+                    },
+                )
+            }
+            ServiceRow::Browser => Row::with("Sign in with SpatiMesh", if program { NO_BROWSER } else if s.signed_in { "Press to sign in again" } else { "Press to sign in" }.to_string()),
+            ServiceRow::Remove => Row::with("Remove", if self.removing.as_deref() == Some(s.name.as_str()) { "Press again to remove it" } else { "" }.to_string()),
+        }
+    }
+
+    /// What a service's line being typed shows over the field, if anything: while its own
+    /// application's ID is typed, the address to write down on the service's site.
+    fn service_note(&self) -> Option<String> {
+        matches!(self.service_edit, Some(ServiceEdit::Client { step: Step::Id, .. })).then(|| format!("On its site, write down where it sends you back: {}", crate::sign_in::redirect()))
+    }
+
+    /// A service's line to type, begun: the field told whether it is seen.
+    fn begin_typing(&mut self, edit: ServiceEdit, text: &str) {
+        self.edit.secret = edit.unseen();
+        self.edit.hint = edit.hint();
+        self.edit.focused = true;
+        self.edit.set(text);
+        self.edit.select_all();
+        self.service_edit = Some(edit);
     }
 
     /// A row of the services' part chosen, counted from its "Add a service".
@@ -628,23 +716,30 @@ impl Window {
         use spatipal_core::mcp::Change;
         let asked_to_remove = self.removing.take();
         if row == 0 {
-            self.service_edit = Some(ServiceEdit::Add);
-            self.edit.set(String::new());
+            self.begin_typing(ServiceEdit::Add, "");
             return None;
         }
-        let s = view.services.get((row - 1) / SERVICE_ROWS)?;
-        match (row - 1) % SERVICE_ROWS {
-            0 => Some(Want::Service(Change::Turn { name: s.name.clone(), on: !s.on })),
-            1 => Some(Want::Service(Change::Asks { name: s.name.clone(), asks: !s.asks })),
-            2 => {
-                self.service_edit = Some(ServiceEdit::SignIn(s.name.clone()));
-                self.edit.set(String::new());
+        let s = view.services.get((row - 1) / SERVICE_ROWS.len())?;
+        let by_browser = || format!("{} is a program on the host: it is signed in to with what is typed above.", s.name);
+        match SERVICE_ROWS[(row - 1) % SERVICE_ROWS.len()] {
+            ServiceRow::Itself => Some(Want::Service(Change::Turn { name: s.name.clone(), on: !s.on })),
+            ServiceRow::Asks => Some(Want::Service(Change::Asks { name: s.name.clone(), asks: !s.asks })),
+            ServiceRow::Typed => {
+                self.begin_typing(ServiceEdit::SignIn(s.name.clone()), "");
+                None
+            }
+            // Its own application: its ID first, the box holding the one kept.
+            ServiceRow::Application => {
+                if is_program(s) {
+                    return Some(Want::Note(by_browser()));
+                }
+                self.begin_typing(ServiceEdit::Client { name: s.name.clone(), step: Step::Id, id: String::new(), secret: String::new() }, &s.client);
                 None
             }
             // Whose profile: the next one, round again.
-            3 => {
-                if s.what == "a program on the host" {
-                    return Some(Want::Note(format!("{} is a program on the host: it is signed in to with what is typed above.", s.name)));
+            ServiceRow::Profile => {
+                if is_program(s) {
+                    return Some(Want::Note(by_browser()));
                 }
                 if view.profiles.len() > 1 {
                     let at = self.signing.as_ref().filter(|(name, _)| name == &s.name).map(|(_, at)| (at + 1) % view.profiles.len()).unwrap_or(0);
@@ -652,9 +747,9 @@ impl Window {
                 }
                 None
             }
-            4 => {
-                if s.what == "a program on the host" {
-                    return Some(Want::Note(format!("{} is a program on the host: it is signed in to with what is typed above.", s.name)));
+            ServiceRow::Browser => {
+                if is_program(s) {
+                    return Some(Want::Note(by_browser()));
                 }
                 let chosen = self.signing.take().filter(|(name, _)| name == &s.name).and_then(|(_, at)| view.profiles.get(at));
                 let profile = match (view.profiles.len(), chosen) {
@@ -666,8 +761,8 @@ impl Window {
                 Some(Want::SignIn { name: s.name.clone(), profile })
             }
             // Taken away at the second press: its sign-in goes with it.
-            _ if asked_to_remove.as_deref() == Some(s.name.as_str()) => Some(Want::Service(Change::Remove { name: s.name.clone() })),
-            _ => {
+            ServiceRow::Remove if asked_to_remove.as_deref() == Some(s.name.as_str()) => Some(Want::Service(Change::Remove { name: s.name.clone() })),
+            ServiceRow::Remove => {
                 self.removing = Some(s.name.clone());
                 None
             }
@@ -675,15 +770,32 @@ impl Window {
     }
 
     /// What was typed for a service, as the change it asks for. Nothing typed for a new one is
-    /// nothing; nothing typed for a sign-in forgets it.
-    fn service_typed(&mut self) -> Option<Want> {
+    /// nothing; nothing typed for a sign-in forgets it. Its own application goes on to its next
+    /// step, and is asked for at the last.
+    fn service_typed(&mut self, view: &View) -> Option<Want> {
         use spatipal_core::mcp::Change;
         let text = self.edit.text.trim().to_string();
         self.edit.set(String::new());
+        let kept = |name: &str| view.services.iter().find(|s| s.name == name);
         match self.service_edit.take()? {
             ServiceEdit::Add if text.is_empty() => None,
             ServiceEdit::Add => Some(Want::Service(Change::Add { line: text })),
             ServiceEdit::SignIn(name) => Some(Want::Service(Change::SignIn { name, secret: text })),
+            // Its ID emptied forgets the one kept, with the sign-in made with it; none kept, nothing.
+            ServiceEdit::Client { name, step: Step::Id, .. } if text.is_empty() => {
+                kept(&name).filter(|s| !s.client.is_empty()).map(|_| Want::Service(Change::Client { name, id: String::new(), secret: String::new(), asks: String::new() }))
+            }
+            ServiceEdit::Client { name, step: Step::Id, .. } => {
+                self.begin_typing(ServiceEdit::Client { name, step: Step::Secret, id: text, secret: String::new() }, "");
+                None
+            }
+            // Its secret, unseen; empty keeps the one held (the host's to know).
+            ServiceEdit::Client { name, step: Step::Secret, id, .. } => {
+                let asks = kept(&name).map(|s| s.client_asks.clone()).unwrap_or_default();
+                self.begin_typing(ServiceEdit::Client { name, step: Step::Asks, id, secret: text }, &asks);
+                None
+            }
+            ServiceEdit::Client { name, step: Step::Asks, id, secret } => Some(Want::Service(Change::Client { name, id, secret, asks: text })),
         }
     }
 
@@ -860,10 +972,17 @@ impl Window {
         // field, or Back -- as well as on Enter; only Escape drops it. (It was kept on Enter
         // alone, and a hemera address typed and left was silently lost, 2026-11-15.)
         let leaving = matches!(input, Input::Press { pressed: true, .. }) && !self.edit.contains(self.pointer.0, self.pointer.1);
+        if matches!(self.service_edit, Some(ServiceEdit::Client { .. })) && leaving {
+            // Its own application is asked for at its last Enter only, and dropped by Escape or
+            // Back: a press elsewhere leaves its steps as they are.
+            self.back.input(&input);
+            self.lines.input(&input);
+            return None;
+        }
         if self.service_edit.is_some() && leaving {
             // Typed and left is kept, as a setting is -- but a sign-in left empty is left alone.
             let empty = self.edit.text.trim().is_empty();
-            let typed = if empty { self.service_edit.take().and(None) } else { self.service_typed() };
+            let typed = if empty { self.service_edit.take().and(None) } else { self.service_typed(view) };
             self.back.input(&input);
             self.lines.input(&input);
             return typed;
@@ -886,7 +1005,7 @@ impl Window {
         }
         if self.service_edit.is_some() {
             match self.edit.input(&input) {
-                Some(Typed::Entered) => return self.service_typed(),
+                Some(Typed::Entered) => return self.service_typed(view),
                 Some(Typed::Changed) => return None,
                 None => {}
             }
@@ -1017,6 +1136,20 @@ impl Window {
     /// Copy button. The window is drawn again then.
     pub fn next_change(&self) -> Option<std::time::Instant> {
         self.copied.as_ref().map(|(at, _)| *at + std::time::Duration::from_secs(2))
+    }
+}
+
+/// Whether a service is a program on the host (`spatipal_core::mcp::shown` says so): it has
+/// no sign-in with the browser, nor an application of its own.
+fn is_program(s: &spatipal_core::mcp::Shown) -> bool {
+    s.what == "a program on the host"
+}
+
+/// The start of an application's ID, to know it by: Google's run to some seventy characters.
+fn short_id(id: &str) -> String {
+    match id.char_indices().nth(16) {
+        Some((at, _)) => format!("{}\u{2026}", &id[..at]),
+        None => id.to_string(),
     }
 }
 
@@ -1520,65 +1653,186 @@ mod tests {
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         let _ = std::fs::remove_dir_all(&root);
     }
+    /// The row of the settings' services part that a service's `row` is, its first being
+    /// `nth` after "Add a service": counted by [`SERVICE_ROWS`], as the window counts.
+    fn service_at(nth: usize, row: ServiceRow) -> usize {
+        1 + nth * SERVICE_ROWS.len() + SERVICE_ROWS.iter().position(|r| *r == row).unwrap()
+    }
+
+    fn change(want: Option<Want>) -> Option<spatipal_core::mcp::Change> {
+        match want {
+            Some(Want::Service(change)) => Some(change),
+            _ => None,
+        }
+    }
+
     #[test]
     fn a_service_is_added_turned_signed_in_to_and_removed_at_the_second_press() {
         use spatipal_core::mcp::{Change, Shown};
         let settings = Settings::default();
         let pack = crate::pack::Pack::built_in(&settings);
         let mut v = view(&settings, &pack, &[], &[]);
-        let services = [Shown { name: "mail".into(), what: "mail.example".into(), on: true, asks: true, tools: 3, trouble: String::new(), signed_in: false }];
+        let services = [Shown { name: "mail".into(), what: "mail.example".into(), on: true, asks: true, tools: 3, ..Default::default() }];
         v.services = &services;
         let mut w = Window::new();
-        let change = |want: Option<Want>| match want {
-            Some(Want::Service(change)) => Some(change),
-            _ => None,
-        };
+        let at = |row| service_at(0, row);
         // A new one is typed: its name, then where it is.
         assert!(w.choose_service(0, &v).is_none());
         assert_eq!(w.service_edit, Some(ServiceEdit::Add));
         w.edit.set("notes python3 notes.py");
-        assert_eq!(change(w.service_typed()), Some(Change::Add { line: "notes python3 notes.py".into() }));
+        assert_eq!(change(w.service_typed(&v)), Some(Change::Add { line: "notes python3 notes.py".into() }));
         assert!(w.service_edit.is_none());
         // Nothing typed adds nothing.
         w.choose_service(0, &v);
-        assert!(w.service_typed().is_none());
+        assert!(w.service_typed(&v).is_none());
         // Its own rows: on and off, asking, its sign-in.
-        assert_eq!(change(w.choose_service(1, &v)), Some(Change::Turn { name: "mail".into(), on: false }));
-        assert_eq!(change(w.choose_service(2, &v)), Some(Change::Asks { name: "mail".into(), asks: false }));
-        assert!(w.choose_service(3, &v).is_none());
+        assert_eq!(change(w.choose_service(at(ServiceRow::Itself), &v)), Some(Change::Turn { name: "mail".into(), on: false }));
+        assert_eq!(change(w.choose_service(at(ServiceRow::Asks), &v)), Some(Change::Asks { name: "mail".into(), asks: false }));
+        assert!(w.choose_service(at(ServiceRow::Typed), &v).is_none());
         assert_eq!(w.service_edit, Some(ServiceEdit::SignIn("mail".into())));
+        assert!(w.edit.secret);
         w.edit.set("made-up-token");
-        assert_eq!(change(w.service_typed()), Some(Change::SignIn { name: "mail".into(), secret: "made-up-token".into() }));
+        assert_eq!(change(w.service_typed(&v)), Some(Change::SignIn { name: "mail".into(), secret: "made-up-token".into() }));
         assert!(w.edit.text.is_empty());
         // With the browser: no profile to choose, SpatiMesh opens its own.
         let signs_in = |want: Option<Want>| match want {
             Some(Want::SignIn { name, profile }) => Some((name, profile)),
             _ => None,
         };
-        assert_eq!(signs_in(w.choose_service(5, &v)), Some(("mail".to_string(), None)));
+        assert_eq!(signs_in(w.choose_service(at(ServiceRow::Browser), &v)), Some(("mail".to_string(), None)));
         // Several: one is chosen first, each time, and it is not kept after.
         let profile = |id: &str, name: &str| spatiand_app::browser::Profile { id: id.into(), name: name.into(), colour: [0; 3], locked: false };
         let profiles = [profile("default", "Home"), profile("p2", "Work")];
         v.profiles = &profiles;
-        assert!(matches!(w.choose_service(5, &v), Some(Want::Note(_))));
-        assert!(w.choose_service(4, &v).is_none());
-        assert!(w.choose_service(4, &v).is_none());
+        assert!(matches!(w.choose_service(at(ServiceRow::Browser), &v), Some(Want::Note(_))));
+        assert!(w.choose_service(at(ServiceRow::Profile), &v).is_none());
+        assert!(w.choose_service(at(ServiceRow::Profile), &v).is_none());
         assert_eq!(w.signing, Some(("mail".into(), 1)));
-        assert_eq!(signs_in(w.choose_service(5, &v)), Some(("mail".to_string(), Some("p2".to_string()))));
-        assert!(matches!(w.choose_service(5, &v), Some(Want::Note(_))));
-        // A program on the host has no browser sign-in.
-        let program = [Shown { name: "notes".into(), what: "a program on the host".into(), on: true, asks: true, tools: 1, trouble: String::new(), signed_in: false }];
+        assert_eq!(signs_in(w.choose_service(at(ServiceRow::Browser), &v)), Some(("mail".to_string(), Some("p2".to_string()))));
+        assert!(matches!(w.choose_service(at(ServiceRow::Browser), &v), Some(Want::Note(_))));
+        // A program on the host has no browser sign-in, nor an application of its own.
+        let program = [Shown { name: "notes".into(), what: "a program on the host".into(), on: true, asks: true, tools: 1, ..Default::default() }];
         v.services = &program;
-        assert!(matches!(w.choose_service(5, &v), Some(Want::Note(_))));
+        assert!(matches!(w.choose_service(at(ServiceRow::Browser), &v), Some(Want::Note(_))));
+        assert!(matches!(w.choose_service(at(ServiceRow::Application), &v), Some(Want::Note(n)) if n.contains("a program on the host")));
+        assert!(w.service_edit.is_none());
         v.services = &services;
         // Removed at the second press, and not if something else was pressed between.
-        assert!(w.choose_service(6, &v).is_none());
+        assert!(w.choose_service(at(ServiceRow::Remove), &v).is_none());
         assert_eq!(w.removing.as_deref(), Some("mail"));
-        assert!(change(w.choose_service(2, &v)).is_some());
-        assert!(w.choose_service(6, &v).is_none());
-        assert_eq!(change(w.choose_service(6, &v)), Some(Change::Remove { name: "mail".into() }));
+        assert!(change(w.choose_service(at(ServiceRow::Asks), &v)).is_some());
+        assert!(w.choose_service(at(ServiceRow::Remove), &v).is_none());
+        assert_eq!(change(w.choose_service(at(ServiceRow::Remove), &v)), Some(Change::Remove { name: "mail".into() }));
         // Past the last service there is nothing.
-        assert!(w.choose_service(7, &v).is_none());
+        assert!(w.choose_service(service_at(1, ServiceRow::Itself), &v).is_none());
+    }
+
+    #[test]
+    fn a_services_rows_are_drawn_and_chosen_by_one_list() {
+        use spatipal_core::mcp::Shown;
+        let settings = Settings::default();
+        let pack = crate::pack::Pack::built_in(&settings);
+        let mut v = view(&settings, &pack, &[], &[]);
+        let services = [
+            Shown { name: "notes".into(), what: "a program on the host".into(), on: true, asks: true, tools: 2, ..Default::default() },
+            Shown { name: "gmail".into(), what: "gmailmcp.googleapis.com".into(), on: true, asks: true, tools: 30, client: "123456789012-abcdefghijklmnop.apps.googleusercontent.com".into(), client_asks: "gmail.readonly gmail.compose".into(), ..Default::default() },
+            Shown { name: "drive".into(), what: "drivemcp.googleapis.com".into(), on: true, asks: true, trouble: spatipal_core::mcp::RUN_OUT.into(), ..Default::default() },
+        ];
+        v.services = &services;
+        let w = Window::new();
+        let drawn = |s: &Shown| SERVICE_ROWS.iter().map(|row| w.service_row(*row, s, &v)).map(|r| (r.label, r.trailing.unwrap_or_default())).collect::<Vec<_>>();
+        // Its own application right after the sign-in typed; seven rows, in this order.
+        let labels: Vec<String> = drawn(&services[1]).into_iter().map(|(label, _)| label).collect();
+        assert_eq!(labels, ["gmail (gmailmcp.googleapis.com)", "Ask before it changes anything", "Sign-in, kept on the host", "Its own application", "Whose SpatiMesh profile", "Sign in with SpatiMesh", "Remove"]);
+        // Its application: none, the ID shortened with what it may ask for, or not one at all.
+        assert_eq!(drawn(&services[1])[3].1, "123456789012-abc\u{2026} \u{00b7} gmail.readonly gmail.compose \u{00b7} press to change");
+        assert_eq!(drawn(&services[2])[3].1, "None \u{00b7} the service registers SpatiPal itself");
+        assert_eq!(drawn(&services[0])[3].1, NO_BROWSER);
+        // A sign-in that has run out: not signed in, and said why.
+        assert_eq!(drawn(&services[2])[0].1, "Not answering: its sign-in has run out: sign in again");
+        assert_eq!(drawn(&services[2])[2].1, "None \u{00b7} press to give one");
+        assert_eq!(drawn(&services[2])[5].1, "Press to sign in");
+        // A press on each row is that row's, for every service in turn.
+        let mut w = Window::new();
+        for (nth, s) in services.iter().enumerate() {
+            assert!(matches!(w.choose_service(service_at(nth, ServiceRow::Itself), &v), Some(Want::Service(spatipal_core::mcp::Change::Turn { name, .. })) if name == s.name));
+            w.choose_service(service_at(nth, ServiceRow::Application), &v);
+            assert_eq!(matches!(&w.service_edit, Some(ServiceEdit::Client { name, step: Step::Id, .. }) if *name == s.name), !is_program(s), "{}", s.name);
+            w.service_edit = None;
+        }
+    }
+
+    #[test]
+    fn its_own_application_is_typed_in_three_steps_the_secret_unseen_and_sent_at_the_last_enter() {
+        use spatipal_core::mcp::{Change, Shown};
+        let settings = Settings::default();
+        let pack = crate::pack::Pack::built_in(&settings);
+        let mut v = view(&settings, &pack, &[], &[]);
+        let none = [Shown { name: "gmail".into(), what: "gmailmcp.googleapis.com".into(), on: true, asks: true, tools: 30, ..Default::default() }];
+        let kept = [Shown { client: "made-up-id.apps.example".into(), client_asks: "gmail.readonly".into(), ..none[0].clone() }];
+        v.services = &none;
+        let mut w = Window::new();
+        w.page = Page::Settings;
+        let app = service_at(0, ServiceRow::Application);
+        let step = |w: &Window| match &w.service_edit {
+            Some(ServiceEdit::Client { step, .. }) => Some(*step),
+            _ => None,
+        };
+        // (1) Its ID, seen, with the address to write down on the service's site on show.
+        assert!(w.choose_service(app, &v).is_none());
+        assert_eq!((step(&w), w.edit.secret, w.edit.text.as_str()), (Some(Step::Id), false, ""));
+        assert!(w.edit.hint.starts_with("gmail: its application's ID"));
+        assert_eq!(w.service_note(), Some(format!("On its site, write down where it sends you back: {}", crate::sign_in::redirect())));
+        assert!(w.service_note().unwrap().ends_with("/signed-in"));
+        w.edit.set("made-up-id.apps.example");
+        assert!(w.input(key(Key::Enter), &v).is_none());
+        // (2) Its secret, unseen, the address no longer shown; nothing sent yet.
+        assert_eq!((step(&w), w.edit.secret, w.edit.text.as_str()), (Some(Step::Secret), true, ""));
+        assert!(w.service_note().is_none());
+        w.edit.set("made-up-secret");
+        assert!(w.input(key(Key::Enter), &v).is_none());
+        // (3) What it may ask for, seen again, the hint giving the form; the last Enter sends it.
+        assert_eq!((step(&w), w.edit.secret, w.edit.text.as_str()), (Some(Step::Asks), false, ""));
+        assert!(w.edit.hint.contains("gmail.readonly gmail.compose"));
+        // (A press elsewhere sends nothing, and leaves the steps where they were.)
+        assert!(w.input(Input::Press { pressed: true, modifiers: Default::default() }, &v).is_none());
+        assert_eq!(step(&w), Some(Step::Asks));
+        w.edit.set("gmail.readonly gmail.compose");
+        assert_eq!(
+            change(w.input(key(Key::Enter), &v)),
+            Some(Change::Client { name: "gmail".into(), id: "made-up-id.apps.example".into(), secret: "made-up-secret".into(), asks: "gmail.readonly gmail.compose".into() })
+        );
+        assert!(w.service_edit.is_none() && w.edit.text.is_empty());
+        // Kept: the box holds its ID, then nothing for the secret (empty keeps the one held),
+        // then what it asks for.
+        v.services = &kept;
+        w.choose_service(app, &v);
+        assert_eq!(w.edit.text, "made-up-id.apps.example");
+        assert!(w.input(key(Key::Enter), &v).is_none());
+        assert!(w.edit.text.is_empty() && w.edit.secret);
+        assert!(w.input(key(Key::Enter), &v).is_none());
+        assert_eq!((w.edit.text.as_str(), w.edit.secret), ("gmail.readonly", false));
+        assert_eq!(change(w.input(key(Key::Enter), &v)), Some(Change::Client { name: "gmail".into(), id: "made-up-id.apps.example".into(), secret: String::new(), asks: "gmail.readonly".into() }));
+        // Escape at any step drops all of it, and nothing is sent.
+        for steps in 0..3 {
+            w.choose_service(app, &v);
+            for _ in 0..steps {
+                w.edit.set("typed");
+                assert!(w.input(key(Key::Enter), &v).is_none());
+            }
+            assert!(w.input(key(Key::Escape), &v).is_none());
+            assert!(w.service_edit.is_none() && w.edit.text.is_empty(), "after {steps} steps");
+        }
+        // Its ID emptied: the one kept forgotten, at once. With none kept, nothing is asked.
+        w.choose_service(app, &v);
+        w.edit.set("");
+        assert_eq!(change(w.input(key(Key::Enter), &v)), Some(Change::Client { name: "gmail".into(), id: String::new(), secret: String::new(), asks: String::new() }));
+        v.services = &none;
+        w.choose_service(app, &v);
+        assert!(w.input(key(Key::Enter), &v).is_none());
+        assert!(w.service_edit.is_none());
+        // Only the secret is unseen: a sign-in typed is too, the rest are not.
+        assert!(ServiceEdit::SignIn("gmail".into()).unseen() && !ServiceEdit::Add.unseen());
     }
 
 }

@@ -66,11 +66,22 @@ fn asked(line: &str) -> Result<(String, String), String> {
     }
 }
 
+fn port() -> u16 {
+    std::env::var("SPATIPAL_SIGN_IN_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(PORT)
+}
+
+/// **Where the browser comes back to** on this device: what a service is told, and what the
+/// buddy writes down on a service's own site for an application made there by hand. The same
+/// always, so that what was written there holds.
+pub fn redirect() -> String {
+    format!("http://127.0.0.1:{}/signed-in", port())
+}
+
 /// Listen for the browser coming back, if not listening already. The address a service is to
-/// send it to. What comes is sent to `to`, and the window woken.
+/// send it to ([`redirect`]). What comes is sent to `to`, and the window woken.
 pub fn listen(to: Sender<(String, String)>, waker: spatiand_app::Waker) -> Result<String, String> {
-    let port = std::env::var("SPATIPAL_SIGN_IN_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(PORT);
-    let redirect = format!("http://127.0.0.1:{port}/signed-in");
+    let port = port();
+    let redirect = redirect();
     let mut sink = TO.lock().unwrap();
     let running = sink.is_some();
     *sink = Some((to, waker));
@@ -132,5 +143,9 @@ mod tests {
         assert!(asked("").is_err());
         assert_eq!(asked("GET /signed-in/done HTTP/1.1"), Err(DONE.to_string()));
         assert_eq!(decoded("100%25 %zz %4"), "100% %zz %4");
+        // Where it comes back to: the one address, to be written down on a service's site.
+        if std::env::var_os("SPATIPAL_SIGN_IN_PORT").is_none() {
+            assert_eq!(redirect(), "http://127.0.0.1:47834/signed-in");
+        }
     }
 }
