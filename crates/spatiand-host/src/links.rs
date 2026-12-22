@@ -501,16 +501,14 @@ fn environment_of(pid: i32) -> Env {
 }
 
 /// Who asked the desktop portal for a link ([`Links::asker`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Asker {
-    /// An application of this host's: its catalogue id, and the environment a link of its is
-    /// opened here in.
-    App { app: String, env: Env },
-    /// Nothing this host started.
-    Stranger,
-    /// This host's own pass-through, or something that it started: a link that was handed on and
-    /// has come round.
-    PassedOn,
+#[derive(Debug, PartialEq, Eq)]
+pub struct Asker {
+    /// Which application of this host's it is, by catalogue id: `None` for a program of nobody's.
+    pub app: Option<String>,
+    /// The environment that a link of its is opened here in. What decides about one is in there as
+    /// it is for the opener, whose own functions read it: whether it keeps its links here, and how
+    /// often this one has been handed on already.
+    pub env: Env,
 }
 
 /// The scheme of an address, or `None` for what has none (RFC 3986: a letter, then letters, digits,
@@ -673,36 +671,30 @@ impl Links {
     /// that has left its parents still has the environment they gave it -- and that is the ordinary
     /// case, not the odd one, as a Flatpak's own calls come from its bus proxy, which `flatpak run`
     /// starts by way of a process that ends at once.
-    ///
-    /// Before either, whether it is this host's own pass-through come round: the turn the opener
-    /// counts is in the environment of all that it starts.
     pub fn asker(&self, line: &[Process], apps: &HashMap<i32, String>) -> Asker {
-        let mut keeps = false;
-        let mut app = None;
-        for process in line {
-            if turn(&process.env) > 0 {
-                return Asker::PassedOn;
-            }
-            keeps |= process.env.get(OsStr::new(var::LINKS)).is_some_and(|v| v == "here");
-            app = apps.get(&process.pid).cloned();
-            if app.is_some() {
-                break;
-            }
-        }
-        let Some(app) = app.or_else(|| line.iter().find_map(|process| self.told(&process.env))) else {
-            return Asker::Stranger;
+        // Up to the one this host started: above that is the host itself.
+        let started = line.iter().position(|process| apps.contains_key(&process.pid));
+        let line = &line[..started.map_or(line.len(), |at| at + 1)];
+        let app = match started {
+            Some(at) => apps.get(&line[at].pid).cloned(),
+            None => line.iter().find_map(|process| self.told(&process.env)),
         };
-        // One that an earlier run of this host started, and that is still here, has only its own.
-        let mut env = match self.started.get(&app) {
-            Some(env) => env.clone(),
-            None => line.first().map(|process| process.env.clone()).unwrap_or_default(),
+        let mut env = match app.as_ref().map(|app| self.started.get(app)) {
+            Some(Some(env)) => env.clone(),
+            // One that an earlier run of this host started, and that is still here, has only its own.
+            Some(None) => line.first().map(|process| process.env.clone()).unwrap_or_default(),
+            None => std::env::vars_os().collect(),
         };
-        // `SPATIAND_LINKS=here` said to a part of an application is that part's, as it is to the
-        // opener, which reads its own environment.
-        if keeps {
+        // What was said to a part of an application is that part's, as it is to the opener, which
+        // reads its own environment: `SPATIAND_LINKS=here`, and the turn, which all that the opener
+        // starts has from it. The nearest one's counts.
+        if line.iter().any(|process| process.env.get(OsStr::new(var::LINKS)).is_some_and(|v| v == "here")) {
             env.insert(var::LINKS.into(), "here".into());
         }
-        Asker::App { app, env }
+        if let Some(turn) = line.iter().map(|process| turn(&process.env)).find(|turn| *turn > 0) {
+            env.insert(var::TURN.into(), turn.to_string().into());
+        }
+        Asker { app, env }
     }
 
     /// Which application of this host's an environment is, by what the host put in it: the opener's
@@ -1284,6 +1276,7 @@ fn id_paths(id: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spatiand_host_open::{gives_up, may_ask};
     use std::os::unix::process::CommandExt;
 
     fn opens(url: &str) -> Result<Vec<u16>, Stays> {
@@ -1572,7 +1565,13 @@ mod tests {
         let apps = HashMap::from([(100, "claude".to_string()), (200, "here".to_string()), (300, "claude".to_string())]);
         let at = |pid: i32, env: Env| Process { pid, env };
         let bare = || environ(&[]);
-        let is = |app: &str, env: Env| Asker::App { app: app.into(), env };
+        let is = |app: &str, env: Env| Asker { app: Some(app.into()), env };
+        let with = |mut env: Env, key: &str, value: &str| {
+            env.insert(key.into(), value.into());
+            env
+        };
+        // Nobody's: opened in this host's own environment.
+        let stranger = || Asker { app: None, env: std::env::vars_os().collect() };
 
         // By its parents, whatever is or is not in the environments on the way: a sandbox clears
         // them, and the process the host started may itself have none left.
@@ -1584,11 +1583,11 @@ mod tests {
         assert_eq!(links.asker(&[at(900, told("older"))], &apps), is("older", told("older")));
         // Neither: nobody of this host's. Nor by another host's word, nor by the entry's name alone
         // for one this host has not started.
-        assert_eq!(links.asker(&[at(900, bare()), at(800, bare())], &apps), Asker::Stranger);
-        assert_eq!(links.asker(&[], &apps), Asker::Stranger, "a process that has gone");
+        assert_eq!(links.asker(&[at(900, bare()), at(800, bare())], &apps), stranger());
+        assert_eq!(links.asker(&[], &apps), stranger(), "a process that has gone");
         let others = environ(&[(var::SOCKET, "/run/user/1000/other/control"), (var::APP, "claude"), ("SPATIAND_REMOTE_APP", "claude")]);
-        assert_eq!(links.asker(&[at(900, others)], &apps), Asker::Stranger);
-        assert_eq!(links.asker(&[at(900, environ(&[("SPATIAND_REMOTE_APP", "never")]))], &apps), Asker::Stranger);
+        assert_eq!(links.asker(&[at(900, others)], &apps), stranger());
+        assert_eq!(links.asker(&[at(900, environ(&[("SPATIAND_REMOTE_APP", "never")]))], &apps), stranger());
 
         // An application that keeps its links here is found the same two ways, and the opener's own
         // rule keeps them.
@@ -1597,17 +1596,21 @@ mod tests {
         assert_eq!(links.asker(&[at(201, bare()), at(200, own.clone())], &apps), kept);
         assert_eq!(links.asker(&[at(900, own)], &apps), kept);
         // And one part of an application that does.
-        let mut part = told("claude");
-        part.insert(var::LINKS.into(), "here".into());
-        let Asker::App { app, env } = links.asker(&[at(101, part), at(100, told("claude"))], &apps) else { panic!("not an application's") };
-        assert_eq!(app, "claude");
-        assert!(!spatiand_host_open::may_ask(&env) && spatiand_host_open::may_ask(&given("claude")));
+        let part = links.asker(&[at(101, with(told("claude"), var::LINKS, "here")), at(100, told("claude"))], &apps);
+        assert_eq!(part, is("claude", with(given("claude"), var::LINKS, "here")));
+        assert!(!may_ask(&part.env) && may_ask(&given("claude")));
 
-        // The host's own pass-through, or what it started: come round, whoever's link it was.
-        let turned = environ(&[(var::TURN, "1"), (var::LINKS, "here"), ("SPATIAND_REMOTE_APP", "claude")]);
-        assert_eq!(links.asker(&[at(302, turned.clone())], &apps), Asker::PassedOn, "by its own environment");
-        assert_eq!(links.asker(&[at(302, bare()), at(300, turned.clone())], &apps), Asker::PassedOn, "by its parent's");
-        assert_eq!(links.asker(&[at(302, bare()), at(700, turned)], &apps), Asker::PassedOn, "one of nobody's");
+        // What this host's own opener started, whoever's link it was: never asked about again, and
+        // handed on with the turn it has, until that is the last.
+        let turned = |turn: &str| environ(&[(var::TURN, turn), (var::LINKS, "here"), ("SPATIAND_REMOTE_APP", "claude")]);
+        let again = |env: Env, turn: &str| with(with(env, var::LINKS, "here"), var::TURN, turn);
+        let of_claude = |turn: &str| is("claude", again(given("claude"), turn));
+        assert_eq!(links.asker(&[at(302, turned("1"))], &apps), of_claude("1"), "by its own environment");
+        assert_eq!(links.asker(&[at(302, bare()), at(300, turned("2"))], &apps), of_claude("2"), "by its parent's");
+        assert_eq!(links.asker(&[at(302, turned("2")), at(300, turned("1"))], &apps), of_claude("2"), "the nearest's");
+        let nobodys = links.asker(&[at(302, bare()), at(700, environ(&[(var::TURN, "3"), (var::LINKS, "here")]))], &apps);
+        assert_eq!(nobodys, Asker { app: None, env: again(std::env::vars_os().collect(), "3") });
+        assert!(!may_ask(&of_claude("1").env) && !gives_up(&of_claude("2").env) && gives_up(&nobodys.env));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

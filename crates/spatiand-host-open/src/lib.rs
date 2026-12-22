@@ -54,7 +54,7 @@ pub mod var {
     pub const DATA_DIRS_WAS: &str = "SPATIAND_LINKS_DATA_DIRS_WAS";
     /// How many times this program has handed something on to the machine's own opener in this
     /// chain: set on what it hands on, so that coming back here it neither asks the host again nor
-    /// goes round for ever.
+    /// goes round for ever. The host goes by it too, for what comes round by the desktop portal.
     pub const TURN: &str = "SPATIAND_LINKS_TURN";
     /// `here`: the links of this application, and of whatever it starts, open on this computer.
     /// Said in a catalogue entry's environment, the host gives the application none of this.
@@ -128,6 +128,11 @@ pub fn stand_in(args: &[OsString]) -> Option<StandIn> {
 /// How many times this chain has been handed on already ([`var::TURN`]).
 pub fn turn(env: &Env) -> u32 {
     env.get(OsStr::new(var::TURN)).and_then(|t| t.to_str()).and_then(|t| t.parse().ok()).unwrap_or(0)
+}
+
+/// Whether it has come back here often enough: it is not handed on again.
+pub fn gives_up(env: &Env) -> bool {
+    turn(env) >= TURNS
 }
 
 /// Whether the host may be asked: the first time round, with its socket named, and not for an
@@ -496,10 +501,12 @@ mod tests {
         assert_eq!(get(&e, "BROWSER").as_deref(), Some("elinks"));
         assert_eq!(get(&e, "XDG_DATA_DIRS").as_deref(), Some("/app/share:/usr/share"));
 
-        // Each time round counts.
+        // Each time round counts, and the third is the last.
         let mut e = env(&[(var::TURN, "2")]);
+        assert!(!gives_up(&e) && !gives_up(&env(&[])));
         restore(&mut e, &me);
         assert_eq!(turn(&e), 3);
+        assert!(gives_up(&e));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -35,6 +35,12 @@ beside the owner's host and room:
                      the host: a process with nothing left of its environment, and another that has
                      left its parents, which asks. (No Flatpak or Snap is installed where this was
                      written, and no desktop logged in: neither is in here.)
+                     On the second bus RTKit too, made up, for the threads asked of the portal: it
+                     writes down what it is asked and gives nobody a priority. A real PipeWire and its
+                     pw-cat ask it, with the settings they are installed with, and what it hears of
+                     them through the host is held against what it hears where nobody has the name.
+    a sandbox        inside the host side's process numbers and with others of its own, as a Flatpak's
+                     programs have: for whether the host tells one that asks from there.
     the device side  the headless room (SPATIAND_BACKEND=headless) and the snapshot room, whose
                      steps open a window's menu and press its rows as tools/window-menu-e2e.py
                      drives it, both SPATIAND_HMD=null SPATIAND_INPUT=off, attached as the session
@@ -60,7 +66,7 @@ may make one.) The device side is driven over a socket of its own, by the host s
 Each case is pass or fail; it exits 0 only if every case passed. Its records and logs are kept in
 the folder it says if anything failed (or with --keep).
 """
-import ctypes, json, os, secrets, selectors, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
+import ctypes, json, os, secrets, selectors, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time, wave
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -80,9 +86,11 @@ SECRET = "SECRET4242"  # in every link: no log may carry it
 KEEP_PICTURE = "/home/paulus/data/spatiand/host-links-menu.png"
 
 
-def bwrap(run, work):
+def bwrap(run, work, within=()):
+    """A sandbox. `within`: made in the user and the process numbers of another, these two."""
     uid = os.getuid()
-    return ["bwrap", "--dev-bind", "/", "/", "--tmpfs", "/tmp", "--tmpfs", "/run/user/%d" % uid,
+    within = [str(a) for a in ("--userns", within[0], "--pidns", within[1])] if within else []
+    return ["bwrap", *within, "--dev-bind", "/", "/", "--tmpfs", "/tmp", "--tmpfs", "/run/user/%d" % uid,
             "--bind", run, run, "--proc", "/proc", "--bind", work, work,
             # No gamepad of the sealed host's in the machine's own list of devices.
             "--ro-bind", "/dev/null", "/dev/uinput",
@@ -90,7 +98,8 @@ def bwrap(run, work):
 
 
 def sealed(argv):
-    """Run this script again in two sandboxes: the device side, and the host side, which drives it."""
+    """Run this script again in two sandboxes: the device side, and the host side, which drives it --
+    and has a third inside its own (none may be made from in there), which it drives too."""
     keep = "--keep" in argv
     argv = [a for a in argv if a != "--keep"]
     # What is running already, for the record: nothing of it is touched, and nothing here can reach
@@ -100,21 +109,41 @@ def sealed(argv):
     # Sockets: the device side's, and the relay's two ends. In memory, and small.
     run = os.path.join("/run/user/%d" % os.getuid(), "hle-" + secrets.token_hex(4))
     os.makedirs(run, mode=0o700)
-    device = subprocess.Popen(bwrap(run, work) + [sys.executable, "-I", os.path.abspath(__file__), "--device", work, run],
-                              stdout=open(os.path.join(work, "device-agent.log"), "w"), stderr=subprocess.STDOUT)
-    try:
+    me = [sys.executable, "-I", os.path.abspath(__file__)]
+
+    def agent(which, **more):
+        return subprocess.Popen(bwrap(run, work, more.get("pass_fds", ())) + me + ["--" + which, work, run],
+                                stdout=open(os.path.join(work, which + "-agent.log"), "w"), stderr=subprocess.STDOUT, **more)
+
+    def until(name, host=None):
         for _ in range(100):
-            if os.path.exists(os.path.join(run, "device.sock")):
-                break
+            if os.path.exists(os.path.join(run, name)) or (host and host.poll() is not None):
+                return
             time.sleep(0.1)
-        code = subprocess.call(bwrap(run, work) + [sys.executable, "-I", os.path.abspath(__file__), "--inside", work, run] + argv)
+
+    procs = [agent("device")]
+    try:
+        until("device.sock")
+        reader, writer = os.pipe()
+        host = subprocess.Popen(bwrap(run, work) + ["--info-fd", str(writer)] + me + ["--inside", work, run] + argv, pass_fds=[writer])
+        procs.append(host)
+        os.close(writer)
+        with os.fdopen(reader) as said:
+            child = json.loads(said.read() or "{}").get("child-pid")
+        until("relay-a.sock", host)
+        if child and host.poll() is None:
+            within = [os.open("/proc/%d/ns/%s" % (child, kind), os.O_RDONLY) for kind in ("user", "pid")]
+            procs.append(agent("sandbox", pass_fds=within))
+        code = host.wait()
     finally:
-        device.terminate()
-        try:
-            device.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            device.kill()
-            device.wait()
+        for proc in procs:
+            if proc.poll() is None:
+                proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
         shutil.rmtree(run, ignore_errors=True)
     if code == 0 and not keep:
         done(work)
@@ -232,14 +261,16 @@ def stands_still(pid, still):
     raise RuntimeError("its loop never waits")
 
 
-def device_agent(work, run):
-    """The device side: the relay's end, and whatever the host side asks of it over a socket."""
-    Relay(run, "b", ports=(PORT, PORT + 1))
-    os.makedirs("/tmp/.X11-unix", mode=0o1777)
-    os.chmod("/tmp/.X11-unix", 0o1777)
+def agent_of(which, run):
+    """The device side, which is the relay's end too, or the sandbox: whatever the host side asks of it
+    over a socket."""
+    if which == "device":
+        Relay(run, "b", ports=(PORT, PORT + 1))
+        os.makedirs("/tmp/.X11-unix", mode=0o1777)
+        os.chmod("/tmp/.X11-unix", 0o1777)
     procs, held = {}, {}
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    server.bind(os.path.join(run, "device.sock"))
+    server.bind(os.path.join(run, which + ".sock"))
     server.listen(4)
     while True:
         conn, _ = server.accept()
@@ -312,12 +343,18 @@ def device_agent(work, run):
             stream.flush()
 
 
-class Device:
-    """The device side, as the host side drives it."""
+class Agent:
+    """The device side, or the sandbox, as the host side drives it."""
 
-    def __init__(self, run):
+    def __init__(self, run, which):
+        self.which = which
+        path = os.path.join(run, which + ".sock")
+        for _ in range(100):
+            if os.path.exists(path):
+                break
+            time.sleep(0.1)
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.connect(os.path.join(run, "device.sock"))
+        self.sock.connect(path)
         self.stream = self.sock.makefile("rw")
 
     def ask(self, **asked):
@@ -325,7 +362,7 @@ class Device:
         self.stream.flush()
         answer = json.loads(self.stream.readline())
         if "error" in answer:
-            raise SystemExit("the device side: %s" % answer["error"])
+            raise SystemExit("the %s side: %s" % (self.which, answer["error"]))
         return answer
 
 
@@ -438,10 +475,11 @@ PORTAL = "org.freedesktop.portal.Desktop"
 PORTAL_PATH = "/org/freedesktop/portal/desktop"
 
 # Who says whether a desktop is logged in, made up: logind on the system bus and the user manager on
-# the session bus, answering in the real ones' shapes and telling only what those tell. It does what it
-# is told on its input, a JSON object a line, and says back how many questions it has been asked.
+# the session bus, answering in the real ones' shapes and telling only what those tell. And RTKit, on the
+# system bus once it is told to be there. It does what it is told on its input, a JSON object a line, and
+# says back how many questions about a desktop it has been asked, and what of RTKit since the last line.
 SAYS = r'''
-import json, os, sys
+import json, os, re, sys
 import dbus, dbus.service, dbus.mainloop.glib
 from gi.repository import GLib
 dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
@@ -449,8 +487,9 @@ method, signal = dbus.service.method, dbus.service.signal
 session_bus, system_bus = (dbus.bus.BusConnection(a) for a in sys.argv[1:3])
 PROPERTIES = "org.freedesktop.DBus.Properties"
 LOGIND, MANAGER = "org.freedesktop.login1.Manager", "org.freedesktop.systemd1.Manager"
-now = {"asked": 0, "subscribed": False, "environment": ["HOME=/home/someone", "PATH=/usr/bin"], "unit": None}
-sessions = {}
+now = {"asked": 0, "subscribed": False, "environment": ["HOME=/home/someone", "PATH=/usr/bin"], "unit": None, "rtkit": None}
+sessions, limits, threads = {}, [], []
+RTKIT = "org.freedesktop.RealtimeKit1"
 
 class Session(dbus.service.Object):
     def __init__(self, id, is_):
@@ -506,7 +545,42 @@ class Manager(dbus.service.Object):
     def UnitNew(self, id, path):
         pass
 
+# As rtkit-daemon 0.14 has them. A thread is written down by its numbers, by its process's name and its
+# own, with the time limit its process has set itself, and who asked.
+class Rtkit(dbus.service.Object):
+    LIMITS = {"MaxRealtimePriority": dbus.Int32(20), "MinNiceLevel": dbus.Int32(-15), "RTTimeUSecMax": dbus.Int64(200000)}
+    @method(PROPERTIES, in_signature="ss", out_signature="v", async_callbacks=("ok", "no"))
+    def Get(self, interface, name, ok, no):
+        limits.append(str(name))
+        if now["rtkit"] != "silent":
+            ok(self.LIMITS[name]) if interface == RTKIT and name in self.LIMITS else no(dbus.DBusException("Unknown property", name="org.freedesktop.DBus.Error.UnknownProperty"))
+    @method(PROPERTIES, in_signature="s", out_signature="a{sv}", async_callbacks=("ok", "no"))
+    def GetAll(self, interface, ok, no):
+        limits.append("all")
+        if now["rtkit"] != "silent":
+            ok(self.LIMITS)
+    def asked(self, call, process, thread, priority, sender, ok, no):
+        def of(path, line=r"(.*)"):
+            try:
+                return re.search(line, open("/proc/%d/%s" % (process, path)).read()).group(1).strip()
+            except OSError as e:
+                return str(e)
+        by = system_bus.call_blocking("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetConnectionUnixProcessID", "s", (sender,))
+        threads.append({"call": call, "process": int(process), "thread": int(thread), "priority": int(priority), "by": int(by),
+                        "names": [of("comm"), of("task/%d/comm" % (thread or process))], "limit": of("limits", r"Max realtime timeout\s+(\S+)")})
+        if now["rtkit"] == "grants":
+            ok()
+        elif now["rtkit"] == "refuses":
+            no(dbus.DBusException("Operation not permitted", name="org.freedesktop.DBus.Error.AccessDenied"))
+    @method(RTKIT, in_signature="ttu", sender_keyword="sender", async_callbacks=("ok", "no"))
+    def MakeThreadRealtimeWithPID(self, process, thread, priority, ok, no, sender):
+        self.asked("realtime", process, thread, priority, sender, ok, no)
+    @method(RTKIT, in_signature="tti", sender_keyword="sender", async_callbacks=("ok", "no"))
+    def MakeThreadHighPriorityWithPID(self, process, thread, priority, ok, no, sender):
+        self.asked("high priority", process, thread, priority, sender, ok, no)
+
 names = [dbus.service.BusName("org.freedesktop.login1", system_bus), dbus.service.BusName("org.freedesktop.systemd1", session_bus)]
+rtkit = Rtkit(system_bus, "/org/freedesktop/RealtimeKit1")
 logind = Logind(system_bus, "/org/freedesktop/login1")
 manager, unit = Manager(session_bus, "/org/freedesktop/systemd1"), Unit(session_bus, UNIT)
 
@@ -539,8 +613,12 @@ def told(*_):
                 unit.PropertiesChanged("org.freedesktop.systemd1.Unit", {"ActiveState": say["unit"][0]}, dbus.Array([], signature="s"))
     if "environment" in say:                  # which the user manager tells nobody
         now["environment"] = say["environment"]
+    if "rtkit" in say:                        # what it does about a thread, "silent", or None: not there
+        now["rtkit"] = say["rtkit"]
+        system_bus.request_name(RTKIT) if now["rtkit"] else system_bus.release_name(RTKIT)
     session_bus.flush(), system_bus.flush()
-    print(json.dumps({"asked": now["asked"]}), flush=True)
+    print(json.dumps({"asked": now["asked"], "limits": limits, "threads": threads}), flush=True)
+    del limits[:], threads[:]
     return True
 GLib.io_add_watch(0, GLib.IO_IN | GLib.IO_HUP, told)
 print("{}", flush=True)
@@ -613,22 +691,46 @@ loop.run()
 print(json.dumps({"seen": seen, "expected": expected}))
 '''
 
+# A program that asks the portal for a thread for sound, as PipeWire's do: each call of a JSON list, with
+# "process", "thread" and "parent" for its own numbers. How each was answered, and in how many seconds.
+SOUNDS = r'''
+import json, os, sys, threading, time
+import dbus
+bus, REALTIME, got = dbus.SessionBus(), "org.freedesktop.portal.Realtime", []
+numbers = {"process": os.getpid(), "thread": threading.get_native_id(), "parent": os.getppid()}
+def said(value):
+    if isinstance(value, dict):
+        return {str(k): said(v) for k, v in value.items()}
+    return value if value is None else [type(value).__name__, int(value)]
+for member, *given in json.loads(sys.argv[1]):
+    interface, takes = REALTIME, "ttu" if "Realtime" in member else "tti"
+    if member.startswith("Get"):
+        interface, given = "org.freedesktop.DBus.Properties", [REALTIME] + given
+        takes = "s" * len(given)
+    began = time.time()
+    try:
+        answer = said(bus.call_blocking("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", interface, member, takes, [numbers.get(g, g) for g in given], timeout=10))
+    except dbus.DBusException as e:
+        answer = [e.get_dbus_name(), e.get_dbus_message()]
+    got.append([answer, round(time.time() - began, 3)])
+print(json.dumps({"numbers": numbers, "got": [g[0] for g in got], "seconds": [g[1] for g in got]}))
+'''
+
 
 class Buses:
     """A session bus and a system bus for one host, in its runtime folder, with nobody on them but who
     the rig puts there: never this machine's own. `theirs`: the session bus has a desktop's portal it
-    can start."""
+    can start. `also`: another place the session bus listens, for who cannot see that folder."""
 
     CONFIG = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
 <busconfig>
   <type>session</type>
-  <listen>unix:path=%s</listen>
   %s
   <policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy>
 </busconfig>
 """
 
-    def __init__(self, rig, runtime, theirs=True):
+    def __init__(self, rig, runtime, theirs=True, also=None):
         self.rig = rig
         self.runtime = runtime
         self.procs = {}
@@ -641,7 +743,8 @@ class Buses:
         os.makedirs(runtime, mode=0o700, exist_ok=True)
         for name, more in (("bus", "<servicedir>%s</servicedir>" % services), ("system-bus", "")):
             path = os.path.join(runtime, name)
-            write(path + ".conf", self.CONFIG % (path, more))
+            listens = "".join("<listen>unix:path=%s</listen>" % one for one in (path, also if name == "bus" else None) if one)
+            write(path + ".conf", self.CONFIG % (listens + more))
             self.procs[name] = subprocess.Popen(["dbus-daemon", "--nofork", "--nopidfile", "--config-file=" + path + ".conf"],
                                                 env=rig.base_env(os.path.join(rig.work, "bus-home"), runtime), stderr=open(os.path.join(rig.work, "bus.log"), "a"))
             for _ in range(100):
@@ -701,12 +804,17 @@ class Rig:
         os.chmod("/tmp/.X11-unix", 0o1777)
         self.procs = []
         self.cases = 0
-        self.device = Device(run)
+        self.device = Agent(run, "device")
         self.relay = Relay(run, "a")
+        self.run_folder = run
         self.made_up_browser = os.path.join(work, "bin", "madeup-browser")
-        # It ends at once, as a second start of a browser does, but for one address it stays open.
+        # It ends at once, as a second start of a browser does, but for one address it stays open. A page
+        # with an address to write to has it ask the portal for that in its turn.
         write(self.made_up_browser, RECORDER % ("browser", self.records,
-              'if any("stays-open" in arg for arg in sys.argv[1:]):\n    time.sleep(30)\n'), 0o755)
+              'if any("stays-open" in arg for arg in sys.argv[1:]):\n    time.sleep(30)\n'
+              'if sys.argv[1:] and "/write-to-us?" in sys.argv[1]:\n'
+              '    os.execv("/bin/sh", ["sh", "-c", \'exec "$@" > "$0"\', os.path.join(folder, "written"), sys.executable, "-I", %r, "mailto:us@example.com?from=page"])\n'
+              % os.path.join(work, "asker.py")), 0o755)
         # The host's own opener: after writing down, an address of the web goes on to the system's
         # xdg-open, which opens the made-up browser; anything else stops here, and one it is to fail at.
         # The desktop it would look for is named (DE), being none: it asks a session bus for it, which is
@@ -757,11 +865,11 @@ class Rig:
             "XDG_DATA_DIRS": "%s:/usr/local/share:/usr/share" % self.sysdata,
             "BROWSER": self.made_up_browser,
         })
-        for name, text in (("says.py", SAYS), ("theirs.py", THEIRS), ("asker.py", ASKER)):
+        for name, text in (("says.py", SAYS), ("theirs.py", THEIRS), ("asker.py", ASKER), ("sounds.py", SOUNDS)):
             write(os.path.join(work, name), text)
         # Nobody logged in but over ssh, as a host in a cupboard is.
-        self.buses = Buses(self, "/run/user/%d" % self.uid)
-        self.buses.say(session="52")
+        self.buses = Buses(self, "/run/user/%d" % self.uid, also=os.path.join(run, "session-bus"))
+        self.buses.say(session="52", rtkit="grants")
         self.host_env.update(self.buses.env())
         self.others = 0
         self.host_fp = self.fingerprint(self.host_env)
@@ -993,6 +1101,8 @@ def inside(work, folder, run, only):
     named = os.path.join(os.path.dirname(os.path.realpath(programs["spatiand-host"])), "spatiand-host-open")
     window_client = [sys.executable, "-I", os.path.join(HERE, "window-menu-e2e.py"), "--client"]
     asker = [sys.executable, "-I", os.path.join(work, "asker.py")]
+    sounds = lambda *calls: [sys.executable, "-I", os.path.join(work, "sounds.py"), json.dumps(calls)]
+    own, ahead = ["MakeThreadRealtimeWithPID", "process", "thread", 20], ["MakeThreadHighPriorityWithPID", "process", 0, -11]
     # The system's xdg-open asks the portal, as the one inside a Flatpak does, where it finds this file
     # in the runtime folder: its own switch.
     flatpak = {"XDG_RUNTIME_DIR": "/run/user/%d/flatpak" % rig.uid}
@@ -1069,6 +1179,17 @@ def inside(work, folder, run, only):
         opened = {kind: rig.with_url(kind, link) for kind in ("device", "browser", "theirs")}
         host = rig.with_url("host", link)
         check(name, ended_with(done_, 2) and len(host) == passes and not any(opened.values()), {"done": done_, "host": host, "opened": opened})
+
+    def first(said_):
+        """The error, or the type, that each call of `sounds` was answered with; None: with nothing."""
+        return [got and got[0] for got in said_["got"]]
+
+    def sound_said(stdout):
+        """What `sounds` wrote down."""
+        try:
+            return json.loads(stdout)
+        except ValueError:
+            return {"numbers": {}, "got": [], "seconds": [], "said": stdout}
 
     def rows_said(log):
         """Each `roomrow:` step's list of the menu's rows, with the window the menu is of, in order."""
@@ -1154,6 +1275,57 @@ def inside(work, folder, run, only):
         check("... a file, asked for as a Flatpak's xdg-open does, by its descriptor", done_["rc"] == 4 and done_["seconds"] < 2, done_)
         done_ = rig.run("linker", "version", gdbus("org.freedesktop.DBus.Properties.Get", "org.freedesktop.portal.OpenURI", "version"))
         check("the version it says is the one with OpenURI and no more", done_["stdout"].strip() == "(<uint32 1>,)", done_)
+
+        # A thread for sound, asked of whoever has the name: RTKit's word, by way of the host.
+        def sound(*calls):
+            """What came back to a program that made these calls, and what RTKit heard meanwhile."""
+            buses.say()
+            return sound_said(rig.run("linker", "sound", sounds(*calls))["stdout"]), buses.say()
+
+        said_, heard = sound(own, ahead)
+        n = said_["numbers"]
+        check("a program asks for a real-time thread of its own, and for one ahead of others -> RTKit hears its numbers, from the host, and its yes goes back",
+              said_["got"] == [None, None] and [[t[k] for k in ("call", "process", "thread", "priority", "by")] for t in heard["threads"]]
+              == [["realtime", n["process"], n["thread"], 20, me], ["high priority", n["process"], 0, -11, me]], (said_, heard))
+        has = {"MaxRealtimePriority": ["Int32", 20], "MinNiceLevel": ["Int32", -15], "RTTimeUSecMax": ["Int64", 200000], "version": ["UInt32", 1]}
+        said_, _ = sound(*[["Get", one] for one in has], ["GetAll"])
+        check("RTKit's limits asked of the portal, one by one and all at once -> as RTKit has them, with the portal's own version", said_["got"] == [*has.values(), has], said_)
+        buses.say(rtkit="refuses")
+        said_, heard = sound(own, ahead)
+        check("RTKit refuses -> its own refusal goes back, as it is",
+              said_["got"] == [["org.freedesktop.DBus.Error.AccessDenied", "Operation not permitted"]] * 2 and len(heard["threads"]) == 2, (said_, heard))
+        buses.say(rtkit="grants")
+        said_, heard = sound(["MakeThreadRealtimeWithPID", "parent", 0, 20], ["MakeThreadRealtimeWithPID", "parent", "parent", 20],
+                             ["MakeThreadHighPriorityWithPID", "process", "parent", -11], ["MakeThreadHighPriorityWithPID", me, 0, -11])
+        check("a thread of another process's, or another's thread as its own -> refused by the host, and RTKit is not asked",
+              first(said_) == ["org.freedesktop.portal.Error.NotAllowed"] * 4 and not heard["threads"], (said_, heard))
+        sandbox = Agent(run, "sandbox")
+        boxed = lambda argv: sandbox.ask(op="run", argv=["env", "DBUS_SESSION_BUS_ADDRESS=unix:path=" + os.path.join(run, "session-bus")] + argv)
+        elsewhere = boxed(["readlink", "/proc/self/ns/pid"])["stdout"].strip()
+        buses.say()
+        said_, heard = sound_said(boxed(sounds(own, ahead, ["Get", "MinNiceLevel"]))["stdout"]), buses.say()
+        check("asked for from a sandbox, whose processes have other numbers there -> the error of what the host does not answer, and RTKit is not asked; its limits are anybody's",
+              elsewhere.startswith("pid:") and elsewhere != os.readlink("/proc/self/ns/pid") and first(said_)
+              == ["org.freedesktop.DBus.Error.UnknownMethod"] * 2 + ["Int32"] and not heard["threads"], (elsewhere, said_, heard))
+        buses.say(rtkit="silent")
+        waits = os.path.join(work, "waits.json")
+        rig.run("linker", "sound", ["sh", "-c", 'exec "$@" > "$0"', waits] + sounds(own), background=True)
+        time.sleep(0.6)
+        done_, name = unanswered(settings)
+        link = url("portal-rtkit-silent")
+        link_ = rig.run("linker", "meanwhile", asker + [link])
+        meanwhile = os.path.getsize(waits) == 0
+        time.sleep(2.5)
+        said_ = sound_said(open(waits).read())
+        check("RTKit does not answer -> whoever asked is told so after two seconds, and everybody else is answered meanwhile",
+              meanwhile and first(said_) == ["org.freedesktop.DBus.Error.NoReply"] and 1.9 < max(said_["seconds"]) < 2.5
+              and name.endswith(".UnknownMethod") and done_["seconds"] < 1 and ended_with(link_, 0) and link_["seconds"] < 1, (meanwhile, said_, done_, link_))
+        buses.say(rtkit=None)
+        said_, _ = sound(own, ["Get", "RTTimeUSecMax"])
+        check("no RTKit on the computer -> the bus's own word for that, at once",
+              first(said_) == ["org.freedesktop.DBus.Error.ServiceUnknown"] * 2 and max(said_["seconds"], default=9) < 0.5, said_)
+        buses.say(rtkit="grants")
+
         nowhere("file: is not for OpenURI -> a Response that it did not open, as the portal answers it", "file:///etc/hostname?" + SECRET)
         nowhere("nothing on the host to open it with -> a Response that it did not open", url("bare"), app="bare")
         stays("mailto: asked of the portal -> the host's own opener, as it was asked", "mailto:portal@example.com", by_portal=True, browser=False)
@@ -1252,18 +1424,26 @@ def inside(work, folder, run, only):
         buses.procs["bus"].send_signal(signal.SIGCONT)
         check("the session bus stands still, the portal's thread waiting for it -> the host goes on answering", answer.startswith("here ") and took < 0.5, (answer, took))
 
-        # No clock. The host's own look at the sound graph, once a second, asks the portal for a
-        # real-time thread, as every program of PipeWire's does where somebody has the name.
+        # No clock. The host's own look at the sound graph, once a second, asks the portal for RTKit's
+        # limits, as every program of PipeWire's does where somebody has the name.
         time.sleep(1)  # for the look that waited on the bus to end
         asked = buses.say(environment=plain)["asked"]
         time.sleep(6)
-        check("nothing happens for six seconds but the host's own pw-dump -> nobody is asked about a desktop",
-              buses.say(environment=plain)["asked"] == asked and buses.owner() == me, (asked, buses.say(environment=plain)["asked"]))
+        heard = buses.say(environment=plain)
+        check("nothing happens for six seconds but the host's own pw-dump, whose questions RTKit answers -> nobody is asked about a desktop",
+              heard["asked"] == asked and len(heard["limits"]) >= 6 and buses.owner() == me, (asked, heard))
 
     def other_hosts():
         """Hosts told to leave the portal alone, or on another kind of computer."""
         runtime = lambda name: "/run/user/%d/other-%s" % (rig.uid, name)
         why = lambda log: open(log).read().partition("portal: links asked of the desktop portal here are ")[2].partition("\n")[0]
+
+        def slept(host):
+            """How often the portal's thread has gone to sleep."""
+            for task in os.listdir("/proc/%d/task" % host.pid):
+                status = open("/proc/%d/task/%s/status" % (host.pid, task)).read()
+                if status.startswith("Name:\tportal\n"):
+                    return [l for l in status.splitlines() if "ctxt_switches" in l]
         for name, variable in (("off", "SPATIAND_PORTAL"), ("here", "SPATIAND_LINKS")):
             buses = Buses(rig, runtime(name))
             buses.say(session="52")
@@ -1280,8 +1460,41 @@ def inside(work, folder, run, only):
             time.sleep(1)
             check("nobody to say whether a desktop is logged in, and the bus has %s portal to start -> the name is %s" % (("a", "left alone") if theirs else ("no", "the host's")),
                   buses.owner() == (host.pid if taken else None) and (why(log) == "answered by this host" if taken else "nothing here says whether" in why(log)), (buses.owner(), why(log)))
+            if taken:
+                env = dict(rig.base_env(os.path.join(work, "alone"), runtime(name)), **buses.env())
+                said_ = sound_said(subprocess.run(sounds(own, ["Get", "MinNiceLevel"], ["Get", "version"]), env=env, capture_output=True, text=True, timeout=30).stdout)
+                check("... a real-time thread asked of it, where there is no system bus to ask RTKit on -> an error at once",
+                      said_["got"] == [["org.freedesktop.portal.Error.Failed", "RealtimeKit was not found"]] * 2 + [["UInt32", 1]] and max(said_["seconds"], default=9) < 0.5, said_)
             rig.stop(host)
             buses.stop()
+        # The system bus there, and standing still. (Without PipeWire's programs: nobody asks anything.)
+        buses = Buses(rig, runtime("still"))
+        buses.say(session="52", rtkit="grants")
+        buses.procs["system-bus"].send_signal(signal.SIGSTOP)
+        host, log = rig.other_host("still", buses, {"PATH": rig.real_bin})
+        time.sleep(1)
+        before = slept(host)
+        time.sleep(6)
+        left = buses.owner() is None and "nothing here says whether" in why(log) and before is not None and slept(host) == before
+        buses.procs["system-bus"].send_signal(signal.SIGCONT)
+        buses.say(unit=["inactive", ""])
+        check("the system bus stands still as the host starts -> the name is left alone, and nobody goes on asking; it moves again -> the next event gives the host the name",
+              left and buses.until_owned_by(host.pid) is not None, (before, slept(host), buses.owner(), open(log).read()[-900:]))
+        time.sleep(1.2)
+        buses.procs["system-bus"].send_signal(signal.SIGSTOP)
+        env = dict(rig.base_env(os.path.join(work, "still"), runtime("still")), **buses.env())
+        done_ = subprocess.run(gdbus("org.freedesktop.portal.Settings.Read", "a", "b"), env=env, capture_output=True, text=True, timeout=30)
+        let_go = buses.owner() is None and "UnknownMethod" in done_.stderr
+        time.sleep(1)
+        before = slept(host)
+        time.sleep(6)
+        quiet = before is not None and slept(host) == before
+        buses.procs["system-bus"].send_signal(signal.SIGCONT)
+        took = buses.until_owned_by(host.pid)
+        check("it stands still later, and the host asks logind -> the name is let go of, and nobody goes on asking; it moves again -> logind's late answer gives the host the name",
+              let_go and quiet and took is not None, (done_, let_go, before, slept(host), took))
+        rig.stop(host)
+        buses.stop()
         # Somebody has it already.
         buses = Buses(rig, runtime("second"))
         buses.say(session="52")
@@ -1297,17 +1510,50 @@ def inside(work, folder, run, only):
         took = buses.until_owned_by(host.pid)
         check("... and the host's when they go, told by the bus", took is not None and took < 1, took)
         time.sleep(1)
-
-        def slept():
-            for task in os.listdir("/proc/%d/task" % host.pid):
-                status = open("/proc/%d/task/%s/status" % (host.pid, task)).read()
-                if status.startswith("Name:\tportal\n"):
-                    return [l for l in status.splitlines() if "ctxt_switches" in l]
-        asked, before = buses.say(environment=[])["asked"], slept()
+        asked, before = buses.say(environment=[])["asked"], slept(host)
         time.sleep(6)
         check("it then has the name and nothing happens for six seconds -> its portal's thread never wakes, and nobody is asked anything",
-              before is not None and slept() == before and buses.say(environment=[])["asked"] == asked and buses.owner() == host.pid, (before, slept(), asked))
+              before is not None and slept(host) == before and buses.say(environment=[])["asked"] == asked and buses.owner() == host.pid, (before, slept(host), asked))
+
+        # What the name costs the sound of the programs here: nothing.
+        tune = os.path.join(work, "tune.wav")
+        with wave.open(tune, "wb") as f:
+            f.setnchannels(2), f.setsampwidth(2), f.setframerate(48000), f.writeframes(bytes(4 * 48000 * 5))
+
+        def pipewire(where):
+            """A real PipeWire and its pw-cat, with the settings they are installed with: what RTKit hears.
+            The first asks for two threads of its own. pw-cat asks for the limits alone: its thread
+            starts when a session manager links it, and none is run, as it would open this computer's
+            own sound cards."""
+            runtime_ = "/run/user/%d/pipewire-%s" % (rig.uid, where)
+            env = dict(rig.base_env(os.path.join(work, "pipewire-" + where), runtime_), PIPEWIRE_DEBUG="mod.rt:4", **buses.env())
+            buses.say()
+            started = []
+            with open(os.path.join(work, "pipewire-%s.log" % where), "w") as log:
+                for argv in (["/usr/bin/pipewire"], ["/usr/bin/pw-cat", "--playback", tune]):
+                    started.append(subprocess.Popen(argv, env=env, stdout=log, stderr=log))
+                    rig.procs.append(started[-1])
+                    for _ in range(50):
+                        if os.path.exists(os.path.join(runtime_, "pipewire-0")):
+                            break
+                        time.sleep(0.1)
+                time.sleep(2)
+            heard = buses.say()
+            for proc in reversed(started):
+                rig.stop(proc)
+            return heard, sorted([t["call"], *t["names"], t["priority"], t["limit"]] for t in heard["threads"])
+
+        buses.say(rtkit="grants")
+        through, by_host = pipewire("host")
+        had = buses.owner() == host.pid
         rig.stop(host)
+        buses.until_owned_by(None)
+        straight, by_itself = pipewire("nobody")
+        check("a real PipeWire and its pw-cat, where the host has the name and where nobody has -> RTKit hears of the same threads, with the same priorities and limits",
+              had and buses.owner() is None and by_host == by_itself and [t[:2] for t in by_itself] == [["high priority", "pipewire"], ["realtime", "pipewire"]]
+              and by_itself[1][3:] == [20, "200000"]  # RTKit's limits, held to: the settings say 88
+              and through["limits"] == straight["limits"] == ["MaxRealtimePriority", "MinNiceLevel", "RTTimeUSecMax"] * 2
+              and all(t["by"] == host.pid for t in through["threads"]) and all(t["by"] == t["process"] for t in straight["threads"]), (by_host, by_itself, through, straight))
         buses.stop()
 
     def with_a_device():
@@ -1359,13 +1605,22 @@ def inside(work, folder, run, only):
         stays("a link over 2048 bytes, asked of the portal -> the host", url("portal-long", "&pad=" + "a" * 2100), by_portal=True)
 
         # Round and round.
-        nowhere("asked by what the host's own opener started (a turn set) -> a Response that it did not open, and nothing opened", url("portal-turned"), env={"SPATIAND_LINKS_TURN": "1"})
+        records = stays("asked by what the host's own opener started, which its turn says -> never the device: the host's own opener again",
+                        url("portal-turned"), env={"SPATIAND_LINKS_TURN": "1"}, by_portal=True)
+        check("... with the turn counted on", records and records[0]["turn"] == "2", records)
+        nowhere("... and the third time round -> a Response that it did not open, and nothing opened", url("portal-thrice"), env={"SPATIAND_LINKS_TURN": "3"})
         link = "http://localhost:8126/loop?code=" + SECRET
         done_ = rig.run("linker", "loop", asker + [link], env=None)
         settle(3)
-        check("the host's own opener asks the portal in its turn -> handed on once, and there it ends",
-              ended_with(done_, 0) and [r["turn"] for r in rig.with_url("host", link)] == ["1"] and not rig.with_url("device", link)
-              and "was asked for by what this computer's own opener started; it is not handed on again" in open(rig.host_log).read(), (done_, rig.with_url("host", link)))
+        records = sorted(rig.with_url("host", link), key=lambda r: r["at"])
+        check("the host's own opener asks the portal in its turn, every time -> handed on three times, and there it ends",
+              ended_with(done_, 0) and [r["turn"] for r in records] == ["1", "2", "3"] and not rig.with_url("device", link)
+              and "portal: http://localhost:8126 came back here 3 times through this computer's own opener; not opened" in open(rig.host_log).read(), (done_, records))
+        stays("a page kept on the host -> the host's own opener, and its browser", "http://localhost:8127/write-to-us?code=" + SECRET, by_portal=True)
+        records, written = rig.with_url("host", "mailto:us@example.com?from=page"), os.path.join(rig.records, "written")
+        said_ = open(written).read() if os.path.exists(written) else ""
+        check("... which asks the portal for an address to write to -> handed on in its turn, and a Response that it opened",
+              len(records) == 1 and records[0]["turn"] == "2" and records[0]["app"] == "linker" and ended_with({"stdout": said_}, 0), (records, said_))
 
         time.sleep(11)
         links_ = [url("portal-burst-%02d" % n) for n in range(20)]
@@ -1975,8 +2230,8 @@ def inside(work, folder, run, only):
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    if args and args[0] == "--device":
-        sys.exit(device_agent(args[1], args[2]))
+    if args and args[0] in ("--device", "--sandbox"):
+        sys.exit(agent_of(args[0][2:], args[2]))
     if args and args[0] == "--inside":
         work, run, folder = args[1], args[2], args[3]
         only = args[5].split(",") if len(args) > 5 and args[4] == "--only" else []

@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use spatiand_host_open::{
-    ask_host, asked, browser_commands, may_ask, opens_with, real_opener, restore, stand_in, turn, var, Answer, Asked, Env, StandIn, With, PATIENCE, TURNS,
+    ask_host, asked, browser_commands, gives_up, may_ask, opens_with, real_opener, restore, stand_in, turn, var, Answer, Asked, Env, StandIn, With, PATIENCE,
 };
 
 fn main() {
@@ -19,16 +19,15 @@ fn main() {
     let mut env: Env = std::env::vars_os().collect();
     let me = std::env::current_exe().unwrap_or_else(|_| PathBuf::from(spatiand_host_open::PROGRAM));
 
-    let turns = turn(&env);
-    if turns >= TURNS {
-        eprintln!("spatiand-host-open: what was handed to this computer's own opener came back here {turns} times; not opened");
+    if gives_up(&env) {
+        eprintln!("spatiand-host-open: what was handed to this computer's own opener came back here {} times; not opened", turn(&env));
         std::process::exit(4);
     }
     let mut browser = None;
     match stand_in(&args) {
         // Handed on before, and back by the entry: this computer's opener was still given the host's
         // folder, as nothing said to `restore` which it is. The browser itself, or it goes round.
-        Some(StandIn::Link(_)) if turns > 0 => start(&args[1..], &mut env, &me),
+        Some(StandIn::Link(_)) if turn(&env) > 0 => start(&args[1..], &mut env, &me),
         Some(StandIn::Link(link)) => browser = Some(std::mem::replace(&mut args, vec![link]).split_off(1)),
         Some(StandIn::Browser(command)) => start(&command, &mut env, &me),
         None => {}

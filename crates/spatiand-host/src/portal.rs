@@ -32,14 +32,15 @@
 //! manager's environment, and a session that begins to close. For the first, and for any event missed,
 //! a call for something not answered here has it look again before the error is sent -- a desktop's
 //! applications ask for its settings as they start. After the second something else always changes.
-//! One question is no sign of a desktop and is only answered: PipeWire's ([`REALTIME`]).
 //!
-//! **What having the name costs**: a program that asks only whether somebody has it. PipeWire's do, each
-//! as it starts: with nobody there they ask RTKit for a real-time thread for their sound, and with
-//! somebody there they ask the portal, and only it. So on a computer where RTKit would give this user
-//! one -- somebody logged in at its own text console; over ssh alone it gives none -- the sound of what
-//! starts while this host has the name goes without. xdg-desktop-portal passes that question on to
-//! RTKit; this does not, yet.
+//! **And a thread for sound** ([`REALTIME`]). A program of PipeWire's asks, as it starts, whether
+//! somebody has the name. With nobody there it asks RTKit for a real-time thread; with somebody there it
+//! asks the portal, and never RTKit. So that having the name costs nobody's sound its priority, that
+//! question is passed on to RTKit and what RTKit says is passed back, as xdg-desktop-portal does
+//! ([`Service::pass_on`]). It has the same outcome: RTKit judges the process whose thread it is, not who
+//! asks. It is passed on only for a thread of the process that asks ([`its_own`]). A program in a
+//! sandbox knows its threads by other numbers, which xdg-desktop-portal looks up and this does not: it
+//! is refused, as it could not reach RTKit before either.
 //!
 //! **Not here**: files (`OpenFile` and `OpenDirectory`, by descriptor) and every other interface of the
 //! portal's; Snap's own launcher (`io.snapcraft.Launcher`). `SPATIAND_PORTAL=off`, or
@@ -69,11 +70,21 @@ const OBJECT: &str = "/org/freedesktop/portal/desktop";
 const OPEN_URI: &str = "org.freedesktop.portal.OpenURI";
 const REQUEST: &str = "org.freedesktop.portal.Request";
 /// The version of [`OPEN_URI`] with `OpenURI` in it and no more: 2 has `OpenFile`, 3 `OpenDirectory`.
+/// And of [`REALTIME`], which has had no other.
 const VERSION: u32 = 1;
 
-/// What PipeWire's programs ask of whoever has the name: the host's own `pw-dump` once a second, while
-/// an application here has sound (`route`).
+/// What PipeWire's programs ask of whoever has the name: each as it starts, and so this host's own
+/// `pw-dump` once a second while an application here has sound (`route`).
 const REALTIME: &str = "org.freedesktop.portal.Realtime";
+/// Its calls, which RTKit has under the same names, and what they take: a process, a thread of its and
+/// the priority.
+const THREAD_CALLS: [(&str, &str); 2] = [("MakeThreadRealtimeWithPID", "ttu"), ("MakeThreadHighPriorityWithPID", "tti")];
+/// Its properties that are RTKit's, under the same names.
+const LIMITS: [&str; 3] = ["MaxRealtimePriority", "MinNiceLevel", "RTTimeUSecMax"];
+
+/// RTKit, on the system bus: its name, its object and its interface.
+const RTKIT: &str = "org.freedesktop.RealtimeKit1";
+const RTKIT_PATH: &str = "/org/freedesktop/RealtimeKit1";
 
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const INTROSPECTABLE: &str = "org.freedesktop.DBus.Introspectable";
@@ -105,7 +116,8 @@ const SYSTEM_EVENTS: [&str; 4] = [
     "type='signal',sender='org.freedesktop.login1',member='PropertiesChanged',path_namespace='/org/freedesktop/login1/session'",
 ];
 
-/// How long logind and the user manager are waited for in one look: they answer in a millisecond.
+/// How long logind is waited for in one look, and the user manager, and RTKit for one question: they
+/// answer in a millisecond.
 const PATIENCE: Duration = Duration::from_secs(2);
 
 /// How often at most a call for something not answered here has the thread look again.
@@ -449,15 +461,15 @@ struct Bus {
 }
 
 impl Bus {
-    /// Say hello, and ask to be told of these.
-    fn open(conn: Conn, events: &[&str]) -> Result<Bus, Failed> {
+    /// Say hello, and ask to be told of these: until `until`, as for [`Bus::ask`].
+    fn open(conn: Conn, events: &[&str], until: Option<Instant>) -> Result<Bus, Failed> {
         // Read for as much as is there, and waited for only in `wait`.
         conn.stream.set_nonblocking(true).map_err(Failed::Gone)?;
         let mut bus = Bus { conn, serial: 0, me: String::new(), kept: VecDeque::new(), late: Vec::new() };
-        let hello = bus.ask(THE_BUS, "Hello", "", W::default(), None)?;
+        let hello = bus.ask(THE_BUS, "Hello", "", W::default(), until)?;
         bus.me = holding(&hello, "s")?.s()?;
         for rule in events {
-            bus.ask(THE_BUS, "AddMatch", "s", text(rule), None)?;
+            bus.ask(THE_BUS, "AddMatch", "s", text(rule), until)?;
         }
         Ok(bus)
     }
@@ -467,14 +479,19 @@ impl Bus {
         self.serial
     }
 
-    fn write(&mut self, message: &[u8]) -> io::Result<()> {
+    /// All of it, waiting for room until `until`. Given up on, it may be half a message, and then the
+    /// connection is of no more use: it is closed, which reading from it says next.
+    fn write(&mut self, message: &[u8], until: Option<Instant>) -> io::Result<()> {
         let mut left = message;
         while !left.is_empty() {
             match (&self.conn.stream).write(left) {
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                 Ok(n) => left = &left[n..],
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    wait(&[self.conn.stream.as_raw_fd()], libc::POLLOUT, None);
+                    if !wait(&[self.conn.stream.as_raw_fd()], libc::POLLOUT, until) {
+                        let _ = self.conn.stream.shutdown(std::net::Shutdown::Both);
+                        return Err(io::ErrorKind::TimedOut.into());
+                    }
                 }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(e) => return Err(e),
@@ -487,16 +504,22 @@ impl Bus {
     /// that has gone, which reading from it says next.
     fn tell(&mut self, kind: u8, header: &Header, signature: &str, body: &W) {
         let serial = self.next_serial();
-        let _ = self.write(&encode(kind, NO_REPLY_EXPECTED, serial, header, signature, &body.b));
+        let _ = self.write(&encode(kind, NO_REPLY_EXPECTED, serial, header, signature, &body.b), None);
+    }
+
+    /// Put a question, with these flags. The number its answer will carry.
+    fn put(&mut self, to: To, member: &str, signature: &str, body: &W, flags: u8, until: Option<Instant>) -> Result<u32, Failed> {
+        let serial = self.next_serial();
+        let To(destination, path, interface) = to;
+        let header = Header { path: Some(path), interface: Some(interface), member: Some(member), destination: Some(destination), ..Header::default() };
+        self.write(&encode(CALL, flags, serial, &header, signature, &body.b), until).map_err(Failed::Gone)?;
+        Ok(serial)
     }
 
     /// Ask, and wait for the answer: until `until`, or for the bus itself, without which there is
     /// nothing to do here at all, for as long as it takes. What else arrives meanwhile is kept.
     fn ask(&mut self, to: To, member: &str, signature: &str, body: W, until: Option<Instant>) -> Result<Msg, Failed> {
-        let serial = self.next_serial();
-        let To(destination, path, interface) = to;
-        let header = Header { path: Some(path), interface: Some(interface), member: Some(member), destination: Some(destination), ..Header::default() };
-        self.write(&encode(CALL, NO_AUTO_START, serial, &header, signature, &body.b)).map_err(Failed::Gone)?;
+        let serial = self.put(to, member, signature, &body, NO_AUTO_START, until)?;
         loop {
             while let Some(m) = self.conn.next().map_err(Failed::Gone)? {
                 if m.reply_serial != Some(serial) {
@@ -552,16 +575,18 @@ struct Watch {
 
 impl Watch {
     fn open() -> Result<Watch, Failed> {
-        let bus = Bus::open(Conn::open().map_err(Failed::Gone)?, &SESSION_EVENTS)?;
+        let bus = Bus::open(Conn::open().map_err(Failed::Gone)?, &SESSION_EVENTS, None)?;
         Ok(Watch { bus, system: None, had_system: false, tells_of_units: false })
     }
 
     /// Everything that decides whose the name should be, asked for again.
     fn look(&mut self) -> Look {
-        let until = Some(Instant::now() + PATIENCE);
+        // To each its own. The user manager is not to be late because logind was: its answer would come
+        // after all, be news, and have this look again, for as long as logind said nothing.
+        let until = || Some(Instant::now() + PATIENCE);
         let owner = self.owner();
-        let sessions = self.sessions(until);
-        let manager = self.manager(until).into();
+        let sessions = self.sessions(until());
+        let manager = self.manager(until()).into();
         let login = login(&sessions, &manager);
         // Asked only where it decides.
         let startable = login == Login::Unknown && self.startable();
@@ -595,9 +620,13 @@ impl Watch {
 
     fn sessions(&mut self, until: Option<Instant>) -> Told<Vec<Session>> {
         if self.system.is_none() {
-            let nobody = if self.had_system { Told::Silent } else { Told::Absent };
-            let Ok(conn) = Conn::system() else { return nobody };
-            let Ok(bus) = Bus::open(conn, &SYSTEM_EVENTS) else { return Told::Silent };
+            let conn = match Conn::system() {
+                Ok(conn) => conn,
+                // There never was one. Any other failure is of one that is here and does not answer.
+                Err(e) if !self.had_system && matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => return Told::Absent,
+                Err(_) => return Told::Silent,
+            };
+            let Ok(bus) = Bus::open(conn, &SYSTEM_EVENTS, until) else { return Told::Silent };
             self.system = Some(bus);
             self.had_system = true;
         }
@@ -671,11 +700,29 @@ struct Request {
     sender: String,
 }
 
-/// An answer to a call: its signature and body, or an error's name and text.
-type Answer = Result<(&'static str, W), (&'static str, String)>;
+/// An answer to a call: its signature and body, or an error's name -- one of this host's, or as RTKit
+/// said it -- and text.
+type Answer<'a> = Result<(&'static str, W), (&'a str, String)>;
+
+/// Whom an answer goes to: what is kept of a call that is answered later.
+struct Caller {
+    name: Option<String>,
+    serial: u32,
+    /// Whether it wants one.
+    waits: bool,
+}
+
+impl Caller {
+    fn of(m: &Msg) -> Caller {
+        Caller { name: m.sender.clone(), serial: m.serial, waits: m.flags & NO_REPLY_EXPECTED == 0 }
+    }
+}
 
 const INVALID_ARGS: &str = "org.freedesktop.DBus.Error.InvalidArgs";
 const UNKNOWN_METHOD: &str = "org.freedesktop.DBus.Error.UnknownMethod";
+const NO_REPLY: &str = "org.freedesktop.DBus.Error.NoReply";
+const FAILED: &str = "org.freedesktop.portal.Error.Failed";
+const NOT_ALLOWED: &str = "org.freedesktop.portal.Error.NotAllowed";
 
 struct Service {
     watch: Watch,
@@ -691,6 +738,8 @@ struct Service {
     next: u64,
     /// Requests already answered whose `Response` waits for the call's own reply to go first.
     answered: Vec<(u64, bool)>,
+    /// What was passed on to RTKit and is not answered yet, oldest first.
+    passed: VecDeque<Passed>,
     asked: Sender<Asked>,
     answers: Receiver<(u64, bool)>,
     /// A byte comes for each answer, and the end when the host is done with this.
@@ -712,20 +761,18 @@ impl Service {
                 Ok(None) => {}
                 Err(gone) => return Some(gone),
             }
-            if let Some(system) = &mut self.watch.system {
-                match system.read() {
-                    Ok(Some(m)) => {
-                        let ours = m.interface.as_deref() == Some(BUS) && m.member.as_deref() == Some("NameAcquired");
-                        self.again |= (m.kind == SIGNAL && !ours) || system.was_late(&m);
-                        continue;
-                    }
-                    Ok(None) => {}
-                    Err(_) => {
-                        self.watch.system = None;
-                        self.again = true;
-                    }
+            match self.watch.system.as_mut().map(Bus::read) {
+                Some(Ok(Some(m))) => {
+                    self.heard_on_the_system_bus(m);
+                    continue;
+                }
+                Some(Ok(None)) | None => {}
+                Some(Err(_)) => {
+                    self.watch.system = None;
+                    self.again = true;
                 }
             }
+            self.give_up_on_rtkit();
             // All that has arrived is in: one look for the lot.
             if std::mem::take(&mut self.again) {
                 self.look();
@@ -733,7 +780,8 @@ impl Service {
             }
             let mut fds = vec![self.watch.bus.conn.stream.as_raw_fd(), self.wake.as_raw_fd()];
             fds.extend(self.watch.system.as_ref().map(|system| system.conn.stream.as_raw_fd()));
-            wait(&fds, libc::POLLIN, None);
+            // For as long as it takes, or while somebody waits for RTKit's word, as long as it is given.
+            wait(&fds, libc::POLLIN, self.passed.front().map(|passed| passed.until));
             match self.wake.read(&mut [0; 64]) {
                 Ok(0) => return None,
                 Ok(_) => {}
@@ -814,7 +862,28 @@ impl Service {
         }
     }
 
+    /// A message on the system bus: RTKit's word for somebody, or an event.
+    fn heard_on_the_system_bus(&mut self, m: Msg) {
+        if let Some(at) = self.passed.iter().position(|passed| m.reply_serial == Some(passed.serial)) {
+            if let Some(passed) = self.passed.remove(at) {
+                self.reply(&passed.caller, passed.question.answered(&m));
+            }
+            return;
+        }
+        let own_name = m.interface.as_deref() == Some(BUS) && m.member.as_deref() == Some("NameAcquired");
+        let late = self.watch.system.as_mut().is_some_and(|system| system.was_late(&m));
+        self.again |= late || (m.kind == SIGNAL && !own_name);
+    }
+
     fn call(&mut self, m: &Msg) {
+        if let (true, Some(question)) = (self.ours, for_rtkit(m)) {
+            // Whatever comes of it, it is no sign of a desktop, and nothing is looked at for it: every
+            // program of PipeWire's asks.
+            if let Err(refused) = self.pass_on(m, question) {
+                self.reply(&Caller::of(m), Err(refused));
+            }
+            return;
+        }
         let answer = match self.ours {
             true => self.answer(m),
             // On its way here as the name was let go of, or sent to this connection by its own name.
@@ -822,27 +891,69 @@ impl Service {
         };
         // **The net under a missed event**: somebody wants what a desktop's portal does. If there is
         // a desktop after all the name is let go of before they hear, so that asked again they get it.
-        if answer.is_err() && self.ours && about(m) != REALTIME && self.looked.elapsed() >= LOOK_AGAIN {
+        if answer.is_err() && self.ours && self.looked.elapsed() >= LOOK_AGAIN {
             self.look();
         }
-        if m.flags & NO_REPLY_EXPECTED == 0 {
-            let mut header = Header { reply_serial: Some(m.serial), destination: m.sender.as_deref(), ..Header::default() };
-            match answer {
-                Ok((signature, body)) => self.watch.bus.tell(RETURN, &header, signature, &body),
-                Err((name, why)) => {
-                    header.error = Some(name);
-                    self.watch.bus.tell(ERROR, &header, "s", &text(&why));
-                }
-            }
-        }
+        self.reply(&Caller::of(m), answer);
         for (id, opened) in std::mem::take(&mut self.answered) {
             self.respond(id, opened);
         }
     }
 
+    /// The answer to a call, for whoever wants one.
+    fn reply(&mut self, to: &Caller, answer: Answer) {
+        if !to.waits {
+            return;
+        }
+        let mut header = Header { reply_serial: Some(to.serial), destination: to.name.as_deref(), ..Header::default() };
+        match answer {
+            Ok((signature, body)) => self.watch.bus.tell(RETURN, &header, signature, &body),
+            Err((name, why)) => {
+                header.error = Some(name);
+                self.watch.bus.tell(ERROR, &header, "s", &text(&why));
+            }
+        }
+    }
+
+    /// **Ask RTKit what was asked of the portal.** Its answer goes back when it comes
+    /// ([`Service::heard_on_the_system_bus`]); nothing waits for it here. Refused at once: a thread
+    /// that is not the caller's own ([`its_own`]), and where there is no RTKit to ask.
+    fn pass_on(&mut self, m: &Msg, question: ForRtkit) -> Result<(), (&'static str, String)> {
+        let (interface, member, signature, body) = match &question {
+            ForRtkit::Limit(name) => {
+                let mut body = text(RTKIT);
+                body.s(name);
+                (PROPERTIES, "Get", "ss", body)
+            }
+            ForRtkit::Limits => (PROPERTIES, "GetAll", "s", text(RTKIT)),
+            ForRtkit::Thread(call, takes) => {
+                let caller = m.sender.as_deref().and_then(|sender| self.watch.process_of(sender));
+                (RTKIT, *call, *takes, thread_of(m, takes, caller)?)
+            }
+        };
+        let not_found = || (FAILED, "RealtimeKit was not found".to_string());
+        let system = self.watch.system.as_mut().ok_or_else(not_found)?;
+        let until = Instant::now() + PATIENCE;
+        // It is started if it does not run yet, as it is for whoever asks it themselves.
+        let serial = system.put(To(RTKIT, RTKIT_PATH, interface), member, signature, &body, 0, Some(until)).map_err(|_| not_found())?;
+        self.passed.push_back(Passed { serial, question, caller: Caller::of(m), until });
+        Ok(())
+    }
+
+    /// Whoever has waited for RTKit's word as long as it is given, or waits for one that cannot come
+    /// any more, is told that there is none.
+    fn give_up_on_rtkit(&mut self) {
+        let (now, no_bus) = (Instant::now(), self.watch.system.is_none());
+        while self.passed.front().is_some_and(|passed| no_bus || passed.until <= now) {
+            if let Some(passed) = self.passed.pop_front() {
+                self.reply(&passed.caller, Err((NO_REPLY, "RealtimeKit gave no answer".into())));
+            }
+        }
+    }
+
     /// What a call is answered with. Where this and the portal of a desktop both have an answer it is
     /// the same, down to the name of the error: applications know that one.
-    fn answer(&mut self, m: &Msg) -> Answer {
+    fn answer(&mut self, m: &Msg) -> Answer<'static> {
         let path = m.path.as_deref().unwrap_or("/");
         let member = m.member.as_deref().unwrap_or_default();
         let sender = m.sender.as_deref().unwrap_or_default();
@@ -874,7 +985,7 @@ impl Service {
 
     /// `OpenURI(parent_window, uri, options)`: answered with the request's object, and the link handed
     /// to the main loop, whose answer is the request's `Response`.
-    fn open_uri(&mut self, m: &Msg, sender: &str) -> Answer {
+    fn open_uri(&mut self, m: &Msg, sender: &str) -> Answer<'static> {
         let read = || -> Result<(String, Option<String>), String> {
             let mut r = holding(m, "ssa{sv}")?;
             r.skip(b"s")?;
@@ -916,14 +1027,6 @@ impl Service {
     }
 }
 
-/// The interface a call is about: its own, or the one whose properties it asks for.
-fn about(m: &Msg) -> String {
-    match m.interface.as_deref() {
-        Some(PROPERTIES) => R::new(&m.body, m.big).s().unwrap_or_default(),
-        interface => interface.unwrap_or_default().into(),
-    }
-}
-
 /// The object of a request: below the portal's, the caller's unique name as a path can hold it, and
 /// the token it gave, so that it can listen there before it asks -- `t` where it gave none. One that
 /// is in use has a number after it. `None`: a token that is no part of a path.
@@ -946,8 +1049,9 @@ fn opens(url: &str) -> bool {
     scheme(url).is_some_and(|s| !s.eq_ignore_ascii_case("file")) && !url.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
-/// `org.freedesktop.DBus.Properties` on the portal's object, or on a request, which has none.
-fn property(m: &Msg, member: &str, portal: bool) -> Answer {
+/// `org.freedesktop.DBus.Properties` on the portal's object, or on a request, which has none. (Those
+/// that are RTKit's are asked of it, and come here only to be set.)
+fn property(m: &Msg, member: &str, portal: bool) -> Answer<'static> {
     let mut r = R::new(&m.body, m.big);
     let expected = match member {
         "Get" => "ss",
@@ -964,7 +1068,7 @@ fn property(m: &Msg, member: &str, portal: bool) -> Answer {
         w.u(VERSION);
     };
     let mut body = W::default();
-    match (portal && interface == OPEN_URI, name.as_deref()) {
+    match (portal && [OPEN_URI, REALTIME].contains(&interface.as_str()), name.as_deref()) {
         (true, None) => {
             body.array(8, |w| {
                 w.pad(8);
@@ -977,7 +1081,9 @@ fn property(m: &Msg, member: &str, portal: bool) -> Answer {
             version(&mut body);
             Ok(("v", body))
         }
-        (true, Some("version")) => Err(("org.freedesktop.DBus.Error.PropertyReadOnly", "version can only be read".into())),
+        (true, Some(name)) if member == "Set" && (name == "version" || (interface == REALTIME && LIMITS.contains(&name))) => {
+            Err(("org.freedesktop.DBus.Error.PropertyReadOnly", format!("{name} can only be read")))
+        }
         (_, None) if [REQUEST, PROPERTIES, INTROSPECTABLE, PEER].contains(&interface.as_str()) => {
             body.array(8, |_| {});
             Ok(("a{sv}", body))
@@ -985,6 +1091,170 @@ fn property(m: &Msg, member: &str, portal: bool) -> Answer {
         (_, None) => Err((INVALID_ARGS, format!("No such interface {interface:?}"))),
         (_, Some(name)) => Err((INVALID_ARGS, format!("No such property {name:?} of {interface:?}"))),
     }
+}
+
+// --- a thread for sound, which is RTKit's to give ---
+
+/// What is asked of [`REALTIME`] that RTKit has the answer to.
+#[derive(Debug, PartialEq, Eq)]
+enum ForRtkit {
+    /// One of its [`LIMITS`].
+    Limit(&'static str),
+    /// All of them.
+    Limits,
+    /// One of the [`THREAD_CALLS`], and what it takes.
+    Thread(&'static str, &'static str),
+}
+
+/// A call that was passed on to RTKit.
+struct Passed {
+    /// The number of the question put to it.
+    serial: u32,
+    question: ForRtkit,
+    caller: Caller,
+    until: Instant,
+}
+
+/// What a call asks of [`REALTIME`] that is for RTKit to answer, if it is one.
+fn for_rtkit(m: &Msg) -> Option<ForRtkit> {
+    let member = m.member.as_deref().filter(|_| m.path.as_deref() == Some(OBJECT))?;
+    // A call may leave its interface out.
+    let of = |interface: &str| m.interface.as_deref().is_none_or(|i| i == interface);
+    if let Some((call, takes)) = THREAD_CALLS.into_iter().find(|(call, _)| *call == member && of(REALTIME)) {
+        return Some(ForRtkit::Thread(call, takes));
+    }
+    let mut r = R::new(&m.body, m.big);
+    if !of(PROPERTIES) || !m.signature.starts_with('s') || r.s().ok()? != REALTIME {
+        return None;
+    }
+    match (member, m.signature.as_str()) {
+        ("Get", "ss") => {
+            let name = r.s().ok()?;
+            LIMITS.into_iter().find(|limit| *limit == name).map(ForRtkit::Limit)
+        }
+        ("GetAll", "s") => Some(ForRtkit::Limits),
+        _ => None,
+    }
+}
+
+/// What RTKit is asked for a thread: the caller's own numbers, as they are, if they are its own.
+/// `caller` is the process that asks, as the bus knows it.
+fn thread_of(m: &Msg, takes: &str, caller: Option<i32>) -> Result<W, (&'static str, String)> {
+    let read = || -> Result<(u64, u64, u32), String> {
+        let mut r = holding(m, takes)?;
+        Ok((long(&mut r, m.big)?, long(&mut r, m.big)?, r.u32()?))
+    };
+    let (process, thread, priority) = read().map_err(|e| (INVALID_ARGS, format!("the call takes ({takes}): {e}")))?;
+    its_own(caller, process, thread)?;
+    let mut body = W::default();
+    put_long(&mut body, process);
+    put_long(&mut body, thread);
+    body.u(priority);
+    Ok(body)
+}
+
+/// **Whether a thread is the asking process's own**: the one thing RTKit is asked for on somebody's
+/// behalf. It asks for its own threads by the numbers it knows them by, and those mean the same here
+/// only in the same pid namespace. RTKit holds what it is asked to its own rules after that.
+fn its_own(caller: Option<i32>, process: u64, thread: u64) -> Result<(), (&'static str, String)> {
+    let status = caller.and_then(|pid| std::fs::read_to_string(format!("/proc/{pid}/status")).ok()).unwrap_or_default();
+    if !numbered_here(&status) {
+        return Err((UNKNOWN_METHOD, "Not answered here for a program in a sandbox, whose processes have other numbers outside it".into()));
+    }
+    let own = caller.is_some_and(|pid| process == pid as u64)
+        // 0 is the process's first thread, to RTKit.
+        && (thread == 0 || std::path::Path::new(&format!("/proc/{process}/task/{thread}")).exists());
+    if own {
+        Ok(())
+    } else {
+        Err((NOT_ALLOWED, "Not one of the asking process's own threads".into()))
+    }
+}
+
+/// Whether a process knows itself by the number it has here, from its `/proc/<pid>/status`: `NSpid`
+/// is its number in this pid namespace and in each one inside it that it is in.
+fn numbered_here(status: &str) -> bool {
+    status.lines().find_map(|line| line.strip_prefix("NSpid:")).is_some_and(|numbers| numbers.split_whitespace().count() == 1)
+}
+
+impl ForRtkit {
+    /// What RTKit answered, as the portal's answer. Its refusal, or the bus's word that there is no
+    /// RTKit, goes back as it is.
+    fn answered<'a>(&self, m: &'a Msg) -> Answer<'a> {
+        if m.kind == ERROR {
+            let why = holding(m, "s").and_then(|mut r| r.s()).unwrap_or_default();
+            return Err((m.error.as_deref().unwrap_or(FAILED), why));
+        }
+        let read = || -> Result<(&'static str, W), String> {
+            let mut body = W::default();
+            match self {
+                ForRtkit::Thread(..) => Ok(("", body)),
+                ForRtkit::Limit(_) => {
+                    Number::read(&mut holding(m, "v")?, m.big)?.write(&mut body);
+                    Ok(("v", body))
+                }
+                ForRtkit::Limits => {
+                    let mut found = Vec::new();
+                    each(&mut holding(m, "a{sv}")?, 8, |r| {
+                        let name = r.s()?;
+                        if !LIMITS.contains(&name.as_str()) {
+                            return r.skip(b"v");
+                        }
+                        found.push((name, Number::read(r, m.big)?));
+                        Ok(())
+                    })?;
+                    // The portal's own, which RTKit does not have.
+                    found.push(("version".into(), Number("u".into(), VERSION.into())));
+                    body.array(8, |w| {
+                        for (name, number) in &found {
+                            w.pad(8);
+                            w.s(name);
+                            number.write(w);
+                        }
+                    });
+                    Ok(("a{sv}", body))
+                }
+            }
+        };
+        read().map_err(|e| (FAILED, format!("RealtimeKit's answer could not be read: {e}")))
+    }
+}
+
+/// A variant that holds a number: its type, and the number.
+#[derive(Debug, PartialEq, Eq)]
+struct Number(String, i64);
+
+impl Number {
+    fn read(r: &mut R, big: bool) -> Result<Number, String> {
+        let kind = r.g()?;
+        let value = match kind.as_str() {
+            "i" => (r.u32()? as i32).into(),
+            "x" => long(r, big)? as i64,
+            _ => return Err(format!("{kind:?} where a number was expected")),
+        };
+        Ok(Number(kind, value))
+    }
+
+    fn write(&self, w: &mut W) {
+        w.g(&self.0);
+        match self.0.as_str() {
+            "x" => put_long(w, self.1 as u64),
+            _ => w.u(self.1 as u32),
+        }
+    }
+}
+
+/// A number of 64 bits: two of 32, the lower one first, or last where its writer is big-endian.
+fn long(r: &mut R, big: bool) -> Result<u64, String> {
+    r.align(8)?;
+    let (first, second) = (u64::from(r.u32()?), u64::from(r.u32()?));
+    Ok(if big { first << 32 | second } else { second << 32 | first })
+}
+
+fn put_long(w: &mut W, value: u64) {
+    w.pad(8);
+    w.u(value as u32);
+    w.u((value >> 32) as u32);
 }
 
 /// An object as introspection has it -- `gdbus call` looks there for the types of what it sends -- or
@@ -1011,6 +1281,22 @@ const PORTAL_XML: &str = r#"  <interface name="org.freedesktop.portal.OpenURI">
       <arg name="options" direction="in" type="a{sv}"/>
       <arg name="handle" direction="out" type="o"/>
     </method>
+    <property name="version" type="u" access="read"/>
+  </interface>
+  <interface name="org.freedesktop.portal.Realtime">
+    <method name="MakeThreadRealtimeWithPID">
+      <arg name="process" direction="in" type="t"/>
+      <arg name="thread" direction="in" type="t"/>
+      <arg name="priority" direction="in" type="u"/>
+    </method>
+    <method name="MakeThreadHighPriorityWithPID">
+      <arg name="process" direction="in" type="t"/>
+      <arg name="thread" direction="in" type="t"/>
+      <arg name="priority" direction="in" type="i"/>
+    </method>
+    <property name="MaxRealtimePriority" type="i" access="read"/>
+    <property name="MinNiceLevel" type="i" access="read"/>
+    <property name="RTTimeUSecMax" type="x" access="read"/>
     <property name="version" type="u" access="read"/>
   </interface>
 "#;
@@ -1084,6 +1370,7 @@ impl Portal {
                 requests: HashMap::new(),
                 next: 0,
                 answered: Vec::new(),
+                passed: VecDeque::new(),
                 asked,
                 answers,
                 wake: woken,
@@ -1369,21 +1656,31 @@ mod tests {
     struct Stage {
         service: Service,
         bus: Conn,
+        /// The other end of the system bus, once there is one.
+        system: Option<Conn>,
+        /// The process that the bus says a caller is.
+        pid: u32,
         inbox: Receiver<Asked>,
         _outbox: Sender<(u64, bool)>,
         _wake: UnixStream,
         serial: u32,
     }
 
+    /// A bus, and its other end.
+    fn a_bus() -> (Bus, Conn) {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        ours.set_nonblocking(true).unwrap();
+        theirs.set_nonblocking(true).unwrap();
+        let bus = Bus { conn: Conn { stream: ours, inbox: Vec::new() }, serial: 0, me: ":1.1".into(), kept: VecDeque::new(), late: Vec::new() };
+        (bus, Conn { stream: theirs, inbox: Vec::new() })
+    }
+
     impl Stage {
         fn new() -> Stage {
-            let (ours, theirs) = UnixStream::pair().unwrap();
-            ours.set_nonblocking(true).unwrap();
-            theirs.set_nonblocking(true).unwrap();
+            let (bus, theirs) = a_bus();
             let (asked, inbox) = channel();
             let (_outbox, answers) = channel();
             let (_wake, wake) = UnixStream::pair().unwrap();
-            let bus = Bus { conn: Conn { stream: ours, inbox: Vec::new() }, serial: 0, me: ":1.1".into(), kept: VecDeque::new(), late: Vec::new() };
             let service = Service {
                 watch: Watch { bus, system: None, had_system: false, tells_of_units: false },
                 ours: true,
@@ -1394,11 +1691,42 @@ mod tests {
                 requests: HashMap::new(),
                 next: 0,
                 answered: Vec::new(),
+                passed: VecDeque::new(),
                 asked,
                 answers,
                 wake,
             };
-            Stage { service, bus: Conn { stream: theirs, inbox: Vec::new() }, inbox, _outbox, _wake, serial: 100 }
+            Stage { service, bus: theirs, system: None, pid: std::process::id(), inbox, _outbox, _wake, serial: 100 }
+        }
+
+        /// With a system bus too, where the test is RTKit.
+        fn with_rtkit() -> Stage {
+            let mut stage = Stage::new();
+            let (system, theirs) = a_bus();
+            stage.service.watch.system = Some(system);
+            stage.system = Some(theirs);
+            stage
+        }
+
+        /// What RTKit is asked next, if anything.
+        fn asked_of_rtkit(&mut self) -> Option<Msg> {
+            self.system.as_mut().unwrap().next().unwrap()
+        }
+
+        /// RTKit answers `question`, and all that is sent for it.
+        fn rtkit_says(&mut self, question: &Msg, answer: Result<(&str, W), (&str, &str)>) -> Vec<Msg> {
+            let mut header = Header { reply_serial: Some(question.serial), ..Header::default() };
+            let message = match answer {
+                Ok((signature, body)) => encode(RETURN, 0, 7, &header, signature, &body.b),
+                Err((name, why)) => {
+                    header.error = Some(name);
+                    encode(ERROR, 0, 7, &header, "s", &text(why).b)
+                }
+            };
+            (&self.system.as_ref().unwrap().stream).write_all(&message).unwrap();
+            let m = self.service.watch.system.as_mut().unwrap().read().unwrap().unwrap();
+            self.service.heard_on_the_system_bus(m);
+            self.sent()
         }
 
         /// A call from `:1.42`, and all that is sent for it.
@@ -1408,12 +1736,12 @@ mod tests {
 
         fn call_from(&mut self, sender: &str, path: &str, interface: &str, member: &str, signature: &str, body: W) -> Vec<Msg> {
             self.serial += 1;
-            // The bus's own answer, for the one question a link has asked of it: which process.
-            // Written before it is asked, under the number the question will have.
-            if member == "OpenURI" {
+            // The bus's own answer, for the one question that a link or a thread has asked of it:
+            // which process. Written before it is asked, under the number the question will have.
+            if member == "OpenURI" || member.starts_with("MakeThread") {
                 let header = Header { reply_serial: Some(self.service.watch.bus.serial + 1), ..Header::default() };
                 let mut w = W::default();
-                w.u(std::process::id());
+                w.u(self.pid);
                 (&self.bus.stream).write_all(&encode(RETURN, 0, 9, &header, "u", &w.b)).unwrap();
             }
             self.service.call(&Msg {
@@ -1517,11 +1845,6 @@ mod tests {
     #[test]
     fn everything_else_is_answered_and_what_is_not_here_with_an_error() {
         let mut stage = Stage::new();
-        let two = |a: &str, b: &str| {
-            let mut w = text(a);
-            w.s(b);
-            w
-        };
         // The version, alone and with all there are.
         let sent = stage.call(OBJECT, PROPERTIES, "Get", "ss", two(OPEN_URI, "version"));
         let mut r = R::new(&sent[0].body, false);
@@ -1563,16 +1886,226 @@ mod tests {
             assert!(!first_string(&sent[0]).is_empty());
         }
 
-        // PipeWire's question is known for what it is, asked either way.
-        let ask = |interface: &str, body: W| Msg { interface: Some(interface.into()), body: body.b, ..Msg::default() };
-        assert_eq!(about(&ask(PROPERTIES, two(REALTIME, "RTTimeUSecMax"))), REALTIME);
-        assert_eq!(about(&ask(REALTIME, W::default())), REALTIME);
-        assert_eq!(about(&ask(PROPERTIES, two("org.freedesktop.portal.Settings", "version"))), "org.freedesktop.portal.Settings");
-        assert_eq!(about(&ask(PROPERTIES, W::default())), "");
-
         // And the name no longer this host's: that nobody is here.
         stage.service.ours = false;
         assert_eq!(stage.open("https://example.com/", None)[0].error.as_deref(), Some("org.freedesktop.DBus.Error.ServiceUnknown"));
         assert!(stage.inbox.try_recv().is_err());
+    }
+
+    fn two(a: &str, b: &str) -> W {
+        let mut w = text(a);
+        w.s(b);
+        w
+    }
+
+    /// A process, a thread and a priority, as the two calls take them.
+    fn thread(process: u64, thread: u64, priority: i32) -> W {
+        let mut w = W::default();
+        put_long(&mut w, process);
+        put_long(&mut w, thread);
+        w.u(priority as u32);
+        w
+    }
+
+    fn number(kind: &str, value: i64) -> W {
+        let mut w = W::default();
+        Number(kind.into(), value).write(&mut w);
+        w
+    }
+
+    /// This process and the thread the test runs on.
+    fn me() -> (u64, u64) {
+        // SAFETY: gettid cannot fail and touches no memory.
+        (std::process::id().into(), unsafe { libc::syscall(libc::SYS_gettid) } as u64)
+    }
+
+    #[test]
+    fn what_pipewire_asks_is_asked_of_rtkit_and_its_answer_goes_back() {
+        let mut stage = Stage::with_rtkit();
+        let (pid, tid) = me();
+
+        // Its limits, one after the other, with the type and the sign each has there.
+        for (name, kind, value) in [("MaxRealtimePriority", "i", 20), ("MinNiceLevel", "i", -15), ("RTTimeUSecMax", "x", 200_000), ("RTTimeUSecMax", "x", -(1 << 40))] {
+            assert!(stage.call(OBJECT, PROPERTIES, "Get", "ss", two(REALTIME, name)).is_empty(), "nothing is said before RTKit has");
+            let asked = stage.asked_of_rtkit().unwrap();
+            assert_eq!((asked.kind, asked.path.as_deref(), asked.interface.as_deref()), (CALL, Some(RTKIT_PATH), Some(PROPERTIES)));
+            assert_eq!((asked.member.as_deref(), asked.signature.as_str()), (Some("Get"), "ss"));
+            assert_eq!(asked.flags, 0, "it is started for it");
+            let mut r = R::new(&asked.body, asked.big);
+            assert_eq!((r.s().unwrap().as_str(), r.s().unwrap().as_str()), (RTKIT, name));
+            let sent = stage.rtkit_says(&asked, Ok(("v", number(kind, value))));
+            assert_eq!((sent.len(), sent[0].kind, sent[0].reply_serial), (1, RETURN, Some(stage.serial)));
+            assert_eq!(Number::read(&mut holding(&sent[0], "v").unwrap(), false), Ok(Number(kind.into(), value)));
+        }
+        // All of them at once, with the version, which is the portal's own; what else RTKit has is not.
+        assert!(stage.call(OBJECT, PROPERTIES, "GetAll", "s", text(REALTIME)).is_empty());
+        let asked = stage.asked_of_rtkit().unwrap();
+        assert_eq!((asked.member.as_deref(), first_string(&asked).as_str()), (Some("GetAll"), RTKIT));
+        let mut all = W::default();
+        all.array(8, |w| {
+            for (name, kind, value) in [("RTTimeUSecMax", "x", 200_000), ("MaxRealtimePriority", "i", 20)] {
+                w.pad(8);
+                w.s(name);
+                Number(kind.into(), value).write(w);
+            }
+            w.pad(8);
+            w.s("Colour");
+            w.g("s");
+            w.s("red");
+            w.pad(8);
+            w.s("MinNiceLevel");
+            Number("i".into(), -15).write(w);
+        });
+        let sent = stage.rtkit_says(&asked, Ok(("a{sv}", all)));
+        let mut found = HashMap::new();
+        each(&mut holding(&sent[0], "a{sv}").unwrap(), 8, |r| {
+            let name = r.s()?;
+            let value = if name == "version" { (r.g()?, r.u32()?.into()) } else { Number::read(r, false).map(|n| (n.0, n.1))? };
+            found.insert(name, value);
+            Ok(())
+        })
+        .unwrap();
+        let expected = [("MaxRealtimePriority", "i", 20), ("MinNiceLevel", "i", -15), ("RTTimeUSecMax", "x", 200_000), ("version", "u", 1)];
+        assert_eq!(found, expected.into_iter().map(|(name, kind, value)| (name.to_string(), (kind.to_string(), value))).collect());
+
+        // A thread of the caller's own: the numbers it gave, and RTKit's yes or no as it said it.
+        for (call, takes, thread_, priority, answer) in [
+            ("MakeThreadRealtimeWithPID", "ttu", tid, 88, Ok(("", W::default()))),
+            ("MakeThreadHighPriorityWithPID", "tti", 0, -11, Ok(("", W::default()))),
+            ("MakeThreadRealtimeWithPID", "ttu", tid, 20, Err(("org.freedesktop.DBus.Error.AccessDenied", "Operation not permitted"))),
+        ] {
+            assert!(stage.call(OBJECT, REALTIME, call, takes, thread(pid, thread_, priority)).is_empty());
+            let asked = stage.asked_of_rtkit().unwrap();
+            assert_eq!((asked.kind, asked.path.as_deref(), asked.interface.as_deref()), (CALL, Some(RTKIT_PATH), Some(RTKIT)));
+            assert_eq!((asked.member.as_deref(), asked.signature.as_str(), asked.flags), (Some(call), takes, 0));
+            assert_eq!(asked.body, thread(pid, thread_, priority).b);
+            let refused = answer.as_ref().err().copied();
+            let sent = stage.rtkit_says(&asked, answer);
+            assert_eq!((sent.len(), sent[0].reply_serial), (1, Some(stage.serial)));
+            match refused {
+                None => assert_eq!((sent[0].kind, sent[0].signature.as_str()), (RETURN, "")),
+                Some((name, why)) => assert_eq!((sent[0].kind, sent[0].error.as_deref(), first_string(&sent[0]).as_str()), (ERROR, Some(name), why)),
+            }
+        }
+
+        // Answered in the order RTKit answers, each call for itself. One that wants no answer is
+        // passed on all the same, and gets none.
+        stage.call(OBJECT, PROPERTIES, "Get", "ss", two(REALTIME, "MinNiceLevel"));
+        stage.call(OBJECT, PROPERTIES, "Get", "ss", two(REALTIME, "MaxRealtimePriority"));
+        let (first, second) = (stage.asked_of_rtkit().unwrap(), stage.asked_of_rtkit().unwrap());
+        assert_eq!(stage.rtkit_says(&second, Ok(("v", number("i", 20))))[0].reply_serial, Some(stage.serial));
+        assert_eq!(stage.rtkit_says(&first, Ok(("v", number("i", -15))))[0].reply_serial, Some(stage.serial - 1));
+        stage.service.call(&Msg {
+            kind: CALL,
+            flags: NO_REPLY_EXPECTED,
+            path: Some(OBJECT.into()),
+            interface: Some(PROPERTIES.into()),
+            member: Some("Get".into()),
+            signature: "ss".into(),
+            body: two(REALTIME, "MinNiceLevel").b,
+            ..Msg::default()
+        });
+        let asked = stage.asked_of_rtkit().unwrap();
+        assert!(stage.rtkit_says(&asked, Ok(("v", number("i", -15)))).is_empty());
+        // Nonsense is an error, not silence.
+        stage.call(OBJECT, PROPERTIES, "Get", "ss", two(REALTIME, "MinNiceLevel"));
+        let asked = stage.asked_of_rtkit().unwrap();
+        assert_eq!(stage.rtkit_says(&asked, Ok(("s", text("fifteen"))))[0].error.as_deref(), Some(FAILED));
+        // None of it is a reason to look for a desktop.
+        assert!(stage.service.passed.is_empty() && !stage.service.again);
+    }
+
+    #[test]
+    fn rtkit_is_asked_for_the_callers_own_threads_alone() {
+        let mut stage = Stage::with_rtkit();
+        let (pid, tid) = me();
+        let parent = u64::from(std::os::unix::process::parent_id());
+        for (what, process, thread_) in [("another process", parent, 0), ("its thread", parent, parent), ("another's thread as its own", pid, parent), ("no such thread", pid, u64::MAX), ("no such process", 0, 0)] {
+            for (call, takes) in THREAD_CALLS {
+                let sent = stage.call(OBJECT, REALTIME, call, takes, thread(process, thread_, 10));
+                assert_eq!((sent.len(), sent[0].error.as_deref()), (1, Some(NOT_ALLOWED)), "{what}");
+            }
+        }
+        // The bus says who asks, whatever the call says; and a call that is not what it should be.
+        stage.pid = parent as u32;
+        let sent = stage.call(OBJECT, REALTIME, "MakeThreadRealtimeWithPID", "ttu", thread(pid, tid, 10));
+        assert_eq!(sent[0].error.as_deref(), Some(NOT_ALLOWED));
+        stage.pid = pid as u32;
+        let sent = stage.call(OBJECT, REALTIME, "MakeThreadRealtimeWithPID", "tti", thread(pid, tid, 10));
+        assert_eq!(sent[0].error.as_deref(), Some(INVALID_ARGS));
+        // One the bus knows nothing of, or that has gone: as for a sandbox.
+        assert_eq!(its_own(None, pid, tid).unwrap_err().0, UNKNOWN_METHOD);
+        assert_eq!(its_own(Some(i32::MAX), i32::MAX as u64, 0).unwrap_err().0, UNKNOWN_METHOD);
+        assert!(stage.asked_of_rtkit().is_none() && stage.service.passed.is_empty(), "RTKit was asked");
+        assert_eq!(its_own(Some(pid as i32), pid, tid), Ok(()));
+
+        // In a sandbox it has a number of its own there, after the one it has here: `NSpid` has both.
+        assert!(numbered_here("Name:\tpw-cat\nTgid:\t48213\nNStgid:\t48213\nNSpid:\t48213\nNSpgid:\t48213\n"));
+        assert!(!numbered_here("Name:\tpw-cat\nTgid:\t48213\nNStgid:\t48213\t7\nNSpid:\t48213\t7\nNSpgid:\t48213\t7\n"));
+        assert!(!numbered_here("Name:\tpw-cat\nNSpid:\t48213\t7\t2\n") && !numbered_here("Name:\tpw-cat\n") && !numbered_here(""));
+    }
+
+    #[test]
+    fn whoever_asks_for_rtkit_is_answered_where_it_is_not() {
+        let (pid, tid) = me();
+        // No system bus at all: at once.
+        let mut stage = Stage::new();
+        for (interface, member, signature, body) in [
+            (PROPERTIES, "Get", "ss", two(REALTIME, "RTTimeUSecMax")),
+            (PROPERTIES, "GetAll", "s", text(REALTIME)),
+            (REALTIME, "MakeThreadRealtimeWithPID", "ttu", thread(pid, tid, 88)),
+        ] {
+            let sent = stage.call(OBJECT, interface, member, signature, body);
+            assert_eq!((sent.len(), sent[0].error.as_deref(), first_string(&sent[0]).as_str()), (1, Some(FAILED), "RealtimeKit was not found"));
+        }
+        // The version is not RTKit's.
+        assert_eq!(stage.call(OBJECT, PROPERTIES, "Get", "ss", two(REALTIME, "version"))[0].kind, RETURN);
+        // And what neither has, or only has to be read, as of any other interface.
+        for (member, signature, body, error) in [
+            ("Get", "ss", two(REALTIME, "colour"), INVALID_ARGS),
+            ("Set", "ssv", two(REALTIME, "MinNiceLevel"), "org.freedesktop.DBus.Error.PropertyReadOnly"),
+            ("Set", "ssv", two(REALTIME, "version"), "org.freedesktop.DBus.Error.PropertyReadOnly"),
+            ("Set", "ssv", two(OPEN_URI, "MinNiceLevel"), INVALID_ARGS),
+        ] {
+            assert_eq!(stage.call(OBJECT, PROPERTIES, member, signature, body)[0].error.as_deref(), Some(error));
+        }
+        assert_eq!(stage.call(OBJECT, REALTIME, "MakeCoffee", "", W::default())[0].error.as_deref(), Some(UNKNOWN_METHOD));
+
+        // One that says nothing: when its time is up, and what it says after that is nobody's.
+        let mut stage = Stage::with_rtkit();
+        for _ in 0..2 {
+            assert!(stage.call(OBJECT, PROPERTIES, "Get", "ss", two(REALTIME, "RTTimeUSecMax")).is_empty());
+        }
+        let asked = stage.asked_of_rtkit().unwrap();
+        stage.service.give_up_on_rtkit();
+        assert!(stage.sent().is_empty(), "before its time");
+        stage.service.passed[0].until = Instant::now();
+        stage.service.give_up_on_rtkit();
+        let sent = stage.sent();
+        assert_eq!((sent.len(), sent[0].reply_serial, sent[0].error.as_deref()), (1, Some(stage.serial - 1), Some(NO_REPLY)));
+        assert!(stage.rtkit_says(&asked, Ok(("v", number("x", 200_000)))).is_empty() && !stage.service.again);
+        // The system bus goes while somebody waits.
+        stage.service.watch.system = None;
+        stage.service.give_up_on_rtkit();
+        assert_eq!(stage.sent()[0].error.as_deref(), Some(NO_REPLY));
+        assert!(stage.service.passed.is_empty());
+    }
+
+    #[test]
+    fn a_long_number_is_read_in_its_writers_order() {
+        let number: u64 = 0x0102_0304_0506_0708;
+        for (big, bytes) in [(false, number.to_le_bytes()), (true, number.to_be_bytes())] {
+            // Aligned to eight, whatever is before it.
+            let mut b = vec![0; 8];
+            b.extend(bytes);
+            let mut r = R::new(&b, big);
+            r.g().unwrap();
+            assert_eq!(long(&mut r, big), Ok(number));
+        }
+        let mut w = W::default();
+        w.u(0);
+        put_long(&mut w, number);
+        assert_eq!((w.b.len(), &w.b[8..]), (16, &number.to_le_bytes()[..]));
+        assert!(long(&mut R::new(&[0; 7], false), false).is_err());
     }
 }

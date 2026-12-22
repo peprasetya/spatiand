@@ -2168,44 +2168,42 @@ fn send_link(host: &mut state::Host, net: Option<&Net>, session: Option<u64>, ap
 }
 
 /// **A link asked of the desktop portal**, which this host answers where no desktop does (`portal`):
-/// what the opener would have done with it, had the same application run `xdg-open`. Whether it was
-/// opened, there or here.
+/// what the opener would have done with it, had the same program run `xdg-open`, by the opener's own
+/// rules. Whether it was opened, there or here.
 fn portal_link(host: &mut state::Host, net: Option<&Net>, session: Option<u64>, asked: portal::Asked) -> bool {
-    use spatiand_host_open::{asked as opener_asked, may_ask, Asked};
+    use spatiand_host_open::{asked as opener_asked, gives_up, may_ask, turn, Asked};
     let Some(links) = host.links.as_ref() else { return false };
     let site = links::said(&asked.url);
-    let (app, env) = match links.asker(&asked.line, &host.app_of_pid) {
-        links::Asker::App { app, env } => (Some(app), env),
+    let links::Asker { app, env } = links.asker(&asked.line, &host.app_of_pid);
+    // Asked for by what this computer's own opener started, again and again.
+    if gives_up(&env) {
+        log::info!("portal: {site} came back here {} times through this computer's own opener; not opened", turn(&env));
+        return false;
+    }
+    match &app {
+        Some(app) => {
+            let ask = may_ask(&env) && matches!(opener_asked(&[asked.url.as_str().into()]), Asked::Link(_));
+            if ask && send_link(host, net, session, app, asked.url.clone()).is_ok() {
+                return true;
+            }
+        }
         // **Nobody's of this host's, and never sent to the device**: opened here, as this host's own
         // user would have it. The one place that says so.
-        links::Asker::Stranger => {
-            log::info!("portal: {site} was asked for by a program that is no application of this host's; it opens here");
-            (None, std::env::vars_os().collect())
-        }
-        links::Asker::PassedOn => {
-            log::info!("portal: {site} was asked for by what this computer's own opener started; it is not handed on again");
-            return false;
-        }
-    };
-    if let Some(app) = &app {
-        let ask = may_ask(&env) && matches!(opener_asked(&[asked.url.as_str().into()]), Asked::Link(_));
-        if ask && send_link(host, net, session, app, asked.url.clone()).is_ok() {
-            return true;
-        }
+        None => log::info!("portal: {site} was asked for by a program that is no application of this host's; it opens here"),
     }
     let opened = match host.links.as_ref() {
         Some(links) => links.open_in(&asked.url, &env),
         None => return false,
     };
-    match (opened, app) {
-        (Ok(opener), app) => {
+    match opened {
+        Ok(opener) => {
             log::info!("portal: {site} is handed to this computer's own opener{} (pid {})", app.as_ref().map(|app| format!(", for {app}")).unwrap_or_default(), opener.id());
             if let Some(app) = app {
                 host.app_of_pid.insert(opener.id() as i32, app);
             }
             true
         }
-        (Err(why), _) => {
+        Err(why) => {
             log::info!("portal: {site} is not opened: {why}");
             false
         }
