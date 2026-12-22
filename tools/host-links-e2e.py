@@ -25,6 +25,16 @@ beside the owner's host and room:
                      webbrowser and gio are real programs opening links inside an application the
                      host started; a sign-in's made-up listener, and a window of the first two
                      (tools/window-menu-e2e.py's client), are theirs too.
+                     And **a session bus of its own** (dbus-daemon), for the links asked of the desktop
+                     portal: by gdbus, gio and the system's own xdg-open as in a Flatpak, and by a
+                     client that writes down all it sees. On it a desktop's own portal, made up, for
+                     the bus to start as it would the real one; the user manager, made up; and on a
+                     second bus (DBUS_SYSTEM_BUS_ADDRESS) logind, made up: they say of a desktop what
+                     the rig has them say, in the shapes the real ones answered in on 2026-12-22. The
+                     real buses are never asked. A third application, "boxed", is what a Flatpak is to
+                     the host: a process with nothing left of its environment, and another that has
+                     left its parents, which asks. (No Flatpak or Snap is installed where this was
+                     written, and no desktop logged in: neither is in here.)
     the device side  the headless room (SPATIAND_BACKEND=headless) and the snapshot room, whose
                      steps open a window's menu and press its rows as tools/window-menu-e2e.py
                      drives it, both SPATIAND_HMD=null SPATIAND_INPUT=off, attached as the session
@@ -55,9 +65,14 @@ import ctypes, json, os, secrets, selectors, shutil, signal, socket, struct, sub
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from scratch_dir import done, scratch  # noqa: E402  (a rig's files go on disk, not in /tmp's memory)
+try:
+    import dbus
+except ImportError:  # said when it is wanted, on the host side
+    dbus = None
 
 PORT = 48410          # the host's session port (and the one after it, its side link)
 SIGN_IN = 48731       # a made-up application's sign-in listener, on the host's loopback
+SIGN_IN_PORTAL = 48733  # and one whose link is asked of the desktop portal
 IN_USE = 48732        # a port the device has in use already
 SILENT = 48733        # one that may be listened at there and says nothing when it is asked (LED)
 FULL = 48734          # where that one leads
@@ -344,7 +359,7 @@ while True:
             else:
                 r = subprocess.run(asked["argv"], env=env, capture_output=True, text=True, timeout=60)
             with open(os.path.join(here, "done-%s.json" % asked["case"]), "w") as out:
-                json.dump({"rc": r.returncode, "seconds": time.time() - began, "stderr": r.stderr[-2000:]}, out)
+                json.dump({"rc": r.returncode, "seconds": time.time() - began, "stderr": r.stderr[-2000:], "stdout": r.stdout[-4000:]}, out)
 '''
 
 # A made-up application's sign-in, listening on the host's loopback as a desktop application's
@@ -412,8 +427,267 @@ name = os.path.join(folder, "%%s-%%d-%%d.json" %% (kind, os.getpid(), time.time_
 with open(name + ".new", "w") as f:
     json.dump(record, f)
 os.rename(name + ".new", name)
+# As the real one does where it finds nothing to open an address with: the whole of it.
+print("xdg-open: no method available for opening '%%s'" %% " ".join(sys.argv[1:]), file=sys.stderr, flush=True)
 %s
 '''
+
+# --- the desktop portal's part: python3's dbus and gi, as a desktop's own programs would be ---
+
+PORTAL = "org.freedesktop.portal.Desktop"
+PORTAL_PATH = "/org/freedesktop/portal/desktop"
+
+# Who says whether a desktop is logged in, made up: logind on the system bus and the user manager on
+# the session bus, answering in the real ones' shapes and telling only what those tell. It does what it
+# is told on its input, a JSON object a line, and says back how many questions it has been asked.
+SAYS = r'''
+import json, os, sys
+import dbus, dbus.service, dbus.mainloop.glib
+from gi.repository import GLib
+dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
+method, signal = dbus.service.method, dbus.service.signal
+session_bus, system_bus = (dbus.bus.BusConnection(a) for a in sys.argv[1:3])
+PROPERTIES = "org.freedesktop.DBus.Properties"
+LOGIND, MANAGER = "org.freedesktop.login1.Manager", "org.freedesktop.systemd1.Manager"
+now = {"asked": 0, "subscribed": False, "environment": ["HOME=/home/someone", "PATH=/usr/bin"], "unit": None}
+sessions = {}
+
+class Session(dbus.service.Object):
+    def __init__(self, id, is_):
+        self.id, self.is_ = id, dict({"Type": "tty", "Class": "user", "State": "active", "uid": os.getuid()}, **is_)
+        self.path = "/org/freedesktop/login1/session/" + ("_%02x" % ord(id[0]) + id[1:] if id[0].isdigit() else id)
+        super().__init__(system_bus, self.path)
+    @method(PROPERTIES, in_signature="s", out_signature="a{sv}")
+    def GetAll(self, interface):
+        now["asked"] += 1
+        uid = self.is_["uid"]
+        return {"Id": self.id, "User": dbus.Struct((dbus.UInt32(uid), dbus.ObjectPath("/org/freedesktop/login1/user/_%d" % uid)), signature="uo"),
+                "Name": "someone", "Timestamp": dbus.UInt64(1766440000000000), "VTNr": dbus.UInt32(0), "Remote": dbus.Boolean(True),
+                "Seat": dbus.Struct(("", dbus.ObjectPath("/")), signature="so"), "Type": self.is_["Type"], "Class": self.is_["Class"],
+                "Active": dbus.Boolean(self.is_["State"] == "active"), "State": self.is_["State"], "IdleHint": dbus.Boolean(False)}
+    @signal(PROPERTIES, signature="sa{sv}as")
+    def PropertiesChanged(self, interface, changed, gone):
+        pass
+
+class Logind(dbus.service.Object):
+    @method(LOGIND, out_signature="a(susso)")
+    def ListSessions(self):
+        now["asked"] += 1
+        return [(s.id, dbus.UInt32(s.is_["uid"]), "someone", "", dbus.ObjectPath(s.path)) for s in sessions.values()]
+    @signal(LOGIND, signature="so")
+    def SessionNew(self, id, path):
+        pass
+    @signal(LOGIND, signature="so")
+    def SessionRemoved(self, id, path):
+        pass
+
+UNIT = "/org/freedesktop/systemd1/unit/graphical_2dsession_2etarget"
+class Unit(dbus.service.Object):
+    @signal(PROPERTIES, signature="sa{sv}as")
+    def PropertiesChanged(self, interface, changed, gone):
+        pass
+
+class Manager(dbus.service.Object):
+    @method(MANAGER)
+    def Subscribe(self):
+        now["asked"] += 1
+        now["subscribed"] = True
+    @method(MANAGER, in_signature="asas", out_signature="a(ssssssouso)")
+    def ListUnitsByPatterns(self, states, patterns):
+        now["asked"] += 1
+        unit = now["unit"]
+        return [("graphical-session.target", "Current graphical user session", "loaded", unit[0], "dead", "", dbus.ObjectPath(UNIT),
+                 dbus.UInt32(41 if unit[1] else 0), unit[1], dbus.ObjectPath("/"))] if unit else []
+    @method(PROPERTIES, in_signature="ss", out_signature="v")
+    def Get(self, interface, name):
+        now["asked"] += 1
+        return dbus.Array(now[name.lower()], signature="s")
+    @signal(MANAGER, signature="so")
+    def UnitNew(self, id, path):
+        pass
+
+names = [dbus.service.BusName("org.freedesktop.login1", system_bus), dbus.service.BusName("org.freedesktop.systemd1", session_bus)]
+logind = Logind(system_bus, "/org/freedesktop/login1")
+manager, unit = Manager(session_bus, "/org/freedesktop/systemd1"), Unit(session_bus, UNIT)
+
+def told(*_):
+    line = sys.stdin.readline()
+    if not line:
+        os._exit(0)
+    say = json.loads(line)
+    if "session" in say:                      # begun, changed, or (ended) gone
+        id, is_ = say["session"], say.get("now", {})
+        if say.get("ended"):
+            gone = sessions.pop(id)
+            gone.remove_from_connection()
+            logind.SessionRemoved(id, dbus.ObjectPath(gone.path))
+        elif id in sessions:
+            sessions[id].is_.update(is_)
+            # A session that begins to close is told of to nobody: as systemd 259 has it.
+            changed = {k: v for k, v in is_.items() if k != "State"}
+            if changed:
+                sessions[id].PropertiesChanged("org.freedesktop.login1.Session", changed, dbus.Array([], signature="s"))
+        else:
+            sessions[id] = Session(id, is_)
+            logind.SessionNew(id, dbus.ObjectPath(sessions[id].path))
+    if "unit" in say:                         # [its state, its job], first loaded or changed
+        new, now["unit"] = now["unit"] is None, say["unit"]
+        if now["subscribed"]:
+            if new:
+                manager.UnitNew("graphical-session.target", dbus.ObjectPath(UNIT))
+            else:
+                unit.PropertiesChanged("org.freedesktop.systemd1.Unit", {"ActiveState": say["unit"][0]}, dbus.Array([], signature="s"))
+    if "environment" in say:                  # which the user manager tells nobody
+        now["environment"] = say["environment"]
+    session_bus.flush(), system_bus.flush()
+    print(json.dumps({"asked": now["asked"]}), flush=True)
+    return True
+GLib.io_add_watch(0, GLib.IO_IN | GLib.IO_HUP, told)
+print("{}", flush=True)
+GLib.MainLoop().run()
+'''
+
+# A desktop's own portal, made up: it asks for the name as xdg-desktop-portal does -- to be taken from
+# it, never taking it from another -- and gives up if somebody has it. It writes down that it was
+# started, and each link it is asked for.
+THEIRS = r'''
+import json, os, sys, time
+import dbus, dbus.service, dbus.mainloop.glib
+from gi.repository import GLib
+dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
+def record(**what):
+    name = os.path.join(sys.argv[2], "theirs-%d-%d.json" % (os.getpid(), time.time_ns()))
+    with open(name + ".new", "w") as f:
+        json.dump(dict({"argv": []}, **what), f)
+    os.rename(name + ".new", name)
+bus = dbus.bus.BusConnection(sys.argv[1])
+got = bus.request_name("org.freedesktop.portal.Desktop", dbus.bus.NAME_FLAG_ALLOW_REPLACEMENT | dbus.bus.NAME_FLAG_DO_NOT_QUEUE)
+record(started=True, got=got == dbus.bus.REQUEST_NAME_REPLY_PRIMARY_OWNER)
+if got != dbus.bus.REQUEST_NAME_REPLY_PRIMARY_OWNER:
+    sys.exit(1)
+class Portal(dbus.service.Object):
+    @dbus.service.method("org.freedesktop.portal.OpenURI", in_signature="ssa{sv}", out_signature="o", sender_keyword="sender")
+    def OpenURI(self, parent, uri, options, sender):
+        record(argv=[uri])
+        path = "/org/freedesktop/portal/desktop/request/%s/%s" % (sender[1:].replace(".", "_"), options.get("handle_token", "t"))
+        def respond():
+            m = dbus.lowlevel.SignalMessage(path, "org.freedesktop.portal.Request", "Response")
+            m.append(dbus.UInt32(0), dbus.Dictionary({}, signature="sv"), signature="ua{sv}")
+            m.set_destination(sender)
+            bus.send_message(m)
+        GLib.idle_add(respond)
+        return dbus.ObjectPath(path)
+    @dbus.service.method("org.freedesktop.portal.Settings", in_signature="ss", out_signature="v")
+    def Read(self, namespace, key):
+        return dbus.UInt32(1)
+Portal(bus, "/org/freedesktop/portal/desktop")
+GLib.MainLoop().run()
+'''
+
+# A client of the portal's that writes down all it is sent, in order: `asker.py <url> [token]`.
+ASKER = r'''
+import json, sys, time
+import dbus, dbus.lowlevel, dbus.mainloop.glib
+from gi.repository import GLib
+dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
+url, token = (sys.argv[1:] + [""])[:2]
+bus, loop, seen, began = dbus.SessionBus(), GLib.MainLoop(), [], time.time()
+NAME, PATH = "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop"
+# Where a caller listens before it asks.
+expected = "%s/request/%s/%s" % (PATH, bus.get_unique_name()[1:].replace(".", "_"), token or "t")
+def heard(_, m):
+    if m.get_member() == "Response":
+        seen.append(["response", str(m.get_path()), int(m.get_args_list()[0]), time.time() - began])
+        loop.quit()
+    return dbus.lowlevel.HANDLER_RESULT_NOT_YET_HANDLED
+bus.add_message_filter(heard)
+def replied(handle):
+    seen.append(["reply", str(handle), time.time() - began])
+def refused(e):
+    seen.append(["error", e.get_dbus_name(), time.time() - began])
+    loop.quit()
+bus.call_async(NAME, PATH, "org.freedesktop.portal.OpenURI", "OpenURI", "ssa{sv}",
+               ("", url, dbus.Dictionary({"handle_token": token} if token else {}, signature="sv")), replied, refused)
+GLib.timeout_add(8000, loop.quit)
+loop.run()
+print(json.dumps({"seen": seen, "expected": expected}))
+'''
+
+
+class Buses:
+    """A session bus and a system bus for one host, in its runtime folder, with nobody on them but who
+    the rig puts there: never this machine's own. `theirs`: the session bus has a desktop's portal it
+    can start."""
+
+    CONFIG = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:path=%s</listen>
+  %s
+  <policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy>
+</busconfig>
+"""
+
+    def __init__(self, rig, runtime, theirs=True):
+        self.rig = rig
+        self.runtime = runtime
+        self.procs = {}
+        services = os.path.join(rig.work, "services-" + os.path.basename(runtime))
+        self.session, self.system = ("unix:path=%s/%s" % (runtime, name) for name in ("bus", "system-bus"))
+        self.theirs = [sys.executable, "-I", os.path.join(rig.work, "theirs.py"), self.session, rig.records]
+        os.makedirs(services)
+        if theirs:
+            write(os.path.join(services, PORTAL + ".service"), "[D-BUS Service]\nName=%s\nExec=%s\n" % (PORTAL, " ".join(self.theirs)))
+        os.makedirs(runtime, mode=0o700, exist_ok=True)
+        for name, more in (("bus", "<servicedir>%s</servicedir>" % services), ("system-bus", "")):
+            path = os.path.join(runtime, name)
+            write(path + ".conf", self.CONFIG % (path, more))
+            self.procs[name] = subprocess.Popen(["dbus-daemon", "--nofork", "--nopidfile", "--config-file=" + path + ".conf"],
+                                                env=rig.base_env(os.path.join(rig.work, "bus-home"), runtime), stderr=open(os.path.join(rig.work, "bus.log"), "a"))
+            for _ in range(100):
+                if os.path.exists(path):
+                    break
+                time.sleep(0.05)
+            else:
+                raise SystemExit("no bus at " + path)
+        self.bus = dbus.bus.BusConnection(self.session)
+        self.says = None
+
+    def env(self):
+        return {"DBUS_SESSION_BUS_ADDRESS": self.session, "DBUS_SYSTEM_BUS_ADDRESS": self.system}
+
+    def say(self, **what):
+        """Have logind and the user manager, which are there from the first word, say this from now on."""
+        if self.says is None:
+            self.says = subprocess.Popen([sys.executable, "-I", os.path.join(self.rig.work, "says.py"), self.session, self.system],
+                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(os.path.join(self.rig.work, "says.log"), "a"), text=True)
+            assert self.says.stdout.readline() == "{}\n", "the made-up logind and user manager did not start"
+        self.says.stdin.write(json.dumps(what) + "\n")
+        self.says.stdin.flush()
+        return json.loads(self.says.stdout.readline())
+
+    def owner(self):
+        """The process that has the portal's name, or None. The bus says; whoever has it is not asked."""
+        ask = lambda what, name: self.bus.call_blocking("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", what, "s", (name,))
+        try:
+            return int(ask("GetConnectionUnixProcessID", ask("GetNameOwner", PORTAL)))
+        except dbus.DBusException:
+            return None
+
+    def until_owned_by(self, pid, seconds=5):
+        """How long until `pid` has the name (None: nobody), or None if it never does."""
+        began = time.time()
+        while time.time() - began < seconds:
+            if self.owner() == pid:
+                return round(time.time() - began, 3)
+            time.sleep(0.005)
+        return None
+
+    def stop(self):
+        for proc in [self.says] + list(self.procs.values()):
+            if proc is not None:
+                proc.send_signal(signal.SIGCONT)
+                self.rig.stop(proc, wait=5)
 
 
 class Rig:
@@ -439,10 +713,12 @@ class Rig:
         # not there, dbus-launch starts one, and of two at once the second stands still for three seconds.
         self.real_bin = os.path.join(work, "realbin")
         write(os.path.join(self.real_bin, "xdg-open"), RECORDER % ("host", self.records,
+              'if sys.argv[1:] and "/loop?" in sys.argv[1]:\n'  # one that asks the portal in its turn
+              '    os.execv(sys.executable, [sys.executable, "-I", %r, sys.argv[1]])\n'
               'if any("opener-fails" in arg for arg in sys.argv[1:]):\n    sys.exit(4)\n'
               'if sys.argv[1:] and sys.argv[1].startswith(("http://", "https://")):\n'
               '    os.execve("/usr/bin/xdg-open", ["xdg-open"] + sys.argv[1:], dict(os.environ, DE="generic"))\n'
-              'if any("stays-open" in arg for arg in sys.argv[1:]):\n    time.sleep(30)\n'), 0o755)
+              'if any("stays-open" in arg for arg in sys.argv[1:]):\n    time.sleep(30)\n' % os.path.join(work, "asker.py")), 0o755)
         self.mesh = os.path.join(work, "mesh")
         write(os.path.join(self.mesh, "run.sh"), RECORDER % ("device", self.records, ""), 0o755)
         write(os.path.join(work, "signin.py"), SIGN_IN_SERVER)
@@ -481,15 +757,27 @@ class Rig:
             "XDG_DATA_DIRS": "%s:/usr/local/share:/usr/share" % self.sysdata,
             "BROWSER": self.made_up_browser,
         })
+        for name, text in (("says.py", SAYS), ("theirs.py", THEIRS), ("asker.py", ASKER)):
+            write(os.path.join(work, name), text)
+        # Nobody logged in but over ssh, as a host in a cupboard is.
+        self.buses = Buses(self, "/run/user/%d" % self.uid)
+        self.buses.say(session="52")
+        self.host_env.update(self.buses.env())
+        self.others = 0
         self.host_fp = self.fingerprint(self.host_env)
         apps = []
         for app, extra in (("linker", ""), ("keeper", 'env = [["SPATIAND_LINKS", "here"]]\n'),
+                           ("bare", 'env = [["PATH", "/nowhere"], ["BROWSER", ""]]\n'),
                            ("plain", 'env = [["XDG_CONFIG_HOME", "%s"]]\n' % os.path.join(work, "plain-config")),
                            ("own", 'env = [["XDG_CONFIG_HOME", "%s"]]\n' % os.path.join(work, "own-config"))):
             apps.append('[[app]]\nid = "%s"\nname = "%s"\nexec = "%s"\nargs = ["-I", "%s", "%s"]\n%s' % (
                 app, app.title(), sys.executable, os.path.join(work, "app.py"), os.path.join(work, app), extra))
         apps.append('[[app]]\nid = "launched"\nname = "Launched"\nexec = "/bin/sh"\nargs = ["-c", "%s -I %s %s &"]\n' % (
             sys.executable, os.path.join(work, "app.py"), os.path.join(work, "launched")))
+        # As `flatpak run` leaves one: its bus proxy, which has what the host told it and has left its
+        # parents, and the process the host started, which has nothing of it.
+        one = "%s -I %s %s" % (sys.executable, os.path.join(work, "app.py"), os.path.join(work, "boxed"))
+        apps.append('[[app]]\nid = "boxed"\nname = "Boxed"\nexec = "/bin/sh"\nargs = ["-c", "setsid -f %s-proxy; exec env -i %s"]\n' % (one, one))
         write(os.path.join(self.host_home, ".config", "spatiand-host", "apps.toml"), "\n".join(apps))
         write(os.path.join(work, "app.py"), APP)
         self.host_log = os.path.join(work, "host.log")
@@ -510,7 +798,7 @@ class Rig:
         env = {k: v for k, v in os.environ.items() if k not in (
             "DISPLAY", "WAYLAND_DISPLAY", "BROWSER", "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION",
             "KDE_FULL_SESSION", "GNOME_DESKTOP_SESSION_ID", "DBUS_SESSION_BUS_ADDRESS", "XDG_DATA_DIRS", "XDG_CONFIG_DIRS",
-            "SPATIAND_ASSIST_KEY", "SPATIAND_CHROMIUM", "SPATIAND_LINKS", "SPATIAND_WINDOW") and not k.startswith("SPATIAND_LINKS_")
+            "SPATIAND_ASSIST_KEY", "SPATIAND_CHROMIUM", "SPATIAND_LINKS", "SPATIAND_PORTAL", "SPATIAND_WINDOW") and not k.startswith("SPATIAND_LINKS_")
             and "proxy" not in k.lower()}
         if make:
             os.makedirs(runtime, mode=0o700, exist_ok=True)
@@ -546,6 +834,20 @@ class Rig:
                 break
             time.sleep(0.1)
 
+    def other_host(self, name, buses, more=None):
+        """Another host, on buses of its own: one told otherwise, or on another kind of computer."""
+        env = self.base_env(os.path.join(self.work, "other-" + name), buses.runtime)
+        env.update({k: self.host_env[k] for k in ("PATH", "XDG_DATA_DIRS")})
+        env.update(buses.env())
+        env.update(more or {})
+        log = os.path.join(self.work, "other-%s.log" % name)
+        self.others += 1
+        host = subprocess.Popen([self.programs["spatiand-host"], "--port", str(PORT + 10 * self.others)], env=env,
+                                stdout=open(log, "a"), stderr=subprocess.STDOUT)
+        self.procs.append(host)
+        self.wait_log(log, "portal: links asked of the desktop portal here are", 40, "word of the portal from the host " + name)
+        return host, log
+
     def ask(self, line, wait=8):
         s = socket.socket(socket.AF_UNIX)
         s.connect(self.control)
@@ -569,8 +871,9 @@ class Rig:
     def launch(self, app):
         said = self.ask("launch " + app)
         assert said == "launched " + app, said
+        ready = [os.path.join(self.work, one, "ready") for one in ([app, app + "-proxy"] if app == "boxed" else [app])]
         for _ in range(100):
-            if os.path.exists(os.path.join(self.work, app, "ready")):
+            if all(map(os.path.exists, ready)):
                 return
             time.sleep(0.1)
         raise SystemExit(app + " did not start")
@@ -680,6 +983,8 @@ def inside(work, folder, run, only):
     for name, path in programs.items():
         if not os.access(path, os.X_OK):
             raise SystemExit("no %s at %s" % (name, path))
+    if dbus is None or not all(shutil.which(program) for program in ("dbus-daemon", "gdbus", "gio")):
+        raise SystemExit("the host side's buses need dbus-daemon, gdbus, gio, and python3's dbus and gi")
     at_rest(work)
     rig = Rig(work, run, programs)
     results = []
@@ -687,6 +992,15 @@ def inside(work, folder, run, only):
     # The opener as the host names it: beside its own program, as that really is.
     named = os.path.join(os.path.dirname(os.path.realpath(programs["spatiand-host"])), "spatiand-host-open")
     window_client = [sys.executable, "-I", os.path.join(HERE, "window-menu-e2e.py"), "--client"]
+    asker = [sys.executable, "-I", os.path.join(work, "asker.py")]
+    # The system's xdg-open asks the portal, as the one inside a Flatpak does, where it finds this file
+    # in the runtime folder: its own switch.
+    flatpak = {"XDG_RUNTIME_DIR": "/run/user/%d/flatpak" % rig.uid}
+    os.makedirs(flatpak["XDG_RUNTIME_DIR"], mode=0o700)
+    write(os.path.join(flatpak["XDG_RUNTIME_DIR"], "flatpak-info"), "")
+
+    def gdbus(method, *args, path=PORTAL_PATH):
+        return ["/usr/bin/gdbus", "call", "--session", "--dest", PORTAL, "--object-path", path, "--method", method, *args]
 
     def check(name, ok, detail=""):
         results.append((name, bool(ok)))
@@ -703,9 +1017,19 @@ def inside(work, folder, run, only):
         at_rest(work)
         time.sleep(seconds)
 
-    def stays(name, link, argv=None, app="linker", env=None, browser=True):
-        """A link kept on the host: the host's opener got it as it was asked, once, the device not."""
-        done_ = rig.run(app, name, argv or ["xdg-open", link], env=env)
+    def ended_with(done_, code):
+        """What `asker` wrote down: its request's object, where it listened, and then the end of it."""
+        try:
+            said = json.loads(done_.get("stdout") or "null") or {"seen": []}
+        except ValueError:
+            return False
+        seen = said["seen"]
+        return [s[0] for s in seen] == ["reply", "response"] and seen[0][1] == seen[1][1] == said["expected"] and seen[1][2] == code
+
+    def stays(name, link, argv=None, app="linker", env=None, browser=True, by_portal=False):
+        """A link kept on the host: the host's opener got it as it was asked, once, the device not.
+        `by_portal`: asked of the portal, whose `Response` says that it opened."""
+        done_ = rig.run(app, name, argv or (asker + [link] if by_portal else ["xdg-open", link]), env=env)
         settle()
         host = rig.with_url("host", link)
         device = rig.with_url("device", link)
@@ -713,16 +1037,18 @@ def inside(work, folder, run, only):
         ok = done_["rc"] == 0 and len(host) == 1 and host[0]["argv"] == [link] and not device
         if browser:
             ok = ok and len(browsed) == 1
+        if by_portal:
+            ok = ok and ended_with(done_, 0)
         check(name, ok, {"done": done_, "host": host, "device": device, "browser": browsed})
         return host
 
-    def crosses(name, link, argv=None, env=None, app="linker"):
-        done_ = rig.run(app, name, argv or ["xdg-open", link], env=env)
+    def crosses(name, link, argv=None, env=None, app="linker", by_portal=False):
+        done_ = rig.run(app, name, argv or (asker + [link, "mine_1"] if by_portal else ["xdg-open", link]), env=env)
         settle()
         device = rig.with_url("device", link)
         host = rig.with_url("host", link)
         browsed = rig.with_url("browser", link)
-        check(name, done_["rc"] == 0 and len(device) == 1 and not host and not browsed,
+        check(name, done_["rc"] == 0 and len(device) == 1 and not host and not browsed and (not by_portal or ended_with(done_, 0)),
               {"done": done_, "device": device, "host": host, "browser": browsed})
 
     # Where a link was opened: on the host, by its opener and in its browser; or on the device.
@@ -734,6 +1060,15 @@ def inside(work, folder, run, only):
 
     def places(link):
         return {kind: len(rig.with_url(kind, link)) for kind in on_the_host}
+
+    def nowhere(name, link, app="linker", env=None, passes=0):
+        """A link asked of the portal and opened nowhere, which it says. `passes`: how often the host's
+        own opener was given it even so."""
+        done_ = rig.run(app, name, asker + [link], env=env)
+        settle(1.5)
+        opened = {kind: rig.with_url(kind, link) for kind in ("device", "browser", "theirs")}
+        host = rig.with_url("host", link)
+        check(name, ended_with(done_, 2) and len(host) == passes and not any(opened.values()), {"done": done_, "host": host, "opened": opened})
 
     def rows_said(log):
         """Each `roomrow:` step's list of the menu's rows, with the window the menu is of, in order."""
@@ -767,6 +1102,280 @@ def inside(work, folder, run, only):
         asked = open(os.path.join(made, "asked")).read().splitlines()
         assert "--user is-active --quiet spatiand-host" in asked, ran.stdout + ran.stderr
         return {"restarted": "--user restart spatiand-host" in asked, "said": ran.stdout + ran.stderr}
+
+    def with_no_session():
+        """The portal's cases that need no device: whose the name is, and what is asked of it with
+        nobody attached. The host has the name when they end."""
+        buses, me = rig.buses, rig.host.pid
+        answers = "portal: links asked of the desktop portal here are answered by this host"
+
+        def said(words, after):
+            return words in open(rig.host_log, errors="replace").read()[after:]
+
+        def unanswered(argv):
+            done_ = rig.run("linker", "unanswered", argv)
+            return done_, done_["stderr"].partition("GDBus.Error:")[2].partition(": ")[0]
+
+        def ours_again():
+            return buses.until_owned_by(me)
+
+        rig.launch("boxed")
+        rig.launch("bare")
+        took = ours_again()
+        check("nobody has the portal's name and no desktop is logged in -> the host has it, and the bus's own portal was not started",
+              took is not None and said(answers, 0) and not rig.seen("theirs"), took)
+        row = "  links asked of the desktop portal:  "
+        checked = lambda: [l[len(row):] for l in subprocess.run([programs["spatiand-host"], "--check"], env=rig.host_env, capture_output=True, text=True).stdout.splitlines() if l.startswith(row)]
+        said_ = checked()
+        check("... and `--check` says so", said_ == ["yes"] and buses.owner() == me, said_)
+
+        link = url("portal-no-session")
+        records = stays("asked of the portal, no session attached -> the host's own opener, and a Response that it opened", link, by_portal=True)
+        check("... in the environment the application was started with, for that application",
+              records and records[0]["app"] == "linker" and records[0]["turn"] == "1" and records[0]["browser"] == rig.made_up_browser
+              and bin_ not in records[0]["path"] and records[0]["socket"] is None, records)
+
+        # Everything else asked of the name, answered at once.
+        settings = gdbus("org.freedesktop.portal.Settings.Read", "org.freedesktop.appearance", "color-scheme")
+        got = {}
+        for what, argv, error in [
+            ("another interface", settings, "UnknownMethod"),
+            ("a file chooser", gdbus("org.freedesktop.portal.FileChooser.OpenFile", "", "a title", "@a{sv} {}"), "UnknownMethod"),
+            ("an unknown method", gdbus("org.freedesktop.portal.OpenURI.OpenAnything", "x"), "UnknownMethod"),
+            ("an unknown property", gdbus("org.freedesktop.DBus.Properties.Get", "org.freedesktop.portal.OpenURI", "colour"), "InvalidArgs"),
+            ("an unknown object", gdbus("org.freedesktop.portal.OpenURI.OpenURI", "", "https://example.com/", "@a{sv} {}", path="/elsewhere"), "UnknownMethod"),
+        ]:
+            done_, name = unanswered(argv)
+            got[what] = (done_["rc"], name, round(done_["seconds"], 2), name == "org.freedesktop.DBus.Error." + error and done_["seconds"] < 1)
+        check("what the host does not answer gets the standard error within a second", all(g[3] for g in got.values()), got)
+        path = os.path.join(work, "a file of mine.txt")
+        write(path, "hello\n")
+        done_ = rig.run("linker", "a file", ["/usr/bin/xdg-open", path], env=flatpak)
+        check("... a file, asked for as a Flatpak's xdg-open does, by its descriptor", done_["rc"] == 4 and done_["seconds"] < 2, done_)
+        done_ = rig.run("linker", "version", gdbus("org.freedesktop.DBus.Properties.Get", "org.freedesktop.portal.OpenURI", "version"))
+        check("the version it says is the one with OpenURI and no more", done_["stdout"].strip() == "(<uint32 1>,)", done_)
+        nowhere("file: is not for OpenURI -> a Response that it did not open, as the portal answers it", "file:///etc/hostname?" + SECRET)
+        nowhere("nothing on the host to open it with -> a Response that it did not open", url("bare"), app="bare")
+        stays("mailto: asked of the portal -> the host's own opener, as it was asked", "mailto:portal@example.com", by_portal=True, browser=False)
+
+        # A desktop logs in, uses its own portal, and logs out.
+        mark = rig.log_size(rig.host_log)
+        buses.say(session="60", now={"Type": "wayland"})
+        let_go = buses.until_owned_by(None)
+        check("a desktop logs in, as logind tells of it -> the host lets go of the name at once, and says which sign it saw",
+              let_go is not None and let_go < 1 and said("a desktop is logged in here (logind's session 60, wayland)", mark), (let_go, open(rig.host_log).read()[mark:]))
+        said_ = checked()
+        check("... and `--check` says so", said_ == ["no -- a desktop is logged in here (logind's session 60, wayland)"], said_)
+        link = url("portal-desktop")
+        done_ = rig.run("linker", "a desktop's", asker + [link])
+        theirs = buses.owner()
+        check("... the next to ask gets that desktop's own portal, started by the bus, and the host has no part in it",
+              ended_with(done_, 0) and len(rig.with_url("theirs", link)) == 1 and theirs not in (None, me)
+              and not rig.with_url("host", link) and said("(process %s) has org.freedesktop.portal.Desktop" % theirs, mark), (done_, theirs))
+        buses.say(session="60", now={"State": "closing"})
+        buses.say(session="60", ended=True)
+        time.sleep(1)
+        check("it logs out, its portal still there -> the name is left to that", buses.owner() == theirs, buses.owner())
+        mark = rig.log_size(rig.host_log)
+        os.kill(theirs, signal.SIGTERM)
+        again = ours_again()
+        check("... and when that has gone the host takes it again at once", again is not None and again < 1 and said(answers, mark), again)
+
+        # Each of the other signs, and each way they are told of.
+        ways = {}
+        def sign(what, says, words, away):
+            mark = rig.log_size(rig.host_log)
+            says()
+            gone = buses.until_owned_by(None)
+            time.sleep(0.1)
+            ok = gone is not None and gone < 1 and said("a desktop is logged in here (%s)" % words, mark)
+            away()
+            back = ours_again()
+            ways[what] = (gone, back, ok and back is not None and back < 1)
+        sign("a session on a terminal becomes a desktop's", lambda: buses.say(session="52", now={"Type": "x11"}), "logind's session 52, x11",
+             lambda: buses.say(session="52", now={"Type": "tty"}))
+        # Its end is told to nobody: the next login of anybody's has the host look.
+        sign("a desktop's session is closing", lambda: buses.say(session="61", now={"Type": "wayland"}), "logind's session 61, wayland",
+             lambda: (buses.say(session="61", now={"State": "closing"}), buses.say(session="70", now={"uid": 1234})))
+        sign("graphical-session.target is being started, never loaded before", lambda: buses.say(unit=["inactive", "start"]), "graphical-session.target",
+             lambda: buses.say(unit=["inactive", ""]))
+        sign("graphical-session.target runs", lambda: buses.say(unit=["active", ""]), "graphical-session.target", lambda: buses.say(unit=["inactive", ""]))
+        check("any other sign of a desktop has the host let go of the name, and its end take it again", len(ways) == 4 and all(w[2] for w in ways.values()), ways)
+        still = []
+        for id, now in (("c1", {"Type": "wayland", "Class": "greeter", "uid": 60578}), ("71", {"Type": "wayland", "uid": 1234}), ("72", {"Type": "wayland", "Class": "manager"})):
+            buses.say(session=id, now=now)
+            time.sleep(0.3)
+            still.append(buses.owner() == me)
+        check("a greeter's session, another user's, and a manager's are no desktop of this user's -> it stays the host's", all(still), still)
+
+        # Taken from the host, as `xdg-desktop-portal --replace` would.
+        took = buses.bus.request_name(PORTAL, dbus.bus.NAME_FLAG_REPLACE_EXISTING) == dbus.bus.REQUEST_NAME_REPLY_PRIMARY_OWNER
+        time.sleep(0.5)
+        theirs = buses.owner() == os.getpid() and said("(process %d) has %s" % (os.getpid(), PORTAL), mark)
+        buses.bus.release_name(PORTAL)
+        check("somebody takes the name from the host -> theirs until they let go of it", took and theirs and ours_again() is not None, (took, theirs, buses.owner()))
+
+        # What tells nobody, and the net under it.
+        plain = ["HOME=/home/someone", "PATH=/usr/bin"]
+        buses.say(environment=plain + ["WAYLAND_DISPLAY=wayland-0"])
+        time.sleep(1.2)
+        before, mark = buses.owner(), rig.log_size(rig.host_log)
+        done_, name = unanswered(settings)
+        after = buses.owner()
+        check("a display in the user manager's environment, told to nobody -> the first call the host does not answer has it look, and the name is free before its error",
+              before == me and after is None and name.endswith(".UnknownMethod") and said("(WAYLAND_DISPLAY in the user manager's environment)", mark), (before, after, done_))
+        done_ = rig.run("linker", "again", settings)
+        check("... and asked again, the desktop's own portal answers", done_["rc"] == 0 and done_["stdout"].strip() == "(<uint32 1>,)", done_)
+        os.kill(buses.owner(), signal.SIGTERM)
+        buses.until_owned_by(None)
+        buses.say(environment=plain)
+        buses.say(session="73")
+        check("... and when it is gone, the next event gives the host the name", ours_again() is not None, buses.owner())
+
+        # logind and the user manager there, and silent.
+        time.sleep(1.1)
+        mark = rig.log_size(rig.host_log)
+        buses.says.send_signal(signal.SIGSTOP)
+        done_, name = unanswered(settings)
+        away = buses.owner() is None and said("nothing here says whether a desktop is logged in", mark)
+        buses.says.send_signal(signal.SIGCONT)
+        check("logind and the user manager do not answer -> the name is let go of; they do after all -> it is taken again, by their answer",
+              away and ours_again() is not None, (away, done_, buses.owner()))
+
+        # The bus standing still, with the host's thread waiting on it: the host itself does not.
+        buses.procs["bus"].send_signal(signal.SIGSTOP)
+        buses.say(session="74")
+        time.sleep(0.3)
+        began = time.time()
+        answer = rig.ask("link linker " + url("bus-stopped"))
+        took = time.time() - began
+        buses.procs["bus"].send_signal(signal.SIGCONT)
+        check("the session bus stands still, the portal's thread waiting for it -> the host goes on answering", answer.startswith("here ") and took < 0.5, (answer, took))
+
+        # No clock. The host's own look at the sound graph, once a second, asks the portal for a
+        # real-time thread, as every program of PipeWire's does where somebody has the name.
+        time.sleep(1)  # for the look that waited on the bus to end
+        asked = buses.say(environment=plain)["asked"]
+        time.sleep(6)
+        check("nothing happens for six seconds but the host's own pw-dump -> nobody is asked about a desktop",
+              buses.say(environment=plain)["asked"] == asked and buses.owner() == me, (asked, buses.say(environment=plain)["asked"]))
+
+    def other_hosts():
+        """Hosts told to leave the portal alone, or on another kind of computer."""
+        runtime = lambda name: "/run/user/%d/other-%s" % (rig.uid, name)
+        why = lambda log: open(log).read().partition("portal: links asked of the desktop portal here are ")[2].partition("\n")[0]
+        for name, variable in (("off", "SPATIAND_PORTAL"), ("here", "SPATIAND_LINKS")):
+            buses = Buses(rig, runtime(name))
+            buses.say(session="52")
+            host, log = rig.other_host(name, buses, {variable: name})
+            time.sleep(1)
+            check("a host with %s=%s never asks for the name" % (variable, name),
+                  buses.owner() is None and why(log) == "not answered by this host: %s=%s is set for this host" % (variable, name), (buses.owner(), why(log)))
+            rig.stop(host)
+            buses.stop()
+        # Neither logind nor a user manager, as in a container.
+        for name, theirs, taken in (("unsaid", True, False), ("alone", False, True)):
+            buses = Buses(rig, runtime(name), theirs=theirs)
+            host, log = rig.other_host(name, buses, {} if theirs else {"DBUS_SYSTEM_BUS_ADDRESS": "unix:path=/run/user/%d/nowhere" % rig.uid})
+            time.sleep(1)
+            check("nobody to say whether a desktop is logged in, and the bus has %s portal to start -> the name is %s" % (("a", "left alone") if theirs else ("no", "the host's")),
+                  buses.owner() == (host.pid if taken else None) and (why(log) == "answered by this host" if taken else "nothing here says whether" in why(log)), (buses.owner(), why(log)))
+            rig.stop(host)
+            buses.stop()
+        # Somebody has it already.
+        buses = Buses(rig, runtime("second"))
+        buses.say(session="52")
+        first = subprocess.Popen(buses.theirs)
+        rig.procs.append(first)
+        buses.until_owned_by(first.pid)
+        # With none of PipeWire's programs to be found: nobody asks this one anything.
+        host, log = rig.other_host("second", buses, {"PATH": rig.real_bin})
+        time.sleep(1)
+        check("somebody has the name before the host -> it is left to them, and the log says to whom",
+              buses.owner() == first.pid and "(process %d) has %s" % (first.pid, PORTAL) in why(log), (buses.owner(), why(log)))
+        first.terminate()
+        took = buses.until_owned_by(host.pid)
+        check("... and the host's when they go, told by the bus", took is not None and took < 1, took)
+        time.sleep(1)
+
+        def slept():
+            for task in os.listdir("/proc/%d/task" % host.pid):
+                status = open("/proc/%d/task/%s/status" % (host.pid, task)).read()
+                if status.startswith("Name:\tportal\n"):
+                    return [l for l in status.splitlines() if "ctxt_switches" in l]
+        asked, before = buses.say(environment=[])["asked"], slept()
+        time.sleep(6)
+        check("it then has the name and nothing happens for six seconds -> its portal's thread never wakes, and nobody is asked anything",
+              before is not None and slept() == before and buses.say(environment=[])["asked"] == asked and buses.owner() == host.pid, (before, slept(), asked))
+        rig.stop(host)
+        buses.stop()
+
+    def with_a_device():
+        """The portal's cases with the room attached: the same links as `xdg-open`'s, asked this way."""
+        time.sleep(11)  # what went before is out of the count
+        link = url("portal-gdbus")
+        crosses("gdbus call of the portal's OpenURI -> the device", link, gdbus("org.freedesktop.portal.OpenURI.OpenURI", "", link, "{}"))
+        # GIO asks the portal only for what no application here opens: it is shown none.
+        link, nothing = url("portal-gio"), os.path.join(work, "nothing")
+        crosses("gio open, asking the portal as in a sandbox and waiting for its Response -> the device", link, ["/usr/bin/gio", "open", link],
+                env={"GIO_USE_PORTALS": "1", "XDG_DATA_DIRS": nothing, "XDG_DATA_HOME": nothing, "XDG_CONFIG_DIRS": nothing, "XDG_CONFIG_HOME": nothing})
+        link = url("portal-xdg-open")
+        crosses("the system's own xdg-open, as in a Flatpak -> the device", link, ["/usr/bin/xdg-open", link], env=flatpak)
+        crosses("a client that waits: its request's object first, where it listened, then the Response -> the device", url("portal-client"), by_portal=True)
+        time.sleep(4)
+        rig.run("linker", "sign-in listener", [sys.executable, "-I", os.path.join(work, "signin.py"), str(SIGN_IN_PORTAL), rig.records], background=True)
+        time.sleep(1)
+        link = "https://login.example.com/authorize?code=%s&redirect_uri=http%%3A%%2F%%2Flocalhost%%3A%d%%2Fportal" % (SECRET, SIGN_IN_PORTAL)
+        crosses("a sign-in with a way back to localhost:PORT, asked of the portal -> the device", link, by_portal=True)
+        got = rig.device.ask(op="run", argv=[sys.executable, "-I", "-c", "import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=10).read().decode())",
+                                             "http://localhost:%d/portal?code=%s" % (SIGN_IN_PORTAL, SECRET)])
+        check("... and its way back carries what the device's browser loads there to the application",
+              got["rc"] == 0 and got["stdout"].strip() == "signed in: /portal?code=" + SECRET, got)
+
+        # Whose it is.
+        records = stays("an entry with SPATIAND_LINKS=here, asking the portal -> the host's own opener", url("portal-keeper"), app="keeper", by_portal=True)
+        check("... as that entry's", records and records[0]["app"] == "keeper" and records[0]["browser"] == rig.made_up_browser, records)
+        crosses("asked for by a process with none of the host's variables, a child of the application's -> the device, by its parents", url("portal-child"),
+                ["/usr/bin/env", "-i", "DBUS_SESSION_BUS_ADDRESS=" + rig.buses.session] + asker + [url("portal-child")])
+        link = url("portal-orphan")
+        crosses("asked for by a process that has left its parents -> the device, by the opener's variable", link,
+                ["setsid", "-f", "sh", "-c", 'sleep 0.5; exec "$@"', "sh"] + gdbus("org.freedesktop.portal.OpenURI.OpenURI", "", link, "{}"))
+        crosses("asked for as a Flatpak's is, by a proxy that has left its parents -> the device", url("portal-boxed"), app="boxed-proxy", by_portal=True)
+        time.sleep(4)
+        mark = rig.log_size(rig.host_log)
+        link = url("portal-stranger")
+        env = dict(rig.base_env(os.path.join(work, "stranger"), "/run/user/%d" % rig.uid), **rig.buses.env())
+        done_ = subprocess.run(asker + [link], env=env, capture_output=True, text=True, timeout=30)
+        settle()
+        records, log = rig.with_url("host", link), open(rig.host_log).read()[mark:]
+        check("asked for by a program that is no application of the host's -> never the device: the host's own opener, in the host's own environment, the log saying so",
+              ended_with({"stdout": done_.stdout}, 0) and len(records) == 1 and records[0]["app"] is None and records[0]["path"] == rig.host_env["PATH"]
+              and not rig.with_url("device", link) and "https://example.com was asked for by a program that is no application of this host's" in log, (done_.stdout, records, log))
+        # Kept here, for one whose own process no longer has the environment it was started with.
+        records = stays("a link to this computer, asked for as a Flatpak's is -> the host's own opener, in the environment that was started with",
+                        "http://localhost:8125/cb?code=" + SECRET, app="boxed-proxy", by_portal=True)
+        inside_ = rig.app_env("boxed")
+        check("... which its process does not have", records and records[0]["app"] == "boxed" and "SPATIAND_REMOTE_APP" not in inside_ and "PATH" not in inside_, inside_)
+        stays("a link over 2048 bytes, asked of the portal -> the host", url("portal-long", "&pad=" + "a" * 2100), by_portal=True)
+
+        # Round and round.
+        nowhere("asked by what the host's own opener started (a turn set) -> a Response that it did not open, and nothing opened", url("portal-turned"), env={"SPATIAND_LINKS_TURN": "1"})
+        link = "http://localhost:8126/loop?code=" + SECRET
+        done_ = rig.run("linker", "loop", asker + [link], env=None)
+        settle(3)
+        check("the host's own opener asks the portal in its turn -> handed on once, and there it ends",
+              ended_with(done_, 0) and [r["turn"] for r in rig.with_url("host", link)] == ["1"] and not rig.with_url("device", link)
+              and "was asked for by what this computer's own opener started; it is not handed on again" in open(rig.host_log).read(), (done_, rig.with_url("host", link)))
+
+        time.sleep(11)
+        links_ = [url("portal-burst-%02d" % n) for n in range(20)]
+        script = " ".join("%s '%s' > /dev/null &" % (" ".join(asker), l) for l in links_) + " wait"
+        done_ = rig.run("linker", "twenty", ["sh", "-c", script], timeout=60)
+        settle(5)
+        went = {kind: [len(rig.with_url(kind, l)) for l in links_] for kind in ("device", "host", "browser")}
+        check("twenty links at once, asked of the portal -> five to the device, fifteen kept, none lost, none twice",
+              done_["rc"] == 0 and sum(went["device"]) == 5 and all(d + h == 1 for d, h in zip(went["device"], went["host"])) and went["browser"] == went["host"],
+              {kind: sum(n) for kind, n in went.items()})
 
     room = None
     try:
@@ -822,6 +1431,10 @@ def inside(work, folder, run, only):
                   records and records[0]["turn"] == "1" and records[0]["browser"] == rig.made_up_browser
                   and bin_ not in records[0]["path"] and share not in (records[0]["data_dirs"] or "") and records[0]["socket"] is None,
                   records)
+
+        if wanted("portal"):
+            with_no_session()
+            other_hosts()
 
         if wanted("never said"):
             mark = rig.log_size(rig.host_log)
@@ -1015,6 +1628,8 @@ def inside(work, folder, run, only):
             check("twenty links at once -> five to the device, fifteen kept, none lost, none twice, no loop",
                   done_["rc"] == 0 and went == 5 and each_once and no_loop and all(browsed[l] == host[l] for l in links),
                   {"device": went, "host": sum(host.values()), "browser": sum(browsed.values()), "done": done_})
+        if wanted("portal"):
+            with_a_device()
         if wanted("held up"):
             time.sleep(11)
             at_rest(work)
@@ -1037,22 +1652,31 @@ def inside(work, folder, run, only):
 
         if wanted("row"):
             # The row, in the snapshot room, which opens a window's menu and presses its rows as a
-            # buddy would (tools/window-menu-e2e.py): a window of linker's and one of keeper's on the
-            # host, and one of the room's own.
+            # buddy would (tools/window-menu-e2e.py): a window of linker's, one of keeper's and one of
+            # boxed's on the host, and one of the room's own.
             time.sleep(11)
-            rig.run("linker", "window", window_client + ["linkwin", "480", "300", "120"], background=True)
-            rig.run("keeper", "window", window_client + ["keepwin", "420", "280", "60"], background=True)
-            for _ in range(100):
-                listed = rig.ask("list")
-                if "linkwin" in listed and "keepwin" in listed:
-                    break
-                time.sleep(0.2)
-            pictures = {name: os.path.join(work, "menu-%s.png" % name) for name in ("row", "after", "keeper", "local")}
-            # The room's own window and keeper's each looked at, and put away (Hide, the second
-            # row) so as not to stand in front of linker's; then linker's, whose row is pressed.
+            if not os.path.exists(os.path.join(work, "boxed", "ready")):
+                rig.launch("boxed")
+            # Inside, where the display is all it is told of the host's.
+            shown = {k: v for k, v in rig.app_env("boxed-proxy").items() if k in ("WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "PATH", "HOME")}
+            # One after the other: in the room each stands in front of those before it.
+            for app, title, size, inside_env in (("linker", "linkwin", ["480", "300", "120"], None),
+                                                 ("keeper", "keepwin", ["420", "280", "60"], None),
+                                                 ("boxed", "boxwin", ["440", "260", "180"], shown)):
+                rig.run(app, "window", window_client + [title] + size, env=inside_env, background=True)
+                for _ in range(100):
+                    if title in rig.ask("list"):
+                        break
+                    time.sleep(0.2)
+            pictures = {name: os.path.join(work, "menu-%s.png" % name) for name in ("row", "after", "keeper", "local", "boxed")}
+            # The room's own window, boxed's -- its row pressed -- and keeper's each looked at and put
+            # away (Hide, the second row) so as not to stand in front of the next; then linker's, whose
+            # row is pressed.
             steps = ["wait:2",
                      "window:localwin", "head:0,0", "wait:1", "roombar:more", "roomclick", "wait:1", "roomrow:0", "view:%s" % pictures["local"],
                      "roomrow:1", "roomclick", "wait:2",
+                     "window:boxwin", "roombar:more", "roomclick", "wait:1", "view:%s" % pictures["boxed"], "roomrow:4", "roomclick", "wait:4",
+                     "roombar:more", "roomclick", "wait:1", "roomrow:1", "roomclick", "wait:2",
                      "window:keepwin", "roombar:more", "roomclick", "wait:1", "roomrow:0", "view:%s" % pictures["keeper"],
                      "roomrow:1", "roomclick", "wait:2",
                      "window:linkwin", "roombar:more", "roomclick", "wait:1", "view:%s" % pictures["row"], "roomrow:4", "roomclick", "wait:4",
@@ -1070,12 +1694,16 @@ def inside(work, folder, run, only):
             # It took the session from the headless room: that one's way back is let go of.
             time.sleep(2)
             check("after the session ends the device's port is closed", not rig.device.ask(op="open", port=SIGN_IN)["open"])
+            boxed_link = url("row-boxed")
+            done_ = rig.run("boxed-proxy", "row", asker + [boxed_link])
             link = url("row")
             crosses("a link of linker's, while the snapshot room is attached -> the device", link)
+            check("... and one of boxed's, asked of the portal by its proxy", ended_with(done_, 0) and len(rig.with_url("device", boxed_link)) == 1, done_)
             ended = rig.device.ask(op="wait", name="menu", timeout=180)["rc"]
             rows = rows_said(menu_log)
             linker = [r for of, r in rows if of and "linkwin" in of]
-            others = [r for of, r in rows if not of or "linkwin" not in of]
+            boxed = [r for of, r in rows if of and "boxwin" in of]
+            others = [r for of, r in rows if not of or not ("linkwin" in of or "boxwin" in of)]
             from_host = rig.with_url("host", link)
             check("the row is on linker's window after its link crossed, and on no other window",
                   len(linker) == 2 and linker[0][-1] == "Open link on computer" and len(others) == 4
@@ -1088,6 +1716,11 @@ def inside(work, folder, run, only):
                   # The process the host has as linker's is that opener: what it opens is linker's too.
                   and "linker opens a link to https://example.com here, as the session asked (pid %d)" % from_host[0]["pid"] in open(rig.host_log).read()[mark:],
                   from_host)
+            from_host = rig.with_url("host", boxed_link)
+            check("boxed's row pressed -> the host's own opener ran with its link, in the environment boxed was started with, which its process no longer has; and the row is gone",
+                  len(boxed) == 2 and boxed[0][-1] == "Open link on computer" and "Open link on computer" not in boxed[1]
+                  and len(from_host) == 1 and from_host[0]["links"] == "here" and from_host[0]["app"] == "boxed" and from_host[0]["browser"] == rig.made_up_browser
+                  and "boxed opens a link to https://example.com here, as the session asked" in open(rig.host_log).read()[mark:], (boxed, from_host))
             if os.path.exists(pictures["row"]):
                 shutil.copy(pictures["row"], KEEP_PICTURE)
                 print("      the menu with its row:", KEEP_PICTURE, flush=True)

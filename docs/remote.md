@@ -1588,7 +1588,8 @@ its side links are ended and the other hosts know at once.
 The owner, 2026-12-22: "spatiand-host.... when an app offer to open a link, instead using default
 browser on the host, send the link to the running spatiand and open in spatimesh on device". Until
 now an application the host started opened a link in that computer's own browser: one more window
-streamed from there, or one on a screen nobody was looking at.
+streamed from there, or one on a screen nobody was looking at. Since 2026-12-23 that holds for an
+application in a sandbox too, which asks the desktop portal ("The desktop portal", below).
 
 **What happens to a link.** Every application the host starts is handed `spatiand-host-open`, a
 program beside the host's own (`crates/spatiand-host-open`, the standard library only, so it starts
@@ -1713,14 +1714,17 @@ sent a link, and until it is used, the `⋯` menu of that application's windows 
 owner's rule: "New window actions get a menu row, never a header button"): pressed, the device says
 `ClientMessage::LinkHere { id }` and the host opens that link as it would have before all this, by
 its own opener (the opener's pass-through) in the environment the application was started with --
-read from its process, or, where that has ended, as a launcher's does once the application runs,
-what the host gave it -- and belonging to that application, as a browser it started itself would:
-its windows come to the room as that application's. The card says so. It is the way out of a
-sign-in that cannot end on the device: one whose page goes on to an address of the application's
-own (`claude://...`). The device says `LinkHere` itself for a link it cannot open (no SpatiMesh, not
-an address of the web, eight already waiting) or whose way back it cannot have. A link the host no
-longer keeps (twenty-four, for this session) is not opened, and the card says that instead. If what it
-was opened with fails, the host's log says how that ended and for which application, and no more.
+remembered since then, as its process may no longer have it: a launcher's has ended once the
+application runs, and a Flatpak's has become `bwrap`, whose own is empty -- and belonging to that
+application, as a browser it started itself would: its windows come to the room as that
+application's. The card says so. (What the opener prints goes nowhere: the system's `xdg-open` names
+the whole address where it finds nothing to open it with, and the host's log would have it.) It is the
+way out of a sign-in that cannot end on the device: one whose page goes on to an address of the
+application's own (`claude://...`). The device says `LinkHere` itself for a link it cannot open (no
+SpatiMesh, not an address of the web, eight already waiting) or whose way back it cannot have. A link
+the host no longer keeps (twenty-four, for this session) is not opened, and the card says that instead. If
+what it was opened with fails, the host's log says how that ended and for which application, and no
+more.
 
 **A link that never arrived** (2026-12-23) opens on the host. A device that goes to sleep or out of
 reach says nothing: the host only knows when its connection has been silent for fifteen seconds
@@ -1769,22 +1773,81 @@ photographed by `tools/window-menu-e2e.py`.
 It is given none of the above. The catalogue entry gains no field for it, as the entry is what is
 sent to the session.
 
+**The desktop portal** -- 2026-12-23. The owner: "I think the Spatiand host acts as desktop portal on
+the remote computer. So it just needs to answer over d-bus. Am I right?" An application in a sandbox
+can run none of the three. It asks `org.freedesktop.portal.OpenURI` of `org.freedesktop.portal.Desktop`
+on the session bus: every Flatpak does (the `xdg-open` inside one is a script that asks), and a Snap's
+GLib where its "desktop" plug is connected. On a computer with no desktop logged in nobody answered:
+the bus started xdg-desktop-portal, which waited for a display and was stopped after 90 seconds. There
+the host has that name now and answers that one call (`crates/spatiand-host/src/portal.rs`, on a thread
+of its own, with the D-Bus of `crates/spatiand/src/notifications.rs`): version 1 of the interface, with
+its request's `Response` and `Close`. Every other call gets an error at once, never silence.
+
+- *Whose link it is* (`links::Links::asker`). The bus says which process asks. Its parents are followed
+  up to one the host started; failing that, the opener's variables in its environment name the
+  application. That second way is the ordinary one for a Flatpak, whose calls come from a bus proxy that
+  has left its parents. From there it is that application's link as if it had run `xdg-open`, by the same
+  code: what crosses, the way back, the row, five in ten seconds, `SPATIAND_LINKS=here`. Sent, or handed
+  to this computer's own opener: `Response` 0. Nothing here to open it with, or a file's address, which
+  the portal has another call for: 2.
+- *A program that is no application of the host's* is never sent to the device: its link is handed to
+  this computer's own opener in the host's own environment, and the log says so. This is our choice, for
+  the owner to change, in one place: `portal_link` in `main.rs`, the arm `Asker::Stranger`.
+- *A link the opener has handed on already* and that comes round through the portal is not opened again:
+  2. Nor is any other that a program the opener started asks the portal for, as long as it runs.
+
+**A desktop's own portal is never kept from the name** (`portal::decide`). It has the file choosers, the
+screen sharing and the settings of every application there, asks for the name without taking it from
+anybody, and gives up if somebody has it. So the host never takes it from anybody either, lets it be
+taken, and has it only while this user has no desktop logged in, by all three signs of one: a session
+that logind calls x11, wayland or mir; the user manager's `graphical-session.target`, running or being
+started; `DISPLAY` or `WAYLAND_DISPLAY` in that manager's environment. One appears: the name is let go of
+at once. The last goes: it is taken again. Somebody else has it: it is asked for when they let go. With
+neither logind nor a user manager to ask, it is taken only where no portal is installed that the bus
+could start. The buses tell of the changes and nothing is polled. The host's log says whether it answers
+the portal, and if not why, and again when that changes; `spatiand-host --check` has a row for it.
+`SPATIAND_PORTAL=off` in the host's own environment, or `SPATIAND_LINKS=here` there, and it never asks
+for the name.
+
+Its limits:
+
+- where a desktop is logged in its own portal answers, and such links stay on that computer;
+- files are not answered (`OpenFile`, `OpenDirectory`), nor any other interface of the portal's;
+- two things tell nobody: a variable put into the user manager's environment or taken out of it, and a
+  session that begins to close. They are seen at the next event, or when somebody asks for something the
+  host does not answer. So a `DISPLAY` left there after a logout keeps the host out until it is taken out
+  (`systemctl --user unset-environment DISPLAY WAYLAND_DISPLAY`) and something changes, or the host is
+  started again;
+- a desktop that shows none of the three signs is not seen, and its portal would find the name taken:
+  `SPATIAND_PORTAL=off` there;
+- **it costs PipeWire's programs their real-time sound threads on some computers.** Each asks, as it
+  starts, whether somebody has the portal's name: if so it asks the portal for such a thread, and only
+  the portal; if not, RTKit. The host answers with an error, so their sound runs at an ordinary
+  priority, which may break up under load. Nothing is lost where RTKit refuses anyway, as it does a
+  user who is logged in over ssh alone (deepmagpie: its sound threads had none before this either). By
+  its policy it grants one to a user logged in at the computer's own text console. The proper
+  alternative is to pass `org.freedesktop.portal.Realtime` on to RTKit, as xdg-desktop-portal does;
+  not built. Until then, on such a computer: `rtportal.enabled = false` for PipeWire's `module-rt` (by
+  its source; not tried), or `SPATIAND_PORTAL=off`.
+
 **The stand-in entry is a workaround**, named as one: GIO has no way to be told "open links with
 this" for one process but the order of `XDG_DATA_DIRS`, so the host shadows the default browser's
 desktop file id for its applications alone. It cannot shadow an entry in `XDG_DATA_HOME`
 (`~/.local/share/applications`), which GIO reads first: the host says so once in its log, and those
-applications' links stay. The proper alternative is a desktop portal of the host's own
-(`org.freedesktop.portal.OpenURI`) on a session bus of its own for the applications it starts, which
-GIO, GTK 4, Qt 6 and Flatpak would all ask; it is not built.
+applications' links stay. The proper alternative is for GIO to ask the portal, which the host answers
+where no desktop is logged in. Outside a sandbox it does so only with `GIO_USE_PORTALS=1`, which GLib
+keeps for testing and which sends it there for the proxy, the network's state and the memory's too: so
+the entry stays.
 
-**Not covered**: Flatpak and Snap applications started by the host (they ask the desktop's portal,
-which the host cannot see); KDE's own applications in a KDE session (KIO opens the browser itself);
-the Mac as a host (its own code; it passes `Links` over); **the Mac's session without glasses** (2D
-mode: its hosts are the app's own link, `spatiand-mac-core` and Swift, which says no `Links`, so
-their links stay on the host, as before -- and that is left so); a sign-in that returns by a scheme
-the link itself does not show (the page opens `claude://...` later, on the device, where nothing
-answers it: the row opens the link on the host instead); a program with a browser inside it
-(Chrome, Firestorm's web panels) opens its own links itself.
+**Not covered**: an application in a sandbox where a desktop is logged in (above); a Snap whose
+`xdg-open` asks snapd's own launcher (`io.snapcraft.Launcher`); KDE's own applications in a KDE
+session (KIO opens the browser itself); the Mac as a host (its own code; it passes `Links` over);
+**the Mac's session without glasses** (2D mode: its hosts are the app's own link,
+`spatiand-mac-core` and Swift, which says no `Links`, so their links stay on the host, as before --
+and that is left so); a sign-in that returns by a scheme the link itself does not show (the page
+opens `claude://...` later, on the device, where nothing answers it: the row opens the link on the
+host instead); a program with a browser inside it (Chrome, Firestorm's web panels) opens its own
+links itself.
 
 **Limits that stay** (2026-12-23). An application the host started cannot make itself the default
 browser with `xdg-settings set default-web-browser`: that refuses while `$BROWSER` is set. `localhost`
@@ -1874,3 +1937,17 @@ size of what it asked (1216x700 for 1200x700); the stream is said to be 1000x600
 not looked into.
 In the headless room a focus change from its control socket does reach a host's window (activated, and
 not), with SPATIAND_INPUT=off: a rig that saw none had no keyboard to move.
+
+**[verified]** of the portal, on deepmagpie, 2026-12-23, by the same rig (`--only portal`), whose host
+side has a session bus and a system bus of its own, with a logind, a user manager and a desktop's portal
+made up in the real ones' shapes. To the device: `gdbus call`, `GIO_USE_PORTALS=1 gio open` (which waits
+for the `Response`), the system's own `xdg-open` by its portal branch (it takes it where
+`$XDG_RUNTIME_DIR/flatpak-info` is), a sign-in with its way back, a child with none of the host's
+variables, one that had left its parents, and one of a Flatpak's shape, whose row then opened its link on
+the host. Kept there: no session, `SPATIAND_LINKS=here`, a program of nobody's, a link over 2048 bytes,
+fifteen of twenty at once, `mailto:`. `Response` 2: `file:`, nothing to open with, the loop. The name was
+let go of for each of the three signs and taken again when it went, left to somebody who had it first,
+and taken when they went; with nothing asked of it the thread did not wake once in six seconds. (The
+host's own `pw-dump`, once a second while an application there has sound, does ask it, and is answered
+without a look.) Not tried: a real desktop's login and logout; a real Flatpak or Snap, as neither is
+installed here.

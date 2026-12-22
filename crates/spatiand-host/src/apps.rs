@@ -14,6 +14,9 @@ use spatiand_stream::App;
 /// What starting an application produced.
 pub struct Launched {
     pub pid: u32,
+    /// The whole environment it was started with, for what is opened here in its name later. See
+    /// `links`: its process may no longer have it.
+    pub env: spatiand_host_open::Env,
     /// Our end of the application's control socket, for one that takes the view. See
     /// `appcontrol`: the caller hands it to `appcontrol::watch`.
     pub control: Option<std::os::fd::OwnedFd>,
@@ -30,14 +33,14 @@ pub fn launch(
     x11_display: Option<u32>,
     sound: &[(String, String)],
     pose: Option<std::os::fd::BorrowedFd<'_>>,
-    mut links: Option<&mut crate::links::Links>,
+    links: Option<&mut crate::links::Links>,
 ) -> std::io::Result<Launched> {
     let mut command = Command::new(&app.exec);
     command.args(&app.args);
     if let Some(dir) = &app.workdir {
         command.current_dir(dir);
     }
-    for (key, value) in environment(app, wayland_display, x11_display, links.as_deref_mut()) {
+    for (key, value) in environment(app, wayland_display, x11_display, links) {
         command.env(key, value);
     }
     // Where its sound goes: its own sink, see `audio`. After the catalogue's environment, so
@@ -92,17 +95,28 @@ pub fn launch(
         command.process_group(0);
     }
     let child = command.spawn()?;
-    if let Some(links) = links {
-        links.given(&app.id, &command);
-    }
+    let env = given(&command);
     drop(theirs);
     log::info!("launched {} as pid {}", app.id, child.id());
     // The child is deliberately not waited on here: an application outliving a viewer is the
     // whole point, and the host reaps it when it exits.
     Ok(Launched {
         pid: child.id(),
+        env,
         control: ours,
     })
+}
+
+/// The whole environment a command is started with: this process's own, and what was said to it.
+fn given(command: &Command) -> spatiand_host_open::Env {
+    let mut env: spatiand_host_open::Env = std::env::vars_os().collect();
+    for (key, value) in command.get_envs() {
+        match value {
+            Some(value) => env.insert(key.into(), value.into()),
+            None => env.remove(key),
+        };
+    }
+    env
 }
 
 /// Clear close-on-exec on one descriptor, in the child, between fork and exec.
@@ -207,6 +221,18 @@ pub fn stand_in(program: &std::path::Path, script: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_an_application_was_started_with_is_kept_whole() {
+        let mut command = Command::new("true");
+        command.env("SAID_TO_IT", "yes").env("PATH", "/its/own").env_remove("HOME");
+        let env = given(&command);
+        let get = |key: &str| env.get(std::ffi::OsStr::new(key)).and_then(|v| v.to_str());
+        assert_eq!((get("SAID_TO_IT"), get("PATH"), get("HOME")), (Some("yes"), Some("/its/own"), None));
+        // And what it has from this process, which nobody said to it.
+        let own = std::env::vars_os().filter(|(key, _)| key != "PATH" && key != "HOME").count();
+        assert_eq!(env.len(), own + 2);
+    }
 
     #[test]
     fn with_an_x_server_it_is_offered_and_wayland_still_preferred() {

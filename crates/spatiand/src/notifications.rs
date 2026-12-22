@@ -36,6 +36,10 @@
 //! The bus is read on a thread of its own. Replies and signals are written from whichever thread
 //! has something to say -- the frame loop's press, or the reader's own -- through one shared
 //! handle on the socket.
+//!
+//! **The wire is not only the notifications'**: what is below "the wire" is the tree's one D-Bus,
+//! and the host answers the desktop portal's open-link call with it too
+//! (`crates/spatiand-host/src/portal.rs`), which is why it is open to the rest of the crate.
 
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -48,8 +52,8 @@ use crate::notices::{words as card, Card};
 
 const NAME: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
-const BUS: &str = "org.freedesktop.DBus";
-const BUS_PATH: &str = "/org/freedesktop/DBus";
+pub(crate) const BUS: &str = "org.freedesktop.DBus";
+pub(crate) const BUS_PATH: &str = "/org/freedesktop/DBus";
 /// How long the name is left to whoever has it before it is asked for again.
 const ASK_AGAIN: Duration = Duration::from_secs(10);
 /// A notification that leaves it to the server (`expire_timeout` -1).
@@ -62,14 +66,14 @@ const SHORTEST: Duration = Duration::from_secs(3);
 const LONGEST: Duration = Duration::from_secs(60);
 
 // Message types and flags (the D-Bus specification's).
-const CALL: u8 = 1;
-const RETURN: u8 = 2;
-const ERROR: u8 = 3;
-const SIGNAL: u8 = 4;
-const NO_REPLY_EXPECTED: u8 = 1;
+pub(crate) const CALL: u8 = 1;
+pub(crate) const RETURN: u8 = 2;
+pub(crate) const ERROR: u8 = 3;
+pub(crate) const SIGNAL: u8 = 4;
+pub(crate) const NO_REPLY_EXPECTED: u8 = 1;
 // RequestName's flags.
-const ALLOW_REPLACEMENT: u32 = 1;
-const DO_NOT_QUEUE: u32 = 4;
+pub(crate) const ALLOW_REPLACEMENT: u32 = 1;
+pub(crate) const DO_NOT_QUEUE: u32 = 4;
 
 /// The card, by notification id: the room's one card logic (`crate::notices`), shared with the
 /// Beam Pro's and the Mac's.
@@ -543,12 +547,7 @@ fn answer(m: &Msg) {
         }
         (Some("org.freedesktop.DBus.Peer") | None, "Ping") => Ok(""),
         (Some("org.freedesktop.DBus.Peer") | None, "GetMachineId") => {
-            let id = ["/etc/machine-id", "/var/lib/dbus/machine-id"]
-                .iter()
-                .find_map(|p| std::fs::read_to_string(p).ok())
-                .map(|s| s.trim().to_string())
-                .unwrap_or_default();
-            w.s(&id);
+            w.s(&machine_id());
             Ok("s")
         }
         _ => Err((
@@ -570,6 +569,15 @@ fn answer(m: &Msg) {
         }
     };
     send(&message);
+}
+
+/// What `org.freedesktop.DBus.Peer.GetMachineId` is answered with.
+pub(crate) fn machine_id() -> String {
+    ["/etc/machine-id", "/var/lib/dbus/machine-id"]
+        .iter()
+        .find_map(|p| std::fs::read_to_string(p).ok())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
 }
 
 /// A notice of one of the room's own applications (`crate::notices::post_own`), on the same card.
@@ -683,33 +691,33 @@ fn lasting(expire_ms: i32) -> Duration {
 
 /// A message, as far as this needs one.
 #[derive(Debug, Default)]
-struct Msg {
-    kind: u8,
-    flags: u8,
-    serial: u32,
-    path: Option<String>,
-    interface: Option<String>,
-    member: Option<String>,
-    error: Option<String>,
-    reply_serial: Option<u32>,
-    sender: Option<String>,
-    signature: String,
-    body: Vec<u8>,
+pub(crate) struct Msg {
+    pub(crate) kind: u8,
+    pub(crate) flags: u8,
+    pub(crate) serial: u32,
+    pub(crate) path: Option<String>,
+    pub(crate) interface: Option<String>,
+    pub(crate) member: Option<String>,
+    pub(crate) error: Option<String>,
+    pub(crate) reply_serial: Option<u32>,
+    pub(crate) sender: Option<String>,
+    pub(crate) signature: String,
+    pub(crate) body: Vec<u8>,
     /// Whether its sender wrote it big-endian. Everything this writes is little-endian.
-    big: bool,
+    pub(crate) big: bool,
 }
 
 #[derive(Default)]
-struct Header<'a> {
-    path: Option<&'a str>,
-    interface: Option<&'a str>,
-    member: Option<&'a str>,
-    error: Option<&'a str>,
-    reply_serial: Option<u32>,
-    destination: Option<&'a str>,
+pub(crate) struct Header<'a> {
+    pub(crate) path: Option<&'a str>,
+    pub(crate) interface: Option<&'a str>,
+    pub(crate) member: Option<&'a str>,
+    pub(crate) error: Option<&'a str>,
+    pub(crate) reply_serial: Option<u32>,
+    pub(crate) destination: Option<&'a str>,
 }
 
-fn encode(kind: u8, flags: u8, serial: u32, h: &Header, signature: &str, body: &[u8]) -> Vec<u8> {
+pub(crate) fn encode(kind: u8, flags: u8, serial: u32, h: &Header, signature: &str, body: &[u8]) -> Vec<u8> {
     fn field(w: &mut W, code: u8, signature: &str, put: impl FnOnce(&mut W)) {
         w.pad(8);
         w.y(code);
@@ -756,7 +764,7 @@ fn round8(n: usize) -> usize {
 }
 
 /// How long the message at the start of `bytes` is, once its fixed part has arrived.
-fn frame_len(bytes: &[u8]) -> io::Result<Option<usize>> {
+pub(crate) fn frame_len(bytes: &[u8]) -> io::Result<Option<usize>> {
     if bytes.len() < 16 {
         return Ok(None);
     }
@@ -853,17 +861,29 @@ fn unescape(value: &str) -> Vec<u8> {
 }
 
 /// The connection's reading side, and what has arrived of a message not yet whole.
-struct Conn {
-    stream: UnixStream,
-    inbox: Vec<u8>,
+pub(crate) struct Conn {
+    pub(crate) stream: UnixStream,
+    pub(crate) inbox: Vec<u8>,
 }
 
 impl Conn {
-    fn open() -> io::Result<Conn> {
+    /// The session bus.
+    pub(crate) fn open() -> io::Result<Conn> {
         let address = std::env::var("DBUS_SESSION_BUS_ADDRESS").ok();
         let runtime = std::env::var("XDG_RUNTIME_DIR").ok();
-        let mut last = io::Error::new(io::ErrorKind::NotFound, "no session bus address");
-        for target in targets(address.as_deref(), runtime.as_deref()) {
+        Conn::first_of(targets(address.as_deref(), runtime.as_deref()))
+    }
+
+    /// The system bus. The host's alone: the room asks nothing of it here.
+    #[allow(dead_code)]
+    pub(crate) fn system() -> io::Result<Conn> {
+        let address = std::env::var("DBUS_SYSTEM_BUS_ADDRESS").unwrap_or_else(|_| "unix:path=/run/dbus/system_bus_socket".into());
+        Conn::first_of(targets(Some(&address), None))
+    }
+
+    fn first_of(targets: Vec<Target>) -> io::Result<Conn> {
+        let mut last = io::Error::new(io::ErrorKind::NotFound, "no address for the bus");
+        for target in targets {
             let stream = match &target {
                 Target::Path(path) => UnixStream::connect(path),
                 Target::Abstract(name) => connect_abstract(name),
@@ -876,8 +896,9 @@ impl Conn {
         Err(last)
     }
 
-    /// The next whole message, or `None` when a second passed without one.
-    fn next(&mut self) -> io::Result<Option<Msg>> {
+    /// The next whole message, or `None` when the stream's read timeout (a second here) passed
+    /// without one.
+    pub(crate) fn next(&mut self) -> io::Result<Option<Msg>> {
         loop {
             if let Some(total) = frame_len(&self.inbox)? {
                 if self.inbox.len() >= total {
@@ -938,12 +959,12 @@ fn authenticate(mut stream: UnixStream) -> io::Result<UnixStream> {
 /// Writing, little-endian, each value at its alignment from the start of the message (a body
 /// starts on a multiple of 8, so from the body's start is the same).
 #[derive(Default)]
-struct W {
-    b: Vec<u8>,
+pub(crate) struct W {
+    pub(crate) b: Vec<u8>,
 }
 
 impl W {
-    fn pad(&mut self, n: usize) {
+    pub(crate) fn pad(&mut self, n: usize) {
         while self.b.len() % n != 0 {
             self.b.push(0);
         }
@@ -951,7 +972,7 @@ impl W {
     fn y(&mut self, v: u8) {
         self.b.push(v);
     }
-    fn u(&mut self, v: u32) {
+    pub(crate) fn u(&mut self, v: u32) {
         self.pad(4);
         self.b.extend_from_slice(&v.to_le_bytes());
     }
@@ -959,19 +980,19 @@ impl W {
     fn i(&mut self, v: i32) {
         self.u(v as u32);
     }
-    fn s(&mut self, v: &str) {
+    pub(crate) fn s(&mut self, v: &str) {
         self.u(v.len() as u32);
         self.b.extend_from_slice(v.as_bytes());
         self.b.push(0);
     }
-    fn g(&mut self, v: &str) {
+    pub(crate) fn g(&mut self, v: &str) {
         self.b.push(v.len() as u8);
         self.b.extend_from_slice(v.as_bytes());
         self.b.push(0);
     }
     /// An array: its length in bytes, the padding to its first element (counted out of the
     /// length, and there even when it is empty), then what `elements` writes.
-    fn array(&mut self, element_alignment: usize, elements: impl FnOnce(&mut W)) {
+    pub(crate) fn array(&mut self, element_alignment: usize, elements: impl FnOnce(&mut W)) {
         self.pad(4);
         let at = self.b.len();
         self.b.extend_from_slice(&[0; 4]);
@@ -984,17 +1005,17 @@ impl W {
 }
 
 /// Reading, in either byte order.
-struct R<'a> {
+pub(crate) struct R<'a> {
     b: &'a [u8],
-    p: usize,
+    pub(crate) p: usize,
     big: bool,
 }
 
 impl<'a> R<'a> {
-    fn new(b: &'a [u8], big: bool) -> Self {
+    pub(crate) fn new(b: &'a [u8], big: bool) -> Self {
         R { b, p: 0, big }
     }
-    fn align(&mut self, n: usize) -> Result<(), String> {
+    pub(crate) fn align(&mut self, n: usize) -> Result<(), String> {
         let p = self.p.div_ceil(n) * n;
         if p > self.b.len() {
             return Err("the message ends early".into());
@@ -1011,7 +1032,7 @@ impl<'a> R<'a> {
     fn y(&mut self) -> Result<u8, String> {
         Ok(self.take(1)?[0])
     }
-    fn u32(&mut self) -> Result<u32, String> {
+    pub(crate) fn u32(&mut self) -> Result<u32, String> {
         self.align(4)?;
         let b: [u8; 4] = self.take(4)?.try_into().unwrap();
         Ok(if self.big { u32::from_be_bytes(b) } else { u32::from_le_bytes(b) })
@@ -1019,13 +1040,13 @@ impl<'a> R<'a> {
     fn i32(&mut self) -> Result<i32, String> {
         Ok(self.u32()? as i32)
     }
-    fn s(&mut self) -> Result<String, String> {
+    pub(crate) fn s(&mut self) -> Result<String, String> {
         let n = self.u32()? as usize;
         let text = String::from_utf8_lossy(self.take(n)?).into_owned();
         self.take(1)?;
         Ok(text)
     }
-    fn g(&mut self) -> Result<String, String> {
+    pub(crate) fn g(&mut self) -> Result<String, String> {
         let n = self.y()? as usize;
         let text = String::from_utf8_lossy(self.take(n)?).into_owned();
         self.take(1)?;
@@ -1033,7 +1054,7 @@ impl<'a> R<'a> {
     }
 
     /// Step over values of these types, without understanding them.
-    fn skip(&mut self, signature: &[u8]) -> Result<(), String> {
+    pub(crate) fn skip(&mut self, signature: &[u8]) -> Result<(), String> {
         let mut at = 0;
         while at < signature.len() {
             at = self.skip_one(signature, at, 0)?;

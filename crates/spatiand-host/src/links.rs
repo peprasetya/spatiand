@@ -13,6 +13,11 @@
 //! the default browser's entry itself and never asks `xdg-open`. The opener asks this host over
 //! the control socket (`link <app> <url>`), and the main loop asks [`Links::ask`].
 //!
+//! An application in a sandbox can run none of these, and asks the desktop portal: where no desktop
+//! is logged in here this host answers that (`portal`), finds whose link it is ([`Links::asker`]),
+//! and from there it is the same link, asked of the same [`Links::ask`] and opened here, where it
+//! stays, by the same [`Links::open_in`].
+//!
 //! **What goes, and what stays** ([`decide`]). A link goes to the session only if all of these
 //! hold; otherwise the opener hands it to this computer's own opener, as before:
 //!
@@ -42,21 +47,22 @@
 //! connection had died, which is not known at once, and the link never arrived, or it still waited
 //! there for a display to be shown on.
 //!
-//! **Not covered**: Flatpak and Snap applications, which ask the desktop's portal; a GIO
-//! application whose default browser's entry is in `XDG_DATA_HOME`, which no folder of the host's
-//! can stand in for (said once in the log); KDE's own applications in a KDE session, which ask
-//! KIO; a sign-in whose way back the link does not show (the page opens `claude://...` later, on the
-//! device: the row opens the link here instead). See `docs/remote.md`, "A link opened on a host".
+//! **Not covered**: a sandboxed application where a desktop is logged in here, whose own portal it
+//! asks; a Snap whose `xdg-open` asks snapd's launcher (`io.snapcraft.Launcher`); a GIO application
+//! whose default browser's entry is in `XDG_DATA_HOME`, which no folder of the host's can stand in
+//! for (said once in the log); KDE's own applications in a KDE session, which ask KIO; a sign-in
+//! whose way back the link does not show (the page opens `claude://...` later, on the device: the
+//! row opens the link here instead). See `docs/remote.md`, "A link opened on a host".
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::ffi::OsString;
+use std::ffi::OsStr;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use spatiand_host_open::var;
+use spatiand_host_open::{opens_with, turn, var, Env};
 use spatiand_stream::control::{link_may_cross, LINK_LONGEST};
 use spatiand_stream::way_back::{LOWEST_PORT, MOST_PORTS, STREAMS_AT_ONCE};
 use spatiand_stream::App;
@@ -458,6 +464,79 @@ impl WaysBack {
     }
 }
 
+/// A process that asked the desktop portal for a link, or one that it descends from.
+#[derive(Debug, Clone, Default)]
+pub struct Process {
+    pub pid: i32,
+    /// Its environment, as `/proc` has it: empty where that cannot be read.
+    pub env: Env,
+}
+
+/// How far up a process's parents are looked through. A line this long is no application's.
+const GENERATIONS: usize = 32;
+
+/// The process `pid` and those it descends from, nearest first: up to this host itself, or to the
+/// first process of all.
+pub fn line_of(pid: i32) -> Vec<Process> {
+    let me = std::process::id() as i32;
+    let mut line = Vec::new();
+    let mut next = Some(pid);
+    while let Some(pid) = next.filter(|pid| *pid > 1 && *pid != me && line.len() < GENERATIONS) {
+        line.push(Process { pid, env: environment_of(pid) });
+        next = crate::state::parent_of(pid);
+    }
+    line
+}
+
+fn environment_of(pid: i32) -> Env {
+    use std::os::unix::ffi::OsStrExt;
+    let pairs = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
+    pairs
+        .split(|b| *b == 0)
+        .filter_map(|pair| {
+            let eq = pair.iter().position(|b| *b == b'=')?;
+            Some((OsStr::from_bytes(&pair[..eq]).to_owned(), OsStr::from_bytes(&pair[eq + 1..]).to_owned()))
+        })
+        .collect()
+}
+
+/// Who asked the desktop portal for a link ([`Links::asker`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Asker {
+    /// An application of this host's: its catalogue id, and the environment a link of its is
+    /// opened here in.
+    App { app: String, env: Env },
+    /// Nothing this host started.
+    Stranger,
+    /// This host's own pass-through, or something that it started: a link that was handed on and
+    /// has come round.
+    PassedOn,
+}
+
+/// The scheme of an address, or `None` for what has none (RFC 3986: a letter, then letters, digits,
+/// `+`, `-` and `.`, and a colon).
+pub fn scheme(url: &str) -> Option<&str> {
+    let (scheme, _) = url.split_once(':')?;
+    let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.');
+    (scheme.starts_with(|c: char| c.is_ascii_alphabetic()) && scheme.chars().all(allowed)).then_some(scheme)
+}
+
+/// An address, as the log may say it: its scheme and host, or only the scheme of one that has no
+/// host (`mailto:`). Never the whole.
+pub fn said(url: &str) -> String {
+    match scheme(url) {
+        None => "an address with no scheme".into(),
+        Some(scheme) if url[scheme.len() + 1..].starts_with("//") => spatiand_stream::control::link_for_log(url),
+        Some(scheme) => format!("a {}: address", scheme.chars().take(16).collect::<String>()),
+    }
+}
+
+/// `spatiand-host-open`, beside this program, if it is there.
+pub fn opener() -> Option<PathBuf> {
+    let opener = std::env::current_exe().ok()?.parent()?.join(spatiand_host_open::PROGRAM);
+    opener.is_file().then_some(opener)
+}
+
 /// Links on this host: the opener, the folders it is handed in, and what has been sent lately.
 pub struct Links {
     /// `spatiand-host-open`, beside this program.
@@ -478,12 +557,11 @@ pub struct Links {
     next_id: u32,
     /// The links that crossed in this session, newest last, [`CROSSED_KEPT`] at most.
     crossed: VecDeque<Crossed>,
-    /// The process each application was last started as, by catalogue id: whose environment a
-    /// link it asked for is opened here in.
-    started: HashMap<String, i32>,
-    /// What each was given then, over this process's own environment, for when that process has gone.
-    given: HashMap<String, Vec<(OsString, OsString)>>,
-    /// The processes that links were opened here with ([`Links::open_here`]) and that have not ended.
+    /// The whole environment each application was last started with, by catalogue id: what a link it
+    /// asked for is opened here in. Kept, not read from its process when it is wanted: a launcher's
+    /// has ended by then, and a Flatpak's has become `bwrap`, whose own environment is empty.
+    started: HashMap<String, Env>,
+    /// The processes that links were opened here with ([`Links::open_in`]) and that have not ended.
     pub openers: HashSet<i32>,
     /// The ways back offered to the session, shared with the network thread.
     pub ways: WaysBack,
@@ -496,14 +574,13 @@ impl Links {
     /// Ready to hand applications the opener, or `None`, said once, where it is not beside this
     /// program: then every link opens here, as before.
     pub fn start(socket: &Path) -> Option<Links> {
-        let opener = std::env::current_exe().ok()?.parent()?.join(spatiand_host_open::PROGRAM);
-        if !opener.is_file() {
+        let Some(opener) = opener() else {
             log::warn!(
                 "links: {} is not beside this program, so links the applications here open stay on this computer",
                 spatiand_host_open::PROGRAM
             );
             return None;
-        }
+        };
         let folder = socket.parent()?.join("links");
         match Links::at(opener, &folder, socket) {
             Ok(links) => {
@@ -536,7 +613,6 @@ impl Links {
             next_id: 1,
             crossed: VecDeque::new(),
             started: HashMap::new(),
-            given: HashMap::new(),
             openers: HashSet::new(),
             ways: WaysBack::default(),
             says_had: false,
@@ -584,52 +660,92 @@ impl Links {
         self.crossed.remove(at)
     }
 
-    /// The application `app` was started as process `pid`.
-    pub fn started(&mut self, app: &str, pid: i32) {
-        self.started.insert(app.to_string(), pid);
+    /// The application `app` was started in the environment `env`.
+    pub fn started(&mut self, app: &str, env: Env) {
+        self.started.insert(app.to_string(), env);
     }
 
-    /// What `command`, which starts the application `app`, gives it over this process's own
-    /// environment.
-    pub fn given(&mut self, app: &str, command: &std::process::Command) {
-        let given = command.get_envs().filter_map(|(key, value)| Some((key.to_os_string(), value?.to_os_string()))).collect();
-        self.given.insert(app.to_string(), given);
+    /// **Whose link it is** that a process asked the desktop portal for, `line` being that process
+    /// and those it descends from ([`line_of`]) and `apps` which application each process the host
+    /// started is.
+    ///
+    /// By its parents, up to one the host started. Failing that by what the host told it: a process
+    /// that has left its parents still has the environment they gave it -- and that is the ordinary
+    /// case, not the odd one, as a Flatpak's own calls come from its bus proxy, which `flatpak run`
+    /// starts by way of a process that ends at once.
+    ///
+    /// Before either, whether it is this host's own pass-through come round: the turn the opener
+    /// counts is in the environment of all that it starts.
+    pub fn asker(&self, line: &[Process], apps: &HashMap<i32, String>) -> Asker {
+        let mut keeps = false;
+        let mut app = None;
+        for process in line {
+            if turn(&process.env) > 0 {
+                return Asker::PassedOn;
+            }
+            keeps |= process.env.get(OsStr::new(var::LINKS)).is_some_and(|v| v == "here");
+            app = apps.get(&process.pid).cloned();
+            if app.is_some() {
+                break;
+            }
+        }
+        let Some(app) = app.or_else(|| line.iter().find_map(|process| self.told(&process.env))) else {
+            return Asker::Stranger;
+        };
+        // One that an earlier run of this host started, and that is still here, has only its own.
+        let mut env = match self.started.get(&app) {
+            Some(env) => env.clone(),
+            None => line.first().map(|process| process.env.clone()).unwrap_or_default(),
+        };
+        // `SPATIAND_LINKS=here` said to a part of an application is that part's, as it is to the
+        // opener, which reads its own environment.
+        if keeps {
+            env.insert(var::LINKS.into(), "here".into());
+        }
+        Asker::App { app, env }
+    }
+
+    /// Which application of this host's an environment is, by what the host put in it: the opener's
+    /// own variable, with this host's socket beside it. One that keeps its links here is told
+    /// nothing of the opener, only that it is remote and as which entry.
+    fn told(&self, env: &Env) -> Option<String> {
+        let get = |key: &str| env.get(OsStr::new(key)).and_then(|v| v.to_str()).filter(|v| !v.is_empty());
+        let app = match get(var::SOCKET) {
+            Some(socket) => get(var::APP).filter(|_| Path::new(socket) == self.socket),
+            None => get("SPATIAND_REMOTE_APP").filter(|app| self.started.contains_key(*app)),
+        };
+        app.map(str::to_string)
     }
 
     /// **A link that crossed, opened here instead**, as it would have been before links went to the
-    /// device: this computer's own opener (the opener's pass-through, `SPATIAND_LINKS=here`), in the
-    /// environment the application that asked was started with -- its process's own, read from
-    /// `/proc`, or what it was given if that process has ended, as a launcher's does once the
-    /// application runs -- in a process group of its own. `apps` is which application each process
-    /// the host started is; the caller adds the new one to it, so that what it opens belongs to that
-    /// application as a browser it started itself would. Why not, where it cannot be.
-    pub fn open_here(&self, crossed: &Crossed, apps: &HashMap<i32, String>) -> Result<std::process::Child, String> {
-        use std::os::unix::ffi::OsStrExt;
+    /// device: in the environment the application that asked was started with, whether or not that
+    /// process still runs -- a launcher's ends once the application does. The caller has what it
+    /// opens belong to that application, as a browser it started itself would. Why not, where it
+    /// cannot be.
+    pub fn open_here(&self, crossed: &Crossed) -> Result<std::process::Child, String> {
+        let env = self.started.get(&crossed.app).ok_or_else(|| format!("{} was not started by this host", crossed.app))?;
+        self.open_in(&crossed.url, env)
+    }
+
+    /// **Something opened on this computer**, by its own opener (the opener's pass-through,
+    /// `SPATIAND_LINKS=here`), in this environment and a process group of its own. Why not, where
+    /// there is nothing here to open it with. What it prints goes nowhere: the system's `xdg-open`
+    /// names the whole address where it finds nothing to open it with, and this host's log would
+    /// have it.
+    pub fn open_in(&self, url: &str, env: &Env) -> Result<std::process::Child, String> {
         use std::os::unix::process::CommandExt;
-        let pid = self.started.get(&crossed.app).filter(|pid| apps.get(pid) == Some(&crossed.app));
-        let environ = pid.and_then(|pid| std::fs::read(format!("/proc/{pid}/environ")).ok()).filter(|environ| !environ.is_empty());
-        let mut command = std::process::Command::new(&self.opener);
-        command.arg(&crossed.url);
-        if let Some(environ) = environ {
-            command.env_clear();
-            for pair in environ.split(|b| *b == 0).filter(|pair| !pair.is_empty()) {
-                if let Some(eq) = pair.iter().position(|b| *b == b'=') {
-                    command.env(std::ffi::OsStr::from_bytes(&pair[..eq]), std::ffi::OsStr::from_bytes(&pair[eq + 1..]));
-                }
-            }
-        } else {
-            let given = self.given.get(&crossed.app).ok_or_else(|| format!("{} was not started by this host", crossed.app))?;
-            command.envs(given.iter().map(|(key, value)| (key, value)));
-        }
-        // Its words go nowhere: the computer's own xdg-open names the whole address where it finds
-        // nothing to open it with, and this host's log would have it.
-        command
+        opens_with(env, &self.opener).ok_or("this computer has no xdg-open to open it with")?;
+        std::process::Command::new(&self.opener)
+            .arg(url)
+            .env_clear()
+            .envs(env)
             .env(var::LINKS, "here")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .process_group(0);
-        command.spawn().map_err(|e| format!("{} could not be started ({e})", self.opener.display()))
+            .process_group(0)
+            .spawn()
+            .map_err(|e| format!("{} could not be started ({e})", self.opener.display()))
     }
 
     /// **What an application is told, for its links to come here**: added to `env` -- what the
@@ -1168,6 +1284,7 @@ fn id_paths(id: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::process::CommandExt;
 
     fn opens(url: &str) -> Result<Vec<u16>, Stays> {
         decide(url, Session::Opens, 0)
@@ -1411,37 +1528,129 @@ mod tests {
         let told = dir.join("told");
         crate::apps::stand_in(&opener, &format!("#!/bin/sh\nprintf '%s\\n' \"$1\" \"$SPATIAND_LINKS\" \"$THE_APPS_OWN\" \"$(readlink /proc/$$/fd/1 /proc/$$/fd/2)\" > '{}'\n", told.display()));
         let mut links = Links::at(opener, &dir.join("links"), &dir.join("control")).unwrap();
-        // The application, a process of its own with an environment of its own.
-        let mut app = std::process::Command::new("sleep").arg("30").env("THE_APPS_OWN", "yes").spawn().unwrap();
-        let pid = app.id() as i32;
-        // Once it is that program: until then its environment is still this one's.
-        let started = Instant::now();
-        while !std::fs::read(format!("/proc/{pid}/environ")).is_ok_and(|e| e.windows(13).any(|w| w == b"THE_APPS_OWN=")) {
-            assert!(started.elapsed() < Duration::from_secs(5), "the application never started");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        links.started("claude", pid);
-        let apps = HashMap::from([(pid, "claude".to_string())]);
+        // The computer's own, which has to be there for a link to be opened here at all.
+        let own = dir.join("own");
+        write(&own.join("xdg-open"), "#!/bin/sh\n");
+        std::fs::set_permissions(own.join("xdg-open"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let env = environ(&[("THE_APPS_OWN", "yes"), ("PATH", &format!("{}:/usr/bin:/bin", own.display()))]);
+        // As it was started, whatever its process has become since, or if it has gone.
+        links.started("claude", env.clone());
         let (id, _) = links.ask("claude", "https://example.com/sign-in?code=1", Session::Opens, Instant::now()).unwrap();
         let crossed = links.take(id).unwrap();
-        let mut opened = links.open_here(&crossed, &apps).expect("opened");
+        let mut opened = links.open_here(&crossed).expect("opened");
         assert!(opened.wait().unwrap().success());
         let said = std::fs::read_to_string(&told).unwrap();
         // Its words go nowhere, for they can have the whole address in them.
         assert_eq!(said, "https://example.com/sign-in?code=1\nhere\nyes\n/dev/null\n/dev/null\n");
-        // Its first process has ended, as a launcher's does once the application runs (VS Code's
-        // `code`): what the host gave it at its launch.
-        app.kill().unwrap();
-        app.wait().unwrap();
-        links.given("claude", std::process::Command::new("claude").env("THE_APPS_OWN", "given"));
-        let mut opened = links.open_here(&crossed, &HashMap::new()).expect("opened");
-        assert!(opened.wait().unwrap().success());
-        let said = std::fs::read_to_string(&told).unwrap();
-        assert_eq!(said, "https://example.com/sign-in?code=1\nhere\ngiven\n/dev/null\n/dev/null\n");
         // One this host never started has no environment to open it in.
         let stranger = Crossed { app: "stranger".into(), ..crossed };
-        assert!(links.open_here(&stranger, &HashMap::new()).unwrap_err().contains("not started by this host"));
+        assert!(links.open_here(&stranger).unwrap_err().contains("not started by this host"));
+        // Nor is one said to be opened where this computer has nothing to open it with.
+        let why = links.open_in("https://example.com/", &environ(&[("PATH", "/nowhere")])).unwrap_err();
+        assert!(why.contains("no xdg-open"), "{why}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn environ(pairs: &[(&str, &str)]) -> Env {
+        pairs.iter().map(|(k, v)| (k.into(), v.into())).collect()
+    }
+
+    #[test]
+    fn whose_link_it_is_by_the_parents_then_by_what_the_host_told_it() {
+        let dir = folder("asker");
+        let control = dir.join("control");
+        let mut links = Links::at(dir.join("opener"), &dir.join("links"), &control).unwrap();
+        let socket = control.to_str().unwrap();
+        let told = |app: &str| environ(&[(var::SOCKET, socket), (var::APP, app), ("SPATIAND_REMOTE_APP", app)]);
+        let given = |app: &str| {
+            let mut env = told(app);
+            env.insert("AS".into(), "started".into());
+            env
+        };
+        links.started("claude", given("claude"));
+        links.started("here", environ(&[(var::LINKS, "here"), ("SPATIAND_REMOTE_APP", "here"), ("AS", "started")]));
+        let apps = HashMap::from([(100, "claude".to_string()), (200, "here".to_string()), (300, "claude".to_string())]);
+        let at = |pid: i32, env: Env| Process { pid, env };
+        let bare = || environ(&[]);
+        let is = |app: &str, env: Env| Asker::App { app: app.into(), env };
+
+        // By its parents, whatever is or is not in the environments on the way: a sandbox clears
+        // them, and the process the host started may itself have none left.
+        assert_eq!(links.asker(&[at(103, bare()), at(102, bare()), at(100, bare()), at(50, bare())], &apps), is("claude", given("claude")));
+        assert_eq!(links.asker(&[at(100, told("claude"))], &apps), is("claude", given("claude")));
+        // By the opener's variable, for one that has left them: a Flatpak's bus proxy.
+        assert_eq!(links.asker(&[at(900, told("claude")), at(800, bare())], &apps), is("claude", given("claude")));
+        // One still here from before this host was started again has only its own environment.
+        assert_eq!(links.asker(&[at(900, told("older"))], &apps), is("older", told("older")));
+        // Neither: nobody of this host's. Nor by another host's word, nor by the entry's name alone
+        // for one this host has not started.
+        assert_eq!(links.asker(&[at(900, bare()), at(800, bare())], &apps), Asker::Stranger);
+        assert_eq!(links.asker(&[], &apps), Asker::Stranger, "a process that has gone");
+        let others = environ(&[(var::SOCKET, "/run/user/1000/other/control"), (var::APP, "claude"), ("SPATIAND_REMOTE_APP", "claude")]);
+        assert_eq!(links.asker(&[at(900, others)], &apps), Asker::Stranger);
+        assert_eq!(links.asker(&[at(900, environ(&[("SPATIAND_REMOTE_APP", "never")]))], &apps), Asker::Stranger);
+
+        // An application that keeps its links here is found the same two ways, and the opener's own
+        // rule keeps them.
+        let kept = is("here", environ(&[(var::LINKS, "here"), ("SPATIAND_REMOTE_APP", "here"), ("AS", "started")]));
+        let own = environ(&[(var::LINKS, "here"), ("SPATIAND_REMOTE_APP", "here")]);
+        assert_eq!(links.asker(&[at(201, bare()), at(200, own.clone())], &apps), kept);
+        assert_eq!(links.asker(&[at(900, own)], &apps), kept);
+        // And one part of an application that does.
+        let mut part = told("claude");
+        part.insert(var::LINKS.into(), "here".into());
+        let Asker::App { app, env } = links.asker(&[at(101, part), at(100, told("claude"))], &apps) else { panic!("not an application's") };
+        assert_eq!(app, "claude");
+        assert!(!spatiand_host_open::may_ask(&env) && spatiand_host_open::may_ask(&given("claude")));
+
+        // The host's own pass-through, or what it started: come round, whoever's link it was.
+        let turned = environ(&[(var::TURN, "1"), (var::LINKS, "here"), ("SPATIAND_REMOTE_APP", "claude")]);
+        assert_eq!(links.asker(&[at(302, turned.clone())], &apps), Asker::PassedOn, "by its own environment");
+        assert_eq!(links.asker(&[at(302, bare()), at(300, turned.clone())], &apps), Asker::PassedOn, "by its parent's");
+        assert_eq!(links.asker(&[at(302, bare()), at(700, turned)], &apps), Asker::PassedOn, "one of nobody's");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_process_is_known_with_those_it_descends_from_up_to_this_one() {
+        // A shell that waits on another program: the program, the shell, and there it ends, as this
+        // process -- the host, in the host -- is no part of the line.
+        let mut shell = std::process::Command::new("sh")
+            .args(["-c", "env INNER=yes sleep 30 & wait"])
+            .env("OUTER", "yes")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        let children = format!("/proc/{0}/task/{0}/children", shell.id());
+        let line = loop {
+            let child = std::fs::read_to_string(&children).unwrap_or_default().split_whitespace().next().and_then(|c| c.parse().ok());
+            let line = child.map(line_of).unwrap_or_default();
+            // Once it is that program: until then its environment is still the shell's.
+            if line.first().is_some_and(|p| p.env.contains_key(OsStr::new("INNER"))) {
+                break line;
+            }
+            assert!(Instant::now() < until, "the shell never started it");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        // SAFETY: a signal to the process group made above.
+        unsafe { libc::kill(-(shell.id() as i32), libc::SIGKILL) };
+        shell.wait().unwrap();
+        assert_eq!(line.len(), 2, "{:?}", line.iter().map(|p| p.pid).collect::<Vec<_>>());
+        assert_eq!(line[1].pid, shell.id() as i32);
+        assert!(line.iter().all(|p| p.env.get(OsStr::new("OUTER")).is_some_and(|v| v == "yes")));
+        assert!(line_of(0).is_empty() && line_of(1).is_empty() && line_of(std::process::id() as i32).is_empty());
+    }
+
+    #[test]
+    fn an_address_is_never_logged_whole() {
+        assert_eq!(said("https://login.example.com/o?code=SECRET"), "https://login.example.com");
+        assert_eq!(said("mailto:someone@example.com?body=http://x/"), "a mailto: address");
+        assert_eq!(said("slack:SECRET"), "a slack: address");
+        assert_eq!(said("claude://auth/SECRET"), "claude://auth");
+        for none in ["SECRET", "", ":SECRET", "a b:SECRET", "a b://SECRET", "1x:SECRET", "SECRET?x=y:z"] {
+            assert_eq!(said(none), "an address with no scheme", "{none:?}");
+        }
     }
 
     #[test]

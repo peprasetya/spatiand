@@ -111,8 +111,16 @@ comes back another way opens here. And if a sign-in cannot finish in the
 glasses, the application's window menu (`⋯`) has "Open link on computer" for
 a quarter of an hour: the link opens in this computer's browser instead, as
 before. To keep one application's links on this computer, give it
-`SPATIAND_LINKS=here` in Host settings, under its "Environment". Applications
-installed as Flatpak or Snap open theirs here.
+`SPATIAND_LINKS=here` in Host settings, under its "Environment".
+
+Applications installed as Flatpak, and some installed as Snap, ask the desktop
+to open a link. While nobody is logged in to a desktop on this computer the
+host answers them, and their links open on your device like the others'. While
+somebody is, that desktop answers, and they open here. To have the host leave
+this alone, give the host itself `SPATIAND_PORTAL=off`:
+`systemctl --user edit spatiand-host`, and the two lines `[Service]` and
+`Environment=SPATIAND_PORTAL=off`; then restart it, which closes the
+applications it has open.
 
 What is in the folder
 ---------------------

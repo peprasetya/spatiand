@@ -63,6 +63,9 @@ pub mod var {
     pub const ALL: [&str; 6] = [SOCKET, APP, BIN, SHARE, BROWSER_WAS, DATA_DIRS_WAS];
 }
 
+/// An environment, whole: this program's own, or the one the host started an application with.
+pub type Env = BTreeMap<OsString, OsString>;
+
 /// How long the host is waited for: it answers in a turn of its loop, a few milliseconds.
 pub const PATIENCE: Duration = Duration::from_millis(1500);
 
@@ -123,13 +126,13 @@ pub fn stand_in(args: &[OsString]) -> Option<StandIn> {
 }
 
 /// How many times this chain has been handed on already ([`var::TURN`]).
-pub fn turn(env: &BTreeMap<OsString, OsString>) -> u32 {
+pub fn turn(env: &Env) -> u32 {
     env.get(OsStr::new(var::TURN)).and_then(|t| t.to_str()).and_then(|t| t.parse().ok()).unwrap_or(0)
 }
 
 /// Whether the host may be asked: the first time round, with its socket named, and not for an
 /// application that keeps its links here.
-pub fn may_ask(env: &BTreeMap<OsString, OsString>) -> bool {
+pub fn may_ask(env: &Env) -> bool {
     turn(env) == 0
         && env.get(OsStr::new(var::LINKS)).is_none_or(|v| v != "here")
         && env.get(OsStr::new(var::SOCKET)).is_some_and(|s| !s.is_empty())
@@ -188,8 +191,8 @@ pub fn ask_host(socket: &Path, app: &str, url: &str, patience: Duration) -> std:
 ///
 /// `me` is this program's own path, as `current_exe` gives it. Where the application changed one
 /// of these itself, only the host's part of it is taken out.
-pub fn restore(env: &mut BTreeMap<OsString, OsString>, me: &Path) {
-    let get = |env: &BTreeMap<OsString, OsString>, key: &str| env.get(OsStr::new(key)).cloned();
+pub fn restore(env: &mut Env, me: &Path) {
+    let get = |env: &Env, key: &str| env.get(OsStr::new(key)).cloned();
     let turn = turn(env);
     let bin = get(env, var::BIN).filter(|b| !b.is_empty());
     let share = get(env, var::SHARE).filter(|s| !s.is_empty());
@@ -266,6 +269,30 @@ pub fn real_opener(path: &OsStr, me: &Path) -> Option<PathBuf> {
         })
 }
 
+/// What this computer opens a thing with, when this program does not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum With {
+    /// Its own `xdg-open`.
+    Opener(PathBuf),
+    /// It has none: what `BROWSER` was, as `xdg-open` itself would have used it
+    /// ([`browser_commands`]).
+    Browser(String),
+}
+
+/// What there is to open a thing with here, for an application in `env` as the host left it: what
+/// this program hands on to, and what the host asks before it says that a link was opened here.
+/// `None`: nothing.
+pub fn opens_with(env: &Env, me: &Path) -> Option<With> {
+    let mut was = env.clone();
+    restore(&mut was, me);
+    let path = was.get(OsStr::new("PATH")).cloned().unwrap_or_default();
+    if let Some(real) = real_opener(&path, me) {
+        return Some(With::Opener(real));
+    }
+    let browser = env.get(OsStr::new(var::BROWSER_WAS)).and_then(|b| b.to_str()).filter(|b| !b.trim().is_empty())?;
+    Some(With::Browser(browser.to_string()))
+}
+
 /// `BROWSER` as `xdg-open` reads it: browsers separated by `:`, each a command whose `%s` is the
 /// address, or that is given the address after it. What to run for each, in order.
 pub fn browser_commands(browser: &str, argument: &str) -> Vec<Vec<String>> {
@@ -299,6 +326,32 @@ mod tests {
 
     fn get(env: &BTreeMap<OsString, OsString>, key: &str) -> Option<String> {
         env.get(OsStr::new(key)).map(|v| v.to_string_lossy().into_owned())
+    }
+
+    #[test]
+    fn what_there_is_to_open_a_thing_with_is_the_next_opener_or_what_browser_was() {
+        let dir = folder("with");
+        let me = dir.join(PROGRAM);
+        program(&me);
+        let ours = dir.join("ours");
+        let real = dir.join("real");
+        for d in [&ours, &real] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::os::unix::fs::symlink(&me, ours.join("xdg-open")).unwrap();
+        program(&real.join("xdg-open"));
+        let (ours, real) = (ours.to_str().unwrap(), real.to_str().unwrap());
+        let both = env(&[("PATH", &format!("{ours}:{real}")), (var::BIN, ours), (var::BROWSER_WAS, "firefox")]);
+        assert_eq!(opens_with(&both, &me), Some(With::Opener(Path::new(real).join("xdg-open"))));
+        // No xdg-open but this program: what BROWSER was, or nothing at all.
+        let alone = env(&[("PATH", ours), (var::BIN, ours), (var::BROWSER_WAS, "firefox")]);
+        assert_eq!(opens_with(&alone, &me), Some(With::Browser("firefox".into())));
+        assert_eq!(opens_with(&env(&[("PATH", ours), (var::BIN, ours), (var::BROWSER_WAS, " ")]), &me), None);
+        assert_eq!(opens_with(&env(&[("PATH", ours), (var::BIN, ours)]), &me), None);
+        assert_eq!(opens_with(&env(&[]), &me), None);
+        // Asking changes nothing: it is the application's environment still.
+        assert_eq!(get(&both, "PATH"), Some(format!("{ours}:{real}")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A folder of the test's own: in `TMPDIR` (on deepmagpie the share, not /tmp's memory), or
