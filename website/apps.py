@@ -128,11 +128,11 @@ APPS = [
         "id": "spatipal", "head": "SpatiPal: a self-hosted AI assistant with a figure and a voice", "name": "SpatiPal", "what": "The assistant",
         "one": "An assistant with a figure in the room, a voice, and hands on your windows.",
         "lede": "Say its name. A pal answers aloud from where it stands, sees the window you are looking at, and can work any window the way a hand would: read, click, scroll, drag, type. It runs on models you host yourself.",
-        "shot": ("win/spatipal-room.jpg", "Pixel", "Pixel, the built-in pal, beside its window in the headless room."),
+        "shot": ("win/spatipal-room.jpg", "Spati", "Spati, the built-in pal, waving beside its window in the headless room."),
         "frame": False,
         "numbers": [("1.6", "s", "from the end of your sentence to the first sound of the answer"), ("0.17", "s", "to the small model's first word"), ("0", "", "accounts with anybody's cloud needed")],
         "features": [
-            ("Pixel, and pals of your own", "Pixel is the built-in pal. Any other is a folder you make: a name, a personality, a voice, a figure, its own chats, even its own models. A pal can be marked private."),
+            ("Spati, and pals of your own", "Spati is the built-in pal: a small being made of cubes of light, neither he nor she, drawn by Spatiand itself. Any other is a folder you make: a name, a personality, a voice, a figure, its own chats, even its own models. A pal can be marked private."),
             ("Wakes on its name", "Or on a follow-up within about eight seconds. It can be spoken over, and told to stop."),
             ("Two minds", "A small, quick model answers at once and hands anything harder to a larger one by itself, while the figure shows it is thinking."),
             ("It sees what you see", "The picture of the window you are looking at first; its text only when you ask about more than is on screen."),

@@ -17,12 +17,12 @@ export const WINDOWS = [
   { id: 'spatireel', title: 'The Quiet Reef — SpatiReel', yaw: 47, width: 1.42, aspect: 16 / 9, src: IMG + 'win/film.jpg', film: true, sound: true },
   { id: 'spatiloupe', title: 'lake.jpg — SpatiLoupe', yaw: 94, width: 1.36, aspect: 1440 / 900, src: IMG + 'win/spatiloupe.jpg' },
   { id: 'spatikey', title: 'SpatiKey', yaw: 139, width: 1.3, aspect: 1280 / 860, src: IMG + 'win/spatikey.jpg' },
-  { id: 'spatipal', title: 'Pixel', yaw: 228, width: 1.3, aspect: 1280 / 860, src: IMG + 'win/spatipal.jpg' },
+  { id: 'spatipal', title: 'Spati', yaw: 228, width: 1.3, aspect: 1280 / 860, src: IMG + 'win/spatipal.jpg' },
   { id: 'spatishelf', title: 'Home — SpatiShelf', yaw: 271, width: 1.36, aspect: 1440 / 900, src: IMG + 'win/spatishelf.jpg' },
   { id: 'spatiquill', title: 'room — SpatiQuill', yaw: 315, width: 1.36, aspect: 1280 / 820, src: IMG + 'win/spatiquill.jpg' },
   { id: 'remote', title: 'Qalculate!', yaw: 0, pitch: 33, width: 1.2, aspect: 1280 / 800, src: IMG + 'win/remote.jpg', remote: true, badge: 'from another computer' },
 ];
-const PIXEL = { yaw: 203, pitch: -9, dist: 2.0, size: 0.3 };
+const SPATI = { src: IMG + 'spati.json', yaw: 203, pitch: -9, dist: 2.0, tall: 0.56 };
 
 const ICON = {
   sound: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6M18.3 6.5a8 8 0 0 1 0 11"/></svg>',
@@ -85,7 +85,7 @@ export function mountStory() {
   const stage = document.querySelector('.stage'), canvas = stage?.querySelector('canvas'); if (!canvas) return;
   if (!webglOk()) { stills(stage); return; }
   const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const room = new Room(canvas, { windows: WINDOWS, apps: APPS, pixel: PIXEL, sway: reduce ? 0 : 1, lockPitch: true, fov: 56 });
+  const room = new Room(canvas, { windows: WINDOWS, apps: APPS, pal: SPATI, sway: reduce ? 0 : 1, lockPitch: true, fov: 56 });
   window.__room = room;
   const lens = stage.querySelector('.lens');
   const { bar, bs } = hud(room, document.body, { lens });
@@ -106,15 +106,17 @@ export function mountStory() {
     let i = best, j = centres[best] < mid ? Math.min(best + 1, chapters.length - 1) : Math.max(best - 1, 0);
     const a = chapters[i], b = chapters[j], span = Math.abs(centres[j] - centres[i]) || 1, k = i === j ? 0 : Math.min(1, Math.abs(centres[i] - mid) / span);
     const e = k * k * (3 - 2 * k), num = (el, n) => parseFloat(el.dataset[n] || 0);
-    room.guide = { yaw: num(a, 'yaw') + (num(b, 'yaw') - num(a, 'yaw')) * e, pitch: num(a, 'pitch') + (num(b, 'pitch') - num(a, 'pitch')) * e };
+    // On a phone the words lie over the lower half: the view is turned down, so that what they speak of is above them.
+    const down = window.innerWidth <= 700 ? 11 : 0;
+    room.guide = { yaw: num(a, 'yaw') + (num(b, 'yaw') - num(a, 'yaw')) * e, pitch: num(a, 'pitch') + (num(b, 'pitch') - num(a, 'pitch')) * e - down };
     if (best !== current) { current = best; const c = chapters[best];
       [...(dots?.children || [])].forEach((d, n) => d.classList.toggle('on', n === best));
       const wantLens = c.dataset.lens === '1'; lens.classList.toggle('on', wantLens); bs.lens.setAttribute('aria-pressed', wantLens);
       if (wantLens && room.mode === 'sbs') { room.setMode('mono'); bs.eyes.setAttribute('aria-pressed', false); }
       if (c.dataset.focus) room.setFocus(room.byId[c.dataset.focus] || null);
       if (c.dataset.show) c.dataset.show.split(',').forEach(id => room.byId[id]?.show(true));
-      room.pixelTarget = c.dataset.pixel === '1' || room.pixelTarget ? 1 : 0;
-      if (c.dataset.pixel === '1') setTimeout(() => room.pokePixel(), 900);
+      room.palTarget = c.dataset.pal === '1' || room.palTarget ? 1 : 0;
+      if (c.dataset.pal === '1') setTimeout(() => room.pokePal(), 900);
     }
     const end = story.getBoundingClientRect().bottom;
     const past = end < window.innerHeight * 0.45;
@@ -129,7 +131,7 @@ export function mountStory() {
 export function mountBox(box) {
   const canvas = box.querySelector('canvas');
   if (!webglOk()) { fallback(box); return; }
-  const room = new Room(canvas, { windows: WINDOWS.map(w => ({ ...w, shown: !w.remote })), apps: APPS, pixel: { ...PIXEL, shown: true }, wheelDepth: true, fov: 60 });
+  const room = new Room(canvas, { windows: WINDOWS.map(w => ({ ...w, shown: !w.remote })), apps: APPS, pal: { ...SPATI, shown: true }, wheelDepth: true, fov: 60 });
   window.__room = room;
   room.setFocus(room.byId.spatimesh);
   const lens = box.querySelector('.lens'), tip = box.querySelector('.tip');

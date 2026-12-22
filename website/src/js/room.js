@@ -234,34 +234,97 @@ class RoomWindow {
   }
 }
 
-// ---------------------------------------------------------------- Pixel, the built-in pal
-function makePixel() {
-  const g = new THREE.Group();
-  const shell = new THREE.MeshStandardMaterial({ color: 0xd9dde6, roughness: 0.42, metalness: 0.05 });
-  const dark = new THREE.MeshStandardMaterial({ color: 0x07090f, roughness: 0.25, metalness: 0.2 });
-  const glow = new THREE.MeshBasicMaterial({ color: 0x25f5d6 });
-  const ball = (r, mat) => new THREE.Mesh(new THREE.SphereGeometry(r, 40, 28), mat);
-  const body = ball(0.5, shell); body.scale.set(0.82, 1, 0.8); body.position.y = -0.62;
-  const chest = ball(0.06, glow); chest.scale.set(1.3, 0.55, 0.5); chest.position.set(0, -0.55, 0.39);
-  const head = new THREE.Group(); head.position.y = 0.2;
-  const skull = ball(0.5, shell); skull.scale.set(1.18, 0.92, 1);
-  const visor = ball(0.42, dark); visor.scale.set(1.16, 0.74, 0.75); visor.position.set(0, -0.02, 0.2);
-  const eyeL = ball(0.075, glow), eyeR = ball(0.075, glow);
-  eyeL.scale.set(0.85, 1.25, 0.35); eyeR.scale.copy(eyeL.scale);
-  eyeL.position.set(-0.17, -0.02, 0.5); eyeR.position.set(0.17, -0.02, 0.5);
-  const earL = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.06, 24), glow), earR = earL.clone();
-  earL.rotation.z = Math.PI / 2; earR.rotation.z = Math.PI / 2; earL.position.set(-0.59, 0, 0); earR.position.set(0.59, 0, 0);
-  const stalk = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.24, 8), shell); stalk.position.y = 0.56;
-  const tip = ball(0.055, glow); tip.position.y = 0.7;
-  head.add(skull, visor, eyeL, eyeR, earL, earR, stalk, tip);
-  const armL = ball(0.2, shell), armR = ball(0.2, shell);
-  armL.scale.set(0.5, 1.15, 0.5); armR.scale.copy(armL.scale);
-  const pivL = new THREE.Group(), pivR = new THREE.Group();
-  pivL.position.set(-0.5, -0.4, 0); pivR.position.set(0.5, -0.4, 0); armL.position.y = -0.22; armR.position.y = -0.22;
-  pivL.rotation.z = -0.25; pivR.rotation.z = 0.25; pivL.add(armL); pivR.add(armR);
-  g.add(body, chest, head, pivL, pivR);
-  g.userData = { head, eyeL, eyeR, pivL, pivR, tip, wave: 0, blink: 0, nextBlink: 2 };
-  return g;
+// ---------------------------------------------------------------- Spati, the built-in pal
+// The figure is the room's own (its file is made by website/tools/figure.py) and so is the light on
+// it: some of its colour with no light at all, and a key light from over the viewer's shoulder.
+const PAL_VERT = `
+#include <common>
+#include <skinning_pars_vertex>
+#include <morphtarget_pars_vertex>
+varying vec3 vN; varying vec3 vW; varying vec3 vC;
+void main() {
+  #include <beginnormal_vertex>
+  #include <skinbase_vertex>
+  #include <skinnormal_vertex>
+  #include <begin_vertex>
+  #include <morphtarget_vertex>
+  #include <skinning_vertex>
+  vN = normalize(mat3(modelMatrix) * objectNormal); vC = color;
+  vec4 w = modelMatrix * vec4(transformed, 1.0); vW = w.xyz;
+  gl_Position = projectionMatrix * viewMatrix * w;
+}`;
+const PAL_FRAG = `
+varying vec3 vN; varying vec3 vW; varying vec3 vC; uniform float uGlow; uniform float uGloss;
+void main() {
+  vec3 n = normalize(vN), v = normalize(cameraPosition - vW), up = vec3(0.0, 1.0, 0.0);
+  if (dot(n, v) < 0.0) n = -n;
+  vec3 side = normalize(cross(up, v) + vec3(1e-4, 0.0, 0.0)), l = normalize(v + up * 0.55 + side * 0.35);
+  vec3 ambient = mix(vec3(0.30, 0.29, 0.30), vec3(0.44, 0.45, 0.48), n.y * 0.5 + 0.5);
+  vec3 c = vC * mix(ambient + vec3(0.62, 0.60, 0.57) * max(dot(n, l), 0.0), vec3(1.0), uGlow);
+  float nh = max(dot(n, normalize(l + v)), 0.0);
+  c += pow(nh, 16.0) * 0.03 + pow(1.0 - max(dot(n, v), 0.0), 3.0) * 0.12 * vec3(0.55, 0.85, 1.0) + pow(nh, 48.0) * uGloss;
+  gl_FragColor = vec4(c, 1.0);
+}`;
+class Pal {
+  constructor(d) {
+    const summed = (list, wide) => { for (let i = wide; i < list.length; i++) list[i] += list[i - wide]; return list; };   // each number is kept as how far from the last
+    const lengths = list => Float32Array.from(list, v => v / d.unit);
+    this.group = new THREE.Group();
+    this.nodes = d.nodes.map(() => new THREE.Bone());
+    d.nodes.forEach(([parent], i) => (parent < 0 ? this.group : this.nodes[parent]).add(this.nodes[i]));
+    this.head = new THREE.Group();                                   // between its neck and its head: where it looks
+    const head = this.nodes[d.head]; head.parent.add(this.head); this.head.add(head);
+    const skeleton = new THREE.Skeleton(this.nodes, this.nodes.map(() => new THREE.Matrix4()));
+    this.faces = [];
+    for (const p of d.parts) {
+      const g = new THREE.BufferGeometry(), n = p.points.length / 3;
+      g.setAttribute('position', new THREE.BufferAttribute(lengths(summed(p.points, 3)), 3));
+      g.setAttribute('normal', new THREE.BufferAttribute(Float32Array.from(summed(p.normals, 3), v => v / 127), 3));
+      g.setAttribute('color', new THREE.BufferAttribute(Float32Array.from(summed(p.colors, 3), v => v / 255), 3));
+      g.setIndex(summed(p.faces, 1));
+      const m = new THREE.ShaderMaterial({ vertexShader: PAL_VERT, fragmentShader: PAL_FRAG, vertexColors: true, uniforms: { uGlow: { value: p.glow }, uGloss: { value: p.gloss } } });
+      if (p.joints) {
+        const on = new Uint16Array(n * 4), w = new Float32Array(n * 4);
+        summed(p.joints, 1).forEach((j, i) => { on[i * 4] = j; w[i * 4] = 1; });
+        g.setAttribute('skinIndex', new THREE.BufferAttribute(on, 4)); g.setAttribute('skinWeight', new THREE.BufferAttribute(w, 4));
+        const mesh = new THREE.SkinnedMesh(g, m); mesh.frustumCulled = false; this.group.add(mesh); mesh.bind(skeleton, new THREE.Matrix4());
+      } else {
+        if (p.looks) { g.morphTargetsRelative = true; g.morphAttributes.position = Object.entries(p.looks).map(([name, l]) => { const a = new THREE.BufferAttribute(lengths(summed(l, 3)), 3); a.name = name; return a; }); }
+        const mesh = new THREE.Mesh(g, m); mesh.frustumCulled = false; this.nodes[p.node].add(mesh); if (p.looks) this.faces.push(mesh);
+      }
+    }
+    const WIDE = { t: 3, r: 4, s: 3 }, AT = { t: 0, r: 3, s: 7 };
+    this.rest = Float32Array.from(d.nodes.flatMap(n => n.slice(1)));
+    this.moves = Object.fromEntries(Object.entries(d.moves).map(([name, m]) => [name, { ...m, tracks: m.tracks.map(([node, kind, keys]) => {
+      const k = kind === 'r' ? 16383 : d.unit; return { at: node * 10 + AT[kind], wide: WIDE[kind], keys: Float32Array.from(summed(keys, WIDE[kind]), v => v / k) }; }) }]));
+    this.now = new Float32Array(this.rest.length); this.other = new Float32Array(this.rest.length);
+    this.move = null; this.much = 0; this.t = 0; this.look = { blink: 0, happy: 0, aa: 0 }; this.nextBlink = 2; this.blink = 0; this.talk = 0; this.turn = 0;
+    // What the pointer meets: a soft shape round it, rather than its ten thousand corners each time.
+    this.touch = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), new THREE.MeshBasicMaterial()); this.touch.scale.set(0.3, 0.45, 0.26); this.touch.position.y = 0.44; this.touch.visible = false; this.group.add(this.touch);
+  }
+  sample(move, t, out) {
+    out.set(this.rest); const f = clamp(t / move.length, 0, 1) * (move.frames - 1), i = Math.min(Math.floor(f), move.frames - 2), k = f - i;
+    for (const { at, wide, keys } of move.tracks) { const a = keys.length > wide ? i * wide : 0, b = keys.length > wide ? a + wide : 0; this.between(keys, a, keys, b, k, out, at, wide); }
+  }
+  between(p, a, q, b, k, out, at, wide) {
+    let same = 1; if (wide === 4 && p[a] * q[b] + p[a + 1] * q[b + 1] + p[a + 2] * q[b + 2] + p[a + 3] * q[b + 3] < 0) same = -1;
+    for (let i = 0; i < wide; i++) out[at + i] = p[a + i] + (q[b + i] * same - p[a + i]) * k;
+  }
+  poke() { const names = Object.keys(this.moves).filter(n => n !== 'idle'); this.move = this.moves[names[this.turn++ % names.length]]; this.began = this.t; this.talk = 0.7; }
+  // `at`: where it looks, in its own frame.
+  update(dt, at) {
+    this.t += dt; const idle = this.moves.idle; this.sample(idle, this.t % idle.length, this.now);
+    const into = this.move ? this.t - this.began : 0; if (this.move && into > this.move.length) this.move = null;
+    this.much = this.move ? Math.min(1, into / 0.25, (this.move.length - into) / 0.25) : 0;
+    if (this.much > 0) { this.sample(this.move, into, this.other); const n = this.now, o = this.other, k = ease(this.much);
+      for (let i = 0; i < n.length; i += 10) { this.between(n, i, o, i, k, n, i, 3); this.between(n, i + 3, o, i + 3, k, n, i + 3, 4); this.between(n, i + 7, o, i + 7, k, n, i + 7, 3); } }
+    this.nodes.forEach((b, i) => { const p = this.now, k = i * 10; b.position.set(p[k], p[k + 1], p[k + 2]); b.quaternion.set(p[k + 3], p[k + 4], p[k + 5], p[k + 6]).normalize(); b.scale.set(p[k + 7], p[k + 8], p[k + 9]); });
+    const soon = Math.min(1, dt * 5), r = this.head.rotation; r.y = lerp(r.y, this.move ? 0 : clamp(Math.atan2(at.x, at.z), -0.6, 0.6), soon); r.x = lerp(r.x, this.move ? 0 : clamp(-Math.atan2(at.y - 0.6, Math.hypot(at.x, at.z)), -0.35, 0.35), soon);
+    this.nextBlink -= dt; if (this.nextBlink < 0) { this.blink = 0.14; this.nextBlink = 2 + Math.random() * 3.5; }
+    this.blink = Math.max(0, this.blink - dt); this.talk = Math.max(0, this.talk - dt);
+    const l = this.look, quick = Math.min(1, dt * 28); l.happy = lerp(l.happy, this.move ? 1 : 0, Math.min(1, dt * 9)); l.blink = lerp(l.blink, this.blink > 0 && !this.move ? 1 : 0, quick); l.aa = lerp(l.aa, this.talk > 0 ? Math.abs(Math.sin(this.talk * 16)) * 0.8 : 0, quick);
+    for (const m of this.faces) m.geometry.morphAttributes.position.forEach((a, i) => { m.morphTargetInfluences[i] = l[a.name]; });
+  }
 }
 
 // ---------------------------------------------------------------- sound from where the window is
@@ -357,7 +420,7 @@ export class Room {
     this.clock = new THREE.Clock(); this.time = 0; this.running = false; this.visible = true;
     this.makePointer(); this.makeLauncher(opts.apps || []);
     for (const s of (opts.windows || [])) this.addWindow(s);
-    if (opts.pixel) this.addPixel(opts.pixel);
+    if (opts.pal) this.addPal(opts.pal);
     this.bind(); this.resize();
     new ResizeObserver(() => this.resize()).observe(canvas);
     if ('IntersectionObserver' in window) new IntersectionObserver(es => { this.visible = es[0].isIntersecting; if (this.visible) this.start(); }).observe(canvas);
@@ -370,10 +433,9 @@ export class Room {
     this.loader.load(src, t => { t.colorSpace = THREE.NoColorSpace; t.anisotropy = this.aniso; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; done(t); });
   }
   addWindow(spec) { const w = new RoomWindow(this, spec); this.windows.push(w); this.byId[w.id] = w; if (spec.shown) { w.visTarget = 1; } return w; }
-  addPixel(p) {
-    this.pixel = makePixel(); this.pixel.scale.setScalar(p.size || 0.3);
-    this.pixelAt = { yaw: (p.yaw || 0) * DEG, pitch: (p.pitch || -10) * DEG, dist: p.dist || 2.0 }; this.pixelVis = 0; this.pixelTarget = p.shown ? 1 : 0;
-    this.scene.add(this.pixel);
+  addPal(p) {
+    this.palAt = { yaw: (p.yaw || 0) * DEG, pitch: (p.pitch || -10) * DEG, dist: p.dist || 2.0 }; this.palVis = 0; this.palTarget = p.shown ? 1 : 0;
+    fetch(p.src).then(r => r.json()).then(d => { this.pal = new Pal(d); this.scene.add(this.pal.group); if (this.palWaits) this.pokePal(); }).catch(() => {});   // without it, the room is as it was
   }
   makePointer() {
     const g = new THREE.CylinderGeometry(0.0035, 0.0012, 1, 8, 1, true); g.translate(0, 0.5, 0); g.rotateX(Math.PI / 2);
@@ -453,7 +515,7 @@ export class Room {
   hit() {
     this.ray.setFromCamera(this.ndc, this.camera);
     if (this.launcherOpen > 0.5) { const hs = this.ray.intersectObjects(this.launcher.children, false); if (hs.length) return { bubble: hs[0].object.userData.bubble, point: hs[0].point }; }
-    if (this.pixel && this.pixelVis > 0.5) { const hp = this.ray.intersectObject(this.pixel, true); if (hp.length) return { pixel: true, point: hp[0].point }; }
+    if (this.pal && this.palVis > 0.5) { const hp = this.ray.intersectObject(this.pal.touch, false); if (hp.length) return { pal: true, point: hp[0].point }; }
     const frames = this.windows.filter(w => w.vis > 0.5).map(w => w.frame), hs = this.ray.intersectObjects(frames, false);
     if (!hs.length) return null;
     hs.sort((a, b) => (b.object.userData.win.pinned - a.object.userData.win.pinned) || (b.object.userData.win.focused - a.object.userData.win.focused) || (a.distance - b.distance));
@@ -482,7 +544,7 @@ export class Room {
     if (d.moved < 6 && performance.now() - d.t < 600) {
       const h = d.hit;
       if (h?.bubble) { const w = this.byId[h.bubble.app.id]; if (w) this.bring(w); this.openLauncher(false); this.emit('open', h.bubble.app); }
-      else if (h?.pixel) this.pokePixel();
+      else if (h?.pal) this.pokePal();
       else if (h?.win) { const w = h.win;
         if (h.zone === 'close' || h.zone === 'min') { w.show(false); if (w.pinned) this.pin(w, false); if (this.focus === w) this.setFocus(null); this.emit('hide', w); }
         else if (h.zone === 'pin') this.pin(w);
@@ -491,7 +553,7 @@ export class Room {
       else if (this.launcherOpen > 0.5) this.openLauncher(false);
     }
   }
-  pokePixel() { if (!this.pixel) return; this.pixel.userData.wave = 1.6; if (this.audioOn) this.audio.chirp(this.pixel.position); this.emit('pixel'); }
+  pokePal() { if (!this.pal) { this.palWaits = true; return; } this.pal.poke(); if (this.audioOn) this.audio.chirp(this.pal.group.position); this.emit('pal'); }
   resize() {
     const w = this.canvas.clientWidth || 1, h = this.canvas.clientHeight || 1;
     this.renderer.setSize(w, h, false);
@@ -523,18 +585,12 @@ export class Room {
       this.bubbles.forEach((b, i) => { const r = Math.floor(i / cols), c = i % cols, inRow = Math.min(cols, n - r * cols);
         const y = this.launcherYaw + (c - (inRow - 1) / 2) * 13.5 * DEG, p = this.launcherPitch + (0.5 - r) * 13 * DEG + 2 * DEG;
         dirOf(y, p, b.sprite.position).multiplyScalar(1.7); const sc = (0.36 + (b.hover ? 0.03 : 0)) * (0.6 + 0.4 * o); b.sprite.scale.set(sc, sc * 1.2, 1); b.sprite.material.opacity = o; }); }
-    // Pixel
-    if (this.pixel) { const P = this.pixel, u = P.userData; this.pixelVis = lerp(this.pixelVis, this.pixelTarget, Math.min(1, dt * 4)); P.visible = this.pixelVis > 0.01;
-      const base = dirOf(this.pixelAt.yaw, this.pixelAt.pitch).multiplyScalar(this.pixelAt.dist); P.position.copy(base); P.position.y += Math.sin(t * 1.6) * 0.012 + (1 - this.pixelVis) * -0.3;
-      P.lookAt(this.camera.position.x, P.position.y, this.camera.position.z); const sc = (this.opts.pixel?.size || 0.3) * ease(clamp(this.pixelVis, 0, 1)); P.scale.setScalar(sc);
-      // it looks where the pointer is
-      const tgt = this.pointerIn ? this.dot.position : this.camera.position; const local = tgt.clone().sub(P.position).applyQuaternion(P.quaternion.clone().invert()).divideScalar(Math.max(sc, 0.01)); if (!isFinite(u.head.rotation.y)) u.head.rotation.set(0, 0, 0);
-      u.head.rotation.y = lerp(u.head.rotation.y, clamp(Math.atan2(local.x, local.z), -0.7, 0.7), Math.min(1, dt * 5));
-      u.head.rotation.x = lerp(u.head.rotation.x, clamp(-Math.atan2(local.y - 0.2, Math.hypot(local.x, local.z)), -0.4, 0.4), Math.min(1, dt * 5));
-      u.nextBlink -= dt; if (u.nextBlink < 0) { u.blink = 0.16; u.nextBlink = 2 + Math.random() * 3.5; }
-      u.blink = Math.max(0, u.blink - dt); const ey = u.blink > 0 ? 0.15 : 1.25; u.eyeL.scale.y = lerp(u.eyeL.scale.y, ey, 0.5); u.eyeR.scale.y = u.eyeL.scale.y;
-      u.wave = Math.max(0, u.wave - dt); const wv = u.wave > 0 ? Math.sin(u.wave * 14) * 0.35 + 2.3 : 0.25; u.pivR.rotation.z = lerp(u.pivR.rotation.z, wv, Math.min(1, dt * 10));
-      u.pivL.rotation.z = -0.25 + Math.sin(t * 1.6) * 0.04; P.position.y += u.wave > 0 ? Math.abs(Math.sin(u.wave * 7)) * 0.03 : 0; }
+    // Spati: stood where it is, turned to the viewer, looking where the pointer is
+    if (this.pal) { const P = this.pal.group; this.palVis = lerp(this.palVis, this.palTarget, Math.min(1, dt * 4)); P.visible = this.palVis > 0.01;
+      if (P.visible) { const sc = (this.opts.pal.tall || 0.56) / 0.86 * ease(clamp(this.palVis, 0, 1)); P.scale.setScalar(Math.max(sc, 1e-3));
+        dirOf(this.palAt.yaw, this.palAt.pitch, P.position).multiplyScalar(this.palAt.dist); P.position.y -= 0.43 * sc + (1 - this.palVis) * 0.3;
+        P.lookAt(this.camera.position.x, P.position.y, this.camera.position.z);
+        const at = (this.pointerIn ? this.dot.position : this.camera.position).clone().sub(P.position).applyQuaternion(P.quaternion.clone().invert()).divideScalar(P.scale.x); this.pal.update(dt, at); } }
     // the pointer and its beam
     let h = null; if (this.pointerIn && this.interactive) h = this.hit();
     const show = this.pointerIn && this.interactive && this.opts.pointer !== false;

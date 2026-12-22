@@ -45,8 +45,9 @@ ignores it: it can hold what the owner said only for the writing.
 Every picture of an application is the application, photographed in Spatiand's headless room
 (`SPATIAND_BACKEND=snapshot`, with `SPATIAND_CLIENT` and `SPATIAND_STEPS`) against a made-up home
 folder, never the owner's. The photographs and films inside them were generated for the purpose.
-The room on the home page is a simulation (three.js); its window frames, launcher, surroundings
-and Pixel are modelled on the real ones.
+The room on the home page is a simulation (three.js); its window frames, launcher and surroundings
+are modelled on the real ones. Spati in it is the real one: its figure, made by the room's own code
+and written small for the page by `tools/figure.py`, lit as the room lights it.
 
 ## The server
 
