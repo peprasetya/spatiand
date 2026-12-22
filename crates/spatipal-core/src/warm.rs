@@ -8,6 +8,13 @@
 //! the first answer finds it read. Looked at again, at most every few minutes, when someone starts
 //! speaking -- a model stopped meanwhile starts while they talk.
 //!
+//! **Read ahead only where no conversation goes on** (the review of 2026-12-22): a request asked
+//! between two turns of a conversation makes the next turn's request one that does not only add
+//! to the one before it, and hemera reads such a request all over again about every eighth time
+//! (`brain::Tape`). So the window asks for the read (`prime`) when listening begins and when it
+//! has asked nothing for ten minutes; otherwise the small model reads only when it had to be
+//! started.
+//!
 //! The larger model is never started here: it is big, and seldom needed. When something else has
 //! started it, it is given the start of its requests to read too -- some eight seconds' work for
 //! it, done before the buddy waits on it.

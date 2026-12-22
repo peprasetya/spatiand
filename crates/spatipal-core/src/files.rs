@@ -93,7 +93,8 @@ pub fn tools() -> Vec<Value> {
         tool(
             "search_files",
             "Find files on the buddy's computer, by part of the name or by words in them.",
-            json!({"name": {"type": "string"}, "on": on(), "path": path(), "text": {"type": "string", "description": "Words in the file"}}),
+            // ("Or its name": a file whose name holds them is found too, the review of 2026-12-22.)
+            json!({"name": {"type": "string"}, "on": on(), "path": path(), "text": {"type": "string", "description": "Words in the file or its name"}}),
             &[],
         ),
     ]
@@ -599,12 +600,17 @@ fn here_in(with: &Value, home: &Path, own: &Path, pal: &Path) -> Value {
             let began = Instant::now();
             let own_real = real(own);
             let mut found = Vec::new();
+            // **A file whose name holds the words is found too, and first** (round 2 of
+            // 2026-12-22): "budget" was searched for in the files' words only, and "Nothing in ~
+            // matches" was the answer beside ~/Documents/budget.csv, whose lines are numbers.
+            let named_words: Vec<String> = words.to_lowercase().split_whitespace().map(str::to_string).collect();
+            let mut named = Vec::new();
             let mut cut = false;
             let mut folders = vec![(path.clone(), 0usize)];
             'search: while let Some((folder, depth)) = folders.pop() {
                 let Ok(read) = std::fs::read_dir(&folder) else { continue };
                 for entry in read.flatten() {
-                    if began.elapsed() > SEARCH_FOR || found.len() >= FOUND {
+                    if began.elapsed() > SEARCH_FOR || found.len() + named.len() >= FOUND {
                         cut = true;
                         break 'search;
                     }
@@ -632,12 +638,19 @@ fn here_in(with: &Value, home: &Path, own: &Path, pal: &Path) -> Value {
                         found.push(json!({"file": said(&at, home)}));
                         continue;
                     }
+                    let lower = name.to_lowercase();
+                    if named_words.iter().all(|w| lower.contains(w.as_str())) {
+                        named.push(json!({"file": said(&at, home), "named": true}));
+                        continue;
+                    }
                     let Ok(text) = text_of(&at) else { continue };
                     if let Some((number, line)) = text.lines().enumerate().find(|(_, line)| line.contains(words.trim())) {
                         found.push(json!({"file": said(&at, home), "line": number + 1, "says": line.trim().chars().take(160).collect::<String>()}));
                     }
                 }
             }
+            named.append(&mut found);
+            let found = named;
             // **Nothing found is said with where, and what to do instead** (the owner's log of
             // 2026-12-21: eight lists and searches in a row for what was not there).
             if found.is_empty() && !cut {
@@ -758,6 +771,29 @@ mod tests {
         assert!(pal.join("photos/base-photo.png").is_file() && !pal.join("photos/base-photo.jpg").exists());
         // Itself, under its own name: nothing to do.
         assert!(ask(&home, "keep_photo", json!({"name": "base-photo", "path": "photo:base-photo"}), false)["content"].as_str().unwrap().contains("already"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Searched for by words, a file whose name holds them is found too, first and said so (round
+    /// 2 of 2026-12-22: "budget" found nothing beside ~/Documents/budget.csv, its lines numbers).
+    #[test]
+    fn words_searched_for_find_a_file_by_its_name_too_and_first() {
+        let home = home_of("named");
+        std::fs::create_dir_all(home.join("Documents")).unwrap();
+        std::fs::write(home.join("Documents/budget.csv"), "item,amount\nrent,4500000\n").unwrap();
+        std::fs::write(home.join("Documents/notes.txt"), "Meeting notes\n2. Ask about the budget before Friday.\n").unwrap();
+        std::fs::write(home.join("Documents/Weekend Trip Ideas.txt"), "1. Beach\n").unwrap();
+        let found = |args: Value| serde_json::from_str::<Value>(ask(&home, "search_files", args, false)["content"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            found(json!({"text": "budget"})),
+            json!({"found": [{"file": "~/Documents/budget.csv", "named": true}, {"file": "~/Documents/notes.txt", "line": 2, "says": "2. Ask about the budget before Friday."}]})
+        );
+        // Every word in the name, in any case; within the name searched for, when one is given.
+        assert_eq!(found(json!({"text": "trip weekend"})), json!({"found": [{"file": "~/Documents/Weekend Trip Ideas.txt", "named": true}]}));
+        assert_eq!(found(json!({"text": "budget", "name": ".txt"})), json!({"found": [{"file": "~/Documents/notes.txt", "line": 2, "says": "2. Ask about the budget before Friday."}]}));
+        // The tool says so, in as few words as it takes.
+        let described = tools().into_iter().find(|t| t["function"]["name"] == "search_files").unwrap();
+        assert_eq!(described["function"]["parameters"]["properties"]["text"]["description"], "Words in the file or its name");
         let _ = std::fs::remove_dir_all(&home);
     }
 

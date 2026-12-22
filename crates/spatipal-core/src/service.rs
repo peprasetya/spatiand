@@ -521,7 +521,7 @@ impl Service {
                     log::warn!("the chat could not be kept: {e}");
                 }
                 let ended = ended_ms.and_then(|ms| Instant::now().checked_sub(Duration::from_millis(ms)));
-                let turn = Turn { number: 0, text, history, look, settings, ai, appearance, looks, ended, may_agree, unattended: false, own };
+                let turn = Turn { number: 0, chat: chat.id.clone(), text, history, look, settings, ai, appearance, looks, ended, may_agree, unattended: false, own };
                 match self.brain.ask(turn) {
                     Some(turn) => {
                         state.tell_all(&Down::Chat(Box::new(chat.clone())), Some(link));
@@ -829,7 +829,7 @@ impl Service {
             log::warn!("the task's chat could not be kept: {e}");
         }
         log::info!("pal: task {} is due: doing it{}", task.id, if present.is_some() { "" } else { " with nobody in the room" });
-        let turn = Turn { number: 0, text, history, look: false, settings, ai, appearance, looks, ended: None, may_agree: false, unattended: present.is_none(), own: false };
+        let turn = Turn { number: 0, chat: chat.id.clone(), text, history, look: false, settings, ai, appearance, looks, ended: None, may_agree: false, unattended: present.is_none(), own: false };
         match self.brain.ask(turn) {
             Some(turn) => {
                 state.answering = Some(Answering {

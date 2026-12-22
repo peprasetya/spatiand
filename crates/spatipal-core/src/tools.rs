@@ -315,12 +315,18 @@ pub(crate) fn held(call: &ToolCall, what: String, window: Option<u64>, kind: Hel
         args["window"] = json!(w);
         call.arguments = args.to_string();
     }
-    Done {
-        content: format!("Held: {what} waits for the buddy's yes. Ask them, in one short sentence, and do nothing else."),
-        picture: None,
-        did: None,
-        held: Some(Held { call, what, kind }),
-    }
+    Done { content: held_words(&what), picture: None, did: None, held: Some(Held { call, what, kind }) }
+}
+
+/// **What the model is told of an action held for the buddy's yes: first, that it is not done**
+/// (round 2 of 2026-12-22): told "Held: ... waits for the buddy's yes. Ask them, in one short
+/// sentence", the small model said it had done it ("I pressed Enter in SpatiQuill, it's waiting
+/// for your yes", some seven times in ten in a real conversation) or asked nothing ("Press Enter
+/// in SpatiQuill to confirm."): after a held Enter a question 3 times in 10, after a held close 7
+/// in 10. Begun with what is not done yet and asking for a question, 10 in 10 each, none saying it
+/// was done (`brain::tests::a_held_action_is_asked_about_not_said_done_held_words`).
+pub(crate) fn held_words(what: &str) -> String {
+    format!("Not done yet: {what} waits for the buddy's yes. Ask them in one short question whether to do it, and do nothing else.")
 }
 
 /// What a turn has let the model read, for the actions that wait on it. A window's words or its

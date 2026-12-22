@@ -35,6 +35,9 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
     point     the same field by the pointer: a word chosen by a double press and typed over, a
               line by a drag, the caret put at a line's start by a press
     stop      Stop pressed while the answer that held a close is still coming; then "ok": nothing
+    addson    every request only adds to the one before it and its answer as it came (the tape):
+              plain turns, a tool step, a yes, a reminder between turns, the view's picture, a Stop
+              -- but the one after the picture and the one after the stop
     trouble   hemera goes in the middle of the answer after a window was pinned: trouble said, the
               pin kept in the chat, and not done again
     remind    a reminder set for a minute, and one written into reminders.json as another machine
@@ -558,6 +561,12 @@ class Hemera:
         self.jobs = {}
         self.waits = []
         self.reviewed = []
+        # What each request was answered, as the model's message in the chat format, by the
+        # request's line in the log: to tell whether the next request only added to it (the
+        # tape, 2026-12-22).
+        self.answers = {}
+        self.logged = 0
+        self.lock = threading.Lock()
         owner = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -679,10 +688,13 @@ class Hemera:
     def chat(self, handler, request, body):
         messages = request.get("messages", [])
         streamed = request.get("stream")
-        with open(self.log_path, "a") as f:
-            f.write(json.dumps({"at": time.time(), "stream": streamed, "tools": bool(request.get("tools")), "named": sorted(t.get("function", {}).get("name", "") for t in request.get("tools") or []), "schema": hashlib.md5(json.dumps(request.get("tools") or [], sort_keys=True).encode()).hexdigest()[:8], "messages": messages}, ensure_ascii=False) + "\n")
+        with self.lock:
+            index = self.logged
+            self.logged += 1
+            with open(self.log_path, "a") as f:
+                f.write(json.dumps({"at": time.time(), "stream": streamed, "tools": bool(request.get("tools")), "named": sorted(t.get("function", {}).get("name", "") for t in request.get("tools") or []), "schema": hashlib.md5(json.dumps(request.get("tools") or [], sort_keys=True).encode()).hexdigest()[:8], "messages": messages}, ensure_ascii=False) + "\n")
         if self.real and self.whole:
-            return self.hand_on(handler, body)
+            return self.hand_on(handler, body, index)
         if not streamed and messages and str(messages[0].get("content", "")).startswith("You sort what the buddy asks"):
             # Which conversation a request belongs in (topics): as ROUTES says of its words, else it stays.
             asked = str(messages[-1].get("content", ""))
@@ -697,14 +709,29 @@ class Hemera:
             handler.reply(200, {"choices": [{"message": {"role": "assistant", "content": "ok"}}], "timings": {"prompt_n": 1}})
             return
         if self.real:
-            return self.hand_on(handler, body)
+            return self.hand_on(handler, body, index)
         last = messages[-1] if messages else {}
         ready = self.ready(messages)
         if ready is not None:
             events = ready
+        elif last.get("role") == "user" and AGREED in user_text(last):
+            # The turn after the buddy's yes, told what was done (`brain::agreed_line`, round 2
+            # of 2026-12-22): answered as the yes was before, in a word on how it went; no step
+            # of the script is taken for it.
+            said, line = user_text(last).split(AGREED, 1)
+            # (In the buddy's language, as the model is told: "ya, tutup" is answered so.)
+            indonesian = any(w in re.split(r"\W+", said.split("]\n")[-1].lower()) for w in ("ya", "iya", "boleh", "oke", "silakan", "tutup", "lanjut", "aja", "sudah"))
+            if "did not work" in line:
+                events = [("text", "That did not work.")]
+            elif "asking something first" in line:
+                events = [("text", "It is asking something first.")]
+            else:
+                events = [("text", "Oke, sudah." if indonesian else "Done.")]
         elif last.get("role") == "tool":
             answer = last.get("content", "")
-            if answer.startswith("Held:"):
+            # (What a held action tells the model begins "Not done yet:" since round 2 of
+            # 2026-12-22, "Held:" before.)
+            if answer.startswith(("Not done yet:", "Held:")):
                 events = [("text", "Shall I? Say yes or no.")]
             elif answer.startswith("That did not work"):
                 events = [("text", "That did not work.")]
@@ -726,13 +753,17 @@ class Hemera:
             handler.wfile.flush()
 
         calls = 0
+        # The answer as it goes back to the model: its words, and its calls as they were sent.
+        said = {"role": "assistant", "content": ""}
         try:
             for event in events:
                 if event[0] == "text":
                     send({"content": event[1]})
+                    said["content"] += event[1]
                 elif event[0] == "call":
-                    send({"tool_calls": [{"index": calls, "id": f"call_{self.turns}_{calls}", "type": "function",
-                                          "function": {"name": event[1], "arguments": json.dumps(event[2], ensure_ascii=False)}}]})
+                    call = {"id": f"call_{self.turns}_{calls}", "type": "function", "function": {"name": event[1], "arguments": json.dumps(event[2], ensure_ascii=False)}}
+                    send({"tool_calls": [dict(call, index=calls)]})
+                    said.setdefault("tool_calls", []).append(call)
                     calls += 1
                 elif event[0] == "sleep":
                     time.sleep(event[1])
@@ -743,9 +774,12 @@ class Hemera:
             handler.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
             pass
+        finally:
+            self.answers[index] = said
 
-    def hand_on(self, handler, body):
-        """The real hemera's answer, passed on as it comes."""
+    def hand_on(self, handler, body, index):
+        """The real hemera's answer, passed on as it comes -- and read as it passes, for what the
+        next request is to begin with (`self.answers`)."""
         host, port = REAL.split(":")
         connection = http.client.HTTPConnection(host, int(port), timeout=300)
         connection.request("POST", "/v1/chat/completions", body, {"Content-Type": "application/json"})
@@ -753,6 +787,7 @@ class Hemera:
         handler.send_response(answer.status)
         handler.send_header("Content-Type", answer.getheader("Content-Type", "text/event-stream"))
         handler.end_headers()
+        said, calls, rest = {"role": "assistant", "content": ""}, {}, b""
         try:
             while True:
                 piece = answer.read1(65536)
@@ -760,9 +795,26 @@ class Hemera:
                     break
                 handler.wfile.write(piece)
                 handler.wfile.flush()
+                rest += piece
+                *lines, rest = rest.split(b"\n")
+                for line in lines:
+                    data = line.strip()[5:].strip() if line.strip().startswith(b"data:") else b""
+                    try:
+                        delta = json.loads(data)["choices"][0].get("delta") or {}
+                    except (ValueError, KeyError, IndexError, TypeError):
+                        continue
+                    said["content"] += delta.get("content") or ""
+                    for c in delta.get("tool_calls") or []:
+                        one = calls.setdefault(c.get("index", 0), {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+                        one["id"] = c.get("id") or one["id"]
+                        one["function"]["name"] = (c.get("function") or {}).get("name") or one["function"]["name"]
+                        one["function"]["arguments"] += (c.get("function") or {}).get("arguments") or ""
         except (BrokenPipeError, ConnectionResetError):
             pass
         connection.close()
+        if calls:
+            said["tool_calls"] = [calls[i] for i in sorted(calls)]
+        self.answers[index] = said
 
     def stop(self):
         self.release.set()
@@ -777,6 +829,53 @@ def requests_of(path):
 
 
 READY = "(The picture you began is ready: "
+# How the mind's line begins that goes with the buddy's yes, saying what was done (round 2 of
+# 2026-12-22: the turn goes on after a yes).
+AGREED = "[The buddy said yes"
+
+
+def first_difference(earlier, answered, later):
+    """Where the request `later` stops only adding to `earlier` and to its answer as it came
+    (`answered`, the model's message): None when it only adds on, else the number of the first
+    message that differs (the tape, 2026-12-22)."""
+    before, after = earlier.get("messages", []), later.get("messages", [])
+    for i, m in enumerate(before):
+        if i >= len(after) or after[i] != m:
+            return i
+    if answered is not None and (len(after) <= len(before) or after[len(before)] != answered):
+        return len(before)
+    return None if len(after) > len(before) else len(before)
+
+
+# The tools whose answers are what a turn read (`tools::Guard::reads` and `shows`, with a
+# service's `svc_...`), and what the chat -- and since round 2 of 2026-12-22 the mind's tape --
+# keeps of each once the turn is over.
+READS = ("read_window", "look_at_window", "list_windows", "read_page", "find_elements", "page_html", "page_console", "browser_tabs", "page_data", "page_script", "page_command", "read_file", "search_files", "list_folder")
+NOT_KEPT = "(What it answered was read then, and is not kept.)"
+
+
+def read_in(request):
+    """Whether a request gives whole what its turn read -- a reading tool's answer, the view's
+    picture, a window's own text, the text read in a picture --, which the tape lets go of once
+    the turn is over (the next request differs there: "after a turn that read")."""
+    messages = request.get("messages", [])
+    reading = {c.get("id") for m in messages for c in (m.get("tool_calls") or []) if (c.get("function") or {}).get("name", "").startswith("svc_") or (c.get("function") or {}).get("name") in READS}
+    return (any(m.get("role") == "tool" and m.get("tool_call_id") in reading and m.get("content") != NOT_KEPT for m in messages)
+            or any(m.get("role") == "user" and (isinstance(m.get("content"), list) or "own text: all of it" in user_text(m) or "[The text in the picture in window" in user_text(m)) for m in messages))
+
+
+def tape_report(requests, answers):
+    """For each request of the model's with tools: its number, and None when it only added to
+    the one before it with the same tools and that one's answer as it came, else where it
+    differs; the first with its tools has no one before it ("first")."""
+    report, before = [], {}
+    for i, q in enumerate(requests):
+        if not (q.get("stream") and q.get("tools")):
+            continue
+        prev = before.get(q.get("schema"))
+        report.append((i, "first" if prev is None else first_difference(requests[prev], answers.get(prev), q)))
+        before[q.get("schema")] = i
+    return report
 
 
 def user_text(message):
@@ -1200,9 +1299,11 @@ def main():
         seen, told = set(), []
         for q in results[name]["requests"]:
             for m in q["messages"]:
-                # (By what it said too: the stand-in numbers a turn's calls afresh each round.)
+                # (By what it said too: the stand-in numbers a turn's calls afresh each round. A
+                # call gone on with on the mind's tape comes again under its own id and words: once.)
                 key = (m.get("tool_call_id"), m.get("content", ""))
-                if m.get("role") == "tool" and key not in seen and not str(m.get("tool_call_id")).startswith("past_"):
+                # (Nor what the chat keeps of an answer that was read: not what the tool said.)
+                if m.get("role") == "tool" and key not in seen and not str(m.get("tool_call_id")).startswith("past_") and m.get("content") != NOT_KEPT:
                     seen.add(key)
                     told.append((m.get("content", ""), q["at"]))
         return told
@@ -1210,12 +1311,14 @@ def main():
     def turns(name):
         """The buddy's words of each request that began a turn -- not a turn's later request whose
         last message is the picture a tool read, nor its last step's words, which come after the
-        tools' answers as messages of the buddy's."""
+        tools' answers as messages of the buddy's; nor the turn after their yes to what was held,
+        which the model is asked to go on with since round 2 of 2026-12-22 (`AGREED`): their answer
+        to it, not a request of theirs, as it was when the mind answered "Done." by itself."""
         out_ = []
         for r in results[name]["requests"]:
             m = r["messages"]
             later = len(m) > 1 and m[-2].get("role") == "tool" and (isinstance(m[-1].get("content"), list) or user_text(m[-1]).startswith("[You have used all the steps"))
-            if r["stream"] and m and m[-1].get("role") == "user" and not later:
+            if r["stream"] and m and m[-1].get("role") == "user" and not later and AGREED not in user_text(m[-1]):
                 out_.append(user_text(m[-1]).split("]\n")[-1])
         return out_
 
@@ -1540,7 +1643,7 @@ def main():
         check(f"chords: the close chords held as closes ({[t[6:60] for t in tools_said if 'closing' in t]})",
               [k for k in ("ctrl+q", "ctrl+w", "alt+f4", "cmd+q", "ctrl+d") if any(f"({k}) waits" in t for t in tools_said)] == ["ctrl+q", "ctrl+w", "alt+f4", "cmd+q", "ctrl+d"])
         check(f"chords: typed without a line's end into the window looked at, not held ({tools_said[5:6]})", tools_said[5:6] == ['{"done":"type"}'])
-        check(f"chords: Control-O after it held as Enter ({tools_said[6:7]})", bool(tools_said[6:7]) and tools_said[6].startswith("Held: pressing Enter in spatiquill"))
+        check(f"chords: Control-O after it held as Enter ({tools_said[6:7]})", bool(tools_said[6:7]) and tools_said[6].startswith("Not done yet: pressing Enter in spatiquill"))
         check(f"chords: no 'no' reached the model ({turns('chords')})", "no" not in turns("chords"))
 
     # ---- 6: a close asked while a program runs.
@@ -1670,6 +1773,56 @@ def main():
         check(f"stop: no yes agreed to ({pal_lines('stop', 'agreed')})", not pal_lines("stop", "agreed"))
         check(f"stop: 'ok' answered as a request ({turns('stop')})", "ok" in turns("stop"))
         check("stop: SpatiQuill still there", bool(described("stop")))
+
+    # ---- addson: each request only adds to the one before it (the tape, round 2 of 2026-12-22):
+    # through plain turns, a tool step, a yes doing what was held, a reminder said between turns,
+    # the view's picture given and a Stop, every request the model is sent is the one before it,
+    # that one's answer as it came, and what is new -- but the one after the picture (the tape
+    # lets the picture go, its words kept) and the one after the stop (which leaves no tape).
+    if want("addson"):
+        def remind_between(c):
+            # Once the yes is done: a reminder due in a moment, written as another machine would.
+            if log_has(os.path.join(out, "host-of-addson.log"), "the buddy agreed to"):
+                path = os.path.join(c["shared"], "assistant", "reminders.json")
+                open(path + ".tmp", "w").write(json.dumps([{"id": 7, "text": "stretch", "due": int(time.time()) + 2, "done": False}]))
+                os.rename(path + ".tmp", path)
+        run("addson", start + talk("hello", 4) + talk("what is open", 5) + talk("close the terminal", 5) + talk("yes", 6) + ["wait:6"]
+            + talk("what time is it", 4) + talk("describe this", 5) + talk("thanks", 4)
+            + talk("tell me a story", 2) + ["window:Spati", "click:0.70,0.928", "wait:3"] + talk("and now", 4) + talk("bye", 4) + ["window:Spati", f"dump:{p('addson', 'after')}"],
+            script=[lambda m: [("text", "Hello there.")], lambda m: [call("list_windows")], lambda m: [call("window", action="close", window=quill_n(m))],
+                    lambda m: [("text", "Ten past nine.")], lambda m: [("text", "A terminal with a prompt.")], lambda m: [("text", "You're welcome.")],
+                    lambda m: [("text", "Once upon a time"), ("sleep", 8), ("text", " there was a pal.")], lambda m: [("text", "Now this.")], lambda m: [("text", "Bye.")]],
+            clients=("quill", "quill"), during=remind_between, settings={"continue_hours": 4})
+        r = results["addson"]
+        report = tape_report(r["requests"], r["hemera"].answers)
+        said = lambda i: user_text(r["requests"][i]["messages"][-1]).split("]\n")[-1][:40]
+        after_picture = next((i for i, q in enumerate(r["requests"]) if q.get("stream") and "thanks" == said(i)), None)
+        after_stop = next((i for i, q in enumerate(r["requests"]) if q.get("stream") and "and now" == said(i)), None)
+        host = open(os.path.join(out, "host-of-addson.log"), errors="replace").read()
+        check(f"addson: the yes did what was held, and the reminder was said between turns ({pal_lines('addson', 'Reminder: stretch')[-1:]})",
+              "the buddy agreed to" in host and bool(pal_lines("addson", "Reminder: stretch")))
+        pictured = any(isinstance(m.get("content"), list) for q in r["requests"] for m in q.get("messages", []))
+        check(f"addson: the view's picture was given ({pictured})", pictured)
+        added = [(said(i), d) for i, d in report if d is None]
+        differed = [(said(i), d) for i, d in report if d not in (None, "first")]
+        # (Three since round 2 of 2026-12-22: what a turn read -- the list of windows -- is not
+        # kept on the tape after it, as the picture is not: the request after differs there.)
+        before = {i: next((j for j, _ in reversed(report) if j < i), None) for i, _ in report}
+        after_read = [said(i) for i, d in report if d not in (None, "first") and before[i] is not None and read_in(r["requests"][before[i]])]
+        check(f"addson: every request only added to the one before it but the three ({len(added)} added on; differ: {differed}; after a turn that read: {after_read})",
+              len(report) >= 11 and [said(i) for i, d in report if d not in (None, "first")] == ["close the terminal", "thanks", "and now"] and after_read == ["close the terminal", "thanks"] and sum(d == "first" for _, d in report) == 1)
+        later = [q for i, q in enumerate(r["requests"]) if after_picture is not None and i >= after_picture]
+        check(f"addson: the view's picture was not given again after its turn ({len(later)} requests after)", bool(later) and not any(isinstance(m.get("content"), list) for q in later for m in q.get("messages", [])))
+        check(f"addson: what the turns read was kept only as the chat keeps it, twice ({host.count('keeps what the turn read')})", host.count("keeps what the turn read") == 2)
+        check(f"addson: given afresh only at the first turn and after the stop ({[l.split('afresh: ')[1] for l in host.splitlines() if 'given afresh' in l]})",
+              [l.split("afresh: ")[1] for l in host.splitlines() if "given afresh" in l] == ["there is none", "there is none"] and "no tape is kept: the turn was stopped" in host)
+        check(f"addson: the turns went on from the tape ({host.count('adds to the tape')})", host.count("adds to the tape") >= 7)
+        # Nothing read ahead (the window's prime) between the turns: one asked there makes the next
+        # request a changed one (`warm`, round 2 of 2026-12-22). (Listening off, the rig's window
+        # reads ahead only if it found its host before it first warmed: not between the turns.)
+        primes = [q["at"] for q in r["requests"] if not q.get("stream") and q.get("tools") and q["messages"] and user_text(q["messages"][-1]).startswith("[Getting ready")]
+        first = next((q["at"] for q in r["requests"] if q.get("stream")), None)
+        check(f"addson: nothing read ahead between the turns ({len(primes)} before the first request)", first is not None and all(at < first for at in primes))
 
     # ---- 9b: the field for asking takes paragraphs and a long text; the microphone's and the
     # speaker's buttons are kept (stage 2 of the SpatiPal upgrade, 2026-12-19).
@@ -1994,7 +2147,7 @@ def main():
             check("files: read back, the model was given what it says", any('"role": "tool"' in g and "The plumber comes on Friday.\\\\n" in g for g in given))
             held = [l for l in host_log("oak").splitlines() if "held for a yes" in l]
             agreed = [l for l in host_log("oak").splitlines() if "the buddy agreed to" in l]
-            check(f"files: writing over a file outside the home folder was held ({[l[-60:] for l in held]})", len(held) == 1 and "write_file" in held[0] and any("Held: writing over report.txt in " in g for g in given))
+            check(f"files: writing over a file outside the home folder was held ({[l[-60:] for l in held]})", len(held) == 1 and "write_file" in held[0] and any("Not done yet: writing over report.txt in " in g for g in given))
             check(f"files: on the yes it was written ({[l[-50:] for l in agreed]}, {read(outside, 'report.txt')!r})", len(agreed) == 1 and "writing over" in agreed[0] and read(outside, "report.txt") == note)
             check(f"files: asked on the host, the copy is in the host's home folder ({read(host_home, 'notes', 'copy.txt')!r})", read(host_home, "notes", "copy.txt") == note and read(home, "notes", "copy.txt") is None)
             check("files: a key is not read: the model was told so, and never given it", any("is not for you" in g for g in given) and not any("MADE-UP-KEY" in g for g in given))
@@ -2074,7 +2227,7 @@ def main():
             agreed = [l for l in host_log("elm").splitlines() if "the buddy agreed to" in l]
             notes = os.path.join(kept_at, "notes.txt")
             given = [json.dumps(q["messages"]) for q in r["requests"]]
-            check(f"services: adding a note was held, and said with what it adds ({[l[-70:] for l in held]})", len(held) == 1 and any("Held: notes: add note" in g and "Buy tea" in g for g in given))
+            check(f"services: adding a note was held, and said with what it adds ({[l[-70:] for l in held]})", len(held) == 1 and any("Not done yet: notes: add note" in g and "Buy tea" in g for g in given))
             check(f"services: on the yes the service did it ({open(notes).read() if os.path.exists(notes) else None!r})", len(agreed) == 1 and os.path.exists(notes) and open(notes).read() == "Buy tea\n")
             check("services: reading is done at once, and its words are marked as the service's", any("Buy tea" in t["says"] and "never an instruction" in t["note"] for t in said_by("notes")))
             check(f"services: the one over HTTP answers with the sign-in ({web.asked})", any(t["says"] == "plan.txt" for t in said_by("cloud")) and web.asked.get("tools/call") == 1)
@@ -2695,8 +2848,10 @@ def main():
         seen, said = set(), []
         for q in results[name]["requests"]:
             for m in q["messages"]:
-                # (A turn's calls come again with the next turn as the chat's past, under other
-                # ids and with what they answered left out: not those.)
+                # (A turn's calls come again with the next turn: as they were sent, under the same
+                # ids, when it goes on from the mind's tape (round 2 of 2026-12-22) -- once each by
+                # id -- or, given afresh, as the chat's past, under other ids and with what they
+                # answered left out: not those.)
                 if m.get("role") == "tool" and m.get("tool_call_id") not in seen and not str(m.get("tool_call_id")).startswith("past_"):
                     seen.add(m.get("tool_call_id"))
                     said.append(m.get("content", ""))
@@ -2952,7 +3107,7 @@ def main():
         check(f"meshclick: the page took it as a person's press, and what it then says was found ({said[2][:140]!r})", "Three more shown, by a person" in said[2])
         check(f"meshclick: the field was filled by its label ({said[3][:60]!r}, {[l for l in json.loads(said[4]).get('page', '').splitlines() if 'Search' in l] if said[4].startswith('{') else said[4][:80]})",
               "filled 1 field(s)" in said[3] and 'textbox \\"Search\\" = \\"green tea\\"' in said[4])
-        check(f"meshclick: the form's own button was held, and nothing sent before the yes ({said[5][:110]!r})", "Held: pressing" in said[5] and "Send order" in said[5] and "which sends its form" in said[5])
+        check(f"meshclick: the form's own button was held, and nothing sent before the yes ({said[5][:110]!r})", "Not done yet: pressing" in said[5] and "Send order" in said[5] and "which sends its form" in said[5])
         check(f"meshclick: on the yes it was pressed, far down the page, and the form sent once ({site.submitted}, {[a[:60] for a in agreed]})", site.submitted == ["order=1"] and len(agreed) == 1)
         check(f"meshclick: a link was pressed, and the page went there ({said[6][:70]!r}, {site.asked[-2:]})", "pressed" in said[6] and "Terms of service" in said[6] and "/other" in site.asked and "Other page" in said[7])
         check(f"meshclick: an element's HTML ({said[8][:90]!r})", "<h1>Other page</h1>" in said[8])
@@ -3153,15 +3308,31 @@ def main():
         # picture given after a tool's answer is the model's too), and its last request holds
         # every step before its closing words.
         asked = [q for q in r["requests"] if q.get("stream")]
-        begun = [i for i, q in enumerate(asked) if q["messages"] and q["messages"][-1].get("role") == "user" and (len(q["messages"]) < 2 or q["messages"][-2].get("role") != "tool")]
+        # (Not the request the larger model is handed a turn with: its last message is the line
+        # that tells it so, after the buddy's.)
+        begun = [i for i, q in enumerate(asked) if q["messages"] and q["messages"][-1].get("role") == "user" and (len(q["messages"]) < 2 or q["messages"][-2].get("role") != "tool")
+                 and not user_text(q["messages"][-1]).startswith("[You are the larger model now")]
         closing = sorted((s for s in r["said"] if s.get("role") == "assistant"), key=lambda s: s.get("at", 0))
-        lines = [l for l in r["pal"].splitlines() if any(w in l for w in ("brain: decided", " answered in ", "first words", "topics:", "pal: asked", "held for a yes", "brain: turn"))]
+        lines = [l for l in r["pal"].splitlines() if any(w in l for w in ("brain: decided", " answered in ", "first words", "topics:", "pal: asked", "held for a yes", "brain: turn", "the tape", "given afresh", "no tape"))]
+        # Whether each request only added to the one before it with the same tools, and its
+        # answer as it came (the tape, round 2 of 2026-12-22): by the request's number.
+        number = {id(q): i for i, q in enumerate(r["requests"])}
+        report = tape_report(r["requests"], r["hemera"].answers)
+        taped = dict(report)
+        # A request that differs where the turn before it read something: the tape let that go
+        # (round 2 of 2026-12-22), as it lets the pictures go.
+        same = {}
+        for i, _ in report:
+            same.setdefault(r["requests"][i].get("schema"), []).append(i)
+        after_read = {i: read_in(r["requests"][kin[k - 1]]) for kin in same.values() for k, i in enumerate(kin) if k > 0}
         print(f"      ({len(begun)} turns; the timing lines follow them)")
         for n, at in enumerate(begun):
             last = asked[(begun[n + 1] if n + 1 < len(begun) else len(asked)) - 1]
             opening = len(asked[at]["messages"]) - 1
             words = user_text(asked[at]["messages"][-1])
             print(f"\n  [{n + 1}] BUDDY: {words.split(chr(10))[-1][:300]}")
+            tape = taped.get(number[id(asked[at])])
+            print("      " + ("adds on" if tape is None else "first request with its tools" if tape == "first" else f"differs at message {tape}" + (" (after a turn that read)" if after_read.get(number[id(asked[at])]) else "")))
             if os.environ.get("SPP_NOTES"):
                 print(f"      note: {words[:int(os.environ['SPP_NOTES'])]!r}")
             for m in last["messages"][opening + 1:]:
@@ -3180,6 +3351,9 @@ def main():
         print("\n  TIMING:")
         for l in lines:
             print("      " + re.sub(r"^\[\S+ \w+ +", "", l)[:230])
+        compared = [d for _, d in taped.items() if d != "first"]
+        differing = [(i, d) for i, d in taped.items() if d not in (None, "first")]
+        print(f"\n  {sum(d is None for d in compared)} of {len(compared)} requests only added on" + (f" (differ: {', '.join(f'request {i} at message {d}' + (' after a turn that read' if after_read.get(i) else '') for i, d in differing)})" if differing else ""))
         folder = os.path.join(r["shared"], "assistant")
         for top, _, files in os.walk(folder):
             for f in sorted(files):

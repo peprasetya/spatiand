@@ -49,6 +49,9 @@ const LISTEN_AGAIN: Duration = Duration::from_secs(30);
 const UNREAD: &str = "The usual ones are used for now, and nothing is saved over them.";
 /// How long what waits for a yes is shown: as long as the brain keeps it.
 const HELD_SHOWN: Duration = Duration::from_secs(180);
+/// How long after this window last asked anything the model is given what its requests begin
+/// with to read ahead (`Pal::warm`): no conversation is going on by then.
+const PRIME_AFTER: Duration = Duration::from_secs(600);
 /// The trouble line when the brain's thread has gone.
 /// Said when the host that was answering can no longer be reached.
 const HOST_GONE: &str = "The host that was answering is out of reach. What it had said is kept.";
@@ -143,6 +146,12 @@ struct Pal {
     /// When to ask hemera again, the settings having changed what it needs ready: a moment
     /// after the last change, so that stepping through the models warms only the one stopped at.
     warm_due: Option<Instant>,
+    /// Listening has just begun: the small model reads what its requests begin with, the next
+    /// time it is warmed (`warm`).
+    prime_due: bool,
+    /// When this window last asked a turn of its host: within [`PRIME_AFTER`] of it, nothing is
+    /// read ahead (`warm`).
+    asked_at: Option<Instant>,
     /// Whether its voice was busy when the window was last drawn.
     drawn_speaking: bool,
     /// When to ask the room for its microphone again, after it would not give it.
@@ -766,6 +775,7 @@ impl Pal {
                     self.heard_tx.clone(),
                     move || waker.wake(),
                 ));
+                self.prime_due = true;
                 self.warm_soon();
                 log::info!("listening for {:?}", self.settings.name);
             }
@@ -931,6 +941,14 @@ impl Pal {
         }
         self.warmed = Some(Instant::now());
         self.warm_due = None;
+        // **What every request begins with is read ahead only where no conversation goes on**
+        // (the review of 2026-12-22): a request asked between the turns of a conversation made
+        // the next turn's request one that did not only add to the one before it, and hemera
+        // read all of it again every eighth such request -- with a prime every turn, the whole
+        // conversation at turns 11 and 16 (probe `cache8.py`). So it is read when listening
+        // begins, when the window has asked nothing for ten minutes (or nothing yet), and when
+        // the model had to be started (`warm::warm`); not when the settings change mid-talk.
+        let prime = std::mem::take(&mut self.prime_due) || self.asked_at.is_none_or(|at| at.elapsed() >= PRIME_AFTER);
         let mut models = Vec::new();
         if self.ears.is_some() {
             models.push(self.ai.models.transcription.clone());
@@ -949,7 +967,7 @@ impl Pal {
             prime_large: brain::prime(&self.settings, &ai, true, self.appearance().as_ref()),
             effort_large: brain::prime_effort(&ai, true),
         };
-        warm::warm(Hemera::new(&self.ai.hemera), wanted, now);
+        warm::warm(Hemera::new(&self.ai.hemera), wanted, prime);
     }
 
     /// The answer being given stops: the brain first, so that nothing more of it is said, and
@@ -1538,6 +1556,7 @@ impl Pal {
                 own,
             };
             self.to_host(&host, &Up::Ask(Box::new(ask)));
+            self.asked_at = Some(Instant::now());
             self.hosts.turn = Some((tag, host));
             self.turn_spoken = spoken.is_some();
             self.tone = false;
@@ -3236,6 +3255,8 @@ fn main() {
             ear: Ear::Quiet,
             warmed: None,
             warm_due: None,
+            prime_due: false,
+            asked_at: None,
             drawn_speaking: false,
             listen_again: None,
             deaf: false,
