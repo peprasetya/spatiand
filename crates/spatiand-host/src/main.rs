@@ -23,6 +23,7 @@
 
 mod apps;
 mod budget;
+mod bus;
 mod appcontrol;
 mod audio;
 mod away;
@@ -47,6 +48,7 @@ mod pose;
 mod route;
 mod sizing;
 mod state;
+mod whose;
 // **This machine's notifications, for the buddy looking at it from somewhere else.** The room's
 // own server for them, the same file: it answers `org.freedesktop.Notifications` where nobody
 // does and watches the bus where a desktop has the name, and what is on its card is said to the
@@ -74,6 +76,7 @@ use compose::Composer;
 use encode::{Coded, Encoder};
 use net::{FromSession, Net, ToSession};
 use pace::{Attention, Pacer, Rates};
+use spatiand_stream::control::link_for_log;
 use spatiand_stream::transport::Trust;
 use spatiand_stream::pairing::{Verdict, Window};
 use spatiand_stream::{Fingerprint, Gate};
@@ -529,7 +532,8 @@ fn run_host(
             Some(app) => {
                 let sound = host.sounds.as_mut().map(|s| s.prepare(app)).unwrap_or_default();
                 let pose = host.pose_fd.as_ref().map(std::os::fd::AsFd::as_fd);
-                let launched = apps::launch(app, &host.socket_name, host.x11_display, &sound, pose, host.links.as_mut())?;
+                let key = host.keys.cut(&app.id);
+                let launched = apps::launch(app, &host.socket_name, host.x11_display, &sound, pose, host.links.as_mut(), key.as_deref())?;
                 host.app_of_pid.insert(launched.pid as i32, app.id.clone());
                 if let Some(links) = host.links.as_mut() {
                     links.started(&app.id, launched.env);
@@ -571,7 +575,7 @@ fn run_host(
     }
     // **And its desktop portal's open-link call**, where no desktop is logged in to answer it: how
     // an application in a sandbox asks for a link. From before the first application starts.
-    let portal = if net.is_some() && host.links.is_some() { portal::Portal::start() } else { None };
+    let mut portal = if net.is_some() && host.links.is_some() { portal::Portal::start() } else { None };
     // Watches the audio graph: it puts an application's sound in the right sink even when the
     // application picked its own device, and notices when one of them wants a microphone. Not on
     // a machine that shows no applications, as below.
@@ -907,10 +911,10 @@ fn run_host(
             }
         }
 
-        // **Links asked of the desktop portal.** Before the exited are collected: an application
-        // that asked and ended is still known here by its process.
-        if let Some(portal) = &portal {
-            for asked in portal.poll() {
+        // **A link asked of the desktop portal**, one in a turn and not in every turn. Before the
+        // exited are collected: an application that asked and ended is still known here by its process.
+        if let Some(portal) = &mut portal {
+            if let Some(asked) = portal.next() {
                 let id = asked.id;
                 portal.answer(id, portal_link(&mut host, net.as_ref(), attached.then_some(here_session), asked));
             }
@@ -927,19 +931,21 @@ fn run_host(
             }
         }
         for (pid, status) in ended {
-            let opened_a_link = host.links.as_mut().is_some_and(|links| links.openers.remove(&pid));
+            // What a link was opened here with: the opener first, and then whatever that ran, this
+            // computer's own `xdg-open`, and with some the browser, until that was closed.
+            let how = <std::process::ExitStatus as std::os::unix::process::ExitStatusExt>::from_raw(status);
+            let failed_to_open = host.links.as_mut().is_some_and(|links| links.openers.remove(&pid)) && !how.success();
             if let Some(app) = host.app_of_pid.remove(&pid) {
                 log::info!("{app} (pid {pid}) exited");
-                // It was the opener first, and then whatever opened the link: this computer's own
-                // `xdg-open`, and with some the browser, until that was closed.
-                let how = <std::process::ExitStatus as std::os::unix::process::ExitStatusExt>::from_raw(status);
-                if opened_a_link && !how.success() {
+                if failed_to_open {
                     log::warn!("what opened {app}'s link here (pid {pid}) ended with {how}");
                 }
                 // One that ended before it showed anything is not on its way any more.
                 if host.starting.get(&app).is_some_and(|(started, _)| *started == pid) {
                     host.starting.remove(&app);
                 }
+            } else if failed_to_open {
+                portal::log_for_a_caller(&format!("what opened a link here for a program that is no application of this host's (pid {pid}) ended with {how}"));
             }
         }
 
@@ -1064,9 +1070,9 @@ fn run_host(
                         }
                         control.tell(client, "end");
                     }
-                    control::Asked::Running { client } => match host.programs() {
-                        Ok(programs) => {
-                            for (pid, app, name) in programs {
+                    control::Asked::Running { client, here } => match here {
+                        Ok(here) => {
+                            for (pid, app, name) in host.programs(here) {
                                 control.tell(client, &format!("program {pid} {app} {name}"));
                             }
                             control.tell(client, "end");
@@ -1142,7 +1148,14 @@ fn run_host(
                     // **An application here asks for a link to be opened** (the opener, `links`):
                     // to the session, for SpatiMesh on the device, or here, and the opener told
                     // which. Neither the log nor the answer carries the link whole.
-                    control::Asked::Link { client, app, url } => {
+                    control::Asked::Link { client, line, said, url } => {
+                        // Which application, its process shows. What it calls itself is only said.
+                        let Some(app) = host.whose(&line) else {
+                            let said: String = said.chars().take(40).flat_map(char::escape_debug).collect();
+                            log::info!("a program that calls itself {said} opens a link to {} here: it is no application of this host's", link_for_log(&url));
+                            control.tell(client, "here the program that asks is no application of this host's");
+                            continue;
+                        };
                         // An opener that has stopped waiting has opened it here already (a host
                         // held up longer than its patience): sent now, it would open twice.
                         if !control.still_there(client) {
@@ -1504,13 +1517,13 @@ fn run_host(
     if let Some(net) = &net {
         net.stop();
     }
-    // Its thread, if there is time, tells whoever still waits for a link that it was not opened. The
-    // name is free as soon as this process has gone.
-    drop(portal);
     // The other hosts are told now, and one of them holds SpatiPal's session from here.
     if let Some(minder) = &minder {
         minder.stop();
     }
+    // And whoever still waits for a link asked of the portal, that it was not opened: for as long as
+    // that takes, within a bound. Nothing else would ever tell them.
+    drop(portal);
     Ok(())
 }
 
@@ -1667,15 +1680,24 @@ fn check() {
             "  the controller, as a gamepad here:  {}",
             if uinput { "yes" } else { "no -- /dev/uinput cannot be written to by this account: README.txt, \"The controller\"" }
         );
-        let answers = match links::opener() {
-            Some(_) => portal::check(),
-            None => Err(format!("{} is not beside this program", spatiand_host_open::PROGRAM)),
-        };
-        match answers {
-            Ok(()) => println!("  links asked of the desktop portal:  yes"),
-            Err(why) => println!("  links asked of the desktop portal:  no -- {why}"),
-        }
     }
+    match would_answer_the_portal(pictures.is_ok(), links::opener().is_some(), portal::check) {
+        Ok(()) => println!("  links asked of the desktop portal:  yes"),
+        Err(why) => println!("  links asked of the desktop portal:  no -- {why}"),
+    }
+}
+
+/// For `--check`: whether a host here answers the desktop portal's open-link call, or why not. As
+/// [`run_host`] has it: only one that shows applications and has the opener beside it sends links, and
+/// only one that sends links asks for the portal's name, where `portal` then says what comes of that.
+fn would_answer_the_portal(shows_applications: bool, has_opener: bool, portal: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    if !shows_applications {
+        return Err("this host shows no applications, so it sends no links".into());
+    }
+    if !has_opener {
+        return Err(format!("{} is not beside this program", spatiand_host_open::PROGRAM));
+    }
+    portal()
 }
 
 /// Start a catalogue entry — unless it is already running.
@@ -1712,7 +1734,8 @@ fn start_app(host: &mut state::Host, catalog: &Catalog, app: &str) -> Result<(),
         sound.push(("SPATIAND_GLASSES".into(), "0".into()));
     }
     let pose = host.pose_fd.as_ref().map(std::os::fd::AsFd::as_fd);
-    let launched = apps::launch(entry, &host.socket_name, host.x11_display, &sound, pose, host.links.as_mut())
+    let key = host.keys.cut(&entry.id);
+    let launched = apps::launch(entry, &host.socket_name, host.x11_display, &sound, pose, host.links.as_mut(), key.as_deref())
         .map_err(|e| format!("could not start {app}: {e}"))?;
     host.app_of_pid.insert(launched.pid as i32, entry.id.clone());
     host.starting.insert(entry.id.clone(), (launched.pid as i32, Instant::now()));
@@ -2139,7 +2162,7 @@ fn send_link(host: &mut state::Host, net: Option<&Net>, session: Option<u64>, ap
         (Some(_), false) => links::Session::Keeps,
         (Some(_), true) => links::Session::Opens,
     };
-    let site = links::said(&url);
+    let site = link_for_log(&url);
     let now = Instant::now();
     let decided = match (net, host.links.as_mut()) {
         (Some(net), Some(links)) => links.ask(app, &url, who, now).map(|(id, back)| (net, links, id, back)).map_err(|stays| stays.why()),
@@ -2172,12 +2195,19 @@ fn send_link(host: &mut state::Host, net: Option<&Net>, session: Option<u64>, ap
 /// rules. Whether it was opened, there or here.
 fn portal_link(host: &mut state::Host, net: Option<&Net>, session: Option<u64>, asked: portal::Asked) -> bool {
     use spatiand_host_open::{asked as opener_asked, gives_up, may_ask, turn, Asked};
-    let Some(links) = host.links.as_ref() else { return false };
-    let site = links::said(&asked.url);
-    let links::Asker { app, env } = links.asker(&asked.line, &host.app_of_pid);
+    let app = host.whose(&asked.line);
+    // What anybody on the bus can cause is in the log only so often.
+    let log = |line: String| match app {
+        Some(_) => log::info!("portal: {line}"),
+        None => portal::log_for_a_caller(&line),
+    };
+    let site = link_for_log(&asked.url);
+    let Some(links) = host.links.as_mut() else { return false };
+    // An environment of this host's making, whoever asks.
+    let env = links.env_for(app.as_deref(), &asked.line);
     // Asked for by what this computer's own opener started, again and again.
     if gives_up(&env) {
-        log::info!("portal: {site} came back here {} times through this computer's own opener; not opened", turn(&env));
+        log(format!("{site} came back here {} times through this computer's own opener; not opened", turn(&env)));
         return false;
     }
     match &app {
@@ -2187,24 +2217,28 @@ fn portal_link(host: &mut state::Host, net: Option<&Net>, session: Option<u64>, 
                 return true;
             }
         }
-        // **Nobody's of this host's, and never sent to the device**: opened here, as this host's own
-        // user would have it. The one place that says so.
-        None => log::info!("portal: {site} was asked for by a program that is no application of this host's; it opens here"),
+        // **Nobody's of this host's, and never sent to the device.** The one place that says so.
+        None => match links.for_a_stranger(&asked.url, Instant::now()) {
+            Ok(()) => log(format!("{site} was asked for by a program that is no application of this host's; it opens here")),
+            Err(why) => {
+                log(format!("{site} was asked for by a program that is no application of this host's, and is not opened: {why}"));
+                return false;
+            }
+        },
     }
-    let opened = match host.links.as_ref() {
-        Some(links) => links.open_in(&asked.url, &env),
-        None => return false,
-    };
-    match opened {
+    let Some(links) = host.links.as_mut() else { return false };
+    match links.open_in(&asked.url, &env) {
         Ok(opener) => {
-            log::info!("portal: {site} is handed to this computer's own opener{} (pid {})", app.as_ref().map(|app| format!(", for {app}")).unwrap_or_default(), opener.id());
+            let pid = opener.id() as i32;
+            links.openers.insert(pid);
+            log(format!("{site} is handed to this computer's own opener{} (pid {pid})", app.as_ref().map(|app| format!(", for {app}")).unwrap_or_default()));
             if let Some(app) = app {
-                host.app_of_pid.insert(opener.id() as i32, app);
+                host.app_of_pid.insert(pid, app);
             }
             true
         }
         Err(why) => {
-            log::info!("portal: {site} is not opened: {why}");
+            log(format!("{site} is not opened: {why}"));
             false
         }
     }
@@ -2220,7 +2254,7 @@ fn link_here(host: &mut state::Host, id: u32) {
     let opened = match links.take(id) {
         None => Err("that link is no longer kept here".to_string()),
         Some(crossed) => {
-            let what = format!("{} opens a link to {} here", crossed.app, spatiand_stream::control::link_for_log(&crossed.url));
+            let what = format!("{} opens a link to {} here", crossed.app, link_for_log(&crossed.url));
             open_crossed(host, crossed).map(|pid| log::info!("{what}, as the session asked (pid {pid})"))
         }
     };
@@ -2240,7 +2274,7 @@ fn link_here(host: &mut state::Host, id: u32) {
 fn links_left(host: &mut state::Host) {
     host.session_opens_links = false;
     for crossed in host.links.as_mut().map(|links| links.session_changed()).unwrap_or_default() {
-        let what = format!("{}'s link to {}", crossed.app, spatiand_stream::control::link_for_log(&crossed.url));
+        let what = format!("{}'s link to {}", crossed.app, link_for_log(&crossed.url));
         match open_crossed(host, crossed) {
             Ok(pid) => log::info!("{what} is opened here (pid {pid}): the session has gone, and never said that it had it"),
             Err(why) => log::warn!("{what} was not opened here ({why}), and the session it was sent to has gone"),
@@ -2457,6 +2491,18 @@ mod tests {
         assert!(!waiting_out_a_failure(Some(&failed), size, Duration::from_secs(10) + ENCODER_RETRY));
         // Resized meanwhile: tried at once.
         assert!(!waiting_out_a_failure(Some(&failed), (1920, 1080), Duration::from_millis(10_004)));
+    }
+
+    #[test]
+    fn check_says_yes_of_the_portal_only_where_the_host_would_ask_for_its_name() {
+        let not_asked = || -> Result<(), String> { panic!("the bus was asked about a name that this host never asks for") };
+        let why = would_answer_the_portal(false, true, not_asked).unwrap_err();
+        assert!(why.contains("shows no applications"), "{why}");
+        assert_eq!(would_answer_the_portal(false, false, not_asked).unwrap_err(), why);
+        let why = would_answer_the_portal(true, false, not_asked).unwrap_err();
+        assert!(why.contains(spatiand_host_open::PROGRAM), "{why}");
+        assert_eq!(would_answer_the_portal(true, true, || Err("somebody has it".into())).unwrap_err(), "somebody has it");
+        assert_eq!(would_answer_the_portal(true, true, || Ok(())), Ok(()));
     }
 
     #[test]

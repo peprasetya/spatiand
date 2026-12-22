@@ -1628,7 +1628,8 @@ on any machine), three ways, by `links::Links::environment` after the catalogue 
   link goes to this computer's own opener.
 
 The opener asks the running host over its control socket, `link <app> <url>`, and the host answers
-`sent` or `here <why>` (`links::decide`). Sent, the session gets `HostMessage::OpenLink` and the
+`sent` or `here <why>` (`links::decide`). Which application asks the host sees for itself, by the
+process at the other end ("Whose a program is", below); the name in the question is for the log. Sent, the session gets `HostMessage::OpenLink` and the
 room opens it in SpatiMesh as it opens a link any client asks for (`own::open_link`: a running
 SpatiMesh takes it as a new tab), and says on the corner card that the host opened a link and on
 which site -- its tab may be in a window out of view. The same shared code on the Deck, the Beam Pro
@@ -1773,27 +1774,61 @@ photographed by `tools/window-menu-e2e.py`.
 It is given none of the above. The catalogue entry gains no field for it, as the entry is what is
 sent to the session.
 
+**Whose a program is** (2026-12-23, `crates/spatiand-host/src/whose.rs`). One rule says which
+application of the host's a program is: for a window -- which application the device is told it is of, and
+so in whose `⋯` menu the row is -- for what the opener asks, for what is asked of the desktop portal, and
+for what the host says is running (`tools/host-in-use.py`). What a program says of itself is no proof:
+anybody can put anything in an environment. Two things are:
+
+- *what it descends from*, which the kernel says: a process the host started, or one below it;
+- *the key of its launch*: sixteen random bytes that the host puts in an application's environment as it
+  starts it (`SPATIAND_REMOTE_KEY`), new each time, and remembers. What has left its parents still has
+  it, and that is no rare case: VS Code's launcher ends once the editor runs, and a Flatpak's own calls
+  come from its bus proxy.
+
+What can show neither is nobody's: its links stay on the computer and its windows have no row. That is
+so of an application that an earlier run of the host started and that still runs, until it is started
+again; and of a program that the bus or the user's systemd starts for an application, which has neither
+its parents nor its environment. A process is known by its number and by when it began, since its number
+is another's some time after it has ended. An X11 window's process is the one the X server says has
+connected; the window's own word for it (`_NET_WM_PID`) is taken only where the server cannot say. (Of
+whoever connected, a window's program or the opener, the kernel's word here is the number alone, so it
+is another's where that process has ended and its number has gone round. The portal, which decides more
+by it, asks for the process itself: below.) The key is in no log. A program of this account's that is in
+no sandbox can read it in `/proc`, and could do all else in the application's name too.
+
 **The desktop portal** -- 2026-12-23. The owner: "I think the Spatiand host acts as desktop portal on
 the remote computer. So it just needs to answer over d-bus. Am I right?" An application in a sandbox
 can run none of the three. It asks `org.freedesktop.portal.OpenURI` of `org.freedesktop.portal.Desktop`
 on the session bus: every Flatpak does (the `xdg-open` inside one is a script that asks), and a Snap's
 GLib where its "desktop" plug is connected. On a computer with no desktop logged in nobody answered:
 the bus started xdg-desktop-portal, which waited for a display and was stopped after 90 seconds. There
-the host has that name now and answers that one call (`crates/spatiand-host/src/portal.rs`, on a thread
-of its own, with the D-Bus of `crates/spatiand/src/notifications.rs`): version 1 of the interface, with
-its request's `Response` and `Close`. It passes one other thing on, a thread for sound (below). Every
-other call gets an error at once, never silence.
+the host has that name now and answers that one call (`crates/spatiand-host/src/portal.rs` and `bus.rs`,
+on a thread of its own, with the D-Bus of `crates/spatiand/src/notifications.rs`): version 1 of the
+interface, with its request's `Response` and `Close`. It passes one other thing on, a thread for sound
+(below). Every other call gets an error at once, never silence.
 
-- *Whose link it is* (`links::Links::asker`). The bus says which process asks. Its parents are followed
-  up to one the host started; failing that, the opener's variables in its environment name the
-  application. That second way is the ordinary one for a Flatpak, whose calls come from a bus proxy that
-  has left its parents. From there it is that application's link as if it had run `xdg-open`, by the same
-  code: what crosses, the way back, the row, five in ten seconds, `SPATIAND_LINKS=here`. Sent, or handed
-  to this computer's own opener: `Response` 0. Nothing here to open it with, or a file's address, which
-  the portal has another call for: 2.
-- *A program that is no application of the host's* is never sent to the device: its link is handed to
-  this computer's own opener in the host's own environment, and the log says so. This is our choice, for
-  the owner to change, in one place: `portal_link` in `main.rs`, where there is no `app`.
+- *Whose link it is.* The bus says which process asks: by its number, and, from dbus 1.16 on a kernel from
+  6.5 on, by a descriptor of the process itself, so that no other is taken for it that has the number
+  since. (An older bus gives the number alone. It is gone by there, as xdg-desktop-portal does.) Whose
+  that process is, the rule above says. From there it is that application's link as if it had run
+  `xdg-open`, by the same code: what crosses, the way back, the row, five in ten seconds,
+  `SPATIAND_LINKS=here`. Sent, or handed to this computer's own opener: `Response` 0. Nothing here to open
+  it with, or a file's address, which the portal has another call for: 2. (It does not wait for the
+  device to say that it has the link. One that never arrived is opened here later, as above.) Here it is
+  opened in the environment that the host started the application in, never in that of the process that
+  asks: the opener is in no sandbox, and would run the first `xdg-open` on that process's `PATH`.
+- *A program that is no application of the host's* is never sent to the device. What it asks for is opened
+  here, by this computer's own opener in the host's own environment, if it is `http`, `https`, `ftp`,
+  `mailto`, `webcal` or `calendar`: the schemes that xdg-desktop-portal opens without asking anybody
+  (`should_use_default_app` in its `open-uri.c`, 1.21.1). For any other -- `steam://`, `vscode://`,
+  `ssh://`, `tel:` -- it has the person choose the program, or say no, as that program does what the
+  address says. Here there is nobody to ask, so it is not opened: `Response` 2. (It asks nobody either
+  where one program alone takes the scheme, or where the person has chosen the same one several times;
+  neither is a yes to whoever asks here.) And no more than five in ten seconds are opened for all such
+  programs together, as each starts a program. The log says which was opened and which not. This is our
+  choice, for the owner to change, in one place: `links::Links::for_a_stranger`, asked by `portal_link` in
+  `main.rs` where there is no `app`.
 - *What this computer's own opener started* asks with a turn, which the opener counts in the environment
   of all it starts. Its links are never sent to the device. They are handed to that opener again with the
   turn counted on, and after three turns not opened (2), by the opener's own rule. So a browser that was
@@ -1807,22 +1842,60 @@ taken, and has it only while this user has no desktop logged in, by all three si
 that logind calls x11, wayland or mir; the user manager's `graphical-session.target`, running or being
 started; `DISPLAY` or `WAYLAND_DISPLAY` in that manager's environment. One appears: the name is let go of
 at once. The last goes: it is taken again. Somebody else has it: it is asked for when they let go. With
-neither logind nor a user manager to ask, or one of them there and silent, it is taken only where no
+neither logind nor a user manager to ask, or one of them silent, or gone where it was before -- as each is
+for the moment that its package is upgraded, whoever is logged in -- it is taken, or kept, only where no
 portal is installed that the bus could start. The buses tell of the changes and nothing is polled. The
 host's log says whether it answers the portal, and if not why, and again when that changes;
-`spatiand-host --check` has a row for it.
-`SPATIAND_PORTAL=off` in the host's own environment, or `SPATIAND_LINKS=here` there, and it never asks
-for the name.
+`spatiand-host --check` has a row for it. `SPATIAND_PORTAL=off` in the host's own environment, or
+`SPATIAND_LINKS=here` there, and it never asks for the name; nor does a host that shows no applications,
+as it has no links to send.
 
-**A thread for sound** (`org.freedesktop.portal.Realtime`). Each of PipeWire's programs asks, as it starts,
-whether somebody has the portal's name. If nobody has, it asks RTKit for a real-time thread; if somebody
-has, it asks the portal, and never RTKit. An error there would take its priority from the sound of every
-program started while the host has the name. So the host passes that question on to RTKit, on the system
-bus, and passes back what RTKit says: its limits, its yes, or its refusal as it is. That is what
-xdg-desktop-portal does, and the outcome is the one the program would have had by itself, since RTKit
-judges the process whose thread it is and not who asks. The host asks only for a thread of the process
-that the bus says is asking. Its own thread does not wait for the answer; whoever asked is told after two
-seconds that there is none, and at once where there is no RTKit or no system bus.
+**Whoever asks may mean harm.** The session bus is open to all that this account runs, and to much of it
+that is in a sandbox. So:
+
+- *an answer counts only from whom it was asked*: from the bus itself, or from the connection that the bus
+  says has the name of logind, of the user manager or of RTKit. dbus-daemon passes on what calls itself an
+  answer from anybody, and which number it must have can be guessed. (The room's notifications hold the
+  bus's own answers to the same);
+- *everything has a bound*. A name or a token of more than 255 bytes, a link of more than 131071 (one
+  argument of a command holds no more), a message of more than 256 KiB: an error at once, with no more than
+  80 letters of it said back. A caller has at most sixteen links waiting and all callers together
+  sixty-four; one more is refused at once, and never reaches the main loop, which serves the pictures and
+  the input and takes one link in fifty milliseconds. RTKit is asked at most eight questions of one
+  caller's at a time, and sixty-four in all. Of what callers cause there are twenty lines in the log at
+  once, and then one a second;
+- *nobody who asks keeps the host waiting*. What a process was started with is in its own memory, and a
+  process can have that locked for as long as it likes (it maps a file of a file system of its own, which
+  does not answer): whoever reads it waits too, as `ps` does. So another thread reads it, and after half a
+  second the host goes by what the kernel says of that process, which is whose child it is. That holds for
+  a window's program too, whose name the main loop asks for, and for `running`. And a client of the
+  control socket that does not read its answers is hung up on;
+- *the log names no address whole*, whichever way it came: the host of one of the web, and of any other the
+  scheme alone, since what follows `myapp://` is that program's own and may be the code its sign-in waits
+  for.
+
+**When something goes wrong.** Where the bus closes the host's connection and is still there, the host
+connects again at once and has the name again; what was asked for before is still opened, and its
+`Response` sent, on the new connection where it could not be on the old. A failure in the host's own
+code for this costs the one message that it came of. When either happens twice within a minute the host
+lets it be, and answers the portal again only after its own next start. The log says each of these. As
+the host stops, whoever waits for a link is told that it was not opened, before the name is let go of,
+and the host waits up to five seconds for that to have gone out.
+
+**A thread for sound** (`org.freedesktop.portal.Realtime`). Each of PipeWire's programs asks, as it
+starts, whether somebody has the portal's name. If nobody has, it asks RTKit for a real-time thread; if
+somebody has, it asks the portal, and never RTKit. An error there would take its priority from the sound
+of every program started while the host has the name. So the host passes that question on to RTKit, on
+the system bus, and passes back what RTKit says: its limits, its yes, or its refusal as it is. That is
+what xdg-desktop-portal does, and the outcome is the one the program would have had by itself, since
+RTKit judges the process whose thread it is and not who asks. The host asks only for a thread of the
+process that the bus says is asking. Its own thread does not wait for the answer; whoever asked is told
+after two seconds that there is none, and at once where there is no RTKit or no system bus. The two
+programs of PipeWire's that the host itself starts only to ask or to say something -- `pw-dump`, every
+second while an application there has sound, and `pw-metadata` -- want no such thread and are told so
+(`DISABLE_RTKIT`, which PipeWire goes by). Without that each asks first whether somebody has the name,
+and then what it wants of them; and where a desktop logs in between the two, so that the host lets go of
+the name, the second has the bus start that desktop's portal before the desktop is ready for it.
 
 Its limits:
 
@@ -1832,6 +1905,9 @@ Its limits:
   numbers than this computer does. xdg-desktop-portal looks up which is meant and asks RTKit for that one;
   the host answers with an error, as it could mean another process here. Nothing is lost by it: with
   nobody there to ask, such a program does not reach RTKit either;
+- whatever asks something of the portal at the very moment in which a desktop logs in has the bus start that
+  desktop's portal, as on a computer with no host: one of an application's own programs for sound too, if
+  it starts just then and had been told a moment before that somebody has the name;
 - two things tell nobody: a variable put into the user manager's environment or taken out of it, and a
   session that begins to close. They are seen at the next event, or when somebody asks for something the
   host does not answer. So a `DISPLAY` left there after a logout keeps the host out until it is taken out
@@ -1839,9 +1915,13 @@ Its limits:
   started again;
 - a desktop that shows none of the three signs is not seen, and its portal would find the name taken:
   `SPATIAND_PORTAL=off` there;
-- the host answers the portal for as long as the session bus it started with is there. If that bus goes,
-  or is started again, the host answers the portal again only after its own next start; its log says so
-  when it happens.
+- a session bus that goes, with no other there at once: the host answers the portal again only after its
+  own next start, and its log says so when it happens;
+- while logind or the user manager is away for a moment, on a computer that has a portal of its own, the
+  name is let go of, and a link still waiting then is not opened;
+- a program of this account's that means to can keep the sixty-four places full, so that others' links are
+  refused while it does; or have the name taken from the host, which lets it be taken. Links are not
+  opened then, and nothing else of the host's suffers by it.
 
 **The stand-in entry is a workaround**, named as one: GIO has no way to be told "open links with
 this" for one process but the order of `XDG_DATA_DIRS`, so the host shadows the default browser's
@@ -1964,13 +2044,36 @@ The name was let go of for each of the three signs and taken again when it went,
 it first, and taken when they went; with nothing asked of it the thread did not wake once in six seconds.
 Not tried: a real desktop's login and logout; a real Flatpak or Snap, as neither is installed here.
 
-**[verified]** of the thread for sound, by the same cases: a real PipeWire 1.6.2, with the settings it is
-installed with, had RTKit hear of the same two threads, with the same priorities and time limit, where the
-host had the name and where nobody had it. (Its `pw-cat` asked for the limits alone: its own thread starts
-when a session manager links it, and none was run, as it would open this computer's sound cards.) RTKit's
-refusal came back as it was. A thread of another process's was refused, and one asked for from a sandbox
-with process numbers of its own, without RTKit being asked. With RTKit silent, whoever asked was told so
-after two seconds, and links and other calls were answered meanwhile. The host's own `pw-dump`, once a
-second while an application there has sound, asks for RTKit's limits the same way, and nobody is asked
-about a desktop for it. Not tried: the real RTKit, which gives a user logged in over ssh alone no such
-thread anyway.
+Added the same day, after somebody else had read it to break it. None of these was taken for an
+application of the host's, and what they asked for was opened here, by the host's own opener: a program
+that says it is one, with a made-up key, an `xdg-open` and an `LD_PRELOAD` of its own; one that sends
+the host the bus's answer about itself before the bus does; what was asked on a connection whose own
+process had ended; an application of the host's last run; and the opener run without the key. `steam://`
+asked for by such a program ran nothing, and of twelve links at once five were opened. Of two thousand
+asked for at once the host opened those there was room for, once each, refused the rest, and answered
+its control socket at once all the while. Names, addresses and options of up to 28 MiB had an error at
+once, and the next link was opened as ever. Thrown off the bus the host had the name again at once, and
+thrown off twice in a minute it ran on without. With a desktop logged in, and logind or the user manager
+gone for a moment, the name was free and was not taken. Stopped with sixteen links waiting, the host
+gave each its `Response` first. A program that had its memory locked had its link opened within a
+second, as one of its application's, and the next link was opened as ever; a window of such a program
+was its application's, and the host went on answering. With the host from before that was mended the
+first stopped the portal for everybody and the second the whole host, as did a client of the control
+socket that read none of its answers. What the opener was given and failed at was in the host's log with
+how it ended, for an application and for a program of nobody's. The twenty cases written for that
+reading were tried with the host from before it as well: sixteen failed. Three of the others say only
+that what was right has stayed so. The last, a connection whose own process had ended, would have failed
+only where that process's number had come round to another's, which was not made to happen here: what
+tells the two apart has its unit test.
+
+**[verified]** of the thread for sound, by the same cases: a real PipeWire 1.6.2, with the settings it
+is installed with, had RTKit hear of the same two threads, with the same priorities and time limit,
+where the host had the name and where nobody had it. (Its `pw-cat` asked for the limits alone: its own
+thread starts when a session manager links it, and none was run, as it would open this computer's sound
+cards.) RTKit's refusal came back as it was. A thread of another process's was refused, and one asked
+for from a sandbox with process numbers of its own, without RTKit being asked. With RTKit silent,
+whoever asked was told so after two seconds, and links and other calls were answered meanwhile. The
+host's own `pw-dump`, run once a second, asked for nothing, and nobody was asked about a desktop for a
+program that did. (Before it was told to want no thread it had, once, as a made-up desktop logged in,
+that desktop's portal started by the bus.) Not tried: the real RTKit, which gives a user logged in over
+ssh alone no such thread anyway.

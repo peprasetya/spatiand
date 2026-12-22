@@ -242,7 +242,7 @@ pub fn restore(env: &mut Env, me: &Path) {
     for key in var::ALL {
         env.remove(OsStr::new(key));
     }
-    env.insert(var::TURN.into(), (turn + 1).to_string().into());
+    env.insert(var::TURN.into(), turn.saturating_add(1).to_string().into());
 }
 
 /// Whether two folders are one, as written or by where they really are.

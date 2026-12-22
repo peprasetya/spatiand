@@ -27,6 +27,7 @@ pub struct Launched {
 /// The environment it is given is everything that makes it behave as a remote application:
 /// which compositor to talk to, and — later — which sink its sound belongs to and which pad it
 /// may see. Anything the catalogue sets is applied last, so an entry can override any of it.
+/// `key` is the one of this launch, by which what it starts is known for its own (`whose`).
 pub fn launch(
     app: &App,
     wayland_display: &str,
@@ -34,6 +35,7 @@ pub fn launch(
     sound: &[(String, String)],
     pose: Option<std::os::fd::BorrowedFd<'_>>,
     links: Option<&mut crate::links::Links>,
+    key: Option<&str>,
 ) -> std::io::Result<Launched> {
     let mut command = Command::new(&app.exec);
     command.args(&app.args);
@@ -87,6 +89,11 @@ pub fn launch(
         theirs = Some(app_end);
         ours = Some(host_end);
     }
+    // Its key, after everything an entry or this host's own environment may say of one.
+    match key {
+        Some(key) => command.env(crate::whose::KEY, key),
+        None => command.env_remove(crate::whose::KEY),
+    };
     // **Its own process group**, so that force-quitting it can reach everything it started —
     // a browser's renderers, a game's launcher and the game — with one signal, and so that
     // doing so cannot reach the host, which it would otherwise share a group with.
@@ -327,7 +334,7 @@ mod tests {
             args: vec!["-c".into(), script],
             ..App::new("probe", "Probe", "/bin/sh")
         };
-        let launched = launch(&app, "wayland-probe", None, &[], Some(ro.as_fd()), None).expect("launched");
+        let launched = launch(&app, "wayland-probe", None, &[], Some(ro.as_fd()), None, None).expect("launched");
         let mut status = 0;
         // SAFETY: waiting on a child this test just started.
         unsafe { libc::waitpid(launched.pid as i32, &mut status, 0) };
@@ -387,12 +394,46 @@ mod tests {
             ],
             ..App::new("probe", "Probe", "/bin/sh")
         };
-        let launched = launch(&app, "wayland-probe", None, &[], None, Some(&mut links)).expect("launched");
+        let launched = launch(&app, "wayland-probe", None, &[], None, Some(&mut links), None).expect("launched");
         let mut status = 0;
         // SAFETY: waiting on a child this test just started.
         unsafe { libc::waitpid(launched.pid as i32, &mut status, 0) };
         assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0, "the opener was not what it found");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn every_launch_has_a_key_of_its_own_that_nothing_else_says() {
+        let mut keys = crate::whose::Keys::default();
+        // An entry that says one: no more than anybody's word.
+        let app = App {
+            args: vec!["-c".into(), "sleep 30".into()],
+            env: vec![(crate::whose::KEY.into(), "0123456789abcdef0123456789abcdef".into())],
+            ..App::new("probe", "Probe", "/bin/sh")
+        };
+        let mut had = Vec::new();
+        for key in [keys.cut("probe"), keys.cut("probe"), None] {
+            let launched = launch(&app, "wayland-probe", None, &[], None, None, key.as_deref()).expect("launched");
+            // What it has across exec, and what is remembered of it for a link opened here in its name.
+            let has = launched.env.get(std::ffi::OsStr::new(crate::whose::KEY)).map(|key| key.to_str().unwrap().to_string());
+            assert_eq!(has, key);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let environ = format!("/proc/{}/environ", launched.pid);
+            while !std::fs::read(&environ).unwrap_or_default().windows(22).any(|part| part == b"\0SPATIAND_REMOTE_APP=p") {
+                assert!(std::time::Instant::now() < until, "it never became that program");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            // By descent it is this test's own, which no launch is; so only by its key.
+            let whose = crate::whose::whose(&crate::whose::line_of(launched.pid as i32), &HashMap::new(), &keys);
+            assert_eq!(whose, key.is_some().then(|| "probe".to_string()));
+            had.push(has);
+            // SAFETY: the process group of a child this test just started, and that child.
+            unsafe {
+                libc::kill(-(launched.pid as i32), libc::SIGKILL);
+                libc::waitpid(launched.pid as i32, &mut 0, 0);
+            }
+        }
+        assert!(had[0].is_some() && had[0] != had[1] && had[2].is_none(), "{} of them", had.len());
     }
 
     #[test]

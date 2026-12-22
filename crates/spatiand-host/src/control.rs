@@ -53,14 +53,16 @@
 //!
 //! → link claude https://...          an application here asks for a link to be opened (what
 //! ← sent | here <why>                spatiand-host-open asks): sent to the session, to open in
-//!                                    SpatiMesh on the device, or to be opened here, and why
+//!                                    SpatiMesh on the device, or to be opened here, and why.
+//!                                    Which application, the process that asks shows; what it
+//!                                    calls itself here is for the log
 //! ```
 //!
 //! `clipboard` and `offer` exist for tests that copy in one application and paste in another
 //! across machines: nobody can do that by hand forty times, and it only means something done
 //! through the compositor's own seat and its own paste path. `link` is how every application this
-//! host starts opens a link (see `links`): the application's catalogue id, then the link, which
-//! has no space in it.
+//! host starts opens a link (see `links`): a name for it, then the link, which has no space in it.
+//! Only what this host started is answered `sent` (`whose`): of anybody else the link opens here.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -68,6 +70,13 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use crate::whose::{everything_here, line_of, Process};
+
+/// How long an answer waits for a client that does not read the ones before it, which is hung up on then:
+/// the main loop writes them, and has more to do.
+const UNREAD: Duration = Duration::from_millis(500);
 
 /// Something a command-line client asked for.
 #[derive(Debug)]
@@ -81,8 +90,8 @@ pub enum Asked {
     Launch { client: u64, app: String },
     /// What is open, one line per window.
     List { client: u64 },
-    /// What runs here for the applications, one line per process.
-    Running { client: u64 },
+    /// What runs here for the applications, one line per process. `here`: every process there is.
+    Running { client: u64, here: std::io::Result<Vec<(Vec<Process>, String)>> },
     /// Ask a window to close, the way its own close button would.
     Close { client: u64, window: u32 },
     /// Kill an application and everything it started.
@@ -98,9 +107,10 @@ pub enum Asked {
     /// Put this text on the clipboard as a session would by announcing it, with no session
     /// needed: for trying a paste here by an application of either protocol.
     Offer { client: u64, text: String },
-    /// An application here asks for a link to be opened: send it to the session, or say why not.
-    /// See `links`.
-    Link { client: u64, app: String, url: String },
+    /// A program here asks for a link to be opened: send it to the session, or say why not. See
+    /// `links`. `line` is its process and those it descends from, by which this host knows whose it is
+    /// (`whose`), and `said` what it calls itself, which proves nothing.
+    Link { client: u64, line: Vec<Process>, said: String, url: String },
 }
 
 /// Where the socket is.
@@ -173,13 +183,7 @@ impl Control {
 
     /// Say one line to one client. A client that has gone is not an error.
     pub fn tell(&self, client: u64, line: &str) {
-        if let Ok(mut clients) = self.clients.lock() {
-            if let Some(stream) = clients.get_mut(&client) {
-                if writeln!(stream, "{line}").is_err() {
-                    clients.remove(&client);
-                }
-            }
-        }
+        tell_now(&self.clients, client, line);
     }
 }
 
@@ -190,12 +194,14 @@ fn accept(listener: UnixListener, tx: Sender<Asked>, clients: Arc<Mutex<HashMap<
         let client = next;
         next += 1;
         if let Ok(writer) = stream.try_clone() {
+            let _ = writer.set_write_timeout(Some(UNREAD));
             if let Ok(mut clients) = clients.lock() {
                 clients.insert(client, writer);
             }
         }
         let tx = tx.clone();
         let clients = clients.clone();
+        let process = process_of(&stream);
         let _ = std::thread::Builder::new()
             .name(format!("spatiand-host-control-{client}"))
             .spawn(move || {
@@ -208,7 +214,8 @@ fn accept(listener: UnixListener, tx: Sender<Asked>, clients: Arc<Mutex<HashMap<
                         "pair" => Asked::Pair { client },
                         "launch" if !rest.is_empty() => Asked::Launch { client, app: rest },
                         "list" => Asked::List { client },
-                        "running" => Asked::Running { client },
+                        // Read here, on this client's own thread, and while it waits.
+                        "running" => Asked::Running { client, here: everything_here() },
                         "close" => match rest.parse() {
                             Ok(window) => Asked::Close { client, window },
                             Err(_) => continue,
@@ -217,10 +224,15 @@ fn accept(listener: UnixListener, tx: Sender<Asked>, clients: Arc<Mutex<HashMap<
                         "restart" => Asked::Restart { client },
                         "clipboard" => Asked::Clipboard { client },
                         "offer" if !rest.is_empty() => Asked::Offer { client, text: rest },
-                        // The link is the last word, as it has no space in it; the application's
-                        // id, before it, is only for the log.
+                        // The link is the last word, as it has no space in it. Whose it is is
+                        // looked up here, on this client's own thread, and while it waits.
                         "link" => match rest.rsplit_once(' ') {
-                            Some((app, url)) if !url.is_empty() => Asked::Link { client, app: app.trim().to_string(), url: url.to_string() },
+                            Some((said, url)) if !url.is_empty() => Asked::Link {
+                                client,
+                                line: process.map(line_of).unwrap_or_default(),
+                                said: said.trim().to_string(),
+                                url: url.to_string(),
+                            },
                             _ => {
                                 tell_now(&clients, client, "failed link <application> <address>");
                                 continue;
@@ -268,6 +280,16 @@ fn accept(listener: UnixListener, tx: Sender<Asked>, clients: Arc<Mutex<HashMap<
     }
 }
 
+/// The process that connected, as the kernel has it.
+fn process_of(stream: &UnixStream) -> Option<i32> {
+    use std::os::fd::AsRawFd;
+    let mut who = libc::ucred { pid: 0, uid: 0, gid: 0 };
+    let mut length = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: SO_PEERCRED writes one struct ucred, the size given, of a socket this holds open.
+    let told = unsafe { libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&mut who as *mut libc::ucred).cast(), &mut length) };
+    (told == 0 && who.pid > 0).then_some(who.pid)
+}
+
 /// `3 move 640 400`, `3 button 272 1`, `3 keycode 56 0`, `3 text ü` (one character without a key, as
 /// the session's keyboard and dictation send it).
 fn parse_input(rest: &str) -> Result<(u32, spatiand_stream::Input), String> {
@@ -309,7 +331,10 @@ fn parse_input(rest: &str) -> Result<(u32, spatiand_stream::Input), String> {
 fn tell_now(clients: &Mutex<HashMap<u64, UnixStream>>, client: u64, line: &str) {
     if let Ok(mut clients) = clients.lock() {
         if let Some(stream) = clients.get_mut(&client) {
-            let _ = writeln!(stream, "{line}");
+            if writeln!(stream, "{line}").is_err() {
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+                clients.remove(&client);
+            }
         }
     }
 }
@@ -372,4 +397,69 @@ pub fn pair_with_running_host() -> Option<bool> {
     }
     println!("The host went away.");
     Some(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A control socket of its own, listened at, and where it is.
+    fn control(name: &str) -> (Control, PathBuf) {
+        let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let socket = dir.join(format!("spatiand-host-control-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_file(&socket);
+        let listener = UnixListener::bind(&socket).unwrap();
+        let (tx, inbox) = channel();
+        let clients: Arc<Mutex<HashMap<u64, UnixStream>>> = Arc::default();
+        let control = Control { inbox, clients: clients.clone() };
+        std::thread::spawn(move || accept(listener, tx, clients));
+        (control, socket)
+    }
+
+    #[test]
+    fn a_client_that_reads_no_answer_keeps_nobody() {
+        let (control, socket) = control("unread");
+        let next = || control.inbox.recv_timeout(Duration::from_secs(20)).unwrap();
+        let asks = |what: &[u8]| {
+            let mut client = UnixStream::connect(&socket).unwrap();
+            client.write_all(what).unwrap();
+            client
+        };
+        // Told on its own thread that it asks for nothing, over and over; and it is hung up on.
+        let deaf = asks(&b"link\n".repeat(2000));
+        assert!(matches!(next(), Asked::Gone { client: 1 }));
+        // Told by the main loop.
+        let deafer = asks(b"list\n");
+        assert!(matches!(next(), Asked::List { client: 2 }));
+        let began = std::time::Instant::now();
+        (0..2000).for_each(|_| control.tell(2, "end"));
+        assert!(began.elapsed() < 4 * UNREAD, "the main loop waited {:?}", began.elapsed());
+        assert!(matches!(next(), Asked::Gone { client: 2 }));
+        // Whoever reads what they asked for is told all of it.
+        let reads = asks(b"list\n");
+        assert!(matches!(next(), Asked::List { client: 3 }));
+        let lines = std::thread::spawn(move || BufReader::new(reads).lines().take(2000).filter(|line| line.as_deref().is_ok_and(|line| line == "end")).count());
+        (0..2000).for_each(|_| control.tell(3, "end"));
+        assert_eq!(lines.join().unwrap(), 2000);
+        drop((deaf, deafer));
+        let _ = std::fs::remove_file(&socket);
+    }
+
+    #[test]
+    fn a_client_is_the_process_that_connected_whatever_it_says() {
+        // Another process than this one at the far end: it connects, says a name, and waits.
+        let (control, socket) = control("test");
+        let say = "import socket,sys,time; s=socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.sendall(b'link claude https://a.example/\\n'); time.sleep(30)";
+        let Ok(mut other) = std::process::Command::new("python3").args(["-I", "-c", say]).arg(&socket).env("SPATIAND_LINKS_TURN", "2").spawn() else {
+            eprintln!("no python3 here to connect with");
+            return;
+        };
+        let asked = control.inbox.recv_timeout(Duration::from_secs(20));
+        let _ = other.kill();
+        let _ = other.wait();
+        let _ = std::fs::remove_file(&socket);
+        let Ok(Asked::Link { line, said, url, .. }) = asked else { panic!("{asked:?}") };
+        assert_eq!((said.as_str(), url.as_str()), ("claude", "https://a.example/"));
+        assert_eq!(line.iter().map(|process| (process.pid, process.turn)).collect::<Vec<_>>(), [(other.id() as i32, 2)]);
+    }
 }

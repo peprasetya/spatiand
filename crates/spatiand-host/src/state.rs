@@ -14,7 +14,7 @@
 //! locker, or any notion of a desktop. A host that grew those would be a desktop being
 //! streamed, which is the thing this exists not to be.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use smithay::backend::allocator::Format;
@@ -51,6 +51,8 @@ use smithay::{
 };
 
 use spatiand_stream::WindowId;
+
+use crate::whose;
 
 /// The size a window is offered before anybody has said how big it looks in the room.
 ///
@@ -120,6 +122,8 @@ pub struct Host {
     /// the moment it is mapped — the session needs to know which launcher bubble it came from,
     /// and which controller layout to use, before the first frame.
     pub app_of_pid: HashMap<i32, String>,
+    /// The key each launch was given, for what has left the process it was started as. See `whose`.
+    pub keys: whose::Keys,
     /// Applications started and not yet seen: the process each was started as and when, by
     /// catalogue id, until its first window opens or the process ends. What makes a second
     /// request for one of them, in that gap, not a second copy; see `start_app` in `main.rs`.
@@ -316,6 +320,7 @@ impl Host {
             next_window_id: 1,
             session_focus: None,
             app_of_pid: HashMap::new(),
+            keys: whose::Keys::default(),
             starting: HashMap::new(),
             sounds: None,
             pose_fd: None,
@@ -432,11 +437,7 @@ impl Host {
         {
             return;
         }
-        // `_NET_WM_PID`, which most clients set; one that does not is still served.
-        let app = surface
-            .pid()
-            .map(|pid| self.app_of_process(pid as i32))
-            .unwrap_or_else(|| "unknown".into());
+        let app = self.app_of_x11(&surface);
         let window = Window::new_x11_window(surface);
         self.space.map_element(window.clone(), (0, 0), false);
         let id = self.next_id();
@@ -492,23 +493,27 @@ impl Host {
         self.app_of_process(credentials.pid)
     }
 
-    /// Which catalogue entry a process belongs to, looking up through its parents, and failing that
-    /// by what the host told it: one whose launcher ended once it ran (VS Code's `code`) has no
-    /// parent left to say it.
-    pub(crate) fn app_of_process(&self, process: i32) -> String {
-        let mut pid = process;
-        // Up to a few generations: a game is often a launcher that started a script that
-        // started the binary, and the window belongs to the application either way.
-        for _ in 0..8 {
-            if let Some(app) = self.app_of_pid.get(&pid) {
-                return app.clone();
-            }
-            match parent_of(pid) {
-                Some(parent) if parent > 1 => pid = parent,
-                _ => break,
-            }
-        }
-        told_to_be(process).unwrap_or_else(|| "unknown".into())
+    /// Which catalogue entry an X11 window belongs to, worked out from the process that connected: as
+    /// the X server knows it, from the kernel's credentials on its client's socket. Only where the
+    /// server cannot say, by the window's own word (`_NET_WM_PID`), which may be anybody's number and in
+    /// a sandbox is the sandbox's own. One with neither is still served.
+    pub(crate) fn app_of_x11(&self, surface: &smithay::xwayland::X11Surface) -> String {
+        let known = surface.get_client_pid().ok().filter(|pid| *pid > 1);
+        known.or_else(|| surface.pid()).map_or_else(|| "unknown".into(), |pid| self.app_of_process(pid as i32))
+    }
+
+    /// Which catalogue entry a process belongs to, as a window of its is said to: by what it descends
+    /// from, or for one that has left its parents -- whose launcher ended once it ran, as VS Code's
+    /// `code` does -- by the key of its launch.
+    fn app_of_process(&self, process: i32) -> String {
+        self.whose(&whose::line_of(process)).unwrap_or_else(|| "unknown".into())
+    }
+
+    /// Which application of this host's a process is, by the process and those it descends from. `None`:
+    /// nobody's. The one answer to that, for a window, a link the opener asks about and one asked of the
+    /// desktop portal.
+    pub(crate) fn whose(&self, line: &[whose::Process]) -> Option<String> {
+        whose::whose(line, &self.app_of_pid, &self.keys)
     }
 
     /// Offer dmabuf in whatever formats this renderer can import.
@@ -571,21 +576,15 @@ impl Host {
         self.dmabuf_global = Some(global);
     }
 
-    /// **What runs here for the applications**, with a window or without: each process this host
-    /// started and each that came of one ([`Host::app_of_process`]), with the application's id and
-    /// the process's own name. Every process of the computer is looked at, so it is for when
-    /// somebody asks.
-    pub fn programs(&self) -> std::io::Result<Vec<(i32, String, String)>> {
-        let mut programs = Vec::new();
-        for entry in std::fs::read_dir("/proc")? {
-            let Some(pid) = entry?.file_name().to_str().and_then(|name| name.parse().ok()) else { continue };
-            let app = self.app_of_process(pid);
-            if app != "unknown" {
-                let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
-                programs.push((pid, app, name.trim_end().replace(char::is_control, " ")));
-            }
-        }
-        Ok(programs)
+    /// **What runs here for the applications**, with a window or without: of these processes
+    /// (`whose::everything_here`) each this host started and each that came of one ([`Host::whose`]),
+    /// with the application's id and the process's own name. What was started since they were read is
+    /// here too, by its application's.
+    pub fn programs(&self, here: Vec<(Vec<whose::Process>, String)>) -> Vec<(i32, String, String)> {
+        let read: HashSet<i32> = here.iter().filter_map(|(line, _)| Some(line.first()?.pid)).collect();
+        let since = self.app_of_pid.iter().filter(|(pid, _)| !read.contains(pid)).map(|(pid, app)| (*pid, app.clone(), app.clone()));
+        let of_applications = here.into_iter().filter_map(|(line, name)| Some((line.first()?.pid, self.whose(&line)?, name)));
+        of_applications.chain(since).collect()
     }
 }
 
@@ -609,14 +608,6 @@ fn free_id(from: u32, in_use: impl Fn(u32) -> bool) -> u32 {
         id = if id >= LAST { 1 } else { id + 1 };
     }
     id
-}
-
-/// Which catalogue entry the host told a process it is (`apps::environment`), itself or what
-/// started it; `None` for one that no host started, or that cannot be read.
-fn told_to_be(pid: i32) -> Option<String> {
-    let environ = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
-    let app = environ.split(|b| *b == 0).find_map(|pair| pair.strip_prefix(b"SPATIAND_REMOTE_APP="))?;
-    String::from_utf8(app.to_vec()).ok().filter(|app| !app.is_empty())
 }
 
 /// The parent process of a pid, or `None` if it cannot be read.
@@ -1162,22 +1153,7 @@ impl smithay::input::keyboard::KeyboardTarget<Host> for KeyboardFocus {
 
 #[cfg(test)]
 mod tests {
-    use super::{free_id, told_to_be};
-
-    /// A process whose parents have gone, as an application's whose launcher ended once it ran.
-    #[test]
-    fn a_process_still_knows_which_application_the_host_started_it_as() {
-        let mut child = std::process::Command::new("sleep").arg("30").env("SPATIAND_REMOTE_APP", "code").spawn().unwrap();
-        // Once it is that program: until then its environment is still this one's.
-        let started = std::time::Instant::now();
-        while told_to_be(child.id() as i32).as_deref() != Some("code") {
-            assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", told_to_be(child.id() as i32));
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        child.kill().unwrap();
-        child.wait().unwrap();
-        assert_eq!(told_to_be(child.id() as i32), None);
-    }
+    use super::free_id;
 
     #[test]
     fn window_ids_count_up_from_where_they_were() {

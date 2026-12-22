@@ -91,8 +91,11 @@ def client(title, w, h, blue, kind=""):
     """A window titled `title`, `w` by `h`, drawn once: at (x, y) red is x*255//(w-1), green
     y*255//(h-1), blue `blue`. A `key` one closes at the first key it hears."""
     path = os.path.join(os.environ["XDG_RUNTIME_DIR"], os.environ.get("WAYLAND_DISPLAY", "wayland-0"))
-    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    sock.connect(path)
+    if os.environ.get("WAYLAND_SOCKET"):  # a connection somebody made for it, as libwayland takes one
+        sock = socket.socket(fileno=int(os.environ["WAYLAND_SOCKET"]))
+    else:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.connect(path)
     say = lambda *a: print(f"client {title}:", *a, file=sys.stderr, flush=True)
 
     def send(obj, opcode, body=b"", fds=()):

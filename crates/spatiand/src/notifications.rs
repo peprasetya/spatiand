@@ -42,6 +42,7 @@
 //! (`crates/spatiand-host/src/portal.rs`), which is why it is open to the rest of the crate.
 
 use std::io::{self, Read, Write};
+use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -275,7 +276,7 @@ fn session(mut conn: Conn) -> io::Result<()> {
             return Err(io::Error::new(io::ErrorKind::TimedOut, "the bus did not answer Hello"));
         }
         if let Some(m) = conn.next()? {
-            if m.reply_serial == Some(hello) {
+            if m.reply_serial == Some(hello) && m.from_the_bus() {
                 if m.kind == ERROR {
                     return Err(io::Error::other("the bus refused Hello"));
                 }
@@ -307,7 +308,7 @@ fn session(mut conn: Conn) -> io::Result<()> {
         conn.stream.set_read_timeout(due)?;
         let Some(m) = conn.next()? else { continue };
         match m.kind {
-            RETURN | ERROR if m.reply_serial.is_some() && m.reply_serial == asking => {
+            RETURN | ERROR if m.reply_serial.is_some() && m.reply_serial == asking && m.from_the_bus() => {
                 asking = None;
                 // 1: it is ours now; 4: it already was. 3: someone has it.
                 let answer = if m.kind == RETURN { R::new(&m.body, m.big).u32().ok() } else { None };
@@ -316,7 +317,7 @@ fn session(mut conn: Conn) -> io::Result<()> {
                 }
                 owned = matches!(answer, Some(1) | Some(4));
             }
-            SIGNAL if m.interface.as_deref() == Some(BUS) => {
+            SIGNAL if m.interface.as_deref() == Some(BUS) && m.from_the_bus() => {
                 let mut body = R::new(&m.body, m.big);
                 let about = body.s().ok();
                 if about.as_deref() == Some(NAME) {
@@ -417,7 +418,7 @@ fn watching(mut conn: Conn, said: &mut bool) -> io::Result<()> {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, format!("the bus did not answer {what}")));
             }
             if let Some(m) = conn.next()? {
-                if m.reply_serial == Some(serial) {
+                if m.reply_serial == Some(serial) && m.from_the_bus() {
                     return match m.kind {
                         ERROR => Err(io::Error::other(format!("the bus refused {what}: {}", m.error.unwrap_or_default()))),
                         _ => Ok(()),
@@ -705,6 +706,21 @@ pub(crate) struct Msg {
     pub(crate) body: Vec<u8>,
     /// Whether its sender wrote it big-endian. Everything this writes is little-endian.
     pub(crate) big: bool,
+    /// Whether it was longer than is read ([`Conn::reading_at_most`]), and its body passed over.
+    #[allow(dead_code)]
+    pub(crate) cut: bool,
+    /// The descriptors that came with it, on a connection that takes them ([`Conn::reading_by`]).
+    #[allow(dead_code)]
+    pub(crate) descriptors: Vec<OwnedFd>,
+}
+
+impl Msg {
+    /// Whether the bus itself sent this. **It says so itself of every message, and nobody else can say
+    /// it**: `sender` is the bus's to write, and its name can be no connection's. An answer from it is
+    /// told so from one that anybody else on the bus made up, under the number the question had.
+    pub(crate) fn from_the_bus(&self) -> bool {
+        self.sender.as_deref() == Some(BUS)
+    }
 }
 
 #[derive(Default)]
@@ -715,6 +731,8 @@ pub(crate) struct Header<'a> {
     pub(crate) error: Option<&'a str>,
     pub(crate) reply_serial: Option<u32>,
     pub(crate) destination: Option<&'a str>,
+    /// For a test that plays the bus. The bus writes its own over whatever a connection says here.
+    pub(crate) sender: Option<&'a str>,
 }
 
 pub(crate) fn encode(kind: u8, flags: u8, serial: u32, h: &Header, signature: &str, body: &[u8]) -> Vec<u8> {
@@ -750,6 +768,9 @@ pub(crate) fn encode(kind: u8, flags: u8, serial: u32, h: &Header, signature: &s
         if let Some(v) = h.destination {
             field(w, 6, "s", |w| w.s(v));
         }
+        if let Some(v) = h.sender {
+            field(w, 7, "s", |w| w.s(v));
+        }
         if !signature.is_empty() {
             field(w, 8, "g", |w| w.g(signature));
         }
@@ -763,8 +784,12 @@ fn round8(n: usize) -> usize {
     n.div_ceil(8) * 8
 }
 
-/// How long the message at the start of `bytes` is, once its fixed part has arrived.
-pub(crate) fn frame_len(bytes: &[u8]) -> io::Result<Option<usize>> {
+/// The longest message there is (the specification's).
+const LONGEST_MESSAGE: usize = 1 << 27;
+
+/// How long the message at the start of `bytes` is, once its fixed part has arrived: its header, with
+/// what fills it up to the body, and all of it.
+fn frame(bytes: &[u8]) -> io::Result<Option<(usize, usize)>> {
     if bytes.len() < 16 {
         return Ok(None);
     }
@@ -777,21 +802,23 @@ pub(crate) fn frame_len(bytes: &[u8]) -> io::Result<Option<usize>> {
         let b = [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]];
         if big { u32::from_be_bytes(b) } else { u32::from_le_bytes(b) }
     };
-    let total = round8(16 + word(12) as usize) + word(4) as usize;
-    if total > 1 << 27 {
+    let head = round8(16 + word(12) as usize);
+    let total = head + word(4) as usize;
+    if total > LONGEST_MESSAGE {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "a message larger than the specification allows"));
     }
-    Ok(Some(total))
+    Ok(Some((head, total)))
 }
 
-fn parse(bytes: &[u8]) -> Result<Msg, String> {
+/// A whole message, or `cut` its header alone.
+fn parse(bytes: &[u8], cut: bool) -> Result<Msg, String> {
     let big = bytes[0] == b'B';
     let mut r = R { b: bytes, p: 4, big };
     let body_len = r.u32()? as usize;
     let serial = r.u32()?;
     let fields_len = r.u32()? as usize;
     let end = 16 + fields_len;
-    let mut m = Msg { kind: bytes[1], flags: bytes[2], serial, big, ..Msg::default() };
+    let mut m = Msg { kind: bytes[1], flags: bytes[2], serial, big, cut, ..Msg::default() };
     let mut f = R { b: bytes.get(..end).ok_or("short header")?, p: 16, big };
     while f.p < end {
         f.align(8)?;
@@ -808,8 +835,10 @@ fn parse(bytes: &[u8]) -> Result<Msg, String> {
             _ => f.skip(signature.as_bytes())?,
         }
     }
-    let head = round8(end);
-    m.body = bytes.get(head..head + body_len).ok_or("short body")?.to_vec();
+    if !cut {
+        let head = round8(end);
+        m.body = bytes.get(head..head + body_len).ok_or("short body")?.to_vec();
+    }
     Ok(m)
 }
 
@@ -860,36 +889,83 @@ fn unescape(value: &str) -> Vec<u8> {
     out
 }
 
+/// Reads what has arrived on a stream: how much, and the descriptors that came with it.
+pub(crate) type Reader = fn(&UnixStream, &mut [u8]) -> io::Result<(usize, Vec<OwnedFd>)>;
+
+/// Whatever descriptors came the system closes.
+fn read_plainly(mut stream: &UnixStream, buffer: &mut [u8]) -> io::Result<(usize, Vec<OwnedFd>)> {
+    Ok((stream.read(buffer)?, Vec::new()))
+}
+
 /// The connection's reading side, and what has arrived of a message not yet whole.
 pub(crate) struct Conn {
     pub(crate) stream: UnixStream,
-    pub(crate) inbox: Vec<u8>,
+    inbox: Vec<u8>,
+    /// The longest message that is read whole.
+    longest: usize,
+    /// How much is still to come of one that was longer, to be passed over.
+    passing: usize,
+    read: Reader,
+    /// The descriptors that came with what is in `inbox`, each with how long that was with all it came
+    /// with. **It is the message's that the last byte of that is in**: a bus sends each message by
+    /// itself, and the system lets nothing sent after a descriptor be read together with it. (No count is
+    /// kept of how many a message says it has: whoever got it wrong would have their own taken for the
+    /// next one's.)
+    came: Vec<(usize, OwnedFd)>,
 }
 
 impl Conn {
+    pub(crate) fn over(stream: UnixStream) -> Conn {
+        Conn { stream, inbox: Vec::new(), longest: LONGEST_MESSAGE, passing: 0, read: read_plainly, came: Vec::new() }
+    }
+
+    /// Of a message longer than this only the header is read, and its body passed over as it comes
+    /// ([`Msg::cut`]): so that what somebody else sends takes no more memory than this, and whoever sent
+    /// it can still be told that it is too long. One whose header alone is longer is passed over whole,
+    /// and is a message of no kind: nothing real has such a header, and who sent it is in the part that
+    /// is not read. The host's alone: the room is sent pictures.
+    #[allow(dead_code)]
+    pub(crate) fn reading_at_most(mut self, longest: usize) -> Conn {
+        self.longest = longest;
+        self
+    }
+
+    /// Read by this, which takes descriptors. The host's alone: the room is sent none it knows of.
+    #[allow(dead_code)]
+    pub(crate) fn reading_by(mut self, read: Reader) -> Conn {
+        self.read = read;
+        self
+    }
+
     /// The session bus.
     pub(crate) fn open() -> io::Result<Conn> {
+        Conn::session(false)
+    }
+
+    /// The session bus, which is told whether descriptors are taken here ([`Conn::reading_by`]): it sends
+    /// none to who has not said so.
+    pub(crate) fn session(descriptors: bool) -> io::Result<Conn> {
         let address = std::env::var("DBUS_SESSION_BUS_ADDRESS").ok();
         let runtime = std::env::var("XDG_RUNTIME_DIR").ok();
-        Conn::first_of(targets(address.as_deref(), runtime.as_deref()))
+        Conn::first_of(targets(address.as_deref(), runtime.as_deref()), descriptors)
     }
 
     /// The system bus. The host's alone: the room asks nothing of it here.
     #[allow(dead_code)]
     pub(crate) fn system() -> io::Result<Conn> {
         let address = std::env::var("DBUS_SYSTEM_BUS_ADDRESS").unwrap_or_else(|_| "unix:path=/run/dbus/system_bus_socket".into());
-        Conn::first_of(targets(Some(&address), None))
+        Conn::first_of(targets(Some(&address), None), false)
     }
 
-    fn first_of(targets: Vec<Target>) -> io::Result<Conn> {
+    fn first_of(targets: Vec<Target>, descriptors: bool) -> io::Result<Conn> {
         let mut last = io::Error::new(io::ErrorKind::NotFound, "no address for the bus");
         for target in targets {
             let stream = match &target {
                 Target::Path(path) => UnixStream::connect(path),
                 Target::Abstract(name) => connect_abstract(name),
             };
-            match stream.and_then(authenticate) {
-                Ok(stream) => return Ok(Conn { stream, inbox: Vec::new() }),
+            match stream.and_then(|stream| authenticate(stream, descriptors)) {
+                Ok(stream) => return Ok(Conn::over(stream)),
                 Err(e) => last = e,
             }
         }
@@ -900,21 +976,44 @@ impl Conn {
     /// without one.
     pub(crate) fn next(&mut self) -> io::Result<Option<Msg>> {
         loop {
-            if let Some(total) = frame_len(&self.inbox)? {
-                if self.inbox.len() >= total {
-                    let bytes: Vec<u8> = self.inbox.drain(..total).collect();
-                    return parse(&bytes).map(Some).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e));
+            let here = self.passing.min(self.inbox.len());
+            self.take(here);
+            self.passing -= here;
+            if let Some((head, total)) = frame(&self.inbox)? {
+                let cut = total > self.longest;
+                if cut && head > self.longest {
+                    self.passing = total;
+                    return Ok(Some(Msg::default()));
+                }
+                let read = if cut { head } else { total };
+                if self.inbox.len() >= read {
+                    let (bytes, descriptors) = self.take(read);
+                    self.passing = total - read;
+                    let m = parse(&bytes, cut).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+                    return Ok(Some(Msg { descriptors, ..m }));
                 }
             }
             let mut buffer = [0u8; 16384];
-            match self.stream.read(&mut buffer) {
-                Ok(0) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the bus closed the connection")),
-                Ok(n) => self.inbox.extend_from_slice(&buffer[..n]),
+            match (self.read)(&self.stream, &mut buffer) {
+                Ok((0, _)) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the bus closed the connection")),
+                Ok((n, descriptors)) => {
+                    self.inbox.extend_from_slice(&buffer[..n]);
+                    self.came.extend(descriptors.into_iter().map(|descriptor| (self.inbox.len(), descriptor)));
+                }
                 Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => return Ok(None),
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(e) => return Err(e),
             }
         }
+    }
+
+    /// The first `n` bytes of what has arrived, which are of one message, and the descriptors that came
+    /// with it.
+    fn take(&mut self, n: usize) -> (Vec<u8>, Vec<OwnedFd>) {
+        let bytes = self.inbox.drain(..n).collect();
+        let (its, others): (Vec<_>, Vec<_>) = std::mem::take(&mut self.came).into_iter().partition(|(upto, _)| *upto <= n);
+        self.came = others.into_iter().map(|(upto, descriptor)| (upto - n, descriptor)).collect();
+        (bytes, its.into_iter().map(|(_, descriptor)| descriptor).collect())
     }
 }
 
@@ -930,27 +1029,36 @@ fn connect_abstract(_name: &[u8]) -> io::Result<UnixStream> {
 }
 
 /// The `EXTERNAL` handshake: this process's uid, which the bus checks against the socket's own
-/// word for who connected.
-fn authenticate(mut stream: UnixStream) -> io::Result<UnixStream> {
+/// word for who connected; and that `descriptors` are taken here, which it may not know of.
+fn authenticate(mut stream: UnixStream, descriptors: bool) -> io::Result<UnixStream> {
+    fn answer(stream: &mut UnixStream) -> io::Result<Vec<u8>> {
+        let mut line = Vec::new();
+        let mut byte = [0u8; 1];
+        while !line.ends_with(b"\r\n") {
+            if line.len() > 1024 || stream.read(&mut byte)? == 0 {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "the bus said nothing sensible"));
+            }
+            line.push(byte[0]);
+        }
+        Ok(line)
+    }
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     // SAFETY: getuid cannot fail and touches no memory.
     let uid = unsafe { libc::getuid() }.to_string();
     let hex: String = uid.bytes().map(|b| format!("{b:02x}")).collect();
     stream.write_all(b"\0")?;
     stream.write_all(format!("AUTH EXTERNAL {hex}\r\n").as_bytes())?;
-    let mut line = Vec::new();
-    let mut byte = [0u8; 1];
-    while !line.ends_with(b"\r\n") {
-        if line.len() > 1024 || stream.read(&mut byte)? == 0 {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "the bus said nothing sensible"));
-        }
-        line.push(byte[0]);
-    }
+    let line = answer(&mut stream)?;
     if !line.starts_with(b"OK ") {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!("the bus refused us: {}", String::from_utf8_lossy(&line).trim()),
         ));
+    }
+    if descriptors {
+        // `AGREE_UNIX_FD`, or an error, and then none come.
+        stream.write_all(b"NEGOTIATE_UNIX_FD\r\n")?;
+        answer(&mut stream)?;
     }
     stream.write_all(b"BEGIN\r\n")?;
     Ok(stream)
@@ -1245,9 +1353,9 @@ mod tests {
             ..Header::default()
         };
         let bytes = encode(SIGNAL, 0, 42, &header, "us", &w.b);
-        assert_eq!(frame_len(&bytes[..15]).unwrap(), None);
-        assert_eq!(frame_len(&bytes).unwrap(), Some(bytes.len()));
-        let m = parse(&bytes).unwrap();
+        assert_eq!(frame(&bytes[..15]).unwrap(), None);
+        assert_eq!(frame(&bytes).unwrap(), Some((bytes.len() - w.b.len(), bytes.len())));
+        let m = parse(&bytes, false).unwrap();
         assert_eq!((m.kind, m.serial, m.reply_serial), (SIGNAL, 42, Some(41)));
         assert_eq!(m.path.as_deref(), Some(PATH));
         assert_eq!(m.interface.as_deref(), Some(NAME));
@@ -1258,8 +1366,55 @@ mod tests {
         // An empty body has no signature field and nothing after the header.
         let bytes = encode(RETURN, 1, 5, &Header { reply_serial: Some(4), ..Header::default() }, "", &[]);
         assert_eq!(bytes.len() % 8, 0);
-        let m = parse(&bytes).unwrap();
+        let m = parse(&bytes, false).unwrap();
         assert!(m.body.is_empty() && m.signature.is_empty());
+    }
+
+    #[test]
+    fn a_message_is_the_buss_only_where_the_bus_says_so() {
+        let from = |sender: Option<&str>| {
+            let header = Header { interface: Some(BUS), member: Some("NameLost"), sender, ..Header::default() };
+            parse(&encode(SIGNAL, 0, 1, &header, "", &[]), false).unwrap()
+        };
+        assert!(from(Some(BUS)).from_the_bus());
+        for other in [Some(":1.7"), Some("org.freedesktop.DBus.Local"), Some(""), None] {
+            assert!(!from(other).from_the_bus(), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn a_message_too_long_is_passed_over_and_what_follows_it_read() {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        ours.set_nonblocking(true).unwrap();
+        let mut conn = Conn::over(ours).reading_at_most(1024);
+        let call = |serial: u32, path: &str, body: usize| {
+            let header = Header { path: Some(path), member: Some("Notify"), sender: Some(":1.7"), ..Header::default() };
+            encode(CALL, 0, serial, &header, "ay", &vec![7; body])
+        };
+        // One too long in its body, one in its header, and one that is neither, sent in pieces of any size.
+        let sent: Vec<u8> = [call(1, "/", 700_000), call(2, &format!("/{}", "a".repeat(700_000)), 9), call(3, "/", 9)].concat();
+        let sender = std::thread::spawn(move || {
+            for piece in sent.chunks(4097) {
+                (&theirs).write_all(piece).unwrap();
+            }
+            theirs
+        });
+        let mut heard = Vec::new();
+        let mut most = 0;
+        let until = Instant::now() + Duration::from_secs(20);
+        while heard.len() < 3 {
+            assert!(Instant::now() < until, "{heard:?}");
+            if let Some(m) = conn.next().unwrap() {
+                heard.push((m.kind, m.serial, m.cut, m.sender.is_some(), m.body.len()));
+            }
+            most = most.max(conn.inbox.capacity());
+        }
+        // The first is known for whose it is, so that it can be answered; the second for nothing at all.
+        assert_eq!(heard, [(CALL, 1, true, true, 0), (0, 0, false, false, 0), (CALL, 3, false, true, 9)]);
+        assert!(most < 128 * 1024, "{most} bytes were kept of a message that is passed over");
+        // Closed, whoever has a copy of it: a program that another test is starting has, for a moment.
+        sender.join().unwrap().shutdown(std::net::Shutdown::Both).unwrap();
+        assert!(conn.next().is_err(), "and the end of the connection is its end");
     }
 
     #[test]
@@ -1273,8 +1428,8 @@ mod tests {
         while b.len() % 8 != 0 {
             b.push(0);
         }
-        assert_eq!(frame_len(&b).unwrap(), Some(b.len()));
-        let m = parse(&b).unwrap();
+        assert_eq!(frame(&b).unwrap(), Some((b.len(), b.len())));
+        let m = parse(&b, false).unwrap();
         assert!(m.big);
         assert_eq!((m.kind, m.serial, m.member.as_deref()), (CALL, 3, Some("Ping")));
         let mut r = R::new(&[0, 0, 1, 2, 0, 0, 0, 2, b'h', b'i', 0], true);

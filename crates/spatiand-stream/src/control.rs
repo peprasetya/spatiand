@@ -407,17 +407,30 @@ pub fn link_may_cross(url: &str) -> bool {
         && !url.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\\' | '\'' | '`'))
 }
 
-/// A link as it may be written in a log: its scheme and its host, never the rest, which is
-/// where a sign-in's code is.
+/// The scheme of an address, or `None` for what has none (RFC 3986: a letter, then letters, digits,
+/// `+`, `-` and `.`, and a colon).
+pub fn scheme(url: &str) -> Option<&str> {
+    let (scheme, _) = url.split_once(':')?;
+    let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.');
+    (scheme.starts_with(|c: char| c.is_ascii_alphabetic()) && scheme.chars().all(allowed)).then_some(scheme)
+}
+
+/// A link as it may be written in a log: the scheme and the host of one of the web, never the rest,
+/// which is where a sign-in's code is. **Of any other the scheme alone**: what follows `myapp://` is
+/// that program's own and no host, and may be the code itself.
 pub fn link_for_log(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else {
+    let Some(scheme) = scheme(url) else {
         return "an address with no scheme".into();
     };
-    let scheme: String = scheme.chars().take(16).filter(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')).collect();
+    let web = scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https");
+    let Some(rest) = url[scheme.len() + 1..].strip_prefix("//").filter(|_| web) else {
+        return format!("a {}: address", scheme.chars().take(16).collect::<String>());
+    };
     let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or_default();
     // Who signs in is not the host: a name and password before the `@` are left out.
     let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
-    let host: String = host.chars().take(80).filter(|c| !c.is_whitespace() && !c.is_control()).collect();
+    // Letters of any script, and nothing that a terminal could take for more than a letter.
+    let host: String = host.chars().take(80).filter(|c| c.is_alphanumeric() || c.is_ascii_graphic()).collect();
     format!("{scheme}://{host}")
 }
 
@@ -1286,10 +1299,57 @@ mod tests {
         assert_eq!(link_for_log("https://accounts.example.com/o/oauth2?code=SECRET&state=x#token"), "https://accounts.example.com");
         assert_eq!(link_for_log("http://user:password@example.com:8080/path"), "http://example.com:8080");
         assert_eq!(link_for_log("https://[::1]:3000/cb?code=SECRET"), "https://[::1]:3000");
-        assert_eq!(link_for_log("mailto:someone@example.com"), "an address with no scheme");
+        assert_eq!(link_for_log("HTTPS://EXAMPLE.COM/SECRET"), "HTTPS://EXAMPLE.COM");
+        assert_eq!(link_for_log("https://b\u{fc}cher.example/SECRET"), "https://b\u{fc}cher.example");
         assert!(!link_for_log("https://example.com?code=SECRET").contains("SECRET"));
         // A backslash is a slash to a browser: such a link never crosses, but it is logged that it stays.
         assert_eq!(link_for_log("https://example.com\\in\\SECRET"), "https://example.com");
+        // Nothing a terminal would obey, and no more than a line of it.
+        assert_eq!(link_for_log("https://a\u{1b}[31m\u{202e}\nb.example/"), "https://a[31mb.example");
+        assert_eq!(link_for_log(&format!("https://{}/", "a".repeat(5000))).len(), "https://".len() + 80);
+    }
+
+    #[test]
+    fn a_link_that_is_not_of_the_webs_is_its_scheme_alone_in_a_log() {
+        for (url, said) in [
+            // A program's own: what follows is no host, and may be the code its sign-in waits for.
+            ("custom://SECRET", "a custom: address"),
+            ("custom://SECRET@SECRET:1/SECRET?SECRET#SECRET", "a custom: address"),
+            ("com.example.app:/callback?code=SECRET", "a com.example.app: address"),
+            ("mailto:SECRET@example.com?body=http://SECRET/", "a mailto: address"),
+            ("ftp://SECRET.example/", "a ftp: address"),
+            ("a-scheme-of-more-than-sixteen-letters://SECRET", "a a-scheme-of-more: address"),
+            // Of the web, but with no `//` for a host to follow.
+            ("https:SECRET", "a https: address"),
+            ("http:/SECRET", "a http: address"),
+            // No scheme at all.
+            ("SECRET", "an address with no scheme"),
+            ("/SECRET:x", "an address with no scheme"),
+            ("SECRET?x=y:z", "an address with no scheme"),
+            ("9x://SECRET", "an address with no scheme"),
+            ("se\ncret://SECRET", "an address with no scheme"),
+            ("://SECRET", "an address with no scheme"),
+            ("", "an address with no scheme"),
+        ] {
+            assert_eq!(link_for_log(url), said, "{url:?}");
+        }
+    }
+
+    #[test]
+    fn a_scheme_is_what_the_standard_says() {
+        for (url, wanted) in [
+            ("https://a.example/", Some("https")),
+            ("X-Scheme+1.0:rest", Some("X-Scheme+1.0")),
+            ("mailto:a@b", Some("mailto")),
+            ("a:", Some("a")),
+            ("1a:b", None),
+            ("a b:c", None),
+            ("\u{e9}:c", None),
+            (":c", None),
+            ("abc", None),
+        ] {
+            assert_eq!(scheme(url), wanted, "{url:?}");
+        }
     }
 
     #[test]

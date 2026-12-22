@@ -1,0 +1,791 @@
+//! **A bus, spoken to from one thread**: the session bus, on which this host answers the desktop's
+//! portal, and the system bus, where logind and RTKit are (`portal`). With the tree's own D-Bus
+//! (`notifications`, "the wire").
+//!
+//! **Nobody is believed for what a message says, only for who sent it.** Anybody on the session bus can
+//! send this host a message that calls itself the answer to one of its questions: dbus-daemon passes it
+//! on, though nothing was asked of them, and the questions are numbered in a running count. Who sent it
+//! is the one thing they cannot choose, as the bus writes that itself. So
+//!
+//! * an answer counts from whom it was asked: the bus, or the connection that has the name of the service
+//!   that was asked, which the bus tells ([`Bus::follow`]). For a service the bus itself may say that it
+//!   cannot be asked;
+//! * an event counts from the bus, or from such a service;
+//! * anything else that is no call is dropped.
+//!
+//! **And nobody can have it do more than it can bear.** A message is read up to [`LONGEST`] and none sent
+//! that is longer; a descriptor that comes with it is closed, but for the bus's own; while an answer is
+//! waited for, [`KEPT`] calls are kept and the rest refused at once; and a question with a time to be
+//! answered in is given up on then, however much else arrives.
+
+use std::collections::VecDeque;
+use std::io::{self, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::net::UnixStream;
+use std::time::{Duration, Instant};
+
+use crate::notifications::{encode, Conn, Header, Msg, BUS, BUS_PATH, CALL, ERROR, NO_REPLY_EXPECTED, R, RETURN, SIGNAL, W};
+
+/// The longest message read whole, and the longest sent. The longest thing asked of this host is a link,
+/// and none longer than an argument of a command (128 KiB) could be opened.
+pub const LONGEST: usize = 256 * 1024;
+
+/// How many calls are kept while an answer is waited for.
+const KEPT: usize = 128;
+
+/// How many of the questions given up on are remembered, whose answers may still come.
+const LATE: usize = 32;
+
+/// How many descriptors are taken with one message. The one that is ever asked for comes alone.
+const DESCRIPTORS: usize = 4;
+
+/// A message's flag: its receiver is not to be started for it.
+pub const NO_AUTO_START: u8 = 2;
+
+/// The error for whoever asks more than is answered.
+pub const LIMITS_EXCEEDED: &str = "org.freedesktop.DBus.Error.LimitsExceeded";
+
+/// A question with no answer to go by.
+#[derive(Debug)]
+pub enum Failed {
+    /// Refused, or answered with nonsense: the error's name, or what was wrong.
+    Refused(String),
+    /// Not in time. The answer is news when it comes ([`Bus::news`]).
+    Late,
+    /// The connection has gone.
+    Gone(io::Error),
+}
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Failed::Refused(error) => f.write_str(error),
+            Failed::Late => f.write_str("no answer"),
+            Failed::Gone(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl From<String> for Failed {
+    fn from(nonsense: String) -> Failed {
+        Failed::Refused(nonsense)
+    }
+}
+
+/// Sleep until one of these has something -- to read, or for `POLLOUT` room to write, or its end --
+/// or `until` has passed; `None` is for as long as it takes. Whether one has.
+pub fn wait(fds: &[RawFd], events: libc::c_short, until: Option<Instant>) -> bool {
+    loop {
+        let mut set: Vec<libc::pollfd> = fds.iter().map(|&fd| libc::pollfd { fd, events, revents: 0 }).collect();
+        let patience = match until.map(|until| until.saturating_duration_since(Instant::now())) {
+            None => -1,
+            Some(Duration::ZERO) => 0,
+            Some(left) => left.as_millis().saturating_add(1).min(i32::MAX as u128) as libc::c_int,
+        };
+        // SAFETY: `set` is this many descriptors, each open for as long as its owner, who calls this.
+        let ready = unsafe { libc::poll(set.as_mut_ptr(), set.len() as libc::nfds_t, patience) };
+        if ready >= 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            return ready > 0;
+        }
+    }
+}
+
+/// Read from a stream, with the descriptors that come: [`DESCRIPTORS`] at most, and the kernel closes
+/// what is over. None is left open in a program that this host starts.
+fn with_descriptors(stream: &UnixStream, buffer: &mut [u8]) -> io::Result<(usize, Vec<OwnedFd>)> {
+    let mut part = libc::iovec { iov_base: buffer.as_mut_ptr().cast(), iov_len: buffer.len() };
+    // The one header there can be and what it says, aligned as it wants.
+    let mut control = [0u64; 2 + DESCRIPTORS * size_of::<RawFd>() / size_of::<u64>()];
+    // SAFETY: a zeroed msghdr is valid, and is filled in below.
+    let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+    message.msg_iov = &mut part;
+    message.msg_iovlen = 1;
+    message.msg_control = control.as_mut_ptr().cast();
+    message.msg_controllen = size_of_val(&control) as _;
+    // SAFETY: every pointer in `message` is to a buffer above that outlives the call.
+    let read = unsafe { libc::recvmsg(stream.as_raw_fd(), &mut message, libc::MSG_CMSG_CLOEXEC) };
+    if read < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut descriptors = Vec::new();
+    // SAFETY: the headers that the kernel wrote into `control`, found by its own macros, each read as
+    // far as it says; and the descriptors in them are new ones, that nobody else has.
+    unsafe {
+        let mut at = libc::CMSG_FIRSTHDR(&message);
+        while !at.is_null() {
+            let header = &*at;
+            if (header.cmsg_level, header.cmsg_type) == (libc::SOL_SOCKET, libc::SCM_RIGHTS) {
+                let first = libc::CMSG_DATA(at).cast::<RawFd>();
+                let how_many = (header.cmsg_len as usize).saturating_sub(first as usize - at as usize) / size_of::<RawFd>();
+                descriptors.extend((0..how_many).map(|n| OwnedFd::from_raw_fd(first.add(n).read_unaligned())));
+            }
+            at = libc::CMSG_NXTHDR(&message, at);
+        }
+    }
+    Ok((read as usize, descriptors))
+}
+
+/// A question's receiver: who -- the bus, or a name that is followed -- which object, which interface.
+#[derive(Clone, Copy)]
+pub struct To<'a>(pub &'static str, pub &'a str, pub &'a str);
+
+/// The bus itself.
+pub const THE_BUS: To<'static> = To(BUS, BUS_PATH, BUS);
+
+/// One string, as a message's body.
+pub fn text(value: &str) -> W {
+    let mut w = W::default();
+    w.s(value);
+    w
+}
+
+/// The reader for a message's body, where it holds what was asked for.
+pub fn holding<'a>(m: &'a Msg, signature: &str) -> Result<R<'a>, String> {
+    if m.cut {
+        Err(format!("a message of more than {LONGEST} bytes"))
+    } else if m.signature == signature {
+        Ok(R::new(&m.body, m.big))
+    } else {
+        Err(format!("{:?} where {signature:?} was expected", m.signature))
+    }
+}
+
+/// What a message that has arrived is to this host.
+#[derive(Debug)]
+pub enum Heard {
+    /// Nothing that anybody has to see to: an event, seen to already ([`Bus::news`]), or what counts for
+    /// nothing at all.
+    Nothing,
+    /// A call, from a connection that the bus names.
+    Call(Msg),
+    /// The answer to a question that was [`Bus::put`], by its number.
+    Answer(u32, Msg),
+}
+
+/// A name on the bus, and who has it.
+struct Followed {
+    name: &'static str,
+    owner: Option<String>,
+    /// Whether anybody has had it since this bus was opened.
+    seen: bool,
+    /// Whether it changing hands is news, and what its owner tells of.
+    news: bool,
+}
+
+/// A question that was put, and not answered yet.
+struct Question {
+    serial: u32,
+    /// Who was asked: the bus, or a name that is followed.
+    of: &'static str,
+    /// Nobody waits for the answer any more. It is news when it comes: they can say now.
+    late: bool,
+}
+
+pub struct Bus {
+    conn: Conn,
+    serial: u32,
+    /// This connection's own name.
+    me: String,
+    /// Which bus it is, of all there ever were: a name is somebody else's on another.
+    pub id: String,
+    followed: Vec<Followed>,
+    /// Oldest first.
+    questions: VecDeque<Question>,
+    /// What arrived while an answer was waited for, in order.
+    kept: VecDeque<Heard>,
+    /// Something has changed that this was asked to tell of. For whoever acts on it to put back.
+    pub news: bool,
+}
+
+impl Bus {
+    /// Say hello: until `until`, as for [`Bus::ask`].
+    pub fn open(conn: Conn, until: Option<Instant>) -> Result<Bus, Failed> {
+        // Read for as much as is there, and waited for only in `wait`.
+        conn.stream.set_nonblocking(true).map_err(Failed::Gone)?;
+        let mut bus = Bus::over(conn, String::new());
+        let hello = bus.ask(THE_BUS, "Hello", "", W::default(), until)?;
+        bus.me = holding(&hello, "s")?.s()?;
+        let id = bus.ask(THE_BUS, "GetId", "", W::default(), until)?;
+        bus.id = holding(&id, "s")?.s()?;
+        Ok(bus)
+    }
+
+    fn over(conn: Conn, me: String) -> Bus {
+        Bus {
+            conn: conn.reading_at_most(LONGEST).reading_by(with_descriptors),
+            serial: 0,
+            me,
+            id: String::new(),
+            followed: Vec::new(),
+            questions: VecDeque::new(),
+            kept: VecDeque::new(),
+            news: false,
+        }
+    }
+
+    pub fn fd(&self) -> RawFd {
+        self.conn.stream.as_raw_fd()
+    }
+
+    /// Whether a connection's name is this one's.
+    pub fn is_me(&self, name: &str) -> bool {
+        name == self.me
+    }
+
+    /// Ask to be told of events. Only those of the bus, or of a name that is followed, count.
+    pub fn listen(&mut self, rule: &str, until: Option<Instant>) -> Result<(), Failed> {
+        self.ask(THE_BUS, "AddMatch", "s", text(rule), until).map(|_| ())
+    }
+
+    /// **Know who has a name**, from now on: whose answers and events count as its. The bus says it when
+    /// asked, and again each time it changes, before anything that its new owner sends. With `news`,
+    /// those are news ([`Bus::news`]).
+    pub fn follow(&mut self, name: &'static str, news: bool, until: Option<Instant>) -> Result<(), Failed> {
+        self.followed.push(Followed { name, owner: None, seen: false, news });
+        self.listen(&format!("type='signal',sender='{BUS}',member='NameOwnerChanged',arg0='{name}'"), until)?;
+        self.ask_owner(name, until)
+    }
+
+    /// Ask who has a name that is followed.
+    pub fn ask_owner(&mut self, name: &'static str, until: Option<Instant>) -> Result<(), Failed> {
+        let owner = match self.ask(THE_BUS, "GetNameOwner", "s", text(name), until) {
+            Ok(m) => Some(holding(&m, "s")?.s()?),
+            // Nobody: the only thing it is refused for.
+            Err(Failed::Refused(_)) => None,
+            Err(failed) => return Err(failed),
+        };
+        self.now_has(name, owner);
+        Ok(())
+    }
+
+    fn now_has(&mut self, name: &str, owner: Option<String>) {
+        if let Some(followed) = self.followed.iter_mut().find(|followed| followed.name == name) {
+            followed.seen |= owner.is_some();
+            followed.owner = owner;
+        }
+    }
+
+    /// Who has a name that is followed: that connection's own.
+    pub fn owner(&self, name: &str) -> Option<&str> {
+        self.followed.iter().find(|followed| followed.name == name)?.owner.as_deref()
+    }
+
+    /// Whether anybody has had it since this bus was opened.
+    pub fn seen(&self, name: &str) -> bool {
+        self.followed.iter().any(|followed| followed.name == name && followed.seen)
+    }
+
+    /// Whether this connection has it.
+    pub fn has(&self, name: &str) -> bool {
+        self.owner(name).is_some_and(|owner| self.is_me(owner))
+    }
+
+    /// Ask for a name that is followed, with these flags. Whether this connection has it now.
+    pub fn request(&mut self, name: &'static str, flags: u32) -> Result<bool, Failed> {
+        let mut w = text(name);
+        w.u(flags);
+        let answer = self.ask(THE_BUS, "RequestName", "su", w, None)?;
+        // 1: it has; 4: it had it already.
+        if matches!(holding(&answer, "u")?.u32()?, 1 | 4) {
+            // The bus says so in an event too, and no bus says in which order.
+            self.now_has(name, Some(self.me.clone()));
+        }
+        Ok(self.has(name))
+    }
+
+    /// Let go of it. Everything sent before this has reached the bus when it answers.
+    pub fn release(&mut self, name: &'static str) {
+        if self.ask(THE_BUS, "ReleaseName", "s", text(name), None).is_ok() && self.has(name) {
+            self.now_has(name, None);
+        }
+    }
+
+    fn next_serial(&mut self) -> u32 {
+        self.serial = self.serial.wrapping_add(1).max(1);
+        self.serial
+    }
+
+    /// All of it, waiting for room until `until`. Given up on, it may be half a message, and then the
+    /// connection is of no more use: it is closed, which reading from it says next.
+    fn write(&mut self, message: &[u8], until: Option<Instant>) -> io::Result<()> {
+        // The bus closes the connection of whoever sends what it cannot carry. All that is sent is made
+        // short before it comes here; this is so that no oversight costs the connection.
+        if message.len() > LONGEST {
+            log::error!("a message of {} bytes was to be sent on the bus, and was not", message.len());
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let mut left = message;
+        while !left.is_empty() {
+            match (&self.conn.stream).write(left) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(n) => left = &left[n..],
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    if !wait(&[self.fd()], libc::POLLOUT, until) {
+                        let _ = self.conn.stream.shutdown(std::net::Shutdown::Both);
+                        return Err(io::ErrorKind::TimedOut.into());
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    /// Send what is no question: an answer, or a signal. Whether it was sent: what is no longer than
+    /// [`LONGEST`] is, unless the connection has gone, which reading from it says next.
+    pub fn tell(&mut self, kind: u8, header: &Header, signature: &str, body: &W) -> bool {
+        let serial = self.next_serial();
+        self.write(&encode(kind, NO_REPLY_EXPECTED, serial, header, signature, &body.b), None).is_ok()
+    }
+
+    /// Put a question, with these flags, and go on. The number its answer comes under
+    /// ([`Heard::Answer`]).
+    pub fn put(&mut self, to: To, member: &str, signature: &str, body: &W, flags: u8, until: Option<Instant>) -> Result<u32, Failed> {
+        let serial = self.next_serial();
+        let To(of, path, interface) = to;
+        let header = Header { path: Some(path), interface: Some(interface), member: Some(member), destination: Some(of), ..Header::default() };
+        self.write(&encode(CALL, flags, serial, &header, signature, &body.b), until).map_err(Failed::Gone)?;
+        self.questions.push_back(Question { serial, of, late: false });
+        Ok(serial)
+    }
+
+    /// Nobody wants the answer to this question any more, and it is no news either.
+    pub fn forget(&mut self, serial: u32) {
+        self.questions.retain(|question| question.serial != serial);
+    }
+
+    /// Ask, and wait for the answer: until `until`, or for the bus itself, without which there is
+    /// nothing to do here at all, for as long as it takes. What else arrives meanwhile is kept.
+    pub fn ask(&mut self, to: To, member: &str, signature: &str, body: W, until: Option<Instant>) -> Result<Msg, Failed> {
+        let serial = self.put(to, member, signature, &body, NO_AUTO_START, until)?;
+        // Looked at between any two messages: there may be no end of them.
+        while until.is_none_or(|until| Instant::now() < until) {
+            match self.hear().map_err(Failed::Gone)? {
+                None => {
+                    wait(&[self.fd()], libc::POLLIN, until);
+                }
+                Some(Heard::Nothing) => {}
+                Some(Heard::Answer(to, m)) if to == serial => {
+                    return if m.kind == ERROR { Err(Failed::Refused(m.error.unwrap_or_default())) } else { Ok(m) };
+                }
+                Some(Heard::Call(m)) if self.kept.len() >= KEPT => self.refuse(&m),
+                Some(heard) => self.kept.push_back(heard),
+            }
+        }
+        if let Some(question) = self.questions.iter_mut().find(|question| question.serial == serial) {
+            question.late = true;
+        }
+        if self.questions.iter().filter(|question| question.late).count() > LATE {
+            if let Some(oldest) = self.questions.iter().position(|question| question.late) {
+                self.questions.remove(oldest);
+            }
+        }
+        Err(Failed::Late)
+    }
+
+    /// Too many calls at once: this one is not looked at.
+    fn refuse(&mut self, m: &Msg) {
+        if m.flags & NO_REPLY_EXPECTED == 0 {
+            let header = Header { reply_serial: Some(m.serial), destination: m.sender.as_deref(), error: Some(LIMITS_EXCEEDED), ..Header::default() };
+            self.tell(ERROR, &header, "s", &text("Too many calls at once"));
+        }
+    }
+
+    /// The next thing that has arrived, if something has: kept from before, or just now. Never waits.
+    pub fn next(&mut self) -> io::Result<Option<Heard>> {
+        match self.kept.pop_front() {
+            Some(heard) => Ok(Some(heard)),
+            None => self.hear(),
+        }
+    }
+
+    /// One message, and what it is by who sent it.
+    fn hear(&mut self) -> io::Result<Option<Heard>> {
+        let Some(mut m) = self.conn.next()? else { return Ok(None) };
+        if !m.from_the_bus() {
+            // Closed: nothing is asked for here with one. Whoever sent them would have this host run out.
+            m.descriptors.clear();
+        }
+        Ok(Some(match m.kind {
+            // The bus names every connection so, and nothing else.
+            CALL if m.sender.as_deref().is_some_and(|sender| sender.starts_with(':')) => Heard::Call(m),
+            RETURN | ERROR => self.answered(m),
+            SIGNAL => {
+                self.told(&m);
+                Heard::Nothing
+            }
+            _ => Heard::Nothing,
+        }))
+    }
+
+    /// A message that calls itself an answer. One that does not count leaves its question open.
+    fn answered(&mut self, m: Msg) -> Heard {
+        let Some(at) = self.questions.iter().position(|question| m.reply_serial == Some(question.serial)) else { return Heard::Nothing };
+        let of = self.questions[at].of;
+        let counts = if m.from_the_bus() {
+            // For a service it says only that there is none, or that it went without an answer.
+            of == BUS || m.kind == ERROR
+        } else {
+            m.sender.is_some() && m.sender.as_deref() == self.owner(of)
+        };
+        if !counts {
+            return Heard::Nothing;
+        }
+        match self.questions.remove(at) {
+            Some(question) if !question.late => Heard::Answer(question.serial, m),
+            _ => {
+                self.news |= self.followed.iter().any(|followed| followed.name == of && followed.news);
+                Heard::Nothing
+            }
+        }
+    }
+
+    /// A signal.
+    fn told(&mut self, m: &Msg) {
+        if !m.from_the_bus() {
+            // What a service was asked to tell of. (Anybody can send this connection a signal.)
+            self.news |= m.sender.is_some() && self.followed.iter().any(|followed| followed.news && followed.owner == m.sender);
+            return;
+        }
+        if m.interface.as_deref() != Some(BUS) || m.member.as_deref() != Some("NameOwnerChanged") {
+            return;
+        }
+        let read = || -> Result<(String, String, String), String> {
+            let mut r = holding(m, "sss")?;
+            Ok((r.s()?, r.s()?, r.s()?))
+        };
+        let Ok((name, was, is)) = read() else { return };
+        // What this host did itself is no news: taking a name, or letting go of it.
+        let own = self.is_me(&is) || (self.is_me(&was) && is.is_empty());
+        self.news |= !own && self.followed.iter().any(|followed| followed.name == name && followed.news);
+        self.now_has(&name, Some(is).filter(|is| !is.is_empty()));
+    }
+}
+
+/// The other end of a [`Bus`], for a test to play.
+#[cfg(test)]
+pub mod played {
+    use super::*;
+    use std::os::unix::net::UnixStream;
+
+    /// A connection that has said its hello, and is `:1.1`, and the bus.
+    pub fn bus() -> (Bus, Conn) {
+        let (ours, theirs) = pair();
+        (Bus::over(ours, ":1.1".into()), theirs)
+    }
+
+    /// The two ends of a connection.
+    pub fn pair() -> (Conn, Conn) {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        ours.set_nonblocking(true).unwrap();
+        theirs.set_nonblocking(true).unwrap();
+        (Conn::over(ours), Conn::over(theirs))
+    }
+
+    /// A message from `sender`, sent by its end of the connection.
+    pub fn says(bus: &Conn, sender: &str, kind: u8, header: Header, signature: &str, body: &W) {
+        let message = encode(kind, 0, 7, &Header { sender: Some(sender), ..header }, signature, &body.b);
+        (&bus.stream).write_all(&message).unwrap();
+    }
+
+    /// An answer to the question numbered `to`.
+    pub fn answers(bus: &Conn, sender: &str, to: u32, signature: &str, body: &W) {
+        says(bus, sender, RETURN, Header { reply_serial: Some(to), ..Header::default() }, signature, body);
+    }
+
+    /// That a name has changed hands.
+    pub fn changes_hands(bus: &Conn, sender: &str, name: &str, was: &str, is: &str) {
+        let mut w = text(name);
+        w.s(was);
+        w.s(is);
+        says(bus, sender, SIGNAL, Header { path: Some(BUS_PATH), interface: Some(BUS), member: Some("NameOwnerChanged"), ..Header::default() }, "sss", &w);
+    }
+
+    /// Send this as a bus does what comes with descriptors: by itself, they with the first of it.
+    pub fn sends_with(bus: &Conn, message: &[u8], descriptors: &[RawFd]) {
+        let mut part = libc::iovec { iov_base: message.as_ptr().cast_mut().cast(), iov_len: message.len() };
+        let mut control = [0u64; 32];
+        // SAFETY: as in `with_descriptors`, the other way: one header is written, and what it says, into
+        // `control`, which has the room.
+        let sent = unsafe {
+            let size = size_of_val(descriptors) as u32;
+            assert!(libc::CMSG_SPACE(size) as usize <= size_of_val(&control));
+            let mut out: libc::msghdr = std::mem::zeroed();
+            out.msg_iov = &mut part;
+            out.msg_iovlen = 1;
+            out.msg_control = control.as_mut_ptr().cast();
+            out.msg_controllen = libc::CMSG_SPACE(size) as _;
+            let header = libc::CMSG_FIRSTHDR(&out);
+            (*header).cmsg_level = libc::SOL_SOCKET;
+            (*header).cmsg_type = libc::SCM_RIGHTS;
+            (*header).cmsg_len = libc::CMSG_LEN(size) as _;
+            std::ptr::copy_nonoverlapping(descriptors.as_ptr().cast::<u8>(), libc::CMSG_DATA(header), size as usize);
+            libc::sendmsg(bus.stream.as_raw_fd(), &out, 0)
+        };
+        assert_eq!(sent, message.len() as isize);
+    }
+
+    /// The bus's answer to the question numbered `to`, with a descriptor.
+    pub fn answers_with(bus: &Conn, to: u32, signature: &str, body: &W, descriptor: RawFd) {
+        let header = Header { sender: Some(BUS), reply_serial: Some(to), ..Header::default() };
+        sends_with(bus, &encode(RETURN, 0, 7, &header, signature, &body.b), &[descriptor]);
+    }
+
+    /// The number the next question will have.
+    pub fn next_question(bus: &Bus) -> u32 {
+        bus.serial + 1
+    }
+
+    /// With a name followed, that `owner` has.
+    pub fn following(bus: &mut Bus, name: &'static str, news: bool, owner: Option<&str>) {
+        bus.followed.push(Followed { name, owner: None, seen: false, news });
+        bus.now_has(name, owner.map(str::to_string));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::played::*;
+    use super::*;
+
+    const SERVICE: &str = "org.example.Service";
+    const IT: To = To(SERVICE, "/", "org.example.Service");
+
+    fn number(n: u32) -> W {
+        let mut w = W::default();
+        w.u(n);
+        w
+    }
+
+    fn soon() -> Option<Instant> {
+        Some(Instant::now() + Duration::from_millis(300))
+    }
+
+    fn error(to: u32) -> Header<'static> {
+        Header { reply_serial: Some(to), error: Some("org.freedesktop.DBus.Error.ServiceUnknown"), ..Header::default() }
+    }
+
+    #[test]
+    fn an_answer_counts_only_from_whom_it_was_asked() {
+        let read = |m: Result<Msg, Failed>| m.map(|m| holding(&m, "u").unwrap().u32().unwrap());
+        // Asked of the bus: anybody else's is passed over, whatever name they have, and the bus's taken.
+        let (mut bus, theirs) = bus();
+        following(&mut bus, SERVICE, false, Some(":1.5"));
+        let next = next_question(&bus);
+        for forger in [":1.9", ":1.5", ":1.1", SERVICE, "org.freedesktop.DBus.Local"] {
+            answers(&theirs, forger, next, "u", &number(666));
+            says(&theirs, forger, ERROR, error(next), "s", &text("no"));
+        }
+        answers(&theirs, BUS, next, "u", &number(7));
+        assert_eq!(read(bus.ask(THE_BUS, "Number", "", W::default(), soon())).unwrap(), 7);
+        // Theirs alone, and it was never answered.
+        answers(&theirs, ":1.9", next_question(&bus), "u", &number(666));
+        assert!(matches!(bus.ask(THE_BUS, "Number", "", W::default(), soon()), Err(Failed::Late)));
+
+        // Asked of a service: the connection that has its name, and not the bus in its place.
+        let next = next_question(&bus);
+        answers(&theirs, ":1.9", next, "u", &number(666));
+        answers(&theirs, BUS, next, "u", &number(666));
+        answers(&theirs, ":1.5", next, "u", &number(8));
+        assert_eq!(read(bus.ask(IT, "Number", "", W::default(), soon())).unwrap(), 8);
+        // But for the bus's word that it could not be asked.
+        let next = next_question(&bus);
+        says(&theirs, ":1.9", ERROR, error(next), "s", &text("no"));
+        says(&theirs, BUS, ERROR, error(next), "s", &text("gone"));
+        assert!(matches!(bus.ask(IT, "Number", "", W::default(), soon()), Err(Failed::Refused(e)) if e == error(0).error.unwrap()));
+
+        // It changes hands while it is asked, which the bus says before anything its new owner does.
+        // Nobody else can say so.
+        let next = next_question(&bus);
+        changes_hands(&theirs, ":1.9", SERVICE, ":1.5", ":1.9");
+        answers(&theirs, ":1.9", next, "u", &number(666));
+        changes_hands(&theirs, BUS, SERVICE, ":1.5", ":1.6");
+        answers(&theirs, ":1.5", next, "u", &number(666));
+        answers(&theirs, ":1.6", next, "u", &number(9));
+        assert_eq!(read(bus.ask(IT, "Number", "", W::default(), soon())).unwrap(), 9);
+        // With nobody there, nobody's.
+        changes_hands(&theirs, BUS, SERVICE, ":1.6", "");
+        answers(&theirs, ":1.6", next_question(&bus), "u", &number(666));
+        assert!(matches!(bus.ask(IT, "Number", "", W::default(), soon()), Err(Failed::Late)));
+        assert!(bus.owner(SERVICE).is_none() && bus.seen(SERVICE));
+    }
+
+    #[test]
+    fn an_event_is_news_only_from_who_was_asked_to_tell() {
+        let (mut bus, theirs) = bus();
+        following(&mut bus, SERVICE, true, Some(":1.5"));
+        following(&mut bus, "org.example.Quiet", false, Some(":1.6"));
+        let signal = |sender: &str, member| says(&theirs, sender, SIGNAL, Header { interface: Some(BUS), member: Some(member), ..Header::default() }, "", &W::default());
+        let mut news = |send: &dyn Fn()| {
+            send();
+            while let Some(heard) = bus.next().unwrap() {
+                assert!(matches!(heard, Heard::Nothing), "{heard:?}");
+            }
+            (std::mem::take(&mut bus.news), bus.owner(SERVICE).map(str::to_string))
+        };
+        let of = |owner: &str| Some(owner.to_string());
+        assert_eq!(news(&|| signal(":1.5", "Changed")), (true, of(":1.5")));
+        for nobody in [":1.6", ":1.9", BUS, SERVICE] {
+            assert_eq!(news(&|| signal(nobody, "Changed")), (false, of(":1.5")), "{nobody}");
+        }
+        // A name changes hands: the bus's word, of a name that is news.
+        assert_eq!(news(&|| changes_hands(&theirs, ":1.9", SERVICE, ":1.5", "")), (false, of(":1.5")));
+        assert_eq!(news(&|| changes_hands(&theirs, BUS, "org.example.Quiet", ":1.6", ":1.7")), (false, of(":1.5")));
+        assert_eq!(news(&|| changes_hands(&theirs, BUS, "org.example.Other", ":1.6", ":1.7")), (false, of(":1.5")));
+        assert_eq!(news(&|| changes_hands(&theirs, BUS, SERVICE, ":1.5", "")), (true, None));
+        // This host's own doing is none, and what is done to it is.
+        assert_eq!(news(&|| changes_hands(&theirs, BUS, SERVICE, "", ":1.1")), (false, of(":1.1")));
+        assert_eq!(news(&|| changes_hands(&theirs, BUS, SERVICE, ":1.1", ":1.9")), (true, of(":1.9")));
+        assert_eq!(news(&|| changes_hands(&theirs, BUS, SERVICE, ":1.9", ":1.1")), (false, of(":1.1")));
+        assert_eq!(news(&|| changes_hands(&theirs, BUS, SERVICE, ":1.1", "")), (false, None));
+        // What cannot be read changes nothing.
+        let broken = Header { interface: Some(BUS), member: Some("NameOwnerChanged"), ..Header::default() };
+        says(&theirs, BUS, SIGNAL, broken, "s", &text(SERVICE));
+        assert_eq!(news(&|| {}), (false, None));
+    }
+
+    #[test]
+    fn a_late_answer_is_news_and_one_nobody_wants_is_not() {
+        let (mut bus, theirs) = bus();
+        following(&mut bus, SERVICE, true, Some(":1.5"));
+        let next = next_question(&bus);
+        assert!(matches!(bus.ask(IT, "Number", "", W::default(), Some(Instant::now())), Err(Failed::Late)));
+        answers(&theirs, ":1.9", next, "u", &number(666));
+        while bus.next().unwrap().is_some() {}
+        assert!(!bus.news, "a stranger's word that the service can say now");
+        answers(&theirs, ":1.5", next, "u", &number(1));
+        while bus.next().unwrap().is_some() {}
+        assert!(std::mem::take(&mut bus.news));
+        // Once.
+        answers(&theirs, ":1.5", next, "u", &number(1));
+        while bus.next().unwrap().is_some() {}
+        assert!(!bus.news);
+        // One that was put and then forgotten.
+        let put = bus.put(IT, "Number", "", &W::default(), 0, None).unwrap();
+        bus.forget(put);
+        answers(&theirs, ":1.5", put, "u", &number(1));
+        assert!(matches!(bus.next().unwrap(), Some(Heard::Nothing)));
+        assert!(!bus.news && bus.questions.is_empty());
+        // And however many are given up on, few are remembered.
+        for _ in 0..3 * LATE {
+            let _ = bus.ask(IT, "Number", "", W::default(), Some(Instant::now()));
+        }
+        assert_eq!(bus.questions.len(), LATE);
+    }
+
+    #[test]
+    fn whoever_sends_without_end_holds_nothing_up() {
+        let (mut bus, mut theirs) = bus();
+        theirs.stream.set_nonblocking(false).unwrap();
+        let to = theirs.stream.try_clone().unwrap();
+        // Both until the host's end closes. What the host says is read, as a bus would, or it would wait
+        // for room to say more.
+        let sender = std::thread::spawn(move || {
+            let call = |n: u32| encode(CALL, 0, n, &Header { member: Some("Ping"), sender: Some(":1.9"), ..Header::default() }, "", &[]);
+            (1u32..).take_while(|n| (&to).write_all(&call(*n)).is_ok()).count()
+        });
+        let reader = std::thread::spawn(move || {
+            let refused = |m: &Msg| m.kind == ERROR && m.error.as_deref() == Some(LIMITS_EXCEEDED);
+            std::iter::from_fn(|| theirs.next().ok()).flatten().filter(refused).count()
+        });
+        let began = Instant::now();
+        let asked = bus.ask(THE_BUS, "Number", "", W::default(), soon());
+        assert!(matches!(asked, Err(Failed::Late)), "{asked:?}");
+        assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
+        // No more is kept than that, in order, and the rest was refused.
+        assert_eq!(bus.kept.len(), KEPT);
+        assert!(matches!(bus.next().unwrap(), Some(Heard::Call(m)) if m.serial == 1));
+        drop(bus);
+        assert!(sender.join().unwrap() > KEPT);
+        assert!(reader.join().unwrap() > 0);
+    }
+
+    #[test]
+    fn a_descriptor_is_the_messages_it_came_with_and_of_the_bus_alone() {
+        use std::io::Read;
+        // One end is sent, and what becomes of it is seen at the other.
+        let ends = || {
+            let (mine, sent) = UnixStream::pair().unwrap();
+            mine.set_nonblocking(true).unwrap();
+            (mine, sent)
+        };
+        let closed = |mut mine: &UnixStream| matches!(mine.read(&mut [0]), Ok(0));
+        // Soon, and not at once: a program that another test starts has a copy of all that is open here,
+        // until it becomes that program.
+        let soon_so = |is: &dyn Fn() -> bool| {
+            let until = Instant::now() + Duration::from_secs(10);
+            while !is() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            is()
+        };
+        let (ours, theirs) = pair();
+        let mut conn = ours.reading_at_most(1024).reading_by(with_descriptors);
+        let call = |serial: u32, path: &str, body: usize| {
+            encode(CALL, 0, serial, &Header { path: Some(path), member: Some("M"), sender: Some(":1.9"), ..Header::default() }, "ay", &vec![7; body])
+        };
+        let mut other_ends = Vec::new();
+        let mut with = |message: Vec<u8>, how_many: usize| {
+            let (mine, sent): (Vec<_>, Vec<_>) = (0..how_many).map(|_| ends()).unzip();
+            sends_with(&theirs, &message, &sent.iter().map(|end| end.as_raw_fd()).collect::<Vec<_>>());
+            other_ends.push(mine);
+        };
+        let without = |message: Vec<u8>| (&theirs.stream).write_all(&message).unwrap();
+        // Between those that are whole: one too long in its body, and one in its header, which nobody
+        // knows to have any; and what is over, which nobody counts.
+        with(call(1, "/", 9), 1);
+        without(call(2, "/", 9));
+        with(call(3, "/", 5000), 1);
+        with(call(4, &format!("/{}", "a".repeat(5000)), 9), 1);
+        without(call(5, "/", 9));
+        with(call(6, "/", 9), 1);
+        with(call(7, "/", 9), 3 * DESCRIPTORS);
+        with(call(8, "/", 9), 1);
+        let mut heard = Vec::new();
+        while let Some(m) = conn.next().unwrap() {
+            heard.push(m);
+        }
+        let came: Vec<_> = heard.iter().map(|m| (m.serial, m.descriptors.len())).collect();
+        assert_eq!(came, [(1, 1), (2, 0), (3, 0), (0, 0), (5, 0), (6, 1), (7, DESCRIPTORS), (8, 1)]);
+        // Each has its own, and those of what is passed over are closed.
+        for (m, n) in [(0, 0), (5, 3), (7, 5)] {
+            let mut its = UnixStream::from(heard[m].descriptors.pop().unwrap());
+            its.write_all(&[m as u8]).unwrap();
+            let mut byte = [9];
+            (&other_ends[n][0]).read_exact(&mut byte).unwrap();
+            assert_eq!(byte, [m as u8]);
+        }
+        assert!(soon_so(&|| closed(&other_ends[1][0]) && closed(&other_ends[2][0])));
+        assert!(soon_so(&|| other_ends[4].iter().filter(|end| closed(end)).count() == 2 * DESCRIPTORS));
+        drop(heard);
+        assert!(soon_so(&|| other_ends.iter().flatten().all(closed)));
+
+        // On a bus, anybody's but its own are closed as they come, however many messages are kept.
+        let (mut bus, theirs) = bus();
+        let mut forged = Vec::new();
+        for sender in [":1.9", "org.freedesktop.DBus.Local"] {
+            for (kind, reply_serial) in [(CALL, None), (RETURN, Some(next_question(&bus)))] {
+                let (mine, sent) = ends();
+                let header = Header { member: Some("M"), sender: Some(sender), reply_serial, ..Header::default() };
+                sends_with(&theirs, &encode(kind, 0, 7, &header, "", &[]), &[sent.as_raw_fd()]);
+                forged.push(mine);
+            }
+        }
+        let (mine, sent) = ends();
+        answers_with(&theirs, next_question(&bus), "", &W::default(), sent.as_raw_fd());
+        drop(sent);
+        let answer = bus.ask(THE_BUS, "Which", "", W::default(), soon()).unwrap();
+        assert!(answer.descriptors.len() == 1 && !closed(&mine));
+        assert!(soon_so(&|| forged.iter().all(closed)) && bus.kept.len() == 1);
+    }
+
+    #[test]
+    fn a_message_no_bus_would_carry_is_not_sent() {
+        let (mut bus, mut theirs) = bus();
+        bus.tell(ERROR, &Header { error: Some("x.y"), ..Header::default() }, "s", &text(&"x".repeat(LONGEST)));
+        bus.tell(ERROR, &Header { error: Some("x.z"), ..Header::default() }, "s", &text("short"));
+        assert_eq!(theirs.next().unwrap().unwrap().error.as_deref(), Some("x.z"));
+        assert!(theirs.next().unwrap().is_none());
+    }
+}

@@ -90,10 +90,7 @@ impl Host {
                 })
         });
         let owner = named.or_else(|| {
-            let app = surface
-                .pid()
-                .map(|pid| self.app_of_process(pid as i32))
-                .unwrap_or_else(|| "unknown".into());
+            let app = self.app_of_x11(&surface);
             let windows: Vec<Candidate> = self
                 .windows
                 .iter()

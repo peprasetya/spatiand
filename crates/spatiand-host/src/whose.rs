@@ -1,0 +1,477 @@
+//! **Whose a process is**: which application of this host's, or nobody's.
+//!
+//! Asked for every window (which application the device is told it is, and so in whose menu "Open link
+//! on computer" is), for every link the opener asks about, and for every one asked of the desktop
+//! portal: one answer for all three, [`whose`]. What a process says of itself is no answer, as anybody
+//! can put anything in an environment. Two things are:
+//!
+//! * **what it descends from**, which the kernel says: a process this host started, or one below it;
+//! * **the key of its launch** ([`KEY`]): sixteen random bytes that this host puts in an application's
+//!   environment when it starts it, and in nobody else's. What has left its parents still has it, and
+//!   that is the ordinary case, not the odd one: VS Code's `code` ends once the editor runs, and a
+//!   Flatpak's own calls come from its bus proxy, which `flatpak run` starts by way of a process that
+//!   ends at once.
+//!
+//! What can show neither is nobody's. So is an application that an earlier run of this host started and
+//! that is still here: its key is that run's.
+//!
+//! **A process's number is not the process.** It is given back when one ends, and then to another: whoever
+//! has the patience can start programs until a number of their own has gone round to one of an
+//! application's. So a process is known by its number and when it began ([`Process`]), and what is read of
+//! it counts only if it was still there after that ([`line_of`], and `portal::Connected` for the first of
+//! a line, whose number is the bus's word from when it connected).
+//!
+//! Having the key is worth being taken for that application, and no more. Whatever runs as this account
+//! and in no sandbox can read it in `/proc`, and can do everything else in the application's name too.
+
+use std::collections::HashMap;
+use std::ffi::OsStr;
+use std::io::Read;
+use std::os::unix::ffi::OsStrExt;
+use std::sync::mpsc::{channel, RecvTimeoutError};
+use std::sync::{Mutex, Once, PoisonError};
+use std::time::{Duration, Instant};
+
+use spatiand_host_open::{turn, var, Env};
+
+/// The variable an application has the key of its launch in.
+pub const KEY: &str = "SPATIAND_REMOTE_KEY";
+
+/// How far up a process's parents are looked through. A line this long is no application's.
+const GENERATIONS: usize = 32;
+
+/// How much is read of a process's environment. No real one comes near it.
+const MOST_READ: u64 = 1 << 20;
+
+/// How long is waited for what a process has in its own memory ([`in_time`]): this for all of a line, and
+/// for each of it no less than this, or one that does not let itself be read would have its parents not
+/// read either. And how many processes may be left that did not.
+const SOON: Duration = Duration::from_millis(500);
+const AT_LEAST: Duration = Duration::from_millis(20);
+const LEFT: usize = 64;
+
+/// The key of a launch. Never written in the log, not even as part of something else.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Key([u8; 16]);
+
+impl std::fmt::Debug for Key {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a key")
+    }
+}
+
+impl Key {
+    /// From an environment: 32 hexadecimal digits, or it is none.
+    fn read(hex: &[u8]) -> Option<Key> {
+        let mut key = [0; 16];
+        if hex.len() != 2 * key.len() {
+            return None;
+        }
+        for (byte, two) in key.iter_mut().zip(hex.chunks_exact(2)) {
+            let digit = |b: u8| (b as char).to_digit(16);
+            *byte = (digit(two[0])? * 16 + digit(two[1])?) as u8;
+        }
+        Some(Key(key))
+    }
+}
+
+/// The keys of this host's launches, and which application each launch was of. Kept for as long as the
+/// host runs: what an application leaves behind when it ends goes on having its key.
+#[derive(Default)]
+pub struct Keys(HashMap<Key, String>);
+
+impl Keys {
+    /// A key for a new launch of `app`, as its environment is to have it. `None`, said in the log, where
+    /// this machine gives no random bytes: such a launch is known by descent alone.
+    pub fn cut(&mut self, app: &str) -> Option<String> {
+        let mut key = [0; 16];
+        if let Err(e) = std::fs::File::open("/dev/urandom").and_then(|mut random| random.read_exact(&mut key)) {
+            log::warn!("{app} is started with no key of its own, as this machine gives no random bytes ({e}): what leaves its parents will not be known as its");
+            return None;
+        }
+        self.0.insert(Key(key), app.to_string());
+        Some(key.iter().map(|byte| format!("{byte:02x}")).collect())
+    }
+}
+
+/// A process, as far as whose it is and what becomes of its links go. **Nothing else of its environment
+/// is kept**, so that nothing can be done with it: it says whatever the process wants it to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Process {
+    pub pid: i32,
+    /// When it began, as [`parent_and_began`] has it. No two that had the same number began together.
+    began: Option<u64>,
+    key: Option<Key>,
+    /// It was told that its links open on this computer (`SPATIAND_LINKS=here`).
+    pub keeps: bool,
+    /// How many times what it came of has been handed on by the opener (`SPATIAND_LINKS_TURN`).
+    pub turn: u32,
+}
+
+impl Process {
+    /// With its environment as `/proc/<pid>/environ` has it.
+    pub fn new(pid: i32, environ: &[u8]) -> Process {
+        let mut env = Env::new();
+        for pair in environ.split(|b| *b == 0) {
+            let Some(eq) = pair.iter().position(|b| *b == b'=') else { continue };
+            let name = OsStr::from_bytes(&pair[..eq]);
+            if [KEY, var::LINKS, var::TURN].iter().any(|wanted| name == *wanted) {
+                // The first of a name, as `getenv` has it.
+                env.entry(name.to_owned()).or_insert_with(|| OsStr::from_bytes(&pair[eq + 1..]).to_owned());
+            }
+        }
+        Process {
+            pid,
+            began: None,
+            key: env.get(OsStr::new(KEY)).and_then(|key| Key::read(key.as_bytes())),
+            keeps: env.get(OsStr::new(var::LINKS)).is_some_and(|links| links == "here"),
+            turn: turn(&env),
+        }
+    }
+}
+
+/// What `read` reads of a process's own memory -- its environment, what it was started with. `None` where
+/// that is not to be had by `until` ([`soon`]), or in [`AT_LEAST`] where that has passed.
+///
+/// **Whoever reads it waits while the process has its memory locked, and a process can have it locked for
+/// as long as it likes**: it maps a file of a file system of its own, which does not answer. This host's
+/// main loop asks here, and so does the thread that has the desktop portal's name, and nobody may keep
+/// either. So another thread reads, and is left to wait: one for each such process, which is not waited
+/// for again while it goes on, and [`LEFT`] at most. What the kernel says of a process (`stat`, `status`,
+/// `comm`) is there at once whatever the process does.
+pub fn in_time<T: Send + 'static>(until: Instant, pid: i32, read: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    static WAITED_FOR: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+    in_time_among(&WAITED_FOR, until, pid, read)
+}
+
+/// Until when is waited for what is read of a process, or of a line of them, from now on.
+pub fn soon() -> Instant {
+    Instant::now() + SOON
+}
+
+/// [`in_time`], with the processes that a thread was left waiting for.
+fn in_time_among<T: Send + 'static>(waited_for: &'static Mutex<Vec<i32>>, until: Instant, pid: i32, read: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let waited_for = move || waited_for.lock().unwrap_or_else(PoisonError::into_inner);
+    {
+        let left = waited_for();
+        if left.contains(&pid) || left.len() >= LEFT {
+            return None;
+        }
+    }
+    let (tell, told) = channel();
+    let reads = move || {
+        let got = read();
+        let mut left = waited_for();
+        left.retain(|one| *one != pid);
+        let _ = tell.send(got);
+    };
+    std::thread::Builder::new().name("spatiand-host-whose".into()).spawn(reads).ok()?;
+    match told.recv_timeout(until.saturating_duration_since(Instant::now()).max(AT_LEAST)) {
+        Err(RecvTimeoutError::Timeout) => {}
+        got => return got.ok(),
+    }
+    let mut left = waited_for();
+    // It may have come just now.
+    told.try_recv().map_err(|_| left.push(pid)).ok()
+}
+
+/// The process `pid` and those it descends from, nearest first: up to this host itself, or to the first
+/// process of all.
+pub fn line_of(pid: i32) -> Vec<Process> {
+    let (me, until) = (std::process::id() as i32, soon());
+    let mut line: Vec<Process> = Vec::new();
+    let mut next = Some(pid);
+    while let Some(pid) = next.filter(|pid| *pid > 1 && *pid != me && line.len() < GENERATIONS) {
+        let (parent, began) = parent_and_began(pid).unzip();
+        let process = Process { began, ..Process::new(pid, &environ_of(pid, until)) };
+        // Asked again, now that it is read: one that ends leaves its children to another before it gives
+        // its number back, so while it is still the parent it was that process all along.
+        if line.last().is_some_and(|child| parent_and_began(child.pid).is_none_or(|(parent, _)| parent != pid)) {
+            break;
+        }
+        line.push(process);
+        next = parent;
+    }
+    line
+}
+
+/// The parent of a process, and when it began, in the kernel's ticks since this machine did; from
+/// `/proc/<pid>/stat`. `None` where it has gone. One that has ended, of which whoever started it has not
+/// heard yet, is still there.
+fn parent_and_began(pid: i32) -> Option<(i32, u64)> {
+    of_stat(&std::fs::read(format!("/proc/{pid}/stat")).ok()?)
+}
+
+/// The fourth and the twenty-second of its fields. The second is the program's name in brackets, which may
+/// hold blanks and brackets of its own.
+fn of_stat(stat: &[u8]) -> Option<(i32, u64)> {
+    let after_name = stat.iter().rposition(|b| *b == b')')? + 1;
+    let mut fields = std::str::from_utf8(&stat[after_name..]).ok()?.split_ascii_whitespace();
+    Some((fields.nth(1)?.parse().ok()?, fields.nth(17)?.parse().ok()?))
+}
+
+/// Empty where it may not be read, and where the process does not let it be ([`in_time`]): that one is
+/// known by what it descends from alone.
+fn environ_of(pid: i32, until: Instant) -> Vec<u8> {
+    let read = move || {
+        let mut environ = Vec::new();
+        if let Ok(file) = std::fs::File::open(format!("/proc/{pid}/environ")) {
+            let _ = file.take(MOST_READ).read_to_end(&mut environ);
+        }
+        environ
+    };
+    in_time(until, pid, read).unwrap_or_else(|| {
+        static SAID: Once = Once::new();
+        SAID.call_once(|| log::warn!("process {pid} does not let its environment be read: such a one is known by what it descends from alone (said once)"));
+        Vec::new()
+    })
+}
+
+/// Every process of this computer as [`line_of`] has it, with the name the kernel has for it. There are
+/// hundreds: not for the main loop.
+pub fn everything_here() -> std::io::Result<Vec<(Vec<Process>, String)>> {
+    let mut here = Vec::new();
+    for entry in std::fs::read_dir("/proc")? {
+        let Some(pid) = entry?.file_name().to_str().and_then(|name| name.parse().ok()) else { continue };
+        let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+        here.push((line_of(pid), name.trim_end().replace(char::is_control, " ")));
+    }
+    Ok(here)
+}
+
+/// **Which application of this host's a process is**, by `line`, the process and those it descends from
+/// ([`line_of`]), and `started`, which application each process that this host started is. `None`: it is
+/// nobody's. See the top of this file.
+///
+/// What this host started has its number until this host has heard of its end, and is in `started` until
+/// then. So one of a line that has that number too, and began when it did, is the same.
+pub fn whose(line: &[Process], started: &HashMap<i32, String>, keys: &Keys) -> Option<String> {
+    let began = |pid| parent_and_began(pid).map(|(_, began)| began);
+    let by_descent = line.iter().find_map(|process| started.get(&process.pid).filter(|_| process.began == began(process.pid)));
+    by_descent.or_else(|| line.iter().find_map(|process| keys.0.get(process.key.as_ref()?))).cloned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A process with this environment, as `/proc` would have it.
+    fn with(pid: i32, env: &[(&str, &str)]) -> Process {
+        let environ: Vec<u8> = env.iter().flat_map(|(key, value)| format!("{key}={value}\0").into_bytes()).collect();
+        Process::new(pid, &environ)
+    }
+
+    /// Numbers that no process of this machine has: Linux gives none above four million. So nothing is
+    /// found of them in `/proc`, before or after.
+    const CLAUDE: i32 = 1_000_000_100;
+    const CODE: i32 = 1_000_000_200;
+    const ELSE: i32 = 1_000_000_900;
+
+    #[test]
+    fn a_process_is_an_applications_by_descent_or_by_the_key_of_its_launch() {
+        let mut keys = Keys::default();
+        let (claude, code) = (keys.cut("claude").unwrap(), keys.cut("code").unwrap());
+        assert_ne!(claude, code);
+        let started = HashMap::from([(CLAUDE, "claude".to_string()), (CODE, "code".to_string())]);
+        let whose = |line: &[Process]| whose(line, &started, &keys);
+        let is = |app: &str| Some(app.to_string());
+
+        // By descent, whatever is or is not in the environments on the way: a sandbox clears them.
+        assert_eq!(whose(&[with(CLAUDE + 3, &[]), with(CLAUDE + 2, &[]), with(CLAUDE, &[])]), is("claude"));
+        // By its key, for one that has left its parents: itself, or what it comes from.
+        assert_eq!(whose(&[with(ELSE, &[(KEY, &claude)])]), is("claude"));
+        assert_eq!(whose(&[with(ELSE + 1, &[]), with(ELSE, &[(KEY, &code)])]), is("code"));
+        // The kernel's word before anything that can be copied, and the nearest before the others.
+        assert_eq!(whose(&[with(CODE + 1, &[(KEY, &claude)]), with(CODE, &[(KEY, &claude)])]), is("code"));
+        assert_eq!(whose(&[with(ELSE + 1, &[(KEY, &claude)]), with(ELSE, &[(KEY, &code)])]), is("claude"));
+
+        // Neither: nobody's.
+        assert_eq!(whose(&[]), None, "one that has gone");
+        assert_eq!(whose(&[with(ELSE, &[]), with(ELSE - 100, &[])]), None);
+    }
+
+    #[test]
+    fn a_number_that_was_another_processs_before_makes_nobody_an_application() {
+        // What this host started, and one that had its number before it did: began earlier, or not to be
+        // found any more when it was looked at.
+        let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let pid = child.id() as i32;
+        let started = HashMap::from([(pid, "claude".to_string())]);
+        let whose = |line: &[Process]| whose(line, &started, &Keys::default());
+        let itself = line_of(pid);
+        assert_eq!(whose(&itself), Some("claude".into()));
+        let began = itself[0].began.unwrap();
+        assert!(began > 0);
+        for before in [Some(began - 1), None] {
+            let other = Process { began: before, ..itself[0].clone() };
+            assert_eq!(whose(&[other.clone()]), None);
+            assert_eq!(whose(&[with(ELSE, &[]), other]), None);
+        }
+        // It ends, and is the same until this process has heard of it.
+        child.kill().unwrap();
+        once(|| std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap().contains(") Z ").then_some(()));
+        assert_eq!(line_of(pid)[0].began, Some(began));
+        assert_eq!(whose(&itself), Some("claude".into()));
+        child.wait().unwrap();
+        assert_eq!(whose(&itself), None);
+    }
+
+    #[test]
+    fn of_its_line_in_proc_the_parent_and_the_beginning_are_read() {
+        let stat = |name: &str| format!("4711 ({name}) S 812 4711 4711 0 -1 4194560 1 2 3 4 5 6 7 8 20 0 3 0 9876543 10 11\n");
+        for name in ["sleep", "a b", ") S 1 2 (", "", "\u{e9})"] {
+            assert_eq!(of_stat(stat(name).as_bytes()), Some((812, 9876543)), "{name:?}");
+        }
+        let mut other = stat("x").into_bytes();
+        other[6] = 0xff;
+        assert_eq!(of_stat(&other), Some((812, 9876543)), "a name of an older alphabet");
+        for none in ["", "4711", "4711 (sleep)", "4711 (sleep) S", "4711 (sleep) S 812 4711 4711 0 -1", "4711 (sleep) S x 4711 4711 0 -1 0 1 2 3 4 5 6 7 8 20 0 3 0 9876543"] {
+            assert_eq!(of_stat(none.as_bytes()), None, "{none:?}");
+        }
+        // As the kernel writes it: this process began before a child of its, and is that one's parent.
+        let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let (parent, began) = parent_and_began(child.id() as i32).unwrap();
+        assert_eq!(parent, std::process::id() as i32);
+        assert!(began >= parent_and_began(parent).unwrap().1);
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn what_a_process_says_of_itself_makes_it_nobodys_application() {
+        let mut keys = Keys::default();
+        let key = keys.cut("claude").unwrap();
+        let mut earlier = Keys::default();
+        let earlier = earlier.cut("claude").unwrap();
+        let not_quite = format!("{}{}", &key[..31], if key.ends_with('0') { "1" } else { "0" });
+        for env in [
+            // Everything that is no secret: the names, and this host's own socket.
+            vec![("SPATIAND_REMOTE_APP", "claude"), (var::APP, "claude"), (var::SOCKET, "/run/user/1000/spatiand-host/control")],
+            // A key of nobody's: an earlier run's, one digit wrong, a part, too much, none.
+            vec![(KEY, earlier.as_str())],
+            vec![(KEY, not_quite.as_str())],
+            vec![(KEY, &key[..30])],
+            vec![(KEY, "")],
+            vec![(KEY, "claude")],
+            vec![(KEY, "+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0")],
+        ] {
+            assert_eq!(whose(&[with(900, &env)], &HashMap::new(), &keys), None, "{env:?}");
+        }
+        assert_eq!(whose(&[with(900, &[(KEY, &format!("{key}0"))])], &HashMap::new(), &keys), None);
+        assert_eq!(whose(&[with(900, &[(KEY, &key)])], &HashMap::new(), &keys), Some("claude".into()));
+        // And it is in no line of the log, whatever is written there of a process.
+        assert!(!format!("{:?}", with(900, &[(KEY, &key)])).contains(&key[..8]));
+    }
+
+    #[test]
+    fn of_an_environment_three_things_are_read_and_nothing_else() {
+        let read = |environ: &[u8]| Process::new(7, environ);
+        let nothing = Process { pid: 7, began: None, key: None, keeps: false, turn: 0 };
+        for environ in [&b""[..], b"\0\0", b"=", b"SPATIAND_LINKS", b"XSPATIAND_LINKS=here\0", b"SPATIAND_LINKS=her\0", b"SPATIAND_LINKS_TURN=-1\0SPATIAND_LINKS_TURN2=2\0", b"\xff=\xfe\0"] {
+            assert_eq!(read(environ), nothing, "{environ:?}");
+        }
+        let mut told = read(b"PATH=/its/own\0SPATIAND_LINKS=here\0LD_PRELOAD=/its/own.so\0SPATIAND_LINKS_TURN=2\0SPATIAND_LINKS_TURN=1\0");
+        assert_eq!((told.keeps, told.turn), (true, 2), "the first of a name");
+        (told.keeps, told.turn) = (false, 0);
+        assert_eq!(told, nothing);
+        assert_eq!(read(format!("SPATIAND_LINKS_TURN={}", u32::MAX).as_bytes()).turn, u32::MAX);
+        assert_eq!(read(b"SPATIAND_LINKS_TURN=99999999999").turn, 0);
+    }
+
+    /// Wait until `found` finds something, as a program is not yet the one it will be right after it was
+    /// started: its environment is still that of what started it.
+    fn once<T>(mut found: impl FnMut() -> Option<T>) -> T {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(found) = found() {
+                return found;
+            }
+            assert!(Instant::now() < until, "it never came");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_process_that_has_left_its_parents_is_still_known() {
+        // As an application's whose launcher ended once it ran.
+        let mut keys = Keys::default();
+        let key = keys.cut("code").unwrap();
+        let mut child = std::process::Command::new("sleep").arg("30").env(KEY, key).spawn().unwrap();
+        let line = once(|| Some(line_of(child.id() as i32)).filter(|line| line.first().is_some_and(|process| process.key.is_some())));
+        // It is this process's own, and there its line ends: as the host's would, had it started it.
+        assert_eq!(line.len(), 1);
+        assert_eq!(whose(&line, &HashMap::new(), &keys), Some("code".into()));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(whose(&line_of(child.id() as i32), &HashMap::new(), &keys), None);
+    }
+
+    #[test]
+    fn nobody_is_kept_by_a_process_that_does_not_let_itself_be_read() {
+        static WAITED_FOR: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+        let ask = |pid: i32, read: Box<dyn FnOnce() -> u8 + Send>| {
+            let began = Instant::now();
+            (in_time_among(&WAITED_FOR, soon(), pid, read), began.elapsed())
+        };
+        assert_eq!(ask(ELSE, Box::new(|| 1)).0, Some(1));
+        // One that has its memory locked: given up in time, and not waited for again while it has.
+        let (unlocks, locked) = channel::<()>();
+        let (got, took) = ask(ELSE, Box::new(move || u8::from(locked.recv().is_ok())));
+        assert!(got.is_none() && took >= SOON, "{got:?} after {took:?}");
+        let (got, took) = ask(ELSE, Box::new(|| 2));
+        assert!(got.is_none() && took < SOON, "{got:?} after {took:?}");
+        // The others are read as ever, though the time for their line is up; and so is that one, once it can be.
+        assert_eq!(ask(ELSE + 1, Box::new(|| 3)).0, Some(3));
+        once(|| in_time_among(&WAITED_FOR, Instant::now(), ELSE + 2, || 3));
+        drop(unlocks);
+        once(|| ask(ELSE, Box::new(|| 4)).0.filter(|got| *got == 4));
+        assert!(WAITED_FOR.lock().unwrap().is_empty());
+        // Nor for many of them: no thread more is left waiting.
+        WAITED_FOR.lock().unwrap().extend(0..LEFT as i32);
+        assert_eq!(ask(ELSE, Box::new(|| 5)).0, None);
+        WAITED_FOR.lock().unwrap().clear();
+        assert_eq!(ask(ELSE, Box::new(|| 6)).0, Some(6));
+        // One that fails is no one to wait for.
+        assert_eq!(ask(ELSE, Box::new(|| panic!("reading it fails"))).0, None);
+        assert_eq!(ask(ELSE, Box::new(|| 7)).0, Some(7));
+    }
+
+    #[test]
+    fn everything_that_runs_here_is_found_with_its_name() {
+        let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let pid = child.id() as i32;
+        let name = once(|| {
+            let here = everything_here().unwrap();
+            here.into_iter().find(|(line, _)| line.first().is_some_and(|process| process.pid == pid)).map(|(_, name)| name).filter(|name| name == "sleep")
+        });
+        assert_eq!(name, "sleep");
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn a_process_is_known_with_those_it_descends_from_up_to_this_one() {
+        // A shell that waits on another program: the program, the shell, and there it ends, as this
+        // process -- the host, in the host -- is no part of the line.
+        let mut shell = {
+            use std::os::unix::process::CommandExt;
+            std::process::Command::new("sh")
+                .args(["-c", "env SPATIAND_LINKS_TURN=2 sleep 30 & wait"])
+                .env(var::TURN, "1")
+                .process_group(0)
+                .spawn()
+                .unwrap()
+        };
+        let children = format!("/proc/{0}/task/{0}/children", shell.id());
+        let line = once(|| {
+            let child = std::fs::read_to_string(&children).unwrap_or_default().split_whitespace().next()?.parse().ok()?;
+            Some(line_of(child)).filter(|line| line.first().is_some_and(|process| process.turn == 2))
+        });
+        // SAFETY: a signal to the process group made above.
+        unsafe { libc::kill(-(shell.id() as i32), libc::SIGKILL) };
+        shell.wait().unwrap();
+        assert_eq!(line.iter().map(|process| process.turn).collect::<Vec<_>>(), [2, 1], "{line:?}");
+        assert_eq!(line[1].pid, shell.id() as i32);
+        assert!(line_of(0).is_empty() && line_of(1).is_empty() && line_of(std::process::id() as i32).is_empty());
+    }
+}
