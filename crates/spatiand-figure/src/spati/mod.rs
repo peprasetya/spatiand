@@ -239,13 +239,14 @@ impl Data {
 /// Its materials: of its cubes, its glasses, its eyes and mouth, and the light in its eyes. `glow`
 /// and `gloss` are the room's (`figure::Material`): how much of its own colour it shows with no
 /// light on it, and how brightly the light is seen in it. The colours are painted on the
-/// surfaces, as the screen takes them, for the room shows a figure's so. Only the first two have
-/// a name: those are what it can be asked to have in another colour.
+/// surfaces, as the screen takes them, for the room shows a figure's so. Every surface of it is a
+/// closed one, whose inside the room need not draw (`closed`). Only the first two have a name:
+/// those are what it can be asked to have in another colour.
 fn materials() -> Value {
     let material = |name: Option<&str>, glow: f32, gloss: f32, roughness: f32| {
         let mut m = json!({
             "pbrMetallicRoughness": {"baseColorFactor": [1.0, 1.0, 1.0, 1.0], "metallicFactor": 0.0, "roughnessFactor": roughness},
-            "extras": {"glow": glow, "gloss": gloss}
+            "extras": {"glow": glow, "gloss": gloss, "closed": true}
         });
         if let Some(name) = name {
             m["name"] = json!(name);
@@ -346,6 +347,8 @@ mod tests {
         let points: usize = f.parts.iter().map(|p| p.positions.len()).sum();
         let triangles: usize = f.parts.iter().map(|p| p.indices.len() / 3).sum();
         assert!(points < 16_000 && triangles < 30_000, "{points} points, {triangles} triangles");
+        // Nothing painted on it to be drawn finer for, nothing cut out, no inside to draw.
+        assert!(f.pictures.is_empty() && f.materials.iter().all(|m| m.closed && m.cutoff == 0.0));
     }
 
     #[test]

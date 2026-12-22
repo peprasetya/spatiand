@@ -1073,8 +1073,8 @@ animation, a persona of his own -- kept out of Spatiand's source, the way to mak
 plan's "moods, animations, outfits" had been built as far as a figure standing still with a face:
 "Skeletons are not posed" (`figure.rs`, until now).
 
-- **The room poses a figure** (`figure.rs`, `avatar.rs`): glTF skins on the CPU, the same on every
-  platform; animations by name (step, linear, cubic), one for each state played by itself (`idle`
+- **The room poses a figure** (`figure.rs`, `avatar.rs`): glTF skins (moved on the CPU then, by the
+  graphics card since 2026-12-22), the same on every platform; animations by name (step, linear, cubic), one for each state played by itself (`idle`
   standing in), and moves and poses asked for, blended over 0.3 s; **options**, a node named
   `group=option` shown only while chosen; a plain GLB's morph targets as expressions by their
   names; a face held; a material's colour; a figure's `size`, drawn into a larger picture when
@@ -1960,6 +1960,9 @@ the built-in pal". How it came in:
   what it finds, and changes nothing back.
 - **Its voice** was chosen by measure, from 60 descriptions said by hemera: 170 Hz, midway between
   its man's and its woman's.
+- **Light enough for the phone, after some work.** The Beam Pro took 19 ms to draw it, more than a
+  whole frame; it takes 7.4 to 8 now, and a pal that is a person is quicker too
+  ([spatipal-pals.md](spatipal-pals.md), "What a figure costs to draw").
 - **SpatiPal's list of chats is a little wider**: "Everyday" was cut to "Every..." beside its time.
 - **What it is doing is told in more words** (`work.rs`): beside thinking, working and the rest, the
   room is told the kind of work -- `search`, `music`, `weather` -- from the tool in use and from

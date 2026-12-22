@@ -7,6 +7,8 @@ pub mod bluetooth;
 pub mod clipboard;
 pub mod egl;
 pub mod explicit_sync;
+#[cfg(feature = "figure-probe")]
+mod figure_probe;
 mod jni;
 pub mod key;
 pub mod keys;

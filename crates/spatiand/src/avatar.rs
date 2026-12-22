@@ -52,6 +52,8 @@ const PICTURE_MOST: i32 = 1024;
 /// How much finer than the screen it is drawn, and the largest picture that asks for: four
 /// samples a pixel at 1536 is some 56 MB, enough for the Beam Pro.
 const FINER: f32 = 1.5;
+/// The same for a figure with nothing painted on it, which is as fine as its edges are smooth.
+const FINER_PLAIN: f32 = 1.2;
 const PICTURE_FINEST: i32 = 1536;
 /// How long a figure's animation takes to blend into the next one, seconds.
 const FADE_S: f32 = 0.3;
@@ -73,6 +75,11 @@ const REACH_LOOSE: f32 = 0.62;
 /// How far the lights reach over a buddy's figure's head (`signs_over`), metres at size 1:
 /// counted in its height where it is placed, so that they are not cut off by the view.
 const SIGNS_M: f32 = 0.03;
+/// A picture's alpha under this cuts nothing out of the surface it is on.
+const CUT_LEAST: f32 = 0.021;
+/// How many joints' matrices to a line of the picture the graphics card reads them from
+/// (`MODEL_VERT`): three texels each, within what every one of them can hold across.
+const JOINTS_A_LINE: usize = 256;
 /// How much light a figure that glows throws about it.
 const HALO: f32 = 0.5;
 /// How long a face takes to come and go, seconds (to about two thirds of the way).
@@ -109,27 +116,60 @@ void main() {
 
 /// A figure: its own colours and pictures, lit softly -- figures made for VRM are
 /// painted to be seen nearly flat, and a strong light makes them look like plastic.
+///
+/// Its vertices are moved here, by the joints they hang from: moved by the processor, Spati's
+/// twelve thousand took a third of every frame on the Beam Pro (2026-12-22).
 const MODEL_VERT: &str = r#"
 layout(location = 0) in vec3 a_pos;
 layout(location = 1) in vec3 a_normal;
 layout(location = 2) in vec2 a_uv;
 layout(location = 3) in vec4 a_color;
+// The joints it hangs from and how much of it from each, the most first (`figure::hung`).
+layout(location = 4) in uvec4 a_joints;
+layout(location = 5) in vec4 a_weights;
 uniform mat4 u_mvp;
 uniform mat4 u_model;
 uniform mat3 u_normal;
+// The figure's joints as they are now: each its matrix's three rows, 256 joints to a line. Which
+// of them its skin's first is; less than the first of all for what hangs from none.
+uniform highp sampler2D u_joints;
+uniform int u_first;
 out vec3 v_normal;
 out vec3 v_world;
 out vec2 v_uv;
 out vec4 v_color;
+mat3x4 joint(uint j) {
+    int k = u_first + int(j);
+    ivec2 at = ivec2(k % 256 * 3, k / 256);
+    return mat3x4(texelFetch(u_joints, at, 0), texelFetch(u_joints, at + ivec2(1, 0), 0), texelFetch(u_joints, at + ivec2(2, 0), 0));
+}
 void main() {
-    v_normal = normalize(u_normal * a_normal);
-    v_world = (u_model * vec4(a_pos, 1.0)).xyz;
+    vec4 at = vec4(a_pos, 1.0);
+    vec3 n = a_normal;
+    if (u_first >= 0) {
+        mat3x4 m = joint(a_joints.x) * a_weights.x;
+        if (a_weights.y > 0.0) {
+            m += joint(a_joints.y) * a_weights.y;
+        }
+        if (a_weights.z > 0.0) {
+            m += joint(a_joints.z) * a_weights.z;
+        }
+        if (a_weights.w > 0.0) {
+            m += joint(a_joints.w) * a_weights.w;
+        }
+        at.xyz = at * m;
+        n = vec4(n, 0.0) * m;
+    }
+    v_normal = normalize(u_normal * n);
+    v_world = (u_model * at).xyz;
     v_uv = a_uv;
     v_color = a_color;
-    gl_Position = u_mvp * vec4(a_pos, 1.0);
+    gl_Position = u_mvp * at;
 }
 "#;
 
+/// Lit and coloured. In two kinds, `CUT` for what its picture cuts holes in: a graphics card can
+/// leave out what is behind a surface only when nothing in it is thrown away.
 const MODEL_FRAG: &str = r#"
 in vec3 v_normal;
 in vec3 v_world;
@@ -137,7 +177,9 @@ in vec2 v_uv;
 in vec4 v_color;
 uniform sampler2D u_tex;
 uniform vec4 u_base;
+#ifdef CUT
 uniform float u_cutoff;
+#endif
 uniform vec3 u_eye;
 // What the part is, by its material's name: 0 cloth and the rest, 1 skin, 2 hair, 3 eyes,
 // 4 brows and lashes.
@@ -155,15 +197,15 @@ void main() {
     vec4 base = texture(u_tex, v_uv) * u_base;
     // The paint's alpha is how much of it is colour rather than the pale of its edges.
     base = u_tinted > 0.5 ? vec4(mix(vec3(0.91, 0.98, 1.0), base.rgb, v_color.a), base.a) : base * v_color;
+    float cover = 1.0;
+#ifdef CUT
     // A cut-out (hair, lace) fades over a pixel at its edge rather than stopping at it: drawn
     // into a multisampled picture, that becomes how many of the pixel's samples it covers.
-    float cover = 1.0;
-    if (u_cutoff > 0.021) {
-        cover = clamp((base.a - u_cutoff) / max(fwidth(base.a), 1e-4) + 0.5, 0.0, 1.0);
-    }
+    cover = clamp((base.a - u_cutoff) / max(fwidth(base.a), 1e-4) + 0.5, 0.0, 1.0);
     if (cover <= 0.0) {
         discard;
     }
+#endif
     vec3 n = normalize(v_normal);
     vec3 v = normalize(u_eye - v_world);
     // Seen from either side: a figure's skirts and sleeves are one surface thick.
@@ -233,15 +275,19 @@ const LAY_FRAG: &str = r#"
 in vec2 v_uv;
 uniform sampler2D u_tex;
 uniform float u_alpha;
-// The light that a figure which glows throws about it (0 for one that does not): its own picture
-// made small and smaller, laid under it. `u_level` is the smaller picture 64 pixels across.
+// Drawn much finer than it is shown: it is shrunk through its smaller pictures.
+uniform float u_finer;
+// The light that a figure which glows throws about it (0 for one that does not): one eye's
+// picture of it made small and smaller, laid under it for both. `u_level` is the smaller picture
+// 64 pixels across.
+uniform sampler2D u_light;
 uniform float u_halo;
 uniform float u_level;
 out vec4 f_color;
 void main() {
-    vec4 c = texture(u_tex, v_uv);
-    if (u_halo > 0.0) {
-        vec3 light = textureLod(u_tex, v_uv, u_level).rgb * 0.45 + textureLod(u_tex, v_uv, u_level + 1.0).rgb * 0.30 + textureLod(u_tex, v_uv, u_level + 2.0).rgb * 0.25;
+    vec4 c = u_finer > 0.5 ? texture(u_tex, v_uv) : textureLod(u_tex, v_uv, 0.0);
+    if (u_halo > 0.0 && c.a < 1.0) {
+        vec3 light = textureLod(u_light, v_uv, u_level).rgb * 0.45 + textureLod(u_light, v_uv, u_level + 1.0).rgb * 0.30 + textureLod(u_light, v_uv, u_level + 2.0).rgb * 0.25;
         // None at the picture's edge, which would show as one.
         vec2 in_it = smoothstep(vec2(0.0), vec2(0.15), v_uv) * smoothstep(vec2(0.0), vec2(0.15), 1.0 - v_uv);
         c.rgb += light * u_halo * (1.0 - c.a) * in_it.x * in_it.y;
@@ -312,8 +358,12 @@ struct Live {
     mood_since: Instant,
     /// How loud what it hears is, 0 to 1, quick to rise and slow to fall.
     level: f32,
-    /// How much light it throws about it.
+    /// How much light it throws about it, and which eye's picture of it that light is made from.
     halo: f32,
+    light: usize,
+    /// Its pictures are so much finer than they are shown that they are shrunk into the eyes
+    /// through smaller ones.
+    finer: bool,
     /// How large it is drawn, against its usual size, chasing what its place makes it: `size`,
     /// as the assistant asks (0.5 to 3), in a corner of the view, smaller where that does not
     /// fit; beside the window, the window's share.
@@ -377,16 +427,60 @@ fn side_by_itself(live: &mut Live, w: &place::Window, (tall, wide): (f64, f64), 
     }
 }
 
+/// The program a figure's surfaces are drawn with, and where its numbers go.
+struct ModelProgram {
+    program: u32,
+    mvp: i32,
+    model: i32,
+    normal: i32,
+    tex: i32,
+    joints: i32,
+    first: i32,
+    base: i32,
+    cutoff: i32,
+    eye: i32,
+    kind: i32,
+    glow: i32,
+    gloss: i32,
+    tinted: i32,
+    pulse: i32,
+}
+
+impl ModelProgram {
+    /// For surfaces that are whole, or (`cut`) those a picture cuts holes in.
+    unsafe fn new(gl: &ffi::Gles2, cut: bool) -> Result<ModelProgram, String> {
+        let program = crate::gl::link(gl, MODEL_VERT, &format!("{}{MODEL_FRAG}", if cut { "#define CUT" } else { "" }))?;
+        let at = |s: &str| gl.GetUniformLocation(program, std::ffi::CString::new(s).unwrap().as_ptr());
+        Ok(ModelProgram {
+            program,
+            mvp: at("u_mvp"),
+            model: at("u_model"),
+            normal: at("u_normal"),
+            tex: at("u_tex"),
+            joints: at("u_joints"),
+            first: at("u_first"),
+            base: at("u_base"),
+            cutoff: at("u_cutoff"),
+            eye: at("u_eye"),
+            kind: at("u_kind"),
+            glow: at("u_glow"),
+            gloss: at("u_gloss"),
+            tinted: at("u_tinted"),
+            pulse: at("u_pulse"),
+        })
+    }
+}
+
 pub struct Avatar {
     program: u32,
     loc: [i32; 5],
-    model_program: u32,
-    model_loc: [i32; 12],
+    /// For a figure's surfaces: whole ones, and those cut out by their picture.
+    model: [ModelProgram; 2],
     white: u32,
     /// The figure it is.
     chosen: RefCell<Chosen>,
     lay_program: u32,
-    lay_loc: [i32; 5],
+    lay_loc: [i32; 7],
     lay_quad: u32,
     sphere: Mesh,
     fbo: u32,
@@ -409,11 +503,10 @@ impl Avatar {
         let program = crate::gl::link(gl, VERT, FRAG)?;
         let at = |p: u32, s: &str| gl.GetUniformLocation(p, std::ffi::CString::new(s).unwrap().as_ptr());
         let loc = ["u_mvp", "u_model", "u_normal", "u_color", "u_eye"].map(|n| at(program, n));
-        let model_program = crate::gl::link(gl, MODEL_VERT, MODEL_FRAG)?;
-        let model_loc = ["u_mvp", "u_model", "u_normal", "u_tex", "u_base", "u_cutoff", "u_eye", "u_kind", "u_glow", "u_gloss", "u_tinted", "u_pulse"].map(|n| at(model_program, n));
+        let model = [ModelProgram::new(gl, false)?, ModelProgram::new(gl, true)?];
         let white = crate::gl::white_texture(gl);
         let lay_program = crate::gl::link(gl, LAY_VERT, LAY_FRAG)?;
-        let lay_loc = ["u_mvp", "u_tex", "u_alpha", "u_halo", "u_level"].map(|n| at(lay_program, n));
+        let lay_loc = ["u_mvp", "u_tex", "u_alpha", "u_halo", "u_level", "u_light", "u_finer"].map(|n| at(lay_program, n));
         let lay_quad = quad(gl);
         let sphere = upload(gl, &sphere_mesh(14, 22));
         let mut pictures = [0u32; 2];
@@ -429,8 +522,6 @@ impl Avatar {
         }
         let mut depth = 0;
         gl.GenRenderbuffers(1, &mut depth);
-        gl.BindRenderbuffer(ffi::RENDERBUFFER, depth);
-        gl.RenderbufferStorage(ffi::RENDERBUFFER, ffi::DEPTH_COMPONENT16, PICTURE, PICTURE);
         let mut fbo = 0;
         gl.GenFramebuffers(1, &mut fbo);
         // Its edges smoothed (the owner, 2026-12-16, of his pal: "too jaggy visually"): drawn with
@@ -447,8 +538,7 @@ impl Avatar {
         let avatar = Avatar {
             program,
             loc,
-            model_program,
-            model_loc,
+            model,
             white,
             chosen: RefCell::new(Chosen::None),
             lay_program,
@@ -471,6 +561,8 @@ impl Avatar {
                 mood_since: Instant::now(),
                 level: 0.0,
                 halo: 0.0,
+                light: 0,
+                finer: false,
                 size: 1.0,
                 turn: 0.0,
                 stand: None,
@@ -641,8 +733,11 @@ impl Avatar {
 
         // Drawn finer than it is shown, by half again: its picture as many pixels as the screen
         // gives it was a little coarser than the screen, and blurred her face (2026-12-16, "Can
-        // it be more realistic?"). By how much of the view it takes, and at the least as before
-        // for how large it is: beside a window it is larger, and as much further away.
+        // it be more realistic?"). One with nothing painted on it is little finer than the
+        // screen: its edges, all it has, are smoothed by its samples. By how much of the view it
+        // takes, and at the least as before for how large it is: beside a window it is larger,
+        // and as much further away.
+        let finer = if gpu.textures.is_empty() { FINER_PLAIN } else { FINER };
         let seen = k as f64 * DISTANCE_M / at.length().max(0.3);
         let by_size = if seen <= 1.25 {
             PICTURE
@@ -658,11 +753,18 @@ impl Avatar {
             .filter_map(|eye| crop_of(&eye.view_projection(), middle, reach_m))
             .map(|r| (r[3] - r[2]) * 0.5 * viewport[3].max(1) as f32)
             .fold(0.0f32, f32::max);
-        let px = by_size.max(((shown * FINER / 128.0).ceil() as i32 * 128).min(PICTURE_FINEST));
+        let px = by_size.max(((shown * finer / 128.0).ceil() as i32 * 128).min(PICTURE_FINEST));
+        // Drawn much finer than it is shown, it is shrunk into the eye through smaller pictures of
+        // it, each half the last: how many of them that takes.
+        let halves = (px as f32 / shown.max(1.0)).log2();
+        let shrunk = if halves > 0.4 { halves.ceil() } else { 0.0 };
+        live.finer = shrunk > 0.0;
         self.size_pictures(gl, px);
 
         gl.BindFramebuffer(ffi::FRAMEBUFFER, self.fbo);
-        gl.FramebufferRenderbuffer(ffi::FRAMEBUFFER, ffi::DEPTH_ATTACHMENT, ffi::RENDERBUFFER, self.depth);
+        if self.samples == 0 {
+            gl.FramebufferRenderbuffer(ffi::FRAMEBUFFER, ffi::DEPTH_ATTACHMENT, ffi::RENDERBUFFER, self.depth);
+        }
         gl.Viewport(0, 0, px, px);
         gl.Disable(ffi::BLEND);
         gl.Disable(ffi::SCISSOR_TEST);
@@ -675,7 +777,7 @@ impl Avatar {
             #[allow(unused_unsafe)]
             unsafe {
                 let vp = eye.view_projection();
-                let crop = crop_matrix(rect);
+                let crop = depth_over(&vp, middle, reach_m * 1.5) * crop_matrix(rect);
                 gl.BindFramebuffer(ffi::FRAMEBUFFER, self.fbo);
                 gl.FramebufferTexture2D(ffi::FRAMEBUFFER, ffi::COLOR_ATTACHMENT0, ffi::TEXTURE_2D, self.pictures[slot], 0);
                 if self.samples > 1 {
@@ -700,10 +802,15 @@ impl Avatar {
                     gl.DrawElements(ffi::TRIANGLES, self.sphere.count, ffi::UNSIGNED_SHORT, std::ptr::null());
                 }
                 // The samples into the picture: each pixel as much of the figure as covers it.
+                // What is wanted no more is said to be so -- its depth, then its samples -- or a
+                // phone, whose graphics card draws a tile at a time, writes it all out.
+                let done = |target: u32, what: u32| gl.InvalidateFramebuffer(target, 1, &what);
+                done(ffi::FRAMEBUFFER, ffi::DEPTH_ATTACHMENT);
                 if self.samples > 1 {
                     gl.BindFramebuffer(ffi::READ_FRAMEBUFFER, self.msaa.0);
                     gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, self.fbo);
                     gl.BlitFramebuffer(0, 0, px, px, 0, 0, px, px, ffi::COLOR_BUFFER_BIT, ffi::NEAREST);
+                    done(ffi::READ_FRAMEBUFFER, ffi::COLOR_ATTACHMENT0);
                 }
             }
         };
@@ -730,7 +837,8 @@ impl Avatar {
             crate::assist::self_read(views, px as u32);
         }
         // Upright in the room, as it is drawn.
-        for (index, eye) in eyes.iter().enumerate().take(2) {
+        let mut lit = false;
+        for eye in eyes.iter().take(2) {
             let slot = match eye.side {
                 EyeSide::Left => 0,
                 EyeSide::Right => 1,
@@ -742,9 +850,19 @@ impl Avatar {
             };
             live.rects[slot] = Some(rect);
             draw_picture(slot, eye, rect, Mat4::IDENTITY);
+            // Its smaller pictures, no more than are wanted, each being a drawing of its own: those
+            // it is shrunk through, and of one eye's those that the light it throws about it is
+            // made from, which is soft enough to be both's.
+            let light = live.halo > 0.0 && !lit;
+            let smaller = if light { (light_level(px) + 2.0).ceil().max(shrunk) } else { shrunk };
             gl.BindTexture(ffi::TEXTURE_2D, self.pictures[slot]);
-            gl.GenerateMipmap(ffi::TEXTURE_2D);
-            let _ = index;
+            gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MAX_LEVEL, smaller as i32);
+            if smaller > 0.0 {
+                gl.GenerateMipmap(ffi::TEXTURE_2D);
+            }
+            if light {
+                (live.light, lit) = (slot, true);
+            }
         }
         gl.BindVertexArray(0);
         gl.Disable(ffi::DEPTH_TEST);
@@ -763,9 +881,10 @@ impl Avatar {
             gl.BindTexture(ffi::TEXTURE_2D, t);
             gl.TexImage2D(ffi::TEXTURE_2D, 0, ffi::RGBA8 as i32, px, px, 0, ffi::RGBA, ffi::UNSIGNED_BYTE, std::ptr::null());
         }
-        gl.BindRenderbuffer(ffi::RENDERBUFFER, self.depth);
-        gl.RenderbufferStorage(ffi::RENDERBUFFER, ffi::DEPTH_COMPONENT16, px, px);
-        if self.samples > 1 {
+        if self.samples == 0 {
+            gl.BindRenderbuffer(ffi::RENDERBUFFER, self.depth);
+            gl.RenderbufferStorage(ffi::RENDERBUFFER, ffi::DEPTH_COMPONENT16, px, px);
+        } else {
             let (fbo, color, depth) = self.msaa;
             gl.BindRenderbuffer(ffi::RENDERBUFFER, color);
             gl.RenderbufferStorageMultisample(ffi::RENDERBUFFER, self.samples, ffi::RGBA8, px, px);
@@ -873,7 +992,12 @@ impl Avatar {
         gl.Uniform1i(self.lay_loc[1], 0);
         gl.Uniform1f(self.lay_loc[2], live.shown);
         gl.Uniform1f(self.lay_loc[3], live.halo);
-        gl.Uniform1f(self.lay_loc[4], (self.picture.get().max(64) as f32 / 64.0).log2());
+        gl.Uniform1f(self.lay_loc[4], light_level(self.picture.get()));
+        gl.ActiveTexture(ffi::TEXTURE1);
+        gl.BindTexture(ffi::TEXTURE_2D, self.pictures[live.light]);
+        gl.ActiveTexture(ffi::TEXTURE0);
+        gl.Uniform1i(self.lay_loc[5], 1);
+        gl.Uniform1f(self.lay_loc[6], if live.finer { 1.0 } else { 0.0 });
         gl.UniformMatrix4fv(self.lay_loc[0], 1, ffi::FALSE, mvp.to_cols_array().as_ptr());
         gl.BindVertexArray(self.lay_quad);
         gl.DrawArrays(ffi::TRIANGLES, 0, 6);
@@ -935,22 +1059,50 @@ impl Avatar {
     }
 
     unsafe fn draw_model(&self, gl: &ffi::Gles2, gpu: &ModelGpu, vp: Mat4, place: Mat4, eye: Vec3) {
-        gl.UseProgram(self.model_program);
-        // A part with no colours painted on it is white where they would be.
+        // A part with no colours painted on it is white where they would be, and one that no
+        // joints move hangs from none.
         gl.VertexAttrib4f(3, 1.0, 1.0, 1.0, 1.0);
-        let normal = Mat3::from_mat4(place).inverse().transpose();
-        let mvp = vp * place;
-        gl.UniformMatrix4fv(self.model_loc[0], 1, ffi::FALSE, mvp.to_cols_array().as_ptr());
-        gl.UniformMatrix4fv(self.model_loc[1], 1, ffi::FALSE, place.to_cols_array().as_ptr());
-        gl.UniformMatrix3fv(self.model_loc[2], 1, ffi::FALSE, normal.to_cols_array().as_ptr());
-        gl.Uniform1i(self.model_loc[3], 0);
-        gl.Uniform3f(self.model_loc[6], eye.x, eye.y, eye.z);
-        gl.ActiveTexture(ffi::TEXTURE0);
-        if self.samples > 1 {
-            gl.Enable(ffi::SAMPLE_ALPHA_TO_COVERAGE);
+        gl.VertexAttribI4ui(4, 0, 0, 0, 0);
+        gl.VertexAttrib4f(5, 0.0, 0.0, 0.0, 0.0);
+        for model in &self.model {
+            gl.UseProgram(model.program);
+            gl.Uniform1i(model.tex, 0);
+            gl.Uniform1i(model.joints, 1);
+            gl.Uniform3f(model.eye, eye.x, eye.y, eye.z);
         }
+        gl.ActiveTexture(ffi::TEXTURE1);
+        gl.BindTexture(ffi::TEXTURE_2D, gpu.joints);
+        gl.ActiveTexture(ffi::TEXTURE0);
+        let mut using = None;
         for part in gpu.parts.iter().filter(|p| p.shown) {
             let material = gpu.materials.get(part.material);
+            // Whole surfaces and cut-out ones, each with its own program, in the figure's order.
+            let cutoff = material.map_or(0.0, |m| m.cutoff);
+            let cut = cutoff > CUT_LEAST;
+            let model = &self.model[cut as usize];
+            if using != Some(cut) {
+                using = Some(cut);
+                gl.UseProgram(model.program);
+                if cut && self.samples > 1 {
+                    gl.Enable(ffi::SAMPLE_ALPHA_TO_COVERAGE);
+                } else {
+                    gl.Disable(ffi::SAMPLE_ALPHA_TO_COVERAGE);
+                }
+            }
+            if material.is_some_and(|m| m.closed) {
+                gl.Enable(ffi::CULL_FACE);
+            } else {
+                gl.Disable(ffi::CULL_FACE);
+            }
+            // Where it is: with its node, or where its joints put it, each vertex its own way.
+            let placed = match part.hung {
+                Hung::Node { at, .. } => place * at,
+                Hung::Still | Hung::Skin(_) => place,
+            };
+            gl.UniformMatrix4fv(model.mvp, 1, ffi::FALSE, (vp * placed).to_cols_array().as_ptr());
+            gl.UniformMatrix4fv(model.model, 1, ffi::FALSE, placed.to_cols_array().as_ptr());
+            gl.UniformMatrix3fv(model.normal, 1, ffi::FALSE, Mat3::from_mat4(placed).inverse().transpose().to_cols_array().as_ptr());
+            gl.Uniform1i(model.first, if let Hung::Skin(first) = part.hung { first } else { -1 });
             // A colour asked for the material takes the place of its own: a picture on it is
             // tinted by it, as glTF's base colour tints its texture.
             let tint = gpu.tints.get(part.material).copied().flatten();
@@ -958,16 +1110,17 @@ impl Avatar {
             let glow = material.map_or(0.0, |m| m.glow);
             let texture = material.and_then(|m| m.texture).and_then(|t| gpu.textures.get(t)).copied().unwrap_or(self.white);
             gl.BindTexture(ffi::TEXTURE_2D, texture);
-            gl.Uniform4f(self.model_loc[4], color[0], color[1], color[2], color[3]);
-            gl.Uniform1f(self.model_loc[5], material.map_or(0.0, |m| m.cutoff).max(0.02));
-            gl.Uniform1f(self.model_loc[7], material.map_or(0.0, |m| kind_of(&m.name)));
-            gl.Uniform1f(self.model_loc[8], glow);
-            gl.Uniform1f(self.model_loc[9], material.map_or(0.0, |m| m.gloss));
-            gl.Uniform1f(self.model_loc[10], if glow > 0.0 && tint.is_some() { 1.0 } else { 0.0 });
-            gl.Uniform1f(self.model_loc[11], if part.loose { gpu.pulse } else { 0.0 });
+            gl.Uniform4f(model.base, color[0], color[1], color[2], color[3]);
+            gl.Uniform1f(model.cutoff, cutoff);
+            gl.Uniform1f(model.kind, material.map_or(0.0, |m| kind_of(&m.name)));
+            gl.Uniform1f(model.glow, glow);
+            gl.Uniform1f(model.gloss, material.map_or(0.0, |m| m.gloss));
+            gl.Uniform1f(model.tinted, if glow > 0.0 && tint.is_some() { 1.0 } else { 0.0 });
+            gl.Uniform1f(model.pulse, if part.loose { gpu.pulse } else { 0.0 });
             gl.BindVertexArray(part.vao);
             gl.DrawElements(ffi::TRIANGLES, part.count, ffi::UNSIGNED_INT, std::ptr::null());
         }
+        gl.Disable(ffi::CULL_FACE);
         gl.Disable(ffi::SAMPLE_ALPHA_TO_COVERAGE);
         gl.BindVertexArray(0);
     }
@@ -1084,12 +1237,34 @@ fn extent_of(vp: &Mat4, middle: Vec3, reach: f32) -> Option<[f32; 4]> {
     Some([x0, x1, y0, y1])
 }
 
+/// Which of the smaller pictures of one `px` pixels square is 64 across: the finest that the light
+/// a figure throws about it is made from (`LAY_FRAG`).
+fn light_level(px: i32) -> f32 {
+    (px.max(64) as f32 / 64.0).log2()
+}
+
 /// The clip-space transform that makes the crop `rect` the whole of what is drawn.
 fn crop_matrix([x0, x1, y0, y1]: [f32; 4]) -> Mat4 {
     let sx = 2.0 / (x1 - x0);
     let sy = 2.0 / (y1 - y0);
     let (cx, cy) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
     Mat4::from_cols(Vec4::new(sx, 0.0, 0.0, 0.0), Vec4::new(0.0, sy, 0.0, 0.0), Vec4::new(0.0, 0.0, 1.0, 0.0), Vec4::new(-sx * cx, -sy * cy, 0.0, 1.0))
+}
+
+/// The clip-space transform that spends the whole depth buffer on what is within `reach` of
+/// `middle`: over the eye's whole view, from 5 cm to 100 m, one of its steps is half a millimetre
+/// where a figure floats -- on a figure 15 cm tall, thicker than a sleeve is over an arm.
+fn depth_over(vp: &Mat4, middle: Vec3, reach: f32) -> Mat4 {
+    let (mut near, mut far) = (f32::MAX, f32::MIN);
+    for corner in 0..8 {
+        let way = |bit: usize| if corner >> bit & 1 == 0 { -reach } else { reach };
+        let clip = *vp * (middle + Vec3::new(way(0), way(1), way(2))).extend(1.0);
+        // Up to the eye itself: as it is, from as near as the eye sees.
+        let depth = if clip.w > 0.01 { (clip.z / clip.w).max(-1.0) } else { -1.0 };
+        (near, far) = (near.min(depth), far.max(depth));
+    }
+    let k = 2.0 / (far - near).max(1e-6);
+    Mat4::from_cols(Vec4::X, Vec4::Y, Vec4::new(0.0, 0.0, k, 0.0), Vec4::new(0.0, 0.0, -k * (near + far) * 0.5, 1.0))
 }
 
 /// Positions and normals, and triangles over them.
@@ -1190,6 +1365,47 @@ mod tests {
     }
 
     #[test]
+    fn the_depth_is_spent_on_the_figure() {
+        let vp = glam::camera::rh::proj::opengl::perspective(0.7, 16.0 / 9.0, 0.05, 100.0);
+        let depth = |m: Mat4, z: f32| {
+            let c = m * vp * Vec4::new(0.0, 0.0, z, 1.0);
+            c.z / c.w
+        };
+        let m = depth_over(&vp, Vec3::new(0.0, 0.0, -1.35), 0.2);
+        // All of it is drawn, what is nearer nearer, and half a millimetre is many steps of the
+        // depth buffer's 65536 where it had been less than one.
+        let (near, far) = (depth(m, -1.15), depth(m, -1.55));
+        assert!((-1.001..-0.99).contains(&near) && (0.99..1.001).contains(&far), "{near} {far}");
+        let steps = |m: Mat4| (depth(m, -1.3505) - depth(m, -1.35)) * 32768.0;
+        assert!(steps(Mat4::IDENTITY) < 1.0 && steps(m) > 50.0, "{} and {}", steps(Mat4::IDENTITY), steps(m));
+        // Where it stands in the picture is not touched, and one at the eye itself is drawn still.
+        let p = m * Vec4::new(0.3, -0.2, 0.5, 1.0);
+        assert_eq!((p.x, p.y, p.w), (0.3, -0.2, 1.0));
+        let close = depth(depth_over(&vp, Vec3::new(0.0, 0.0, -0.1), 0.2), -0.2);
+        assert!((-1.0..1.0).contains(&close), "{close}");
+    }
+
+    #[test]
+    fn a_face_is_moved_where_its_targets_move_it_and_no_more_is_sent() {
+        let at: Vec<[f32; 3]> = (0..10).map(|v| [v as f32, 0.0, 0.0]).collect();
+        let mut smile = vec![[0.0; 3]; 10];
+        smile[3] = [0.0, 1.0, 0.0];
+        smile[6] = [0.0, 0.0, 2.0];
+        let mut blink = vec![[0.0; 3]; 10];
+        blink[4] = [1.0, 0.0, 0.0];
+        let face = Face::of(&at, &[smile.clone(), blink.clone(), vec![[0.0; 3]; 10]]);
+        assert_eq!((face.from, face.rest.len()), (3, 4));
+        let made = face.made([(0, 0.5), (1, 1.0), (2, 1.0), (9, 1.0)].into_iter());
+        assert_eq!(made, [[3.0, 0.5, 0.0], [5.0, 0.0, 0.0], [5.0, 0.0, 0.0], [6.0, 0.0, 1.0]]);
+        assert_eq!(face.made(std::iter::empty()), at[3..7]);
+        // One with no targets, or with targets that move nothing, has nothing to send.
+        assert!(Face::of(&at, &[]).rest.is_empty());
+        assert!(Face::of(&at, &[vec![[0.0; 3]; 10]]).made([(0, 1.0)].into_iter()).is_empty());
+        // More moves than there are vertices: a file's slip.
+        assert_eq!(Face::of(&at[..5], &[smile]).rest.len(), 1);
+    }
+
+    #[test]
     fn a_figure_in_front_is_cropped_square_and_one_behind_is_not() {
         let vp = glam::camera::rh::proj::opengl::perspective(0.7, 16.0 / 9.0, 0.05, 100.0);
         let rect = crop_of(&vp, Vec3::new(0.0, 0.0, -1.3), 0.17).unwrap();
@@ -1238,18 +1454,62 @@ impl Chosen {
     }
 }
 
+/// What moves a part, on the graphics card (`figure::Moves`).
+enum Hung {
+    /// Nothing.
+    Still,
+    /// A node of the figure's, and where it puts the part now.
+    Node { node: usize, at: Mat4 },
+    /// The joints of a skin, whose first is this among all the figure's (`ModelGpu::joints`).
+    Skin(i32),
+}
+
+/// What a part's face is made with: its vertices where they stand, from the first that any of its
+/// targets moves to the last, and what each target moves, by its place among them.
+#[derive(Default)]
+struct Face {
+    from: usize,
+    rest: Vec<[f32; 3]>,
+    targets: Vec<Vec<(u32, [f32; 3])>>,
+}
+
+impl Face {
+    fn of(positions: &[[f32; 3]], targets: &[Vec<[f32; 3]>]) -> Face {
+        fn moved(target: &[[f32; 3]]) -> impl Iterator<Item = (usize, [f32; 3])> + '_ {
+            target.iter().copied().enumerate().filter(|(_, d)| *d != [0.0; 3])
+        }
+        let (mut from, mut to) = (positions.len(), 0);
+        for (v, _) in targets.iter().flat_map(|t| moved(t)).filter(|(v, _)| *v < positions.len()) {
+            (from, to) = (from.min(v), to.max(v + 1));
+        }
+        let from = from.min(to);
+        let targets = targets.iter().map(|t| moved(t).filter(|(v, _)| (from..to).contains(v)).map(|(v, d)| ((v - from) as u32, d)).collect()).collect();
+        Face { from, rest: positions[from..to].to_vec(), targets }
+    }
+
+    /// Its vertices moved by `weights`, each a target and how far.
+    fn made(&self, weights: impl Iterator<Item = (usize, f32)>) -> Vec<[f32; 3]> {
+        let mut out = self.rest.clone();
+        for (target, w) in weights {
+            for (v, d) in self.targets.get(target).into_iter().flatten() {
+                let at = &mut out[*v as usize];
+                *at = [at[0] + d[0] * w, at[1] + d[1] * w, at[2] + d[2] * w];
+            }
+        }
+        out
+    }
+}
+
 struct GpuPart {
     vao: u32,
-    /// Positions, normals, uvs, indices, colours.
-    buffers: [u32; 5],
+    /// Positions, normals, uvs, indices, colours, joints, how much it hangs from each.
+    buffers: [u32; 7],
     count: i32,
     material: usize,
     mesh: usize,
-    /// For its face: where it stands, and how each target moves it.
-    rest: Vec<[f32; 3]>,
-    targets: Vec<Vec<[f32; 3]>>,
+    face: Face,
     /// How a pose moves it, and which group's option it is.
-    moves: crate::figure::Moves,
+    hung: Hung,
     option: Option<(String, String)>,
     /// Shown with the options chosen now.
     shown: bool,
@@ -1261,6 +1521,9 @@ struct ModelGpu {
     parts: Vec<GpuPart>,
     materials: Vec<crate::figure::Material>,
     textures: Vec<u32>,
+    /// Every skin's joints as they are now, one skin after another, for the graphics card to read
+    /// (`send_joints`).
+    joints: u32,
     expressions: std::collections::HashMap<String, Vec<(usize, usize, f32)>>,
     /// The face an animation of it is done with, and the faces that shut its eyes (`Figure`'s).
     faces: std::collections::HashMap<String, String>,
@@ -1279,7 +1542,7 @@ struct ModelGpu {
     /// metres at size 1: what a window it stands beside is kept clear of.
     wide: f32,
     /// How far each target is moved now, by (part, target), easing to where it is to be; since
-    /// when; and how far as last sent, for the parts that are sent only when they change.
+    /// when; and how far as last sent: a face is sent again only when it changes.
     weights: std::collections::HashMap<(usize, usize), f32>,
     faced: Option<Instant>,
     sent: std::collections::HashMap<(usize, usize), f32>,
@@ -1460,31 +1723,51 @@ impl ModelGpu {
                 t
             })
             .collect();
+        // Which of all the skins' joints each skin's first is, and how many there are.
+        let (mut first, mut count) = (Vec::new(), 0i32);
+        for skin in &figure.skeleton.skins {
+            first.push(count);
+            count += skin.joints.len() as i32;
+        }
+        let joints = joints_picture(gl, count);
         let mut parts = Vec::new();
         for part in figure.parts {
             let mut vao = 0;
             gl.GenVertexArrays(1, &mut vao);
             gl.BindVertexArray(vao);
-            let mut buffers = [0u32; 5];
-            gl.GenBuffers(5, buffers.as_mut_ptr());
-            let floats = |gl: &ffi::Gles2, buffer: u32, data: &[f32], usage: u32| {
+            let mut buffers = [0u32; 7];
+            gl.GenBuffers(buffers.len() as i32, buffers.as_mut_ptr());
+            unsafe fn send<T: Copy>(gl: &ffi::Gles2, buffer: u32, data: &[T], usage: u32) {
                 gl.BindBuffer(ffi::ARRAY_BUFFER, buffer);
-                gl.BufferData(ffi::ARRAY_BUFFER, (data.len() * 4) as isize, data.as_ptr() as *const _, usage);
+                gl.BufferData(ffi::ARRAY_BUFFER, std::mem::size_of_val(data) as isize, data.as_ptr() as *const _, usage);
+            }
+            // What hangs from something is sent as its file has it, and moved on the card.
+            let (positions, normals, targets, hung) = match part.moves {
+                crate::figure::Moves::Still => (part.positions, part.normals, part.targets, Hung::Still),
+                crate::figure::Moves::Node { node, local } => (local.positions, local.normals, local.targets, Hung::Node { node, at: Mat4::IDENTITY }),
+                crate::figure::Moves::Skin { skin, local, joints, weights } => {
+                    let count = figure.skeleton.skins.get(skin).map_or(0, |s| s.joints.len());
+                    let (joints, weights) = crate::figure::hung(&joints, &weights, count);
+                    send(gl, buffers[5], &joints, ffi::STATIC_DRAW);
+                    gl.EnableVertexAttribArray(4);
+                    gl.VertexAttribIPointer(4, 4, ffi::UNSIGNED_SHORT, 8, std::ptr::null());
+                    send(gl, buffers[6], &weights, ffi::STATIC_DRAW);
+                    gl.EnableVertexAttribArray(5);
+                    gl.VertexAttribPointer(5, 4, ffi::FLOAT, ffi::FALSE, 16, std::ptr::null());
+                    (local.positions, local.normals, local.targets, first.get(skin).map_or(Hung::Still, |f| Hung::Skin(*f)))
+                }
             };
-            let flat = |v: &[[f32; 3]]| v.iter().flatten().copied().collect::<Vec<f32>>();
-            let moving = !matches!(part.moves, crate::figure::Moves::Still);
-            let usage = if part.targets.is_empty() && !moving { ffi::STATIC_DRAW } else { ffi::DYNAMIC_DRAW };
-            floats(gl, buffers[0], &flat(&part.positions), usage);
+            send(gl, buffers[0], &positions, if targets.is_empty() { ffi::STATIC_DRAW } else { ffi::DYNAMIC_DRAW });
             gl.EnableVertexAttribArray(0);
             gl.VertexAttribPointer(0, 3, ffi::FLOAT, ffi::FALSE, 12, std::ptr::null());
-            floats(gl, buffers[1], &flat(&part.normals), if moving { ffi::DYNAMIC_DRAW } else { ffi::STATIC_DRAW });
+            send(gl, buffers[1], &normals, ffi::STATIC_DRAW);
             gl.EnableVertexAttribArray(1);
             gl.VertexAttribPointer(1, 3, ffi::FLOAT, ffi::FALSE, 12, std::ptr::null());
-            floats(gl, buffers[2], &part.uvs.iter().flatten().copied().collect::<Vec<f32>>(), ffi::STATIC_DRAW);
+            send(gl, buffers[2], &part.uvs, ffi::STATIC_DRAW);
             gl.EnableVertexAttribArray(2);
             gl.VertexAttribPointer(2, 2, ffi::FLOAT, ffi::FALSE, 8, std::ptr::null());
             if !part.colors.is_empty() {
-                floats(gl, buffers[4], &part.colors.iter().flatten().copied().collect::<Vec<f32>>(), ffi::STATIC_DRAW);
+                send(gl, buffers[4], &part.colors, ffi::STATIC_DRAW);
                 gl.EnableVertexAttribArray(3);
                 gl.VertexAttribPointer(3, 4, ffi::FLOAT, ffi::FALSE, 16, std::ptr::null());
             }
@@ -1497,9 +1780,8 @@ impl ModelGpu {
                 count: part.indices.len() as i32,
                 material: part.material,
                 mesh: part.mesh,
-                rest: if part.targets.is_empty() { Vec::new() } else { part.positions },
-                targets: part.targets,
-                moves: part.moves,
+                face: Face::of(&positions, &targets),
+                hung,
                 option: part.option,
                 shown: true,
                 loose: part.loose,
@@ -1523,6 +1805,7 @@ impl ModelGpu {
             parts,
             materials: figure.materials,
             textures,
+            joints,
             expressions: figure.expressions,
             faces: figure.faces,
             shut: figure.shut,
@@ -1554,6 +1837,7 @@ impl ModelGpu {
             gl.DeleteVertexArrays(1, &part.vao);
         }
         gl.DeleteTextures(self.textures.len() as i32, self.textures.as_ptr());
+        gl.DeleteTextures(1, &self.joints);
     }
 
     /// Where every node is for the moment, when the figure has animations or a body to pose: the
@@ -1698,9 +1982,9 @@ impl ModelGpu {
     }
 
     /// Its face and body for the moment: blinking, smiling, the mouth moving while it talks, an
-    /// expression held as asked; the options chosen shown and the rest not; its animation. Of a
-    /// figure that does not move, only what changed is moved, and only the parts it moves are
-    /// sent again.
+    /// expression held as asked; the options chosen shown and the rest not; its animation. Its
+    /// joints are sent to the graphics card, which moves what hangs from them; of its vertices,
+    /// only a face's, when it changes.
     unsafe fn pose(&mut self, gl: &ffi::Gles2, live: &Live, t: f32, said: &serde_json::Value) {
         // What it does now first: its face goes with it.
         let world = self.body(live.mood, live.level, said);
@@ -1712,7 +1996,7 @@ impl ModelGpu {
         let mut weights: std::collections::HashMap<(usize, usize), f32> = std::collections::HashMap::new();
         for (name, amount) in face_of(live.mood, live.mood_since.elapsed().as_secs_f32(), t, live.level, held, &self.shut) {
             for (mesh, target, weight) in self.expressions.get(name).into_iter().flatten() {
-                for (p, _) in self.parts.iter().enumerate().filter(|(_, p)| p.mesh == *mesh && *target < p.targets.len()) {
+                for (p, _) in self.parts.iter().enumerate().filter(|(_, p)| p.mesh == *mesh && *target < p.face.targets.len()) {
                     *weights.entry((p, *target)).or_insert(0.0) += amount * weight;
                 }
             }
@@ -1749,52 +2033,70 @@ impl ModelGpu {
             .map(|m| colours.and_then(|c| c.iter().find(|(name, _)| !m.is_empty() && name.trim().eq_ignore_ascii_case(m))).and_then(|(_, c)| colour_of(c)))
             .collect();
 
-        // The body: every part an animation moves, posed, with its face's targets moved first.
+        // The body: where its joints, and the nodes that move a part of their own, are now. Those of
+        // a part not shown as well: a figure that keeps still is posed once.
         if let Some(world) = world {
-            for (p, part) in self.parts.iter().enumerate().filter(|(_, part)| part.shown) {
-                let morph: Vec<(usize, f32)> = weights.iter().filter(|((q, _), w)| *q == p && **w > 0.0).map(|((_, target), w)| (*target, *w)).collect();
-                let Some((positions, normals)) = self.skeleton.place(&part.moves, &world, &morph) else { continue };
-                let flat = |v: &[[f32; 3]]| v.iter().flatten().copied().collect::<Vec<f32>>();
-                let (positions, normals) = (flat(&positions), flat(&normals));
-                gl.BindBuffer(ffi::ARRAY_BUFFER, part.buffers[0]);
-                gl.BufferSubData(ffi::ARRAY_BUFFER, 0, (positions.len() * 4) as isize, positions.as_ptr() as *const _);
-                gl.BindBuffer(ffi::ARRAY_BUFFER, part.buffers[1]);
-                gl.BufferSubData(ffi::ARRAY_BUFFER, 0, (normals.len() * 4) as isize, normals.as_ptr() as *const _);
+            let joints: Vec<Mat4> = (0..self.skeleton.skins.len()).flat_map(|skin| self.skeleton.joint_matrices(skin, &world)).collect();
+            send_joints(gl, self.joints, &joints);
+            for part in &mut self.parts {
+                if let Hung::Node { node, at } = &mut part.hung {
+                    *at = self.skeleton.node_matrix(*node, &world);
+                }
             }
         }
 
-        // What does not move: its face's targets, when they changed.
-        let still = |part: &GpuPart| matches!(part.moves, crate::figure::Moves::Still);
+        // The face: its vertices moved as far as each target is, and sent, when that changed.
         let changed: std::collections::HashSet<usize> = weights
             .keys()
             .chain(self.sent.keys())
             .filter(|key| {
                 let (now, sent) = (weights.get(key).copied().unwrap_or(0.0), self.sent.get(key).copied().unwrap_or(0.0));
-                (now - sent).abs() > 0.01 || (now == 0.0) != (sent == 0.0)
+                (now - sent).abs() > 2e-3 || (now == 0.0) != (sent == 0.0)
             })
             .map(|key| key.0)
             .collect();
-        for p in changed.into_iter().filter(|p| still(&self.parts[*p])) {
+        for p in changed.into_iter().filter(|p| self.parts[*p].shown) {
             let part = &self.parts[p];
-            let mut positions = part.rest.clone();
-            for ((q, target), w) in &weights {
-                if *q != p || *w <= 0.0 {
-                    continue;
-                }
-                for (v, d) in positions.iter_mut().zip(&part.targets[*target]) {
-                    v[0] += d[0] * w;
-                    v[1] += d[1] * w;
-                    v[2] += d[2] * w;
-                }
-            }
-            let flat: Vec<f32> = positions.iter().flatten().copied().collect();
+            let made = part.face.made(weights.iter().filter(|((q, _), w)| *q == p && **w > 0.0).map(|((_, target), w)| (*target, *w)));
             gl.BindBuffer(ffi::ARRAY_BUFFER, part.buffers[0]);
-            gl.BufferSubData(ffi::ARRAY_BUFFER, 0, (flat.len() * 4) as isize, flat.as_ptr() as *const _);
+            gl.BufferSubData(ffi::ARRAY_BUFFER, (part.face.from * 12) as isize, (made.len() * 12) as isize, made.as_ptr() as *const _);
             self.sent.retain(|key, _| key.0 != p);
             self.sent.extend(weights.iter().filter(|(key, _)| key.0 == p).map(|(key, w)| (*key, *w)));
         }
         self.weights = weights;
     }
+}
+
+/// A picture for `count` joints, for `MODEL_VERT` to read their matrices from: every graphics
+/// card can, where a block of numbers of its own (a uniform block) need hold no more than 341.
+unsafe fn joints_picture(gl: &ffi::Gles2, count: i32) -> u32 {
+    let lines = (count as usize).div_ceil(JOINTS_A_LINE).max(1);
+    let mut t = 0;
+    gl.GenTextures(1, &mut t);
+    gl.BindTexture(ffi::TEXTURE_2D, t);
+    gl.TexImage2D(ffi::TEXTURE_2D, 0, ffi::RGBA32F as i32, (JOINTS_A_LINE * 3) as i32, lines as i32, 0, ffi::RGBA, ffi::FLOAT, std::ptr::null());
+    for (key, value) in [
+        (ffi::TEXTURE_MIN_FILTER, ffi::NEAREST),
+        (ffi::TEXTURE_MAG_FILTER, ffi::NEAREST),
+        (ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE),
+        (ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE),
+    ] {
+        gl.TexParameteri(ffi::TEXTURE_2D, key, value as i32);
+    }
+    t
+}
+
+/// The joints' matrices as they are now, into their picture: each its three rows, whole lines at
+/// once, or as much of the one line as there is.
+unsafe fn send_joints(gl: &ffi::Gles2, picture: u32, joints: &[Mat4]) {
+    let mut rows: Vec<[f32; 4]> = joints.iter().map(|m| m.transpose()).flat_map(|m| [m.x_axis.to_array(), m.y_axis.to_array(), m.z_axis.to_array()]).collect();
+    if rows.is_empty() {
+        return;
+    }
+    let across = rows.len().min(JOINTS_A_LINE * 3);
+    rows.resize(rows.len().next_multiple_of(across), [0.0; 4]);
+    gl.BindTexture(ffi::TEXTURE_2D, picture);
+    gl.TexSubImage2D(ffi::TEXTURE_2D, 0, 0, 0, across as i32, (rows.len() / across) as i32, ffi::RGBA, ffi::FLOAT, rows.as_ptr() as *const _);
 }
 
 #[cfg(test)]

@@ -183,10 +183,10 @@ SpatiPal tells the room which pal it is by the avatar's `character` (`pixel` for
 ### Its skeleton
 
 glTF skins: each vertex hangs from up to four joints, by its weights. The room poses the skeleton
-itself, on the CPU -- a figure is thousands of vertices, not hundreds of thousands, and the same
-code then runs on every GPU the room runs on. A figure with no animations stands as it was made,
-its skinned parts where its skeleton at rest puts them. Parts not skinned, under a node an
-animation moves, move with it rigidly.
+and its graphics card moves the vertices, the same way on every one the room runs on ("What a
+figure costs to draw", below). A figure with no animations stands as it was made, its skinned parts
+where its skeleton at rest puts them. Parts not skinned, under a node an animation moves, move with
+it rigidly.
 
 ### Its animations
 
@@ -341,6 +341,7 @@ out by most figures; Spati's own are made with them:
 | a mesh | `loose`: true | It flies about the figure and is no part of it: not counted in how tall the figure is. Keep it within a quarter of the figure's height over the head. |
 | a mesh | `overrideBlink`: `["happy"]` | Faces that shut the eyes themselves: no blink over them (a VRM's `overrideBlink` is read too). |
 | a material | `glow`, `gloss`: 0 to 1 | How much of its colour it shows with no light on it, and how brightly the light is seen in it. |
+| a material | `closed`: true | Its surfaces have no holes and are seen from outside alone, so that their inner sides need not be drawn: a little quicker. Every other surface is drawn from both sides, a skirt being one surface thick. |
 | an animation | `face`: `"happy"` | The expression it is done with. |
 | an animation | `quiet`: `"attentive"` | For `hearing`: the animation it is while the buddy says nothing. The room goes from that one to this as their voice is louder (Spati's ear opens so). |
 
@@ -844,5 +845,40 @@ same on every platform:
 - `cargo test -p spatiand --bin spatiand avatar`: parts are named for their light as above.
 - In the snapshot room, two of the owner's pals side by side, before and after each step:
   hair with a sheen, the shirt showing the body under it, faces lit from the front and sharper.
-  Not checked: in the glasses, and how much more the Beam Pro's GPU works for it.
+  Not checked then: how much more the Beam Pro's graphics card works for it (next).
+
+## What a figure costs to draw (2026-12-22)
+
+Spati was as good as done when it was first drawn by the Beam Pro itself, for the time it takes: 19
+to 21 ms a frame for both eyes, where Pixel had taken 5.4 to 5.8 and a whole frame is 16.7. A
+person took longer still. Now (`crates/spatiand/src/avatar.rs`, the same on every platform):
+
+| A frame of both eyes on the Beam Pro, asleep | before | now |
+|---|---|---|
+| Spati, 13,700 vertices | 19.2-21.7 ms, 7.6-8.4 of it the processor's | **7.4-8.0 ms**, 1.8-2.0 |
+| The kit's sample man, 14,000-30,000 vertices shown | 21.5-24.5 ms, 11.3-14.2 | **14.2-16.2 ms**, 3.3-4.0 |
+| Pixel, for comparison | 5.4-5.8 ms, 1.2-1.3 | |
+
+These are for comparing with each other: with the phone asleep its clocks are low.
+
+- **The graphics card moves the vertices** (`MODEL_VERT`), from the joints' matrices, which are sent
+  to it each frame in one small picture; of the vertices only a face's are sent, when it changes, and
+  only those its targets move. The processor had moved every vertex every frame.
+- **Whole surfaces are drawn apart from cut-out ones** (`CUT`: hair, lashes, lace): the card leaves
+  out what is behind a surface only where the program may throw nothing away.
+- **What is wanted no more is said to be so** (`InvalidateFramebuffer`): the depth and the samples
+  of a picture that is done. A phone's card writes them out to memory otherwise.
+- **A figure with nothing painted on it is drawn a fifth finer than it is shown**, not half again:
+  that was for a painted face. And only as many smaller pictures are made of it as are used; the
+  light Spati throws about it is made from one eye's, for both.
+- **The depth buffer is spent on the figure alone** (`depth_over`), not on the 100 m of the room:
+  its steps had been half a millimetre where the figure floats, which is more than there is between
+  a sleeve and an arm when the whole of him is 15 cm tall, and skin came through.
+
+`tools/figure-on-phone.sh OUT [LIST.json [FIGURE.glb...]]` draws a figure on the phone's own graphics
+card and says what a frame of it takes, with no glasses, no room and nobody's settings; nothing is
+installed. A figure is drawn there as it was before all this: of the sample man's 20,000 pixels some
+100 differ, at his edges, but where one thing had come through another. That is right now in his
+shoes and his suit's lapel, and less at a sharply bent elbow, where a little skin is still seen: the
+sleeve and the arm do cross there.
 

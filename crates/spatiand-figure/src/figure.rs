@@ -7,9 +7,10 @@
 //! names (`happy`, `blink`, the vowels its mouth makes), or in a plain GLB its morph targets by
 //! their own names -- and how it moves (2026-11-19, the plan's "moods, animations, outfits"):
 //!
-//! - **Its skeleton**: glTF skins, each vertex hanging from up to four joints, posed here on the
-//!   CPU -- a figure is a few thousand vertices, and the same code then runs on every GPU the room
-//!   runs on. A figure with no animations stands as it was made.
+//! - **Its skeleton**: glTF skins, each vertex hanging from up to four joints. The room poses the
+//!   joints and its graphics card moves the vertices ([`Skeleton::joint_matrices`], [`hung`]);
+//!   what looks at a pose rather than draws it has them moved here ([`Skeleton::place`]). A figure
+//!   with no animations stands as it was made.
 //! - **Its animations, by name**: one named after what the assistant is doing (`idle`,
 //!   `listening`, `talking`, `thinking`, ...; `idle` stands in for any it lacks), or a move or a
 //!   pose the assistant asks for. Sampled here as glTF has them: step, linear, cubic.
@@ -86,6 +87,10 @@ pub struct Material {
     /// that says nothing of them.
     pub glow: f32,
     pub gloss: f32,
+    /// Its surfaces are closed ones, seen from outside alone (`closed` in the `extras`): their
+    /// inner sides are left out. Every other figure's are drawn from both sides, whatever glTF's
+    /// `doubleSided` says: a skirt is one surface thick, and few exporters are asked.
+    pub closed: bool,
 }
 
 /// A picture, decoded.
@@ -247,8 +252,14 @@ impl Skeleton {
         world
     }
 
+    /// Where a node that moves a part of its own puts it in the pose `world`: from the part's frame
+    /// to the room's.
+    pub fn node_matrix(&self, node: usize, world: &[Mat4]) -> Mat4 {
+        self.to_room * world.get(node).copied().unwrap_or(Mat4::IDENTITY)
+    }
+
     /// A skin's joints as matrices from the mesh's frame to the room's, in the pose `world`.
-    fn joint_matrices(&self, skin: usize, world: &[Mat4]) -> Vec<Mat4> {
+    pub fn joint_matrices(&self, skin: usize, world: &[Mat4]) -> Vec<Mat4> {
         let Some(skin) = self.skins.get(skin) else { return Vec::new() };
         skin.joints.iter().enumerate().map(|(k, j)| self.to_room * world.get(*j).copied().unwrap_or(Mat4::IDENTITY) * skin.inverse_bind.get(k).copied().unwrap_or(Mat4::IDENTITY)).collect()
     }
@@ -271,7 +282,7 @@ impl Skeleton {
         match moves {
             Moves::Still => None,
             Moves::Node { node, local } => {
-                let m = self.to_room * world.get(*node).copied().unwrap_or(Mat4::IDENTITY);
+                let m = self.node_matrix(*node, world);
                 let n = Mat3::from_mat4(m).inverse().transpose();
                 let positions = morphed(local).iter().map(|v| m.transform_point3(Vec3::from(*v)).to_array()).collect();
                 let normals = local.normals.iter().map(|v| (n * Vec3::from(*v)).normalize_or_zero().to_array()).collect();
@@ -283,6 +294,30 @@ impl Skeleton {
             }
         }
     }
+}
+
+/// Each vertex's joints and how much of it hangs from each, for a graphics card to move it by: the
+/// one it hangs from most first, those it does not hang from left out, the rest making one. One
+/// that hangs from none of the skin's `count` joints (a file's slip) goes with the first, as in
+/// [`Skeleton::place`].
+pub fn hung(joints: &[[u16; 4]], weights: &[[f32; 4]], count: usize) -> (Vec<[u16; 4]>, Vec<[f32; 4]>) {
+    joints
+        .iter()
+        .zip(weights)
+        .map(|(joints, weights)| {
+            let mut from: Vec<(u16, f32)> = joints.iter().copied().zip(weights.iter().copied()).filter(|(j, w)| *w > 0.0 && (*j as usize) < count).collect();
+            from.sort_by(|a, b| b.1.total_cmp(&a.1));
+            let total: f32 = from.iter().map(|(_, w)| w).sum();
+            if total <= 1e-6 {
+                return ([0; 4], [1.0, 0.0, 0.0, 0.0]);
+            }
+            let (mut j, mut w) = ([0u16; 4], [0f32; 4]);
+            for (k, (joint, weight)) in from.into_iter().enumerate() {
+                (j[k], w[k]) = (joint, weight / total);
+            }
+            (j, w)
+        })
+        .unzip()
 }
 
 /// Points and normals moved by their joints: each by its joints' matrices, as far as each weighs.
@@ -567,7 +602,8 @@ pub fn parse_any(bytes: &[u8]) -> Result<Figure, String> {
                     };
                     let name = m.get("name").and_then(Value::as_str).unwrap_or_default().trim().to_lowercase();
                     let extra = |key: &str| m.pointer(&format!("/extras/{key}")).and_then(Value::as_f64).unwrap_or(0.0).clamp(0.0, 1.0) as f32;
-                    Material { name, color, texture, cutoff, glow: extra("glow"), gloss: extra("gloss") }
+                    let closed = m.pointer("/extras/closed").and_then(Value::as_bool).unwrap_or(false);
+                    Material { name, color, texture, cutoff, glow: extra("glow"), gloss: extra("gloss"), closed }
                 })
                 .collect()
         })
@@ -966,6 +1002,51 @@ mod tests {
         out.extend(0x004E_4942u32.to_le_bytes());
         out.extend(&bin);
         out
+    }
+
+    /// What a graphics card is given moves each vertex where [`Skeleton::place`] does: Spati, all
+    /// its cubes from one joint each, and vertices that hang from several, or from none.
+    #[test]
+    fn a_graphics_card_moves_a_vertex_as_it_is_moved_here() {
+        let near = |a: Vec3, b: [f32; 3]| assert!(a.distance(Vec3::from(b)) < 1e-4, "{a} and {b:?}");
+        let moved = |at: [f32; 3], j: [u16; 4], w: [f32; 4], mats: &[Mat4]| (0..4).map(|k| mats[j[k] as usize].transform_point3(Vec3::from(at)) * w[k]).sum::<Vec3>();
+        let f = crate::spati::figure();
+        let s = &f.skeleton;
+        let mut pose = s.rest();
+        s.sample(s.clip("dance").unwrap(), 1.3, &mut pose);
+        let world = s.world(&pose);
+        let mut seen = 0;
+        for part in &f.parts {
+            let (there, _) = s.place(&part.moves, &world, &[]).unwrap();
+            match &part.moves {
+                Moves::Skin { skin, local, joints, weights } => {
+                    let mats = s.joint_matrices(*skin, &world);
+                    let (j, w) = hung(joints, weights, mats.len());
+                    for v in 0..there.len() {
+                        near(moved(local.positions[v], j[v], w[v], &mats), there[v]);
+                        seen += 1;
+                    }
+                }
+                Moves::Node { node, local } => near(s.node_matrix(*node, &world).transform_point3(Vec3::from(local.positions[0])), there[0]),
+                Moves::Still => {}
+            }
+        }
+        assert!(seen > 10_000);
+
+        // Weights that do not make one, one of no joint the skin has, and one of nothing at all.
+        let mats: Vec<Mat4> = (0..3).map(|k| Mat4::from_rotation_z(k as f32) * Mat4::from_translation(Vec3::new(k as f32, 2.0, 0.0))).collect();
+        let joints = [[0, 1, 2, 0], [1, 2, 0, 0], [2, 9, 0, 0], [1, 1, 1, 1]];
+        let weights = [[0.2, 0.5, 0.1, 0.0], [0.5, 0.5, 0.0, 0.0], [0.3, 0.7, 0.0, 0.0], [0.0; 4]];
+        let at = [[0.3, 0.2, 0.1]; 4];
+        let (there, _) = skinned(&at, &at, &joints, &weights, &mats);
+        let (j, w) = hung(&joints, &weights, mats.len());
+        for v in 0..4 {
+            near(moved(at[v], j[v], w[v], &mats), there[v]);
+            // The most first, which is where the card stops looking.
+            assert!(w[v].windows(2).all(|w| w[0] >= w[1]) && (w[v].iter().sum::<f32>() - 1.0).abs() < 1e-5, "{:?}", w[v]);
+        }
+        assert_eq!((j[2], w[2]), ([2, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]));
+        assert_eq!((j[3], w[3]), ([0; 4], [1.0, 0.0, 0.0, 0.0]));
     }
 
     #[test]

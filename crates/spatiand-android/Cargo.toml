@@ -11,6 +11,11 @@ license.workspace = true
 name = "spatiand"
 crate-type = ["cdylib"]
 
+[features]
+# A test of SpatiPal's figure on the phone's own graphics card (tools/figure-on-phone.sh): in no
+# build for anyone.
+figure-probe = []
+
 # Everything is Android-only. On any other target the library is empty, so a plain
 # `cargo build` of the workspace still builds on the Mac and the Deck.
 #
